@@ -10,7 +10,7 @@ import { inbox, send } from '../dist/coordination.js';
 import { getCheckpoint } from '../dist/checkpoints.js';
 import { saveCheckpoint } from '../dist/recovery-write.js';
 import { waitForWork } from '../dist/mail-wait.js';
-import { addTask, takeTask, noteTask, submitTask } from '../dist/tasks.js';
+import { addTask, takeTask, noteTask, submitTask, doneTask, updateTask, addDependency } from '../dist/tasks.js';
 import { findStalls, tellStalls } from '../dist/stalls.js';
 import { context, renderContext } from '../dist/coordination.js';
 import { setPace, setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
@@ -139,6 +139,25 @@ test('idle with ready work for 2 h, and the same idle reason three times running
     f.as('b', () => idleReason(f.s, reason));
   }
   assert.ok(f.keys().includes('reason:b'));
+  // A nudge still waiting for its answer changes nothing; a second one unanswered ends the run.
+  f.as('b', () => f.s.tx(() => f.s.event('nudge', 'b', 'sent', { count: 1 })));
+  assert.ok(f.keys().includes('reason:b'));
+  f.as('b', () => f.s.tx(() => f.s.event('nudge', 'b', 'sent', { count: 2 })));
+  assert.ok(!f.keys().includes('reason:b'));
+});
+
+test('ready work counts from when it was freed, not from an edit', (t) => {
+  const f = fixture(t);
+  const first = f.as('a', () => addTask(f.s, { title: 'First', forRole: 'a' })).id;
+  const then = f.as('a', () => addTask(f.s, { title: 'Then', forRole: 'b' })).id;
+  f.as('a', () => addDependency(f.s, then, first));
+  f.running('b');
+  f.later(5);
+  f.as('a', () => { takeTask(f.s, first); doneTask(f.s, first); });
+  assert.ok(!f.keys().includes('idle:b'), 'freed a moment ago');
+  f.later(3);
+  f.as('a', () => updateTask(f.s, then, { title: 'Then, retitled', version: f.s.task(then).version }));
+  assert.ok(f.keys().includes('idle:b'));
 });
 
 test('a waiter that asks for nudges looks, and another role’s waiter does not wake for it', async (t) => {
@@ -157,6 +176,7 @@ test('the pace sets the nudge and the stall time; a human or a named role sets i
   assert.throws(() => f.as('lead', () => setPace(f.s, 'high')), /Only a human or a role in pace_setters/);
   setWorkspaceSettings(f.s, { pace_setters: ['lead'], nudge_escalate: 'lead' });
   assert.throws(() => f.as('b', () => setPace(f.s, 'high')), /pace_setters/);
+  for (const role of ['b', 'lead']) assert.throws(() => f.as(role, () => setWorkspaceSettings(f.s, { pace_setters: ['b'] })), /human/i, 'only a human names the setters');
   assert.ok(!renderContext(f.as('b', () => context(f.s, { brief: true }))).includes('pace:'), 'the default is not shown');
   f.as('lead', () => setPace(f.s, 'high'));
   assert.match(renderContext(f.as('b', () => context(f.s, { brief: true }))), /pace: high · nudge=after 5 min, 3 · stall_after=2 h/);

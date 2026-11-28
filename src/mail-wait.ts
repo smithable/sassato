@@ -302,8 +302,10 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   // that it can take now is woken with those, to take one (T763). Work writes restart the idle period.
   const idle=integer(options.idleMinutes??options.defaultIdleMinutes??0,'idle minutes',0,10_080)*60_000;
   const idleState={next:clock.monotonic()+idle,from:latest};
-  const settings=workspaceSettings(s),nudgeMinutes=options.nudge&&s.role(actor).kind!=='human'&&!(settings.nudge_off??[]).includes(actor)?nudgePace(settings).minutes:0;
-  let stallsNext=options.nudge?clock.now():Infinity;
+  const settings=workspaceSettings(s);
+  let nudgeMinutes=options.nudge&&s.role(actor).kind!=='human'&&!(settings.nudge_off??[]).includes(actor)?nudgePace(settings).minutes:0;
+  // The first look comes after a full interval, so that a waiter that is re-armed often does not scan each time.
+  let stallsNext=options.nudge?clock.now()+STALL_EVERY:Infinity;
   const nudgeState:NudgeState={next:nudgeMinutes?clock.now():Infinity,start:{id:latest,at:clock.now()},checked:0,answer:0};
   let nudged=false;
   for(;;) {
@@ -363,6 +365,9 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
     if(nudgeMinutes&&!nudged&&clock.now()>=nudgeState.next) {
       // The check and its write share one write transaction, so two waiters or a late answer cannot double it.
       const due=s.tx(()=>{
+        // The pace may have changed since the wait began; the interval and the count are read together.
+        nudgeMinutes=nudgePace(workspaceSettings(s)).minutes;
+        if(!nudgeMinutes)return undefined;
         const found=scanNudge(s,actor,nudgeMinutes,Math.floor(clock.now()),nudgeState);
         if(found?.escalate) {
           const to=workspaceSettings(s).nudge_escalate;
@@ -630,7 +635,7 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
   const idleOverride=options.idleMinutes===undefined?undefined:integer(options.idleMinutes,'idle minutes',0,10_080);
   const idleState={next:clock.monotonic(),from:initialLatest};
   let previousInterval=0;
-  let stallsNext=options.nudge?clock.now():Infinity;
+  let stallsNext=options.nudge?clock.now()+STALL_EVERY:Infinity;
   const stopResult=(settings:WorkspaceSettings):WaitResult|undefined=>{
     const file=options.stopFile??settings.stop_file;
     if(file&&existsSync(resolve(file)))return {reason:'stop',role:actor,cursor,stop:{file:resolve(file)}};
