@@ -1052,6 +1052,38 @@ sas idle-reason "waiting for Fable's read of #68; no task ready" --as builder
 sas role set helper --nudge off --as HUMAN   # never nudged; --nudge on again
 ```
 
+### Work that stands still, and the pace
+
+With a role in `nudge_escalate`, a waiter that asks for nudges (`wake`, or a launcher's) also looks every five
+minutes for work that stands still, and mails that role one ordinary mail naming all it finds:
+
+- a doing task with no write on it by its owner for the stall time, with no block or question open;
+- a role idle with ready work for 2 h;
+- the same idle reason in answer to three nudges running (the last within 24 h);
+- a task in review for 24 h.
+
+Each is named at most once in 24 hours. The first two count only the time the role waited or watched, so a
+role that is not running stands still for nobody; no count includes the quiet hours, and nothing is mailed
+inside them. There is no daemon: with no waiter running, nothing looks. The role's own waiter does not look, so
+a workspace whose only waiter is that role's gets no mail. The mail is not the sending role's write: its nudge
+and idle timers run on.
+
+The pace sets how soon quiet work is chased. It is not the wake mode's `--speed`.
+
+| Pace | Nudge after | Nudges before the escalation mail | Stall time |
+| - | - | - | - |
+| low | 30 min | 1 | 8 h |
+| normal (default) | `nudge_minutes` | 2 | 4 h |
+| high | 5 min | 3 | 2 h |
+
+`nudge_minutes` 0 keeps the nudge off at every pace. At high pace a nudge also names a spare task. A human sets
+the pace, or a role a human has named for it; `context` shows it when it is not normal.
+
+```sh
+sas workspace set --pace-setters lead --quiet-hours 02:00-08:00@Europe/Helsinki --as HUMAN  # none clears either
+sas workspace pace high --as lead
+```
+
 ### Leaving out what a role never acts on
 
 `workspace set --digest-skip JSON` (a human) names, per role, the digest entry kinds that neither wake it

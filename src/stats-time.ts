@@ -86,7 +86,7 @@ function writtenTask(e: Row): string | undefined {
 const heldAt = (held: { task: string; from: number; to: number }[], at: number) => held.filter(h => h.from <= at && at < h.to).sort((a, b) => b.from - a.from)[0]?.task;
 
 /** Waiter spans: armed to ended; one never ended ends at the next arm, its session's end or replacement, or now. */
-function waiterSpans(s: Store, role: string, start: number, end: number): Span[] {
+export function waiterSpans(s: Store, role: string, start: number, end: number): Span[] {
   const events = s.all(`SELECT id,action,detail,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND created_at<?
     AND id>=coalesce((SELECT max(id) FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action='armed' AND created_at<?),0) ORDER BY id`,
     s.ws, role, new Date(end).toISOString(), s.ws, role, new Date(start).toISOString());
@@ -127,6 +127,7 @@ function watchSpans(s: Store, role: string, end: number, sessionEnds: { id: numb
     // An older watch can say it left after a newer one has opened: that ends nothing.
     if (e.entity === 'watch-dispatch' && JSON.parse(e.detail).epoch !== open?.id) continue;
     close(at);
+    // An enrollment's actions are only 'opened' and its end, 'closed': any other ends the watch above.
     if (e.entity === 'wake-enrollment' && e.action === 'opened') open = { id: Number(e.id), from: at };
   }
   close(end);

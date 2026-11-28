@@ -3,7 +3,21 @@ import { check, name, text } from './errors.js';
 import { WAKE_SPEEDS, validateRoleWakePolicy, type RoleWakePolicy, type WakeMode, type WakeSpeed } from './wake-policy.js';
 import { validateBusyChecks, type BusyCheck } from './busy-checks.js';
 
-export interface WorkspaceSettings { default_human: string | null; import_timezone: string; stop_file: string | null; busy_checks:BusyCheck[]; import_answer_markers:string[]; import_role_aliases:Record<string,string>; import_timezone_aliases:Record<string,string>; open_work_roles:string[]|null; digest_skip:Record<string,string[]>; autocompact:Record<string,number>; advisor:Record<string,string>; wake_mode:WakeMode; speed:WakeSpeed; wake_roles:Record<string,RoleWakePolicy>; codex_versions:string[]; spare_work:boolean; spare_providers:string[]; feedback_closers:string[]; rule_relays:string[]; pull_repositories:Record<string,string>; nudge_minutes:number; nudge_escalate:string|null; nudge_off:string[] }
+export interface WorkspaceSettings { default_human: string | null; import_timezone: string; stop_file: string | null; busy_checks:BusyCheck[]; import_answer_markers:string[]; import_role_aliases:Record<string,string>; import_timezone_aliases:Record<string,string>; open_work_roles:string[]|null; digest_skip:Record<string,string[]>; autocompact:Record<string,number>; advisor:Record<string,string>; wake_mode:WakeMode; speed:WakeSpeed; wake_roles:Record<string,RoleWakePolicy>; codex_versions:string[]; spare_work:boolean; spare_providers:string[]; feedback_closers:string[]; rule_relays:string[]; pull_repositories:Record<string,string>; nudge_minutes:number; nudge_escalate:string|null; nudge_off:string[]; pace:Pace; pace_setters:string[]; quiet_hours:QuietHours|null }
+/** How hard quiet work is chased (T1800): the nudge's interval (null: nudge_minutes) and count, and the hours after
+ * which a doing task with no write counts as standing still. Not the wake mode's speed. */
+export const PACES={low:{minutes:30,nudges:1,stallHours:8},normal:{minutes:null,nudges:2,stallHours:4},high:{minutes:5,nudges:3,stallHours:2}} as const;
+export type Pace=keyof typeof PACES;
+/** The hours of the day nothing is counted as standing still, in an IANA zone. */
+export interface QuietHours {from:string;to:string;zone:string}
+const isPace=(value:unknown):value is Pace=>typeof value==='string'&&Object.hasOwn(PACES,value);
+const CLOCK_TIME=/^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+function quietHours(value:unknown):QuietHours|null {
+  if(value===null)return null;
+  const quiet=value as Partial<QuietHours>;
+  check(typeof quiet==='object'&&[quiet.from,quiet.to].every(time=>typeof time==='string'&&CLOCK_TIME.test(time))&&quiet.from!==quiet.to,'quiet_hours takes from and to as two different times such as 02:00 and 08:00, and a zone');
+  return {from:quiet.from!,to:quiet.to!,zone:validateTimezone(quiet.zone)};
+}
 function standardTimezone(zone:string):boolean {
   try {new Intl.DateTimeFormat('en',{timeZone:zone});return true;} catch {return false;}
 }
@@ -105,7 +119,12 @@ export function validateSettings(s: Store, input: Row): WorkspaceSettings {
   const off=input.nudge_off??[];
   check(Array.isArray(off)&&off.length<=64&&off.every(r=>typeof r==='string'),'nudge_off must list at most 64 role names');
   const roleNames=new Set(s.all('SELECT name FROM roles WHERE workspace_id=?',s.ws).map(r=>String(r.name)));
-  return {pull_repositories:{...repositories},nudge_minutes:nudge,nudge_escalate:escalate,nudge_off:[...new Set((off as string[]).filter(r=>roleNames.has(r)))],feedback_closers:[...new Set(closers as string[])],rule_relays:[...new Set(relays as string[])],spare_work:spareWork,spare_providers:[...new Set(spareProviders as string[])],codex_versions:[...new Set(codex as string[])],wake_mode:wakeMode,speed,wake_roles,autocompact:kept,advisor,digest_skip:Object.fromEntries(Object.entries(skip).map(([role,kinds])=>[role,[...new Set(kinds as string[])]])),open_work_roles:openWork===null?null:[...new Set((openWork as unknown[]).map(String))],default_human:human,import_timezone:validateTimezone(input.import_timezone ?? 'UTC'),stop_file:input.stop_file == null ? null : text(input.stop_file,'stop file',4096),busy_checks:validateBusyChecks(input.busy_checks??[]),import_answer_markers:markers.map(marker=>text(marker,'import answer marker',200)),import_role_aliases:roleAliases,import_timezone_aliases:timezoneAliases};
+  // pace (T1800): set by a human or a role in pace_setters; the setters and the quiet hours by a human.
+  const pace=input.pace??'normal',setters=input.pace_setters??[];
+  check(isPace(pace),'pace must be low, normal or high');
+  check(Array.isArray(setters)&&setters.length<=16,'pace_setters must list at most 16 role names');
+  for(const role of setters)s.role(name(role));
+  return {pace,pace_setters:[...new Set(setters as string[])],quiet_hours:quietHours(input.quiet_hours??null),pull_repositories:{...repositories},nudge_minutes:nudge,nudge_escalate:escalate,nudge_off:[...new Set((off as string[]).filter(r=>roleNames.has(r)))],feedback_closers:[...new Set(closers as string[])],rule_relays:[...new Set(relays as string[])],spare_work:spareWork,spare_providers:[...new Set(spareProviders as string[])],codex_versions:[...new Set(codex as string[])],wake_mode:wakeMode,speed,wake_roles,autocompact:kept,advisor,digest_skip:Object.fromEntries(Object.entries(skip).map(([role,kinds])=>[role,[...new Set(kinds as string[])]])),open_work_roles:openWork===null?null:[...new Set((openWork as unknown[]).map(String))],default_human:human,import_timezone:validateTimezone(input.import_timezone ?? 'UTC'),stop_file:input.stop_file == null ? null : text(input.stop_file,'stop file',4096),busy_checks:validateBusyChecks(input.busy_checks??[]),import_answer_markers:markers.map(marker=>text(marker,'import answer marker',200)),import_role_aliases:roleAliases,import_timezone_aliases:timezoneAliases};
 }
 /** Digest entries a role may choose not to be woken by. Urgent mail, replies, answers, blockers, reviews and
  * stops are never skippable: they always need the role. */
@@ -193,18 +212,18 @@ export const DIGEST_SKIPPABLE=['own-work','open-work','spare-work','task-finishe
 /** Workspace configuration is recorded in its existing append-only audit history. */
 export function workspaceSettings(s: Store): WorkspaceSettings {
   const event=s.get("SELECT actor,detail FROM events WHERE workspace_id=? AND entity='workspace' AND action IN ('created','settings-updated') ORDER BY id DESC LIMIT 1",s.ws);
-  if (!event) return {default_human:null,import_timezone:'UTC',stop_file:null,busy_checks:[],import_answer_markers:[],import_role_aliases:{},import_timezone_aliases:{},open_work_roles:null,digest_skip:{},autocompact:{},advisor:{},wake_mode:'legacy',speed:'normal',wake_roles:{},codex_versions:[...DEFAULT_CODEX_VERSIONS],spare_work:true,spare_providers:[],rule_relays:[],pull_repositories:{},feedback_closers:[],nudge_minutes:DEFAULT_NUDGE_MINUTES,nudge_escalate:null,nudge_off:[]};
+  if (!event) return {default_human:null,import_timezone:'UTC',stop_file:null,busy_checks:[],import_answer_markers:[],import_role_aliases:{},import_timezone_aliases:{},open_work_roles:null,digest_skip:{},autocompact:{},advisor:{},wake_mode:'legacy',speed:'normal',wake_roles:{},codex_versions:[...DEFAULT_CODEX_VERSIONS],spare_work:true,spare_providers:[],rule_relays:[],pull_repositories:{},feedback_closers:[],nudge_minutes:DEFAULT_NUDGE_MINUTES,nudge_escalate:null,nudge_off:[],pace:'normal',pace_setters:[],quiet_hours:null};
   const detail=JSON.parse(event.detail);
   if (detail.settings) {
     // Older builds allowed aliases such as EST/CET. Ignore those overrides on
     // read so standard meanings win and unrelated settings remain editable.
-    const settings={busy_checks:[],import_answer_markers:[],import_role_aliases:{},import_timezone_aliases:{},open_work_roles:null,digest_skip:{},autocompact:{},advisor:{},wake_mode:'legacy',speed:'normal',wake_roles:{},codex_versions:[...DEFAULT_CODEX_VERSIONS],spare_work:true,spare_providers:[],rule_relays:[],pull_repositories:{},feedback_closers:[],nudge_minutes:DEFAULT_NUDGE_MINUTES,nudge_escalate:null,nudge_off:[],...detail.settings};
+    const settings={busy_checks:[],import_answer_markers:[],import_role_aliases:{},import_timezone_aliases:{},open_work_roles:null,digest_skip:{},autocompact:{},advisor:{},wake_mode:'legacy',speed:'normal',wake_roles:{},codex_versions:[...DEFAULT_CODEX_VERSIONS],spare_work:true,spare_providers:[],rule_relays:[],pull_repositories:{},feedback_closers:[],nudge_minutes:DEFAULT_NUDGE_MINUTES,nudge_escalate:null,nudge_off:[],pace:'normal',pace_setters:[],quiet_hours:null,...detail.settings};
     settings.import_timezone_aliases=Object.fromEntries(Object.entries(settings.import_timezone_aliases).filter(([key])=>!standardTimezone(key)));
     return settings;
   }
   // Preserve the recorded bootstrap human; unconfigured imports use generic UTC.
   const human=s.get("SELECT name FROM roles WHERE workspace_id=? AND name=? AND kind='human'",s.ws,event.actor)?.name ?? null;
-  return {default_human:human,import_timezone:'UTC',stop_file:null,busy_checks:[],import_answer_markers:[],import_role_aliases:{},import_timezone_aliases:{},open_work_roles:null,digest_skip:{},autocompact:{},advisor:{},wake_mode:'legacy',speed:'normal',wake_roles:{},codex_versions:[...DEFAULT_CODEX_VERSIONS],spare_work:true,spare_providers:[],rule_relays:[],pull_repositories:{},feedback_closers:[],nudge_minutes:DEFAULT_NUDGE_MINUTES,nudge_escalate:null,nudge_off:[]};
+  return {default_human:human,import_timezone:'UTC',stop_file:null,busy_checks:[],import_answer_markers:[],import_role_aliases:{},import_timezone_aliases:{},open_work_roles:null,digest_skip:{},autocompact:{},advisor:{},wake_mode:'legacy',speed:'normal',wake_roles:{},codex_versions:[...DEFAULT_CODEX_VERSIONS],spare_work:true,spare_providers:[],rule_relays:[],pull_repositories:{},feedback_closers:[],nudge_minutes:DEFAULT_NUDGE_MINUTES,nudge_escalate:null,nudge_off:[],pace:'normal',pace_setters:[],quiet_hours:null};
 }
 export function setWorkspaceSettings(s: Store, patch: Partial<WorkspaceSettings>): WorkspaceSettings {
   return s.tx(()=>{
@@ -214,6 +233,21 @@ export function setWorkspaceSettings(s: Store, patch: Partial<WorkspaceSettings>
   });
 }
 
+/** The pace, by a human or one of the roles a human named in pace_setters. */
+export function setPace(s:Store,value:string):Pace {
+  check(isPace(value),'pace is low, normal or high');
+  return s.tx(()=>{
+    const actor=s.requireActor(),before=workspaceSettings(s);
+    check(s.role(actor).kind==='human'||(before.pace_setters??[]).includes(actor),'Only a human or a role in pace_setters sets the pace',3);
+    s.event('workspace',s.workspace,'settings-updated',{before,settings:validateSettings(s,{...before,pace:value})});
+    return value;
+  });
+}
+/** The nudge as the pace has it: nudge_minutes 0 stays off at every pace. */
+export function nudgePace(settings:WorkspaceSettings):{minutes:number;nudges:number} {
+  const pace=PACES[settings.pace]??PACES.normal;
+  return {minutes:settings.nudge_minutes?pace.minutes??settings.nudge_minutes:0,nudges:pace.nudges};
+}
 export function roleWakePolicy(settings:WorkspaceSettings,role:string):RoleWakePolicy {
   return Object.hasOwn(settings.wake_roles,role)?settings.wake_roles[role]:{};
 }
