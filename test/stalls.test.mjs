@@ -1,0 +1,164 @@
+import { fixtureConfig } from './fixtures/team.mjs';
+import test, { mock } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from '../dist/storage.js';
+import { initWorkspace } from '../dist/admin.js';
+import { inbox } from '../dist/coordination.js';
+import { waitForWork } from '../dist/mail-wait.js';
+import { addTask, takeTask, noteTask, submitTask } from '../dist/tasks.js';
+import { findStalls, tellStalls } from '../dist/stalls.js';
+import { context, renderContext } from '../dist/coordination.js';
+import { setPace, setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
+import { idleReason } from '../dist/wake.js';
+
+// T1800 part 2: virtual time, as in nudge.test.mjs.
+const HOUR = 3_600_000;
+function fixture(t) {
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-22T10:00:00Z') });
+  t.after(() => mock.timers.reset());
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-stalls-'));
+  const s = new Store(join(dir, 'state.db'), 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
+  t.after(() => { if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
+  const clock = { now: () => Date.now(), monotonic: () => Date.now(), sleep: async (ms) => { mock.timers.tick(Math.max(ms, 1)); await new Promise(setImmediate); } };
+  const as = (role, fn) => {
+    const before = s.actor; s.actor = role;
+    let result;
+    try { result = fn(); } catch (error) { s.actor = before; throw error; }
+    if (result instanceof Promise) return result.finally(() => { s.actor = before; });
+    s.actor = before; return result;
+  };
+  const latest = () => Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?', s.ws).n);
+  const wait = (role, timeout = 600) => as(role, () => waitForWork(s, { settle: 0, timeout, since: latest(), nudge: true, clock, stopFile: join(dir, 'stop') }));
+  // A waiter armed and never ended: the role counts as running from here.
+  const running = (role) => as(role, () => s.tx(() => s.event('waiter', role, 'armed', { since: 0 })));
+  const later = (hours) => mock.timers.tick(hours * HOUR);
+  const keys = () => findStalls(s, Date.now()).map((x) => x.key);
+  const doing = (role, title) => as(role, () => { const task = takeTask(s, addTask(s, { title }).id); noteTask(s, task.id, 'started'); return task.id; });
+  const mail = (role = 'lead') => as(role, () => inbox(s, { peek: true })).filter((m) => m.body.startsWith('Standing still'));
+  return { s, as, wait, running, later, keys, doing, mail };
+}
+
+test('a doing task with no write for the stall time is found, counting only the time its owner ran', (t) => {
+  const f = fixture(t);
+  const task = f.doing('b', 'Held');
+  f.later(6);
+  assert.deepEqual(f.keys(), [], 'its owner never ran');
+  f.running('b');
+  f.later(3);
+  assert.deepEqual(f.keys(), []);
+  f.later(2);
+  assert.deepEqual(f.keys(), [task]);
+  f.as('b', () => noteTask(f.s, task, 'still on it'));
+  assert.deepEqual(f.keys(), [], 'a write ends it');
+});
+
+test('quiet hours are not counted, and nothing is mailed inside them', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_escalate: 'lead', quiet_hours: { from: '11:00', to: '14:00', zone: 'UTC' } });
+  const task = f.doing('b', 'Held');
+  f.running('b');
+  f.later(6);
+  assert.deepEqual(f.keys(), [], '16:00: one hour before and two after the quiet hours');
+  f.later(1);
+  assert.deepEqual(f.keys(), [task]);
+  f.later(19);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail().length, 0, '12:00 the next day is quiet');
+  f.later(3);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail().length, 1);
+});
+
+test('one mail names all that stands still, each item once in 24 hours, and is not the sender’s write', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_escalate: 'lead' });
+  const held = f.doing('b', 'Held');
+  const review = f.as('a', () => { const task = takeTask(f.s, addTask(f.s, { title: 'Reviewed' }).id); submitTask(f.s, task.id, 'please'); return task.id; });
+  f.running('b');
+  f.later(25);
+  f.as('lead', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail().length, 0, 'the recipient’s own waiter does not look');
+  const writes = () => f.s.all("SELECT 1 FROM events WHERE workspace_id=? AND actor='c' AND entity='message' AND json_extract(detail,'$.watcher') IS NOT 1", f.s.ws).length;
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  f.as('a', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail().length, 1);
+  assert.match(f.mail()[0].body, new RegExp(`^Standing still \\(2\\):\\n- ${held} \\(b\\): doing, no write on it for 4 h\\n- ${review} \\(a\\): in review for 24 h$`));
+  assert.equal(writes(), 0);
+  f.later(23);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail().length, 1);
+  f.later(2);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail().length, 2);
+});
+
+test('nothing is mailed without an escalation role', (t) => {
+  const f = fixture(t);
+  f.doing('b', 'Held');
+  f.running('b');
+  f.later(5);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.s.all("SELECT 1 FROM events WHERE entity='stall'").length, 0);
+});
+
+test('idle with ready work for 2 h, and the same idle reason three times running', (t) => {
+  const f = fixture(t);
+  const task = f.as('a', () => addTask(f.s, { title: 'For b', forRole: 'b' }));
+  f.running('b');
+  f.later(1);
+  assert.deepEqual(f.keys(), []);
+  f.later(2);
+  assert.deepEqual(f.keys(), ['idle:b']);
+  assert.match(findStalls(f.s, Date.now())[0].text, new RegExp(`b: idle for 2 h with ready work \\(${task.id}\\)`));
+  for (const reason of ['waiting for the gate', 'Waiting for the  gate', 'waiting for the gate']) {
+    assert.ok(!f.keys().includes('reason:b'));
+    f.as('b', () => f.s.tx(() => f.s.event('nudge', 'b', 'sent', { count: 1 })));
+    f.later(0.25);
+    f.as('b', () => idleReason(f.s, reason));
+  }
+  assert.ok(f.keys().includes('reason:b'));
+});
+
+test('a waiter that asks for nudges looks, and another role’s waiter does not wake for it', async (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_escalate: 'lead', nudge_minutes: 0 });
+  f.doing('b', 'Held');
+  f.running('b');
+  f.later(5);
+  assert.equal((await f.wait('c')).reason, 'timeout');
+  assert.equal(f.mail().length, 1);
+});
+
+test('the pace sets the nudge and the stall time; a human or a named role sets it', async (t) => {
+  const f = fixture(t);
+  assert.equal(workspaceSettings(f.s).pace, 'normal');
+  assert.throws(() => f.as('lead', () => setPace(f.s, 'high')), /Only a human or a role in pace_setters/);
+  setWorkspaceSettings(f.s, { pace_setters: ['lead'], nudge_escalate: 'lead' });
+  assert.throws(() => f.as('b', () => setPace(f.s, 'high')), /pace_setters/);
+  assert.ok(!renderContext(f.as('b', () => context(f.s, { brief: true }))).includes('pace:'), 'the default is not shown');
+  f.as('lead', () => setPace(f.s, 'high'));
+  assert.match(renderContext(f.as('b', () => context(f.s, { brief: true }))), /pace: high · nudge=after 5 min, 3 · stall_after=2 h/);
+
+  const task = f.doing('b', 'Held');
+  const start = Date.now();
+  for (const count of [1, 2, 3]) {
+    const woke = await f.wait('b', 1000);
+    assert.match(woke.nudge.text, new RegExp(`nudge ${count} of 3`));
+  }
+  assert.ok(Date.now() - start < 20 * 60_000, 'every five minutes');
+  await f.wait('b', 600);
+  const escalated = f.as('lead', () => inbox(f.s, { peek: true })).filter((m) => m.body.startsWith('b has written nothing'));
+  assert.match(escalated[0].body, /^b has written nothing for 20 minutes and answered none of 3 nudges/);
+  f.running('b');
+  f.later(2);
+  assert.ok(f.keys().includes(task), 'two hours at high pace');
+
+  f.as('lead', () => setPace(f.s, 'low'));
+  f.as('a', () => noteTask(f.s, takeTask(f.s, addTask(f.s, { title: 'Quiet' }).id).id, 'started'));
+  const low = Date.now();
+  assert.match((await f.wait('a', 3000)).nudge.text, /nudge 1 of 1/);
+  assert.ok(Date.now() - low >= 30 * 60_000);
+});

@@ -1,5 +1,5 @@
 import { messageIsNow } from './wait-digest.js';
-import { contextDelta,contextLine } from './context-brief.js';
+import { contextDelta,contextLine,paceRow } from './context-brief.js';
 import { ruleBrief } from './rules.js';
 import { accessSync, constants, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -381,6 +381,8 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
     section('facts',"SELECT f.id,f.key,substr(f.body,1,160) AS body,substr(f.source,1,120) AS source,f.checked_at,f.version,f.expires_at,min(e.id) AS event_id FROM events e JOIN facts f ON f.workspace_id=e.workspace_id AND e.entity_id='F'||f.id WHERE e.workspace_id=? AND e.id>? AND e.entity='fact' AND (f.expires_at IS NULL OR f.expires_at>=?) GROUP BY f.id ORDER BY event_id",[s.ws,since,now()],r=>({id:`F${r.id}`,key:clip(r.key,80),text:clip(r.body,140),until:factUntil(r.expires_at),source:clip(r.source,90),checked_at:r.checked_at,version:r.version,event_id:r.event_id}));
     const feedback = feedbackSummary(s,actor);
     if (feedback) sections.feedback = [feedback];
+    const pace = paceRow(s);
+    if (pace) sections.pace = [pace];
     const session = s.get('SELECT * FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL',s.ws,actor);
     const role = s.role(actor);
     sections.session = [{state:session ? sessionState(session) : 'unregistered',provider:session?.provider ?? role.provider,usage:clip(role.usage,120),usage_until:role.usage_until,last_seen_at:session?.last_seen_at ?? null}];

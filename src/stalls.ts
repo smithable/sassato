@@ -1,0 +1,122 @@
+import type { Store } from './storage.js';
+import { send } from './coordination.js';
+import { waiterSpans } from './stats-time.js';
+import { idleOpenWork, OWN_WRITE } from './mail-wait.js';
+import { PACES, roleNudged, workspaceSettings, type QuietHours, type WorkspaceSettings } from './workspace-settings.js';
+
+/**
+ * Work that stands still (T1800), told to the nudge's escalation role in one mail. There is no daemon: a waiter
+ * (or a launcher's watch) that asks for nudges looks now and then. Nothing is sent without an escalation role
+ * or inside the quiet hours, and each item at most once in 24 hours.
+ */
+export const STALL_EVERY = 5 * 60_000;
+const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+const IDLE_HOURS = 2, REVIEW_HOURS = 24, SAME_REASONS = 3;
+
+export interface Stall { key: string; text: string }
+
+export function quietAt(quiet: QuietHours | null): (at: number) => boolean {
+  if (!quiet) return () => false;
+  const clock = new Intl.DateTimeFormat('en-GB', { timeZone: quiet.zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  return (at) => {
+    const time = clock.format(at);
+    return quiet.from < quiet.to ? time >= quiet.from && time < quiet.to : time >= quiet.from || time < quiet.to;
+  };
+}
+
+/** Whether `need` of countable time has passed since `since`: outside the quiet hours and, for a role, only
+ * while it waited or watched. It looks back a week at most. */
+function lasted(since: number, now: number, need: number, quiet: (at: number) => boolean, spans?: { from: number; to: number }[]): boolean {
+  let counted = 0, i = 0;
+  for (let t = Math.max(since, now - 7 * DAY); t + MINUTE <= now; t += MINUTE) {
+    if (spans) {
+      while (i < spans.length && spans[i].to <= t) i++;
+      if (i === spans.length) return false;
+      if (spans[i].from > t) continue;
+    }
+    if (quiet(t)) continue;
+    counted += MINUTE;
+    if (counted >= need) return true;
+  }
+  return false;
+}
+
+export function findStalls(s: Store, now: number, settings: WorkspaceSettings = workspaceSettings(s)): Stall[] {
+  const quiet = quietAt(settings.quiet_hours), found: Stall[] = [];
+  const stallHours = PACES[settings.pace].stallHours;
+  const ran = new Map<string, ReturnType<typeof waiterSpans>>();
+  const stood = (role: string, since: number, hours: number): boolean => {
+    // The cheap test first: no role has run longer than the clock says.
+    if (now - since < hours * HOUR) return false;
+    let spans = ran.get(role);
+    if (!spans) ran.set(role, spans = waiterSpans(s, role, now - 7 * DAY, now));
+    return lasted(since, now, hours * HOUR, quiet, spans);
+  };
+  const agents = s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' ORDER BY name", s.ws).map((r) => String(r.name));
+
+  // (a) A doing task with no write on it by its owner, with no block or question open.
+  for (const task of s.all(`SELECT t.id,t.owner FROM tasks t WHERE t.workspace_id=? AND t.status='doing' AND t.kind='work'
+      AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
+      AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
+      ORDER BY t.id`, s.ws)) {
+    const owner = String(task.owner), id = `T${task.id}`;
+    if (!agents.includes(owner)) continue;
+    const last = s.get(`SELECT created_at FROM events WHERE workspace_id=? AND (
+        (entity='task' AND entity_id=? AND action!='renewed' AND (actor=? OR action IN ('handed-off','blocker-resolved','review-rejected','reopened')))
+        OR (actor=? AND entity='message' AND action='sent' AND json_extract(detail,'$.task')=?)) ORDER BY id DESC LIMIT 1`, s.ws, id, owner, owner, id);
+    if (last && stood(owner, Date.parse(last.created_at), stallHours)) found.push({ key: id, text: `${id} (${owner}): doing, no write on it for ${stallHours} h` });
+  }
+
+  for (const role of agents) {
+    // (b) Idle with ready work.
+    if (roleNudged(settings, role) && !s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND owner=? AND status='doing'", s.ws, role)) {
+      const ready = idleOpenWork(s, role);
+      if (ready.length) {
+        const write = s.get(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`, s.ws, role);
+        // Work that became ready a moment ago has not waited: count from the longest-ready task's last change.
+        const readySince = Math.min(...ready.map((id) => Date.parse(s.get("SELECT created_at FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, id)!.created_at)));
+        if (stood(role, Math.max(readySince, write ? Date.parse(write.created_at) : 0), IDLE_HOURS))
+          found.push({ key: `idle:${role}`, text: `${role}: idle for ${IDLE_HOURS} h with ready work (${ready.join(', ')})` });
+      }
+    }
+    // (c) The same idle reason, in answer to nudge after nudge.
+    const events = s.all(`SELECT entity,detail,created_at FROM events WHERE workspace_id=? AND entity IN ('idle','nudge') AND entity_id=? AND action IN ('reason','sent')
+      ORDER BY +id DESC LIMIT 50`, s.ws, role);
+    const answers: { reason: string; at: number }[] = [];
+    let answer: { reason: string; at: number } | undefined;
+    for (const e of events) {
+      if (e.entity === 'idle') answer = { reason: String(JSON.parse(e.detail).reason), at: Date.parse(e.created_at) };
+      else if (answer) { answers.push(answer); answer = undefined; if (answers.length === SAME_REASONS) break; }
+    }
+    const same = (reason: string) => reason.trim().replace(/\s+/g, ' ').toLowerCase();
+    if (answers.length === SAME_REASONS && now - answers[0].at < DAY && answers.every((a) => same(a.reason) === same(answers[0].reason)))
+      found.push({ key: `reason:${role}`, text: `${role}: the same idle reason ${SAME_REASONS} times running: ${answers[0].reason.replace(/\s+/g, ' ').slice(0, 200)}` });
+  }
+
+  // (d) In review for a day. A reviewer that is not running is part of the stall, so only quiet hours are left out.
+  for (const task of s.all("SELECT id,owner FROM tasks WHERE workspace_id=? AND status='review' AND kind='work' ORDER BY id", s.ws)) {
+    const id = `T${task.id}`;
+    const submitted = s.get("SELECT detail,created_at FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1", s.ws, id);
+    if (!submitted || !lasted(Date.parse(submitted.created_at), now, REVIEW_HOURS * HOUR, quiet)) continue;
+    found.push({ key: `review:${id}`, text: `${id} (${task.owner ?? 'no owner'}): in review for ${REVIEW_HOURS} h` });
+  }
+  return found;
+}
+
+const untold = (s: Store, now: number, stalls: Stall[]): Stall[] => stalls.filter((stall) =>
+  !s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='stall' AND entity_id=? AND created_at>?", s.ws, stall.key, new Date(now - DAY).toISOString()));
+
+/** Mails what stands still, once. The recipient's own waiter does not look: its mail would not wake it. */
+export function tellStalls(s: Store, now: number): void {
+  const actor = s.requireActor(), settings = workspaceSettings(s), to = settings.nudge_escalate;
+  if (!to || to === actor || s.role(actor).kind === 'human' || quietAt(settings.quiet_hours)(now)) return;
+  if (!s.snapshot(() => untold(s, now, findStalls(s, now, settings))).length) return;
+  // Found again inside the write, so two waiters send one mail and nothing that has moved is named.
+  s.tx(() => {
+    const stalls = untold(s, now, findStalls(s, now, settings));
+    if (!stalls.length) return;
+    // The mail is not the sender's work: marked like a watcher's, it leaves the nudge and idle timers alone.
+    send(s, [to], [`Standing still (${stalls.length}):`, ...stalls.map((stall) => `- ${stall.text}`)].join('\n'), { watcher: true });
+    for (const stall of stalls) s.event('stall', stall.key, 'told', { to });
+  });
+}

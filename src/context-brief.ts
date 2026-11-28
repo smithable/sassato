@@ -3,10 +3,18 @@ import { feedbackSummary } from './feedback.js';
 import { changedTopics, topicCounts } from './topics.js';
 import type { ContextData } from './coordination.js';
 import { check,integer,now } from './errors.js';
+import { PACES,nudgePace,workspaceSettings } from './workspace-settings.js';
 
 /** One physical line, bounded by Unicode code points including its lookup ID. */
 export function contextLine(value:unknown,max=200):string {
   return Array.from(String(value??'').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim()).slice(0,max).join('');
+}
+/** Shown only when it is not the default: how quiet work is chased. */
+export function paceRow(s:Store):Row|undefined {
+  const settings=workspaceSettings(s);
+  if(settings.pace==='normal')return undefined;
+  const {minutes,nudges}=nudgePace(settings);
+  return {id:settings.pace,nudge:minutes?`after ${minutes} min, ${nudges}`:'off',stall_after:`${PACES[settings.pace].stallHours} h`};
 }
 function changedTask(s:Store,actor:string,event:Row):Row|undefined {
   if(!/^T\d+$/.test(event.entity_id))return undefined;
@@ -59,6 +67,8 @@ export function contextDelta(s:Store,options:{since:number;limit?:number;lineLen
     if(data.cursor<latest)data.truncated=true;
     const feedback=feedbackSummary(s,actor);
     if(feedback)data.sections.feedback=[feedback];
+    const pace=paceRow(s);
+    if(pace)data.sections.pace=[pace];
     data.counts.facts_unchanged=Number(s.get("SELECT count(*) AS n FROM facts f WHERE f.workspace_id=? AND NOT EXISTS(SELECT 1 FROM events e WHERE e.workspace_id=f.workspace_id AND e.entity='fact' AND e.entity_id='F'||f.id AND e.id>?) AND (f.expires_at IS NULL OR f.expires_at>=?)",s.ws,since,now())!.n);
     const topics=changedTopics(s,actor,since,count);
     if(topics.length)data.sections.topics=topics;

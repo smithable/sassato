@@ -2,6 +2,11 @@
 
 ## 0.1.3 — unreleased
 
+- **Added:** work that stands still is mailed to the `nudge_escalate` role, one mail per look: a doing task with
+  no write, a role idle with ready work, the same idle reason three times running, a day-old review. **It starts
+  with no setting wherever that role is set**, and the first mail can be long. New settings: `workspace pace
+  low|normal|high` (nudge and stall times; normal is as before), `workspace set --pace-setters` and
+  `--quiet-hours`. A running watcher has it only after it is started again.
 - **Changed:** a role whose launcher does its waiting (a watched Codex window) now gets the idle nudge too, through
   the launcher's wake, and counts for the same escalation. `stats --day` counts its time under an open watch as
   waiting, not as not running. The launcher's own alert mails no longer count as the role's writes, and a nudge's
