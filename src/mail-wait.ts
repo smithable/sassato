@@ -312,7 +312,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   let nudgeMinutes=options.nudge&&s.role(actor).kind!=='human'&&!(settings.nudge_off??[]).includes(actor)?nudgePace(settings).minutes:0;
   let stallsNext=options.nudge?nextLook(clock.now()):Infinity;
   // The waiters that look for stalls issue the due schedules too (T1805), from their first look on.
-  let tickNext=options.nudge?0:Infinity;
+  const ticks=!!options.nudge;
   const nudgeState:NudgeState={next:nudgeMinutes?clock.now():Infinity,start:{id:latest,at:clock.now()},checked:0,answer:0};
   let nudged=false;
   for(;;) {
@@ -360,7 +360,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
     });
     // Before the return: a waiter that wakes at each mark would otherwise never look.
     if(clock.now()>=stallsNext) {tellStalls(s,Math.floor(clock.now()));stallsNext=nextLook(clock.now());}
-    if(clock.now()>=tickNext)tickNext=tickIfDue(s,Math.floor(clock.now()));
+    if(ticks)tickIfDue(s,Math.floor(clock.now()));
     if(result)return result;
     if(idle&&!idleReceipt&&clock.monotonic()>=idleState.next) {
       const receipt=s.snapshot(()=>scanIdle(s,actor,clock,idle,idleState,skip));
@@ -647,7 +647,7 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
   let previousInterval=0;
   let stallsNext=options.nudge?nextLook(clock.now()):Infinity;
   // The waiters that look for stalls issue the due schedules too (T1805), from their first look on.
-  let tickNext=options.nudge?0:Infinity;
+  const ticks=!!options.nudge;
   const stopResult=(settings:WorkspaceSettings):WaitResult|undefined=>{
     const file=options.stopFile??settings.stop_file;
     if(file&&existsSync(resolve(file)))return {reason:'stop',role:actor,cursor,stop:{file:resolve(file)}};
@@ -659,7 +659,7 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
     if(stop)return stop;
     observer?.inspect();
     if(clock.now()>=stallsNext) {tellStalls(s,Math.floor(clock.now()));stallsNext=nextLook(clock.now());}
-    if(clock.now()>=tickNext)tickNext=tickIfDue(s,Math.floor(clock.now()));
+    if(ticks)tickIfDue(s,Math.floor(clock.now()));
     const scan=s.snapshot(()=>{
       const settings=workspaceSettings(s);
       const stop=stopResult(settings);

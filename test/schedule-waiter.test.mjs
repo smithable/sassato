@@ -96,3 +96,29 @@ test('what stays due for a stopped role is tried once a minute, not at every loo
   assert.equal(seen.size, 3);
   assert.deepEqual(f.issued(id), []);
 });
+
+test('a stopping waiter issues nothing, for any role', async (t) => {
+  const f = fixture(t);
+  const id = f.schedule('b');
+  f.as('human', () => requestStop(f.s, ['c']));
+  mock.timers.tick(MIN);
+  for (const options of [{}, { settle: undefined }]) assert.equal((await f.wait('c', options)).reason, 'stop');
+  assert.deepEqual(f.issued(id), []);
+  assert.equal(f.ticks(), undefined);
+});
+
+test('what was left due holds back neither a schedule that falls due later nor, within the minute, another waiter', async (t) => {
+  const f = fixture(t);
+  const stuck = f.schedule('b');
+  f.as('human', () => requestStop(f.s, ['b']));
+  mock.timers.tick(MIN);
+  await f.wait('c', { timeout: 1 });
+  const first = f.ticks();
+  await f.wait('c', { timeout: 1 });
+  assert.equal(f.ticks(), first);
+  const other = f.schedule('c');
+  mock.timers.tick(11_000);
+  await f.wait('c', { timeout: 1 });
+  assert.equal(f.issued(other).length, 1);
+  assert.deepEqual(f.issued(stuck), []);
+});

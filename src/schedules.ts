@@ -312,17 +312,23 @@ export function tickSchedules(s: Store, o: { watcher?: boolean } = {}): Row {
   });
 }
 
-/** How long a waiter leaves what stays due after a tick that did nothing: a stopped role's schedule, or a failing one. */
+/** How long waiters leave what stayed due after a tick: a stopped role's schedule, or a failing one. */
 const RETRY = 60_000;
 /**
  * A waiter's look at the schedules (T1805): ticks only when something is due, so that waiting writes nothing.
- * The tick's events are marked as the watcher's, not the role's own work. Returns when to look next.
+ * What fell due since the last tick is issued at once; what that tick left due waits a minute, counted from the
+ * stored tick, so that all waiters together keep to it. A role under STOP ticks nothing, and the tick's events
+ * are marked as the watcher's, not the role's own work.
  */
-export function tickIfDue(s: Store, now: number): number {
-  if (s.role(s.requireActor()).kind === 'human' ||
-    !s.get("SELECT 1 FROM schedules WHERE workspace_id=? AND state='active' AND next_due IS NOT NULL AND next_due<=? LIMIT 1", s.ws, new Date(now).toISOString())) return now;
-  const done = tickSchedules(s, { watcher: true });
-  return done.issued.length || done.coalesced.length ? now : now + RETRY;
+export function tickIfDue(s: Store, now: number): void {
+  const actor = s.requireActor();
+  if (s.role(actor).kind === 'human' ||
+    s.get('SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL', s.ws, actor)) return;
+  const at = new Date(now).toISOString();
+  if (s.get(`SELECT 1 FROM schedules c WHERE c.workspace_id=? AND c.state='active' AND c.next_due IS NOT NULL AND c.next_due<=?
+      AND NOT EXISTS (SELECT 1 FROM schedule_ticks t WHERE t.workspace_id=c.workspace_id AND t.last_tick_at>=c.next_due
+        AND t.last_tick_at>? AND t.last_tick_at<=?) LIMIT 1`, s.ws, at, new Date(now - RETRY).toISOString(), at))
+    tickSchedules(s, { watcher: true });
 }
 
 export function listSchedules(s: Store, o: { all?: boolean; due?: boolean } = {}): Row {
