@@ -112,7 +112,7 @@ function waiterSpans(s: Store, role: string, start: number, end: number): Span[]
  * the watch says it left, a newer one opens or the role's session ends.
  */
 function watchSpans(s: Store, role: string, end: number, sessionEnds: { id: number; at: number }[]): Span[] {
-  const events = s.all(`SELECT id,entity,action,created_at FROM events WHERE workspace_id=? AND entity_id=? AND created_at<?
+  const events = s.all(`SELECT id,entity,action,detail,created_at FROM events WHERE workspace_id=? AND entity_id=? AND created_at<?
     AND ((entity='wake-enrollment') OR (entity='watch-dispatch' AND action IN ('exited','suspended'))) ORDER BY id`, s.ws, role, new Date(end).toISOString());
   const spans: Span[] = [];
   let open: { id: number; from: number } | undefined;
@@ -124,6 +124,8 @@ function watchSpans(s: Store, role: string, end: number, sessionEnds: { id: numb
   };
   for (const e of events) {
     const at = Date.parse(e.created_at);
+    // An older watch can say it left after a newer one has opened: that ends nothing.
+    if (e.entity === 'watch-dispatch' && JSON.parse(e.detail).epoch !== open?.id) continue;
     close(at);
     if (e.entity === 'wake-enrollment' && e.action === 'opened') open = { id: Number(e.id), from: at };
   }

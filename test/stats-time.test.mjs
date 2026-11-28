@@ -141,8 +141,9 @@ test("a watched role waits from its watch opening until it closes, and its launc
   f.at('10:10'); f.event('b', 'wake-enrollment', 'b', 'opened', {});
   f.at('10:20'); f.as('b', () => send(f.s, ['human'], 'Waiter alert', { watcher: true }));
   f.at('10:40'); f.event('b', 'wake-enrollment', 'b', 'closed', {});
-  f.at('10:45'); f.event('b', 'wake-enrollment', 'b', 'opened', {});
-  f.at('10:50'); f.event('b', 'watch-dispatch', 'b', 'exited', {});
+  f.at('10:45'); const epoch = f.event('b', 'wake-enrollment', 'b', 'opened', {});
+  f.at('10:47'); f.event('b', 'watch-dispatch', 'b', 'exited', { epoch: epoch - 1 }); // an older watch's late word
+  f.at('10:50'); f.event('b', 'watch-dispatch', 'b', 'exited', { epoch });
   const b = timeTable(f.s, { day: '2026-11-22', role: 'b', now: new Date('2026-11-22T11:00:00Z') }).roles[0];
   assert.equal(b.working_minutes, 0);
   assert.deepEqual(b.waiting, [{ what: "its launcher's watch", minutes: 35 }]);
