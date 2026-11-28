@@ -162,6 +162,36 @@ test('ready work counts from when it was freed, not from an edit', (t) => {
   assert.ok(f.keys().includes('idle:b'), 'removing a finished prerequisite frees nothing');
 });
 
+test('a finished prerequisite that is then removed still counts from when it finished', (t) => {
+  const f = fixture(t);
+  const first = f.as('a', () => addTask(f.s, { title: 'First', forRole: 'a' })).id;
+  const then = f.as('a', () => addTask(f.s, { title: 'Then', forRole: 'b' })).id;
+  f.as('a', () => addDependency(f.s, then, first));
+  f.running('b');
+  f.later(5);
+  f.as('a', () => { takeTask(f.s, first); doneTask(f.s, first); });
+  f.as('a', () => removeDependency(f.s, then, first));
+  assert.ok(!f.keys().includes('idle:b'), 'freed a moment ago');
+  f.later(3);
+  assert.ok(f.keys().includes('idle:b'));
+});
+
+test('a waiter that returns at once still looks when the mark has passed', async (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_escalate: 'lead', nudge_minutes: 0 });
+  f.doing('b', 'Held');
+  f.running('b');
+  f.later(5);
+  const clock = { now: () => Date.now(), monotonic: () => Date.now(), sleep: async (ms) => { mock.timers.tick(Math.max(ms, 1)); await new Promise(setImmediate); } };
+  const since = Number(f.s.get('SELECT max(id) n FROM events').n);
+  // Armed just before a mark, with mail arriving just after it: the first look at the mail is past the mark.
+  mock.timers.tick(5 * 60_000 - (Date.now() % (5 * 60_000)) - 1000);
+  let sent = false;
+  const sleep = async () => { if (!sent) { sent = true; mock.timers.tick(2000); f.as('a', () => send(f.s, ['c'], 'now', { urgent: true })); } await new Promise(setImmediate); };
+  await f.as('c', () => waitForWork(f.s, { settle: 0, timeout: 60, since, nudge: true, clock: { ...clock, sleep }, stopFile: '/nonexistent' }));
+  assert.equal(f.mail().length, 1);
+});
+
 test('a waiter that asks for nudges looks, and another role’s waiter does not wake for it', async (t) => {
   const f = fixture(t);
   setWorkspaceSettings(f.s, { nudge_escalate: 'lead', nudge_minutes: 0 });
