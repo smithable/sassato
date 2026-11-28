@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask, takeTask, noteTask, blockTask } from '../dist/tasks.js';
+import { send } from '../dist/coordination.js';
 import { idleReason } from '../dist/wake.js';
 import { timeTable, formatTimeTable, causeOf } from '../dist/stats-time.js';
 
@@ -133,4 +134,17 @@ test('causeOf reads a wait\'s words in order: merge lock, CI, gate, merge, revie
   assert.equal(causeOf("waiting for Fable's verdict"), 'review');
   assert.equal(causeOf('H222 waits on Johan', ['johan']), 'a human');
   assert.equal(causeOf('reading the logs'), undefined);
+});
+
+test("a watched role waits from its watch opening until it closes, and its launcher's mail is not its work", (t) => {
+  const f = fixture(t);
+  f.at('10:10'); f.event('b', 'wake-enrollment', 'b', 'opened', {});
+  f.at('10:20'); f.as('b', () => send(f.s, ['human'], 'Waiter alert', { watcher: true }));
+  f.at('10:40'); f.event('b', 'wake-enrollment', 'b', 'closed', {});
+  f.at('10:45'); f.event('b', 'wake-enrollment', 'b', 'opened', {});
+  f.at('10:50'); f.event('b', 'watch-dispatch', 'b', 'exited', {});
+  const b = timeTable(f.s, { day: '2026-11-22', role: 'b', now: new Date('2026-11-22T11:00:00Z') }).roles[0];
+  assert.equal(b.working_minutes, 0);
+  assert.deepEqual(b.waiting, [{ what: "its launcher's watch", minutes: 35 }]);
+  assert.equal(b.not_running_minutes, 11 * 60 - 35);
 });

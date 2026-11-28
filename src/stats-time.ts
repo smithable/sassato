@@ -4,7 +4,7 @@ import { OWN_WRITE } from './mail-wait.js';
 
 /**
  * Where each role's time went on one day (T1253), from events alone, minute by minute, summing to the day:
- * working (a write of its own in the 15 minutes before; per task it held), waiting in a waiter (per what the
+ * working (a write of its own in the 15 minutes before; per task it held), waiting in a waiter or under its launcher's watch (per what the
  * waiter was armed for, and by cause: gate, CI, merge lock, review, a human, another role, nothing named; T1534),
  * or not running. Working wins over a waiter running in the background. With the
  * nudges of that day: sent, answered (an idle reason or a take before the next one), escalated, and the reasons.
@@ -57,6 +57,7 @@ export function timeTable(s: Store, options: TimeOptions): Row {
         'work with no write for 15 minutes (one long tool call, a long edit) counts as waiting or not running',
         "a waiter that never ended (its session died) is counted as waiting until the role's next waiter, its session's end, or now",
         "an ended event is taken as the end of the role's latest waiter, which it is not if an old waiter exits after a new one armed",
+        "a launcher's watch that died without a word is counted as waiting until the role's session ends, or now",
         'idle with ready work is in stats without --day (before a wake)',
       ] };
   });
@@ -103,7 +104,31 @@ function waiterSpans(s: Store, role: string, start: number, end: number): Span[]
     else if (e.action === 'ended') close(at);
   }
   close(end);
-  return spans.filter(x => x.to > start);
+  return [...spans, ...watchSpans(s, role, end, sessionEnds)].filter(x => x.to > start).sort((a, b) => a.from - b.from);
+}
+
+/**
+ * A role whose launcher does its waiting arms no waiter: it waits from the enrollment opening until it is closed,
+ * the watch says it left, a newer one opens or the role's session ends.
+ */
+function watchSpans(s: Store, role: string, end: number, sessionEnds: { id: number; at: number }[]): Span[] {
+  const events = s.all(`SELECT id,entity,action,created_at FROM events WHERE workspace_id=? AND entity_id=? AND created_at<?
+    AND ((entity='wake-enrollment') OR (entity='watch-dispatch' AND action IN ('exited','suspended'))) ORDER BY id`, s.ws, role, new Date(end).toISOString());
+  const spans: Span[] = [];
+  let open: { id: number; from: number } | undefined;
+  const close = (to: number) => {
+    if (!open) return;
+    const stop = Math.min(to, sessionEnds.find(x => x.id > open!.id)?.at ?? Infinity);
+    if (stop > open.from) spans.push({ from: open.from, to: stop, what: "its launcher's watch", cause: 'nothing named' });
+    open = undefined;
+  };
+  for (const e of events) {
+    const at = Date.parse(e.created_at);
+    close(at);
+    if (e.entity === 'wake-enrollment' && e.action === 'opened') open = { id: Number(e.id), from: at };
+  }
+  close(end);
+  return spans;
 }
 
 /**

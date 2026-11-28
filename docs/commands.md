@@ -1036,7 +1036,7 @@ never activity (they do not restart an idle period, count as changes since a che
 work ready for the role, `wake` says so at once on stderr (`Waiting is not idle: T15 is ready for you …`).
 
 The nudge asks a quiet agent why. When a role has written nothing for the workspace's `nudge_minutes`
-(15 by default; apart from `--idle-minutes`), its `wake` returns a `nudge` entry, whether or not work is
+(15 by default; apart from `--idle-minutes`), its `wake` (or, for a watched role, its launcher) returns a `nudge` entry, whether or not work is
 ready, naming the ready tasks or saying nothing is ready. The role answers with
 `sas idle-reason TEXT --as ROLE` (at most 500 characters), or by taking a task. Once answered, it is not
 nudged again until something changes for it: mail to it, or an event that would wake it (a task assigned or
@@ -1083,6 +1083,8 @@ minute by minute, summing to the part of the day gone:
   a read, an acknowledgement or an idle reason is not one), per task it held then, else "no task";
 - waiting: inside a waiter, per what it was armed for (`on fable` for a block on Fable, the `--waiting-for`
   text, or "nothing named"); a waiter that never ended runs to the role's next waiter, its session's end, or now;
+  a watched role arms no waiter and waits from its launcher's watch opening until it is closed, left with an
+  error or interrupted, or its session ends (a launcher that died without a word is counted until then);
 - not running: the rest. This is not proof a session was down.
 
 Working wins over a waiter running in the background. Under each role: its nudges that day, sent, answered

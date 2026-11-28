@@ -2,6 +2,10 @@
 
 ## 0.1.3 — unreleased
 
+- **Changed:** a role whose launcher does its waiting (a watched Codex window) now gets the idle nudge too, through
+  the launcher's wake, and counts for the same escalation. `stats --day` counts its time under an open watch as
+  waiting, not as not running. The launcher's own alert mails no longer count as the role's writes, and a nudge's
+  whole text is printed. A running watcher has the new behaviour only after it is started again.
 - **Added:** `send --re T1` tells the sender the task's status and the start of its last note, on stderr.
 - **Changed:** a bare `#12` in a text that names several repositories is no longer read as the default
   repository's: it is not looked up, `ask-human` says so, and a wake does not call the task merged.

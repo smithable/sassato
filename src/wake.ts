@@ -243,7 +243,8 @@ function formatWake(s: Store, options: WakeOptions, since: number, result: WaitR
     if(group!=='scored')body.push(`${group}:`);
     for (const { entry, from } of inGroup.values()) {
       body.push(`  ${entry.id} · from ${from.join(', ')} · ${entry.kind}${entry.task && entry.task !== entry.id ? ` · ${entry.task}` : ''}`);
-      if(entry.unchanged)body.push(indent(entry.summary));
+      // A nudge's text is the message (how to answer it, what is ready), so it is printed whole.
+      if(entry.unchanged||entry.id==='nudge')body.push(indent(entry.summary));
       else if((options.pending||result.scored) && entry.tasks?.length) {
         for(const task of entry.tasks) body.push(indent(detail(s,{...entry,id:task,task},since,result.cursor,merged)));
       } else body.push(indent(detail(s, entry, since, result.cursor, merged)));

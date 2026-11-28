@@ -220,7 +220,7 @@ function entryFor(s:Store,wake:WaitResult,event?:Row):DigestEntry {
   if(!summary&&wake.task)summary=s.get('SELECT title FROM tasks WHERE workspace_id=? AND id=?',s.ws,Number(wake.task.slice(1)))?.title;
   if(!summary)summary=(wake.tasks??[]).join(', ')||wake.reason;
   const unchanged=unchangedIdleText(wake.idle);
-  return {id,...(source?{event_id:`E${source.id}`}:{}) ,from:String(wake.message?.sender??source?.actor??wake.role),kind,...(task?{task}:{}),...(wake.tasks?{tasks:wake.tasks}:{}),summary:unchanged??digestText(summary),group:digestGroup(kind),...(unchanged?{unchanged:true}:{})};
+  return {id,...(source?{event_id:`E${source.id}`}:{}) ,from:String(wake.message?.sender??source?.actor??wake.role),kind,...(task?{task}:{}),...(wake.tasks?{tasks:wake.tasks}:{}),summary:unchanged??(wake.nudge?wake.nudge.text:digestText(summary)),group:digestGroup(kind),...(unchanged?{unchanged:true}:{})};
 }
 /** Once a wake is collecting, include relevant ordinary mail and completed work too. */
 function extraDuringDigest(s:Store,actor:string,event:Row):DigestEntry|undefined {
@@ -429,11 +429,12 @@ function changeFor(s:Store,actor:string,after:number):Row|undefined {
 /** A role's own write in SQL (T1253): not its bookkeeping, a read, an acknowledgement or a lease renewal. Shared by
  * the nudge and the stats time table, so 'working' there means what the nudge counts. */
 export const OWN_WRITE=`entity NOT IN ('wip','checkpoint','session','notification-progress','wake-enrollment','wake-delivery','watch-dispatch','supervisor-ping','waiter','nudge')
-    AND NOT (entity='message' AND action IN ('read','done')) AND NOT (entity='task' AND action='renewed')`;
+    AND NOT (entity='message' AND action IN ('read','done')) AND NOT (entity='task' AND action='renewed')
+    AND NOT (entity='message' AND action='sent' AND json_extract(detail,'$.watcher') IS 1)`;
 function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeState):{count:number;tasks:string[];escalate?:true;text?:string}|undefined {
-  // A write of the role's own, not a read, an acknowledgement or a lease renewal; with none, its first waiter.
+  // A write of the role's own, not a read, an acknowledgement or a lease renewal; with none, its first waiter or watch.
   const last=s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE}
-    ORDER BY id DESC LIMIT 1`,s.ws,actor)??s.get("SELECT id,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? ORDER BY id LIMIT 1",s.ws,actor);
+    ORDER BY id DESC LIMIT 1`,s.ws,actor)??s.get("SELECT id,created_at FROM events WHERE workspace_id=? AND entity IN ('waiter','wake-enrollment') AND entity_id=? ORDER BY id LIMIT 1",s.ws,actor);
   let base=last?{id:Number(last.id),at:Date.parse(last.created_at)}:state.start;
   // A session that starts or resumes gets the full interval from its start, not from its last write.
   const start=sessionStart(s,actor,minutes);
@@ -473,7 +474,9 @@ function sessionStart(s:Store,actor:string,minutes:number):{id:number;at:number}
     const before=waiters[i+1];
     if(before?before.action==='armed'||Date.parse(waiters[i].created_at)-Date.parse(before.created_at)>minutes*60_000:waiters.length<200)armed=waiters[i];
   }
-  const found=[registered,armed].filter((row):row is Row=>!!row).map(at).sort((x,y)=>y.id-x.id);
+  // A launcher's watch that opens is a start too: a watched role arms no waiter of its own.
+  const watched=s.get("SELECT id,created_at FROM events WHERE workspace_id=? AND entity='wake-enrollment' AND entity_id=? AND action='opened' ORDER BY id DESC LIMIT 1",s.ws,actor);
+  const found=[registered,armed,watched].filter((row):row is Row=>!!row).map(at).sort((x,y)=>y.id-x.id);
   return found[0];
 }
 function nudgeText(s:Store,actor:string,minutes:number,count:number,tasks:string[]):string {
