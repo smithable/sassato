@@ -358,9 +358,10 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
       }
       return priority?digest('immediate',priority):undefined;
     });
-    if(result)return result;
+    // Before the return: a waiter that wakes at each mark would otherwise never look.
     if(clock.now()>=stallsNext) {tellStalls(s,Math.floor(clock.now()));stallsNext=nextLook(clock.now());}
     if(clock.now()>=tickNext)tickNext=tickIfDue(s,Math.floor(clock.now()));
+    if(result)return result;
     if(idle&&!idleReceipt&&clock.monotonic()>=idleState.next) {
       const receipt=s.snapshot(()=>scanIdle(s,actor,clock,idle,idleState,skip));
       if(receipt) {

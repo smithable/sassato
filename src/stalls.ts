@@ -126,9 +126,11 @@ function becameReady(s: Store, id: string): number {
       SELECT created_at AS at FROM tasks WHERE workspace_id=? AND id=?
       UNION ALL SELECT resolved_at FROM blockers WHERE workspace_id=? AND task_id=?
       UNION ALL SELECT p.completed_at FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=? AND d.task_id=?
-      UNION ALL SELECT created_at FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND (action IN ('handed-off','released','reopened')
-        OR (action='dependency-removed' AND NOT EXISTS (SELECT 1 FROM tasks p WHERE p.workspace_id=events.workspace_id
-          AND 'T'||p.id=json_extract(events.detail,'$.depends_on') AND p.completed_at<=events.created_at))
+      -- A removed prerequisite that was already finished freed the task when it finished, not when it was removed.
+      UNION ALL SELECT CASE WHEN action='dependency-removed' THEN coalesce((SELECT p.completed_at FROM tasks p
+          WHERE p.workspace_id=events.workspace_id AND 'T'||p.id=json_extract(events.detail,'$.depends_on')
+          AND p.completed_at<=events.created_at), created_at) ELSE created_at END
+        FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND (action IN ('handed-off','released','reopened','dependency-removed')
         OR (action='updated' AND CASE WHEN json_valid(detail) THEN
           json_extract(detail,'$.before.for_role') IS NOT json_extract(detail,'$.after.for_role') OR
           json_extract(detail,'$.before.human_only') IS NOT json_extract(detail,'$.after.human_only') OR

@@ -1064,7 +1064,7 @@ minutes for work that stands still, and mails that role one ordinary mail naming
 
 Each is named at most once in 24 hours. The first two count only the time the role waited or watched, so a
 role that is not running stands still for nobody; no count includes the quiet hours, and nothing is mailed
-inside them. There is no daemon: with no waiter running, nothing looks. The role's own waiter does not look, so
+inside them. The mail is sent in the name of whichever role’s waiter looked. There is no daemon: with no waiter running, nothing looks. The role's own waiter does not look, so
 a workspace whose only waiter is that role's gets no mail. The mail is not the sending role's write: its nudge
 and idle timers run on.
 

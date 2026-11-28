@@ -11,6 +11,7 @@ import { getCheckpoint } from '../dist/checkpoints.js';
 import { saveCheckpoint } from '../dist/recovery-write.js';
 import { waitForWork } from '../dist/mail-wait.js';
 import { addSchedule, showSchedule } from '../dist/schedules.js';
+import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 
 // T1805: waiters issue what is due. Virtual time, as in stalls.test.mjs.
 const MIN = 60_000;
@@ -40,8 +41,11 @@ function fixture(t) {
 for (const [mode, options] of [['a set settle time', {}], ['the scored wake', { settle: undefined }]]) {
   test(`a waiter issues a due schedule and its own role is woken for it, with ${mode}`, async (t) => {
     const f = fixture(t);
+    // The scored loop runs only in a scored workspace, with no settle time given.
+    if ('settle' in options) f.as('human', () => setWorkspaceSettings(f.s, { wake_mode: 'scored', speed: 'fast' }));
     const id = f.schedule('b');
     const woke = await f.wait('b', options);
+    assert.equal(woke.mode, 'settle' in options ? 'scored' : undefined);
     const [task] = f.issued(id);
     assert.ok(task);
     assert.equal(woke.task, task);
