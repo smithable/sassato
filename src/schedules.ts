@@ -273,6 +273,8 @@ function heldAhead(s: Store, at: string): Row[] {
 export function tickSchedules(s: Store, o: { watcher?: boolean } = {}): Row {
   return s.tx(() => {
     const actor = s.requireActor(), at = now(), t = Date.parse(at);
+    // A STOP given since the waiter looked: asked inside the write, so that none gets in between.
+    if (o.watcher && s.get('SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL', s.ws, actor)) return { at, issued: [], coalesced: [], deferred: [] };
     const before = s.get('SELECT last_tick_at FROM schedule_ticks WHERE workspace_id=?', s.ws)?.last_tick_at as string | undefined;
     const issued: Row[] = [], coalesced: Row[] = [], deferred: Row[] = [];
     for (const row of s.all("SELECT * FROM schedules WHERE workspace_id=? AND state='active' AND next_due IS NOT NULL AND next_due<=? ORDER BY next_due,id", s.ws, at)) {
@@ -322,8 +324,7 @@ const RETRY = 60_000;
  */
 export function tickIfDue(s: Store, now: number): void {
   const actor = s.requireActor();
-  if (s.role(actor).kind === 'human' ||
-    s.get('SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL', s.ws, actor)) return;
+  if (s.role(actor).kind === 'human') return;
   const at = new Date(now).toISOString();
   if (s.get(`SELECT 1 FROM schedules c WHERE c.workspace_id=? AND c.state='active' AND c.next_due IS NOT NULL AND c.next_due<=?
       AND NOT EXISTS (SELECT 1 FROM schedule_ticks t WHERE t.workspace_id=c.workspace_id AND t.last_tick_at>=c.next_due
