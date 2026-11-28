@@ -83,7 +83,7 @@ test('nothing is written while nothing is due, and wait without nudges issues no
 test('what stays due for a stopped role is tried once a minute, not at every look', async (t) => {
   const f = fixture(t);
   const id = f.schedule('b');
-  f.as('human', () => requestStop(f.s, { roles: ['b'], reason: 'test' }));
+  f.as('human', () => requestStop(f.s, ['b']));
   mock.timers.tick(MIN);
   const seen = new Set();
   const real = f.s.run.bind(f.s);
