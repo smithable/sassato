@@ -15,6 +15,7 @@ import { findStalls, tellStalls } from '../dist/stalls.js';
 import { context, renderContext } from '../dist/coordination.js';
 import { setPace, setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { idleReason } from '../dist/wake.js';
+import { requestStop } from '../dist/control.js';
 
 // T1800 part 2: virtual time, as in nudge.test.mjs.
 const HOUR = 3_600_000;
@@ -101,6 +102,19 @@ test('one mail names all that stands still, each item once in 24 hours, and is n
   f.later(2);
   f.as('c', () => tellStalls(f.s, Date.now()));
   assert.equal(f.mail().length, 2);
+});
+
+test('a waiter told to stop mails nothing; another still does', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_escalate: 'lead' });
+  f.doing('b', 'Held');
+  f.running('b');
+  f.later(5);
+  f.as('human', () => requestStop(f.s, ['c']));
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail().length, 0);
+  f.as('a', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail().length, 1);
 });
 
 test('quiet hours may cross midnight', (t) => {
