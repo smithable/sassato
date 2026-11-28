@@ -197,7 +197,7 @@ export function endSession(s: Store, external?: string): Row {
   });
 }
 
-export function send(s: Store, recipients: string[] | 'all', body: string, options: { task?: string; urgent?: boolean; needsReply?: boolean; now?: boolean; urgency?: string | number; reason?: string } = {}): Row {
+export function send(s: Store, recipients: string[] | 'all', body: string, options: { task?: string; urgent?: boolean; needsReply?: boolean; now?: boolean; urgency?: string | number; /** Sent by a role's launcher in its name: not a write of the role's own. */ watcher?: boolean; reason?: string } = {}): Row {
   const actor = s.requireActor(), content = text(body,'message');
   const urgency=options.urgency===undefined?(options.urgent?5:options.needsReply?3:1):integer(options.urgency,'urgency',0,10);
   check(!options.urgent||urgency===5,'--urgent conflicts with --urgency other than 5');
@@ -217,7 +217,7 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
     const n = s.run('INSERT INTO messages(workspace_id,sender,body,task_id,created_at,urgent,reply,urgency,urgency_reason,immediate) VALUES(?,?,?,?,?,?,?,?,?,?)',s.ws,actor,content,task,at,options.urgent||options.now?1:0,options.needsReply?1:0,urgency,reason,options.now?1:0).lastInsertRowid;
     for (const recipient of targets) s.run('INSERT INTO receipts(workspace_id,message_id,recipient) VALUES(?,?,?)',s.ws,n,recipient);
     s.index('message',`M${n}`,`${actor} → ${targets.join(', ')}`,content,{role:actor,updated_at:at});
-    s.event('message',`M${n}`,'sent',{ recipients: targets, task: options.task ?? null, urgent:!!(options.urgent||options.now), reply:!!options.needsReply, now:!!options.now, urgency, reason });
+    s.event('message',`M${n}`,'sent',{ recipients: targets, task: options.task ?? null, urgent:!!(options.urgent||options.now), reply:!!options.needsReply, now:!!options.now, urgency, reason, ...(options.watcher?{watcher:true}:{}) });
     return { id:`M${n}`,sender:actor,recipients:targets,urgent:!!(options.urgent||options.now),reply:!!options.needsReply,now:!!options.now,urgency,urgency_reason:reason,body:content,task_id:options.task ?? null,created_at:at };
   });
 }

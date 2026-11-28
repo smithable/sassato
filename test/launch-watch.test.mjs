@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test,{mock} from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn,spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -16,7 +16,7 @@ import { saveNotificationProgress,getNotificationProgress } from '../dist/notifi
 import { launchWatch,reconcileWatch } from '../dist/launch-watch.js';
 import { windowArgs } from '../dist/launch-watched.js';
 import { launchLockPath } from '../dist/launch-admission.js';
-import { acceptCodexVersion,workspaceSettings,checkCodexVersion } from '../dist/workspace-settings.js';
+import { acceptCodexVersion,workspaceSettings,setWorkspaceSettings,checkCodexVersion } from '../dist/workspace-settings.js';
 
 const thread='f837a924-bc2e-472b-9bca-07b93cc531ae';
 async function until(fn) {
@@ -353,4 +353,39 @@ test('the watcher accepts the exact window watched start opens (windowArgs), and
   await assert.rejects(launchWatch(other.operator,'b',other.remote,thread),/Expected a Codex TUI attached/);
   const split=await fixture(t,'success',false,'0.167.0',remote=>['-c','','check_for_update_on_startup=false','--remote',remote,'resume',thread]);
   await assert.rejects(launchWatch(split.operator,'b',split.remote,thread),/Expected a Codex TUI attached/,'an empty argument splits the pair');
+});
+test('a quiet watched role gets the idle nudge through the launcher, twice, then the escalation mail', async t => {
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-22T10:00:00Z') });
+  t.after(() => mock.timers.reset());
+  const f = await fixture(t);
+  setWorkspaceSettings(f.operator, { nudge_escalate: 'human' });
+  const { addTask, takeTask } = await import('../dist/tasks.js');
+  const task = takeTask(f.worker, addTask(f.operator, { title: 'Held work', forRole: 'b' }).id);
+  saveNotificationProgress(f.worker, { cursor: f.worker.get('SELECT max(id) AS id FROM events').id, expected_version: getNotificationProgress(f.worker).version });
+  // Quiet for hours before the watch starts: the start gives the full interval.
+  mock.timers.tick(10 * 3600_000);
+  const real = performance.now.bind(performance); let shift = 0; performance.now = () => real() + shift;
+  const run = launchWatch(f.operator, 'b', f.remote, thread); run.catch(() => {});
+  const count = action => f.worker.get("SELECT count(*) AS n FROM events WHERE entity='nudge' AND action=?", action).n;
+  try {
+    await until(() => !!f.worker.get("SELECT id FROM events WHERE entity='wake-enrollment'"));
+    await delay(300);
+    assert.equal(f.calls().length, 0, 'no nudge at once');
+    for (const n of [1, 2]) {
+      mock.timers.tick(16 * 60_000);
+      // The nudge collects in the digest's quiet window before it is queued.
+      await until(() => count('sent') === n);
+      await delay(300);
+      shift += 121_000;
+      await until(() => f.calls().length === n);
+      const read = f.cli('wake', '--pending');
+      assert.equal(read.status, 0, read.stderr);
+      assert.match(read.stdout, new RegExp(`nudge ${n} of 2`));
+      assert.match(read.stdout, new RegExp(`Ready for you: ${task.id}\\.`), 'the whole text, not a cut summary');
+      await delay(700);
+    }
+    mock.timers.tick(16 * 60_000);
+    await until(() => count('escalated') === 1);
+    assert.equal(f.calls().length, 2, 'the escalation wakes nobody');
+  } finally { performance.now = real; requestStop(f.operator, ['b']); await run; }
 });

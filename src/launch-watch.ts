@@ -161,7 +161,7 @@ function record(s:Store,role:string,action:string,detail:Record<string,unknown>)
   catch(error) {console.error(`Could not record the watcher's ${action}: ${error instanceof Error?error.message:error}`);}
 }
 function warnHuman(s:Store,human:string,text:string) {
-  try {send(s,[workspaceSettings(s).default_human??human],text,{urgent:true});}
+  try {send(s,[workspaceSettings(s).default_human??human],text,{urgent:true,watcher:true});}
   catch(error) {console.error(`Could not send the urgent mail: ${error instanceof Error?error.message:error}`);}
 }
 
@@ -189,7 +189,7 @@ async function observe(s:Store,human:string,remote:string,thread:string,clock:()
   const controller=new AbortController(),cancel=()=>controller.abort();
   process.on('SIGTERM',cancel);process.on('SIGINT',cancel);
   const messages=new Map<string,{at:number;reported:boolean}>(),deliveredMail=new Set<string>();
-  const alert=(message:string)=>send(s,[human],`Waiter for ${role}, enrollment E${epoch}: ${message}`);
+  const alert=(message:string)=>send(s,[human],`Waiter for ${role}, enrollment E${epoch}: ${message}`,{watcher:true});
   const exited=(error:unknown)=>{
     const reason=reasonOf(error);
     record(s,role,'exited',{epoch,reason});
@@ -261,7 +261,7 @@ async function observe(s:Store,human:string,remote:string,thread:string,clock:()
       if(pendingStop(s))return await stop();
       inspect();
       const progress=getNotificationProgress(s)!;
-      const result=await waitForWork(s,{since:progress.cursor,defaultIdleMinutes:50},{inspect,deliveredMail});
+      const result=await waitForWork(s,{since:progress.cursor,defaultIdleMinutes:50,nudge:true},{inspect,deliveredMail});
       if(result.reason==='stop' || pendingStop(s))return await stop();
       inspect();
       const pending=stagePendingWake(s,epoch,progress,result);
