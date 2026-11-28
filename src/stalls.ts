@@ -18,9 +18,15 @@ export interface Stall { key: string; text: string }
 export function quietAt(quiet: QuietHours | null): (at: number) => boolean {
   if (!quiet) return () => false;
   const clock = new Intl.DateTimeFormat('en-GB', { timeZone: quiet.zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const minutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+  const from = minutes(quiet.from), to = minutes(quiet.to), offsets = new Map<number, number>();
+  // Formatting a time is slow and a count walks a week of minutes, so the zone's offset is read once an hour.
   return (at) => {
-    const time = clock.format(at);
-    return quiet.from < quiet.to ? time >= quiet.from && time < quiet.to : time >= quiet.from || time < quiet.to;
+    const hour = Math.floor(at / HOUR);
+    let offset = offsets.get(hour);
+    if (offset === undefined) offsets.set(hour, offset = minutes(clock.format(hour * HOUR)) - (hour % 24) * 60);
+    const minute = (((Math.floor(at / MINUTE) + offset) % 1440) + 1440) % 1440;
+    return from < to ? minute >= from && minute < to : minute >= from || minute < to;
   };
 }
 
@@ -61,10 +67,11 @@ export function findStalls(s: Store, now: number, settings: WorkspaceSettings = 
       ORDER BY t.id`, s.ws)) {
     const owner = String(task.owner), id = `T${task.id}`;
     if (!agents.includes(owner)) continue;
-    const last = s.get(`SELECT created_at FROM events WHERE workspace_id=? AND (
-        (entity='task' AND entity_id=? AND action!='renewed' AND (actor=? OR action IN ('handed-off','blocker-resolved','review-rejected','reopened')))
-        OR (actor=? AND entity='message' AND action='sent' AND json_extract(detail,'$.task')=?)) ORDER BY id DESC LIMIT 1`, s.ws, id, owner, owner, id);
-    if (last && stood(owner, Date.parse(last.created_at), stallHours)) found.push({ key: id, text: `${id} (${owner}): doing, no write on it for ${stallHours} h` });
+    // Its own writes on the task, what put the task back in its hands, and its mail about it.
+    const written = s.get(`SELECT max(at) AS at FROM (
+        SELECT created_at AS at FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action!='renewed' AND (actor=? OR action IN ('handed-off','blocker-resolved','review-rejected','reopened'))
+        UNION ALL SELECT created_at FROM messages WHERE workspace_id=? AND task_id=? AND sender=?)`, s.ws, id, owner, s.ws, task.id, owner)!.at;
+    if (written && stood(owner, Date.parse(String(written)), stallHours)) found.push({ key: id, text: `${id} (${owner}): doing, no write on it for ${stallHours} h` });
   }
 
   for (const role of agents) {

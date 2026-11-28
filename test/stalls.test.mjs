@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { inbox } from '../dist/coordination.js';
+import { inbox, send } from '../dist/coordination.js';
+import { getCheckpoint } from '../dist/checkpoints.js';
+import { saveCheckpoint } from '../dist/recovery-write.js';
 import { waitForWork } from '../dist/mail-wait.js';
 import { addTask, takeTask, noteTask, submitTask } from '../dist/tasks.js';
 import { findStalls, tellStalls } from '../dist/stalls.js';
@@ -53,6 +55,10 @@ test('a doing task with no write for the stall time is found, counting only the 
   assert.deepEqual(f.keys(), [task]);
   f.as('b', () => noteTask(f.s, task, 'still on it'));
   assert.deepEqual(f.keys(), [], 'a write ends it');
+  f.later(5);
+  assert.deepEqual(f.keys(), [task]);
+  f.as('b', () => send(f.s, ['a'], 'one question about it', { task }));
+  assert.deepEqual(f.keys(), [], 'so does a mail about the task');
 });
 
 test('quiet hours are not counted, and nothing is mailed inside them', (t) => {
@@ -82,8 +88,10 @@ test('one mail names all that stands still, each item once in 24 hours, and is n
   f.as('lead', () => tellStalls(f.s, Date.now()));
   assert.equal(f.mail().length, 0, 'the recipient’s own waiter does not look');
   const writes = () => f.s.all("SELECT 1 FROM events WHERE workspace_id=? AND actor='c' AND entity='message' AND json_extract(detail,'$.watcher') IS NOT 1", f.s.ws).length;
+  f.as('c', () => saveCheckpoint(f.s, { current: 'x', next: 'y', notes: 'z', expect: 0 }));
   f.as('c', () => tellStalls(f.s, Date.now()));
   f.as('a', () => tellStalls(f.s, Date.now()));
+  assert.ok(!f.as('c', () => getCheckpoint(f.s)).own_changes_since, 'the mail does not age the sender’s checkpoint');
   assert.equal(f.mail().length, 1);
   assert.match(f.mail()[0].body, new RegExp(`^Standing still \\(2\\):\\n- ${held} \\(b\\): doing, no write on it for 4 h\\n- ${review} \\(a\\): in review for 24 h$`));
   assert.equal(writes(), 0);
@@ -93,6 +101,17 @@ test('one mail names all that stands still, each item once in 24 hours, and is n
   f.later(2);
   f.as('c', () => tellStalls(f.s, Date.now()));
   assert.equal(f.mail().length, 2);
+});
+
+test('quiet hours may cross midnight', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { quiet_hours: { from: '12:00', to: '11:00', zone: 'UTC' } });
+  const task = f.doing('b', 'Held');
+  f.running('b');
+  f.later(48);
+  assert.deepEqual(f.keys(), [], 'two open hours so far: one a day');
+  f.later(48);
+  assert.deepEqual(f.keys(), [task]);
 });
 
 test('nothing is mailed without an escalation role', (t) => {
@@ -143,10 +162,12 @@ test('the pace sets the nudge and the stall time; a human or a named role sets i
   assert.match(renderContext(f.as('b', () => context(f.s, { brief: true }))), /pace: high · nudge=after 5 min, 3 · stall_after=2 h/);
 
   const task = f.doing('b', 'Held');
+  const spare = f.as('a', () => addTask(f.s, { title: 'Spare', spare: true })).id;
   const start = Date.now();
   for (const count of [1, 2, 3]) {
     const woke = await f.wait('b', 1000);
     assert.match(woke.nudge.text, new RegExp(`nudge ${count} of 3`));
+    assert.match(woke.nudge.text, new RegExp(`Spare: ${spare}\\.`));
   }
   assert.ok(Date.now() - start < 20 * 60_000, 'every five minutes');
   await f.wait('b', 600);
