@@ -10,6 +10,9 @@ import { PACES, roleNudged, workspaceSettings, type QuietHours, type WorkspaceSe
  * or inside the quiet hours, and each item at most once in 24 hours.
  */
 export const STALL_EVERY = 5 * 60_000;
+/** The next time to look: shared marks on the clock, so that a waiter re-armed often neither looks each time nor
+ * puts the look off for ever. */
+export const nextLook = (now: number): number => (Math.floor(now / STALL_EVERY) + 1) * STALL_EVERY;
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 const IDLE_HOURS = 2, REVIEW_HOURS = 24, SAME_REASONS = 3;
 /** How far back countable time is looked for: long, so that mostly quiet hours or a seldom running role still add up. */
@@ -123,7 +126,9 @@ function becameReady(s: Store, id: string): number {
       SELECT created_at AS at FROM tasks WHERE workspace_id=? AND id=?
       UNION ALL SELECT resolved_at FROM blockers WHERE workspace_id=? AND task_id=?
       UNION ALL SELECT p.completed_at FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=? AND d.task_id=?
-      UNION ALL SELECT created_at FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND (action IN ('handed-off','released','reopened','dependency-removed')
+      UNION ALL SELECT created_at FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND (action IN ('handed-off','released','reopened')
+        OR (action='dependency-removed' AND NOT EXISTS (SELECT 1 FROM tasks p WHERE p.workspace_id=events.workspace_id
+          AND 'T'||p.id=json_extract(events.detail,'$.depends_on') AND p.completed_at<=events.created_at))
         OR (action='updated' AND CASE WHEN json_valid(detail) THEN
           json_extract(detail,'$.before.for_role') IS NOT json_extract(detail,'$.after.for_role') OR
           json_extract(detail,'$.before.human_only') IS NOT json_extract(detail,'$.after.human_only') OR

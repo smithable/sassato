@@ -10,7 +10,7 @@ import { inbox, send } from '../dist/coordination.js';
 import { getCheckpoint } from '../dist/checkpoints.js';
 import { saveCheckpoint } from '../dist/recovery-write.js';
 import { waitForWork } from '../dist/mail-wait.js';
-import { addTask, takeTask, noteTask, submitTask, doneTask, updateTask, addDependency } from '../dist/tasks.js';
+import { addTask, takeTask, noteTask, submitTask, doneTask, updateTask, addDependency, removeDependency } from '../dist/tasks.js';
 import { findStalls, tellStalls } from '../dist/stalls.js';
 import { context, renderContext } from '../dist/coordination.js';
 import { setPace, setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
@@ -158,6 +158,8 @@ test('ready work counts from when it was freed, not from an edit', (t) => {
   f.later(3);
   f.as('a', () => updateTask(f.s, then, { title: 'Then, retitled', version: f.s.task(then).version }));
   assert.ok(f.keys().includes('idle:b'));
+  f.as('a', () => removeDependency(f.s, then, first));
+  assert.ok(f.keys().includes('idle:b'), 'removing a finished prerequisite frees nothing');
 });
 
 test('a waiter that asks for nudges looks, and another role’s waiter does not wake for it', async (t) => {

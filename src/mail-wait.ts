@@ -6,7 +6,7 @@ import { Store, type Row, type Param } from './storage.js';
 import { AppError, check, integer } from './errors.js';
 import { send } from './coordination.js';
 import { nudgePace, roleWakePolicy, workspaceSettings, type WorkspaceSettings } from './workspace-settings.js';
-import { STALL_EVERY, tellStalls } from './stalls.js';
+import { nextLook, tellStalls } from './stalls.js';
 import { getNotificationProgress, IDLE_TASK_LIMIT, lastIdleDelivery, scoredDeliveryState, type IdleDelivery, type ScoredDelivery } from './notification-progress.js';
 import { effectiveWakePolicy, scoredWake, WORKFLOW_WAKE_POINTS, type ScoredItem, type WakeScore } from './wake-policy.js';
 
@@ -304,8 +304,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   const idleState={next:clock.monotonic()+idle,from:latest};
   const settings=workspaceSettings(s);
   let nudgeMinutes=options.nudge&&s.role(actor).kind!=='human'&&!(settings.nudge_off??[]).includes(actor)?nudgePace(settings).minutes:0;
-  // The first look comes after a full interval, so that a waiter that is re-armed often does not scan each time.
-  let stallsNext=options.nudge?clock.now()+STALL_EVERY:Infinity;
+  let stallsNext=options.nudge?nextLook(clock.now()):Infinity;
   const nudgeState:NudgeState={next:nudgeMinutes?clock.now():Infinity,start:{id:latest,at:clock.now()},checked:0,answer:0};
   let nudged=false;
   for(;;) {
@@ -352,7 +351,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
       return priority?digest('immediate',priority):undefined;
     });
     if(result)return result;
-    if(clock.now()>=stallsNext) {tellStalls(s,Math.floor(clock.now()));stallsNext=clock.now()+STALL_EVERY;}
+    if(clock.now()>=stallsNext) {tellStalls(s,Math.floor(clock.now()));stallsNext=nextLook(clock.now());}
     if(idle&&!idleReceipt&&clock.monotonic()>=idleState.next) {
       const receipt=s.snapshot(()=>scanIdle(s,actor,clock,idle,idleState,skip));
       if(receipt) {
@@ -635,7 +634,7 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
   const idleOverride=options.idleMinutes===undefined?undefined:integer(options.idleMinutes,'idle minutes',0,10_080);
   const idleState={next:clock.monotonic(),from:initialLatest};
   let previousInterval=0;
-  let stallsNext=options.nudge?clock.now()+STALL_EVERY:Infinity;
+  let stallsNext=options.nudge?nextLook(clock.now()):Infinity;
   const stopResult=(settings:WorkspaceSettings):WaitResult|undefined=>{
     const file=options.stopFile??settings.stop_file;
     if(file&&existsSync(resolve(file)))return {reason:'stop',role:actor,cursor,stop:{file:resolve(file)}};
@@ -646,7 +645,7 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
     const stop=s.snapshot(()=>stopResult(workspaceSettings(s)));
     if(stop)return stop;
     observer?.inspect();
-    if(clock.now()>=stallsNext) {tellStalls(s,Math.floor(clock.now()));stallsNext=clock.now()+STALL_EVERY;}
+    if(clock.now()>=stallsNext) {tellStalls(s,Math.floor(clock.now()));stallsNext=nextLook(clock.now());}
     const scan=s.snapshot(()=>{
       const settings=workspaceSettings(s);
       const stop=stopResult(settings);
