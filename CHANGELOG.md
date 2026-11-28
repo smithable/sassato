@@ -2,6 +2,9 @@
 
 ## 0.1.3 — unreleased
 
+- **Changed:** a due schedule issues its task without anyone running `schedule tick`: an agent's running
+  `wake` or watch does it. The waiter's role is the task's creator. A running waiter or watch has it only after
+  it is started again.
 - **Added:** work that stands still is mailed to the `nudge_escalate` role, one mail per look: a doing task with
   no write, a role idle with ready work, the same idle reason three times running, a day-old review. **It starts
   with no setting wherever that role is set**, and the first mail can be long. New settings: `workspace pace

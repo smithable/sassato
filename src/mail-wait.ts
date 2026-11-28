@@ -2,11 +2,12 @@ import { DIGEST_LIMIT, DigestWindow, digestText, digestGroup, messageSent, MESSA
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { Store, type Row, type Param } from './storage.js';
+import { Store, WATCHERS, type Row, type Param } from './storage.js';
 import { AppError, check, integer } from './errors.js';
 import { send } from './coordination.js';
 import { nudgePace, roleWakePolicy, workspaceSettings, type WorkspaceSettings } from './workspace-settings.js';
 import { nextLook, tellStalls } from './stalls.js';
+import { tickIfDue } from './schedules.js';
 import { getNotificationProgress, IDLE_TASK_LIMIT, lastIdleDelivery, scoredDeliveryState, type IdleDelivery, type ScoredDelivery } from './notification-progress.js';
 import { effectiveWakePolicy, scoredWake, WORKFLOW_WAKE_POINTS, type ScoredItem, type WakeScore } from './wake-policy.js';
 
@@ -70,6 +71,11 @@ function asked(s:Store,id:number,task:Row):string[] {
   // A creator that is a person runs no waiter, so its tasks stay open to every eligible role.
   return task.creator&&task.creator!==task.owner&&s.role(String(task.creator)).kind!=="human"?[String(task.creator)]:[];
 }
+/** A task the role's own waiter issued from a schedule (T1805): news to it, unlike its own writes. */
+function ownTick(event:Row):boolean {
+  if(event.entity!=='task'||event.action!=='created')return false;
+  try{return JSON.parse(event.detail).watcher===true;}catch{return false;}
+}
 function workflow(s:Store,actor:string,event:Row):WaitResult|undefined {
   if(event.entity==='supervisor-ping' && event.entity_id===actor && event.action==='requested') {
     let detail:Row;try{detail=JSON.parse(event.detail);}catch{return undefined;}
@@ -80,7 +86,7 @@ function workflow(s:Store,actor:string,event:Row):WaitResult|undefined {
   }
   // A role already observed its own successful action. Consume its event cursor
   // without waking, while leaving other recipients' independent cursors intact.
-  if(event.actor===actor)return undefined;
+  if(event.actor===actor&&!ownTick(event))return undefined;
   const base={role:actor,cursor:event.id};
   let detail:Row;try{detail=JSON.parse(event.detail);}catch{return undefined;}
   if(event.entity==='question'&&event.action==='answered') {
@@ -305,6 +311,8 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   const settings=workspaceSettings(s);
   let nudgeMinutes=options.nudge&&s.role(actor).kind!=='human'&&!(settings.nudge_off??[]).includes(actor)?nudgePace(settings).minutes:0;
   let stallsNext=options.nudge?nextLook(clock.now()):Infinity;
+  // The waiters that look for stalls issue the due schedules too (T1805), from their first look on.
+  let tickNext=options.nudge?0:Infinity;
   const nudgeState:NudgeState={next:nudgeMinutes?clock.now():Infinity,start:{id:latest,at:clock.now()},checked:0,answer:0};
   let nudged=false;
   for(;;) {
@@ -352,6 +360,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
     });
     if(result)return result;
     if(clock.now()>=stallsNext) {tellStalls(s,Math.floor(clock.now()));stallsNext=nextLook(clock.now());}
+    if(clock.now()>=tickNext)tickNext=tickIfDue(s,Math.floor(clock.now()));
     if(idle&&!idleReceipt&&clock.monotonic()>=idleState.next) {
       const receipt=s.snapshot(()=>scanIdle(s,actor,clock,idle,idleState,skip));
       if(receipt) {
@@ -413,7 +422,7 @@ const DAY=24*60*60_000;
 // A role's own writes; its bookkeeping (checkpoints, progress, its waiter and the nudges it gets) is not work.
 const idleActivity=(s:Store,actor:string,since:number)=>s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND id>? AND actor=?
   AND entity NOT IN ('wip','checkpoint','session','notification-progress','wake-enrollment','wake-delivery','watch-dispatch','supervisor-ping','waiter','nudge','stall')
-  AND NOT (entity='message' AND action='sent' AND json_extract(detail,'$.watcher') IS 1)
+  AND NOT ${WATCHERS}
   ORDER BY id DESC LIMIT 1`,s.ws,since,actor);
 
 // The nudge (T1253). A role that has written nothing for nudge_minutes is asked why, whether or not work is
@@ -425,8 +434,9 @@ interface NudgeState {next:number;start:{id:number;at:number};checked:number;ans
 const NUDGE_RECHECK=60_000;
 function changeFor(s:Store,actor:string,after:number):Row|undefined {
   for(;;) {
-    const events=s.all("SELECT id,entity,entity_id,actor,action,detail,created_at FROM events WHERE workspace_id=? AND id>? AND actor!=? AND entity IN ('message','task','question') ORDER BY id LIMIT 500",s.ws,after,actor);
+    const events=s.all("SELECT id,entity,entity_id,actor,action,detail,created_at FROM events WHERE workspace_id=? AND id>? AND entity IN ('message','task','question') ORDER BY id LIMIT 500",s.ws,after);
     for(const event of events) {
+      if(event.actor===actor&&!ownTick(event))continue;
       if(event.entity==='message'&&event.action==='sent'&&/^M\d+$/.test(event.entity_id)&&
         s.get('SELECT 1 FROM receipts WHERE workspace_id=? AND message_id=? AND recipient=?',s.ws,Number(event.entity_id.slice(1)),actor))return event;
       if(workflow(s,actor,event))return event;
@@ -439,7 +449,7 @@ function changeFor(s:Store,actor:string,after:number):Row|undefined {
  * the nudge and the stats time table, so 'working' there means what the nudge counts. */
 export const OWN_WRITE=`entity NOT IN ('wip','checkpoint','session','notification-progress','wake-enrollment','wake-delivery','watch-dispatch','supervisor-ping','waiter','nudge','stall')
     AND NOT (entity='message' AND action IN ('read','done')) AND NOT (entity='task' AND action='renewed')
-    AND NOT (entity='message' AND action='sent' AND json_extract(detail,'$.watcher') IS 1)`;
+    AND NOT ${WATCHERS}`;
 function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeState):{count:number;tasks:string[];escalate?:true;text?:string}|undefined {
   // A write of the role's own, not a read, an acknowledgement or a lease renewal; with none, its first waiter or watch.
   const last=s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE}
@@ -507,7 +517,7 @@ function idleChange(s:Store,actor:string,observed:number,held:string[]):boolean 
   return Boolean(s.get(`SELECT 1 FROM events WHERE workspace_id=? AND id>? AND entity='task' AND entity_id IN (${marks}) AND actor!=? LIMIT 1`,s.ws,observed,...held,actor)||
     s.get(`SELECT 1 FROM events WHERE workspace_id=? AND id>? AND actor=?
       AND entity NOT IN ('wip','checkpoint','session','notification-progress','wake-enrollment','wake-delivery','watch-dispatch','supervisor-ping','waiter','nudge','stall')
-      AND NOT (entity='message' AND action='sent' AND json_extract(detail,'$.watcher') IS 1)
+      AND NOT ${WATCHERS}
       AND NOT (entity='task' AND entity_id IN (${marks})) LIMIT 1`,s.ws,observed,actor,...held));
 }
 
@@ -574,7 +584,7 @@ function scoredEntries(s:Store,actor:string,cursor:number,settings:WorkspaceSett
          'dropped','import-repaired','blocked','blocker-resolved','submitted','review-approved','review-rejected')))
     ORDER BY id`,s.ws,cursor,actor);
   for(const event of events) {
-    if(event.actor===actor&&event.entity!=='supervisor-ping')continue;
+    if(event.actor===actor&&event.entity!=='supervisor-ping'&&!ownTick(event))continue;
     const at=Date.parse(event.created_at);
     if(event.entity==='message'){
       if(seen.has(event.id)||deliveredMail?.has(event.entity_id))continue;
@@ -635,6 +645,8 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
   const idleState={next:clock.monotonic(),from:initialLatest};
   let previousInterval=0;
   let stallsNext=options.nudge?nextLook(clock.now()):Infinity;
+  // The waiters that look for stalls issue the due schedules too (T1805), from their first look on.
+  let tickNext=options.nudge?0:Infinity;
   const stopResult=(settings:WorkspaceSettings):WaitResult|undefined=>{
     const file=options.stopFile??settings.stop_file;
     if(file&&existsSync(resolve(file)))return {reason:'stop',role:actor,cursor,stop:{file:resolve(file)}};
@@ -646,6 +658,7 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
     if(stop)return stop;
     observer?.inspect();
     if(clock.now()>=stallsNext) {tellStalls(s,Math.floor(clock.now()));stallsNext=nextLook(clock.now());}
+    if(clock.now()>=tickNext)tickNext=tickIfDue(s,Math.floor(clock.now()));
     const scan=s.snapshot(()=>{
       const settings=workspaceSettings(s);
       const stop=stopResult(settings);

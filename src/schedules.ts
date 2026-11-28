@@ -138,12 +138,12 @@ function slotsUntil(rule: Rule, first: number, until: number): { last: number; s
   return { last, slots, next };
 }
 
-function record(s: Store, row: Row, first: number, last: number, slots: number, status: string, task: number | null, at: string): Row {
+function record(s: Store, row: Row, first: number, last: number, slots: number, status: string, task: number | null, at: string, watcher?: boolean): Row {
   const rule = ruleOf(row), label = slots > 1 ? `${civil(rule, iso(first))} to ${civil(rule, iso(last))} (${slots} times)` : civil(rule, iso(first));
   s.run('INSERT INTO occurrences(workspace_id,schedule_id,due_at,last_due_at,slots,label,revision,status,task_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
     s.ws, row.id, iso(first), iso(last), slots, label, row.revision, status, task, at);
   const result = { schedule: `C${row.id}`, due_at: iso(first), last_due_at: iso(last), slots, label, status, task: task ? `T${task}` : null };
-  s.event('schedule', `C${row.id}`, status, result);
+  s.event('schedule', `C${row.id}`, status, watcher ? { ...result, watcher } : result);
   return result;
 }
 
@@ -270,7 +270,7 @@ function heldAhead(s: Store, at: string): Row[] {
   return s.all("SELECT 'C'||o.schedule_id AS schedule, MAX(o.last_due_at) AS until FROM occurrences o JOIN schedules c ON c.workspace_id=o.workspace_id AND c.id=o.schedule_id WHERE o.workspace_id=? AND c.state='active' GROUP BY o.schedule_id HAVING MAX(o.last_due_at)>? ORDER BY o.schedule_id", s.ws, at).map(r => ({ schedule: r.schedule, until: r.until }));
 }
 
-export function tickSchedules(s: Store): Row {
+export function tickSchedules(s: Store, o: { watcher?: boolean } = {}): Row {
   return s.tx(() => {
     const actor = s.requireActor(), at = now(), t = Date.parse(at);
     const before = s.get('SELECT last_tick_at FROM schedule_ticks WHERE workspace_id=?', s.ws)?.last_tick_at as string | undefined;
@@ -286,15 +286,15 @@ export function tickSchedules(s: Store): Row {
         // Coalesce only into an open task for the same audience; a template now for someone else gets its own task.
         const prior = s.get("SELECT o.task_id FROM occurrences o JOIN tasks t ON t.workspace_id=o.workspace_id AND t.id=o.task_id WHERE o.workspace_id=? AND o.schedule_id=? AND o.status='issued' AND t.status NOT IN ('done','dropped') AND t.for_role IS ? AND t.human_only=? ORDER BY o.id DESC LIMIT 1", s.ws, row.id, row.for_role ?? null, row.human_only);
         let result: Row, into: Row[];
-        if (prior) { result = record(s, row, first, last, slots, 'coalesced', prior.task_id, at); into = coalesced; }
+        if (prior) { result = record(s, row, first, last, slots, 'coalesced', prior.task_id, at, o.watcher); into = coalesced; }
         else {
           const when = slots > 1 ? `${civil(rule, iso(first))} to ${civil(rule, iso(last))}, ${slots} due times` : civil(rule, iso(first));
           const task = addTask(s, {
             title: `${row.title} (due ${civil(rule, iso(last))})`,
             body: `${row.body ? `${row.body}\n\n` : ''}From schedule C${row.id} (revision ${row.revision}): due ${when}.`,
             forRole: row.for_role ?? undefined, humanOnly: Boolean(row.human_only),
-          });
-          result = record(s, row, first, last, slots, 'issued', Number(String(task.id).slice(1)), at); into = issued;
+          }, o);
+          result = record(s, row, first, last, slots, 'issued', Number(String(task.id).slice(1)), at, o.watcher); into = issued;
         }
         s.run('UPDATE schedules SET next_due=? WHERE workspace_id=? AND id=?', next === null ? null : iso(next), s.ws, row.id);
         s.db.exec('RELEASE schedule_tick');
@@ -310,6 +310,19 @@ export function tickSchedules(s: Store): Row {
     const ahead = held.length ? { clock_ahead: { last_tick_at: before && before > at ? before : null, held } } : {};
     return { at, issued, coalesced, deferred, ...ahead };
   });
+}
+
+/** How long a waiter leaves what stays due after a tick that did nothing: a stopped role's schedule, or a failing one. */
+const RETRY = 60_000;
+/**
+ * A waiter's look at the schedules (T1805): ticks only when something is due, so that waiting writes nothing.
+ * The tick's events are marked as the watcher's, not the role's own work. Returns when to look next.
+ */
+export function tickIfDue(s: Store, now: number): number {
+  if (s.role(s.requireActor()).kind === 'human' ||
+    !s.get("SELECT 1 FROM schedules WHERE workspace_id=? AND state='active' AND next_due IS NOT NULL AND next_due<=? LIMIT 1", s.ws, new Date(now).toISOString())) return now;
+  const done = tickSchedules(s, { watcher: true });
+  return done.issued.length || done.coalesced.length ? now : now + RETRY;
 }
 
 export function listSchedules(s: Store, o: { all?: boolean; due?: boolean } = {}): Row {

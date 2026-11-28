@@ -94,7 +94,8 @@ export const NOW = 90;
 const nowRule = 'Only a human sets or lowers priority ' + NOW + ' and above (now)';
 
 export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean }
-export function addTask(s: Store, options: AddTaskOptions): Row {
+/** `from.watcher` marks a task a waiter's tick issued (T1805): the role did not write it. */
+export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean } = {}): Row {
   return s.tx(() => {
     const actor = s.requireActor(), at = now();
     text(options.title, 'title', 500); safe(options.body ?? '');
@@ -107,7 +108,7 @@ export function addTask(s: Store, options: AddTaskOptions): Row {
     check(!options.humanOnly || !target || s.role(target).kind === 'human', 'Human-only items must be for a human', 3);
     const n = s.run('INSERT INTO tasks(workspace_id,title,body,owner,priority,human_only,for_role,creator,review_required,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', s.ws, options.title, options.body ?? '', options.owner ?? null, priority(options.priority), options.humanOnly ? 1 : 0, target, actor, options.reviewRequired ? 1 : 0, at, at).lastInsertRowid;
     if (options.spare) s.run('UPDATE tasks SET spare=1 WHERE workspace_id=? AND id=?', s.ws, n);
-    const row = s.task(`T${n}`); s.event('task', `T${n}`, 'created', taskView(row)); indexTask(s, row); return taskView(row);
+    const row = s.task(`T${n}`); s.event('task', `T${n}`, 'created', from.watcher ? { ...taskView(row), watcher: true } : taskView(row)); indexTask(s, row); return taskView(row);
   });
 }
 // spare: true lists only spare tasks, false only the others; unset lists both (T1102).

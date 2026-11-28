@@ -308,7 +308,7 @@ design, and what this first step leaves out, is in [recurring-tasks.md](recurrin
 | `schedule pause C1 --expect REVISION --reason TEXT` | Any role; issues nothing until resumed |
 | `schedule resume C1 --expect REVISION` | A human; the times passed while paused are recorded as `skipped` |
 | `schedule archive C1 --expect REVISION --reason TEXT` | A human; history and issued tasks stay |
-| `schedule tick` | Issues what is due: one task per schedule for the whole missed range, or a `coalesced` record while its last task is still open. A role under STOP is left due, and so is a schedule that cannot issue (listed under `deferred` with the reason). After a tick under a clock ahead of this one, `clock_ahead` names that tick and the schedules it holds |
+| `schedule tick` | Run by agents' `wake` and watches on their own when something is due; by hand for the same. Issues what is due: one task per schedule for the whole missed range, or a `coalesced` record while its last task is still open. A role under STOP is left due, and so is a schedule that cannot issue (listed under `deferred` with the reason). After a tick under a clock ahead of this one, `clock_ahead` names that tick and the schedules it holds |
 
 ## Rules (T1276)
 
