@@ -108,5 +108,11 @@ CREATE TABLE schedule_ticks(workspace_id PRIMARY KEY, last_tick_at, last_actor);
   Intervals are elapsed time. Labels show the civil time and zone (`2027-01-04 09:00 Europe/Helsinki`).
 - **Visible.** `schedule list` heads with the last tick, who ran it and how many schedules are overdue, so an
   operator can see when no caller is running. `list`, `show` and `preview` have no side effects.
-- **Not yet.** Nothing calls `schedule tick` on its own: the launcher, a waiter at the next due time, the
-  explicit "create now" and a replay policy for missed runs come later.
+- **Waiters tick.** Every waiter of an agent role that also looks for nudges and stalls (`sassato wake`, and a
+  launcher's watch) ticks when it finds a schedule due, so there is no timer or daemon; with no waiter running,
+  nothing is issued until one starts. It writes nothing while nothing is due. What falls due is
+  issued at once; what a tick had to leave due waits a minute, for all waiters together. A role under STOP ticks
+  nothing. The tick runs under the waiting role's name (it is the
+  issued task's creator), is not counted as that role's work, and wakes that role too when the task is for it.
+  `sassato wait` does not tick.
+- **Not yet.** The explicit "create now" and a replay policy for missed runs come later.
