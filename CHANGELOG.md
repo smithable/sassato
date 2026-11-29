@@ -2,6 +2,8 @@
 
 ## 0.1.3 — unreleased
 
+- **Fixed:** `launch` starts a Codex role that is not watched with `--no-daemon`, so a new or resumed window no
+  longer fails when Codex's shared background server is unreachable.
 - **Changed:** after an idle reason, ordinary mail no longer starts the nudge again; urgent and needs-reply mail,
   and what would wake the role, still do. `idle-reason --hours N` holds the reason for that long instead.
 - **Fixed:** `take` on your own task whose lease has run out renews it, instead of refusing it as not open.

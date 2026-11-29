@@ -606,6 +606,9 @@ resumes the newest saved Codex session (CODEX_HOME or ~/.codex, sessions/) that 
 whose launch prompt names the role, searching the newest 200; so a plain `launch` of a Codex role now resumes where it
 used to start fresh. --fresh starts a new session; --resume fails when none is found.
 
+A Codex role started without `--watched` gets `--no-daemon`, so its window does not depend on Codex's shared
+background server, which updates and fails on its own. A watched role keeps its own app server.
+
 The start prompt says who does the waiting. A Codex role started with `--watched` is told its launcher does the
 waiting and to arm no waiter; without it, a Codex role is told that no launcher waits for it and to arm none (it reads
 its inbox and context between tasks). With `--no-prompt` neither sentence is sent. A resumed session keeps its first

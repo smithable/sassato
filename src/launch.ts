@@ -85,6 +85,9 @@ export function planLaunch(store:Store, selected:string[], options:LaunchOptions
       if(config.sandbox_mode) args.push('--sandbox',config.sandbox_mode);
       if(config.approval_policy) args.push('--ask-for-approval',config.approval_policy);
     }
+    // Codex otherwise hands the session to its shared background server, which updates and fails on its own (a lost
+    // socket stops every new window). A watched role has its own app server, reached with --remote, and none of these.
+    if(provider==='codex'&&!options.watched) args.push('--no-daemon');
     if(!options.noPrompt) args.push(bootstrapPrompt(store,role,provider,options.watched===true));
     return {role,provider,cwd,executable:resolveExecutable(provider,false),args,mode:sessionId?'resume':'fresh',sessionId,status:state==='running'?'already-running':'ready',terminal,window:terminal==='windows-terminal'?(options.newWindow?'new':options.window??store.workspace):null,stopFile:stopPath(store,options),workspace:store.workspace};
   });

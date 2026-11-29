@@ -127,9 +127,9 @@ test('role effort and permission settings reach literal provider argv and can be
   assert.equal(raw(['role','set','c','--sandbox','danger-full-access','--as','human']).status,2);
   run(['role','set','codex','--provider','codex','--dir',dir,'--effort','xhigh','--sandbox','workspace-write','--approval','on-request','--as','human']);
   plan=run(['launch','codex','--dry-run','--no-prompt'])[0];
-  assert.deepEqual(plan.args,['--config','model_reasoning_effort="xhigh"','--sandbox','workspace-write','--ask-for-approval','on-request']);
+  assert.deepEqual(plan.args,['--config','model_reasoning_effort="xhigh"','--sandbox','workspace-write','--ask-for-approval','on-request','--no-daemon']);
   run(['role','set','codex','--effort','inherit','--sandbox','inherit','--approval','inherit','--as','human']);
-  assert.deepEqual(run(['launch','codex','--dry-run','--no-prompt'])[0].args,[]);
+  assert.deepEqual(run(['launch','codex','--dry-run','--no-prompt'])[0].args,['--no-daemon']);
   // A manual Codex session participates without registering or using the launcher.
   const mail=run(['send','c','Available later','--as','codex']);
   assert.ok(run(['inbox','--peek','--as','c']).some(m=>m.id===mail.id));
