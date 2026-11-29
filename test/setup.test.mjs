@@ -8,12 +8,12 @@ const cli=resolve('bin/sassato.js');
 function fixture(t) {
   const root=mkdtempSync(join(tmpdir(),'sassato-setup-'));t.after(async()=>{
     const base=join(root,'data','state.db.launch','team');
-    for(let i=0;i<100&&existsSync(base)&&readdirSync(base).some(name=>name.startsWith('.runtime-')||name.endsWith('.lock'));i++)await new Promise(res=>setTimeout(res,20));
+    for(let i=0;i<300&&existsSync(base)&&readdirSync(base).some(name=>name.startsWith('.runtime-')||name.endsWith('.lock'));i++)await new Promise(res=>setTimeout(res,20));
     rmSync(root,{recursive:true,force:true});
   });
   const db=join(root,'data','state.db'),config=join(root,'config.json'),bin=join(root,'bin'),log=join(root,'windows.jsonl');mkdirSync(bin);
   writeFileSync(config,JSON.stringify({roles:[{name:'a',provider:'claude',working_dir:root,model:'opus',reasoning_effort:'high'},{name:'b',provider:'claude',working_dir:root},{name:'human',kind:'human'}]}));
-  writeFileSync(join(bin,'claude'),'#!/usr/bin/env node\nif(process.argv.includes("--version")){console.log("fixture-provider");process.exit(0);}setTimeout(()=>{},400);\n',{mode:0o755});
+  writeFileSync(join(bin,'claude'),'#!/usr/bin/env node\nif(process.argv.includes("--version")){console.log("fixture-provider");process.exit(0);}setTimeout(()=>{},3000);\n',{mode:0o755});
   writeFileSync(join(bin,'wt.exe'),'#!/usr/bin/env node\nconst args=process.argv.slice(2);require("node:fs").appendFileSync(process.env.SASSATO_TEST_WT_LOG,JSON.stringify(args)+"\\n");const at=args.indexOf("--exec");const child=require("node:child_process").spawn(args[at+1],args.slice(at+2),{env:{...process.env,PATH:"/usr/bin:/bin"},stdio:"ignore",detached:true});child.unref();\n',{mode:0o755});
   function raw(args) {return spawnSync(process.execPath,[cli,'--db',db,'--workspace','team','--json',...args],{encoding:'utf8',env:{...process.env,PATH:`${bin}:${process.env.PATH}`,WSL_DISTRO_NAME:'FixtureWSL',SASSATO_TEST_WT_LOG:log,SASSATO_ROLE:'',SASSATO_WORKSPACE:'',SASSATO_DB:''}});}
   function run(args){const r=raw(args);assert.equal(r.status,0,r.stderr);return JSON.parse(r.stdout);}
