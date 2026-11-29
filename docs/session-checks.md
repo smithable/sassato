@@ -17,7 +17,8 @@ It builds on the nudge and the stall look, with no daemon and no new table: even
   cleared condition closes the ask with no answer needed. The answer is an event of its own and is not
   a write for the nudge's timers.
 - An ask is missed when it is still open at a later wake, one nudge interval or more after it was
-  asked. It is asked once more; a second miss lists it. One item is asked about at most once a day.
+  asked. The wake that finds it missed asks once more; missed again, the item is listed. No item is
+  asked about more than twice.
 - `sassato checks [--since DATE] [--role ROLE]` (read-only) lists asks, answers and misses. Nothing
   is mailed.
 - Off until a human turns it on (`workspace set --checks on`). Nothing is asked inside quiet hours,
@@ -53,7 +54,7 @@ tell whether a note or an answer is true. A role with no waiter or watch running
 An ask is about 60 tokens in a wake the session was reading anyway, and its answer about 60 more, put
 in the same command as the session's other writes. An ask costs a turn of its own only when the wake
 had nothing else to act on; that turn reads the session's whole context, from cache when it is warm.
-A day's limit of one ask per item bounds it.
+Two asks per item at most bound it.
 
 ## Later, to propose and not build
 
