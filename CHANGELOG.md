@@ -2,6 +2,11 @@
 
 ## 0.1.3 — unreleased
 
+- **Added:** `report merge|push|gate`, for a harness hook a human sets up (docs/session-hooks.md): while the
+  session checks are on it records the repository, branch, head and ending of the step, never the command or its
+  output, and it prints nothing and always exits 0. New checks: a merge at a head no approval names, a push to the
+  branch of a task not held, and a note or mail that waits on a human with no question number. A number of digits
+  only is no longer read as a commit.
 - **Added:** session checks, **off until a human turns them on** (`workspace set --checks on`): a role's wake
   asks it about what its own records show as off (a finished task with no result, a held and quiet task, no
   checkpoint, unanswered mail, a merge with no named approval). `explain` answers, `checks` lists. With the

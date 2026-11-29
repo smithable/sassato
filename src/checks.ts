@@ -1,6 +1,7 @@
 import type { Store, Row } from './storage.js';
 import { check, text } from './errors.js';
 import { readReferences } from './pull-requests.js';
+import type { Report } from './report.js';
 import { lasted, quietAt, quietTasks } from './stalls.js';
 import { waiterSpans } from './stats-time.js';
 import { OWN_WRITE } from './mail-wait.js';
@@ -11,7 +12,7 @@ import { DEFAULT_NUDGE_MINUTES, nudgePace, PACES, workspaceSettings, type Worksp
  * concerned in a wake it was getting anyway, and keeps the answer. Events only, entity 'check', entity_id the
  * role asked: 'asked', 'missed' and 'explained', each naming the item by its key.
  */
-export type CheckKind = 'done' | 'quiet' | 'checkpoint' | 'mail' | 'merge';
+export type CheckKind = 'done' | 'quiet' | 'checkpoint' | 'mail' | 'merge' | 'push' | 'question';
 
 const RULES: Record<CheckKind, string> = {
   done: 'A finished task says what it led to.',
@@ -19,6 +20,8 @@ const RULES: Record<CheckKind, string> = {
   checkpoint: 'Checkpoint at least hourly.',
   mail: 'Mail that asks is answered or acknowledged.',
   merge: 'An approval names the head it read.',
+  push: 'Work on a task only while holding it.',
+  question: 'A question to a human is recorded before it is asked.',
 };
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
@@ -61,8 +64,8 @@ function namesResult(words: string, task: string, settings: WorkspaceSettings, f
     || (words.match(/[\w-]+(?:\.[\w-]+)*/g) ?? []).some((word) => facts.has(word));
 }
 
-/** The commits a text names: hexadecimal words with a digit in them. */
-const commits = (words: string): string[] => (words.toLowerCase().match(/\b[0-9a-f]{7,40}\b/g) ?? []).filter((word) => /[0-9]/.test(word));
+/** The commits a text names: hexadecimal words with a digit and a letter in them, so that a date or a count is none. */
+const commits = (words: string): string[] => (words.toLowerCase().match(/\b[0-9a-f]{7,40}\b/g) ?? []).filter((word) => /[0-9]/.test(word) && /[a-f]/.test(word));
 
 /** Everything about one role that seems off now, due or not. An item that is no longer here is cleared. */
 function items(s: Store, role: string, settings: WorkspaceSettings, since: { id: number; at: number }, after = 0): Item[] {
@@ -108,6 +111,53 @@ function items(s: Store, role: string, settings: WorkspaceSettings, since: { id:
       from: Date.parse(mail.created_at), need: mail.urgent ? interval(settings) : stallNeed(settings) });
   }
 
+  const reports = s.all(`SELECT id,action,detail,created_at FROM events WHERE workspace_id=? AND id>? AND entity='report' AND entity_id=? AND created_at>=? ORDER BY id`, s.ws, since.id, role, recent)
+    .map((row) => ({ id: Number(row.id), kind: String(row.action), at: Date.parse(row.created_at), ...JSON.parse(row.detail) as Report & { task?: string; held?: boolean } }))
+    .filter((step) => step.state !== 'failed');
+  const approves = (task: string, head: string, before = Number.MAX_SAFE_INTEGER): boolean =>
+    s.all(`SELECT detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='review-approved' AND id<?`, s.ws, task, before)
+      .some((review) => commits(noteOf(review.detail)).some((named) => head.startsWith(named) || named.startsWith(head)));
+  const reviewed = (task: string, before: number): boolean =>
+    !!s.get(`SELECT 1 AS found FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND id<? AND action IN ('submitted','review-approved','review-rejected')`, s.ws, task, before);
+  /** The tasks a merge belongs to: its branch's, else those whose submission or notes name the pull request. */
+  const tasksOf = (step: { task?: string; repo?: string; pr?: number }): string[] => {
+    if (step.task) return [step.task];
+    const { repo, pr } = step;
+    if (!repo || !pr) return [];
+    return s.all(`SELECT DISTINCT entity_id,detail FROM events WHERE workspace_id=? AND entity='task' AND action IN ('submitted','note') AND (detail LIKE ? OR detail LIKE ?)`, s.ws, `%#${pr}%`, `%/pull/${pr}%`)
+      .filter((row) => readReferences(noteOf(row.detail), settings.pull_repositories).refs.some((ref) => ref.number === pr && ref.repo.toLowerCase() === repo.toLowerCase()))
+      .map((row) => String(row.entity_id));
+  };
+
+  for (const step of reports) {
+    if (step.kind === 'push' && step.task && step.held === false) {
+      const key = `push:${step.task}:${step.branch}`;
+      if (!found.some((item) => item.key === key)) found.push({ key, kind: 'push', seen: `${step.branch} pushed, and ${step.task} was not held by you`, from: step.at, need: 0 });
+    }
+    if (step.kind === 'merge' && step.head) {
+      const head = step.head, tasks = [...new Set(tasksOf(step))].filter((task) => reviewed(task, step.id));
+      const key = `merge:${step.repo ?? ''}:${head}`;
+      if (tasks.length && !tasks.some((task) => approves(task, head, step.id)) && !found.some((item) => item.key === key)) {
+        found.push({ key, kind: 'merge', seen: `a merge run at ${head.slice(0, 12)} (${tasks.join(', ')}), a head no approved review on it names`, from: step.at, need: 0 });
+      }
+    }
+  }
+
+  const humans = s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human'", s.ws).map((row) => String(row.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (humans.length) {
+    const waiting = new RegExp(`(?<!\\b(?:not|no longer|nothing) )\\bwait(?:s|ing)? on (?:${humans.join('|')})(?![\\w-])`, 'i');
+    // A question number, or a task only a human can do, is the record.
+    const recorded = (words: string): boolean => /\bH[1-9]\d*\b/.test(words) || (words.match(/\bT[1-9]\d*\b/g) ?? [])
+      .some((task) => !!s.get('SELECT 1 AS found FROM tasks WHERE workspace_id=? AND id=? AND human_only=1', s.ws, Number(task.slice(1))));
+    const asked = (words: string): boolean => waiting.test(words) && !recorded(words);
+    for (const note of s.all(`SELECT id,entity_id,detail,created_at FROM events WHERE workspace_id=? AND id>? AND entity='task' AND action='note' AND actor=? AND created_at>=? ORDER BY id`, s.ws, since.id, role, recent)) {
+      if (asked(noteOf(note.detail))) found.push({ key: `question:E${note.id}`, kind: 'question', seen: `your note on ${note.entity_id} (E${note.id}) says it waits on a human and names no question`, from: Date.parse(note.created_at), need: 0 });
+    }
+    for (const mail of s.all('SELECT id,body,created_at FROM messages WHERE workspace_id=? AND sender=? AND created_at>=? ORDER BY id', s.ws, role, new Date(Math.max(since.at, after)).toISOString())) {
+      if (asked(String(mail.body))) found.push({ key: `question:M${mail.id}`, kind: 'question', seen: `your M${mail.id} says it waits on a human and names no question`, from: Date.parse(mail.created_at), need: 0 });
+    }
+  }
+
   for (const note of s.all(`SELECT e.id,e.entity_id,e.detail,e.created_at FROM events e JOIN tasks t ON t.workspace_id=e.workspace_id AND 'T'||t.id=e.entity_id
       WHERE e.workspace_id=? AND e.id>? AND e.entity='task' AND e.action='note' AND e.actor=? AND e.created_at>=? AND t.kind='work'
         AND EXISTS (SELECT 1 FROM events v WHERE v.workspace_id=e.workspace_id AND v.entity='task' AND v.entity_id=e.entity_id AND v.id<e.id AND v.action IN ('submitted','review-approved','review-rejected'))
@@ -117,6 +167,8 @@ function items(s: Store, role: string, settings: WorkspaceSettings, since: { id:
     // A note that names no commit says nothing an approval could be matched with.
     const named = commits(words);
     if (!named.length) continue;
+    // A merge a hook reported is judged from that record, not from the note about it.
+    if (reports.some((step) => step.kind === 'merge' && step.head && tasksOf(step).includes(String(note.entity_id)) && named.some((commit) => step.head!.startsWith(commit) || commit.startsWith(step.head!)))) continue;
     const approved = s.all(`SELECT detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='review-approved'`, s.ws, note.entity_id)
       .some((review) => commits(noteOf(review.detail)).some((head) => named.some((commit) => commit.startsWith(head) || head.startsWith(commit))));
     if (approved) continue;

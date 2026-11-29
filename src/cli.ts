@@ -13,6 +13,7 @@ import * as a from './admin.js';
 import * as t from './tasks.js';
 import { closedSince, prune, renderClosed, renderPrune, type ClosedData, type PruneData } from './prune.js';
 import { explain, listChecks, renderChecks } from './checks.js';
+import { runReport } from './report.js';
 import * as c from './coordination.js';
 import * as fb from './feedback.js';
 import * as tp from './topics.js';
@@ -62,6 +63,7 @@ Setup:      init (interactive in a terminal) | init --workspace NAME
             workspace set --checks on|off --as HUMAN (session checks: ask a role about what its records show)
             checks [--since DATE] [--role ROLE]: what the session checks asked, and what was answered or missed
             explain E123 TEXT: answer a session check's ask
+            report merge|push|gate: for a harness hook; reads its JSON on stdin, prints nothing, always exits 0
             codex versions | codex accept VERSION [--replace] --as HUMAN (the Codex CLI versions launch accepts)
             codex round [--force] [--model M] [--keep] --as HUMAN (a probe role tries the watched start once per Codex version)
             roles | role set NAME [--provider claude|codex] [--model MODEL] [--dir PATH]
@@ -162,7 +164,7 @@ export const globalFlags = ['db','workspace','as','json','help'];
 export const commandGroups = ['workspace','role','fact','rule','feedback','topic','schedule','session','job','checkout','brief','index','codex'];
 export const allowed: Record<string,string[]> = {
   'index build':['repo','cache'],'index update':['repo','cache','diff'],'index find':['repo','cache','limit'],'index show':['repo','cache','limit'],
-  init:['config','humans','interactive','no-interactive','launch','dry-run','fresh','resume','no-prompt','terminal','distro','window','stop-file','new-window'], 'workspace attach':[], 'workspace settings':[], 'workspace wake-audit':['limit'], 'workspace set':['default-human','import-timezone','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','open-work-roles','digest-skip','wake-mode','speed','wake-roles','spare-work','spare-providers','feedback-closers','rule-relays','pull-repositories','nudge-minutes','nudge-escalate','pace-setters','quiet-hours','checks'],'workspace pace':[],checks:['since','role'],explain:[],roles:[], 'role set':['provider','model','effort','permission-mode','sandbox','approval','dir','kind','autocompact','advisor','nudge'],
+  init:['config','humans','interactive','no-interactive','launch','dry-run','fresh','resume','no-prompt','terminal','distro','window','stop-file','new-window'], 'workspace attach':[], 'workspace settings':[], 'workspace wake-audit':['limit'], 'workspace set':['default-human','import-timezone','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','open-work-roles','digest-skip','wake-mode','speed','wake-roles','spare-work','spare-providers','feedback-closers','rule-relays','pull-repositories','nudge-minutes','nudge-escalate','pace-setters','quiet-hours','checks'],'workspace pace':[],checks:['since','role'],explain:[],report:[],roles:[], 'role set':['provider','model','effort','permission-mode','sandbox','approval','dir','kind','autocompact','advisor','nudge'],
   add:['title','body','for','owner','priority','human-only','review-required','spare'],tasks:['status','owner','for','available','limit','after','spare','kind','closed-since','line-length'],topics:['all'],'topic add':['body','keeper','link'],'topic from':[],'topic link':['label'],'topic unlink':[],'topic close':['into','reason','acknowledged'],'schedule add':['once','daily','weekly','at','tz','every','anchor','body','for','human-only'],'schedule list':['due','all'],'schedule show':['limit'],'schedule preview':['count'],'schedule edit':['expect','title','body','for','human-only','agent-allowed','once','daily','weekly','at','tz','every','anchor'],'schedule pause':['expect','reason'],'schedule resume':['expect'],'schedule archive':['expect','reason'],'schedule tick':[],show:['limit','before-event'],
   take:['hours'],renew:['hours'],note:[],update:['expect','title','body','priority','for','human-only','agent-allowed','review-required','no-review','spare','no-spare'],handoff:['brief-file','expect'],release:[],submit:['reviewer'],review:['approve','reject','note','expect'],done:['ref'],drop:[],reopen:[],after:[],unafter:[],block:['kind','waits-on','on'],blockers:['task','chain','limit','all'],resolve:[],
   'ask-human':['for','options','recommend','command','new','seen','seen-pr'],answer:['close','relayed-by','asked','on','new'],withdraw:[],humans:['for','limit','untouched','brief','line-length'],send:['re','urgent','needs-reply','now','urgency','reason'],wait:['urgent','timeout','stop-file','since','idle-minutes','settle','settle-max'],inbox:['peek','state','limit','unread'],wake:['pending','since','ack','timeout','stop-file','idle-minutes','settle','settle-max','waiting-for','expect-minutes'],'idle-reason':[],outbox:['limit'],sent:['limit'],retitle:['owner','apply'],ack:[],
@@ -318,6 +320,8 @@ function expectSource(command: string): string {
 }
 export async function main(argv = process.argv.slice(2)): Promise<void> {
   process.umask(0o077);
+  // Ahead of every other step: a hook's report must never print or fail, whatever its arguments.
+  if (argv[0]==='report' && !argv.includes('--help') && !argv.includes('-h')) return runReport(argv.slice(1), databasePath);
   const wantsJson=argv.includes('--json'); let store: Store | undefined;
   try {
     const opts: Record<string,{type:'string'|'boolean';short?:string;multiple?:boolean}> = {};
