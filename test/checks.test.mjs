@@ -245,6 +245,36 @@ test('no checkpoint: asked after an hour of work while holding, not for time spe
   assert.equal(checkpoint().length, 1, 'a new hour without one is a new item');
 });
 
+test('no checkpoint: closing the longest-held task after a checkpoint keeps the same item', (t) => {
+  const f = fixture(t);
+  f.running('b');
+  const first = f.held('b');
+  f.later(MINUTE);
+  const second = f.held('b');
+  f.later(MINUTE);
+  f.as('b', () => saveCheckpoint(f.s, { current: 'x', next: 'y', notes: 'n', expected_version: 0 }));
+  const work = (id) => { for (let i = 0; i < 70; i += 10) { f.as('b', () => noteTask(f.s, id, 'step')); f.later(10 * MINUTE); } };
+  work(first);
+  const ask = f.asks('b').find((one) => one.seen.includes('checkpoint'));
+  f.as('b', () => { explain(f.s, ask.event, 'nothing to save'); doneTask(f.s, first, { ref: 'T9' }); });
+  work(second);
+  assert.deepEqual(seen(f.asks('b')).filter((line) => line.includes('checkpoint')), []);
+});
+
+test('an ask made near the end of its week is still repeated; an older record is not first asked about', (t) => {
+  const f = fixture(t);
+  f.running('b');
+  const late = f.finished('b', 'read it');
+  const unseen = f.finished('a', 'read it');
+  f.later(7 * 24 * HOUR - MINUTE);
+  assert.equal(f.asks('b').length, 1);
+  f.later(20 * MINUTE);
+  const again = f.asks('b');
+  assert.deepEqual(seen(again), [`${late} done, its last note names no result`]);
+  assert.equal(again[0].again, true);
+  assert.deepEqual(f.asks('a'), [], unseen);
+});
+
 test('mail unanswered: urgent after one nudge interval, needs-reply after the stall time', (t) => {
   const f = fixture(t);
   f.running('b');

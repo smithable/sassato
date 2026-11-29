@@ -54,6 +54,9 @@ const stallNeed = (settings: WorkspaceSettings): number => PACES[settings.pace].
 /** The nudge interval; with the nudge off, its default. */
 const interval = (settings: WorkspaceSettings): number => (nudgePace(settings).minutes || DEFAULT_NUDGE_MINUTES) * MINUTE;
 
+/** The kinds read from one record: only those a week old or newer are first asked about. */
+const FROM_RECORD: CheckKind[] = ['done', 'merge', 'push', 'question'];
+
 const noteOf = (detail: string): string => String(JSON.parse(detail).note ?? '');
 
 /** Whether a text names what a task led to: a pull request, another task, a commit, a question or a fact. */
@@ -82,6 +85,8 @@ function items(s: Store, role: string, settings: WorkspaceSettings, since: { id:
     const before = notes.filter((note) => Number(note.id) < Number(done.id)).at(-1);
     // A reference it was closed with is a result. Else the last note before it, or a note since, has to name one.
     if (JSON.parse(done.detail).ref) continue;
+    // So is an answer a human gave on the task.
+    if (s.get(`SELECT 1 AS found FROM questions WHERE workspace_id=? AND task_id=? AND status='answered'`, s.ws, Number(task.slice(1)))) continue;
     const said = [before ? noteOf(before.detail) : '',
       ...notes.filter((note) => Number(note.id) > Number(done.id)).map((note) => noteOf(note.detail))];
     if (said.some((words) => namesResult(words, task, settings, facts))) continue;
@@ -100,8 +105,11 @@ function items(s: Store, role: string, settings: WorkspaceSettings, since: { id:
   if (held.length) {
     const saved = s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND entity='checkpoint' AND entity_id=? AND action='saved' ORDER BY id DESC LIMIT 1`, s.ws, role);
     const taken = Math.min(...held.map((task) => Date.parse(task.taken)));
-    found.push({ key: `checkpoint:${saved ? `E${saved.id}` : 'none'}:${taken}`, kind: 'checkpoint', seen: `holding ${held.map((task) => `T${task.id}`).join(', ')}, no checkpoint for an hour of work`,
-      from: Math.max(saved ? Date.parse(saved.created_at) : 0, taken, since.at), need: HOUR, working: true });
+    // One item per checkpoint, whatever is closed or taken after it; a new one only when everything held was taken since.
+    const savedAt = saved ? Date.parse(saved.created_at) : 0;
+    const key = !saved ? 'checkpoint:none' : `checkpoint:E${saved.id}${taken > savedAt ? `:${taken}` : ''}`;
+    found.push({ key, kind: 'checkpoint', seen: `holding ${held.map((task) => `T${task.id}`).join(', ')}, no checkpoint for an hour of work`,
+      from: Math.max(savedAt, taken, since.at), need: HOUR, working: true });
   }
 
   for (const mail of s.all(`SELECT m.id,m.sender,m.urgent,m.created_at FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id
@@ -247,9 +255,13 @@ export function askChecks(s: Store, now: number): Ask[] {
       if (now - from < need) return false;
       return lasted(from, now, need, quiet, working ? workingSpans(s, role, from) : (waited ??= waiterSpans(s, role, now - 2 * LOOKBACK, now)));
     };
-    return items(s, role, settings, since, now - LOOKBACK).flatMap((item): Step[] => {
+    // Twice as far back as a first ask goes, so that one already asked is not lost before its miss and repeat.
+    return items(s, role, settings, since, now - 2 * LOOKBACK).flatMap((item): Step[] => {
       const asked = known.get(item.key);
-      if (!asked) return passed(item.from, item.need, item.working) ? [{ item, ask: true }] : [];
+      if (!asked) {
+        const old = FROM_RECORD.includes(item.kind) && item.from < now - LOOKBACK;
+        return !old && passed(item.from, item.need, item.working) ? [{ item, ask: true }] : [];
+      }
       const last = asked.asks.at(-1)!;
       if (asked.why !== undefined || asked.missed >= ASKS || !passed(last.at, interval(settings))) return [];
       return [{ item, missed: last.id, ask: asked.asks.length < ASKS }];

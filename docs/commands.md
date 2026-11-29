@@ -1105,11 +1105,12 @@ sas checks [--since DATE] [--role ROLE]         # read-only: asks, answers and m
 A role's own `wake` (or its launcher's) carries the open asks, one line each. An ask never wakes a session by
 itself, but a wake that had nothing else is then printed in full. Fix the thing, or answer with `explain`. An
 ask still open one nudge interval later (15 min with the nudge off) is missed and asked once more; no item is
-asked about more than twice. Nothing is mailed, nothing is asked inside quiet hours or of a human.
+asked about more than twice. Nothing is mailed, nothing is asked inside quiet hours or of a human. A mail ask is
+cleared by `ack` only: a reply sent with `--re` names a task and leaves the mail unacknowledged.
 
 | Check | Asked when |
 | - | - |
-| Done with no result: no reference given, and the last note and later ones name no pull request, task, commit, question or fact key (a task titled `Feedback…` is skipped) | the next wake of the role that closed it |
+| Done with no result: no reference given, no question on it answered, and the last note and later ones name no pull request, task, commit, question or fact key (a task titled `Feedback…` is skipped) | the next wake of the role that closed it |
 | Held and quiet: a doing task with no write, no block or question open | the stall time |
 | No checkpoint while holding a doing task | 1 h of work (the 15 minutes after each write of the role’s own) |
 | Mail marked urgent or needs-reply, not acknowledged | urgent: one nudge interval; needs-reply: the stall time |
