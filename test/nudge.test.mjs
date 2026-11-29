@@ -72,10 +72,31 @@ test('an idle reason answers the nudge; only a change for the role starts the co
   f.as('a', () => send(f.s, ['c'], 'mail for someone else'));
   assert.equal((await f.wait('b', 3000)).reason, 'timeout', 'mail to another role is no change for b');
   f.as('a', () => send(f.s, ['b'], 'ordinary mail for b'));
+  assert.equal((await f.wait('b', 3000)).reason, 'timeout', 'ordinary mail is no change');
+  f.as('a', () => send(f.s, ['b'], 'a question for b', { needsReply: true }));
+  const asked = await f.wait('b');
+  assert.equal(asked.reason, 'nudge', 'mail that asks for a reply is a change');
+  f.as('b', () => idleReason(f.s, 'still waiting'));
+  f.as('a', () => send(f.s, ['b'], 'urgent for b', { urgent: true }));
+  f.s.run("UPDATE receipts SET state='done' WHERE workspace_id=? AND recipient='b'", f.s.ws);
   const again = await f.wait('b');
-  assert.equal(again.reason, 'nudge', 'mail to it is a change');
+  assert.equal(again.reason, 'nudge', 'urgent mail is a change, also once handled');
   assert.equal(again.nudge.count, 1, 'the count starts again after the change');
   assert.match(again.nudge.text, /Nothing is ready for you: ask whoever assigns work for work in one line/);
+});
+
+test('a reason with hours holds through changes, then the interval counts from its end', async (t) => {
+  const f = fixture(t);
+  assert.equal((await f.wait('b')).reason, 'nudge');
+  const start = Date.now();
+  f.as('b', () => idleReason(f.s, 'only passing work on', 2));
+  f.as('a', () => addTask(f.s, { title: 'For b', forRole: 'b' }));
+  assert.equal((await f.wait('b', 6000)).reason, 'timeout', 'quiet inside the window, though a task was assigned');
+  const after = await f.wait('b');
+  assert.equal(after.reason, 'nudge');
+  assert.equal(after.nudge.count, 1);
+  assert.ok(Date.now() - start >= (2 * 60 + 15) * 60_000, 'one interval after the window');
+  assert.throws(() => f.as('b', () => idleReason(f.s, 'too long', 25)), /hours/);
 });
 
 test('taking a task after a nudge answers it, and a task made for the role is a change', async (t) => {
