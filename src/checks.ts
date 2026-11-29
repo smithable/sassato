@@ -129,9 +129,9 @@ export const quietKey = (quiet: { id: string; written: string }): string => `qui
 
 interface History { asks: { id: number; at: number }[]; missed: number; why?: string }
 
-function history(s: Store, role: string): Map<string, History> {
+function history(s: Store, role: string, after = 0): Map<string, History> {
   const items = new Map<string, History>();
-  for (const event of s.all(`SELECT id,action,detail,created_at FROM events WHERE workspace_id=? AND entity='check' AND entity_id=? ORDER BY id`, s.ws, role)) {
+  for (const event of s.all(`SELECT id,action,detail,created_at FROM events WHERE workspace_id=? AND entity='check' AND entity_id=? AND id>? ORDER BY id`, s.ws, role, after)) {
     const detail = JSON.parse(event.detail), key = String(detail.key);
     let item = items.get(key);
     if (!item) items.set(key, item = { asks: [], missed: 0 });
@@ -144,8 +144,8 @@ function history(s: Store, role: string): Map<string, History> {
 
 /** Whether the stall mail leaves a quiet task to its check: the owner has answered, or has not missed the ask and
  * the task is not yet `overdue` (twice the stall time on the clock, so that an owner that stops waking is named). */
-export function leftToCheck(s: Store, role: string, key: string, overdue: boolean): boolean {
-  const item = history(s, role).get(key);
+export function leftToCheck(s: Store, role: string, key: string, since: number, overdue: boolean): boolean {
+  const item = history(s, role, since).get(key);
   if (item?.why !== undefined) return true;
   return !item?.missed && !overdue;
 }
@@ -178,7 +178,7 @@ export function askChecks(s: Store, now: number): Ask[] {
     if (!due()) return [];
     const settings = workspaceSettings(s), since = checksSince(s, settings);
     if (!since) return [];
-    const quiet = quietAt(settings.quiet_hours), known = history(s, role);
+    const quiet = quietAt(settings.quiet_hours), known = history(s, role, since.id);
     let waited: ReturnType<typeof waiterSpans> | undefined;
     const passed = (from: number, need: number, working?: boolean): boolean => {
       if (!need) return true;

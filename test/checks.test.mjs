@@ -112,6 +112,20 @@ test('an owner asked once that stops waking is named after twice the stall time'
   assert.equal(stalled(), true);
 });
 
+test('turning the checks off and on again forgets the answers given before', (t) => {
+  const f = fixture(t);
+  f.running('b');
+  const id = f.held('b');
+  f.later(4 * HOUR + 2 * MINUTE);
+  const quiet = () => f.asks('b').filter((ask) => ask.seen.includes('no write on it'));
+  const [first] = quiet();
+  f.as('b', () => explain(f.s, first.event, 'a long run'));
+  setWorkspaceSettings(f.s, { checks: false });
+  f.turnOn();
+  f.later(4 * HOUR + 2 * MINUTE);
+  assert.equal(quiet().length, 1);
+});
+
 test('an ask is made once, again one interval later as missed, and never a third time', (t) => {
   const f = fixture(t);
   f.running('b');
@@ -165,7 +179,7 @@ test('nothing is asked inside quiet hours, or after the checks are turned off', 
   f.later(2 * HOUR);
   setWorkspaceSettings(f.s, { checks: false });
   assert.deepEqual(f.asks('b'), []);
-  setWorkspaceSettings(f.s, { checks: true });
+  f.turnOn();
   assert.deepEqual(f.asks('b'), [], 'what was closed before the checks were turned on again is not looked at');
 });
 
