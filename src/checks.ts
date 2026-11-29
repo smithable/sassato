@@ -99,7 +99,9 @@ function items(s: Store, role: string, settings: WorkspaceSettings, since: { id:
       WHERE e.workspace_id=? AND e.id>? AND e.entity='task' AND e.action='note' AND e.actor=? AND t.kind='work' ORDER BY e.id`, s.ws, since.id, role)) {
     const words = noteOf(note.detail);
     if (!/(?<!\b(?:not|not yet|to be) )\bmerged\b/i.test(words)) continue;
+    // A note that names no commit says nothing an approval could be matched with.
     const named = commits(words);
+    if (!named.length) continue;
     const approved = s.all(`SELECT detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='review-approved'`, s.ws, note.entity_id)
       .some((review) => commits(noteOf(review.detail)).some((head) => named.some((commit) => commit.startsWith(head) || head.startsWith(commit))));
     if (approved) continue;

@@ -1107,7 +1107,7 @@ asked about more than twice. Nothing is mailed, nothing is asked inside quiet ho
 | Held and quiet: a doing task with no write, no block or question open | the stall time |
 | No checkpoint while holding a doing task | 1 h |
 | Mail marked urgent or needs-reply, not acknowledged | urgent: one nudge interval; needs-reply: the stall time |
-| A note says "merged" and no approved review on the task names a commit that note names | the author's next wake |
+| A note says "merged" and names a commit, and no approved review on the task names it | the author's next wake |
 
 The timed checks count only the time the role waited or watched, outside quiet hours. The last check, and a
 result named in other words, are text matches and can be wrong: the answer "not that" closes the ask.

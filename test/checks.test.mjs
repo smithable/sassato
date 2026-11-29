@@ -2,6 +2,8 @@ import { fixtureConfig } from './fixtures/team.mjs';
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
@@ -14,6 +16,8 @@ import { findStalls } from '../dist/stalls.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { saveNotificationProgress } from '../dist/notification-progress.js';
 import { wake } from '../dist/wake.js';
+import { ownChangesSince } from '../dist/checkpoints.js';
+import { OWN_WRITE } from '../dist/mail-wait.js';
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
 
@@ -68,10 +72,9 @@ test('done with no result: a note or reference that names one is enough, and a h
   f.finished('b', 'led to T1 and the rest');
   f.finished('b', 'pull request #12 is on main');
   f.finished('b', 'nothing named', { ref: 'a1b2c3d' });
-  const done = () => seen(f.asks('b')).filter((line) => line.includes(' done, '));
   const own = f.held('b');
   f.as('b', () => { noteTask(f.s, own, `${own} is finished`); doneTask(f.s, own); });
-  assert.deepEqual(done(), [`${own} done, its last note names no pull request or other task`], 'its own number is no result');
+  assert.deepEqual(seen(f.asks('b')), [`${own} done, its last note names no pull request or other task`], 'its own number is no result');
   const closed = f.held('b');
   doneTask(f.s, closed);
   assert.deepEqual(f.asks('human'), [], 'closed by a human');
@@ -205,10 +208,11 @@ test('mail unanswered: urgent after one nudge interval, needs-reply after the st
   assert.match(seen(f.asks('b')).join(), /^M\d+ from a \(needs-reply\) not acknowledged$/);
 });
 
-test('a note says merged and no approved review on the task names its commit', (t) => {
+test('a note says merged, naming a commit that no approved review on the task names', (t) => {
   const f = fixture(t);
   const id = f.held('b');
   f.as('b', () => noteTask(f.s, id, 'not merged yet: CI runs'));
+  f.as('b', () => noteTask(f.s, id, 'merged as https://github.com/owner/app/pull/7, no commit named'));
   assert.deepEqual(f.asks('b'), []);
   f.as('b', () => noteTask(f.s, id, 'merged as 4f3d18f87c34'));
   assert.deepEqual(seen(f.asks('b')), [`${id} noted as merged, no approved review on it names a commit of that note`]);
@@ -228,4 +232,32 @@ test('a wake carries the asks, and a quiet one with an ask is printed in full', 
   assert.match(outcome.text, /asks:\n  E\d+ · T\d+ done, its last note names no pull request or other task · A finished task says what it led to\./);
   assert.match(outcome.text, /sassato explain E123 "why" --as b --workspace team/);
   assert.match(outcome.text, /re-arm in the same response: sassato wake/);
+});
+
+test('an answer is not a write of the role for its timers or its checkpoint', (t) => {
+  const f = fixture(t);
+  f.finished('b', 'looked at it');
+  const [ask] = f.asks('b');
+  const cursor = Number(f.s.get('SELECT max(id) n FROM events WHERE workspace_id=?', f.s.ws).n);
+  f.as('b', () => explain(f.s, ask.event, 'nothing was there to do'));
+  assert.equal(f.s.get(`SELECT count(*) n FROM events WHERE workspace_id=? AND actor='b' AND id>? AND ${OWN_WRITE}`, f.s.ws, cursor).n, 0);
+  assert.equal(ownChangesSince(f.s, 'b', cursor).count, 0);
+});
+
+test('from the command line: a human turns the checks on, the role explains, anyone lists', (t) => {
+  const f = fixture(t, { on: false });
+  // The command line runs on the real clock, so the records are made on it too.
+  mock.timers.reset();
+  const run = (...args) => spawnSync(process.execPath, [resolve('bin/sassato.js'), '--db', join(f.dir, 'state.db'), ...args, '--workspace', 'team'],
+    { encoding: 'utf8', timeout: 10_000, env: { ...process.env, SASSATO_WORKSPACE: '', SASSATO_ROLE: '', SASSATO_DB: '' } });
+  const ok = (...args) => { const result = run(...args); assert.equal(result.status, 0, result.stderr); return result.stdout; };
+  assert.notEqual(run('workspace', 'set', '--checks', 'on', '--as', 'b').status, 0);
+  assert.notEqual(run('workspace', 'set', '--checks', 'maybe', '--as', 'human').status, 0);
+  ok('workspace', 'set', '--checks', 'on', '--as', 'human');
+  assert.match(ok('checks', '--as', 'b'), /No session check has asked anything/);
+  f.finished('b', 'looked at it');
+  const [ask] = f.asks('b');
+  assert.notEqual(run('explain', ask.event, 'not mine', '--as', 'c').status, 0);
+  assert.match(ok('explain', ask.event, 'nothing was there to do', '--as', 'b'), new RegExp(`Explained ${ask.event}`));
+  assert.match(ok('checks', '--role', 'b', '--as', 'lead'), /· b · explained ·.*nothing was there to do/);
 });
