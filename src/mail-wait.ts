@@ -428,8 +428,9 @@ const idleActivity=(s:Store,actor:string,since:number)=>s.get(`SELECT id,created
 
 // The nudge (T1253). A role that has written nothing for nudge_minutes is asked why, whether or not work is
 // ready; it answers with idle-reason or by taking a task. After an answer it is not nudged again until
-// something changes for it (mail to it, or an event that would wake it: a task assigned or made ready, a block
-// resolved). Unanswered, it is nudged once more after the same interval, then the escalation role gets one
+// something changes for it (urgent or needs-reply mail, or an event that would wake it: a task assigned or made
+// ready, a block resolved). Ordinary mail is no change (T1921). A reason given with hours holds that long whatever
+// changes, and the count starts when it runs out. Unanswered, it is nudged once more after the same interval, then the escalation role gets one
 // ordinary mail, and the nudges stop until the role writes again.
 interface NudgeState {next:number;start:{id:number;at:number};checked:number;answer:number;change?:{id:number;at:number}}
 const NUDGE_RECHECK=60_000;
@@ -439,7 +440,7 @@ function changeFor(s:Store,actor:string,after:number):Row|undefined {
     for(const event of events) {
       if(event.actor===actor&&!ownTick(event))continue;
       if(event.entity==='message'&&event.action==='sent'&&/^M\d+$/.test(event.entity_id)&&
-        s.get('SELECT 1 FROM receipts WHERE workspace_id=? AND message_id=? AND recipient=?',s.ws,Number(event.entity_id.slice(1)),actor))return event;
+        s.get('SELECT 1 FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.message_id=? AND r.recipient=? AND m.urgent=1',s.ws,Number(event.entity_id.slice(1)),actor))return event;
       if(workflow(s,actor,event))return event;
     }
     if(events.length<500)return undefined;
@@ -459,11 +460,17 @@ function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeSt
   // A session that starts or resumes gets the full interval from its start, not from its last write.
   const start=sessionStart(s,actor,minutes);
   if(start&&start.id>base.id)base=start;
-  const reason=s.get("SELECT id FROM events WHERE workspace_id=? AND entity='idle' AND entity_id=? AND action='reason' ORDER BY id DESC LIMIT 1",s.ws,actor);
+  const reason=s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='idle' AND entity_id=? AND action='reason' ORDER BY id DESC LIMIT 1",s.ws,actor);
   const lastNudge=s.get("SELECT id FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action='sent' ORDER BY id DESC LIMIT 1",s.ws,actor);
   const take=lastNudge?s.get("SELECT id FROM events WHERE workspace_id=? AND entity='task' AND action='claimed' AND actor=? AND id>? ORDER BY id LIMIT 1",s.ws,actor,lastNudge.id):undefined;
   const answer=Math.max(Number(reason?.id??0),Number(take?.id??0));
-  if(answer) {
+  // A reason with hours (T1921): quiet until it runs out, then the interval counts from there.
+  // The window holds even when the role takes a task inside it.
+  const until=reason?reasonUntil(reason.detail):undefined;
+  if(until!==undefined&&wall<until){state.next=Math.min(until,wall+NUDGE_RECHECK);return undefined;}
+  if(until!==undefined&&Number(reason!.id)===answer) {
+    base={id:Math.max(base.id,answer),at:base.at};
+  } else if(answer) {
     if(answer!==state.answer){state.answer=answer;state.checked=answer;state.change=undefined;}
     if(!state.change) {
       const change=changeFor(s,actor,state.checked);
@@ -472,6 +479,8 @@ function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeSt
     }
     if(state.change.id>base.id)base=state.change;
   }
+  // The interval never counts from inside a window, whichever way the count started.
+  if(until!==undefined&&base.at<until)base={id:base.id,at:until};
   const nudges=s.all("SELECT action,created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND id>? ORDER BY id",s.ws,actor,base.id);
   if(nudges.some(n=>n.action==='escalated')){state.next=wall+NUDGE_RECHECK;return undefined;}
   const sent=nudges.filter(n=>n.action==='sent');
@@ -481,6 +490,9 @@ function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeSt
   state.next=wall+NUDGE_RECHECK;
   if(sent.length>=nudgePace(workspaceSettings(s)).nudges)return {count:sent.length,tasks:[],escalate:true};
   return {count:sent.length+1,tasks:idleWork(s,actor)?.tasks??[]};
+}
+function reasonUntil(detail:string):number|undefined {
+  try { const at=Date.parse(JSON.parse(detail).until); return Number.isFinite(at)?at:undefined; } catch { return undefined; }
 }
 // The latest start of the role's session: its registration, or a waiter armed when the one before it never
 // ended (the session died) or ended longer than the nudge interval ago. A re-arm right after a wake is no start.

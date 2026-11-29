@@ -1039,8 +1039,10 @@ The nudge asks a quiet agent why. When a role has written nothing for the worksp
 (15 by default; apart from `--idle-minutes`), its `wake` (or, for a watched role, its launcher) returns a `nudge` entry, whether or not work is
 ready, naming the ready tasks or saying nothing is ready. The role answers with
 `sas idle-reason TEXT --as ROLE` (at most 500 characters), or by taking a task. Once answered, it is not
-nudged again until something changes for it: mail to it, or an event that would wake it (a task assigned or
-made ready, a block resolved, an answer, a review). Unanswered, it is nudged once more after the same
+nudged again until something changes for it: urgent or needs-reply mail to it, or an event that would wake it (a
+task assigned or made ready, a block resolved, an answer, a review). Ordinary mail is no change. With `--hours N`
+(1 to 24) the reason holds that long whatever changes, and the nudge's interval counts from when it runs out; a
+later reason replaces it. Unanswered, it is nudged once more after the same
 interval; one interval after that, the role named in `nudge_escalate` gets one ordinary mail, and the nudges stop
 until the role writes again. Humans are never nudged, nor is a plain `wait`; scored wake mode has no nudge
 yet. A human can turn the nudge off for one role, such as a role that works only when a human asks it
@@ -1049,6 +1051,7 @@ yet. A human can turn the nudge off for one role, such as a role that works only
 ```sh
 sas workspace set --nudge-minutes 15 --nudge-escalate fable --as HUMAN  # 0 turns it off; none clears the role
 sas idle-reason "waiting for Fable's read of #68; no task ready" --as builder
+sas idle-reason "only passing work on today" --hours 4 --as lead
 sas role set helper --nudge off --as HUMAN   # never nudged; --nudge on again
 ```
 

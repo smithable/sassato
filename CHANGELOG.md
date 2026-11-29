@@ -2,6 +2,8 @@
 
 ## 0.1.3 — unreleased
 
+- **Changed:** after an idle reason, ordinary mail no longer starts the nudge again; urgent and needs-reply mail,
+  and what would wake the role, still do. `idle-reason --hours N` holds the reason for that long instead.
 - **Fixed:** `take` on your own task whose lease has run out renews it, instead of refusing it as not open.
 - **Added:** `report merge|push|gate`, for a harness hook a human sets up (docs/session-hooks.md): while the
   session checks are on it records the repository, branch, head and ending of the step, never the command or its
