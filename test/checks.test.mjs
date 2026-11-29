@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { send, acknowledge } from '../dist/coordination.js';
-import { addTask, takeTask, noteTask, doneTask, reopenTask } from '../dist/tasks.js';
+import { addTask, takeTask, noteTask, doneTask, reopenTask, askHuman, answerQuestion } from '../dist/tasks.js';
 import { setFact } from '../dist/coordination.js';
 import { saveCheckpoint } from '../dist/recovery-write.js';
 import { askChecks, explain, listChecks, renderChecks } from '../dist/checks.js';
@@ -245,6 +245,36 @@ test('no checkpoint: asked after an hour of work while holding, not for time spe
   assert.equal(checkpoint().length, 1, 'a new hour without one is a new item');
 });
 
+test('no checkpoint: closing the longest-held task after a checkpoint keeps the same item', (t) => {
+  const f = fixture(t);
+  f.running('b');
+  const first = f.held('b');
+  f.later(MINUTE);
+  const second = f.held('b');
+  f.later(MINUTE);
+  f.as('b', () => saveCheckpoint(f.s, { current: 'x', next: 'y', notes: 'n', expected_version: 0 }));
+  const work = (id) => { for (let i = 0; i < 70; i += 10) { f.as('b', () => noteTask(f.s, id, 'step')); f.later(10 * MINUTE); } };
+  work(first);
+  const ask = f.asks('b').find((one) => one.seen.includes('checkpoint'));
+  f.as('b', () => { explain(f.s, ask.event, 'nothing to save'); doneTask(f.s, first, { ref: 'T9' }); });
+  work(second);
+  assert.deepEqual(seen(f.asks('b')).filter((line) => line.includes('checkpoint')), []);
+});
+
+test('an ask made near the end of its week is still repeated; an older record is not first asked about', (t) => {
+  const f = fixture(t);
+  f.running('b');
+  const late = f.finished('b', 'read it');
+  const unseen = f.finished('a', 'read it');
+  f.later(7 * 24 * HOUR - MINUTE);
+  assert.equal(f.asks('b').length, 1);
+  f.later(20 * MINUTE);
+  const again = f.asks('b');
+  assert.deepEqual(seen(again), [`${late} done, its last note names no result`]);
+  assert.equal(again[0].again, true);
+  assert.deepEqual(f.asks('a'), [], unseen);
+});
+
 test('mail unanswered: urgent after one nudge interval, needs-reply after the stall time', (t) => {
   const f = fixture(t);
   f.running('b');
@@ -315,4 +345,13 @@ test('from the command line: a human turns the checks on, the role explains, any
   assert.notEqual(run('explain', ask.event, 'not mine', '--as', 'c').status, 0);
   assert.match(ok('explain', ask.event, 'nothing was there to do', '--as', 'b'), new RegExp(`Explained ${ask.event}`));
   assert.match(ok('checks', '--role', 'b', '--as', 'lead'), /· b · explained ·.*nothing was there to do/);
+});
+
+test('a finished task that holds a human answer is not asked for a result', (t) => {
+  const f = fixture(t);
+  const id = f.held('b');
+  const question = f.as('b', () => askHuman(f.s, id, { question: 'Blue or green?', forRole: 'human' }));
+  f.as('human', () => answerQuestion(f.s, question.id, 'Green'));
+  f.as('b', () => { if (f.s.task(id).status !== 'doing') takeTask(f.s, id); doneTask(f.s, id); });
+  assert.deepEqual(f.asks('b'), []);
 });

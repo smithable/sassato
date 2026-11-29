@@ -33,7 +33,7 @@ merged note older than a week is no longer asked about.
 
 | Check | Seen from | When | Rule named in the ask |
 | - | - | - | - |
-| Done with no result | No reference given at `completed`, and the last note and later ones name no pull request, task, commit, question or fact key. A task a human closed, or titled `Feedback…`, is skipped. | At the next wake of the role that closed it | A finished task says what it led to. |
+| Done with no result | No reference given at `completed`, and the last note and later ones name no pull request, task, commit, question or fact key. A task a human closed, titled `Feedback…`, or with an answered question is skipped. | At the next wake of the role that closed it | A finished task says what it led to. |
 | Held and quiet | The stall look's own query and exclusions (no open block or question) | The stall time | A held task gets notes, or a block saying why not. |
 | No checkpoint | A role holds a doing task and has saved no checkpoint | 1 h of work: the 15 minutes after each write of its own | Checkpoint at least hourly. |
 | Mail unanswered | `receipts` not done, for mail marked urgent or needs-reply | Urgent: one nudge interval. Needs-reply: the stall time. | Mail that asks is answered or acknowledged. |

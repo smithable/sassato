@@ -200,7 +200,7 @@ or model calls. Do not install a development build against a live coordination d
 | `handoff T1 ROLE SUMMARY` | Transfer ownership/target with notification; recipient explicitly claims |
 | `release T1 REASON` | Remove ownership/lease, keep routing target; clear --for separately if needed |
 | `submit T1 SUMMARY [--reviewer ROLE[,ROLE]]` | Doing → review; summary should include refs/tests/handoff details. The waiters of the named reviewers wake; without `--reviewer`, the task's creator's waiter wakes when an agent other than the owner created it, else every eligible role's |
-| `review T1 --approve\|--reject --expect VERSION --note TEXT` | Review the inspected task version; stale approvals/rejections fail; rejection returns to doing and notifies owner |
+| `review T1 --approve\|--reject --expect VERSION --note TEXT` | Review the inspected task version; stale approvals/rejections fail; rejection returns to doing and notifies owner. Work not yet submitted is refused with the `submit` command its owner runs first |
 | `done T1 [--ref TEXT]` | Complete owned doing/review task, with blockers/dependencies and required review checked |
 | `drop T1 REASON` | Close without successful completion; cancel pending questions and resolve their linked blockers |
 | `reopen T1 REASON` | Reopen closed work, retain owner, clear approval; explicitly claim again and ask new questions as needed |
@@ -946,9 +946,14 @@ B1 · open · Waits on lead's choice of wording
 
 $ sas send lead "T2: which wording, short or long?" --needs-reply --as builder
 M2 sent to lead · 3 points
+M2
 ```
 
 A blocker is lifted with `sas resolve B1 "reason"`; there is no `unblock`.
+
+**Taking the new id in a script.** Without `--json`, `add`, `ask-human` and `send` end with the new id alone on the
+last line. A refused write prints no id and exits non-zero, so read the exit status first:
+`out=$(sas add "Title" --as ROLE) && id=${out##*$'\n'}`.
 
 **Listing.** `tasks` takes `--status` (comma-separated, or `all`), `--available`, `--spare`,
 `--limit N` and `--after T1`; there is no `--all` (`--status all` lists every state). `--json`,
@@ -1105,11 +1110,12 @@ sas checks [--since DATE] [--role ROLE]         # read-only: asks, answers and m
 A role's own `wake` (or its launcher's) carries the open asks, one line each. An ask never wakes a session by
 itself, but a wake that had nothing else is then printed in full. Fix the thing, or answer with `explain`. An
 ask still open one nudge interval later (15 min with the nudge off) is missed and asked once more; no item is
-asked about more than twice. Nothing is mailed, nothing is asked inside quiet hours or of a human.
+asked about more than twice. Nothing is mailed, nothing is asked inside quiet hours or of a human. A mail ask is
+cleared by `ack` only: a reply sent with `--re` names a task and leaves the mail unacknowledged.
 
 | Check | Asked when |
 | - | - |
-| Done with no result: no reference given, and the last note and later ones name no pull request, task, commit, question or fact key (a task titled `Feedback…` is skipped) | the next wake of the role that closed it |
+| Done with no result: no reference given, no question on it answered, and the last note and later ones name no pull request, task, commit, question or fact key (a task titled `Feedback…` is skipped) | the next wake of the role that closed it |
 | Held and quiet: a doing task with no write, no block or question open | the stall time |
 | No checkpoint while holding a doing task | 1 h of work (the 15 minutes after each write of the role’s own) |
 | Mail marked urgent or needs-reply, not acknowledged | urgent: one nudge interval; needs-reply: the stall time |

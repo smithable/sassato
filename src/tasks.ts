@@ -259,12 +259,20 @@ export function submitTask(s: Store, task: string, note: string, reviewers?: str
     return change(s, row, { status: 'review', lease_until: null, reviewed_by: null, review_note: null }, 'submitted', { note, ...(asked.length ? { reviewers: asked } : {}) });
   });
 }
+/** A refused review says what has to happen before the verdict can be recorded (and by whom). */
+function notAwaitingReview(row: Row, actor: string): string {
+  const id = `T${row.id}`, said = `${id} is ${row.status}, not awaiting review.`;
+  if (row.status === 'done' || row.status === 'dropped') return `${said} No verdict can be recorded on closed work: send it by mail.`;
+  const first = row.status === 'doing' && row.owner ? `Its owner ${row.owner} submits it first` : 'Its owner takes it and submits it first';
+  const reviewer = actor === row.owner ? 'ROLE' : actor;
+  return `${said} ${first}: sassato submit ${id} "summary" --reviewer ${reviewer}. Then read the new version (sassato show ${id}) and review with --expect.`;
+}
 export function reviewTask(s: Store, task: string, options: { approve: boolean; note: string; expected_version: number }): Row {
   return s.tx(() => {
     const row = s.task(task), actor = s.requireActor(); workOnly(row); text(options.note, 'review explanation');
     const expected = integer(options.expected_version, 'expected version', 1);
     check(row.version === expected, 'Task changed; reload it and review the current version', 4);
-    check(row.status === 'review', 'Task is not awaiting review', 4);
+    check(row.status === 'review', notAwaitingReview(row, actor), 4);
     check(human(s) || actor !== row.owner, 'The owner cannot approve or reject their own review', 3);
     if (options.approve) { unblocked(s, row); return change(s, row, { reviewed_by: actor, review_note: options.note }, 'review-approved', { note: options.note }); }
     const result = change(s, row, { status: 'doing', lease_until: row.owner ? lease() : null, reviewed_by: null, review_note: options.note }, 'review-rejected', { note: options.note });
