@@ -131,7 +131,7 @@ test('resume and provider/model arguments remain literal argv; native does not u
   f.s.run('UPDATE roles SET model=? WHERE workspace_id=? AND name=?',model,f.s.ws,'c');
   f.s.run('INSERT INTO sessions(workspace_id,role,provider,external_id,started_at,last_seen_at,ended_at) VALUES(?,?,?,?,?,?,?)',f.s.ws,'c','codex',session,now(),now(),now());
   const plan=planLaunch(f.s,['c'],{resume:true,noPrompt:true})[0];
-  assert.deepEqual(plan.args,['resume',session,'--model',model]);
+  assert.deepEqual(plan.args,['resume',session,'--model',model,'--no-daemon']);
   assert.throws(()=>planLaunch(f.s,['a','b']),/one interactive role/);
   assert.throws(()=>planLaunch(f.s,['a'],{fresh:true,resume:true}),/either/);
 });
@@ -403,7 +403,8 @@ test('Codex bootstrap remains pull-based and no-prompt omits all startup instruc
   assert.match(watched,/^You are the test worker role c\. /);
   assert.throws(()=>planLaunch(f.s,['a'],{fresh:true,watched:true}),/--watched applies to Codex roles only/);
   assert.deepEqual(planLaunch(f.s,['a'],{fresh:true,noPrompt:true})[0].args,[]);
-  assert.deepEqual(planLaunch(f.s,['c'],{fresh:true,noPrompt:true})[0].args,[]);
+  assert.deepEqual(planLaunch(f.s,['c'],{fresh:true,noPrompt:true})[0].args,['--no-daemon']);
+  assert.deepEqual(planLaunch(f.s,['c'],{fresh:true,noPrompt:true,watched:true})[0].args,[],'a watched role has its own app server');
   f.s.run('UPDATE roles SET model=? WHERE workspace_id=? AND name=?','opus',f.s.ws,'a');
   assert.deepEqual(planLaunch(f.s,['a'],{fresh:true,noPrompt:true})[0].args,['--model','opus']);
 });
@@ -494,7 +495,7 @@ test('codex resume finds the role\'s newest saved Codex session when none is reg
   rollout('13-00-00',elsewhere,'/elsewhere','You are the test worker role c. First run …'); // newest for c, another folder
   writeFileSync(join(day,'rollout-2026-11-17T14-00-00-broken.jsonl'),'not json\n');
   const plan=planLaunch(f.s,['c'],{resume:true,noPrompt:true})[0];
-  assert.equal(plan.mode,'resume');assert.equal(plan.sessionId,newer);assert.deepEqual(plan.args,['resume',newer]);
+  assert.equal(plan.mode,'resume');assert.equal(plan.sessionId,newer);assert.deepEqual(plan.args,['resume',newer,'--no-daemon']);
   assert.equal(savedCodexSession('test','lead',f.dir,home),lead);
   assert.equal(planLaunch(f.s,['c'],{fresh:true,noPrompt:true})[0].mode,'fresh');
   assert.equal(savedCodexSession('test','b',f.dir,home),null);
