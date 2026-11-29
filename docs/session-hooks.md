@@ -31,7 +31,9 @@ as failed, which no check looks at. So `git push || true` is recorded as done wh
 
 A push that names several branches is one step for each. A branch the shell would have to expand
 (`HEAD:$NAME`) is not recorded. A merge run from the checkout of a branch whose task is not among those
-that name the pull request is left alone by the merge check, since the head there may be another one's.
+that name the pull request is checked against those only when the command itself names the head
+(`--match-head-commit`), since the head there may be another one's. Of a remote with several push
+addresses one is recorded, and one line gives at most 20 steps.
 
 A step is a `git push`, a `gh pr merge` or a script named `merge*.sh`, and for a gate a script named
 `gate.sh` given no `--` option.

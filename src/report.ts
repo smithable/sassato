@@ -13,7 +13,7 @@ export type ReportKind = 'merge' | 'push' | 'gate';
 export const REPORT_KINDS: readonly string[] = ['merge', 'push', 'gate'];
 
 /** 'started' is a command left running in the background: the hook saw it begin, not how it ended. */
-export interface Report { repo?: string; pr?: number; branch?: string; head?: string; state: 'done' | 'failed' | 'started'; exit: number | null }
+export interface Report { repo?: string; pr?: number; branch?: string; head?: string; pinned?: true; state: 'done' | 'failed' | 'started'; exit: number | null }
 
 interface Found { dir?: string; ref?: string; branch?: string; pr?: number; repo?: string; head?: string; remote?: string }
 
@@ -76,14 +76,17 @@ const expands = (word: string): boolean => /[$`*?{}]/.test(word);
 /** One step for each branch a push names; none when the line does not say which. */
 function pushed(args: string[]): Found[] {
   const plain: string[] = [];
+  let option: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (redirection(arg)) break;
     if (['--dry-run', '-n', '--delete', '-d', '--help', '-h'].includes(arg)) return [];
-    if (['-o', '--push-option', '--repo', '--receive-pack', '--exec'].includes(arg)) i++;
+    if (arg === '--repo') option = args[++i];
+    else if (arg.startsWith('--repo=')) option = arg.slice(7);
+    else if (['-o', '--push-option', '--receive-pack', '--exec'].includes(arg)) i++;
     else if (!arg.startsWith('-')) plain.push(arg);
   }
-  const [remote, ...specs] = plain;
+  const [remote = option, ...specs] = plain;
   if (!specs.length) return args.includes('--tags') ? [] : [{ remote }];
   return specs.flatMap((spec): Found[] => {
     const [source, target] = spec.replace(/^\+/, '').split(':');
@@ -138,7 +141,8 @@ export function stepsOf(kind: ReportKind, line: string, cwd?: string): Found[] {
     } else if (kind === 'gate' && program(name) === 'gate.sh' && !args.some((arg) => arg.startsWith('--'))) found = [{}];
     steps.push(...found.map((step) => ({ ...step, ...(dir === undefined ? {} : { dir }) })));
   }
-  return steps.slice(0, 3);
+  // A bound on what one line can make the command read.
+  return steps.slice(0, 20);
 }
 
 /** One read of a checkout; nothing on any failure. */
@@ -168,11 +172,12 @@ function completed(kind: ReportKind, found: Found): Omit<Report, 'state' | 'exit
     if (kind !== 'merge') head ??= git(dir, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${found.ref ?? 'HEAD'}^{commit}`);
     // A push may name an address instead of a remote; a remote may push elsewhere than it fetches from.
     const remote = found.remote ?? 'origin';
+    // A pull request is in the repository fetched from.
     repo ??= /^[\w.-]+$/.test(remote)
-      ? repositoryName(git(dir, 'config', '--get', `remote.${remote}.pushurl`) ?? git(dir, 'config', '--get', `remote.${remote}.url`) ?? '')
+      ? repositoryName((kind === 'merge' ? undefined : git(dir, 'config', '--get', `remote.${remote}.pushurl`)) ?? git(dir, 'config', '--get', `remote.${remote}.url`) ?? '')
       : repositoryName(remote);
   }
-  return { ...(repo ? { repo } : {}), ...(found.pr === undefined ? {} : { pr: found.pr }), ...(branch && branch.length <= 200 ? { branch } : {}), ...(head ? { head } : {}) };
+  return { ...(repo ? { repo } : {}), ...(found.pr === undefined ? {} : { pr: found.pr }), ...(branch && branch.length <= 200 ? { branch } : {}), ...(head ? { head } : {}), ...(kind === 'merge' && found.head ? { pinned: true as const } : {}) };
 }
 
 /** How the command ended, as far as the hook's input tells. */

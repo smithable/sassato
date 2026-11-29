@@ -67,6 +67,8 @@ test('a shell line is read as its commands, with quoted text and here-documents 
   }
   assert.deepEqual(steps('push', 'git push origin one HEAD:two').map((step) => step.branch), ['one', 'two']);
   assert.deepEqual(steps('push', 'git push origin "HEAD:$(name)"'), [], 'a branch only the shell knows');
+  assert.equal(steps('push', 'git push origin one two three four').length, 4);
+  assert.equal(steps('push', 'git push --repo=upstream')[0].remote, 'upstream');
   assert.deepEqual(steps('merge', `gh pr merge 12 --merge --match-head-commit ${HEAD}`), [{ head: HEAD, pr: 12, dir: '/start' }]);
   assert.deepEqual(steps('merge', 'cd /a && SESSION=x scripts/merge-green.sh 12'), [{ pr: 12, dir: '/a' }]);
   assert.deepEqual(steps('merge', 'gh pr merge https://github.com/owner/app/pull/7 --squash'), [{ repo: 'owner/app', pr: 7, dir: '/start' }]);
@@ -154,6 +156,9 @@ test('a merge at a head no approval names is asked about, and one a review never
   const elsewhere = checkout(f.dir, 'elsewhere', `x/t${first.slice(1)}-thing`);
   f.hook('a', 'merge', `cd ${elsewhere.path} && gh pr merge 6 --repo owner/app`);
   assert.deepEqual(f.seen('a').filter((line) => line.startsWith('a merge') && line.includes(elsewhere.head.slice(0, 12))), []);
+  const unread = 'c3'.repeat(20);
+  f.hook('a', 'merge', `cd ${elsewhere.path} && gh pr merge 6 --repo owner/app --match-head-commit ${unread}`);
+  assert.equal(f.seen('a').filter((line) => line.includes(unread.slice(0, 12)) && line.includes(other)).length, 1);
 });
 
 test('a note or mail that waits on a human with no question number is asked about', (t) => {

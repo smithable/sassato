@@ -128,12 +128,15 @@ function items(s: Store, role: string, settings: WorkspaceSettings, since: { id:
   };
   /**
    * The tasks a merge belongs to: its branch's, else those that name the pull request. None when the records give
-   * the pull request to other tasks than the branch's: the merge ran from another checkout, and its head says nothing.
+   * the pull request to other tasks than the branch's: the merge ran from another checkout, so only a head the command
+   * names counts, against those tasks.
    */
-  const tasksOf = (step: { task?: string; repo?: string; pr?: number }): string[] => {
+  const tasksOf = (step: { task?: string; repo?: string; pr?: number; pinned?: boolean }): string[] => {
     const named = naming(step);
     if (!step.task) return named;
-    return !named.length || named.includes(step.task) ? [step.task] : [];
+    if (!named.length || named.includes(step.task)) return [step.task];
+    // A head the command itself pins to is the pull request's, whichever checkout it ran in.
+    return step.pinned ? named : [];
   };
 
   for (const step of reports) {
