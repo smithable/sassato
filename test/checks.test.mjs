@@ -123,7 +123,10 @@ test('turning the checks off and on again forgets the answers given before', (t)
   setWorkspaceSettings(f.s, { checks: false });
   f.turnOn();
   f.later(4 * HOUR + 2 * MINUTE);
-  assert.equal(quiet().length, 1);
+  const again = quiet();
+  assert.equal(again.length, 1);
+  assert.throws(() => f.as('b', () => explain(f.s, first.event, 'late')), /before the checks were last turned on/);
+  f.as('b', () => explain(f.s, again[0].event, 'still running'));
 });
 
 test('an ask is made once, again one interval later as missed, and never a third time', (t) => {
@@ -262,6 +265,8 @@ test('a note says merged, naming a commit that no approved review on the task na
   f.as('b', () => noteTask(f.s, id, 'merged as 4f3d18f87c34'));
   assert.deepEqual(f.asks('b'), [], 'a task that went to no review');
   f.as('a', () => f.s.tx(() => f.s.event('task', id, 'submitted', { note: 'please read' })));
+  assert.deepEqual(f.asks('b'), [], 'the note came before the review');
+  f.as('b', () => noteTask(f.s, id, 'merged as 4f3d18f87c34'));
   assert.equal(f.asks('b').length, 1);
   f.as('b', () => noteTask(f.s, id, 'not merged yet: CI runs'));
   f.as('b', () => noteTask(f.s, id, 'merged as https://github.com/owner/app/pull/7, no commit named'));

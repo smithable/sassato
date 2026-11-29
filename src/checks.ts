@@ -110,7 +110,7 @@ function items(s: Store, role: string, settings: WorkspaceSettings, since: { id:
 
   for (const note of s.all(`SELECT e.id,e.entity_id,e.detail,e.created_at FROM events e JOIN tasks t ON t.workspace_id=e.workspace_id AND 'T'||t.id=e.entity_id
       WHERE e.workspace_id=? AND e.id>? AND e.entity='task' AND e.action='note' AND e.actor=? AND e.created_at>=? AND t.kind='work'
-        AND EXISTS (SELECT 1 FROM events v WHERE v.workspace_id=e.workspace_id AND v.entity='task' AND v.entity_id=e.entity_id AND v.action IN ('submitted','review-approved','review-rejected'))
+        AND EXISTS (SELECT 1 FROM events v WHERE v.workspace_id=e.workspace_id AND v.entity='task' AND v.entity_id=e.entity_id AND v.id<e.id AND v.action IN ('submitted','review-approved','review-rejected'))
       ORDER BY e.id`, s.ws, since.id, role, recent)) {
     const words = noteOf(note.detail);
     if (!/(?<!\b(?:not|not yet|to be) )\bmerged\b/i.test(words)) continue;
@@ -212,8 +212,9 @@ export function explain(s: Store, ask: string, why: string): Row {
     check(asked, `${ask} is not an ask in this workspace`, 3);
     const role = String(asked!.entity_id);
     check(role === actor || s.role(actor).kind === 'human', `${ask} was asked of ${role}`, 3);
-    const key = String(JSON.parse(asked!.detail).key);
-    check(history(s, role).get(key)?.why === undefined, `${ask} is answered already`, 4);
+    const key = String(JSON.parse(asked!.detail).key), since = checksSince(s)?.id ?? 0;
+    check(Number(ask.slice(1)) > since, `${ask} was asked before the checks were last turned on`, 4);
+    check(history(s, role, since).get(key)?.why === undefined, `${ask} is answered already`, 4);
     return { event: `E${s.event('check', role, 'explained', { key, ask, why: words })}`, ask, role };
   });
 }
