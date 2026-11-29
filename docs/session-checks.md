@@ -1,6 +1,7 @@
 # Session checks
 
-A proposal; nothing here is built or installed yet. sassato looks in its own records for what seems
+The first slice is built except its last row, "A question with no record", which waits for a narrower
+signal. How it is used is in [commands.md](commands.md#session-checks). sassato looks in its own records for what seems
 off, asks the role concerned, and keeps the answer. A role that does not answer is listed for the
 escalation role (`nudge_escalate`) to read once a day.
 

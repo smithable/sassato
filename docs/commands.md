@@ -1084,6 +1084,37 @@ sas workspace set --pace-setters lead --quiet-hours 02:00-08:00@Europe/Helsinki 
 sas workspace pace high --as lead
 ```
 
+### Session checks
+
+sassato looks in its own records for what seems off, asks the role concerned, and keeps the answer. The
+design is in [session-checks.md](session-checks.md). **Off until a human turns it on**, and only records made
+after that are looked at.
+
+```sh
+sas workspace set --checks on --as HUMAN        # off stops asking
+sas explain E123 "why" --as ROLE                # the answer to an ask, at most 500 characters
+sas checks [--since DATE] [--role ROLE]         # read-only: asks, answers and misses
+```
+
+A role's own `wake` (or its launcher's) carries the open asks, one line each. An ask never wakes a session by
+itself, but a wake that had nothing else is then printed in full. Fix the thing, or answer with `explain`. An
+ask still open one nudge interval later (15 min with the nudge off) is missed and asked once more; no item is
+asked about more than twice. Nothing is mailed, nothing is asked inside quiet hours or of a human.
+
+| Check | Asked when |
+| - | - |
+| Done with no result: no reference given, and no pull request or other task in the last note or a later one | the next wake of the role that closed it |
+| Held and quiet: a doing task with no write, no block or question open | the stall time |
+| No checkpoint while holding a doing task | 1 h |
+| Mail marked urgent or needs-reply, not acknowledged | urgent: one nudge interval; needs-reply: the stall time |
+| A note says "merged" and no approved review on the task names a commit that note names | the author's next wake |
+
+The timed checks count only the time the role waited or watched, outside quiet hours. The last check, and a
+result named in other words, are text matches and can be wrong: the answer "not that" closes the ask.
+
+With the checks on, the stall mail names a quiet task only after its owner has missed the ask, or, when no
+wake carried the ask, after twice the stall time. An explained one is not named.
+
 ### Leaving out what a role never acts on
 
 `workspace set --digest-skip JSON` (a human) names, per role, the digest entry kinds that neither wake it

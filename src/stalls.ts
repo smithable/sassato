@@ -2,6 +2,7 @@ import type { Store } from './storage.js';
 import { send } from './coordination.js';
 import { waiterSpans } from './stats-time.js';
 import { idleOpenWork, OWN_WRITE } from './mail-wait.js';
+import { checksSince, leftToCheck, quietKey } from './checks.js';
 import { PACES, roleNudged, workspaceSettings, type QuietHours, type WorkspaceSettings } from './workspace-settings.js';
 
 /**
@@ -37,7 +38,7 @@ export function quietAt(quiet: QuietHours | null): (at: number) => boolean {
 
 /** Whether `need` of countable time has passed since `since`: outside the quiet hours and, for a role, only
  * while it waited or watched. */
-function lasted(since: number, now: number, need: number, quiet: (at: number) => boolean, spans?: { from: number; to: number }[]): boolean {
+export function lasted(since: number, now: number, need: number, quiet: (at: number) => boolean, spans?: { from: number; to: number }[]): boolean {
   let counted = 0, i = 0;
   for (let t = Math.max(since, now - LOOKBACK); t + MINUTE <= now; t += MINUTE) {
     if (spans) {
@@ -65,18 +66,14 @@ export function findStalls(s: Store, now: number, settings: WorkspaceSettings = 
   };
   const agents = s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' ORDER BY name", s.ws).map((r) => String(r.name));
 
-  // (a) A doing task with no write on it by its owner, with no block or question open.
-  for (const task of s.all(`SELECT t.id,t.owner FROM tasks t WHERE t.workspace_id=? AND t.status='doing' AND t.kind='work'
-      AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
-      AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
-      ORDER BY t.id`, s.ws)) {
-    const owner = String(task.owner), id = `T${task.id}`;
-    if (!agents.includes(owner)) continue;
-    // Its own writes on the task, what put the task back in its hands, and its mail about it.
-    const written = s.get(`SELECT max(at) AS at FROM (
-        SELECT created_at AS at FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action!='renewed' AND (actor=? OR action IN ('handed-off','blocker-resolved','review-rejected','reopened'))
-        UNION ALL SELECT created_at FROM messages WHERE workspace_id=? AND task_id=? AND sender=?)`, s.ws, id, owner, s.ws, task.id, owner)!.at;
-    if (written && stood(owner, Date.parse(String(written)), stallHours)) found.push({ key: id, text: `${id} (${owner}): doing, no write on it for ${stallHours} h` });
+  // (a) A doing task with no write on it by its owner, with no block or question open. With the session checks
+  // on, the owner is asked first, and the task is named here only once the ask is missed.
+  const since = checksSince(s, settings);
+  for (const quiet of quietTasks(s)) {
+    const { id, owner, written } = quiet;
+    if (!agents.includes(owner) || !stood(owner, Date.parse(written), stallHours)) continue;
+    if (since && leftToCheck(s, owner, quietKey(quiet), () => stood(owner, Math.max(Date.parse(written), since.at), 2 * stallHours))) continue;
+    found.push({ key: id, text: `${id} (${owner}): doing, no write on it for ${stallHours} h` });
   }
 
   for (const role of agents) {
@@ -116,6 +113,21 @@ export function findStalls(s: Store, now: number, settings: WorkspaceSettings = 
     found.push({ key: `review:${id}`, text: `${id} (${task.owner ?? 'no owner'}): in review for ${REVIEW_HOURS} h` });
   }
   return found;
+}
+
+/** Doing tasks with no block or question open, each with its owner's last write on it: the write on the task, what
+ * put it back in the owner's hands, or the owner's mail about it. */
+export function quietTasks(s: Store): { id: string; owner: string; written: string }[] {
+  return s.all(`SELECT t.id,t.owner FROM tasks t WHERE t.workspace_id=? AND t.status='doing' AND t.kind='work'
+      AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
+      AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
+      ORDER BY t.id`, s.ws).flatMap((task) => {
+    const owner = String(task.owner), id = `T${task.id}`;
+    const written = s.get(`SELECT max(at) AS at FROM (
+        SELECT created_at AS at FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action!='renewed' AND (actor=? OR action IN ('handed-off','blocker-resolved','review-rejected','reopened'))
+        UNION ALL SELECT created_at FROM messages WHERE workspace_id=? AND task_id=? AND sender=?)`, s.ws, id, owner, s.ws, task.id, owner)!.at;
+    return written ? [{ id, owner, written: String(written) }] : [];
+  });
 }
 
 /** When a task that is ready now last became so: its creation, or the last thing that could have freed it or

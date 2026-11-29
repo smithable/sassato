@@ -1,0 +1,231 @@
+import { fixtureConfig } from './fixtures/team.mjs';
+import test, { mock } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from '../dist/storage.js';
+import { initWorkspace } from '../dist/admin.js';
+import { send, acknowledge } from '../dist/coordination.js';
+import { addTask, takeTask, noteTask, doneTask } from '../dist/tasks.js';
+import { saveCheckpoint } from '../dist/recovery-write.js';
+import { askChecks, explain, listChecks, renderChecks } from '../dist/checks.js';
+import { findStalls } from '../dist/stalls.js';
+import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
+import { saveNotificationProgress } from '../dist/notification-progress.js';
+import { wake } from '../dist/wake.js';
+
+const MINUTE = 60_000, HOUR = 60 * MINUTE;
+
+// Virtual time, as in the nudge's tests: Date is mocked, so stored event times and the checks' clock move together.
+function fixture(t, { on = true } = {}) {
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-22T10:00:00Z') });
+  t.after(() => mock.timers.reset());
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-checks-'));
+  const s = new Store(join(dir, 'state.db'), 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
+  t.after(() => { if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
+  const as = (role, fn) => {
+    const before = s.actor; s.actor = role;
+    let result;
+    try { result = fn(); } catch (error) { s.actor = before; throw error; }
+    if (result instanceof Promise) return result.finally(() => { s.actor = before; });
+    s.actor = before; return result;
+  };
+  const later = (ms) => mock.timers.tick(ms);
+  const turnOn = () => { setWorkspaceSettings(s, { checks: true }); later(MINUTE); };
+  if (on) turnOn();
+  // A waiter armed and never ended: the role counts as waiting from here.
+  const running = (role) => as(role, () => s.tx(() => s.event('waiter', role, 'armed', { since: 0 })));
+  const asks = (role) => as(role, () => askChecks(s, Date.now()));
+  const events = () => s.all("SELECT entity_id,action,detail FROM events WHERE workspace_id=? AND entity='check' ORDER BY id", s.ws);
+  const held = (role, title = 'Held') => as(role, () => takeTask(s, addTask(s, { title }).id).id);
+  const finished = (role, note, options) => {
+    const id = held(role);
+    return as(role, () => { if (note) noteTask(s, id, note); doneTask(s, id, options); return id; });
+  };
+  return { s, dir, as, later, turnOn, running, asks, events, held, finished };
+}
+const seen = (asks) => asks.map((ask) => ask.seen);
+
+test('off until a human turns it on, and only records made after that are looked at', (t) => {
+  const f = fixture(t, { on: false });
+  assert.equal(workspaceSettings(f.s).checks, false);
+  f.finished('b', 'looked at it');
+  assert.deepEqual(f.asks('b'), []);
+  assert.deepEqual(f.events(), []);
+  assert.throws(() => f.as('b', () => setWorkspaceSettings(f.s, { checks: true })), /human/);
+  f.later(MINUTE);
+  f.turnOn();
+  assert.deepEqual(f.asks('b'), [], 'closed before the checks were on');
+  const after = f.finished('b', 'read it, nothing to do');
+  assert.deepEqual(seen(f.asks('b')), [`${after} done, its last note names no pull request or other task`]);
+});
+
+test('done with no result: a note or reference that names one is enough, and a human is never asked', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { pull_repositories: { '#': 'owner/app' } });
+  f.finished('b', 'merged as https://github.com/owner/app/pull/7');
+  f.finished('b', 'led to T1 and the rest');
+  f.finished('b', 'pull request #12 is on main');
+  f.finished('b', 'nothing named', { ref: 'a1b2c3d' });
+  const done = () => seen(f.asks('b')).filter((line) => line.includes(' done, '));
+  const own = f.held('b');
+  f.as('b', () => { noteTask(f.s, own, `${own} is finished`); doneTask(f.s, own); });
+  assert.deepEqual(done(), [`${own} done, its last note names no pull request or other task`], 'its own number is no result');
+  const closed = f.held('b');
+  doneTask(f.s, closed);
+  assert.deepEqual(f.asks('human'), [], 'closed by a human');
+  assert.equal(f.asks('b').length, 0);
+});
+
+test('an ask is made once, again one interval later as missed, and never a third time', (t) => {
+  const f = fixture(t);
+  f.running('b');
+  f.finished('b', 'looked at it');
+  const [first] = f.asks('b');
+  assert.match(first.event, /^E\d+$/);
+  assert.equal(first.rule, 'A finished task says what it led to.');
+  assert.equal(first.again, false);
+  assert.deepEqual(f.asks('b'), [], 'a second waiter right after gets nothing');
+  f.later(14 * MINUTE);
+  assert.deepEqual(f.asks('b'), []);
+  f.later(2 * MINUTE);
+  const [again] = f.asks('b');
+  assert.equal(again.again, true);
+  f.later(HOUR);
+  assert.deepEqual(f.asks('b'), []);
+  f.later(HOUR);
+  assert.deepEqual(f.asks('b'), []);
+  assert.deepEqual(f.events().map((event) => event.action), ['asked', 'missed', 'asked', 'missed']);
+  const [row] = listChecks(f.s);
+  assert.equal(row.state, 'missed');
+  assert.deepEqual(row.asks, [first.event, again.event]);
+  assert.match(renderChecks([row]), /· b · missed ·/);
+});
+
+test('an answer closes the item; a fixed one clears without an answer', (t) => {
+  const f = fixture(t);
+  f.running('b');
+  f.finished('b', 'looked at it');
+  const second = f.finished('b', 'looked at it too');
+  const [one, two] = f.asks('b');
+  assert.throws(() => f.as('c', () => explain(f.s, one.event, 'not mine')), /was asked of b/);
+  assert.throws(() => f.as('b', () => explain(f.s, 'E999999', 'x')), /not an ask/);
+  assert.throws(() => f.as('b', () => explain(f.s, one.event, 'x'.repeat(501))));
+  f.as('b', () => explain(f.s, one.event, 'nothing was there to do'));
+  f.as('b', () => noteTask(f.s, second, 'result: see T1'));
+  f.later(HOUR);
+  assert.deepEqual(f.asks('b'), []);
+  const rows = listChecks(f.s, { role: 'b' });
+  assert.deepEqual(rows.map((row) => row.state), ['explained', 'cleared']);
+  assert.equal(rows[0].why, 'nothing was there to do');
+  assert.equal(two.again, false);
+  assert.deepEqual(listChecks(f.s, { since: '2026-11-23' }), []);
+});
+
+test('nothing is asked inside quiet hours, or after the checks are turned off', (t) => {
+  const f = fixture(t);
+  f.finished('b', 'looked at it');
+  setWorkspaceSettings(f.s, { quiet_hours: { from: '10:00', to: '12:00', zone: 'UTC' } });
+  assert.deepEqual(f.asks('b'), []);
+  f.later(2 * HOUR);
+  setWorkspaceSettings(f.s, { checks: false });
+  assert.deepEqual(f.asks('b'), []);
+  setWorkspaceSettings(f.s, { checks: true });
+  assert.deepEqual(f.asks('b'), [], 'what was closed before the checks were turned on again is not looked at');
+});
+
+test('a held, quiet task asks its owner first; the stall mail names it only after the ask is missed', (t) => {
+  const f = fixture(t);
+  f.running('b');
+  const id = f.held('b');
+  const stalled = () => findStalls(f.s, Date.now()).some((stall) => stall.key === id);
+  f.later(3 * HOUR);
+  assert.ok(!f.asks('b').some((ask) => ask.seen.startsWith(`${id} doing`)));
+  f.later(HOUR + 2 * MINUTE);
+  assert.equal(stalled(), false, 'not named before the owner has been asked');
+  assert.ok(seen(f.asks('b')).includes(`${id} doing, no write on it for 4 h`));
+  assert.equal(stalled(), false);
+  f.later(16 * MINUTE);
+  f.asks('b');
+  assert.equal(stalled(), true, 'missed');
+});
+
+test('an explained quiet task is not named; with no wake to carry the ask it is named after twice the time', (t) => {
+  const f = fixture(t);
+  f.running('b');
+  f.running('c');
+  const answered = f.held('b'), unasked = f.held('c');
+  const stalled = (id) => findStalls(f.s, Date.now()).some((stall) => stall.key === id);
+  f.later(4 * HOUR + 2 * MINUTE);
+  const ask = f.asks('b').find((entry) => entry.seen.startsWith(`${answered} doing`));
+  f.as('b', () => explain(f.s, ask.event, 'a long job runs'));
+  assert.equal(stalled(unasked), false);
+  f.later(4 * HOUR);
+  assert.equal(stalled(answered), false);
+  assert.equal(stalled(unasked), true);
+});
+
+test('with the checks off the stall look names a quiet task at the stall time', (t) => {
+  const f = fixture(t, { on: false });
+  f.running('b');
+  const id = f.held('b');
+  f.later(4 * HOUR + 2 * MINUTE);
+  assert.ok(findStalls(f.s, Date.now()).some((stall) => stall.key === id));
+});
+
+test('no checkpoint: asked after an hour of holding, cleared by one', (t) => {
+  const f = fixture(t);
+  f.running('b');
+  const id = f.held('b');
+  f.later(50 * MINUTE);
+  f.held('b', 'another does not start the hour again');
+  assert.deepEqual(f.asks('b'), []);
+  f.later(11 * MINUTE);
+  assert.match(seen(f.asks('b'))[0], new RegExp(`^holding ${id}, T\\d+, no checkpoint for an hour$`));
+  f.as('b', () => saveCheckpoint(f.s, { current: 'x', next: 'y', notes: 'n', expected_version: 0 }));
+  f.later(20 * MINUTE);
+  assert.deepEqual(f.asks('b'), []);
+  assert.equal(listChecks(f.s)[0].state, 'cleared');
+  f.later(HOUR);
+  assert.equal(f.asks('b')[0].again, false, 'a new hour without one is a new item');
+});
+
+test('mail unanswered: urgent after one nudge interval, needs-reply after the stall time', (t) => {
+  const f = fixture(t);
+  f.running('b');
+  const urgent = f.as('a', () => send(f.s, ['b'], 'urgent', { urgent: true })).id;
+  f.as('a', () => send(f.s, ['b'], 'a question', { needsReply: true }));
+  f.as('a', () => send(f.s, ['b'], 'ordinary'));
+  assert.deepEqual(f.asks('b'), []);
+  f.later(16 * MINUTE);
+  assert.deepEqual(seen(f.asks('b')), [`${urgent} from a (urgent) not acknowledged`]);
+  f.as('b', () => acknowledge(f.s, urgent));
+  f.later(4 * HOUR);
+  assert.match(seen(f.asks('b')).join(), /^M\d+ from a \(needs-reply\) not acknowledged$/);
+});
+
+test('a note says merged and no approved review on the task names its commit', (t) => {
+  const f = fixture(t);
+  const id = f.held('b');
+  f.as('b', () => noteTask(f.s, id, 'not merged yet: CI runs'));
+  assert.deepEqual(f.asks('b'), []);
+  f.as('b', () => noteTask(f.s, id, 'merged as 4f3d18f87c34'));
+  assert.deepEqual(seen(f.asks('b')), [`${id} noted as merged, no approved review on it names a commit of that note`]);
+  f.as('a', () => f.s.tx(() => f.s.event('task', id, 'review-approved', { note: 'read at 9c1d2e3' })));
+  f.as('b', () => noteTask(f.s, id, 'merged, head 9c1d2e3f00aa'));
+  assert.deepEqual(f.asks('b'), [], 'the approval names that head');
+});
+
+test('a wake carries the asks, and a quiet one with an ask is printed in full', async (t) => {
+  const f = fixture(t);
+  const clock = { now: () => Date.now(), monotonic: () => Date.now(), sleep: async (ms) => { mock.timers.tick(Math.max(ms, 1)); await new Promise(setImmediate); } };
+  f.finished('b', 'looked at it');
+  const cursor = Number(f.s.get('SELECT max(id) n FROM events WHERE workspace_id=?', f.s.ws).n);
+  f.as('b', () => saveNotificationProgress(f.s, { cursor, expected_version: 0 }));
+  const outcome = await f.as('b', () => wake(f.s, { timeout: 1, settle: 0, clock, stopFile: join(f.dir, 'stop') }));
+  assert.match(outcome.text, /^Wake for b: 0 entries/);
+  assert.match(outcome.text, /asks:\n  E\d+ · T\d+ done, its last note names no pull request or other task · A finished task says what it led to\./);
+  assert.match(outcome.text, /sassato explain E123 "why" --as b --workspace team/);
+  assert.match(outcome.text, /re-arm in the same response: sassato wake/);
+});
