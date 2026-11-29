@@ -40,7 +40,8 @@ A step is a `git push`, a `gh pr merge` or a script named `merge*.sh`, and for a
 
 ## Claude Code
 
-**Add them only once the installed sassato has `report`** (`sassato report --help` succeeds): an older
+**Add them only once the installed sassato has `report`** (`sassato --help | grep -q 'report merge'` succeeds; `--help` after any word
+exits 0, so it proves nothing): an older
 build refuses the command. The redirection and `|| true` keep the hook silent and successful even then,
 or when `sassato` or Node is not found, and then nothing is recorded.
 
