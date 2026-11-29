@@ -1107,9 +1107,14 @@ asked about more than twice. Nothing is mailed, nothing is asked inside quiet ho
 | Held and quiet: a doing task with no write, no block or question open | the stall time |
 | No checkpoint while holding a doing task | 1 h of work (the 15 minutes after each write of the role’s own) |
 | Mail marked urgent or needs-reply, not acknowledged | urgent: one nudge interval; needs-reply: the stall time |
-| On a task that went to a review: a note says "merged" and names a commit, and no approved review names it | the author's next wake |
+| On a task that went to a review: a hook reports a merge at a head, or a note says "merged" and names a commit, and no approved review names it | the author's next wake |
+| A hook reports a push to a branch of a task the role did not hold (`t12` in its name) | the pusher's next wake |
+| A note or mail says it waits on a human, with no question number | the sender's next wake |
 
-The other timed checks count only the time the role waited or watched; no count includes the quiet hours. `--since` goes by when an item was last asked. The last check, and a
+`sas report merge|push|gate` is for a harness hook, which a human sets up: see
+[session-hooks.md](session-hooks.md).
+
+The other timed checks count only the time the role waited or watched; no count includes the quiet hours. `--since` goes by when an item was last asked. The note and question checks, and a
 result named in other words, are text matches and can be wrong: the answer "not that" closes the ask.
 
 With the checks on, the stall mail names a quiet task only after its owner has missed the ask, or after twice
