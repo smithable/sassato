@@ -2,6 +2,8 @@
 
 ## 0.1.3 — unreleased
 
+- **Changed:** a `review` of work that is not awaiting review is refused with the `submit` command its owner has
+  to run first.
 - **Changed:** `add`, `ask-human` and `send` end their output with the new id alone on the last line; use `--json`
   to parse the whole record.
 - **Fixed:** session checks: a task with an answered question is not asked about for naming no result; closing a

@@ -22,3 +22,17 @@ test('add, ask-human and send end with the new id alone; a refusal prints none',
   assert.notEqual(refused.status, 0);
   assert.equal(refused.stdout, '');
 });
+
+test('a refused review names the submit its owner has to run', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-review-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const db = join(dir, 'state.db'), s = new Store(db, 'human', { create: true });
+  initWorkspace(s, 'team', fixtureConfig); s.close();
+  const run = (...args) => spawnSync(process.execPath, [resolve('bin/sassato.js'), ...args, '--workspace', 'team', '--db', db], { encoding: 'utf8' });
+  const ok = (...args) => { const result = run(...args); assert.equal(result.status, 0, result.stderr); return JSON.parse(run('show', 'T1', '--as', 'a', '--json').stdout); };
+  const review = (task) => run('review', 'T1', '--approve', '--note', 'read', '--expect', String(task.version), '--as', 'b');
+  const refused = review(ok('add', 'A task', '--as', 'a'));
+  assert.equal(refused.status, 4);
+  assert.match(refused.stderr, /T1 is open, not awaiting review\. Its owner takes it and submits it first: sassato submit T1 "summary" --reviewer b\./);
+  assert.match(review(ok('take', 'T1', '--as', 'a')).stderr, /T1 is doing, not awaiting review\. Its owner a submits it first/);
+});
