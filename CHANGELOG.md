@@ -2,6 +2,7 @@
 
 ## 0.1.3 — unreleased
 
+- **Fixed:** `take` on your own task whose lease has run out renews it, instead of refusing it as not open.
 - **Added:** `report merge|push|gate`, for a harness hook a human sets up (docs/session-hooks.md): while the
   session checks are on it records the repository, branch, head and ending of the step, never the command or its
   output, and it prints nothing and always exits 0. New checks: a merge at a head no approval names, a push to the
