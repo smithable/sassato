@@ -119,14 +119,21 @@ function items(s: Store, role: string, settings: WorkspaceSettings, since: { id:
       .some((review) => commits(noteOf(review.detail)).some((named) => head.startsWith(named) || named.startsWith(head)));
   const reviewed = (task: string, before: number): boolean =>
     !!s.get(`SELECT 1 AS found FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND id<? AND action IN ('submitted','review-approved','review-rejected')`, s.ws, task, before);
-  /** The tasks a merge belongs to: its branch's, else those whose submission or notes name the pull request. */
-  const tasksOf = (step: { task?: string; repo?: string; pr?: number }): string[] => {
-    if (step.task) return [step.task];
-    const { repo, pr } = step;
+  /** The tasks whose submission or notes name a pull request. */
+  const naming = ({ repo, pr }: { repo?: string; pr?: number }): string[] => {
     if (!repo || !pr) return [];
     return s.all(`SELECT DISTINCT entity_id,detail FROM events WHERE workspace_id=? AND entity='task' AND action IN ('submitted','note') AND (detail LIKE ? OR detail LIKE ?)`, s.ws, `%#${pr}%`, `%/pull/${pr}%`)
       .filter((row) => readReferences(noteOf(row.detail), settings.pull_repositories).refs.some((ref) => ref.number === pr && ref.repo.toLowerCase() === repo.toLowerCase()))
       .map((row) => String(row.entity_id));
+  };
+  /**
+   * The tasks a merge belongs to: its branch's, else those that name the pull request. None when the records give
+   * the pull request to other tasks than the branch's: the merge ran from another checkout, and its head says nothing.
+   */
+  const tasksOf = (step: { task?: string; repo?: string; pr?: number }): string[] => {
+    const named = naming(step);
+    if (!step.task) return named;
+    return !named.length || named.includes(step.task) ? [step.task] : [];
   };
 
   for (const step of reports) {

@@ -70,22 +70,28 @@ function directory(word: string | undefined, from?: string): string | undefined 
 const program = (word: string): string => word.slice(word.lastIndexOf('/') + 1);
 const redirection = (word: string): boolean => /^\d*[<>]|^&>/.test(word);
 
-function pushed(args: string[]): Found | undefined {
+/** A word the shell would have to expand is not what git was given. */
+const expands = (word: string): boolean => /[$`*?{}]/.test(word);
+
+/** One step for each branch a push names; none when the line does not say which. */
+function pushed(args: string[]): Found[] {
   const plain: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (redirection(arg)) break;
-    if (['--dry-run', '-n', '--delete', '-d', '--help', '-h'].includes(arg)) return undefined;
+    if (['--dry-run', '-n', '--delete', '-d', '--help', '-h'].includes(arg)) return [];
     if (['-o', '--push-option', '--repo', '--receive-pack', '--exec'].includes(arg)) i++;
     else if (!arg.startsWith('-')) plain.push(arg);
   }
-  const [remote, spec] = plain;
-  if (spec === undefined) return args.includes('--tags') ? undefined : { remote };
-  const [source, target] = spec.replace(/^\+/, '').split(':');
-  // An empty source deletes the branch.
-  if (!source || source.startsWith('-')) return undefined;
-  const named = (target ?? source).replace(/^refs\/heads\//, '');
-  return { remote, ref: source, ...(named === 'HEAD' ? {} : { branch: named }) };
+  const [remote, ...specs] = plain;
+  if (!specs.length) return args.includes('--tags') ? [] : [{ remote }];
+  return specs.flatMap((spec): Found[] => {
+    const [source, target] = spec.replace(/^\+/, '').split(':');
+    // An empty source deletes the branch.
+    if (!source || source.startsWith('-') || expands(spec)) return [];
+    const named = (target ?? source).replace(/^refs\/heads\//, '');
+    return [{ remote, ref: source, ...(named === 'HEAD' ? {} : { branch: named }) }];
+  });
 }
 
 function merged(args: string[]): Found | undefined {
@@ -117,7 +123,7 @@ export function stepsOf(kind: ReportKind, line: string, cwd?: string): Found[] {
     if (name === undefined) continue;
     // A relative cd depends on where the shell was before, which the hook does not tell.
     if (name === 'cd') { at = directory(args[0]); continue; }
-    let found: Found | undefined, dir = at;
+    let found: Found[] = [], dir = at;
     if (name === 'git') {
       let i = 0;
       for (; args[i]?.startsWith('-'); i++) {
@@ -126,10 +132,11 @@ export function stepsOf(kind: ReportKind, line: string, cwd?: string): Found[] {
       }
       if (kind === 'push' && args[i] === 'push') found = pushed(args.slice(i + 1));
     } else if (kind === 'merge') {
-      if (name === 'gh' && args[0] === 'pr' && args[1] === 'merge') found = merged(args.slice(2));
-      else if (/^merge[\w-]*\.sh$/.test(program(name))) found = merged(args);
-    } else if (kind === 'gate' && program(name) === 'gate.sh' && !args.some((arg) => arg.startsWith('--'))) found = {};
-    if (found) steps.push({ ...found, ...(dir === undefined ? {} : { dir }) });
+      const merge = name === 'gh' && args[0] === 'pr' && args[1] === 'merge' ? merged(args.slice(2))
+        : /^merge[\w-]*\.sh$/.test(program(name)) ? merged(args) : undefined;
+      if (merge) found = [merge];
+    } else if (kind === 'gate' && program(name) === 'gate.sh' && !args.some((arg) => arg.startsWith('--'))) found = [{}];
+    steps.push(...found.map((step) => ({ ...step, ...(dir === undefined ? {} : { dir }) })));
   }
   return steps.slice(0, 3);
 }
@@ -159,8 +166,11 @@ function completed(kind: ReportKind, found: Found): Omit<Report, 'state' | 'exit
       if (current && current !== 'main' && current !== 'master' && current !== main) { branch = current; head ??= git(dir, 'rev-parse', '--verify', '--quiet', 'HEAD'); }
     }
     if (kind !== 'merge') head ??= git(dir, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${found.ref ?? 'HEAD'}^{commit}`);
-    const remote = found.remote && /^[\w.-]+$/.test(found.remote) ? found.remote : 'origin';
-    repo ??= repositoryName(git(dir, 'config', '--get', `remote.${remote}.url`) ?? '');
+    // A push may name an address instead of a remote; a remote may push elsewhere than it fetches from.
+    const remote = found.remote ?? 'origin';
+    repo ??= /^[\w.-]+$/.test(remote)
+      ? repositoryName(git(dir, 'config', '--get', `remote.${remote}.pushurl`) ?? git(dir, 'config', '--get', `remote.${remote}.url`) ?? '')
+      : repositoryName(remote);
   }
   return { ...(repo ? { repo } : {}), ...(found.pr === undefined ? {} : { pr: found.pr }), ...(branch && branch.length <= 200 ? { branch } : {}), ...(head ? { head } : {}) };
 }

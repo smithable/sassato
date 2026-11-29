@@ -27,7 +27,11 @@ The ending: `done` with exit 0, `failed` with the exit code the harness gives, o
 exit for a command left running in the background, whose end the hook does not see. A merge script can
 exit 0 and merge nothing, so a report says that a step was run, not that it took effect. The ending is the
 whole line's: `git push; echo` ends as the echo does, and a push followed by a step that fails is recorded
-as failed, which no check looks at.
+as failed, which no check looks at. So `git push || true` is recorded as done when the push was refused.
+
+A push that names several branches is one step for each. A branch the shell would have to expand
+(`HEAD:$NAME`) is not recorded. A merge run from the checkout of a branch whose task is not among those
+that name the pull request is left alone by the merge check, since the head there may be another one's.
 
 A step is a `git push`, a `gh pr merge` or a script named `merge*.sh`, and for a gate a script named
 `gate.sh` given no `--` option.

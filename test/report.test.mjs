@@ -65,6 +65,8 @@ test('a shell line is read as its commands, with quoted text and here-documents 
   for (const line of ['git push --dry-run', 'git push origin :gone', 'git push --delete origin gone', 'git stash push', 'echo git push', 'git commit -m "git push"']) {
     assert.deepEqual(steps('push', line), [], line);
   }
+  assert.deepEqual(steps('push', 'git push origin one HEAD:two').map((step) => step.branch), ['one', 'two']);
+  assert.deepEqual(steps('push', 'git push origin "HEAD:$(name)"'), [], 'a branch only the shell knows');
   assert.deepEqual(steps('merge', `gh pr merge 12 --merge --match-head-commit ${HEAD}`), [{ head: HEAD, pr: 12, dir: '/start' }]);
   assert.deepEqual(steps('merge', 'cd /a && SESSION=x scripts/merge-green.sh 12'), [{ pr: 12, dir: '/a' }]);
   assert.deepEqual(steps('merge', 'gh pr merge https://github.com/owner/app/pull/7 --squash'), [{ repo: 'owner/app', pr: 7, dir: '/start' }]);
@@ -93,9 +95,13 @@ test('only the repository, branch, head and ending are kept, from the directory 
 
   assert.equal(f.hook('b', 'push', 'git status'), 0);
   assert.equal(f.hook('human', 'push', 'git push'), 0);
+  git(f.app.path, 'config', 'remote.origin.pushurl', 'git@example.com:owner/pushed.git');
+  f.hook('b', 'push', 'git push origin main');
+  f.hook('b', 'push', 'git push https://x:not-to-be-kept@example.com/owner/elsewhere.git main');
+  assert.deepEqual(f.reports().slice(4).map((record) => record.repo), ['owner/pushed', 'owner/elsewhere']);
   setWorkspaceSettings(f.s, { checks: false });
   assert.equal(f.hook('b', 'push', 'git push'), 0);
-  assert.equal(f.reports().length, 4);
+  assert.equal(f.reports().length, 6);
 });
 
 test('a report is not a write of the role’s own', (t) => {
@@ -131,7 +137,7 @@ test('a merge at a head no approval names is asked about, and one a review never
     f.as('b', () => reviewTask(f.s, task, { approve: true, note: `read at ${head}`, expected_version: version }));
     return task;
   };
-  reviewed(HEAD.slice(0, 12), 5);
+  const first = reviewed(HEAD.slice(0, 12), 5);
   const other = reviewed(OTHER, 6);
   const plain = f.held('a');
   f.as('a', () => noteTask(f.s, plain, 'opened pull request #7'));
@@ -143,6 +149,11 @@ test('a merge at a head no approval names is asked about, and one a review never
   f.as('a', () => noteTask(f.s, other, `merged at ${HEAD}`));
   assert.deepEqual(f.seen('a').filter((line) => /merge/.test(line)), [`a merge run at ${HEAD.slice(0, 12)} (${other}), a head no approved review on it names`],
     'one ask, from the report and not again from the note');
+
+  // From the checkout of another task's branch, the head there is not the pull request's.
+  const elsewhere = checkout(f.dir, 'elsewhere', `x/t${first.slice(1)}-thing`);
+  f.hook('a', 'merge', `cd ${elsewhere.path} && gh pr merge 6 --repo owner/app`);
+  assert.deepEqual(f.seen('a').filter((line) => line.startsWith('a merge') && line.includes(elsewhere.head.slice(0, 12))), []);
 });
 
 test('a note or mail that waits on a human with no question number is asked about', (t) => {
