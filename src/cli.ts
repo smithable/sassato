@@ -214,9 +214,11 @@ function humanOutput(value: unknown, command?: string): string {
     const task=value as Row;
     return `${task.id} done: ${String(task.title).replace(/[\x00-\x1f\x7f]/g,' ').replace(/\s+/g,' ').trim().slice(0,220)}`;
   }
+  // A write that makes a record ends with its id alone, so that a script takes the id from the write itself.
+  if(value && typeof value==='object' && (command==='add'||command==='ask-human')) return `${JSON.stringify(value,null,2)}\n${(value as Row).id}`;
   if(value && typeof value==='object' && command==='send') {
     const mail=value as Row;
-    return `${mail.id} sent to ${mail.recipients.join(', ')} · ${mail.urgency} points${mail.now?' · immediate':''}`;
+    return `${mail.id} sent to ${mail.recipients.join(', ')} · ${mail.urgency} points${mail.now?' · immediate':''}\n${mail.id}`;
   }
   if(value && typeof value==='object' && command==='resolve') {
     const blocker=value as Row;

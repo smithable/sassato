@@ -2,6 +2,8 @@
 
 ## 0.1.3 — unreleased
 
+- **Changed:** `add`, `ask-human` and `send` end their output with the new id alone on the last line; use `--json`
+  to parse the whole record.
 - **Fixed:** session checks: a task with an answered question is not asked about for naming no result; closing a
   task no longer re-opens an answered checkpoint ask; an ask made late in its week is still repeated and listed as
   missed.

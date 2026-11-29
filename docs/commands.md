@@ -946,9 +946,14 @@ B1 · open · Waits on lead's choice of wording
 
 $ sas send lead "T2: which wording, short or long?" --needs-reply --as builder
 M2 sent to lead · 3 points
+M2
 ```
 
 A blocker is lifted with `sas resolve B1 "reason"`; there is no `unblock`.
+
+**Taking the new id in a script.** Without `--json`, `add`, `ask-human` and `send` end with the new id alone on the
+last line. A refused write prints no id and exits non-zero, so read the exit status first:
+`out=$(sas add "Title" --as ROLE) && id=${out##*$'\n'}`.
 
 **Listing.** `tasks` takes `--status` (comma-separated, or `all`), `--available`, `--spare`,
 `--limit N` and `--after T1`; there is no `--all` (`--status all` lists every state). `--json`,
