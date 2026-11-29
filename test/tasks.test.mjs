@@ -55,6 +55,11 @@ test('claim is exclusive, leased, owner-only, and stale claims are never stolen'
   assert.equal(tasks.renewTask(s, task.id).stale, false);
   const history = tasks.showTask(s, task.id).history;
   assert.equal(history.filter(e => e.action === 'claimed').length, 1);
+  // The owner's own take renews an expired claim; a running one is still refused.
+  assert.throws(() => tasks.takeTask(s, task.id), /you already hold it/);
+  s.run('UPDATE tasks SET lease_until=? WHERE id=?', '2000-01-01T00:00:00.000Z', Number(task.id.slice(1)));
+  assert.equal(tasks.takeTask(s, task.id).stale, false);
+  assert.equal(tasks.showTask(s, task.id).history.filter(e => e.action === 'claimed').length, 1);
 });
 
 test('assigned and directed work remains available only to its role', t => {

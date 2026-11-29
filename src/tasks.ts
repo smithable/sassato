@@ -165,8 +165,12 @@ export function showTask(s: Store, task: string, options: { historyLimit?: numbe
 export function takeTask(s: Store, task: string, options: { hours?: number } = {}): Row {
   return s.tx(() => {
     const row = s.task(task), actor = s.requireActor(); workOnly(row); assertWorkAllowed(s, actor); executable(s, row);
-    check(row.status === 'open', `Task is not open for claiming: ${notWorkable(s, row, 'take it')}`, 4);
+    // The owner whose lease ran out takes it again: the claim is renewed, not made anew (T1915).
+    const mine = row.status === 'doing' && row.owner === actor;
+    const expired = mine && taskView(row).stale;
+    check(row.status === 'open' || expired, `Task is not open for claiming: ${notWorkable(s, row, 'take it')}${mine ? ', and you already hold it' : ''}`, 4);
     requireRulesLoaded(s, actor);
+    if (expired) return change(s, row, { lease_until: lease(options.hours) }, 'renewed');
     check(!row.owner || row.owner === actor, 'Task is assigned to another role', 4);
     check(!row.for_role || row.for_role === actor, `Task is for ${row.for_role}. ${retarget(row, actor)}`, 3);
     unblocked(s, row);
