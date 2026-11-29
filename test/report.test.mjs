@@ -131,7 +131,7 @@ test('a merge at a head no approval names is asked about, and one a review never
     f.as('b', () => reviewTask(f.s, task, { approve: true, note: `read at ${head}`, expected_version: version }));
     return task;
   };
-  reviewed(HEAD, 5);
+  reviewed(HEAD.slice(0, 12), 5);
   const other = reviewed(OTHER, 6);
   const plain = f.held('a');
   f.as('a', () => noteTask(f.s, plain, 'opened pull request #7'));

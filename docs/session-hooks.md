@@ -34,6 +34,10 @@ A step is a `git push`, a `gh pr merge` or a script named `merge*.sh`, and for a
 
 ## Claude Code
 
+**Add them only once the installed sassato has `report`** (`sassato report --help` succeeds): an older
+build refuses the command. The redirection and `|| true` keep the hook silent and successful even then,
+or when `sassato` or Node is not found, and then nothing is recorded.
+
 Proposed lines for the `hooks` key of a settings file
 ([Claude Code's hooks](https://code.claude.com/docs/en/hooks)). `if` narrows what starts the command
 and is best effort; `sassato report` reads the command line again itself. `async` keeps the session from
@@ -49,35 +53,35 @@ waiting. The two script lines are examples: match them to where your scripts are
           {
             "type": "command",
             "if": "Bash(git push *)",
-            "command": "sassato report push",
+            "command": "sassato report push >/dev/null 2>&1 || true",
             "async": true,
             "timeout": 30
           },
           {
             "type": "command",
             "if": "Bash(git -C *)",
-            "command": "sassato report push",
+            "command": "sassato report push >/dev/null 2>&1 || true",
             "async": true,
             "timeout": 30
           },
           {
             "type": "command",
             "if": "Bash(gh pr merge *)",
-            "command": "sassato report merge",
+            "command": "sassato report merge >/dev/null 2>&1 || true",
             "async": true,
             "timeout": 30
           },
           {
             "type": "command",
             "if": "Bash(scripts/merge-green.sh *)",
-            "command": "sassato report merge",
+            "command": "sassato report merge >/dev/null 2>&1 || true",
             "async": true,
             "timeout": 30
           },
           {
             "type": "command",
             "if": "Bash(scripts/gate.sh*)",
-            "command": "sassato report gate",
+            "command": "sassato report gate >/dev/null 2>&1 || true",
             "async": true,
             "timeout": 30
           }
@@ -91,35 +95,35 @@ waiting. The two script lines are examples: match them to where your scripts are
           {
             "type": "command",
             "if": "Bash(git push *)",
-            "command": "sassato report push",
+            "command": "sassato report push >/dev/null 2>&1 || true",
             "async": true,
             "timeout": 30
           },
           {
             "type": "command",
             "if": "Bash(git -C *)",
-            "command": "sassato report push",
+            "command": "sassato report push >/dev/null 2>&1 || true",
             "async": true,
             "timeout": 30
           },
           {
             "type": "command",
             "if": "Bash(gh pr merge *)",
-            "command": "sassato report merge",
+            "command": "sassato report merge >/dev/null 2>&1 || true",
             "async": true,
             "timeout": 30
           },
           {
             "type": "command",
             "if": "Bash(scripts/merge-green.sh *)",
-            "command": "sassato report merge",
+            "command": "sassato report merge >/dev/null 2>&1 || true",
             "async": true,
             "timeout": 30
           },
           {
             "type": "command",
             "if": "Bash(scripts/gate.sh*)",
-            "command": "sassato report gate",
+            "command": "sassato report gate >/dev/null 2>&1 || true",
             "async": true,
             "timeout": 30
           }
