@@ -465,10 +465,11 @@ function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeSt
   const take=lastNudge?s.get("SELECT id FROM events WHERE workspace_id=? AND entity='task' AND action='claimed' AND actor=? AND id>? ORDER BY id LIMIT 1",s.ws,actor,lastNudge.id):undefined;
   const answer=Math.max(Number(reason?.id??0),Number(take?.id??0));
   // A reason with hours (T1921): quiet until it runs out, then the interval counts from there.
-  const until=reason&&Number(reason.id)===answer?reasonUntil(reason.detail):undefined;
-  if(until!==undefined) {
-    if(wall<until){state.next=Math.min(until,wall+NUDGE_RECHECK);return undefined;}
-    base={id:Math.max(base.id,answer),at:Math.max(base.at,until)};
+  // The window holds even when the role takes a task inside it.
+  const until=reason?reasonUntil(reason.detail):undefined;
+  if(until!==undefined&&wall<until){state.next=Math.min(until,wall+NUDGE_RECHECK);return undefined;}
+  if(until!==undefined&&Number(reason!.id)===answer) {
+    base={id:Math.max(base.id,answer),at:base.at};
   } else if(answer) {
     if(answer!==state.answer){state.answer=answer;state.checked=answer;state.change=undefined;}
     if(!state.change) {
@@ -478,6 +479,8 @@ function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeSt
     }
     if(state.change.id>base.id)base=state.change;
   }
+  // The interval never counts from inside a window, whichever way the count started.
+  if(until!==undefined&&base.at<until)base={id:base.id,at:until};
   const nudges=s.all("SELECT action,created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND id>? ORDER BY id",s.ws,actor,base.id);
   if(nudges.some(n=>n.action==='escalated')){state.next=wall+NUDGE_RECHECK;return undefined;}
   const sent=nudges.filter(n=>n.action==='sent');

@@ -90,8 +90,10 @@ test('a reason with hours holds through changes, then the interval counts from i
   assert.equal((await f.wait('b')).reason, 'nudge');
   const start = Date.now();
   f.as('b', () => idleReason(f.s, 'only passing work on', 2));
-  f.as('a', () => addTask(f.s, { title: 'For b', forRole: 'b' }));
-  assert.equal((await f.wait('b', 6000)).reason, 'timeout', 'quiet inside the window, though a task was assigned');
+  const mine = f.as('a', () => addTask(f.s, { title: 'For b', forRole: 'b' }));
+  f.as('b', () => takeTask(f.s, mine.id));
+  f.as('a', () => addTask(f.s, { title: 'Another for b', forRole: 'b' }));
+  assert.equal((await f.wait('b', 6000)).reason, 'timeout', 'quiet inside the window, though b took a task and got another');
   const after = await f.wait('b');
   assert.equal(after.reason, 'nudge');
   assert.equal(after.nudge.count, 1);
