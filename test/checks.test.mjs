@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { send, acknowledge } from '../dist/coordination.js';
-import { addTask, takeTask, noteTask, doneTask, reopenTask } from '../dist/tasks.js';
+import { addTask, takeTask, noteTask, doneTask, reopenTask, askHuman, answerQuestion } from '../dist/tasks.js';
 import { setFact } from '../dist/coordination.js';
 import { saveCheckpoint } from '../dist/recovery-write.js';
 import { askChecks, explain, listChecks, renderChecks } from '../dist/checks.js';
@@ -345,4 +345,13 @@ test('from the command line: a human turns the checks on, the role explains, any
   assert.notEqual(run('explain', ask.event, 'not mine', '--as', 'c').status, 0);
   assert.match(ok('explain', ask.event, 'nothing was there to do', '--as', 'b'), new RegExp(`Explained ${ask.event}`));
   assert.match(ok('checks', '--role', 'b', '--as', 'lead'), /· b · explained ·.*nothing was there to do/);
+});
+
+test('a finished task that holds a human answer is not asked for a result', (t) => {
+  const f = fixture(t);
+  const id = f.held('b');
+  const question = f.as('b', () => askHuman(f.s, id, { question: 'Blue or green?', forRole: 'human' }));
+  f.as('human', () => answerQuestion(f.s, question.id, 'Green'));
+  f.as('b', () => { if (f.s.task(id).status !== 'doing') takeTask(f.s, id); doneTask(f.s, id); });
+  assert.deepEqual(f.asks('b'), []);
 });

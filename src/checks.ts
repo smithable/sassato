@@ -105,9 +105,9 @@ function items(s: Store, role: string, settings: WorkspaceSettings, since: { id:
   if (held.length) {
     const saved = s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND entity='checkpoint' AND entity_id=? AND action='saved' ORDER BY id DESC LIMIT 1`, s.ws, role);
     const taken = Math.min(...held.map((task) => Date.parse(task.taken)));
-    // One item per checkpoint, whatever is closed or taken after it; a new one only when everything held was taken since.
+    // One item per saved checkpoint, whatever is closed or taken after it.
     const savedAt = saved ? Date.parse(saved.created_at) : 0;
-    const key = !saved ? 'checkpoint:none' : `checkpoint:E${saved.id}${taken > savedAt ? `:${taken}` : ''}`;
+    const key = saved ? `checkpoint:E${saved.id}` : 'checkpoint:none';
     found.push({ key, kind: 'checkpoint', seen: `holding ${held.map((task) => `T${task.id}`).join(', ')}, no checkpoint for an hour of work`,
       from: Math.max(savedAt, taken, since.at), need: HOUR, working: true });
   }
