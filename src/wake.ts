@@ -15,6 +15,7 @@ import { idleOpenWork, unchangedIdleText, type WaitOptions, type WaitResult } fr
 import { DIGEST_GROUPS, scoreExplanation, type DigestEntry } from './wait-digest.js';
 import { AppError, check, integer, text } from './errors.js';
 import { workspaceSettings } from './workspace-settings.js';
+import { askChecks, type Ask } from './checks.js';
 
 export const WAKE_TEXT_LIMIT = 1500;
 export interface WakeOptions extends WaitOptions {
@@ -195,6 +196,16 @@ export function idleReason(s: Store, reason: string): Row {
     next: 'No new nudge until something changes for you: mail, a task assigned or made ready, a block resolved.' }));
 }
 
+/** The asks of the session checks for this wake. A check that fails never costs the wake. */
+function askLines(s: Store, actor: string): string[] {
+  let asks: Ask[];
+  try { asks = askChecks(s, Date.now()); }
+  catch (error) { return [`Session checks failed: ${error instanceof Error ? error.message : 'unexpected failure'}`]; }
+  if (!asks.length) return [];
+  return ['asks:', ...asks.map((ask) => `  ${ask.event}${ask.again ? ' (asked again)' : ''} · ${ask.seen} · ${ask.rule}`),
+    `  Fix it, or answer: sassato explain E123 "why" --as ${actor} --workspace ${s.workspace}`];
+}
+
 function formatWake(s: Store, options: WakeOptions, since: number, result: WaitResult,
   acknowledged: string[], version?: number, merged?: Map<string, string>): WakeOutcome {
   const actor=s.requireActor();
@@ -276,15 +287,18 @@ function formatWake(s: Store, options: WakeOptions, since: number, result: WaitR
       return { saved: false, line: `Cursor ${result.cursor} NOT saved: ${error.message}. Another waiter or session saved progress for ${actor}: do not re-arm from this cursor; read sassato progress show --as ${actor} --workspace ${s.workspace} and wake from the saved one.` };
     }
   };
-  if (quiet) {
+  // Session checks ride a wake that was coming anyway (docs/session-checks.md), so a quiet wake with an ask
+  // is printed in full.
+  const asks=askLines(s,actor);
+  if (quiet && !asks.length) {
     lines.push(`Nothing new for ${actor} · cursor ${result.cursor} · re-arm: ${rearm([])}`);
     return { text: lines.join('\n'), result, acknowledged, delivered, commit };
   }
-  if(idleOnly){
+  if(idleOnly && !asks.length){
     lines.push(`nothing new: re-arm only · ${unchanged} · ${options.pending?'The launcher owns the waiter.':rearm([])}`);
     return {text:lines.join('\n'),result,acknowledged,delivered,commit};
   }
-  lines.push(`Wake for ${actor}: ${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}${result.digest ? ` (${result.digest.flush})` : ''} · cursor ${result.cursor}`, ...body);
+  lines.push(`Wake for ${actor}: ${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}${result.digest ? ` (${result.digest.flush})` : ''} · cursor ${result.cursor}`, ...body, ...asks);
   if (options.pending) {
     lines.push('Handle this digest and checkpoint. The launcher owns the waiter.');
     if (toAck.length) lines.push(`Acknowledge handled mail with sassato ack ${toAck.join(' ')} --as ${actor} --workspace ${s.workspace}.`);
