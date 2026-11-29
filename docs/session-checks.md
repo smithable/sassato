@@ -25,18 +25,19 @@ It builds on the nudge and the stall look, with no daemon and no new table: even
 - Off until a human turns it on (`workspace set --checks on`). Nothing is asked inside quiet hours,
   or of a human. Only records made after it was turned on are looked at.
 
-Times follow the pace, and count only while the role waited or watched, outside quiet hours, as the
-stall look counts them.
+Times follow the pace and leave out quiet hours. They count only while the role waited or watched, as
+the stall look counts them; the checkpoint's hour counts only while it worked. A finished task or a
+merged note older than a week is no longer asked about.
 
 ## First slice
 
 | Check | Seen from | When | Rule named in the ask |
 | - | - | - | - |
-| Done with no result | The last note before `completed` names no pull request and no other task. A task a human closed is skipped. | At the next wake of the role that closed it | A finished task says what it led to. |
+| Done with no result | No reference given at `completed`, and the last note and later ones name no pull request, task, commit, question or fact key. A task a human closed, or titled `Feedback…`, is skipped. | At the next wake of the role that closed it | A finished task says what it led to. |
 | Held and quiet | The stall look's own query and exclusions (no open block or question) | The stall time | A held task gets notes, or a block saying why not. |
-| No checkpoint | A role holds a doing task and has saved no checkpoint | 1 h | Checkpoint at least hourly. |
+| No checkpoint | A role holds a doing task and has saved no checkpoint | 1 h of work: the 15 minutes after each write of its own | Checkpoint at least hourly. |
 | Mail unanswered | `receipts` not done, for mail marked urgent or needs-reply | Urgent: one nudge interval. Needs-reply: the stall time. | Mail that asks is answered or acknowledged. |
-| Merge without a named approval | A task note says "merged" and no approved review on the task names a commit that the note names | At the author's next wake | An approval names the head it read. |
+| Merge without a named approval | On a task that went to a review, a note says "merged" and names a commit, and no approved review on the task names it | At the author's next wake | An approval names the head it read. |
 | A question with no record | An agent's note or mail holds a question mark and a human role's name (from `roles.kind='human'`) and no question number | At the sender's next wake | A question to a human is recorded before it is asked. |
 
 The last two match text, so they will sometimes be wrong; the answer "not that" costs one line and

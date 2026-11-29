@@ -3,6 +3,7 @@ import { check, text } from './errors.js';
 import { readReferences } from './pull-requests.js';
 import { lasted, quietAt, quietTasks } from './stalls.js';
 import { waiterSpans } from './stats-time.js';
+import { OWN_WRITE } from './mail-wait.js';
 import { DEFAULT_NUDGE_MINUTES, nudgePace, PACES, workspaceSettings, type WorkspaceSettings } from './workspace-settings.js';
 
 /**
@@ -23,11 +24,17 @@ const RULES: Record<CheckKind, string> = {
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
 /** An item is asked about at most this often. */
 const ASKS = 2;
+/** A wake looks this far back for finished tasks and merged notes: they are asked about at the next one. */
+const LOOKBACK = 7 * 24 * HOUR;
+/** How long after a write of its own a role counts as working, not waiting (as in the stats time table). */
+const WORKING = 15 * MINUTE;
 
 interface Item {
   key: string; kind: CheckKind; seen: string;
   /** When the time that must pass before the first ask began, and how much of it. */
   from: number; need: number;
+  /** Count only the time the role was working. */
+  working?: boolean;
 }
 export interface Ask { event: string; seen: string; rule: string; again: boolean }
 
@@ -46,21 +53,27 @@ const interval = (settings: WorkspaceSettings): number => (nudgePace(settings).m
 
 const noteOf = (detail: string): string => String(JSON.parse(detail).note ?? '');
 
-/** Whether a text names what a task led to: a pull request, or another task. */
-function namesResult(words: string, task: string, settings: WorkspaceSettings): boolean {
+/** Whether a text names what a task led to: a pull request, another task, a commit, a question or a fact. */
+function namesResult(words: string, task: string, settings: WorkspaceSettings, facts: Set<string>): boolean {
   const { refs, unresolved } = readReferences(words, settings.pull_repositories);
-  return refs.length > 0 || unresolved || (words.match(/\bT[1-9]\d*\b/g) ?? []).some((id) => id !== task);
+  return refs.length > 0 || unresolved || /#[1-9]\d*\b|\bH[1-9]\d*\b/.test(words) || commits(words).length > 0
+    || (words.match(/\bT[1-9]\d*\b/g) ?? []).some((id) => id !== task)
+    || (words.match(/[\w-]+(?:\.[\w-]+)*/g) ?? []).some((word) => facts.has(word));
 }
 
 /** The commits a text names: hexadecimal words with a digit in them. */
 const commits = (words: string): string[] => (words.toLowerCase().match(/\b[0-9a-f]{7,40}\b/g) ?? []).filter((word) => /[0-9]/.test(word));
 
 /** Everything about one role that seems off now, due or not. An item that is no longer here is cleared. */
-function items(s: Store, role: string, settings: WorkspaceSettings, since: { id: number; at: number }): Item[] {
-  const found: Item[] = [];
+function items(s: Store, role: string, settings: WorkspaceSettings, since: { id: number; at: number }, after = 0): Item[] {
+  const found: Item[] = [], recent = new Date(after).toISOString();
+  // A one-word key would be found in ordinary text.
+  const facts = new Set(s.all('SELECT key FROM facts WHERE workspace_id=?', s.ws).map((fact) => String(fact.key)).filter((key) => /[.-]/.test(key)));
 
   for (const done of s.all(`SELECT e.id,e.entity_id,e.detail,e.created_at FROM events e JOIN tasks t ON t.workspace_id=e.workspace_id AND 'T'||t.id=e.entity_id
-      WHERE e.workspace_id=? AND e.id>? AND e.entity='task' AND e.action='completed' AND e.actor=? AND t.status='done' AND t.kind='work' ORDER BY e.id`, s.ws, since.id, role)) {
+      WHERE e.workspace_id=? AND e.id>? AND e.entity='task' AND e.action='completed' AND e.actor=? AND e.created_at>=? AND t.status='done' AND t.kind='work' AND t.title NOT LIKE 'Feedback%'
+        AND NOT EXISTS (SELECT 1 FROM events l WHERE l.workspace_id=e.workspace_id AND l.entity='task' AND l.entity_id=e.entity_id AND l.action='completed' AND l.id>e.id)
+      ORDER BY e.id`, s.ws, since.id, role, recent)) {
     const task = String(done.entity_id);
     const notes = s.all(`SELECT id,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('note','submitted') ORDER BY id`, s.ws, task);
     const before = notes.filter((note) => Number(note.id) < Number(done.id)).at(-1);
@@ -68,8 +81,8 @@ function items(s: Store, role: string, settings: WorkspaceSettings, since: { id:
     if (JSON.parse(done.detail).ref) continue;
     const said = [before ? noteOf(before.detail) : '',
       ...notes.filter((note) => Number(note.id) > Number(done.id)).map((note) => noteOf(note.detail))];
-    if (said.some((words) => namesResult(words, task, settings))) continue;
-    found.push({ key: `done:E${done.id}`, kind: 'done', seen: `${task} done, its last note names no pull request or other task`, from: Date.parse(done.created_at), need: 0 });
+    if (said.some((words) => namesResult(words, task, settings, facts))) continue;
+    found.push({ key: `done:E${done.id}`, kind: 'done', seen: `${task} done, its last note names no result`, from: Date.parse(done.created_at), need: 0 });
   }
 
   for (const quiet of quietTasks(s)) {
@@ -84,8 +97,8 @@ function items(s: Store, role: string, settings: WorkspaceSettings, since: { id:
   if (held.length) {
     const saved = s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND entity='checkpoint' AND entity_id=? AND action='saved' ORDER BY id DESC LIMIT 1`, s.ws, role);
     const taken = Math.min(...held.map((task) => Date.parse(task.taken)));
-    found.push({ key: `checkpoint:${saved ? `E${saved.id}` : 'none'}`, kind: 'checkpoint', seen: `holding ${held.map((task) => `T${task.id}`).join(', ')}, no checkpoint for an hour`,
-      from: Math.max(saved ? Date.parse(saved.created_at) : 0, taken, since.at), need: HOUR });
+    found.push({ key: `checkpoint:${saved ? `E${saved.id}` : 'none'}:${taken}`, kind: 'checkpoint', seen: `holding ${held.map((task) => `T${task.id}`).join(', ')}, no checkpoint for an hour of work`,
+      from: Math.max(saved ? Date.parse(saved.created_at) : 0, taken, since.at), need: HOUR, working: true });
   }
 
   for (const mail of s.all(`SELECT m.id,m.sender,m.urgent,m.created_at FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id
@@ -96,7 +109,9 @@ function items(s: Store, role: string, settings: WorkspaceSettings, since: { id:
   }
 
   for (const note of s.all(`SELECT e.id,e.entity_id,e.detail,e.created_at FROM events e JOIN tasks t ON t.workspace_id=e.workspace_id AND 'T'||t.id=e.entity_id
-      WHERE e.workspace_id=? AND e.id>? AND e.entity='task' AND e.action='note' AND e.actor=? AND t.kind='work' ORDER BY e.id`, s.ws, since.id, role)) {
+      WHERE e.workspace_id=? AND e.id>? AND e.entity='task' AND e.action='note' AND e.actor=? AND e.created_at>=? AND t.kind='work'
+        AND EXISTS (SELECT 1 FROM events v WHERE v.workspace_id=e.workspace_id AND v.entity='task' AND v.entity_id=e.entity_id AND v.action IN ('submitted','review-approved','review-rejected'))
+      ORDER BY e.id`, s.ws, since.id, role, recent)) {
     const words = noteOf(note.detail);
     if (!/(?<!\b(?:not|not yet|to be) )\bmerged\b/i.test(words)) continue;
     // A note that names no commit says nothing an approval could be matched with.
@@ -127,13 +142,24 @@ function history(s: Store, role: string): Map<string, History> {
   return items;
 }
 
-/** Whether the stall mail leaves a quiet task to its check: the owner has answered, or has been or can still be
- * asked and has not missed it. `unasked` says that twice the stall time has passed with no wake to carry an ask. */
-export function leftToCheck(s: Store, role: string, key: string, unasked: () => boolean): boolean {
+/** Whether the stall mail leaves a quiet task to its check: the owner has answered, or has not missed the ask and
+ * the task is not yet `overdue` (twice the stall time on the clock, so that an owner that stops waking is named). */
+export function leftToCheck(s: Store, role: string, key: string, overdue: boolean): boolean {
   const item = history(s, role).get(key);
   if (item?.why !== undefined) return true;
-  if (item?.missed) return false;
-  return item ? true : !unasked();
+  return !item?.missed && !overdue;
+}
+
+/** When the role was working: the stretch after each write of its own. */
+function workingSpans(s: Store, role: string, from: number): { from: number; to: number }[] {
+  const spans: { from: number; to: number }[] = [];
+  for (const write of s.all(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND created_at>=? AND entity!='idle' AND ${OWN_WRITE} ORDER BY id`,
+      s.ws, role, new Date(from - WORKING).toISOString())) {
+    const at = Date.parse(write.created_at), last = spans.at(-1);
+    if (last && at <= last.to) last.to = at + WORKING;
+    else spans.push({ from: at, to: at + WORKING });
+  }
+  return spans;
 }
 
 /**
@@ -146,33 +172,35 @@ export function askChecks(s: Store, now: number): Ask[] {
     const settings = workspaceSettings(s);
     return !!settings.checks && s.role(role).kind !== 'human' && !quietAt(settings.quiet_hours)(now);
   };
-  if (!s.snapshot(due)) return [];
-  return s.tx(() => {
+  // What there is to record: an ask, a miss of the one before, or both.
+  type Step = { item: Item; missed?: number; ask: boolean };
+  const plan = (): Step[] => {
+    if (!due()) return [];
     const settings = workspaceSettings(s), since = checksSince(s, settings);
-    if (!since || !due()) return [];
-    const quiet = quietAt(settings.quiet_hours), known = history(s, role), asks: Ask[] = [];
-    let spans: ReturnType<typeof waiterSpans> | undefined;
-    const passed = (from: number, need: number): boolean => {
+    if (!since) return [];
+    const quiet = quietAt(settings.quiet_hours), known = history(s, role);
+    let waited: ReturnType<typeof waiterSpans> | undefined;
+    const passed = (from: number, need: number, working?: boolean): boolean => {
       if (!need) return true;
       if (now - from < need) return false;
-      spans ??= waiterSpans(s, role, from - 30 * 24 * HOUR, now);
-      return lasted(from, now, need, quiet, spans);
+      return lasted(from, now, need, quiet, working ? workingSpans(s, role, from) : (waited ??= waiterSpans(s, role, now - 2 * LOOKBACK, now)));
     };
-    for (const item of items(s, role, settings, since)) {
-      const asked = known.get(item.key) ?? { asks: [], missed: 0 };
-      if (asked.why !== undefined) continue;
-      const last = asked.asks.at(-1);
-      if (!last) { if (!passed(item.from, item.need)) continue; }
-      else {
-        if (asked.missed >= ASKS || !passed(last.at, interval(settings))) continue;
-        s.event('check', role, 'missed', { key: item.key, ask: `E${last.id}` });
-        if (asked.asks.length >= ASKS) continue;
-      }
-      const seen = item.seen, rule = RULES[item.kind];
-      asks.push({ event: `E${s.event('check', role, 'asked', { key: item.key, kind: item.kind, seen })}`, seen, rule, again: !!last });
-    }
-    return asks;
-  });
+    return items(s, role, settings, since, now - LOOKBACK).flatMap((item): Step[] => {
+      const asked = known.get(item.key);
+      if (!asked) return passed(item.from, item.need, item.working) ? [{ item, ask: true }] : [];
+      const last = asked.asks.at(-1)!;
+      if (asked.why !== undefined || asked.missed >= ASKS || !passed(last.at, interval(settings))) return [];
+      return [{ item, missed: last.id, ask: asked.asks.length < ASKS }];
+    });
+  };
+  // Most wakes have nothing to record: look without the write lock first, and again inside it.
+  if (!s.snapshot(plan).length) return [];
+  return s.tx(() => plan().flatMap(({ item, missed, ask }) => {
+    if (missed !== undefined) s.event('check', role, 'missed', { key: item.key, ask: `E${missed}` });
+    if (!ask) return [];
+    const { key, kind, seen } = item;
+    return [{ event: `E${s.event('check', role, 'asked', { key, kind, seen })}`, seen, rule: RULES[kind], again: missed !== undefined }];
+  }));
 }
 
 /** A role's answer to an ask, or a human's for it. It closes the item. */
@@ -185,6 +213,7 @@ export function explain(s: Store, ask: string, why: string): Row {
     const role = String(asked!.entity_id);
     check(role === actor || s.role(actor).kind === 'human', `${ask} was asked of ${role}`, 3);
     const key = String(JSON.parse(asked!.detail).key);
+    check(history(s, role).get(key)?.why === undefined, `${ask} is answered already`, 4);
     return { event: `E${s.event('check', role, 'explained', { key, ask, why: words })}`, ask, role };
   });
 }

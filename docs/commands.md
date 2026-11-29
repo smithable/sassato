@@ -1103,17 +1103,17 @@ asked about more than twice. Nothing is mailed, nothing is asked inside quiet ho
 
 | Check | Asked when |
 | - | - |
-| Done with no result: no reference given, and no pull request or other task in the last note or a later one | the next wake of the role that closed it |
+| Done with no result: no reference given, and the last note and later ones name no pull request, task, commit, question or fact key (a task titled `Feedback…` is skipped) | the next wake of the role that closed it |
 | Held and quiet: a doing task with no write, no block or question open | the stall time |
-| No checkpoint while holding a doing task | 1 h |
+| No checkpoint while holding a doing task | 1 h of work (the 15 minutes after each write of the role’s own) |
 | Mail marked urgent or needs-reply, not acknowledged | urgent: one nudge interval; needs-reply: the stall time |
-| A note says "merged" and names a commit, and no approved review on the task names it | the author's next wake |
+| On a task that went to a review: a note says "merged" and names a commit, and no approved review names it | the author's next wake |
 
-The timed checks count only the time the role waited or watched, outside quiet hours. The last check, and a
+The other timed checks count only the time the role waited or watched; no count includes the quiet hours. `--since` goes by when an item was last asked. The last check, and a
 result named in other words, are text matches and can be wrong: the answer "not that" closes the ask.
 
-With the checks on, the stall mail names a quiet task only after its owner has missed the ask, or, when no
-wake carried the ask, after twice the stall time. An explained one is not named.
+With the checks on, the stall mail names a quiet task only after its owner has missed the ask, or after twice
+the stall time on the clock. An explained one is not named.
 
 ### Leaving out what a role never acts on
 

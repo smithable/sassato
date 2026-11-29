@@ -72,7 +72,7 @@ export function findStalls(s: Store, now: number, settings: WorkspaceSettings = 
   for (const quiet of quietTasks(s)) {
     const { id, owner, written } = quiet;
     if (!agents.includes(owner) || !stood(owner, Date.parse(written), stallHours)) continue;
-    if (since && leftToCheck(s, owner, quietKey(quiet), () => stood(owner, Math.max(Date.parse(written), since.at), 2 * stallHours))) continue;
+    if (since && leftToCheck(s, owner, quietKey(quiet), now - Math.max(Date.parse(written), since.at) >= 2 * stallHours * 3600_000)) continue;
     found.push({ key: id, text: `${id} (${owner}): doing, no write on it for ${stallHours} h` });
   }
 
