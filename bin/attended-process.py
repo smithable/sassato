@@ -13,6 +13,10 @@ from pathlib import Path
 def record(pid, scanning=False):
     try:
         fields = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
+        # While the kernel removes an exited process, its stat answers -1 for both the group and
+        # the session (T1956): it is gone, not a process that moved to another group.
+        if fields[0] in ("Z", "X") and fields[2] == "-1" and fields[3] == "-1":
+            return None
         return {"pid": pid, "state": fields[0], "parent": int(fields[1]), "group": int(fields[2]),
                 "session": int(fields[3]), "start": fields[19]}
     except FileNotFoundError:

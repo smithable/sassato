@@ -164,12 +164,16 @@ export function tellStalls(s: Store, now: number): void {
     const stalls = untold(s, now, findStalls(s, now, settings));
     return stalls.length ? { to, stalls } : undefined;
   };
-  if (!s.snapshot(look)) return;
+  const seen = s.snapshot(look);
+  if (!seen) return;
   // Looked up again inside the write, settings and all: two waiters send one mail, to the role that is the
   // recipient now, and nothing that has moved is named.
   s.tx(() => {
     // A STOP given since the waiter looked: asked inside the write, so that none gets in between.
     if (s.get('SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL', s.ws, actor)) return;
+    // Another waiter told them first: said without the second look, which takes seconds on a large database
+    // and would hold the write lock while the other waiters queue for it.
+    if (!untold(s, now, seen.stalls).length) return;
     const found = look();
     if (!found) return;
     const { to, stalls } = found;

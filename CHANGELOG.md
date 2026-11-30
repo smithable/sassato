@@ -7,6 +7,15 @@
   `--seen-facts KEY`. The database moves to schema 21.
 - **Changed:** where SASSATO_ROLE names an agent role, a command that writes is refused when `--as` names another
   agent role.
+- **Fixed:** `wake` could end with "database is locked" on a busy workspace: waiters that looked for stalls at the
+  same moment queued behind each other's second look. A waiter whose stalls are already told no longer looks again
+  under the write lock, and every command now waits up to 30 seconds for the lock.
+- **Fixed:** an attended retirement no longer fails with "Leader identity or original process group changed" when it
+  reads the exited provider while the kernel is removing it.
+- **Added:** a role whose `wake` ended ten minutes ago or more, with no new one and no STOP, is told on its next
+  command that writes, on stderr, with the command that starts one; repeated once in each nudge interval, and not
+  for a role that is not nudged or whose launcher does its waiting. A waiter that was killed records no end and
+  is not covered.
 - **Changed:** a `review` of work that is not awaiting review is refused with the `submit` command its owner has
   to run first.
 - **Changed:** `add`, `ask-human` and `send` end their output with the new id alone on the last line; use `--json`

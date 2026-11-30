@@ -40,7 +40,8 @@ export class Store {
     }
     this.db = new DatabaseSync(path, { readOnly: options.readonly ?? false });
     try {
-    this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
+    // 30 s: many waiters write at the same marks, and a write behind a few slow ones must not fail (a waiter ended so).
+    this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=30000;');
     if (!options.readonly) {
       if (path !== ':memory:') chmodSync(path, 0o600);
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');

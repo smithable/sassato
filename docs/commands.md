@@ -1071,6 +1071,16 @@ sas idle-reason "only passing work on today" --hours 4 --as lead
 sas role set helper --nudge off --as HUMAN   # never nudged; --nudge on again
 ```
 
+### A wake that ended with no new one
+
+No waiter is there to carry a nudge to a role whose `wake` ended and that started no other, so the reminder rides
+its own work: ten minutes or more after the end, the next command of the role's that writes prints one line on
+stderr, after its output, with the `wake` command to start as a background task. The command's output, new id
+and exit status are unchanged. It is repeated at most once in each nudge interval, and not given while a STOP is
+requested, after a wake that ended on one, with the nudge off (for all or for that role), or to a role whose
+launcher does its waiting. A waiter that was killed records no end, so it is not covered. No harness hook or
+setting is involved.
+
 ### Work that stands still, and the pace
 
 With a role in `nudge_escalate`, a waiter that asks for nudges (`wake`, or a launcher's) also looks every five
