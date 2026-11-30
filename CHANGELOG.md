@@ -2,6 +2,10 @@
 
 ## 0.1.3 — unreleased
 
+- **Added:** a role whose `wake` ended ten minutes ago or more, with no new one and no STOP, is told on its next
+  command that writes, on stderr, with the command that starts one; repeated once in each nudge interval, and not
+  for a role that is not nudged or whose launcher does its waiting. A waiter that was killed records no end and
+  is not covered.
 - **Changed:** a `review` of work that is not awaiting review is refused with the `submit` command its owner has
   to run first.
 - **Changed:** `add`, `ask-human` and `send` end their output with the new id alone on the last line; use `--json`

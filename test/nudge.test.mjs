@@ -12,6 +12,8 @@ import { addTask, takeTask, noteTask, blockTask } from '../dist/tasks.js';
 import { setWorkspaceSettings, setRoleNudge, workspaceSettings } from '../dist/workspace-settings.js';
 import { saveNotificationProgress } from '../dist/notification-progress.js';
 import { idleReason, wake } from '../dist/wake.js';
+import { lastEvent, waiterGap } from '../dist/waiter-gap.js';
+import { spawnSync } from 'node:child_process';
 
 // T1253: virtual time. Date is mocked, so stored event times and the wait's clock move together, and
 // each sleep moves both on at once: fifteen quiet minutes take milliseconds.
@@ -216,4 +218,45 @@ test('a role a human turns the nudge off for is never nudged; on again, it is (T
   assert.equal(setRoleNudge(f.s, 'b', 'on'), true);
   assert.deepEqual(workspaceSettings(f.s).nudge_off, []);
   assert.match((await f.wait('b')).nudge.text, /for 10 minutes/);
+});
+
+// T1958: a role whose wake ended and that works on with no new one is told on its own write.
+test('a write more than ten minutes after a wake ended, with no new one, says how to start it', (t) => {
+  const f = fixture(t);
+  const task = f.as('b', () => takeTask(f.s, addTask(f.s, { title: 'Held' }).id)).id;
+  f.as('b', () => saveNotificationProgress(f.s, f.latest(), 0));
+  const waiter = (action, detail) => f.as('b', () => f.s.event('waiter', 'b', action, detail));
+  const gap = (write = () => noteTask(f.s, task, 'working')) => f.as('b', () => { const mark = lastEvent(f.s); write(); return waiterGap(f.s, mark); });
+  assert.equal(gap(), undefined, 'a role that has run no waiter is not asked for one');
+  waiter('armed', { idle_minutes: 50 });
+  assert.equal(gap(), undefined, 'a waiter runs');
+  waiter('ended', { reason: 'ready' });
+  mock.timers.tick(9 * 60_000);
+  assert.equal(gap(), undefined, 'not yet ten minutes');
+  mock.timers.tick(2 * 60_000);
+  assert.equal(gap(() => {}), undefined, 'a command that wrote nothing');
+  assert.match(gap(), /no waiter for 11 minutes.* sassato wake --since \d+ --idle-minutes 50 --as b --workspace team$/);
+  assert.equal(gap(), undefined, 'once in a nudge interval');
+  mock.timers.tick(15 * 60_000);
+  assert.match(gap(), /no waiter for 26 minutes/);
+  mock.timers.tick(15 * 60_000);
+  setRoleNudge(f.s, 'b', false);
+  assert.equal(gap(), undefined, 'a role that is not nudged');
+  setRoleNudge(f.s, 'b', true);
+  waiter('armed', {});
+  waiter('ended', { reason: 'stop' });
+  mock.timers.tick(15 * 60_000);
+  assert.equal(gap(), undefined, 'a wake that ended on a STOP');
+});
+
+test('the command line prints the reminder after its output, and the write stands', (t) => {
+  const f = fixture(t);
+  const task = f.as('b', () => takeTask(f.s, addTask(f.s, { title: 'Held' }).id)).id;
+  f.as('b', () => { saveNotificationProgress(f.s, f.latest(), 0); f.s.event('waiter', 'b', 'armed', {}); f.s.event('waiter', 'b', 'ended', { reason: 'ready' }); });
+  f.s.close();
+  // The fixture's records are dated by its mocked clock, long before the command's own.
+  const run = spawnSync(process.execPath, ['dist/cli.js', 'task', 'note', task, 'working', '--db', f.path, '--as', 'b', '--workspace', 'team'], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stderr, /you have had no waiter/);
+  assert.doesNotMatch(run.stdout, /no waiter/);
 });
