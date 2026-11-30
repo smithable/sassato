@@ -255,7 +255,7 @@ test('the command line prints the reminder after its output, and the write stand
   f.as('b', () => { saveNotificationProgress(f.s, { cursor: f.latest(), expected_version: 0 }); f.s.event('waiter', 'b', 'armed', {}); f.s.event('waiter', 'b', 'ended', { reason: 'ready' }); });
   f.s.close();
   // The fixture's records are dated by its mocked clock, long before the command's own.
-  const run = spawnSync(process.execPath, ['dist/cli.js', 'task', 'note', task, 'working', '--db', f.path, '--as', 'b', '--workspace', 'team'], { encoding: 'utf8' });
+  const run = spawnSync(process.execPath, ['bin/sassato.js', 'task', 'note', task, 'working', '--db', f.path, '--as', 'b', '--workspace', 'team'], { encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stderr, /you have had no waiter/);
   assert.doesNotMatch(run.stdout, /no waiter/);
