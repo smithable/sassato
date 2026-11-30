@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { send, inbox } from '../dist/coordination.js';
+import { send, inbox, processIdentity } from '../dist/coordination.js';
 import { waitForWork } from '../dist/mail-wait.js';
 import { addTask, takeTask, noteTask, blockTask } from '../dist/tasks.js';
 import { setWorkspaceSettings, setRoleNudge, workspaceSettings } from '../dist/workspace-settings.js';
@@ -259,4 +259,13 @@ test('the command line prints the reminder after its output, and the write stand
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stderr, /you have had no waiter/);
   assert.doesNotMatch(run.stdout, /no waiter/);
+});
+
+test('a reminder recorded after a running waiter does not let a second one arm', async (t) => {
+  const f = fixture(t);
+  f.as('b', () => saveNotificationProgress(f.s, f.latest(), 0));
+  f.as('b', () => { f.s.event('waiter', 'b', 'armed', { pid: process.pid, identity: processIdentity(process.pid) }); f.s.event('waiter', 'b', 'missed', {}); });
+  // Where a process has no readable identity nothing is refused.
+  if (!processIdentity(process.pid)) return t.skip('no process identity here');
+  await assert.rejects(f.as('b', () => wake(f.s, { clock: f.clock, timeout: 1 })), /already running/);
 });
