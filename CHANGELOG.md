@@ -2,6 +2,8 @@
 
 ## 0.1.3 — unreleased
 
+- **Fixed:** an attended retirement no longer fails with "Leader identity or original process group changed" when it
+  reads the exited provider while the kernel is removing it.
 - **Added:** a role whose `wake` ended ten minutes ago or more, with no new one and no STOP, is told on its next
   command that writes, on stderr, with the command that starts one; repeated once in each nudge interval, and not
   for a role that is not nudged or whose launcher does its waiting. A waiter that was killed records no end and
