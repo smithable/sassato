@@ -249,3 +249,26 @@ test('the pace sets the nudge and the stall time; a human or a named role sets i
   assert.match((await f.wait('a', 3000)).nudge.text, /nudge 1 of 1/);
   assert.ok(Date.now() - low >= 30 * 60_000);
 });
+
+test('a waiter whose stalls another told meanwhile leaves without looking again under the write lock', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_escalate: 'lead' });
+  f.doing('b', 'Held');
+  f.running('b');
+  f.later(25);
+  let looks = 0;
+  // The other waiter tells between this one's look and its write.
+  f.s.snapshot = (fn) => {
+    delete f.s.snapshot;
+    const seen = f.s.snapshot(fn);
+    f.as('c', () => tellStalls(f.s, Date.now()));
+    // A look lists the workspace's rows with all(); the early way out asks with get() alone.
+    const all = f.s.all.bind(f.s);
+    f.s.all = (...args) => { looks++; return all(...args); };
+    return seen;
+  };
+  f.as('a', () => tellStalls(f.s, Date.now()));
+  delete f.s.all;
+  assert.equal(f.mail().length, 1);
+  assert.equal(looks, 0);
+});
