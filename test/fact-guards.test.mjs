@@ -14,12 +14,13 @@ function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'sassato-guards-'));
   const s = new Store(join(dir, 'state.db'), 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
   t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
-  const as = (role, fn) => { s.actor = role; return fn(); };
+  const as = (role, fn) => { const before = s.actor; s.actor = role; try { return fn(); } finally { s.actor = before; } };
   return { s, as };
 }
 
 test('mail to a human or a relay and a question are held until the guarding fact is named', (t) => {
   const f = fixture(t);
+  assert.doesNotThrow(() => f.as('b', () => send(f.s, ['lead'], 'Before any fact or relay.', { guard: true })));
   setWorkspaceSettings(f.s, { guard_relays: ['lead'] });
   f.as('b', () => setFact(f.s, 'decisions.hosting', { body: 'The mainframe stays.\nMore.', source: 'test', guard: 'Mainframe' }));
   assert.throws(() => f.as('b', () => send(f.s, ['lead'], 'Drop the mainframe?', { guard: true })), /decisions\.hosting .*The mainframe stays\.[\s\S]*--seen-facts decisions\.hosting/);
