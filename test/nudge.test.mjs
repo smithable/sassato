@@ -224,7 +224,7 @@ test('a role a human turns the nudge off for is never nudged; on again, it is (T
 test('a write more than ten minutes after a wake ended, with no new one, says how to start it', (t) => {
   const f = fixture(t);
   const task = f.as('b', () => takeTask(f.s, addTask(f.s, { title: 'Held' }).id)).id;
-  f.as('b', () => saveNotificationProgress(f.s, f.latest(), 0));
+  f.as('b', () => saveNotificationProgress(f.s, { cursor: f.latest(), expected_version: 0 }));
   const waiter = (action, detail) => f.as('b', () => f.s.event('waiter', 'b', action, detail));
   const gap = (write = () => noteTask(f.s, task, 'working')) => f.as('b', () => { const mark = lastEvent(f.s); write(); return waiterGap(f.s, mark); });
   assert.equal(gap(), undefined, 'a role that has run no waiter is not asked for one');
@@ -252,7 +252,7 @@ test('a write more than ten minutes after a wake ended, with no new one, says ho
 test('the command line prints the reminder after its output, and the write stands', (t) => {
   const f = fixture(t);
   const task = f.as('b', () => takeTask(f.s, addTask(f.s, { title: 'Held' }).id)).id;
-  f.as('b', () => { saveNotificationProgress(f.s, f.latest(), 0); f.s.event('waiter', 'b', 'armed', {}); f.s.event('waiter', 'b', 'ended', { reason: 'ready' }); });
+  f.as('b', () => { saveNotificationProgress(f.s, { cursor: f.latest(), expected_version: 0 }); f.s.event('waiter', 'b', 'armed', {}); f.s.event('waiter', 'b', 'ended', { reason: 'ready' }); });
   f.s.close();
   // The fixture's records are dated by its mocked clock, long before the command's own.
   const run = spawnSync(process.execPath, ['dist/cli.js', 'task', 'note', task, 'working', '--db', f.path, '--as', 'b', '--workspace', 'team'], { encoding: 'utf8' });
@@ -263,7 +263,7 @@ test('the command line prints the reminder after its output, and the write stand
 
 test('a reminder recorded after a running waiter does not let a second one arm', async (t) => {
   const f = fixture(t);
-  f.as('b', () => saveNotificationProgress(f.s, f.latest(), 0));
+  f.as('b', () => saveNotificationProgress(f.s, { cursor: f.latest(), expected_version: 0 }));
   f.as('b', () => { f.s.event('waiter', 'b', 'armed', { pid: process.pid, identity: processIdentity(process.pid) }); f.s.event('waiter', 'b', 'missed', {}); });
   // Where a process has no readable identity nothing is refused.
   if (!processIdentity(process.pid)) return t.skip('no process identity here');

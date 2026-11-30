@@ -55,7 +55,7 @@ function legacyFixture(t) {
 
 test('a write waits out another process that holds the lock for more than five seconds',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'sassato-busy-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
-  const path=join(dir,'sassato.db'),s=new Store(path);t.after(()=>s.close());
+  const path=join(dir,'sassato.db'),s=new Store(path,'a',{create:true});t.after(()=>s.close());
   const holder=spawn(process.execPath,['--input-type=module','-e',`import {DatabaseSync} from 'node:sqlite';
     const db=new DatabaseSync(${JSON.stringify(path)});db.exec('BEGIN IMMEDIATE');console.log('held');
     setTimeout(()=>{db.exec('COMMIT');db.close();},6000);`],{stdio:['ignore','pipe','inherit']});
