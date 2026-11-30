@@ -321,6 +321,13 @@ function expectSource(command: string): string {
   if (command.startsWith('schedule ')) return 'the schedule revision, from sassato schedule show C1.';
   return 'the item version, from sassato show ID.';
 }
+/** A session started as one agent role does not write as another (a mistyped --as); a human role is not held back. */
+function checkOwnRole(s: Store, own: string | undefined): void {
+  if(!own||!s.actor||own===s.actor) return;
+  const kind=(name:string)=>s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?',s.ws,name)?.kind;
+  check(kind(own)!=='agent'||kind(s.actor)!=='agent',`This session is ${own} (SASSATO_ROLE), so it does not write as ${s.actor}`,4);
+}
+
 export async function main(argv = process.argv.slice(2)): Promise<void> {
   process.umask(0o077);
   // Ahead of every other step: a hook's report must never print or fail, whatever its arguments.
@@ -392,6 +399,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       store=new Store(db,actor,{readonly,managedWriteMode:command==='supervise reconcile'?'reconcile':command==='supervise ack'?'normal':command==='stopped'?'stop-ack':'normal'});
       const s=store;
       if(command!=='migrate') s.use(workspace);
+      if(!readonly&&command!=='migrate') checkOwnRole(s,process.env.SASSATO_ROLE);
       switch(command) {
         case 'migrate': empty();result={schema:SCHEMA_VERSION,database:s.path};break;
         case 'workspace attach': {const path=arg('path');empty();result=a.attachWorkspace(s,path);break;}

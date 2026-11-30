@@ -9,7 +9,8 @@ See [snapshot, dirty-view and safety semantics](index.md).
 
 Both `sas` and `sassato` invoke the same CLI. Global flags may appear anywhere:
 `--db PATH`, `--workspace NAME`, `--as ROLE`, `--json`, `--help`. Environment alternatives
-are SASSATO_DB, SASSATO_WORKSPACE and SASSATO_ROLE. An explicitly supplied flag wins.
+are SASSATO_DB, SASSATO_WORKSPACE and SASSATO_ROLE. An explicitly supplied flag wins, except that where SASSATO_ROLE names an agent role,
+a command that writes is refused (exit 4) when `--as` names another agent role.
 Workspace attachment allows the same workspace from multiple repositories/worktrees.
 No write command silently guesses a role.
 

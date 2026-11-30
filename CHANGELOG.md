@@ -5,6 +5,8 @@
 - **Added:** `fact set --guard WORD,WORD`: an agent's `ask-human`, and its `send` to a human or to a role named in
   `workspace set --guard-relays`, are refused while the text holds one of the words and the fact is not named with
   `--seen-facts KEY`. The database moves to schema 21.
+- **Changed:** where SASSATO_ROLE names an agent role, a command that writes is refused when `--as` names another
+  agent role.
 - **Changed:** a `review` of work that is not awaiting review is refused with the `submit` command its owner has
   to run first.
 - **Changed:** `add`, `ask-human` and `send` end their output with the new id alone on the last line; use `--json`
