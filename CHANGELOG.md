@@ -2,6 +2,11 @@
 
 ## 0.1.3 — unreleased
 
+- **Added:** `fact set --guard WORD,WORD`: an agent's `ask-human`, and its `send` to a human or to a role named in
+  `workspace set --guard-relays`, are refused while the text holds one of the words and the fact is not named with
+  `--seen-facts KEY`. The database moves to schema 21.
+- **Changed:** where SASSATO_ROLE names an agent role, a command that writes is refused when `--as` names another
+  agent role.
 - **Fixed:** `wake` could end with "database is locked" on a busy workspace: waiters that looked for stalls at the
   same moment queued behind each other's second look. A waiter whose stalls are already told no longer looks again
   under the write lock, and every command now waits up to 30 seconds for the lock.

@@ -1,4 +1,5 @@
 import { similarQuestions } from './similar.js';
+import { guardedFacts, guardReason } from './fact-guards.js';
 import { pullName, type PullState } from './pull-requests.js';
 import { type Store, type Row, type Param } from './storage.js';
 import { AppError, check, text, safe, integer, id, now } from './errors.js';
@@ -418,7 +419,7 @@ export function listBlockers(s: Store, options: { task?: string; chain?: string;
 // guard: refuse until every earlier question that looks like this one is named in seen, and every
 // merged or closed pull request the task names (pulls, looked up by the caller) in seenPulls (the
 // ask-human command; a rule proposal and an answer recorded after the fact are never refused).
-export interface AskOptions { question: string; options?: string[]; recommendation?: string; command?: string; forRole?: string; guard?: boolean; seen?: string[]; pulls?: PullState[]; seenPulls?: number[] }
+export interface AskOptions { question: string; options?: string[]; recommendation?: string; command?: string; forRole?: string; guard?: boolean; seen?: string[]; pulls?: PullState[]; seenPulls?: number[]; seenFacts?: string[] }
 const brief = (value: string) => { const line = value.replace(/\s+/g, ' ').trim(); return line.length > 300 ? `${line.slice(0, 300)}…` : line; };
 function seenQuestions(s: Store, values: string[] = []): string[] {
   return values.map(value => {
@@ -431,10 +432,11 @@ function guardAsk(s: Store, task: Row, options: AskOptions): { seen: string[]; s
   const seen = seenQuestions(s, options.seen);
   const named = options.seenPulls ?? [];
   if (!options.guard) return { seen, seenPulls: [] };
+  const facts = human(s) ? [] : guardedFacts(s, [task.title, options.question, ...(options.options ?? []), options.recommendation ?? '', options.command ?? ''].join('\n'), options.seenFacts);
   const over = (options.pulls ?? []).filter(pull => pull.state !== 'OPEN');
   const matches = similarQuestions(s, { id: task.id, title: task.title }, options.question);
   const unreadQuestions = !matches.every(m => seen.includes(`H${m.id}`)), unreadPulls = !over.every(pull => named.includes(pull.number));
-  if (!unreadQuestions && !unreadPulls) return { seen, seenPulls: over.map(pullName) };
+  if (!unreadQuestions && !unreadPulls && !facts.length) return { seen, seenPulls: over.map(pullName) };
   const lines = matches.map(m => `H${m.id} on T${m.task_id} (${m.status === 'pending' ? `pending since ${m.created_at.slice(0, 10)}` : `answered ${m.answered_at.slice(0, 10)}`}): ${brief(m.question)}${m.answer ? `\n    answer: ${brief(m.answer)}` : ''}`);
   const reasons: string[] = [], flags: string[] = [];
   if (matches.length) {
@@ -445,6 +447,9 @@ function guardAsk(s: Store, task: Row, options: AskOptions): { seen: string[]; s
     if (unreadPulls) reasons.push(`a pull request this task or question names is no longer open. Check that there is still something to ask.\n  ${over.map(pull => `${pullName(pull)}: ${pull.state}${pull.date ? ` ${pull.date}` : ''}`).join('\n  ')}`);
     flags.push(`--seen-pr ${[...new Set(over.map(pull => pull.number))].join(',')}`);
   }
+  if (facts.length) reasons.push(guardReason(facts));
+  const named_facts = [...(options.seenFacts ?? []), ...facts.map(fact => fact.key)];
+  if (named_facts.length) flags.push(`--seen-facts ${named_facts.join(',')}`);
   check(false, `Not recorded: ${reasons.join('\nAlso, ')}\nIf yours is still needed, repeat it with ${flags.join(' ')}`, 4);
 }
 // askedBy: the role that asked, when a human records a question relayed for it (recordAnswered).
