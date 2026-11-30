@@ -393,7 +393,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       const s=store;
       if(command!=='migrate') s.use(workspace);
       // The waiters' own commands, and the stop's, are never reminded of a waiter.
-      if(!readonly&&!['migrate','wake','wait','stop','stopped','supervise reconcile','supervise ack'].includes(command)) mark=lastEvent(s);
+      if(!readonly&&!['migrate','wake','wait','stop','stopped','supervise reconcile','supervise ack'].includes(command)) try { mark=lastEvent(s); } catch { /* only a reminder */ }
       switch(command) {
         case 'migrate': empty();result={schema:SCHEMA_VERSION,database:s.path};break;
         case 'workspace attach': {const path=arg('path');empty();result=a.attachWorkspace(s,path);break;}
@@ -669,7 +669,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     }
     console.log(bool('json')?JSON.stringify(result):command==='context'?c.renderContext(result as c.ContextData):command==='prune'?renderPrune(result as PruneData,num('line-length')):command==='tasks'&&str('closed-since')!==undefined?renderClosed(result as ClosedData,num('line-length')):command==='topics'?tp.renderTopics(result as Row[]):command==='checks'?renderChecks(result as Row[]):command==='explain'?`Explained ${(result as Row).ask} (${(result as Row).event}).`:command==='schedule list'?sc.renderSchedules(result as Row):command==='humans'&&bool('brief')?t.renderHumanBrief(result as Parameters<typeof t.renderHumanBrief>[0],num('line-length')):command==='status'?a.renderStatus(result as Row,num('line-length')):humanOutput(result,command));
     // After the output, on stderr; a failure here never fails the command that was done.
-    if(store&&mark!==undefined) try { const line=waiterGap(store,mark); if(line) process.stderr.write(line+'\n'); } catch { /* only a reminder */ }
+    if(store&&mark!==undefined) try { const line=waiterGap(store,mark); if(line) { process.stderr.once('error',()=>{}); process.stderr.write(line+'\n'); } } catch { /* only a reminder */ }
   } catch(error) {
     const code=error instanceof AppError?error.code:typeof (error as NodeJS.ErrnoException)?.code==='string'&&(error as NodeJS.ErrnoException).code!.startsWith('ERR_PARSE_ARGS')?2:1;
     const message=error instanceof Error?error.message:'Unexpected failure';

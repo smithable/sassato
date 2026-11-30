@@ -324,7 +324,8 @@ test('Windows Terminal carries absolute provider and restores node/sassato despi
   assert(!existsSync(payload.runtime.startup.directory),'parent removes completed startup handshake');
   // The provider writes after launch has returned, so wait for the file as long as the provider lives (T1956).
   const alive=()=>{try{process.kill(plans[0].pid,0);return true;}catch{return false;}};
-  while(!existsSync(fake.providerLog)&&alive())await new Promise(res=>setTimeout(res,10));
+  const until=Date.now()+30_000; // a bound only, for a provider that is never reaped
+  while(!existsSync(fake.providerLog)&&alive()&&Date.now()<until)await new Promise(res=>setTimeout(res,10));
   const env=JSON.parse(readFileSync(fake.providerLog,'utf8'));
   assert.equal(env.node,process.execPath);assert(env.commands.every(command=>command.status===0&&JSON.parse(command.output).version));
 });
