@@ -151,4 +151,4 @@ workspaces and fixture provider processes. They do not launch real agents.
 ## Other projects by us:
 
 - [Smithable](https://github.com/smithable/smithable) turns plain-language and visual edits into full-stack web applications.
-- [sampleusers](https://github.com/smithable/sampleusers) uses simulated users to test a web product against its documentation, with evidence.
+- sampleusers (not public yet) uses simulated users to test a web product against its documentation, with evidence.
