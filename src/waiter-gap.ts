@@ -9,7 +9,7 @@ export const WAITER_GAP = 10 * MINUTE;
 const WORK = `entity NOT IN ('session','waiter','nudge','stall','check','report','supervisor-ping','wake-enrollment','wake-delivery','watch-dispatch','stop')
   AND NOT (entity='message' AND action IN ('read','done')) AND NOT (entity='task' AND action='renewed')`;
 
-export const lastEvent = (s: Store): number => Number(s.get('SELECT coalesce(max(id),0) AS id FROM events').id);
+export const lastEvent = (s: Store): number => Number(s.get('SELECT coalesce(max(id),0) AS id FROM events')!.id);
 
 /**
  * Told to a role whose wake ended and that has worked on without arming another (T1958). No waiter is there to
