@@ -1,3 +1,4 @@
+import { guardWords, guardedFacts, guardReason } from './fact-guards.js';
 import { messageIsNow } from './wait-digest.js';
 import { contextDelta,contextLine,paceRow } from './context-brief.js';
 import { ruleBrief } from './rules.js';
@@ -25,7 +26,7 @@ function date(value: string, label: string): string {
 }
 function limit(value: number | undefined, fallback = 20): number { return integer(value ?? fallback, 'limit', 1, 100); }
 function publicMessage(row: Row, immediate=false): Row { return { ...row, urgency:row.urgency??(row.urgent?5:row.reply?3:1), now:immediate, urgent:Boolean(row.urgent), reply:Boolean(row.reply), id: `M${row.id}`, task_id: row.task_id === null ? null : `T${row.task_id}` }; }
-function publicFact(row: Row): Row { return { ...row, id: `F${row.id}`, expired: factExpired(row) }; }
+function publicFact(row: Row): Row { return { ...row, id: `F${row.id}`, expired: factExpired(row), guards: row.guards ? JSON.parse(row.guards) as string[] : [] }; }
 // A fact's expiry (T1415): a date alone means the end of that day in UTC; shown as the date when it is one.
 export const factExpired = (row: Row, at = now()): boolean => Boolean(row.expires_at && row.expires_at < at);
 export const factUntil = (expiresAt: string | null | undefined): string | null => !expiresAt ? null : expiresAt.endsWith('T23:59:59.999Z') ? expiresAt.slice(0,10) : expiresAt;
@@ -197,7 +198,7 @@ export function endSession(s: Store, external?: string): Row {
   });
 }
 
-export function send(s: Store, recipients: string[] | 'all', body: string, options: { task?: string; urgent?: boolean; needsReply?: boolean; now?: boolean; urgency?: string | number; /** Sent by a role's launcher in its name: not a write of the role's own. */ watcher?: boolean; reason?: string } = {}): Row {
+export function send(s: Store, recipients: string[] | 'all', body: string, options: { task?: string; urgent?: boolean; needsReply?: boolean; now?: boolean; urgency?: string | number; /** Sent by a role's launcher in its name: not a write of the role's own. */ watcher?: boolean; reason?: string; /** Set by the command line: hold the mail on a fact's guard words. */ guard?: boolean; seenFacts?: string[] } = {}): Row {
   const actor = s.requireActor(), content = text(body,'message');
   const urgency=options.urgency===undefined?(options.urgent?5:options.needsReply?3:1):integer(options.urgency,'urgency',0,10);
   check(!options.urgent||urgency===5,'--urgent conflicts with --urgency other than 5');
@@ -208,6 +209,13 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
     const targets = [...new Set(recipients === 'all' ? roles(s).filter(r => r.kind !== 'human' && r.name !== actor).map(r => r.name as string) : recipients.map(name))];
     check(targets.length > 0 && targets.length <= 100,'Choose 1–100 message recipients');
     targets.forEach(role => s.role(role));
+    if (options.guard && s.role(actor).kind !== 'human') {
+      const relays = workspaceSettings(s).guard_relays;
+      if (targets.some(role => relays.includes(role) || s.role(role).kind === 'human')) {
+        const facts = guardedFacts(s, content, options.seenFacts);
+        check(!facts.length, `Not sent: ${guardReason(facts)}\nIf yours is still needed, repeat it with --seen-facts ${[...(options.seenFacts ?? []), ...facts.map(fact => fact.key)].join(',')}`, 4);
+      }
+    }
     // T1270: 'send fable hassist TEXT' sent 'hassist TEXT' to fable. A text that starts with another role's bare name
     // is refused; a role may start with its own name, as a signature.
     const first = content.trim().split(/\s+/)[0];
@@ -274,7 +282,7 @@ export function acknowledgeMany(s:Store,messageIds:string[]):Row[] {
 }
 export function acknowledge(s:Store,messageId:string):Row {return acknowledgeMany(s,[messageId])[0];}
 
-export interface FactInput { body: string; source: string; checked_at?: string; expected_version?: number; expires?: string }
+export interface FactInput { body: string; source: string; checked_at?: string; expected_version?: number; expires?: string; guard?: string }
 export function setFact(s: Store, key: string, input: FactInput): Row {
   const actor = s.requireActor(); text(key,'fact key',200);
   const body = text(input.body,'fact'), source = text(input.source,'fact source',4_096), checked = input.checked_at ? date(input.checked_at,'checked date') : now();
@@ -287,7 +295,9 @@ export function setFact(s: Store, key: string, input: FactInput): Row {
     const at = now();
     if (input.expires === undefined && old?.expires_at) check(!factExpired(old, at),`Fact ${key} expired at ${factUntil(old.expires_at)}: say --expires DATE, or --expires none to keep it for good`);
     const expires = input.expires === undefined ? old?.expires_at ?? null : expiry(input.expires, at);
-    s.run('INSERT INTO facts(workspace_id,key,body,source,checked_at,updated_by,updated_at,expires_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id,key) DO UPDATE SET body=excluded.body,source=excluded.source,checked_at=excluded.checked_at,updated_by=excluded.updated_by,updated_at=excluded.updated_at,expires_at=excluded.expires_at,version=facts.version+1',s.ws,key,body,source,checked,actor,at,expires);
+    // A correction without --guard keeps the words.
+    const guards = input.guard === undefined ? old?.guards ?? null : guardWords(input.guard);
+    s.run('INSERT INTO facts(workspace_id,key,body,source,checked_at,updated_by,updated_at,expires_at,guards) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id,key) DO UPDATE SET body=excluded.body,source=excluded.source,checked_at=excluded.checked_at,updated_by=excluded.updated_by,updated_at=excluded.updated_at,expires_at=excluded.expires_at,guards=excluded.guards,version=facts.version+1',s.ws,key,body,source,checked,actor,at,expires,guards);
     const result = s.get('SELECT * FROM facts WHERE workspace_id=? AND key=?',s.ws,key)!;
     s.index('fact',`F${result.id}`,key,`${body}\nSource: ${source}\nChecked: ${checked}${expires ? `\nUntil: ${factUntil(expires)}` : ''}`,{role:actor,updated_at:at});
     s.event('fact',`F${result.id}`,old ? 'corrected' : 'created',{ before:old ?? null, after:result });

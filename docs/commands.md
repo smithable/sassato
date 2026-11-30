@@ -394,6 +394,13 @@ unknown they say nothing. A launcher's pending digest does not carry this line.
 they are for, that share words with the question and its answer: they may now be settled
 or overtaken. A task with a pending question of its own is not named.
 
+**Guard words.** A recorded decision can name the few words that mean its subject:
+`fact set decisions.hosting TEXT --source LOCATION --guard mainframe`. While such a fact is in force, an agent's
+`ask-human` whose question, title, options or recommendation holds a word, and its `send` of such a text to a
+human or to a role in `workspace set --guard-relays ROLE,ROLE --as HUMAN`, are refused once, printing the fact's
+key, date and first line. Repeat with `--seen-facts KEY,KEY` after reading it. Words match whole and without
+regard to case. A fact without guard words never refuses anything; a correction without `--guard` keeps them.
+
 `ask-human` sends the question and notification to the human selected with `--for`.
 Without `--for`, it uses the configured default human, the sole human, or the calling
 human. Otherwise an agent must choose explicitly. `ask-human --new TITLE QUESTION` asks
@@ -444,7 +451,7 @@ on the task or on a new one owned by and for the relaying role. `--relayed-by` i
 | `inbox [--peek] [--state unread\|read\|done] [--limit N]` | Unread first; marks only returned unread messages read unless --peek |
 | `sent [--limit N]` (alias `outbox`) | Sent messages with unread/read/acked status per recipient; JSON retains receipt timestamps |
 | `ack M1 [M2 ...]` | Atomically mark up to 100 addressed messages done; validate the whole batch first; retries preserve timestamps |
-| `fact set KEY TEXT --source LOCATION [--checked-at ISO_DATE] [--expires DATE\|none] [--expect VERSION] [--answers T1]` | Create/correct shared fact; updates require expected version. `--answers` marks the open human task the fact answers: `humans` shows it as answered in the fact, and a human closes it. `--expires` (below) gives the fact an end |
+| `fact set KEY TEXT --source LOCATION [--checked-at ISO_DATE] [--expires DATE\|none] [--expect VERSION] [--answers T1] [--guard WORD,WORD\|none]` | Create/correct shared fact; updates require expected version. `--answers` marks the open human task the fact answers: `humans` shows it as answered in the fact, and a human closes it. `--expires` (below) gives the fact an end |
 | `fact get KEY` / `fact history KEY` | Current fact (with `expired: true` once past its expiry) or its immutable revisions |
 | `facts [--limit N]` | List facts, expired ones marked `expired: true` |
 | `prune [--days N] [--section NAME[,NAME]] [--line-length N]` | Read-only listing of what may be closed, dropped or corrected, one section per rule ([prune.md](prune.md)) |

@@ -10,7 +10,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 20;
+export const SCHEMA_VERSION = 21;
 export function databasePath(value?: string): string {
   const path = resolve(value ?? process.env.SASSATO_DB ?? `${process.env.XDG_DATA_HOME ?? `${homedir()}/.local/share`}/sassato/sassato.db`);
   let ancestor = path;
@@ -151,7 +151,8 @@ export class Store {
       if (current === 16) { this.db.exec(MIGRATION_17); current = 17; }
       if (current === 17) { this.db.exec(MIGRATION_18); current = 18; }
       if (current === 18) { this.db.exec(MIGRATION_19); current = 19; }
-      if (current === 19) this.db.exec(MIGRATION_20);
+      if (current === 19) { this.db.exec(MIGRATION_20); current = 20; }
+      if (current === 20) this.db.exec(MIGRATION_21);
     });
   }
   private cancelClosedQuestions(): void {
@@ -425,4 +426,10 @@ const MIGRATION_20 = `
 ALTER TABLE questions ADD COLUMN seen TEXT;
 INSERT INTO schema_migrations VALUES(20,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=20;
+`;
+// The words of a fact that ask-human and mail to a human or a relay are held on until the fact is named as read.
+const MIGRATION_21 = `
+ALTER TABLE facts ADD COLUMN guards TEXT;
+INSERT INTO schema_migrations VALUES(21,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=21;
 `;
