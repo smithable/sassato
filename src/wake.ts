@@ -154,7 +154,7 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
  * Where the identity cannot be read (not Linux, another PID namespace) nothing is refused.
  */
 function refuseSecondWaiter(s: Store, actor: string): void {
-  const last = s.get(`SELECT action,detail,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? ORDER BY id DESC LIMIT 1`, s.ws, actor);
+  const last = s.get(`SELECT action,detail,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action IN ('armed','ended') ORDER BY id DESC LIMIT 1`, s.ws, actor);
   if (last?.action !== 'armed') return;
   let armed: { pid?: unknown; identity?: unknown };
   try { armed = JSON.parse(last.detail) ?? {}; } catch { return; }

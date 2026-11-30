@@ -499,7 +499,7 @@ function reasonUntil(detail:string):number|undefined {
 function sessionStart(s:Store,actor:string,minutes:number):{id:number;at:number}|undefined {
   const at=(row:Row)=>({id:Number(row.id),at:Date.parse(row.created_at)});
   const registered=s.get("SELECT id,created_at FROM events WHERE workspace_id=? AND entity='session' AND action='registered' AND actor=? ORDER BY id DESC LIMIT 1",s.ws,actor);
-  const waiters=s.all("SELECT id,action,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? ORDER BY id DESC LIMIT 200",s.ws,actor);
+  const waiters=s.all("SELECT id,action,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action IN ('armed','ended') ORDER BY id DESC LIMIT 200",s.ws,actor);
   let armed:Row|undefined;
   for(let i=0;i<waiters.length&&!armed;i++) {
     if(waiters[i].action!=='armed')continue;

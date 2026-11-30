@@ -149,3 +149,31 @@ test('the retirement proposal names the clipboard readers that end with the work
   });
   assert.deepEqual(retirementObservation({ leader: null, live_members: [], exited: true }).helpers, [], 'an older observation without helpers');
 });
+
+// An exited process that the kernel is removing answers -1 for its group and session (T1956).
+// A group or session that reads as any other number is still a changed identity.
+test('a leader being removed by the kernel counts as gone, a moved one still raises', () => {
+  const result = spawnSync('python3', ['-c', `
+import importlib.util, os, json
+spec = importlib.util.spec_from_file_location("ap", ${JSON.stringify(helper)})
+ap = importlib.util.module_from_spec(spec); spec.loader.exec_module(ap)
+pid = 999999999
+boot = ap.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+read = ap.Path.read_text
+def observe(group, session, state="X"):
+    fields = [state, "1", str(group), str(session)] + ["0"] * 15 + ["77"]
+    ap.Path.read_text = lambda self, *a, **k: f"{pid} (x) " + " ".join(fields) if str(self) == f"/proc/{pid}/stat" else read(self, *a, **k)
+    try:
+        return ap.observe(pid, boot + ":77")
+    except RuntimeError as error:
+        return str(error)
+print(json.dumps([observe(-1, -1), observe(1, pid), observe(pid, -1), observe(-1, -1, "S")]))
+`], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const [removed, movedGroup, halfRead, running] = JSON.parse(result.stdout);
+  assert.equal(removed.leader, null);
+  assert.equal(removed.exited, true);
+  assert.match(movedGroup, /Leader identity or original process group changed/);
+  assert.match(halfRead, /Leader identity or original process group changed/);
+  assert.match(running, /Leader identity or original process group changed/);
+});

@@ -294,7 +294,8 @@ function fakeWindowsTerminal(f,t,{versionCode=0,worker=true,forged=false,missing
 if(process.argv.includes('--version')){console.log('fixture-provider');process.exit(${versionCode});}
 const {spawnSync}=require('node:child_process');
 const commands=['sassato','sas'].map(command=>{const r=spawnSync(command,['--version','--json'],{encoding:'utf8',env:process.env});return {command,status:r.status,output:r.stdout,error:r.error?.message};});
-require('node:fs').writeFileSync(${JSON.stringify(providerLog)},JSON.stringify({node:process.execPath,path:process.env.PATH,commands}));
+const fs=require('node:fs'),log=${JSON.stringify(providerLog)};
+fs.writeFileSync(log+'.tmp',JSON.stringify({node:process.execPath,path:process.env.PATH,commands}));fs.renameSync(log+'.tmp',log);
 setTimeout(()=>{},350);
 `,{mode:0o755});
   writeFileSync(join(bin,'wt.exe'),`#!/usr/bin/env node
@@ -321,7 +322,10 @@ test('Windows Terminal carries absolute provider and restores node/sassato despi
   const call=JSON.parse(readFileSync(fake.log,'utf8').trim()),payload=JSON.parse(Buffer.from(call.at(-1),'base64url'));
   assert.equal(payload.runtime.executable,join(fake.bin,'claude'));assert(payload.runtime.path.includes(fake.bin));
   assert(!existsSync(payload.runtime.startup.directory),'parent removes completed startup handshake');
-  for(let i=0;i<100&&!existsSync(fake.providerLog);i++)await new Promise(res=>setTimeout(res,10));
+  // The provider writes after launch has returned, so wait for the file as long as the provider lives (T1956).
+  const alive=()=>{try{process.kill(plans[0].pid,0);return true;}catch{return false;}};
+  const until=Date.now()+30_000; // a bound only, for a provider that is never reaped
+  while(!existsSync(fake.providerLog)&&alive()&&Date.now()<until)await new Promise(res=>setTimeout(res,10));
   const env=JSON.parse(readFileSync(fake.providerLog,'utf8'));
   assert.equal(env.node,process.execPath);assert(env.commands.every(command=>command.status===0&&JSON.parse(command.output).version));
 });
