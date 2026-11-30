@@ -5,6 +5,7 @@ import { mkdtempSync,rmSync,writeFileSync,readFileSync,existsSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { spawn } from 'node:child_process';
 import { Store,SCHEMA_VERSION } from '../dist/storage.js';
 import { initWorkspace,attachWorkspace,restoreDatabase,search } from '../dist/admin.js';
 import { addTask,takeTask,askHuman,answerQuestion,blockTask,showTask,reopenTask,humanQueue } from '../dist/tasks.js';
@@ -51,6 +52,18 @@ function legacyFixture(t) {
   db.exec(stripNewerSql+'DROP TABLE supervisor_waiters; DROP TABLE supervisor_pings; DROP TABLE managed_transitions; DROP TABLE managed_workers; DROP TABLE managed_controllers; DROP TABLE task_briefs; DROP TABLE checkout_bindings; DROP TABLE project_checkouts; DROP TABLE registry_checkouts; DROP TABLE registry_repositories; DROP TABLE registry_projects; DROP TABLE jobs; ALTER TABLE messages DROP COLUMN reply; DROP INDEX urgent_messages; ALTER TABLE messages DROP COLUMN urgent; DROP TABLE stop_requests; DELETE FROM schema_migrations WHERE version>=2; PRAGMA user_version=1; COMMIT;');db.close();
   return {path,dir,baseline,task};
 }
+
+test('a write waits out another process that holds the lock for more than five seconds',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'sassato-busy-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const path=join(dir,'sassato.db'),s=new Store(path);t.after(()=>s.close());
+  const holder=spawn(process.execPath,['--input-type=module','-e',`import {DatabaseSync} from 'node:sqlite';
+    const db=new DatabaseSync(${JSON.stringify(path)});db.exec('BEGIN IMMEDIATE');console.log('held');
+    setTimeout(()=>{db.exec('COMMIT');db.close();},6000);`],{stdio:['ignore','pipe','inherit']});
+  const ended=new Promise(resolve=>holder.on('exit',resolve));
+  await new Promise(resolve=>holder.stdout.once('data',resolve));
+  assert.equal(s.tx(()=>'written'),'written');
+  assert.equal(await ended,0);
+});
 
 test('v1 migrates transactionally to current schema without changing roles, claims, history or search',t=>{
   const {path,baseline,task}=legacyFixture(t);

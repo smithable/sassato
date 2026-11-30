@@ -2,6 +2,9 @@
 
 ## 0.1.3 — unreleased
 
+- **Fixed:** `wake` could end with "database is locked" on a busy workspace: waiters that looked for stalls at the
+  same moment queued behind each other's second look. A waiter whose stalls are already told no longer looks again
+  under the write lock, and every command now waits up to 30 seconds for the lock.
 - **Fixed:** an attended retirement no longer fails with "Leader identity or original process group changed" when it
   reads the exited provider while the kernel is removing it.
 - **Added:** a role whose `wake` ended ten minutes ago or more, with no new one and no STOP, is told on its next
