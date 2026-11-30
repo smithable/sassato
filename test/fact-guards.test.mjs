@@ -40,3 +40,14 @@ test('a correction keeps the words, none clears them', (t) => {
   assert.deepEqual(set({ expected_version: 2, guard: 'none' }).guards, []);
   assert.throws(() => set({ expected_version: 3, guard: 'a' }), /--guard takes/);
 });
+
+test('the reason, the command and an accented word are held too; a key with a comma takes no words', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { guard_relays: ['lead'] });
+  f.as('b', () => setFact(f.s, 'decisions.menu', { body: 'Decided.', source: 'test', guard: 'café' }));
+  assert.throws(() => f.as('b', () => send(f.s, ['lead'], 'Look.', { urgency: 6, reason: 'the café closes', guard: true })), /decisions\.menu/);
+  assert.throws(() => f.as('b', () => send(f.s, ['lead'], 'The cafe\u0301 again?', { guard: true })), /decisions\.menu/);
+  const task = f.as('b', () => addTask(f.s, { title: 'Run' }));
+  assert.throws(() => f.as('b', () => askHuman(f.s, task.id, { guard: true, question: 'Run this?', command: 'open café' })), /--seen-facts decisions\.menu/);
+  assert.throws(() => f.as('b', () => setFact(f.s, 'a,b', { body: 'No.', source: 'test', guard: 'tape' })), /without a comma/);
+});

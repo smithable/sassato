@@ -432,7 +432,7 @@ function guardAsk(s: Store, task: Row, options: AskOptions): { seen: string[]; s
   const seen = seenQuestions(s, options.seen);
   const named = options.seenPulls ?? [];
   if (!options.guard) return { seen, seenPulls: [] };
-  const facts = human(s) ? [] : guardedFacts(s, [task.title, options.question, ...(options.options ?? []), options.recommendation ?? ''].join('\n'), options.seenFacts);
+  const facts = human(s) ? [] : guardedFacts(s, [task.title, options.question, ...(options.options ?? []), options.recommendation ?? '', options.command ?? ''].join('\n'), options.seenFacts);
   const over = (options.pulls ?? []).filter(pull => pull.state !== 'OPEN');
   const matches = similarQuestions(s, { id: task.id, title: task.title }, options.question);
   const unreadQuestions = !matches.every(m => seen.includes(`H${m.id}`)), unreadPulls = !over.every(pull => named.includes(pull.number));

@@ -10,8 +10,9 @@ export function guardWords(value: string): string | null {
   return JSON.stringify(words);
 }
 
+// Composed first, and a combining mark counts as part of a word: an accented letter is one however it was typed.
 const holds = (text: string, word: string): boolean =>
-  new RegExp(`(?<![\\p{L}\\p{N}_])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_])`, 'iu').test(text);
+  new RegExp(`(?<![\\p{L}\\p{M}\\p{N}_])${word.normalize('NFC').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{M}\\p{N}_])`, 'iu').test(text.normalize('NFC'));
 
 /** Facts in force that guard a word the text holds, less those the writer named as read. */
 export function guardedFacts(s: Store, text: string, seen: string[] = []): { key: string; line: string }[] {

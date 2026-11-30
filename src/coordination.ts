@@ -212,7 +212,7 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
     if (options.guard && s.role(actor).kind !== 'human') {
       const relays = workspaceSettings(s).guard_relays;
       if (targets.some(role => relays.includes(role) || s.role(role).kind === 'human')) {
-        const facts = guardedFacts(s, content, options.seenFacts);
+        const facts = guardedFacts(s, `${content}\n${reason ?? ''}`, options.seenFacts);
         check(!facts.length, `Not sent: ${guardReason(facts)}\nIf yours is still needed, repeat it with --seen-facts ${[...(options.seenFacts ?? []), ...facts.map(fact => fact.key)].join(',')}`, 4);
       }
     }
@@ -297,6 +297,7 @@ export function setFact(s: Store, key: string, input: FactInput): Row {
     const expires = input.expires === undefined ? old?.expires_at ?? null : expiry(input.expires, at);
     // A correction without --guard keeps the words.
     const guards = input.guard === undefined ? old?.guards ?? null : guardWords(input.guard);
+    check(!guards || !key.includes(','),'A fact with guard words needs a key without a comma, so --seen-facts can name it');
     s.run('INSERT INTO facts(workspace_id,key,body,source,checked_at,updated_by,updated_at,expires_at,guards) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id,key) DO UPDATE SET body=excluded.body,source=excluded.source,checked_at=excluded.checked_at,updated_by=excluded.updated_by,updated_at=excluded.updated_at,expires_at=excluded.expires_at,guards=excluded.guards,version=facts.version+1',s.ws,key,body,source,checked,actor,at,expires,guards);
     const result = s.get('SELECT * FROM facts WHERE workspace_id=? AND key=?',s.ws,key)!;
     s.index('fact',`F${result.id}`,key,`${body}\nSource: ${source}\nChecked: ${checked}${expires ? `\nUntil: ${factUntil(expires)}` : ''}`,{role:actor,updated_at:at});
