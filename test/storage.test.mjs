@@ -60,7 +60,7 @@ test('a write waits out another process that holds the lock for more than five s
     const db=new DatabaseSync(${JSON.stringify(path)});db.exec('BEGIN IMMEDIATE');console.log('held');
     setTimeout(()=>{db.exec('COMMIT');db.close();},6000);`],{stdio:['ignore','pipe','inherit']});
   const ended=new Promise(resolve=>holder.on('exit',resolve));
-  await new Promise(resolve=>holder.stdout.once('data',resolve));
+  await Promise.race([new Promise(resolve=>holder.stdout.once('data',resolve)),ended.then(code=>assert.fail(`the holder ended (${code}) before it held the lock`))]);
   assert.equal(s.tx(()=>'written'),'written');
   assert.equal(await ended,0);
 });
