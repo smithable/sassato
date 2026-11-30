@@ -240,9 +240,9 @@ test('a write more than ten minutes after a wake ended, with no new one, says ho
   mock.timers.tick(15 * 60_000);
   assert.match(gap(), /no waiter for 26 minutes/);
   mock.timers.tick(15 * 60_000);
-  setRoleNudge(f.s, 'b', false);
+  setRoleNudge(f.s, 'b', 'off');
   assert.equal(gap(), undefined, 'a role that is not nudged');
-  setRoleNudge(f.s, 'b', true);
+  setRoleNudge(f.s, 'b', 'on');
   waiter('armed', {});
   waiter('ended', { reason: 'stop' });
   mock.timers.tick(15 * 60_000);
