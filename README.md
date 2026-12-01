@@ -133,6 +133,10 @@ OS account. State is unencrypted and shared by roles within a workspace. Store s
 locations, never secret values. The secret detector is a heuristic, not a vault.
 See [permissions and limits](docs/permissions.md).
 
+`sassato said` keeps what a human wrote in a role's chat, word for word, a pasted password included, and
+nothing removes it. Treat the database, the `-said` directory and the log beside it as being as private as
+that chat: any process of the same account can read them, and a backup of the database carries the record.
+
 ## Development
 
 ```sh

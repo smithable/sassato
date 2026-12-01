@@ -2,6 +2,9 @@
 
 ## 0.1.3 — unreleased
 
+- **Added:** `said` keeps what a human wrote in a recorded role's chat, word for word and append-only, for a
+  harness hook to call (`--from-hook`); `said list` reads it, and `workspace set --said-relays` names the
+  roles besides those of `--guard-relays`. The database moves to schema 22.
 - **Added:** after a refused `ask-human`, an agent's next `send` within two minutes is refused once, since a script
   that took the question's number through a pipe goes on to send without one.
 - **Added:** `fact set --guard WORD,WORD`: an agent's `ask-human`, and its `send` to a human or to a role named in
