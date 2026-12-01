@@ -171,3 +171,45 @@ test('said list: since, search and limit; read by a human or a recorded role', (
   assert.equal(raw(['said', 'list', '--since', 'yesterday', '--as', 'human']).status, 2);
   assert.match(raw(['said', 'list', '--as', 'human']).stdout, /human to b:\n {2}new bread/);
 });
+
+test('only a human removes a text, once, and it is gone from the database file', (t) => {
+  const { raw, run, say, list, db, dir } = fixture(t);
+  const secret = 'pasted-by-mistake-' + 'q7'.repeat(40);
+  say(secret);
+  say('keep me');
+  const [first] = list().items;
+  assert.match(raw(['said', 'list', '--as', 'human']).stdout, new RegExp(`^#${first.id} `));
+  for (const role of ['a', 'b', 'nobody']) {
+    const r = raw(['said', 'remove', String(first.id), '--as', 'human'], { role });
+    assert.notEqual(r.status, 0, role);
+  }
+  assert.equal(raw(['said', 'remove', String(first.id), '--as', 'b']).status, 3);
+  assert.equal(list().items[0].text, secret);
+
+  const removed = run(['said', 'remove', String(first.id), '--as', 'human']);
+  assert.equal(removed.log_emptied, true);
+  const [gone, kept] = list().items;
+  assert.match(gone.text, /^Removed by human at \d{4}-\d\d-\d\dT/);
+  assert.equal(gone.text, `Removed by human at ${gone.removed_at}`);
+  assert.deepEqual([gone.id, gone.said_at, gone.relayed_by, kept.text, kept.removed_at], [first.id, first.said_at, 'b', 'keep me', null]);
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    if (statSync(path).isFile()) assert.equal(readFileSync(path).includes(secret), false, name);
+  }
+  assert.deepEqual(run(['said', 'remove', String(first.id), '--as', 'human']), removed);
+  assert.match(raw(['said', 'remove', '999', '--as', 'human']).stderr, /No entry 999/);
+  assert.equal(raw(['said', 'remove', 'x', '--as', 'human']).status, 2);
+
+  // The database itself refuses every other change, on a row without a task too.
+  const direct = new DatabaseSync(db);
+  t.after(() => direct.close());
+  for (const sql of [
+    "UPDATE said SET human='a'",
+    "UPDATE said SET text='other'",
+    "UPDATE said SET text='Removed by a at now', removed_by='a', removed_at='now', human='a'",
+    "UPDATE said SET text='Removed by a at now', removed_by='a', removed_at='now', task_id=1",
+    "UPDATE said SET text='something else', removed_by='a', removed_at='now'",
+    'DELETE FROM said',
+  ]) assert.throws(() => direct.exec(`${sql}${sql.startsWith('DELETE') ? '' : ' WHERE removed_at IS NULL'}`), /append-only/, sql);
+  assert.throws(() => direct.exec(`UPDATE said SET text='Removed by a at later', removed_by='a', removed_at='later' WHERE id=${first.id}`), /append-only/);
+});

@@ -1,5 +1,6 @@
 // 'sassato said': what a human wrote in the chat of a role that relays to them, kept word for word. A record,
-// not mail: no event, no search index, nothing in context or wake, and the rows cannot be changed or removed.
+// not mail: no event, no search index, nothing in context or wake. A row is never changed or deleted, except
+// that a human can remove its text ('said remove').
 // A harness hook calls it on every message, so recording prints nothing and never fails: the message is first
 // written to a spool file beside the database, then moved into it; what cannot be moved now (a busy database)
 // stays and goes in with a later call.
@@ -64,6 +65,8 @@ function store(db: string, file: string, key: string): void {
   }
   const s = new Store(db, message.relay, { busyTimeout: BUSY_MS });
   try {
+    // So that a removed text is not left behind in a page this insert freed.
+    s.db.exec('PRAGMA secure_delete=ON');
     const why = refusal(s, message);
     if (why) log(db, `not stored: ${why}`);
     else {
@@ -150,6 +153,32 @@ export async function runSaid(argv: string[], database: (path?: string) => strin
   }
 }
 
+/** A human's removal of one text, for a pasted secret or another person's data. The row stays. */
+export function removeSaid(s: Store, entry: number): Row {
+  const human = s.requireHuman(), session = process.env.SASSATO_ROLE;
+  // A relaying role may write as its human elsewhere; it may not here.
+  check(!session || s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?', s.ws, session)?.kind === 'human', `This session is ${session} (SASSATO_ROLE); only a human removes what was said`, 3);
+  integer(entry, 'the number of the entry', 1);
+  // Overwrites what the update frees, instead of leaving it in the file.
+  s.db.exec('PRAGMA secure_delete=ON');
+  const at = now();
+  let text = `Removed by ${human} at ${at}`;
+  s.tx(() => {
+    const row = s.get('SELECT text,removed_at FROM said WHERE workspace_id=? AND id=?', s.ws, entry);
+    check(row, `No entry ${entry} in this workspace's record`, 3);
+    // Removing again changes nothing, and tries once more to empty the log below.
+    if (row.removed_at !== null) { text = String(row.text); return; }
+    s.run('UPDATE said SET text=?,removed_by=?,removed_at=? WHERE workspace_id=? AND id=?', text, human, at, s.ws, entry);
+  });
+  // The write-ahead log still holds the old pages until it is written back and emptied.
+  const emptied = s.get('PRAGMA wal_checkpoint(TRUNCATE)')?.busy === 0;
+  return { id: entry, text, log_emptied: emptied };
+}
+
+export function renderRemoved(result: Row): string {
+  return `Entry ${result.id}: ${result.text}.${result.log_emptied ? '' : ' Another process was reading, so the write-ahead log may still hold the old text: run the same command again.'}`;
+}
+
 /** For a human, or a role whose own chat is recorded. */
 export function listSaid(s: Store, options: { since?: string; search?: string; limit?: number } = {}): Row {
   const session = process.env.SASSATO_ROLE, own = session && s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?', s.ws, session)?.kind !== 'human' ? session : undefined;
@@ -163,7 +192,7 @@ export function listSaid(s: Store, options: { since?: string; search?: string; l
   }
   const words = (options.search ?? '').toLowerCase().split(/\s+/).filter(Boolean);
   // Matched here: SQLite folds the case of ASCII letters only.
-  const found = s.all('SELECT id,human,relayed_by,task_id,said_at,recorded_at,text FROM said WHERE workspace_id=? AND said_at>=? ORDER BY said_at DESC,id DESC', s.ws, since ?? '')
+  const found = s.all('SELECT id,human,relayed_by,task_id,said_at,recorded_at,removed_at,text FROM said WHERE workspace_id=? AND said_at>=? ORDER BY said_at DESC,id DESC', s.ws, since ?? '')
     .filter((row) => words.every((word) => String(row.text).toLowerCase().includes(word)));
   const dir = spoolDir(s.path);
   return {
@@ -177,7 +206,7 @@ export function listSaid(s: Store, options: { since?: string; search?: string; l
 
 export function renderSaid(result: Row): string {
   const items = result.items as unknown as Row[];
-  const lines = items.map((row) => `${row.said_at} ${row.human} to ${row.relayed_by}${row.task_id ? ` (${row.task_id})` : ''}:\n${String(row.text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').replace(/^/gm, '  ')}`);
+  const lines = items.map((row) => `#${row.id} ${row.said_at} ${row.human} to ${row.relayed_by}${row.task_id ? ` (${row.task_id})` : ''}:\n${String(row.text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').replace(/^/gm, '  ')}`);
   if (!items.length) lines.push('Nothing recorded.');
   if (result.has_more) lines.push('More was said than shown; narrow it with --since or --search, or raise --limit.');
   if (result.pending) lines.push(`${result.pending} message(s) not yet stored; see ${result.log}`);
