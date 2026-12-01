@@ -198,13 +198,30 @@ export function endSession(s: Store, external?: string): Row {
   });
 }
 
+/** A refused ask-human records no question, yet 'H=$(… | tail -1) && send …' goes on to the send, since
+ * the pipe's status is tail's. So the role's next send within these two minutes is refused, once. */
+const REFUSED_ASK_MS = 120_000;
+export function markRefusedAsk(s: Store): void {
+  const actor = s.actor;
+  if (!actor) return;
+  try { if (s.role(actor).kind !== 'human') s.tx(() => s.event('ask-guard', actor, 'ask-refused')); } catch { /* the refusal itself is what the caller reports */ }
+}
+/** Whether this send is the one held, noted as such; inside the send's transaction. */
+function heldAfterRefusedAsk(s: Store, actor: string): boolean {
+  const last = s.get("SELECT id, action, created_at FROM events WHERE workspace_id=? AND entity='ask-guard' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, actor);
+  if (last?.action !== 'ask-refused' || Date.parse(String(last.created_at)) < Date.now() - REFUSED_ASK_MS) return false;
+  // A question recorded since clears it.
+  if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND id>? AND actor=? AND entity='question' AND action='asked'", s.ws, last.id, actor)) return false;
+  s.event('ask-guard', actor, 'send-held');
+  return true;
+}
 export function send(s: Store, recipients: string[] | 'all', body: string, options: { task?: string; urgent?: boolean; needsReply?: boolean; now?: boolean; urgency?: string | number; /** Sent by a role's launcher in its name: not a write of the role's own. */ watcher?: boolean; reason?: string; /** Set by the command line: hold the mail on a fact's guard words. */ guard?: boolean; seenFacts?: string[] } = {}): Row {
   const actor = s.requireActor(), content = text(body,'message');
   const urgency=options.urgency===undefined?(options.urgent?5:options.needsReply?3:1):integer(options.urgency,'urgency',0,10);
   check(!options.urgent||urgency===5,'--urgent conflicts with --urgency other than 5');
   const reason=options.reason===undefined?null:text(options.reason,'urgency reason',240).trim();
   check(!reason||!/[\x00-\x1f\x7f]/.test(reason),'urgency reason must fit on one line');
-  return s.tx(() => {
+  const sent = s.tx(() => {
     check(urgency<6||reason||s.role(actor).kind==='human','Agents must give --reason for urgency 6–10');
     const targets = [...new Set(recipients === 'all' ? roles(s).filter(r => r.kind !== 'human' && r.name !== actor).map(r => r.name as string) : recipients.map(name))];
     check(targets.length > 0 && targets.length <= 100,'Choose 1–100 message recipients');
@@ -222,12 +239,16 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
     check(first === actor || !s.get('SELECT 1 FROM roles WHERE workspace_id=? AND name=?', s.ws, first),
       `The text starts with '${first}', a role's name: give several recipients comma-separated (send ${[...new Set([...targets, first])].join(',')} TEXT), or start the text another way`);
     const task = options.task ? s.task(options.task).id : null, at = now();
+    // After every other check, so that a send refused for itself does not use it up. Returning, not throwing, keeps the note.
+    if (options.guard && !options.now && s.role(actor).kind !== 'human' && heldAfterRefusedAsk(s, actor)) return undefined;
     const n = s.run('INSERT INTO messages(workspace_id,sender,body,task_id,created_at,urgent,reply,urgency,urgency_reason,immediate) VALUES(?,?,?,?,?,?,?,?,?,?)',s.ws,actor,content,task,at,options.urgent||options.now?1:0,options.needsReply?1:0,urgency,reason,options.now?1:0).lastInsertRowid;
     for (const recipient of targets) s.run('INSERT INTO receipts(workspace_id,message_id,recipient) VALUES(?,?,?)',s.ws,n,recipient);
     s.index('message',`M${n}`,`${actor} → ${targets.join(', ')}`,content,{role:actor,updated_at:at});
     s.event('message',`M${n}`,'sent',{ recipients: targets, task: options.task ?? null, urgent:!!(options.urgent||options.now), reply:!!options.needsReply, now:!!options.now, urgency, reason, ...(options.watcher?{watcher:true}:{}) });
     return { id:`M${n}`,sender:actor,recipients:targets,urgent:!!(options.urgent||options.now),reply:!!options.needsReply,now:!!options.now,urgency,urgency_reason:reason,body:content,task_id:options.task ?? null,created_at:at };
   });
+  check(sent, 'Not sent: your last ask-human was refused, so it recorded no question and gave no H number. Check what this mail says; if it is still right, send it again.', 4);
+  return sent!;
 }
 /** Recent high scores and repeated bypasses, without exposing message bodies. */
 export function wakeAudit(s:Store,count?:number):Row {

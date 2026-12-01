@@ -475,7 +475,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         case 'block': {const task=arg('task'),on=str('on');if(on!==undefined){check(str('kind')===undefined&&str('waits-on')===undefined,'Use --on TASK or --kind with --waits-on, not both');empty();result=t.addDependency(s,task,on);}else result=t.blockTask(s,task,{body:rest('reason'),kind:need('kind'),waitingOn:need('waits-on')});break;}
         case 'blockers': empty();result=t.listBlockers(s,{task:str('task'),chain:str('chain'),open:!bool('all'),limit:num('limit')});break;
         case 'resolve': {const blocker=arg('blocker');result=t.resolveBlocker(s,blocker,rest('resolution'));break;}
-        case 'ask-human': {
+        case 'ask-human': try {
           const title=str('new');
           if(title!==undefined)check(!/^T[0-9]+$/.test(p[0]??''),'Give either --new TITLE or a task id, not both');
           check(p.length<=(title===undefined?2:1),'ask-human takes one question text: quote it, and separate options with | inside --options (--options \'yes|no\')');
@@ -493,7 +493,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           result=task===undefined?t.askHumanNew(s,title!,options):t.askHuman(s,task,options);
           result=withWarnings(result,states.map(pull=>`${pullName(pull)} is ${pull.state}${pull.date?` ${pull.date}`:''}.`));
           break;
-        }
+        } catch(e) {c.markRefusedAsk(s);throw e;}
         case 'withdraw': {const question=arg('question');result=t.withdrawQuestion(s,question,rest('reason'));break;}
         case 'answer': {const asked=str('asked');if(asked!==undefined){const relayedBy=str('relayed-by');check(relayedBy!==undefined,'--asked records a question nobody recorded: say who heard it with --relayed-by ROLE');result=t.recordAnswered(s,{question:asked,task:str('on'),title:str('new'),answer:rest('answer'),relayedBy,close:bool('close')});result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}check(str('on')===undefined&&str('new')===undefined,'--on and --new go with --asked');const question=arg('question or task');result=t.answerQuestion(s,question,rest('answer'),{close:bool('close'),relayedBy:str('relayed-by')});result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}
         case 'humans': empty();if(bool('brief')){check(str('limit')===undefined&&!bool('untouched'),'--brief shows the whole queue: leave out --limit and --untouched');result=t.humanBrief(s,{forRole:str('for')});break;}check(str('line-length')===undefined,'--line-length goes with --brief');result=t.humanQueue(s,{limit:num('limit'),forRole:str('for'),untouched:bool('untouched'),cut:hidden=>console.error(`sassato: ${hidden} more not shown; leave out --limit to see the whole queue`)});break;

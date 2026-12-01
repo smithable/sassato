@@ -2,6 +2,8 @@
 
 ## 0.1.3 — unreleased
 
+- **Added:** after a refused `ask-human`, an agent's next `send` within two minutes is refused once, since a script
+  that took the question's number through a pipe goes on to send without one.
 - **Added:** `fact set --guard WORD,WORD`: an agent's `ask-human`, and its `send` to a human or to a role named in
   `workspace set --guard-relays`, are refused while the text holds one of the words and the fact is not named with
   `--seen-facts KEY`. The database moves to schema 21.
