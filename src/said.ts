@@ -14,14 +14,14 @@ const MAX_BYTES = 4_000_000;
 const BUSY_MS = 500;
 const DRAIN_MS = 2_000;
 
-interface Message { text: string; as: string; relay: string; workspace?: string; re?: string; at: string }
+interface Message { text: string; as: string; relay: string; workspace?: string; cwd: string; re?: string; at: string }
 
 const spoolDir = (db: string) => `${db}-said`;
 const logFile = (db: string) => `${db}-said.log`;
 
 /** The log holds why a message was not stored, never the message. */
 function log(db: string, line: string): void {
-  try { appendFileSync(logFile(db), `${now()} ${line}\n`, { mode: 0o600 }); } catch { /* nowhere left to say it */ }
+  try { appendFileSync(logFile(db), `${now()} ${line.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')}\n`, { mode: 0o600 }); } catch { /* nowhere left to say it */ }
 }
 
 /** Why something failed, without anything an input could have put into the words. */
@@ -35,23 +35,38 @@ export function relaysSaid(s: Store, role: string): boolean {
   return guard_relays.includes(role) || said_relays.includes(role);
 }
 
-/** Moves one spooled message into the database. A role that is not recorded, or a name that does not stand
- * for what it should, drops the file; a message no later call could store is set aside as .refused; anything
- * else, a busy or unreadable database above all, leaves it to a later call. */
+/** Why this message is not to be kept; undefined when it is. A database that cannot answer is thrown. */
+function refusal(s: Store, message: Message): string | undefined {
+  try {
+    name(message.relay);
+    s.use(message.workspace, message.cwd);
+    if (s.role(message.relay).kind === 'human' || !relaysSaid(s, message.relay)) return `${message.relay} is not a role whose chat is recorded`;
+    if (s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?', s.ws, message.as)?.kind !== 'human') return '--as does not name a human';
+  } catch (error) {
+    if (!(error instanceof AppError)) throw error;
+    return reason(error);
+  }
+  return undefined;
+}
+
+/** Moves one spooled message into the database, or removes it when it is not to be kept. A file that cannot
+ * be read as a message is set aside as .refused; a busy or unreadable database leaves it to a later call. */
 function store(db: string, file: string, key: string): void {
-  const message = JSON.parse(readFileSync(file, 'utf8')) as Message;
-  const setAside = (why: unknown): void => { log(db, `set aside as .refused: ${reason(why)}`); renameSync(file, file.replace(/\.json$/, '.refused')); };
-  try { name(message.relay); } catch (error) { setAside(error); return; }
+  const raw = readFileSync(file, 'utf8');
+  let message: Message;
+  try {
+    message = JSON.parse(raw) as Message;
+    name(message.relay);
+  } catch (error) {
+    log(db, `set aside as .refused: ${reason(error)}`);
+    renameSync(file, file.replace(/\.json$/, '.refused'));
+    return;
+  }
   const s = new Store(db, message.relay, { busyTimeout: BUSY_MS });
   try {
-    try { s.use(message.workspace); s.role(message.relay); } catch (error) {
-      if (!(error instanceof AppError)) throw error;
-      setAside(error); return;
-    }
-    const human = s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?', s.ws, message.as)?.kind === 'human';
-    if (!human || s.role(message.relay).kind === 'human' || !relaysSaid(s, message.relay)) {
-      log(db, human ? `not stored: ${message.relay} is not a role whose chat is recorded` : 'not stored: --as does not name a human');
-    } else {
+    const why = refusal(s, message);
+    if (why) log(db, `not stored: ${why}`);
+    else {
       s.tx(() => {
         let task: number | null = null;
         if (message.re !== undefined) {
@@ -115,11 +130,18 @@ export async function runSaid(argv: string[], database: (path?: string) => strin
     if (!as) { log(db, 'not stored: --as names the human'); return; }
     const given = option('at'), time = given === undefined ? Date.now() : Date.parse(given);
     if (Number.isNaN(time)) log(db, 'stored with the present time: --at is not a time');
-    const message: Message = { text: words, as, relay, workspace: option('workspace') ?? (process.env.SASSATO_WORKSPACE || undefined), re: option('re'), at: new Date(Number.isNaN(time) ? Date.now() : time).toISOString() };
-    const dir = spoolDir(db), name = `${String(Date.now()).padStart(15, '0')}-${randomUUID()}.json`;
+    const message: Message = { text: words, as, relay, workspace: option('workspace') ?? (process.env.SASSATO_WORKSPACE || undefined), cwd: process.cwd(), re: option('re'), at: new Date(Number.isNaN(time) ? Date.now() : time).toISOString() };
+    // Asked before anything is written, so that another role's prompt does not reach the disk.
+    let why: string | undefined;
+    try {
+      const s = new Store(db, undefined, { readonly: true, busyTimeout: BUSY_MS });
+      try { why = refusal(s, message); } finally { s.close(); }
+    } catch { /* it cannot tell now: the spool keeps the message until it can */ }
+    if (why) { log(db, `not stored: ${why}`); return; }
+    const dir = spoolDir(db), file = `${String(Date.now()).padStart(15, '0')}-${randomUUID()}.json`;
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    writeFileSync(join(dir, `${name}.tmp`), JSON.stringify(message), { mode: 0o600 });
-    renameSync(join(dir, `${name}.tmp`), join(dir, name));
+    writeFileSync(join(dir, `${file}.tmp`), JSON.stringify(message), { mode: 0o600, flush: true });
+    renameSync(join(dir, `${file}.tmp`), join(dir, file));
     drain(db);
   } catch (error) {
     // The message the hook carries must go through whatever happens here.
@@ -154,7 +176,7 @@ export function listSaid(s: Store, options: { since?: string; search?: string; l
 
 export function renderSaid(result: Row): string {
   const items = result.items as unknown as Row[];
-  const lines = items.map((row) => `${row.said_at} ${row.human} to ${row.relayed_by}${row.task_id ? ` (${row.task_id})` : ''}:\n${String(row.text).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').replace(/^/gm, '  ')}`);
+  const lines = items.map((row) => `${row.said_at} ${row.human} to ${row.relayed_by}${row.task_id ? ` (${row.task_id})` : ''}:\n${String(row.text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').replace(/^/gm, '  ')}`);
   if (!items.length) lines.push('Nothing recorded.');
   if (result.has_more) lines.push('More was said than shown; narrow it with --since or --search, or raise --limit.');
   if (result.pending) lines.push(`${result.pending} message(s) not yet stored; see ${result.log}`);

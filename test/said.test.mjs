@@ -1,7 +1,7 @@
 import { fixtureConfig } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -57,16 +57,25 @@ test('only a recorded role records, for itself and for a human', (t) => {
   assert.doesNotMatch(log(), /relayed as|as an agent|from a role/);
 });
 
-test('a message no later call could store is set aside, not retried', (t) => {
-  const { raw, say, texts, list, spooled, log } = fixture(t);
+test('what is not to be kept never reaches the disk, and a broken spool file is not retried', (t) => {
+  const { db, raw, say, texts, list, spooled, log } = fixture(t);
+  const other = new DatabaseSync(db);
+  other.exec('BEGIN IMMEDIATE');
+  say('from a role whose chat is not recorded', 'a');
   say('from a role that does not exist', 'nosuchrole');
   say('from a name that is no role name', 'No Such');
   const r = raw(['--workspace', 'elsewhere', 'said', '--as', 'human'], { role: 'b', input: 'for a workspace that is not here' });
   assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', '']);
-  assert.deepEqual(spooled().map((file) => file.endsWith('.refused')), [true, true, true]);
+  assert.equal(existsSync(`${db}-said`), false);
+  other.exec('ROLLBACK');
+  other.close();
+  mkdirSync(`${db}-said`);
+  writeFileSync(join(`${db}-said`, '000000000000000-broken.json'), '{"text": "cut off');
+  say('kept');
+  assert.deepEqual(spooled(), ['000000000000000-broken.refused']);
   assert.equal(list().pending, 0);
-  assert.deepEqual(texts(), []);
-  assert.doesNotMatch(log(), /does not exist or|from a|for a workspace that/);
+  assert.deepEqual(texts(), ['kept']);
+  assert.doesNotMatch(log(), /cut off|does not exist or|from a|for a workspace that/);
 });
 
 test('a role in --guard-relays is recorded too; only a human names the roles', (t) => {

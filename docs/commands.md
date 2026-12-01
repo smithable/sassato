@@ -497,7 +497,8 @@ sassato said list --since 2026-03-01 --search "second one" --as alice
 - **A busy database.** The message is first written to the directory `sassato.db-said/` (readable by the owner
   only) and moved into the database from there, waiting at most half a second for the write lock. What cannot be
   moved stays and goes in with a later call; `said list` says how many wait. A message from a role that is not
-  recorded is removed; one no later call could store (an unknown role or workspace) stays there as `.refused`.
+  recorded is not written at all (while the database cannot be read it waits there, and is removed once it
+  can). A file there that cannot be read as a message is set aside as `.refused`.
 - **`--at TIME`** gives another time than the present, in ISO form.
 - **Reading.** `said list [--since DATE] [--search WORDS] [--limit N]`: the latest 100 by default, oldest
   first, those holding every word, without regard to case. For a human, or a role whose chat is recorded; a
