@@ -10,7 +10,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 22;
+export const SCHEMA_VERSION = 23;
 export function databasePath(value?: string): string {
   const path = resolve(value ?? process.env.SASSATO_DB ?? `${process.env.XDG_DATA_HOME ?? `${homedir()}/.local/share`}/sassato/sassato.db`);
   let ancestor = path;
@@ -154,7 +154,8 @@ export class Store {
       if (current === 18) { this.db.exec(MIGRATION_19); current = 19; }
       if (current === 19) { this.db.exec(MIGRATION_20); current = 20; }
       if (current === 20) { this.db.exec(MIGRATION_21); current = 21; }
-      if (current === 21) this.db.exec(MIGRATION_22);
+      if (current === 21) { this.db.exec(MIGRATION_22); current = 22; }
+      if (current === 22) this.db.exec(MIGRATION_23);
     });
   }
   private cancelClosedQuestions(): void {
@@ -442,4 +443,20 @@ CREATE TRIGGER immutable_said_update BEFORE UPDATE ON said BEGIN SELECT RAISE(AB
 CREATE TRIGGER immutable_said_delete BEFORE DELETE ON said BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;
 INSERT INTO schema_migrations VALUES(22,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=22;
+`;
+
+// The one change a row of 'said' allows: a human replaces its text, once, by the line that says who and when.
+// Compared with IS, since a NULL task must not make the condition NULL.
+const MIGRATION_23 = `
+ALTER TABLE said ADD COLUMN removed_by TEXT;
+ALTER TABLE said ADD COLUMN removed_at TEXT;
+DROP TRIGGER immutable_said_update;
+CREATE TRIGGER immutable_said_update BEFORE UPDATE ON said WHEN NOT (
+  OLD.removed_at IS NULL AND NEW.removed_at IS NOT NULL AND NEW.removed_by IS NOT NULL
+  AND NEW.text IS ('Removed by ' || NEW.removed_by || ' at ' || NEW.removed_at)
+  AND NEW.id IS OLD.id AND NEW.workspace_id IS OLD.workspace_id AND NEW.key IS OLD.key AND NEW.human IS OLD.human
+  AND NEW.relayed_by IS OLD.relayed_by AND NEW.task_id IS OLD.task_id AND NEW.said_at IS OLD.said_at AND NEW.recorded_at IS OLD.recorded_at
+) BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;
+INSERT INTO schema_migrations VALUES(23,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=23;
 `;

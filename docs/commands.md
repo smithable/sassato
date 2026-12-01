@@ -503,6 +503,13 @@ sassato said list --since 2026-03-01 --search "second one" --as alice
 - **Reading.** `said list [--since DATE] [--search WORDS] [--limit N]`: the latest 100 by default, oldest
   first, those holding every word, without regard to case. For a human, or a role whose chat is recorded; a
   session of any other role is refused, whatever it passes to `--as`.
+- **Removing a text.** `said remove N --as HUMAN`, with the number `said list` shows as `#N`, replaces that
+  entry's text by a line saying who removed it and when, for a pasted password or another person's data. The
+  row stays, and nothing else about an entry can be changed. Only a human may: a session with the
+  `SASSATO_ROLE` of an agent is refused, a recorded role included. The database overwrites what it frees and
+  empties its write-ahead log (the command says so when another process kept it from doing that). **A backup
+  made before the removal still holds the text**; delete or replace such backups yourself. A message still
+  waiting in the spool has no number yet: remove it once `said list` shows it.
 
 **As a harness hook.** With `--from-hook` the input is the JSON a prompt-submit hook receives, and its `prompt`
 is what is kept. In Claude Code's settings:
