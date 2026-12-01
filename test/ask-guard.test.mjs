@@ -18,6 +18,8 @@ test('after a refused ask-human the next send is refused once; a recorded questi
   const send = (role, ...extra) => run('send', role === 'a' ? 'b' : 'a', 'Asked.', ...extra, '--as', role);
   const refusedAsk = () => assert.notEqual(run('ask-human', 'T99', 'Which one?', '--for', 'human', '--as', 'a').status, 0);
   ok('add', 'A task', '--as', 'a');
+  ok('checkpoint', 'save', '--current', 'x', '--next', 'y', '--notes', 'z', '--expect', '0', '--as', 'a');
+  const changes = () => JSON.parse(ok('checkpoint', 'show', '--as', 'a', '--json').stdout).own_changes_since;
 
   refusedAsk();
   assert.equal(send('b').status, 0, 'another role is not held');
@@ -25,6 +27,7 @@ test('after a refused ask-human the next send is refused once; a recorded questi
   assert.equal(held.status, 4);
   assert.match(held.stderr, /your last ask-human was refused/);
   assert.equal(held.stdout, '');
+  assert.equal(changes(), 0, 'neither the refusal nor the held send is a change of the role');
   assert.equal(send('a').status, 0, 'held once');
 
   refusedAsk();
