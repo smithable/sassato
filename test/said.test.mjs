@@ -72,6 +72,9 @@ test('what is not to be kept never reaches the disk, and a broken spool file is 
   mkdirSync(`${db}-said`);
   writeFileSync(join(`${db}-said`, '000000000000000-broken.json'), '{"text": "cut off');
   say('kept');
+  // Left by a call that could not ask the database: the next call removes it, whoever makes it.
+  writeFileSync(join(`${db}-said`, '000000000000001-waiting.json'), JSON.stringify({ text: 'unjudged', as: 'human', relay: 'a', workspace: 'team', cwd: '/', at: '2026-01-01T00:00:00.000Z' }));
+  say('from a role whose chat is not recorded', 'a');
   assert.deepEqual(spooled(), ['000000000000000-broken.refused']);
   assert.equal(list().pending, 0);
   assert.deepEqual(texts(), ['kept']);

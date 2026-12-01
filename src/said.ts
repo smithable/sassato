@@ -137,7 +137,8 @@ export async function runSaid(argv: string[], database: (path?: string) => strin
       const s = new Store(db, undefined, { readonly: true, busyTimeout: BUSY_MS });
       try { why = refusal(s, message); } finally { s.close(); }
     } catch { /* it cannot tell now: the spool keeps the message until it can */ }
-    if (why) { log(db, `not stored: ${why}`); return; }
+    // Still a call that empties the spool: what waits there unjudged is stored or removed.
+    if (why) { log(db, `not stored: ${why}`); if (existsSync(spoolDir(db))) drain(db); return; }
     const dir = spoolDir(db), file = `${String(Date.now()).padStart(15, '0')}-${randomUUID()}.json`;
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeFileSync(join(dir, `${file}.tmp`), JSON.stringify(message), { mode: 0o600, flush: true });
