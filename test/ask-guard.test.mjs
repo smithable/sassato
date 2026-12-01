@@ -28,6 +28,10 @@ test('after a refused ask-human the next send is refused once; a recorded questi
   assert.equal(send('a').status, 0, 'held once');
 
   refusedAsk();
+  assert.notEqual(run('send', 'nobody', 'Asked.', '--as', 'a').status, 0, 'refused for itself');
+  assert.match(send('a').stderr, /your last ask-human was refused/, 'which did not use the hold up');
+
+  refusedAsk();
   assert.equal(send('a', '--now').status, 0);
 
   ok('ask-human', 'T1', 'Which one?', '--for', 'human', '--as', 'a');
