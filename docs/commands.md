@@ -962,6 +962,8 @@ A blocker is lifted with `sas resolve B1 "reason"`; there is no `unblock`.
 **Taking the new id in a script.** Without `--json`, `add`, `ask-human` and `send` end with the new id alone on the
 last line. A refused write prints no id and exits non-zero, so read the exit status first:
 `out=$(sas add "Title" --as ROLE) && id=${out##*$'\n'}`.
+A pipe loses that status (`id=$(… | tail -1) && sas send …` goes on after a refusal), so after a refused
+`ask-human` an agent's next `send` within two minutes is refused once; `--now` is never held.
 
 **Listing.** `tasks` takes `--status` (comma-separated, or `all`), `--available`, `--spare`,
 `--limit N` and `--after T1`; there is no `--all` (`--status all` lists every state). `--json`,

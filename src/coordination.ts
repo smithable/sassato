@@ -198,12 +198,33 @@ export function endSession(s: Store, external?: string): Row {
   });
 }
 
+/** A refused ask-human records no question, yet 'H=$(… | tail -1) && send …' goes on to the send, since
+ * the pipe's status is tail's. So the role's next send within these two minutes is refused, once. */
+const REFUSED_ASK_MS = 120_000;
+export function markRefusedAsk(s: Store): void {
+  const actor = s.actor;
+  if (!actor) return;
+  try { if (s.role(actor).kind !== 'human') s.tx(() => s.event('ask-guard', actor, 'ask-refused')); } catch { /* the refusal itself is what the caller reports */ }
+}
+// Its own transaction: the refusal of the send must not undo the note that it was refused.
+function holdAfterRefusedAsk(s: Store, actor: string): void {
+  const held = s.tx(() => {
+    const last = s.get("SELECT id, action, created_at FROM events WHERE workspace_id=? AND entity='ask-guard' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, actor);
+    if (last?.action !== 'ask-refused' || Date.parse(String(last.created_at)) < Date.now() - REFUSED_ASK_MS) return false;
+    // A question recorded since clears it.
+    if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND id>? AND actor=? AND entity='question' AND action='asked'", s.ws, last.id, actor)) return false;
+    s.event('ask-guard', actor, 'send-held');
+    return true;
+  });
+  check(!held, 'Not sent: your last ask-human was refused, so it recorded no question and gave no H number. Check what this mail says; if it is still right, send it again.', 4);
+}
 export function send(s: Store, recipients: string[] | 'all', body: string, options: { task?: string; urgent?: boolean; needsReply?: boolean; now?: boolean; urgency?: string | number; /** Sent by a role's launcher in its name: not a write of the role's own. */ watcher?: boolean; reason?: string; /** Set by the command line: hold the mail on a fact's guard words. */ guard?: boolean; seenFacts?: string[] } = {}): Row {
   const actor = s.requireActor(), content = text(body,'message');
   const urgency=options.urgency===undefined?(options.urgent?5:options.needsReply?3:1):integer(options.urgency,'urgency',0,10);
   check(!options.urgent||urgency===5,'--urgent conflicts with --urgency other than 5');
   const reason=options.reason===undefined?null:text(options.reason,'urgency reason',240).trim();
   check(!reason||!/[\x00-\x1f\x7f]/.test(reason),'urgency reason must fit on one line');
+  if (options.guard && !options.now && s.role(actor).kind !== 'human') holdAfterRefusedAsk(s, actor);
   return s.tx(() => {
     check(urgency<6||reason||s.role(actor).kind==='human','Agents must give --reason for urgency 6–10');
     const targets = [...new Set(recipients === 'all' ? roles(s).filter(r => r.kind !== 'human' && r.name !== actor).map(r => r.name as string) : recipients.map(name))];
