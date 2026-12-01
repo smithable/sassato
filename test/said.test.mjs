@@ -196,7 +196,7 @@ test('only a human removes a text, once, and it is gone from the database file',
     const path = join(dir, name);
     if (statSync(path).isFile()) assert.equal(readFileSync(path).includes(secret), false, name);
   }
-  assert.match(raw(['said', 'remove', String(first.id), '--as', 'human']).stderr, /already removed/);
+  assert.deepEqual(run(['said', 'remove', String(first.id), '--as', 'human']), removed);
   assert.match(raw(['said', 'remove', '999', '--as', 'human']).stderr, /No entry 999/);
   assert.equal(raw(['said', 'remove', 'x', '--as', 'human']).status, 2);
 

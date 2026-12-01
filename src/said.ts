@@ -161,11 +161,13 @@ export function removeSaid(s: Store, entry: number): Row {
   integer(entry, 'the number of the entry', 1);
   // Overwrites what the update frees, instead of leaving it in the file.
   s.db.exec('PRAGMA secure_delete=ON');
-  const at = now(), text = `Removed by ${human} at ${at}`;
+  const at = now();
+  let text = `Removed by ${human} at ${at}`;
   s.tx(() => {
-    const row = s.get('SELECT removed_at FROM said WHERE workspace_id=? AND id=?', s.ws, entry);
+    const row = s.get('SELECT text,removed_at FROM said WHERE workspace_id=? AND id=?', s.ws, entry);
     check(row, `No entry ${entry} in this workspace's record`, 3);
-    check(row.removed_at === null, `Entry ${entry} is already removed`);
+    // Removing again changes nothing, and tries once more to empty the log below.
+    if (row.removed_at !== null) { text = String(row.text); return; }
     s.run('UPDATE said SET text=?,removed_by=?,removed_at=? WHERE workspace_id=? AND id=?', text, human, at, s.ws, entry);
   });
   // The write-ahead log still holds the old pages until it is written back and emptied.
@@ -174,7 +176,7 @@ export function removeSaid(s: Store, entry: number): Row {
 }
 
 export function renderRemoved(result: Row): string {
-  return `Entry ${result.id}: ${result.text}.${result.log_emptied ? '' : ' Another process was reading, so the write-ahead log may still hold the old text until it is next emptied.'}`;
+  return `Entry ${result.id}: ${result.text}.${result.log_emptied ? '' : ' Another process was reading, so the write-ahead log may still hold the old text: run the same command again.'}`;
 }
 
 /** For a human, or a role whose own chat is recorded. */

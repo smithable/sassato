@@ -506,8 +506,10 @@ sassato said list --since 2026-03-01 --search "second one" --as alice
 - **Removing a text.** `said remove N --as HUMAN`, with the number `said list` shows as `#N`, replaces that
   entry's text by a line saying who removed it and when, for a pasted password or another person's data. The
   row stays, and nothing else about an entry can be changed. Only a human may: a session with the
-  `SASSATO_ROLE` of an agent is refused, a recorded role included. The database overwrites what it frees and
-  empties its write-ahead log (the command says so when another process kept it from doing that). **A backup
+  `SASSATO_ROLE` of an agent is refused, a recorded role included (as everywhere in sassato, this guards
+  against mistakes, not against a process of the same account that hides who it is). The database overwrites what it frees and
+  empties its write-ahead log (when another process kept it from doing that, the command says so; run it
+  again). **A backup
   made before the removal still holds the text**; delete or replace such backups yourself. A message still
   waiting in the spool has no number yet: remove it once `said list` shows it.
 
