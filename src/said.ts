@@ -7,7 +7,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { Store, type Row } from './storage.js';
-import { check, integer, now } from './errors.js';
+import { AppError, check, integer, name, now } from './errors.js';
 import { workspaceSettings } from './workspace-settings.js';
 
 const MAX_BYTES = 4_000_000;
@@ -28,19 +28,26 @@ function log(db: string, line: string): void {
 const reason = (error: unknown): string => error instanceof SyntaxError ? 'bad JSON' : error instanceof Error ? error.message.split('\n')[0].slice(0, 200) : 'unknown failure';
 
 /** What a harness submits as a prompt without a human having typed it, and sassato's own start prompt. */
-const NOT_TYPED = /^\s*(<task-notification>|<system-reminder|<agent-message|<cross-session-message|\[SYSTEM NOTIFICATION|Another Claude session sent a message|You are the \S+ worker role \S+\.)/;
+const NOT_TYPED = /^\s*(<task-notification>|<system-reminder|<agent-message|<cross-session-message|\[SYSTEM NOTIFICATION|Another Claude session sent a message|This session is being continued from a previous conversation|The user hasn't heard from you|You are the \S+ worker role \S+\.)/;
 
 export function relaysSaid(s: Store, role: string): boolean {
   const { guard_relays, said_relays } = workspaceSettings(s);
   return guard_relays.includes(role) || said_relays.includes(role);
 }
 
-/** Moves one spooled message into the database. A refusal drops the file; any other failure leaves it. */
+/** Moves one spooled message into the database. A role that is not recorded, or a name that does not stand
+ * for what it should, drops the file; a message no later call could store is set aside as .refused; anything
+ * else, a busy or unreadable database above all, leaves it to a later call. */
 function store(db: string, file: string, key: string): void {
   const message = JSON.parse(readFileSync(file, 'utf8')) as Message;
+  const setAside = (why: unknown): void => { log(db, `set aside as .refused: ${reason(why)}`); renameSync(file, file.replace(/\.json$/, '.refused')); };
+  try { name(message.relay); } catch (error) { setAside(error); return; }
   const s = new Store(db, message.relay, { busyTimeout: BUSY_MS });
   try {
-    s.use(message.workspace);
+    try { s.use(message.workspace); s.role(message.relay); } catch (error) {
+      if (!(error instanceof AppError)) throw error;
+      setAside(error); return;
+    }
     const human = s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?', s.ws, message.as)?.kind === 'human';
     if (!human || s.role(message.relay).kind === 'human' || !relaysSaid(s, message.relay)) {
       log(db, human ? `not stored: ${message.relay} is not a role whose chat is recorded` : 'not stored: --as does not name a human');
@@ -74,10 +81,12 @@ function drain(db: string): void {
 
 export async function runSaid(argv: string[], database: (path?: string) => string, input: AsyncIterable<Buffer | string> & { isTTY?: boolean } = process.stdin): Promise<void> {
   const option = (name: string): string | undefined => {
-    const inline = argv.find((a) => a.startsWith(`--${name}=`));
-    if (inline !== undefined) return inline.slice(name.length + 3);
-    const at = argv.indexOf(`--${name}`);
-    return at < 0 ? undefined : argv[at + 1];
+    // The last one counts, as for every other command.
+    for (let at = argv.length - 1; at >= 0; at--) {
+      if (argv[at] === `--${name}`) return argv[at + 1];
+      if (argv[at].startsWith(`--${name}=`)) return argv[at].slice(name.length + 3);
+    }
+    return undefined;
   };
   let db: string | undefined;
   try {

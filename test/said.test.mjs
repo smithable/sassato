@@ -57,6 +57,18 @@ test('only a recorded role records, for itself and for a human', (t) => {
   assert.doesNotMatch(log(), /relayed as|as an agent|from a role/);
 });
 
+test('a message no later call could store is set aside, not retried', (t) => {
+  const { raw, say, texts, list, spooled, log } = fixture(t);
+  say('from a role that does not exist', 'nosuchrole');
+  say('from a name that is no role name', 'No Such');
+  const r = raw(['--workspace', 'elsewhere', 'said', '--as', 'human'], { role: 'b', input: 'for a workspace that is not here' });
+  assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', '']);
+  assert.deepEqual(spooled().map((file) => file.endsWith('.refused')), [true, true, true]);
+  assert.equal(list().pending, 0);
+  assert.deepEqual(texts(), []);
+  assert.doesNotMatch(log(), /does not exist or|from a|for a workspace that/);
+});
+
 test('a role in --guard-relays is recorded too; only a human names the roles', (t) => {
   const { raw, run, say, texts } = fixture(t, { relays: false });
   say('before');
@@ -77,6 +89,8 @@ test('--from-hook keeps the prompt, and nothing a harness or sassato submitted b
   hook(prompt('<task-notification>\n<task-id>x</task-id>\n</task-notification>'));
   hook(prompt('[SYSTEM NOTIFICATION - NOT USER INPUT]\ndone'));
   hook(prompt('Another Claude session sent a message: hello'));
+  hook(prompt('This session is being continued from a previous conversation that ran out of context.'));
+  hook(prompt("The user hasn't heard from you in a while."));
   hook(prompt('You are the team worker role b.\nFirst run sassato context.'));
   hook(prompt('/model'));
   hook(prompt('<pasted_content id="1">\nan error I saw\n</pasted_content>'));
