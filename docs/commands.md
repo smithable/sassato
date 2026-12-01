@@ -478,6 +478,46 @@ sections are `quiet-review`, `quiet-topics` (an open topic with no event for 30 
 named with `--section`. `--days` is the quiet age, default 7. Each line gives the id, its age, its
 holder or key, a short text and the rule that matched; `--json` gives `{days, sections}`.
 
+## What a human said
+
+`said --as HUMAN` keeps the text on its standard input, word for word, with the time, the role whose chat it
+was written in and, with `--re T1`, a task. It is a record, not mail: nothing wakes, and it shows in no
+`context`, `wake`, `inbox` or `search` output. A stored message cannot be changed or removed.
+
+```bash
+printf '%s' "Yes, the second one." | sassato said --as alice --re T12
+sassato said list --since 2026-03-01 --search "second one" --as alice
+```
+
+- **Which chats.** The session's own role is SASSATO_ROLE; without one, nothing happens. That role must be named
+  in `workspace set --said-relays ROLE,ROLE --as HUMAN`, or in `--guard-relays`, whose mail is also held on
+  guard words. `--relayed-by` may be given and must then name the session's role.
+- **It never fails the caller.** `said` prints nothing and exits 0 whatever happens. Why a message was not
+  stored goes to a log beside the database (`sassato.db-said.log`), without the message.
+- **A busy database.** The message is first written to the directory `sassato.db-said/` (readable by the owner
+  only) and moved into the database from there, waiting at most half a second for the write lock. What cannot be
+  moved stays and goes in with a later call; `said list` says how many wait. A message from a role that is not
+  recorded is not written at all (while the database cannot be read it waits there, and is removed once it
+  can). A file there that cannot be read as a message is set aside as `.refused`.
+- **`--at TIME`** gives another time than the present, in ISO form.
+- **Reading.** `said list [--since DATE] [--search WORDS] [--limit N]`: the latest 100 by default, oldest
+  first, those holding every word, without regard to case. For a human, or a role whose chat is recorded; a
+  session of any other role is refused, whatever it passes to `--as`.
+
+**As a harness hook.** With `--from-hook` the input is the JSON a prompt-submit hook receives, and its `prompt`
+is what is kept. In Claude Code's settings:
+
+```json
+{"hooks": {"UserPromptSubmit": [{"hooks": [
+  {"type": "command", "command": "sassato said --from-hook --as alice --workspace team >/dev/null 2>&1 || true", "timeout": 10}
+]}]}}
+```
+
+The hook may be installed for every session: only the recorded roles keep anything. A harness submits prompts
+of its own through the same hook. Those that begin as a background-task notice, a system reminder, a message
+from another agent or sassato's start prompt are left out; **anything else it submits, such as a scheduled or
+looping prompt, is kept as if it were typed**, since the hook's input does not say who wrote it.
+
 ## Sessions and context
 
 `checkpoint save --current TEXT --next TEXT --notes TEXT [--expect WIP_VERSION] [--evidence FILE]`

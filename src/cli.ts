@@ -15,6 +15,7 @@ import * as t from './tasks.js';
 import { closedSince, prune, renderClosed, renderPrune, type ClosedData, type PruneData } from './prune.js';
 import { explain, listChecks, renderChecks } from './checks.js';
 import { runReport } from './report.js';
+import { listSaid, renderSaid, runSaid } from './said.js';
 import * as c from './coordination.js';
 import * as fb from './feedback.js';
 import * as tp from './topics.js';
@@ -58,6 +59,7 @@ Setup:      init (interactive in a terminal) | init --workspace NAME
             workspace set --feedback-closers ROLE,ROLE|none --as HUMAN (roles besides humans that close feedback)
             workspace set --pull-repositories '{"#":"owner/app","app":"owner/app"}' --as HUMAN (names for pull requests in task text)
             workspace set --guard-relays ROLE,ROLE|none --as HUMAN (agent roles whose mail is held on a fact's guard words, like a human's)
+            workspace set --said-relays ROLE,ROLE|none --as HUMAN (roles besides --guard-relays whose chat said records)
             workspace set --rule-relays ROLE,ROLE|none --as HUMAN (roles that relay a human's answer to a rule proposal)
             workspace set --nudge-minutes N (0 off) | --nudge-escalate ROLE|none --as HUMAN (ask a quiet role why)
             workspace pace low|normal|high (a human or a role in --pace-setters; how soon quiet work is chased)
@@ -65,6 +67,9 @@ Setup:      init (interactive in a terminal) | init --workspace NAME
             workspace set --checks on|off --as HUMAN (session checks: ask a role about what its records show)
             checks [--since DATE] [--role ROLE]: what the session checks asked, and what was answered or missed
             explain E123 TEXT: answer a session check's ask
+            said --as HUMAN [--relayed-by ROLE] [--re T1] [--at TIME] [--from-hook]: keeps the text on stdin word
+              for word, from a session of a recorded role; prints nothing, always exits 0
+            said list [--since DATE] [--search WORDS] [--limit N] (a human, or a recorded role)
             report merge|push|gate: for a harness hook; reads its JSON on stdin, prints nothing, always exits 0
             codex versions | codex accept VERSION [--replace] --as HUMAN (the Codex CLI versions launch accepts)
             codex round [--force] [--model M] [--keep] --as HUMAN (a probe role tries the watched start once per Codex version)
@@ -159,14 +164,14 @@ select workspace when not explicit. Writes require --as; human actions require a
 Lists default to bounded results; --limit N. Context never consumes inbox receipts.
 Exit codes: 0 success/no matches; 1 storage/runtime; 2 input; 3 identity/access; 4 conflict; 5 mail-wait timeout.
 `;
-export const strings = ['closed-since','once','weekly','at','tz','every','anchor','count','keeper','link','label','into','acknowledged','expires','section','days','reviewer','feedback-closers','nudge-minutes','nudge-escalate','waiting-for','expect-minutes','author','fact','dropped','spare-work','spare-providers','new','asked','seen','remote','epoch','role','line-length','settle','settle-max','generation','repo','cache','diff','brief-file','mode','file','job-version','open-work-roles','load','mem','db','workspace','as','config','default-human','import-timezone','humans','launch','provider','model','effort','permission-mode','sandbox','approval','dir','kind','body','title','for','owner','priority','status','limit','hours','expect','ref','note','waits-on','task','chain','options','recommend','command','re','state','source','checked-at','current','next','notes','session-id','pid','until','since','type','backlog','wip','actions','sessions','confirm','terminal','distro','window','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','timeout','before-event','after','evidence','cursor','relayed-by','on','answers','idle-minutes','digest-skip','ack','autocompact','advisor','wake-mode','speed','wake-roles','urgency','reason','scored-receipt','idle-receipt','day','rule-relays','scope','nudge','seen-pr','seen-facts','guard','guard-relays','pull-repositories','pace-setters','quiet-hours','checks'];
+export const strings = ['search','closed-since','once','weekly','at','tz','every','anchor','count','keeper','link','label','into','acknowledged','expires','section','days','reviewer','feedback-closers','nudge-minutes','nudge-escalate','waiting-for','expect-minutes','author','fact','dropped','spare-work','spare-providers','new','asked','seen','remote','epoch','role','line-length','settle','settle-max','generation','repo','cache','diff','brief-file','mode','file','job-version','open-work-roles','load','mem','db','workspace','as','config','default-human','import-timezone','humans','launch','provider','model','effort','permission-mode','sandbox','approval','dir','kind','body','title','for','owner','priority','status','limit','hours','expect','ref','note','waits-on','task','chain','options','recommend','command','re','state','source','checked-at','current','next','notes','session-id','pid','until','since','type','backlog','wip','actions','sessions','confirm','terminal','distro','window','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','timeout','before-event','after','evidence','cursor','relayed-by','on','answers','idle-minutes','digest-skip','ack','autocompact','advisor','wake-mode','speed','wake-roles','urgency','reason','scored-receipt','idle-receipt','day','rule-relays','scope','nudge','seen-pr','seen-facts','guard','guard-relays','said-relays','pull-repositories','pace-setters','quiet-hours','checks'];
 export const booleans = ['daily','due','watched','close-stale','spare','no-spare','pending','untouched','unread','attended','now','json','help','version','human-only','agent-allowed','review-required','no-review','available','approve','reject','peek','replace','brief','phrase','prefix','dry-run','fresh','resume','all','no-prompt','new-window','force','no-wait','wait','keep','urgent','needs-reply','close','repair','interactive','no-interactive','quiet','apply'];
 export const globalFlags = ['db','workspace','as','json','help'];
 /** Commands named by two words, the second read from the next positional. */
-export const commandGroups = ['workspace','role','fact','rule','feedback','topic','schedule','session','job','checkout','brief','index','codex'];
+export const commandGroups = ['workspace','role','fact','rule','feedback','topic','schedule','session','job','checkout','brief','index','codex','said'];
 export const allowed: Record<string,string[]> = {
   'index build':['repo','cache'],'index update':['repo','cache','diff'],'index find':['repo','cache','limit'],'index show':['repo','cache','limit'],
-  init:['config','humans','interactive','no-interactive','launch','dry-run','fresh','resume','no-prompt','terminal','distro','window','stop-file','new-window'], 'workspace attach':[], 'workspace settings':[], 'workspace wake-audit':['limit'], 'workspace set':['default-human','import-timezone','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','open-work-roles','digest-skip','wake-mode','speed','wake-roles','spare-work','spare-providers','feedback-closers','rule-relays','guard-relays','pull-repositories','nudge-minutes','nudge-escalate','pace-setters','quiet-hours','checks'],'workspace pace':[],checks:['since','role'],explain:[],report:[],roles:[], 'role set':['provider','model','effort','permission-mode','sandbox','approval','dir','kind','autocompact','advisor','nudge'],
+  init:['config','humans','interactive','no-interactive','launch','dry-run','fresh','resume','no-prompt','terminal','distro','window','stop-file','new-window'], 'workspace attach':[], 'workspace settings':[], 'workspace wake-audit':['limit'], 'workspace set':['default-human','import-timezone','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','open-work-roles','digest-skip','wake-mode','speed','wake-roles','spare-work','spare-providers','feedback-closers','rule-relays','guard-relays','said-relays','pull-repositories','nudge-minutes','nudge-escalate','pace-setters','quiet-hours','checks'],'workspace pace':[],checks:['since','role'],explain:[],report:[],'said list':['since','search','limit'],roles:[], 'role set':['provider','model','effort','permission-mode','sandbox','approval','dir','kind','autocompact','advisor','nudge'],
   add:['title','body','for','owner','priority','human-only','review-required','spare'],tasks:['status','owner','for','available','limit','after','spare','kind','closed-since','line-length'],topics:['all'],'topic add':['body','keeper','link'],'topic from':[],'topic link':['label'],'topic unlink':[],'topic close':['into','reason','acknowledged'],'schedule add':['once','daily','weekly','at','tz','every','anchor','body','for','human-only'],'schedule list':['due','all'],'schedule show':['limit'],'schedule preview':['count'],'schedule edit':['expect','title','body','for','human-only','agent-allowed','once','daily','weekly','at','tz','every','anchor'],'schedule pause':['expect','reason'],'schedule resume':['expect'],'schedule archive':['expect','reason'],'schedule tick':[],show:['limit','before-event'],
   take:['hours'],renew:['hours'],note:[],update:['expect','title','body','priority','for','human-only','agent-allowed','review-required','no-review','spare','no-spare'],handoff:['brief-file','expect'],release:[],submit:['reviewer'],review:['approve','reject','note','expect'],done:['ref'],drop:[],reopen:[],after:[],unafter:[],block:['kind','waits-on','on'],blockers:['task','chain','limit','all'],resolve:[],
   'ask-human':['for','options','recommend','command','new','seen','seen-pr','seen-facts'],answer:['close','relayed-by','asked','on','new'],withdraw:[],humans:['for','limit','untouched','brief','line-length'],send:['re','urgent','needs-reply','now','urgency','reason','seen-facts'],wait:['urgent','timeout','stop-file','since','idle-minutes','settle','settle-max'],inbox:['peek','state','limit','unread'],wake:['pending','since','ack','timeout','stop-file','idle-minutes','settle','settle-max','waiting-for','expect-minutes'],'idle-reason':['hours'],outbox:['limit'],sent:['limit'],retitle:['owner','apply'],ack:[],
@@ -333,6 +338,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   process.umask(0o077);
   // Ahead of every other step: a hook's report must never print or fail, whatever its arguments.
   if (argv[0]==='report' && !argv.includes('--help') && !argv.includes('-h')) return runReport(argv.slice(1), databasePath);
+  // The same for recording what was said; 'said list' is an ordinary command.
+  const words=argv.filter((a,i)=>!a.startsWith('-')&&!(argv[i-1]?.startsWith('--')&&strings.includes(argv[i-1].slice(2))));
+  if (words[0]==='said' && words[1]!=='list' && !argv.includes('--help') && !argv.includes('-h')) return runSaid(argv, databasePath);
   const wantsJson=argv.includes('--json'); let store: Store | undefined; let mark: number | undefined;
   try {
     const opts: Record<string,{type:'string'|'boolean';short?:string;multiple?:boolean}> = {};
@@ -395,7 +403,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     else if(command==='restore') {const source=arg('backup');empty();check(str('db'),'Restore requires explicit --db NEW_FILE');result=await a.restoreDatabase(source,db,{force:bool('force'),actor});}
     else if(command==='machine') {empty();result=a.machine();}
     else {
-      const reads=['schedule list','schedule show','schedule preview','watch-status','supervise assignment','supervise status','checkout list','checkout show','checkout resolve','brief show','job list','job stats','stats','tasks','topics','show','blockers','humans','outbox','sent','fact get','fact history','prune','rule get','rule list','rule diff','feedback list','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
+      const reads=['schedule list','schedule show','schedule preview','watch-status','supervise assignment','supervise status','checkout list','checkout show','checkout resolve','brief show','job list','job stats','stats','tasks','topics','show','blockers','humans','outbox','sent','fact get','fact history','prune','rule get','rule list','rule diff','feedback list','said list','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
       const readonly=reads.includes(command)||command==='retitle'&&!bool('apply')||command==='inbox'&&bool('peek')||['launch','import'].includes(command)&&bool('dry-run');
       store=new Store(db,actor,{readonly,managedWriteMode:command==='supervise reconcile'?'reconcile':command==='supervise ack'?'normal':command==='stopped'?'stop-ack':'normal'});
       const s=store;
@@ -425,6 +433,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           if(str('spare-work')!==undefined){check(['on','off'].includes(str('spare-work')!),'--spare-work takes on or off');patch.spare_work=str('spare-work')==='on';}
           if(str('spare-providers')!==undefined){const list=str('spare-providers')==='any'?[]:str('spare-providers')!.split(',').map(p=>p.trim());check(list.every(Boolean),'--spare-providers takes provider names separated by commas, or any');patch.spare_providers=list;}
           if(str('guard-relays')!==undefined)patch.guard_relays=str('guard-relays')==='none'?[]:str('guard-relays')!.split(',').map(r=>r.trim());
+          if(str('said-relays')!==undefined)patch.said_relays=str('said-relays')==='none'?[]:str('said-relays')!.split(',').map(r=>r.trim());
           if(str('rule-relays')!==undefined)patch.rule_relays=str('rule-relays')==='none'?[]:str('rule-relays')!.split(',').map(r=>r.trim());
           if(str('pull-repositories')!==undefined)try{patch.pull_repositories=JSON.parse(str('pull-repositories')!);}catch{check(false,'--pull-repositories must be valid JSON');}
           if(str('feedback-closers')!==undefined)patch.feedback_closers=str('feedback-closers')==='none'?[]:str('feedback-closers')!.split(',').map(r=>r.trim());
@@ -442,6 +451,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           if(str('wake-roles')!==undefined)try{patch.wake_roles=JSON.parse(str('wake-roles')!);}catch{check(false,'--wake-roles must be valid JSON');}
           result=setWorkspaceSettings(s,patch);break;
         }
+        case 'said list': empty();result=listSaid(s,{since:str('since'),search:str('search'),limit:num('limit')});break;
         case 'roles': {empty();const settings=workspaceSettings(s);result=c.roles(s).map(row=>({...(row.provider==='claude'?{...row,autocompact:roleAutocompact(settings,String(row.name)),advisor:roleAdvisor(settings,String(row.name))}:row),...(roleNudged(settings,String(row.name))?{}:{nudge:false})}));break;}
         case 'role set': {const role=arg('role');empty();
           // A bad --autocompact is refused before anything is saved; the window is set after the role, so a
@@ -677,7 +687,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         case 'backup': {const path=arg('backup destination');empty();result=await a.backupDatabase(s,path);break;}
       }
     }
-    console.log(bool('json')?JSON.stringify(result):command==='context'?c.renderContext(result as c.ContextData):command==='prune'?renderPrune(result as PruneData,num('line-length')):command==='tasks'&&str('closed-since')!==undefined?renderClosed(result as ClosedData,num('line-length')):command==='topics'?tp.renderTopics(result as Row[]):command==='checks'?renderChecks(result as Row[]):command==='explain'?`Explained ${(result as Row).ask} (${(result as Row).event}).`:command==='schedule list'?sc.renderSchedules(result as Row):command==='humans'&&bool('brief')?t.renderHumanBrief(result as Parameters<typeof t.renderHumanBrief>[0],num('line-length')):command==='status'?a.renderStatus(result as Row,num('line-length')):humanOutput(result,command));
+    console.log(bool('json')?JSON.stringify(result):command==='context'?c.renderContext(result as c.ContextData):command==='prune'?renderPrune(result as PruneData,num('line-length')):command==='tasks'&&str('closed-since')!==undefined?renderClosed(result as ClosedData,num('line-length')):command==='topics'?tp.renderTopics(result as Row[]):command==='checks'?renderChecks(result as Row[]):command==='explain'?`Explained ${(result as Row).ask} (${(result as Row).event}).`:command==='said list'?renderSaid(result as Row):command==='schedule list'?sc.renderSchedules(result as Row):command==='humans'&&bool('brief')?t.renderHumanBrief(result as Parameters<typeof t.renderHumanBrief>[0],num('line-length')):command==='status'?a.renderStatus(result as Row,num('line-length')):humanOutput(result,command));
     // After the output, on stderr; a failure here never fails the command that was done.
     if(store&&mark!==undefined) try { const line=waiterGap(store,mark); if(line) { process.stderr.once('error',()=>{}); process.stderr.write(line+'\n'); } } catch { /* only a reminder */ }
   } catch(error) {

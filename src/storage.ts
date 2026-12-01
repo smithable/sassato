@@ -10,7 +10,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 21;
+export const SCHEMA_VERSION = 22;
 export function databasePath(value?: string): string {
   const path = resolve(value ?? process.env.SASSATO_DB ?? `${process.env.XDG_DATA_HOME ?? `${homedir()}/.local/share`}/sassato/sassato.db`);
   let ancestor = path;
@@ -29,7 +29,7 @@ export class Store {
   private authorizedWriter:{workspace:number;actor:string|null}|null=null;
   private readonly credentials:ManagedCredentials;
   private readonly managedWriteMode:ManagedWriteMode;
-  constructor(path: string, actor?: string, options: { readonly?: boolean; create?: boolean; managedCredentials?:ManagedCredentials; managedWriteMode?:ManagedWriteMode } = {}) {
+  constructor(path: string, actor?: string, options: { readonly?: boolean; create?: boolean; managedCredentials?:ManagedCredentials; managedWriteMode?:ManagedWriteMode; busyTimeout?: number } = {}) {
     this.credentials=options.managedCredentials??{generation:process.env.SASSATO_WORKER_GENERATION,token:process.env.SASSATO_WORKER_TOKEN};
     this.managedWriteMode=options.managedWriteMode??'normal';
     this.path = path === ':memory:' ? path : databasePath(path); path = this.path;
@@ -41,7 +41,7 @@ export class Store {
     this.db = new DatabaseSync(path, { readOnly: options.readonly ?? false });
     try {
     // 30 s: many waiters write at the same marks, and a write behind a few slow ones must not fail (a waiter ended so).
-    this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=30000;');
+    this.db.exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=${Math.trunc(options.busyTimeout ?? 30000)};`);
     if (!options.readonly) {
       if (path !== ':memory:') chmodSync(path, 0o600);
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
@@ -153,7 +153,8 @@ export class Store {
       if (current === 17) { this.db.exec(MIGRATION_18); current = 18; }
       if (current === 18) { this.db.exec(MIGRATION_19); current = 19; }
       if (current === 19) { this.db.exec(MIGRATION_20); current = 20; }
-      if (current === 20) this.db.exec(MIGRATION_21);
+      if (current === 20) { this.db.exec(MIGRATION_21); current = 21; }
+      if (current === 21) this.db.exec(MIGRATION_22);
     });
   }
   private cancelClosedQuestions(): void {
@@ -433,4 +434,12 @@ const MIGRATION_21 = `
 ALTER TABLE facts ADD COLUMN guards TEXT;
 INSERT INTO schema_migrations VALUES(21,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=21;
+`;
+// What a human wrote in a relaying role's chat, word for word (said.ts). Append-only, and not indexed for search.
+const MIGRATION_22 = `
+CREATE TABLE said(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), key TEXT NOT NULL UNIQUE, human TEXT NOT NULL, relayed_by TEXT NOT NULL, task_id INTEGER, said_at TEXT NOT NULL, recorded_at TEXT NOT NULL, text TEXT NOT NULL);
+CREATE TRIGGER immutable_said_update BEFORE UPDATE ON said BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;
+CREATE TRIGGER immutable_said_delete BEFORE DELETE ON said BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;
+INSERT INTO schema_migrations VALUES(22,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=22;
 `;

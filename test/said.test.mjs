@@ -1,0 +1,173 @@
+import { fixtureConfig } from './fixtures/team.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+
+const bin = resolve('bin/sassato.js');
+function fixture(t, { relays = true } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-said-')), db = join(dir, 'state.db');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // role: the session's own role, as sassato sets it for a session it starts.
+  function raw(args, { role = '', input } = {}) {
+    if (args[0] === 'init') args = [...args, '--config', fixtureConfig];
+    return spawnSync(process.execPath, [bin, '--db', db, '--workspace', 'team', ...args], { encoding: 'utf8', input, env: { ...process.env, SASSATO_ROLE: role, SASSATO_WORKSPACE: '' } });
+  }
+  function run(args, options) { const r = raw([...args, '--json'], options); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout); }
+  /** `said` must be silent and succeed, whatever happens inside it. */
+  function say(text, role = 'b', args = []) {
+    const r = raw(['said', '--as', 'human', ...args], { role, input: text });
+    assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', '']);
+  }
+  const list = (args = []) => run(['said', 'list', '--as', 'human', ...args]);
+  const texts = () => list().items.map((row) => row.text);
+  const log = () => existsSync(`${db}-said.log`) ? readFileSync(`${db}-said.log`, 'utf8') : '';
+  const spooled = () => existsSync(`${db}-said`) ? readdirSync(`${db}-said`) : [];
+  run(['init']);
+  if (relays) run(['workspace', 'set', '--said-relays', 'b', '--as', 'human']);
+  return { dir, db, raw, run, say, list, texts, log, spooled };
+}
+
+test('a message is kept word for word, with its time, its chat and its task', (t) => {
+  const { run, say, list, db } = fixture(t);
+  const task = run(['add', 'Pick a colour', '--as', 'a']);
+  const words = 'Also — "blue", please.\n\n  $HOME `x` \'y\'\n';
+  say(words, 'b', ['--re', task.id, '--at', '2026-03-04T05:06:07+02:00']);
+  const [row] = list().items;
+  assert.equal(row.text, words);
+  assert.deepEqual([row.human, row.relayed_by, row.task_id, row.said_at], ['human', 'b', task.id, '2026-03-04T03:06:07.000Z']);
+  assert.equal(statSync(`${db}-said.log`, { throwIfNoEntry: false }), undefined);
+});
+
+test('only a recorded role records, for itself and for a human', (t) => {
+  const { raw, say, texts, log, spooled } = fixture(t);
+  say('from a role whose chat is not recorded', 'a');
+  say('relayed as another role', 'a', ['--relayed-by', 'b']);
+  const r = raw(['said', '--as', 'a'], { role: 'b', input: 'as an agent' });
+  assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', '']);
+  say('from no session at all', '');
+  assert.deepEqual(texts(), []);
+  assert.deepEqual(spooled(), []);
+  assert.match(log(), /a is not a role whose chat is recorded/);
+  assert.match(log(), /a session of a does not record for b/);
+  assert.match(log(), /--as does not name a human/);
+  assert.doesNotMatch(log(), /relayed as|as an agent|from a role/);
+});
+
+test('what is not to be kept never reaches the disk, and a broken spool file is not retried', (t) => {
+  const { db, raw, say, texts, list, spooled, log } = fixture(t);
+  const other = new DatabaseSync(db);
+  other.exec('BEGIN IMMEDIATE');
+  say('from a role whose chat is not recorded', 'a');
+  say('from a role that does not exist', 'nosuchrole');
+  say('from a name that is no role name', 'No Such');
+  const r = raw(['--workspace', 'elsewhere', 'said', '--as', 'human'], { role: 'b', input: 'for a workspace that is not here' });
+  assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', '']);
+  assert.equal(existsSync(`${db}-said`), false);
+  other.exec('ROLLBACK');
+  other.close();
+  mkdirSync(`${db}-said`);
+  writeFileSync(join(`${db}-said`, '000000000000000-broken.json'), '{"text": "cut off');
+  say('kept');
+  // Left by a call that could not ask the database: the next call removes it, whoever makes it.
+  writeFileSync(join(`${db}-said`, '000000000000001-waiting.json'), JSON.stringify({ text: 'unjudged', as: 'human', relay: 'a', workspace: 'team', cwd: '/', at: '2026-01-01T00:00:00.000Z' }));
+  say('from a role whose chat is not recorded', 'a');
+  assert.deepEqual(spooled(), ['000000000000000-broken.refused']);
+  assert.equal(list().pending, 0);
+  assert.deepEqual(texts(), ['kept']);
+  assert.doesNotMatch(log(), /cut off|does not exist or|from a|for a workspace that/);
+});
+
+test('a role in --guard-relays is recorded too; only a human names the roles', (t) => {
+  const { raw, run, say, texts } = fixture(t, { relays: false });
+  say('before');
+  assert.notEqual(raw(['workspace', 'set', '--said-relays', 'a', '--as', 'a']).status, 0);
+  run(['workspace', 'set', '--guard-relays', 'b', '--as', 'human']);
+  say('after');
+  assert.deepEqual(texts(), ['after']);
+});
+
+test('--from-hook keeps the prompt, and nothing a harness or sassato submitted by itself', (t) => {
+  const { raw, texts, log } = fixture(t);
+  const hook = (input) => {
+    const r = raw(['said', '--from-hook', '--as', 'human'], { role: 'b', input });
+    assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', '']);
+  };
+  const prompt = (text) => JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'made-up', prompt: text });
+  hook(prompt('yes, the second one'));
+  hook(prompt('<task-notification>\n<task-id>x</task-id>\n</task-notification>'));
+  hook(prompt('[SYSTEM NOTIFICATION - NOT USER INPUT]\ndone'));
+  hook(prompt('Another Claude session sent a message: hello'));
+  hook(prompt('This session is being continued from a previous conversation that ran out of context.'));
+  hook(prompt("The user hasn't heard from you in a while."));
+  hook(prompt('You are the team worker role b.\nFirst run sassato context.'));
+  hook(prompt('/model'));
+  hook(prompt('<pasted_content id="1">\nan error I saw\n</pasted_content>'));
+  hook('{"prompt": "secret-word');
+  hook('{"hook_event_name":"UserPromptSubmit"}');
+  assert.deepEqual(texts(), ['yes, the second one', '/model', '<pasted_content id="1">\nan error I saw\n</pasted_content>']);
+  assert.match(log(), /bad JSON/);
+  assert.match(log(), /holds no prompt/);
+  assert.doesNotMatch(log(), /secret-word/);
+});
+
+test('a busy database delays a message and does not lose it', (t) => {
+  const { db, say, texts, list, spooled, log } = fixture(t);
+  const other = new DatabaseSync(db);
+  other.exec('BEGIN IMMEDIATE');
+  const started = Date.now();
+  say('while busy');
+  assert.ok(Date.now() - started < 10_000, 'the caller waits briefly, not the usual 30 s');
+  assert.equal(spooled().length, 1);
+  assert.equal(statSync(join(`${db}-said`, spooled()[0])).mode & 0o777, 0o600);
+  assert.equal(list().pending, 1);
+  assert.match(log(), /kept in the spool/);
+  assert.doesNotMatch(log(), /while busy/);
+  other.exec('ROLLBACK');
+  other.close();
+  say('afterwards');
+  assert.deepEqual(texts(), ['while busy', 'afterwards']);
+  assert.deepEqual(spooled(), []);
+});
+
+test('without a database nothing is created but the spool, and the caller is not failed', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-said-none-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const db = join(dir, 'none.db');
+  const r = spawnSync(process.execPath, [bin, '--db', db, 'said', '--as', 'human'], { encoding: 'utf8', input: 'x', env: { ...process.env, SASSATO_ROLE: 'b' } });
+  assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', '']);
+  assert.equal(existsSync(db), false);
+});
+
+test('what was said shows in no other output, and the record cannot be changed', (t) => {
+  const { db, raw, run, say } = fixture(t);
+  const cursor = String(run(['context', '--as', 'b']).snapshot_cursor);
+  say('a quite unmistakable phrase, xyzzy');
+  for (const args of [['context', '--as', 'b', '--json'], ['context', '--as', 'human', '--since', cursor, '--json'], ['inbox', '--as', 'b', '--peek', '--json'], ['search', 'xyzzy', '--as', 'b', '--json']]) {
+    assert.doesNotMatch(raw(args).stdout, /unmistakable/, args.join(' '));
+  }
+  assert.equal(raw(['wait', '--since', cursor, '--settle', '0', '--as', 'b', '--timeout', '1', '--stop-file', `${db}.no-stop`]).status, 5);
+  const direct = new DatabaseSync(db);
+  assert.throws(() => direct.exec("UPDATE said SET text='other'"), /append-only/);
+  assert.throws(() => direct.exec('DELETE FROM said'), /append-only/);
+  direct.close();
+});
+
+test('said list: since, search and limit; read by a human or a recorded role', (t) => {
+  const { raw, run, say, list } = fixture(t);
+  say('old Blåbär jam', 'b', ['--at', '2026-01-01T10:00:00Z']);
+  say('new jam', 'b', ['--at', '2026-02-01T10:00:00Z']);
+  say('new bread', 'b', ['--at', '2026-02-02T10:00:00Z', '--re', 'T999']);
+  assert.deepEqual(list(['--since', '2026-02-01']).items.map((r) => r.text), ['new jam', 'new bread']);
+  assert.deepEqual(list(['--search', 'BLÅBÄR jam']).items.map((r) => r.text), ['old Blåbär jam']);
+  const last = list(['--limit', '1']);
+  assert.deepEqual([last.items.map((r) => r.text), last.items[0].task_id, last.has_more], [['new bread'], null, true]);
+  assert.equal(run(['said', 'list'], { role: 'b' }).items.length, 3);
+  // A session of a role that is not recorded reads nothing, whatever it passes to --as.
+  for (const as of ['a', 'human']) assert.equal(raw(['said', 'list', '--as', as], { role: 'a' }).status, 3);
+  assert.equal(raw(['said', 'list', '--since', 'yesterday', '--as', 'human']).status, 2);
+  assert.match(raw(['said', 'list', '--as', 'human']).stdout, /human to b:\n {2}new bread/);
+});
