@@ -67,3 +67,18 @@ test('a handoff is held the same way; mail to the owner, to a human or about ope
   assert.equal(f.run(['send', 'worker', 'Take a look', '--re', open.id]).status, 0);
   assert.equal(f.run(['send', 'builder', 'A note to myself', '--re', merged.id]).status, 0);
 });
+
+test('a human among the recipients does not excuse an agent beside it, nor does "all"; a closed task shows both flags at once', t => {
+  const f = fixture(t, { 12: 'MERGED' });
+  f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
+  const task = tasks.addTask(f.s, { title: 'Move app#12', owner: 'builder' });
+  let out = f.run(['send', 'alice,worker', 'Both of you', '--re', task.id]);
+  assert.equal(out.status, 4, out.stderr);
+  out = f.run(['send', 'all', 'Everyone', '--re', task.id]);
+  assert.equal(out.status, 4, out.stderr);
+  assert.equal(f.sent(), 0);
+  tasks.takeTask(f.s, task.id); tasks.doneTask(f.s, task.id);
+  out = f.run(['send', 'worker', 'Late', '--re', task.id]);
+  assert.equal(out.status, 4, out.stderr);
+  assert.match(out.stderr, /--seen-closed --seen-pr 12/);
+});

@@ -430,11 +430,13 @@ function seenQuestions(s: Store, values: string[] = []): string[] {
   });
 }
 /** The refusal of a mail or handoff that points a working session at work that may be over: the task is closed, or a pull request its text names is merged or closed. Repeat with --seen-closed and --seen-pr naming each one shown. Not asked: mail to a relay or a human, or to the sender or the task's own owner. */
-export function guardHandOn(s: Store, task: Row, targets: string[], lookup: () => PullState[], seen: { pulls?: number[]; closed?: boolean }): void {
+export function guardHandOn(s: Store, task: Row, recipients: string[] | 'all', lookup: () => PullState[], seen: { pulls?: number[]; closed?: boolean }): void {
   const relays = workspaceSettings(s).guard_relays;
-  if (targets.some(role => relays.includes(role) || s.role(role).kind === "human") || targets.every(role => role === s.actor || role === task.owner)) return;
+  const named = recipients === 'all' ? s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(row => String(row.name)) : recipients;
+  // Each recipient is judged on its own: one human or relay among them does not excuse an agent session beside it.
+  if (!named.some(role => role !== s.actor && role !== task.owner && !relays.includes(role) && s.role(role).kind !== "human")) return;
   const closed = terminal(task) && !seen.closed;
-  const pulls = closed ? [] : lookup();
+  const pulls = lookup();
   const over = pulls.filter(pull => pull.state !== "OPEN" && !(seen.pulls ?? []).includes(pull.number));
   if (!closed && !over.length) return;
   const last = s.get("SELECT actor,created_at,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1", s.ws, `T${task.id}`);
