@@ -14,6 +14,8 @@ npm test
 npm run smoke
 ```
 
+`npm test` refuses to start (exit 78) while another full run holds the queue lock named by `SASSATO_TEST_BUSY_LOCK`, or while another full suite runs on the machine; a few files run with `node --test test/<name>.test.mjs` are not asked. Set `SASSATO_TEST_OWN=1` for the lock holder's own run.
+
 CI runs these checks on Node 24 and 26. Add meaningful regression tests for changes to
 persistence, permissions, routing or process lifecycle behavior. Use temporary databases
 and fixture providers; never run tests against your real workspace or launch real agents.
