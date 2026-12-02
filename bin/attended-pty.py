@@ -52,10 +52,10 @@ def holder():
     pending = bytearray()
     with open(Path(directory) / "terminal.log", "ab", buffering=0) as log:
         log_left = max(0, TERMINAL_LOG_LIMIT - log.tell())
+        log_truncated = False
         while True:
             reaped, status = os.waitpid(child, os.WNOHANG)
             if reaped:
-                (Path(directory) / "holder-result.json").write_text(json.dumps({"child": child, "wait_status": status, "reaped": True}))
                 break
             readers = [master, listener]
             # Leave excess input in the socket so a pasted burst backs up at the sender.
@@ -95,8 +95,9 @@ def holder():
                     raise
                 if not data:
                     break
-                if log_left:
-                    log_left -= log.write(data[:log_left])
+                written = log.write(data[:log_left]) if log_left else 0
+                log_left -= written
+                log_truncated |= written < len(data)
                 tail.extend(data)
                 if len(tail) > 65536:
                     del tail[:-65536]
@@ -119,7 +120,12 @@ def holder():
                     client = None
     if not reaped:
         _, status = os.waitpid(child, 0)
-        (Path(directory) / "holder-result.json").write_text(json.dumps({"child": child, "wait_status": status, "reaped": True}))
+    (Path(directory) / "holder-result.json").write_text(json.dumps({
+        "child": child,
+        "wait_status": status,
+        "reaped": True,
+        "terminal_log_truncated": log_truncated,
+    }))
     if client:
         client.close()
     listener.close()

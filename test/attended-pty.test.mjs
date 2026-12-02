@@ -99,6 +99,7 @@ wait("finish")
     const result=JSON.parse(readFileSync(join(dir,'holder-result.json'),'utf8'));
     assert.equal(result.reaped,true);
     assert.equal(result.wait_status,0);
+    assert.equal(result.terminal_log_truncated,true);
   }finally{
     client?.destroy();
     if(!ended&&existsSync(ready)){
