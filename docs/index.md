@@ -49,6 +49,12 @@ arbitrary string literals are never cached. Results default to 30 entries, with 
 maximum `--limit 100`; truncation is explicit. Human output also has a character
 budget; use narrower queries or JSON to inspect more locations.
 
+`find` puts matching definitions before references, with exact names first.
+It flags a displayed symbol when the index contains multiple definitions with
+that name, including definitions beyond the display limit. JSON includes these
+names and counts in `ambiguous` when present. Imports and re-exports do not
+count as definitions.
+
 Only TypeScript/JavaScript receives symbol analysis. Other files have paths and
 hashes. No bodies, initializers, raw type literals or source snippets are stored.
 Dependencies, build outputs, generated `*.gen.*`/`*.generated.*`, snapshots,

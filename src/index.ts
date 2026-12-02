@@ -93,9 +93,15 @@ function queryIndex(query:string,options:IndexOptions,show:boolean):IndexResult 
   const view=currentView(options,query),files=view.snapshot.files,paths=new Set(files.map(file=>file.path)),items:IndexHit[]=[];
   const normalized=query.replace(/^\.\//,'').replace(/\/$/,''),needle=normalized.toLowerCase();
   let capped=false;
-  const compare=(a:IndexHit,b:IndexHit):number=>a.path.localeCompare(b.path,'en')||a.line-b.line||a.kind.localeCompare(b.kind,'en')||a.name.localeCompare(b.name,'en');
+  const compareLocation=(a:IndexHit,b:IndexHit):number=>a.path.localeCompare(b.path,'en')||a.line-b.line||a.kind.localeCompare(b.kind,'en')||a.name.localeCompare(b.name,'en');
+  const matches=(name:string)=>name.toLowerCase().includes(needle);
+  const definitionRank=(item:IndexHit):number=>{
+    if(show||['file','import','export','use'].includes(item.kind)||!matches(item.name))return 2;
+    return item.name.toLowerCase()===needle?0:1;
+  };
+  const compare=(a:IndexHit,b:IndexHit):number=>definitionRank(a)-definitionRank(b)||compareLocation(a,b);
   const definitions:{file:IndexFile;symbol:IndexFile['symbols'][number]}[]=[];
-  for(const file of files)for(const symbol of file.symbols)if(show?symbol.name===query:symbol.name.toLowerCase().includes(needle)) {
+  for(const file of files)for(const symbol of file.symbols)if(show?symbol.name===query:matches(symbol.name)) {
     let low=0,high=definitions.length;
     const candidate=hit(file,symbol.name,symbol.line,symbol.kind);
     while(low<high){const middle=(low+high)>>>1,entry=definitions[middle];if(compare(hit(entry.file,entry.symbol.name,entry.symbol.line,entry.symbol.kind),candidate)<=0)low=middle+1;else high=middle;}
@@ -147,7 +153,8 @@ function queryIndex(query:string,options:IndexOptions,show:boolean):IndexResult 
   const matchedFiles=files.filter(file=>show?file.path===normalized||file.path.startsWith(normalized+'/'):file.path.toLowerCase().includes(needle));
   for(const file of matchedFiles) {
     add(hit(file,file.module,1,'file',undefined,file.reason??'module'));
-    for(const symbol of file.symbols)add(hit(file,symbol.name,symbol.line,symbol.kind,symbol.signature,symbol.exported?'export':'definition'));
+    for(const symbol of file.symbols)if(show||!matches(symbol.name))
+      add(hit(file,symbol.name,symbol.line,symbol.kind,symbol.signature,symbol.exported?'export':'definition'));
     const declared=new Set(file.symbols.map(symbol=>symbol.name));
     for(const part of file.exports)if(!declared.has(part.name))add(hit(file,part.name,part.line,'export',undefined,part.from?`from ${part.from}`:'local export'));
     for(const imported of file.imports)add(hit(file,imported.specifier,imported.line,'import',undefined,resolveIndexImport(file.path,imported.specifier,paths)??'external or unresolved'));
@@ -168,14 +175,24 @@ function queryIndex(query:string,options:IndexOptions,show:boolean):IndexResult 
     const enriched=related_tests.length?{...item,related_tests}:item;unique.set(JSON.stringify(enriched),enriched);
   }
   const sorted=[...unique.values()].sort(compare);
-  const moduleNames=[...new Set(sorted.slice(0,limit).map(item=>moduleOf(item.path)))].slice(0,10);
+  const visible=sorted.slice(0,limit);
+  const counts=new Map(visible.filter(item=>definitionRank(item)<2).map(item=>[item.name,0]));
+  if(counts.size)for(const file of files)for(const symbol of file.symbols) {
+    const count=counts.get(symbol.name);
+    if(count!==undefined)counts.set(symbol.name,count+1);
+  }
+  const ambiguous=[...counts].filter(([,count])=>count>1).map(([name,definitions])=>({name,definitions}));
+  const moduleNames=[...new Set(visible.map(item=>moduleOf(item.path)))].slice(0,10);
   const modules=moduleNames.map(path=>{const members=files.filter(file=>file.module===path);return {path,description:`${members.length} files; ${members.reduce((n,file)=>n+file.symbols.length,0)} definitions; ${members.reduce((n,file)=>n+file.exports.length,0)} exported names (navigation aid)`};});
-  return {schema:INDEX_SCHEMA,repository:view.snapshot.repository,checkout:checkoutFingerprint(view.identity),commit:view.snapshot.commit,view:view.view,state:view.state,fallback:view.fallback,...(view.reason?{reason:view.reason}:{}),...(options.registry??{}),query,items:sorted.slice(0,limit),total:sorted.length,total_is_lower_bound:capped,truncated:capped||sorted.length>limit,modules};
+  return {schema:INDEX_SCHEMA,repository:view.snapshot.repository,checkout:checkoutFingerprint(view.identity),commit:view.snapshot.commit,view:view.view,state:view.state,fallback:view.fallback,...(view.reason?{reason:view.reason}:{}),...(options.registry??{}),query,items:visible,...(ambiguous.length?{ambiguous}:{}),total:sorted.length,total_is_lower_bound:capped,truncated:capped||sorted.length>limit,modules};
 }
 export const findIndex=(query:string,options:IndexOptions={}):IndexResult=>queryIndex(query,options,false);
 export const showIndex=(query:string,options:IndexOptions={}):IndexResult=>queryIndex(query,options,true);
 export function formatIndex(result:IndexResult):string {
+  const ambiguity=result.ambiguous??[];
   const lines=[`index ${result.state} · repo ${result.repository.slice(0,12)} · HEAD ${result.commit.slice(0,12)} · view ${result.view.slice(0,12)}`,
+    ...ambiguity.slice(0,3).map(({name,definitions})=>`Ambiguous symbol ${name} has ${definitions} definitions.`),
+    ...(ambiguity.length>3?['More ambiguous symbols are listed in --json.']:[]),
     ...(result.reason?[result.reason]:[]),...result.modules.map(module=>`${module.path}/: ${module.description}`),...result.items.map(item=>`${item.path}:${item.line} ${item.kind} ${item.signature??item.name}${item.relation?` (${item.relation})`:''}${item.related_tests?` [tests: ${item.related_tests.join(', ')}]`:''}`),
     ...(result.truncated?[`Showing ${result.items.length} of ${result.total_is_lower_bound?'at least ':''}${result.total}; narrow the query or use --limit (max 100).`]:[])];
   let output='';
