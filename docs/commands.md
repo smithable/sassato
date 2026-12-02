@@ -391,6 +391,14 @@ Without `gh`, signed out, offline or too slow, or for a number that is not a pul
 the question is recorded and one line says what was not checked. A wake's open-work and
 own-work entries say so when every pull request a task names is merged; with any state
 unknown they say nothing. A launcher's pending digest does not carry this line.
+
+`send ROLE TEXT --re T` and `handoff T ROLE` hand work on to another agent session, so they are held the same way
+(exit 4, nothing sent) when the task is closed or a pull request its title, body or notes name
+is merged or closed. The refusal prints the task's state, its last note and each such pull
+request. If the mail is still right, repeat it with `--seen-closed` (for a closed task) and
+`--seen-pr 12,13` (every number shown). Mail to a human or a relay, to yourself, or to the
+task's owner is not held, nor is a handoff to yourself.
+
 `answer` records as before and warns about up to three open human tasks, whichever human
 they are for, that share words with the question and its answer: they may now be settled
 or overtaken. A task with a pending question of its own is not named.
