@@ -20,7 +20,7 @@ test('the full suite is refused while a queue lock is held or another full run g
   writeFileSync(`${lock}.who`,'x in /tmp/wt since 12:00\n');
   writeFileSync(`${lock}.step`,'units\n');
   assert.equal(asked(),undefined,'its lock free');
-  const holder=spawn('bash',['-c','exec 9>>"$0"; flock 9; echo locked; read -r _',lock]);
+  const holder=spawn('bash',['-ec','exec 9>>"$0"; flock 9; echo locked; read -r _',lock]);
   t.after(()=>holder.kill());
   await new Promise((done)=>holder.stdout.once('data',done));
   assert.match(asked(),/a run holds the queue \(step units\): x in \/tmp\/wt/);
@@ -37,7 +37,10 @@ test('the full suite is refused while a queue lock is held or another full run g
   proc_(40,1,'node','other.mjs');
   proc_(41,1,'/usr/bin/node','--test','test/ask-guard.test.mjs');
   assert.equal(asked({},20),undefined,'a few files, or something else');
-  proc_(42,1,'/usr/bin/node','--test','--test-concurrency=3','test/*.test.mjs');
+  proc_(44,1,'/usr/bin/node','--test','test/a.test.mjs','test/b.test.mjs','test/c.test.mjs');
+  assert.equal(asked({},20),undefined,'three files are a few');
+  rmSync(join(proc,'44'),{recursive:true});
+  proc_(42,1,'/usr/bin/node','--test','--test-concurrency=3','test/a.test.mjs','test/b.test.mjs','test/c.test.mjs','test/d.test.mjs');
   assert.match(asked({},20),/another full test run is going \(pid 42\)/);
   assert.equal(asked({},42),undefined,'the run itself');
   proc_(43,42,'node','child.mjs');

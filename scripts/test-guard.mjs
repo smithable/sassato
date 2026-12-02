@@ -1,7 +1,7 @@
 // Run before `npm test` (the pretest hook): the full suite does not start beside another heavy run
 // on the machine, so two full suites never load it at once. Refused while a queue lock is held
 // (SASSATO_TEST_BUSY_LOCK, else the shared gate's lock when that file exists) or while another
-// process runs this suite. A machine with no lock file (hosted CI, a contributor's) is never
+// process runs this suite (a node --test with more than three test files). A machine with no lock file (hosted CI, a contributor's) is never
 // refused; a few test files run directly with `node --test test/<name>.test.mjs` are not asked.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -34,7 +34,9 @@ export function busyReason({env=process.env,proc='/proc',self=process.pid}={}) {
   for(const name of names) {
     if(!/^\d+$/.test(name)||own.has(Number(name)))continue;
     const args=read(join(proc,name,'cmdline')).split('\0');
-    if(/(^|\/)node$/.test(args[0]??'')&&args.includes('--test')&&args.some(a=>/(^|\/)test\/\*\.test\.mjs$/.test(a)))
+    // The shell has expanded test/*.test.mjs by the time node starts: more than a few files is the suite.
+    const files=args.filter(a=>/(^|\/)test\/(\*|[^/]+)\.test\.mjs$/.test(a));
+    if(/(^|\/)node$/.test(args[0]??'')&&args.includes('--test')&&files.length>3)
       return `another full test run is going (pid ${name})`;
   }
 }
