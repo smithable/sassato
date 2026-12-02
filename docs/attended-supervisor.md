@@ -406,6 +406,9 @@ Input from an attached client waits when the holder's 64 KiB queue is full, so
 a provider that pauses reading cannot block the holder from draining its output.
 Input accepted by the holder stays queued across detach until the provider can
 read it.
+If an attachment stops reading and an output send times out, the holder closes
+that attachment and keeps draining the provider. A fresh attachment can replay
+recent output.
 Preserve terminal files until reviewed. Pass requires
 two task commits from distinct conversations/generations, one launch per generation,
 correct two-line file, unchanged dirty bytes, saved-cursor mail replay, two positive
