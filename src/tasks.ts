@@ -5,6 +5,7 @@ import { type Store, type Row, type Param } from './storage.js';
 import { AppError, check, text, safe, integer, id, now } from './errors.js';
 import { assertWorkAllowed } from './control.js';
 import { humanRole } from './humans.js';
+import { workspaceSettings } from './workspace-settings.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
 
 export const STATUSES = ['open', 'doing', 'blocked', 'review', 'done', 'dropped'] as const;
@@ -427,6 +428,22 @@ function seenQuestions(s: Store, values: string[] = []): string[] {
     check(question, `Question ${value.trim()} not found in this workspace`, 3);
     return `H${question.id}`;
   });
+}
+/** The refusal of a mail or handoff that points a working session at work that may be over: the task is closed, or a pull request its text names is merged or closed. Repeat with --seen-closed and --seen-pr naming each one shown. Not asked: mail to a relay or a human, or to the sender or the task's own owner. */
+export function guardHandOn(s: Store, task: Row, recipients: string[] | 'all', lookup: () => PullState[], seen: { pulls?: number[]; closed?: boolean }): void {
+  const relays = workspaceSettings(s).guard_relays;
+  const named = recipients === 'all' ? s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(row => String(row.name)) : recipients;
+  // Each recipient is judged on its own: one human or relay among them does not excuse an agent session beside it.
+  if (!named.some(role => role !== s.actor && role !== task.owner && !relays.includes(role) && s.role(role).kind !== "human")) return;
+  const closed = terminal(task) && !seen.closed;
+  const pulls = lookup();
+  const over = pulls.filter(pull => pull.state !== "OPEN" && !(seen.pulls ?? []).includes(pull.number));
+  if (!closed && !over.length) return;
+  const last = s.get("SELECT actor,created_at,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1", s.ws, `T${task.id}`);
+  const note = last ? String(JSON.parse(last.detail).note ?? "").replace(/[\s\x00-\x1f\x7f]+/g, " ").trim().slice(0, 300) : "";
+  const lines = [`T${task.id} is ${task.status}${note ? `; last note (${last!.actor}, ${String(last!.created_at).slice(0, 10)}): ${note}` : ""}`, ...pulls.filter(pull => pull.state !== "OPEN").map(pull => `${pullName(pull)}: ${pull.state}${pull.date ? ` ${pull.date}` : ""}`)];
+  const flags = [terminal(task) ? "--seen-closed" : "", pulls.some(pull => pull.state !== "OPEN") ? `--seen-pr ${[...new Set(pulls.filter(pull => pull.state !== "OPEN").map(pull => pull.number))].join(",")}` : ""].filter(Boolean);
+  check(false, `Not sent: this hands work on to a session, and ${closed ? "the task is closed" : "a pull request its text names is no longer open"}. Check that there is still something to do.\n  ${lines.join("\n  ")}\nIf it is still needed, repeat it with ${flags.join(" ")}`, 4);
 }
 function guardAsk(s: Store, task: Row, options: AskOptions): { seen: string[]; seenPulls: string[] } {
   const seen = seenQuestions(s, options.seen);

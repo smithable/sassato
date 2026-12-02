@@ -1,0 +1,84 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync, chmodSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { Store } from '../dist/storage.js';
+import { initWorkspace } from '../dist/admin.js';
+import { setWorkspaceSettings } from '../dist/workspace-settings.js';
+import * as tasks from '../dist/tasks.js';
+
+const cli = resolve('bin/sassato.js');
+
+function fixture(t, states) {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-hand-on-')), db = join(dir, 'state.db');
+  const s = new Store(db, undefined, { create: true });
+  initWorkspace(s, 'team', undefined, ['alice']); s.actor = 'alice';
+  setWorkspaceSettings(s, { pull_repositories: { app: 'example/app' } }); s.actor = 'builder';
+  t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
+  writeFileSync(join(dir, 'gh'), `#!${process.execPath}
+const state = ${JSON.stringify(states)}[process.argv[4]];
+if (!state) process.exit(1);
+console.log(JSON.stringify({ state, mergedAt: state === 'MERGED' ? '2026-01-02T03:04:05Z' : null, closedAt: state === 'OPEN' ? null : '2026-01-02T03:04:05Z' }));
+`);
+  chmodSync(join(dir, 'gh'), 0o755);
+  const run = (args, as = 'builder') => spawnSync(process.execPath, [cli, '--db', db, '--workspace', 'team', '--as', as, ...args], {
+    encoding: 'utf8', timeout: 20000, env: { ...process.env, PATH: dir, SASSATO_ROLE: '', SASSATO_WORKSPACE: '', SASSATO_DB: '' }
+  });
+  return { s, run, sent: () => s.all('SELECT * FROM messages').length };
+}
+
+test('a mail about a closed task, or one whose pull request is merged, is held once; the repeat goes', t => {
+  const f = fixture(t, { 12: 'MERGED' });
+  const task = tasks.addTask(f.s, { title: 'Move the app change', owner: 'builder' });
+  tasks.noteTask(f.s, task.id, 'Opened app#12 for it');
+  f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
+  let out = f.run(['send', 'worker', 'Please carry on with it', '--re', task.id]);
+  assert.equal(out.status, 4, out.stderr);
+  assert.match(out.stderr, /example\/app#12: MERGED 2026-01-02/);
+  assert.match(out.stderr, /last note \(builder/);
+  assert.match(out.stderr, /--seen-pr 12/);
+  assert.equal(f.sent(), 0);
+  out = f.run(['send', 'worker', 'Please carry on with it', '--re', task.id, '--seen-pr', '12']);
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(f.sent(), 1);
+  tasks.takeTask(f.s, task.id); tasks.doneTask(f.s, task.id);
+  out = f.run(['send', 'worker', 'And again', '--re', task.id, '--seen-pr', '12']);
+  assert.equal(out.status, 4, out.stderr);
+  assert.match(out.stderr, /the task is closed/);
+  assert.match(out.stderr, /--seen-closed/);
+  out = f.run(['send', 'worker', 'And again', '--re', task.id, '--seen-pr', '12', '--seen-closed']);
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(f.sent(), 2);
+});
+
+test('a handoff is held the same way; mail to the owner, to a human or about open work is not', t => {
+  const f = fixture(t, { 12: 'MERGED', 13: 'OPEN' });
+  f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
+  const merged = tasks.addTask(f.s, { title: 'Move app#12', owner: 'builder' });
+  const open = tasks.addTask(f.s, { title: 'Move app#13', owner: 'builder' });
+  let out = f.run(['handoff', merged.id, 'worker', 'Yours now']);
+  assert.equal(out.status, 4, out.stderr);
+  assert.match(out.stderr, /--seen-pr 12/);
+  out = f.run(['handoff', merged.id, 'worker', 'Yours now', '--seen-pr', '12']);
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(f.run(['send', 'alice', 'Question about it', '--re', merged.id]).status, 0);
+  assert.equal(f.run(['send', 'worker', 'Take a look', '--re', open.id]).status, 0);
+  assert.equal(f.run(['send', 'builder', 'A note to myself', '--re', merged.id]).status, 0);
+});
+
+test('a human among the recipients does not excuse an agent beside it, nor does "all"; a closed task shows both flags at once', t => {
+  const f = fixture(t, { 12: 'MERGED' });
+  f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
+  const task = tasks.addTask(f.s, { title: 'Move app#12', owner: 'builder' });
+  let out = f.run(['send', 'alice,worker', 'Both of you', '--re', task.id]);
+  assert.equal(out.status, 4, out.stderr);
+  out = f.run(['send', 'all', 'Everyone', '--re', task.id]);
+  assert.equal(out.status, 4, out.stderr);
+  assert.equal(f.sent(), 0);
+  tasks.takeTask(f.s, task.id); tasks.doneTask(f.s, task.id);
+  out = f.run(['send', 'worker', 'Late', '--re', task.id]);
+  assert.equal(out.status, 4, out.stderr);
+  assert.match(out.stderr, /--seen-closed --seen-pr 12/);
+});
