@@ -11,14 +11,14 @@ import * as tasks from '../dist/tasks.js';
 
 const cli = resolve('bin/sassato.js');
 
-function fixture(t, states) {
+function fixture(t, states, repositories = { app: 'example/app' }) {
   const dir = mkdtempSync(join(tmpdir(), 'sassato-hand-on-')), db = join(dir, 'state.db');
   const s = new Store(db, undefined, { create: true });
   initWorkspace(s, 'team', undefined, ['alice']); s.actor = 'alice';
-  setWorkspaceSettings(s, { pull_repositories: { app: 'example/app' } }); s.actor = 'builder';
+  setWorkspaceSettings(s, { pull_repositories: repositories }); s.actor = 'builder';
   t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
   writeFileSync(join(dir, 'gh'), `#!${process.execPath}
-const state = ${JSON.stringify(states)}[process.argv[4]];
+const states = ${JSON.stringify(states)}, state = states[process.argv[6] + '#' + process.argv[4]] ?? states[process.argv[4]];
 if (!state) process.exit(1);
 console.log(JSON.stringify({ state, mergedAt: state === 'MERGED' ? '2026-01-02T03:04:05Z' : null, closedAt: state === 'OPEN' ? null : '2026-01-02T03:04:05Z' }));
 `);
@@ -146,4 +146,19 @@ test('a merged pull request named only by the task does not hold a mail that nam
   assert.equal(out.status, 4, out.stderr);
   assert.match(out.stderr, /--seen-pr 12/);
   assert.equal(f.sent(), 1);
+});
+
+test('a bare number in a mail takes its repository from the task it is about, not the default (T2200)', t => {
+  const f = fixture(t, { 'example/app#755': 'MERGED', 'example/cloud#755': 'OPEN' }, { '#': 'example/app', cloud: 'example/cloud' });
+  f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
+  const task = tasks.addTask(f.s, { title: 'Fix in cloud', owner: 'builder' });
+  let out = f.run(['send', 'worker', 'Please read #755', '--re', task.id]);
+  assert.equal(out.status, 0, out.stderr);
+  const byUrl = tasks.addTask(f.s, { title: 'See https://github.com/example/cloud/pull/12', owner: 'builder' });
+  out = f.run(['send', 'worker', 'Please read #755', '--re', byUrl.id]);
+  assert.equal(out.status, 0, out.stderr);
+  const other = tasks.addTask(f.s, { title: 'Fix elsewhere', owner: 'builder' });
+  out = f.run(['send', 'worker', 'Please read #755', '--re', other.id]);
+  assert.equal(out.status, 4, out.stderr);
+  assert.match(out.stderr, /example\/app#755: MERGED/);
 });
