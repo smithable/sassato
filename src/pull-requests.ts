@@ -10,6 +10,8 @@ export interface PullState extends PullRef { state: 'OPEN' | 'CLOSED' | 'MERGED'
 const MAX_LOOKUPS = 8, ONE_LOOKUP_MS = 5000;
 const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
 
+const PULL_URL = /https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d{1,7})(?![\w-])/g;
+
 export const pullName = (pull: PullRef) => `${pull.repo}#${pull.number}`;
 
 /** A GitHub URL or owner/repo#N is taken as written. `name #N` needs the name in the workspace's
@@ -25,12 +27,12 @@ export function pullRefs(text: string, repositories: Record<string, string>): Pu
 export function readReferences(text: string, repositories: Record<string, string>, context = ''): { refs: PullRef[]; unresolved: boolean; unclear: number[] } {
   const names = new Map(Object.entries(repositories).map(([name, repo]) => [name.toLowerCase(), repo]));
   const known = (word: string) => names.get(word.toLowerCase()) ?? [...names.values()].find(repo => repo.toLowerCase() === word.toLowerCase());
-  const urls = [...text.matchAll(/https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d{1,7})(?![\w-])/g)];
+  const urls = [...text.matchAll(PULL_URL)];
   // A configured repository is named by its short name, its full name, or a pull request URL.
-  const mentionedIn = (where: string, links: RegExpMatchArray[]) => new Set([...(where.match(/[\w./-]+/g) ?? []).map(word => word.replace(/[./-]+$/, '')), ...links.map(m => m[1])].flatMap(word => known(word) ?? []));
-  const mentioned = mentionedIn(text, urls);
+  const mentionedIn = (where: string) => new Set([...(where.match(/[\w./-]+/g) ?? []).map(word => word.replace(/[./-]+$/, '')), ...[...where.matchAll(PULL_URL)].map(m => m[1])].flatMap(word => known(word) ?? []));
+  const mentioned = mentionedIn(text);
   // A text that names no repository takes the one its context (the task a mail is about) names, when exactly one.
-  const around = mentioned.size || !context ? mentioned : mentionedIn(context, []);
+  const around = mentioned.size || !context ? mentioned : mentionedIn(context);
   const bare = around.size === 1 ? [...around][0] : around.size ? undefined : names.get('#');
   const unclear = new Set<number>();
   const found = new Map<string, PullRef>();

@@ -154,6 +154,9 @@ test('a bare number in a mail takes its repository from the task it is about, no
   const task = tasks.addTask(f.s, { title: 'Fix in cloud', owner: 'builder' });
   let out = f.run(['send', 'worker', 'Please read #755', '--re', task.id]);
   assert.equal(out.status, 0, out.stderr);
+  const byUrl = tasks.addTask(f.s, { title: 'See https://github.com/example/cloud/pull/12', owner: 'builder' });
+  out = f.run(['send', 'worker', 'Please read #755', '--re', byUrl.id]);
+  assert.equal(out.status, 0, out.stderr);
   const other = tasks.addTask(f.s, { title: 'Fix elsewhere', owner: 'builder' });
   out = f.run(['send', 'worker', 'Please read #755', '--re', other.id]);
   assert.equal(out.status, 4, out.stderr);
