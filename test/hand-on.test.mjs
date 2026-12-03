@@ -91,7 +91,17 @@ test('a mail names the state and last note of each task number in its text, a fi
   tasks.noteTask(f.s, finished.id, 'Merged as a pull request on main');
   tasks.takeTask(f.s, finished.id); tasks.doneTask(f.s, finished.id);
   const open = tasks.addTask(f.s, { title: 'Still open work' });
-  const out = f.run(['send', 'worker', `Please see ${finished.id} and ${open.id}, and ${base.id} too, not T9999`, '--re', base.id]);
+  const text = `Please see ${finished.id} and ${open.id}, and ${base.id} too, not T9999`;
+  const held = f.run(['send', 'worker', text, '--re', base.id]);
+  assert.equal(held.status, 4, held.stderr);
+  assert.match(held.stderr, new RegExp(`Not sent: the text names a task that is closed[^]*${finished.id} is done; last note \\(builder[^]*--seen-closed`));
+  assert.doesNotMatch(held.stderr, new RegExp(`${open.id} is open`));
+  assert.equal(f.sent(), 0);
+  f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'helper', 'agent');
+  const toOwner = f.run(['send', 'builder', text, '--re', base.id], 'helper');
+  assert.equal(toOwner.status, 0, toOwner.stderr);
+  assert.equal(f.sent(), 1, 'a mail to the closed task\'s own owner is not held');
+  const out = f.run(['send', 'worker', text, '--re', base.id, '--seen-closed']);
   assert.equal(out.status, 0, out.stderr);
   assert.match(out.stderr, new RegExp(`the mail names ${finished.id}, which is DONE: ${finished.id} is done; last note \\(builder`));
   assert.match(out.stderr, new RegExp(`the mail names ${open.id} is open; no notes`));
@@ -101,5 +111,24 @@ test('a mail names the state and last note of each task number in its text, a fi
   const capped = f.run(['send', 'worker', `Look at ${many.join(' ')}`]);
   assert.equal(capped.status, 0, capped.stderr);
   assert.equal((capped.stderr.match(/the mail names/g) ?? []).length, 5);
-  assert.equal(f.sent(), 2);
+  assert.equal(f.sent(), 3);
+});
+
+test('a closed task past the fifth named, or beside a closed --re task, is held with the rest (T2166)', t => {
+  const f = fixture(t, {});
+  f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
+  const open = Array.from({ length: 5 }, (_, i) => tasks.addTask(f.s, { title: `Open ${i}`, owner: 'builder' }).id);
+  const shut = id => { tasks.takeTask(f.s, id); tasks.doneTask(f.s, id); };
+  const sixth = tasks.addTask(f.s, { title: 'Closed sixth', owner: 'builder' }); shut(sixth.id);
+  let out = f.run(['send', 'worker', `See ${open.join(' ')} ${sixth.id}`]);
+  assert.equal(out.status, 4, out.stderr);
+  assert.match(out.stderr, new RegExp(`${sixth.id} is done`));
+  const re = tasks.addTask(f.s, { title: 'Closed re', owner: 'builder' }); shut(re.id);
+  out = f.run(['send', 'worker', `See ${sixth.id}`, '--re', re.id]);
+  assert.equal(out.status, 4, out.stderr);
+  assert.match(out.stderr, new RegExp(`${re.id} is done[^]*${sixth.id} is done`), 'both closures shown before the repeat');
+  assert.equal(f.sent(), 0);
+  out = f.run(['send', 'worker', `See ${sixth.id}`, '--re', re.id, '--seen-closed']);
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(f.sent(), 1);
 });
