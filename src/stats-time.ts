@@ -164,13 +164,13 @@ function named(s: Store, text: string, block: boolean): { what: string; cause: s
   return { what: text.slice(0, 80), cause: causeOf(text, humans) ?? 'other' };
 }
 
-/** The cause a wait's words name, in this order: the merge lock, CI, a gate, a merge, a review, a human. */
+/** The cause a wait's words name, in this order: the merge lock, CI, a gate, merge-green, a review, a human. */
 export function causeOf(text: string, humans: string[] = []): string | undefined {
   const t = text.toLowerCase();
-  if (/merge[- ]?lock/.test(t)) return 'merge lock';
-  if (/\bci\b|full[- ]check|full[- ]run|full-ci|\bchecks?\b/.test(t)) return 'CI';
+  if (/\bmerge[- ]?lock\b/.test(t)) return 'merge lock';
+  if (/\b(?:ci|full[- ]checks?|full[- ]run)\b/.test(t)) return 'CI';
   if (/\bgates?\b/.test(t)) return 'gate';
-  if (/merge/.test(t)) return 'merge lock';
+  if (/\bmerge-green\b/.test(t)) return 'merge lock';
   if (/review|verdict/.test(t)) return 'review';
   if (/\bhuman\b|\bh\d+\b/.test(t) || humans.map(h => h.replace(/[^a-z0-9]/g, '')).some(h => h && new RegExp(`\\b${h}\\b`).test(t))) return 'a human';
   return undefined;
