@@ -3,7 +3,6 @@ import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -22,12 +21,14 @@ async function until(check,label){
   }
 }
 
-test('the PTY drains output while input backs up, preserves input, and bounds terminal evidence',{skip:process.platform!=='linux',timeout:20000},async()=>{
+test('the PTY preserves queued input and drains output through backpressure and detach',{skip:process.platform!=='linux',timeout:20000},async()=>{
   // Keep the Unix socket pathname short to match the holder's production constraint.
-  const dir=mkdtempSync(join(tmpdir(),'sas-pty-'));
+  const dir=mkdtempSync('/tmp/sas-pty-');
   const fixture=join(dir,'provider.py'), socketPath=join(dir,'terminal.sock');
   const log=join(dir,'terminal.log'), ready=join(dir,'ready'), emit=join(dir,'emit');
   const drain=join(dir,'drain'), read=join(dir,'read'), finish=join(dir,'finish');
+  const readAfterDetach=join(dir,'read-after-detach');
+  const slowDrained=join(dir,'slow-drained');
   writeFileSync(fixture,`
 import os
 import tty
@@ -55,6 +56,21 @@ with open("read.partial", "wb") as saved:
         saved.write(data)
         left -= len(data)
 os.rename("read.partial", "read")
+wait("drain-after-detach")
+with open("read-after-detach.partial", "wb") as saved:
+    left = 32 * 1024
+    while left:
+        data = os.read(0, left)
+        saved.write(data)
+        left -= len(data)
+os.rename("read-after-detach.partial", "read-after-detach")
+wait("emit-while-paused")
+for _ in range(32):
+    rest = memoryview(chunk)
+    while rest:
+        rest = rest[os.write(1, rest):]
+os.write(1, b"after-slow-attachment")
+Path("slow-drained").touch()
 wait("finish")
 `);
   const python=execFileSync('python3',['-c','import sys; print(sys.executable)'],{encoding:'utf8'}).trim();
@@ -93,12 +109,38 @@ wait("finish")
     await once(client,'connect');
     await until(()=>replay.includes('after-log-limit'),'recent output on reattach');
     assert.equal(replay.length,65536);
+    // Let the holder consume this attachment's input and EOF before the provider reads again.
+    const queued=input.subarray(0,32*1024);
+    const detachedAgain=once(client,'close');
+    client.end(queued);
+    await detachedAgain;
+    assert.equal(existsSync(readAfterDetach),false);
+    writeFileSync(join(dir,'drain-after-detach'),'');
+    await until(()=>existsSync(readAfterDetach),'the provider to read input after detach');
+    assert.deepEqual(readFileSync(readAfterDetach),queued);
+    client=createConnection(socketPath);
+    client.on('error',()=>{});
+    const [initialReplay]=await once(client,'data');
+    assert.ok(initialReplay.length>0);
+    client.pause();
+    let slowClosed=false;
+    client.once('close',()=>{slowClosed=true;});
+    writeFileSync(join(dir,'emit-while-paused'),'');
+    await until(()=>existsSync(slowDrained),'provider output to drain while the attachment is paused');
+    client.resume();
+    await until(()=>slowClosed,'the slow attachment to close');
+    client=createConnection(socketPath);
+    let recent=Buffer.alloc(0);
+    client.on('error',()=>{});
+    client.on('data',data=>{recent=Buffer.concat([recent,data]);});
+    await until(()=>recent.includes('after-slow-attachment'),'recent output after a slow attachment');
     writeFileSync(finish,'');
     await until(()=>ended,'holder exit');
     assert.deepEqual(await exit,[0,null]);
     const result=JSON.parse(readFileSync(join(dir,'holder-result.json'),'utf8'));
     assert.equal(result.reaped,true);
     assert.equal(result.wait_status,0);
+    assert.equal(result.terminal_log_truncated,true);
   }finally{
     client?.destroy();
     if(!ended&&existsSync(ready)){
