@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { buildIndex, findIndex, showIndex } from '../dist/index.js';
+import { buildIndex, findIndex, formatIndex, showIndex } from '../dist/index.js';
 import { indexCacheRoot, readSnapshot, snapshotPath, advanceLatest, publish,pruneIndexCache,validAnalysis } from '../dist/index-cache.js';
 import { probeRepositoryIdentity, repositoryFingerprint } from '../dist/repository-identity.js';
 import { analyzeSource } from '../dist/index-extract.js';
@@ -36,6 +36,26 @@ test('bounded file queries retain early imports even when later definitions fill
   const result=showIndex('src/large-module.ts',{...options,limit:3});
   assert.deepEqual(result.items.map(item=>[item.kind,item.line]),[['file',1],['import',1],['function',2]]);
   assert.equal(result.total_is_lower_bound,true);assert.ok(result.total<=60);
+});
+
+test('find ranks real definitions ahead of uses and reports duplicates outside the display limit',t=>{
+  const {repo,options}=setup(t);
+  write(repo,'src/00-early.ts',Array.from({length:60},()=> 'projectRevision();').join('\n'));
+  write(repo,'src/01-longer.ts','export function projectRevisionInfo() {}');
+  write(repo,'src/02-barrel.ts','export { projectRevision } from "./projectRevision.js";');
+  write(repo,'src/projectRevision.ts','export function projectRevision() {}');
+  write(repo,'src/zz-revision.ts','export function projectRevision() {}');
+  commit(repo);buildIndex(options);
+  const result=findIndex('projectRevision',{...options,limit:1});
+  assert.deepEqual(result.items.map(item=>[item.path,item.kind]),[['src/projectRevision.ts','function']]);
+  assert.deepEqual(result.ambiguous,[{name:'projectRevision',definitions:2}]);
+  assert.match(formatIndex(result),/Ambiguous symbol projectRevision has 2 definitions\./);
+  const expanded=findIndex('projectRevision',options);
+  assert.deepEqual(expanded.items.slice(0,3).map(item=>item.path),
+    ['src/projectRevision.ts','src/zz-revision.ts','src/01-longer.ts']);
+  assert.equal(expanded.items.filter(item=>item.path==='src/projectRevision.ts'&&item.kind==='function').length,1);
+  assert.equal(findIndex('setTimer',options).ambiguous,undefined);
+  assert.equal(showIndex('projectRevision',options).ambiguous,undefined);
 });
 
 test('cache eviction removes oldest recognized objects while preserving locks, unknown files and symlinks',t=>{
