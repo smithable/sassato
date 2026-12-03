@@ -326,12 +326,12 @@ function taskNow(s: Store, taskId: string): string {
 /** T2158: the state and last note of each task number a mail's text names (up to five, apart from its --re task), so work already done is seen before it is assigned. */
 function namedTasks(s: Store, text: string, re: string|undefined): string[] {
   const own=re===undefined?undefined:Number(String(re).replace(/^T/i,''));
-  const ids=[...new Set(text.match(/\bT\d+\b/g)??[])].filter(id=>Number(id.slice(1))!==own).slice(0,5);
+  const ids=[...new Set((text.match(/\bT\d+\b/gi)??[]).map(id=>Number(id.slice(1))))].filter(n=>n!==own);
   const lines: string[] = [];
-  for (const id of ids) try {
-    const line=taskNow(s,id),status=String(s.task(id).status);
+  for (const n of ids) { if (lines.length>=5) break; try {
+    const id=`T${n}`,line=taskNow(s,id),status=String(s.task(id).status);
     lines.push(status==='done'||status==='dropped'?`the mail names ${id}, which is ${status.toUpperCase()}: ${line}`:`the mail names ${line}`);
-  } catch {/* a number that is no task here, or a failed look, is no reason to fail the send */}
+  } catch {/* a number that is no task here, or a failed look, is no reason to fail the send */} }
   return lines;
 }
 function withWarnings(result: unknown, warnings: string[]): unknown {
