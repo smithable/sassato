@@ -445,6 +445,20 @@ export function guardHandOn(s: Store, task: Row, recipients: string[] | 'all', l
   const flags = [terminal(task) ? "--seen-closed" : "", pulls.some(pull => pull.state !== "OPEN") ? `--seen-pr ${[...new Set(pulls.filter(pull => pull.state !== "OPEN").map(pull => pull.number))].join(",")}` : ""].filter(Boolean);
   check(false, `Not sent: this hands work on to a session, and ${closed ? "the task is closed" : "a pull request its text names is no longer open"}. Check that there is still something to do.\n  ${lines.join("\n  ")}\nIf it is still needed, repeat it with ${flags.join(" ")}`, 4);
 }
+/** T2166: a mail whose text names a task that is done or dropped is held once, like the --re task by guardHandOn; --seen-closed repeats it. */
+export function guardNamedClosed(s: Store, named: Row[], recipients: string[] | 'all', seen: { closed?: boolean }, re?: Row): void {
+  if (seen.closed) return;
+  const relays = workspaceSettings(s).guard_relays;
+  const to = recipients === 'all' ? s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(row => String(row.name)) : recipients;
+  const closed = named.filter(task => terminal(task) && to.some(role => role !== s.actor && role !== task.owner && !relays.includes(role) && s.role(role).kind !== 'human'));
+  if (!closed.length) return;
+  const lines = (re && terminal(re) ? [re, ...closed] : closed).map(task => {
+    const last = s.get("SELECT actor,created_at,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1", s.ws, `T${task.id}`);
+    const note = last ? String(JSON.parse(last.detail).note ?? "").replace(/[\s\x00-\x1f\x7f]+/g, " ").trim().slice(0, 300) : "";
+    return `T${task.id} is ${task.status}${note ? `; last note (${last!.actor}, ${String(last!.created_at).slice(0, 10)}): ${note}` : ""}`;
+  });
+  check(false, `Not sent: the text names ${closed.length === 1 ? "a task that is" : "tasks that are"} closed. Check that there is still something to do.\n  ${lines.join("\n  ")}\nIf it is still needed, repeat it with --seen-closed`, 4);
+}
 function guardAsk(s: Store, task: Row, options: AskOptions): { seen: string[]; seenPulls: string[] } {
   const seen = seenQuestions(s, options.seen);
   const named = options.seenPulls ?? [];
