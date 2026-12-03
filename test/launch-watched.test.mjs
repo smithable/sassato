@@ -110,13 +110,15 @@ test('the settings check refuses a mismatch before anything starts',async t=>{
 test('launch --watched needs the human, a resumable session and a fully set role; dry run neither starts anything nor creates launch state',async t=>{
   const f=fixture(t);
   await assert.rejects(launchWatched(f.worker,['b'],f.options));
+  const watched=join(f.dir,'db.launch','team','watched');
+  assert.equal(existsSync(watched),false);
   const [plan]=await launchWatched(f.operator,['b'],{...f.options,dryRun:true});
   assert.equal(plan.status,'ready');assert.deepEqual(plan.window.slice(1),['-c','check_for_update_on_startup=false','--remote',plan.server.at(-1),'resume',thread]);
   assert.ok(plan.server.includes('model="gpt-test"'));
   assert.equal(f.children.length,0);
+  assert.equal(existsSync(watched),false);
   f.operator.run("UPDATE roles SET approval_policy=NULL WHERE workspace_id=? AND name='b'",f.operator.ws);
   await assert.rejects(launchWatched(f.operator,['b'],f.options),/Set a model, sandbox and approval policy/);
-  assert.equal(existsSync(join(f.dir,'db.launch')),false);
 });
 
 test('a dry run with --close-stale names what it would close and closes nothing (T1193 review)',async t=>{
