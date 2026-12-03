@@ -107,7 +107,7 @@ test('the settings check refuses a mismatch before anything starts',async t=>{
   await assert.rejects(checkSettings(f.codex,['-c','model="m"','-c','sandbox_mode="read-only"','-c','approval_policy="never"'],{model:'m',sandbox:'workspaceWrite',approval:'never',effort:null},f.dir,5000),/sandbox readOnly, not workspaceWrite/);
 });
 
-test('launch --watched needs the human, a resumable session and a fully set role; dry run starts nothing',async t=>{
+test('launch --watched needs the human, a resumable session and a fully set role; dry run neither starts anything nor creates launch state',async t=>{
   const f=fixture(t);
   await assert.rejects(launchWatched(f.worker,['b'],f.options));
   const [plan]=await launchWatched(f.operator,['b'],{...f.options,dryRun:true});
@@ -116,7 +116,7 @@ test('launch --watched needs the human, a resumable session and a fully set role
   assert.equal(f.children.length,0);
   f.operator.run("UPDATE roles SET approval_policy=NULL WHERE workspace_id=? AND name='b'",f.operator.ws);
   await assert.rejects(launchWatched(f.operator,['b'],f.options),/Set a model, sandbox and approval policy/);
-  assert.ok(!existsSync(join(f.dir,'nothing')));
+  assert.equal(existsSync(join(f.dir,'db.launch')),false);
 });
 
 test('a dry run with --close-stale names what it would close and closes nothing (T1193 review)',async t=>{

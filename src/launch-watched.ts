@@ -186,7 +186,7 @@ export async function launchWatched(operator: Store, roles: string[], options: W
   const distro = options.distro ?? process.env.WSL_DISTRO_NAME ?? '';
   const openWindow = options.openWindow ?? openWindowsTerminal(distro);
   if (!options.openWindow && !options.dryRun) check(distro, 'Run inside WSL (WSL_DISTRO_NAME is not set)', 3);
-  mkdirSync(stateDir(operator), { recursive: true, mode: 0o700 });
+  if (!options.dryRun) mkdirSync(stateDir(operator), { recursive: true, mode: 0o700 });
   const results: Row[] = [], started: string[] = [];
   try {
   for (const role of selected) {

@@ -126,14 +126,19 @@ test('an old waiter counts only blocks open when it armed and not parked; a new 
   assert.deepEqual(b.waiting_by_cause, [{ what: 'another role', minutes: 25 }, { what: 'gate', minutes: 20 }, { what: 'merge lock', minutes: 10 }, { what: 'a human', minutes: 5 }]);
 });
 
-test('causeOf reads a wait\'s words in order: merge lock, CI, gate, merge, review, a human', () => {
+test('causeOf reads a wait\'s words in order: merge lock, CI, gate, merge-green, review, a human', () => {
   assert.equal(causeOf('waiting on the merge lock'), 'merge lock');
   assert.equal(causeOf("CI's full check on #1409"), 'CI');
   assert.equal(causeOf('gate exit pending, then merge-green'), 'gate');
   assert.equal(causeOf('merge-green running for #12'), 'merge lock');
   assert.equal(causeOf("waiting for Fable's verdict"), 'review');
   assert.equal(causeOf('H222 waits on Johan', ['johan']), 'a human');
+  assert.equal(causeOf('waiting for CI checks'), 'CI');
+  assert.equal(causeOf('waiting for the full check'), 'CI');
   assert.equal(causeOf('reading the logs'), undefined);
+  assert.equal(causeOf('check the task before the review'), 'review');
+  assert.equal(causeOf('waiting for a merge'), undefined);
+  assert.equal(causeOf('emergency check'), undefined);
 });
 
 test("a watched role waits from its watch opening until it closes, and its launcher's mail is not its work", (t) => {
