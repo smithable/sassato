@@ -14,7 +14,7 @@ export const pullName = (pull: PullRef) => `${pull.repo}#${pull.number}`;
 
 /** A GitHub URL or owner/repo#N is taken as written. `name #N` needs the name in the workspace's
  * pull_repositories. A bare #N is the repository the text names, when it names exactly one of
- * those; when it names none, the one under the key "#", the default. With two or more named, which
+ * those; when it names none, the one its context names (the task a mail is about), else the one under the key "#", the default. With two or more named, which
  * one is meant is unclear, so it is none. */
 export function pullRefs(text: string, repositories: Record<string, string>): PullRef[] {
   return readReferences(text, repositories).refs;
@@ -22,13 +22,16 @@ export function pullRefs(text: string, repositories: Record<string, string>): Pu
 
 /** The pull requests found, whether some #N could not be given a repository, and the bare numbers left
  * so because the text names several. */
-export function readReferences(text: string, repositories: Record<string, string>): { refs: PullRef[]; unresolved: boolean; unclear: number[] } {
+export function readReferences(text: string, repositories: Record<string, string>, context = ''): { refs: PullRef[]; unresolved: boolean; unclear: number[] } {
   const names = new Map(Object.entries(repositories).map(([name, repo]) => [name.toLowerCase(), repo]));
   const known = (word: string) => names.get(word.toLowerCase()) ?? [...names.values()].find(repo => repo.toLowerCase() === word.toLowerCase());
   const urls = [...text.matchAll(/https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d{1,7})(?![\w-])/g)];
   // A configured repository is named by its short name, its full name, or a pull request URL.
-  const mentioned = new Set([...(text.match(/[\w./-]+/g) ?? []).map(word => word.replace(/[./-]+$/, '')), ...urls.map(m => m[1])].flatMap(word => known(word) ?? []));
-  const bare = mentioned.size === 1 ? [...mentioned][0] : mentioned.size ? undefined : names.get('#');
+  const mentionedIn = (where: string, links: RegExpMatchArray[]) => new Set([...(where.match(/[\w./-]+/g) ?? []).map(word => word.replace(/[./-]+$/, '')), ...links.map(m => m[1])].flatMap(word => known(word) ?? []));
+  const mentioned = mentionedIn(text, urls);
+  // A text that names no repository takes the one its context (the task a mail is about) names, when exactly one.
+  const around = mentioned.size || !context ? mentioned : mentionedIn(context, []);
+  const bare = around.size === 1 ? [...around][0] : around.size ? undefined : names.get('#');
   const unclear = new Set<number>();
   const found = new Map<string, PullRef>();
   let unresolved = false;
@@ -46,7 +49,7 @@ export function readReferences(text: string, repositories: Record<string, string
     }
     const spaced = /([\w./-]+)[ \t]+(?:(?:PR|pull request)[ \t]*)?$/i.exec(before)?.[1];
     const repo = (spaced && known(spaced)) || bare;
-    if (!repo && mentioned.size > 1) unclear.add(Number(m[1]));
+    if (!repo && around.size > 1) unclear.add(Number(m[1]));
     add(repo, m[1]);
   }
   return { refs: [...found.values()], unresolved, unclear: [...unclear] };
