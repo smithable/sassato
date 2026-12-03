@@ -323,6 +323,17 @@ function taskNow(s: Store, taskId: string): string {
   const note=last?Array.from(String(JSON.parse(last.detail).note??'').replace(/[\s\x00-\x1f\x7f]+/g,' ').trim()):[];
   return `${id} is ${task.status}; ${last?`last note (${last.actor}, ${String(last.created_at).slice(0,10)}): ${note.slice(0,200).join('')}${note.length>200?'…':''}`:'no notes'}`;
 }
+/** T2158: the state and last note of each task number a mail's text names (up to five, apart from its --re task), so work already done is seen before it is assigned. */
+function namedTasks(s: Store, text: string, re: string|undefined): string[] {
+  const own=re===undefined?undefined:Number(String(re).replace(/^T/i,''));
+  const ids=[...new Set(text.match(/\bT\d+\b/g)??[])].filter(id=>Number(id.slice(1))!==own).slice(0,5);
+  const lines: string[] = [];
+  for (const id of ids) try {
+    const line=taskNow(s,id),status=String(s.task(id).status);
+    lines.push(status==='done'||status==='dropped'?`the mail names ${id}, which is ${status.toUpperCase()}: ${line}`:`the mail names ${line}`);
+  } catch {/* a number that is no task here, or a failed look, is no reason to fail the send */}
+  return lines;
+}
 function withWarnings(result: unknown, warnings: string[]): unknown {
   for (const line of warnings) console.error(`sassato: warning: ${line}`);
   return warnings.length && result && typeof result === 'object' ? { ...result, warnings } : result;
@@ -516,7 +527,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         case 'withdraw': {const question=arg('question');result=t.withdrawQuestion(s,question,rest('reason'));break;}
         case 'answer': {const asked=str('asked');if(asked!==undefined){const relayedBy=str('relayed-by');check(relayedBy!==undefined,'--asked records a question nobody recorded: say who heard it with --relayed-by ROLE');result=t.recordAnswered(s,{question:asked,task:str('on'),title:str('new'),answer:rest('answer'),relayedBy,close:bool('close')});result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}check(str('on')===undefined&&str('new')===undefined,'--on and --new go with --asked');const question=arg('question or task');result=t.answerQuestion(s,question,rest('answer'),{close:bool('close'),relayedBy:str('relayed-by')});result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}
         case 'humans': empty();if(bool('brief')){check(str('limit')===undefined&&!bool('untouched'),'--brief shows the whole queue: leave out --limit and --untouched');result=t.humanBrief(s,{forRole:str('for')});break;}check(str('line-length')===undefined,'--line-length goes with --brief');result=t.humanQueue(s,{limit:num('limit'),forRole:str('for'),untouched:bool('untouched'),cut:hidden=>console.error(`sassato: ${hidden} more not shown; leave out --limit to see the whole queue`)});break;
-        case 'send': {const to=arg('recipient');if(str('re')!==undefined)guardHandOn(s,str('re')!,to==='all'?'all':to.split(','),{pr:str('seen-pr'),closed:bool('seen-closed')});result=c.send(s,to==='all'?'all':to.split(','),rest('message'),{task:str('re'),urgent:bool('urgent'),needsReply:bool('needs-reply'),now:bool('now'),urgency:str('urgency'),reason:str('reason'),guard:true,seenFacts:str('seen-facts')?.split(',').map(v=>v.trim())});const re=str('re');if(re!==undefined)try{console.error(`sassato: ${taskNow(s,re)}`);}catch{/* the mail is sent: a failed look must not read as a failed send */}break;}
+        case 'send': {const to=arg('recipient');if(str('re')!==undefined)guardHandOn(s,str('re')!,to==='all'?'all':to.split(','),{pr:str('seen-pr'),closed:bool('seen-closed')});const text=rest('message');result=c.send(s,to==='all'?'all':to.split(','),text,{task:str('re'),urgent:bool('urgent'),needsReply:bool('needs-reply'),now:bool('now'),urgency:str('urgency'),reason:str('reason'),guard:true,seenFacts:str('seen-facts')?.split(',').map(v=>v.trim())});const re=str('re');if(re!==undefined)try{console.error(`sassato: ${taskNow(s,re)}`);}catch{/* the mail is sent: a failed look must not read as a failed send */}for(const line of namedTasks(s,text,re))console.error(`sassato: ${line}`);break;}
         case 'wait': {empty();result=await waitWithManagedObservation(s,{timeout:num('timeout'),stopFile:str('stop-file'),since:num('since'),idleMinutes:num('idle-minutes'),settle:num('settle'),settleMax:num('settle-max')});if((result as WaitResult).reason==='timeout')process.exitCode=5;break;}
         case 'inbox': empty();check(!(bool('unread')&&str('state')),'Give --unread or --state, not both');result=c.inbox(s,{peek:bool('peek'),state:(bool('unread')?'unread':str('state')) as 'unread'|'read'|'done'|undefined,limit:num('limit')});break;
         case 'wake': {

@@ -82,3 +82,24 @@ test('a human among the recipients does not excuse an agent beside it, nor does 
   assert.equal(out.status, 4, out.stderr);
   assert.match(out.stderr, /--seen-closed --seen-pr 12/);
 });
+
+test('a mail names the state and last note of each task number in its text, a finished one said plainly first (T2158)', t => {
+  const f = fixture(t, {});
+  f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
+  const base = tasks.addTask(f.s, { title: 'The task the mail is about', owner: 'builder' });
+  const finished = tasks.addTask(f.s, { title: 'Already merged work', owner: 'builder' });
+  tasks.noteTask(f.s, finished.id, 'Merged as a pull request on main');
+  tasks.takeTask(f.s, finished.id); tasks.doneTask(f.s, finished.id);
+  const open = tasks.addTask(f.s, { title: 'Still open work' });
+  const out = f.run(['send', 'worker', `Please see ${finished.id} and ${open.id}, and ${base.id} too, not T9999`, '--re', base.id]);
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stderr, new RegExp(`the mail names ${finished.id}, which is DONE: ${finished.id} is done; last note \\(builder`));
+  assert.match(out.stderr, new RegExp(`the mail names ${open.id} is open; no notes`));
+  assert.equal(out.stderr.split(base.id + ' is').length, 2, 'the --re task is shown once, by its own line');
+  assert.doesNotMatch(out.stderr, /T9999/);
+  const many = Array.from({ length: 7 }, (_, i) => tasks.addTask(f.s, { title: `Extra ${i}` }).id);
+  const capped = f.run(['send', 'worker', `Look at ${many.join(' ')}`]);
+  assert.equal(capped.status, 0, capped.stderr);
+  assert.equal((capped.stderr.match(/the mail names/g) ?? []).length, 5);
+  assert.equal(f.sent(), 2);
+});
