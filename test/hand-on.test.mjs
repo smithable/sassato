@@ -132,3 +132,18 @@ test('a closed task past the fifth named, or beside a closed --re task, is held 
   assert.equal(out.status, 0, out.stderr);
   assert.equal(f.sent(), 1);
 });
+
+test('a merged pull request named only by the task does not hold a mail that names an open one (T2179)', t => {
+  const f = fixture(t, { 12: 'MERGED', 13: 'OPEN' });
+  f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
+  const task = tasks.addTask(f.s, { title: 'Fault caused by app#12', owner: 'builder' });
+  let out = f.run(['send', 'worker', 'Please look at app#13', '--re', task.id]);
+  assert.equal(out.status, 0, out.stderr);
+  out = f.run(['send', 'worker', 'Please look at it', '--re', task.id]);
+  assert.equal(out.status, 4, out.stderr);
+  assert.match(out.stderr, /--seen-pr 12/);
+  out = f.run(['send', 'worker', 'Please look at app#12 and app#13', '--re', task.id]);
+  assert.equal(out.status, 4, out.stderr);
+  assert.match(out.stderr, /--seen-pr 12/);
+  assert.equal(f.sent(), 1);
+});
