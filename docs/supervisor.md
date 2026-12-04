@@ -400,7 +400,7 @@ release on blocked/stopped states while retaining the checkout reservation, and
 reacquire/recheck before any resumed retire, start or release, including after a
 block or controller crash. Until that exclusion
 covers every protected job source, unattended replacement remains off. What the replacement reads (T2228 2b) are the
-sassato jobs table for the role (a job waiting or running, or one that left orphans), the lock files named by the service's
+sassato jobs table for the role (a job waiting or running, or one that left orphans not yet settled), the lock files named by the service's
 `--locks` option (`/proc/locks`, read only, never taken) and the busy checks; it cannot see a release (it runs in CodeBuild,
 not on this machine), the release-backup timer, or work a double fork reparented to init. Those stay with the human gate
 that switches the flag on, and the reads are not atomic with the action. Release 1

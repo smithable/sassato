@@ -163,7 +163,7 @@ Control:    stop [ROLE...] [--all] [--timeout SECONDS | --no-wait | --force]
             stop-status [ROLE...] [--quiet] [--stop-file PATH] | stopped R1 | resume-work [ROLE...] [--all]
 Jobs:       job run --kind KIND [--wait | --no-wait] [--job-version TEXT] [--load more|same|less]
             [--mem MB] -- COMMAND [ARGS...] (heavy work: waits for room, measured)
-            job list | job stats
+            job list | job settle | job stats
 Read:       context [--brief] [--since EVENT_CURSOR] [--line-length N] | status [--line-length N]
             search TEXT [--type task,message,fact,feedback,event] [--phrase|--prefix]
 Migration:  import --backlog FILE --wip FILE --actions DIR --sessions FILE
@@ -195,7 +195,7 @@ export const allowed: Record<string,string[]> = {
   'fact set':['source','checked-at','expect','answers','expires','guard','topic','words'],prune:['days','section','line-length'],forgotten:['days','section','limit','line-length'],'feedback add':['re'],'feedback list':['kind','author','all','limit','after'],'feedback close':['task','fact','dropped'],'fact get':[],'fact history':[],'codex accept':['replace'],'codex versions':[],'codex round':['force','model','keep'],facts:['limit'],'rule propose':['file','scope','kind','for'],'rule retire':['for'],'rule withdraw':[],'rule get':[],'rule list':['for','pending'],'rule diff':[],'rule export':['force'],'rule loaded':[],
   'wip show':[],'wip set':['current','next','notes','expect'],sessions:[], 'session register':['provider','session-id','pid','replace'],'session heartbeat':['session-id'],'session end':['session-id'],usage:['until'],
   stop:['all','timeout','no-wait','force'],'stop-status':['quiet','stop-file'],stopped:[],'resume-work':['all'],
-  context:['brief','since','limit','line-length'],status:['line-length'],'job run':['kind','wait','no-wait','job-version','load','mem'],'job list':[],'job stats':[],stats:['since','role','day'],search:['type','owner','status','since','limit','phrase','prefix'],
+  context:['brief','since','limit','line-length'],status:['line-length'],'job run':['kind','wait','no-wait','job-version','load','mem'],'job list':[],'job settle':[],'job stats':[],stats:['since','role','day'],search:['type','owner','status','since','limit','phrase','prefix'],
   'supervise attended':['attended','role'],'supervise enroll':['role','file'],'supervise attach':['role'],'supervise assignment':[],'supervise reconcile':['session-id'],'supervise ready':['file','expect'],'supervise status':[],'supervise unblock':['reason'],'supervise run':['interval','log','locks','one-round'],'supervise ping':[],'supervise ack':['generation'],
   'checkout register':['dir'],'checkout list':[],'checkout show':[],'checkout bind':['dir','task','provider','session-id','mode'],'checkout resolve':['task'],'checkout release':[],'brief save':['file','expect'],'brief show':[],
   'checkpoint show':[], 'checkpoint save':['current','next','notes','expect','evidence'], 'progress show':[], 'progress save':['cursor','expect','scored-receipt','idle-receipt','stop-file'],
@@ -707,6 +707,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         case 'status': empty();result=a.status(s);break;
         case 'job run': {check(!(bool('wait')&&bool('no-wait')),'Choose --wait or --no-wait');process.exitCode=await jobs.runJob(s,{kind:need('kind'),wait:!bool('no-wait'),command:p.splice(0),estimate:{version:str('job-version'),load:str('load') as jobs.Estimate['load'],mem:num('mem')}});return;}
         case 'job list': empty();result=jobs.listJobs(s);break;
+        case 'job settle': empty();s.requireActor();result=s.tx(()=>jobs.settleOrphans(s));break;
         case 'job stats': empty();result=jobs.jobStats(s);break;
         case 'stats': empty();result=str('day')!==undefined?(check(str('since')===undefined,'Use --day or --since, not both',2),timeTable(s,{day:str('day')!,role:str('role')})):st.stats(s,{since:str('since'),role:str('role')});break;
         case 'search': result=a.search(s,rest('query'),{type:str('type'),role:str('owner'),status:str('status'),since:str('since'),limit:num('limit'),phrase:bool('phrase'),prefix:bool('prefix')});break;

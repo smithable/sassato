@@ -1,13 +1,14 @@
 import { fixtureConfig } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { admit, enqueue, needOf, releaseStale, jobStats, maintenancePolicy, parentOfStat, REFUSED } from '../dist/jobs.js';
+import { admit, enqueue, needOf, releaseStale, jobStats, maintenancePolicy, parentOfStat, REFUSED, settleOrphans, namespaces } from '../dist/jobs.js';
+import { processIdentity } from '../dist/coordination.js';
 
 test('maintenance uses current policies across workspaces, ignores obsolete corrupt rows and rejects malformed current locks',t=>{
   const f=fixture(t),s=f.store('human');
@@ -235,4 +236,39 @@ test('a signal to job run reaches every process of the job', { timeout: 30_000 }
     for (let i = 0; i < 30 && alive(); i++) await new Promise(done => setTimeout(done, 100));
     assert.equal(alive(), false, `no process of the job is left (${scope ? 'process group' : 'scope'})`);
   }
+});
+
+test('recorded orphans are settled only once every one is proven gone', { skip: !existsSync('/sys/fs/cgroup/cgroup.controllers') }, async t => {
+  const f = fixture(t), s = f.store('a');
+  const boot = processIdentity(process.pid).split(':')[0], earlier = '00000000-0000-0000-0000-000000000000:1';
+  const child = spawn('sleep', ['30'], { stdio: 'ignore' });
+  t.after(() => child.kill('SIGKILL'));
+  await new Promise(done => child.once('spawn', done));
+  const ns = namespaces(), live = { pid: child.pid, command: 'sleep', start: processIdentity(child.pid), ns }, bare = { pid: child.pid, command: 'sleep' };
+  const free = { pid: 2 ** 30, command: 'sleep', start: `${boot}:1`, ns }, gone = '/sys/fs/cgroup/sassato-test-no-such.scope';
+  const add = (orphans, cgroup = gone, jobStart = `${boot}:1`) => {
+    const id = enqueue(s, 'other', ['true'], f.m(16_000));
+    set(s, id, { status: 'done', orphans: JSON.stringify(orphans), process_start: jobStart, cgroup });
+    return `J${id}`;
+  };
+  const scope = mkdtempSync(join(tmpdir(), 'sassato-scope-'));
+  t.after(() => rmSync(scope, { recursive: true, force: true }));
+  const events = n => writeFileSync(join(scope, 'cgroup.events'), `populated ${n}\nfrozen 0\n`);
+  events(1);
+  const running = add([live]), old = add([bare]), held = add([free], scope), unscoped = add([free], null);
+  const junk = add('not a list'), hole = add([null]), garbled = add([{ ...bare, start: `${'-'.repeat(36)}:1`, ns }]), unseen = add([free], join(scope, 'missing'));
+  const elsewhere = add([{ ...free, ns: 'pid:[1] cgroup:[1]' }]);
+  const reused = add([{ ...live, start: `${boot}:1` }]), rebooted = add([bare], gone, earlier), rebootedUnscoped = add([{ ...bare, start: earlier }], null);
+
+  const first = settleOrphans(s);
+  assert.deepEqual(first.settled, [reused, rebooted, rebootedUnscoped]);
+  assert.deepEqual(first.kept.map(k => k.id), [running, old, held, unscoped, junk, hole, garbled, unseen, elsewhere]);
+  child.kill('SIGKILL');
+  await new Promise(done => child.once('exit', done));
+  events(0);
+  const r = f.cli('a', ['job', 'settle', '--json']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).settled, [running, held]);
+  assert.equal(s.get('SELECT orphans FROM jobs WHERE id=?', Number(running.slice(1))).orphans, '[]');
+  assert.match(s.get("SELECT detail FROM events WHERE entity='job' AND entity_id=? AND action='orphans-settled'", running).detail, /sleep/);
 });
