@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import type { Row, Store } from './storage.js';
 
 export interface PullRef { repo: string; number: number }
-export interface PullState extends PullRef { state: 'OPEN' | 'CLOSED' | 'MERGED'; date: string | null }
+export interface PullState extends PullRef { state: 'OPEN' | 'CLOSED' | 'MERGED'; date: string | null; via?: 'mail' | 'task' }
 
 const MAX_LOOKUPS = 8, ONE_LOOKUP_MS = 5000;
 const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;

@@ -2,6 +2,7 @@
 
 ## 0.1.3 — unreleased
 
+- **Changed:** a hold on a mail about a task (a pull request no longer open) says where each pull request was named, by the mail or by the task's own text (T2246).
 - **Added:** `send` holds once a mail whose commits are none of them the open pull request's head on GitHub (T2239); repeat with `--seen-head`.
 - **Added:** `supervise run` (T2228 step 1): a local, observation-only supervisor service for roles enrolled with
   `workspace set --supervised`. It nudges a role with ready work and no answer, asks it to checkpoint, tells an
