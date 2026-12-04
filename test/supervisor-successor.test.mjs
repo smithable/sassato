@@ -298,22 +298,22 @@ test('only a plain worker id names a unit',()=>{
 
 test('a successor takes only the listed part of the service environment',()=>{
   const secret={new_intent:true,launch_token:'l',worker_token:'w',worker_id:'id',generation:2,transition_id:'t'};
-  const env=workerEnvironment('/db',secret,{HOME:'/h',PATH:'/bin',LC_ALL:'C',XDG_RUNTIME_DIR:'/run/x',ANTHROPIC_API_KEY:'planted',NODE_OPTIONS:'--require=x',SASSATO_ROLE:'controller',SASSATO_DB:'/other',DBUS_SESSION_BUS_ADDRESS:'unix:x',HOMEMADE:'y'});
+  const env=workerEnvironment('/db',secret,{HOME:'/h',PATH:'/bin',LC_ALL:'C',LC_API_TOKEN:'planted',XDG_RUNTIME_DIR:'/run/x',ANTHROPIC_API_KEY:'planted',NODE_OPTIONS:'--require=x',SASSATO_ROLE:'controller',SASSATO_DB:'/other',DBUS_SESSION_BUS_ADDRESS:'unix:x',HOMEMADE:'y'});
   assert.deepEqual(Object.keys(env).filter(name=>!name.startsWith('SASSATO_SUCCESSOR_')&&!name.startsWith('SASSATO_WORKER_')).sort(),['HOME','LC_ALL','PATH','SASSATO_SCOPE_MARKER','XDG_RUNTIME_DIR']);
   assert.equal(env.SASSATO_ROLE,undefined);assert.equal(env.SASSATO_WORKER_TOKEN,'w');
 });
 
 test('a released successor that does not finish reconciling is blocked and told once, and not stopped',async t=>{
   const {f}=await drained(t),{log,units,io}=service(t,f);
+  writeFileSync(join(f.dir,'pause-reconcile'),'');
   await successorRound(f.s,Date.now(),io);
-  await until(()=>worker(f).state==='running','the successor reconciling');
-  // The fixture reconciles at once; the record is put back to what a successor that hangs would leave.
-  f.s.run("UPDATE managed_workers SET state='reconciling' WHERE role='builder'");
+  assert.equal(worker(f).state,'reconciling');const successor=worker(f).pid;
   log.length=0;await successorRound(f.s,Date.now()+9*60_000,io);
   assert.equal(log.some(e=>e.step==='blocked'),false,JSON.stringify(log));
   await successorRound(f.s,Date.now()+11*60_000,io);
   assert.equal(log.find(e=>e.step==='blocked')?.phase,'found hung',JSON.stringify(log));
-  assert.equal(mailTo(f,'first').length,1);assert.equal(units.show(units.started[0].unit).active,'active');
+  assert.equal(mailTo(f,'first').length,1);assert.equal(log.some(e=>e.step==='signal'),false);
+  assert.equal(units.show(units.started[0].unit).mainPid,successor);assert.equal(worker(f).state,'reconciling');
   f.s.actor='human';clearReplacementBlock(f.s,'builder','looked');f.s.actor='reviewer';log.length=0;await successorRound(f.s,Date.now()+12*60_000,io);
   assert.equal(log.some(e=>e.step==='blocked'&&e.phase),false,JSON.stringify(log));assert.equal(mailTo(f,'first').length,1);
 });

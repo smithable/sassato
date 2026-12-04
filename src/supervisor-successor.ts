@@ -30,7 +30,7 @@ export const scopeMarker = (workerId: string, generation: number): string => `${
  * (a provider signed in through files finds them). Nothing else: no key or token that happens to be set, no NODE_OPTIONS,
  * and none of the controller's own SASSATO_ variables.
  */
-const INHERITED = /^(HOME|USER|LOGNAME|SHELL|PATH|TZ|TERM|TMPDIR|LANG|LANGUAGE|LC_[A-Z_]+|XDG_(RUNTIME_DIR|CONFIG_HOME|DATA_HOME|STATE_HOME|CACHE_HOME))$/;
+const INHERITED = /^(HOME|USER|LOGNAME|SHELL|PATH|TZ|TERM|TMPDIR|LANG|LANGUAGE|LC_(ALL|CTYPE|MESSAGES|COLLATE|NUMERIC|TIME|MONETARY|PAPER|NAME|ADDRESS|TELEPHONE|MEASUREMENT|IDENTIFICATION)|XDG_(RUNTIME_DIR|CONFIG_HOME|DATA_HOME|STATE_HOME|CACHE_HOME))$/;
 export function workerEnvironment(db: string, secret: FixtureLaunchSecret, from: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   check(secret.new_intent && secret.launch_token && secret.worker_token, 'A replayed intent carries no credentials and starts nothing', 4);
   return {

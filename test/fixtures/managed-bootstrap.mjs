@@ -1,7 +1,7 @@
 // Copied to a temporary provider-named script by the integration test. No model calls.
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { existsSync,writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 // A successor the supervisor started has no channel to a test: it says nothing and waits for its signal.
 const tell=message=>{if(process.send)process.send(message);};
@@ -47,7 +47,8 @@ try {
   const gate=await registerFixtureBootstrap(store,process.env.SASSATO_SUCCESSOR_TRANSITION,process.env.SASSATO_SUCCESSOR_LAUNCH_TOKEN);
   if(!gate.released){tell({cancelled:gate.reason});store.close();process.exit(0);}
   tell({released:true});
-  if(process.env.FIXTURE_PAUSE_RECONCILE==='1')await reconciliationGate;
+  // A successor the supervisor started takes nothing from a test's environment: a file beside the program holds it.
+  if(process.env.FIXTURE_PAUSE_RECONCILE==='1'||existsSync(new URL('pause-reconcile',import.meta.url)))await reconciliationGate;
   store.close();store=open('reconcile');
   const result=acknowledgeFixtureRecovery(store,process.env.SASSATO_SUCCESSOR_TRANSITION,randomUUID());
   store.close();store=open('normal');acting=true;tell({acting:result});
