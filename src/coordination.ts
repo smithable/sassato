@@ -1,3 +1,4 @@
+import { unhandledMail, UNHANDLED_HOURS } from './forgotten.js';
 import { supersededBy } from './supersede.js';
 import { guardWords, guardedFacts, guardReason } from './fact-guards.js';
 import { HELD_WORDS, factSource, markWork, openTopicsOf } from './words.js';
@@ -412,6 +413,13 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
     // Mail that asks for a reply stays here, read or not, until it is acknowledged (T715).
     section('replies',"SELECT m.id,m.sender,m.urgent,substr(m.body,1,180) AS body,m.task_id,r.state FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND m.reply=1 ORDER BY m.urgent DESC,m.id",[s.ws,actor],r=>({id:`M${r.id}`,from:r.sender,urgent:!!r.urgent,state:r.state,text:clip(r.body,160),task:r.task_id ? `T${r.task_id}` : null,ack:`sassato ack M${r.id}`}));
     section('inbox',"SELECT m.id,m.sender,m.urgent,substr(m.body,1,180) AS body,m.task_id,r.state FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND m.reply=0 ORDER BY CASE r.state WHEN 'unread' THEN 0 ELSE 1 END,m.urgent DESC,m.id",[s.ws,actor],r=>({id:`M${r.id}`,from:r.sender,urgent:!!r.urgent,state:r.state,text:clip(r.body,160),task:r.task_id ? `T${r.task_id}` : null}));
+    // Read and then left: ordinary mail wakes nobody and inbox marks it read, so the start says it again (T2283).
+    const left = unhandledMail(s,actor);
+    if (left.length) {
+      counts.unhandled = left.length;
+      sections.unhandled = [{id:`${left.length} mail read ${UNHANDLED_HOURS}+ h ago, not handled`,newest:left.slice(-10).reverse().map(m=>`M${m.id}`).join(' ')+(left.length>10?` and ${left.length-10} older`:''),
+        then:'act, then ack or answer naming it; all: sassato forgotten --section unhandled'}];
+    }
     section('blockers',"SELECT b.id,b.task_id,b.waiting_on,substr(b.body,1,180) AS body FROM blockers b JOIN tasks t ON t.workspace_id=b.workspace_id AND t.id=b.task_id WHERE b.workspace_id=? AND b.status='open' AND t.status NOT IN ('done','dropped') AND (t.owner=? OR b.waiting_on=?) ORDER BY b.id",[s.ws,actor,actor],r=>({id:`B${r.id}`,task:`T${r.task_id}`,waits_on:r.waiting_on,text:clip(r.body,160)}));
     section('dependencies',"SELECT t.id,d.depends_on,p.title,p.owner,p.status FROM dependencies d JOIN tasks t ON t.workspace_id=d.workspace_id AND t.id=d.task_id JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=? AND (t.owner=? OR p.owner=?) AND t.status NOT IN ('done','dropped') AND p.status!='done' ORDER BY t.id,p.id",[s.ws,actor,actor],r=>({task:`T${r.id}`,waits_on:`T${r.depends_on}`,owner:r.owner,status:r.status,title:clip(r.title,100)}));
     section('questions',"SELECT q.id,q.task_id,b.waiting_on AS for_role,substr(q.question,1,160) AS question,q.created_at,max(q.created_at,t.updated_at) AS touched FROM questions q JOIN tasks t ON t.workspace_id=q.workspace_id AND t.id=q.task_id JOIN blockers b ON b.workspace_id=q.workspace_id AND b.id=q.blocker_id WHERE q.workspace_id=? AND q.status='pending' AND t.status NOT IN ('done','dropped') AND (q.asked_by=? OR t.owner=? OR ?='human') ORDER BY t.priority DESC,q.id",[s.ws,actor,actor,s.role(actor).kind],r=>{const {age_days,untouched}=aged({},r.created_at,r.touched);return {id:`H${r.id}`,task:`T${r.task_id}`,for_role:r.for_role,age_days,untouched,question:clip(r.question,140)};});
