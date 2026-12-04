@@ -1,0 +1,73 @@
+import test, { mock } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { Store } from '../dist/storage.js';
+import { initWorkspace } from '../dist/admin.js';
+import { setFact, send, inbox } from '../dist/coordination.js';
+import * as tasks from '../dist/tasks.js';
+import { addTopic, linkTopic } from '../dist/topics.js';
+import { forgotten, renderForgotten } from '../dist/forgotten.js';
+
+const cli = resolve('bin/sassato.js');
+const DAY = 86_400_000;
+const ids = (rows) => rows.map((r) => r.id);
+
+test('forgotten lists each section\'s case, leaves the near miss out, and writes nothing', (t) => {
+  // History is append-only, so the old records are made 10 days back on a mocked clock.
+  mock.timers.enable({ apis: ['Date'], now: Date.now() - 10 * DAY }); t.after(() => mock.timers.reset());
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-forgotten-'));
+  const db = join(dir, 'state.db'), s = new Store(db, undefined, { create: true });
+  initWorkspace(s, 'team', undefined, ['alice']); s.actor = 'builder';
+  t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
+  const as = (role, run) => { s.actor = role; try { return run(); } finally { s.actor = 'builder'; } };
+  setFact(s, 'decisions.hero', { body: 'A video hero', source: 'chat' });
+  const left = tasks.addTask(s, { title: 'Left alone' });
+  const held = tasks.addTask(s, { title: 'Held work' }); tasks.takeTask(s, held.id);
+  const cites = tasks.addTask(s, { title: 'Parked with a decision', body: 'See decisions.hero.' });
+  const names = tasks.addTask(s, { title: 'Parked, only names a person', body: 'alice, decisions.unknown' });
+  const urgent = send(s, ['reviewer'], 'look at this', { urgent: true });
+  const plain = send(s, ['reviewer'], 'for later');
+  const read = send(s, ['alice'], 'read in time', { urgent: true }); as('alice', () => inbox(s));
+  const topic = addTopic(s, { title: 'Pictures' }), moving = addTopic(s, { title: 'Media' }), empty = addTopic(s, { title: 'No work yet' });
+  const inTopic = tasks.addTask(s, { title: 'Cut-outs' }), busy = tasks.addTask(s, { title: 'Uploads' });
+  linkTopic(s, topic.id, inTopic.id); linkTopic(s, moving.id, busy.id);
+  const ask = (title) => tasks.askHumanNew(s, title, { question: title, forRole: 'alice' });
+  const pending = ask('Which host?');
+  const unheard = ask('Which colour of the roof?'), heard = ask('What should the shop be called?');
+  as('alice', () => { tasks.answerQuestion(s, unheard.id, 'green'); tasks.answerQuestion(s, heard.id, 'smith'); });
+  tasks.noteTask(s, heard.task_id, 'named so');
+  const feedback = tasks.addTask(s, { title: 'Feedback (tokens): read twice' });
+  const answered = tasks.addTask(s, { title: 'Feedback (workflow): late' });
+  tasks.noteTask(s, feedback.id, 'filed'); as('reviewer', () => tasks.noteTask(s, answered.id, 'seen'));
+  mock.timers.tick(10 * DAY);
+  tasks.noteTask(s, busy.id, 'moved today');
+  const fresh = tasks.addTask(s, { title: 'Made today' });
+  const late = send(s, ['reviewer'], 'sent today', { urgent: true });
+
+  const events = () => s.get('SELECT count(*) AS n FROM events').n, before = events();
+  const data = forgotten(s);
+  assert.equal(events(), before, 'nothing was written');
+  const unowned = ids(data.sections.unowned);
+  for (const x of [left, cites, names, inTopic]) assert.ok(unowned.includes(x.id), x.title);
+  for (const x of [held, busy, fresh, topic]) assert.ok(!unowned.includes(x.id), x.title);
+  assert.deepEqual(ids(data.sections['parked-words']), [cites.id]);
+  assert.match(data.sections['parked-words'][0].rule, /decisions\.hero/);
+  const mail = data.sections.unread;
+  assert.deepEqual(ids(mail).filter((x) => /^M/.test(x)), [urgent.id]);
+  assert.equal(mail.find((r) => r.id === 'reviewer').text, `2 unread, oldest ${urgent.id}`);
+  assert.ok(![plain.id, read.id, late.id].some((x) => ids(mail).includes(x)));
+  assert.ok(!JSON.stringify(mail).includes('look at this'), 'no mail text');
+  assert.deepEqual(ids(data.sections['quiet-topics']), [topic.id], `${moving.id} moved and ${empty.id} has no work`);
+  assert.deepEqual(ids(data.sections.questions).sort(), [pending.id, unheard.id].sort());
+  assert.deepEqual(ids(data.sections.feedback), [feedback.id]);
+
+  const out = renderForgotten(data, { limit: 1 });
+  assert.match(out, /unowned \(\d+\):/); assert.match(out, /\d+ more: sassato forgotten --section unowned --limit \d+/);
+  mock.timers.reset();
+  const run = spawnSync(process.execPath, [cli, '--db', db, '--workspace', 'team', '--as', 'reviewer', 'forgotten', '--section', 'feedback'], { encoding: 'utf8', timeout: 5000, env: { ...process.env, SASSATO_ROLE: '', SASSATO_WORKSPACE: '', SASSATO_DB: '' } });
+  assert.equal(run.status, 0, run.stderr); assert.match(run.stdout, /feedback \(\d+\):/);
+  assert.throws(() => forgotten(s, { sections: 'nothing' }), /--section takes/);
+});
