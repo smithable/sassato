@@ -115,6 +115,54 @@ export function factRelated(s: Store, place: { topic?: string; words?: boolean }
   });
 }
 
+const TOPICS = 2, TASKS = 5, SAID = 3;
+const quiet = (value: unknown, max: number) => contextLine(value, max);
+function noteText(detail: unknown): string { try { return quiet((JSON.parse(String(detail)) as Row | null)?.note, 160); } catch { return ''; } }
+
+/** What the other work on a task's topics says, for whoever takes or reads it (step B): the open tasks with
+ * their last note, then the facts linked and the questions answered, newest first. Bounded: it names the rest. */
+export function topicWork(s: Store, task: string): string[] {
+  const row = s.task(task);
+  if (row.kind !== 'work') return [];
+  const own = `T${row.id}`, lines: string[] = [];
+  const topics = s.all(`SELECT t.id,t.title,max(e.id) AS last FROM topic_links l JOIN tasks t ON t.workspace_id=l.workspace_id AND t.id=l.topic_id
+    LEFT JOIN events e ON e.workspace_id=t.workspace_id AND e.entity='task' AND e.entity_id='T'||t.id
+    WHERE l.workspace_id=? AND l.target=? AND l.status='linked' AND t.status='open' GROUP BY t.id ORDER BY last DESC`, s.ws, own);
+  for (const topic of topics.slice(0, TOPICS)) {
+    const name = `T${topic.id}`, targets = s.all("SELECT target FROM topic_links WHERE workspace_id=? AND topic_id=? AND status='linked'", s.ws, topic.id).map(l => String(l.target));
+    const members = targets.filter(v => /^T\d+$/.test(v)).map(v => s.get('SELECT * FROM tasks WHERE workspace_id=? AND id=?', s.ws, id(v, 'T'))).filter((m): m is Row => !!m && m.kind === 'work');
+    const others = members.filter(m => m.id !== row.id && m.status !== 'done' && m.status !== 'dropped').map(m => {
+      const found = s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1", s.ws, `T${m.id}`);
+      const note = found ? noteText(found.detail) : '', last = s.get("SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=?", s.ws, `T${m.id}`);
+      return { at: Number(last?.id ?? 0), line: `  T${m.id} ${m.status}${m.owner ? ` ${quiet(m.owner, 40)}` : ''} · ${quiet(m.title, 80)}${note ? ` · last note: ${note}` : ''}` };
+    }).sort((a, b) => b.at - a.at);
+    const said: { at: string; line: string }[] = [];
+    for (const target of targets.filter(v => v.startsWith('fact:'))) {
+      const fact = s.get('SELECT key,body,updated_at FROM facts WHERE workspace_id=? AND key=?', s.ws, target.slice(5));
+      if (fact) said.push({ at: String(fact.updated_at), line: `  ${quiet(target, 120)} ${String(fact.updated_at).slice(0, 10)} · ${quiet(fact.body, 160)}` });
+    }
+    const asked = [topic.id, ...members.filter(m => m.id !== row.id).map(m => m.id)], linked = targets.filter(v => /^H\d+$/.test(v)).map(v => id(v, 'H'));
+    for (const q of s.all(`SELECT id,task_id,answer,answered_at FROM questions WHERE workspace_id=? AND status='answered' AND task_id<>?
+      AND (task_id IN (${asked.map(() => '?').join(',')})${linked.length ? ` OR id IN (${linked.map(() => '?').join(',')})` : ''})`, s.ws, row.id, ...asked, ...linked))
+      said.push({ at: String(q.answered_at), line: `  H${q.id} on T${q.task_id} ${String(q.answered_at).slice(0, 10)} · ${quiet(q.answer, 160)}` });
+    said.sort((a, b) => b.at.localeCompare(a.at) || a.line.localeCompare(b.line));
+    if (!others.length && !said.length) continue;
+    lines.push(`${name} (topic) ${quiet(topic.title, 100)}`, ...others.slice(0, TASKS).map(o => o.line), ...said.slice(0, SAID).map(x => x.line));
+    const more = Math.max(others.length - TASKS, 0) + Math.max(said.length - SAID, 0);
+    if (more) lines.push(`  ${more} more: sassato show ${name}`);
+  }
+  const rest = topics.slice(TOPICS);
+  if (rest.length) lines.push(`Also in: ${rest.slice(0, TASKS).map(t => `T${t.id}`).join(', ')}${rest.length > TASKS ? ` and ${rest.length - TASKS} more` : ''}`);
+  return lines;
+}
+/** The result with what its topics say; reading it never fails what was done. */
+export function withTopicWork(s: Store, result: Row, task: string): Row {
+  try {
+    const lines = s.snapshot(() => topicWork(s, task));
+    return lines.length ? { ...result, topic_work: lines } : result;
+  } catch { return result; }
+}
+
 /** Open work in no topic that something is near: for linking the backlog in one sitting. Read-only. */
 export function suggest(s: Store, options: { tasks?: string[]; limit?: number } = {}): Row {
   const shown = integer(options.limit ?? 20, 'limit', 1, 1000);

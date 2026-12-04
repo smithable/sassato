@@ -113,6 +113,14 @@ proposes links; nothing is linked by itself, and no model is asked.
 - `topic suggest` lists the open work in no topic with its candidates, so a backlog can be linked in
   one sitting.
 
+## A task shows its topic (T2269, step B)
+
+`take` and `show` of a task in an open topic add `topic_work`: for each of two topics (the most recently
+changed first), up to five other open tasks with their holder, status and last note, then up to three
+of the facts linked to the topic and the answers on the topic and its tasks, newest first. Notes and
+texts are cut to 160 characters, and what is left out is counted with the command that shows the topic.
+A task's own answers are not repeated, and nothing is added to `context`.
+
 ## Tests
 
 - The migration from schema 16 gives every task `kind='work'` and keeps every row.

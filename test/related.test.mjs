@@ -7,9 +7,9 @@ import { spawnSync } from 'node:child_process';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { setFact } from '../dist/coordination.js';
-import { addTask, askHuman, askHumanNew, showTask } from '../dist/tasks.js';
+import { addTask, answerQuestion, askHuman, askHumanNew, dropTask, noteTask, showTask } from '../dist/tasks.js';
 import { addTopic, showTopic } from '../dist/topics.js';
-import { addRelated, askRelated, factRelated, suggest } from '../dist/related.js';
+import { addRelated, askRelated, factRelated, suggest, topicWork } from '../dist/related.js';
 
 const cli = resolve('bin/sassato.js');
 function fixture(t) {
@@ -90,4 +90,39 @@ test('a question links its task to the topic named; suggest lists loose work and
   assert.equal(good.status, 0, 'the mark was rolled back too: ' + good.stderr);
   const added = run('add', 'Report on the hosting region of the beta database');
   assert.equal(added.status, 0, added.stderr); assert.match(added.stdout, /sassato topic link/);
+});
+
+test('take and show print what the rest of the topic says, bounded', (t) => {
+  const { s, db } = fixture(t);
+  const mine = addTask(s, { title: 'Media chooser' });
+  const others = Array.from({ length: 7 }, (_, i) => addTask(s, { title: `Media part ${i}` }));
+  const gone = addTask(s, { title: 'Dropped part' });
+  noteTask(s, others[0].id, 'The list shows every picture. ' + 'x'.repeat(300));
+  for (let i = 0; i < 4; i += 1) setFact(s, `decisions.media-${i}`, { body: `Said ${i}`, source: 'chat' });
+  const topic = addTopic(s, { title: 'Media library', links: [mine.id, ...others.map((o) => o.id), gone.id, 'fact:decisions.media-0', 'fact:decisions.media-1', 'fact:decisions.media-2', 'fact:decisions.media-3'] });
+  dropTask(s, gone.id, 'not needed');
+  assert.equal(addTask(s, { title: 'Loose' }) && topicWork(s, others[0].id).length > 0, true);
+  const lines = topicWork(s, mine.id), text = lines.join('\n');
+  assert.match(lines[0], new RegExp(`^${topic.id} \\(topic\\) Media library`));
+  assert.equal(lines.filter((l) => /^  T\d/.test(l)).length, 5);
+  assert.equal(lines.filter((l) => l.startsWith('  fact:')).length, 3);
+  assert.match(lines.at(-1), new RegExp(`3 more: sassato show ${topic.id}`));
+  assert.ok(lines.find((l) => l.startsWith(`  ${others[0].id} open`)).includes('last note: The list shows every picture.'), text);
+  assert.ok(lines.every((l) => l.length < 320)); assert.doesNotMatch(text, new RegExp(`${mine.id} |Dropped part`));
+  const run = (...args) => spawnSync(process.execPath, [cli, '--db', db, '--workspace', 'team', '--as', 'builder', '--json', ...args], { encoding: 'utf8', timeout: 5000, env: { ...process.env, SASSATO_ROLE: '', SASSATO_WORKSPACE: '', SASSATO_DB: '' } });
+  for (const command of ['show', 'take']) {
+    const ran = run(command, mine.id);
+    assert.equal(ran.status, 0, ran.stderr); assert.equal(JSON.parse(ran.stdout).topic_work[0], lines[0]);
+  }
+  assert.equal(JSON.parse(run('show', topic.id).stdout).topic_work, undefined);
+});
+
+test('an answer on another task of the topic is shown, the task\'s own is not', (t) => {
+  const { s } = fixture(t);
+  const mine = addTask(s, { title: 'Chooser' }), other = addTask(s, { title: 'List' });
+  addTopic(s, { title: 'Media', links: [mine.id, other.id] });
+  const q = askHuman(s, other.id, { question: 'Grid or rows?', forRole: 'alice' });
+  s.actor = 'alice'; answerQuestion(s, q.id, 'Rows'); s.actor = 'builder';
+  assert.match(topicWork(s, mine.id).join('\n'), new RegExp(`${q.id} on ${other.id} .* · Rows`));
+  assert.doesNotMatch(topicWork(s, other.id).join('\n'), /Rows/);
 });
