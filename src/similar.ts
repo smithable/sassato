@@ -11,7 +11,7 @@ const DAYS = 30, SHOWN = 3, SHARED = 4;
 const ASKED = 0.25, MOOT = 0.12;
 const COMMON = new Set('the and for are was were been being have has had not yes that this these those with from into over about after before then than when where how what which who why should shall may can will would does did done its our your his her their them they you but only just also any all each other out now one two more here there both same new old once never ever still yet'.split(' '));
 
-function words(text: string): Set<string> {
+export function words(text: string): Set<string> {
   const found = new Set<string>();
   for (let word of text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []) {
     if (word.length < 3 || /^\d+$/.test(word) || COMMON.has(word)) continue;
@@ -22,17 +22,26 @@ function words(text: string): Set<string> {
   return found;
 }
 
-/** The candidates that share enough with the text, closest first. */
-function closest<T>(text: string, candidates: T[], textOf: (candidate: T) => string, floor: number): T[] {
+export interface Match<T> { candidate: T; shared: string[]; score: number }
+/** Scores texts against one set of candidates; the candidates' words are read once. */
+export function matcher<T>(candidates: T[], textOf: (candidate: T) => string): (text: string, floor: number) => Match<T>[] {
   const sets = candidates.map(c => words(textOf(c))), count = new Map<string, number>();
   for (const set of sets) for (const word of set) count.set(word, (count.get(word) ?? 0) + 1);
   const weight = (word: string) => Math.log(1 + (candidates.length + 1) / (1 + (count.get(word) ?? 0)));
   const total = (set: Iterable<string>) => [...set].reduce((sum, word) => sum + weight(word), 0);
-  const own = words(text), ownTotal = total(own);
-  return candidates.map((candidate, i) => {
-    const shared = [...own].filter(word => sets[i].has(word));
-    return { candidate, shared: shared.length, score: total(shared) / Math.sqrt(ownTotal * total(sets[i]) || 1) };
-  }).filter(m => m.shared >= SHARED && m.score >= floor).sort((a, b) => b.score - a.score).slice(0, SHOWN).map(m => m.candidate);
+  const totals = sets.map(total);
+  return (text, floor) => {
+    const own = words(text), ownTotal = total(own);
+    return candidates.map((candidate, i) => {
+      // The rarest shared words first: they say most about why the two are close.
+      const shared = [...own].filter(word => sets[i].has(word)).sort((a, b) => weight(b) - weight(a));
+      return { candidate, shared, score: total(shared) / Math.sqrt(ownTotal * totals[i] || 1) };
+    }).filter(m => m.shared.length >= SHARED && m.score >= floor).sort((a, b) => b.score - a.score);
+  };
+}
+/** The candidates that share enough with the text, closest first. */
+function closest<T>(text: string, candidates: T[], textOf: (candidate: T) => string, floor: number): T[] {
+  return matcher(candidates, textOf)(text, floor).slice(0, SHOWN).map(m => m.candidate);
 }
 
 /**

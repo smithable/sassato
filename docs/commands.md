@@ -317,6 +317,9 @@ acknowledged. The design is in [topics.md](topics.md).
 | - | - |
 | `topic add TITLE [--body TEXT] [--keeper ROLE] [--link T1,H1,fact:KEY,owner/repo#N,PATH]` | Any role opens a topic; its keeper (`for_role`) is the creator unless named. Wakes nobody |
 | `topic from T1` | An open, held or blocked task that is not human-only, unowned or held by the caller and without dependencies, becomes a topic. It keeps its id, notes and questions; the caller becomes its keeper |
+| `add … [--topic T1\|none]`, `ask-human … [--topic T1\|none]`, `fact set … [--topic T1\|none]` | Name up to three topics or open tasks that share words with what was written, each with the command that links them; `--topic T1` links it at once, `none` says no topic fits ([topics.md](topics.md#related-work-shows-itself-t2269)) |
+| `add … --from-words F1\|H1`, `fact set … --words` | Say that it carries a human's words: refused (exit 4, nothing written) without `--topic T1\|none`. `--from-words` also links the fact or question to the topic. A fact already in a topic is not asked again |
+| `topic suggest [T1 …] [--limit N]` | Read-only: open work in no topic that something is near, with up to three candidates each (20 tasks by default) |
 | `topics [--all]` | One line per open topic: id, title, keeper, days since its last event, its pending questions and its linked tasks with their status. `--all` adds closed ones |
 | `topic link T1 TARGET [--label TEXT]` / `topic unlink T1 L1` | Any role adds or removes a link. A removed link stays in the record as `removed`; a follow-up is never removed |
 | `topic close T1 --into T2,fact:KEY,…` | The keeper, the creator or a human closes it as `done` into existing work tasks or facts; each becomes a follow-up link |
