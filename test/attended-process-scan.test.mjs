@@ -177,3 +177,25 @@ print(json.dumps([observe(-1, -1), observe(1, pid), observe(pid, -1), observe(-1
   assert.match(halfRead, /Leader identity or original process group changed/);
   assert.match(running, /Leader identity or original process group changed/);
 });
+
+// T2228 2b: a child that left the group with setsid keeps its parent, so the parent walk lists it; a plain member is not listed twice.
+test('observe lists a setsid descendant outside the group by parent, and not a group member', () => {
+  const result = spawnSync('python3', ['-c', `
+import importlib.util, os, pathlib, json, subprocess, sys
+spec = importlib.util.spec_from_file_location("ap", ${JSON.stringify(helper)})
+ap = importlib.util.module_from_spec(spec); spec.loader.exec_module(ap)
+os.setsid()
+me = os.getpid()
+boot = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+start = pathlib.Path(f"/proc/{me}/stat").read_text().rsplit(") ", 1)[1].split()[19]
+inside = subprocess.Popen(["sleep", "30"])
+outside = subprocess.Popen(["sleep", "30"], start_new_session=True)
+seen = ap.observe(me, f"{boot}:{start}")
+inside.kill(); outside.kill(); inside.wait(); outside.wait()
+print(json.dumps({"members": [r["pid"] for r in seen["live_members"]], "outside": [r["pid"] for r in seen["outside_group"]], "inside": inside.pid, "outsidePid": outside.pid, "me": me}))
+`], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const seen = JSON.parse(result.stdout);
+  assert.deepEqual(seen.outside, [seen.outsidePid]);
+  assert.ok(seen.members.includes(seen.inside) && !seen.members.includes(seen.outsidePid));
+});

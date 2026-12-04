@@ -21,7 +21,7 @@ export interface Reads {
   checkpoint: 'saved this generation' | 'none this generation' | Unreadable; // a checkpoint event after this generation's launch, not a WIP write
   waiter: 'ended this generation, none open' | 'armed, open or unknown' | Unreadable;
   boundary: 'acknowledged with a saved checkpoint' | 'proven gone' | 'not at a boundary' | Unreadable;
-  descendants: number | Unreadable; // live members of the worker's process group beyond its leader
+  descendants: number | Unreadable; // live processes of the worker's group beyond its leader, plus its parent-tree descendants outside the group
   jobs: number; // sassato jobs waiting or running for the role
   locks: string[] | Unreadable; // protected lock files held now
   stop: boolean;
@@ -50,11 +50,19 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
     return c;
   }) : undefined;
   const identified = mine && Number.isSafeInteger(mine.pid) && mine.pid > 1 && typeof mine.process_start === 'string' && mine.process_start !== '';
-  const launchAt = mine ? readOr(() => Date.parse(s.get('SELECT created_at FROM managed_transitions WHERE worker_id=? AND generation=? ORDER BY rowid LIMIT 1', mine.id, mine.generation)?.created_at ?? '')) : NaN;
+  // The generation's anchor is the id of its launch-intent event, not a time: ids only grow, so an event with a higher id was
+  // written after the launch. Exact for this generation because a successor is launched only after the predecessor's exit is
+  // verified (a predecessor still alive could write as the same role; docs/supervisor.md says so).
+  const anchor = mine ? readOr(() => {
+    const t = s.get('SELECT id FROM managed_transitions WHERE worker_id=? AND generation=? ORDER BY rowid LIMIT 1', mine.id, mine.generation);
+    const e = t && s.get("SELECT min(id) AS id FROM events WHERE workspace_id=? AND entity='managed-transition' AND entity_id=?", s.ws, t.id);
+    if (!e || !Number.isInteger(e.id)) throw new Error('no launch event');
+    return e.id as number;
+  }) : 'unreadable';
   const after = (where: string) => readOr(() => {
-    if (typeof launchAt !== 'number' || !Number.isFinite(launchAt)) throw new Error('no launch time');
-    const e = s.get(`SELECT created_at FROM events WHERE workspace_id=? AND entity_id=? AND ${where} ORDER BY id DESC LIMIT 1`, s.ws, role);
-    return e !== undefined && Date.parse(e.created_at) >= launchAt;
+    if (typeof anchor !== 'number') throw new Error('no launch event');
+    const e = s.get(`SELECT id FROM events WHERE workspace_id=? AND entity_id=? AND ${where} ORDER BY id DESC LIMIT 1`, s.ws, role);
+    return e !== undefined && e.id > anchor;
   });
   const savedEvent = !mine ? 'unreadable' : after("entity='checkpoint' AND action='saved'");
   const checkpoint: Reads['checkpoint'] = savedEvent === 'unreadable' ? 'unreadable' : savedEvent ? 'saved this generation' : 'none this generation';
@@ -69,9 +77,12 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
     : gone ? 'proven gone'
       : mine.state === 'ready' && checkpoint === 'saved this generation' && waiter === 'ended this generation, none open' ? 'acknowledged with a saved checkpoint' : 'not at a boundary';
   const descendants = identified ? readOr(() => {
-    const members = processObservation(mine).live_members as Row[];
+    const observed = processObservation(mine);
+    const members = observed.live_members as Row[];
     if (!Array.isArray(members)) throw new Error('membership unknown');
-    const others = members.filter((m) => !(m.pid === mine.pid && m.start === mine.process_start)).length;
+    const outside = (observed as Row).outside_group as Row[];
+    if (!Array.isArray(outside)) throw new Error('descendants by parent unknown');
+    const others = members.filter((m) => !(m.pid === mine.pid && m.start === mine.process_start)).length + outside.length;
     if (!others && gone === false && members.length === 0) throw new Error('a live leader is missing from its own group');
     return others;
   }) : 'unreadable';
