@@ -39,7 +39,7 @@ export function closedSince(s: Store, options: { since: string; owner?: string; 
     const items = rows.slice(0, limit).map((r) => {
       const self = `T${r.id}`;
       // Only this closing counts: a note from before the last reopen is not its result.
-      const events = s.all("SELECT action,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('note','dropped','completed','reopened') ORDER BY id DESC LIMIT 50", s.ws, self);
+      const events = s.all("SELECT action,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('note','dropped','completed','reopened') AND json_extract(detail,'$.aside') IS NULL ORDER BY id DESC LIMIT 50", s.ws, self);
       const cut = events.findIndex((e) => e.action === 'reopened');
       // The last note (or the drop reason) and the done reference are judged together: 'note · ref'.
       const closing = (cut < 0 ? events : events.slice(0, cut)).map((e) => ({ action: e.action, d: JSON.parse(e.detail) }));
@@ -80,7 +80,7 @@ export function prune(s: Store, options: { days?: number; sections?: string } = 
       // Topics move slowly: a fixed 30 days, not --days; the keeper closes it into work or with a reason.
       'quiet-topics': () => s.all(`SELECT t.id,t.title,t.owner,t.for_role,coalesce(${lastEvent},t.updated_at) AS last FROM tasks t WHERE t.workspace_id=? AND t.kind='topic' AND t.status='open' AND coalesce(${lastEvent},t.updated_at)<?`, s.ws, new Date(at - TOPIC_DAYS * DAY).toISOString())
         .map((r) => task(r, `open topic, nothing recorded for ${TOPIC_DAYS}+ days: close it into work or with a reason`, r.last)),
-      'names-merged-pr': () => s.all(`SELECT t.id,t.title,t.owner,t.for_role,e.created_at,json_extract(e.detail,'$.note') AS note FROM tasks t JOIN events e ON e.workspace_id=t.workspace_id AND e.entity='task' AND e.entity_id='T'||t.id WHERE t.workspace_id=? AND t.kind='work' AND ${open} AND e.id=(SELECT max(x.id) FROM events x WHERE x.workspace_id=t.workspace_id AND x.entity='task' AND x.entity_id='T'||t.id) AND e.action IN ('note','submitted')`, s.ws)
+      'names-merged-pr': () => s.all(`SELECT t.id,t.title,t.owner,t.for_role,e.created_at,json_extract(e.detail,'$.note') AS note FROM tasks t JOIN events e ON e.workspace_id=t.workspace_id AND e.entity='task' AND e.entity_id='T'||t.id WHERE t.workspace_id=? AND t.kind='work' AND ${open} AND e.id=(SELECT max(x.id) FROM events x WHERE x.workspace_id=t.workspace_id AND x.entity='task' AND x.entity_id='T'||t.id AND json_extract(x.detail,'$.aside') IS NULL) AND e.action IN ('note','submitted')`, s.ws)
         .filter((r) => saysMerged(r.note ?? ''))
         .map((r) => ({ ...task(r, 'its last note says a pull request merged', r.created_at), note: clip(r.note) })),
       'old-questions': () => humanQueue(s).filter((r) => r.kind === 'question' && r.age_days >= quiet)

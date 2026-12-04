@@ -99,15 +99,16 @@ test('a refused take, note or done is stored and counted by stats; a usage error
   const s=fixture(t);
   s.actor='a';const task=addTask(s,{title:'Held by a',forRole:'a'});takeTask(s,task.id);
   s.actor='b';
-  for(const [verb,run] of [['take',()=>takeTask(s,task.id)],['note',()=>noteTask(s,task.id,'Mine now')],['done',()=>doneTask(s,task.id,{})]]){
+  // Any role may note a task (T2251), so the refused note is one on a task that does not exist.
+  for(const [verb,id,run] of [['take',task.id,()=>takeTask(s,task.id)],['note','T999',()=>noteTask(s,'T999','Mine now')],['done',task.id,()=>doneTask(s,task.id,{})]]){
     let error;try{run();}catch(e){error=e;}
-    assert.ok(error,`${verb} by b is refused`);recordRefusal(s,verb,task.id,error);
+    assert.ok(error,`${verb} by b is refused`);recordRefusal(s,verb,id,error);
   }
   s.actor='nobody';recordRefusal(s,'take',task.id,new AppError('Unknown role',3));
   s.actor='a';recordRefusal(s,'take',task.id,new Error('not a refusal'));recordRefusal(s,'take',task.id,new AppError('Usage error',2));
   const r=stats(s);
   assert.equal(r.refused_writes.count,3);assert.deepEqual(r.refused_writes.by_role,{b:3});assert.deepEqual(r.refused_writes.by_verb,{take:1,note:1,done:1});
-  assert.deepEqual(r.refused_writes.latest.map(x=>[x.verb,x.task,x.role]),[['done',task.id,'b'],['note',task.id,'b'],['take',task.id,'b']]);
+  assert.deepEqual(r.refused_writes.latest.map(x=>[x.verb,x.task,x.role]),[['done',task.id,'b'],['note','T999','b'],['take',task.id,'b']]);
   assert.ok(r.refused_writes.latest.every(x=>x.reason.length>0&&x.code>0));
   assert.equal(stats(s,{role:'a'}).refused_writes.count,0);
   assert.match(formatStats(r),/Refused take, note and done: 3 \(b 3; done 1, note 1, take 1\)/);

@@ -2,6 +2,9 @@
 
 ## 0.1.3 — unreleased
 
+- **Changed:** any role may add a note to any task, not only its holder, creator or target (T2251). A note from
+  outside those and the humans is marked `aside` and is not read as the task's result; every other change to a
+  task stays restricted.
 - **Changed:** a hold on a mail about a task (a pull request no longer open) says where each pull request was named, by the mail or by the task's own text (T2246).
 - **Added:** `send` holds once a mail whose commits are none of them the open pull request's head on GitHub (T2239); repeat with `--seen-head`.
 - **Added:** `supervise run` (T2228 step 1): a local, observation-only supervisor service for roles enrolled with

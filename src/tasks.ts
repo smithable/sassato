@@ -186,14 +186,15 @@ export function renewTask(s: Store, task: string, options: { hours?: number } = 
     return change(s, row, { lease_until: lease(options.hours) }, 'renewed');
   });
 }
-// A note is appended and attributed, never an edit: the task's creator and target may add one to
-// a task another role has claimed, so a changed requirement lives on the task (T684).
+// A note is appended and attributed, never an edit, so any role may add one (T2251). One from a role
+// that is not the holder, creator, target or a human is marked `aside`: it is shown like any note, but
+// never read as what the task led to, that it merged, or which pull request is its own.
 export function noteTask(s: Store, task: string, note: string): Row {
   return s.tx(() => {
     const row = s.task(task), actor = s.requireActor();
-    // Any role notes an open topic; a closed one, like work, takes notes from its holder, creator or target.
-    if (!(isTopic(row) && !terminal(row)) && row.creator !== actor && row.for_role !== actor) writable(s, row);
-    text(note, 'note'); return change(s, row, {}, 'note', { note });
+    // Any role could always note an open topic, so only a closed one marks it.
+    const aside = !(isTopic(row) && !terminal(row)) && ![row.owner, row.creator, row.for_role].includes(actor) && !human(s);
+    text(note, 'note'); return change(s, row, {}, 'note', aside ? { note, aside } : { note });
   });
 }
 

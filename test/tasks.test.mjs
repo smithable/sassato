@@ -1,3 +1,4 @@
+import { closedSince } from '../dist/prune.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -46,7 +47,6 @@ test('claim is exclusive, leased, owner-only, and stale claims are never stolen'
   expectCode(() => tasks.takeTask(s, task.id), 4);
   as(s, 'b', () => {
     expectCode(() => tasks.takeTask(s, task.id), 4);
-    expectCode(() => tasks.noteTask(s, task.id, 'Overwrite'), 3);
     expectCode(() => tasks.doneTask(s, task.id), 3);
   });
   s.run('UPDATE tasks SET lease_until=? WHERE id=?', '2000-01-01T00:00:00.000Z', Number(task.id.slice(1)));
@@ -249,7 +249,7 @@ test('handoff records summary, notifies successor and prevents former owner writ
   tasks.takeTask(s, task.id);
   const handed = tasks.handoffTask(s, task.id, 'c', 'Branch feature-x; tests pass; next review');
   assert.equal(handed.owner, 'c'); assert.equal(handed.status, 'open'); assert.equal(handed.lease_until, null);
-  expectCode(() => tasks.noteTask(s, task.id, 'Former owner write'), 3);
+  expectCode(() => tasks.doneTask(s, task.id), 3);
   as(s, 'c', () => {
     tasks.takeTask(s, task.id); tasks.noteTask(s, task.id, 'Recovered without transcript');
     tasks.releaseTask(s, task.id, 'Paused');
@@ -455,13 +455,21 @@ test('only a human puts a task in the now band or takes it out; context says who
   assert.equal(lowered.priority, 0);
 });
 
-test('a task\'s creator and target may note a task another role holds; others may not', t => {
+test('any role notes any task; a note from outside is attributed, marked, and never read as the result', t => {
   const { s } = fixture(t);
   const task = tasks.addTask(s, { title: 'Built by b', forRole: 'b' });
   as(s, 'b', () => tasks.takeTask(s, task.id));
   assert.equal(tasks.noteTask(s, task.id, 'Requirement changed').owner, 'b');
-  expectCode(() => as(s, 'c', () => tasks.noteTask(s, task.id, 'Drive-by')), 3);
-  expectCode(() => tasks.updateTask(s, task.id, { version: 3, title: 'Still owner-only' }), 3);
+  assert.equal(as(s, 'c', () => tasks.noteTask(s, task.id, 'Seen from outside')).owner, 'b');
+  const noted = tasks.showTask(s, task.id).history.find(e => e.action === 'note' && e.actor === 'c');
+  assert.ok(noted?.detail, 'the note carries its author');
+  expectCode(() => tasks.updateTask(s, task.id, { version: 4, title: 'Still owner-only' }), 3);
+  const led = () => closedSince(s, { since: '2000-01-01' }).items.find(item => item.id === task.id);
+  as(s, 'b', () => tasks.doneTask(s, task.id));
+  assert.equal(led().result, 'Requirement changed', 'the note from outside before done is passed over');
+  assert.equal(as(s, 'c', () => tasks.noteTask(s, task.id, 'merged as #7')).status, 'done');
+  for (let i = 0; i < 50; i++) as(s, 'c', () => tasks.noteTask(s, task.id, `later ${i}`));
+  assert.deepEqual([led().result, led().names_result], ['Requirement changed', false]);
 });
 
 test('a fact marks the human task it answers; the human queue says so and closing stays human', t => {

@@ -50,13 +50,13 @@ test('a topic is never offered, taken, assigned or woken for as work',async t=>{
   assert.throws(()=>addDependency(s,topic.id,work.id),code(4));
 });
 
-test('any role notes a topic; a role that does not hold work still may not note it',t=>{
+test('any role notes a topic and open work another role holds',t=>{
   const {s}=fixture(t);
   const topic=addTopic(s,{title:'Retention for logs'});
   s.actor='c';noteTask(s,topic.id,'Ninety days is what the law asks for here.');
   s.actor='human';noteTask(s,topic.id,'Agreed.');
   s.actor='a';const work=addTask(s,{title:'Held work',for:'b'});s.actor='b';takeTask(s,work.id);
-  s.actor='c';assert.throws(()=>noteTask(s,work.id,'Not mine'),e=>e.code===3);
+  s.actor='c';noteTask(s,work.id,'From beside');
   const notes=showTask(s,topic.id).history.filter(e=>e.action==='note').map(e=>e.actor);
   assert.deepEqual(notes.sort(),['c','human']);
 });
@@ -103,7 +103,8 @@ test('close --into needs existing work or facts; --reason needs an answered ques
   assert.deepEqual(closed.pending_questions,[],'closing cancels its questions');
   assert.equal(s.get("SELECT status FROM questions WHERE id=?",Number(String(pending.question_id??pending.id).slice(1))).status,'cancelled');
   assert.throws(()=>linkTopic(s,topic.id,work.id),e=>e.code===4,'a closed topic takes no links');
-  s.actor='c';assert.throws(()=>noteTask(s,topic.id,'Late word'),e=>e.code===3,'a closed topic takes notes as work does');
+  s.actor='c';assert.equal(noteTask(s,topic.id,'Late word').status,'done');
+  assert.equal(JSON.parse(s.get("SELECT detail FROM events WHERE entity_id=? AND action='note' ORDER BY id DESC",topic.id).detail).aside,true,'a late word from outside is marked');
   s.actor='a';assert.throws(()=>topicFrom(s,work.id),code(4),'a follow-up stays work');s.actor='b';
 
   s.actor='a';const dropped=addTopic(s,{title:'Dropped idea'});
