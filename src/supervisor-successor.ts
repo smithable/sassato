@@ -85,7 +85,7 @@ function scanTree(s: Store, units: UnitHost, old: { id: string; generation: numb
   // there would mean nothing.
   if (scope.leader) {
     const actual = units.cgroupOf(old.pid);
-    const ours = !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND action='replaced' AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? LIMIT 1", s.ws, old.id, old.generation);
+    const ours = !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND action='replaced' AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? AND json_extract(detail,'$.unit')=? LIMIT 1", s.ws, old.id, old.generation, unit);
     const inside = (actual === group || actual.startsWith(`${group}/`)) && members.includes(old.pid);
     check(actual.startsWith('/') && (inside || (!ours && !actual.split('/').includes(unit))), `The generation's control group is not the one being read: ${actual || 'unreadable'}`, 4);
   }
@@ -290,7 +290,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     const bound = (registered: number): void => {
       const state = units.show(unit);
       check(['active', 'activating'].includes(state.active), `the successor's unit ended (${state.active || 'unknown'})`, 4);
-      check(registered === state.mainPid && state.cgroup === group && units.cgroupOf(registered) === group, 'The registered process is not the main process of the successor\'s unit', 4);
+      check(registered === state.mainPid && state.cgroup === group && units.cgroupOf(registered) === group && units.members(group).includes(registered), 'The registered process is not the main process of the successor\'s unit', 4);
     };
     let pid: number;
     try {

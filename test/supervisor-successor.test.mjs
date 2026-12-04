@@ -151,6 +151,7 @@ test('a successor whose unit cannot be started or believed is blocked and told, 
     ['refused',units=>{units.start=async()=>{throw new Error('Unit already exists');};},/Unit already exists/],
     ['occupied',units=>{const members=units.members;units.members=group=>group.endsWith('-2.service')?[2**22+7]:members(group);},/control group is not empty/],
     ['not the main process',units=>{const show=units.show;units.show=unit=>({...show(unit),mainPid:1});},/not the main process/],
+    ['not listed in the group',units=>{const members=units.members;units.members=group=>group.endsWith('-2.service')?[]:members(group);},/not the main process/],
     ['another group',units=>{units.cgroupOf=()=>'/init.scope';},/not the main process/],
     // The look is read a fifth time just before the release: the unit is gone by then, and was there at registration.
     ['ended before the release',(units,io)=>{const show=units.show;let calls=0;io.look=(...args)=>{calls++;return lookAt(...args);};units.show=unit=>calls>=5?{active:'inactive',mainPid:0,cgroup:''}:show(unit);},/unit ended \(inactive\)/],
