@@ -90,18 +90,43 @@ const reportedDead = (s: Store, w: Row): boolean =>
 function blockRole(s: Store, io: RoundIo, role: string, phase: string, reason: string, more: Record<string, unknown> = {}, suspend?: () => void): void {
   if (!blockedRole(s, role)) record(s, role, 'blocked', { phase, reason, ...more });
   io.log({ event: 'actuation', role, step: 'blocked', phase, reason });
-  let held = '';
   if (suspend) {
-    try { suspend(); held = ' The controller record is suspended.'; }
-    catch (error) { held = ' The controller record could NOT be suspended.'; io.log({ event: 'actuation', role, step: 'suspend', outcome: String((error as Error).message) }); }
+    try { suspend(); }
+    catch (error) { io.log({ event: 'actuation', role, step: 'suspend', outcome: String((error as Error).message) }); }
   }
+  tell(s, io, role);
+}
+
+/** Tells of the standing block until the urgent mail has gone: a send that failed or was cut off is tried again. */
+function tell(s: Store, io: RoundIo, role: string): void {
+  const block = latestBlock(s, role)!;
+  if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='told' AND id>? LIMIT 1", s.ws, role, block.id)) return;
+  const { phase, reason } = JSON.parse(block.detail) as { phase: string; reason: string };
+  const state = s.get('SELECT state FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)?.state ?? 'absent';
   const settings = workspaceSettings(s);
   const told = (settings.replace_tells ?? nudgeChain(settings)).filter((r) => r !== role && r !== s.actor).slice(0, 2);
   if (!told.length) io.log({ event: 'actuation', role, step: 'tell', outcome: 'nobody to tell' });
   for (const [i, to] of told.entries()) {
-    try { send(s, [to], `Supervisor: replacing ${role} stopped (${phase}): ${reason}.${held} The role is blocked until a human runs sassato supervise unblock ${role}.`, { urgent: i === 0, watcher: true }); }
-    catch (error) { io.log({ event: 'actuation', role, step: 'tell', to, outcome: String((error as Error).message) }); }
+    try {
+      send(s, [to], `Supervisor: replacing ${role} stopped (${phase}): ${reason}. The controller record reads ${state}. The role is blocked until a human runs sassato supervise unblock ${role}.`, { urgent: i === 0, watcher: true });
+      if (i === 0) record(s, role, 'told', { to });
+    } catch (error) { io.log({ event: 'actuation', role, step: 'tell', to, outcome: String((error as Error).message) }); }
   }
+}
+
+/** A human who takes a role out of the switch stops a replacement at its next step. */
+const enrolled = (s: Store, role: string): boolean => {
+  const settings = workspaceSettings(s);
+  return !!settings.actuate_roles?.includes(role) && !!settings.replace_roles?.includes(role);
+};
+const SWITCHED_OFF = 'The role was taken out of actuate_roles';
+
+/** How the open transition of a replacement found cut off is suspended: none for one exited or already released. */
+function openSuspend(s: Store, role: string, controller: FixtureController, maintenance: SupervisorLease): (() => void) | undefined {
+  const t = s.get('SELECT t.id,t.state,t.bootstrap_released_at FROM managed_transitions t JOIN managed_workers w ON w.id=t.worker_id AND w.generation=t.generation WHERE w.workspace_id=? AND w.role=? ORDER BY t.rowid DESC LIMIT 1', s.ws, role);
+  const why = 'an earlier replacement did not finish';
+  if (t?.state === 'ready' || t?.state === 'retiring') return () => { controller.blockTransition(t.id, why, maintenance); };
+  if (t?.state === 'starting' && !t.bootstrap_released_at) return () => { controller.cancelUnreleasedIntent(t.id, why, maintenance); };
 }
 
 const unreadable = <T>(fn: () => T): T | 'unreadable' => { try { return fn(); } catch { return 'unreadable'; } };
@@ -128,6 +153,7 @@ function mustStillHold(s: Store, role: string, now: number, io: RoundIo, context
   const answer = decideReplacement(reads);
   io.log({ event: 'actuation', step: 're-read', ...reads, ...answer });
   check(answer.verdict === 'would replace', answer.because.join('; '), 4);
+  check(enrolled(s, role), SWITCHED_OFF, 4);
 }
 
 async function waitFor<T>(read: () => T | undefined | false, ms: number, label: string): Promise<T> {
@@ -188,6 +214,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     check(answer.verdict === 'would replace' && answer.planned, answer.because.join('; ') || 'not a planned replacement', 4);
     const scope = scanScope(scopeMarker(old.id, old.generation), old);
     check(scope.leader && !scope.others.length && !scope.unknown.length, 'The marked process tree changed before the signal', 4);
+    check(enrolled(s, role), SWITCHED_OFF, 4);
     io.log({ event: 'actuation', role, step: 'signal', pid: old.pid, signal: 'TERM', generation: old.generation });
     const gone = processObservation({ ...w, signal_guards: {
       db: s.path, workspace: s.ws, roles: [role, policy.controller_role], stop_file: settings.stop_file, worker_id: w.id, generation: w.generation,
@@ -236,7 +263,7 @@ async function attempt(s: Store, role: string, now: number, io: RoundIo): Promis
     const maintenance = acquireSupervisorLock(policy.maintenance_lock, 'exclusive');
     try {
       const found = candidate(s, role, now, io);
-      if (found?.kind === 'half way') blockRole(s, io, role, 'found half way', 'an earlier replacement did not finish');
+      if (found?.kind === 'half way') blockRole(s, io, role, 'found half way', 'an earlier replacement did not finish', {}, openSuspend(s, role, new FixtureController(s, lock), maintenance));
       else if (found?.kind === 'dead') blockRole(s, io, role, 'found dead', 'the recorded process is gone; only a planned replacement is automatic', { dead: found.marker });
       else if (found) {
         const prior = s.get('SELECT pid,process_start FROM managed_controllers WHERE id=?', policy.controller_id);
@@ -257,7 +284,7 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
   for (const role of roles) {
     try {
       if (activeStop(s, [role, actor])) { io.log({ event: 'actuation', role, step: 'none', reason: 'a STOP is active' }); continue; }
-      if (blockedRole(s, role)) { io.log({ event: 'actuation', role, step: 'none', reason: 'blocked until a human clears it' }); continue; }
+      if (blockedRole(s, role)) { io.log({ event: 'actuation', role, step: 'none', reason: 'blocked until a human clears it' }); tell(s, io, role); continue; }
       // Locks are taken only when there is something to do.
       if (!candidate(s, role, now, io)) continue;
       await attempt(s, role, now, io);

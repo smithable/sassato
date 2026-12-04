@@ -130,7 +130,7 @@ test('a start or a retirement that is not the supervisor\'s own is left alone; i
   assert.equal(log.find(e=>e.step==='blocked')?.phase,'found half way',JSON.stringify(log));assert.equal(mailTo(f,'first').length,1);
   f.s.actor='human';clearReplacementBlock(f.s,'builder','looked');f.s.actor='reviewer';
   log.length=0;await successorRound(f.s,Date.now(),io);
-  assert.match(log[0].reason,/record is starting/,JSON.stringify(log));assert.equal(mailTo(f,'first').length,1);
+  assert.match(log[0].reason,/record is blocked/,JSON.stringify(log));assert.equal(mailTo(f,'first').length,1);
 });
 
 test('the marker scan: an unreadable process is unknown only when it could descend from the leader',t=>{
@@ -148,4 +148,24 @@ test('a restarted service takes the controller over through its recovery before 
   await successorRound(f.s,Date.now(),io);
   assert.equal(log.some(e=>e.step==='released'),true,JSON.stringify(log));assert.equal(child.signalCode,'SIGTERM');
   assert.equal(f.s.get('SELECT pid FROM managed_controllers').pid,process.pid);
+});
+
+test('a role taken out of the switch while its successor registers is not released',async t=>{
+  const {f}=await drained(t),{log,io}=service(t,f);
+  io.log=entry=>{log.push(entry);if(entry.step!=='spawned')return;f.s.actor='human';setWorkspaceSettings(f.s,{...workspaceSettings(f.s),actuate_roles:[]});f.s.actor='reviewer';};
+  await successorRound(f.s,Date.now(),io);
+  assert.match(log.find(e=>e.step==='blocked')?.reason,/taken out of actuate_roles/,JSON.stringify(log));
+  assert.equal(log.some(e=>e.step==='released'),false);assert.equal(worker(f).state,'blocked');
+});
+
+test('a retirement of its own found cut off has its record suspended; a block nobody was told of is told once',async t=>{
+  const {f,child}=await drained(t),drain=f.s.get("SELECT id FROM managed_transitions WHERE state='ready'");
+  await f.controller.prepareFixtureRetirement(drain.id,f.maintenance);
+  f.s.tx(()=>f.s.event('supervisor-replace','builder','started',{}));
+  const {log,io}=service(t,f);await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f).state,'blocked',JSON.stringify(log));assert.equal(child.signalCode,null);
+  assert.equal(mailTo(f,'first').length,1);
+  f.s.tx(()=>f.s.event('supervisor-replace','builder','blocked',{phase:'retiring',reason:'cut off before the mail'}));
+  for(let round=0;round<2;round++)await successorRound(f.s,Date.now(),io);
+  assert.equal(mailTo(f,'first').length,2);assert.equal(mailTo(f,'second').length,2);
 });

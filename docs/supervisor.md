@@ -237,8 +237,9 @@ empty; record the exit; read again; start the successor, wait for it to register
 A change before the retirement is prepared leaves the role as it was.
 
 **Failure.** After that, any change or error blocks the role: a blocking event, then the controller record of
-an open transition is suspended, then mail to `replace_tells` (else the nudge chain), the first role urgently and the second by ordinary
-mail. Nothing resumes by itself: `supervise unblock ROLE --reason TEXT` (human) only lifts the block. A dead
+an open transition is suspended (also for a replacement of its own found cut off), then mail to `replace_tells` (else the nudge chain), the first role urgently and the second by ordinary
+mail, tried again each round until the urgent one has gone. Taking the role out of `actuate_roles` while a
+replacement runs stops it at the next step, and blocks. Nothing resumes by itself: `supervise unblock ROLE --reason TEXT` (human) only lifts the block. A dead
 worker is blocked and reported once, not restarted. A replacement of the supervisor's own that was cut off, as by a
 service restart, is found half way at the next round and blocked. A start or a retirement the supervisor did not
 begin is left alone.
@@ -247,7 +248,7 @@ begin is left alone.
 that begins between them. After the exit the checkpoint, waiter and launch record are not read again (the old
 process can no longer change them; they are taken as they were), while the boundary, processes, jobs, locks, STOP
 and launch configuration are. The marker is an environment variable: a process that cleared its environment or runs
-as another user is not found. A successor that registers and then hangs while reconciling is not detected, and one
+as another user is not found; closing that (a verified exit of the whole tree) is a condition for a real provider. A successor that registers and then hangs while reconciling is not detected, and one
 that hangs before registering is blocked but not killed. The successor inherits the service's environment, and its
 output is not captured; a real provider needs it logged before it is enabled.
 
