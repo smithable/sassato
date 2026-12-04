@@ -85,11 +85,49 @@ function ownerAlive(row: Row): boolean {
 export function releaseStale(s: Store): Row[] {
   const gone = s.all("SELECT * FROM jobs WHERE status IN ('waiting','running')").filter(row => !ownerAlive(row));
   for (const row of gone) {
-    const orphans = row.cgroup ? leftInCgroup(row.cgroup) : [];
+    const orphans = row.cgroup ? leftInCgroup(row.cgroup).map(listed) : [];
     s.run("UPDATE jobs SET status='released',reason=?,orphans=?,ended_at=? WHERE id=?",
       'its sassato job run process is gone', orphans.length ? JSON.stringify(orphans) : null, now(), row.id);
   }
+  settleOrphans(s);
   return gone;
+}
+
+interface Orphan { pid: number; command: string; start?: string }
+const bootId = () => { try { return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(); } catch { return null; } };
+/** No process has this pid. Any other answer (a zombie, another user's process) is not proof. */
+function absent(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid < 1) return false;
+  try { process.kill(pid, 0); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+}
+/** A recorded orphan is gone when its pid is free or now another process's. One recorded without
+ *  its start (an older build) also when the machine has started again since its job asked to run. */
+function provenGone(orphan: Orphan, jobStart: string | null): boolean {
+  if (absent(orphan.pid)) return true;
+  if (orphan.start) { const seen = processIdentity(orphan.pid); return seen !== null && seen !== orphan.start; }
+  const boot = bootId(), then = jobStart?.split(':')[0];
+  return !!boot && !!then && boot !== then;
+}
+function cgroupEmpty(cgroup: string): boolean {
+  try { return !readFileSync(`${cgroup}/cgroup.procs`, 'utf8').trim(); } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT'; }
+}
+/**
+ * Clear a job's recorded orphans once every one of them is proven gone and its scope, if it had
+ * one, holds nothing; the list stays in the event. Anything unclear leaves the job as it was.
+ */
+export function settleOrphans(s: Store): { settled: string[]; kept: Row[] } {
+  const settled: string[] = [], kept: Row[] = [];
+  if (process.platform !== 'linux') return { settled, kept };
+  for (const row of s.all("SELECT * FROM jobs WHERE status IN ('done','released') AND orphans IS NOT NULL AND orphans!='[]' ORDER BY id")) {
+    let orphans: Orphan[] | null = null;
+    try { const read = JSON.parse(row.orphans); if (Array.isArray(read)) orphans = read; } catch { /* unreadable: kept */ }
+    if (orphans?.every(o => provenGone(o, row.process_start)) && (!row.cgroup || cgroupEmpty(row.cgroup))) {
+      s.run("UPDATE jobs SET orphans='[]' WHERE id=?", row.id);
+      s.event('job', `J${row.id}`, 'orphans-settled', { role: row.role, workspace_id: row.workspace_id, orphans });
+      settled.push(`J${row.id}`);
+    } else kept.push({ id: `J${row.id}`, role: row.role, orphans: orphans ?? row.orphans });
+  }
+  return { settled, kept };
 }
 
 export type Decision = { start: true } | { start: false; reason: string; never?: boolean };
@@ -182,9 +220,11 @@ export function callersOf(pid: number, depth = 3): string[] {
   }
   return out;
 }
-function leftInCgroup(cgroup: string): { pid: number; command: string }[] {
+/** An orphan as recorded: its start tells it from a later process with the same pid. */
+function listed(pid: number) { return { pid, command: commandOf(pid), start: processIdentity(pid) ?? undefined }; }
+function leftInCgroup(cgroup: string): number[] {
   try {
-    return readFileSync(`${cgroup}/cgroup.procs`, 'utf8').split('\n').filter(Boolean).map(Number).map(pid => ({ pid, command: commandOf(pid) }));
+    return readFileSync(`${cgroup}/cgroup.procs`, 'utf8').split('\n').filter(Boolean).map(Number);
   } catch { return []; }
 }
 /** The fallback's view of a job: its process group and every descendant of its first process. */
@@ -350,7 +390,7 @@ async function runProtectedJob(s:Store,options:RunOptions,assertProtection:()=>v
   sample();
   for (const [signal, handler] of handlers) process.off(signal, handler);
   // What the job leaves behind is named, never killed: the owner decides.
-  const orphans = scoped ? (cgroup ? leftInCgroup(cgroup) : []) : (child.pid ? treeOf(child.pid) : []).map(pid => ({ pid, command: commandOf(pid) }));
+  const orphans = (scoped ? (cgroup ? leftInCgroup(cgroup) : []) : child.pid ? treeOf(child.pid) : []).map(listed);
   if (orphans.length) log(`J${id} left ${orphans.length} process${orphans.length === 1 ? '' : 'es'} running: ${orphans.map(o => `${o.pid} (${o.command})`).join(', ')}`);
   s.tx(() => s.run("UPDATE jobs SET status='done',exit_code=?,current_mb=0,peak_mb=?,cgroup_peak_mb=?,cpu_s=?,wall_s=?,orphans=?,ended_at=? WHERE id=?",
     status, peak || null, cgroupPeak || null, Math.round(cpu * 10) / 10, Math.round((Date.now() - started) / 100) / 10, orphans.length ? JSON.stringify(orphans) : null, now(), id));
