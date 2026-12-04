@@ -107,21 +107,22 @@ function unsuspended(s: Store, role: string): { transition: Row; reason: string 
   return open ? { transition: open, reason } : undefined;
 }
 
-function suspendBlocked(s: Store, io: RoundIo, role: string, controller: FixtureController, maintenance: SupervisorLease): void {
+interface Hold { controller: () => FixtureController; maintenance: SupervisorLease }
+function suspendBlocked(s: Store, io: RoundIo, role: string, { controller, maintenance }: Hold): void {
   const due = unsuspended(s, role);
   if (!due) return;
+  // A controller that cannot be had (an earlier one live or uncertain) must not keep the block from being told.
   try {
-    if (due.transition.state === 'starting') controller.cancelUnreleasedIntent(due.transition.id, due.reason, maintenance);
-    else controller.blockTransition(due.transition.id, due.reason, maintenance);
+    if (due.transition.state === 'starting') controller().cancelUnreleasedIntent(due.transition.id, due.reason, maintenance);
+    else controller().blockTransition(due.transition.id, due.reason, maintenance);
   } catch (error) { io.log({ event: 'actuation', role, step: 'suspend', outcome: String((error as Error).message) }); }
 }
 
-interface Hold { controller: FixtureController; maintenance: SupervisorLease }
 /** The block first, in its own write; then the controller's suspension; the mail last, so a mail that fails undoes nothing. */
 function blockRole(s: Store, io: RoundIo, role: string, phase: string, reason: string, more: Record<string, unknown> = {}, hold?: Hold): void {
   if (!blockedRole(s, role)) record(s, role, 'blocked', { phase, reason, ...more });
   io.log({ event: 'actuation', role, step: 'blocked', phase, reason });
-  if (hold) suspendBlocked(s, io, role, hold.controller, hold.maintenance);
+  if (hold) suspendBlocked(s, io, role, hold);
   tell(s, io, role);
 }
 
@@ -271,7 +272,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
       phase = 'retiring';
     }
     // The controller's own record is suspended where it can be. An exited generation it cannot suspend: the block holds it.
-    blockRole(s, io, role, phase, reason, { transition: drain.id }, { controller, maintenance });
+    blockRole(s, io, role, phase, reason, { transition: drain.id }, { controller: () => controller, maintenance });
   }
 }
 
@@ -291,7 +292,7 @@ const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void
   if (found?.kind === 'half way') {
     // Only the transition that replacement named: whatever was started for the role since is not its own.
     const begun = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='started' ORDER BY id DESC LIMIT 1", s.ws, role)!;
-    blockRole(s, io, role, 'found half way', 'an earlier replacement did not finish', { transition: JSON.parse(begun.detail).transition }, { controller: new FixtureController(s, lock), maintenance });
+    blockRole(s, io, role, 'found half way', 'an earlier replacement did not finish', { transition: JSON.parse(begun.detail).transition }, { controller: () => new FixtureController(s, lock), maintenance });
   } else if (found?.kind === 'dead') blockRole(s, io, role, 'found dead', 'the recorded process is gone; only a planned replacement is automatic', { dead: found.marker });
   else if (found) {
     const prior = s.get('SELECT pid,process_start FROM managed_controllers WHERE id=?', policy.controller_id);
@@ -319,7 +320,7 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
       if (activeStop(s, [role, actor])) { io.log({ event: 'actuation', role, step: 'none', reason: 'a STOP is active' }); continue; }
       if (blockedRole(s, role)) {
         io.log({ event: 'actuation', role, step: 'none', reason: 'blocked until a human clears it' });
-        try { if (unsuspended(s, role)) await underLocks(s, async (lock, maintenance) => { suspendBlocked(s, io, role, new FixtureController(s, lock), maintenance); }); }
+        try { if (unsuspended(s, role)) await underLocks(s, async (lock, maintenance) => { suspendBlocked(s, io, role, { controller: () => new FixtureController(s, lock), maintenance }); }); }
         finally { tell(s, io, role); }
         continue;
       }

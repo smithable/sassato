@@ -1,3 +1,4 @@
+import { processIdentity } from '../dist/coordination.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync,mkdirSync,mkdtempSync,rmSync,writeFileSync } from 'node:fs';
@@ -184,4 +185,13 @@ test('a cut-off replacement suspends only the transition it named; a block cut o
   // Suspended once: a transition a human has since put back is left to them.
   f.s.run("UPDATE managed_transitions SET state='ready' WHERE id=?",drain.id);f.s.run("UPDATE managed_workers SET state='ready'");
   await successorRound(f.s,Date.now(),io);assert.equal(worker(f).state,'ready');
+});
+
+test('a cut-off replacement is blocked and told even when the controller cannot be taken over',async t=>{
+  const {f}=await drained(t),drain=f.s.get("SELECT id FROM managed_transitions WHERE state='ready'");
+  f.s.tx(()=>f.s.event('supervisor-replace','builder','started',{transition:drain.id}));
+  f.s.run('UPDATE managed_controllers SET pid=?,process_start=?',process.ppid,processIdentity(process.ppid));
+  const {log,io}=service(t,f);await successorRound(f.s,Date.now(),io);
+  assert.equal(log.some(e=>e.step==='blocked'),true,JSON.stringify(log));assert.match(log.find(e=>e.step==='suspend')?.outcome,/live or uncertain/,JSON.stringify(log));
+  assert.equal(mailTo(f,'first').length,1);assert.equal(worker(f).state,'ready');
 });
