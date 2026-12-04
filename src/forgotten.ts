@@ -43,7 +43,8 @@ export function forgotten(s: Store, options: { days?: number; sections?: string 
         for (const m of mail) roles.set(m.recipient, [...(roles.get(m.recipient) ?? []), m]);
         return [
           ...[...roles].map(([role, own]) => row(role, own[0].created_at, null, `${own.length} unread, oldest M${own[0].id}`, `unread ${UNREAD_DAYS}+ days`)),
-          ...mail.filter((m) => m.urgent || m.reply).map((m) => row(`M${m.id}`, m.created_at, m.recipient, `from ${m.sender}${m.task_id ? ` on T${m.task_id}` : ''}`, m.urgent ? 'urgent, still unread' : 'needs a reply, still unread')),
+          ...[...new Map(mail.filter((m) => m.urgent || m.reply).map((m) => [m.id, m])).values()].map((m) => row(`M${m.id}`, m.created_at, mail.filter((o) => o.id === m.id).map((o) => o.recipient).join(', '),
+            `from ${m.sender}${m.task_id ? ` on T${m.task_id}` : ''}`, m.urgent ? 'urgent, still unread' : 'needs a reply, still unread')),
         ];
       },
       // A topic is quiet only when neither it nor an open task linked to it has moved.
@@ -60,8 +61,7 @@ export function forgotten(s: Store, options: { days?: number; sections?: string 
         ...s.all(`SELECT q.id,q.task_id,q.answer,q.answered_at,t.owner,t.for_role FROM questions q JOIN tasks t ON t.workspace_id=q.workspace_id AND t.id=q.task_id
           JOIN events a ON a.workspace_id=q.workspace_id AND a.entity='question' AND a.entity_id='H'||q.id AND a.action='answered'
           WHERE q.workspace_id=? AND q.status='answered' AND ${open} AND q.answered_at<?
-          AND NOT EXISTS(SELECT 1 FROM events e WHERE e.workspace_id=q.workspace_id AND e.id>a.id AND e.entity='task' AND e.entity_id='T'||t.id AND e.action NOT IN ('renewed','answered-in-fact'))
-          AND NOT EXISTS(SELECT 1 FROM events e WHERE e.workspace_id=q.workspace_id AND e.id>a.id AND e.entity='blocker' AND json_extract(e.detail,'$.task')='T'||t.id)`, s.ws, before(ANSWER_DAYS))
+          AND NOT EXISTS(SELECT 1 FROM events e WHERE e.workspace_id=q.workspace_id AND e.id>a.id AND e.entity='task' AND e.entity_id='T'||t.id AND e.action NOT IN ('renewed','answered-in-fact'))`, s.ws, before(ANSWER_DAYS))
           .map((r) => row(`H${r.id}`, r.answered_at, r.owner ?? r.for_role, r.answer, `answered, nothing recorded on T${r.task_id} since`)),
       ],
       // By title, the form the rules prescribe for feedback filed as a task.

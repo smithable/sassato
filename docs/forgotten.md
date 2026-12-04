@@ -18,9 +18,9 @@ sassato forgotten [--days N] [--section NAME[,NAME]] [--limit N] [--line-length 
 | - | - |
 | `unowned` | Work not done or dropped, with no owner and no event for N days. |
 | `parked-words` | Work with no owner at priority 0 or less that carries a human's words: a question on it is answered, or its title or body names an existing `decisions.*` fact. Naming a person is not enough. |
-| `unread` | Mail unread for 2 days or more: one row per recipient with the count, and one per urgent or needs-reply message. A row names the sender and the task, never the text. |
+| `unread` | Mail unread for 2 days or more: one row per recipient with the count, and one per urgent or needs-reply message, naming who has not read it. A row names the sender and the task, never the text. |
 | `quiet-topics` | An open topic with open tasks linked, with no event on it or on them for N days. |
-| `questions` | A question pending 3 days or more; and an answer older than a day whose task is still open with nothing recorded on it since. |
+| `questions` | A question on an open task, pending 3 days or more; and an answer older than a day whose task is still open with nothing recorded on it since. |
 | `feedback` | An open task titled `Feedback…`, with no owner and no note by anyone but its creator, 2 days after it was filed. |
 
 Not listed: comments a person leaves outside sassato (beside pictures, in a file or a mail). They
