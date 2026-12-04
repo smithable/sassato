@@ -102,7 +102,7 @@ test('mail read and then left is listed after four hours, until it is acknowledg
     tasks.noteTask(s, noted.id, 'done');
     send(s, ['builder'], 'seen', { task: mailed.id });
     send(s, ['builder'], `${byName.id}: yes`);
-    tasks.noteTask(s, noted.id, `handled ${byNote.id}`);
+    tasks.noteTask(s, noted.id, `handled:\n${byNote.id}`);
     acknowledgeMany(s, [acked.id]);
     // A longer number is not a mention of the shorter one.
     send(s, ['builder'], `see ${left.id}0`);
@@ -111,7 +111,9 @@ test('mail read and then left is listed after four hours, until it is acknowledg
   const fresh = send(s, ['reviewer'], 'read just now');
   const unread = () => ids(forgotten(s, { sections: 'unhandled' }).sections.unhandled);
   assert.deepEqual(unread(), [], 'read two hours ago');
-  mock.timers.tick(3 * HOUR);
+  mock.timers.tick(2 * HOUR);
+  assert.deepEqual(unread(), [left.id, onOld.id], 'read exactly four hours ago');
+  mock.timers.tick(HOUR);
   as('reviewer', () => inbox(s));
   assert.deepEqual(unread(), [left.id, onOld.id]);
   const row = forgotten(s, { sections: 'unhandled' }).sections.unhandled[0];

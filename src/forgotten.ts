@@ -19,30 +19,29 @@ export interface ForgottenData { days: number; sections: Record<string, Row[]> }
  * names its M number, or, for mail on a task, a mail --re that task or a note on it. A human's inbox is not chased.
  */
 export function unhandledMail(s: Store, role?: string): Row[] {
-  const rows = s.all(`SELECT m.id,m.sender,m.task_id,m.urgent,m.reply,r.recipient,r.read_at FROM receipts r
+  const rows = s.all(`SELECT m.id,m.sender,m.task_id,r.recipient,r.read_at FROM receipts r
     JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id JOIN roles o ON o.workspace_id=r.workspace_id AND o.name=r.recipient
-    WHERE r.workspace_id=? AND r.state='read' AND o.kind!='human' AND r.read_at<?${role === undefined ? '' : ' AND r.recipient=?'}
-    AND NOT EXISTS(SELECT 1 FROM messages a WHERE a.workspace_id=m.workspace_id AND a.sender=r.recipient AND a.task_id=m.task_id AND a.created_at>=r.read_at)
-    AND NOT EXISTS(SELECT 1 FROM events e WHERE e.workspace_id=m.workspace_id AND e.entity='task' AND e.entity_id='T'||m.task_id AND e.action='note' AND e.actor=r.recipient AND e.created_at>=r.read_at)
+    WHERE r.workspace_id=? AND r.state='read' AND o.kind!='human' AND r.read_at<=?${role === undefined ? '' : ' AND r.recipient=?'}
     ORDER BY r.read_at,m.id`, s.ws, new Date(Date.now() - UNHANDLED_HOURS * 3_600_000).toISOString(), ...(role === undefined ? [] : [role]));
-  // What each role has named since its oldest read, gathered once: a scan per mail would grow with both.
-  const named = new Map<string, Map<number, string>>();
+  // What each role has written about since its oldest read, gathered once: a lookup per mail would grow with both.
+  const written = new Map<string, Map<string, string>>();
   const since = (recipient: string, from: string) => {
-    const latest = new Map<number, string>();
+    const latest = new Map<string, string>();
+    const saw = (key: string, at: string) => { if (at > (latest.get(key) ?? '')) latest.set(key, at); };
     for (const x of [
-      ...s.all('SELECT body AS text,created_at FROM messages WHERE workspace_id=? AND sender=? AND created_at>=?', s.ws, recipient, from),
-      ...s.all("SELECT detail AS text,created_at FROM events WHERE workspace_id=? AND entity='task' AND action='note' AND actor=? AND created_at>=?", s.ws, recipient, from),
-    ]) for (const hit of String(x.text).matchAll(/\bM([1-9]\d*)\b/g)) {
-      const n = Number(hit[1]);
-      if (String(x.created_at) > (latest.get(n) ?? '')) latest.set(n, String(x.created_at));
+      ...s.all('SELECT body AS text,task_id AS task,created_at FROM messages WHERE workspace_id=? AND sender=? AND created_at>=?', s.ws, recipient, from),
+      ...s.all("SELECT CASE WHEN json_valid(detail) THEN json_extract(detail,'$.note') ELSE detail END AS text,CAST(substr(entity_id,2) AS INTEGER) AS task,created_at FROM events WHERE workspace_id=? AND entity='task' AND action='note' AND actor=? AND created_at>=?", s.ws, recipient, from),
+    ]) {
+      if (x.task) saw(`T${x.task}`, String(x.created_at));
+      for (const hit of String(x.text).matchAll(/\bM([1-9]\d*)\b/g)) saw(`M${hit[1]}`, String(x.created_at));
     }
     return latest;
   };
   return rows.filter((m) => {
     // Rows come oldest read first, so a role's first row sets how far back its words are gathered.
-    let latest = named.get(m.recipient);
-    if (!latest) named.set(m.recipient, latest = since(m.recipient, m.read_at));
-    return !((latest.get(Number(m.id)) ?? '') >= m.read_at);
+    let latest = written.get(m.recipient);
+    if (!latest) written.set(m.recipient, latest = since(m.recipient, m.read_at));
+    return [`M${m.id}`, ...(m.task_id ? [`T${m.task_id}`] : [])].every((key) => (latest.get(key) ?? '') < m.read_at);
   });
 }
 
