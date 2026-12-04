@@ -86,21 +86,46 @@ const record = (s: Store, role: string, action: string, detail: Record<string, u
 const reportedDead = (s: Store, w: Row): boolean =>
   !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='blocked' AND json_extract(detail,'$.dead')=? LIMIT 1", s.ws, w.role, scopeMarker(w.id, w.generation));
 
+/** The transition of this id while it is still open for the worker's current generation: ready, retiring, or an unreleased start. */
+const openTransition = (s: Store, id: string): Row | undefined => {
+  const t = s.get('SELECT t.id,t.state,t.bootstrap_released_at FROM managed_transitions t JOIN managed_workers w ON w.id=t.worker_id AND w.generation=t.generation WHERE w.workspace_id=? AND t.id=?', s.ws, id);
+  return t && (t.state === 'ready' || t.state === 'retiring' || (t.state === 'starting' && !t.bootstrap_released_at)) ? t : undefined;
+};
+const since = (s: Store, role: string, action: string, id: number): boolean =>
+  !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action=? AND id>? LIMIT 1", s.ws, role, action, id);
+
+/** The standing block whose own transition the supervisor has not yet seen suspended. Once it has, what a human does with it is theirs. */
+function unsuspended(s: Store, role: string): { transition: Row; reason: string } | undefined {
+  const block = latestBlock(s, role);
+  if (block?.action !== 'blocked' || since(s, role, 'suspended', block.id)) return;
+  const { transition, reason } = JSON.parse(block.detail) as { transition?: string; reason: string };
+  const open = transition ? openTransition(s, transition) : undefined;
+  return open ? { transition: open, reason } : undefined;
+}
+
+function suspendBlocked(s: Store, io: RoundIo, role: string, controller: FixtureController, maintenance: SupervisorLease): void {
+  const due = unsuspended(s, role);
+  if (!due) return;
+  try {
+    if (due.transition.state === 'starting') controller.cancelUnreleasedIntent(due.transition.id, due.reason, maintenance);
+    else controller.blockTransition(due.transition.id, due.reason, maintenance);
+    record(s, role, 'suspended', { transition: due.transition.id });
+  } catch (error) { io.log({ event: 'actuation', role, step: 'suspend', outcome: String((error as Error).message) }); }
+}
+
+interface Hold { controller: FixtureController; maintenance: SupervisorLease }
 /** The block first, in its own write; then the controller's suspension; the mail last, so a mail that fails undoes nothing. */
-function blockRole(s: Store, io: RoundIo, role: string, phase: string, reason: string, more: Record<string, unknown> = {}, suspend?: () => void): void {
+function blockRole(s: Store, io: RoundIo, role: string, phase: string, reason: string, more: Record<string, unknown> = {}, hold?: Hold): void {
   if (!blockedRole(s, role)) record(s, role, 'blocked', { phase, reason, ...more });
   io.log({ event: 'actuation', role, step: 'blocked', phase, reason });
-  if (suspend) {
-    try { suspend(); }
-    catch (error) { io.log({ event: 'actuation', role, step: 'suspend', outcome: String((error as Error).message) }); }
-  }
+  if (hold) suspendBlocked(s, io, role, hold.controller, hold.maintenance);
   tell(s, io, role);
 }
 
 /** Tells of the standing block until the urgent mail has gone: a send that failed or was cut off is tried again. */
 function tell(s: Store, io: RoundIo, role: string): void {
   const block = latestBlock(s, role)!;
-  if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='told' AND id>? LIMIT 1", s.ws, role, block.id)) return;
+  if (since(s, role, 'told', block.id)) return;
   const { phase, reason } = JSON.parse(block.detail) as { phase: string; reason: string };
   const state = s.get('SELECT state FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)?.state ?? 'absent';
   const settings = workspaceSettings(s);
@@ -120,14 +145,6 @@ const enrolled = (s: Store, role: string): boolean => {
   return !!settings.actuate_roles?.includes(role) && !!settings.replace_roles?.includes(role);
 };
 const SWITCHED_OFF = 'The role was taken out of actuate_roles';
-
-/** How the open transition of a replacement found cut off is suspended: none for one exited or already released. */
-function openSuspend(s: Store, role: string, controller: FixtureController, maintenance: SupervisorLease): (() => void) | undefined {
-  const t = s.get('SELECT t.id,t.state,t.bootstrap_released_at FROM managed_transitions t JOIN managed_workers w ON w.id=t.worker_id AND w.generation=t.generation WHERE w.workspace_id=? AND w.role=? ORDER BY t.rowid DESC LIMIT 1', s.ws, role);
-  const why = 'an earlier replacement did not finish';
-  if (t?.state === 'ready' || t?.state === 'retiring') return () => { controller.blockTransition(t.id, why, maintenance); };
-  if (t?.state === 'starting' && !t.bootstrap_released_at) return () => { controller.cancelUnreleasedIntent(t.id, why, maintenance); };
-}
 
 const unreadable = <T>(fn: () => T): T | 'unreadable' => { try { return fn(); } catch { return 'unreadable'; } };
 const lockReads = (io: RoundIo): string[] | 'unreadable' => io.locks.length ? unreadable(() => heldLocks(io.locks, '/proc/locks', true)) : 'unreadable';
@@ -206,7 +223,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     `The generation's process tree is not known to be the recorded process alone (marked leader ${before.leader}, others ${before.others.join(',') || 'none'}, unreadable ${before.unknown.join(',') || 'none'})`, 4);
 
   let phase = 'ready';
-  record(s, role, 'started', { worker_id: w.id, generation: w.generation });
+  record(s, role, 'started', { worker_id: w.id, generation: w.generation, transition: drain.id });
   try {
     await controller.prepareFixtureRetirement(drain.id, maintenance);
     phase = 'retiring';
@@ -231,6 +248,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     mustStillHold(s, role, now, io, context, old);
     const secret = await controller.startReplacement(drain.id, maintenance);
     phase = 'starting';
+    check(enrolled(s, role), SWITCHED_OFF, 4);
     const child = spawn(context.configuration.executable, context.configuration.argv, { cwd: context.working_dir, env: workerEnvironment(s.path, secret), detached: true, stdio: 'ignore' });
     let failed: string | undefined;
     child.on('error', (error) => { failed = error.message; });
@@ -250,41 +268,58 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
       phase = 'retiring';
     }
     // The controller's own record is suspended where it can be. An exited generation it cannot suspend: the block holds it.
-    blockRole(s, io, role, phase, reason, {}, phase === 'retiring' ? () => { controller.blockTransition(drain.id, reason, maintenance); }
-      : phase === 'starting' ? () => { controller.cancelUnreleasedIntent(drain.id, reason, maintenance); } : undefined);
+    blockRole(s, io, role, phase, reason, { transition: drain.id }, { controller, maintenance });
   }
 }
 
-async function attempt(s: Store, role: string, now: number, io: RoundIo): Promise<void> {
+/** Both of the controller's locks, exclusive, for the role the human policy names. */
+async function underLocks(s: Store, fn: (lock: SupervisorLease, maintenance: SupervisorLease, policy: SupervisorPolicy) => Promise<void>): Promise<void> {
   const policy = getSupervisorPolicy(s);
   check(policy && policy.controller_role === s.requireActor(), 'The supervisor does not run as the role the human policy names as controller', 3);
   const lock = acquireSupervisorLock(policy.controller_lock, 'exclusive');
   try {
     const maintenance = acquireSupervisorLock(policy.maintenance_lock, 'exclusive');
-    try {
-      const found = candidate(s, role, now, io);
-      if (found?.kind === 'half way') blockRole(s, io, role, 'found half way', 'an earlier replacement did not finish', {}, openSuspend(s, role, new FixtureController(s, lock), maintenance));
-      else if (found?.kind === 'dead') blockRole(s, io, role, 'found dead', 'the recorded process is gone; only a planned replacement is automatic', { dead: found.marker });
-      else if (found) {
-        const prior = s.get('SELECT pid,process_start FROM managed_controllers WHERE id=?', policy.controller_id);
-        const controller = new FixtureController(s, lock);
-        // A restarted service takes over only through the controller's own recovery, which refuses anything uncertain.
-        if (prior && (prior.pid !== process.pid || prior.process_start !== processIdentity(process.pid))) await controller.reconcileController(maintenance);
-        await replace(s, role, now, io, policy, controller, maintenance);
-      }
-    } finally { maintenance.close(); }
+    try { await fn(lock, maintenance, policy); } finally { maintenance.close(); }
   } finally { lock.close(); }
 }
 
+const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void> => underLocks(s, async (lock, maintenance, policy) => {
+  const found = candidate(s, role, now, io);
+  if (found?.kind === 'half way') {
+    // Only the transition that replacement named: whatever was started for the role since is not its own.
+    const begun = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='started' ORDER BY id DESC LIMIT 1", s.ws, role)!;
+    blockRole(s, io, role, 'found half way', 'an earlier replacement did not finish', { transition: JSON.parse(begun.detail).transition }, { controller: new FixtureController(s, lock), maintenance });
+  } else if (found?.kind === 'dead') blockRole(s, io, role, 'found dead', 'the recorded process is gone; only a planned replacement is automatic', { dead: found.marker });
+  else if (found) {
+    const prior = s.get('SELECT pid,process_start FROM managed_controllers WHERE id=?', policy.controller_id);
+    const controller = new FixtureController(s, lock);
+    // A restarted service takes over only through the controller's own recovery, which refuses anything uncertain.
+    if (prior && (prior.pid !== process.pid || prior.process_start !== processIdentity(process.pid))) await controller.reconcileController(maintenance);
+    await replace(s, role, now, io, policy, controller, maintenance);
+  }
+});
+
+/** Roles with something of the supervisor's own left to finish, whether or not they are still in the switch. */
+const unfinished = (s: Store): string[] =>
+  s.all("SELECT DISTINCT entity_id role FROM events WHERE workspace_id=? AND entity='supervisor-replace'", s.ws).map((r) => r.role as string).filter((role) => {
+    const block = latestBlock(s, role);
+    return lastStep(s, role) === 'started' || !!unsuspended(s, role) || (block?.action === 'blocked' && !since(s, role, 'told', block.id));
+  });
+
 /** After the observation round: at most one role is acted on. */
 export async function successorRound(s: Store, now: number, io: RoundIo): Promise<void> {
-  const settings = workspaceSettings(s), roles = (settings.actuate_roles ?? []).filter((r) => settings.replace_roles?.includes(r));
-  if (!roles.length) return;
+  const settings = workspaceSettings(s), roles = new Set([...(settings.actuate_roles ?? []).filter((r) => settings.replace_roles?.includes(r)), ...unfinished(s)]);
+  if (!roles.size) return;
   const actor = s.requireActor();
   for (const role of roles) {
     try {
       if (activeStop(s, [role, actor])) { io.log({ event: 'actuation', role, step: 'none', reason: 'a STOP is active' }); continue; }
-      if (blockedRole(s, role)) { io.log({ event: 'actuation', role, step: 'none', reason: 'blocked until a human clears it' }); tell(s, io, role); continue; }
+      if (blockedRole(s, role)) {
+        io.log({ event: 'actuation', role, step: 'none', reason: 'blocked until a human clears it' });
+        try { if (unsuspended(s, role)) await underLocks(s, async (lock, maintenance) => { suspendBlocked(s, io, role, new FixtureController(s, lock), maintenance); }); }
+        finally { tell(s, io, role); }
+        continue;
+      }
       // Locks are taken only when there is something to do.
       if (!candidate(s, role, now, io)) continue;
       await attempt(s, role, now, io);

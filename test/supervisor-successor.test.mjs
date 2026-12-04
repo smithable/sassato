@@ -125,7 +125,7 @@ test('a start or a retirement that is not the supervisor\'s own is left alone; i
   const f=fixture(t),secret=await f.launch(),{log,io}=service(t,f);
   await successorRound(f.s,Date.now(),io);
   assert.match(log[0].reason,/record is starting/,JSON.stringify(log));assert.equal(log.length,1);assert.equal(mailTo(f,'first').length,0);
-  f.s.tx(()=>f.s.event('supervisor-replace','builder','started',{worker_id:secret.worker_id,generation:1}));
+  f.s.tx(()=>f.s.event('supervisor-replace','builder','started',{worker_id:secret.worker_id,generation:1,transition:secret.transition_id}));
   log.length=0;await successorRound(f.s,Date.now(),io);
   assert.equal(log.find(e=>e.step==='blocked')?.phase,'found half way',JSON.stringify(log));assert.equal(mailTo(f,'first').length,1);
   f.s.actor='human';clearReplacementBlock(f.s,'builder','looked');f.s.actor='reviewer';
@@ -161,11 +161,24 @@ test('a role taken out of the switch while its successor registers is not releas
 test('a retirement of its own found cut off has its record suspended; a block nobody was told of is told once',async t=>{
   const {f,child}=await drained(t),drain=f.s.get("SELECT id FROM managed_transitions WHERE state='ready'");
   await f.controller.prepareFixtureRetirement(drain.id,f.maintenance);
-  f.s.tx(()=>f.s.event('supervisor-replace','builder','started',{}));
-  const {log,io}=service(t,f);await successorRound(f.s,Date.now(),io);
+  f.s.tx(()=>f.s.event('supervisor-replace','builder','started',{transition:drain.id}));
+  const {log,io}=service(t,f);
+  // Taken out of the switch meanwhile: what the supervisor itself began is still finished off.
+  f.s.actor='human';setWorkspaceSettings(f.s,{...workspaceSettings(f.s),actuate_roles:[]});f.s.actor='reviewer';
+  await successorRound(f.s,Date.now(),io);
   assert.equal(worker(f).state,'blocked',JSON.stringify(log));assert.equal(child.signalCode,null);
   assert.equal(mailTo(f,'first').length,1);
   f.s.tx(()=>f.s.event('supervisor-replace','builder','blocked',{phase:'retiring',reason:'cut off before the mail'}));
   for(let round=0;round<2;round++)await successorRound(f.s,Date.now(),io);
   assert.equal(mailTo(f,'first').length,2);assert.equal(mailTo(f,'second').length,2);
+});
+
+test('a cut-off replacement suspends only the transition it named; a block cut off before the suspension finishes it',async t=>{
+  const {f}=await drained(t),drain=f.s.get("SELECT id FROM managed_transitions WHERE state='ready'");
+  f.s.tx(()=>f.s.event('supervisor-replace','builder','started',{transition:'another'}));
+  const {io}=service(t,f);await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f).state,'ready');assert.equal(mailTo(f,'first').length,1);
+  f.s.tx(()=>f.s.event('supervisor-replace','builder','blocked',{phase:'retiring',reason:'cut off before the suspension',transition:drain.id}));
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f).state,'blocked');assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='supervisor-replace' AND action='suspended'").n,1);
 });

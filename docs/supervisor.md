@@ -236,13 +236,15 @@ through a verified pidfd, after the guards are read again; wait for it to be gon
 empty; record the exit; read again; start the successor, wait for it to register, read again, release it.
 A change before the retirement is prepared leaves the role as it was.
 
-**Failure.** After that, any change or error blocks the role: a blocking event, then the controller record of
-an open transition is suspended (also for a replacement of its own found cut off), then mail to `replace_tells` (else the nudge chain), the first role urgently and the second by ordinary
-mail, tried again each round until the urgent one has gone. Taking the role out of `actuate_roles` while a
-replacement runs stops it at the next step, and blocks. Nothing resumes by itself: `supervise unblock ROLE --reason TEXT` (human) only lifts the block. A dead
-worker is blocked and reported once, not restarted. A replacement of the supervisor's own that was cut off, as by a
-service restart, is found half way at the next round and blocked. A start or a retirement the supervisor did not
-begin is left alone.
+**Failure.** After that, any change or error blocks the role: a blocking event, then the controller record of the
+transition that replacement named, while still open, is suspended (also for a replacement of its own found cut off
+or a suspension itself cut off, and for a role since taken out of the switch), then mail to `replace_tells` (else
+the nudge chain), the first role urgently and the second by ordinary mail, tried again each round until the urgent
+one has gone. Taking the role out of `actuate_roles` while a replacement runs stops it at the next step, and blocks.
+Nothing resumes by itself: `supervise unblock ROLE --reason TEXT` (human) only lifts the block. A dead worker is
+blocked and reported once, not restarted. A replacement of the supervisor's own that was cut off, as by a service
+restart, is found half way at the next round and blocked. A start or a retirement the supervisor did not begin is
+left alone.
 
 **What the reads do not prove.** No read is atomic with the step after it: nothing excludes a gate, merge or release
 that begins between them. After the exit the checkpoint, waiter and launch record are not read again (the old
