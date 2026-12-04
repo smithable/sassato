@@ -1,6 +1,7 @@
 // Related work shows itself (T2269 step A, docs/topics.md): when a task, a question or a fact is written, the
 // topics and open tasks sharing its words are named, with the command that links them. Words only, no model:
 // it narrows, a session confirms. Nothing is linked by itself.
+import { supersededBy } from './supersede.js';
 import type { Row, Store } from './storage.js';
 import { check, id, integer } from './errors.js';
 import { contextLine } from './context-brief.js';
@@ -27,13 +28,14 @@ function units(s: Store): Unit[] {
     for (const link of s.all("SELECT target FROM topic_links WHERE workspace_id=? AND topic_id=? AND status='linked'", s.ws, t.id)) {
       const target = String(link.target);
       inTopic.add(target);
+      if (supersededBy(s, target)) continue;
       const row = /^T\d+$/.test(target) ? s.get('SELECT title,body FROM tasks WHERE workspace_id=? AND id=?', s.ws, id(target, 'T'))
         : target.startsWith('fact:') ? s.get('SELECT key AS title,body FROM facts WHERE workspace_id=? AND key=?', s.ws, target.slice(5)) : undefined;
       if (row) found.push(unit(`${row.title}\n${row.body ?? ''}`));
     }
   }
   for (const t of s.all(`SELECT t.id,t.title,t.body FROM tasks t WHERE t.workspace_id=? AND t.kind='work' AND ${open} ORDER BY t.id`, s.ws))
-    if (!inTopic.has(`T${t.id}`)) found.push({ key: `T${t.id}`, topic: false, title: t.title, text: `${t.title}\n${t.body ?? ''}` });
+    if (!inTopic.has(`T${t.id}`) && !supersededBy(s, `T${t.id}`)) found.push({ key: `T${t.id}`, topic: false, title: t.title, text: `${t.title}\n${t.body ?? ''}` });
   return found;
 }
 
@@ -132,19 +134,19 @@ export function topicWork(s: Store, task: string): string[] {
   for (const topic of topics.slice(0, TOPICS)) {
     const name = `T${topic.id}`, targets = s.all("SELECT target FROM topic_links WHERE workspace_id=? AND topic_id=? AND status='linked'", s.ws, topic.id).map(l => String(l.target));
     const members = targets.filter(v => /^T\d+$/.test(v)).map(v => s.get('SELECT * FROM tasks WHERE workspace_id=? AND id=?', s.ws, id(v, 'T'))).filter((m): m is Row => !!m && m.kind === 'work');
-    const others = members.filter(m => m.id !== row.id && m.status !== 'done' && m.status !== 'dropped').map(m => {
+    const others = members.filter(m => m.id !== row.id && m.status !== 'done' && m.status !== 'dropped' && !supersededBy(s, `T${m.id}`)).map(m => {
       const found = s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1", s.ws, `T${m.id}`);
       const note = found ? noteText(found.detail) : '', last = s.get("SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=?", s.ws, `T${m.id}`);
       return { at: Number(last?.id ?? 0), line: `  T${m.id} ${m.status}${m.owner ? ` ${quiet(m.owner, 40)}` : ''} · ${quiet(m.title, 80)}${note ? ` · last note: ${note}` : ''}` };
     }).sort((a, b) => b.at - a.at);
     const said: { at: string; line: string }[] = [];
-    for (const target of targets.filter(v => v.startsWith('fact:'))) {
+    for (const target of targets.filter(v => v.startsWith('fact:') && !supersededBy(s, v))) {
       const fact = s.get('SELECT key,body,updated_at FROM facts WHERE workspace_id=? AND key=?', s.ws, target.slice(5));
       if (fact) said.push({ at: String(fact.updated_at), line: `  ${quiet(target, 120)} ${String(fact.updated_at).slice(0, 10)} · ${quiet(fact.body, 160)}` });
     }
     const asked = [topic.id, ...members.filter(m => m.id !== row.id).map(m => m.id)], linked = targets.filter(v => /^H\d+$/.test(v)).map(v => id(v, 'H'));
     for (const q of s.all(`SELECT id,task_id,answer,answered_at FROM questions WHERE workspace_id=? AND status='answered' AND task_id<>?
-      AND (task_id IN (${asked.map(() => '?').join(',')})${linked.length ? ` OR id IN (${linked.map(() => '?').join(',')})` : ''})`, s.ws, row.id, ...asked, ...linked))
+      AND (task_id IN (${asked.map(() => '?').join(',')})${linked.length ? ` OR id IN (${linked.map(() => '?').join(',')})` : ''})`, s.ws, row.id, ...asked, ...linked).filter(q => !supersededBy(s, `H${q.id}`)))
       said.push({ at: String(q.answered_at), line: `  H${q.id} on T${q.task_id} ${String(q.answered_at).slice(0, 10)} · ${quiet(q.answer, 160)}` });
     said.sort((a, b) => b.at.localeCompare(a.at) || a.line.localeCompare(b.line));
     if (!others.length && !said.length) continue;
@@ -160,8 +162,9 @@ export function topicWork(s: Store, task: string): string[] {
 export function withTopicWork(s: Store, result: Row, task: string): Row {
   try {
     return s.snapshot(() => {
-      const words = newerWords(s, task), lines = topicWork(s, task);
-      return { ...result, ...(words.length ? { newer_words: words } : {}), ...(lines.length ? { topic_work: lines } : {}) };
+      const words = newerWords(s, task), lines = topicWork(s, task), by = supersededBy(s, `T${s.task(task).id}`);
+      const asked = Array.isArray(result.questions) ? { questions: (result.questions as Row[]).map(q => { const over = supersededBy(s, String(q.id)); return over ? { ...q, superseded_by: over } : q; }) } : {};
+      return { ...result, ...asked, ...(by ? { superseded_by: by } : {}), ...(words.length ? { newer_words: words } : {}), ...(lines.length ? { topic_work: lines } : {}) };
     });
   } catch { return result; }
 }

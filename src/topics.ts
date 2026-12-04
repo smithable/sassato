@@ -1,3 +1,4 @@
+import { supersededBy } from './supersede.js';
 import { type Store, type Row } from './storage.js';
 import { factSource, markWork } from './words.js';
 import { check, text, safe, id, now } from './errors.js';
@@ -39,7 +40,7 @@ function target(s: Store, value: string): string {
 /** A fact that carries words marks the topic's open work when it joins it. */
 function markLinkedFact(s: Store, topic: number, value: string): void {
   const fact = value.startsWith('fact:') ? s.get('SELECT id,version FROM facts WHERE workspace_id=? AND key=? AND words=1', s.ws, value.slice(5)) : undefined;
-  if (fact) markWork(s, [topic], factSource(fact));
+  if (fact && !supersededBy(s, value)) markWork(s, [topic], factSource(fact));
 }
 function insertLink(s: Store, row: Row, value: string, label: string, followUp: boolean, actor: string, at: string): Row {
   const n = s.run('INSERT INTO topic_links(workspace_id,topic_id,target,label,follow_up,added_by,created_at) VALUES(?,?,?,?,?,?,?)', s.ws, row.id, value, label, followUp ? 1 : 0, actor, at).lastInsertRowid;
@@ -153,7 +154,7 @@ export function closeTopic(s: Store, task: string, options: CloseTopicOptions): 
 
 export function topicLinks(s: Store, row: Row): Row[] {
   return s.all("SELECT * FROM topic_links WHERE workspace_id=? AND topic_id=? AND status='linked' ORDER BY id", s.ws, row.id).map(link => {
-    const view = linkView(link);
+    const by = supersededBy(s, String(link.target)), view: Row = { ...linkView(link), ...(by ? { superseded_by: by } : {}) };
     if (view.type !== 'task') return view;
     const task = s.get('SELECT status,owner,title FROM tasks WHERE workspace_id=? AND id=?', s.ws, id(link.target, 'T'));
     return task ? { ...view, status: task.status, owner: task.owner, title: task.title } : view;

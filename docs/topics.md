@@ -145,6 +145,25 @@ version linked through another topic does not reopen a cleared one.
 Marks are set when the words arrive. A task linked into a topic later gets none: `show` lists the
 topic's facts and answers for it. The flag is the writer's own statement and grants nothing.
 
+## Superseded (T2269, step D)
+
+`sassato supersede T1|fact:KEY|H1 --by T2|fact:KEY|H2` says that one work task, fact or answer is
+overtaken by another; `--undo` takes it back. Its creator (for a fact, who first wrote it), the keeper
+of an open topic that holds it, or a human may say so. Nothing else changes: no status, no text, no
+mark.
+
+A human's words are narrower. A fact that carries words is superseded only by its creator or a human;
+an answer only by the role that relayed it or a human. For both, `--by` names a newer source: a fact or
+an answer written after it.
+
+- `show`, `take`, `fact get`, `facts` and a topic's links say `superseded_by`; so do a task's questions.
+- Left out of the lines of step B and of the suggestions of step A.
+- A superseded fact marks no work when linked. Marks it set before stay, and say it is superseded;
+  its holder clears them as before.
+- A fact written again after it was superseded is current again.
+- Topics are not superseded. What is already superseded, or supersedes itself, is refused, and so is
+  naming a successor that is superseded, expired or dropped, so no circle can form.
+
 ## Tests
 
 - The migration from schema 16 gives every task `kind='work'` and keeps every row.
