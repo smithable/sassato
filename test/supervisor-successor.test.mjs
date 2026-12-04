@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { processIdentity } from '../dist/coordination.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -194,4 +195,11 @@ test('a cut-off replacement is blocked and told even when the controller cannot 
   const {log,io}=service(t,f);await successorRound(f.s,Date.now(),io);
   assert.equal(log.some(e=>e.step==='blocked'),true,JSON.stringify(log));assert.match(log.find(e=>e.step==='suspend')?.outcome,/live or uncertain/,JSON.stringify(log));
   assert.equal(mailTo(f,'first').length,1);assert.equal(worker(f).state,'ready');
+});
+
+test('the marker scan: a refusal that passes in a moment is not an unknown process',t=>{
+  const proc=mkdtempSync(join(tmpdir(),'sassato-proc-')),env=join(proc,'20','environ');t.after(()=>rmSync(proc,{recursive:true,force:true}));
+  mkdirSync(join(proc,'20'));writeFileSync(join(proc,'20','stat'),`20 (x) ${['S',...Array(18).fill('0'),150].join(' ')}\n`);writeFileSync(env,'');chmodSync(env,0);
+  spawn('sh',['-c','sleep 0.05; chmod 600 "$0"',env],{stdio:'ignore'}).unref();
+  assert.deepEqual(scanScope('w:1',{pid:10,process_start:'boot:100'},proc),{leader:false,others:[],unknown:[]});
 });

@@ -35,11 +35,13 @@ export function workerEnvironment(db: string, secret: FixtureLaunchSecret): Node
   };
 }
 
+const PAUSE = new Int32Array(new SharedArrayBuffer(4));
 export interface Scope { leader: boolean; others: number[]; unknown: number[] }
 /**
  * Every process carrying a generation's inherited marker, wherever it was reparented to. A process of our own user that
  * started no earlier than the leader and whose environment cannot be read is unknown; an older one cannot descend from
- * it. A descendant that scrubs its environment is not seen: this is a cooperative boundary, not containment.
+ * it. A process on its way in or out can refuse the read for a moment, so a refusal is tried again for a short while
+ * before it counts. A descendant that scrubs its environment is not seen: this is a cooperative boundary, not containment.
  */
 export function scanScope(marker: string, leader: { pid: number; process_start: string }, proc = '/proc'): Scope {
   const born = BigInt(leader.process_start.split(':').at(-1)!), wanted = `${MARKER}=${marker}`, out: Scope = { leader: false, others: [], unknown: [] };
@@ -48,18 +50,21 @@ export function scanScope(marker: string, leader: { pid: number; process_start: 
     if (!/^\d+$/.test(entry)) continue;
     const pid = Number(entry), dir = join(proc, entry);
     let mine = false, young = true;
-    try {
+    for (let tries = 0; ; tries++) try {
       mine = statSync(dir).uid === uid;
-      if (!mine) continue;
+      if (!mine) break;
       const stat = readFileSync(join(dir, 'stat'), 'utf8'), fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(' ');
-      if (fields[0] === 'Z' || fields[0] === 'X') continue;
+      if (fields[0] === 'Z' || fields[0] === 'X') break;
       young = BigInt(fields[19]) >= born;
-      if (!readFileSync(join(dir, 'environ'), 'utf8').split('\0').includes(wanted)) continue;
+      if (!readFileSync(join(dir, 'environ'), 'utf8').split('\0').includes(wanted)) break;
       if (pid === leader.pid && leader.process_start.endsWith(`:${fields[19]}`)) out.leader = true;
       else out.others.push(pid);
+      break;
     } catch (error) {
-      if (['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) continue; // it ended while being read
+      if (['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) break; // it ended while being read
+      if (young && tries < 10) { Atomics.wait(PAUSE, 0, 0, 20); continue; }
       if (young) out.unknown.push(pid);
+      break;
     }
   }
   return out;
@@ -172,7 +177,7 @@ function mustStillHold(s: Store, role: string, now: number, io: RoundIo, context
     jobs: look.jobs, locks: lockReads(io), stop: look.stop || !!activeStop(s, [role, s.requireActor()]), matches: unreadable(() => recordMatches(s, role, context)),
   };
   const answer = decideReplacement(reads);
-  io.log({ event: 'actuation', step: 're-read', ...reads, ...answer });
+  io.log({ event: 'actuation', step: 're-read', ...reads, ...(scope === 'unreadable' ? {} : { marked: scope.others, unreadable_processes: scope.unknown }), ...answer });
   check(answer.verdict === 'would replace', answer.because.join('; '), 4);
   check(enrolled(s, role), SWITCHED_OFF, 4);
 }
