@@ -268,8 +268,9 @@ process can no longer change them; they are taken as they were), while the bound
 and launch configuration are. Neither finder is a jail: a process that has systemd or docker start something for it
 leaves the group, and one that moves itself to another group it may write to does too. For a generation outside a
 unit only the marker counts, an environment variable that a process may clear. A successor that registers and then hangs while reconciling is not detected, and one
-that hangs before registering is blocked but not killed. The successor is still given the service's whole environment, and its
-output is dropped; a real provider needs both narrowed and logged before it is enabled.
+that hangs before registering is blocked but not killed. The successor takes only a fixed list from the service's environment
+(user, home, shell, path, locale, time zone, terminal, temporary and XDG directories) beside its own launch values; its
+output is dropped, and a real provider needs it logged before it is enabled.
 
 ## 1. Scope, identity and authority
 

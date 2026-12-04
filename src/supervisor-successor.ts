@@ -25,10 +25,16 @@ const MARKER = 'SASSATO_SCOPE_MARKER';
 export const scopeMarker = (workerId: string, generation: number): string => `${workerId}:${generation}`;
 
 /** What a generation is started with. The tokens travel in the environment only: never into a log, an event or an error. */
-export function workerEnvironment(db: string, secret: FixtureLaunchSecret): NodeJS.ProcessEnv {
+/**
+ * What a successor takes from the service's environment: who and where the user is, and where programs keep their files
+ * (a provider signed in through files finds them). Nothing else: no key or token that happens to be set, no NODE_OPTIONS,
+ * and none of the controller's own SASSATO_ variables.
+ */
+const INHERITED = /^(HOME|USER|LOGNAME|SHELL|PATH|TZ|TERM|TMPDIR|LANG|LANGUAGE|LC_[A-Z_]+|XDG_(RUNTIME_DIR|CONFIG_HOME|DATA_HOME|STATE_HOME|CACHE_HOME))$/;
+export function workerEnvironment(db: string, secret: FixtureLaunchSecret, from: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   check(secret.new_intent && secret.launch_token && secret.worker_token, 'A replayed intent carries no credentials and starts nothing', 4);
   return {
-    ...process.env, SASSATO_SUCCESSOR_DB: db, SASSATO_SUCCESSOR_DIST: fileURLToPath(new URL('.', import.meta.url)),
+    ...Object.fromEntries(Object.entries(from).filter(([name]) => INHERITED.test(name))), SASSATO_SUCCESSOR_DB: db, SASSATO_SUCCESSOR_DIST: fileURLToPath(new URL('.', import.meta.url)),
     SASSATO_SUCCESSOR_TRANSITION: secret.transition_id, SASSATO_SUCCESSOR_LAUNCH_TOKEN: secret.launch_token,
     SASSATO_WORKER_GENERATION: String(secret.generation), SASSATO_WORKER_TOKEN: secret.worker_token,
     [MARKER]: scopeMarker(secret.worker_id, secret.generation),

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { chmodSync,mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync,readdirSync,statSync,existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { workerEnvironment } from '../dist/supervisor-successor.js';
 import { cgroupMembers,handOver,unitArguments,unitName } from '../dist/supervisor-unit.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -293,4 +294,11 @@ test('the marker scan: a refusal that passes in a moment is read again; one that
 test('only a plain worker id names a unit',()=>{
   assert.equal(unitName('a-B_9',2),'sassato-gen-a-B_9-2.service');
   for(const id of ['','../x','a/b','a.b','a b','a\n'])assert.throws(()=>unitName(id,1),/cannot name a unit/,JSON.stringify(id));
+});
+
+test('a successor takes only the listed part of the service environment',()=>{
+  const secret={new_intent:true,launch_token:'l',worker_token:'w',worker_id:'id',generation:2,transition_id:'t'};
+  const env=workerEnvironment('/db',secret,{HOME:'/h',PATH:'/bin',LC_ALL:'C',XDG_RUNTIME_DIR:'/run/x',ANTHROPIC_API_KEY:'planted',NODE_OPTIONS:'--require=x',SASSATO_ROLE:'controller',SASSATO_DB:'/other',DBUS_SESSION_BUS_ADDRESS:'unix:x',HOMEMADE:'y'});
+  assert.deepEqual(Object.keys(env).filter(name=>!name.startsWith('SASSATO_SUCCESSOR_')&&!name.startsWith('SASSATO_WORKER_')).sort(),['HOME','LC_ALL','PATH','SASSATO_SCOPE_MARKER','XDG_RUNTIME_DIR']);
+  assert.equal(env.SASSATO_ROLE,undefined);assert.equal(env.SASSATO_WORKER_TOKEN,'w');
 });
