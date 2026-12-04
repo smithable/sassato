@@ -1119,13 +1119,13 @@ nudged again until something changes for it: urgent or needs-reply mail to it, o
 task assigned or made ready, a block resolved, an answer, a review). Ordinary mail is no change. With `--hours N`
 (1 to 24) the reason holds that long whatever changes, and the nudge's interval counts from when it runs out; a
 later reason replaces it. Unanswered, it is nudged once more after the same
-interval; one interval after that, the role named in `nudge_escalate` gets one ordinary mail, and the nudges stop
-until the role writes again. Humans are never nudged, nor is a plain `wait`; scored wake mode has no nudge
+interval; one interval after that, the first role in the escalation chain (`nudge_escalate`, see below) that is not
+the quiet role itself gets one ordinary mail, and the nudges stop until the role writes again. Humans are never nudged, nor is a plain `wait`; scored wake mode has no nudge
 yet. A human can turn the nudge off for one role, such as a role that works only when a human asks it
 (`sas role set helper --nudge off`; `on` again); `sas roles` shows `nudge: false` for it.
 
 ```sh
-sas workspace set --nudge-minutes 15 --nudge-escalate fable --as HUMAN  # 0 turns it off; none clears the role
+sas workspace set --nudge-minutes 15 --nudge-escalate fable,hassist --as HUMAN  # 0 turns it off; none clears the chain
 sas idle-reason "waiting for Fable's read of #68; no task ready" --as builder
 sas idle-reason "only passing work on today" --hours 4 --as lead
 sas role set helper --nudge off --as HUMAN   # never nudged; --nudge on again
@@ -1142,6 +1142,14 @@ launcher does its waiting. A waiter that was killed records no end, so it is not
 setting is involved.
 
 ### Work that stands still, and the pace
+
+The escalation chain (T2227): `--nudge-escalate fable,hassist` is an ordered list of up to 8 different roles. One
+role works as before, and `nudge_escalate` stays the chain's first. A report goes to the first role in it that is
+not the role it is about, so a silent first role is reported to the next. A stall or escalation mail whose
+recipient has not acknowledged it (`sas ack`) and has written nothing since, for as long as the nudges and the wait
+after them take (quiet hours do not count), goes on once to the next role as `Not acknowledged by ROLE (Mnnn)`,
+and at most once per stall a week, so the last role in the chain is told once and not every day. Only a human sets
+the chain.
 
 With a role in `nudge_escalate`, a waiter that asks for nudges (`wake`, or a launcher's) also looks every five
 minutes for work that stands still, and mails that role one ordinary mail naming all it finds:

@@ -3,7 +3,7 @@ import { send } from './coordination.js';
 import { waiterSpans } from './stats-time.js';
 import { idleOpenWork, OWN_WRITE } from './mail-wait.js';
 import { checksSince, leftToCheck, quietKey } from './checks.js';
-import { nudgePace, PACES, roleNudged, workspaceSettings, type QuietHours, type WorkspaceSettings } from './workspace-settings.js';
+import { escalateTo, nudgeChain, nudgePace, PACES, roleNudged, workspaceSettings, type QuietHours, type WorkspaceSettings } from './workspace-settings.js';
 
 /**
  * Work that stands still (T1800), told to the nudge's escalation role in one mail. There is no daemon: a waiter
@@ -185,31 +185,103 @@ function becameReady(s: Store, id: string): number {
 const untold = (s: Store, now: number, stalls: Stall[]): Stall[] => stalls.filter((stall) =>
   !s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='stall' AND entity_id=? AND created_at>?", s.ws, stall.key, new Date(now - DAY).toISOString()));
 
-/** Mails what stands still, once. The recipient's own waiter does not look: its mail would not wake it. */
+/** Whose standing still a stall is, when it is a role's: the one a chain skips when it picks who is told (T2227). */
+const subjectOfKey = (key: string): string | undefined => /^(silent|idle|reason|nudge):/.test(key) ? key.slice(key.indexOf(":") + 1) : undefined;
+const subjectOf = (stall: Stall): string | undefined => subjectOfKey(stall.key);
+
+/** Mails what stands still, once: to the first role in the chain, but never a role's own silence to itself, and
+ * what the first role does not acknowledge goes on to the next (T2227). The recipient's own waiter does not look:
+ * its mail would not wake it. */
 export function tellStalls(s: Store, now: number): void {
   const actor = s.requireActor();
-  if (s.role(actor).kind === 'human') return;
-  const look = (): { to: string; stalls: Stall[] } | undefined => {
-    const settings = workspaceSettings(s), to = settings.nudge_escalate;
-    if (!to || to === actor || quietAt(settings.quiet_hours)(now)) return;
-    const stalls = untold(s, now, findStalls(s, now, settings));
-    return stalls.length ? { to, stalls } : undefined;
+  if (s.role(actor).kind === "human") return;
+  const look = (): Map<string, Stall[]> | undefined => {
+    const settings = workspaceSettings(s);
+    if (!nudgeChain(settings).length || quietAt(settings.quiet_hours)(now)) return;
+    const groups = new Map<string, Stall[]>();
+    for (const stall of untold(s, now, findStalls(s, now, settings))) {
+      const to = escalateTo(settings, subjectOf(stall));
+      if (to && to !== actor) groups.set(to, [...(groups.get(to) ?? []), stall]);
+    }
+    return groups.size ? groups : undefined;
   };
+  const stopped = (): boolean => !!s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, actor);
   const seen = s.snapshot(look);
-  if (!seen) return;
-  // Looked up again inside the write, settings and all: two waiters send one mail, to the role that is the
-  // recipient now, and nothing that has moved is named.
+  if (seen) {
+    // Looked up again inside the write, settings and all: two waiters send one mail, to the role that is the
+    // recipient now, and nothing that has moved is named.
+    s.tx(() => {
+      // A STOP given since the waiter looked: asked inside the write, so that none gets in between.
+      if (stopped()) return;
+      // Another waiter told them first: said without the second look, which takes seconds on a large database
+      // and would hold the write lock while the other waiters queue for it.
+      if (!untold(s, now, [...seen.values()].flat()).length) return;
+      for (const [to, stalls] of look() ?? []) {
+        // The mail is not the sender's work: marked like a watcher's, it leaves the nudge and idle timers alone.
+        const mail = send(s, [to], [`Standing still (${stalls.length}):`, ...stalls.map((stall) => `- ${stall.text}`)].join("\n"), { watcher: true });
+        for (const stall of stalls) s.event("stall", stall.key, "told", { to, mail: Number(mail.id.slice(1)) });
+      }
+    });
+  }
+  forwardUnacked(s, now, actor);
+}
+
+/**
+ * T2227: a report (a stall mail, or the escalation of two unanswered nudges) its recipient has not acknowledged,
+ * nor written anything since, for as long as the nudges and the wait after them take, goes on to the next role in
+ * the chain: once per key a week, so the last in the chain is told once and not again every day. Quiet hours do not count.
+ */
+function forwardUnacked(s: Store, now: number, actor: string): void {
+  type Out = { mail: number; to: string; next: string; keys: string[]; body: string };
+  const pending = (): Out[] => {
+    const settings = workspaceSettings(s), pace = nudgePace(settings), chain = nudgeChain(settings), quiet = quietAt(settings.quiet_hours);
+    if (!pace.minutes || chain.length < 2 || quiet(now)) return [];
+    const window = pace.minutes * (pace.nudges + 1) * MINUTE;
+    // A report older than the window is still looked at, however long the pace makes the window (T2227 review).
+    const reports = s.all(`SELECT entity,entity_id,detail FROM events WHERE workspace_id=? AND created_at>? AND
+      ((entity='stall' AND action='told') OR (entity='nudge' AND action='escalated') OR (entity='escalation' AND action='forwarded')) ORDER BY id`, s.ws, new Date(now - window - 2 * DAY).toISOString());
+    // A forward is a report too, so it goes on from the role it went to: a chain of three or more reaches its end.
+    const byMail = new Map<number, { to: string; keys: string[] }>();
+    for (const row of reports) {
+      const detail = JSON.parse(row.detail ?? "{}");
+      if (!detail.mail || !detail.to) continue;
+      const key = row.entity === "nudge" ? `nudge:${row.entity_id}` : String(row.entity_id);
+      const found = byMail.get(detail.mail) ?? { to: detail.to, keys: [] };
+      byMail.set(detail.mail, { ...found, keys: [...found.keys, key] });
+    }
+    const out: Out[] = [], reserved = new Set<string>(), retired = new Date(now - RETIRED_DAYS * DAY).toISOString();
+    for (const [mail, { to, keys }] of byMail) {
+      const at = chain.indexOf(to);
+      if (at < 0) continue;
+      const sent = s.get("SELECT m.created_at,m.body,r.state FROM messages m JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id AND r.recipient=? WHERE m.workspace_id=? AND m.id=?", to, s.ws, mail);
+      if (!sent || sent.state === "done" || !lasted(Date.parse(sent.created_at), now, window, quiet)) continue;
+      if (s.get(`SELECT 1 FROM events WHERE workspace_id=? AND actor=? AND created_at>? AND ${OWN_WRITE} LIMIT 1`, s.ws, to, sent.created_at)) continue;
+      // Each key goes to the next role after this one that it is not about; one hop per key a week, reserved as the list is built.
+      const nexts = new Map<string, string[]>();
+      for (const key of keys) {
+        const subject = subjectOfKey(key), next = chain.slice(at + 1).find((role) => role !== subject);
+        if (!next || next === actor || reserved.has(`${key}>${next}`)) continue;
+        if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='escalation' AND entity_id=? AND action='forwarded' AND json_extract(detail,'$.to')=? AND created_at>?", s.ws, key, next, retired)) continue;
+        reserved.add(`${key}>${next}`);
+        nexts.set(next, [...(nexts.get(next) ?? []), key]);
+      }
+      // The lines are cut whole: what is left is named, and the first mail holds the rest.
+      const lines = String(sent.body).split("\n");
+      let body = "";
+      for (const [i, line] of lines.entries()) {
+        if (body.length + line.length > 1800) { body += `\n(${lines.length - i} more lines in M${mail})`; break; }
+        body += (body ? "\n" : "") + line;
+      }
+      for (const [next, fresh] of nexts) out.push({ mail, to, next, keys: fresh, body });
+    }
+    return out;
+  };
+  if (!s.snapshot(pending).length) return;
   s.tx(() => {
-    // A STOP given since the waiter looked: asked inside the write, so that none gets in between.
-    if (s.get('SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL', s.ws, actor)) return;
-    // Another waiter told them first: said without the second look, which takes seconds on a large database
-    // and would hold the write lock while the other waiters queue for it.
-    if (!untold(s, now, seen.stalls).length) return;
-    const found = look();
-    if (!found) return;
-    const { to, stalls } = found;
-    // The mail is not the sender's work: marked like a watcher's, it leaves the nudge and idle timers alone.
-    send(s, [to], [`Standing still (${stalls.length}):`, ...stalls.map((stall) => `- ${stall.text}`)].join('\n'), { watcher: true });
-    for (const stall of stalls) s.event('stall', stall.key, 'told', { to });
+    if (s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, actor)) return;
+    for (const { mail, to, next, keys, body } of pending()) {
+      const sent = send(s, [next], `Not acknowledged by ${to} (M${mail}), so it goes on to you:\n${body}`, { watcher: true });
+      for (const key of keys) s.event("escalation", key, "forwarded", { from: to, to: next, mail: Number(sent.id.slice(1)) });
+    }
   });
 }

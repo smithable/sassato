@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { inbox, send } from '../dist/coordination.js';
+import { acknowledge, inbox, send } from '../dist/coordination.js';
 import { getCheckpoint } from '../dist/checkpoints.js';
 import { saveCheckpoint } from '../dist/recovery-write.js';
 import { waitForWork } from '../dist/mail-wait.js';
@@ -40,7 +40,7 @@ function fixture(t) {
   const later = (hours) => mock.timers.tick(hours * HOUR);
   const keys = () => findStalls(s, Date.now()).map((x) => x.key);
   const doing = (role, title) => as(role, () => { const task = takeTask(s, addTask(s, { title }).id); noteTask(s, task.id, 'started'); return task.id; });
-  const mail = (role = 'lead') => as(role, () => inbox(s, { peek: true })).filter((m) => m.body.startsWith('Standing still'));
+  const mail = (role = 'lead', start = 'Standing still') => as(role, () => inbox(s, { peek: true })).filter((m) => m.body.includes(start));
   return { s, as, wait, running, later, keys, doing, mail };
 }
 
@@ -319,4 +319,112 @@ test('a silent role is mailed once in 24 hours, and not when its wake ended on a
   assert.equal(f.keys().includes('silent:b'), false, 'a wake that ended on a stop');
   f.later(24 * 8);
   assert.equal(f.keys().includes('silent:a'), false, 'no waiter for a week is retired');
+});
+
+test('the chain setting reads as a list or as the one role older records hold, and the two stay one setting (T2227)', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_escalate: 'lead' });
+  assert.equal(workspaceSettings(f.s).nudge_escalate, 'lead');
+  setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'a'] });
+  assert.equal(workspaceSettings(f.s).nudge_escalate, 'lead');
+  setWorkspaceSettings(f.s, { nudge_escalate: 'b' });
+  assert.equal(workspaceSettings(f.s).nudge_chain, undefined, 'naming one role replaces the list');
+  assert.equal(workspaceSettings(f.s).nudge_escalate, 'b');
+  setWorkspaceSettings(f.s, { nudge_chain: [] });
+  assert.equal(workspaceSettings(f.s).nudge_escalate, null, 'an empty list is nobody');
+  assert.throws(() => setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'lead'] }), /different role names/);
+  assert.throws(() => setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'nobody'] }));
+});
+
+test('a silent first role is reported to the next, and the others still go to the first (T2227)', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'a'] });
+  const waiter = (role, action, detail) => f.as(role, () => f.s.tx(() => f.s.event('waiter', role, action, detail)));
+  for (const role of ['lead', 'b']) { waiter(role, 'armed', { idle_minutes: 50 }); waiter(role, 'ended', { reason: 'timeout' }); }
+  f.later(1.5);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.match(f.mail('lead')[0].body, /b: silent since/);
+  assert.doesNotMatch(f.mail('lead')[0].body, /lead: silent/, 'never its own silence');
+  assert.match(f.mail('a')[0].body, /lead: silent since/);
+  assert.doesNotMatch(f.mail('a')[0].body, /b: silent/);
+  // The last role's own waiter does not mail itself, and the other groups still go.
+  f.later(25);
+  f.as('a', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail('a').length, 1, 'a sends nothing to itself');
+  assert.equal(f.mail('lead').length, 2, 'what is for the first role goes on from the last');
+});
+
+test('a report the first role neither acknowledges nor writes after goes on to the next, once (T2227)', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'a'] });
+  const waiter = (role, action, detail) => f.as(role, () => f.s.tx(() => f.s.event('waiter', role, action, detail)));
+  waiter('b', 'armed', { idle_minutes: 50 }); waiter('b', 'ended', { reason: 'timeout' });
+  f.later(1.5);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail('lead').length, 1);
+  f.later(0.5);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail('a').length, 0, 'not before the nudges would have run out (45 minutes)');
+  f.later(0.5);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.match(f.mail('a', 'Not acknowledged by')[0].body, /Not acknowledged by lead \(M\d+\), so it goes on to you:\nStanding still \(1\):\n- b: silent since/);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  f.later(1);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail('a', 'Not acknowledged by').length, 1, 'once');
+  f.later(25);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail('a', 'Not acknowledged by').length, 1, 'not again for the same role the next day, which is told again by the first hop');
+});
+
+test('an acknowledgement, or a write by the first role, keeps the report where it is (T2227)', (t) => {
+  for (const answer of ['ack', 'write']) {
+    const f = fixture(t);
+    setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'a'] });
+    const waiter = (role, action, detail) => f.as(role, () => f.s.tx(() => f.s.event('waiter', role, action, detail)));
+    waiter('b', 'armed', { idle_minutes: 50 }); waiter('b', 'ended', { reason: 'timeout' });
+    f.later(1.5);
+    f.as('c', () => tellStalls(f.s, Date.now()));
+    const id = f.mail('lead')[0].id;
+    f.later(0.5);
+    if (answer === 'ack') f.as('lead', () => acknowledge(f.s, id));
+    else f.as('lead', () => noteTask(f.s, addTask(f.s, { title: 'Own work' }).id, 'writing'));
+    f.later(1);
+    f.as('c', () => tellStalls(f.s, Date.now()));
+    assert.equal(f.mail('a', 'Not acknowledged by').length, 0, answer);
+    mock.timers.reset();
+  }
+});
+
+test('a report waits out quiet hours before it goes on, and a chain of one has nowhere to go (T2227)', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_chain: ['lead'] });
+  const waiter = (role, action, detail) => f.as(role, () => f.s.tx(() => f.s.event('waiter', role, action, detail)));
+  waiter('b', 'armed', { idle_minutes: 50 }); waiter('b', 'ended', { reason: 'timeout' });
+  f.later(1.5);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  f.later(3);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail('a', 'Not acknowledged by').length, 0, 'nobody after the only role');
+  setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'a'], quiet_hours: { from: '11:00', to: '14:00', zone: 'UTC' } });
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail('a', 'Not acknowledged by').length, 0, 'inside the quiet hours (14:30 UTC is after them, so only the time that counts)');
+});
+
+test('a chain of three goes on hop by hop, and never to the role the report is about (T2227)', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'a', 'b'] });
+  const waiter = (role, action, detail) => f.as(role, () => f.s.tx(() => f.s.event('waiter', role, action, detail)));
+  waiter('b', 'armed', { idle_minutes: 50 }); waiter('b', 'ended', { reason: 'timeout' });
+  f.later(1.5);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail('lead').length, 1, 'the report about b goes to the first role');
+  f.later(1);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail('a', 'Not acknowledged by lead').length, 1, 'hop one');
+  assert.equal(f.mail('b', 'Not acknowledged').length, 0, 'never back to b itself');
+  f.later(1);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail('b', 'Not acknowledged').length, 0, 'b is what it is about, so the chain ends at a');
+  assert.equal(f.mail('a', 'Not acknowledged by lead').length, 1, 'once');
 });

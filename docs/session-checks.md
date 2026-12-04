@@ -3,7 +3,8 @@
 How it is used is in [commands.md](commands.md#session-checks), and the harness hooks that tell sassato
 of shell steps are in [session-hooks.md](session-hooks.md). sassato looks in its own records for what seems
 off, asks the role concerned, and keeps the answer. A role that does not answer is listed for the
-escalation role (`nudge_escalate`) to read once a day.
+escalation role (`nudge_escalate`) to read once a day; if that role does not acknowledge it either, it goes on to
+the next role in the chain (T2227).
 
 ## How an ask travels
 

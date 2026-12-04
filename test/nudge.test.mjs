@@ -269,3 +269,18 @@ test('a reminder recorded after a running waiter does not let a second one arm',
   if (!processIdentity(process.pid)) return t.skip('no process identity here');
   await assert.rejects(f.as('b', () => wake(f.s, { clock: f.clock, timeout: 1 })), /already running/);
 });
+
+test('the first role in the chain that is not the quiet one gets the escalation, so the first role has one too (T2227)', async (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'a'] });
+  assert.equal(workspaceSettings(f.s).nudge_escalate, 'lead', 'the first role stays in nudge_escalate');
+  f.as('lead', () => noteTask(f.s, f.as('lead', () => takeTask(f.s, addTask(f.s, { title: 'Held' }).id)).id, 'started'));
+  await f.wait('lead'); await f.wait('lead');
+  assert.equal((await f.wait('lead', 3000)).reason, 'timeout');
+  assert.equal(f.as('lead', () => inbox(f.s, { peek: true })).length, 0, 'not to itself');
+  const mail = f.as('a', () => inbox(f.s, { peek: true }));
+  assert.equal(mail.length, 1);
+  assert.match(mail[0].body, /^lead has written nothing for 45 minutes and answered neither of two nudges/);
+  assert.equal(f.nudges('lead', 'escalated')[0].to, 'a');
+  assert.equal(f.nudges('lead', 'escalated')[0].mail, Number(mail[0].id.slice(1)), 'the mail is named, so an unacknowledged one can go on');
+});

@@ -3,7 +3,7 @@ import { check, name, text } from './errors.js';
 import { WAKE_SPEEDS, validateRoleWakePolicy, type RoleWakePolicy, type WakeMode, type WakeSpeed } from './wake-policy.js';
 import { validateBusyChecks, type BusyCheck } from './busy-checks.js';
 
-export interface WorkspaceSettings { checks?: boolean; default_human: string | null; import_timezone: string; stop_file: string | null; busy_checks:BusyCheck[]; import_answer_markers:string[]; import_role_aliases:Record<string,string>; import_timezone_aliases:Record<string,string>; open_work_roles:string[]|null; digest_skip:Record<string,string[]>; autocompact:Record<string,number>; advisor:Record<string,string>; wake_mode:WakeMode; speed:WakeSpeed; wake_roles:Record<string,RoleWakePolicy>; codex_versions:string[]; spare_work:boolean; spare_providers:string[]; feedback_closers:string[]; rule_relays:string[]; guard_relays:string[]; said_relays:string[]; pull_repositories:Record<string,string>; nudge_minutes:number; nudge_escalate:string|null; nudge_off:string[]; pace:Pace; pace_setters:string[]; quiet_hours:QuietHours|null }
+export interface WorkspaceSettings { checks?: boolean; default_human: string | null; import_timezone: string; stop_file: string | null; busy_checks:BusyCheck[]; import_answer_markers:string[]; import_role_aliases:Record<string,string>; import_timezone_aliases:Record<string,string>; open_work_roles:string[]|null; digest_skip:Record<string,string[]>; autocompact:Record<string,number>; advisor:Record<string,string>; wake_mode:WakeMode; speed:WakeSpeed; wake_roles:Record<string,RoleWakePolicy>; codex_versions:string[]; spare_work:boolean; spare_providers:string[]; feedback_closers:string[]; rule_relays:string[]; guard_relays:string[]; said_relays:string[]; pull_repositories:Record<string,string>; nudge_minutes:number; nudge_escalate:string|null; nudge_chain?:string[]; nudge_off:string[]; pace:Pace; pace_setters:string[]; quiet_hours:QuietHours|null }
 /** How hard quiet work is chased (T1800): the nudge's interval (null: nudge_minutes) and count, and the hours after
  * which a doing task with no write counts as standing still. Not the wake mode's speed. */
 export const PACES={low:{minutes:30,nudges:1,stallHours:8},normal:{minutes:null,nudges:2,stallHours:4},high:{minutes:5,nudges:3,stallHours:2}} as const;
@@ -118,10 +118,13 @@ export function validateSettings(s: Store, input: Row): WorkspaceSettings {
   check(repositories!==null&&typeof repositories==='object'&&!Array.isArray(repositories)&&Object.keys(repositories).length<=16,'pull_repositories must map at most 16 short names to owner/repo');
   for(const [short,repo] of Object.entries(repositories))check((short==='#'||/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(short))&&typeof repo==='string'&&/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/.test(repo),'pull_repositories must map short names (or "#", the default) to owner/repo');
   // nudge_minutes (T1253): a role that has written nothing for this long is asked why, apart from the waiter's
-  // --idle-minutes; 0 turns it off. nudge_escalate: the role told when two nudges go unanswered (null: nobody).
-  const nudge=input.nudge_minutes??DEFAULT_NUDGE_MINUTES,escalate=input.nudge_escalate??null;
+  // --idle-minutes; 0 turns it off. nudge_chain (T2227): the roles told in order, each the next when one does not
+  // answer; nudge_escalate is its first (null: nobody) and stays what older records and callers set.
+  const nudge=input.nudge_minutes??DEFAULT_NUDGE_MINUTES,chain=input.nudge_chain??(input.nudge_escalate?[input.nudge_escalate]:[]);
+  check(Array.isArray(chain)&&chain.length<=8&&chain.every(r=>typeof r==="string")&&new Set(chain).size===chain.length,"the nudge chain lists at most 8 different role names");
+  const escalate=chain[0]??null;
   check(Number.isSafeInteger(nudge)&&nudge>=0&&nudge<=1440,'nudge_minutes must be a whole number of minutes from 0 (off) to 1440');
-  if(escalate!==null)s.role(name(escalate));
+  for(const role of chain)s.role(name(role));
   // nudge_off (T1539): roles never nudged, such as a role on demand for a human; a human sets it (role set ROLE
   // --nudge off). An entry for a role that no longer exists is dropped.
   const off=input.nudge_off??[];
@@ -135,7 +138,7 @@ export function validateSettings(s: Store, input: Row): WorkspaceSettings {
   // checks (docs/session-checks.md): off until a human turns it on.
   const checks=input.checks??false;
   check(typeof checks==='boolean','checks must be true or false');
-  return {checks,pace,pace_setters:[...new Set(setters as string[])],quiet_hours:quietHours(input.quiet_hours??null),pull_repositories:{...repositories},nudge_minutes:nudge,nudge_escalate:escalate,nudge_off:[...new Set((off as string[]).filter(r=>roleNames.has(r)))],feedback_closers:[...new Set(closers as string[])],rule_relays:[...new Set(relays as string[])],guard_relays:[...new Set(guardRelays as string[])],said_relays:[...new Set(saidRelays as string[])],spare_work:spareWork,spare_providers:[...new Set(spareProviders as string[])],codex_versions:[...new Set(codex as string[])],wake_mode:wakeMode,speed,wake_roles,autocompact:kept,advisor,digest_skip:Object.fromEntries(Object.entries(skip).map(([role,kinds])=>[role,[...new Set(kinds as string[])]])),open_work_roles:openWork===null?null:[...new Set((openWork as unknown[]).map(String))],default_human:human,import_timezone:validateTimezone(input.import_timezone ?? 'UTC'),stop_file:input.stop_file == null ? null : text(input.stop_file,'stop file',4096),busy_checks:validateBusyChecks(input.busy_checks??[]),import_answer_markers:markers.map(marker=>text(marker,'import answer marker',200)),import_role_aliases:roleAliases,import_timezone_aliases:timezoneAliases};
+  return {checks,pace,pace_setters:[...new Set(setters as string[])],quiet_hours:quietHours(input.quiet_hours??null),pull_repositories:{...repositories},nudge_minutes:nudge,nudge_escalate:escalate,...(chain.length>1?{nudge_chain:[...chain]}:{}),nudge_off:[...new Set((off as string[]).filter(r=>roleNames.has(r)))],feedback_closers:[...new Set(closers as string[])],rule_relays:[...new Set(relays as string[])],guard_relays:[...new Set(guardRelays as string[])],said_relays:[...new Set(saidRelays as string[])],spare_work:spareWork,spare_providers:[...new Set(spareProviders as string[])],codex_versions:[...new Set(codex as string[])],wake_mode:wakeMode,speed,wake_roles,autocompact:kept,advisor,digest_skip:Object.fromEntries(Object.entries(skip).map(([role,kinds])=>[role,[...new Set(kinds as string[])]])),open_work_roles:openWork===null?null:[...new Set((openWork as unknown[]).map(String))],default_human:human,import_timezone:validateTimezone(input.import_timezone ?? 'UTC'),stop_file:input.stop_file == null ? null : text(input.stop_file,'stop file',4096),busy_checks:validateBusyChecks(input.busy_checks??[]),import_answer_markers:markers.map(marker=>text(marker,'import answer marker',200)),import_role_aliases:roleAliases,import_timezone_aliases:timezoneAliases};
 }
 /** Digest entries a role may choose not to be woken by. Urgent mail, replies, answers, blockers, reviews and
  * stops are never skippable: they always need the role. */
@@ -239,7 +242,11 @@ export function workspaceSettings(s: Store): WorkspaceSettings {
 export function setWorkspaceSettings(s: Store, patch: Partial<WorkspaceSettings>): WorkspaceSettings {
   return s.tx(()=>{
     s.requireHuman();check(Object.keys(patch).length,'Provide a workspace setting');
-    const before=workspaceSettings(s),settings=validateSettings(s,{...before,...patch});
+    const before=workspaceSettings(s),merged:Partial<WorkspaceSettings>&Record<string,unknown>={...before,...patch};
+    // The chain and its first role are one setting: whichever the patch names decides the other (T2227).
+    if("nudge_chain" in patch&&!("nudge_escalate" in patch))merged.nudge_escalate=patch.nudge_chain?.[0]??null;
+    if("nudge_escalate" in patch&&!("nudge_chain" in patch))delete merged.nudge_chain;
+    const settings=validateSettings(s,merged);
     s.event('workspace',s.workspace,'settings-updated',{before,settings});return settings;
   });
 }
@@ -254,6 +261,10 @@ export function setPace(s:Store,value:string):Pace {
     return value;
   });
 }
+/** The roles told, in order (T2227): nudge_chain, else the one in nudge_escalate. */
+export const nudgeChain=(settings:WorkspaceSettings):string[]=>settings.nudge_chain??(settings.nudge_escalate?[settings.nudge_escalate]:[]);
+/** Who hears of `subject` standing still: the first role in the chain that is not the subject (T2227). */
+export const escalateTo=(settings:WorkspaceSettings,subject?:string):string|undefined=>nudgeChain(settings).find(r=>r!==subject);
 /** The nudge as the pace has it: nudge_minutes 0 stays off at every pace. */
 export function nudgePace(settings:WorkspaceSettings):{minutes:number;nudges:number} {
   const pace=PACES[settings.pace]??PACES.normal;
