@@ -78,11 +78,11 @@ function pullState(pull: PullRef, timeout: number): PullState | 'unavailable' | 
   } catch { return undefined; }
 }
 
-/** The states, newest numbers first, within a total time budget; the rest are counted as unchecked. */
-export function lookupPulls(refs: PullRef[], budgetMs: number): { states: PullState[]; unchecked: PullRef[] } {
+/** The states within a total time budget, `first` ones before the rest, then newest numbers first; the rest are counted as unchecked. */
+export function lookupPulls(refs: PullRef[], budgetMs: number, first?: (pull: PullRef) => boolean): { states: PullState[]; unchecked: PullRef[] } {
   const end = Date.now() + budgetMs, states: PullState[] = [], unchecked: PullRef[] = [];
   let unavailable = false;
-  [...refs].sort((a, b) => b.number - a.number).forEach((pull, i) => {
+  [...refs].sort((a, b) => Number(first?.(b) ?? false) - Number(first?.(a) ?? false) || b.number - a.number).forEach((pull, i) => {
     const left = end - Date.now();
     const state = i < MAX_LOOKUPS && !unavailable && left > 0 ? pullState(pull, Math.min(left, ONE_LOOKUP_MS)) : undefined;
     if (state && state !== 'unavailable') states.push(state);

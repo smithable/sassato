@@ -162,3 +162,13 @@ test('a bare number in a mail takes its repository from the task it is about, no
   assert.equal(out.status, 4, out.stderr);
   assert.match(out.stderr, /example\/app#755: MERGED/);
 });
+
+test('the open pull request a mail names is looked up before nine higher-numbered merged ones from the task (T2223)', t => {
+  const merged = Object.fromEntries([101, 102, 103, 104, 105, 106, 107, 108, 109].map(n => [n, 'MERGED']));
+  const f = fixture(t, { ...merged, 5: 'OPEN' });
+  f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
+  const task = tasks.addTask(f.s, { title: 'Background app#101 app#102 app#103 app#104 app#105 app#106 app#107 app#108 app#109', owner: 'builder' });
+  const out = f.run(['send', 'worker', 'Please look at app#5', '--re', task.id]);
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(f.sent(), 1);
+});

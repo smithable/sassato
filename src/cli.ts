@@ -316,7 +316,7 @@ function guardHandOn(s: Store, taskId: string, targets: string[] | 'all', seen: 
   if(s.role(s.requireActor()).kind==='human')return;
   const seenPulls=seen.pr?.split(',').map(value=>{check(/^#?[0-9]{1,7}$/.test(value.trim()),'--seen-pr takes pull request numbers separated by commas');return Number(value.trim().replace('#',''));});
   const task=s.task(taskId);
-  t.guardHandOn(s,task,targets,()=>{const repos=workspaceSettings(s).pull_repositories,key=(p:{repo:string;number:number})=>`${p.repo}#${p.number}`,mailRefs=mail===undefined?[]:readReferences(mail,repos,taskText(s,task)).refs,mailKeys=new Set(mailRefs.map(key)),all=new Map([...readReferences(taskText(s,task),repos).refs,...mailRefs].map(p=>[key(p),p])),states=lookupPulls([...all.values()],8000).states;return states.some(p=>mailKeys.has(key(p))&&p.state==='OPEN')?states.filter(p=>mailKeys.has(key(p))):states;},{pulls:seenPulls,closed:seen.closed});
+  t.guardHandOn(s,task,targets,()=>{const repos=workspaceSettings(s).pull_repositories,key=(p:{repo:string;number:number})=>`${p.repo.toLowerCase()}#${p.number}`,mailRefs=mail===undefined?[]:readReferences(mail,repos,taskText(s,task)).refs,mailKeys=new Set(mailRefs.map(key)),all=new Map([...readReferences(taskText(s,task),repos).refs,...mailRefs].map(p=>[key(p),p])),states=lookupPulls([...all.values()],8000,p=>mailKeys.has(key(p))).states;return states.some(p=>mailKeys.has(key(p))&&p.state==='OPEN')?states.filter(p=>mailKeys.has(key(p))):states;},{pulls:seenPulls,closed:seen.closed});
 }
 function taskNow(s: Store, taskId: string): string {
   const task=s.task(taskId),id=`T${task.id}`;
