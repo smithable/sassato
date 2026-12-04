@@ -91,7 +91,7 @@ test('legacy blocked tasks without a transition history only resume a live retai
 test('unowned targets may edit and note work without claiming; ownership still excludes other roles', t => {
   const s = setup(t), task = tasks.addTask(s, { title: 'Directed task', forRole: 'target' });
   as(s, 'other', () => {
-    rejects(() => tasks.noteTask(s, task.id, 'Unrelated'), 3);
+    tasks.noteTask(s, task.id, 'Anyone may note open work');
     rejects(() => tasks.updateTask(s, task.id, { version: task.version, title: 'Unrelated' }), 3);
     rejects(() => tasks.takeTask(s, task.id), 3);
   });

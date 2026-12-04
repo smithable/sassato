@@ -62,10 +62,9 @@ a follow-up names its topic in a link instead.
 
 ### Notes by any role
 
-Today only the holder, or an unowned task's creator or target, may note a task. A topic has no holder
-by design, so `noteTask` accepts any role of the workspace when `kind='topic'`. What a note may say
-does not change: the same text checks, no secrets, one event per note. A held task keeps today's
-rule.
+`noteTask` accepts any role of the workspace on an open topic, as on open work (T2251). What a note may
+say does not change: the same text checks, no secrets, one event per note. A closed one takes notes
+from its holder, creator, target or a human.
 
 ## What it never does
 

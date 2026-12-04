@@ -50,13 +50,13 @@ test('a topic is never offered, taken, assigned or woken for as work',async t=>{
   assert.throws(()=>addDependency(s,topic.id,work.id),code(4));
 });
 
-test('any role notes a topic; a role that does not hold work still may not note it',t=>{
+test('any role notes a topic and open work another role holds',t=>{
   const {s}=fixture(t);
   const topic=addTopic(s,{title:'Retention for logs'});
   s.actor='c';noteTask(s,topic.id,'Ninety days is what the law asks for here.');
   s.actor='human';noteTask(s,topic.id,'Agreed.');
   s.actor='a';const work=addTask(s,{title:'Held work',for:'b'});s.actor='b';takeTask(s,work.id);
-  s.actor='c';assert.throws(()=>noteTask(s,work.id,'Not mine'),e=>e.code===3);
+  s.actor='c';noteTask(s,work.id,'From beside');
   const notes=showTask(s,topic.id).history.filter(e=>e.action==='note').map(e=>e.actor);
   assert.deepEqual(notes.sort(),['c','human']);
 });

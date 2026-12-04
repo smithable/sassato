@@ -186,13 +186,12 @@ export function renewTask(s: Store, task: string, options: { hours?: number } = 
     return change(s, row, { lease_until: lease(options.hours) }, 'renewed');
   });
 }
-// A note is appended and attributed, never an edit: the task's creator and target may add one to
-// a task another role has claimed, so a changed requirement lives on the task (T684).
+// A note is appended and attributed, never an edit: any role may add one to open work or to a topic
+// (T2251). A closed task's last note is read as its result, so closed work keeps the narrower rule.
 export function noteTask(s: Store, task: string, note: string): Row {
   return s.tx(() => {
     const row = s.task(task), actor = s.requireActor();
-    // Any role notes an open topic; a closed one, like work, takes notes from its holder, creator or target.
-    if (!(isTopic(row) && !terminal(row)) && row.creator !== actor && row.for_role !== actor) writable(s, row);
+    if (terminal(row) && row.creator !== actor && row.for_role !== actor) writable(s, row);
     text(note, 'note'); return change(s, row, {}, 'note', { note });
   });
 }

@@ -229,7 +229,7 @@ or model calls. Do not install a development build against a live coordination d
 | `show T1 [--limit N] [--before-event NUMBER]` | Body, blockers, dependencies, questions and latest 100 audit events by default |
 | `take T1 [--hours 4]` | Atomically claim eligible open work; lease 1–168 hours. On your own task whose lease has run out, renews it |
 | `renew T1 [--hours 4]` | Renew owned lease, including stale lease |
-| `note T1 TEXT` | Append a note to owned work, or as the task's creator or target to work another role holds; can annotate closed work. Any role notes a topic |
+| `note T1 TEXT` | Append a note, shown with its author. Any role notes open work or an open topic, held by it or not; it changes no status, owner or text, but it moves the task's version, so a pending `--expect` must be read again. Closed work and closed topics take notes from the holder, creator, target or a human |
 | `update T1 --expect VERSION [--title TEXT] [--body TEXT] [--priority N\|now\|normal] [--for ROLE\|none]` | Reject stale client versions; only a human moves a task into or out of 90 and above |
 | `handoff T1 ROLE SUMMARY` | Transfer ownership/target with notification; recipient explicitly claims |
 | `release T1 REASON` | Remove ownership/lease, keep routing target; clear --for separately if needed |
@@ -244,7 +244,7 @@ Only a human may downgrade human-only work or remove a required review. To make 
 work human-only, release it first. Setting human-only clears owner and uses `--for`, an existing human target, or the default human routing below. Creating human-only work with `--owner` uses that human as its target unless `--for` is supplied.
 Tasks routed with `--for ROLE` can only be claimed by that role, even if another role
 created them. Untargeted work is available to any otherwise eligible worker.
-An unowned agent task may be edited or annotated by its creator or target role.
+An unowned agent task may be edited by its creator or target role.
 Ordinary completion still requires a claim; an authorized editor may reconcile an
 imported item without manufacturing a new claim. Human-only restrictions still apply.
 
