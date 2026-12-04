@@ -55,7 +55,7 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
   // verified (a predecessor still alive could write as the same role; docs/supervisor.md says so).
   const anchor = mine ? readOr(() => {
     const t = s.get('SELECT id FROM managed_transitions WHERE worker_id=? AND generation=? ORDER BY rowid LIMIT 1', mine.id, mine.generation);
-    const e = t && s.get("SELECT min(id) AS id FROM events WHERE workspace_id=? AND entity='managed-transition' AND entity_id=?", s.ws, t.id);
+    const e = t && s.get("SELECT min(id) AS id FROM events WHERE workspace_id=? AND entity='managed-transition' AND action='attended-launch-intent' AND entity_id=?", s.ws, t.id);
     if (!e || !Number.isInteger(e.id)) throw new Error('no launch event');
     return e.id as number;
   }) : 'unreadable';
@@ -66,7 +66,17 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
   });
   const savedEvent = !mine ? 'unreadable' : after("entity='checkpoint' AND action='saved'");
   const checkpoint: Reads['checkpoint'] = savedEvent === 'unreadable' ? 'unreadable' : savedEvent ? 'saved this generation' : 'none this generation';
-  const endedEvent = !mine ? 'unreadable' : after("entity='waiter' AND action='ended'");
+  // A waiter's end counts only after a waiter was armed by this generation (an armed event above the anchor), so a late end of
+  // a predecessor's waiter is not taken for this generation's.
+  const armedId = !mine ? 'unreadable' : readOr(() => {
+    if (typeof anchor !== 'number') throw new Error('no launch event');
+    const e = s.get("SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity_id=? AND entity='waiter' AND action='armed'", s.ws, role);
+    return e && Number.isInteger(e.id) && e.id > anchor ? e.id as number : 0;
+  });
+  const endedEvent = !mine || armedId === 'unreadable' ? 'unreadable' : readOr(() => {
+    const e = s.get("SELECT id FROM events WHERE workspace_id=? AND entity_id=? AND entity='waiter' AND action='ended' ORDER BY id DESC LIMIT 1", s.ws, role);
+    return armedId > 0 && e !== undefined && e.id > armedId;
+  });
   const openRows = !mine ? 'unreadable' : readOr(() => s.all('SELECT pid,process_start FROM supervisor_waiters WHERE role=? AND ended_at IS NULL', role).filter((r: Row) => !positivelyGone(r.pid, r.process_start)).length);
   const waiter: Reads['waiter'] = endedEvent === 'unreadable' || openRows === 'unreadable' ? 'unreadable' : endedEvent && openRows === 0 && look.waiter === 'ended' ? 'ended this generation, none open' : 'armed, open or unknown';
 
@@ -78,6 +88,9 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
       : mine.state === 'ready' && checkpoint === 'saved this generation' && waiter === 'ended this generation, none open' ? 'acknowledged with a saved checkpoint' : 'not at a boundary';
   const descendants = identified ? readOr(() => {
     const observed = processObservation(mine);
+    // With the leader gone a setsid child is reparented and no longer descends from it by parent: nothing here can then say
+    // there is none, so the read is unknown (a marker inherited by the whole tree is 2b-ii's).
+    if (!(observed as Row).leader || ['Z', 'X'].includes(((observed as Row).leader as Row).state)) throw new Error('the leader has exited: descendants by parent are no longer traceable');
     const members = observed.live_members as Row[];
     if (!Array.isArray(members)) throw new Error('membership unknown');
     const outside = (observed as Row).outside_group as Row[];

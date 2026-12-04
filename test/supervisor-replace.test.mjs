@@ -113,8 +113,14 @@ test('checkpoint and waiter reads bind to the generation by event id, not by tim
   const read = () => readReplacement(s, 'b', look, [], true);
   s.event('checkpoint', 'b', 'saved', {}); s.event('waiter', 'b', 'ended', { reason: 'mail' }); // the previous generation's, before the launch
   s.run('INSERT INTO managed_transitions(id,worker_id,generation,idempotency_key,state,expected_task_versions,launch_token_hash,created_at,updated_at,payload) VALUES(?,?,?,?,?,?,?,?,?,?)', 't2', 'w2', 2, 'k', 'ready', '[]', 'h', at, at, '{}');
+  s.event('managed-transition', 't2', 'attended-launch-planned', {}); s.event('checkpoint', 'b', 'saved', {}); // an earlier event on the transition is not the anchor
+  assert.equal(read().checkpoint, 'unreadable');
   s.event('managed-transition', 't2', 'attended-launch-intent', { generation: 2 });
   assert.equal(read().checkpoint, 'none this generation');
+  assert.equal(read().waiter, 'armed, open or unknown');
+  s.event('waiter', 'b', 'ended', { reason: 'late end of the predecessor' }); // after the launch but no waiter armed by this generation yet
+  assert.equal(read().waiter, 'armed, open or unknown');
+  s.event('waiter', 'b', 'armed', { pid: 1 });
   assert.equal(read().waiter, 'armed, open or unknown');
   s.event('checkpoint', 'b', 'saved', {}); s.event('waiter', 'b', 'ended', { reason: 'mail' });
   assert.equal(read().checkpoint, 'saved this generation');

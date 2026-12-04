@@ -54,7 +54,9 @@ Step 2b-i: the checkpoint and waiter reads belong to the generation by event id 
 event), not by time. That is exact only because a successor is launched after its predecessor's exit is verified: a
 predecessor still alive writes as the same role and could not be told apart. The descendants read counts live processes in
 the worker's group and also those below it by parent that left the group (a `setsid` child); work reparented to init after
-a double fork is in neither list, and no read here proves it absent. `look.jobs` counts a job that left orphans, as the
+a double fork is in neither list, and no read here proves it absent. Once the leader has exited a `setsid` child is reparented too, so
+the descendants read is then unknown (a stand-down) until 2b-ii marks the whole tree. A waiter's end counts only after a
+waiter this generation armed. `look.jobs` counts a job that left orphans, in every workspace, as the
 attended probe does, so a nudge now reads such a role as `busy`.
 
 `supervise ping ROLE` records a generation-bound nonce, at most once per 60 seconds
