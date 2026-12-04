@@ -97,19 +97,34 @@ interface Orphan { pid: number; command: string; start?: string }
 const bootId = () => { try { return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(); } catch { return null; } };
 /** No process has this pid. Any other answer (a zombie, another user's process) is not proof. */
 function absent(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid < 1) return false;
   try { process.kill(pid, 0); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
 }
-/** A recorded orphan is gone when its pid is free or now another process's. One recorded without
- *  its start (an older build) also when the machine has started again since its job asked to run. */
-function provenGone(orphan: Orphan, jobStart: string | null): boolean {
-  if (absent(orphan.pid)) return true;
-  if (orphan.start) { const seen = processIdentity(orphan.pid); return seen !== null && seen !== orphan.start; }
-  const boot = bootId(), then = jobStart?.split(':')[0];
+/** Whether a recorded start (`boot id:ticks`) is from before the machine last started. */
+function earlierBoot(start: unknown): boolean {
+  const boot = bootId(), then = typeof start === 'string' ? /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}):\d+$/.exec(start)?.[1] : undefined;
   return !!boot && !!then && boot !== then;
 }
+/**
+ * Whether a recorded orphan is gone. A job without a scope shows nothing of what its orphans started
+ * after they were listed, so only a restart of the machine proves anything there. In a scoped job an
+ * orphan is also gone when its pid is free, or now belongs to a process with another start.
+ */
+function provenGone(orphan: Orphan, row: Row): boolean {
+  if (!orphan || !Number.isSafeInteger(orphan.pid) || orphan.pid < 1) return false;
+  if (earlierBoot(orphan.start ?? row.process_start)) return true;
+  if (!row.cgroup) return false;
+  if (absent(orphan.pid)) return true;
+  if (typeof orphan.start !== 'string' || !/^[0-9a-f-]{36}:\d+$/.test(orphan.start)) return false;
+  const seen = processIdentity(orphan.pid);
+  return seen !== null && seen !== orphan.start;
+}
+const CGROUPS = '/sys/fs/cgroup';
+/** Nothing runs in the scope or below it. A scope that no longer exists is empty (a populated one
+ *  cannot be removed), but only where the cgroup tree itself can be seen. */
 function cgroupEmpty(cgroup: string): boolean {
-  try { return !readFileSync(`${cgroup}/cgroup.procs`, 'utf8').trim(); } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT'; }
+  try { return /^populated 0$/m.test(readFileSync(`${cgroup}/cgroup.events`, 'utf8')); } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' && cgroup.startsWith(`${CGROUPS}/`) && existsSync(`${CGROUPS}/cgroup.controllers`) && !existsSync(cgroup);
+  }
 }
 /**
  * Clear a job's recorded orphans once every one of them is proven gone and its scope, if it had
@@ -121,7 +136,7 @@ export function settleOrphans(s: Store): { settled: string[]; kept: Row[] } {
   for (const row of s.all("SELECT * FROM jobs WHERE status IN ('done','released') AND orphans IS NOT NULL AND orphans!='[]' ORDER BY id")) {
     let orphans: Orphan[] | null = null;
     try { const read = JSON.parse(row.orphans); if (Array.isArray(read)) orphans = read; } catch { /* unreadable: kept */ }
-    if (orphans?.every(o => provenGone(o, row.process_start)) && (!row.cgroup || cgroupEmpty(row.cgroup))) {
+    if (orphans?.every(o => provenGone(o, row)) && (!row.cgroup || cgroupEmpty(row.cgroup))) {
       s.run("UPDATE jobs SET orphans='[]' WHERE id=?", row.id);
       s.event('job', `J${row.id}`, 'orphans-settled', { role: row.role, workspace_id: row.workspace_id, orphans });
       settled.push(`J${row.id}`);

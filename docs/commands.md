@@ -692,10 +692,11 @@ Jobs count across every workspace in the database, since they share one machine.
   leaves running after a normal end are named, never killed. A job whose `job run` process
   is gone is released.
 - **Settling orphans.** The next `job run` on the machine, or `job settle`, clears a job's recorded
-  orphans once every one is proven gone: no process has its pid, or the pid is now another process's
-  (its start is recorded with it), and the job's scope, if it had one, holds nothing. An orphan an
-  older build recorded without a start is also gone once the machine has started again. A zombie, a
-  pid that cannot be read and any machine that is not Linux prove nothing. The cleared list stays in
+  orphans once every one is proven gone. In a job that ran in a scope: the scope, with everything below
+  it, holds nothing or is gone, and each orphan's pid is free or now another process's (its start is
+  recorded with it). A job without a scope shows nothing of what its orphans started, so its list is
+  settled only after the machine has started again, which also proves an orphan gone in a scoped job.
+  A zombie, a start or scope that cannot be read and any machine that is not Linux prove nothing. The cleared list stays in
   an `orphans-settled` event, in the workspace of whoever settled it. `job settle` lists what it
   settled and what it kept.
 
