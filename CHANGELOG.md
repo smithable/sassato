@@ -6,6 +6,9 @@
   `workspace set --supervised`. It nudges a role with ready work and no answer, asks it to checkpoint, tells an
   unanswered ping from proof of death, reports through the nudge chain, and logs every look, decision, action and
   stand-down to one capped file. It keeps no state of its own and starts or ends no session.
+- **Added:** step 2a of the supervisor (T2228): `workspace set --replace-roles` and a `replacement` log line that reads, for
+  each such role, every condition a same-role replacement would need and logs `would replace` or `stands down because …`
+  with each read's value. It signals, spawns and writes nothing.
 - **Added:** an escalation chain (T2227): `workspace set --nudge-escalate fable,hassist` takes an ordered list. A
   report goes to the first role that is not the one it is about, so a silent first role is reported to the next,
   and a stall or escalation mail its recipient neither acknowledges nor writes after goes on once to the next role.

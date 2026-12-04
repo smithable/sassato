@@ -40,6 +40,17 @@ changed is an event in sassato (`supervisor decision|stand-down|asked-checkpoint
 gate's, `~/repos/.merge-lock`, the release's) whose held state is read from `/proc/locks` and logged, never taken: the
 protected jobs use separate locks, so step 1 cannot exclude them and does nothing a lock would need to guard.
 
+Step 2a (T2228): a role also named in `replace_roles` (`workspace set --replace-roles b`, `none` clears, and `--supervised` without it drops roles no longer supervised; human only, and
+only a supervised role: supervision never implies it) gets a `replacement` log line each round that READS what a
+same-role replacement would need and acts on nothing (`acted:false`): whether the supervisor launched the session, the
+boundary (the worker's own acknowledgement with a saved checkpoint, or a proven gone process), live descendants of its
+recorded process, sassato jobs waiting or running for the role, protected lock files held (`/proc/locks`), a STOP, and owner,
+checkout, dirty state, configuration and cursor against the launch record. Every read is logged with its value, and
+anything unreadable, held or different is `stands down` with the reasons; `would replace` only when all pass. A week of
+these lines shows how often it would have acted and why not. Today every session is human-started, so it stands down
+as not launched by the supervisor. The reads are not atomic with an action (no shared lock): 2b rereads them before
+each step.
+
 `supervise ping ROLE` records a generation-bound nonce, at most once per 60 seconds
 for that role and generation, with a 120-second acknowledgment deadline. The
 outstanding nonce remains active until answered; later cadence requests cannot
