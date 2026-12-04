@@ -180,5 +180,8 @@ test('a cut-off replacement suspends only the transition it named; a block cut o
   assert.equal(worker(f).state,'ready');assert.equal(mailTo(f,'first').length,1);
   f.s.tx(()=>f.s.event('supervisor-replace','builder','blocked',{phase:'retiring',reason:'cut off before the suspension',transition:drain.id}));
   await successorRound(f.s,Date.now(),io);
-  assert.equal(worker(f).state,'blocked');assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='supervisor-replace' AND action='suspended'").n,1);
+  assert.equal(worker(f).state,'blocked');
+  // Suspended once: a transition a human has since put back is left to them.
+  f.s.run("UPDATE managed_transitions SET state='ready' WHERE id=?",drain.id);f.s.run("UPDATE managed_workers SET state='ready'");
+  await successorRound(f.s,Date.now(),io);assert.equal(worker(f).state,'ready');
 });

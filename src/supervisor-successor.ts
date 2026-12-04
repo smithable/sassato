@@ -94,11 +94,15 @@ const openTransition = (s: Store, id: string): Row | undefined => {
 const since = (s: Store, role: string, action: string, id: number): boolean =>
   !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action=? AND id>? LIMIT 1", s.ws, role, action, id);
 
-/** The standing block whose own transition the supervisor has not yet seen suspended. Once it has, what a human does with it is theirs. */
+/**
+ * The standing block whose own transition was never suspended since: the controller's own event says so, written in one
+ * transaction with the suspension. Once it was, what a human does with the transition is theirs.
+ */
 function unsuspended(s: Store, role: string): { transition: Row; reason: string } | undefined {
   const block = latestBlock(s, role);
-  if (block?.action !== 'blocked' || since(s, role, 'suspended', block.id)) return;
+  if (block?.action !== 'blocked') return;
   const { transition, reason } = JSON.parse(block.detail) as { transition?: string; reason: string };
+  if (transition && s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='managed-transition' AND entity_id=? AND action IN ('blocked','stopped') AND id>? LIMIT 1", s.ws, transition, block.id)) return;
   const open = transition ? openTransition(s, transition) : undefined;
   return open ? { transition: open, reason } : undefined;
 }
@@ -109,7 +113,6 @@ function suspendBlocked(s: Store, io: RoundIo, role: string, controller: Fixture
   try {
     if (due.transition.state === 'starting') controller.cancelUnreleasedIntent(due.transition.id, due.reason, maintenance);
     else controller.blockTransition(due.transition.id, due.reason, maintenance);
-    record(s, role, 'suspended', { transition: due.transition.id });
   } catch (error) { io.log({ event: 'actuation', role, step: 'suspend', outcome: String((error as Error).message) }); }
 }
 
