@@ -14,7 +14,7 @@ export const openTopicsOf = (s: Store, target: string): number[] => s.all("SELEC
 /** A fact's source names the version of its text: F3@2. */
 export const factSource = (fact: Row): string => `F${String(fact.id).replace(/^F/, '')}@${fact.version}`;
 
-/** Marks the open work linked to the topics, and the task itself when one is named. A cleared mark is set again. */
+/** Marks the open work linked to the topics, and the task itself when one is named. A source marks a task once: a cleared one stays cleared. */
 export function markWork(s: Store, topics: number[], source: string, own?: Row): void {
   const tasks = new Set<number>(own && own.kind === 'work' && own.status !== 'done' && own.status !== 'dropped' ? [Number(own.id)] : []);
   for (const topic of topics)
@@ -25,7 +25,7 @@ export function markWork(s: Store, topics: number[], source: string, own?: Row):
     // A fact's corrected text takes the older mark's place, so a clear can only name the text that was shown.
     if (fact > 0) s.run('UPDATE words_marks SET cleared_by=?,cleared_at=?,clear_note=? WHERE workspace_id=? AND task_id=? AND cleared_at IS NULL AND source<>? AND substr(source,1,?)=?', actor, at, `replaced by ${source}`, s.ws, task, source, fact + 1, source.slice(0, fact + 1));
     const marked = s.run(`INSERT INTO words_marks(workspace_id,task_id,source,marked_by,marked_at) VALUES(?,?,?,?,?)
-      ON CONFLICT(workspace_id,task_id,source) DO UPDATE SET marked_by=excluded.marked_by,marked_at=excluded.marked_at,cleared_by=NULL,cleared_at=NULL,clear_note=NULL WHERE words_marks.cleared_at IS NOT NULL`, s.ws, task, source, actor, at);
+      ON CONFLICT(workspace_id,task_id,source) DO NOTHING`, s.ws, task, source, actor, at);
     // Not on the task's own history: new words are no work on it.
     if (marked.changes) s.event('words', `T${task}`, 'marked', { source });
   }

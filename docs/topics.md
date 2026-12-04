@@ -138,7 +138,8 @@ A comment on the latest task must not leave older work being made the old way. A
 `context --brief` names the marked tasks the role holds. `submit` and `done` are refused (exit 4)
 while a mark is uncleared; a human may always close, and `drop` is never refused. The holder clears
 with `words clear T1 F1@1 H2 --note "how the work meets them, or why they do not apply"`; the note stays
-on the task. A corrected fact sets a new mark, cleared before or not.
+on the task. A corrected fact sets a new mark, cleared before or not; the same
+version linked through another topic does not reopen a cleared one.
 `forgotten` counts a mark as a human's words on parked work.
 
 Marks are set when the words arrive. A task linked into a topic later gets none: `show` lists the

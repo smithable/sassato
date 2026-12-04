@@ -100,8 +100,9 @@ test('note --words reaches its own task and the topic; take, show and forgotten 
   assert.equal(run('done', b.id).status, 0);
   const c = addTask(s, { title: 'Three' }), d = addTask(s, { title: 'Four' }), over = addTopic(s, { title: 'Over', links: [c.id] });
   takeTask(s, d.id); noteTask(s, d.id, 'new', { words: true });
+  s.run("UPDATE tasks SET owner='alice' WHERE workspace_id=? AND id=?", s.ws, Number(d.id.slice(1)));
   s.actor = 'alice';
-  assert.throws(() => submitTask(s, d.id, 'ready'), /newer words|owner/);
+  assert.throws(() => submitTask(s, d.id, 'ready'), /newer words/);
   s.run("UPDATE tasks SET status='done' WHERE workspace_id=? AND id=?", s.ws, Number(over.id.slice(1)));
   noteTask(s, over.id, 'late', { words: true });
   assert.deepEqual(newerWords(s, c.id), []);
@@ -123,4 +124,17 @@ test('schema 23 migrates to 24: facts carry no words, nothing is marked, and wor
   assert.equal(again.get("SELECT words FROM facts WHERE key='decisions.old'").words, 0);
   assert.deepEqual(newerWords(again, task.id), []);
   assert.equal(doneTask(again, task.id).status, 'done');
+});
+
+test('a fact version cleared once stays cleared when a second topic brings it again', (t) => {
+  const { s } = fixture(t);
+  const task = addTask(s, { title: 'Once' });
+  setFact(s, 'decisions.once', { body: 'Rows', source: 'chat', words: true });
+  addTopic(s, { title: 'First', links: [task.id, 'fact:decisions.once'] });
+  takeTask(s, task.id);
+  const source = newerWords(s, task.id)[0].split(' ')[0];
+  clearWords(s, task.id, [source], 'rows used');
+  addTopic(s, { title: 'Second', links: [task.id, 'fact:decisions.once'] });
+  assert.deepEqual(newerWords(s, task.id), []);
+  assert.equal(s.get('SELECT clear_note FROM words_marks WHERE workspace_id=? AND source=?', s.ws, source).clear_note, 'rows used');
 });
