@@ -27,11 +27,11 @@ observe-only. A missed ping, stale checkpoint or missing waiter never authorizes
 termination or replacement.
 
 `supervise run [--interval SECONDS] [--one-round] [--log FILE] [--locks FILE,FILE]` is the local service (T2228 step 1,
-observation only; unit file `deploy/sassato-supervisor.service`, installed by a human). Each round it looks at every
+observation only; unit file `deploy/sassato-supervisor.service`, installed by a human; it runs as a role of its own, `--as supervisor`, made by a human at install and in no chain, since a report skips its reporter). Each round it looks at every
 role in the workspace setting `supervised_roles` (`workspace set --supervised b,c`, `none` clears; human only, agent
 roles only), decides, and acts only through sassato: a ping for a role with ready work that has written nothing for
 the nudge time, a mail asking it to checkpoint (once an hour, when its checkpoint is an hour old), and a report
-through the nudge chain when the process is gone (proof of death), is silent past a ping's deadline (unanswered,
+through the nudge chain when the process is gone (proof of death), is silent for the nudge time after a ping (unanswered,
 never called dead), or cannot be read. It starts, ends and replaces no session, stands down on any STOP and on any
 state it cannot read, and keeps no database or state file: the picture is rebuilt from sassato and process
 information each round. Every look, decision with its reason, action and outcome is a JSON line in one size-capped

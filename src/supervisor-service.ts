@@ -88,7 +88,7 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
     tasks: count("SELECT count(*) n FROM tasks WHERE workspace_id=? AND human_only=0 AND ((owner=? AND status='doing') OR (owner IS NULL AND status='open' AND for_role=?))", s.ws, role, role),
     unread: count("SELECT count(*) n FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state='unread' AND m.body NOT LIKE 'Please save a checkpoint now%'", s.ws, role),
     jobs: count("SELECT count(*) n FROM jobs WHERE role=? AND status IN ('waiting','running')", role),
-    ping: !pinged ? 'none' : pinged.acknowledged_at ? (Date.parse(pinged.acknowledged_at) <= Date.parse(pinged.deadline) ? 'acknowledged' : 'late') : now > Date.parse(pinged.deadline) ? 'overdue' : 'pending',
+    ping: !pinged ? 'none' : pinged.acknowledged_at ? (Date.parse(pinged.acknowledged_at) <= Date.parse(pinged.requested_at) + pace ? 'acknowledged' : 'late') : now > Date.parse(pinged.requested_at) + pace ? 'overdue' : 'pending',
     nudged: roleNudged(settings, role), stop: activeStop(s, [role]), quiet: quiet(now),
     silent_enough: pace > 0 && lasted(written, now, pace, quiet),
     locks,
@@ -110,17 +110,20 @@ export function runRound(s: Store, now: number, io: RoundIo): { role: string; de
       const decision = decide(look, nudgePace(settings).minutes);
       io.log({ event: 'decision', role, ...decision });
       out.push({ role, decision });
+      const lines: Row[] = [];
       s.tx(() => {
-        if (activeStop(s, [role, actor])) { io.log({ event: 'stand-down', role, reason: 'a STOP is active for the role or the supervisor' }); return; }
+        lines.length = 0;
+        if (activeStop(s, [role, actor])) { lines.push({ event: 'stand-down', role, reason: 'a STOP is active for the role or the supervisor' }); return; }
         const last = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor' AND entity_id=? AND action IN ('decision','stand-down') ORDER BY id DESC LIMIT 1", s.ws, role);
         const before = last ? JSON.parse(last.detail) : undefined;
         if (before?.verdict !== decision.verdict || before?.reason !== decision.reason)
           s.event('supervisor', role, decision.verdict === 'stand-down' ? 'stand-down' : 'decision', { verdict: decision.verdict, reason: decision.reason, session: look.session, ping: look.ping });
         // Both STOP sources (table and file) are read again inside the write, before each act: none gets in between.
-        for (const act of decision.acts) if (activeStop(s, [role, actor])) { io.log({ event: 'stand-down', role, act, reason: 'a STOP arrived before the action' }); break; } else io.log({ event: 'action', role, act, outcome: perform(s, now, role, act, look, decision) });
+        for (const act of decision.acts) if (activeStop(s, [role, actor])) { lines.push({ event: 'stand-down', role, act, reason: 'a STOP arrived before the action' }); break; } else lines.push({ event: 'action', role, act, outcome: perform(s, now, role, act, look, decision) });
       });
+      for (const line of lines) io.log(line);
     } catch (error) {
-      io.log({ event: 'stand-down', role, reason: 'unknown state: the round skipped this role', error: String((error as Error).message ?? error) });
+      io.log({ event: 'stand-down', role, reason: 'unknown state or a rolled-back write: the round skipped this role, nothing it did stands', error: String((error as Error).message ?? error) });
     }
   }
   return out;

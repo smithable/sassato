@@ -103,7 +103,7 @@ test('proof of death is reported through the chain once a day, never to the subj
   assert.ok(f.entries.some((e) => e.event === 'action' && /not told/.test(e.outcome)));
 });
 
-test('a report about the first role in the chain goes to the next, never to itself', (t) => {
+test('a report about the first role in the chain goes to the second when the reporter is in no chain', (t) => {
   const f = fixture(t);
   setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'a'], supervised_roles: ['lead'] });
   f.doing('lead', 'Held');
@@ -125,6 +125,8 @@ test('a silent live role is pinged, then reported as unanswered, and a checkpoin
   assert.equal(f.mail('b', 'Please save a checkpoint').length, 1, 'once an hour');
   assert.equal(f.mail('lead', 'Standing still').length, 0, 'nothing reported while the ping waits');
   mock.timers.tick(3 * 60_000);
+  assert.equal(f.round(live)[0].decision.verdict, 'pending', 'a session answers only between turns: not overdue after the ping’s own 2 minutes');
+  mock.timers.tick(30 * 60_000);
   const [r] = f.round(live);
   assert.equal(r.decision.verdict, 'unanswered');
   assert.equal(f.mail('lead', 'Standing still').length, 1);
@@ -218,7 +220,8 @@ test('a ping belongs to the current session, and an answered one stops counting 
   assert.equal(at(0).ping, 'none', 'a ping from before this session started is not this session’s');
   f.s.run('UPDATE sessions SET started_at=? WHERE role=?', new Date(Date.now() - 900_000).toISOString(), 'b');
   assert.equal(at(0).ping, 'pending');
-  assert.equal(at(180_000).ping, 'overdue');
+  assert.equal(at(180_000).ping, 'pending');
+  assert.equal(at(31 * 60_000).ping, 'overdue');
   f.s.run('UPDATE supervisor_pings SET acknowledged_at=? WHERE id=?', new Date(Date.now() + 30_000).toISOString(), 'p1');
   assert.equal(at(60_000).ping, 'acknowledged');
   assert.equal(at(32 * 60_000).ping, 'none', 'after the nudge time an answer no longer holds a role silent forever');
