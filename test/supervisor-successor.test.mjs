@@ -1,8 +1,7 @@
-import { spawn } from 'node:child_process';
 import { processIdentity } from '../dist/coordination.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync,mkdirSync,mkdtempSync,rmSync,writeFileSync } from 'node:fs';
+import { chmodSync,mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fixture,until } from './fixtures/controller.mjs';
@@ -197,9 +196,14 @@ test('a cut-off replacement is blocked and told even when the controller cannot 
   assert.equal(mailTo(f,'first').length,1);assert.equal(worker(f).state,'ready');
 });
 
-test('the marker scan: a refusal that passes in a moment is not an unknown process',t=>{
-  const proc=mkdtempSync(join(tmpdir(),'sassato-proc-')),env=join(proc,'20','environ');t.after(()=>rmSync(proc,{recursive:true,force:true}));
-  mkdirSync(join(proc,'20'));writeFileSync(join(proc,'20','stat'),`20 (x) ${['S',...Array(18).fill('0'),150].join(' ')}\n`);writeFileSync(env,'');chmodSync(env,0);
-  spawn('sh',['-c','sleep 0.05; chmod 600 "$0"',env],{stdio:'ignore'}).unref();
-  assert.deepEqual(scanScope('w:1',{pid:10,process_start:'boot:100'},proc),{leader:false,others:[],unknown:[]});
+test('the marker scan: a refusal that passes in a moment is read again; one that lasts is unknown',t=>{
+  const proc=mkdtempSync(join(tmpdir(),'sassato-proc-'));t.after(()=>rmSync(proc,{recursive:true,force:true}));
+  for(const pid of [20,21]){mkdirSync(join(proc,String(pid)));writeFileSync(join(proc,String(pid),'stat'),`${pid} (x) ${['S',...Array(18).fill('0'),150].join(' ')}\n`);writeFileSync(join(proc,String(pid),'environ'),'');}
+  const tries={20:0,21:0},read=path=>{
+    const [,pid,file]=/(\d+)\/(\w+)$/.exec(path);
+    if(file==='environ'&&(++tries[pid]===1||pid==='21'))throw Object.assign(new Error('refused'),{code:'EACCES'});
+    return readFileSync(path,'utf8');
+  };
+  assert.deepEqual(scanScope('w:1',{pid:10,process_start:'boot:100'},proc,read),{leader:false,others:[],unknown:[21]});
+  assert.equal(tries[20],2);assert.ok(tries[21]>2,String(tries[21]));
 });

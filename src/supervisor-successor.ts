@@ -40,33 +40,35 @@ export interface Scope { leader: boolean; others: number[]; unknown: number[] }
 /**
  * Every process carrying a generation's inherited marker, wherever it was reparented to. A process of our own user that
  * started no earlier than the leader and whose environment cannot be read is unknown; an older one cannot descend from
- * it. A process on its way in or out can refuse the read for a moment, so a refusal is tried again for a short while
- * before it counts. A descendant that scrubs its environment is not seen: this is a cooperative boundary, not containment.
+ * it. A process on its way in or out can refuse the read for a moment, so the refused ones are read again, all within
+ * one short wait. A descendant that scrubs its environment is not seen: this is a cooperative boundary, not containment.
  */
-export function scanScope(marker: string, leader: { pid: number; process_start: string }, proc = '/proc'): Scope {
+export function scanScope(marker: string, leader: { pid: number; process_start: string }, proc = '/proc', read: (path: string) => string = (path) => readFileSync(path, 'utf8')): Scope {
   const born = BigInt(leader.process_start.split(':').at(-1)!), wanted = `${MARKER}=${marker}`, out: Scope = { leader: false, others: [], unknown: [] };
   const uid = process.getuid!();
-  for (const entry of readdirSync(proc)) {
-    if (!/^\d+$/.test(entry)) continue;
-    const pid = Number(entry), dir = join(proc, entry);
-    let mine = false, young = true;
-    for (let tries = 0; ; tries++) try {
-      mine = statSync(dir).uid === uid;
-      if (!mine) break;
-      const stat = readFileSync(join(dir, 'stat'), 'utf8'), fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(' ');
-      if (fields[0] === 'Z' || fields[0] === 'X') break;
+  /** False when the process may belong to the generation and would not be read. */
+  const seen = (pid: number): boolean => {
+    const dir = join(proc, String(pid));
+    let young = true;
+    try {
+      if (statSync(dir).uid !== uid) return true;
+      const stat = read(join(dir, 'stat')), fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(' ');
+      if (fields[0] === 'Z' || fields[0] === 'X') return true;
       young = BigInt(fields[19]) >= born;
-      if (!readFileSync(join(dir, 'environ'), 'utf8').split('\0').includes(wanted)) break;
+      if (!read(join(dir, 'environ')).split('\0').includes(wanted)) return true;
       if (pid === leader.pid && leader.process_start.endsWith(`:${fields[19]}`)) out.leader = true;
       else out.others.push(pid);
-      break;
+      return true;
     } catch (error) {
-      if (['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) break; // it ended while being read
-      if (young && tries < 10) { Atomics.wait(PAUSE, 0, 0, 20); continue; }
-      if (young) out.unknown.push(pid);
-      break;
+      return ['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '') || !young; // it ended while being read
     }
+  };
+  let refused = readdirSync(proc).filter((entry) => /^\d+$/.test(entry)).map(Number).filter((pid) => !seen(pid));
+  for (const until = performance.now() + 200; refused.length && performance.now() < until;) {
+    Atomics.wait(PAUSE, 0, 0, 20);
+    refused = refused.filter((pid) => !seen(pid));
   }
+  out.unknown = refused;
   return out;
 }
 
