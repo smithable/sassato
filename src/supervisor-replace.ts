@@ -1,13 +1,14 @@
 // T2228 step 2a: what a same-role replacement would need, read and logged, never acted on. Nothing here signals,
 // spawns or writes; step 2b adds the actuation behind a human-only flag. Each read is a value or 'unreadable';
 // anything unreadable, held or unknown makes the answer "stands down because X" (Fable's M9187 and M9207).
+import { realpathSync } from 'node:fs';
 import type { Row, Store } from './storage.js';
 import { sessionState } from './coordination.js';
 import { inspectCheckout } from './checkouts.js';
 import { dirtyManifest } from './dirty-manifest.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { supervisorDigest as digest } from './supervisor-snapshot.js';
-import { currentConfiguration, processObservation } from './attended.js';
+import { processObservation } from './attended.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import type { Look } from './supervisor-service.js';
 
@@ -26,6 +27,13 @@ export interface Reads {
 export interface Replacement { verdict: 'would replace' | 'stands down'; because: string[]; planned: boolean }
 
 const readOr = <T>(fn: () => T): T | Unreadable => { try { return fn(); } catch { return 'unreadable'; } };
+
+/** The stored configuration against the role's settings now, without starting the provider: its --version is left out here (2b's launch path checks it). */
+function liveConfiguration(s: Store, role: string, stored: Row): boolean {
+  const r = s.role(role);
+  const now = { provider: r.provider, model: r.model, effort: r.reasoning_effort, sandbox: r.sandbox_mode, approval: r.approval_policy, permission_mode: r.permission_mode, cwd: realpathSync(r.working_dir) };
+  return (Object.keys(now) as (keyof typeof now)[]).every((k) => digest(now[k]) === digest(stored[k]));
+}
 
 /** The reads, from sassato and process information only: no state of the service's own. */
 export function readReplacement(s: Store, role: string, look: Look, locks: string[] | Unreadable, lockFilesConfigured: boolean): Reads {
@@ -63,7 +71,7 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
       owner: digest(owned) === digest(ctx.task_versions),
       checkout: digest(identity) === digest(ctx.identity),
       dirty: digest(dirtyManifest(identity.checkout_root)) === digest(ctx.manifest),
-      configuration: readOr(() => digest(currentConfiguration(s, role, ctx.configuration)) === ctx.configuration_digest) === true,
+      configuration: liveConfiguration(s, role, ctx.configuration),
       cursor: digest(getNotificationProgress(s, role)) === digest(ctx.notification_progress),
     };
   });
@@ -73,18 +81,21 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
 /** Pure: the answer from the reads. Nothing unreadable, held or unknown passes. */
 export function decideReplacement(r: Reads): Replacement {
   const because: string[] = [];
+  const known = (r.launched as unknown) !== undefined && (r.boundary === 'acknowledged with a saved checkpoint' || r.boundary === 'proven gone' || r.boundary === 'not at a boundary' || r.boundary === 'unreadable');
+  if (!known) because.push('the launch record or boundary read is missing');
   if (r.stop !== false) because.push('a STOP is active or unknown');
   if (r.launched === 'unreadable') because.push('the role’s launch record is unreadable');
   else if (r.launched === 'not launched by the supervisor') because.push('the session was not launched by the supervisor');
   if (r.boundary === 'unreadable') because.push('the boundary cannot be read');
   else if (r.boundary === 'not at a boundary') because.push('the worker has not acknowledged a boundary with a saved checkpoint');
   if (r.descendants === 'unreadable') because.push('the worker’s process group cannot be read');
-  else if (typeof r.descendants !== 'number' || r.descendants > 0) because.push(`${r.descendants} live descendant(s) of the recorded process`);
+  else if (!Number.isInteger(r.descendants) || (r.descendants as number) !== 0) because.push(`${r.descendants} live descendant(s) of the recorded process`);
   if (r.jobs !== 0) because.push(`${r.jobs} sassato job(s) waiting or running for the role`);
   if (r.locks === 'unreadable' || !Array.isArray(r.locks)) because.push('the lock table cannot be read, or no lock file is named');
   else if (r.locks.length) because.push(`protected lock(s) held: ${r.locks.join(', ')}`);
-  if (r.matches === 'unreadable') because.push('owner, checkout, dirty state, configuration or cursor cannot be read');
+  if (!r.matches || r.matches === 'unreadable') because.push('owner, checkout, dirty state, configuration or cursor cannot be read');
   else for (const k of ['owner', 'checkout', 'dirty', 'configuration', 'cursor'] as const) if (r.matches[k] !== true) because.push(`${k} differs from the launch record or cannot be read`);
+  if (r.boundary !== 'acknowledged with a saved checkpoint' && r.boundary !== 'proven gone' && r.boundary !== 'not at a boundary' && r.boundary !== 'unreadable') because.push('the boundary read is not one of the known answers');
   const planned = r.boundary === 'acknowledged with a saved checkpoint';
   return because.length ? { verdict: 'stands down', because, planned } : { verdict: 'would replace', because, planned };
 }

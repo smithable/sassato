@@ -24,7 +24,7 @@ test('decideReplacement: only every read in order says would replace; anything u
     [{ descendants: 'unreadable' }, /process group/], [{ jobs: 1 }, /job/], [{ locks: ['/x/.merge-lock'] }, /lock\(s\) held/],
     [{ locks: 'unreadable' }, /no lock file is named/], [{ matches: 'unreadable' }, /cannot be read/], [{ matches: { ...ok, dirty: false } }, /dirty differs/],
     [{ matches: { ...ok, cursor: false } }, /cursor differs/], [{ matches: { ...ok, cursor: undefined } }, /cursor differs/],
-    [{ jobs: undefined }, /job/], [{ stop: undefined }, /STOP/], [{ descendants: undefined }, /process group|descendant/], [{ locks: undefined }, /lock/],
+    [{ jobs: undefined }, /job/], [{ launched: undefined }, /launch record or boundary/], [{ boundary: undefined }, /launch record or boundary/], [{ descendants: NaN }, /descendant/], [{ descendants: -1 }, /descendant/], [{ matches: undefined }, /cannot be read/], [{ stop: undefined }, /STOP/], [{ descendants: undefined }, /process group|descendant/], [{ locks: undefined }, /lock/],
   ];
   for (const [over, re] of cases) {
     const d = decideReplacement(reads(over));
