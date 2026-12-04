@@ -23,18 +23,28 @@ function ref(s: Store, value: string): Ref {
   return { entity: `T${row.id}`, name: `T${row.id}`, row, type: 'task' };
 }
 
-const latest = (s: Store, entity: string): { by: string; version?: number } | undefined => {
-  const e = s.get("SELECT action,detail FROM events WHERE workspace_id=? AND entity='superseded' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, entity);
-  return e?.action === 'set' ? JSON.parse(String(e.detail)) as { by: string; version?: number } : undefined;
-};
+const newest = "SELECT entity_id,action,detail FROM events WHERE workspace_id=? AND entity='superseded'";
+const factIds = 'SELECT key,id,version FROM facts WHERE workspace_id=?';
+
+function overtaker(target: string, factOf: (key: string) => Row | undefined, latest: (entity: string) => Row | undefined): string | undefined {
+  const fact = target.startsWith('fact:') ? factOf(target.slice(5)) : undefined;
+  if (target.startsWith('fact:') ? !fact : !/^[TH]\d+$/.test(target)) return undefined;
+  const e = latest(fact ? `F${fact.id}` : `${target[0]}${id(target, target[0] as 'T' | 'H')}`);
+  const said = e?.action === 'set' ? JSON.parse(String(e.detail)) as { by: string; version?: number } : undefined;
+  if (!said || (fact && said.version !== fact.version)) return undefined;
+  return said.by;
+}
 
 /** What overtook the target (T12, fact:KEY or H3), or undefined. A fact written again after it is said anew. */
 export function supersededBy(s: Store, target: string): string | undefined {
-  const fact = target.startsWith('fact:') ? s.get('SELECT id,version FROM facts WHERE workspace_id=? AND key=?', s.ws, target.slice(5)) : undefined;
-  if (target.startsWith('fact:') ? !fact : !/^[TH]\d+$/.test(target)) return undefined;
-  const said = latest(s, fact ? `F${fact.id}` : `${target[0]}${id(target, target[0] as 'T' | 'H')}`);
-  if (!said || (fact && said.version !== fact.version)) return undefined;
-  return said.by;
+  return overtaker(target, key => s.get(`${factIds} AND key=?`, s.ws, key), entity => s.get(`${newest} AND entity_id=? ORDER BY id DESC LIMIT 1`, s.ws, entity));
+}
+
+/** The same for many targets, from one read of each table: for a pass over the whole workspace. */
+export function supersededIn(s: Store): (target: string) => string | undefined {
+  const facts = new Map(s.all(factIds, s.ws).map(f => [String(f.key), f]));
+  const latest = new Map(s.all(`${newest} ORDER BY id`, s.ws).map(e => [String(e.entity_id), e]));
+  return target => overtaker(target, key => facts.get(key), entity => latest.get(entity));
 }
 
 /** A human's words: an answer, or a fact said to carry them. */
