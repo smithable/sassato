@@ -15,6 +15,7 @@ import { OWN_WRITE } from './mail-wait.js';
 import { lasted, quietAt, reportStall } from './stalls.js';
 import { requestSupervisorPing } from './supervisor-monitor.js';
 import { nudgePace, roleNudged, workspaceSettings } from './workspace-settings.js';
+import { decideReplacement, readReplacement } from './supervisor-replace.js';
 
 const MINUTE = 60_000;
 /** A role with ready work is asked to save a checkpoint when its last one is older than this, once an hour. */
@@ -96,6 +97,7 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
 }
 
 /** `look` replaces the live look, for tests that need a running process or a chosen ping state. */
+const readOr = <T>(fn: () => T): T | 'unreadable' => { try { return fn(); } catch { return 'unreadable'; } };
 export interface RoundIo { log(entry: Row): void; locks: string[]; look?: (s: Store, role: string, now: number, locks: string[]) => Look }
 
 /** One round: every enrolled role looked at, decided and acted on, inside the same STOP checks the writes make. */
@@ -110,6 +112,10 @@ export function runRound(s: Store, now: number, io: RoundIo): { role: string; de
       const decision = decide(look, nudgePace(settings).minutes);
       io.log({ event: 'decision', role, ...decision });
       out.push({ role, decision });
+      if (settings.replace_roles?.includes(role)) {
+        const reads = readReplacement(s, role, look, readOr(() => heldLocks(io.locks)));
+        io.log({ event: 'replacement', ...reads, ...decideReplacement(reads), acted: false });
+      }
       const lines: Row[] = [];
       s.tx(() => {
         lines.length = 0;
