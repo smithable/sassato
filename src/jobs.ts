@@ -93,28 +93,33 @@ export function releaseStale(s: Store): Row[] {
   return gone;
 }
 
-interface Orphan { pid: number; command: string; start?: string }
+interface Orphan { pid: number; command: string; start?: string; ns?: string }
+/** The pid and cgroup namespaces this process sees processes and scopes in. */
+export function namespaces(): string | undefined {
+  try { return `${readlinkSync('/proc/self/ns/pid')} ${readlinkSync('/proc/self/ns/cgroup')}`; } catch { return undefined; }
+}
+/** A recorded start, `boot id:ticks`; its boot id, or null when it is not well formed. */
+const bootOf = (start: unknown) => typeof start === 'string' ? /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}):\d+$/.exec(start)?.[1] ?? null : null;
 const bootId = () => { try { return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(); } catch { return null; } };
 /** No process has this pid. Any other answer (a zombie, another user's process) is not proof. */
 function absent(pid: number): boolean {
   try { process.kill(pid, 0); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
 }
-/** Whether a recorded start (`boot id:ticks`) is from before the machine last started. */
 function earlierBoot(start: unknown): boolean {
-  const boot = bootId(), then = typeof start === 'string' ? /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}):\d+$/.exec(start)?.[1] : undefined;
+  const boot = bootId(), then = bootOf(start);
   return !!boot && !!then && boot !== then;
 }
 /**
- * Whether a recorded orphan is gone. A job without a scope shows nothing of what its orphans started
- * after they were listed, so only a restart of the machine proves anything there. In a scoped job an
- * orphan is also gone when its pid is free, or now belongs to a process with another start.
+ * Whether a recorded orphan is gone. A restart of the machine proves it. Short of that, only a job
+ * that ran in a scope can: a job without one shows nothing of what its orphans started after they
+ * were listed. The reader must also see processes where the recorder did (a sandbox may not), and
+ * then an orphan is gone when its pid is free, or now belongs to a process with another start.
  */
 function provenGone(orphan: Orphan, row: Row): boolean {
   if (!orphan || !Number.isSafeInteger(orphan.pid) || orphan.pid < 1) return false;
   if (earlierBoot(orphan.start ?? row.process_start)) return true;
-  if (!row.cgroup) return false;
+  if (!row.cgroup || !bootOf(orphan.start) || !orphan.ns || orphan.ns !== namespaces()) return false;
   if (absent(orphan.pid)) return true;
-  if (typeof orphan.start !== 'string' || !/^[0-9a-f-]{36}:\d+$/.test(orphan.start)) return false;
   const seen = processIdentity(orphan.pid);
   return seen !== null && seen !== orphan.start;
 }
@@ -236,7 +241,7 @@ export function callersOf(pid: number, depth = 3): string[] {
   return out;
 }
 /** An orphan as recorded: its start tells it from a later process with the same pid. */
-function listed(pid: number) { return { pid, command: commandOf(pid), start: processIdentity(pid) ?? undefined }; }
+function listed(pid: number) { return { pid, command: commandOf(pid), start: processIdentity(pid) ?? undefined, ns: namespaces() }; }
 function leftInCgroup(cgroup: string): number[] {
   try {
     return readFileSync(`${cgroup}/cgroup.procs`, 'utf8').split('\n').filter(Boolean).map(Number);
