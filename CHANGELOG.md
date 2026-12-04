@@ -11,6 +11,9 @@
 - **Added:** step 2a of the supervisor (T2228): `workspace set --replace-roles` and a `replacement` log line that reads, for
   each such role, every condition a same-role replacement would need and logs `would replace` or `stands down because …`
   with each read's value. It signals, spawns and writes nothing.
+- **Changed:** step 2b-i of the supervisor (T2228): the replacement reads bind a saved checkpoint and an ended waiter to the
+  generation by event id; the descendants read also walks parents (a `setsid` child); a job with orphans counts as a running
+  job in the supervisor's look (a nudge reads that role as `busy`).
 - **Added:** an escalation chain (T2227): `workspace set --nudge-escalate fable,hassist` takes an ordered list. A
   report goes to the first role that is not the one it is about, so a silent first role is reported to the next,
   and a stall or escalation mail its recipient neither acknowledges nor writes after goes on once to the next role.

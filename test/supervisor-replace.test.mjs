@@ -97,3 +97,45 @@ test('the lock read for a replacement is strict: an unreadable lock table or an 
   assert.throws(() => heldLocks(['/dev/null/x'], '/proc/locks', true)); // ENOTDIR: cannot say
   assert.deepEqual(heldLocks(['/dev/null/x'], '/proc/locks'), []); // the plain read stays informational
 });
+
+// T2228 2b-i: a checkpoint or waiter end counts for a generation only when its event id is above the generation's launch-intent event.
+test('checkpoint and waiter reads bind to the generation by event id, not by time', async (t) => {
+  const { readReplacement } = await import('../dist/supervisor-replace.js');
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-replace-'));
+  const s = new Store(join(dir, 'state.db'), 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
+  t.after(() => { if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
+  const cid = '22222222-2222-4222-8222-222222222222', at = new Date().toISOString();
+  s.event('supervisor-policy', cid, 'configured', { policy: { controller_id: cid } });
+  s.run('INSERT INTO managed_controllers VALUES(?,?,?,?,?,?,?)', cid, s.ws, 'c', join(dir, 'lock'), process.pid, processIdentity(process.pid), at);
+  s.run("INSERT INTO managed_workers(id,workspace_id,role,controller_id,generation,token_hash,state,provider,configuration_digest,updated_at,context,pid,process_start) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    'w2', s.ws, 'b', cid, 2, 'h', 'ready', 'claude', 'd', at, '{}', process.pid, processIdentity(process.pid));
+  const look = { waiter: 'ended', jobs: 0, stop: false };
+  const read = () => readReplacement(s, 'b', look, [], true);
+  s.event('checkpoint', 'b', 'saved', {}); s.event('waiter', 'b', 'ended', { reason: 'mail' }); // the previous generation's, before the launch
+  s.run('INSERT INTO managed_transitions(id,worker_id,generation,idempotency_key,state,expected_task_versions,launch_token_hash,created_at,updated_at,payload) VALUES(?,?,?,?,?,?,?,?,?,?)', 't2', 'w2', 2, 'k', 'ready', '[]', 'h', at, at, '{}');
+  s.event('managed-transition', 't2', 'attended-launch-planned', {}); s.event('checkpoint', 'b', 'saved', {}); // an earlier event on the transition is not the anchor
+  assert.equal(read().checkpoint, 'unreadable');
+  s.event('managed-transition', 't2', 'attended-launch-intent', { generation: 2 });
+  assert.equal(read().checkpoint, 'none this generation');
+  assert.equal(read().waiter, 'armed, open or unknown');
+  s.event('waiter', 'b', 'ended', { reason: 'late end of the predecessor' }); // after the launch but no waiter armed by this generation yet
+  assert.equal(read().waiter, 'armed, open or unknown');
+  s.event('waiter', 'b', 'armed', { pid: 1 });
+  assert.equal(read().waiter, 'armed, open or unknown');
+  s.event('checkpoint', 'b', 'saved', {}); s.event('waiter', 'b', 'ended', { reason: 'mail' });
+  assert.equal(read().checkpoint, 'saved this generation');
+  assert.equal(read().waiter, 'ended this generation, none open');
+});
+
+// T2228 2b-i: look.jobs counts a finished job that left orphans, as attended.ts's settled() does; this also makes a nudge 'busy'.
+test('look.jobs counts a job with orphans like the attended probe does', async (t) => {
+  const { lookAt } = await import('../dist/supervisor-service.js');
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-replace-'));
+  const s = new Store(join(dir, 'state.db'), 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
+  t.after(() => { if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
+  const at = new Date().toISOString(), job = (orphans) => s.run("INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,orphans,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", s.ws, 'b', 'gate', 'x', 'done', 1, 1, 1, 1, orphans, at);
+  s.actor = 'c';
+  assert.equal(lookAt(s, 'b', Date.now(), []).jobs, 0);
+  job('[]'); assert.equal(lookAt(s, 'b', Date.now(), []).jobs, 0);
+  job('[{"pid":5}]'); assert.equal(lookAt(s, 'b', Date.now(), []).jobs, 1);
+});

@@ -84,16 +84,38 @@ def observe(pid, identity):
     leader = record(pid)
     if leader and (leader["start"] != start or leader["group"] != pid or leader["session"] != pid):
         raise RuntimeError("Leader identity or original process group changed")
-    members, helpers = [], []
+    members, helpers, everyone = [], [], {}
     for path in Path("/proc").iterdir():
         if path.name.isdecimal():
             row = record(int(path.name), scanning=True)
+            if row and row["state"] not in ("Z", "X"):
+                everyone[row["pid"]] = row
             if row and row["group"] == pid and row["state"] not in ("Z", "X"):
                 # One reader at most: a second is not Codex's and blocks like any other member.
                 (helpers if not helpers and clipboard_helper(row, pid) else members).append(row)
     members.sort(key=lambda row: row["pid"])
     helpers.sort(key=lambda row: row["pid"])
-    return {"leader": leader, "live_members": members, "helpers": helpers,
+    # Live processes that descend from the leader by parent but sit in another group or session (a setsid child
+    # keeps its parent until that exits). Work reparented to init after a double fork is in neither list.
+    inside = {row["pid"] for row in members + helpers} | {pid}
+    outside = []
+    for row in everyone.values():
+        chain, at = set(), row
+        while at and at["pid"] not in chain and at["pid"] > 1:
+            chain.add(at["pid"])
+            if at["parent"] == pid:
+                if row["pid"] not in inside:
+                    outside.append(row)
+                break
+            at = everyone.get(at["parent"])
+    outside.sort(key=lambda row: row["pid"])
+    # The leader is read again after the scan: if it exited or changed meanwhile, a survivor may have been
+    # reparented before its row was read, so the parent-derived list cannot be trusted (None = unknown).
+    if leader and leader["state"] not in ("Z", "X"):
+        after = record(pid)
+        if not after or after["start"] != leader["start"] or after["state"] in ("Z", "X"):
+            leader, outside = after, None
+    return {"leader": leader, "live_members": members, "helpers": helpers, "outside_group": outside,
             "exited": not members and not helpers and (leader is None or leader["state"] in ("Z", "X"))}
 
 
