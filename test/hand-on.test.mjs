@@ -172,3 +172,16 @@ test('the open pull request a mail names is looked up before nine higher-numbere
   assert.equal(out.status, 0, out.stderr);
   assert.equal(f.sent(), 1);
 });
+
+test('a hold says where each pull request was named: by the mail, or by the task\'s own text (T2246)', t => {
+  const f = fixture(t, { 12: 'MERGED' });
+  const task = tasks.addTask(f.s, { title: 'Move the app change', owner: 'builder' });
+  tasks.noteTask(f.s, task.id, 'Opened app#12 for it');
+  f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
+  let out = f.run(['send', 'worker', 'A mail that names no pull request', '--re', task.id]);
+  assert.equal(out.status, 4, out.stderr);
+  assert.match(out.stderr, new RegExp(`MERGED 2026-01-02 \\(named by ${task.id}'s text\\)`));
+  out = f.run(['send', 'worker', 'See app#12', '--re', task.id]);
+  assert.equal(out.status, 4, out.stderr);
+  assert.match(out.stderr, /MERGED 2026-01-02 \(named by this mail\)/);
+});
