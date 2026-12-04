@@ -185,3 +185,13 @@ test('a hold says where each pull request was named: by the mail, or by the task
   assert.equal(out.status, 4, out.stderr);
   assert.match(out.stderr, /MERGED 2026-01-02 \(named by this mail\)/);
 });
+
+test("an outsider's aside note naming a merged pull request holds nothing (T2273)", t => {
+  const f = fixture(t, { 12: 'MERGED' });
+  f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
+  const task = tasks.addTask(f.s, { title: 'Move the app change', owner: 'builder' });
+  f.s.actor = 'worker'; tasks.noteTask(f.s, task.id, 'By the way, app#12 is related'); f.s.actor = 'builder';
+  const out = f.run(['send', 'worker', 'Please carry on with it', '--re', task.id]);
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(f.run(['ask-human', task.id, 'Go on?', '--for', 'alice']).status, 0);
+});
