@@ -39,10 +39,10 @@ export function silentSince(s: Store, role: string, settings: WorkspaceSettings,
   const detail = JSON.parse(waiter.detail ?? '{}');
   if (waiter.action === 'ended' && detail.reason === 'stop') return;
   const armed = waiter.action === 'armed' ? waiter : own("entity='waiter' AND action='armed'");
-  if (!armed || now - Date.parse(armed.created_at) > RETIRED_DAYS * DAY) return;
+  if (!armed) return;
   const gone = waiter.action === 'ended' ? Date.parse(waiter.created_at)
     : Number(detail.idle_minutes) > 0 ? Date.parse(waiter.created_at) + Number(detail.idle_minutes) * MINUTE + WAITER_SLACK : Infinity;
-  if (gone > now) return;
+  if (gone > now || now - gone > RETIRED_DAYS * DAY) return;
   const write = s.get(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`, s.ws, role);
   const since = Math.max(gone, write ? Date.parse(write.created_at) : 0);
   const need = (nudgePace(settings).nudges + 1) * settings.nudge_minutes * MINUTE;
@@ -118,7 +118,7 @@ export function findStalls(s: Store, now: number, settings: WorkspaceSettings = 
     }
     // (e) Silent with no waiter: the nudge cannot reach it, so the escalation role is told here.
     const silent = silentSince(s, role, settings, now, quiet);
-    if (silent) found.push({ key: `silent:${role}`, text: `${role}: silent for ${Math.floor((now - silent.since) / HOUR)} h with no waiter running (last write ${silent.lastWrite}), so no nudge reaches it` });
+    if (silent) found.push({ key: `silent:${role}`, text: `${role}: silent since ${new Date(silent.since).toISOString().slice(0, 16)}Z with no waiter running (last write ${silent.lastWrite}), so no nudge reaches it` });
     // (c) The same idle reason, in answer to nudge after nudge.
     const events = s.all(`SELECT entity,detail,created_at FROM events WHERE workspace_id=? AND entity IN ('idle','nudge') AND entity_id=? AND action IN ('reason','sent')
       ORDER BY +id DESC LIMIT 50`, s.ws, role);

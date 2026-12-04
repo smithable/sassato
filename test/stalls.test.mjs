@@ -298,17 +298,17 @@ test('a silent role with no waiter is found after its nudges would have run out,
   assert.equal(silent(), true, 'a waiter armed long ago with no end is gone (a reboot)');
 });
 
-test('a silent role is mailed once in 24 hours, and not when stopped, retired, nudge-off or watched (T2225)', (t) => {
+test('a silent role is mailed once in 24 hours, and not when its wake ended on a stop or it has been gone a week (T2225)', (t) => {
   const f = fixture(t);
   setWorkspaceSettings(f.s, { nudge_escalate: 'lead' });
   const waiter = (role, action, detail) => f.as(role, () => f.s.tx(() => f.s.event('waiter', role, action, detail)));
   for (const role of ['a', 'b']) { waiter(role, 'armed', { idle_minutes: 50 }); waiter(role, 'ended', { reason: 'timeout' }); }
   f.later(1.5);
   f.as('c', () => tellStalls(f.s, Date.now()));
-  const first = f.mail().filter((m) => m.body.includes('silent:') || m.body.includes('silent for'));
+  const first = f.mail().filter((m) => m.body.includes('silent:') || m.body.includes("silent since"));
   assert.equal(first.length, 1);
-  assert.match(first[0].body, /a: silent for/);
-  assert.match(first[0].body, /b: silent for/);
+  assert.match(first[0].body, /a: silent since/);
+  assert.match(first[0].body, /b: silent since/);
   f.as('c', () => tellStalls(f.s, Date.now()));
   assert.equal(f.mail().length, 1, 'once in 24 hours');
   f.later(25);
