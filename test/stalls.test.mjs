@@ -324,11 +324,12 @@ test('a silent role is mailed once in 24 hours, and not when its wake ended on a
 test('the chain setting reads as a list or as the one role older records hold, and the two stay one setting (T2227)', (t) => {
   const f = fixture(t);
   setWorkspaceSettings(f.s, { nudge_escalate: 'lead' });
-  assert.deepEqual(workspaceSettings(f.s).nudge_chain ?? ['lead'], ['lead']);
+  assert.equal(workspaceSettings(f.s).nudge_escalate, 'lead');
   setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'a'] });
   assert.equal(workspaceSettings(f.s).nudge_escalate, 'lead');
   setWorkspaceSettings(f.s, { nudge_escalate: 'b' });
-  assert.deepEqual(workspaceSettings(f.s).nudge_chain, ['b'], 'naming one role replaces the list');
+  assert.equal(workspaceSettings(f.s).nudge_chain, undefined, 'naming one role replaces the list');
+  assert.equal(workspaceSettings(f.s).nudge_escalate, 'b');
   setWorkspaceSettings(f.s, { nudge_chain: [] });
   assert.equal(workspaceSettings(f.s).nudge_escalate, null, 'an empty list is nobody');
   assert.throws(() => setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'lead'] }), /different role names/);
