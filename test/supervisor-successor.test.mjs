@@ -289,3 +289,8 @@ test('the marker scan: a refusal that passes in a moment is read again; one that
   const fork=path=>{if(path.endsWith('20/environ')&&!existsSync(join(proc,'22'))){mkdirSync(join(proc,'22'));writeFileSync(join(proc,'22','stat'),readFileSync(join(proc,'20','stat'),'utf8').replace('20','22'));writeFileSync(join(proc,'22','environ'),'SASSATO_SCOPE_MARKER=w:1\0');rmSync(join(proc,'20'),{recursive:true});rmSync(join(proc,'21'),{recursive:true});throw Object.assign(new Error('refused'),{code:'EACCES'});}return readFileSync(path,'utf8');};
   assert.deepEqual(scanScope('w:1',{pid:10,process_start:'boot:100'},proc,fork),{leader:false,others:[22],unknown:[]});
 });
+
+test('only a plain worker id names a unit',()=>{
+  assert.equal(unitName('a-B_9',2),'sassato-gen-a-B_9-2.service');
+  for(const id of ['','../x','a/b','a.b','a b','a\n'])assert.throws(()=>unitName(id,1),/cannot name a unit/,JSON.stringify(id));
+});
