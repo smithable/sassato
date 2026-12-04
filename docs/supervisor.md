@@ -254,7 +254,8 @@ exited; the marker scan stays as a second finder, and the one that covers a firs
 The unit has `KillMode=process`: when the main process ends, systemd signals nothing else, and what is left stays
 in the group, is found, and blocks. A unit inherits no environment from the supervisor and its properties can be
 read, so the environment, tokens included, is written to a file of mode 600 under `XDG_RUNTIME_DIR`, read once and
-removed by the unit's first process, which then becomes the provider program; a supervisor cut off between the two
+removed by the unit's first process, which then becomes the provider program (other processes of the same user could
+read it, as they can read a process's environment); a supervisor cut off between the two
 can leave the file until the next reboot. A user manager that cannot be asked, a control group that cannot be read,
 a unit that cannot be started, a group that already holds a process, or a registration from anything but the unit's
 main process is unknown: before the signal nothing is done, after it the role is blocked and told. There is no

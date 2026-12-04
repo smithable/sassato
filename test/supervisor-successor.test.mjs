@@ -135,9 +135,9 @@ test('a re-read that changes stops the replacement at that step, blocks the role
 });
 
 test('a user manager that cannot be asked, or a process left in the unit of the old generation, means no signal',async t=>{
-  for(const [label,change,reason] of [['no user manager',units=>{units.cgroup=()=>{throw new Error('Failed to connect to bus');};},/Failed to connect to bus/],['left in the group',units=>{units.members=()=>[2**22+7];},/not known to be the recorded process alone/]]){
+  for(const [label,change,reason] of [['no user manager',units=>{units.cgroup=()=>{throw new Error('Failed to connect to bus');};},/Failed to connect to bus/],['left in the group',units=>{units.members=()=>[2**22+7];},/not known to be the recorded process alone/],['read in the wrong place',(units,pid)=>{units.cgroupOf=asked=>asked===pid?'/elsewhere/'+units.old:'/init.scope';},/not the one being read/]]){
     await t.test(label,async t=>{
-      const {f,child}=await drained(t),{log,units,io}=service(t,f);change(units);
+      const {f,child}=await drained(t),{log,units,io}=service(t,f);units.old=unitName(worker(f).id,1);change(units,child.pid);
       await successorRound(f.s,Date.now(),io);
       assert.match(log.map(e=>e.reason??e.because?.join()).join(),reason,JSON.stringify(log));
       assert.equal(log.some(e=>e.step==='signal'),false);assert.equal(units.started.length,0);
@@ -152,6 +152,7 @@ test('a successor whose unit cannot be started or believed is blocked and told, 
     ['occupied',units=>{const members=units.members;units.members=group=>group.endsWith('-2.service')?[2**22+7]:members(group);},/control group is not empty/],
     ['not the main process',units=>{const show=units.show;units.show=unit=>({...show(unit),mainPid:1});},/not the main process/],
     ['another group',units=>{units.cgroupOf=()=>'/init.scope';},/not the main process/],
+    ['ended before the release',units=>{const show=units.show;let calls=0;units.show=unit=>++calls>1?{active:'inactive',mainPid:0,cgroup:''}:show(unit);},/unit ended \(inactive\)/],
     ['ended',units=>{units.show=()=>({active:'failed',mainPid:0,cgroup:''});},/unit ended \(failed\)/],
   ]){
     await t.test(label,async t=>{
@@ -172,6 +173,7 @@ test('a control group is read with those below it; absent is empty, unreadable i
   writeFileSync(join(root,'a','cgroup.procs'),'11\n');writeFileSync(join(root,'a','b','cgroup.procs'),'12\n13\n');
   assert.deepEqual(cgroupMembers('/a',root).sort(),[11,12,13]);assert.deepEqual(cgroupMembers('/gone',root),[]);
   assert.throws(()=>cgroupMembers('/a/../..',root),/Not a control group/);
+  mkdirSync(join(root,'half'));assert.throws(()=>cgroupMembers('/half',root),/ENOENT/);
   chmodSync(join(root,'a','b','cgroup.procs'),0);assert.throws(()=>cgroupMembers('/a',root),/EACCES/);
 });
 

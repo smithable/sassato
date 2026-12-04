@@ -79,9 +79,14 @@ export function scanScope(marker: string, leader: { pid: number; process_start: 
  * not start has no unit, and the group is then simply absent. A group that cannot be read throws: unknown.
  */
 function scanTree(units: UnitHost, old: { id: string; generation: number; pid: number; process_start: string }): Scope {
-  const scope = scanScope(scopeMarker(old.id, old.generation), old);
-  for (const pid of units.members(units.cgroup(unitName(old.id, old.generation))))
-    if (pid !== old.pid && !scope.others.includes(pid)) scope.others.push(pid);
+  const scope = scanScope(scopeMarker(old.id, old.generation), old), unit = unitName(old.id, old.generation), group = units.cgroup(unit);
+  const members = units.members(group);
+  // A live leader that sits in a unit of this name must be seen where we look, or "empty" there would mean nothing.
+  if (scope.leader) {
+    const actual = units.cgroupOf(old.pid);
+    check(!actual.endsWith(`/${unit}`) || (actual === group && members.includes(old.pid)), `The generation's control group is not the one being read: ${actual}`, 4);
+  }
+  for (const pid of members) if (!(scope.leader && pid === old.pid) && !scope.others.includes(pid)) scope.others.push(pid);
   return scope;
 }
 const unitsOf = (io: RoundIo): UnitHost => io.units ?? systemdUnits;
@@ -279,6 +284,11 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     // A unit of this name, or anything left in its group, is not ours to start over.
     check(!units.members(group).length, `The successor's control group is not empty: ${unit}`, 4);
     const handed = handOver({ executable: context.configuration.executable, argv: context.configuration.argv, env: workerEnvironment(s.path, secret) });
+    const bound = (registered: number): void => {
+      const state = units.show(unit);
+      check(['active', 'activating'].includes(state.active), `the successor's unit ended (${state.active || 'unknown'})`, 4);
+      check(registered === state.mainPid && state.cgroup === group && units.cgroupOf(registered) === group, 'The registered process is not the main process of the successor\'s unit', 4);
+    };
     let pid: number;
     try {
       await units.start(unit, context.working_dir, handed.command);
@@ -288,11 +298,12 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
         check(['active', 'activating'].includes(state.active), `the successor's unit ended (${state.active || 'unknown'})`, 4);
         const registered = s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?', drain.id)?.bootstrap_pid as number | null;
         if (!registered) return false;
-        check(registered === state.mainPid && state.cgroup === group && units.cgroupOf(registered) === group, 'The registered process is not the main process of the successor\'s unit', 4);
+        bound(registered);
         return registered;
       }, 30_000, 'the successor to register');
     } finally { handed.discard(); }
     mustStillHold(s, role, now, io, context, old);
+    bound(pid); // the re-read takes time: the successor is looked at again just before it is let go
     await controller.releaseBootstrap(drain.id, maintenance);
     phase = 'released';
     record(s, role, 'replaced', { worker_id: w.id, generation: secret.generation, pid, unit });

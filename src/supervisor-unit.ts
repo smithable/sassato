@@ -4,7 +4,7 @@
 // fails is unknown and the caller stands down; there is no plain spawn to fall back to. This is not a jail: a process
 // can still have systemd or docker start something outside the group.
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -25,6 +25,8 @@ export interface UnitHost {
 
 const gone = (error: unknown): boolean => ['ENOENT', 'ENODEV'].includes((error as NodeJS.ErrnoException).code ?? '');
 
+const removed = (dir: string): boolean => { try { statSync(dir); return false; } catch (error) { if (gone(error)) return true; throw error; } };
+
 /** A group that holds a process cannot be removed, so an absent one holds none. */
 export function cgroupMembers(cgroup: string, root = '/sys/fs/cgroup'): number[] {
   readFileSync(join(root, 'cgroup.controllers')); // not a unified hierarchy: nothing below can be believed
@@ -33,7 +35,7 @@ export function cgroupMembers(cgroup: string, root = '/sys/fs/cgroup'): number[]
     try {
       const own = readFileSync(join(dir, 'cgroup.procs'), 'utf8').split('\n').filter(Boolean).map(Number);
       return [...own, ...readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).flatMap((e) => walk(join(dir, e.name)))];
-    } catch (error) { if (gone(error)) return []; throw error; }
+    } catch (error) { if (gone(error) && removed(dir)) return []; throw error; }
   };
   return walk(join(root, cgroup));
 }
@@ -76,6 +78,6 @@ export function handOver(launch: { executable: string; argv: string[]; env: Node
   const dir = join(runtime, 'sassato-units');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, randomUUID());
-  writeFileSync(file, JSON.stringify(launch), { mode: 0o600, flag: 'wx' });
+  try { writeFileSync(file, JSON.stringify(launch), { mode: 0o600, flag: 'wx' }); } catch (error) { rmSync(file, { force: true }); throw error; }
   return { command: [process.execPath, fileURLToPath(new URL('./supervisor-unit-bootstrap.js', import.meta.url)), file], discard: () => rmSync(file, { force: true }) };
 }
