@@ -26,13 +26,12 @@ always reports `management_enabled: false`: production provider adapters remain
 observe-only. A missed ping, stale checkpoint or missing waiter never authorizes
 termination or replacement.
 
-`supervise run [--interval SECONDS] [--one-round] [--log FILE] [--locks FILE,FILE]` is the local service (T2228 step 1,
-observation only; unit file `deploy/sassato-supervisor.service`, installed by a human; it runs as a role of its own, `--as supervisor`, made by a human at install and in no chain, since a report skips its reporter). Each round it looks at every
+`supervise run [--interval SECONDS] [--one-round] [--log FILE] [--locks FILE,FILE]` is the local service (T2228; unit file `deploy/sassato-supervisor.service`, installed by a human; it runs as a role of its own, `--as supervisor`, made by a human at install and in no chain, since a report skips its reporter). Each round it looks at every
 role in the workspace setting `supervised_roles` (`workspace set --supervised b,c`, `none` clears; human only, agent
 roles only), decides, and acts only through sassato: a ping for a role with ready work that has written nothing for
 the nudge time, a mail asking it to checkpoint (once an hour, when its checkpoint is an hour old), and a report
 through the nudge chain when the process is gone (proof of death), is silent for the nudge time after a ping (unanswered,
-never called dead), or cannot be read. It starts, ends and replaces no session, stands down on any STOP and on any
+never called dead), or cannot be read. It starts, ends and replaces no session (except a role in `actuate_roles`, below), stands down on any STOP and on any
 state it cannot read, and keeps no database or state file: the picture is rebuilt from sassato and process
 information each round. Every look, decision with its reason, action and outcome is a JSON line in one size-capped
 log (default `$XDG_STATE_HOME/sassato/supervisor.log`, one rotated copy `.1`; never read back), and a decision that
@@ -50,17 +49,22 @@ anything unreadable, held or different is `stands down` with the reasons; `would
 these lines shows how often it would have acted and why not. Today every session is human-started, so it stands down
 as not launched by the supervisor. The reads are not atomic with an action (no shared lock): 2b rereads them before
 each step.
-Step 2b-ii (T2228, being built): `workspace set --actuate-roles b` (human only, a subset of `replace_roles`, off by
+Step 2b-ii (T2228): `workspace set --actuate-roles b` (human only, a subset of `replace_roles`, off by
 default, `none` clears; leaving `replace_roles` drops the role) is the switch for acting on `would replace`, for fixture
-providers only.
+providers only. The role is then replaced by TERM to its recorded process and the start of a successor, at most one
+role per round; a change on the way blocks the role and tells `--replace-tells hassist,fable` (human only, the first
+urgently; `none` or unset: the nudge chain). `supervise unblock ROLE --reason TEXT` (human only) lifts the block and
+resumes nothing. What it does, cannot yet do and cannot see: [supervisor.md](supervisor.md), "Unattended same-role
+replacement".
 Step 2b-i: the checkpoint and waiter reads belong to the generation by event id (above the id of its launch-intent
 event), not by time. That is exact only because a successor is launched after its predecessor's exit is verified: a
 predecessor still alive writes as the same role and could not be told apart. The descendants read counts live processes in
 the worker's group and also those below it by parent that left the group (a `setsid` child); work reparented to init after
 a double fork is in neither list, and no read here proves it absent. Once the leader has exited a `setsid` child is reparented too, so
-the descendants read is then unknown (a stand-down) until 2b-ii marks the whole tree. A waiter's end counts only after a
+the descendants read is then unknown (a stand-down); a replacement in progress finds them by the scope marker its generation was launched with. A waiter's end counts only after a
 waiter this generation armed. `look.jobs` counts a job that left orphans, in every workspace, as the
-attended probe does, so a nudge now reads such a role as `busy`.
+attended probe does, so a nudge now reads such a role as `busy`. Nothing clears a job's recorded orphans, even after those
+processes are gone: such a role reads busy, and is not replaced, until a later build settles them.
 
 `supervise ping ROLE` records a generation-bound nonce, at most once per 60 seconds
 for that role and generation, with a 120-second acknowledgment deadline. The

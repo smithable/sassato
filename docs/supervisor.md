@@ -142,7 +142,8 @@ enforced all-tool start barrier, complete background/nested/detached job invento
 full configuration-continuity proofs and escape-resistant containment are release 2
 requirements; they do not block this cooperative attended release. Those guarantees
 must not be inferred from a process-group check or a successful attended test.
-Unattended replacement remains disabled, including after release-1 acceptance.
+Release 1 never replaces unattended, including after its acceptance. The one unattended path is
+"Unattended same-role replacement" below, which acts on fixture providers only.
 
 ### Release-1 acceptance and human runbook
 
@@ -209,6 +210,46 @@ the human performs backup, stop, installation and restart.
 An incomplete real-provider trial leaves that provider's attended acceptance open.
 The runbook must distinguish installed behavior, fixture evidence, attended
 provider evidence and still-disabled release-2 capabilities.
+
+## Unattended same-role replacement (step 2b-ii)
+
+Johan's decision (H332, 2026-12-04), his words: "2 / Make sure it logs everything so we can troubleshoot. Also try
+to make it stateless and it uses sassato and process info under the hood". Option 2 of that question is that the
+supervisor may restart and give a fresh start to every session, Claude too, accepting that an unproven restart may
+now and then lose a session's step in progress, under these rules: it acts only after a saved checkpoint, never
+during a gate, merge, release or heavy job, stands down on a stop or anything unknown, and HA switches it on, on
+Johan's word. It logs everything it sees and does and keeps no state of its own where it can avoid it.
+
+This step carries that out for **fixture providers only**. It cannot yet launch or replace a real provider, start a
+role's first generation, or restart a dead one; those are later steps. The release-2 provider gate of section 4
+(one real disposable same-role handoff per provider, Codex then Claude) stays a condition HA checks before
+switching the setting on for a real role.
+
+**Switches** (human only): a role is acted on when it is in `supervised_roles`, `replace_roles` and
+`actuate_roles`, and the workspace has a stop file and at least one busy check. The supervisor acts only on a
+generation it (or the controller before it) launched, with a ready handover and an acknowledged boundary; it adopts
+no session. At most one role is acted on per round.
+
+**Steps.** Under the controller lock and the maintenance lock: check that the recorded process is the only one
+carrying the generation's scope marker; record the start; prepare the retirement; signal TERM to that process only,
+through a verified pidfd, after the guards are read again; wait for it to be gone and for the marker scan to be
+empty; record the exit; read again; start the successor, wait for it to register, read again, release it.
+A change before the retirement is prepared leaves the role as it was.
+
+**Failure.** After that, any change or error blocks the role: a blocking event, then the controller record of
+an open transition is suspended, then mail to `replace_tells` (else the nudge chain), the first role urgently and the second by ordinary
+mail. Nothing resumes by itself: `supervise unblock ROLE --reason TEXT` (human) only lifts the block. A dead
+worker is blocked and reported once, not restarted. A replacement of the supervisor's own that was cut off, as by a
+service restart, is found half way at the next round and blocked. A start or a retirement the supervisor did not
+begin is left alone.
+
+**What the reads do not prove.** No read is atomic with the step after it: nothing excludes a gate, merge or release
+that begins between them. After the exit the checkpoint, waiter and launch record are not read again (the old
+process can no longer change them; they are taken as they were), while the boundary, processes, jobs, locks, STOP
+and launch configuration are. The marker is an environment variable: a process that cleared its environment or runs
+as another user is not found. A successor that registers and then hangs while reconciling is not detected, and one
+that hangs before registering is blocked but not killed. The successor inherits the service's environment, and its
+output is not captured; a real provider needs it logged before it is enabled.
 
 ## 1. Scope, identity and authority
 

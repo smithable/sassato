@@ -4,7 +4,7 @@ import { chmodSync,mkdirSync,mkdtempSync,rmSync,writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fixture,until } from './fixtures/controller.mjs';
-import { setWorkspaceSettings } from '../dist/workspace-settings.js';
+import { setWorkspaceSettings,workspaceSettings } from '../dist/workspace-settings.js';
 import { runRound } from '../dist/supervisor-service.js';
 import { send,setRole } from '../dist/coordination.js';
 import { clearReplacementBlock,scanScope,successorRound } from '../dist/supervisor-successor.js';
@@ -74,11 +74,11 @@ test('a drained fixture generation is replaced: TERM, a successor under the same
 });
 
 test('nothing is signalled without the switch, the locks, a stop file or a tree known to be the recorded process alone',async t=>{
-  for(const [label,options,reason] of [['switch off',{actuate:false},null],['locks held',{keepLocks:true},/lock is busy/],['no stop file',{stopFile:false},/stop file/],['orphan',{},/not known to be the recorded process alone/],['record altered',{},/cannot be read/]]){
+  for(const [label,options,reason] of [['switch off',{actuate:false},null],['locks held',{keepLocks:true},/lock is busy/],['no stop file',{stopFile:false},/stop file/],['orphan',{},/not known to be the recorded process alone/],['not a fixture',{},/Only fixture generations/]]){
     await t.test(label,async t=>{
       const {f,child}=await drained(t);let orphan;
       if(label==='orphan'){orphan=(await child.request({type:'orphan'})).pid;t.after(()=>{try{process.kill(orphan,'SIGKILL');}catch{/* gone */}});}
-      if(label==='record altered')f.s.run("UPDATE managed_transitions SET payload=json_set(payload,'$.ready_context.evidence_kind','provider') WHERE state='ready'");
+      if(label==='not a fixture')f.s.run("UPDATE managed_transitions SET payload=json_set(payload,'$.ready_context.evidence_kind','provider') WHERE state='ready'");
       const {log,io}=service(t,f,options);await successorRound(f.s,Date.now(),io);
       if(reason)assert.match(log.map(e=>e.reason??e.because?.join()).join(),reason,JSON.stringify(log));else assert.equal(log.length,0);
       assert.equal(log.some(e=>e.step==='signal'),false);assert.equal(worker(f).state,'ready');assert.equal(child.exitCode===null&&child.signalCode===null,true);
@@ -110,10 +110,27 @@ test('a re-read that changes stops the replacement at that step, blocks the role
 
 test('a dead worker is not replaced: it is blocked and told',async t=>{
   const {f,child}=await drained(t),{log,io}=service(t,f);
+  f.s.actor='human';setWorkspaceSettings(f.s,{...workspaceSettings(f.s),replace_tells:['second','first']});f.s.actor='reviewer';
   child.kill('SIGKILL');await until(()=>child.signalCode);
   await successorRound(f.s,Date.now(),io);
   assert.equal(log.find(e=>e.step==='blocked')?.phase,'found dead',JSON.stringify(log));
   assert.equal(worker(f).generation,1);assert.equal(mailTo(f,'first').length,1);
+  assert.equal(mailTo(f,'second')[0].urgent,1);assert.equal(mailTo(f,'first')[0].urgent,0);
+  f.s.actor='human';clearReplacementBlock(f.s,'builder','looked');f.s.actor='reviewer';
+  log.length=0;await successorRound(f.s,Date.now(),io);
+  assert.match(log[0].reason,/reported before/,JSON.stringify(log));assert.equal(log.length,1);assert.equal(mailTo(f,'first').length,1);
+});
+
+test('a start or a retirement that is not the supervisor\'s own is left alone; its own, cut off, is blocked',async t=>{
+  const f=fixture(t),secret=await f.launch(),{log,io}=service(t,f);
+  await successorRound(f.s,Date.now(),io);
+  assert.match(log[0].reason,/record is starting/,JSON.stringify(log));assert.equal(log.length,1);assert.equal(mailTo(f,'first').length,0);
+  f.s.tx(()=>f.s.event('supervisor-replace','builder','started',{worker_id:secret.worker_id,generation:1}));
+  log.length=0;await successorRound(f.s,Date.now(),io);
+  assert.equal(log.find(e=>e.step==='blocked')?.phase,'found half way',JSON.stringify(log));assert.equal(mailTo(f,'first').length,1);
+  f.s.actor='human';clearReplacementBlock(f.s,'builder','looked');f.s.actor='reviewer';
+  log.length=0;await successorRound(f.s,Date.now(),io);
+  assert.match(log[0].reason,/record is starting/,JSON.stringify(log));assert.equal(mailTo(f,'first').length,1);
 });
 
 test('the marker scan: an unreadable process is unknown only when it could descend from the leader',t=>{
