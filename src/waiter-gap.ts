@@ -6,7 +6,7 @@ const MINUTE = 60_000;
 /** How long after a wake ended a role may work before it is told it has no waiter. */
 export const WAITER_GAP = 10 * MINUTE;
 /** What is not the role at work: the waiters', watchers' and hooks' own records, and what only starts or ends a session. */
-const WORK = `entity NOT IN ('session','waiter','nudge','stall','check','report','supervisor-ping','wake-enrollment','wake-delivery','watch-dispatch','stop')
+const WORK = `entity NOT IN ('session','waiter','nudge','stall','escalation','check','report','supervisor-ping','wake-enrollment','wake-delivery','watch-dispatch','stop')
   AND NOT (entity='message' AND action IN ('read','done')) AND NOT (entity='task' AND action='renewed')`;
 
 export const lastEvent = (s: Store): number => Number(s.get('SELECT coalesce(max(id),0) AS id FROM events')!.id);

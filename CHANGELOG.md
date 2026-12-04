@@ -2,6 +2,10 @@
 
 ## 0.1.3 — unreleased
 
+- **Added:** an escalation chain (T2227): `workspace set --nudge-escalate fable,hassist` takes an ordered list. A
+  report goes to the first role that is not the one it is about, so a silent first role is reported to the next,
+  and a stall or escalation mail its recipient neither acknowledges nor writes after goes on once to the next role.
+  One role works as before, and `nudge_escalate` stays the chain's first.
 - **Added:** the stall look reports an agent role that has written nothing for its nudges' time and has no waiter or
   launcher watch running, to the nudge's escalation role (T2225). Nudges ride the role's own wake, so such a role was
   never nudged or escalated.

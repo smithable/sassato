@@ -25,7 +25,7 @@ const OWN_CHANGES_MAX=10, OWN_CHANGES_MINUTES=30;
 
 /** The role's own writes after a checkpoint event: not reads, acks, lease renewals, heartbeats, progress, WIP, its waiter, its nudges or the ask guard's marks. */
 export function ownChangesSince(s: Store, role: string, eventId: number): { count: number; first: string } {
-  const row=s.get(`SELECT count(*) AS n,min(created_at) AS first FROM events WHERE workspace_id=? AND id>? AND actor=? AND entity NOT IN ('checkpoint','notification-progress','session','wip','stop','waiter','nudge','stall','check','report','ask-guard') AND NOT (entity='message' AND action IN ('read','done')) AND NOT (entity='task' AND action='renewed') AND NOT ${WATCHERS}`,s.ws,eventId,role)!;
+  const row=s.get(`SELECT count(*) AS n,min(created_at) AS first FROM events WHERE workspace_id=? AND id>? AND actor=? AND entity NOT IN ('checkpoint','notification-progress','session','wip','stop','waiter','nudge','stall','escalation','check','report','ask-guard') AND NOT (entity='message' AND action IN ('read','done')) AND NOT (entity='task' AND action='renewed') AND NOT ${WATCHERS}`,s.ws,eventId,role)!;
   return {count:Number(row.n),first:String(row.first??'')};
 }
 

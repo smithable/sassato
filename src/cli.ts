@@ -463,7 +463,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           if(str('pull-repositories')!==undefined)try{patch.pull_repositories=JSON.parse(str('pull-repositories')!);}catch{check(false,'--pull-repositories must be valid JSON');}
           if(str('feedback-closers')!==undefined)patch.feedback_closers=str('feedback-closers')==='none'?[]:str('feedback-closers')!.split(',').map(r=>r.trim());
           if(str('nudge-minutes')!==undefined){check(/^[0-9]+$/.test(str('nudge-minutes')!),'--nudge-minutes takes a whole number of minutes (0 turns it off)');patch.nudge_minutes=Number(str('nudge-minutes'));}
-          if(str('nudge-escalate')!==undefined)patch.nudge_escalate=str('nudge-escalate')==='none'?null:str('nudge-escalate')!;
+          if(str('nudge-escalate')!==undefined)patch.nudge_chain=str('nudge-escalate')==='none'?[]:str('nudge-escalate')!.split(',').map(r=>r.trim());
           if(str('pace-setters')!==undefined)patch.pace_setters=str('pace-setters')==='none'?[]:str('pace-setters')!.split(',').map(r=>r.trim());
           if(str('quiet-hours')!==undefined){
             const quiet=/^([0-9:]{5})-([0-9:]{5})@(.+)$/.exec(str('quiet-hours')!);

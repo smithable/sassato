@@ -5,7 +5,7 @@ import { performance } from 'node:perf_hooks';
 import { Store, WATCHERS, type Row, type Param } from './storage.js';
 import { AppError, check, integer } from './errors.js';
 import { send } from './coordination.js';
-import { nudgePace, roleWakePolicy, workspaceSettings, type WorkspaceSettings } from './workspace-settings.js';
+import { escalateTo, nudgePace, roleWakePolicy, workspaceSettings, type WorkspaceSettings } from './workspace-settings.js';
 import { nextLook, tellStalls } from './stalls.js';
 import { tickIfDue } from './schedules.js';
 import { getNotificationProgress, IDLE_TASK_LIMIT, lastIdleDelivery, scoredDeliveryState, type IdleDelivery, type ScoredDelivery } from './notification-progress.js';
@@ -379,11 +379,11 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
         if(!nudgeMinutes)return undefined;
         const found=scanNudge(s,actor,nudgeMinutes,Math.floor(clock.now()),nudgeState);
         if(found?.escalate) {
-          const to=workspaceSettings(s).nudge_escalate;
+          const to=escalateTo(workspaceSettings(s),actor);
           // The mail is the role's own write, so the escalation event comes after it and still marks the end.
           const missed=found.count===2?'answered neither of two nudges':found.count===1?'did not answer its nudge':`answered none of ${found.count} nudges`;
-          if(to&&to!==actor)send(s,[to],`${actor} has written nothing for ${nudgeMinutes*(found.count+1)} minutes and ${missed} (an idle reason or a take). No more nudges until it writes.`);
-          s.event('nudge',actor,'escalated',{minutes:nudgeMinutes,to});
+          const mail=to?send(s,[to],`${actor} has written nothing for ${nudgeMinutes*(found.count+1)} minutes and ${missed} (an idle reason or a take). No more nudges until it writes.`):undefined;
+          s.event('nudge',actor,'escalated',{minutes:nudgeMinutes,to,...(mail?{mail:Number(mail.id.slice(1))}:{})});
         } else if(found) {
           // The text is built before the event, so a nudge is recorded only when it can be delivered.
           const text=nudgeText(s,actor,nudgeMinutes,found.count,found.tasks);
@@ -422,7 +422,7 @@ function idleWork(s:Store,actor:string) {
 const DAY=24*60*60_000;
 // A role's own writes; its bookkeeping (checkpoints, progress, its waiter and the nudges it gets) is not work.
 const idleActivity=(s:Store,actor:string,since:number)=>s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND id>? AND actor=?
-  AND entity NOT IN ('wip','checkpoint','session','notification-progress','wake-enrollment','wake-delivery','watch-dispatch','supervisor-ping','waiter','nudge','stall','check','report','ask-guard')
+  AND entity NOT IN ('wip','checkpoint','session','notification-progress','wake-enrollment','wake-delivery','watch-dispatch','supervisor-ping','waiter','nudge','stall','check','report','escalation','ask-guard')
   AND NOT ${WATCHERS}
   ORDER BY id DESC LIMIT 1`,s.ws,since,actor);
 
@@ -449,7 +449,7 @@ function changeFor(s:Store,actor:string,after:number):Row|undefined {
 }
 /** A role's own write in SQL (T1253): not its bookkeeping, a read, an acknowledgement or a lease renewal. Shared by
  * the nudge and the stats time table, so 'working' there means what the nudge counts. */
-export const OWN_WRITE=`entity NOT IN ('wip','checkpoint','session','notification-progress','wake-enrollment','wake-delivery','watch-dispatch','supervisor-ping','waiter','nudge','stall','check','report','ask-guard')
+export const OWN_WRITE=`entity NOT IN ('wip','checkpoint','session','notification-progress','wake-enrollment','wake-delivery','watch-dispatch','supervisor-ping','waiter','nudge','stall','check','report','escalation','ask-guard')
     AND NOT (entity='message' AND action IN ('read','done')) AND NOT (entity='task' AND action='renewed')
     AND NOT ${WATCHERS}`;
 function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeState):{count:number;tasks:string[];escalate?:true;text?:string}|undefined {
@@ -513,8 +513,8 @@ function sessionStart(s:Store,actor:string,minutes:number):{id:number;at:number}
 }
 function nudgeText(s:Store,actor:string,minutes:number,count:number,tasks:string[]):string {
   const answer=`Answer with sassato idle-reason "why" --as ${actor} --workspace ${s.workspace}, or take a task`;
-  const escalate=workspaceSettings(s).nudge_escalate;
-  const ready=tasks.length?`Ready for you: ${tasks.join(', ')}.`:`Nothing is ready for you: ask ${escalate&&escalate!==actor?escalate:'whoever assigns work'} for work in one line.`;
+  const escalate=escalateTo(workspaceSettings(s),actor);
+  const ready=tasks.length?`Ready for you: ${tasks.join(', ')}.`:`Nothing is ready for you: ask ${escalate??'whoever assigns work'} for work in one line.`;
   const settings=workspaceSettings(s);
   // At high pace a spare task is named too, unless the ready ones are spare already.
   const spare=settings.pace==='high'?idleSpareWork(s,actor).find(id=>!tasks.includes(id)):undefined;
@@ -529,7 +529,7 @@ function idleChange(s:Store,actor:string,observed:number,held:string[]):boolean 
   const marks=held.map(()=>'?').join(',');
   return Boolean(s.get(`SELECT 1 FROM events WHERE workspace_id=? AND id>? AND entity='task' AND entity_id IN (${marks}) AND actor!=? LIMIT 1`,s.ws,observed,...held,actor)||
     s.get(`SELECT 1 FROM events WHERE workspace_id=? AND id>? AND actor=?
-      AND entity NOT IN ('wip','checkpoint','session','notification-progress','wake-enrollment','wake-delivery','watch-dispatch','supervisor-ping','waiter','nudge','stall','check','report','ask-guard')
+      AND entity NOT IN ('wip','checkpoint','session','notification-progress','wake-enrollment','wake-delivery','watch-dispatch','supervisor-ping','waiter','nudge','stall','check','report','escalation','ask-guard')
       AND NOT ${WATCHERS}
       AND NOT (entity='task' AND entity_id IN (${marks})) LIMIT 1`,s.ws,observed,actor,...held));
 }
