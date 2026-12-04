@@ -231,9 +231,10 @@ generation it (or the controller before it) launched, with a ready handover and 
 no session. At most one role is acted on per round.
 
 **Steps.** Under the controller lock and the maintenance lock: check that the recorded process is the only one
-carrying the generation's scope marker; record the start; prepare the retirement; signal TERM to that process only,
-through a verified pidfd, after the guards are read again; wait for it to be gone and for the marker scan to be
-empty; record the exit; read again; start the successor, wait for it to register, read again, release it.
+carrying the generation's scope marker or in the control group of its unit; record the start; prepare the retirement; signal TERM to that process only,
+through a verified pidfd, after the guards are read again; wait for it to be gone and for the marker scan and the control group to be
+empty; record the exit; read again; start the successor in its unit, wait for it to register as that unit's main
+process, read again, release it.
 A change before the retirement is prepared leaves the role as it was.
 
 **Failure.** After that, any change or error blocks the role: a blocking event, then the controller record of the
@@ -246,13 +247,28 @@ blocked and reported once, not restarted. A replacement of the supervisor's own 
 restart, is found half way at the next round and blocked. A start or a retirement the supervisor did not begin is
 left alone.
 
+**A unit per generation** (step 2b-iii, containment). Each successor runs in a transient `systemd --user` service
+named `sassato-gen-<worker>-<generation>.service`, so nothing about it is stored. A child cannot leave the unit's
+control group by starting a new session or clearing its environment, so an empty group (or none) says the tree has
+exited; the marker scan stays as a second finder, and the one that covers a first generation started outside a unit.
+The unit has `KillMode=process`: when the main process ends, systemd signals nothing else, and what is left stays
+in the group, is found, and blocks. A unit inherits no environment from the supervisor and its properties can be
+read, so the environment, tokens included, is written to a file of mode 600 under `XDG_RUNTIME_DIR`, read once and
+removed by the unit's first process, which then becomes the provider program; a supervisor cut off between the two
+can leave the file until the next reboot. A user manager that cannot be asked, a control group that cannot be read,
+a unit that cannot be started, a group that already holds a process, or a registration from anything but the unit's
+main process is unknown: before the signal nothing is done, after it the role is blocked and told. There is no
+plain spawn to fall back to, and a unit whose successor did not register or did not pass is not stopped. This needs
+a unified (v2) control group hierarchy and a running user manager; where they are missing nothing is replaced.
+
 **What the reads do not prove.** No read is atomic with the step after it: nothing excludes a gate, merge or release
 that begins between them. After the exit the checkpoint, waiter and launch record are not read again (the old
 process can no longer change them; they are taken as they were), while the boundary, processes, jobs, locks, STOP
-and launch configuration are. The marker is an environment variable: a process that cleared its environment or runs
-as another user is not found; closing that (a verified exit of the whole tree) is a condition for a real provider. A successor that registers and then hangs while reconciling is not detected, and one
-that hangs before registering is blocked but not killed. The successor inherits the service's environment, and its
-output is not captured; a real provider needs it logged before it is enabled.
+and launch configuration are. Neither finder is a jail: a process that has systemd or docker start something for it
+leaves the group, and one that moves itself to another group it may write to does too. For a generation outside a
+unit only the marker counts, an environment variable that a process may clear. A successor that registers and then hangs while reconciling is not detected, and one
+that hangs before registering is blocked but not killed. The successor is still given the service's whole environment, and its
+output is dropped; a real provider needs both narrowed and logged before it is enabled.
 
 ## 1. Scope, identity and authority
 

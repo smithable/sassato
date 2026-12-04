@@ -2,7 +2,6 @@
 // names the role in actuate_roles. The service keeps no state of its own: what it did, and what blocks a role, are
 // sassato events; process facts are read from /proc each time. One actuation per round. Anything unknown stops it,
 // and a replacement that stops half way blocks the role until a human clears it.
-import { spawn } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -19,6 +18,7 @@ import { acquireSupervisorLock, type SupervisorLease } from './supervisor-locks.
 import { getSupervisorPolicy, type SupervisorPolicy } from './supervisor-policy.js';
 import { decideReplacement, readReplacement, recordMatches, type Reads } from './supervisor-replace.js';
 import { heldLocks, lookAt, type RoundIo } from './supervisor-service.js';
+import { handOver, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
 import { nudgeChain, workspaceSettings } from './workspace-settings.js';
 
 const MARKER = 'SASSATO_SCOPE_MARKER';
@@ -73,6 +73,18 @@ export function scanScope(marker: string, leader: { pid: number; process_start: 
   }
   return found;
 }
+
+/**
+ * The generation's tree by both finders: the marker, and the control group of its unit. A generation the supervisor did
+ * not start has no unit, and the group is then simply absent. A group that cannot be read throws: unknown.
+ */
+function scanTree(units: UnitHost, old: { id: string; generation: number; pid: number; process_start: string }): Scope {
+  const scope = scanScope(scopeMarker(old.id, old.generation), old);
+  for (const pid of units.members(units.cgroup(unitName(old.id, old.generation))))
+    if (pid !== old.pid && !scope.others.includes(pid)) scope.others.push(pid);
+  return scope;
+}
+const unitsOf = (io: RoundIo): UnitHost => io.units ?? systemdUnits;
 
 const latestBlock = (s: Store, role: string): Row | undefined =>
   s.get("SELECT id,action,detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action IN ('blocked','cleared') ORDER BY id DESC LIMIT 1", s.ws, role);
@@ -173,7 +185,7 @@ function readNow(s: Store, role: string, now: number, io: RoundIo, retiring = fa
  */
 function mustStillHold(s: Store, role: string, now: number, io: RoundIo, context: Row, old: { id: string; generation: number; pid: number; process_start: string }): void {
   const look = s.snapshot(() => (io.look ?? lookAt)(s, role, now, heldLocks(io.locks)));
-  const scope = unreadable(() => scanScope(scopeMarker(old.id, old.generation), old));
+  const scope = unreadable(() => scanTree(unitsOf(io), old));
   const reads: Reads = {
     role, launched: { generation: old.generation, state: 'exited', external_id: null }, checkpoint: 'saved this generation', waiter: 'ended this generation, none open',
     boundary: positivelyGone(old.pid, old.process_start) ? 'acknowledged with a saved checkpoint' : 'unreadable',
@@ -230,8 +242,9 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   check(!notFixture(context), notFixture(context) ?? '', 4);
   check(settings.stop_file !== null, 'A stop file must be configured before the supervisor signals anything', 4);
   check(settings.busy_checks.length > 0, 'Protected-job checks must be configured', 4);
+  check(process.env.XDG_RUNTIME_DIR, 'XDG_RUNTIME_DIR is not set: a successor could not be handed its environment', 4);
   const old = { id: w.id as string, generation: w.generation as number, pid: w.pid as number, process_start: w.process_start as string };
-  const before = scanScope(scopeMarker(old.id, old.generation), old);
+  const units = unitsOf(io), before = scanTree(units, old);
   check(before.leader && !before.others.length && !before.unknown.length,
     `The generation's process tree is not known to be the recorded process alone (marked leader ${before.leader}, others ${before.others.join(',') || 'none'}, unreadable ${before.unknown.join(',') || 'none'})`, 4);
 
@@ -242,7 +255,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     phase = 'retiring';
     const answer = decideReplacement(readNow(s, role, now, io, true));
     check(answer.verdict === 'would replace' && answer.planned, answer.because.join('; ') || 'not a planned replacement', 4);
-    const scope = scanScope(scopeMarker(old.id, old.generation), old);
+    const scope = scanTree(units, old);
     check(scope.leader && !scope.others.length && !scope.unknown.length, 'The marked process tree changed before the signal', 4);
     check(enrolled(s, role), SWITCHED_OFF, 4);
     io.log({ event: 'actuation', role, step: 'signal', pid: old.pid, signal: 'TERM', generation: old.generation });
@@ -254,7 +267,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     check(gone.exited, 'Exit is not conclusive', 4);
     // The helper ran while our event loop stood still: a child of this process is reaped only once it turns again.
     await waitFor(() => positivelyGone(old.pid, old.process_start), 5000, 'the exited process to be reaped');
-    const after = scanScope(scopeMarker(old.id, old.generation), old);
+    const after = scanTree(units, old);
     check(!after.leader && !after.others.length && !after.unknown.length, `Processes of the exited generation remain or cannot be read: ${[...after.others, ...after.unknown].join(',')}`, 4);
     await controller.recordFixtureExit(drain.id, { kind: 'fixture-only', worker_id: w.id, generation: w.generation, pid: old.pid, process_start: old.process_start, descendants: 'empty' }, maintenance);
     phase = 'exited';
@@ -262,18 +275,28 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     const secret = await controller.startReplacement(drain.id, maintenance);
     phase = 'starting';
     check(enrolled(s, role), SWITCHED_OFF, 4);
-    const child = spawn(context.configuration.executable, context.configuration.argv, { cwd: context.working_dir, env: workerEnvironment(s.path, secret), detached: true, stdio: 'ignore' });
-    let failed: string | undefined;
-    child.on('error', (error) => { failed = error.message; });
-    child.on('exit', (code, signal) => { failed = `the successor exited (${signal ?? code})`; });
-    child.unref();
-    io.log({ event: 'actuation', role, step: 'spawned', pid: child.pid ?? null, generation: secret.generation });
-    await waitFor(() => { check(!failed, failed ?? '', 4); return s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?', drain.id)?.bootstrap_pid === child.pid; }, 30_000, 'the successor to register');
+    const unit = unitName(secret.worker_id, secret.generation), group = units.cgroup(unit);
+    // A unit of this name, or anything left in its group, is not ours to start over.
+    check(!units.members(group).length, `The successor's control group is not empty: ${unit}`, 4);
+    const handed = handOver({ executable: context.configuration.executable, argv: context.configuration.argv, env: workerEnvironment(s.path, secret) });
+    let pid: number;
+    try {
+      await units.start(unit, context.working_dir, handed.command);
+      io.log({ event: 'actuation', role, step: 'spawned', unit, generation: secret.generation });
+      pid = await waitFor(() => {
+        const state = units.show(unit);
+        check(['active', 'activating'].includes(state.active), `the successor's unit ended (${state.active || 'unknown'})`, 4);
+        const registered = s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?', drain.id)?.bootstrap_pid as number | null;
+        if (!registered) return false;
+        check(registered === state.mainPid && state.cgroup === group && units.cgroupOf(registered) === group, 'The registered process is not the main process of the successor\'s unit', 4);
+        return registered;
+      }, 30_000, 'the successor to register');
+    } finally { handed.discard(); }
     mustStillHold(s, role, now, io, context, old);
     await controller.releaseBootstrap(drain.id, maintenance);
     phase = 'released';
-    record(s, role, 'replaced', { worker_id: w.id, generation: secret.generation, pid: child.pid });
-    io.log({ event: 'actuation', role, step: 'released', generation: secret.generation, pid: child.pid });
+    record(s, role, 'replaced', { worker_id: w.id, generation: secret.generation, pid, unit });
+    io.log({ event: 'actuation', role, step: 'released', generation: secret.generation, pid });
   } catch (error) {
     const reason = String((error as Error).message ?? error).slice(0, 1500);
     if (phase === 'ready') {
