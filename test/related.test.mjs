@@ -82,6 +82,12 @@ test('a question links its task to the topic named; suggest lists loose work and
   assert.equal(refused.status, 4, refused.stderr); assert.match(refused.stderr, /--topic T/);
   const linked = run('fact', 'set', 'decisions.region', 'The beta database region is chosen', '--source', 'chat', '--words', '--topic', topic.id);
   assert.equal(linked.status, 0, linked.stderr); assert.ok(targets(s, topic.id).includes('fact:decisions.region'));
+  const asked_ = addTask(s, { title: 'Decide the backup window', humanOnly: true });
+  const bad = run('fact', 'set', 'decisions.window', 'Backups run at night', '--source', 'chat', '--answers', asked_.id, '--topic', loose.id);
+  assert.equal(bad.status, 4, bad.stderr); assert.match(bad.stderr, /is not a topic/);
+  assert.ok(!s.get("SELECT 1 FROM facts WHERE key='decisions.window'"), 'no fact');
+  const good = run('fact', 'set', 'decisions.window', 'Backups run at night', '--source', 'chat', '--answers', asked_.id, '--topic', 'none');
+  assert.equal(good.status, 0, 'the mark was rolled back too: ' + good.stderr);
   const added = run('add', 'Report on the hosting region of the beta database');
   assert.equal(added.status, 0, added.stderr); assert.match(added.stdout, /sassato topic link/);
 });
