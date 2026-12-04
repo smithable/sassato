@@ -259,10 +259,11 @@ function leftInScope(cgroup: string): Orphan[] {
     } catch { whole = false; }
   };
   walk(cgroup);
-  // It may have emptied while it was walked.
-  if (!pids.length && cgroupEmpty(cgroup)) return [];
-  const orphans: Orphan[] = pids.map(listed);
-  if (!whole || !pids.length) orphans.push({ pid: 0, command: 'processes in its scope that could not be listed', ns: namespaces(), unlisted: true });
+  // It may have emptied while it was walked, and a process may have ended since it was read: one
+  // recorded with no start could never be proven gone before a restart.
+  if (cgroupEmpty(cgroup)) return [];
+  const orphans: Orphan[] = pids.map(listed).filter(o => o.start || !absent(o.pid));
+  if (!whole || !orphans.length) orphans.push({ pid: 0, command: 'processes in its scope that could not be listed', ns: namespaces(), unlisted: true });
   return orphans;
 }
 /** The fallback's view of a job: its process group and every descendant of its first process. */
