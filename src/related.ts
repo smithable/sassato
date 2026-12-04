@@ -1,7 +1,7 @@
 // Related work shows itself (T2269 step A, docs/topics.md): when a task, a question or a fact is written, the
 // topics and open tasks sharing its words are named, with the command that links them. Words only, no model:
 // it narrows, a session confirms. Nothing is linked by itself.
-import { supersededBy } from './supersede.js';
+import { supersededBy, supersededIn } from './supersede.js';
 import type { Row, Store } from './storage.js';
 import { check, id, integer } from './errors.js';
 import { contextLine } from './context-brief.js';
@@ -21,21 +21,21 @@ const topicsOf = (s: Store, target: string): string[] => s.all("SELECT t.id FROM
 
 /** What a text can be near: each open topic by its own text and each thing linked to it, and each open task in no topic. */
 function units(s: Store): Unit[] {
-  const found: Unit[] = [], inTopic = new Set<string>();
+  const found: Unit[] = [], inTopic = new Set<string>(), over = supersededIn(s);
   for (const t of s.all("SELECT t.id,t.title,t.body FROM tasks t WHERE t.workspace_id=? AND t.kind='topic' AND t.status='open' ORDER BY t.id", s.ws)) {
     const unit = (text: string): Unit => ({ key: `T${t.id}`, topic: true, title: t.title, text });
     found.push(unit(`${t.title}\n${t.body ?? ''}`));
     for (const link of s.all("SELECT target FROM topic_links WHERE workspace_id=? AND topic_id=? AND status='linked'", s.ws, t.id)) {
       const target = String(link.target);
       inTopic.add(target);
-      if (supersededBy(s, target)) continue;
+      if (over(target)) continue;
       const row = /^T\d+$/.test(target) ? s.get('SELECT title,body FROM tasks WHERE workspace_id=? AND id=?', s.ws, id(target, 'T'))
         : target.startsWith('fact:') ? s.get('SELECT key AS title,body FROM facts WHERE workspace_id=? AND key=?', s.ws, target.slice(5)) : undefined;
       if (row) found.push(unit(`${row.title}\n${row.body ?? ''}`));
     }
   }
   for (const t of s.all(`SELECT t.id,t.title,t.body FROM tasks t WHERE t.workspace_id=? AND t.kind='work' AND ${open} ORDER BY t.id`, s.ws))
-    if (!inTopic.has(`T${t.id}`) && !supersededBy(s, `T${t.id}`)) found.push({ key: `T${t.id}`, topic: false, title: t.title, text: `${t.title}\n${t.body ?? ''}` });
+    if (!inTopic.has(`T${t.id}`) && !over(`T${t.id}`)) found.push({ key: `T${t.id}`, topic: false, title: t.title, text: `${t.title}\n${t.body ?? ''}` });
   return found;
 }
 

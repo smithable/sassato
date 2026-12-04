@@ -12,7 +12,7 @@ import { facts, setFact } from '../dist/coordination.js';
 import { addTopic, showTopic } from '../dist/topics.js';
 import { suggest, topicWork } from '../dist/related.js';
 import { newerWords } from '../dist/words.js';
-import { supersede, supersededBy } from '../dist/supersede.js';
+import { supersede, supersededBy, supersededIn } from '../dist/supersede.js';
 
 const cli = fileURLToPath(new URL('../bin/sassato.js', import.meta.url));
 const bare = () => ({ ...process.env, SASSATO_ROLE: '', SASSATO_WORKSPACE: '', SASSATO_DB: '' });
@@ -107,4 +107,20 @@ test("a human's words give way only to a newer source, said by their writer, the
   assert.equal(showTopic(s, topic.id).links.find(l => l.target === first).superseded_by, second);
   const shown = spawnSync(process.execPath, [cli, '--db', db, '--workspace', 'team', '--as', 'builder', '--json', 'show', a.id], { encoding: 'utf8', timeout: 5000, env: bare() });
   assert.equal(JSON.parse(shown.stdout).questions[0].superseded_by, second, shown.stderr);
+});
+
+test('one read of the workspace says the same as a lookup for each target', (t) => {
+  const { s } = fixture(t);
+  const a = addTask(s, { title: 'A' }), b = addTask(s, { title: 'B' }), c = addTask(s, { title: 'C' });
+  fact(s, 'decisions.old', 'Old'); fact(s, 'decisions.new', 'New'); fact(s, 'decisions.rewritten', 'First');
+  supersede(s, a.id, { by: c.id });
+  supersede(s, b.id, { by: c.id }); supersede(s, b.id, { undo: true });
+  supersede(s, 'fact:decisions.old', { by: 'fact:decisions.new' });
+  supersede(s, 'fact:decisions.rewritten', { by: 'fact:decisions.new' });
+  fact(s, 'decisions.rewritten', 'Second', { expected_version: 1 });
+  const over = supersededIn(s);
+  const targets = [a.id, b.id, c.id, 'fact:decisions.old', 'fact:decisions.new', 'fact:decisions.rewritten', 'fact:none', 'chat'];
+  assert.deepEqual(targets.map(over), targets.map(v => supersededBy(s, v)));
+  assert.deepEqual(targets.map(over), [c.id, undefined, undefined, 'fact:decisions.new', undefined, undefined, undefined, undefined]);
+  assert.ok(!suggest(s).items.some(i => i.id === a.id), 'superseded work is not suggested for');
 });
