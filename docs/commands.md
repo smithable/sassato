@@ -424,6 +424,13 @@ request. If the mail is still right, repeat it with `--seen-closed` (for a close
 `--seen-pr 12,13` (every number shown). Mail to a human or a relay, to yourself, or to the
 task's owner is not held, nor is a handoff to yourself.
 
+`send` from an agent session also holds once (exit 4, nothing sent) a mail that names a commit as an open pull
+request's head when none of the commits named on that line is GitHub's head of it (a push that failed, an old
+head). A commit after `was`, `from`, `old`, `previous` or `not` is not a claim; a merged or closed pull request,
+mail to yourself and a failed lookup are never held. It reads a line that names exactly one pull request and a hex
+commit of 7 to 40 characters (with a letter and a digit) beside the word head, commit, sha, at, fix, pushed or now
+(up to three such lines; one lookup per pull request). If the commit is right, repeat the mail with `--seen-head`.
+
 `answer` records as before and warns about up to three open human tasks, whichever human
 they are for, that share words with the question and its answer: they may now be settled
 or overtaken. A task with a pending question of its own is not named.
