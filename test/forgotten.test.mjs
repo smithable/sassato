@@ -39,6 +39,9 @@ test('forgotten lists each section\'s case, leaves the near miss out, and writes
   const unheard = ask('Which colour of the roof?'), heard = ask('What should the shop be called?');
   as('alice', () => { tasks.answerQuestion(s, unheard.id, 'green'); tasks.answerQuestion(s, heard.id, 'smith'); });
   tasks.noteTask(s, heard.task_id, 'named so');
+  const again = ask('How many floors then?');
+  as('alice', () => tasks.answerQuestion(s, again.id, 'two'));
+  tasks.blockTask(s, again.task_id, { kind: 'other', waitingOn: 'the builder', body: 'waiting for the plan' });
   const feedback = tasks.addTask(s, { title: 'Feedback (tokens): read twice' });
   const answered = tasks.addTask(s, { title: 'Feedback (workflow): late' });
   tasks.noteTask(s, feedback.id, 'filed'); as('reviewer', () => tasks.noteTask(s, answered.id, 'seen'));
