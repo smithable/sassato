@@ -1,7 +1,7 @@
 import { fixtureConfig } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -271,4 +271,34 @@ test('recorded orphans are settled only once every one is proven gone', { skip: 
   assert.deepEqual(JSON.parse(r.stdout).settled, [running, held]);
   assert.equal(s.get('SELECT orphans FROM jobs WHERE id=?', Number(running.slice(1))).orphans, '[]');
   assert.match(s.get("SELECT detail FROM events WHERE entity='job' AND entity_id=? AND action='orphans-settled'", running).detail, /sleep/);
+});
+
+test('a scope that holds or may hold processes is never recorded as nothing', { skip: process.platform !== 'linux' }, t => {
+  const f = fixture(t), s = f.store('a'), root = mkdtempSync(join(tmpdir(), 'sassato-left-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const scope = (name, populated, files = { '.': '' }) => {
+    const dir = join(root, name);
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'cgroup.events'), `populated ${populated}\n`);
+    for (const [sub, procs] of Object.entries(files)) { mkdirSync(join(dir, sub), { recursive: true }); if (procs !== null) writeFileSync(join(dir, sub, 'cgroup.procs'), procs); }
+    return dir;
+  };
+  const stale = cgroup => {
+    const id = enqueue(s, 'other', ['true'], f.m(16_000));
+    set(s, id, { status: 'running', cgroup, pid: 2 ** 30, process_start: processIdentity(process.pid) });
+    return id;
+  };
+  const empty = stale(scope('empty', 0)), below = stale(scope('below', 1, { '.': '', a: '', 'a/b': `${process.pid}\n` }));
+  const ended = stale(scope('ended', 1, { '.': `${2 ** 30}\n` }));
+  const hidden = stale(scope('hidden', 1)), partly = stale(scope('partly', 1, { '.': `${process.pid}\n`, a: null })), missing = stale(join(root, 'missing'));
+  releaseStale(s);
+  const left = id => JSON.parse(s.get('SELECT orphans FROM jobs WHERE id=?', id).orphans ?? 'null')?.map(o => o.pid);
+  assert.equal(left(empty), undefined);
+  assert.deepEqual(left(below), [process.pid]);
+  assert.deepEqual(left(ended), [0]);
+  assert.deepEqual(left(hidden), [0]);
+  assert.deepEqual(left(partly), [process.pid, 0]);
+  assert.deepEqual(left(missing), [0]);
+  writeFileSync(join(root, 'hidden', 'cgroup.events'), 'populated 0\n');
+  assert.deepEqual(settleOrphans(s).settled, [`J${hidden}`]);
 });

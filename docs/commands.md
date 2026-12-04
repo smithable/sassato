@@ -692,6 +692,9 @@ Jobs count across every workspace in the database, since they share one machine.
   signal is passed on before the report, which never delays it. Processes a job
   leaves running after a normal end are named, never killed. A job whose `job run` process
   is gone is released.
+  What a job's scope still holds is listed from the scope and everything below it. Where the scope
+  says it holds something that cannot be listed, or cannot be read, the job keeps one entry saying
+  so (`pid` 0, `unlisted`), and reads as running like any other orphan.
 - **Settling orphans.** The next `job run` on the machine, or `job settle`, clears a job's recorded
   orphans once every one is proven gone. A restart of the machine proves it. Short of that it takes a
   job that ran in a scope, read from the same pid and cgroup namespaces as it was recorded in: the

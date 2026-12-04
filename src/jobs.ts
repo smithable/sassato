@@ -4,7 +4,7 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { availableParallelism, constants } from 'node:os';
-import { basename,isAbsolute } from 'node:path';
+import { basename,isAbsolute, join } from 'node:path';
 import type { Row, Store } from './storage.js';
 import { AppError,check, name, now, safe } from './errors.js';
 import { assertWorkAllowed } from './control.js';
@@ -85,7 +85,7 @@ function ownerAlive(row: Row): boolean {
 export function releaseStale(s: Store): Row[] {
   const gone = s.all("SELECT * FROM jobs WHERE status IN ('waiting','running')").filter(row => !ownerAlive(row));
   for (const row of gone) {
-    const orphans = row.cgroup ? leftInCgroup(row.cgroup).map(listed) : [];
+    const orphans = row.cgroup ? leftInScope(row.cgroup) : [];
     s.run("UPDATE jobs SET status='released',reason=?,orphans=?,ended_at=? WHERE id=?",
       'its sassato job run process is gone', orphans.length ? JSON.stringify(orphans) : null, now(), row.id);
   }
@@ -93,7 +93,8 @@ export function releaseStale(s: Store): Row[] {
   return gone;
 }
 
-interface Orphan { pid: number; command: string; start?: string; ns?: string }
+/** `pid` 0 with `unlisted` stands for what a job's scope holds, or may hold, and could not be listed. */
+interface Orphan { pid: number; command: string; start?: string; ns?: string; unlisted?: true }
 /** The pid and cgroup namespaces this process sees processes and scopes in. */
 export function namespaces(): string | undefined {
   try { return `${readlinkSync('/proc/self/ns/pid')} ${readlinkSync('/proc/self/ns/cgroup')}`; } catch { return undefined; }
@@ -116,7 +117,10 @@ function earlierBoot(start: unknown): boolean {
  * then an orphan is gone when its pid is free, or now belongs to a process with another start.
  */
 function provenGone(orphan: Orphan, row: Row): boolean {
-  if (!orphan || !Number.isSafeInteger(orphan.pid) || orphan.pid < 1) return false;
+  if (!orphan) return false;
+  // Nothing to look up: the scope itself, which the caller reads, is the proof, or a restart.
+  if (orphan.unlisted === true && orphan.pid === 0) return earlierBoot(row.process_start) || (!!row.cgroup && !!orphan.ns && orphan.ns === namespaces());
+  if (!Number.isSafeInteger(orphan.pid) || orphan.pid < 1) return false;
   if (earlierBoot(orphan.start ?? row.process_start)) return true;
   if (!row.cgroup || !bootOf(orphan.start) || !orphan.ns || orphan.ns !== namespaces()) return false;
   if (absent(orphan.pid)) return true;
@@ -242,10 +246,25 @@ export function callersOf(pid: number, depth = 3): string[] {
 }
 /** An orphan as recorded: its start tells it from a later process with the same pid. */
 function listed(pid: number) { return { pid, command: commandOf(pid), start: processIdentity(pid) ?? undefined, ns: namespaces() }; }
-function leftInCgroup(cgroup: string): number[] {
-  try {
-    return readFileSync(`${cgroup}/cgroup.procs`, 'utf8').split('\n').filter(Boolean).map(Number);
-  } catch { return []; }
+/** What a job's scope still holds, with everything below it; nothing only where the scope says so.
+ *  A scope that holds something, or cannot be read, is never recorded as nothing. */
+function leftInScope(cgroup: string): Orphan[] {
+  if (cgroupEmpty(cgroup)) return [];
+  const pids: number[] = [];
+  let whole = true;
+  const walk = (dir: string) => {
+    try {
+      pids.push(...readFileSync(`${dir}/cgroup.procs`, 'utf8').split('\n').filter(Boolean).map(Number));
+      for (const entry of readdirSync(dir, { withFileTypes: true })) if (entry.isDirectory()) walk(join(dir, entry.name));
+    } catch { whole = false; }
+  };
+  walk(cgroup);
+  // It may have emptied while it was walked, and a process may have ended since it was read: one
+  // recorded with no start could never be proven gone before a restart.
+  if (cgroupEmpty(cgroup)) return [];
+  const orphans: Orphan[] = pids.map(listed).filter(o => o.start || !absent(o.pid));
+  if (!whole || !orphans.length) orphans.push({ pid: 0, command: 'processes in its scope that could not be listed', ns: namespaces(), unlisted: true });
+  return orphans;
 }
 /** The fallback's view of a job: its process group and every descendant of its first process. */
 function treeOf(root: number): number[] {
@@ -410,8 +429,10 @@ async function runProtectedJob(s:Store,options:RunOptions,assertProtection:()=>v
   sample();
   for (const [signal, handler] of handlers) process.off(signal, handler);
   // What the job leaves behind is named, never killed: the owner decides.
-  const orphans = (scoped ? (cgroup ? leftInCgroup(cgroup) : []) : child.pid ? treeOf(child.pid) : []).map(listed);
-  if (orphans.length) log(`J${id} left ${orphans.length} process${orphans.length === 1 ? '' : 'es'} running: ${orphans.map(o => `${o.pid} (${o.command})`).join(', ')}`);
+  const orphans: Orphan[] = scoped ? (cgroup ? leftInScope(cgroup) : []) : child.pid ? treeOf(child.pid).map(listed) : [];
+  const named = orphans.filter(o => !o.unlisted);
+  if (named.length) log(`J${id} left ${named.length} process${named.length === 1 ? '' : 'es'} running: ${named.map(o => `${o.pid} (${o.command})`).join(', ')}`);
+  if (named.length < orphans.length) log(`J${id}: its scope holds or may hold processes that could not be listed; it counts as running until proven empty`);
   s.tx(() => s.run("UPDATE jobs SET status='done',exit_code=?,current_mb=0,peak_mb=?,cgroup_peak_mb=?,cpu_s=?,wall_s=?,orphans=?,ended_at=? WHERE id=?",
     status, peak || null, cgroupPeak || null, Math.round(cpu * 10) / 10, Math.round((Date.now() - started) / 100) / 10, orphans.length ? JSON.stringify(orphans) : null, now(), id));
   return status;
