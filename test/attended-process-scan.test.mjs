@@ -211,19 +211,29 @@ me = os.getpid()
 boot = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 start = pathlib.Path(f"/proc/{me}/stat").read_text().rsplit(") ", 1)[1].split()[19]
 real = ap.record
-def gone_after_scan(pid, scanning=False):
-    if pid == me and not scanning and gone_after_scan.seen:
-        return None
-    if pid == me and not scanning:
-        gone_after_scan.seen = True
-    return real(pid, scanning=scanning)
-gone_after_scan.seen = False
-ap.record = gone_after_scan
-seen = ap.observe(me, f"{boot}:{start}")
-print(json.dumps({"leader": seen["leader"], "outside": seen["outside_group"]}))
+def after_scan(change):
+    state = {"seen": False}
+    def look(pid, scanning=False):
+        row = real(pid, scanning=scanning)
+        if pid != me or scanning:
+            return row
+        if not state["seen"]:
+            state["seen"] = True
+            return row
+        return change(row)
+    return look
+changes = {"gone": lambda row: None, "zombie": lambda row: {**row, "state": "Z"}, "reused": lambda row: {**row, "start": "1"}}
+out = {}
+for name, change in changes.items():
+    ap.record = after_scan(change)
+    seen = ap.observe(me, f"{boot}:{start}")
+    out[name] = {"leader": seen["leader"], "outside": seen["outside_group"]}
+print(json.dumps(out))
 `], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   const seen = JSON.parse(result.stdout);
-  assert.equal(seen.leader, null);
-  assert.equal(seen.outside, null);
+  assert.equal(seen.gone.leader, null);
+  assert.equal(seen.zombie.leader.state, 'Z');
+  assert.equal(seen.reused.leader.start, '1');
+  for (const name of ['gone', 'zombie', 'reused']) assert.equal(seen[name].outside, null, name);
 });
