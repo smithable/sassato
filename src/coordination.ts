@@ -1,3 +1,4 @@
+import { supersededBy } from './supersede.js';
 import { guardWords, guardedFacts, guardReason } from './fact-guards.js';
 import { HELD_WORDS, factSource, markWork, openTopicsOf } from './words.js';
 import { messageIsNow } from './wait-digest.js';
@@ -332,7 +333,7 @@ export function setFact(s: Store, key: string, input: FactInput): Row {
   });
 }
 export function facts(s: Store, options: { key?: string; limit?: number } = {}): Row[] {
-  return (options.key === undefined ? s.all('SELECT * FROM facts WHERE workspace_id=? ORDER BY id DESC LIMIT ?',s.ws,limit(options.limit)) : s.all('SELECT * FROM facts WHERE workspace_id=? AND key=?',s.ws,options.key)).map(publicFact);
+  return (options.key === undefined ? s.all('SELECT * FROM facts WHERE workspace_id=? ORDER BY id DESC LIMIT ?',s.ws,limit(options.limit)) : s.all('SELECT * FROM facts WHERE workspace_id=? AND key=?',s.ws,options.key)).map(row => { const by = supersededBy(s,`fact:${row.key}`); return { ...publicFact(row), ...(by ? { superseded_by: by } : {}) }; });
 }
 export function factHistory(s: Store, key: string): Row[] {
   const fact = s.get('SELECT id FROM facts WHERE workspace_id=? AND key=?',s.ws,key);

@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Store } from '../dist/storage.js';
+import { initWorkspace } from '../dist/admin.js';
+import { addTask, dropTask, takeTask } from '../dist/tasks.js';
+import { facts, setFact } from '../dist/coordination.js';
+import { addTopic, showTopic } from '../dist/topics.js';
+import { suggest, topicWork } from '../dist/related.js';
+import { newerWords } from '../dist/words.js';
+import { supersede, supersededBy } from '../dist/supersede.js';
+
+const cli = fileURLToPath(new URL('../bin/sassato.js', import.meta.url));
+const bare = () => ({ ...process.env, SASSATO_ROLE: '', SASSATO_WORKSPACE: '', SASSATO_DB: '' });
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-supersede-')), db = join(dir, 'db.sqlite');
+  const s = new Store(db, undefined, { create: true });
+  initWorkspace(s, 'team', undefined, ['alice']); s.actor = 'builder';
+  t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
+  return { s, db };
+}
+const fact = (s, key, body, more = {}) => setFact(s, key, { body, source: 'chat', ...more });
+
+test('superseded work and facts say so and leave the bounded lines until undone or written again', (t) => {
+  const { s } = fixture(t);
+  const mine = addTask(s, { title: 'Chooser' }), old = addTask(s, { title: 'Grid chooser' }), next = addTask(s, { title: 'Rows chooser' });
+  fact(s, 'decisions.grid', 'A grid'); fact(s, 'decisions.rows', 'Rows');
+  const topic = addTopic(s, { title: 'Media', links: [mine.id, old.id, 'fact:decisions.grid'] });
+  const lines = () => topicWork(s, mine.id).join('\n');
+  assert.match(lines(), /Grid chooser[\s\S]*A grid/);
+  supersede(s, old.id, { by: next.id });
+  supersede(s, 'fact:decisions.grid', { by: 'fact:decisions.rows' });
+  assert.equal(lines(), '');
+  assert.deepEqual(showTopic(s, topic.id).links.map(l => l.superseded_by), [undefined, next.id, 'fact:decisions.rows']);
+  assert.equal(facts(s, { key: 'decisions.grid' })[0].superseded_by, 'fact:decisions.rows');
+  supersede(s, old.id, { undo: true });
+  assert.match(lines(), /Grid chooser/);
+  fact(s, 'decisions.grid', 'A grid after all', { expected_version: 1 });
+  assert.equal(supersededBy(s, 'fact:decisions.grid'), undefined);
+  assert.match(lines(), /A grid after all/);
+});
+
+test('a superseded fact marks nothing when linked, and a mark it set before stays and says so', (t) => {
+  const { s } = fixture(t);
+  const a = addTask(s, { title: 'One' }), b = addTask(s, { title: 'Two' });
+  fact(s, 'decisions.old', 'Cards', { words: true }); fact(s, 'decisions.new', 'Rows');
+  addTopic(s, { title: 'First', links: [a.id, 'fact:decisions.old'] });
+  takeTask(s, a.id);
+  supersede(s, 'fact:decisions.old', { by: 'fact:decisions.new' });
+  assert.match(newerWords(s, a.id)[0], /fact:decisions.old \(superseded by fact:decisions.new\) · Cards/);
+  addTopic(s, { title: 'Second', links: [b.id, 'fact:decisions.old'] });
+  assert.deepEqual(newerWords(s, b.id), []);
+});
+
+test('who may supersede, what is refused, and the command', (t) => {
+  const { s, db } = fixture(t);
+  const a = addTask(s, { title: 'One' }), b = addTask(s, { title: 'Two' }), c = addTask(s, { title: 'Three' }), gone = addTask(s, { title: 'Gone' });
+  dropTask(s, gone.id, 'no');
+  fact(s, 'decisions.a', 'A');
+  const topic = addTopic(s, { title: 'Kept', keeper: 'reviewer', links: [b.id] });
+  s.actor = 'reviewer';
+  assert.throws(() => supersede(s, a.id, { by: c.id }), /Only the creator of T\d+ \(builder\)/);
+  assert.throws(() => supersede(s, 'fact:decisions.a', { by: c.id }), /Only the creator of fact:decisions.a \(builder\)/);
+  assert.equal(supersede(s, b.id, { by: c.id }).superseded_by, c.id);
+  s.actor = 'alice';
+  assert.throws(() => supersede(s, a.id, { by: a.id }), /itself/);
+  assert.throws(() => supersede(s, a.id, { by: b.id }), /itself superseded by/);
+  assert.throws(() => supersede(s, b.id, { by: a.id }), /already superseded/);
+  assert.throws(() => supersede(s, a.id, { by: gone.id }), /dropped/);
+  assert.throws(() => supersede(s, topic.id, { by: a.id }), /not a work task/);
+  assert.throws(() => supersede(s, a.id, { undo: true }), /not superseded/);
+  const run = (...args) => spawnSync(process.execPath, [cli, '--db', db, '--workspace', 'team', '--as', 'builder', '--json', ...args], { encoding: 'utf8', timeout: 5000, env: bare() });
+  const done = run('supersede', a.id, '--by', 'fact:decisions.a');
+  assert.equal(done.status, 0, done.stderr);
+  assert.equal(JSON.parse(run('show', a.id).stdout).superseded_by, 'fact:decisions.a');
+  assert.deepEqual(suggest(s, { tasks: [a.id] }).items, []);
+  assert.equal(run('supersede', a.id, '--undo').status, 0);
+  assert.equal(JSON.parse(run('show', a.id).stdout).superseded_by, undefined);
+});

@@ -1,6 +1,7 @@
 // Newer words mark the open work (T2269 step C, docs/topics.md): an answer, a fact or a note said to carry a
 // human's words marks the open work of its topics, and that work is not submitted or done until its holder
 // has said how it meets them. The flag is the writer's own statement; it grants nothing.
+import { supersededBy } from './supersede.js';
 import type { Row, Store } from './storage.js';
 import { check, now, text } from './errors.js';
 import { contextLine } from './context-brief.js';
@@ -36,8 +37,8 @@ const pending = (s: Store, task: number): string[] => s.all('SELECT source FROM 
 function said(s: Store, source: string): string {
   const n = Number(source.slice(1).split('@')[0]);
   if (source.startsWith('F')) {
-    const f = s.get('SELECT key,body FROM facts WHERE workspace_id=? AND id=?', s.ws, n);
-    return f ? `fact:${contextLine(f.key, 120)} · ${contextLine(f.body, 160)}` : '';
+    const f = s.get('SELECT key,body FROM facts WHERE workspace_id=? AND id=?', s.ws, n), by = f && supersededBy(s, `fact:${f.key}`);
+    return f ? `fact:${contextLine(f.key, 120)}${by ? ` (superseded by ${contextLine(by, 120)})` : ''} · ${contextLine(f.body, 160)}` : '';
   }
   if (source.startsWith('H')) {
     const q = s.get('SELECT task_id,answer FROM questions WHERE workspace_id=? AND id=?', s.ws, n);
