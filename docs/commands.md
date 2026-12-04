@@ -26,6 +26,20 @@ always reports `management_enabled: false`: production provider adapters remain
 observe-only. A missed ping, stale checkpoint or missing waiter never authorizes
 termination or replacement.
 
+`supervise run [--interval SECONDS] [--once] [--log FILE] [--locks FILE,FILE]` is the local service (T2228 step 1,
+observation only; unit file `deploy/sassato-supervisor.service`, installed by a human). Each round it looks at every
+role in the workspace setting `supervised_roles` (`workspace set --supervised b,c`, `none` clears; human only, agent
+roles only), decides, and acts only through sassato: a ping for a role with ready work that has written nothing for
+the nudge time, a mail asking it to checkpoint (once an hour, when its checkpoint is an hour old), and a report
+through the nudge chain when the process is gone (proof of death), is silent past a ping's deadline (unanswered,
+never called dead), or cannot be read. It starts, ends and replaces no session, stands down on any STOP and on any
+state it cannot read, and keeps no database or state file: the picture is rebuilt from sassato and process
+information each round. Every look, decision with its reason, action and outcome is a JSON line in one size-capped
+log (default `$XDG_STATE_HOME/sassato/supervisor.log`, one rotated copy `.1`; never read back), and a decision that
+changed is an event in sassato (`supervisor decision|stand-down|asked-checkpoint`). `--locks` names lock files (the
+gate's, `~/repos/.merge-lock`, the release's) whose held state is read from `/proc/locks` and logged, never taken: the
+protected jobs use separate locks, so step 1 cannot exclude them and does nothing a lock would need to guard.
+
 `supervise ping ROLE` records a generation-bound nonce, at most once per 60 seconds
 for that role and generation, with a 120-second acknowledgment deadline. The
 outstanding nonce remains active until answered; later cadence requests cannot

@@ -186,7 +186,7 @@ const untold = (s: Store, now: number, stalls: Stall[]): Stall[] => stalls.filte
   !s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='stall' AND entity_id=? AND created_at>?", s.ws, stall.key, new Date(now - DAY).toISOString()));
 
 /** Whose standing still a stall is, when it is a role's: the one a chain skips when it picks who is told (T2227). */
-const subjectOfKey = (key: string): string | undefined => /^(silent|idle|reason|nudge):/.test(key) ? key.slice(key.indexOf(":") + 1) : undefined;
+const subjectOfKey = (key: string): string | undefined => /^(silent|idle|reason|nudge|supervisor):/.test(key) ? key.slice(key.indexOf(":") + 1) : undefined;
 const subjectOf = (stall: Stall): string | undefined => subjectOfKey(stall.key);
 
 /** Mails what stands still, once: to the first role in the chain, but never a role's own silence to itself, and
@@ -224,6 +224,21 @@ export function tellStalls(s: Store, now: number): void {
     });
   }
   forwardUnacked(s, now, actor);
+}
+
+/** One report of the supervisor service (T2228), told like a stall: once a day per key, to the first role in the chain that is
+ * not its subject, and on to the next when unacknowledged (forwardUnacked). Returns who was told; nobody in a STOP, quiet hours or
+ * when the key was told within a day. */
+export function reportStall(s: Store, now: number, stall: Stall): string | undefined {
+  const actor = s.requireActor();
+  return s.tx(() => {
+    if (s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, actor)) return;
+    const settings = workspaceSettings(s), to = escalateTo(settings, subjectOf(stall));
+    if (!to || to === actor || quietAt(settings.quiet_hours)(now) || !untold(s, now, [stall]).length) return;
+    const mail = send(s, [to], `Standing still (1):\n- ${stall.text}`, { watcher: true });
+    s.event("stall", stall.key, "told", { to, mail: Number(mail.id.slice(1)) });
+    return to;
+  });
 }
 
 /**
