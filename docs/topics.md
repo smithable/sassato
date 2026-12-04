@@ -94,6 +94,25 @@ which a topic never is, so they need no filter.
   30 days rather than `--days`.
 - `same-title` includes topics, since a topic and a task with one title are worth a look.
 
+## Related work shows itself (T2269)
+
+A note on the newest task alone leaves older work to be made from older words. The first step
+proposes links; nothing is linked by itself, and no model is asked.
+
+- When a task, a question or a fact is written, the open topics and the open tasks in no topic that
+  share at least four words with it are named, three at most, best first, with the words shared and
+  the command that links them. A topic is scored by the best match among its own text and each task
+  and fact linked to it. Something already in a topic prints nothing.
+- The floor is lower than the question guard's, since a line is only printed. Matching words narrows
+  the search; it does not decide that two things are related.
+- `--from-words F…|H…` on `add` and `--words` on `fact set` are the writer's own statement that a
+  human's words are being recorded. They grant nothing. Words are placed when they are written, so
+  these are refused until `--topic T…` or `--topic none` is given; a fact already in a topic is not
+  asked again. Nothing is guessed from a name
+  in the text.
+- `topic suggest` lists the open work in no topic with its candidates, so a backlog can be linked in
+  one sitting.
+
 ## Tests
 
 - The migration from schema 16 gives every task `kind='work'` and keeps every row.
