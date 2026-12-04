@@ -78,13 +78,16 @@ export function scanScope(marker: string, leader: { pid: number; process_start: 
  * The generation's tree by both finders: the marker, and the control group of its unit. A generation the supervisor did
  * not start has no unit, and the group is then simply absent. A group that cannot be read throws: unknown.
  */
-function scanTree(units: UnitHost, old: { id: string; generation: number; pid: number; process_start: string }): Scope {
+function scanTree(s: Store, units: UnitHost, old: { id: string; generation: number; pid: number; process_start: string }): Scope {
   const scope = scanScope(scopeMarker(old.id, old.generation), old), unit = unitName(old.id, old.generation), group = units.cgroup(unit);
   const members = units.members(group);
-  // A live leader that sits in a unit of this name must be seen where we look, or "empty" there would mean nothing.
+  // A live leader that we started in a unit, or that sits in one of this name, must be seen where we look, or "empty"
+  // there would mean nothing.
   if (scope.leader) {
     const actual = units.cgroupOf(old.pid);
-    check(!actual.endsWith(`/${unit}`) || (actual === group && members.includes(old.pid)), `The generation's control group is not the one being read: ${actual}`, 4);
+    const ours = !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND action='replaced' AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? LIMIT 1", s.ws, old.id, old.generation);
+    const inside = (actual === group || actual.startsWith(`${group}/`)) && members.includes(old.pid);
+    check(actual.startsWith('/') && (inside || (!ours && !actual.split('/').includes(unit))), `The generation's control group is not the one being read: ${actual || 'unreadable'}`, 4);
   }
   for (const pid of members) if (!(scope.leader && pid === old.pid) && !scope.others.includes(pid)) scope.others.push(pid);
   return scope;
@@ -190,7 +193,7 @@ function readNow(s: Store, role: string, now: number, io: RoundIo, retiring = fa
  */
 function mustStillHold(s: Store, role: string, now: number, io: RoundIo, context: Row, old: { id: string; generation: number; pid: number; process_start: string }): void {
   const look = s.snapshot(() => (io.look ?? lookAt)(s, role, now, heldLocks(io.locks)));
-  const scope = unreadable(() => scanTree(unitsOf(io), old));
+  const scope = unreadable(() => scanTree(s, unitsOf(io), old));
   const reads: Reads = {
     role, launched: { generation: old.generation, state: 'exited', external_id: null }, checkpoint: 'saved this generation', waiter: 'ended this generation, none open',
     boundary: positivelyGone(old.pid, old.process_start) ? 'acknowledged with a saved checkpoint' : 'unreadable',
@@ -249,7 +252,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   check(settings.busy_checks.length > 0, 'Protected-job checks must be configured', 4);
   check(process.env.XDG_RUNTIME_DIR, 'XDG_RUNTIME_DIR is not set: a successor could not be handed its environment', 4);
   const old = { id: w.id as string, generation: w.generation as number, pid: w.pid as number, process_start: w.process_start as string };
-  const units = unitsOf(io), before = scanTree(units, old);
+  const units = unitsOf(io), before = scanTree(s, units, old);
   check(before.leader && !before.others.length && !before.unknown.length,
     `The generation's process tree is not known to be the recorded process alone (marked leader ${before.leader}, others ${before.others.join(',') || 'none'}, unreadable ${before.unknown.join(',') || 'none'})`, 4);
 
@@ -260,7 +263,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     phase = 'retiring';
     const answer = decideReplacement(readNow(s, role, now, io, true));
     check(answer.verdict === 'would replace' && answer.planned, answer.because.join('; ') || 'not a planned replacement', 4);
-    const scope = scanTree(units, old);
+    const scope = scanTree(s, units, old);
     check(scope.leader && !scope.others.length && !scope.unknown.length, 'The marked process tree changed before the signal', 4);
     check(enrolled(s, role), SWITCHED_OFF, 4);
     io.log({ event: 'actuation', role, step: 'signal', pid: old.pid, signal: 'TERM', generation: old.generation });
@@ -272,7 +275,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     check(gone.exited, 'Exit is not conclusive', 4);
     // The helper ran while our event loop stood still: a child of this process is reaped only once it turns again.
     await waitFor(() => positivelyGone(old.pid, old.process_start), 5000, 'the exited process to be reaped');
-    const after = scanTree(units, old);
+    const after = scanTree(s, units, old);
     check(!after.leader && !after.others.length && !after.unknown.length, `Processes of the exited generation remain or cannot be read: ${[...after.others, ...after.unknown].join(',')}`, 4);
     await controller.recordFixtureExit(drain.id, { kind: 'fixture-only', worker_id: w.id, generation: w.generation, pid: old.pid, process_start: old.process_start, descendants: 'empty' }, maintenance);
     phase = 'exited';

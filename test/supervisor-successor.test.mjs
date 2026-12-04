@@ -135,7 +135,7 @@ test('a re-read that changes stops the replacement at that step, blocks the role
 });
 
 test('a user manager that cannot be asked, or a process left in the unit of the old generation, means no signal',async t=>{
-  for(const [label,change,reason] of [['no user manager',units=>{units.cgroup=()=>{throw new Error('Failed to connect to bus');};},/Failed to connect to bus/],['left in the group',units=>{units.members=()=>[2**22+7];},/not known to be the recorded process alone/],['read in the wrong place',(units,pid)=>{units.cgroupOf=asked=>asked===pid?'/elsewhere/'+units.old:'/init.scope';},/not the one being read/]]){
+  for(const [label,change,reason] of [['no user manager',units=>{units.cgroup=()=>{throw new Error('Failed to connect to bus');};},/Failed to connect to bus/],['left in the group',units=>{units.members=()=>[2**22+7];},/not known to be the recorded process alone/],['read in the wrong place',(units,pid)=>{units.cgroupOf=asked=>asked===pid?'/elsewhere/'+units.old:'/init.scope';},/not the one being read/],['no group named',units=>{units.cgroupOf=()=>'';},/not the one being read: unreadable/]]){
     await t.test(label,async t=>{
       const {f,child}=await drained(t),{log,units,io}=service(t,f);units.old=unitName(worker(f).id,1);change(units,child.pid);
       await successorRound(f.s,Date.now(),io);
@@ -152,11 +152,12 @@ test('a successor whose unit cannot be started or believed is blocked and told, 
     ['occupied',units=>{const members=units.members;units.members=group=>group.endsWith('-2.service')?[2**22+7]:members(group);},/control group is not empty/],
     ['not the main process',units=>{const show=units.show;units.show=unit=>({...show(unit),mainPid:1});},/not the main process/],
     ['another group',units=>{units.cgroupOf=()=>'/init.scope';},/not the main process/],
-    ['ended before the release',units=>{const show=units.show;let calls=0;units.show=unit=>++calls>1?{active:'inactive',mainPid:0,cgroup:''}:show(unit);},/unit ended \(inactive\)/],
+    // The look is read a fifth time just before the release: the unit is gone by then, and was there at registration.
+    ['ended before the release',(units,io)=>{const show=units.show;let calls=0;io.look=(...args)=>{calls++;return lookAt(...args);};units.show=unit=>calls>=5?{active:'inactive',mainPid:0,cgroup:''}:show(unit);},/unit ended \(inactive\)/],
     ['ended',units=>{units.show=()=>({active:'failed',mainPid:0,cgroup:''});},/unit ended \(failed\)/],
   ]){
     await t.test(label,async t=>{
-      const {f}=await drained(t),{log,units,io}=service(t,f);change(units);
+      const {f}=await drained(t),{log,units,io}=service(t,f);change(units,io);
       await successorRound(f.s,Date.now(),io);
       assert.equal(log.find(e=>e.step==='blocked')?.phase,'starting',JSON.stringify(log));
       assert.match(log.find(e=>e.step==='blocked').reason,reason);
