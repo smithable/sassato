@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { setFact } from '../dist/coordination.js';
-import { addTask, askHumanNew, showTask } from '../dist/tasks.js';
+import { addTask, askHuman, askHumanNew, showTask } from '../dist/tasks.js';
 import { addTopic, showTopic } from '../dist/topics.js';
 import { addRelated, askRelated, factRelated, suggest } from '../dist/related.js';
 
@@ -70,6 +70,11 @@ test('a question links its task to the topic named; suggest lists loose work and
   assert.equal(events(), before);
   assert.deepEqual(found.items.map((r) => r.id), [loose.id]);
   assert.match(found.items[0].related[0], new RegExp(`sassato topic link ${topic.id} ${loose.id}`));
+  assert.deepEqual(suggest(s, { tasks: [topic.id] }).items, [], 'only open work is listed');
+  const onTopic = askRelated(s, 'Which beta database region?', topic.id, () => askHuman(s, topic.id, { question: 'Which beta database region?', forRole: 'alice' }));
+  assert.equal(onTopic.related, undefined);
+  assert.throws(() => askRelated(s, 'Where?', loose.id, () => askHumanNew(s, 'Never asked', { question: 'Where?', forRole: 'alice' })), /is not a topic/);
+  assert.ok(!s.get("SELECT 1 FROM tasks WHERE title='Never asked'"), 'a refused link asks nothing');
   const run = (...args) => spawnSync(process.execPath, [cli, '--db', db, '--workspace', 'team', '--as', 'builder', ...args], { encoding: 'utf8', timeout: 5000, env: { ...process.env, SASSATO_ROLE: '', SASSATO_WORKSPACE: '', SASSATO_DB: '' } });
   const listed = run('topic', 'suggest', loose.id);
   assert.equal(listed.status, 0, listed.stderr); assert.match(listed.stdout, new RegExp(loose.id));

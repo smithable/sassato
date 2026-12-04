@@ -107,7 +107,8 @@ proposes links; nothing is linked by itself, and no model is asked.
   the search; it does not decide that two things are related.
 - `--from-words F…|H…` on `add` and `--words` on `fact set` are the writer's own statement that a
   human's words are being recorded. They grant nothing. Words are placed when they are written, so
-  these are refused until `--topic T…` or `--topic none` is given. Nothing is guessed from a name
+  these are refused until `--topic T…` or `--topic none` is given; a fact already in a topic is not
+  asked again. Nothing is guessed from a name
   in the text.
 - `topic suggest` lists the open work in no topic with its candidates, so a backlog can be linked in
   one sitting.

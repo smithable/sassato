@@ -54,13 +54,23 @@ function finder(s: Store): (text: string, target: string) => string[] {
 function link(s: Store, topic: string, target: string, label = ''): void {
   if (!topicsOf(s, target).includes(`T${id(topic, 'T')}`)) linkTopic(s, topic, target, label);
 }
-/** Links what was written to the topic named, or names what is near it. `none` says there is no topic for it. */
-function relate(s: Store, result: Row, target: string, text: string, topic: string | undefined): Row {
-  if (topic === 'none') return result;
-  if (topic !== undefined) { link(s, topic, target); return { ...result, topic }; }
-  if (topicsOf(s, target).length) return result;
-  const related = finder(s)(text, target);
-  return related.length ? { ...result, related } : result;
+interface Written { result: Row; target: string; text: string }
+// The write and the link named with it are one transaction. What is near is read after it, so no other writer
+// waits for the matching, and a failure there never fails what was written.
+function related(s: Store, topic: string | undefined, write: () => Written): Row {
+  const { result, target, text } = s.tx(() => {
+    const written = write();
+    if (topic === undefined || topic === 'none' || !written.target) return written;
+    link(s, topic, written.target);
+    return { ...written, result: { ...written.result, topic } };
+  });
+  if (topic !== undefined || !target) return result;
+  try {
+    return s.snapshot(() => {
+      const near = topicsOf(s, target).length ? [] : finder(s)(text, target);
+      return near.length ? { ...result, related: near } : result;
+    });
+  } catch { return result; }
 }
 // Words a human said are placed when they are written, or later work is made from the old text.
 function requirePlace(s: Store, text: string, target: string, flag: string): void {
@@ -69,7 +79,7 @@ function requirePlace(s: Store, text: string, target: string, flag: string): voi
 }
 
 export function addRelated(s: Store, options: AddTaskOptions, place: { topic?: string; fromWords?: string } = {}): Row {
-  return s.tx(() => {
+  return related(s, place.topic, () => {
     let words: { target: string; text: string } | undefined;
     if (place.fromWords !== undefined) {
       const value = place.fromWords, question = value.startsWith('H');
@@ -79,26 +89,29 @@ export function addRelated(s: Store, options: AddTaskOptions, place: { topic?: s
     }
     const task = addTask(s, options), text = `${task.title}\n${options.body ?? ''}${words ? `\n${words.text}` : ''}`;
     if (words) {
-      if (place.topic === undefined) requirePlace(s, text, task.id, `--from-words ${place.fromWords}`);
+      if (place.topic === undefined) requirePlace(s, text, String(task.id), `--from-words ${place.fromWords}`);
       if (place.topic !== 'none') link(s, place.topic!, words.target, `words behind ${task.id}`);
     }
-    return relate(s, task, task.id, text, place.topic);
+    return { result: task, target: String(task.id), text };
   });
 }
 
 export function askRelated(s: Store, question: string, topic: string | undefined, ask: () => Row): Row {
-  return s.tx(() => {
+  // A question asked on a topic is already there.
+  let onTopic: string | undefined;
+  return related(s, topic, () => {
     const result = ask(), task = s.task(String(result.task_id));
-    if (task.kind === 'topic' && topic === undefined) return result;
-    return relate(s, result, `T${task.id}`, `${task.title}\n${question}`, topic);
+    if (task.kind === 'topic') onTopic = `T${task.id}`;
+    const own = onTopic !== undefined && (topic === undefined || topic === 'none' || `T${id(topic, 'T')}` === onTopic);
+    return { result, target: own ? '' : `T${task.id}`, text: `${task.title}\n${question}` };
   });
 }
 
 export function factRelated(s: Store, place: { topic?: string; words?: boolean }, set: () => Row): Row {
-  return s.tx(() => {
+  return related(s, place.topic, () => {
     const fact = set(), target = `fact:${fact.key}`, text = `${fact.key}\n${fact.body}`;
     if (place.words && place.topic === undefined && !topicsOf(s, target).length) requirePlace(s, text, target, '--words');
-    return relate(s, fact, target, text, place.topic);
+    return { result: fact, target, text };
   });
 }
 
@@ -106,7 +119,7 @@ export function factRelated(s: Store, place: { topic?: string; words?: boolean }
 export function suggest(s: Store, options: { tasks?: string[]; limit?: number } = {}): Row {
   const shown = integer(options.limit ?? 20, 'limit', 1, 1000);
   return s.snapshot(() => {
-    const named = options.tasks?.length ? options.tasks.map(value => s.task(value)) : s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.kind='work' AND ${open} ORDER BY t.priority DESC,t.id`, s.ws);
+    const named = options.tasks?.length ? options.tasks.map(value => s.task(value)).filter(t => t.kind === 'work' && !['done', 'dropped'].includes(String(t.status))) : s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.kind='work' AND ${open} ORDER BY t.priority DESC,t.id`, s.ws);
     const find = finder(s), rows = named.filter(t => !topicsOf(s, `T${t.id}`).length)
       .map(t => ({ id: `T${t.id}`, title: t.title, related: find(`${t.title}\n${t.body ?? ''}`, `T${t.id}`) })).filter(r => r.related.length);
     return { items: rows.slice(0, shown), more: Math.max(rows.length - shown, 0) };
