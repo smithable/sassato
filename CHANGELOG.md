@@ -2,6 +2,10 @@
 
 ## 0.1.3 — unreleased
 
+- **Added:** `supervise run` (T2228 step 1): a local, observation-only supervisor service for roles enrolled with
+  `workspace set --supervised`. It nudges a role with ready work and no answer, asks it to checkpoint, tells an
+  unanswered ping from proof of death, reports through the nudge chain, and logs every look, decision, action and
+  stand-down to one capped file. It keeps no state of its own and starts or ends no session.
 - **Added:** an escalation chain (T2227): `workspace set --nudge-escalate fable,hassist` takes an ordered list. A
   report goes to the first role that is not the one it is about, so a silent first role is reported to the next,
   and a stall or escalation mail its recipient neither acknowledges nor writes after goes on once to the next role.

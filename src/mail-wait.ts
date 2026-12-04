@@ -422,7 +422,7 @@ function idleWork(s:Store,actor:string) {
 const DAY=24*60*60_000;
 // A role's own writes; its bookkeeping (checkpoints, progress, its waiter and the nudges it gets) is not work.
 const idleActivity=(s:Store,actor:string,since:number)=>s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND id>? AND actor=?
-  AND entity NOT IN ('wip','checkpoint','session','notification-progress','wake-enrollment','wake-delivery','watch-dispatch','supervisor-ping','waiter','nudge','stall','check','report','escalation','ask-guard')
+  AND entity NOT IN ('wip','checkpoint','session','notification-progress','wake-enrollment','wake-delivery','watch-dispatch','supervisor-ping','waiter','nudge','stall','check','report','escalation','supervisor','ask-guard')
   AND NOT ${WATCHERS}
   ORDER BY id DESC LIMIT 1`,s.ws,since,actor);
 
@@ -449,7 +449,7 @@ function changeFor(s:Store,actor:string,after:number):Row|undefined {
 }
 /** A role's own write in SQL (T1253): not its bookkeeping, a read, an acknowledgement or a lease renewal. Shared by
  * the nudge and the stats time table, so 'working' there means what the nudge counts. */
-export const OWN_WRITE=`entity NOT IN ('wip','checkpoint','session','notification-progress','wake-enrollment','wake-delivery','watch-dispatch','supervisor-ping','waiter','nudge','stall','check','report','escalation','ask-guard')
+export const OWN_WRITE=`entity NOT IN ('wip','checkpoint','session','notification-progress','wake-enrollment','wake-delivery','watch-dispatch','supervisor-ping','waiter','nudge','stall','check','report','escalation','supervisor','ask-guard')
     AND NOT (entity='message' AND action IN ('read','done')) AND NOT (entity='task' AND action='renewed')
     AND NOT ${WATCHERS}`;
 function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeState):{count:number;tasks:string[];escalate?:true;text?:string}|undefined {
@@ -529,7 +529,7 @@ function idleChange(s:Store,actor:string,observed:number,held:string[]):boolean 
   const marks=held.map(()=>'?').join(',');
   return Boolean(s.get(`SELECT 1 FROM events WHERE workspace_id=? AND id>? AND entity='task' AND entity_id IN (${marks}) AND actor!=? LIMIT 1`,s.ws,observed,...held,actor)||
     s.get(`SELECT 1 FROM events WHERE workspace_id=? AND id>? AND actor=?
-      AND entity NOT IN ('wip','checkpoint','session','notification-progress','wake-enrollment','wake-delivery','watch-dispatch','supervisor-ping','waiter','nudge','stall','check','report','escalation','ask-guard')
+      AND entity NOT IN ('wip','checkpoint','session','notification-progress','wake-enrollment','wake-delivery','watch-dispatch','supervisor-ping','waiter','nudge','stall','check','report','escalation','supervisor','ask-guard')
       AND NOT ${WATCHERS}
       AND NOT (entity='task' AND entity_id IN (${marks})) LIMIT 1`,s.ws,observed,actor,...held));
 }

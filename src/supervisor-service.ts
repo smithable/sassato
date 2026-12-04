@@ -1,0 +1,170 @@
+// T2228 step 1: the local supervisor service, observation only. It keeps no database and no state file of its own:
+// every round rebuilds its picture from sassato and process information, decides, acts through sassato's own writes
+// (a ping, a mail, a stall report that travels the nudge chain) and writes what it saw and did to a log that is output
+// only and never read back. It starts, ends and replaces no session; its protected-job locks are read, never taken.
+import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { Store, Row } from './storage.js';
+import { check } from './errors.js';
+import { send, sessions, sessionState } from './coordination.js';
+import { getCheckpoint } from './checkpoints.js';
+import { activeStop } from './control.js';
+import { OWN_WRITE } from './mail-wait.js';
+import { lasted, quietAt, reportStall } from './stalls.js';
+import { requestSupervisorPing } from './supervisor-monitor.js';
+import { nudgePace, roleNudged, workspaceSettings } from './workspace-settings.js';
+
+const MINUTE = 60_000;
+/** A role with ready work is asked to save a checkpoint when its last one is older than this, once an hour. */
+export const CHECKPOINT_ASK_MINUTES = 60;
+export const LOG_CAP_BYTES = 5 * 1024 * 1024;
+
+export interface Look {
+  role: string; at: string;
+  session: 'running' | 'stale' | 'ended' | 'unknown' | 'none'; pid: number | null;
+  waiter: 'armed' | 'ended' | 'none';
+  last_write: string | null; checkpoint_minutes: number | null;
+  tasks: number; unread: number; jobs: number;
+  ping: 'none' | 'pending' | 'overdue' | 'acknowledged' | 'late';
+  nudged: boolean; stop: boolean; quiet: boolean; silent_enough: boolean; locks: string[];
+}
+export type Verdict = 'stand-down' | 'ok' | 'busy' | 'pending' | 'nudge' | 'unanswered' | 'dead' | 'unverifiable';
+export type Act = 'ping' | 'ask-checkpoint' | 'report';
+export interface Decision { verdict: Verdict; reason: string; acts: Act[] }
+
+/** The decision from one look: pure, so that every verdict has a table row in the tests. Dead is proof (the recorded
+ * process is gone); a live process that does not answer is unanswered, never dead; what cannot be read is unverifiable. */
+export function decide(look: Look, nudgeMinutes: number): Decision {
+  const ready = look.tasks + look.unread;
+  if (look.stop) return { verdict: 'stand-down', reason: 'a STOP is active', acts: [] };
+  if (!nudgeMinutes) return { verdict: 'stand-down', reason: 'nudging is off (nudge_minutes 0)', acts: [] };
+  if (!look.nudged) return { verdict: 'stand-down', reason: 'nudging is off for this role (nudge_off)', acts: [] };
+  if (!ready) return { verdict: 'ok', reason: 'no ready work', acts: [] };
+  if (look.session === 'stale')
+    return { verdict: 'dead', reason: `the recorded process is gone (session ${look.session}) with ${ready} ready item(s)`, acts: ['report'] };
+  if (look.quiet) return { verdict: 'ok', reason: 'quiet hours', acts: [] };
+  if (!look.silent_enough) return { verdict: 'ok', reason: 'wrote within the nudge time', acts: [] };
+  if (look.session === 'ended' || look.session === 'none')
+    return { verdict: 'unverifiable', reason: look.session === 'none' ? 'no session is registered for the role' : 'the session ended with ready work waiting', acts: ['report'] };
+  if (look.session === 'unknown') return { verdict: 'unverifiable', reason: 'the process identity cannot be read', acts: ['report'] };
+  if (look.jobs) return { verdict: 'busy', reason: `holds ${look.jobs} running job(s)`, acts: [] };
+  const stale = look.checkpoint_minutes === null || look.checkpoint_minutes >= CHECKPOINT_ASK_MINUTES;
+  switch (look.ping) {
+    case 'none': return { verdict: 'nudge', reason: `${ready} ready item(s), silent for the nudge time`, acts: stale ? ['ping', 'ask-checkpoint'] : ['ping'] };
+    case 'pending': return { verdict: 'pending', reason: 'a ping waits for its deadline', acts: [] };
+    case 'overdue': return { verdict: 'unanswered', reason: 'the ping passed its deadline unanswered; the process is alive, so this is not proof of death', acts: ['report'] };
+    default: return { verdict: 'ok', reason: look.ping === 'late' ? 'answered the ping late' : 'answered the ping', acts: stale ? ['ask-checkpoint'] : [] };
+  }
+}
+
+/** The protected jobs' locks held now, read from the kernel's lock table and never taken: informational only. */
+export function heldLocks(paths: string[], procLocks = '/proc/locks'): string[] {
+  let text: string;
+  try { text = readFileSync(procLocks, 'utf8'); } catch { return []; }
+  const held = new Set([...text.matchAll(/\s[0-9a-f]+:[0-9a-f]+:(\d+)\s/g)].map((m) => m[1]));
+  return paths.filter((path) => { try { return held.has(String(statSync(path).ino)); } catch { return false; } });
+}
+
+export function lookAt(s: Store, role: string, now: number, locks: string[]): Look {
+  const settings = workspaceSettings(s), quiet = quietAt(settings.quiet_hours);
+  const row = sessions(s).find((r) => r.role === role);
+  const own = (where: string) => s.get(`SELECT action,created_at FROM events WHERE workspace_id=? AND entity_id=? AND ${where} ORDER BY id DESC LIMIT 1`, s.ws, role);
+  const waiter = own("entity='waiter' AND action IN ('armed','ended')");
+  const write = s.get(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`, s.ws, role);
+  const checkpoint = getCheckpoint(s, role), count = (sql: string, ...p: (string | number)[]) => Number(s.get(sql, ...p)!.n);
+  const ping = s.get('SELECT * FROM supervisor_pings WHERE workspace_id=? AND role=? ORDER BY rowid DESC LIMIT 1', s.ws, role);
+  const written = write ? Date.parse(write.created_at) : 0;
+  const pace = nudgePace(settings).minutes * MINUTE, started = row ? Date.parse(row.started_at) : 0;
+  const answered = ping?.acknowledged_at && now - Date.parse(ping.acknowledged_at) >= pace;
+  const pinged = ping && Date.parse(ping.requested_at) >= Math.max(written, started) && !answered ? ping : undefined;
+  return {
+    role, at: new Date(now).toISOString(),
+    session: row ? sessionState(row) : 'none', pid: row?.pid ? Number(row.pid) : null,
+    waiter: waiter?.action === 'armed' ? 'armed' : waiter ? 'ended' : 'none',
+    last_write: write?.created_at ?? null,
+    checkpoint_minutes: checkpoint ? Math.floor((now - Date.parse(checkpoint.saved_at)) / MINUTE) : null,
+    tasks: count("SELECT count(*) n FROM tasks WHERE workspace_id=? AND human_only=0 AND ((owner=? AND status='doing') OR (owner IS NULL AND status='open' AND for_role=?))", s.ws, role, role),
+    unread: count("SELECT count(*) n FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state='unread' AND m.body NOT LIKE 'Please save a checkpoint now%'", s.ws, role),
+    jobs: count("SELECT count(*) n FROM jobs WHERE role=? AND status IN ('waiting','running')", role),
+    ping: !pinged ? 'none' : pinged.acknowledged_at ? (Date.parse(pinged.acknowledged_at) <= Date.parse(pinged.requested_at) + pace ? 'acknowledged' : 'late') : now > Date.parse(pinged.requested_at) + pace ? 'overdue' : 'pending',
+    nudged: roleNudged(settings, role), stop: activeStop(s, [role]), quiet: quiet(now),
+    silent_enough: pace > 0 && lasted(written, now, pace, quiet),
+    locks,
+  };
+}
+
+/** `look` replaces the live look, for tests that need a running process or a chosen ping state. */
+export interface RoundIo { log(entry: Row): void; locks: string[]; look?: (s: Store, role: string, now: number, locks: string[]) => Look }
+
+/** One round: every enrolled role looked at, decided and acted on, inside the same STOP checks the writes make. */
+export function runRound(s: Store, now: number, io: RoundIo): { role: string; decision: Decision }[] {
+  const actor = s.requireActor(), settings = workspaceSettings(s), roles = settings.supervised_roles ?? [], out: { role: string; decision: Decision }[] = [];
+  io.log({ event: 'round', actor, roles, nudge_minutes: settings.nudge_minutes });
+  if (activeStop(s, [actor])) { io.log({ event: 'stand-down', reason: 'a STOP covers the supervisor itself', stop_sources: 'table and file' }); return out; }
+  for (const role of roles) {
+    try {
+      const look = s.snapshot(() => (io.look ?? lookAt)(s, role, now, heldLocks(io.locks)));
+      io.log({ event: 'look', ...look });
+      const decision = decide(look, nudgePace(settings).minutes);
+      io.log({ event: 'decision', role, ...decision });
+      out.push({ role, decision });
+      const lines: Row[] = [];
+      s.tx(() => {
+        lines.length = 0;
+        if (activeStop(s, [role, actor])) { lines.push({ event: 'stand-down', role, reason: 'a STOP is active for the role or the supervisor' }); return; }
+        const last = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor' AND entity_id=? AND action IN ('decision','stand-down') ORDER BY id DESC LIMIT 1", s.ws, role);
+        const before = last ? JSON.parse(last.detail) : undefined;
+        if (before?.verdict !== decision.verdict || before?.reason !== decision.reason)
+          s.event('supervisor', role, decision.verdict === 'stand-down' ? 'stand-down' : 'decision', { verdict: decision.verdict, reason: decision.reason, session: look.session, ping: look.ping });
+        // Both STOP sources (table and file) are read again inside the write, before each act: none gets in between.
+        for (const act of decision.acts) if (activeStop(s, [role, actor])) { lines.push({ event: 'stand-down', role, act, reason: 'a STOP arrived before the action' }); break; } else lines.push({ event: 'action', role, act, outcome: perform(s, now, role, act, look, decision) });
+      });
+      for (const line of lines) io.log(line);
+    } catch (error) {
+      io.log({ event: 'stand-down', role, reason: 'unknown state or a rolled-back write: the round skipped this role, nothing it did stands', error: String((error as Error).message ?? error) });
+    }
+  }
+  return out;
+}
+
+function perform(s: Store, now: number, role: string, act: Act, look: Look, decision: Decision): Row | string {
+  if (act === 'ping') { const ping = requestSupervisorPing(s, role, now); return { ping_id: ping.id, deadline: ping.deadline }; }
+  if (act === 'ask-checkpoint') {
+    if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor' AND entity_id=? AND action='asked-checkpoint' AND created_at>?", s.ws, role, new Date(now - 60 * MINUTE).toISOString())) return 'asked within the hour';
+    const age = look.checkpoint_minutes === null ? 'none saved' : `${look.checkpoint_minutes} minutes old`;
+    const mail = send(s, [role], `Please save a checkpoint now (sassato checkpoint save): your last one is ${age}, and ${look.tasks + look.unread} item(s) wait on you.`, { watcher: true });
+    s.event('supervisor', role, 'asked-checkpoint', { mail: Number(mail.id.slice(1)) });
+    return `mail ${mail.id}`;
+  }
+  const to = reportStall(s, now, { key: `supervisor:${role}:${decision.verdict}`, text: `${role}: ${decision.reason} (session ${look.session}, waiter ${look.waiter}, last write ${look.last_write ?? 'never'}, checkpoint ${look.checkpoint_minutes ?? 'none'} min). The supervisor starts and ends no session.` });
+  return to ? `told ${to}` : 'not told (told within a day, quiet hours, STOP or nobody in the chain)';
+}
+
+/** The log: JSON lines in one file, size-capped with one rotated copy; written, never read back. */
+export function openLog(path: string, cap = LOG_CAP_BYTES): (entry: Row) => void {
+  mkdirSync(dirname(path), { recursive: true });
+  return (entry) => {
+    try {
+      let size = 0;
+      try { size = statSync(path).size; } catch { /* a new file */ }
+      if (size >= cap) renameSync(path, `${path}.1`);
+      appendFileSync(path, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`);
+    } catch (error) { process.stderr.write(`supervisor log failed: ${(error as Error).message}\n`); }
+  };
+}
+export const defaultLogPath = (): string => join(process.env.XDG_STATE_HOME ?? join(homedir(), '.local', 'state'), 'sassato', 'supervisor.log');
+
+export async function runService(s: Store, opts: { intervalSeconds: number; once: boolean; logPath?: string; lockPaths: string[] }): Promise<void> {
+  check(Number.isInteger(opts.intervalSeconds) && opts.intervalSeconds >= 10 && opts.intervalSeconds <= 3600, 'The interval is 10 to 3600 seconds');
+  const log = openLog(opts.logPath ?? defaultLogPath()), stop = new AbortController();
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => stop.abort());
+  log({ event: 'start', actor: s.actor, pid: process.pid, interval_seconds: opts.intervalSeconds, locks: opts.lockPaths, observation_only: true });
+  while (!stop.signal.aborted) {
+    try { runRound(s, Date.now(), { log, locks: opts.lockPaths }); } catch (error) { log({ event: 'error', error: String((error as Error).message ?? error) }); }
+    if (opts.once) break;
+    try { await delay(opts.intervalSeconds * 1000, undefined, { signal: stop.signal }); } catch { break; }
+  }
+  log({ event: 'end', reason: opts.once ? 'once' : 'signal' });
+}
