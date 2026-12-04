@@ -35,7 +35,7 @@ export function forgotten(s: Store, options: { days?: number; sections?: string 
           return words ? [task(r, `parked, and ${words}`, r.last)] : [];
         });
       },
-      // Mail text is its recipients' to read, so a row names the message and who sent it, not what it says.
+      // No mail text: a listing for everyone only points at a message; show reads it.
       unread: () => {
         const mail = s.all(`SELECT m.id,m.sender,m.urgent,m.reply,m.created_at,m.task_id,r.recipient FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id
           WHERE r.workspace_id=? AND r.state='unread' AND m.created_at<? ORDER BY m.created_at,m.id`, s.ws, before(UNREAD_DAYS));
