@@ -147,11 +147,16 @@ topic's facts and answers for it. The flag is the writer's own statement and gra
 
 ## Superseded (T2269, step D)
 
-`sassato supersede T1|fact:KEY --by T2|fact:KEY` says that one work task or fact is overtaken by
-another; `--undo` takes it back. Its creator (for a fact, who first wrote it), the keeper of an open
-topic that holds it, or a human may say so. Nothing else changes: no status, no text, no mark.
+`sassato supersede T1|fact:KEY|H1 --by T2|fact:KEY|H2` says that one work task, fact or answer is
+overtaken by another; `--undo` takes it back. Its creator (for a fact, who first wrote it), the keeper
+of an open topic that holds it, or a human may say so. Nothing else changes: no status, no text, no
+mark.
 
-- `show`, `take`, `fact get`, `facts` and a topic's links say `superseded_by`.
+A human's words are narrower. A fact that carries words is superseded only by its creator or a human;
+an answer only by the role that relayed it or a human. For both, `--by` names a newer source: a fact or
+an answer written after it.
+
+- `show`, `take`, `fact get`, `facts` and a topic's links say `superseded_by`; so do a task's questions.
 - Left out of the lines of step B and of the suggestions of step A.
 - A superseded fact marks no work when linked. Marks it set before stay, and say it is superseded;
   its holder clears them as before.

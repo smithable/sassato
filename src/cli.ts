@@ -128,7 +128,7 @@ Topics:     topic add TITLE [--body TEXT] [--keeper ROLE] [--link T1,H1,fact:KEY
             topic suggest [T1 …] [--limit N] (read-only: open work in no topic, with what is near it)
             note T1 TEXT --words (a human's words: marks the open work of its topics)
             words clear T1 F1@1|H1|E1 … --note TEXT (the holder; submit and done wait for it)
-            supersede T1|fact:KEY --by T2|fact:KEY (or --undo)
+            supersede T1|fact:KEY|H1 --by T2|fact:KEY|H2 (or --undo)
 Schedules:  schedule add TITLE --once INSTANT | --daily --at HH:MM --tz ZONE | --weekly mon,thu --at HH:MM --tz ZONE
               | --every MINUTES [--anchor INSTANT]  [--body TEXT] [--for ROLE] [--human-only] (a human)
             schedule list [--due] [--all] | schedule show C1 [--limit N] | schedule preview C1 [--count N]

@@ -42,7 +42,8 @@ function said(s: Store, source: string): string {
   }
   if (source.startsWith('H')) {
     const q = s.get('SELECT task_id,answer FROM questions WHERE workspace_id=? AND id=?', s.ws, n);
-    return q ? `answer on T${q.task_id} · ${contextLine(q.answer, 160)}` : '';
+    const by = supersededBy(s, `H${n}`);
+    return q ? `answer on T${q.task_id}${by ? ` (superseded by ${contextLine(by, 120)})` : ''} · ${contextLine(q.answer, 160)}` : '';
   }
   const e = s.get("SELECT entity_id,actor,detail FROM events WHERE workspace_id=? AND id=? AND action='note'", s.ws, n);
   if (!e) return '';

@@ -146,7 +146,7 @@ export function topicWork(s: Store, task: string): string[] {
     }
     const asked = [topic.id, ...members.filter(m => m.id !== row.id).map(m => m.id)], linked = targets.filter(v => /^H\d+$/.test(v)).map(v => id(v, 'H'));
     for (const q of s.all(`SELECT id,task_id,answer,answered_at FROM questions WHERE workspace_id=? AND status='answered' AND task_id<>?
-      AND (task_id IN (${asked.map(() => '?').join(',')})${linked.length ? ` OR id IN (${linked.map(() => '?').join(',')})` : ''})`, s.ws, row.id, ...asked, ...linked))
+      AND (task_id IN (${asked.map(() => '?').join(',')})${linked.length ? ` OR id IN (${linked.map(() => '?').join(',')})` : ''})`, s.ws, row.id, ...asked, ...linked).filter(q => !supersededBy(s, `H${q.id}`)))
       said.push({ at: String(q.answered_at), line: `  H${q.id} on T${q.task_id} ${String(q.answered_at).slice(0, 10)} · ${quiet(q.answer, 160)}` });
     said.sort((a, b) => b.at.localeCompare(a.at) || a.line.localeCompare(b.line));
     if (!others.length && !said.length) continue;
@@ -163,7 +163,8 @@ export function withTopicWork(s: Store, result: Row, task: string): Row {
   try {
     return s.snapshot(() => {
       const words = newerWords(s, task), lines = topicWork(s, task), by = supersededBy(s, `T${s.task(task).id}`);
-      return { ...result, ...(by ? { superseded_by: by } : {}), ...(words.length ? { newer_words: words } : {}), ...(lines.length ? { topic_work: lines } : {}) };
+      const asked = Array.isArray(result.questions) ? { questions: (result.questions as Row[]).map(q => { const over = supersededBy(s, String(q.id)); return over ? { ...q, superseded_by: over } : q; }) } : {};
+      return { ...result, ...asked, ...(by ? { superseded_by: by } : {}), ...(words.length ? { newer_words: words } : {}), ...(lines.length ? { topic_work: lines } : {}) };
     });
   } catch { return result; }
 }
