@@ -119,7 +119,31 @@ proposes links; nothing is linked by itself, and no model is asked.
 changed first), up to five other open tasks with their holder, status and last note, then up to three
 of the facts linked to the topic and the answers on the topic and its tasks, newest first. Notes and
 texts are cut to 160 characters, and what is left out is counted with the command that shows the topic.
-A task's own answers are not repeated, and nothing is added to `context`.
+A task's own answers are not repeated.
+
+## Newer words mark the open work (T2269, step C)
+
+A comment on the latest task must not leave older work being made the old way. A mark
+"newer words" is set on every active (not done, not dropped) work task of a topic when:
+
+- a question on the topic, on one of its tasks, or linked to it is answered (source `H…`; the asked
+  task is marked too when it is in a topic);
+- a fact set with `--words` is linked to the topic, is set with `--words`, or, once said to carry
+  words, has its text changed (`F3@2`: the fact and the version of its text; a correction takes the older
+  mark's place, so a clear never covers text that was not shown);
+- a note is written with `note T1 TEXT --words`, the way a relayed comment reaches its task: that task
+  is marked even when it is in no topic (`E…`).
+
+`take` and `show` list the uncleared marks as `newer_words`, with the command that clears them;
+`context --brief` names the marked tasks the role holds. `submit` and `done` are refused (exit 4)
+while a mark is uncleared; a human may always close, and `drop` is never refused. The holder clears
+with `words clear T1 F1@1 H2 --note "how the work meets them, or why they do not apply"`; the note stays
+on the task. A corrected fact sets a new mark, cleared before or not; the same
+version linked through another topic does not reopen a cleared one.
+`forgotten` counts a mark as a human's words on parked work.
+
+Marks are set when the words arrive. A task linked into a topic later gets none: `show` lists the
+topic's facts and answers for it. The flag is the writer's own statement and grants nothing.
 
 ## Tests
 

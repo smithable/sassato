@@ -1,4 +1,5 @@
 import { guardWords, guardedFacts, guardReason } from './fact-guards.js';
+import { HELD_WORDS, factSource, markWork, openTopicsOf } from './words.js';
 import { messageIsNow } from './wait-digest.js';
 import { contextDelta,contextLine,paceRow } from './context-brief.js';
 import { ruleBrief } from './rules.js';
@@ -26,7 +27,7 @@ function date(value: string, label: string): string {
 }
 function limit(value: number | undefined, fallback = 20): number { return integer(value ?? fallback, 'limit', 1, 100); }
 function publicMessage(row: Row, immediate=false): Row { return { ...row, urgency:row.urgency??(row.urgent?5:row.reply?3:1), now:immediate, urgent:Boolean(row.urgent), reply:Boolean(row.reply), id: `M${row.id}`, task_id: row.task_id === null ? null : `T${row.task_id}` }; }
-function publicFact(row: Row): Row { return { ...row, id: `F${row.id}`, expired: factExpired(row), guards: row.guards ? JSON.parse(row.guards) as string[] : [] }; }
+function publicFact({ words, ...row }: Row): Row { return { ...row, ...(words ? { words: true } : {}), id: `F${row.id}`, expired: factExpired(row), guards: row.guards ? JSON.parse(row.guards) as string[] : [] }; }
 // A fact's expiry (T1415): a date alone means the end of that day in UTC; shown as the date when it is one.
 export const factExpired = (row: Row, at = now()): boolean => Boolean(row.expires_at && row.expires_at < at);
 export const factUntil = (expiresAt: string | null | undefined): string | null => !expiresAt ? null : expiresAt.endsWith('T23:59:59.999Z') ? expiresAt.slice(0,10) : expiresAt;
@@ -303,7 +304,7 @@ export function acknowledgeMany(s:Store,messageIds:string[]):Row[] {
 }
 export function acknowledge(s:Store,messageId:string):Row {return acknowledgeMany(s,[messageId])[0];}
 
-export interface FactInput { body: string; source: string; checked_at?: string; expected_version?: number; expires?: string; guard?: string }
+export interface FactInput { words?: boolean; body: string; source: string; checked_at?: string; expected_version?: number; expires?: string; guard?: string }
 export function setFact(s: Store, key: string, input: FactInput): Row {
   const actor = s.requireActor(); text(key,'fact key',200);
   const body = text(input.body,'fact'), source = text(input.source,'fact source',4_096), checked = input.checked_at ? date(input.checked_at,'checked date') : now();
@@ -320,7 +321,11 @@ export function setFact(s: Store, key: string, input: FactInput): Row {
     const guards = input.guard === undefined ? old?.guards ?? null : guardWords(input.guard);
     check(!guards || !key.includes(','),'A fact with guard words needs a key without a comma, so --seen-facts can name it');
     s.run('INSERT INTO facts(workspace_id,key,body,source,checked_at,updated_by,updated_at,expires_at,guards) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id,key) DO UPDATE SET body=excluded.body,source=excluded.source,checked_at=excluded.checked_at,updated_by=excluded.updated_by,updated_at=excluded.updated_at,expires_at=excluded.expires_at,guards=excluded.guards,version=facts.version+1',s.ws,key,body,source,checked,actor,at,expires,guards);
-    const result = s.get('SELECT * FROM facts WHERE workspace_id=? AND key=?',s.ws,key)!;
+    const carries=input.words||!!old?.words;
+    if(carries)s.run('UPDATE facts SET words=1 WHERE workspace_id=? AND key=?',s.ws,key);
+    const result=s.get('SELECT * FROM facts WHERE workspace_id=? AND key=?',s.ws,key)!;
+    // Said to be a human's words now, or such words corrected: the open work of its topics is marked.
+    if(input.words||(carries&&old!.body!==body))markWork(s,openTopicsOf(s,`fact:${key}`),factSource(result));
     s.index('fact',`F${result.id}`,key,`${body}\nSource: ${source}\nChecked: ${checked}${expires ? `\nUntil: ${factUntil(expires)}` : ''}`,{role:actor,updated_at:at});
     s.event('fact',`F${result.id}`,old ? 'corrected' : 'created',{ before:old ?? null, after:result });
     return publicFact(result);
@@ -393,6 +398,8 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
     const asker = (creator: string|null) => { if (!creator) return null; try { return s.role(creator).kind === 'human' ? `${creator} (human)` : creator; } catch { return creator; } };
     const taskRow = (r:Row) => ({id:`T${r.id}`,title:clip(r.title,120),status:r.status,owner:r.owner,priority:r.priority || null,asked_by:asker(r.creator),stale:!!r.lease_until && r.lease_until < now()});
     section('work',"SELECT id,title,status,owner,lease_until,priority,creator FROM tasks WHERE workspace_id=? AND owner=? AND status IN ('doing','blocked','review') ORDER BY priority DESC,id",[s.ws,actor],taskRow);
+    section('words',HELD_WORDS,[s.ws,actor],r=>({id:r.id,newer:clip(r.newer,120),read:`sassato show ${r.id}`}));
+    if(!sections.words!.length){delete sections.words;delete counts.words;}
     const wip = s.get('SELECT substr(current,1,160) AS current,substr(next,1,160) AS next,substr(notes,1,160) AS notes,version,updated_at FROM wip WHERE workspace_id=? AND role=?',s.ws,actor);
     sections.wip = wip ? [{stale:!Number.isFinite(Date.parse(wip.updated_at))||Date.now()-Date.parse(wip.updated_at)>24*60*60_000,updated_at:wip.updated_at,version:wip.version,current:clip(wip.current),next:clip(wip.next),notes:clip(wip.notes)}] : [];
     const checkpoint = getCheckpoint(s,actor);

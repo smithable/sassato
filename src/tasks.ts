@@ -1,4 +1,5 @@
 import { similarQuestions } from './similar.js';
+import { markWork, openTopicsOf, requireWordsCleared } from './words.js';
 import { guardedFacts, guardReason } from './fact-guards.js';
 import { pullName, type PullState } from './pull-requests.js';
 import { type Store, type Row, type Param } from './storage.js';
@@ -189,12 +190,19 @@ export function renewTask(s: Store, task: string, options: { hours?: number } = 
 // A note is appended and attributed, never an edit, so any role may add one (T2251). One from a role
 // that is not the holder, creator, target or a human is marked `aside`: it is shown like any note, but
 // never read as what the task led to, that it merged, or which pull request is its own.
-export function noteTask(s: Store, task: string, note: string): Row {
+export function noteTask(s: Store, task: string, note: string, options: { words?: boolean } = {}): Row {
   return s.tx(() => {
     const row = s.task(task), actor = s.requireActor();
     // Any role could always note an open topic, so only a closed one marks it.
     const aside = !(isTopic(row) && !terminal(row)) && ![row.owner, row.creator, row.for_role].includes(actor) && !human(s);
-    text(note, 'note'); return change(s, row, {}, 'note', aside ? { note, aside } : { note });
+    text(note, 'note');
+    const result = change(s, row, {}, 'note', aside ? { note, aside } : { note });
+    if (options.words) {
+      // A relayed comment reaches its own task too, in a topic or not.
+      const event = s.get("SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note'", s.ws, `T${row.id}`)!;
+      markWork(s, isTopic(row) ? (terminal(row) ? [] : [Number(row.id)]) : openTopicsOf(s, `T${row.id}`), `E${event.id}`, row);
+    }
+    return result;
   });
 }
 
@@ -257,6 +265,7 @@ export function submitTask(s: Store, task: string, note: string, reviewers?: str
   return s.tx(() => {
     const row = s.task(task); workOnly(row); writable(s, row); executable(s, row); text(note, 'submission summary');
     check(row.status === 'doing', 'Only doing work can be submitted for review', 4); unblocked(s, row);
+    requireWordsCleared(s, row);
     const asked = [...new Set((reviewers ?? []).map(r => r.trim()).filter(Boolean))];
     for (const r of asked) { s.role(r); check(r !== row.owner || s.role(r).kind === 'human', `${r} owns ${task} and cannot review it`, 3); }
     return change(s, row, { status: 'review', lease_until: null, reviewed_by: null, review_note: null }, 'submitted', { note, ...(asked.length ? { reviewers: asked } : {}) });
@@ -287,6 +296,8 @@ function completeTask(s: Store, row: Row, options: { ref?: string }, allowOpen: 
   workOnly(row); writable(s, row); executable(s, row);
   check(row.status === 'doing' || row.status === 'review' || (allowOpen && row.status === 'open' && !row.lease_until), row.status === 'blocked' ? `Cannot complete: ${notWorkable(s, row, 'take it and complete it')}` : row.status === 'done' || row.status === 'dropped' ? `Cannot complete: ${taskId(row)} is already ${row.status}` : 'Claim the task before completing it, or reconcile eligible imported/human-only work', 4);
   unblocked(s, row);
+  // A human may always close.
+  if (!human(s)) requireWordsCleared(s, row);
   check(!row.review_required || row.reviewed_by, 'This task needs an approved review before completion', 4);
   if (options.ref !== undefined) text(options.ref, 'reference', 1000);
   return change(s, row, { status: 'done', lease_until: null, completed_at: now() }, 'completed', { ref: options.ref ?? null });
@@ -541,6 +552,8 @@ export function answerQuestion(s: Store, questionOrTask: string, answer: string,
     const blocker = s.get('SELECT * FROM blockers WHERE workspace_id=? AND id=?', s.ws, question.blocker_id)!;
     resolve(s, blocker, `H${question.id}: ${recorded}`);
     const row = s.task(`T${question.task_id}`);
+    // An answer is newer words for the open work of its topics.
+    markWork(s, [...(isTopic(row) && !terminal(row) ? [Number(row.id)] : openTopicsOf(s, `T${row.id}`)), ...openTopicsOf(s, `H${question.id}`)], `H${question.id}`);
     s.index('question', `H${question.id}`, question.question, JSON.stringify({ options: choices, recommendation: question.recommendation, command: question.command, answer: recorded }), { role: blocker.waiting_on, status: 'answered', updated_at: at });
     s.event('task', taskId(row), 'human-answered', { question: `H${question.id}`, answer: recorded, answered_by: actor, ...attribution });
     s.event('question', `H${question.id}`, 'answered', { task: taskId(row), answer: recorded, answered_by: actor, ...attribution });

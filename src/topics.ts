@@ -1,4 +1,5 @@
 import { type Store, type Row } from './storage.js';
+import { factSource, markWork } from './words.js';
 import { check, text, safe, id, now } from './errors.js';
 import { cancelPending, change, human, isTopic, pendingHandoff, taskView, terminal, writable } from './tasks.js';
 
@@ -35,6 +36,11 @@ function target(s: Store, value: string): string {
   if (type === 'fact') fact(s, value.slice(5));
   return value;
 }
+/** A fact that carries words marks the topic's open work when it joins it. */
+function markLinkedFact(s: Store, topic: number, value: string): void {
+  const fact = value.startsWith('fact:') ? s.get('SELECT id,version FROM facts WHERE workspace_id=? AND key=? AND words=1', s.ws, value.slice(5)) : undefined;
+  if (fact) markWork(s, [topic], factSource(fact));
+}
 function insertLink(s: Store, row: Row, value: string, label: string, followUp: boolean, actor: string, at: string): Row {
   const n = s.run('INSERT INTO topic_links(workspace_id,topic_id,target,label,follow_up,added_by,created_at) VALUES(?,?,?,?,?,?,?)', s.ws, row.id, value, label, followUp ? 1 : 0, actor, at).lastInsertRowid;
   return linkView(s.get('SELECT * FROM topic_links WHERE workspace_id=? AND id=?', s.ws, n)!);
@@ -54,6 +60,8 @@ export function addTopic(s: Store, options: AddTopicOptions): Row {
     s.event('task', `T${n}`, 'topic-created', taskView(row));
     s.index('task', `T${n}`, row.title, row.body, { role: keeper, status: row.status, updated_at: at });
     for (const link of links) insertLink(s, row, link, '', false, actor, at);
+    // After all links, so work named after a fact is marked too.
+    for (const link of links) markLinkedFact(s, Number(row.id), link);
     return showTopic(s, `T${n}`);
   });
 }
@@ -85,6 +93,7 @@ export function linkTopic(s: Store, task: string, value: string, label = ''): Ro
     if (label) text(label, 'label', 200);
     const link = insertLink(s, row, target(s, value), label, false, actor, now());
     change(s, row, {}, 'topic-linked', { link: link.id, target: value, label });
+    markLinkedFact(s, Number(row.id), value);
     return link;
   });
 }

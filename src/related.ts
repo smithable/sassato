@@ -7,6 +7,7 @@ import { contextLine } from './context-brief.js';
 import { matcher } from './similar.js';
 import { addTask, type AddTaskOptions } from './tasks.js';
 import { linkTopic } from './topics.js';
+import { newerWords } from './words.js';
 
 const SHOWN = 3, WORDS = 4;
 // Under the question guard's 0.25, since a line is only printed: a short ask scores low against long task bodies.
@@ -158,8 +159,10 @@ export function topicWork(s: Store, task: string): string[] {
 /** The result with what its topics say; reading it never fails what was done. */
 export function withTopicWork(s: Store, result: Row, task: string): Row {
   try {
-    const lines = s.snapshot(() => topicWork(s, task));
-    return lines.length ? { ...result, topic_work: lines } : result;
+    return s.snapshot(() => {
+      const words = newerWords(s, task), lines = topicWork(s, task);
+      return { ...result, ...(words.length ? { newer_words: words } : {}), ...(lines.length ? { topic_work: lines } : {}) };
+    });
   } catch { return result; }
 }
 
