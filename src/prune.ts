@@ -14,7 +14,7 @@ const DEFAULT_SECTIONS = PRUNE_SECTIONS.filter((section) => section !== 'uncheck
 const DAY = 86_400_000;
 const days = (at: string, from: number) => Math.floor((from - Date.parse(at)) / DAY);
 const open = "t.status NOT IN ('done','dropped')";
-const clip = (value: unknown, max = 120) => { const v = String(value ?? '').replace(/\s+/g, ' ').trim(); return v.length > max ? `${v.slice(0, max - 1)}…` : v; };
+export const clip = (value: unknown, max = 120) => { const v = String(value ?? '').replace(/\s+/g, ' ').trim(); return v.length > max ? `${v.slice(0, max - 1)}…` : v; };
 // Titles match once the case, a leading "Low:" or "Feedback (…):" and the punctuation are gone.
 export const cutTitle = (title: string) => title.toLowerCase().replace(/^\s*(low|feedback(\s*\([^)]*\))?)\s*:\s*/, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 

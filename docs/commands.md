@@ -514,6 +514,7 @@ on the task or on a new one owned by and for the relaying role. `--relayed-by` i
 | `fact get KEY` / `fact history KEY` | Current fact (with `expired: true` once past its expiry) or its immutable revisions |
 | `facts [--limit N]` | List facts, expired ones marked `expired: true` |
 | `prune [--days N] [--section NAME[,NAME]] [--line-length N]` | Read-only listing of what may be closed, dropped or corrected, one section per rule ([prune.md](prune.md)) |
+| `forgotten [--days N] [--section NAME[,NAME]] [--limit N] [--line-length N]` | Read-only listing of what nobody has looked at: unowned and parked work, unread mail, quiet topics, waiting questions and unread answers, untouched feedback ([forgotten.md](forgotten.md)) |
 | `wip [show\|get ROLE]` | Read any role's WIP, default current role; its `version` is what `wip set` and `checkpoint save` take as `--expect` |
 | `wip set [--current TEXT] [--next TEXT] [--notes TEXT] [--expect VERSION]` | Only current role's notes; updates require expected version. A stale version is refused with exit 4 and the current version; a non-number names the command that shows it |
 
