@@ -1,0 +1,212 @@
+import { processIdentity } from '../dist/coordination.js';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { chmodSync,mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync,existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fixture,until } from './fixtures/controller.mjs';
+import { setWorkspaceSettings,workspaceSettings } from '../dist/workspace-settings.js';
+import { runRound } from '../dist/supervisor-service.js';
+import { send,setRole } from '../dist/coordination.js';
+import { clearReplacementBlock,scanScope,successorRound } from '../dist/supervisor-successor.js';
+import { heldLocks,lookAt } from '../dist/supervisor-service.js';
+import { supervisorDigest } from '../dist/supervisor-snapshot.js';
+
+const report=f=>({version:1,objective:'Preserve worker objective',acceptance:['Dirty files and owner survive'],decisions:[{decision:'Same role',source:'Fixture test'}],open_issues:['Real providers remain unproven'],validation:[{command:'fixture bootstrap',result:'passed'}],artifacts:[],next_action:'Continue with the saved files',configuration:{digest:supervisorDigest(f.configuration),provenance:['Observed fixture executable and role settings']},jobs:[{id:'fixture-tool',state:'completed',evidence:'No active fixture jobs'}]});
+
+/** A generation launched by the real controller, run, drained and ready: its waiter armed and ended by the real wake. */
+async function readyGeneration(f,child,secret,key){
+  await until(()=>child.messages.find(row=>row.acting||row.fatal),'reconciliation');
+  assert.equal(child.messages.find(row=>row.fatal),undefined,JSON.stringify(child.messages));
+  const drain=f.controller.requestDrain(secret.worker_id,secret.generation,key);
+  f.s.actor='reviewer';send(f.s,['builder'],'Drain: finish and hand over',{urgent:true});
+  const waited=await child.request({type:'wait'});assert.equal(waited.error,undefined,JSON.stringify(waited));
+  const ready=await child.request({type:'drain',transition:drain.id,nonce:JSON.parse(drain.payload).drain_nonce,report:report(f)});
+  assert.equal(ready.error,undefined,JSON.stringify(ready));
+  return drain;
+}
+async function launched(f){
+  const secret=await f.launch(),child=f.start(secret);
+  await until(()=>f.s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?',secret.transition_id).bootstrap_pid);
+  await f.controller.releaseBootstrap(secret.transition_id,f.maintenance);
+  return {secret,child};
+}
+function look(f){
+  const protectedLock=join(f.dir,'protected.lock');writeFileSync(protectedLock,'');
+  f.s.actor='human';setWorkspaceSettings(f.s,{supervised_roles:['builder'],replace_roles:['builder']});f.s.actor='reviewer';
+  const log=[];runRound(f.s,Date.now(),{log:entry=>log.push(entry),locks:[protectedLock]});
+  return log.find(entry=>entry.event==='replacement');
+}
+
+test('a drained fixture generation of the real controller reads as would replace',async t=>{
+  const f=fixture(t),{secret,child}=await launched(f);
+  await readyGeneration(f,child,secret,'handoff');
+  const read=look(f);
+  assert.equal(read.verdict,'would replace',JSON.stringify(read));
+  assert.equal(read.planned,true);assert.equal(read.descendants,0);
+});
+
+/** The service's side of a fixture: the test's own leases given up, the human switches set, a log to read. */
+function service(t,f,{actuate=true,stopFile=true,keepLocks=false}={}){
+  const protectedLock=join(f.dir,'protected.lock');writeFileSync(protectedLock,'');
+  f.s.actor='human';setRole(f.s,'first',{kind:'agent',provider:'claude'});setRole(f.s,'second',{kind:'agent',provider:'claude'});
+  setWorkspaceSettings(f.s,{supervised_roles:['builder'],replace_roles:['builder'],...(actuate?{actuate_roles:['builder']}:{}),nudge_chain:['first','second'],...(stopFile?{stop_file:join(f.dir,'stop')}:{})});f.s.actor='reviewer';
+  if(!keepLocks){f.maintenance.close();f.lock.close();}
+  const log=[];return {log,io:{log:entry=>log.push(entry),locks:[protectedLock]}};
+}
+async function drained(t){
+  const f=fixture(t),{secret,child}=await launched(f);await readyGeneration(f,child,secret,'handoff');return {f,secret,child};
+}
+const worker=f=>f.s.get('SELECT * FROM managed_workers WHERE role=?','builder');
+const mailTo=(f,role)=>f.s.all("SELECT m.* FROM messages m JOIN receipts r ON r.message_id=m.id WHERE r.recipient=? ORDER BY m.id",role);
+
+test('a drained fixture generation is replaced: TERM, a successor under the same role, released once',async t=>{
+  const {f,secret,child}=await drained(t),{log,io}=service(t,f);
+  await successorRound(f.s,Date.now(),io);
+  const steps=log.filter(e=>e.event==='actuation').map(e=>e.step);
+  assert.deepEqual(steps.filter(s=>s!=='re-read'),['signal','spawned','released'],JSON.stringify(log));
+  assert.equal(child.signalCode,'SIGTERM');
+  await until(()=>worker(f).state==='running','the successor reconciling');
+  assert.equal(worker(f).generation,2);assert.notEqual(worker(f).pid,child.pid);
+  const said=JSON.stringify(log)+JSON.stringify(f.s.all('SELECT detail FROM events'));
+  for(const token of [secret.worker_token,secret.launch_token,'SASSATO_WORKER_TOKEN'])assert.equal(said.includes(token),false);
+  log.length=0;await successorRound(f.s,Date.now(),io);
+  assert.equal(log.some(e=>['signal','spawned','blocked'].includes(e.step)),false,JSON.stringify(log));
+});
+
+test('nothing is signalled without the switch, the locks, a stop file or a tree known to be the recorded process alone',async t=>{
+  for(const [label,options,reason] of [['switch off',{actuate:false},null],['locks held',{keepLocks:true},/lock is busy/],['no stop file',{stopFile:false},/stop file/],['orphan',{},/not known to be the recorded process alone/],['not a fixture',{},/Only fixture generations/]]){
+    await t.test(label,async t=>{
+      const {f,child}=await drained(t);let orphan;
+      if(label==='orphan'){orphan=(await child.request({type:'orphan'})).pid;t.after(()=>{try{process.kill(orphan,'SIGKILL');}catch{/* gone */}});}
+      if(label==='not a fixture')f.s.run("UPDATE managed_transitions SET payload=json_set(payload,'$.ready_context.evidence_kind','provider') WHERE state='ready'");
+      const {log,io}=service(t,f,options);await successorRound(f.s,Date.now(),io);
+      if(reason)assert.match(log.map(e=>e.reason??e.because?.join()).join(),reason,JSON.stringify(log));else assert.equal(log.length,0);
+      assert.equal(log.some(e=>e.step==='signal'),false);assert.equal(worker(f).state,'ready');assert.equal(child.exitCode===null&&child.signalCode===null,true);
+    });
+  }
+});
+
+test('a re-read that changes stops the replacement at that step, blocks the role and tells the chain',async t=>{
+  // The look is read twice to find the work, then before the signal, before the spawn and before the release.
+  for(const [call,phase,signalled,generation,state] of [[3,'retiring',false,1,'blocked'],[4,'exited',true,1,'exited'],[5,'starting',true,2,'blocked']]){
+    await t.test(phase,async t=>{
+      const {f,child}=await drained(t),{log,io}=service(t,f);let calls=0;
+      io.look=(...args)=>{const look=lookAt(...args);return ++calls===call?{...look,jobs:1}:look;};
+      await successorRound(f.s,Date.now(),io);
+      assert.equal(log.find(e=>e.step==='blocked')?.phase,phase,JSON.stringify(log));
+      assert.equal(log.some(e=>e.step==='released'),false);assert.equal(log.some(e=>e.step==='signal'),signalled);
+      if(signalled)assert.equal(child.signalCode,'SIGTERM');else assert.equal(child.signalCode,null);
+      assert.equal(worker(f).generation,generation);assert.equal(worker(f).state,state,JSON.stringify(log));
+      assert.equal(mailTo(f,'first').at(-1).urgent,1);assert.equal(mailTo(f,'second').at(-1).urgent,0);
+      io.look=undefined;log.length=0;await successorRound(f.s,Date.now(),io);
+      assert.match(log[0].reason,/blocked until a human/);assert.equal(log.length,1);
+      assert.throws(()=>clearReplacementBlock(f.s,'builder','looked'),/human/i);
+      f.s.actor='human';clearReplacementBlock(f.s,'builder','looked');f.s.actor='reviewer';
+      log.length=0;await successorRound(f.s,Date.now(),io);
+      assert.equal(log.some(e=>['signal','spawned','released'].includes(e.step)),false,'clearing the block resumes nothing: '+JSON.stringify(log));
+    });
+  }
+});
+
+test('a dead worker is not replaced: it is blocked and told',async t=>{
+  const {f,child}=await drained(t),{log,io}=service(t,f);
+  f.s.actor='human';setWorkspaceSettings(f.s,{...workspaceSettings(f.s),replace_tells:['second','first']});f.s.actor='reviewer';
+  child.kill('SIGKILL');await until(()=>child.signalCode);
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(log.find(e=>e.step==='blocked')?.phase,'found dead',JSON.stringify(log));
+  assert.equal(worker(f).generation,1);assert.equal(mailTo(f,'first').length,1);
+  assert.equal(mailTo(f,'second')[0].urgent,1);assert.equal(mailTo(f,'first')[0].urgent,0);
+  f.s.actor='human';clearReplacementBlock(f.s,'builder','looked');f.s.actor='reviewer';
+  log.length=0;await successorRound(f.s,Date.now(),io);
+  assert.match(log[0].reason,/reported before/,JSON.stringify(log));assert.equal(log.length,1);assert.equal(mailTo(f,'first').length,1);
+});
+
+test('a start or a retirement that is not the supervisor\'s own is left alone; its own, cut off, is blocked',async t=>{
+  const f=fixture(t),secret=await f.launch(),{log,io}=service(t,f);
+  await successorRound(f.s,Date.now(),io);
+  assert.match(log[0].reason,/record is starting/,JSON.stringify(log));assert.equal(log.length,1);assert.equal(mailTo(f,'first').length,0);
+  f.s.tx(()=>f.s.event('supervisor-replace','builder','started',{worker_id:secret.worker_id,generation:1,transition:secret.transition_id}));
+  log.length=0;await successorRound(f.s,Date.now(),io);
+  assert.equal(log.find(e=>e.step==='blocked')?.phase,'found half way',JSON.stringify(log));assert.equal(mailTo(f,'first').length,1);
+  f.s.actor='human';clearReplacementBlock(f.s,'builder','looked');f.s.actor='reviewer';
+  log.length=0;await successorRound(f.s,Date.now(),io);
+  assert.match(log[0].reason,/record is blocked/,JSON.stringify(log));assert.equal(mailTo(f,'first').length,1);
+});
+
+test('the marker scan: an unreadable process is unknown only when it could descend from the leader',t=>{
+  const proc=mkdtempSync(join(tmpdir(),'sassato-proc-'));t.after(()=>rmSync(proc,{recursive:true,force:true}));
+  const add=(pid,start,env,state='S')=>{mkdirSync(join(proc,String(pid)));writeFileSync(join(proc,String(pid),'stat'),`${pid} (x) ${[state,...Array(18).fill('0'),start].join(' ')}\n`);writeFileSync(join(proc,String(pid),'environ'),env);};
+  const marked='A=1\0SASSATO_SCOPE_MARKER=w:1\0';
+  add(10,100,marked);add(11,150,marked);add(12,150,'SASSATO_SCOPE_MARKER=w:11\0');add(13,150,marked,'Z');add(14,50,'');add(15,150,'');
+  for(const pid of [14,15])chmodSync(join(proc,String(pid),'environ'),0);
+  assert.deepEqual(scanScope('w:1',{pid:10,process_start:'boot:100'},proc),{leader:true,others:[11],unknown:[15]});
+});
+
+test('a restarted service takes the controller over through its recovery before it acts',async t=>{
+  const {f,child}=await drained(t),{log,io}=service(t,f);
+  f.s.run('UPDATE managed_controllers SET pid=?,process_start=?',2**22+1,'00000000-0000-0000-0000-000000000000:1');
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(log.some(e=>e.step==='released'),true,JSON.stringify(log));assert.equal(child.signalCode,'SIGTERM');
+  assert.equal(f.s.get('SELECT pid FROM managed_controllers').pid,process.pid);
+});
+
+test('a role taken out of the switch while its successor registers is not released',async t=>{
+  const {f}=await drained(t),{log,io}=service(t,f);
+  io.log=entry=>{log.push(entry);if(entry.step!=='spawned')return;f.s.actor='human';setWorkspaceSettings(f.s,{...workspaceSettings(f.s),actuate_roles:[]});f.s.actor='reviewer';};
+  await successorRound(f.s,Date.now(),io);
+  assert.match(log.find(e=>e.step==='blocked')?.reason,/taken out of actuate_roles/,JSON.stringify(log));
+  assert.equal(log.some(e=>e.step==='released'),false);assert.equal(worker(f).state,'blocked');
+});
+
+test('a retirement of its own found cut off has its record suspended; a block nobody was told of is told once',async t=>{
+  const {f,child}=await drained(t),drain=f.s.get("SELECT id FROM managed_transitions WHERE state='ready'");
+  await f.controller.prepareFixtureRetirement(drain.id,f.maintenance);
+  f.s.tx(()=>f.s.event('supervisor-replace','builder','started',{transition:drain.id}));
+  const {log,io}=service(t,f);
+  // Taken out of the switch meanwhile: what the supervisor itself began is still finished off.
+  f.s.actor='human';setWorkspaceSettings(f.s,{...workspaceSettings(f.s),actuate_roles:[]});f.s.actor='reviewer';
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f).state,'blocked',JSON.stringify(log));assert.equal(child.signalCode,null);
+  assert.equal(mailTo(f,'first').length,1);
+  f.s.tx(()=>f.s.event('supervisor-replace','builder','blocked',{phase:'retiring',reason:'cut off before the mail'}));
+  for(let round=0;round<2;round++)await successorRound(f.s,Date.now(),io);
+  assert.equal(mailTo(f,'first').length,2);assert.equal(mailTo(f,'second').length,2);
+});
+
+test('a cut-off replacement suspends only the transition it named; a block cut off before the suspension finishes it',async t=>{
+  const {f}=await drained(t),drain=f.s.get("SELECT id FROM managed_transitions WHERE state='ready'");
+  f.s.tx(()=>f.s.event('supervisor-replace','builder','started',{transition:'another'}));
+  const {io}=service(t,f);await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f).state,'ready');assert.equal(mailTo(f,'first').length,1);
+  f.s.tx(()=>f.s.event('supervisor-replace','builder','blocked',{phase:'retiring',reason:'cut off before the suspension',transition:drain.id}));
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f).state,'blocked');
+  // Suspended once: a transition a human has since put back is left to them.
+  f.s.run("UPDATE managed_transitions SET state='ready' WHERE id=?",drain.id);f.s.run("UPDATE managed_workers SET state='ready'");
+  await successorRound(f.s,Date.now(),io);assert.equal(worker(f).state,'ready');
+});
+
+test('a cut-off replacement is blocked and told even when the controller cannot be taken over',async t=>{
+  const {f}=await drained(t),drain=f.s.get("SELECT id FROM managed_transitions WHERE state='ready'");
+  f.s.tx(()=>f.s.event('supervisor-replace','builder','started',{transition:drain.id}));
+  f.s.run('UPDATE managed_controllers SET pid=?,process_start=?',process.ppid,processIdentity(process.ppid));
+  const {log,io}=service(t,f);await successorRound(f.s,Date.now(),io);
+  assert.equal(log.some(e=>e.step==='blocked'),true,JSON.stringify(log));assert.match(log.find(e=>e.step==='suspend')?.outcome,/live or uncertain/,JSON.stringify(log));
+  assert.equal(mailTo(f,'first').length,1);assert.equal(worker(f).state,'ready');
+});
+
+test('the marker scan: a refusal that passes in a moment is read again; one that lasts is unknown',t=>{
+  const proc=mkdtempSync(join(tmpdir(),'sassato-proc-'));t.after(()=>rmSync(proc,{recursive:true,force:true}));
+  for(const pid of [20,21]){mkdirSync(join(proc,String(pid)));writeFileSync(join(proc,String(pid),'stat'),`${pid} (x) ${['S',...Array(18).fill('0'),150].join(' ')}\n`);writeFileSync(join(proc,String(pid),'environ'),'');}
+  const tries={20:0,21:0},read=path=>{
+    const [,pid,file]=/(\d+)\/(\w+)$/.exec(path);
+    if(file==='environ'&&(++tries[pid]===1||pid==='21'))throw Object.assign(new Error('refused'),{code:'EACCES'});
+    return readFileSync(path,'utf8');
+  };
+  assert.deepEqual(scanScope('w:1',{pid:10,process_start:'boot:100'},proc,read),{leader:false,others:[],unknown:[21]});
+  assert.ok(tries[20]>2&&tries[21]>2,JSON.stringify(tries));
+  // The refused one ends and leaves a child: the next pass over the whole table finds it.
+  const fork=path=>{if(path.endsWith('20/environ')&&!existsSync(join(proc,'22'))){mkdirSync(join(proc,'22'));writeFileSync(join(proc,'22','stat'),readFileSync(join(proc,'20','stat'),'utf8').replace('20','22'));writeFileSync(join(proc,'22','environ'),'SASSATO_SCOPE_MARKER=w:1\0');rmSync(join(proc,'20'),{recursive:true});rmSync(join(proc,'21'),{recursive:true});throw Object.assign(new Error('refused'),{code:'EACCES'});}return readFileSync(path,'utf8');};
+  assert.deepEqual(scanScope('w:1',{pid:10,process_start:'boot:100'},proc,fork),{leader:false,others:[22],unknown:[]});
+});

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask, takeTask, noteTask } from '../dist/tasks.js';
@@ -43,6 +44,28 @@ test('replace_roles is a human setting beside supervision and never implied by i
   assert.equal('replace_roles' in workspaceSettings(s), false);
   assert.throws(() => setWorkspaceSettings(s, { supervised_roles: ['b'], replace_roles: ['a'] }), /only supervised/);
   assert.deepEqual(setWorkspaceSettings(s, { supervised_roles: ['b'], replace_roles: ['b'] }).replace_roles, ['b']);
+});
+
+test('actuate_roles is a further human switch inside replace_roles, and the command line sets both', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-replace-'));
+  const db = join(dir, 'state.db');
+  const s = new Store(db, 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
+  t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
+  const set = (...args) => execFileSync(process.execPath, ['bin/sassato.js', 'workspace', 'set', ...args, '--db', db, '--workspace', 'team', '--as', 'human'], { stdio: 'pipe' });
+  assert.throws(() => setWorkspaceSettings(s, { supervised_roles: ['b'], replace_roles: [], actuate_roles: ['b'] }), /only roles in replace_roles/);
+  set('--supervised', 'a,b'); set('--replace-roles', 'b');
+  assert.equal('actuate_roles' in workspaceSettings(s), false);
+  assert.throws(() => set('--actuate-roles', 'a'));
+  set('--actuate-roles', 'b');
+  assert.deepEqual(workspaceSettings(s).actuate_roles, ['b']);
+  s.actor = 'a';
+  assert.throws(() => setWorkspaceSettings(s, { ...workspaceSettings(s), actuate_roles: [] }), /human/i);
+  s.actor = 'human';
+  set('--replace-roles', 'none');
+  assert.equal('actuate_roles' in workspaceSettings(s), false);
+  set('--replace-roles', 'b'); set('--actuate-roles', 'b'); set('--supervised', 'a');
+  assert.equal('actuate_roles' in workspaceSettings(s), false);
+  assert.equal('replace_roles' in workspaceSettings(s), false);
 });
 
 test('a round logs a replacement line for an enrolled role: today it stands down as not launched, and nothing is acted on', (t) => {
