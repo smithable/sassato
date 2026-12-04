@@ -6,12 +6,44 @@ import { check, integer } from './errors.js';
 import { contextLine } from './context-brief.js';
 import { clip } from './prune.js';
 
-export const FORGOTTEN_SECTIONS = ['unowned','parked-words','unread','quiet-topics','questions','feedback'] as const;
-export const UNREAD_DAYS = 2, PENDING_DAYS = 3, ANSWER_DAYS = 1, FEEDBACK_DAYS = 2;
+export const FORGOTTEN_SECTIONS = ['unowned','parked-words','unread','unhandled','quiet-topics','questions','feedback'] as const;
+export const UNHANDLED_HOURS = 4, UNREAD_DAYS = 2, PENDING_DAYS = 3, ANSWER_DAYS = 1, FEEDBACK_DAYS = 2;
 const DAY = 86_400_000;
 const open = "t.status NOT IN ('done','dropped')";
 const lastEvent = "coalesce((SELECT max(e.created_at) FROM events e WHERE e.workspace_id=t.workspace_id AND e.entity='task' AND e.entity_id='T'||t.id),t.updated_at)";
 export interface ForgottenData { days: number; sections: Record<string, Row[]> }
+
+/**
+ * Mail a role has read and then left, oldest read first (T2283): unacknowledged ${UNHANDLED_HOURS} hours after the read,
+ * with nothing by that role since the read that is about it. About it: a mail or a task note of the role's that
+ * names its M number, or, for mail on a task, a mail --re that task or a note on it. A human's inbox is not chased.
+ */
+export function unhandledMail(s: Store, role?: string): Row[] {
+  const rows = s.all(`SELECT m.id,m.sender,m.task_id,r.recipient,r.read_at FROM receipts r
+    JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id JOIN roles o ON o.workspace_id=r.workspace_id AND o.name=r.recipient
+    WHERE r.workspace_id=? AND r.state='read' AND o.kind!='human' AND r.read_at<=?${role === undefined ? '' : ' AND r.recipient=?'}
+    ORDER BY r.read_at,m.id`, s.ws, new Date(Date.now() - UNHANDLED_HOURS * 3_600_000).toISOString(), ...(role === undefined ? [] : [role]));
+  // What each role has written about since its oldest read, gathered once: a lookup per mail would grow with both.
+  const written = new Map<string, Map<string, string>>();
+  const since = (recipient: string, from: string) => {
+    const latest = new Map<string, string>();
+    const saw = (key: string, at: string) => { if (at > (latest.get(key) ?? '')) latest.set(key, at); };
+    for (const x of [
+      ...s.all('SELECT body AS text,task_id AS task,created_at FROM messages WHERE workspace_id=? AND sender=? AND created_at>=?', s.ws, recipient, from),
+      ...s.all("SELECT CASE WHEN json_valid(detail) THEN json_extract(detail,'$.note') ELSE detail END AS text,CAST(substr(entity_id,2) AS INTEGER) AS task,created_at FROM events WHERE workspace_id=? AND entity='task' AND action='note' AND actor=? AND created_at>=?", s.ws, recipient, from),
+    ]) {
+      if (x.task) saw(`T${x.task}`, String(x.created_at));
+      for (const hit of String(x.text).matchAll(/\bM([1-9]\d*)\b/g)) saw(`M${hit[1]}`, String(x.created_at));
+    }
+    return latest;
+  };
+  return rows.filter((m) => {
+    // Rows come oldest read first, so a role's first row sets how far back its words are gathered.
+    let latest = written.get(m.recipient);
+    if (!latest) written.set(m.recipient, latest = since(m.recipient, m.read_at));
+    return [`M${m.id}`, ...(m.task_id ? [`T${m.task_id}`] : [])].every((key) => (latest.get(key) ?? '') < m.read_at);
+  });
+}
 
 export function forgotten(s: Store, options: { days?: number; sections?: string } = {}): ForgottenData {
   const quiet = integer(options.days ?? 7, 'days', 1, 3650);
@@ -49,6 +81,7 @@ export function forgotten(s: Store, options: { days?: number; sections?: string 
             `from ${m.sender}${m.task_id ? ` on T${m.task_id}` : ''}`, m.urgent ? 'urgent, still unread' : 'needs a reply, still unread')),
         ];
       },
+      unhandled: () => unhandledMail(s).map((m) => row(`M${m.id}`, m.read_at, m.recipient, `from ${m.sender}${m.task_id ? ` on T${m.task_id}` : ''}`, `read ${UNHANDLED_HOURS}+ h ago, not handled`)),
       // A topic is quiet only when neither it nor an open task linked to it has moved.
       'quiet-topics': () => s.all(`SELECT t.id,t.title,t.owner,t.for_role,${lastEvent} AS last FROM tasks t WHERE t.workspace_id=? AND t.kind='topic' AND t.status='open'`, s.ws).flatMap((r) => {
         const linked = s.all(`SELECT t.id,${lastEvent} AS last FROM topic_links l JOIN tasks t ON t.workspace_id=l.workspace_id AND l.target='T'||t.id WHERE l.workspace_id=? AND l.topic_id=? AND l.status='linked' AND ${open}`, s.ws, r.id);
