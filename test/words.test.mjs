@@ -4,8 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { Store } from '../dist/storage.js';
+import { Store, SCHEMA_VERSION } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask, answerQuestion, askHuman, doneTask, dropTask, noteTask, submitTask, takeTask } from '../dist/tasks.js';
 import { context, setFact, facts } from '../dist/coordination.js';
@@ -19,7 +20,7 @@ function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'sassato-words-')), db = join(dir, 'db.sqlite');
   const s = new Store(db, undefined, { create: true });
   initWorkspace(s, 'team', undefined, ['alice']); s.actor = 'builder';
-  t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => { if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
   return { s, db };
 }
 const marks = (s, task) => newerWords(s, task).join('\n');
@@ -58,12 +59,15 @@ test('a words fact marks when it is linked and when its text changes; a human ma
   const fact = setFact(s, 'decisions.media', { body: 'Rows', source: 'chat', words: true });
   assert.equal(fact.words, true); assert.equal(marks(s, task.id), '');
   linkTopic(s, topic.id, 'fact:decisions.media');
-  assert.match(marks(s, task.id), new RegExp(`${fact.id} fact:decisions.media · Rows`));
-  clearWords(s, task.id, [fact.id], 'rows');
+  assert.match(marks(s, task.id), new RegExp(`${fact.id}@1 fact:decisions.media · Rows`));
+  clearWords(s, task.id, [`${fact.id}@1`], 'rows');
   const same = setFact(s, 'decisions.media', { body: 'Rows', source: 'chat again', expected_version: 1 });
   assert.equal(marks(s, task.id), ''); assert.equal(same.words, true);
   setFact(s, 'decisions.media', { body: 'A grid after all', source: 'chat', expected_version: 2 });
   assert.match(marks(s, task.id), /A grid after all/);
+  setFact(s, 'decisions.media', { body: 'Cards in the end', source: 'chat', expected_version: 3 });
+  assert.throws(() => clearWords(s, task.id, [`${fact.id}@3`], 'grid'), /no uncleared mark/);
+  assert.match(marks(s, task.id), new RegExp(`^${fact.id}@4 .*Cards in the end\n.*words clear ${task.id} ${fact.id}@4 `));
   assert.equal(facts(s, { key: 'media.plain' })[0].words, undefined);
   const other = addTask(s, { title: 'Rows view' }), next = addTopic(s, { title: 'Next', links: [other.id] });
   const run = spawnSync(process.execPath, [cli, '--db', db, '--workspace', 'team', '--as', 'builder', '--json', 'fact', 'set', 'decisions.next', 'Cards', '--source', 'chat', '--words', '--topic', next.id], { encoding: 'utf8', timeout: 5000, env: bare() });
@@ -94,4 +98,29 @@ test('note --words reaches its own task and the topic; take, show and forgotten 
   assert.equal(cleared.status, 0, cleared.stderr);
   assert.equal(JSON.parse(run('show', b.id).stdout).newer_words, undefined);
   assert.equal(run('done', b.id).status, 0);
+  const c = addTask(s, { title: 'Three' }), d = addTask(s, { title: 'Four' }), over = addTopic(s, { title: 'Over', links: [c.id] });
+  takeTask(s, d.id); noteTask(s, d.id, 'new', { words: true });
+  s.actor = 'alice';
+  assert.throws(() => submitTask(s, d.id, 'ready'), /newer words|owner/);
+  s.run("UPDATE tasks SET status='done' WHERE workspace_id=? AND id=?", s.ws, Number(over.id.slice(1)));
+  noteTask(s, over.id, 'late', { words: true });
+  assert.deepEqual(newerWords(s, c.id), []);
+});
+
+test('schema 23 migrates to 24: facts carry no words, nothing is marked, and work goes on', (t) => {
+  const { s, db } = fixture(t);
+  const task = addTask(s, { title: 'Old work' });
+  addTopic(s, { title: 'Old topic', links: [task.id] });
+  takeTask(s, task.id);
+  setFact(s, 'decisions.old', { body: 'Before', source: 'chat' });
+  s.close();
+  const old = new DatabaseSync(db);
+  old.exec('DROP TABLE words_marks; ALTER TABLE facts DROP COLUMN words; DELETE FROM schema_migrations WHERE version=24; PRAGMA user_version=23');
+  old.close();
+  const again = new Store(db, 'builder'); again.use('team');
+  t.after(() => again.close());
+  assert.equal(again.get('PRAGMA user_version').user_version, SCHEMA_VERSION);
+  assert.equal(again.get("SELECT words FROM facts WHERE key='decisions.old'").words, 0);
+  assert.deepEqual(newerWords(again, task.id), []);
+  assert.equal(doneTask(again, task.id).status, 'done');
 });

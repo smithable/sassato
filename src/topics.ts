@@ -1,5 +1,5 @@
 import { type Store, type Row } from './storage.js';
-import { markWork } from './words.js';
+import { factSource, markWork } from './words.js';
 import { check, text, safe, id, now } from './errors.js';
 import { cancelPending, change, human, isTopic, pendingHandoff, taskView, terminal, writable } from './tasks.js';
 
@@ -38,8 +38,8 @@ function target(s: Store, value: string): string {
 }
 /** A fact that carries words marks the topic's open work when it joins it. */
 function markLinkedFact(s: Store, topic: number, value: string): void {
-  const fact = value.startsWith('fact:') ? s.get('SELECT id FROM facts WHERE workspace_id=? AND key=? AND words=1', s.ws, value.slice(5)) : undefined;
-  if (fact) markWork(s, [topic], `F${fact.id}`);
+  const fact = value.startsWith('fact:') ? s.get('SELECT id,version FROM facts WHERE workspace_id=? AND key=? AND words=1', s.ws, value.slice(5)) : undefined;
+  if (fact) markWork(s, [topic], factSource(fact));
 }
 function insertLink(s: Store, row: Row, value: string, label: string, followUp: boolean, actor: string, at: string): Row {
   const n = s.run('INSERT INTO topic_links(workspace_id,topic_id,target,label,follow_up,added_by,created_at) VALUES(?,?,?,?,?,?,?)', s.ws, row.id, value, label, followUp ? 1 : 0, actor, at).lastInsertRowid;

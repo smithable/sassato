@@ -200,7 +200,7 @@ export function noteTask(s: Store, task: string, note: string, options: { words?
     if (options.words) {
       // A relayed comment reaches its own task too, in a topic or not.
       const event = s.get("SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note'", s.ws, `T${row.id}`)!;
-      markWork(s, isTopic(row) ? [Number(row.id)] : openTopicsOf(s, `T${row.id}`), `E${event.id}`, row);
+      markWork(s, isTopic(row) ? (terminal(row) ? [] : [Number(row.id)]) : openTopicsOf(s, `T${row.id}`), `E${event.id}`, row);
     }
     return result;
   });
@@ -265,7 +265,7 @@ export function submitTask(s: Store, task: string, note: string, reviewers?: str
   return s.tx(() => {
     const row = s.task(task); workOnly(row); writable(s, row); executable(s, row); text(note, 'submission summary');
     check(row.status === 'doing', 'Only doing work can be submitted for review', 4); unblocked(s, row);
-    if (!human(s)) requireWordsCleared(s, row);
+    requireWordsCleared(s, row);
     const asked = [...new Set((reviewers ?? []).map(r => r.trim()).filter(Boolean))];
     for (const r of asked) { s.role(r); check(r !== row.owner || s.role(r).kind === 'human', `${r} owns ${task} and cannot review it`, 3); }
     return change(s, row, { status: 'review', lease_until: null, reviewed_by: null, review_note: null }, 'submitted', { note, ...(asked.length ? { reviewers: asked } : {}) });

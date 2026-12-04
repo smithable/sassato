@@ -11,13 +11,19 @@ const active = "t.status NOT IN ('done','dropped')";
 /** The open topics that hold the target: a task id, a question id or fact:KEY. */
 export const openTopicsOf = (s: Store, target: string): number[] => s.all("SELECT DISTINCT t.id FROM topic_links l JOIN tasks t ON t.workspace_id=l.workspace_id AND t.id=l.topic_id WHERE l.workspace_id=? AND l.target=? AND l.status='linked' AND t.status='open'", s.ws, target).map(r => Number(r.id));
 
+/** A fact's source names the version of its text: F3@2. */
+export const factSource = (fact: Row): string => `F${String(fact.id).replace(/^F/, '')}@${fact.version}`;
+
 /** Marks the open work linked to the topics, and the task itself when one is named. A cleared mark is set again. */
 export function markWork(s: Store, topics: number[], source: string, own?: Row): void {
   const tasks = new Set<number>(own && own.kind === 'work' && own.status !== 'done' && own.status !== 'dropped' ? [Number(own.id)] : []);
   for (const topic of topics)
     for (const r of s.all(`SELECT t.id FROM topic_links l JOIN tasks t ON t.workspace_id=l.workspace_id AND l.target='T'||t.id WHERE l.workspace_id=? AND l.topic_id=? AND l.status='linked' AND t.kind='work' AND ${active}`, s.ws, topic)) tasks.add(Number(r.id));
   const actor = s.requireActor(), at = now();
+  const fact = source.indexOf('@');
   for (const task of tasks) {
+    // A fact's corrected text takes the older mark's place, so a clear can only name the text that was shown.
+    if (fact > 0) s.run('UPDATE words_marks SET cleared_by=?,cleared_at=?,clear_note=? WHERE workspace_id=? AND task_id=? AND cleared_at IS NULL AND source<>? AND substr(source,1,?)=?', actor, at, `replaced by ${source}`, s.ws, task, source, fact + 1, source.slice(0, fact + 1));
     const marked = s.run(`INSERT INTO words_marks(workspace_id,task_id,source,marked_by,marked_at) VALUES(?,?,?,?,?)
       ON CONFLICT(workspace_id,task_id,source) DO UPDATE SET marked_by=excluded.marked_by,marked_at=excluded.marked_at,cleared_by=NULL,cleared_at=NULL,clear_note=NULL WHERE words_marks.cleared_at IS NOT NULL`, s.ws, task, source, actor, at);
     // Not on the task's own history: new words are no work on it.
@@ -28,7 +34,7 @@ export function markWork(s: Store, topics: number[], source: string, own?: Row):
 const pending = (s: Store, task: number): string[] => s.all('SELECT source FROM words_marks WHERE workspace_id=? AND task_id=? AND cleared_at IS NULL ORDER BY marked_at DESC,source', s.ws, task).map(r => String(r.source));
 
 function said(s: Store, source: string): string {
-  const n = Number(source.slice(1));
+  const n = Number(source.slice(1).split('@')[0]);
   if (source.startsWith('F')) {
     const f = s.get('SELECT key,body FROM facts WHERE workspace_id=? AND id=?', s.ws, n);
     return f ? `fact:${contextLine(f.key, 120)} · ${contextLine(f.body, 160)}` : '';

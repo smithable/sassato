@@ -1,5 +1,5 @@
 import { guardWords, guardedFacts, guardReason } from './fact-guards.js';
-import { HELD_WORDS, markWork, openTopicsOf } from './words.js';
+import { HELD_WORDS, factSource, markWork, openTopicsOf } from './words.js';
 import { messageIsNow } from './wait-digest.js';
 import { contextDelta,contextLine,paceRow } from './context-brief.js';
 import { ruleBrief } from './rules.js';
@@ -325,7 +325,7 @@ export function setFact(s: Store, key: string, input: FactInput): Row {
     if(carries)s.run('UPDATE facts SET words=1 WHERE workspace_id=? AND key=?',s.ws,key);
     const result=s.get('SELECT * FROM facts WHERE workspace_id=? AND key=?',s.ws,key)!;
     // Said to be a human's words now, or such words corrected: the open work of its topics is marked.
-    if(input.words||(carries&&old!.body!==body))markWork(s,openTopicsOf(s,`fact:${key}`),`F${result.id}`);
+    if(input.words||(carries&&old!.body!==body))markWork(s,openTopicsOf(s,`fact:${key}`),factSource(result));
     s.index('fact',`F${result.id}`,key,`${body}\nSource: ${source}\nChecked: ${checked}${expires ? `\nUntil: ${factUntil(expires)}` : ''}`,{role:actor,updated_at:at});
     s.event('fact',`F${result.id}`,old ? 'corrected' : 'created',{ before:old ?? null, after:result });
     return publicFact(result);
