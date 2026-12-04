@@ -192,7 +192,8 @@ export function renewTask(s: Store, task: string, options: { hours?: number } = 
 export function noteTask(s: Store, task: string, note: string): Row {
   return s.tx(() => {
     const row = s.task(task), actor = s.requireActor();
-    const aside = !isTopic(row) && ![row.owner, row.creator, row.for_role].includes(actor) && !human(s);
+    // Any role could always note an open topic, so only a closed one marks it.
+    const aside = !(isTopic(row) && !terminal(row)) && ![row.owner, row.creator, row.for_role].includes(actor) && !human(s);
     text(note, 'note'); return change(s, row, {}, 'note', aside ? { note, aside } : { note });
   });
 }

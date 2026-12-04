@@ -468,6 +468,7 @@ test('any role notes any task; a note from outside is attributed, marked, and ne
   as(s, 'b', () => tasks.doneTask(s, task.id));
   assert.equal(led().result, 'Requirement changed', 'the note from outside before done is passed over');
   assert.equal(as(s, 'c', () => tasks.noteTask(s, task.id, 'merged as #7')).status, 'done');
+  for (let i = 0; i < 50; i++) as(s, 'c', () => tasks.noteTask(s, task.id, `later ${i}`));
   assert.deepEqual([led().result, led().names_result], ['Requirement changed', false]);
 });
 

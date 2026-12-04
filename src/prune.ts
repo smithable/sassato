@@ -39,10 +39,10 @@ export function closedSince(s: Store, options: { since: string; owner?: string; 
     const items = rows.slice(0, limit).map((r) => {
       const self = `T${r.id}`;
       // Only this closing counts: a note from before the last reopen is not its result.
-      const events = s.all("SELECT action,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('note','dropped','completed','reopened') ORDER BY id DESC LIMIT 50", s.ws, self);
+      const events = s.all("SELECT action,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('note','dropped','completed','reopened') AND json_extract(detail,'$.aside') IS NULL ORDER BY id DESC LIMIT 50", s.ws, self);
       const cut = events.findIndex((e) => e.action === 'reopened');
       // The last note (or the drop reason) and the done reference are judged together: 'note · ref'.
-      const closing = (cut < 0 ? events : events.slice(0, cut)).map((e) => ({ action: e.action, d: JSON.parse(e.detail) })).filter((e) => !e.d.aside);
+      const closing = (cut < 0 ? events : events.slice(0, cut)).map((e) => ({ action: e.action, d: JSON.parse(e.detail) }));
       const note = String(closing.find((e) => e.action !== 'completed')?.d.note ?? '').trim(), ref = String(closing.find((e) => e.action === 'completed')?.d.ref ?? '').trim();
       // Shortened, the note gives way and the reference stays whole, so what was judged is what is shown.
       const result = [note, ref].filter(Boolean).join(' · '), shown = [clip(note, ref ? 280 : 400), clip(ref, 117)].filter(Boolean).join(' · ');

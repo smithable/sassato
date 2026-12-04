@@ -104,6 +104,7 @@ test('close --into needs existing work or facts; --reason needs an answered ques
   assert.equal(s.get("SELECT status FROM questions WHERE id=?",Number(String(pending.question_id??pending.id).slice(1))).status,'cancelled');
   assert.throws(()=>linkTopic(s,topic.id,work.id),e=>e.code===4,'a closed topic takes no links');
   s.actor='c';assert.equal(noteTask(s,topic.id,'Late word').status,'done');
+  assert.equal(JSON.parse(s.get("SELECT detail FROM events WHERE entity_id=? AND action='note' ORDER BY id DESC",topic.id).detail).aside,true,'a late word from outside is marked');
   s.actor='a';assert.throws(()=>topicFrom(s,work.id),code(4),'a follow-up stays work');s.actor='b';
 
   s.actor='a';const dropped=addTopic(s,{title:'Dropped idea'});
