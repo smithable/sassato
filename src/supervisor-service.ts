@@ -61,11 +61,12 @@ export function decide(look: Look, nudgeMinutes: number): Decision {
 }
 
 /** The protected jobs' locks held now, read from the kernel's lock table and never taken: informational only. */
-export function heldLocks(paths: string[], procLocks = '/proc/locks'): string[] {
+export function heldLocks(paths: string[], procLocks = '/proc/locks', strict = false): string[] {
   let text: string;
-  try { text = readFileSync(procLocks, 'utf8'); } catch { return []; }
+  try { text = readFileSync(procLocks, 'utf8'); } catch (e) { if (strict) throw e; return []; }
   const held = new Set([...text.matchAll(/\s[0-9a-f]+:[0-9a-f]+:(\d+)\s/g)].map((m) => m[1]));
-  return paths.filter((path) => { try { return held.has(String(statSync(path).ino)); } catch { return false; } });
+  // Strict (the replacement read): an unreadable lock table or a stat failure other than "no such file" is unknown, never "not held".
+  return paths.filter((path) => { try { return held.has(String(statSync(path).ino)); } catch (e) { if (strict && (e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; return false; } });
 }
 
 export function lookAt(s: Store, role: string, now: number, locks: string[]): Look {
@@ -113,7 +114,7 @@ export function runRound(s: Store, now: number, io: RoundIo): { role: string; de
       io.log({ event: 'decision', role, ...decision });
       out.push({ role, decision });
       if (settings.replace_roles?.includes(role)) {
-        const reads = readReplacement(s, role, look, readOr(() => heldLocks(io.locks)), io.locks.length > 0);
+        const reads = readReplacement(s, role, look, readOr(() => heldLocks(io.locks, '/proc/locks', true)), io.locks.length > 0);
         io.log({ event: 'replacement', ...reads, ...decideReplacement(reads), acted: false });
       }
       const lines: Row[] = [];

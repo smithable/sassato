@@ -9,6 +9,7 @@ import { initWorkspace } from '../dist/admin.js';
 import { addTask, takeTask, noteTask } from '../dist/tasks.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { runRound } from '../dist/supervisor-service.js';
+import { heldLocks } from '../dist/supervisor-service.js';
 import { decideReplacement } from '../dist/supervisor-replace.js';
 import { processIdentity } from '../dist/coordination.js';
 
@@ -82,9 +83,17 @@ test('a launched worker with an incomplete launch record fails closed, and the r
   const line = entries.find((e) => e.event === 'replacement');
   assert.equal(line.verdict, 'stands down'); assert.equal(line.launched.state, 'ready');
   assert.equal(line.matches, 'unreadable'); assert.equal(line.boundary, 'not at a boundary');
+  assert.equal(line.checkpoint, 'unreadable'); assert.equal(line.waiter, 'unreadable'); // no launch transition on record: unknown, never "saved"
   assert.equal(line.acted, false);
   assert.deepEqual(count().slice(1), before.slice(1));
   // No lock file named at all is not "nothing held": it stands down.
   entries.length = 0; runRound(s, Date.now(), { log: (e) => entries.push(e), locks: [] });
   assert.match(entries.find((e) => e.event === 'replacement').because.join(' '), /no lock file is named/);
+});
+
+test('the lock read for a replacement is strict: an unreadable lock table or an unstattable path is unknown, not "not held"', () => {
+  assert.deepEqual(heldLocks(['/nonexistent/lock'], '/proc/locks', true), []); // no such file: not held
+  assert.throws(() => heldLocks(['/x'], '/nonexistent/proc-locks', true));
+  assert.throws(() => heldLocks(['/dev/null/x'], '/proc/locks', true)); // ENOTDIR: cannot say
+  assert.deepEqual(heldLocks(['/dev/null/x'], '/proc/locks'), []); // the plain read stays informational
 });

@@ -10,6 +10,7 @@ import { getNotificationProgress } from './notification-progress.js';
 import { supervisorDigest as digest } from './supervisor-snapshot.js';
 import { processObservation } from './attended.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
+import { positivelyGone } from './supervisor-monitor.js';
 import type { Look } from './supervisor-service.js';
 
 export type Unreadable = 'unreadable';
@@ -17,6 +18,8 @@ export type Unreadable = 'unreadable';
 export interface Reads {
   role: string;
   launched: { generation: number; state: string; external_id: string | null } | 'not launched by the supervisor' | Unreadable;
+  checkpoint: 'saved this generation' | 'none this generation' | Unreadable; // a checkpoint event after this generation's launch, not a WIP write
+  waiter: 'ended this generation, none open' | 'armed, open or unknown' | Unreadable;
   boundary: 'acknowledged with a saved checkpoint' | 'proven gone' | 'not at a boundary' | Unreadable;
   descendants: number | Unreadable; // live members of the worker's process group beyond its leader
   jobs: number; // sassato jobs waiting or running for the role
@@ -47,16 +50,24 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
     return c;
   }) : undefined;
   const identified = mine && Number.isSafeInteger(mine.pid) && mine.pid > 1 && typeof mine.process_start === 'string' && mine.process_start !== '';
-  const checkpointAt = readOr(() => Date.parse(s.get('SELECT updated_at FROM wip WHERE workspace_id=? AND role=?', s.ws, role)?.updated_at ?? ''));
   const launchAt = mine ? readOr(() => Date.parse(s.get('SELECT created_at FROM managed_transitions WHERE worker_id=? AND generation=? ORDER BY rowid LIMIT 1', mine.id, mine.generation)?.created_at ?? '')) : NaN;
-  const saved = typeof checkpointAt === 'number' && typeof launchAt === 'number' && checkpointAt >= launchAt; // a checkpoint of THIS generation
+  const after = (where: string) => readOr(() => {
+    if (typeof launchAt !== 'number' || !Number.isFinite(launchAt)) throw new Error('no launch time');
+    const e = s.get(`SELECT created_at FROM events WHERE workspace_id=? AND entity_id=? AND ${where} ORDER BY id DESC LIMIT 1`, s.ws, role);
+    return e !== undefined && Date.parse(e.created_at) >= launchAt;
+  });
+  const savedEvent = !mine ? 'unreadable' : after("entity='checkpoint' AND action='saved'");
+  const checkpoint: Reads['checkpoint'] = savedEvent === 'unreadable' ? 'unreadable' : savedEvent ? 'saved this generation' : 'none this generation';
+  const endedEvent = !mine ? 'unreadable' : after("entity='waiter' AND action='ended'");
+  const openRows = !mine ? 'unreadable' : readOr(() => s.all('SELECT pid,process_start FROM supervisor_waiters WHERE role=? AND ended_at IS NULL', role).filter((r: Row) => !positivelyGone(r.pid, r.process_start)).length);
+  const waiter: Reads['waiter'] = endedEvent === 'unreadable' || openRows === 'unreadable' ? 'unreadable' : endedEvent && openRows === 0 && look.waiter === 'ended' ? 'ended this generation, none open' : 'armed, open or unknown';
 
   const launched: Reads['launched'] = w === 'unreadable' || policy === 'unreadable' ? 'unreadable'
     : mine ? { generation: mine.generation, state: mine.state, external_id: mine.external_id ?? null } : 'not launched by the supervisor';
   const gone = identified ? readOr(() => sessionState({ pid: mine.pid, process_start: mine.process_start, ended_at: null }) === 'stale') : 'unreadable';
   const boundary: Reads['boundary'] = !mine || gone === 'unreadable' ? 'unreadable'
     : gone ? 'proven gone'
-      : mine.state === 'ready' && saved && look.waiter === 'ended' ? 'acknowledged with a saved checkpoint' : 'not at a boundary';
+      : mine.state === 'ready' && checkpoint === 'saved this generation' && waiter === 'ended this generation, none open' ? 'acknowledged with a saved checkpoint' : 'not at a boundary';
   const descendants = identified ? readOr(() => {
     const members = processObservation(mine).live_members as Row[];
     if (!Array.isArray(members)) throw new Error('membership unknown');
@@ -75,7 +86,7 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
       cursor: digest(getNotificationProgress(s, role)) === digest(ctx.notification_progress),
     };
   });
-  return { role, launched, boundary, descendants, jobs: look.jobs, locks: locks !== 'unreadable' && !lockFilesConfigured ? 'unreadable' : locks, stop: look.stop, matches };
+  return { role, launched, checkpoint, waiter, boundary, descendants, jobs: look.jobs, locks: locks !== 'unreadable' && !lockFilesConfigured ? 'unreadable' : locks, stop: look.stop, matches };
 }
 
 /** Pure: the answer from the reads. Nothing unreadable, held or unknown passes. */
