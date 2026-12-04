@@ -1,3 +1,4 @@
+import { closedSince } from '../dist/prune.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -454,18 +455,20 @@ test('only a human puts a task in the now band or takes it out; context says who
   assert.equal(lowered.priority, 0);
 });
 
-test('any role notes open work another holds; a closed task takes notes from its holder, creator or target', t => {
+test('any role notes any task; a note from outside is attributed, marked, and never read as the result', t => {
   const { s } = fixture(t);
   const task = tasks.addTask(s, { title: 'Built by b', forRole: 'b' });
   as(s, 'b', () => tasks.takeTask(s, task.id));
   assert.equal(tasks.noteTask(s, task.id, 'Requirement changed').owner, 'b');
   assert.equal(as(s, 'c', () => tasks.noteTask(s, task.id, 'Seen from outside')).owner, 'b');
   const noted = tasks.showTask(s, task.id).history.find(e => e.action === 'note' && e.actor === 'c');
-  assert.ok(noted, 'the note carries its author');
+  assert.ok(noted?.detail, 'the note carries its author');
   expectCode(() => tasks.updateTask(s, task.id, { version: 4, title: 'Still owner-only' }), 3);
+  const led = () => closedSince(s, { since: '2000-01-01' }).items.find(item => item.id === task.id);
   as(s, 'b', () => tasks.doneTask(s, task.id));
-  expectCode(() => as(s, 'c', () => tasks.noteTask(s, task.id, 'Not on closed work')), 3);
-  assert.equal(tasks.noteTask(s, task.id, 'The creator still may').status, 'done');
+  assert.equal(led().result, 'Requirement changed', 'the note from outside before done is passed over');
+  assert.equal(as(s, 'c', () => tasks.noteTask(s, task.id, 'merged as #7')).status, 'done');
+  assert.deepEqual([led().result, led().names_result], ['Requirement changed', false]);
 });
 
 test('a fact marks the human task it answers; the human queue says so and closing stays human', t => {

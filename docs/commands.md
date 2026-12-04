@@ -229,7 +229,7 @@ or model calls. Do not install a development build against a live coordination d
 | `show T1 [--limit N] [--before-event NUMBER]` | Body, blockers, dependencies, questions and latest 100 audit events by default |
 | `take T1 [--hours 4]` | Atomically claim eligible open work; lease 1–168 hours. On your own task whose lease has run out, renews it |
 | `renew T1 [--hours 4]` | Renew owned lease, including stale lease |
-| `note T1 TEXT` | Append a note, shown with its author. Any role notes open work or an open topic, held by it or not; it changes no status, owner or text, but it moves the task's version, so a pending `--expect` must be read again. Closed work and closed topics take notes from the holder, creator, target or a human |
+| `note T1 TEXT` | Append a note, shown with its author. Any role notes any task or topic, held by it or not; it changes no status, owner or text, but it moves the task's version, so a pending `--expect` must be read again. Open or closed. A note on work from a role that is not its holder, creator, target or a human is marked `aside`: it is shown, but never read as a closed task's result, as saying it merged, or as naming its pull request |
 | `update T1 --expect VERSION [--title TEXT] [--body TEXT] [--priority N\|now\|normal] [--for ROLE\|none]` | Reject stale client versions; only a human moves a task into or out of 90 and above |
 | `handoff T1 ROLE SUMMARY` | Transfer ownership/target with notification; recipient explicitly claims |
 | `release T1 REASON` | Remove ownership/lease, keep routing target; clear --for separately if needed |

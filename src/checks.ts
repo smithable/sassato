@@ -81,7 +81,7 @@ function items(s: Store, role: string, settings: WorkspaceSettings, since: { id:
         AND NOT EXISTS (SELECT 1 FROM events l WHERE l.workspace_id=e.workspace_id AND l.entity='task' AND l.entity_id=e.entity_id AND l.action='completed' AND l.id>e.id)
       ORDER BY e.id`, s.ws, since.id, role, recent)) {
     const task = String(done.entity_id);
-    const notes = s.all(`SELECT id,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('note','submitted') ORDER BY id`, s.ws, task);
+    const notes = s.all(`SELECT id,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('note','submitted') AND json_extract(detail,'$.aside') IS NULL ORDER BY id`, s.ws, task);
     const before = notes.filter((note) => Number(note.id) < Number(done.id)).at(-1);
     // A reference it was closed with is a result. Else the last note before it, or a note since, has to name one.
     if (JSON.parse(done.detail).ref) continue;
@@ -130,7 +130,7 @@ function items(s: Store, role: string, settings: WorkspaceSettings, since: { id:
   /** The tasks whose submission or notes name a pull request. */
   const naming = ({ repo, pr }: { repo?: string; pr?: number }): string[] => {
     if (!repo || !pr) return [];
-    return s.all(`SELECT DISTINCT entity_id,detail FROM events WHERE workspace_id=? AND entity='task' AND action IN ('submitted','note') AND (detail LIKE ? OR detail LIKE ?)`, s.ws, `%#${pr}%`, `%/pull/${pr}%`)
+    return s.all(`SELECT DISTINCT entity_id,detail FROM events WHERE workspace_id=? AND entity='task' AND action IN ('submitted','note') AND json_extract(detail,'$.aside') IS NULL AND (detail LIKE ? OR detail LIKE ?)`, s.ws, `%#${pr}%`, `%/pull/${pr}%`)
       .filter((row) => readReferences(noteOf(row.detail), settings.pull_repositories).refs.some((ref) => ref.number === pr && ref.repo.toLowerCase() === repo.toLowerCase()))
       .map((row) => String(row.entity_id));
   };

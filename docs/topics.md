@@ -62,9 +62,8 @@ a follow-up names its topic in a link instead.
 
 ### Notes by any role
 
-`noteTask` accepts any role of the workspace on an open topic, as on open work (T2251). What a note may
-say does not change: the same text checks, no secrets, one event per note. A closed one takes notes
-from its holder, creator, target or a human.
+`noteTask` accepts any role of the workspace on a topic, as on work (T2251). What a note may say does
+not change: the same text checks, no secrets, one event per note.
 
 ## What it never does
 

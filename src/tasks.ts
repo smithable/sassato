@@ -186,13 +186,14 @@ export function renewTask(s: Store, task: string, options: { hours?: number } = 
     return change(s, row, { lease_until: lease(options.hours) }, 'renewed');
   });
 }
-// A note is appended and attributed, never an edit: any role may add one to open work or to a topic
-// (T2251). A closed task's last note is read as its result, so closed work keeps the narrower rule.
+// A note is appended and attributed, never an edit, so any role may add one (T2251). One from a role
+// that is not the holder, creator, target or a human is marked `aside`: it is shown like any note, but
+// never read as what the task led to, that it merged, or which pull request is its own.
 export function noteTask(s: Store, task: string, note: string): Row {
   return s.tx(() => {
     const row = s.task(task), actor = s.requireActor();
-    if (terminal(row) && row.creator !== actor && row.for_role !== actor) writable(s, row);
-    text(note, 'note'); return change(s, row, {}, 'note', { note });
+    const aside = !isTopic(row) && ![row.owner, row.creator, row.for_role].includes(actor) && !human(s);
+    text(note, 'note'); return change(s, row, {}, 'note', aside ? { note, aside } : { note });
   });
 }
 
