@@ -186,7 +186,8 @@ const untold = (s: Store, now: number, stalls: Stall[]): Stall[] => stalls.filte
   !s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='stall' AND entity_id=? AND created_at>?", s.ws, stall.key, new Date(now - DAY).toISOString()));
 
 /** Whose standing still a stall is, when it is a role's: the one a chain skips when it picks who is told (T2227). */
-const subjectOf = (stall: Stall): string | undefined => /^(silent|idle|reason):/.test(stall.key) ? stall.key.slice(stall.key.indexOf(":") + 1) : undefined;
+const subjectOfKey = (key: string): string | undefined => /^(silent|idle|reason|nudge):/.test(key) ? key.slice(key.indexOf(":") + 1) : undefined;
+const subjectOf = (stall: Stall): string | undefined => subjectOfKey(stall.key);
 
 /** Mails what stands still, once: to the first role in the chain, but never a role's own silence to itself, and
  * what the first role does not acknowledge goes on to the next (T2227). The recipient's own waiter does not look:
@@ -231,28 +232,47 @@ export function tellStalls(s: Store, now: number): void {
  * the chain: once per key a week, so the last in the chain is told once and not again every day. Quiet hours do not count.
  */
 function forwardUnacked(s: Store, now: number, actor: string): void {
-  const pending = (): { mail: number; to: string; next: string; keys: string[]; body: string }[] => {
+  type Out = { mail: number; to: string; next: string; keys: string[]; body: string };
+  const pending = (): Out[] => {
     const settings = workspaceSettings(s), pace = nudgePace(settings), chain = nudgeChain(settings), quiet = quietAt(settings.quiet_hours);
     if (!pace.minutes || chain.length < 2 || quiet(now)) return [];
+    const window = pace.minutes * (pace.nudges + 1) * MINUTE;
+    // A report older than the window is still looked at, however long the pace makes the window (T2227 review).
     const reports = s.all(`SELECT entity,entity_id,detail FROM events WHERE workspace_id=? AND created_at>? AND
-      ((entity='stall' AND action='told') OR (entity='nudge' AND action='escalated')) ORDER BY id`, s.ws, new Date(now - 2 * DAY).toISOString());
+      ((entity='stall' AND action='told') OR (entity='nudge' AND action='escalated') OR (entity='escalation' AND action='forwarded')) ORDER BY id`, s.ws, new Date(now - window - 2 * DAY).toISOString());
+    // A forward is a report too, so it goes on from the role it went to: a chain of three or more reaches its end.
     const byMail = new Map<number, { to: string; keys: string[] }>();
     for (const row of reports) {
       const detail = JSON.parse(row.detail ?? "{}");
       if (!detail.mail || !detail.to) continue;
-      const key = row.entity === "stall" ? String(row.entity_id) : `nudge:${row.entity_id}`;
+      const key = row.entity === "nudge" ? `nudge:${row.entity_id}` : String(row.entity_id);
       const found = byMail.get(detail.mail) ?? { to: detail.to, keys: [] };
       byMail.set(detail.mail, { ...found, keys: [...found.keys, key] });
     }
-    const out: { mail: number; to: string; next: string; keys: string[]; body: string }[] = [];
+    const out: Out[] = [], reserved = new Set<string>(), retired = new Date(now - RETIRED_DAYS * DAY).toISOString();
     for (const [mail, { to, keys }] of byMail) {
-      const next = chain[chain.indexOf(to) + 1];
-      if (chain.indexOf(to) < 0 || !next || next === actor) continue;
+      const at = chain.indexOf(to);
+      if (at < 0) continue;
       const sent = s.get("SELECT m.created_at,m.body,r.state FROM messages m JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id AND r.recipient=? WHERE m.workspace_id=? AND m.id=?", to, s.ws, mail);
-      if (!sent || sent.state === "done" || !lasted(Date.parse(sent.created_at), now, pace.minutes * (pace.nudges + 1) * MINUTE, quiet)) continue;
+      if (!sent || sent.state === "done" || !lasted(Date.parse(sent.created_at), now, window, quiet)) continue;
       if (s.get(`SELECT 1 FROM events WHERE workspace_id=? AND actor=? AND created_at>? AND ${OWN_WRITE} LIMIT 1`, s.ws, to, sent.created_at)) continue;
-      const fresh = keys.filter((key) => !s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='escalation' AND entity_id=? AND action='forwarded' AND created_at>?", s.ws, key, new Date(now - RETIRED_DAYS * DAY).toISOString()));
-      if (fresh.length) out.push({ mail, to, next, keys: fresh, body: String(sent.body) });
+      // Each key goes to the next role after this one that it is not about; one hop per key a week, reserved as the list is built.
+      const nexts = new Map<string, string[]>();
+      for (const key of keys) {
+        const subject = subjectOfKey(key), next = chain.slice(at + 1).find((role) => role !== subject);
+        if (!next || next === actor || reserved.has(`${key}>${next}`)) continue;
+        if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='escalation' AND entity_id=? AND action='forwarded' AND json_extract(detail,'$.to')=? AND created_at>?", s.ws, key, next, retired)) continue;
+        reserved.add(`${key}>${next}`);
+        nexts.set(next, [...(nexts.get(next) ?? []), key]);
+      }
+      // The lines are cut whole: what is left is named, and the first mail holds the rest.
+      const lines = String(sent.body).split("\n");
+      let body = "";
+      for (const [i, line] of lines.entries()) {
+        if (body.length + line.length > 1800) { body += `\n(${lines.length - i} more lines in M${mail})`; break; }
+        body += (body ? "\n" : "") + line;
+      }
+      for (const [next, fresh] of nexts) out.push({ mail, to, next, keys: fresh, body });
     }
     return out;
   };
@@ -260,8 +280,8 @@ function forwardUnacked(s: Store, now: number, actor: string): void {
   s.tx(() => {
     if (s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, actor)) return;
     for (const { mail, to, next, keys, body } of pending()) {
-      send(s, [next], `Not acknowledged by ${to} (M${mail}), so it goes on to you:\n${body.slice(0, 900)}`, { watcher: true });
-      for (const key of keys) s.event("escalation", key, "forwarded", { from: to, to: next, mail });
+      const sent = send(s, [next], `Not acknowledged by ${to} (M${mail}), so it goes on to you:\n${body}`, { watcher: true });
+      for (const key of keys) s.event("escalation", key, "forwarded", { from: to, to: next, mail: Number(sent.id.slice(1)) });
     }
   });
 }

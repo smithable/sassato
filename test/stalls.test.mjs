@@ -409,3 +409,21 @@ test('a report waits out quiet hours before it goes on, and a chain of one has n
   f.as('c', () => tellStalls(f.s, Date.now()));
   assert.equal(f.mail('a', 'Not acknowledged by').length, 0, 'inside the quiet hours (14:30 UTC is after them, so only the time that counts)');
 });
+
+test('a chain of three goes on hop by hop, and never to the role the report is about (T2227)', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'a', 'b'] });
+  const waiter = (role, action, detail) => f.as(role, () => f.s.tx(() => f.s.event('waiter', role, action, detail)));
+  waiter('b', 'armed', { idle_minutes: 50 }); waiter('b', 'ended', { reason: 'timeout' });
+  f.later(1.5);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail('lead').length, 1, 'the report about b goes to the first role');
+  f.later(1);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail('a', 'Not acknowledged by lead').length, 1, 'hop one');
+  assert.equal(f.mail('b', 'Not acknowledged').length, 0, 'never back to b itself');
+  f.later(1);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail('b', 'Not acknowledged').length, 0, 'b is what it is about, so the chain ends at a');
+  assert.equal(f.mail('a', 'Not acknowledged by lead').length, 1, 'once');
+});
