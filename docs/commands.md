@@ -26,7 +26,7 @@ always reports `management_enabled: false`: production provider adapters remain
 observe-only. A missed ping, stale checkpoint or missing waiter never authorizes
 termination or replacement.
 
-`supervise run [--interval SECONDS] [--once] [--log FILE] [--locks FILE,FILE]` is the local service (T2228 step 1,
+`supervise run [--interval SECONDS] [--one-round] [--log FILE] [--locks FILE,FILE]` is the local service (T2228 step 1,
 observation only; unit file `deploy/sassato-supervisor.service`, installed by a human). Each round it looks at every
 role in the workspace setting `supervised_roles` (`workspace set --supervised b,c`, `none` clears; human only, agent
 roles only), decides, and acts only through sassato: a ping for a role with ready work that has written nothing for

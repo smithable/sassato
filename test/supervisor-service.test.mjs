@@ -3,7 +3,8 @@ import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { inbox, send } from '../dist/coordination.js';
@@ -28,7 +29,7 @@ function fixture(t) {
   const round = (look) => as('c', () => runRound(s, Date.now(), io(look)));
   return { s, dir, as, entries, io, doing, mail, round, dirOf: () => dir };
 }
-const base = { role: 'b', at: '2026-12-04T10:00:00.000Z', session: 'running', pid: 1, waiter: 'armed', last_write: null, checkpoint_minutes: 5, tasks: 1, unread: 0, jobs: 0, ping: 'none', stop: false, quiet: false, silent_enough: true, locks: [] };
+const base = { role: 'b', at: '2026-12-04T10:00:00.000Z', session: 'running', pid: 1, waiter: 'armed', last_write: null, checkpoint_minutes: 5, tasks: 1, unread: 0, jobs: 0, ping: 'none', nudged: true, stop: false, quiet: false, silent_enough: true, locks: [] };
 const look = (over) => ({ ...base, ...over });
 
 test('decide: every verdict has its row, and a live process that is silent is never dead', () => {
@@ -36,7 +37,9 @@ test('decide: every verdict has its row, and a live process that is silent is ne
     [{ stop: true }, 'stand-down', []],
     [{ tasks: 0, unread: 0 }, 'ok', []],
     [{ session: 'stale' }, 'dead', ['report']],
-    [{ session: 'ended' }, 'dead', ['report']],
+    [{ session: 'ended' }, 'unverifiable', ['report']],
+    [{ session: 'ended', silent_enough: false }, 'ok', []],
+    [{ nudged: false }, 'stand-down', []],
     [{ session: 'none' }, 'unverifiable', ['report']],
     [{ session: 'unknown' }, 'unverifiable', ['report']],
     [{ session: 'unknown', silent_enough: false }, 'ok', []],
@@ -187,4 +190,62 @@ test('the service runs one round with --once, logs start, round and end, and wri
   const events = readFileSync(path, 'utf8').trim().split('\n').map((l) => JSON.parse(l).event);
   assert.deepEqual(events.filter((e) => ['start', 'round', 'look', 'decision', 'end'].includes(e)), ['start', 'round', 'look', 'decision', 'end']);
   await assert.rejects(runService(f.s, { intervalSeconds: 5, once: true, logPath: path, lockPaths: [] }), /10 to 3600/);
+});
+
+test('the command line parses --supervised and the run flags, and --one-round runs once and writes the log', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-supervisor-cli-')), db = join(dir, 'state.db'), log = join(dir, 'x.log');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const run = (args, role = '') => spawnSync(process.execPath, [resolve('bin/sassato.js'), '--db', db, '--workspace', 'team', ...args], { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: role, SASSATO_WORKSPACE: '' } });
+  assert.equal(run(['init', '--config', fixtureConfig]).status, 0);
+  const set = run(['workspace', 'set', '--supervised', 'b,a', '--as', 'human']);
+  assert.equal(set.status, 0, set.stderr);
+  assert.match(run(['workspace', 'settings', '--json']).stdout, /"supervised_roles":\s*\[\s*"b",\s*"a"/);
+  const once = run(['supervise', 'run', '--one-round', '--interval', '30', '--log', log, '--locks', join(dir, 'none')], 'c');
+  assert.equal(once.status, 0, once.stderr);
+  assert.match(readFileSync(log, 'utf8'), /"event":"end","reason":"once"/);
+  assert.equal(run(['workspace', 'set', '--supervised', 'none', '--as', 'human']).status, 0);
+  assert.doesNotMatch(run(['workspace', 'settings', '--json']).stdout, /supervised_roles/);
+});
+
+test('a ping belongs to the current session, and an answered one stops counting after the nudge time', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { supervised_roles: ['b'] });
+  f.doing('b', 'Held');
+  f.s.run('INSERT INTO sessions(workspace_id,role,provider,pid,process_start,started_at,last_seen_at) VALUES(?,?,?,?,?,?,?)', f.s.ws, 'b', 'claude', process.pid, 'x', new Date(Date.now() + 5000).toISOString(), new Date().toISOString());
+  const at = (ms) => ({ ...lookAt(f.s, 'b', Date.now() + ms, []) });
+  assert.equal(at(0).ping, 'none');
+  f.as('c', () => f.s.run('INSERT INTO supervisor_pings(id,workspace_id,role,generation,nonce,requested_at,deadline,acknowledged_at,ping_epoch) VALUES(?,?,?,?,?,?,?,?,?)', 'p1', f.s.ws, 'b', 1, 'n', new Date(Date.now() + 1000).toISOString(), new Date(Date.now() + 121_000).toISOString(), null, 0));
+  assert.equal(at(0).ping, 'none', 'a ping from before this session started is not this session’s');
+  f.s.run('UPDATE sessions SET started_at=? WHERE role=?', new Date(Date.now() - 900_000).toISOString(), 'b');
+  assert.equal(at(0).ping, 'pending');
+  assert.equal(at(180_000).ping, 'overdue');
+  f.s.run('UPDATE supervisor_pings SET acknowledged_at=? WHERE id=?', new Date(Date.now() + 30_000).toISOString(), 'p1');
+  assert.equal(at(60_000).ping, 'acknowledged');
+  assert.equal(at(32 * 60_000).ping, 'none', 'after the nudge time an answer no longer holds a role silent forever');
+});
+
+test('the checkpoint request is not ready work, and a human-only task is not either', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { supervised_roles: ['b'] });
+  f.as('c', () => send(f.s, ['b'], 'Please save a checkpoint now (sassato checkpoint save): none saved.', { watcher: true }));
+  assert.equal(lookAt(f.s, 'b', Date.now(), []).unread, 0);
+  f.as('c', () => send(f.s, ['b'], 'A real question'));
+  assert.equal(lookAt(f.s, 'b', Date.now(), []).unread, 1);
+});
+
+test('a report skips the supervisor’s own role in the chain and a recipient under a STOP', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_chain: ['c', 'lead', 'a'], supervised_roles: ['b'] });
+  f.doing('b', 'Held');
+  f.round(() => look({ session: 'stale' }));
+  assert.equal(f.mail('lead', 'Standing still').length, 1, 'c is the supervisor, so the report goes to lead');
+});
+
+test('a report is not told to a recipient under a STOP', (t) => {
+  const g = fixture(t);
+  setWorkspaceSettings(g.s, { nudge_chain: ['lead', 'a'], supervised_roles: ['b'] });
+  g.doing('b', 'Held');
+  g.as('human', () => requestStop(g.s, ['lead']));
+  g.round(() => look({ session: 'stale' }));
+  assert.equal(g.mail('lead', 'Standing still').length, 0);
 });

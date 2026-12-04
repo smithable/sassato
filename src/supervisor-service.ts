@@ -14,7 +14,7 @@ import { activeStop } from './control.js';
 import { OWN_WRITE } from './mail-wait.js';
 import { lasted, quietAt, reportStall } from './stalls.js';
 import { requestSupervisorPing } from './supervisor-monitor.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { nudgePace, roleNudged, workspaceSettings } from './workspace-settings.js';
 
 const MINUTE = 60_000;
 /** A role with ready work is asked to save a checkpoint when its last one is older than this, once an hour. */
@@ -28,7 +28,7 @@ export interface Look {
   last_write: string | null; checkpoint_minutes: number | null;
   tasks: number; unread: number; jobs: number;
   ping: 'none' | 'pending' | 'overdue' | 'acknowledged' | 'late';
-  stop: boolean; quiet: boolean; silent_enough: boolean; locks: string[];
+  nudged: boolean; stop: boolean; quiet: boolean; silent_enough: boolean; locks: string[];
 }
 export type Verdict = 'stand-down' | 'ok' | 'busy' | 'pending' | 'nudge' | 'unanswered' | 'dead' | 'unverifiable';
 export type Act = 'ping' | 'ask-checkpoint' | 'report';
@@ -40,12 +40,14 @@ export function decide(look: Look, nudgeMinutes: number): Decision {
   const ready = look.tasks + look.unread;
   if (look.stop) return { verdict: 'stand-down', reason: 'a STOP is active', acts: [] };
   if (!nudgeMinutes) return { verdict: 'stand-down', reason: 'nudging is off (nudge_minutes 0)', acts: [] };
+  if (!look.nudged) return { verdict: 'stand-down', reason: 'nudging is off for this role (nudge_off)', acts: [] };
   if (!ready) return { verdict: 'ok', reason: 'no ready work', acts: [] };
-  if (look.session === 'stale' || look.session === 'ended')
+  if (look.session === 'stale')
     return { verdict: 'dead', reason: `the recorded process is gone (session ${look.session}) with ${ready} ready item(s)`, acts: ['report'] };
-  if (look.session === 'none') return { verdict: 'unverifiable', reason: 'no session is registered for the role', acts: ['report'] };
   if (look.quiet) return { verdict: 'ok', reason: 'quiet hours', acts: [] };
   if (!look.silent_enough) return { verdict: 'ok', reason: 'wrote within the nudge time', acts: [] };
+  if (look.session === 'ended' || look.session === 'none')
+    return { verdict: 'unverifiable', reason: look.session === 'none' ? 'no session is registered for the role' : 'the session ended with ready work waiting', acts: ['report'] };
   if (look.session === 'unknown') return { verdict: 'unverifiable', reason: 'the process identity cannot be read', acts: ['report'] };
   if (look.jobs) return { verdict: 'busy', reason: `holds ${look.jobs} running job(s)`, acts: [] };
   const stale = look.checkpoint_minutes === null || look.checkpoint_minutes >= CHECKPOINT_ASK_MINUTES;
@@ -74,19 +76,21 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
   const checkpoint = getCheckpoint(s, role), count = (sql: string, ...p: (string | number)[]) => Number(s.get(sql, ...p)!.n);
   const ping = s.get('SELECT * FROM supervisor_pings WHERE workspace_id=? AND role=? ORDER BY rowid DESC LIMIT 1', s.ws, role);
   const written = write ? Date.parse(write.created_at) : 0;
-  const pinged = ping && Date.parse(ping.requested_at) >= written ? ping : undefined;
+  const pace = nudgePace(settings).minutes * MINUTE, started = row ? Date.parse(row.started_at) : 0;
+  const answered = ping?.acknowledged_at && now - Date.parse(ping.acknowledged_at) >= pace;
+  const pinged = ping && Date.parse(ping.requested_at) >= Math.max(written, started) && !answered ? ping : undefined;
   return {
     role, at: new Date(now).toISOString(),
     session: row ? sessionState(row) : 'none', pid: row?.pid ? Number(row.pid) : null,
     waiter: waiter?.action === 'armed' ? 'armed' : waiter ? 'ended' : 'none',
     last_write: write?.created_at ?? null,
     checkpoint_minutes: checkpoint ? Math.floor((now - Date.parse(checkpoint.saved_at)) / MINUTE) : null,
-    tasks: count("SELECT count(*) n FROM tasks WHERE workspace_id=? AND ((owner=? AND status='doing') OR (owner IS NULL AND status='open' AND for_role=?))", s.ws, role, role),
-    unread: count("SELECT count(*) n FROM receipts WHERE workspace_id=? AND recipient=? AND state='unread'", s.ws, role),
+    tasks: count("SELECT count(*) n FROM tasks WHERE workspace_id=? AND human_only=0 AND ((owner=? AND status='doing') OR (owner IS NULL AND status='open' AND for_role=?))", s.ws, role, role),
+    unread: count("SELECT count(*) n FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state='unread' AND m.body NOT LIKE 'Please save a checkpoint now%'", s.ws, role),
     jobs: count("SELECT count(*) n FROM jobs WHERE role=? AND status IN ('waiting','running')", role),
     ping: !pinged ? 'none' : pinged.acknowledged_at ? (Date.parse(pinged.acknowledged_at) <= Date.parse(pinged.deadline) ? 'acknowledged' : 'late') : now > Date.parse(pinged.deadline) ? 'overdue' : 'pending',
-    stop: activeStop(s, [role]), quiet: quiet(now),
-    silent_enough: settings.nudge_minutes > 0 && lasted(written, now, settings.nudge_minutes * MINUTE, quiet),
+    nudged: roleNudged(settings, role), stop: activeStop(s, [role]), quiet: quiet(now),
+    silent_enough: pace > 0 && lasted(written, now, pace, quiet),
     locks,
   };
 }
@@ -103,17 +107,17 @@ export function runRound(s: Store, now: number, io: RoundIo): { role: string; de
     try {
       const look = s.snapshot(() => (io.look ?? lookAt)(s, role, now, heldLocks(io.locks)));
       io.log({ event: 'look', ...look });
-      const decision = decide(look, settings.nudge_minutes);
+      const decision = decide(look, nudgePace(settings).minutes);
       io.log({ event: 'decision', role, ...decision });
       out.push({ role, decision });
       s.tx(() => {
+        if (activeStop(s, [role, actor])) { io.log({ event: 'stand-down', role, reason: 'a STOP is active for the role or the supervisor' }); return; }
         const last = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor' AND entity_id=? AND action IN ('decision','stand-down') ORDER BY id DESC LIMIT 1", s.ws, role);
         const before = last ? JSON.parse(last.detail) : undefined;
         if (before?.verdict !== decision.verdict || before?.reason !== decision.reason)
           s.event('supervisor', role, decision.verdict === 'stand-down' ? 'stand-down' : 'decision', { verdict: decision.verdict, reason: decision.reason, session: look.session, ping: look.ping });
-        // Both STOP sources again inside the write, for the role and for the supervisor: none gets in between.
-        if (decision.acts.length && (activeStop(s, [role, actor]) || activeStop(s, [actor]))) { io.log({ event: 'stand-down', role, reason: 'a STOP arrived before the action' }); return; }
-        for (const act of decision.acts) io.log({ event: 'action', role, act, outcome: perform(s, now, role, act, look, decision) });
+        // Both STOP sources (table and file) are read again inside the write, before each act: none gets in between.
+        for (const act of decision.acts) if (activeStop(s, [role, actor])) { io.log({ event: 'stand-down', role, act, reason: 'a STOP arrived before the action' }); break; } else io.log({ event: 'action', role, act, outcome: perform(s, now, role, act, look, decision) });
       });
     } catch (error) {
       io.log({ event: 'stand-down', role, reason: 'unknown state: the round skipped this role', error: String((error as Error).message ?? error) });
@@ -131,7 +135,7 @@ function perform(s: Store, now: number, role: string, act: Act, look: Look, deci
     s.event('supervisor', role, 'asked-checkpoint', { mail: Number(mail.id.slice(1)) });
     return `mail ${mail.id}`;
   }
-  const to = reportStall(s, now, { key: `supervisor:${role}`, text: `${role}: ${decision.reason} (session ${look.session}, waiter ${look.waiter}, last write ${look.last_write ?? 'never'}, checkpoint ${look.checkpoint_minutes ?? 'none'} min). The supervisor starts and ends no session.` });
+  const to = reportStall(s, now, { key: `supervisor:${role}:${decision.verdict}`, text: `${role}: ${decision.reason} (session ${look.session}, waiter ${look.waiter}, last write ${look.last_write ?? 'never'}, checkpoint ${look.checkpoint_minutes ?? 'none'} min). The supervisor starts and ends no session.` });
   return to ? `told ${to}` : 'not told (told within a day, quiet hours, STOP or nobody in the chain)';
 }
 
