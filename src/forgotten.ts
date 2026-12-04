@@ -1,6 +1,7 @@
 // What nobody has looked at (T2270, docs/forgotten.md): a read-only listing beside prune. Prune asks what may be
 // closed or corrected; this asks what was left lying. Each section is one rule, and nothing is changed.
 import type { Row, Store } from './storage.js';
+import { lastMark } from './words.js';
 import { check, integer } from './errors.js';
 import { contextLine } from './context-brief.js';
 import { clip } from './prune.js';
@@ -31,7 +32,8 @@ export function forgotten(s: Store, options: { days?: number; sections?: string 
           FROM tasks t WHERE t.workspace_id=? AND t.kind='work' AND ${open} AND t.owner IS NULL AND t.priority<=0`, s.ws).flatMap((r) => {
           // A key ends where its own characters end, so a sentence's full stop is not part of it.
           const cited = (`${r.title}\n${r.body}`.match(/\bdecisions\.[\w./-]*\w/g) ?? []).find((k) => decisions.has(k));
-          const words = r.answered ? `H${r.answered} is answered on it` : cited ? `it cites ${cited}` : undefined;
+          const mark = lastMark(s, Number(r.id));
+          const words = r.answered ? `H${r.answered} is answered on it` : mark ? `${mark} marked newer words on it` : cited ? `it cites ${cited}` : undefined;
           return words ? [task(r, `parked, and ${words}`, r.last)] : [];
         });
       },

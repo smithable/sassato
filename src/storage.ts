@@ -10,7 +10,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 23;
+export const SCHEMA_VERSION = 24;
 export function databasePath(value?: string): string {
   const path = resolve(value ?? process.env.SASSATO_DB ?? `${process.env.XDG_DATA_HOME ?? `${homedir()}/.local/share`}/sassato/sassato.db`);
   let ancestor = path;
@@ -155,7 +155,8 @@ export class Store {
       if (current === 19) { this.db.exec(MIGRATION_20); current = 20; }
       if (current === 20) { this.db.exec(MIGRATION_21); current = 21; }
       if (current === 21) { this.db.exec(MIGRATION_22); current = 22; }
-      if (current === 22) this.db.exec(MIGRATION_23);
+      if (current === 22) { this.db.exec(MIGRATION_23); current = 23; }
+      if (current === 23) this.db.exec(MIGRATION_24);
     });
   }
   private cancelClosedQuestions(): void {
@@ -459,4 +460,12 @@ CREATE TRIGGER immutable_said_update BEFORE UPDATE ON said WHEN NOT (
 ) BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;
 INSERT INTO schema_migrations VALUES(23,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=23;
+`;
+
+// Newer words (T2269 step C): which facts carry a human's words, and the marks they and answers and notes set.
+const MIGRATION_24 = `
+ALTER TABLE facts ADD COLUMN words INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE words_marks(workspace_id INTEGER NOT NULL REFERENCES workspaces(id), task_id INTEGER NOT NULL, source TEXT NOT NULL, marked_by TEXT NOT NULL, marked_at TEXT NOT NULL, cleared_by TEXT, cleared_at TEXT, clear_note TEXT, PRIMARY KEY(workspace_id,task_id,source));
+INSERT INTO schema_migrations VALUES(24,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=24;
 `;

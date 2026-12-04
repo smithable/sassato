@@ -1,6 +1,7 @@
 import type { Store,Row } from './storage.js';
 import { feedbackSummary } from './feedback.js';
 import { changedTopics, topicCounts } from './topics.js';
+import { HELD_WORDS } from './words.js';
 import type { ContextData } from './coordination.js';
 import { check,integer,now } from './errors.js';
 import { PACES,nudgePace,workspaceSettings } from './workspace-settings.js';
@@ -70,6 +71,8 @@ export function contextDelta(s:Store,options:{since:number;limit?:number;lineLen
     const pace=paceRow(s);
     if(pace)data.sections.pace=[pace];
     data.counts.facts_unchanged=Number(s.get("SELECT count(*) AS n FROM facts f WHERE f.workspace_id=? AND NOT EXISTS(SELECT 1 FROM events e WHERE e.workspace_id=f.workspace_id AND e.entity='fact' AND e.entity_id='F'||f.id AND e.id>?) AND (f.expires_at IS NULL OR f.expires_at>=?)",s.ws,since,now())!.n);
+    const held=s.all(`${HELD_WORDS} LIMIT ?`,s.ws,actor,count);
+    if(held.length)data.sections.words=held;
     const topics=changedTopics(s,actor,since,count);
     if(topics.length)data.sections.topics=topics;
     Object.assign(data.counts,topicCounts(s));
