@@ -163,13 +163,14 @@ export function openLog(path: string, cap = LOG_CAP_BYTES): (entry: Row) => void
 }
 export const defaultLogPath = (): string => join(process.env.XDG_STATE_HOME ?? join(homedir(), '.local', 'state'), 'sassato', 'supervisor.log');
 
-export async function runService(s: Store, opts: { intervalSeconds: number; once: boolean; logPath?: string; lockPaths: string[] }): Promise<void> {
+export async function runService(s: Store, opts: { intervalSeconds: number; once: boolean; logPath?: string; lockPaths: string[]; act?: (s: Store, now: number, io: RoundIo) => Promise<void> }): Promise<void> {
   check(Number.isInteger(opts.intervalSeconds) && opts.intervalSeconds >= 10 && opts.intervalSeconds <= 3600, 'The interval is 10 to 3600 seconds');
   const log = openLog(opts.logPath ?? defaultLogPath()), stop = new AbortController();
   for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => stop.abort());
-  log({ event: 'start', actor: s.actor, pid: process.pid, interval_seconds: opts.intervalSeconds, locks: opts.lockPaths, observation_only: true });
+  log({ event: 'start', actor: s.actor, pid: process.pid, interval_seconds: opts.intervalSeconds, locks: opts.lockPaths, observation_only: !workspaceSettings(s).actuate_roles?.length });
   while (!stop.signal.aborted) {
-    try { runRound(s, Date.now(), { log, locks: opts.lockPaths }); } catch (error) { log({ event: 'error', error: String((error as Error).message ?? error) }); }
+    const io = { log, locks: opts.lockPaths };
+    try { runRound(s, Date.now(), io); await opts.act?.(s, Date.now(), io); } catch (error) { log({ event: 'error', error: String((error as Error).message ?? error) }); }
     if (opts.once) break;
     try { await delay(opts.intervalSeconds * 1000, undefined, { signal: stop.signal }); } catch { break; }
   }

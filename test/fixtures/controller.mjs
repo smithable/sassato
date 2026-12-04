@@ -1,6 +1,6 @@
 // The fixture controller's setup, shared by its own tests and the successor's. No model calls.
 import assert from 'node:assert/strict';
-import { mkdtempSync,mkdirSync,rmSync,writeFileSync,copyFileSync } from 'node:fs';
+import { mkdtempSync,mkdirSync,rmSync,writeFileSync,copyFileSync,readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join,resolve } from 'node:path';
 import { execFileSync,spawn } from 'node:child_process';
@@ -17,6 +17,7 @@ import { captureFixtureConfiguration } from '../../dist/supervisor-snapshot.js';
 import { acquireSupervisorLock } from '../../dist/supervisor-locks.js';
 import { FixtureController } from '../../dist/fixture-controller.js';
 import { setRole } from '../../dist/coordination.js';
+import { workerEnvironment } from '../../dist/supervisor-successor.js';
 
 export async function until(predicate,label='condition'){
   const deadline=Date.now()+5000;
@@ -41,11 +42,14 @@ export function fixture(t,extraWorker=false){
   const controllerPath=join(dir,'controller.lock'),maintenancePath=join(dir,'maintenance.lock');
   setSupervisorPolicy(s,{version:1,controller_id:randomUUID(),controller_role:'reviewer',worker_roles:extraWorker?['builder','other-worker']:['builder'],repository_ids:[checkout.repository_id],controller_lock:controllerPath,maintenance_lock:maintenancePath,maximum_workers:extraWorker?2:1});s.actor='reviewer';
   const lock=acquireSupervisorLock(controllerPath,'exclusive'),maintenance=acquireSupervisorLock(maintenancePath,'exclusive'),controller=new FixtureController(s,lock),children=[];
-  t.after(async()=>{for(const child of children)if(child.exitCode===null&&child.signalCode===null){const exited=once(child,'exit');child.kill();await exited;}maintenance.close();lock.close();s.close();rmSync(dir,{recursive:true,force:true});});
+  t.after(async()=>{
+    // Successors the supervisor itself started are no children of the test: ask the records for them while they can be read.
+    for(const row of s.all('SELECT pid FROM managed_workers UNION SELECT bootstrap_pid FROM managed_transitions'))if(row.pid&&row.pid!==process.pid&&!children.some(child=>child.pid===row.pid))try{if(readFileSync(`/proc/${row.pid}/cmdline`,'utf8').includes(program))process.kill(row.pid,'SIGKILL');}catch{/* gone */}
+    for(const child of children)if(child.exitCode===null&&child.signalCode===null){const exited=once(child,'exit');child.kill();await exited;}maintenance.close();lock.close();s.close();rmSync(dir,{recursive:true,force:true});});
   const launch=()=>controller.beginLaunch({role:'builder',task:task.id,checkout:checkout.checkout_id,directory:root,configuration,idempotency_key:'initial'},maintenance);
   function start(secret,overrides={}){
     assert.equal(secret.new_intent,true,'Replayed intents never carry credentials or authorize another spawn');
-    const child=spawn(process.execPath,[program],{cwd:root,env:{...process.env,FIXTURE_DIST:resolve('dist'),FIXTURE_DB:db,FIXTURE_TRANSITION:secret.transition_id,FIXTURE_LAUNCH_TOKEN:secret.launch_token,SASSATO_WORKER_GENERATION:String(secret.generation),SASSATO_WORKER_TOKEN:secret.worker_token,...overrides},stdio:['ignore','ignore','pipe','ipc'],detached:true});children.push(child);
+    const child=spawn(process.execPath,[program],{cwd:root,env:{...workerEnvironment(db,secret),...overrides},stdio:['ignore','ignore','pipe','ipc'],detached:true});children.push(child);
     child.messages=[];child.on('message',message=>child.messages.push(message));let request=0;
     child.request=async message=>{const id=++request;child.send({...message,request:id});return until(()=>child.messages.find(row=>row.request===id),'fixture reply');};
     return child;

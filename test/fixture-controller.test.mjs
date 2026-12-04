@@ -177,7 +177,7 @@ test('STOP before intent and after release prevent launch or reconciliation',asy
 });
 test('bootstrap rejects wrong generation, worker token and launch token without taking the intent',async t=>{
   const f=fixture(t),secret=await f.launch();
-  for(const overrides of [{SASSATO_WORKER_GENERATION:'2'},{SASSATO_WORKER_TOKEN:'invalid-worker-token-'.repeat(4)},{FIXTURE_LAUNCH_TOKEN:'invalid-launch-token-'.repeat(4)}]){
+  for(const overrides of [{SASSATO_WORKER_GENERATION:'2'},{SASSATO_WORKER_TOKEN:'invalid-worker-token-'.repeat(4)},{SASSATO_SUCCESSOR_LAUNCH_TOKEN:'invalid-launch-token-'.repeat(4)}]){
     const child=f.start(secret,overrides);await until(()=>child.exitCode!==null);assert.equal(child.exitCode,1);assert.equal(child.messages.some(row=>row.acting),false);
     assert.equal(f.s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?',secret.transition_id).bootstrap_pid,null);
   }
