@@ -59,8 +59,12 @@ function allowed(s: Store, old: Ref): void {
   check(keeper, `Only the creator of ${old.name}${by}, the keeper of an open topic that holds it, or a human says it is superseded`, 3);
 }
 
-// When a fact's text or an answer was written, as its place among the events.
-const written = (s: Store, source: Ref): number => Number(s.get('SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity=? AND entity_id=?', s.ws, source.type === 'answer' ? 'question' : 'fact', source.entity)?.id ?? 0);
+// When a fact's text or an answer was written, as its place among the events; 0 when no event says.
+const written = (s: Store, source: Ref): number => Number(s.get(source.type === 'answer'
+  ? "SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity='question' AND entity_id=? AND action='answered'"
+  : "SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity='fact' AND entity_id=?", s.ws, source.entity)?.id ?? 0);
+/** A fact or an answer written after the words it overtakes. */
+const newer = (s: Store, old: Ref, next: Ref): boolean => { const was = written(s, old); return next.type !== 'task' && was > 0 && written(s, next) > was; };
 
 export function supersede(s: Store, target: string, options: { by?: string; undo?: boolean }): Row {
   return s.tx(() => {
@@ -81,7 +85,7 @@ export function supersede(s: Store, target: string, options: { by?: string; undo
     check(next.type !== 'fact' || !next.row.expires_at || next.row.expires_at >= new Date().toISOString(), `${next.name} is expired`, 4);
     check(next.type !== 'task' || next.row.status !== 'dropped', `${next.name} is dropped`, 4);
     // A human's words give way only to a newer source.
-    check(!words(old) || (next.type !== 'task' && written(s, next) > written(s, old)), `${old.name} carries a human's words: --by names a newer source, a fact or an answer written after it`, 4);
+    check(!words(old) || newer(s, old, next), `${old.name} carries a human's words: --by names a newer source, a fact or an answer written after it`, 4);
     s.event('superseded', old.entity, 'set', { target: old.name, by: next.name, ...(old.type === 'fact' ? { version: old.row.version } : {}) });
     return { id: old.name, superseded_by: next.name };
   });
