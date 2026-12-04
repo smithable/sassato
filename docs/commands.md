@@ -50,6 +50,9 @@ anything unreadable, held or different is `stands down` with the reasons; `would
 these lines shows how often it would have acted and why not. Today every session is human-started, so it stands down
 as not launched by the supervisor. The reads are not atomic with an action (no shared lock): 2b rereads them before
 each step.
+Step 2b-ii (T2228, being built): `workspace set --actuate-roles b` (human only, a subset of `replace_roles`, off by
+default, `none` clears; leaving `replace_roles` drops the role) is the switch for acting on `would replace`, for fixture
+providers only.
 Step 2b-i: the checkpoint and waiter reads belong to the generation by event id (above the id of its launch-intent
 event), not by time. That is exact only because a successor is launched after its predecessor's exit is verified: a
 predecessor still alive writes as the same role and could not be told apart. The descendants read counts live processes in

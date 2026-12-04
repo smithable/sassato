@@ -1,5 +1,5 @@
-// T2228 step 2a: what a same-role replacement would need, read and logged, never acted on. Nothing here signals,
-// spawns or writes; step 2b adds the actuation behind a human-only flag. Each read is a value or 'unreadable';
+// T2228 step 2a: what a same-role replacement would need. Nothing here signals, spawns or writes; the actuation
+// (step 2b, supervisor-successor.ts) is behind its own human-only flag. Each read is a value or 'unreadable';
 // anything unreadable, held or unknown makes the answer "stands down because X" (Fable's M9187 and M9207).
 import { realpathSync } from 'node:fs';
 import type { Row, Store } from './storage.js';
@@ -7,7 +7,7 @@ import { sessionState } from './coordination.js';
 import { inspectCheckout } from './checkouts.js';
 import { dirtyManifest } from './dirty-manifest.js';
 import { getNotificationProgress } from './notification-progress.js';
-import { supervisorDigest as digest } from './supervisor-snapshot.js';
+import { recaptureFixtureConfiguration, supervisorDigest as digest } from './supervisor-snapshot.js';
 import { processObservation } from './attended.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { positivelyGone } from './supervisor-monitor.js';
@@ -38,13 +38,32 @@ function liveConfiguration(s: Store, role: string, stored: Row): boolean {
   return (Object.keys(now) as (keyof typeof now)[]).every((k) => digest(now[k]) === digest(stored[k]));
 }
 
+/** The events that start a generation: the attended probe's and the fixture controller's (a transition row can serve several generations, so each event is matched by its generation). */
+const LAUNCH_EVENTS = "('attended-launch-intent','launch-intent','fixture-replacement-intent','fixture-startup-retry-intent')";
+
+/** Owner, checkout, dirty state, configuration and cursor now, each against the generation's record. */
+export function recordMatches(s: Store, role: string, ctx: Row): Exclude<Reads['matches'], Unreadable> {
+  const identity = inspectCheckout(s, ctx.checkout_id, ctx.working_dir);
+  const owned = s.all("SELECT id,version,status,owner FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id", s.ws, role);
+  return {
+    owner: digest(owned) === digest(ctx.task_versions),
+    checkout: digest(identity) === digest(ctx.identity),
+    dirty: digest(dirtyManifest(identity.checkout_root)) === digest(ctx.manifest),
+    configuration: ctx.evidence_kind === 'fixture-only' ? digest(recaptureFixtureConfiguration(s, role, ctx.configuration)) === digest(ctx.configuration) : liveConfiguration(s, role, ctx.configuration),
+    cursor: digest(getNotificationProgress(s, role)) === digest(ctx.notification_progress),
+  };
+}
+
 /** The reads, from sassato and process information only: no state of the service's own. */
-export function readReplacement(s: Store, role: string, look: Look, locks: string[] | Unreadable, lockFilesConfigured: boolean): Reads {
+export function readReplacement(s: Store, role: string, look: Look, locks: string[] | Unreadable, lockFilesConfigured: boolean, retiring = false): Reads {
   const policy = readOr(() => getSupervisorPolicy(s));
   const w = readOr(() => s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role));
   const mine = w && w !== 'unreadable' && policy && policy !== 'unreadable' && policy.controller_id && w.controller_id === policy.controller_id ? w : undefined;
   const ctx = mine ? readOr(() => {
-    const c = JSON.parse(mine.context) as Row;
+    // The fixture protocol keeps the snapshot taken at readiness on the draining transition; the worker row keeps the launch's.
+    const ready = ['ready', 'retiring'].includes(mine.state)
+      ? s.get("SELECT json_extract(payload,'$.ready_context') AS context FROM managed_transitions WHERE worker_id=? AND generation=? AND state IN ('ready','retiring') ORDER BY rowid DESC LIMIT 1", mine.id, mine.generation) : undefined;
+    const c = JSON.parse(ready?.context ?? mine.context) as Row;
     for (const key of ['checkout_id', 'working_dir', 'identity', 'manifest', 'task_versions', 'notification_progress', 'configuration', 'configuration_digest'])
       if (c[key] === undefined || c[key] === null) throw new Error(`launch record lacks ${key}`);
     return c;
@@ -54,8 +73,8 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
   // written after the launch. Exact for this generation because a successor is launched only after the predecessor's exit is
   // verified (a predecessor still alive could write as the same role; docs/supervisor.md says so).
   const anchor = mine ? readOr(() => {
-    const t = s.get('SELECT id FROM managed_transitions WHERE worker_id=? AND generation=? ORDER BY rowid LIMIT 1', mine.id, mine.generation);
-    const e = t && s.get("SELECT min(id) AS id FROM events WHERE workspace_id=? AND entity='managed-transition' AND action='attended-launch-intent' AND entity_id=?", s.ws, t.id);
+    const e = s.get(`SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity='managed-transition' AND action IN ${LAUNCH_EVENTS}
+      AND entity_id IN (SELECT id FROM managed_transitions WHERE worker_id=?) AND json_extract(detail,'$.generation')=?`, s.ws, mine.id, mine.generation);
     if (!e || !Number.isInteger(e.id)) throw new Error('no launch event');
     return e.id as number;
   }) : 'unreadable';
@@ -85,7 +104,7 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
   const gone = identified ? readOr(() => sessionState({ pid: mine.pid, process_start: mine.process_start, ended_at: null }) === 'stale') : 'unreadable';
   const boundary: Reads['boundary'] = !mine || gone === 'unreadable' ? 'unreadable'
     : gone ? 'proven gone'
-      : mine.state === 'ready' && checkpoint === 'saved this generation' && waiter === 'ended this generation, none open' ? 'acknowledged with a saved checkpoint' : 'not at a boundary';
+      : (mine.state === 'ready' || (retiring && mine.state === 'retiring')) && checkpoint === 'saved this generation' && waiter === 'ended this generation, none open' ? 'acknowledged with a saved checkpoint' : 'not at a boundary';
   const descendants = identified ? readOr(() => {
     const observed = processObservation(mine);
     // With the leader gone a setsid child is reparented and no longer descends from it by parent: nothing here can then say
@@ -95,21 +114,12 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
     if (!Array.isArray(members)) throw new Error('membership unknown');
     const outside = (observed as Row).outside_group as Row[];
     if (!Array.isArray(outside)) throw new Error('descendants by parent unknown');
-    const others = members.filter((m) => !(m.pid === mine.pid && m.start === mine.process_start)).length + outside.length;
+    // The helper names a process's start alone; the worker's record is "boot:start" (the helper has checked the boot).
+    const others = members.filter((m) => !(m.pid === mine.pid && mine.process_start.endsWith(`:${m.start}`))).length + outside.length;
     if (!others && gone === false && members.length === 0) throw new Error('a live leader is missing from its own group');
     return others;
   }) : 'unreadable';
-  const matches: Reads['matches'] = !mine || !ctx || ctx === 'unreadable' ? 'unreadable' : readOr(() => {
-    const identity = inspectCheckout(s, ctx.checkout_id, ctx.working_dir);
-    const owned = s.all("SELECT id,version,status,owner FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id", s.ws, role);
-    return {
-      owner: digest(owned) === digest(ctx.task_versions),
-      checkout: digest(identity) === digest(ctx.identity),
-      dirty: digest(dirtyManifest(identity.checkout_root)) === digest(ctx.manifest),
-      configuration: liveConfiguration(s, role, ctx.configuration),
-      cursor: digest(getNotificationProgress(s, role)) === digest(ctx.notification_progress),
-    };
-  });
+  const matches: Reads['matches'] = !mine || !ctx || ctx === 'unreadable' ? 'unreadable' : readOr(() => recordMatches(s, role, ctx));
   return { role, launched, checkpoint, waiter, boundary, descendants, jobs: look.jobs, locks: locks !== 'unreadable' && !lockFilesConfigured ? 'unreadable' : locks, stop: look.stop, matches };
 }
 

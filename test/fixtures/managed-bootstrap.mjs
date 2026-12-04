@@ -6,6 +6,7 @@ const moduleAt=name=>import(pathToFileURL(process.env.FIXTURE_DIST+'/'+name+'.js
 const {Store}=await moduleAt('storage');
 const {registerFixtureBootstrap}=await moduleAt('supervisor-bootstrap');
 const {acknowledgeFixtureRecovery,saveFixtureReady}=await moduleAt('fixture-recovery');
+const {wake}=await moduleAt('wake');
 const options={managedCredentials:{generation:process.env.SASSATO_WORKER_GENERATION,token:process.env.SASSATO_WORKER_TOKEN}};
 const open=mode=>{const s=new Store(process.env.FIXTURE_DB,'builder',{...options,managedWriteMode:mode});s.use('demo');return s;};
 let store=open('bootstrap'),acting=false,barrier=false;
@@ -19,6 +20,10 @@ process.on('message',message=>{
     if(message.type==='tool'){
       if(!acting || barrier){reply({blocked:true});return;}
       writeFileSync(message.path,message.content);reply({written:true});return;
+    }
+    if(message.type==='wait'){
+      // The real waiter path, as the role would run it: it ends at once when urgent mail already waits.
+      wake(store,{idleMinutes:1,settle:0}).then(result=>reply({woke:true}),error=>reply({error:error.message}));return;
     }
     if(message.type==='drain'){
       barrier=true;
