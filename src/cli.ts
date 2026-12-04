@@ -466,6 +466,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           if(str('nudge-minutes')!==undefined){check(/^[0-9]+$/.test(str('nudge-minutes')!),'--nudge-minutes takes a whole number of minutes (0 turns it off)');patch.nudge_minutes=Number(str('nudge-minutes'));}
           if(str('nudge-escalate')!==undefined)patch.nudge_chain=str('nudge-escalate')==='none'?[]:str('nudge-escalate')!.split(',').map(r=>r.trim());
           if(str('supervised')!==undefined)patch.supervised_roles=str('supervised')==='none'?[]:str('supervised')!.split(',').map(r=>r.trim());
+          if(str('supervised')!==undefined&&str('replace-roles')===undefined)patch.replace_roles=(workspaceSettings(s).replace_roles??[]).filter(r=>(patch.supervised_roles as string[]).includes(r));
           if(str('replace-roles')!==undefined)patch.replace_roles=str('replace-roles')==='none'?[]:str('replace-roles')!.split(',').map(r=>r.trim());
           if(str('pace-setters')!==undefined)patch.pace_setters=str('pace-setters')==='none'?[]:str('pace-setters')!.split(',').map(r=>r.trim());
           if(str('quiet-hours')!==undefined){

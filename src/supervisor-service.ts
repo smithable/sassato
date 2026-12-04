@@ -113,7 +113,7 @@ export function runRound(s: Store, now: number, io: RoundIo): { role: string; de
       io.log({ event: 'decision', role, ...decision });
       out.push({ role, decision });
       if (settings.replace_roles?.includes(role)) {
-        const reads = readReplacement(s, role, look, readOr(() => heldLocks(io.locks)));
+        const reads = readReplacement(s, role, look, readOr(() => heldLocks(io.locks)), io.locks.length > 0);
         io.log({ event: 'replacement', ...reads, ...decideReplacement(reads), acted: false });
       }
       const lines: Row[] = [];

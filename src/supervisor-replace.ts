@@ -7,7 +7,7 @@ import { inspectCheckout } from './checkouts.js';
 import { dirtyManifest } from './dirty-manifest.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { supervisorDigest as digest } from './supervisor-snapshot.js';
-import { processObservation, attendedConfiguration } from './attended.js';
+import { currentConfiguration, processObservation } from './attended.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import type { Look } from './supervisor-service.js';
 
@@ -28,18 +28,34 @@ export interface Replacement { verdict: 'would replace' | 'stands down'; because
 const readOr = <T>(fn: () => T): T | Unreadable => { try { return fn(); } catch { return 'unreadable'; } };
 
 /** The reads, from sassato and process information only: no state of the service's own. */
-export function readReplacement(s: Store, role: string, look: Look, locks: string[] | Unreadable): Reads {
+export function readReplacement(s: Store, role: string, look: Look, locks: string[] | Unreadable, lockFilesConfigured: boolean): Reads {
   const policy = readOr(() => getSupervisorPolicy(s));
   const w = readOr(() => s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role));
-  const mine = w && w !== 'unreadable' && policy && policy !== 'unreadable' && w.controller_id === policy.controller_id ? w : undefined;
-  const ctx = mine ? readOr(() => JSON.parse(mine.context) as Row) : undefined;
+  const mine = w && w !== 'unreadable' && policy && policy !== 'unreadable' && policy.controller_id && w.controller_id === policy.controller_id ? w : undefined;
+  const ctx = mine ? readOr(() => {
+    const c = JSON.parse(mine.context) as Row;
+    for (const key of ['checkout_id', 'working_dir', 'identity', 'manifest', 'task_versions', 'notification_progress', 'configuration', 'configuration_digest'])
+      if (c[key] === undefined || c[key] === null) throw new Error(`launch record lacks ${key}`);
+    return c;
+  }) : undefined;
+  const identified = mine && Number.isSafeInteger(mine.pid) && mine.pid > 1 && typeof mine.process_start === 'string' && mine.process_start !== '';
+  const checkpointAt = readOr(() => Date.parse(s.get('SELECT updated_at FROM wip WHERE workspace_id=? AND role=?', s.ws, role)?.updated_at ?? ''));
+  const launchAt = mine ? readOr(() => Date.parse(s.get('SELECT created_at FROM managed_transitions WHERE worker_id=? AND generation=? ORDER BY rowid LIMIT 1', mine.id, mine.generation)?.created_at ?? '')) : NaN;
+  const saved = typeof checkpointAt === 'number' && typeof launchAt === 'number' && checkpointAt >= launchAt; // a checkpoint of THIS generation
+
   const launched: Reads['launched'] = w === 'unreadable' || policy === 'unreadable' ? 'unreadable'
     : mine ? { generation: mine.generation, state: mine.state, external_id: mine.external_id ?? null } : 'not launched by the supervisor';
-  const gone = mine ? readOr(() => mine.pid && mine.process_start ? sessionState({ pid: mine.pid, process_start: mine.process_start, ended_at: null }) === 'stale' : false) : false;
+  const gone = identified ? readOr(() => sessionState({ pid: mine.pid, process_start: mine.process_start, ended_at: null }) === 'stale') : 'unreadable';
   const boundary: Reads['boundary'] = !mine || gone === 'unreadable' ? 'unreadable'
     : gone ? 'proven gone'
-      : mine.state === 'ready' && look.checkpoint_minutes !== null && look.waiter !== 'armed' ? 'acknowledged with a saved checkpoint' : 'not at a boundary';
-  const descendants = mine ? readOr(() => Math.max(0, processObservation(mine).live_members.length - 1)) : 'unreadable';
+      : mine.state === 'ready' && saved && look.waiter === 'ended' ? 'acknowledged with a saved checkpoint' : 'not at a boundary';
+  const descendants = identified ? readOr(() => {
+    const members = processObservation(mine).live_members as Row[];
+    if (!Array.isArray(members)) throw new Error('membership unknown');
+    const others = members.filter((m) => !(m.pid === mine.pid && m.start === mine.process_start)).length;
+    if (!others && gone === false && members.length === 0) throw new Error('a live leader is missing from its own group');
+    return others;
+  }) : 'unreadable';
   const matches: Reads['matches'] = !mine || !ctx || ctx === 'unreadable' ? 'unreadable' : readOr(() => {
     const identity = inspectCheckout(s, ctx.checkout_id, ctx.working_dir);
     const owned = s.all("SELECT id,version,status,owner FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id", s.ws, role);
@@ -47,28 +63,28 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
       owner: digest(owned) === digest(ctx.task_versions),
       checkout: digest(identity) === digest(ctx.identity),
       dirty: digest(dirtyManifest(identity.checkout_root)) === digest(ctx.manifest),
-      configuration: digest(attendedConfiguration(s, role)) === ctx.configuration_digest || mine.configuration_digest === ctx.configuration_digest,
+      configuration: readOr(() => digest(currentConfiguration(s, role, ctx.configuration)) === ctx.configuration_digest) === true,
       cursor: digest(getNotificationProgress(s, role)) === digest(ctx.notification_progress),
     };
   });
-  return { role, launched, boundary, descendants, jobs: look.jobs, locks, stop: look.stop, matches };
+  return { role, launched, boundary, descendants, jobs: look.jobs, locks: locks !== 'unreadable' && !lockFilesConfigured ? 'unreadable' : locks, stop: look.stop, matches };
 }
 
 /** Pure: the answer from the reads. Nothing unreadable, held or unknown passes. */
 export function decideReplacement(r: Reads): Replacement {
   const because: string[] = [];
-  if (r.stop) because.push('a STOP is active');
+  if (r.stop !== false) because.push('a STOP is active or unknown');
   if (r.launched === 'unreadable') because.push('the role’s launch record is unreadable');
   else if (r.launched === 'not launched by the supervisor') because.push('the session was not launched by the supervisor');
   if (r.boundary === 'unreadable') because.push('the boundary cannot be read');
   else if (r.boundary === 'not at a boundary') because.push('the worker has not acknowledged a boundary with a saved checkpoint');
   if (r.descendants === 'unreadable') because.push('the worker’s process group cannot be read');
-  else if (r.descendants > 0) because.push(`${r.descendants} live descendant(s) of the recorded process`);
-  if (r.jobs) because.push(`${r.jobs} sassato job(s) waiting or running for the role`);
-  if (r.locks === 'unreadable') because.push('the lock table cannot be read');
+  else if (typeof r.descendants !== 'number' || r.descendants > 0) because.push(`${r.descendants} live descendant(s) of the recorded process`);
+  if (r.jobs !== 0) because.push(`${r.jobs} sassato job(s) waiting or running for the role`);
+  if (r.locks === 'unreadable' || !Array.isArray(r.locks)) because.push('the lock table cannot be read, or no lock file is named');
   else if (r.locks.length) because.push(`protected lock(s) held: ${r.locks.join(', ')}`);
   if (r.matches === 'unreadable') because.push('owner, checkout, dirty state, configuration or cursor cannot be read');
-  else for (const [k, ok] of Object.entries(r.matches)) if (!ok) because.push(`${k} differs from the launch record`);
+  else for (const k of ['owner', 'checkout', 'dirty', 'configuration', 'cursor'] as const) if (r.matches[k] !== true) because.push(`${k} differs from the launch record or cannot be read`);
   const planned = r.boundary === 'acknowledged with a saved checkpoint';
   return because.length ? { verdict: 'stands down', because, planned } : { verdict: 'would replace', because, planned };
 }
