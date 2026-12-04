@@ -3,7 +3,7 @@ import { send } from './coordination.js';
 import { waiterSpans } from './stats-time.js';
 import { idleOpenWork, OWN_WRITE } from './mail-wait.js';
 import { checksSince, leftToCheck, quietKey } from './checks.js';
-import { PACES, roleNudged, workspaceSettings, type QuietHours, type WorkspaceSettings } from './workspace-settings.js';
+import { nudgePace, PACES, roleNudged, workspaceSettings, type QuietHours, type WorkspaceSettings } from './workspace-settings.js';
 
 /**
  * Work that stands still (T1800), told to the nudge's escalation role in one mail. There is no daemon: a waiter
@@ -19,7 +19,35 @@ const IDLE_HOURS = 2, REVIEW_HOURS = 24, SAME_REASONS = 3;
 /** How far back countable time is looked for: long, so that mostly quiet hours or a seldom running role still add up. */
 const LOOKBACK = 30 * DAY;
 
+/** Slack after a waiter's own idle time before it counts as gone: a live one has ended and been re-armed by then. */
+const WAITER_SLACK = 15 * MINUTE, RETIRED_DAYS = 7;
+
 export interface Stall { key: string; text: string }
+
+/**
+ * T2225: a role that wrote nothing for as long as its nudges and the wait after them take, and has no waiter or
+ * launcher watch, is never nudged (the nudge rides its own wake) and so never escalated. Another role's look finds it.
+ * Returns when its silence began. A role with no waiter armed for a week is retired, not silent.
+ */
+export function silentSince(s: Store, role: string, settings: WorkspaceSettings, now: number, quiet: (at: number) => boolean): { since: number; lastWrite: string } | undefined {
+  if (!settings.nudge_minutes || !roleNudged(settings, role)) return;
+  const own = (where: string) => s.get(`SELECT id,action,detail,created_at FROM events WHERE workspace_id=? AND entity_id=? AND ${where} ORDER BY id DESC LIMIT 1`, s.ws, role);
+  const waiter = own("entity='waiter' AND action IN ('armed','ended')");
+  if (!waiter || now - Date.parse(waiter.created_at) < 0) return;
+  if (own("entity='wake-enrollment'")?.action === 'opened') return;
+  if (s.get('SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL', s.ws, role)) return;
+  const detail = JSON.parse(waiter.detail ?? '{}');
+  if (waiter.action === 'ended' && detail.reason === 'stop') return;
+  const armed = waiter.action === 'armed' ? waiter : own("entity='waiter' AND action='armed'");
+  if (!armed || now - Date.parse(armed.created_at) > RETIRED_DAYS * DAY) return;
+  const gone = waiter.action === 'ended' ? Date.parse(waiter.created_at)
+    : Number(detail.idle_minutes) > 0 ? Date.parse(waiter.created_at) + Number(detail.idle_minutes) * MINUTE + WAITER_SLACK : Infinity;
+  if (gone > now) return;
+  const write = s.get(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`, s.ws, role);
+  const since = Math.max(gone, write ? Date.parse(write.created_at) : 0);
+  const need = (nudgePace(settings).nudges + 1) * settings.nudge_minutes * MINUTE;
+  return lasted(since, now, need, quiet) ? { since, lastWrite: write?.created_at ?? "never" } : undefined;
+}
 
 export function quietAt(quiet: QuietHours | null): (at: number) => boolean {
   if (!quiet) return () => false;
@@ -88,6 +116,9 @@ export function findStalls(s: Store, now: number, settings: WorkspaceSettings = 
           found.push({ key: `idle:${role}`, text: `${role}: idle for ${IDLE_HOURS} h with ready work (${ready.join(', ')})` });
       }
     }
+    // (e) Silent with no waiter: the nudge cannot reach it, so the escalation role is told here.
+    const silent = silentSince(s, role, settings, now, quiet);
+    if (silent) found.push({ key: `silent:${role}`, text: `${role}: silent for ${Math.floor((now - silent.since) / HOUR)} h with no waiter running (last write ${silent.lastWrite}), so no nudge reaches it` });
     // (c) The same idle reason, in answer to nudge after nudge.
     const events = s.all(`SELECT entity,detail,created_at FROM events WHERE workspace_id=? AND entity IN ('idle','nudge') AND entity_id=? AND action IN ('reason','sent')
       ORDER BY +id DESC LIMIT 50`, s.ws, role);

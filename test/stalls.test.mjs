@@ -272,3 +272,51 @@ test('a waiter whose stalls another told meanwhile leaves without looking again 
   assert.equal(f.mail().length, 1);
   assert.equal(looks, 0);
 });
+
+// T2225: a role with no waiter is never nudged, so another role's look reports it once the nudges' time has passed.
+test('a silent role with no waiter is found after its nudges would have run out, and a write or a waiter ends it (T2225)', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_escalate: 'lead' });
+  const ended = (reason = 'timeout') => f.as('b', () => f.s.tx(() => f.s.event('waiter', 'b', 'ended', { reason })));
+  const armed = (idle = 50) => f.as('b', () => f.s.tx(() => f.s.event('waiter', 'b', 'armed', { idle_minutes: idle })));
+  const silent = () => f.keys().includes('silent:b');
+  armed(); ended();
+  f.later(0.5);
+  assert.equal(silent(), false, 'the nudges have not run out');
+  f.later(0.5);
+  assert.equal(silent(), true, 'an hour after its waiter ended, with no write');
+  f.as('b', () => noteTask(f.s, addTask(f.s, { title: 'Own work' }).id, 'a write'));
+  assert.equal(silent(), false, 'a write ends it');
+  f.later(2);
+  assert.equal(silent(), true);
+  f.later(0);
+  armed();
+  assert.equal(silent(), false, 'a waiter running again ends it');
+  f.later(1);
+  assert.equal(silent(), false, 'a live waiter is nudged by itself');
+  f.later(2);
+  assert.equal(silent(), true, 'a waiter armed long ago with no end is gone (a reboot)');
+});
+
+test('a silent role is mailed once in 24 hours, and not when stopped, retired, nudge-off or watched (T2225)', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_escalate: 'lead' });
+  const waiter = (role, action, detail) => f.as(role, () => f.s.tx(() => f.s.event('waiter', role, action, detail)));
+  for (const role of ['a', 'b']) { waiter(role, 'armed', { idle_minutes: 50 }); waiter(role, 'ended', { reason: 'timeout' }); }
+  f.later(1.5);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  const first = f.mail().filter((m) => m.body.includes('silent:') || m.body.includes('silent for'));
+  assert.equal(first.length, 1);
+  assert.match(first[0].body, /a: silent for/);
+  assert.match(first[0].body, /b: silent for/);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail().length, 1, 'once in 24 hours');
+  f.later(25);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail().length, 2, 'and again the next day');
+  waiter('b', 'armed', { idle_minutes: 50 }); waiter('b', 'ended', { reason: 'stop' });
+  f.later(5);
+  assert.equal(f.keys().includes('silent:b'), false, 'a wake that ended on a stop');
+  f.later(24 * 8);
+  assert.equal(f.keys().includes('silent:a'), false, 'no waiter for a week is retired');
+});

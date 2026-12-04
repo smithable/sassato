@@ -1149,7 +1149,12 @@ minutes for work that stands still, and mails that role one ordinary mail naming
 - a doing task with no write on it by its owner for the stall time, with no block or question open;
 - a role idle with ready work for 2 h;
 - the same idle reason in answer to three nudges running (the last within 24 h);
-- a task in review for 24 h.
+- a task in review for 24 h;
+- a role silent with no waiter or launcher watch (T2225): its nudges ride its own wake, so with none running they
+  never come. Silent means no write of its own, and its last wake ended (or was armed longer ago than its
+  `--idle-minutes` and 15 minutes, as after a reboot), for as long as its nudges and the wait after them take (45 min
+  by default), quiet hours left out. Not reported: a role that is stopped, nudge-off, watched by a launcher, whose last
+  wake ended on a STOP, or with no waiter armed for a week. A waiter armed with no `--idle-minutes` counts as running.
 
 Each is named at most once in 24 hours. The first two count only the time the role waited or watched, so a
 role that is not running stands still for nobody; no count includes the quiet hours, and nothing is mailed
