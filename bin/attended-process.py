@@ -109,6 +109,12 @@ def observe(pid, identity):
                 break
             at = everyone.get(at["parent"])
     outside.sort(key=lambda row: row["pid"])
+    # The leader is read again after the scan: if it exited or changed meanwhile, a survivor may have been
+    # reparented before its row was read, so the parent-derived list cannot be trusted (None = unknown).
+    if leader and leader["state"] not in ("Z", "X"):
+        after = record(pid)
+        if not after or after["start"] != leader["start"] or after["state"] in ("Z", "X"):
+            leader, outside = after, None
     return {"leader": leader, "live_members": members, "helpers": helpers, "outside_group": outside,
             "exited": not members and not helpers and (leader is None or leader["state"] in ("Z", "X"))}
 

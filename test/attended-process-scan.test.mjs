@@ -199,3 +199,31 @@ print(json.dumps({"members": [r["pid"] for r in seen["live_members"]], "outside"
   assert.deepEqual(seen.outside, [seen.outsidePid]);
   assert.ok(seen.members.includes(seen.inside) && !seen.members.includes(seen.outsidePid));
 });
+
+// T2228 2b-i review: a leader that exits while /proc is scanned leaves its descendants unknown, never an empty list.
+test('observe gives no descendants by parent when the leader changed during the scan', () => {
+  const result = spawnSync('python3', ['-c', `
+import importlib.util, os, pathlib, json
+spec = importlib.util.spec_from_file_location("ap", ${JSON.stringify(helper)})
+ap = importlib.util.module_from_spec(spec); spec.loader.exec_module(ap)
+os.setsid()
+me = os.getpid()
+boot = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+start = pathlib.Path(f"/proc/{me}/stat").read_text().rsplit(") ", 1)[1].split()[19]
+real = ap.record
+def gone_after_scan(pid, scanning=False):
+    if pid == me and not scanning and gone_after_scan.seen:
+        return None
+    if pid == me and not scanning:
+        gone_after_scan.seen = True
+    return real(pid, scanning=scanning)
+gone_after_scan.seen = False
+ap.record = gone_after_scan
+seen = ap.observe(me, f"{boot}:{start}")
+print(json.dumps({"leader": seen["leader"], "outside": seen["outside_group"]}))
+`], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const seen = JSON.parse(result.stdout);
+  assert.equal(seen.leader, null);
+  assert.equal(seen.outside, null);
+});
