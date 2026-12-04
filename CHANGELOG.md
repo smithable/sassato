@@ -2,6 +2,9 @@
 
 ## 0.1.3 — unreleased
 
+- **Added:** the stall look reports an agent role that has written nothing for its nudges' time and has no waiter or
+  launcher watch running, to the nudge's escalation role (T2225). Nudges ride the role's own wake, so such a role was
+  never nudged or escalated.
 - **Added:** `said` keeps what a human wrote in a recorded role's chat, word for word and append-only, for a
   harness hook to call (`--from-hook`); `said list` reads it, and `workspace set --said-relays` names the
   roles besides those of `--guard-relays`. `said remove N` lets a human, and no agent session, replace an

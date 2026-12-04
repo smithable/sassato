@@ -51,7 +51,8 @@ is missed. The other stall lines stay as they are.
 
 A session's chat, files and pull requests: only what was written to sassato, and of its shell the steps a
 hook reports. It cannot
-tell whether a note or an answer is true. A role with no waiter or watch running is not asked.
+tell whether a note or an answer is true. A role with no waiter or watch running is not asked, but it is reported to the escalation role as silent (see
+[Work that stands still](commands.md#work-that-stands-still-and-the-pace)).
 
 ## Token cost
 
