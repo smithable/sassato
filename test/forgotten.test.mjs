@@ -28,9 +28,9 @@ test('forgotten lists each section\'s case, leaves the near miss out, and writes
   const held = tasks.addTask(s, { title: 'Held work' }); tasks.takeTask(s, held.id);
   const cites = tasks.addTask(s, { title: 'Parked with a decision', body: 'See decisions.hero.' });
   const names = tasks.addTask(s, { title: 'Parked, only names a person', body: 'alice, decisions.unknown' });
-  const urgent = send(s, ['reviewer', 'alice'], 'look at this', { urgent: true });
   const plain = send(s, ['reviewer'], 'for later');
   const read = send(s, ['alice'], 'read in time', { urgent: true }); as('alice', () => inbox(s));
+  const urgent = send(s, ['reviewer', 'alice'], 'look at this', { urgent: true });
   const topic = addTopic(s, { title: 'Pictures' }), moving = addTopic(s, { title: 'Media' }), empty = addTopic(s, { title: 'No work yet' });
   const inTopic = tasks.addTask(s, { title: 'Cut-outs' }), busy = tasks.addTask(s, { title: 'Uploads' });
   linkTopic(s, topic.id, inTopic.id); linkTopic(s, moving.id, busy.id);
@@ -57,7 +57,7 @@ test('forgotten lists each section\'s case, leaves the near miss out, and writes
   assert.match(data.sections['parked-words'][0].rule, /decisions\.hero/);
   const mail = data.sections.unread;
   assert.deepEqual(ids(mail).filter((x) => /^M/.test(x)), [urgent.id]);
-  assert.equal(mail.find((r) => r.id === 'reviewer').text, `2 unread, oldest ${urgent.id}`);
+  assert.equal(mail.find((r) => r.id === 'reviewer').text, `2 unread, oldest ${plain.id}`);
   assert.ok(![plain.id, read.id, late.id].some((x) => ids(mail).includes(x)));
   assert.equal(mail.find((r) => r.id === urgent.id).holder.split(', ').sort().join(), 'alice,reviewer', 'one row per message');
   assert.ok(!JSON.stringify(mail).includes('look at this'), 'no mail text');
