@@ -488,6 +488,9 @@ test('what said list showed shows the line; a rule answer is replaced too; one r
     ['$.decision', "entity='rule-proposal' AND action='proposed'"],
     ['$.key', "entity='rule-proposal' AND action='rejected'"],
   ]) assert.throws(() => direct.exec(`UPDATE events SET detail=json_replace(detail,'${path}','${removed.text}') WHERE ${where}`), /append-only/, path);
+  // A decision of the same proposal that is not the removed answer stays.
+  direct.exec("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) SELECT workspace_id,entity,entity_id,actor,action,json_set(detail,'$.decision','another decision'),created_at FROM events WHERE entity='rule-proposal' AND action='rejected'");
+  assert.throws(() => direct.exec(`UPDATE events SET detail=json_replace(detail,'$.decision','${removed.text}') WHERE json_extract(detail,'$.decision')='another decision'`), /append-only/);
 });
 
 test('only a removal opens the history, and only for the removed text', (t) => {

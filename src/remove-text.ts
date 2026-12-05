@@ -41,6 +41,12 @@ export function removeText(s: Store, ref: string): Row {
     };
     if (!question) rewrite('id=?', '$.note', line, number);
     else {
+      // First, while the question still holds the answer: the history lets only a decision equal to it change.
+      // A refused proposal's decision says why, in sassato's words: only one that holds the answer is replaced.
+      if (rule && rule.decision === old) {
+        s.run('UPDATE rule_proposals SET decision=? WHERE id=?', line, rule.id);
+        rewrite("entity='rule-proposal' AND action IN ('approved','rejected') AND entity_id=? AND json_extract(detail,'$.decision')=?", '$.decision', line, `P${rule.id}`, old);
+      }
       s.run('UPDATE questions SET answer=? WHERE workspace_id=? AND id=?', line, s.ws, number);
       const doc = s.get("SELECT id,body FROM documents WHERE workspace_id=? AND type='question' AND entity_id=?", s.ws, ref);
       if (doc) s.run('UPDATE documents SET body=? WHERE id=?', withoutAnswer(String(doc.body), old, line), doc.id);
@@ -50,11 +56,6 @@ export function removeText(s: Store, ref: string): Row {
       for (const sent of rewrite("entity='message' AND action='sent' AND json_extract(detail,'$.answer')=?", '$.body', line, ref)) {
         s.run('UPDATE messages SET body=? WHERE workspace_id=? AND id=?', line, s.ws, id(String(sent.entity_id), 'M'));
         s.run("UPDATE documents SET body=? WHERE workspace_id=? AND type='message' AND entity_id=?", line, s.ws, sent.entity_id);
-      }
-      // A refused proposal's decision says why, in sassato's words: only one that holds the answer is replaced.
-      if (rule && rule.decision === old) {
-        s.run('UPDATE rule_proposals SET decision=? WHERE id=?', line, rule.id);
-        rewrite("entity='rule-proposal' AND action IN ('approved','rejected') AND entity_id=? AND json_extract(detail,'$.decision')=?", '$.decision', line, `P${rule.id}`, old);
       }
     }
     // The search index keeps the old words in its segments until it is written anew.
