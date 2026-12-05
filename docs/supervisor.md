@@ -298,7 +298,8 @@ nowhere. A worker's three newest runtime directories are kept; older ones are re
 owns the task (doing or in review), has no managed record and no live or unknown session, and the checkout is registered.
 The request and its outcome are events. The service acts on it at its next round, under both locks, after reading STOP,
 the protected locks, the role's jobs, the switches and the busy checks, again before the release; a request older than
-15 minutes is refused. It is tried once. A refusal before the launch intent changes nothing and may be asked again; a
+15 minutes is refused. It is tried once. A refusal before the launch intent changes nothing and may be asked again (a user
+manager or control group that cannot be read is one); a
 failure after it blocks the role and tells the chain.
 
 **A supervised worker's own steps.** The generation's first words tell it to read `supervise assignment` and its saved
@@ -315,7 +316,7 @@ with its reason.
 **What the human runs.** Once, as a human, naming the workspace, with the supervisor service already running with its
 protected locks, and a stop file and busy checks configured:
 
-    sassato workspace set --supervised-roles ROLE --replace-roles ROLE --actuate-roles ROLE --as HUMAN --workspace NAME
+    sassato workspace set --supervised ROLE --replace-roles ROLE --actuate-roles ROLE --as HUMAN --workspace NAME
     sassato workspace set --real-roles ROLE --as HUMAN --workspace NAME
     sassato supervise start ROLE --task T1 --checkout CHECKOUT_ID --as HUMAN --workspace NAME
 

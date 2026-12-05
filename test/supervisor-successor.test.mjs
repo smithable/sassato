@@ -548,6 +548,7 @@ for(const [label,arrange,later,reason] of [
   ['a protected lock is held',async(t,f,io)=>{const holder=spawn('flock',['--exclusive',io.locks[0],process.execPath,'-e','process.stdout.write("held");setInterval(()=>{},1000)'],{stdio:['ignore','pipe','ignore'],detached:true});t.after(()=>{try{process.kill(-holder.pid,'SIGKILL');}catch{/* gone */}});await once(holder.stdout,'data');},0,/Protected lock\(s\) held/],
   ['the role was taken out of the switch',(t,f)=>asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:[]})),0,/--real-roles/],
   ['a protected job is running',check('process.exit(0)'),0,/release busy/],
+  ['the user manager cannot be asked',(t,f,io)=>{io.units.cgroup=()=>{throw new Error('Failed to connect to bus');};},0,/Failed to connect to bus/],
 ])test(`a start is refused, once and with its reason, when ${label}`,async t=>{
   const {f,log,units,io,ask,outcome}=unstarted(t);json(ask());
   await arrange(t,f,io);

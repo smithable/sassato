@@ -351,6 +351,11 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     startable(s, role, asked.task, asked.checkout);
     supervisedRuntime(s.path, randomUUID(), 1);
     startClear(s, role, now, io);
+    // A failure after the intent blocks the role for good, so the commonest one is read first: a user manager that
+    // cannot be asked, or a control group that cannot be read.
+    const units = unitsOf(io), probe = unitName(randomUUID(), 1);
+    check(!units.members(units.cgroup(probe)).length, `The successor's control group is not empty: ${probe}`, 4);
+    units.show(probe);
     const configuration = startConfiguration(s, role);
     secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: key }, maintenance, true);
     context = JSON.parse(s.get('SELECT context FROM managed_workers WHERE id=?', secret.worker_id)!.context as string);
