@@ -350,4 +350,9 @@ test('the browsing view walks, filters and opens, and prints nothing that moves 
   assert.deepEqual([view.filter, view.quit], ['', false]);
   assert.equal(key(view, 'escape').quit, true);
   assert.equal(press(view, '\u0003', { name: 'c', ctrl: true }, 2, 5).quit, true);
+  // One very long line wraps in time that grows with its length, not its square.
+  const long = { title: 'long', text: 'word '.repeat(200_000), pulls: [], led: () => [] };
+  const began = Date.now();
+  assert.equal(screen({ ...firstView(), open: true }, items, long, () => '', 60, 5).lines.length, 5);
+  assert.ok(Date.now() - began < 3000);
 });

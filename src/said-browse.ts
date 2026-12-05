@@ -68,13 +68,17 @@ function wrap(value: string, width: number, indent: string): string[] {
   const room = Math.max(8, width - indent.length);
   return value.split(/\r\n|\r|\n/).flatMap(raw => {
     const out: string[] = [];
-    let rest = [...clean(raw)];
-    while (rest.length > room) {
-      const space = rest.lastIndexOf(' ', room), at = space > room / 2 ? space : room;
-      out.push(rest.slice(0, at).join(''));
-      rest = rest.slice(rest[at] === ' ' ? at + 1 : at);
+    const chars = [...clean(raw)];
+    // An index, not a shortened copy: one long line must not take time that grows with its square.
+    let from = 0;
+    while (chars.length - from > room) {
+      let at = from + room;
+      while (at > from + room / 2 && chars[at] !== ' ') at--;
+      if (chars[at] !== ' ' || at <= from + room / 2) at = from + room;
+      out.push(chars.slice(from, at).join(''));
+      from = chars[at] === ' ' ? at + 1 : at;
     }
-    out.push(rest.join(''));
+    out.push(chars.slice(from).join(''));
     return out.map(part => `${indent}${part}`);
   });
 }
@@ -112,21 +116,21 @@ export function screen(view: View, items: Item[], detail: Detail | undefined, st
 }
 
 export async function browseSaid(s: Store): Promise<void> {
-  const items = browseItems(s);
   const input = process.stdin, output = process.stdout;
   check(input.isTTY && output.isTTY, "'said browse' needs a terminal; here use 'sassato said list', or 'sassato said show N' for one entry");
+  const items = browseItems(s), wasRaw = input.isRaw;
   const states = new Map<string, string>();
   let view = firstView(), shown = matching(items, ''), current: { item: Item; detail: Detail } | undefined;
   let rest: NodeJS.Timeout | undefined, asking: (() => void) | undefined, over = false;
   const state = (name: string) => states.get(name) ?? '…';
-  const restore = () => { input.setRawMode(false); output.write('\x1b[?7h\x1b[?25h\x1b[?1049l'); };
+  const restore = () => { input.setRawMode(wasRaw); output.write('\x1b[?7h\x1b[?25h\x1b[?1049l'); };
   await new Promise<void>((resolve, reject) => {
     const end = (error?: unknown) => {
       if (over) return;
       over = true;
       clearTimeout(rest); asking?.();
       input.off('keypress', onKey).off('end', onEnd); output.off('resize', draw);
-      process.off('SIGTERM', onEnd).off('SIGHUP', onEnd);
+      process.off('SIGINT', onEnd).off('SIGTERM', onEnd).off('SIGHUP', onEnd);
       restore(); input.pause();
       if (error) reject(error); else resolve();
     };
@@ -165,7 +169,7 @@ export async function browseSaid(s: Store): Promise<void> {
       input.setRawMode(true);
       output.write('\x1b[?1049h\x1b[?25l\x1b[?7l');
       input.on('keypress', onKey).on('end', onEnd); output.on('resize', draw);
-      process.on('SIGTERM', onEnd).on('SIGHUP', onEnd);
+      process.on('SIGINT', onEnd).on('SIGTERM', onEnd).on('SIGHUP', onEnd);
       input.resume();
       draw();
     });
