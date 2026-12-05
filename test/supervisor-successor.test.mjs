@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import { workerEnvironment } from '../dist/supervisor-successor.js';
 import { cgroupMembers,handOver,unitArguments,unitName } from '../dist/supervisor-unit.js';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join,dirname } from 'node:path';
 import { fixture,until } from './fixtures/controller.mjs';
 import { setWorkspaceSettings,workspaceSettings } from '../dist/workspace-settings.js';
 import { runRound } from '../dist/supervisor-service.js';
@@ -408,4 +408,20 @@ test('a release is refused when the recorded holder is no longer the one at the 
   await successorRound(f.s,Date.now(),io);
   assert.match(JSON.stringify(log),/terminal holder is gone or is not the parent/,JSON.stringify(log));
   assert.equal(log.some(e=>e.step==='released'),false);assert.equal(existsSync(fake.seen),false);
+});
+
+test('a runtime directory that is there already is refused before anything is signalled',async t=>{
+  const {f,secret,child}=await drained(t),fake=supervise(t,f),{log,io}=service(t,f);fake.real();
+  mkdirSync(join(dirname(f.s.path),`.sup-${secret.worker_id.slice(0,12)}-2`));
+  await successorRound(f.s,Date.now(),io);
+  assert.match(JSON.stringify(log),/runtime directory is there already/,JSON.stringify(log));
+  assert.equal(log.some(e=>e.step==='signal'),false);assert.equal(child.signalCode,null);
+});
+test('a bootstrap that finds its release old starts no provider',async t=>{
+  const {f,secret}=await drained(t),fake=supervise(t,f),{log,units,io}=service(t,f);fake.real();
+  f.s.run("CREATE TRIGGER old_release AFTER UPDATE OF bootstrap_released_at ON managed_transitions WHEN NEW.generation=2 AND NEW.bootstrap_released_at>'2001' BEGIN UPDATE managed_transitions SET bootstrap_released_at='2000-01-01T00:00:00.000Z' WHERE id=NEW.id; END");
+  await successorRound(f.s,Date.now(),io);
+  assert.ok(log.some(e=>e.step==='released'),JSON.stringify(log));
+  await until(()=>units.show(unitName(secret.worker_id,2)).active==='inactive','the stale bootstrap ends');
+  assert.equal(existsSync(fake.seen),false);
 });

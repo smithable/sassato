@@ -31,6 +31,11 @@ export class FixtureController {
   private existingIntent(transition:Row):FixtureLaunchSecret {
     return {worker_id:transition.worker_id,transition_id:transition.id,generation:transition.generation,new_intent:false};
   }
+  /** The worker's own record and the transition's must name one kind, and both be allowed. */
+  private allowedRecords(worker:Row,context:Row):boolean {
+    const own=JSON.parse(worker.context) as Row;
+    return allowedKind(this.s,worker.role,own) && allowedKind(this.s,worker.role,context) && own.evidence_kind===context.evidence_kind;
+  }
   private refreshActiveContext(worker:Row,context:Row):Row {
     const task=this.s.task(context.task_id);
     check(task.owner===worker.role && ['doing','review'].includes(task.status) && !task.human_only,'Active assignment changed; human reconciliation is required',4);
@@ -70,7 +75,7 @@ export class FixtureController {
       const payload=JSON.parse(transition.payload),effectiveState=payload.suspended_from??worker.state;
       const prior=payload.ready_context??JSON.parse(worker.context);
       // Before the refresh, which asks a supervised record's provider for its version.
-      check(allowedKind(this.s,worker.role,prior),'Real provider reattachment is disabled',4);
+      check(this.allowedRecords(worker,prior),'Real provider reattachment is disabled',4);
       const context=['running','draining'].includes(effectiveState)?this.refreshActiveContext(worker,prior):prior;
       check(allowedKind(this.s,worker.role,context),'Real provider reattachment is disabled',4);
       this.permitted(worker.role,context.checkout_id);assertSupervisorSnapshot(this.s,worker.role,context);
@@ -250,7 +255,7 @@ export class FixtureController {
   }
   async resumeFixtureTransition(id:string,maintenance:SupervisorLease):Promise<Row> {
     this.authorize(maintenance);const transition=this.transition(id),worker=this.worker(transition.worker_id),payload=JSON.parse(transition.payload),prior=payload.ready_context??payload.context;
-    check(allowedKind(this.s,worker.role,prior),'Real provider management is disabled',4);
+    check(this.allowedRecords(worker,prior),'Real provider management is disabled',4);
     const context=payload.suspended_from==='draining'?this.refreshActiveContext(worker,prior):prior;
     check(['blocked','stopped'].includes(transition.state) && worker.state===transition.state && ['starting','reconciling','draining','ready','retiring'].includes(payload.suspended_from),'No suspended fixture transition can resume',4);
     check(!payload.cancelled,'Cancelled uncertain intent remains blocked for human scope reconciliation; never respawn it automatically',4);

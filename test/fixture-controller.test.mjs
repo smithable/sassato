@@ -280,6 +280,11 @@ test('with real_roles empty a supervised record is neither reattached nor resume
   f.controller.blockTransition(secret.transition_id,'Looked at',f.maintenance);
   const fresh=acquireSupervisorLock(f.maintenancePath,'exclusive');t.after(()=>fresh.close());
   await refuses(f,'resume',()=>f.controller.resumeFixtureTransition(secret.transition_id,fresh),/Real provider management is disabled/);
+  // The worker's own record naming another kind than the transition's is refused too.
+  const own=f.s.get('SELECT context FROM managed_workers WHERE id=?',secret.worker_id).context;
+  f.s.run("UPDATE managed_workers SET context=json_set(context,'$.evidence_kind','supervised','$.configuration.evidence_kind','supervised') WHERE id=?",secret.worker_id);
+  await assert.rejects(f.controller.resumeFixtureTransition(secret.transition_id,fresh),/Real provider management is disabled/);
+  f.s.run('UPDATE managed_workers SET context=? WHERE id=?',own,secret.worker_id);
   assert.equal((await f.controller.resumeFixtureTransition(secret.transition_id,fresh)).state,'starting');
 });
 test('a supervised snapshot asks the provider for its version only for a role in real_roles, and sees a change',t=>{

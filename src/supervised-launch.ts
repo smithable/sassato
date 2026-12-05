@@ -1,5 +1,5 @@
 // What a supervised generation's unit runs: the terminal holder, which starts the bootstrap on a terminal of its own.
-import { mkdirSync, realpathSync, symlinkSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Store } from './storage.js';
@@ -14,6 +14,7 @@ const bootstrap = fileURLToPath(new URL('./supervised-bootstrap.js', import.meta
 export function supervisedRuntime(db: string, workerId: string, generation: number): { directory: string; python: string } {
   const directory = join(dirname(db), `.sup-${workerId.slice(0, 12)}-${generation}`);
   check(Buffer.byteLength(join(directory, 'terminal.sock')) < 104, 'The database path is too long for a Unix terminal socket beside it', 4);
+  check(!existsSync(directory), `The generation's runtime directory is there already: ${directory}`, 4);
   return { directory, python: realpathSync(resolveExecutable('python3', true)) };
 }
 

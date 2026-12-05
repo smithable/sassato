@@ -46,10 +46,11 @@ async function main(): Promise<void> {
       const { configuration } = JSON.parse(t.payload).context as Row, prompt = bootstrapPrompt(s, role, s.role(role).provider as 'claude' | 'codex');
       const environment = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined && !OWN.includes(entry[0])));
       check(process.execve, 'Provider exec requires Node execve on Linux', 4);
-      // Read again at the last moment: the switch, STOP and the record, and how old the release is.
-      check(own().state === 'reconciling' && Date.now() - Date.parse(t.bootstrap_released_at) < STALE_MS, 'The release is stale or was withdrawn; no provider launched', 4);
-      s.close();
       process.chdir(configuration.cwd);
+      // Read again at the last moment: the switch, STOP and the record, and how old the release is.
+      const last = own();
+      check(last.state === 'reconciling' && Date.now() - Date.parse(last.bootstrap_released_at) < STALE_MS, 'The release is stale or was withdrawn; no provider launched', 4);
+      s.close();
       process.execve(configuration.executable, [configuration.executable, ...configuration.argv_template, prompt], environment);
     }
     check(Date.now() < deadline, 'Bootstrap release deadline elapsed; no provider launched', 4);
