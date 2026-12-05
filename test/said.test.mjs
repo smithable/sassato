@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { PassThrough } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const bin = resolve('bin/sassato.js');
 function fixture(t, { relays = true } = {}) {
@@ -355,4 +357,58 @@ test('the browsing view walks, filters and opens, and prints nothing that moves 
   const began = Date.now();
   assert.equal(screen({ ...firstView(), open: true }, items, long, () => '', 60, 5).lines.length, 5);
   assert.ok(Date.now() - began < 3000);
+});
+
+test('inputs of one time are cut by the limit in the order their events were written', (t) => {
+  const { run, list, db } = fixture(t);
+  const task = run(['add', 'Pick a colour', '--as', 'a']);
+  for (const text of ['written first', 'written second', 'written third']) run(['note', task.id, text, '--words', '--as', 'a']);
+  const store = new DatabaseSync(db);
+  // Events are append-only; this scratch database lifts that to set the times.
+  store.exec('DROP TRIGGER immutable_events_update');
+  store.exec("UPDATE events SET created_at='2026-01-01T00:00:00.000Z' WHERE entity='task' AND action='note'");
+  store.close();
+  assert.deepEqual(list(['--limit', '2']).items.map((row) => row.text), ['written second', 'written third']);
+});
+
+test("'said browse' lets an entry rest before asking about it, also after a lookup for another one", { timeout: 60_000 }, async (t) => {
+  const { dir, db, run, say } = fixture(t);
+  for (const n of [11, 12]) say(`words about smithable/example#${n}`, 'b', ['--re', run(['add', `Look at smithable/example#${n}`, '--as', 'a']).id]);
+  // A gh that records each question and answers when the test lets it.
+  const asked = join(dir, 'asked'), answer = join(dir, 'answer');
+  writeFileSync(join(dir, 'gh'), `#!/bin/sh\necho "$(date +%s%3N) $*" >> '${asked}'\nwhile [ ! -e '${answer}' ]; do sleep 0.02; done\necho '{"state":"OPEN"}'\n`, { mode: 0o755 });
+  const input = new PassThrough(), output = new PassThrough();
+  Object.assign(input, { isTTY: true, isRaw: false, setRawMode() {} });
+  Object.assign(output, { isTTY: true, columns: 100, rows: 30 });
+  output.resume();
+  const before = { PATH: process.env.PATH, stdin: Object.getOwnPropertyDescriptor(process, 'stdin'), stdout: Object.getOwnPropertyDescriptor(process, 'stdout') };
+  const { Store } = await import('../dist/storage.js');
+  const { browseSaid } = await import('../dist/said-browse.js');
+  const store = new Store(db, 'human', { readonly: true });
+  t.after(() => store.close());
+  store.use('team');
+  const questions = () => existsSync(asked) ? readFileSync(asked, 'utf8').trim().split('\n') : [];
+  const until = async (done) => { for (let i = 0; i < 1000 && !done(); i++) await delay(10); assert.ok(done(), questions().join(' | ')); };
+  let browsing;
+  try {
+    process.env.PATH = `${dir}:${before.PATH}`;
+    Object.defineProperty(process, 'stdin', { value: input, configurable: true });
+    Object.defineProperty(process, 'stdout', { value: output, configurable: true });
+    browsing = browseSaid(store);
+    await until(() => questions().length === 1);
+    const moved = Date.now();
+    input.write('\u001b[B');
+    await delay(20);
+    writeFileSync(answer, '');
+    await until(() => questions().length === 2);
+    const waited = Number(questions()[1].split(' ')[0]) - moved;
+    assert.ok(waited >= 240, `asked ${waited} ms after the cursor moved`);
+    assert.match(questions()[1], /\b11\b/);
+  } finally {
+    input.end();
+    await browsing;
+    process.env.PATH = before.PATH;
+    Object.defineProperty(process, 'stdin', before.stdin);
+    Object.defineProperty(process, 'stdout', before.stdout);
+  }
 });

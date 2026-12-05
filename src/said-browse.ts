@@ -144,12 +144,14 @@ export async function browseSaid(s: Store): Promise<void> {
     };
     // One lookup at a time, and only for an entry the cursor has rested on.
     const ask = () => {
-      const pull = !over && !asking && current?.detail.pulls.find(ref => !states.has(pullName(ref)));
+      const item = current?.item, pull = !over && !asking && current?.detail.pulls.find(ref => !states.has(pullName(ref)));
       if (!pull) return;
       asking = watchPull(pull, found => guard(() => {
         asking = undefined;
         if (over) return;
         states.set(pullName(pull), found ? pullText(found) : 'unknown');
+        // Another entry under the cursor by now waits out its own rest.
+        if (current?.item !== item) return draw();
         paint(); ask();
       }));
     };

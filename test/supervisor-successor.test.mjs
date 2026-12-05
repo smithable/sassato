@@ -20,6 +20,7 @@ import { getSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { heldLocks,lookAt } from '../dist/supervisor-service.js';
 import { supervisorDigest } from '../dist/supervisor-snapshot.js';
 import { providerConfigurationNow } from '../dist/provider-configuration.js';
+import { FixtureController } from '../dist/fixture-controller.js';
 
 // The hand-over goes to a runtime directory of the tests' own; no test asks the machine's systemd.
 const runtime=mkdtempSync(join(tmpdir(),'sassato-runtime-'));process.env.XDG_RUNTIME_DIR=runtime;
@@ -615,6 +616,37 @@ test('a first start cut off before its outcome was written is closed from what w
   assert.deepEqual(outcome().map(row=>row.action),['requested','started'],JSON.stringify(log));
   assert.equal(units.started.length,1);assert.equal(mailTo(f,'first').length,0);
 });
+
+test('a request is as old as the clock says, also where the round began long before',async t=>{
+  const {f,units,io,ask,outcome}=unstarted(t);json(ask());
+  f.s.run('DROP TRIGGER immutable_events_update');
+  f.s.run("UPDATE events SET created_at=? WHERE entity='supervisor-start'",new Date(Date.now()-20*60_000).toISOString());
+  await successorRound(f.s,Date.now()-19*60_000,io);
+  assert.deepEqual(outcome().map(row=>row.action),['requested','refused']);
+  assert.match(outcome()[1].reason,/older than 15 minutes/);assert.equal(units.started.length,0);
+});
+
+test('a first start cut off where the controller cannot be recovered ends once it is old, with the role blocked',async t=>{
+  const {f,log,units,io,ask,outcome}=unstarted(t);json(ask());
+  const event=f.s.event.bind(f.s);
+  // The service stops after the intent, before anything of the supervisor's own is recorded.
+  f.s.event=(entity,id,action,detail)=>{if(entity==='supervisor-replace'||action==='refused')throw new Error('stopped');return event(entity,id,action,detail);};
+  await successorRound(f.s,Date.now(),io);
+  f.s.event=event;
+  assert.deepEqual(outcome().map(row=>row.action),['requested'],JSON.stringify(log));
+  const reconcile=FixtureController.prototype.reconcileController;
+  t.after(()=>{FixtureController.prototype.reconcileController=reconcile;});
+  FixtureController.prototype.reconcileController=async()=>{throw new Error('uncertain');};
+  f.s.run('UPDATE managed_controllers SET pid=pid+1');
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(blocks(f),0,JSON.stringify(log));
+  await successorRound(f.s,Date.now()+20*60_000,io);
+  assert.equal(blocks(f),1,JSON.stringify(log));
+  assert.deepEqual(outcome().map(row=>row.action),['requested','refused'],JSON.stringify(log));
+  assert.equal(units.started.length,0);
+});
+
+const blocks=f=>f.s.all("SELECT 1 FROM events WHERE entity='supervisor-replace' AND action='blocked'").length;
 
 /** The host's own processes that this user cannot read are not the test's: a runner booted minutes ago has young ones. */
 const ownOnly=path=>{try{return readFileSync(path,'utf8');}catch(error){if(path.endsWith('/environ')&&['EACCES','EPERM'].includes(error.code))return '';throw error;}};
