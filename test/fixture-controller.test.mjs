@@ -1,6 +1,7 @@
+import { providerConfigurationNow } from '../dist/provider-configuration.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync,mkdirSync,rmSync,writeFileSync,readFileSync,copyFileSync } from 'node:fs';
+import { mkdtempSync,mkdirSync,rmSync,writeFileSync,readFileSync,copyFileSync,existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join,resolve } from 'node:path';
 import { execFileSync,spawn,spawnSync } from 'node:child_process';
@@ -13,7 +14,7 @@ import { registerCheckout,bindCheckout } from '../dist/checkouts.js';
 import { saveNotificationProgress,getNotificationProgress } from '../dist/notification-progress.js';
 import { setWorkspaceSettings,workspaceSettings } from '../dist/workspace-settings.js';
 import { setSupervisorPolicy } from '../dist/supervisor-policy.js';
-import { captureFixtureConfiguration,supervisorDigest } from '../dist/supervisor-snapshot.js';
+import { captureFixtureConfiguration,supervisorDigest,captureSupervisorSnapshot,assertSupervisorReservation } from '../dist/supervisor-snapshot.js';
 import { acquireSupervisorLock } from '../dist/supervisor-locks.js';
 import { FixtureController } from '../dist/fixture-controller.js';
 import { requestStop } from '../dist/control.js';
@@ -280,4 +281,17 @@ test('with real_roles empty a supervised record is neither reattached nor resume
   const fresh=acquireSupervisorLock(f.maintenancePath,'exclusive');t.after(()=>fresh.close());
   await refuses(f,'resume',()=>f.controller.resumeFixtureTransition(secret.transition_id,fresh),/Real provider management is disabled/);
   assert.equal((await f.controller.resumeFixtureTransition(secret.transition_id,fresh)).state,'starting');
+});
+test('a supervised snapshot asks the provider for its version only for a role in real_roles, and sees a change',t=>{
+  const f=fixture(t),bin=mkdtempSync(join(tmpdir(),'sassato-provider-')),asked=join(bin,'asked'),path=process.env.PATH;
+  const install=version=>writeFileSync(join(bin,'claude'),`#!/bin/sh\necho x >> '${asked}'\necho ${version}\n`,{mode:0o755});
+  process.env.PATH=`${bin}:${path}`;t.after(()=>{process.env.PATH=path;rmSync(bin,{recursive:true,force:true});});
+  install('1.0');f.s.actor='human';setRole(f.s,'builder',{kind:'agent',provider:'claude',working_dir:f.root});
+  const configuration={...providerConfigurationNow(f.s,'builder',{evidence_kind:'supervised',argv_template:[]}),role_settings:f.s.role('builder')};
+  assert.equal(configuration.version,'1.0');rmSync(asked);
+  const snapshot=()=>captureSupervisorSnapshot(f.s,'builder',f.checkout.checkout_id,f.root,configuration);
+  assert.throws(snapshot,/Real provider management is disabled/);assert.equal(existsSync(asked),false,'The provider was run for a role not switched on');
+  switchOn(f);
+  const taken=snapshot();assert.equal(taken.configuration.version,'1.0');assertSupervisorReservation(f.s,'builder',taken);
+  install('2.0');assert.throws(snapshot,/Effective configuration changed/);
 });
