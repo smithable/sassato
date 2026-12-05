@@ -44,6 +44,15 @@ test('a message is kept word for word, with its time, its chat and its task', (t
   assert.equal(statSync(`${db}-said.log`, { throwIfNoEntry: false }), undefined);
 });
 
+test('the start text of a recorded role names the record; another role\'s does not', (t) => {
+  const { run, dir } = fixture(t);
+  for (const role of ['a', 'b']) run(['role', 'set', role, '--dir', dir, '--as', 'human']);
+  const prompt = (role) => run(['launch', role, '--fresh', '--dry-run'])[0].args.join(' ');
+  assert.match(prompt('b'), /sassato said list --limit 5 --as b --workspace team \(a higher limit when their words are further back\) and name the entries: --said N/);
+  assert.match(prompt('b'), /sassato said link N --nothing REASON/);
+  assert.doesNotMatch(prompt('a'), /said list/);
+});
+
 test('only a recorded role records, for itself and for a human', (t) => {
   const { raw, say, texts, log, spooled } = fixture(t);
   say('from a role whose chat is not recorded', 'a');
@@ -411,13 +420,4 @@ test("'said browse' lets an entry rest before asking about it, also after a look
     Object.defineProperty(process, 'stdin', before.stdin);
     Object.defineProperty(process, 'stdout', before.stdout);
   }
-});
-
-test('the start text of a recorded role names the record; another role\'s does not', (t) => {
-  const { run, dir } = fixture(t);
-  for (const role of ['a', 'b']) run(['role', 'set', role, '--dir', dir, '--as', 'human']);
-  const prompt = (role) => run(['launch', role, '--fresh', '--dry-run'])[0].args.join(' ');
-  assert.match(prompt('b'), /sassato said list --limit 5 --as b --workspace team \(a higher limit when their words are further back\) and name the entries: --said N/);
-  assert.match(prompt('b'), /sassato said link N --nothing REASON/);
-  assert.doesNotMatch(prompt('a'), /said list/);
 });
