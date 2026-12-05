@@ -351,6 +351,18 @@ async function underLocks(s: Store, fn: (lock: SupervisorLease, maintenance: Sup
   } finally { lock.close(); }
 }
 
+/** The successor takes no lock of ours: whether it is still reconciling is read in the transaction that records the block. */
+function blockHung(s: Store, io: RoundIo, role: string, marker: string): void {
+  const phase = 'found hung', reason = 'the released successor has not finished reconciling in 10 minutes; it is not stopped';
+  const still = s.tx(() => {
+    const w = s.get('SELECT id,generation,state FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
+    if (w?.state !== 'reconciling' || scopeMarker(w.id as string, w.generation as number) !== marker) return false;
+    if (!blockedRole(s, role)) record(s, role, 'blocked', { phase, reason, hung: marker });
+    return true;
+  });
+  if (still) blockRole(s, io, role, phase, reason);
+}
+
 const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void> => underLocks(s, async (lock, maintenance, policy) => {
   const found = candidate(s, role, now, io);
   if (found?.kind === 'half way') {
@@ -358,7 +370,7 @@ const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void
     const begun = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='started' ORDER BY id DESC LIMIT 1", s.ws, role)!;
     blockRole(s, io, role, 'found half way', 'an earlier replacement did not finish', { transition: JSON.parse(begun.detail).transition }, { controller: () => new FixtureController(s, lock), maintenance });
   } else if (found?.kind === 'dead') blockRole(s, io, role, 'found dead', 'the recorded process is gone; only a planned replacement is automatic', { dead: found.marker });
-  else if (found?.kind === 'hung') blockRole(s, io, role, 'found hung', 'the released successor has not finished reconciling in 10 minutes; it is not stopped', { hung: found.marker });
+  else if (found?.kind === 'hung') blockHung(s, io, role, found.marker);
   else if (found) {
     const prior = s.get('SELECT pid,process_start FROM managed_controllers WHERE id=?', policy.controller_id);
     const controller = new FixtureController(s, lock);

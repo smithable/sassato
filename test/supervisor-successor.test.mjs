@@ -180,6 +180,13 @@ test('a control group is read with those below it; absent is empty, unreadable i
   chmodSync(join(root,'a','b','cgroup.procs'),0);assert.throws(()=>cgroupMembers('/a',root),/EACCES/);
 });
 
+test('what the unit\'s first process inherited, from the user manager say, does not reach the program',async()=>{
+  const out=join(mkdtempSync(join(tmpdir(),'sassato-env-')),'env.json');
+  const handed=handOver({executable:process.execPath,argv:['-e',`require('node:fs').writeFileSync(${JSON.stringify(out)},JSON.stringify(process.env))`],env:{KEPT:'yes'}});
+  const [code]=await once(spawn(handed.command[0],handed.command.slice(1),{env:{...process.env,PLANTED_IN_THE_MANAGER:'sentinel'},stdio:'ignore'}),'exit');
+  assert.equal(code,0);assert.deepEqual(JSON.parse(readFileSync(out,'utf8')),{KEPT:'yes'});
+});
+
 test('the environment is handed over in a private file, and nothing of it is set on the unit',()=>{
   const launch={executable:process.execPath,argv:['x'],env:{SASSATO_WORKER_TOKEN:'secret-value'}},handed=handOver(launch);
   const file=handed.command.at(-1);
