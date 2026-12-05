@@ -45,7 +45,9 @@ export function fixture(t,extraWorker=false){
   t.after(async()=>{
     // Successors the supervisor itself started are no children of the test: ask the records for them while they can be read.
     for(const row of s.all('SELECT pid FROM managed_workers UNION SELECT bootstrap_pid FROM managed_transitions'))if(row.pid&&row.pid!==process.pid&&!children.some(child=>child.pid===row.pid))try{if(readFileSync(`/proc/${row.pid}/cmdline`,'utf8').includes(program))process.kill(row.pid,'SIGKILL');}catch{/* gone */}
-    for(const child of children)if(child.exitCode===null&&child.signalCode===null){const exited=once(child,'exit');child.kill();await exited;}maintenance.close();lock.close();s.close();rmSync(dir,{recursive:true,force:true});});
+    for(const child of children)if(child.exitCode===null&&child.signalCode===null){const exited=once(child,'exit');child.kill();await exited;}maintenance.close();lock.close();s.close();
+    // A killed successor may still be on its way out and writing here.
+    rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
   const launch=()=>controller.beginLaunch({role:'builder',task:task.id,checkout:checkout.checkout_id,directory:root,configuration,idempotency_key:'initial'},maintenance);
   function start(secret,overrides={}){
     assert.equal(secret.new_intent,true,'Replayed intents never carry credentials or authorize another spawn');
