@@ -1,7 +1,8 @@
+import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync,spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync,existsSync,readFileSync,rmSync,statSync,writeFileSync,mkdirSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -147,6 +148,7 @@ os.write(1, b"final-words")
     assert.equal(result.reaped,true);
     assert.equal(result.wait_status,0);
     assert.equal(result.terminal_log_truncated,true);
+    assert.equal(result.terminal_log_failed,false);
     assert.ok(readFileSync(log).includes('after-slow-attachmentfinal-words'),'the newest output, said just before the exit, is in the log');
     assert.equal(statSync(log+'.1').size,logPart);
   }finally{
@@ -162,4 +164,19 @@ os.write(1, b"final-words")
     }
     rmSync(dir,{recursive:true,force:true});
   }
+});
+
+test('a terminal log that cannot be written stops without raising, so the holder keeps relaying',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'sassato-pty-log-'));
+  try{
+    // A directory where the older part would go makes the rotation fail.
+    mkdirSync(join(dir,'terminal.log.1'));
+    const script=`import importlib.util,sys
+spec=importlib.util.spec_from_file_location('holder',sys.argv[1]);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+log=m.TerminalLog(sys.argv[2]);log.write(b'x'*(m.TERMINAL_LOG_PART+1));log.write(b'more');log.close()
+again=m.TerminalLog(sys.argv[2]);again.write(b'y')
+print(log.failed,again.failed)`;
+    const out=execFileSync('python3',['-B','-c',script,fileURLToPath(new URL('../bin/attended-pty.py',import.meta.url)),dir],{encoding:'utf8',timeout:20000});
+    assert.equal(out.trim(),'True True');
+  }finally{rmSync(dir,{recursive:true,force:true});}
 });
