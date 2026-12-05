@@ -1,4 +1,5 @@
 import { fixtureConfig, stripRemovalsSql } from './fixtures/team.mjs';
+import { withoutAnswer } from '../dist/remove-text.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -484,6 +485,8 @@ test('what said list showed shows the line; a rule answer is replaced too; one r
   for (const [path, where] of [
     ['$.answer', `entity='question' AND action='answered' AND entity_id='${other}'`],
     ['$.body', `entity='message' AND json_extract(detail,'$.answer')='${other}'`],
+    ['$.decision', "entity='rule-proposal' AND action='proposed'"],
+    ['$.key', "entity='rule-proposal' AND action='rejected'"],
   ]) assert.throws(() => direct.exec(`UPDATE events SET detail=json_replace(detail,'${path}','${removed.text}') WHERE ${where}`), /append-only/, path);
 });
 
@@ -516,6 +519,9 @@ test('only a removal opens the history, and only for the removed text', (t) => {
   direct.exec(`INSERT INTO removals(workspace_id,ref,removed_by,removed_at) VALUES(1,'${asked}','human','now')`);
   assert.throws(() => direct.exec(replace('$.note', `id=${second}`)), /append-only/, 'a question opens no note');
   direct.exec(replace('$.note', `id=${first}`));
+  // A removal's row that something else wrote does not count as done while the text is there.
+  assert.equal(run(['said', 'remove', asked, '--as', 'human']).text, 'Removed by human at now');
+  assert.equal(direct.prepare('SELECT answer FROM questions').get().answer, 'Removed by human at now');
 });
 
 test('a backup made before removals restores, migrates, and its answer can then be removed', (t) => {
@@ -539,4 +545,11 @@ test('a backup made before removals restores, migrates, and its answer can then 
   assert.match(check.prepare('SELECT answer FROM questions').get().answer, /^Removed by human at /);
   assert.equal(check.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
   assert.equal(raw(['show', task]).stdout.includes('yellow submarine'), true);
+});
+
+test('a question document keeps its question when the answer goes, asked here or imported', () => {
+  assert.equal(withoutAnswer('{"options":[],"answer":"yes"}', 'yes', 'gone'), '{"options":[],"answer":"gone"}');
+  assert.equal(withoutAnswer('Say yes or no?\nyes', 'yes', 'gone'), 'Say yes or no?\ngone');
+  assert.equal(withoutAnswer('"yes"', '"yes"', 'gone'), 'gone');
+  assert.equal(withoutAnswer('yes, then more', 'yes', 'gone'), 'gone, then more');
 });

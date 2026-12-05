@@ -8,6 +8,12 @@ import { remover } from './said.js';
 /** Below this a search for copies would name half the database. */
 const SEARCHABLE = 12;
 
+/** A question's search document with the line for its answer: JSON as asked here, plain text ending in it as imported. */
+export function withoutAnswer(body: string, old: string, line: string): string {
+  try { const asked = JSON.parse(body) as unknown; if (asked && typeof asked === 'object' && 'answer' in asked) return JSON.stringify({ ...asked, answer: line }); } catch { /* plain text */ }
+  return body.endsWith(old) ? body.slice(0, body.length - old.length) + line : body.split(old).join(line);
+}
+
 export function removeText(s: Store, ref: string): Row {
   const human = remover(s), answer = ref.startsWith('H'), number = id(ref, answer ? 'H' : 'E');
   // Overwrites what an update frees, instead of leaving it in the file.
@@ -20,10 +26,11 @@ export function removeText(s: Store, ref: string): Row {
     const by = String(done?.removed_by ?? human), at = String(done?.removed_at ?? now()), line = `Removed by ${by} at ${at}`;
     const rule = question ? s.get('SELECT * FROM rule_proposals WHERE workspace_id=? AND question_id=?', s.ws, number) : undefined;
     const out: Row = { ref, text: line, ...(answer ? { answer: true } : {}), ...(rule ? { rule: `P${rule.id}` } : {}) };
-    // Removing again changes nothing, and tries once more to clear the file below.
-    if (done) return out;
     const old = String(question ? question.answer : JSON.parse(String(note!.detail)).note);
-    s.run('INSERT INTO removals(workspace_id,ref,removed_by,removed_at) VALUES(?,?,?,?)', s.ws, ref, by, at);
+    // Removing again changes nothing, and tries once more to clear the file below. A removal's row counts only
+    // with the text really gone.
+    if (done && old === line) return out;
+    if (!done) s.run('INSERT INTO removals(workspace_id,ref,removed_by,removed_at) VALUES(?,?,?,?)', s.ws, ref, by, at);
     const rewrite = (where: string, path: string, value: string, ...params: (string | number)[]): Row[] => {
       const events = s.all(`SELECT id,entity_id FROM events WHERE workspace_id=? AND ${where}`, s.ws, ...params);
       for (const e of events) {
@@ -35,8 +42,8 @@ export function removeText(s: Store, ref: string): Row {
     if (!question) rewrite('id=?', '$.note', line, number);
     else {
       s.run('UPDATE questions SET answer=? WHERE workspace_id=? AND id=?', line, s.ws, number);
-      // An imported question's document is plain text; one asked here is JSON.
-      s.run("UPDATE documents SET body=CASE WHEN json_valid(body) THEN json_replace(body,'$.answer',?) ELSE replace(body,?,?) END WHERE workspace_id=? AND type='question' AND entity_id=?", line, old, line, s.ws, ref);
+      const doc = s.get("SELECT id,body FROM documents WHERE workspace_id=? AND type='question' AND entity_id=?", s.ws, ref);
+      if (doc) s.run('UPDATE documents SET body=? WHERE id=?', withoutAnswer(String(doc.body), old, line), doc.id);
       rewrite("entity='question' AND action='answered' AND entity_id=?", '$.answer', line, ref);
       rewrite("entity='task' AND action='human-answered' AND json_extract(detail,'$.question')=?", '$.answer', line, ref);
       rewrite("entity='task' AND action='blocker-resolved' AND json_extract(detail,'$.blocker')=?", '$.note', `${ref}: ${line}`, `B${question.blocker_id}`);
@@ -84,7 +91,7 @@ export function renderTextRemoved(r: Row): string {
   const copies = r.copies as string[] | undefined;
   return [
     `${r.ref}: ${r.text}.`,
-    r.answer ? 'The decision itself is gone from the record: record it again, without the pasted text.' : '',
+    r.answer ? 'The decision itself is gone from the record: record it again, without the pasted text, as a fact or as a new question with its answer.' : '',
     r.rule ? `Exported rule text (${r.rule}) is not changed.` : '',
     copies?.length ? `The same text is also in ${copies.join(', ')}: nothing there is changed; a note among them is removed by its own run.` : '',
     r.unsearched ? 'The text is too short to search for copies.' : '',

@@ -510,7 +510,7 @@ CREATE TRIGGER immutable_events_update BEFORE UPDATE ON events WHEN NOT (
         AND NEW.detail IS json_replace(OLD.detail,'$.note',r.ref || ': Removed by ' || r.removed_by || ' at ' || r.removed_at))
       OR (OLD.entity='message' AND OLD.action='sent' AND json_extract(OLD.detail,'$.answer') IS r.ref
         AND NEW.detail IS json_replace(OLD.detail,'$.body','Removed by ' || r.removed_by || ' at ' || r.removed_at))
-      OR (OLD.entity='rule-proposal' AND OLD.entity_id IN (SELECT 'P' || p.id FROM rule_proposals p WHERE p.workspace_id=q.workspace_id AND p.question_id=q.id)
+      OR (OLD.entity='rule-proposal' AND OLD.action IN ('approved','rejected') AND OLD.entity_id IN (SELECT 'P' || p.id FROM rule_proposals p WHERE p.workspace_id=q.workspace_id AND p.question_id=q.id)
         AND NEW.detail IS json_replace(OLD.detail,'$.decision','Removed by ' || r.removed_by || ' at ' || r.removed_at))
     ))
   ))
