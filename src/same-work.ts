@@ -7,7 +7,7 @@ import { workspaceSettings } from './workspace-settings.js';
 
 const RUN = /(?:\/actions\/runs\/|\brun[ \t]+#?)(\d{9,14})(?!\w)/gi;
 // A file path with a directory and an extension; the lookbehind leaves out URLs, home and absolute paths.
-const PATH = /(?<![\w/.~-])(?:\.\/)?((?:[\w.-]+\/)+[\w.-]+\.(?:ts|tsx|mjs|js|sh|py|sql|md|yml|yaml|json|toml|tf|css|html))(?![\w/-])/g;
+const PATH = /(?<![\w/.~-])(?:\.\/)?((?:[\w.-]+\/)+[\w.-]+\.(?:ts|tsx|mjs|js|sh|py|sql|md|yml|yaml|json|toml|tf|css|html))(?![\w/-]|\.\w)/g;
 const SHOWN = 3;
 const pullKey = (pull: PullRef) => `${pull.repo.toLowerCase()}#${pull.number}`;
 
@@ -44,7 +44,7 @@ export function guardSameWork(s: Store, handOn: HandOn): void {
   const found: { task: Row; holder: string; plain: string[]; pulls: PullRef[]; note?: Row; text: string }[] = [];
   for (const task of s.all("SELECT * FROM tasks WHERE workspace_id=? AND status IN ('open','doing') AND kind!='topic' ORDER BY id", s.ws)) {
     const holder = (task.owner ?? task.for_role) as string | null;
-    if (!holder || holder === sender || task.id === handOn.task?.id || seen.has(Number(task.id)) || to.every(role => role === holder)) continue;
+    if (!holder || holder === sender || task.id === handOn.task?.id || seen.has(Number(task.id)) || handOn.recipients.includes(holder)) continue;
     const note = s.get("SELECT id,actor,created_at,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' AND json_extract(detail,'$.aside') IS NULL ORDER BY id DESC LIMIT 1", s.ws, `T${task.id}`);
     const text = note ? String(JSON.parse(note.detail).note ?? '') : '';
     const theirs = references([task.title, task.body ?? '', text].join('\n'), repositories);

@@ -68,6 +68,8 @@ test('not held: the sender or recipient holding it, a human or relay recipient, 
   tasks.addTask(f.s, { title: 'Change src/a.ts', owner: 'first' });
   tasks.addTask(f.s, { title: 'Change src/b.ts', owner: 'lead' });
   f.goes(['add', 'More of src/a.ts', '--for', 'first']);
+  f.goes(['add', 'Again src/a.ts', '--for', 'second', '--owner', 'first']);
+  f.goes(['add', 'Keep src/a.ts.bak', '--for', 'second']);
   f.goes(['add', 'More of src/b.ts', '--for', 'second']);
   f.goes(['add', 'Look at src/a.ts', '--for', 'alice']);
   f.goes(['add', 'Tell of src/a.ts', '--for', 'relay']);
