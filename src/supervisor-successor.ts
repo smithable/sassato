@@ -328,7 +328,11 @@ const intentOf = (s: Store, role: string, asked: Asked): Row | undefined =>
   s.get('SELECT t.id,t.worker_id,t.bootstrap_released_at FROM managed_transitions t JOIN managed_workers w ON w.id=t.worker_id WHERE w.workspace_id=? AND w.role=? AND t.idempotency_key=?', s.ws, role, `start-${asked.id}`);
 
 function startOutcome(s: Store, role: string, io: RoundIo, asked: Asked, action: 'started' | 'refused', detail: Record<string, unknown>): void {
-  s.tx(() => { s.event(START, role, action, { request: asked.id, ...detail }); });
+  s.tx(() => {
+    // Never after a newer open request: that one would no longer be read.
+    const open = openStart(s, role);
+    if (!open || open.id === asked.id) s.event(START, role, action, { request: asked.id, ...detail });
+  });
   io.log({ event: 'actuation', role, step: `start-${action}`, ...detail });
 }
 
