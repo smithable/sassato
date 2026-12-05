@@ -616,10 +616,12 @@ test('a first start cut off before its outcome was written is closed from what w
   assert.equal(units.started.length,1);assert.equal(mailTo(f,'first').length,0);
 });
 
+/** The host's own processes that this user cannot read are not the test's: a runner booted minutes ago has young ones. */
+const ownOnly=path=>{try{return readFileSync(path,'utf8');}catch(error){if(path.endsWith('/environ')&&['EACCES','EPERM'].includes(error.code))return '';throw error;}};
 /** The human retires builder's record, with the test's units. */
 function retire({f,units},extra={}){
   const lines=[],actor=f.s.actor;f.s.actor='human';
-  try{return {result:retireGeneration(f.s,'builder','looked: nothing is left',{log:line=>lines.push(line),units,...extra}),lines};}finally{f.s.actor=actor;}
+  try{return {result:retireGeneration(f.s,'builder','looked: nothing is left',{log:line=>lines.push(line),units,read:ownOnly,...extra}),lines};}finally{f.s.actor=actor;}
 }
 const retired=f=>f.s.all("SELECT detail FROM events WHERE entity='supervisor-replace' AND action='retired'");
 async function failedFirstStart(t){
@@ -649,7 +651,7 @@ test('retiring a record is refused while a process of the generation is live, an
   assert.throws(()=>retire(run),new RegExp(`still running: .*\\b${stray.pid}\\b`));
   assert.equal(worker(f).id,id);assert.equal(retired(f).length,0);
   // A young process whose environment cannot be read could be one of the generation's.
-  const hidden=path=>{if(path===`/proc/${stray.pid}/environ`)throw Object.assign(new Error('denied'),{code:'EACCES'});return readFileSync(path,'utf8');};
+  const hidden=path=>{if(path===`/proc/${stray.pid}/environ`)throw Object.assign(new Error('denied'),{code:'EACCES'});return ownOnly(path);};
   assert.throws(()=>retire(run,{read:hidden}),new RegExp(`cannot be read: .*\\b${stray.pid}\\b`));
   // Records that say all of it predates this boot do not hide a process that carries the marker.
   const kept=f.s.all('SELECT id,bootstrap_pid,bootstrap_start,created_at,updated_at FROM managed_transitions');
@@ -692,6 +694,21 @@ test('retiring a record is refused when anything about the generation cannot be 
   const held=acquireSupervisorLock(getSupervisorPolicy(f.s).controller_lock,'shared');
   try{assert.throws(()=>retire(run),/lock/i);}finally{held.close();}
   assert.equal(worker(f).state,'blocked');assert.equal(retired(f).length,0);
+});
+
+test('retiring a record never judges a generation by a later one\'s bootstrap',async t=>{
+  const run=await failedFirstStart(t),{f}=run;
+  // Older than what stands for the later generation's bootstrap: this test's own process.
+  const older=spawn(process.execPath,['-e','process.stdout.write("up");setInterval(()=>{},1000)'],{stdio:['ignore','pipe','ignore']});
+  t.after(()=>older.kill('SIGKILL'));await once(older.stdout,'data');
+  const younger=spawn(process.execPath,['-e','process.stdout.write("up");setInterval(()=>{},1000)'],{stdio:['ignore','pipe','ignore']});
+  await once(younger.stdout,'data');
+  const start=processIdentity(younger.pid),exited=once(younger,'exit');younger.kill('SIGKILL');await exited;
+  // As a retry leaves it: the only row is generation 2's, with generation 2's bootstrap.
+  f.s.run('UPDATE managed_workers SET generation=2');
+  f.s.run('UPDATE managed_transitions SET generation=2,bootstrap_pid=?,bootstrap_start=?',younger.pid,start);
+  const hidden=path=>{if(path===`/proc/${older.pid}/environ`)throw Object.assign(new Error('denied'),{code:'EACCES'});return ownOnly(path);};
+  assert.throws(()=>retire(run,{read:hidden}),new RegExp(`generation 1 .*cannot be read: .*\\b${older.pid}\\b`));
 });
 
 test('a failed first start is retired, its request closed and its block lifted, and the role can be started again',async t=>{

@@ -59,7 +59,10 @@ function proveGone(worker: Row, transitions: Row[], units: UnitHost, read?: (pat
     const unit = unitName(worker.id, generation), members = units.members(units.cgroup(unit)), { active } = units.show(unit);
     check(!members.length, `Processes are left in the unit of generation ${generation}: ${members.join(', ')}`, 4);
     check(['inactive', 'failed'].includes(active), `The unit of generation ${generation} is ${active || 'unknown'}`, 4);
-    const own = transitions.filter((t) => t.generation === generation), rows = own.length ? own : transitions, start = born(rows);
+    // A retry moves a launch's row on to the next generation. One whose own bootstrap is on no row is bounded by the
+    // record's first launch intent, never by another generation's bootstrap, which may be younger than its processes.
+    const own = transitions.filter((t) => t.generation === generation);
+    const rows = own.some((t) => t.bootstrap_start) ? own : transitions.map((t): Row => ({ ...t, bootstrap_start: null })), start = born(rows);
     const pid = rows.find((t) => t.bootstrap_start === start)?.bootstrap_pid ?? 0;
     const scope = scanScope(scopeMarker(worker.id, generation), { pid, process_start: start }, '/proc', read);
     const marked = [...(scope.leader ? [pid] : []), ...scope.others];
