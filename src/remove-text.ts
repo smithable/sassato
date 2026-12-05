@@ -10,6 +10,7 @@ const SEARCHABLE = 12;
 
 /** A question's search document with the line for its answer: JSON as asked here, plain text ending in it as imported. */
 export function withoutAnswer(body: string, old: string, line: string): string {
+  if (body === old) return line;
   try { const asked = JSON.parse(body) as unknown; if (asked && typeof asked === 'object' && 'answer' in asked) return JSON.stringify({ ...asked, answer: line }); } catch { /* plain text */ }
   return body.endsWith(old) ? body.slice(0, body.length - old.length) + line : body.split(old).join(line);
 }
@@ -27,9 +28,8 @@ export function removeText(s: Store, ref: string): Row {
     const rule = question ? s.get('SELECT * FROM rule_proposals WHERE workspace_id=? AND question_id=?', s.ws, number) : undefined;
     const out: Row = { ref, text: line, ...(answer ? { answer: true } : {}), ...(rule ? { rule: `P${rule.id}` } : {}) };
     const old = String(question ? question.answer : JSON.parse(String(note!.detail)).note);
-    // Removing again changes nothing, and tries once more to clear the file below. A removal's row counts only
-    // with the text really gone.
-    if (done && old === line) return out;
+    // Removing again writes every place anew, which changes nothing where the line already stands, and clears the
+    // file below once more: a removal's row alone is never taken as proof that the text is gone.
     if (!done) s.run('INSERT INTO removals(workspace_id,ref,removed_by,removed_at) VALUES(?,?,?,?)', s.ws, ref, by, at);
     const rewrite = (where: string, path: string, value: string, ...params: (string | number)[]): Row[] => {
       const events = s.all(`SELECT id,entity_id FROM events WHERE workspace_id=? AND ${where}`, s.ws, ...params);
@@ -54,13 +54,13 @@ export function removeText(s: Store, ref: string): Row {
       // A refused proposal's decision says why, in sassato's words: only one that holds the answer is replaced.
       if (rule && rule.decision === old) {
         s.run('UPDATE rule_proposals SET decision=? WHERE id=?', line, rule.id);
-        rewrite("entity='rule-proposal' AND entity_id=? AND json_extract(detail,'$.decision')=?", '$.decision', line, `P${rule.id}`, old);
+        rewrite("entity='rule-proposal' AND action IN ('approved','rejected') AND entity_id=? AND json_extract(detail,'$.decision')=?", '$.decision', line, `P${rule.id}`, old);
       }
     }
     // The search index keeps the old words in its segments until it is written anew.
     s.run("INSERT INTO search(search) VALUES('rebuild')");
     // Copies a session made by hand are named, never printed or changed.
-    if (old.trim().length >= SEARCHABLE) {
+    if (old === line) { /* nothing left to search for */ } else if (old.trim().length >= SEARCHABLE) {
       const quoted = JSON.stringify(old).slice(1, -1);
       // A copy in the history is named by what holds it: only a task note has an E number this command takes.
       const holder = (d: Row): string => {
@@ -76,7 +76,7 @@ export function removeText(s: Store, ref: string): Row {
         ...s.all('SELECT task_id FROM task_briefs WHERE workspace_id=? AND (instr(body,?) OR instr(body,?))', s.ws, old, quoted).map((r) => `a brief of T${r.task_id}`),
       ])];
     } else out.unsearched = true;
-    s.event(question ? 'question' : 'task', question ? ref : String(note!.entity_id), 'text-removed', { ref });
+    if (!done) s.event(question ? 'question' : 'task', question ? ref : String(note!.entity_id), 'text-removed', { ref });
     return out;
   });
   // Free pages written before may still hold the text (an index merge, a split page): the file is written anew,

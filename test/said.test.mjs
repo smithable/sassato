@@ -522,6 +522,9 @@ test('only a removal opens the history, and only for the removed text', (t) => {
   // A removal's row that something else wrote does not count as done while the text is there.
   assert.equal(run(['said', 'remove', asked, '--as', 'human']).text, 'Removed by human at now');
   assert.equal(direct.prepare('SELECT answer FROM questions').get().answer, 'Removed by human at now');
+  // The note's search document, left behind by the direct update above, is written anew by a removal.
+  run(['said', 'remove', `E${first}`, '--as', 'human']);
+  assert.equal(direct.prepare("SELECT count(*) AS n FROM documents WHERE body LIKE '%first note%' AND type='event'").get().n, 0);
 });
 
 test('a backup made before removals restores, migrates, and its answer can then be removed', (t) => {
@@ -550,6 +553,6 @@ test('a backup made before removals restores, migrates, and its answer can then 
 test('a question document keeps its question when the answer goes, asked here or imported', () => {
   assert.equal(withoutAnswer('{"options":[],"answer":"yes"}', 'yes', 'gone'), '{"options":[],"answer":"gone"}');
   assert.equal(withoutAnswer('Say yes or no?\nyes', 'yes', 'gone'), 'Say yes or no?\ngone');
-  assert.equal(withoutAnswer('"yes"', '"yes"', 'gone'), 'gone');
+  assert.equal(withoutAnswer('{"answer":"a","more":"b"}', '{"answer":"a","more":"b"}', 'gone'), 'gone');
   assert.equal(withoutAnswer('yes, then more', 'yes', 'gone'), 'gone, then more');
 });
