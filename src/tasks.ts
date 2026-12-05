@@ -432,14 +432,31 @@ export function listBlockers(s: Store, options: { task?: string; chain?: string;
 // guard: refuse until every earlier question that looks like this one is named in seen, and every
 // merged or closed pull request the task names (pulls, looked up by the caller) in seenPulls (the
 // ask-human command; a rule proposal and an answer recorded after the fact are never refused).
-export interface AskOptions { question: string; options?: string[]; recommendation?: string; command?: string; forRole?: string; guard?: boolean; seen?: string[]; pulls?: PullState[]; seenPulls?: number[]; seenFacts?: string[] }
-const brief = (value: string) => { const line = value.replace(/\s+/g, ' ').trim(); return line.length > 300 ? `${line.slice(0, 300)}…` : line; };
+export interface AskOptions { question: string; options?: string[]; recommendation?: string; command?: string; forRole?: string; guard?: boolean; seen?: string[]; pulls?: PullState[]; seenPulls?: number[]; seenFacts?: string[]; seenNotes?: boolean }
+// Printed to a terminal: no control or direction characters from anybody's text.
+const brief = (value: string) => { const line = value.replace(/\s+/g, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim(); return line.length > 300 ? `${line.slice(0, 300)}…` : line; };
 function seenQuestions(s: Store, values: string[] = []): string[] {
   return values.map(value => {
     const question = s.get('SELECT id FROM questions WHERE workspace_id=? AND id=?', s.ws, id(value.trim(), 'H'));
     check(question, `Question ${value.trim()} not found in this workspace`, 3);
     return `H${question.id}`;
   });
+}
+/** T2296: what an asker reads on the task before a question: its last three notes and its pending questions. newer: another
+ * role's note, or a question asked or answered by another, came after the asker's own last write there (or they never wrote there). */
+export function taskReading(s: Store, task: Row): { lines: string[]; newer: boolean } {
+  const key = `T${task.id}`;
+  const notes = s.all("SELECT id,actor,created_at,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 3", s.ws, key).reverse();
+  // Questions are judged by their own events: each ask, answer or withdrawal has its actor, and ids order what stamps cannot.
+  const ofTask = "FROM events e JOIN questions q ON q.workspace_id=e.workspace_id AND e.entity_id='H'||q.id WHERE e.workspace_id=? AND e.entity='question' AND q.task_id=?";
+  const own = Number(s.get("SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND actor=?", s.ws, key, s.actor)?.id ?? 0);
+  const ownAsked = Number(s.get(`SELECT max(e.id) AS id ${ofTask} AND e.actor=?`, s.ws, task.id, s.actor)?.id ?? 0);
+  const since = Math.max(own, ownAsked);
+  const changed = new Set(s.all(`SELECT DISTINCT q.id AS id ${ofTask} AND e.actor!=? AND e.id>?`, s.ws, task.id, s.actor, since).map(row => Number(row.id)));
+  const questions = s.all('SELECT * FROM questions WHERE workspace_id=? AND task_id=? ORDER BY id', s.ws, task.id).filter(question => question.status === 'pending' || changed.has(question.id));
+  const newer = changed.size > 0 || notes.some(note => note.actor !== s.actor && note.id > since);
+  const lines = [...notes.map(note => `note ${note.actor} ${String(note.created_at).slice(0, 16)}: ${brief(String(JSON.parse(note.detail).note ?? ''))}`), ...questions.map(question => `H${question.id} ${question.status === 'pending' ? 'open' : question.status} (${question.asked_by}): ${brief(question.question)}${question.answer ? ` | answer: ${brief(question.answer)}` : ''}`)];
+  return { lines: lines.length ? [`${key}, read before asking:`, ...lines.map(line => `  ${line}`)] : [], newer };
 }
 /** The refusal of a mail or handoff that points a working session at work that may be over: the task is closed, or a pull request its text names is merged or closed. Repeat with --seen-closed and --seen-pr naming each one shown. Not asked: mail to a relay or a human, or to the sender or the task's own owner. */
 export function guardHandOn(s: Store, task: Row, recipients: string[] | 'all', lookup: () => PullState[], seen: { pulls?: number[]; closed?: boolean }): void {
@@ -479,9 +496,15 @@ function guardAsk(s: Store, task: Row, options: AskOptions): { seen: string[]; s
   const over = (options.pulls ?? []).filter(pull => pull.state !== 'OPEN');
   const matches = similarQuestions(s, { id: task.id, title: task.title }, options.question);
   const unreadQuestions = !matches.every(m => seen.includes(`H${m.id}`)), unreadPulls = !over.every(pull => named.includes(pull.number));
-  if (!unreadQuestions && !unreadPulls && !facts.length) return { seen, seenPulls: over.map(pullName) };
+  const reading = human(s) ? undefined : taskReading(s, task);
+  const unreadNotes = Boolean(reading?.newer) && !options.seenNotes;
+  if (!unreadQuestions && !unreadPulls && !facts.length && !unreadNotes) return { seen, seenPulls: over.map(pullName) };
   const lines = matches.map(m => `H${m.id} on T${m.task_id} (${m.status === 'pending' ? `pending since ${m.created_at.slice(0, 10)}` : `answered ${m.answered_at.slice(0, 10)}`}): ${brief(m.question)}${m.answer ? `\n    answer: ${brief(m.answer)}` : ''}`);
   const reasons: string[] = [], flags: string[] = [];
+  if (reading?.newer) {
+    if (unreadNotes) reasons.push(`the task has a note or question newer than your last write on it. Check that yours is not answered there.\n${reading.lines.join('\n')}`);
+    flags.push('--seen-notes');
+  }
   if (matches.length) {
     if (unreadQuestions) reasons.push(`earlier questions look like this one. Read them first.\n  ${lines.join('\n  ')}`);
     flags.push(`--seen ${matches.map(m => `H${m.id}`).join(',')}`);

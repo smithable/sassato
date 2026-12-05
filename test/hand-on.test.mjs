@@ -193,5 +193,6 @@ test("an outsider's aside note naming a merged pull request holds nothing (T2273
   f.s.actor = 'worker'; tasks.noteTask(f.s, task.id, 'By the way, app#12 is related'); f.s.actor = 'builder';
   const out = f.run(['send', 'worker', 'Please carry on with it', '--re', task.id]);
   assert.equal(out.status, 0, out.stderr);
-  assert.equal(f.run(['ask-human', task.id, 'Go on?', '--for', 'alice']).status, 0);
+  // The note itself is read once before a question (T2296); the pull request it names asks for nothing.
+  assert.equal(f.run(['ask-human', task.id, 'Go on?', '--for', 'alice', '--seen-notes']).status, 0);
 });
