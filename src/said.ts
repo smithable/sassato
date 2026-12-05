@@ -198,7 +198,8 @@ function otherInputs(s: Store, since: string): Row[] {
     WHERE e.workspace_id=? AND e.created_at>=? AND (
       (e.entity='question' AND e.action='answered' AND json_extract(e.detail,'$.relayed_by') IS NULL)
       OR (e.entity='task' AND e.action='note' AND (json_extract(e.detail,'$.words') IS NOT NULL
-        OR 'E'||e.id IN (SELECT source FROM words_marks WHERE workspace_id=e.workspace_id))))`, s.ws, since);
+        OR 'E'||e.id IN (SELECT source FROM words_marks WHERE workspace_id=e.workspace_id))))
+    ORDER BY e.created_at DESC,e.id DESC`, s.ws, since);
   return events.map((e) => {
     const detail = JSON.parse(String(e.detail)) as Row, answer = e.entity === 'question';
     return {

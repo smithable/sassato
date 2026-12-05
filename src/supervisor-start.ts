@@ -19,13 +19,14 @@ export function openStart(s: Store, role: string): Asked | undefined {
   return row?.action === 'requested' ? { id: row.id as number, at: row.created_at as string, ...JSON.parse(row.detail) } : undefined;
 }
 export const rolesAsked = (s: Store): string[] =>
-  s.all('SELECT DISTINCT entity_id role FROM events WHERE workspace_id=? AND entity=?', s.ws, START).map((r) => r.role as string).filter((role) => !!openStart(s, role));
+  s.all("SELECT entity_id role FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity=? GROUP BY entity_id) AND action='requested' ORDER BY id", s.ws, START).map((r) => r.role as string);
 
 /** What has to be true for a first start, read when it is asked for and again when it is acted on. */
 export function startable(s: Store, role: string, task: string, checkout: string): void {
   const settings = workspaceSettings(s);
   for (const [list, flag] of [[settings.supervised_roles, 'supervised'], [settings.replace_roles, 'replace-roles'], [settings.actuate_roles, 'actuate-roles'], [settings.real_roles, 'real-roles']] as const)
     check(list?.includes(role), `The role is not in --${flag}`, 4);
+  // The managed record and the sessions are read across workspaces on purpose: a role's name is reserved in all of them.
   // Ready needs a waiter that ends by itself, and only Claude Code arms one.
   check(s.role(role).provider === 'claude', 'Only a claude role can be started supervised', 4);
   check(!s.get('SELECT id FROM managed_workers WHERE role=?', role), 'The role has a managed generation already; a first start is the first only', 4);

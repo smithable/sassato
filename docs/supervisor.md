@@ -308,7 +308,7 @@ failure after it blocks the role and tells the chain.
 **A supervised worker's own steps.** The generation's first words tell it to read `supervise assignment` and its saved
 state, then `supervise reconcile --session-id ID`; every other write is refused until then. It works as any worker
 does, and hands over only when urgent mail from a human, the supervisor policy's controller role or the first role of the
-nudge chain asks it to (the first words name them; anyone else is answered in a line): its waiter delivers that mail and ends, it ends everything else,
+nudge chain asks it to (the first words name them; anyone else is answered in a line, and the waiter re-armed): its waiter delivers that mail and ends, it ends everything else,
 writes its brief and runs `supervise ready` as its last tool call. Nothing asks by itself yet (a full context, say):
 one of those sends the mail. This is an instruction to the worker, not a barrier. Ready is **the worker's declaration**: no barrier stops it from starting
 another tool. That is inside H332's option 2, "accepting that an unproven restart may now and then lose a session's step
@@ -332,7 +332,10 @@ ready is refused until another has ended. A process the worker leaves running, a
 makes the supervisor stand down. A dead generation is not restarted. `real_roles` cleared between the TERM and the
 successor's start leaves the role with no session, blocked and told. No command restarts a blocked or dead
 generation: `supervise unblock ROLE --reason TEXT` lifts only the block, and the managed record keeps the ordinary
-launcher refused for that role until the record is retired.
+launcher refused for that role until the record is retired. A service stop between a successor's release and the
+record of it blocks the role at the next round although the generation runs, for a first start as for a replacement.
+A first start that was cut off, where the controller cannot be recovered, is closed 15 minutes after it was asked:
+recorded as started when only that record is missing, and otherwise its role is blocked.
 
 **Retiring a record.** `sassato supervise retire ROLE --reason TEXT [--log PATH] --as HUMAN` removes the managed record
 of a supervised (or fixture) generation that is blocked, dead or was never finished, so that the role can be launched

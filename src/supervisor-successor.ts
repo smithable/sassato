@@ -336,7 +336,8 @@ function startOutcome(s: Store, role: string, io: RoundIo, asked: Asked, action:
   io.log({ event: 'actuation', role, step: `start-${action}`, ...detail });
 }
 
-const tooOld = (asked: Asked, now: number): boolean => now - Date.parse(asked.at) > START_FRESH_MS;
+// The round's own time may lie behind: what came before in the round took its while.
+const tooOld = (asked: Asked, now: number): boolean => Math.max(now, Date.now()) - Date.parse(asked.at) > START_FRESH_MS;
 const TOO_OLD = 'The request is older than 15 minutes; ask again';
 
 /**
@@ -358,6 +359,21 @@ function closeStale(s: Store, role: string, now: number, io: RoundIo): void {
   if (closed) io.log({ event: 'actuation', role, step: 'start-refused', ...closed });
 }
 
+/** Released and recorded as such, a start that was cut off lacks only its outcome. */
+const onlyUnrecorded = (s: Store, role: string, made: Row): boolean => !!made.bootstrap_released_at && lastStep(s, role) === 'replaced';
+
+/**
+ * The controller cannot be recovered. A start that got to its intent and is old by now would be tried at every round
+ * with its request open: its outcome is recorded where nothing but it is missing, and the role is blocked where not.
+ */
+function giveUpStart(s: Store, role: string, now: number, io: RoundIo, asked: Asked, error: unknown): void {
+  const made = intentOf(s, role, asked);
+  if (!made || !tooOld(asked, now)) return;
+  if (onlyUnrecorded(s, role, made)) return startOutcome(s, role, io, asked, 'started', { worker_id: made.worker_id });
+  const why = String((error as Error).message ?? error).slice(0, 1000);
+  blockRole(s, io, role, 'found half way', `an earlier first start did not finish and the controller cannot be recovered: ${why}`, { transition: made.id });
+}
+
 /**
  * A first start a human asked for: tried once, its outcome recorded, never again by itself. One that was cut off after
  * its launch intent is found by the intent's key and blocks the role.
@@ -367,8 +383,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
   const cut = intentOf(s, role, asked);
   if (cut) {
     // Released and recorded as such, it only lacks its outcome. Anything less was cut off on the way.
-    const last = lastStep(s, role);
-    if (cut.bootstrap_released_at && last === 'replaced') return outcome('started', { worker_id: cut.worker_id });
+    if (onlyUnrecorded(s, role, cut)) return outcome('started', { worker_id: cut.worker_id });
     blockRole(s, io, role, 'found half way', 'an earlier first start did not finish', { transition: cut.id }, { controller: () => controller, maintenance });
     return outcome('refused', { reason: 'it was cut off; the role is blocked', transition: cut.id });
   }
@@ -538,7 +553,11 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
       if (openStart(s, role)) {
         await underLocks(s, async (lock, maintenance, policy) => {
           const asked = openStart(s, role);
-          if (asked) await startFirst(s, role, now, io, await takeController(s, policy, lock, maintenance), maintenance, asked);
+          if (!asked) return;
+          let controller: FixtureController;
+          try { controller = await takeController(s, policy, lock, maintenance); }
+          catch (error) { giveUpStart(s, role, now, io, asked, error); throw error; }
+          await startFirst(s, role, now, io, controller, maintenance, asked);
         });
         return;
       }

@@ -600,7 +600,9 @@ sassato said list --since 2026-03-01 --search "second one" --as alice
   request shows `…` until GitHub has answered for the entry the cursor rests on, one question at a time.
   Without a terminal it refuses and names `said list` and `said show`.
 - **Removing a text.** `said remove N --as HUMAN`, with the number `said list` shows as `#N`, replaces that
-  entry's text by a line saying who removed it and when, for a pasted password or another person's data. The
+  entry's text by a line saying who removed it and when, for a pasted password or another person's data. An
+  answer (`H…`) or a note (`E…`) listed beside them has no such number: `said remove` does not take it, and no
+  command rewrites one. The
   row stays, and nothing else about an entry can be changed. A reason given with
   `said link --nothing` goes with the text, since it may quote it. Only a human may: a session with the
   `SASSATO_ROLE` of an agent is refused, a recorded role included (as everywhere in sassato, this guards
