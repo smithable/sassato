@@ -800,7 +800,9 @@ background server, which updates and fails on its own. A watched role keeps its 
 
 The start prompt says who does the waiting. A Codex role started with `--watched` is told its launcher does the
 waiting and to arm no waiter; without it, a Codex role is told that no launcher waits for it and to arm none (it reads
-its inbox and context between tasks). With `--no-prompt` neither sentence is sent. A resumed session keeps its first
+its inbox and context between tasks). A role whose chat `said` records is also told to read `said list` before
+recording from a human's words and to name the entries (`--said N`, `said link`). With `--no-prompt` none of this is
+sent. A resumed session keeps its first
 prompt, so each wake `launch-watch` queues says it too.
 
 `launch --watched ROLE...|--all [--close-stale] [--dry-run] [--distro NAME] --as HUMAN` starts watched Codex roles in

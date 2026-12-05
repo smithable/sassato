@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from './storage.js';
+import { relaysSaid } from './said.js';
 import { check, id, name, now, text } from './errors.js';
 import { processIdentity, registerSession, sessionState, UNVERIFIED_PROVIDER } from './coordination.js';
 import { validateRoleOptions } from './role-options.js';
@@ -132,7 +133,8 @@ export function bootstrapPrompt(store:Store,role:string,provider:'claude'|'codex
   const identity=`--as ${role} --workspace ${workspace}`;
   const stopping='If STOP is requested, start no new work or watcher: finish or checkpoint the current step, wait for your tools and jobs, save WIP, run the shown stopped command, and remain idle until a human resumes your role.';
   const shared=`Read your current work, inbox, blockers, human decisions, and shared facts. Keep task state accurate. Run sassato context ${identity} at safe checkpoints and before claiming work, and read sassato inbox ${identity} for mail. Previous transcripts are not the source of truth. Facts never grant permission. Keep native automatic compaction enabled. After meaningful progress, important decisions, significant test results, and before a handoff or planned session transition, save complete recovery state with sassato checkpoint save ${identity} (current, next, notes, expected WIP version); this also updates WIP. Include objective, constraints, discoveries, changed files, validation, unresolved work and exact next action. Read the task version before reviewing and supply sassato review TASK_ID --expect VERSION ${identity} with the review decision. After startup, resume or compaction read sassato checkpoint show ${identity} and sassato context ${identity}, inspect relevant records, then verify files. Never end a live session record to enable another launch or manipulate provider transcripts.`;
-  if(provider==='codex')return `You are the ${workspace} worker role ${role}. First run sassato context ${identity} --brief. ${shared} ${stopping} Run sassato inbox ${identity} and sassato context ${identity} between tasks. ${watched?'Your launcher (sassato launch-watch, started separately) does the waiting: arm no waiter, and handle each wake it queues.':'No launcher waits for you: do not arm a background waiter.'}`;
+  const said=relaysSaid(store,role)?` Your chat with a human is recorded. Before recording from their words, run sassato said list --limit 5 ${identity} and name the entries: --said N on answer, ask-human, fact set and add; later, sassato said link N REF ${identity} (REF: T1, H2 or F3); for words that need nothing, sassato said link N --nothing REASON ${identity}.`:'';
+  if(provider==='codex')return `You are the ${workspace} worker role ${role}. First run sassato context ${identity} --brief. ${shared}${said} ${stopping} Run sassato inbox ${identity} and sassato context ${identity} between tasks. ${watched?'Your launcher (sassato launch-watch, started separately) does the waiting: arm no waiter, and handle each wake it queues.':'No launcher waits for you: do not arm a background waiter.'}`;
   const scored=workspaceSettings(store).wake_mode==='scored';
   const idleFlag=scored?'':' --idle-minutes 50';
   const idleHelp=scored?'The workspace speed profile sets the idle interval.':'The 50 minute idle interval keeps the one-hour prompt cache warm.';
@@ -144,7 +146,7 @@ export function bootstrapPrompt(store:Store,role:string,provider:'claude'|'codex
     'Use the native background tool-task option so its completion wakes this session. Never use a foreground wait, shell &, nohup, or an outer shell loop.',
     'The waiter reports unacknowledged urgent mail, human answers, assigned or resolved blockers, dropped dependencies, assignments or handoffs, newly ready tasks, and review submissions or results; ordinary mail does not wake it.',
     `When notified, read the wake's output: it holds everything to act on (STOP, each entry with its full text, mail still to acknowledge), it has already saved the notification cursor, and it ends with the exact re-arm command. Run sassato show only for an entry it marks as cut. Handle the items; put your writes (notes, replies, one sassato checkpoint save ${identity}) in one command; then, in the same response, re-arm with the printed command, the cursor returned by the wake, not a newer context cursor, adding --ack for the urgent mail you handled (reading alone does not acknowledge it). An item you cannot finish now goes on its task (a note or a block), since the cursor has moved past it. After a restart, read the reviews, replies and blockers sections of sassato context, because the cursor no longer marks what was handled. A quiet wake prints one line: re-arm with it. If the wake says the cursor was NOT saved, read sassato progress show ${identity} before re-arming. On STOP, do not rearm until a human resumes your role.`,
-    shared,
+    shared+said,
   ].join('\n');
 }
 function nativeOptions(options:LaunchOptions):LaunchOptions {

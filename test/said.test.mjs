@@ -412,3 +412,12 @@ test("'said browse' lets an entry rest before asking about it, also after a look
     Object.defineProperty(process, 'stdout', before.stdout);
   }
 });
+
+test('the start text of a recorded role names the record; another role\'s does not', (t) => {
+  const { run, dir } = fixture(t);
+  for (const role of ['a', 'b']) run(['role', 'set', role, '--dir', dir, '--as', 'human']);
+  const prompt = (role) => run(['launch', role, '--fresh', '--dry-run'])[0].args.join(' ');
+  assert.match(prompt('b'), /sassato said list --limit 5 --as b --workspace team and name the entries: --said N/);
+  assert.match(prompt('b'), /sassato said link N --nothing REASON/);
+  assert.doesNotMatch(prompt('a'), /said list/);
+});
