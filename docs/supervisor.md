@@ -269,7 +269,9 @@ and launch configuration are. Neither finder is a jail: a process that has syste
 leaves the group, and one that moves itself to another group it may write to does too. For a generation outside a
 unit only the marker counts, an environment variable that a process may clear. A successor that was released and has not finished reconciling after 10 minutes blocks the
 role and is told, once; one that hangs before registering is blocked after 30 seconds. Neither is killed. The successor takes only a fixed list from the service's environment
-(user, home, shell, path, locale, time zone, terminal, temporary and XDG directories) beside its own launch values; its
+(user, home, shell, path, locale, time zone, terminal, temporary and XDG directories) beside its own launch values.
+`DBUS_SESSION_BUS_ADDRESS` is left out on purpose, so the user bus is not handed to it; that is no barrier, since the
+runtime directory holds the socket. Its
 output is dropped, and a real provider needs it logged before it is enabled.
 
 ## 1. Scope, identity and authority
