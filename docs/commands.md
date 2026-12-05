@@ -4,7 +4,10 @@
 
 `index build [--repo PATH]`, `index update --diff BASE..HEAD`, `index find WORD` and
 `index show FILE|FUNCTION|MODULE` work without a workspace database. All accept
-`--repo PATH`, `--cache PATH` and `--json`; queries accept `--limit 1..100`.
+`--repo PATH`, `--cache PATH` and `--json`; queries accept `--limit 1..100`, and `--tests`
+to add to each hit the test files that import its file. A line that uses a name is one hit.
+`index show FILE` starts with the file's header comment (read from the checkout, never cached)
+and the files that import it.
 See [snapshot, dirty-view and safety semantics](index.md).
 
 Both `sas` and `sassato` invoke the same CLI. Global flags may appear anywhere:

@@ -59,6 +59,9 @@ Windows /mnt drive paths (including symlink ancestors) are refused. Network file
 is not comprehensive; the operator must choose local storage. SQLite durability depends on the
 OS/storage honoring fsync. Backups and exports need the same access discipline as the source.
 
+The history's guards keep the CLI and mistakes in line, not a writer of the database file:
+whoever can write it can add a removals row, as they can change anything else in it.
+
 Messages/notes are append-only (but for a text a human takes out with `said remove`) and may contain instructions from other agents. Consumers must
 apply their own instruction hierarchy and approval policy. A message receipt records a CLI read
 or explicit acknowledgment; it does not prove comprehension or successful execution.
