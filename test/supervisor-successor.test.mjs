@@ -1,7 +1,10 @@
 import { processIdentity } from '../dist/coordination.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync,mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync,existsSync } from 'node:fs';
+import { chmodSync,mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync,readdirSync,statSync,existsSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { cgroupMembers,handOver,unitArguments,unitName } from '../dist/supervisor-unit.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fixture,until } from './fixtures/controller.mjs';
@@ -11,6 +14,25 @@ import { send,setRole } from '../dist/coordination.js';
 import { clearReplacementBlock,scanScope,successorRound } from '../dist/supervisor-successor.js';
 import { heldLocks,lookAt } from '../dist/supervisor-service.js';
 import { supervisorDigest } from '../dist/supervisor-snapshot.js';
+
+// The hand-over goes to a runtime directory of the tests' own; no test asks the machine's systemd.
+const runtime=mkdtempSync(join(tmpdir(),'sassato-runtime-'));process.env.XDG_RUNTIME_DIR=runtime;
+process.on('exit',()=>rmSync(runtime,{recursive:true,force:true}));
+const handedOver=()=>existsSync(join(runtime,'sassato-units'))?readdirSync(join(runtime,'sassato-units')):[];
+/** Units without systemd: each is one child started with no environment at all, in a control group of its own. */
+function fakeUnits(t){
+  const running=new Map(),live=child=>child&&child.exitCode===null&&child.signalCode===null;
+  const host={
+    started:[],
+    cgroup:unit=>'/fake/'+unit,
+    members:group=>live(running.get(group))?[running.get(group).pid]:[],
+    async start(unit,cwd,command){host.started.push({unit,command});const child=spawn(command[0],command.slice(1),{cwd,env:{},detached:true,stdio:'ignore'});await once(child,'spawn');running.set('/fake/'+unit,child);},
+    show:unit=>{const child=running.get('/fake/'+unit);return live(child)?{active:'active',mainPid:child.pid,cgroup:'/fake/'+unit}:{active:'inactive',mainPid:0,cgroup:''};},
+    cgroupOf:pid=>[...running].find(([,child])=>child.pid===pid)?.[0]??'/init.scope',
+  };
+  t.after(async()=>{for(const child of running.values())if(live(child)){const exited=once(child,'exit');child.kill('SIGKILL');await exited;}});
+  return host;
+}
 
 const report=f=>({version:1,objective:'Preserve worker objective',acceptance:['Dirty files and owner survive'],decisions:[{decision:'Same role',source:'Fixture test'}],open_issues:['Real providers remain unproven'],validation:[{command:'fixture bootstrap',result:'passed'}],artifacts:[],next_action:'Continue with the saved files',configuration:{digest:supervisorDigest(f.configuration),provenance:['Observed fixture executable and role settings']},jobs:[{id:'fixture-tool',state:'completed',evidence:'No active fixture jobs'}]});
 
@@ -52,7 +74,7 @@ function service(t,f,{actuate=true,stopFile=true,keepLocks=false}={}){
   f.s.actor='human';setRole(f.s,'first',{kind:'agent',provider:'claude'});setRole(f.s,'second',{kind:'agent',provider:'claude'});
   setWorkspaceSettings(f.s,{supervised_roles:['builder'],replace_roles:['builder'],...(actuate?{actuate_roles:['builder']}:{}),nudge_chain:['first','second'],...(stopFile?{stop_file:join(f.dir,'stop')}:{})});f.s.actor='reviewer';
   if(!keepLocks){f.maintenance.close();f.lock.close();}
-  const log=[];return {log,io:{log:entry=>log.push(entry),locks:[protectedLock]}};
+  const log=[],units=fakeUnits(t);return {log,units,io:{log:entry=>log.push(entry),locks:[protectedLock],units}};
 }
 async function drained(t){
   const f=fixture(t),{secret,child}=await launched(f);await readyGeneration(f,child,secret,'handoff');return {f,secret,child};
@@ -61,13 +83,16 @@ const worker=f=>f.s.get('SELECT * FROM managed_workers WHERE role=?','builder');
 const mailTo=(f,role)=>f.s.all("SELECT m.* FROM messages m JOIN receipts r ON r.message_id=m.id WHERE r.recipient=? ORDER BY m.id",role);
 
 test('a drained fixture generation is replaced: TERM, a successor under the same role, released once',async t=>{
-  const {f,secret,child}=await drained(t),{log,io}=service(t,f);
+  const {f,secret,child}=await drained(t),{log,units,io}=service(t,f);
   await successorRound(f.s,Date.now(),io);
   const steps=log.filter(e=>e.event==='actuation').map(e=>e.step);
   assert.deepEqual(steps.filter(s=>s!=='re-read'),['signal','spawned','released'],JSON.stringify(log));
   assert.equal(child.signalCode,'SIGTERM');
   await until(()=>worker(f).state==='running','the successor reconciling');
   assert.equal(worker(f).generation,2);assert.notEqual(worker(f).pid,child.pid);
+  // One unit, named by worker and generation; its command carries no environment, and the file it read is gone.
+  assert.deepEqual(units.started.map(u=>u.unit),[unitName(secret.worker_id,2)]);
+  assert.equal(units.started[0].command.length,3);assert.deepEqual(handedOver(),[]);
   const said=JSON.stringify(log)+JSON.stringify(f.s.all('SELECT detail FROM events'));
   for(const token of [secret.worker_token,secret.launch_token,'SASSATO_WORKER_TOKEN'])assert.equal(said.includes(token),false);
   log.length=0;await successorRound(f.s,Date.now(),io);
@@ -107,6 +132,60 @@ test('a re-read that changes stops the replacement at that step, blocks the role
       assert.equal(log.some(e=>['signal','spawned','released'].includes(e.step)),false,'clearing the block resumes nothing: '+JSON.stringify(log));
     });
   }
+});
+
+test('a user manager that cannot be asked, or a process left in the unit of the old generation, means no signal',async t=>{
+  for(const [label,change,reason] of [['no user manager',units=>{units.cgroup=()=>{throw new Error('Failed to connect to bus');};},/Failed to connect to bus/],['left in the group',units=>{units.members=()=>[2**22+7];},/not known to be the recorded process alone/],['read in the wrong place',(units,pid)=>{units.cgroupOf=asked=>asked===pid?'/elsewhere/'+units.old:'/init.scope';},/not the one being read/],['no group named',units=>{units.cgroupOf=()=>'';},/not the one being read: unreadable/]]){
+    await t.test(label,async t=>{
+      const {f,child}=await drained(t),{log,units,io}=service(t,f);units.old=unitName(worker(f).id,1);change(units,child.pid);
+      await successorRound(f.s,Date.now(),io);
+      assert.match(log.map(e=>e.reason??e.because?.join()).join(),reason,JSON.stringify(log));
+      assert.equal(log.some(e=>e.step==='signal'),false);assert.equal(units.started.length,0);
+      assert.equal(worker(f).state,'ready');assert.equal(child.exitCode===null&&child.signalCode===null,true);
+    });
+  }
+});
+
+test('a successor whose unit cannot be started or believed is blocked and told, never started another way',async t=>{
+  for(const [label,change,reason] of [
+    ['refused',units=>{units.start=async()=>{throw new Error('Unit already exists');};},/Unit already exists/],
+    ['occupied',units=>{const members=units.members;units.members=group=>group.endsWith('-2.service')?[2**22+7]:members(group);},/control group is not empty/],
+    ['not the main process',units=>{const show=units.show;units.show=unit=>({...show(unit),mainPid:1});},/not the main process/],
+    ['not listed in the group',units=>{const members=units.members;units.members=group=>group.endsWith('-2.service')?[]:members(group);},/not the main process/],
+    ['another group',units=>{units.cgroupOf=()=>'/init.scope';},/not the main process/],
+    // The look is read a fifth time just before the release: the unit is gone by then, and was there at registration.
+    ['ended before the release',(units,io)=>{const show=units.show;let calls=0;io.look=(...args)=>{calls++;return lookAt(...args);};units.show=unit=>calls>=5?{active:'inactive',mainPid:0,cgroup:''}:show(unit);},/unit ended \(inactive\)/],
+    ['ended',units=>{units.show=()=>({active:'failed',mainPid:0,cgroup:''});},/unit ended \(failed\)/],
+  ]){
+    await t.test(label,async t=>{
+      const {f}=await drained(t),{log,units,io}=service(t,f);change(units,io);
+      await successorRound(f.s,Date.now(),io);
+      assert.equal(log.find(e=>e.step==='blocked')?.phase,'starting',JSON.stringify(log));
+      assert.match(log.find(e=>e.step==='blocked').reason,reason);
+      assert.equal(log.some(e=>e.step==='released'),false);assert.equal(worker(f).state,'blocked');assert.deepEqual(handedOver(),[]);
+      assert.equal(mailTo(f,'first').length,1);
+    });
+  }
+});
+
+test('a control group is read with those below it; absent is empty, unreadable is unknown',t=>{
+  const root=mkdtempSync(join(tmpdir(),'sassato-cgroup-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  assert.throws(()=>cgroupMembers('/a',root),/ENOENT/);
+  writeFileSync(join(root,'cgroup.controllers'),'');mkdirSync(join(root,'a','b'),{recursive:true});
+  writeFileSync(join(root,'a','cgroup.procs'),'11\n');writeFileSync(join(root,'a','b','cgroup.procs'),'12\n13\n');
+  assert.deepEqual(cgroupMembers('/a',root).sort(),[11,12,13]);assert.deepEqual(cgroupMembers('/gone',root),[]);
+  assert.throws(()=>cgroupMembers('/a/../..',root),/Not a control group/);
+  mkdirSync(join(root,'half'));assert.throws(()=>cgroupMembers('/half',root),/ENOENT/);
+  chmodSync(join(root,'a','b','cgroup.procs'),0);assert.throws(()=>cgroupMembers('/a',root),/EACCES/);
+});
+
+test('the environment is handed over in a private file, and nothing of it is set on the unit',()=>{
+  const launch={executable:process.execPath,argv:['x'],env:{SASSATO_WORKER_TOKEN:'secret-value'}},handed=handOver(launch);
+  const file=handed.command.at(-1);
+  assert.equal(statSync(file).mode&0o777,0o600);assert.equal(JSON.stringify(unitArguments('u.service','/tmp',handed.command)).includes('secret-value'),false);
+  assert.ok(unitArguments('u.service','/tmp',handed.command).includes('--property=KillMode=process'));
+  handed.discard();assert.equal(existsSync(file),false);handed.discard();
+  assert.throws(()=>handOver(launch,''),/XDG_RUNTIME_DIR/);
 });
 
 test('a dead worker is not replaced: it is blocked and told',async t=>{
