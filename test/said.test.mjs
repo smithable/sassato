@@ -259,3 +259,20 @@ test('a wrong number or target refuses the whole command, and other roles neithe
   assert.throws(() => direct.exec('DELETE FROM said_links'), /append-only/);
   assert.throws(() => direct.exec("UPDATE said_links SET ref='y'"), /append-only/);
 });
+
+test('a removed text takes the reasons given for needing nothing with it, and a failed link undoes the write', (t) => {
+  const { run, raw, say, list, db } = fixture(t);
+  say('secret-word-31337');
+  const [row] = list().items;
+  for (const reason of ['only secret-word-31337', 'again secret-word-31337']) run(['said', 'link', String(row.id), '--nothing', reason, '--as', 'b'], { role: 'b' });
+  const direct = new DatabaseSync(db);
+  t.after(() => direct.close());
+  assert.throws(() => direct.exec("UPDATE said_links SET ref='removed ' || id"), /append-only/);
+  run(['said', 'remove', String(row.id), '--as', 'human']);
+  const shown = run(['said', 'show', String(row.id), '--as', 'human']).led_to;
+  assert.deepEqual(shown, Array(2).fill('needs nothing (the reason was removed with the text)'));
+  assert.equal(readFileSync(db).includes('secret-word-31337'), false);
+  direct.exec("CREATE TRIGGER no_link BEFORE INSERT ON said_links BEGIN SELECT RAISE(ABORT,'no link today'); END");
+  assert.match(raw(['add', 'Never made', '--said', String(row.id), '--as', 'b'], { role: 'b' }).stderr, /no link today/);
+  assert.deepEqual(run(['tasks', '--as', 'human']).items, []);
+});

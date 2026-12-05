@@ -471,10 +471,15 @@ INSERT INTO schema_migrations VALUES(24,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=24;
 `;
 
-// What an entry of 'said' led to (said-links.ts, T2069). Append-only; a reason is the ref of a 'nothing' row.
+// What an entry of 'said' led to (said-links.ts, T2069). A reason is the ref of a 'nothing' row. Append-only, but for
+// that reason, which goes when a human removes the entry's text: it may quote it.
 const MIGRATION_25 = `
 CREATE TABLE said_links(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), said_id INTEGER NOT NULL REFERENCES said(id), kind TEXT NOT NULL CHECK(kind IN ('task','question','fact','nothing')), ref TEXT NOT NULL, fact_version INTEGER, linked_by TEXT NOT NULL, linked_at TEXT NOT NULL, UNIQUE(workspace_id,said_id,kind,ref));
-CREATE TRIGGER immutable_said_links_update BEFORE UPDATE ON said_links BEGIN SELECT RAISE(ABORT,'Links are append-only'); END;
+CREATE TRIGGER immutable_said_links_update BEFORE UPDATE ON said_links WHEN NOT (
+  OLD.kind IS 'nothing' AND NEW.ref IS ('removed ' || OLD.id) AND NEW.id IS OLD.id AND NEW.workspace_id IS OLD.workspace_id
+  AND NEW.said_id IS OLD.said_id AND NEW.kind IS OLD.kind AND NEW.fact_version IS OLD.fact_version AND NEW.linked_by IS OLD.linked_by
+  AND NEW.linked_at IS OLD.linked_at AND EXISTS (SELECT 1 FROM said WHERE id=OLD.said_id AND removed_at IS NOT NULL)
+) BEGIN SELECT RAISE(ABORT,'Links are append-only'); END;
 CREATE TRIGGER immutable_said_links_delete BEFORE DELETE ON said_links BEGIN SELECT RAISE(ABORT,'Links are append-only'); END;
 INSERT INTO schema_migrations VALUES(25,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=25;

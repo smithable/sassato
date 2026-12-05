@@ -60,11 +60,11 @@ export function showSaid(s: Store, value: string, budgetMs = 8000): Row {
   saidReader(s);
   const number = entry(s, value);
   const row = s.get('SELECT id,human,relayed_by,task_id,said_at,text FROM said WHERE workspace_id=? AND id=?', s.ws, number)!;
-  const links = s.all('SELECT kind,ref,fact_version FROM said_links WHERE workspace_id=? AND said_id=? ORDER BY id', s.ws, number);
+  const links = s.all('SELECT id,kind,ref,fact_version FROM said_links WHERE workspace_id=? AND said_id=? ORDER BY id', s.ws, number);
   const led: string[] = [], tasks: string[] = row.task_id === null ? [] : [`T${row.task_id}`];
   for (const link of links) {
     const id = Number(String(link.ref).slice(1));
-    if (link.kind === 'nothing') led.push(`needs nothing: ${line(link.ref)}`);
+    if (link.kind === 'nothing') led.push(link.ref === `removed ${link.id}` ? 'needs nothing (the reason was removed with the text)' : `needs nothing: ${line(link.ref)}`);
     else if (link.kind === 'task') tasks.push(String(link.ref));
     else if (link.kind === 'question') {
       const question = s.get('SELECT status,task_id,question,answer FROM questions WHERE workspace_id=? AND id=?', s.ws, id)!;

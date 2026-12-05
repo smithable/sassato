@@ -167,8 +167,10 @@ export function removeSaid(s: Store, entry: number): Row {
     const row = s.get('SELECT text,removed_at FROM said WHERE workspace_id=? AND id=?', s.ws, entry);
     check(row, `No entry ${entry} in this workspace's record`, 3);
     // Removing again changes nothing, and tries once more to empty the log below.
-    if (row.removed_at !== null) { text = String(row.text); return; }
-    s.run('UPDATE said SET text=?,removed_by=?,removed_at=? WHERE workspace_id=? AND id=?', text, human, at, s.ws, entry);
+    if (row.removed_at !== null) text = String(row.text);
+    else s.run('UPDATE said SET text=?,removed_by=?,removed_at=? WHERE workspace_id=? AND id=?', text, human, at, s.ws, entry);
+    // A reason why it needs nothing may quote the text. Removing again takes one stated since.
+    s.run("UPDATE said_links SET ref='removed ' || id WHERE workspace_id=? AND said_id=? AND kind='nothing' AND ref<>'removed ' || id", s.ws, entry);
   });
   // The write-ahead log still holds the old pages until it is written back and emptied.
   const emptied = s.get('PRAGMA wal_checkpoint(TRUNCATE)')?.busy === 0;
