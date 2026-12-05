@@ -13,6 +13,7 @@ import socket
 import struct
 import sys
 import termios
+import time
 import tty
 from pathlib import Path
 
@@ -30,9 +31,10 @@ class TerminalLog:
         self._open()
 
     def _open(self):
-        self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
-        os.fchmod(self.fd, 0o600)  # whatever the umask or an earlier file said
-        self.size = os.fstat(self.fd).st_size
+        # Only ever a new file: nothing already there, a link or a pipe included, is written to.
+        self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.fchmod(self.fd, 0o600)  # whatever the umask says
+        self.size = 0
 
     def write(self, data):
         rest = memoryview(data)
@@ -143,7 +145,22 @@ def holder():
             except OSError:
                 client.close()
                 client = None
-    if not reaped:
+    if reaped:
+        # The provider's last words may still be in the terminal; a process it left behind gets two seconds.
+        until = time.monotonic() + 2
+        while time.monotonic() < until and select.select([master], [], [], 0.05)[0]:
+            try:
+                data = os.read(master, 65536)
+            except BlockingIOError:
+                continue
+            except OSError as error:
+                if error.errno == errno.EIO:
+                    break
+                raise
+            if not data:
+                break
+            log.write(data)
+    else:
         _, status = os.waitpid(child, 0)
     (Path(directory) / "holder-result.json").write_text(json.dumps({
         "child": child,

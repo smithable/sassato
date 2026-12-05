@@ -42,8 +42,8 @@ def wait(name):
 tty.setraw(0)
 Path("ready").write_text(str(os.getpid()))
 wait("emit")
-chunk = b"x" * 65536
-for _ in range(129):
+for number in range(129):
+    chunk = bytes([number]) * 65536
     rest = memoryview(chunk)
     while rest:
         rest = rest[os.write(1, rest):]
@@ -72,6 +72,7 @@ for _ in range(32):
 os.write(1, b"after-slow-attachment")
 Path("slow-drained").touch()
 wait("finish")
+os.write(1, b"final-words")
 `);
   const python=execFileSync('python3',['-c','import sys; print(sys.executable)'],{encoding:'utf8'}).trim();
   const holder=spawn(python,['-B',helper,'holder',dir,python,fixture],{cwd:dir,stdio:'ignore'});
@@ -96,9 +97,9 @@ wait("finish")
     assert.equal(received,129*65536+'after-log-limit'.length);
     // 129 chunks of 64 KiB and the marker: two full parts were dropped or rotated, the newest bytes are in the last.
     const kept=()=>[readFileSync(log+'.1'),readFileSync(log)];
-    assert.equal(kept()[0].length,logPart);
-    assert.equal(kept()[1].length,(129*65536)%logPart+'after-log-limit'.length);
-    assert.equal(kept()[1].subarray(-'after-log-limit'.length).toString(),'after-log-limit');
+    const written=Buffer.concat([...Array.from({length:129},(_,number)=>Buffer.alloc(65536,number)),Buffer.from('after-log-limit')]);
+    assert.ok(kept()[0].equals(written.subarray(logPart,2*logPart)),'the rotated part is the second one');
+    assert.ok(kept()[1].equals(written.subarray(2*logPart)),'the log has what follows it');
     for(const file of [log,log+'.1']) assert.equal(statSync(file).mode&0o777,0o600);
     writeFileSync(drain,'');
     await until(()=>existsSync(read),'the queued input to drain');
@@ -145,7 +146,7 @@ wait("finish")
     assert.equal(result.reaped,true);
     assert.equal(result.wait_status,0);
     assert.equal(result.terminal_log_truncated,true);
-    assert.ok(readFileSync(log).includes('after-slow-attachment'),'the newest output is in the log');
+    assert.ok(readFileSync(log).includes('after-slow-attachmentfinal-words'),'the newest output, said just before the exit, is in the log');
     assert.equal(statSync(log+'.1').size,logPart);
   }finally{
     client?.destroy();
