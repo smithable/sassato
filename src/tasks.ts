@@ -196,7 +196,7 @@ export function noteTask(s: Store, task: string, note: string, options: { words?
     // Any role could always note an open topic, so only a closed one marks it.
     const aside = !(isTopic(row) && !terminal(row)) && ![row.owner, row.creator, row.for_role].includes(actor) && !human(s);
     text(note, 'note');
-    const result = change(s, row, {}, 'note', aside ? { note, aside } : { note });
+    const result = change(s, row, {}, 'note', { note, ...(aside ? { aside } : {}), ...(options.words ? { words: true } : {}) });
     if (options.words) {
       // A relayed comment reaches its own task too, in a topic or not.
       const event = s.get("SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note'", s.ws, `T${row.id}`)!;

@@ -578,6 +578,18 @@ sassato said list --since 2026-03-01 --search "second one" --as alice
 - **Reading.** `said list [--since DATE] [--search WORDS] [--limit N]`: the latest 100 by default, oldest
   first, those holding every word, without regard to case. For a human, or a role whose chat is recorded; a
   session of any other role is refused, whatever it passes to `--as`.
+- **A human's words that are not in a chat** are listed among them, read where they are written and copied
+  nowhere: an answer recorded without `--relayed-by` (shown as `H12`), and a task note written with
+  `--words` (shown as `E345`). They have no number in the record, so nothing links or removes them there, and
+  `--unlinked` leaves them out. `--limit` counts them apart from the entries, so they never push one out.
+  Two limits: an answer a session records as the human without `--relayed-by` looks the same as one the
+  human typed; and a `--words` note written before this was added is found only where it marked open work.
+- **Browsing.** `said browse`, in a terminal, shows the same rows newest first with what each led to
+  counted. The arrow and page keys walk, typing filters (every word, in the number, the role or the text),
+  the entry under the cursor is shown below with its trail, Enter opens all of it, Esc goes back, clears the
+  filter and then leaves; Ctrl-C leaves at once. Times are the terminal's zone. It writes nothing. A pull
+  request shows `…` until GitHub has answered for the entry the cursor rests on, one question at a time.
+  Without a terminal it refuses and names `said list` and `said show`.
 - **Removing a text.** `said remove N --as HUMAN`, with the number `said list` shows as `#N`, replaces that
   entry's text by a line saying who removed it and when, for a pasted password or another person's data. The
   row stays, and nothing else about an entry can be changed. A reason given with

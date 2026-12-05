@@ -189,6 +189,26 @@ export function saidReader(s: Store): string {
   return reader;
 }
 
+/** What carries a human's words outside the record: an answer the human recorded with no relay, and a task note
+ * said to carry a human's words (note --words). Read where they are written, nothing is copied, and none has a
+ * number in the record. A note from before the event said so is found by the mark it left on open work. */
+function otherInputs(s: Store, since: string): Row[] {
+  const events = s.all(`SELECT e.id,e.entity,e.entity_id,e.actor,e.detail,e.created_at,q.task_id AS asked_on FROM events e
+    LEFT JOIN questions q ON e.entity='question' AND q.workspace_id=e.workspace_id AND 'H'||q.id=e.entity_id
+    WHERE e.workspace_id=? AND e.created_at>=? AND (
+      (e.entity='question' AND e.action='answered' AND json_extract(e.detail,'$.relayed_by') IS NULL)
+      OR (e.entity='task' AND e.action='note' AND (json_extract(e.detail,'$.words') IS NOT NULL
+        OR 'E'||e.id IN (SELECT source FROM words_marks WHERE workspace_id=e.workspace_id))))`, s.ws, since);
+  return events.map((e) => {
+    const detail = JSON.parse(String(e.detail)) as Row, answer = e.entity === 'question';
+    return {
+      source: answer ? 'answer' : 'note', ref: answer ? String(e.entity_id) : `E${e.id}`,
+      task_id: answer ? `T${e.asked_on}` : String(e.entity_id), by: String(e.actor),
+      said_at: String(e.created_at), text: String((answer ? detail.answer : detail.note) ?? ''),
+    };
+  });
+}
+
 export function listSaid(s: Store, options: { since?: string; search?: string; limit?: number; unlinked?: boolean } = {}): Row {
   saidReader(s);
   const limit = integer(options.limit ?? 100, 'limit', 1);
@@ -199,12 +219,16 @@ export function listSaid(s: Store, options: { since?: string; search?: string; l
   }
   const words = (options.search ?? '').toLowerCase().split(/\s+/).filter(Boolean);
   // Matched here: SQLite folds the case of ASCII letters only.
+  const matches = (row: Row) => words.every((word) => String(row.text).toLowerCase().includes(word));
+  const newestFirst = (a: Row, b: Row) => String(b.said_at).localeCompare(String(a.said_at));
   const found = s.all(`SELECT id,human,relayed_by,task_id,said_at,recorded_at,removed_at,text FROM said WHERE workspace_id=? AND said_at>=?${options.unlinked ? ' AND task_id IS NULL AND NOT EXISTS (SELECT 1 FROM said_links l WHERE l.workspace_id=said.workspace_id AND l.said_id=said.id)' : ''} ORDER BY said_at DESC,id DESC`, s.ws, since ?? '')
-    .filter((row) => words.every((word) => String(row.text).toLowerCase().includes(word)));
+    .filter(matches);
+  const others = options.unlinked ? [] : otherInputs(s, since ?? '').filter(matches).sort(newestFirst);
   const dir = spoolDir(s.path);
   return {
-    items: found.slice(0, limit).reverse().map((row) => ({ ...row, task_id: row.task_id === null ? null : `T${row.task_id}` })),
-    has_more: found.length > limit,
+    // The limit counts each kind by itself, so other inputs never push a numbered entry out.
+    items: [...found.slice(0, limit).map((row): Row => ({ ...row, task_id: row.task_id === null ? null : `T${row.task_id}` })), ...others.slice(0, limit)].sort(newestFirst).reverse(),
+    has_more: found.length > limit || others.length > limit,
     // Written but not yet in the database; the log beside it says why.
     pending: existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith('.json')).length : 0,
     log: logFile(s.path),
@@ -213,7 +237,10 @@ export function listSaid(s: Store, options: { since?: string; search?: string; l
 
 export function renderSaid(result: Row): string {
   const items = result.items as unknown as Row[];
-  const lines = items.map((row) => `#${row.id} ${row.said_at} ${row.human} to ${row.relayed_by}${row.task_id ? ` (${row.task_id})` : ''}:\n${String(row.text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').replace(/^/gm, '  ')}`);
+  const heading = (row: Row) => row.source === 'answer' ? `${row.ref} ${row.said_at} ${row.by} answered ${row.ref} (${row.task_id}), not through a chat`
+    : row.source === 'note' ? `${row.ref} ${row.said_at} words noted by ${row.by} on ${row.task_id}`
+    : `#${row.id} ${row.said_at} ${row.human} to ${row.relayed_by}${row.task_id ? ` (${row.task_id})` : ''}`;
+  const lines = items.map((row) => `${heading(row)}:\n${String(row.text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').replace(/^/gm, '  ')}`);
   if (!items.length) lines.push('Nothing recorded.');
   if (result.has_more) lines.push('More was said than shown; narrow it with --since or --search, or raise --limit.');
   if (result.pending) lines.push(`${result.pending} message(s) not yet stored; see ${result.log}`);

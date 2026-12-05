@@ -1,7 +1,7 @@
 // Which pull requests a task's text names, and their state (asked of gh). Used by the ask-human
 // guard and a wake's open work. Everything fails open: what cannot be looked up is reported as
 // not checked, never as a refusal. Callers look up outside any database transaction.
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import type { Row, Store } from './storage.js';
 
 export interface PullRef { repo: string; number: number }
@@ -64,18 +64,32 @@ export function taskText(s: Store, task: Row): string {
   return [task.title, task.body ?? '', ...notes].join('\n');
 }
 
-// 'unavailable': gh cannot answer at all (missing, hung or signed out), so asking again is no use.
-function pullState(pull: PullRef, timeout: number): PullState | 'unavailable' | undefined {
-  const run = spawnSync('gh', ['pr', 'view', String(pull.number), '-R', pull.repo, '--json', 'state,mergedAt,closedAt'],
-    { encoding: 'utf8', timeout, killSignal: 'SIGKILL', shell: false, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, GH_PROMPT_DISABLED: '1' } });
-  if (run.error || run.status === 4) return 'unavailable';
-  if (run.status !== 0) return undefined;
+export const pullText = (pull: PullState) => `${pull.state}${pull.date ? ` ${pull.date}` : ''}`;
+
+const viewArgs = (pull: PullRef) => ['pr', 'view', String(pull.number), '-R', pull.repo, '--json', 'state,mergedAt,closedAt'];
+const ghEnv = () => ({ ...process.env, GH_PROMPT_DISABLED: '1' });
+
+function readState(pull: PullRef, stdout: string): PullState | undefined {
   try {
-    const { state, mergedAt, closedAt } = JSON.parse(run.stdout);
+    const { state, mergedAt, closedAt } = JSON.parse(stdout);
     if (state !== 'OPEN' && state !== 'CLOSED' && state !== 'MERGED') return undefined;
     const date = state === 'MERGED' ? mergedAt : state === 'CLOSED' ? closedAt : null;
     return { ...pull, state, date: typeof date === 'string' ? date.slice(0, 10) : null };
   } catch { return undefined; }
+}
+
+/** One state without holding up the caller; `done` gets nothing when it cannot be had. Returns the stop. */
+export function watchPull(pull: PullRef, done: (state: PullState | undefined) => void): () => void {
+  const child = execFile('gh', viewArgs(pull), { encoding: 'utf8', timeout: ONE_LOOKUP_MS, killSignal: 'SIGKILL', env: ghEnv() },
+    (error, stdout) => done(error ? undefined : readState(pull, stdout)));
+  return () => { child.kill('SIGKILL'); };
+}
+
+// 'unavailable': gh cannot answer at all (missing, hung or signed out), so asking again is no use.
+function pullState(pull: PullRef, timeout: number): PullState | 'unavailable' | undefined {
+  const run = spawnSync('gh', viewArgs(pull), { encoding: 'utf8', timeout, killSignal: 'SIGKILL', shell: false, stdio: ['ignore', 'pipe', 'ignore'], env: ghEnv() });
+  if (run.error || run.status === 4) return 'unavailable';
+  return run.status === 0 ? readState(pull, run.stdout) : undefined;
 }
 
 /** The states within a total time budget, `first` ones before the rest, then newest numbers first; the rest are counted as unchecked. */

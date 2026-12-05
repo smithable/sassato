@@ -3,7 +3,7 @@
 import { Store, type Row } from './storage.js';
 import { check, integer, now, text } from './errors.js';
 import { saidReader } from './said.js';
-import { lookupPulls, pullName, readReferences, taskText } from './pull-requests.js';
+import { lookupPulls, pullName, pullText, readReferences, taskText, type PullRef } from './pull-requests.js';
 import { workspaceSettings } from './workspace-settings.js';
 
 type Target = { kind: 'task' | 'question' | 'fact'; ref: string; version: number | null };
@@ -54,18 +54,16 @@ export function linkSaid(s: Store, value: string, refs: string[], nothing?: stri
 
 const line = (value: unknown, max = 200): string => { const out = String(value ?? '').replace(/\s+/g, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim(); return out.length > max ? `${out.slice(0, max)}…` : out; };
 
-/** One entry with everything it led to and the state of each now. Pull request states are asked of gh at this
- * moment, outside any transaction; one that cannot be had reads unknown. */
-export function showSaid(s: Store, value: string, budgetMs = 8000): Row {
-  saidReader(s);
-  const number = entry(s, value);
-  const row = s.get('SELECT id,human,relayed_by,task_id,said_at,text FROM said WHERE workspace_id=? AND id=?', s.ws, number)!;
-  const links = s.all('SELECT id,kind,ref,fact_version FROM said_links WHERE workspace_id=? AND said_id=? ORDER BY id', s.ws, number);
-  const led: string[] = [], tasks: string[] = row.task_id === null ? [] : [`T${row.task_id}`];
+export interface Link { kind: string; ref: string; id?: number; fact_version?: number }
+
+/** What the links and tasks stand at now, from the database alone. The caller asks the state of each pull
+ * request in `pulls` and passes it back to `lines`. */
+export function trail(s: Store, links: Link[], own: string[] = []): { pulls: PullRef[]; lines: (state: (name: string) => string) => string[] } {
+  const led: string[] = [], tasks: string[] = [...own];
   for (const link of links) {
-    const id = Number(String(link.ref).slice(1));
+    const id = Number(link.ref.slice(1));
     if (link.kind === 'nothing') led.push(link.ref === `removed ${link.id}` ? 'needs nothing (the reason was removed with the text)' : `needs nothing: ${line(link.ref)}`);
-    else if (link.kind === 'task') tasks.push(String(link.ref));
+    else if (link.kind === 'task') tasks.push(link.ref);
     else if (link.kind === 'question') {
       const question = s.get('SELECT status,task_id,question,answer FROM questions WHERE workspace_id=? AND id=?', s.ws, id)!;
       led.push(`H${id} ${question.status}: ${line(question.question)}${question.answer ? ` | answer: ${line(question.answer)}` : ''}`);
@@ -78,12 +76,23 @@ export function showSaid(s: Store, value: string, budgetMs = 8000): Row {
   const repositories = workspaceSettings(s).pull_repositories;
   const read = [...new Set(tasks)].map(key => { const task = s.task(key); return { key, task, refs: readReferences(taskText(s, task), repositories).refs }; });
   const all = new Map(read.flatMap(item => item.refs).map(ref => [pullName(ref), ref]));
-  const states = new Map(lookupPulls([...all.values()], budgetMs).states.map(pull => [pullName(pull), `${pull.state}${pull.date ? ` ${pull.date}` : ''}`]));
-  for (const { key, task, refs } of read) {
-    led.push(`${key} ${task.status}${task.owner ? ` (${task.owner})` : ''}: ${line(task.title)}`);
-    for (const ref of refs) led.push(`  ${pullName(ref)} ${states.get(pullName(ref)) ?? 'unknown'}`);
-  }
-  return { id: row.id, said_at: row.said_at, human: row.human, relayed_by: row.relayed_by, text: row.text, led_to: led };
+  return {
+    pulls: [...all.values()],
+    lines: state => [...led, ...read.flatMap(({ key, task, refs }) => [`${key} ${task.status}${task.owner ? ` (${task.owner})` : ''}: ${line(task.title)}`, ...refs.map(ref => `  ${pullName(ref)} ${state(pullName(ref))}`)])],
+  };
+}
+
+export const entryLinks = (s: Store, said: number): Link[] => s.all('SELECT id,kind,ref,fact_version FROM said_links WHERE workspace_id=? AND said_id=? ORDER BY id', s.ws, said) as unknown as Link[];
+
+/** One entry with everything it led to and the state of each now. Pull request states are asked of gh at this
+ * moment, outside any transaction; one that cannot be had reads unknown. */
+export function showSaid(s: Store, value: string, budgetMs = 8000): Row {
+  saidReader(s);
+  const number = entry(s, value);
+  const row = s.get('SELECT id,human,relayed_by,task_id,said_at,text FROM said WHERE workspace_id=? AND id=?', s.ws, number)!;
+  const found = trail(s, entryLinks(s, number), row.task_id === null ? [] : [`T${row.task_id}`]);
+  const states = new Map(lookupPulls(found.pulls, budgetMs).states.map(pull => [pullName(pull), pullText(pull)]));
+  return { id: row.id, said_at: row.said_at, human: row.human, relayed_by: row.relayed_by, text: row.text, led_to: found.lines(name => states.get(name) ?? 'unknown') };
 }
 
 export function renderTrail(result: Row): string {
