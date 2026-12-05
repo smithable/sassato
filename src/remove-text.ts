@@ -12,7 +12,9 @@ const SEARCHABLE = 12;
 export function withoutAnswer(body: string, old: string, line: string): string {
   if (body === old) return line;
   try { const asked = JSON.parse(body) as unknown; if (asked && typeof asked === 'object' && 'answer' in asked) return JSON.stringify({ ...asked, answer: line }); } catch { /* plain text */ }
-  return body.endsWith(old) ? body.slice(0, body.length - old.length) + line : body.split(old).join(line);
+  // The answer stands after the question: only its last occurrence is the answer's.
+  const at = body.lastIndexOf(old);
+  return at < 0 ? body : body.slice(0, at) + line + body.slice(at + old.length);
 }
 
 export function removeText(s: Store, ref: string): Row {
@@ -28,8 +30,8 @@ export function removeText(s: Store, ref: string): Row {
     const rule = question ? s.get('SELECT * FROM rule_proposals WHERE workspace_id=? AND question_id=?', s.ws, number) : undefined;
     const out: Row = { ref, text: line, ...(answer ? { answer: true } : {}), ...(rule ? { rule: `P${rule.id}` } : {}) };
     const old = String(question ? question.answer : JSON.parse(String(note!.detail)).note);
-    // Removing again writes every place anew, which changes nothing where the line already stands, and clears the
-    // file below once more: a removal's row alone is never taken as proof that the text is gone.
+    // Removing again writes the places found by the record anew, which changes nothing where the line already stands,
+    // and clears the file below once more. A database edited by hand past this command is not repaired by it.
     if (!done) s.run('INSERT INTO removals(workspace_id,ref,removed_by,removed_at) VALUES(?,?,?,?)', s.ws, ref, by, at);
     const rewrite = (where: string, path: string, value: string, ...params: (string | number)[]): Row[] => {
       const events = s.all(`SELECT id,entity_id FROM events WHERE workspace_id=? AND ${where}`, s.ws, ...params);
@@ -41,18 +43,19 @@ export function removeText(s: Store, ref: string): Row {
     };
     if (!question) rewrite('id=?', '$.note', line, number);
     else {
-      // First, while the question still holds the answer: the history lets only a decision equal to it change.
+      // First these two, while the question still holds the answer: the history lets them change only where they
+      // hold it.
       // A refused proposal's decision says why, in sassato's words: only one that holds the answer is replaced.
       if (rule && rule.decision === old) {
         s.run('UPDATE rule_proposals SET decision=? WHERE id=?', line, rule.id);
         rewrite("entity='rule-proposal' AND action IN ('approved','rejected') AND entity_id=? AND json_extract(detail,'$.decision')=?", '$.decision', line, `P${rule.id}`, old);
       }
+      rewrite("entity='task' AND action='blocker-resolved' AND json_extract(detail,'$.blocker')=? AND json_extract(detail,'$.note')=?", '$.note', `${ref}: ${line}`, `B${question.blocker_id}`, `${ref}: ${old}`);
       s.run('UPDATE questions SET answer=? WHERE workspace_id=? AND id=?', line, s.ws, number);
       const doc = s.get("SELECT id,body FROM documents WHERE workspace_id=? AND type='question' AND entity_id=?", s.ws, ref);
       if (doc) s.run('UPDATE documents SET body=? WHERE id=?', withoutAnswer(String(doc.body), old, line), doc.id);
       rewrite("entity='question' AND action='answered' AND entity_id=?", '$.answer', line, ref);
       rewrite("entity='task' AND action='human-answered' AND json_extract(detail,'$.question')=?", '$.answer', line, ref);
-      rewrite("entity='task' AND action='blocker-resolved' AND json_extract(detail,'$.blocker')=?", '$.note', `${ref}: ${line}`, `B${question.blocker_id}`);
       for (const sent of rewrite("entity='message' AND action='sent' AND json_extract(detail,'$.answer')=?", '$.body', line, ref)) {
         s.run('UPDATE messages SET body=? WHERE workspace_id=? AND id=?', line, s.ws, id(String(sent.entity_id), 'M'));
         s.run("UPDATE documents SET body=? WHERE workspace_id=? AND type='message' AND entity_id=?", line, s.ws, sent.entity_id);

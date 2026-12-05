@@ -491,6 +491,12 @@ test('what said list showed shows the line; a rule answer is replaced too; one r
   // A decision of the same proposal that is not the removed answer stays.
   direct.exec("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) SELECT workspace_id,entity,entity_id,actor,action,json_set(detail,'$.decision','another decision'),created_at FROM events WHERE entity='rule-proposal' AND action='rejected'");
   assert.throws(() => direct.exec(`UPDATE events SET detail=json_replace(detail,'$.decision','${removed.text}') WHERE json_extract(detail,'$.decision')='another decision'`), /append-only/);
+  // Nor does another note on the question's blocker.
+  direct.exec("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) SELECT workspace_id,entity,entity_id,actor,action,json_set(detail,'$.note','another note'),created_at FROM events WHERE action='blocker-resolved' ORDER BY id DESC LIMIT 1");
+  const note2 = direct.prepare("SELECT detail FROM events WHERE json_extract(detail,'$.note')='another note'").get();
+  const asked2 = direct.prepare('SELECT q.id FROM questions q WHERE ? = \'B\' || q.blocker_id').get(JSON.parse(note2.detail).blocker).id;
+  assert.equal(`H${asked2}`, proposal.question_id);
+  assert.throws(() => direct.exec(`UPDATE events SET detail=json_replace(detail,'$.note','${proposal.question_id}: ${removed.text}') WHERE json_extract(detail,'$.note')='another note'`), /append-only/);
 });
 
 test('only a removal opens the history, and only for the removed text', (t) => {
@@ -558,4 +564,5 @@ test('a question document keeps its question when the answer goes, asked here or
   assert.equal(withoutAnswer('Say yes or no?\nyes', 'yes', 'gone'), 'Say yes or no?\ngone');
   assert.equal(withoutAnswer('{"answer":"a","more":"b"}', '{"answer":"a","more":"b"}', 'gone'), 'gone');
   assert.equal(withoutAnswer('yes, then more', 'yes', 'gone'), 'gone, then more');
+  assert.equal(withoutAnswer('Say yes or no?\nyes\n', 'yes', 'gone'), 'Say yes or no?\ngone\n');
 });

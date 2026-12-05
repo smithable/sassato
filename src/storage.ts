@@ -506,7 +506,7 @@ CREATE TRIGGER immutable_events_update BEFORE UPDATE ON events WHEN NOT (
         AND NEW.detail IS json_replace(OLD.detail,'$.answer','Removed by ' || r.removed_by || ' at ' || r.removed_at))
       OR (OLD.entity='task' AND OLD.action='human-answered' AND json_extract(OLD.detail,'$.question') IS r.ref
         AND NEW.detail IS json_replace(OLD.detail,'$.answer','Removed by ' || r.removed_by || ' at ' || r.removed_at))
-      OR (OLD.entity='task' AND OLD.action='blocker-resolved' AND json_extract(OLD.detail,'$.blocker') IS ('B' || q.blocker_id)
+      OR (OLD.entity='task' AND OLD.action='blocker-resolved' AND json_extract(OLD.detail,'$.blocker') IS ('B' || q.blocker_id) AND json_extract(OLD.detail,'$.note') IS (r.ref || ': ' || q.answer)
         AND NEW.detail IS json_replace(OLD.detail,'$.note',r.ref || ': Removed by ' || r.removed_by || ' at ' || r.removed_at))
       OR (OLD.entity='message' AND OLD.action='sent' AND json_extract(OLD.detail,'$.answer') IS r.ref
         AND NEW.detail IS json_replace(OLD.detail,'$.body','Removed by ' || r.removed_by || ' at ' || r.removed_at))
