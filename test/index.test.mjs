@@ -77,7 +77,7 @@ test('credential and infrastructure secret paths are excluded before source anal
 test('show of a file leads with its header comment and its importers',t=>{
   const {repo,cache,options}=setup(t);
   write(repo,'src/clock.ts','#!/usr/bin/env node\n/** Keeps the time.\n * Twice a day it is right. */\nexport function now() {}\n');
-  write(repo,'src/line.ts','#!/usr/bin/env node\r\n// One line,\r\n  // and another.\r\nimport { now } from "./clock.js";\r\nnow();\r\n');
+  write(repo,'src/line.ts','#!/usr/bin/env node\r\n// One line,\r\n  // and another char*\r\nimport { now } from "./clock.js";\r\nnow();\r\n');
   write(repo,'src/barrel.ts','export * from "./clock.js";\n// not a header\n');
   write(repo,'src/empty.ts','/**/\nexport const none = 1;\n');
   commit(repo);const built=buildIndex(options);
@@ -86,14 +86,14 @@ test('show of a file leads with its header comment and its importers',t=>{
   assert.equal(clock.header,'Keeps the time. Twice a day it is right.');
   assert.deepEqual(clock.importers,[{path:'src/barrel.ts',line:1},{path:'src/line.ts',line:4}]);
   assert.match(formatIndex(clock),/^index[^\n]*\nHeader: Keeps the time\. Twice a day it is right\.\nImported by 2: src\/barrel\.ts:1, src\/line\.ts:4\n/);
-  assert.equal(showIndex('src/line.ts',options).header,'One line, and another.');
+  assert.equal(showIndex('src/line.ts',options).header,'One line, and another char*');
   assert.equal(showIndex('src/barrel.ts',options).header,undefined);
   assert.match(formatIndex(showIndex('src/line.ts',options)),/Imported by no indexed file\./);
   assert.equal(showIndex('now',options).importers,undefined);
   assert.equal(findIndex('src/clock.ts',options).header,undefined);
   const cached=readdirSync(cache,{recursive:true,withFileTypes:true}).filter(entry=>entry.isFile()).map(entry=>readFileSync(join(entry.parentPath,entry.name),'utf8'));
   assert.ok(cached.some(text=>text.includes('src/clock.ts')));
-  assert.ok(cached.every(text=>!text.includes('Keeps the time')&&!text.includes('and another')),'no comment text in any cache file');
+  assert.ok(cached.every(text=>!text.includes('Keeps the time')&&!text.includes('and another char')),'no comment text in any cache file');
 });
 
 function git(repo,...args) {
