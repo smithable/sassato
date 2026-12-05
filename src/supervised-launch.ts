@@ -1,5 +1,5 @@
 // What a supervised generation's unit runs: the terminal holder, which starts the bootstrap on a terminal of its own.
-import { mkdirSync, realpathSync, symlinkSync } from 'node:fs';
+import { mkdirSync, realpathSync, symlinkSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Store } from './storage.js';
@@ -28,3 +28,6 @@ export function supervisedLaunch(s: Store, role: string, generation: { worker_id
   };
   return { executable: python, argv: ['-B', holderHelper, 'holder', directory, process.execPath, bootstrap], env: env as Record<string, string> };
 }
+
+/** The parent of a process, as /proc has it now; throws when it cannot be read. */
+export const parentOf = (pid: number): number => { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'); return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]); };

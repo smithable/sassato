@@ -375,9 +375,11 @@ test('a supervised successor is the child of its terminal holder, and the provid
 });
 
 test('only the recorded terminal holder is excused from the tree, and it must end after its generation',async t=>{
-  for(const [label,start,reason] of [['another start',()=>'1',/not known to be the recorded process alone/],['stays on',processIdentity,/the terminal holder to end/]]){
+  // 'stays on' records this test process, the recorded process's real parent; an orphan is nobody's parent.
+  for(const [label,start,reason] of [['another start',()=>'1',/not known to be the recorded process alone/],['not the parent',processIdentity,/not known to be the recorded process alone/],['stays on',processIdentity,/the terminal holder to end/]]){
     await t.test(label,async t=>{
-      const {f,child}=await drained(t),orphan=(await child.request({type:'orphan'})).pid;t.after(()=>{try{process.kill(orphan,'SIGKILL');}catch{/* gone */}});
+      const {f,child}=await drained(t),parent=label==='stays on';
+      const orphan=parent?process.pid:(await child.request({type:'orphan'})).pid;if(!parent)t.after(()=>{try{process.kill(orphan,'SIGKILL');}catch{/* gone */}});
       const fake=supervise(t,f),{log,io}=service(t,f);fake.real();
       f.s.run("UPDATE managed_transitions SET payload=json_set(payload,'$.holder_pid',?,'$.holder_start',?) WHERE bootstrap_released_at IS NOT NULL",orphan,start(orphan));
       f.s.run("UPDATE managed_transitions SET payload=json_set(payload,'$.context.evidence_kind','supervised') WHERE bootstrap_released_at IS NOT NULL");
@@ -386,4 +388,24 @@ test('only the recorded terminal holder is excused from the tree, and it must en
       assert.equal(log.some(e=>e.step==='signal'),label==='stays on');assert.equal(log.some(e=>e.step==='spawned'),false);assert.equal(worker(f).generation,1);
     });
   }
+});
+
+test('a dead supervised generation is left alone with real_roles empty, and reported with it set',async t=>{
+  const {f,child}=await drained(t),fake=supervise(t,f),{log,io}=service(t,f);
+  child.kill('SIGKILL');await until(()=>child.signalCode);
+  const blocks=()=>f.s.get("SELECT COUNT(*) n FROM events WHERE entity='supervisor-replace' AND action='blocked'").n;
+  await successorRound(f.s,Date.now(),io);
+  assert.match(JSON.stringify(log),/Only fixture generations/,JSON.stringify(log));assert.equal(blocks(),0);
+  fake.real();await successorRound(f.s,Date.now(),io);
+  assert.equal(blocks(),1,JSON.stringify(log));
+});
+
+test('a release is refused when the recorded holder is no longer the one at the moment of release',async t=>{
+  const {f}=await drained(t),fake=supervise(t,f),{log,io}=service(t,f);fake.real();
+  // The last thing before the release is the idle check: it changes the recorded holder's start time there.
+  const change=`const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(${JSON.stringify(f.s.path)},{timeout:2000});db.exec("UPDATE managed_transitions SET payload=json_set(payload,'$.holder_start','1') WHERE bootstrap_pid IS NOT NULL AND bootstrap_released_at IS NULL AND generation=2");db.close();process.exit(1);`;
+  const actor=f.s.actor;f.s.actor='human';setWorkspaceSettings(f.s,{busy_checks:[{name:'changes-holder',type:'command',argv:[process.execPath,'--no-warnings','-e',change],cwd:f.dir,timeout_ms:5000}]});f.s.actor=actor;
+  await successorRound(f.s,Date.now(),io);
+  assert.match(JSON.stringify(log),/terminal holder is gone or is not the parent/,JSON.stringify(log));
+  assert.equal(log.some(e=>e.step==='released'),false);assert.equal(existsSync(fake.seen),false);
 });

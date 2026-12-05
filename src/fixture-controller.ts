@@ -13,6 +13,7 @@ import { getSupervisorPolicy,type SupervisorPolicy } from './supervisor-policy.j
 import { requireSupervisorLease,type SupervisorLease } from './supervisor-locks.js';
 import { captureSupervisorSnapshot,assertSupervisorSnapshot,assertSupervisorReservation,supervisorDigest } from './supervisor-snapshot.js';
 import { allowedKind,FIXTURE,SUPERVISED } from './supervisor-kind.js';
+import {parentOf} from './supervised-launch.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { observeBusyChecks } from './busy-checks.js';
 import { positivelyGone } from './supervisor-monitor.js';
@@ -67,7 +68,10 @@ export class FixtureController {
       const transition=this.s.get('SELECT * FROM managed_transitions WHERE worker_id=? AND generation=? ORDER BY created_at DESC,rowid DESC LIMIT 1',worker.id,worker.generation);
       check(transition,'Generation has no durable transition; ownership is unproven',4);
       const payload=JSON.parse(transition.payload),effectiveState=payload.suspended_from??worker.state;
-      const prior=payload.ready_context??JSON.parse(worker.context),context=['running','draining'].includes(effectiveState)?this.refreshActiveContext(worker,prior):prior;
+      const prior=payload.ready_context??JSON.parse(worker.context);
+      // Before the refresh, which asks a supervised record's provider for its version.
+      check(allowedKind(this.s,worker.role,prior),'Real provider reattachment is disabled',4);
+      const context=['running','draining'].includes(effectiveState)?this.refreshActiveContext(worker,prior):prior;
       check(allowedKind(this.s,worker.role,context),'Real provider reattachment is disabled',4);
       this.permitted(worker.role,context.checkout_id);assertSupervisorSnapshot(this.s,worker.role,context);
       const pid=effectiveState==='starting'?transition.bootstrap_pid:worker.pid,start=effectiveState==='starting'?transition.bootstrap_start:worker.process_start;
@@ -246,6 +250,7 @@ export class FixtureController {
   }
   async resumeFixtureTransition(id:string,maintenance:SupervisorLease):Promise<Row> {
     this.authorize(maintenance);const transition=this.transition(id),worker=this.worker(transition.worker_id),payload=JSON.parse(transition.payload),prior=payload.ready_context??payload.context;
+    check(allowedKind(this.s,worker.role,prior),'Real provider management is disabled',4);
     const context=payload.suspended_from==='draining'?this.refreshActiveContext(worker,prior):prior;
     check(['blocked','stopped'].includes(transition.state) && worker.state===transition.state && ['starting','reconciling','draining','ready','retiring'].includes(payload.suspended_from),'No suspended fixture transition can resume',4);
     check(!payload.cancelled,'Cancelled uncertain intent remains blocked for human scope reconciliation; never respawn it automatically',4);
@@ -292,6 +297,10 @@ export class FixtureController {
       assertSupervisorReservation(this.s,worker.role,payload.context);
       check(allowedKind(this.s,worker.role,payload.context),'Real provider release is disabled',4);
       check(fresh.state==='starting' && fresh.bootstrap_pid && fresh.bootstrap_start && processIdentity(fresh.bootstrap_pid)===fresh.bootstrap_start,'Bootstrap self-registration is missing or uncertain; do not spawn another',4);
+      if(payload.context.evidence_kind===SUPERVISED) {
+        const held=JSON.parse(fresh.payload);
+        check(held.holder_pid && held.holder_start && processIdentity(held.holder_pid)===held.holder_start && parentOf(fresh.bootstrap_pid)===held.holder_pid,'The terminal holder is gone or is not the parent of the registered bootstrap',4);
+      }
       check(Date.now()<=Date.parse(payload.bootstrap_deadline) && !activeStop(this.s,[worker.role,this.s.requireActor()]),'Bootstrap deadline or STOP prevents release',4);
       const at=now();this.s.run("UPDATE managed_transitions SET bootstrap_released_at=?,state='reconciling',updated_at=? WHERE id=? AND state='starting'",at,at,transitionId);
       this.s.run("UPDATE managed_workers SET state='reconciling',pid=?,process_start=?,updated_at=? WHERE id=?",fresh.bootstrap_pid,fresh.bootstrap_start,at,worker.id);

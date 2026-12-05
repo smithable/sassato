@@ -18,7 +18,7 @@ import { acquireSupervisorLock, type SupervisorLease } from './supervisor-locks.
 import { getSupervisorPolicy, type SupervisorPolicy } from './supervisor-policy.js';
 import { decideReplacement, readReplacement, recordMatches, type Reads } from './supervisor-replace.js';
 import { allowedKind,SUPERVISED } from './supervisor-kind.js';
-import { supervisedLaunch,supervisedRuntime } from './supervised-launch.js';
+import { supervisedLaunch,supervisedRuntime, parentOf } from './supervised-launch.js';
 import { heldLocks, lookAt, type RoundIo } from './supervisor-service.js';
 import { handOver, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
 import { nudgeChain, workspaceSettings } from './workspace-settings.js';
@@ -89,12 +89,12 @@ function holderOf(s: Store, generation: { id: string; generation: number }, rele
   const payload = t && JSON.parse(t.payload);
   return payload?.context?.evidence_kind === SUPERVISED && payload.holder_pid && payload.holder_start ? { pid: payload.holder_pid, start: payload.holder_start } : undefined;
 }
-const parentOf = (pid: number): number => { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'); return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]); };
 
 /**
  * The generation's tree by both finders: the marker, and the control group of its unit. A generation the supervisor did
  * not start has no unit, and the group is then simply absent. A group that cannot be read throws: unknown. Before the
- * generation is ended, its own terminal holder, by recorded pid and start and nothing else, is not counted against it.
+ * generation is ended, its own terminal holder, by recorded pid and start, and only while it is the parent of the
+ * recorded process, is not counted against it.
  */
 function scanTree(s: Store, units: UnitHost, old: { id: string; generation: number; pid: number; process_start: string }, excused?: Holder): Scope {
   const scope = scanScope(scopeMarker(old.id, old.generation), old), unit = unitName(old.id, old.generation), group = units.cgroup(unit);
@@ -108,7 +108,7 @@ function scanTree(s: Store, units: UnitHost, old: { id: string; generation: numb
     check(actual.startsWith('/') && (inside || (!ours && !actual.split('/').includes(unit))), `The generation's control group is not the one being read: ${actual || 'unreadable'}`, 4);
   }
   for (const pid of members) if (!(scope.leader && pid === old.pid) && !scope.others.includes(pid)) scope.others.push(pid);
-  if (excused && processIdentity(excused.pid) === excused.start) scope.others = scope.others.filter((pid) => pid !== excused.pid);
+  if (excused && scope.leader && parentOf(old.pid) === excused.pid && processIdentity(excused.pid) === excused.start) scope.others = scope.others.filter((pid) => pid !== excused.pid);
   return scope;
 }
 const unitsOf = (io: RoundIo): UnitHost => io.units ?? systemdUnits;
@@ -259,6 +259,8 @@ function candidate(s: Store, role: string, now: number, io: RoundIo): Candidate 
   if (!w) return none('not launched by the supervisor');
   // Between its steps, but not through us: a first start, or a person at the controller. It is theirs to finish.
   if (['starting', 'retiring', 'exited', 'blocked', 'stopped'].includes(w.state)) return none(`the record is ${w.state}`);
+  // A record of a kind not to be acted on is not even blocked or mailed about: the human's switch covers all of it.
+  if (!allowedKind(s, role, JSON.parse(w.context))) return none(REFUSED);
   if (w.pid && w.process_start && positivelyGone(w.pid, w.process_start))
     return reportedDead(s, w) ? none('the recorded process is gone; reported before') : { kind: 'dead', marker: scopeMarker(w.id, w.generation) };
   if (w.state === 'reconciling' && overdue(s, w, now))

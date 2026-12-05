@@ -9,6 +9,8 @@ import { activeStop } from './control.js';
 import { bootstrapPrompt } from './launch.js';
 import { allowedKind, SUPERVISED } from './supervisor-kind.js';
 
+/** A bootstrap that comes to its release later than this after it was given does not start a provider. */
+const STALE_MS = 10_000;
 /** What was this program's alone. The provider keeps the generation, the worker token and the tree's marker. */
 const OWN = ['SASSATO_SUCCESSOR_LAUNCH_TOKEN', 'SASSATO_SUCCESSOR_TRANSITION', 'SASSATO_SUCCESSOR_DB', 'SASSATO_SUCCESSOR_DIST', 'SASSATO_ATTENDED_HOLDER_PID'];
 
@@ -44,6 +46,8 @@ async function main(): Promise<void> {
       const { configuration } = JSON.parse(t.payload).context as Row, prompt = bootstrapPrompt(s, role, s.role(role).provider as 'claude' | 'codex');
       const environment = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined && !OWN.includes(entry[0])));
       check(process.execve, 'Provider exec requires Node execve on Linux', 4);
+      // Read again at the last moment: the switch, STOP and the record, and how old the release is.
+      check(own().state === 'reconciling' && Date.now() - Date.parse(t.bootstrap_released_at) < STALE_MS, 'The release is stale or was withdrawn; no provider launched', 4);
       s.close();
       process.chdir(configuration.cwd);
       process.execve(configuration.executable, [configuration.executable, ...configuration.argv_template, prompt], environment);
