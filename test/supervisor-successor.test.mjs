@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { chmodSync,mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync,readdirSync,statSync,existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { workerEnvironment } from '../dist/supervisor-successor.js';
 import { cgroupMembers,handOver,unitArguments,unitName } from '../dist/supervisor-unit.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -179,6 +180,13 @@ test('a control group is read with those below it; absent is empty, unreadable i
   chmodSync(join(root,'a','b','cgroup.procs'),0);assert.throws(()=>cgroupMembers('/a',root),/EACCES/);
 });
 
+test('what the unit\'s first process inherited, from the user manager say, does not reach the program',async()=>{
+  const out=join(mkdtempSync(join(tmpdir(),'sassato-env-')),'env.json');
+  const handed=handOver({executable:process.execPath,argv:['-e',`require('node:fs').writeFileSync(${JSON.stringify(out)},JSON.stringify(process.env))`],env:{KEPT:'yes'}});
+  const [code]=await once(spawn(handed.command[0],handed.command.slice(1),{env:{...process.env,PLANTED_IN_THE_MANAGER:'sentinel'},stdio:'ignore'}),'exit');
+  assert.equal(code,0);assert.deepEqual(JSON.parse(readFileSync(out,'utf8')),{KEPT:'yes'});
+});
+
 test('the environment is handed over in a private file, and nothing of it is set on the unit',()=>{
   const launch={executable:process.execPath,argv:['x'],env:{SASSATO_WORKER_TOKEN:'secret-value'}},handed=handOver(launch);
   const file=handed.command.at(-1);
@@ -288,4 +296,31 @@ test('the marker scan: a refusal that passes in a moment is read again; one that
   // The refused one ends and leaves a child: the next pass over the whole table finds it.
   const fork=path=>{if(path.endsWith('20/environ')&&!existsSync(join(proc,'22'))){mkdirSync(join(proc,'22'));writeFileSync(join(proc,'22','stat'),readFileSync(join(proc,'20','stat'),'utf8').replace('20','22'));writeFileSync(join(proc,'22','environ'),'SASSATO_SCOPE_MARKER=w:1\0');rmSync(join(proc,'20'),{recursive:true});rmSync(join(proc,'21'),{recursive:true});throw Object.assign(new Error('refused'),{code:'EACCES'});}return readFileSync(path,'utf8');};
   assert.deepEqual(scanScope('w:1',{pid:10,process_start:'boot:100'},proc,fork),{leader:false,others:[22],unknown:[]});
+});
+
+test('only a plain worker id names a unit',()=>{
+  assert.equal(unitName('a-B_9',2),'sassato-gen-a-B_9-2.service');
+  for(const id of ['','../x','a/b','a.b','a b','a\n'])assert.throws(()=>unitName(id,1),/cannot name a unit/,JSON.stringify(id));
+});
+
+test('a successor takes only the listed part of the service environment',()=>{
+  const secret={new_intent:true,launch_token:'l',worker_token:'w',worker_id:'id',generation:2,transition_id:'t'};
+  const env=workerEnvironment('/db',secret,{HOME:'/h',PATH:'/bin',LC_ALL:'C',LC_API_TOKEN:'planted',XDG_RUNTIME_DIR:'/run/x',ANTHROPIC_API_KEY:'planted',NODE_OPTIONS:'--require=x',SASSATO_ROLE:'controller',SASSATO_DB:'/other',DBUS_SESSION_BUS_ADDRESS:'unix:x',HOMEMADE:'y'});
+  assert.deepEqual(Object.keys(env).filter(name=>!name.startsWith('SASSATO_SUCCESSOR_')&&!name.startsWith('SASSATO_WORKER_')).sort(),['HOME','LC_ALL','PATH','SASSATO_SCOPE_MARKER','XDG_RUNTIME_DIR']);
+  assert.equal(env.SASSATO_ROLE,undefined);assert.equal(env.SASSATO_WORKER_TOKEN,'w');
+});
+
+test('a released successor that does not finish reconciling is blocked and told once, and not stopped',async t=>{
+  const {f}=await drained(t),{log,units,io}=service(t,f);
+  writeFileSync(join(f.dir,'pause-reconcile'),'');
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f).state,'reconciling');const successor=worker(f).pid;
+  log.length=0;await successorRound(f.s,Date.now()+9*60_000,io);
+  assert.equal(log.some(e=>e.step==='blocked'),false,JSON.stringify(log));
+  await successorRound(f.s,Date.now()+11*60_000,io);
+  assert.equal(log.find(e=>e.step==='blocked')?.phase,'found hung',JSON.stringify(log));
+  assert.equal(mailTo(f,'first').length,1);assert.equal(log.some(e=>e.step==='signal'),false);
+  assert.equal(units.show(units.started[0].unit).mainPid,successor);assert.equal(worker(f).state,'reconciling');
+  f.s.actor='human';clearReplacementBlock(f.s,'builder','looked');f.s.actor='reviewer';log.length=0;await successorRound(f.s,Date.now()+12*60_000,io);
+  assert.equal(log.some(e=>e.step==='blocked'&&e.phase),false,JSON.stringify(log));assert.equal(mailTo(f,'first').length,1);
 });

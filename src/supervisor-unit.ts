@@ -10,7 +10,11 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { check } from './errors.js';
 
-export const unitName = (workerId: string, generation: number): string => `sassato-gen-${workerId}-${generation}.service`;
+/** The name goes into a unit name and a control group path, so only a plain worker id makes one. */
+export function unitName(workerId: string, generation: number): string {
+  check(/^[A-Za-z0-9_-]+$/.test(workerId), 'The worker id cannot name a unit', 4);
+  return `sassato-gen-${workerId}-${generation}.service`;
+}
 
 export interface UnitState { active: string; mainPid: number; cgroup: string }
 export interface UnitHost {

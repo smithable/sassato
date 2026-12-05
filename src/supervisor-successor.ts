@@ -25,10 +25,16 @@ const MARKER = 'SASSATO_SCOPE_MARKER';
 export const scopeMarker = (workerId: string, generation: number): string => `${workerId}:${generation}`;
 
 /** What a generation is started with. The tokens travel in the environment only: never into a log, an event or an error. */
-export function workerEnvironment(db: string, secret: FixtureLaunchSecret): NodeJS.ProcessEnv {
+/**
+ * What a successor takes from the service's environment: who and where the user is, and where programs keep their files
+ * (a provider signed in through files finds them). Nothing else: no key or token that happens to be set, no NODE_OPTIONS,
+ * and none of the controller's own SASSATO_ variables.
+ */
+const INHERITED = /^(HOME|USER|LOGNAME|SHELL|PATH|TZ|TERM|TMPDIR|LANG|LANGUAGE|LC_(ALL|CTYPE|MESSAGES|COLLATE|NUMERIC|TIME|MONETARY|PAPER|NAME|ADDRESS|TELEPHONE|MEASUREMENT|IDENTIFICATION)|XDG_(RUNTIME_DIR|CONFIG_HOME|DATA_HOME|STATE_HOME|CACHE_HOME))$/;
+export function workerEnvironment(db: string, secret: FixtureLaunchSecret, from: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   check(secret.new_intent && secret.launch_token && secret.worker_token, 'A replayed intent carries no credentials and starts nothing', 4);
   return {
-    ...process.env, SASSATO_SUCCESSOR_DB: db, SASSATO_SUCCESSOR_DIST: fileURLToPath(new URL('.', import.meta.url)),
+    ...Object.fromEntries(Object.entries(from).filter(([name]) => INHERITED.test(name))), SASSATO_SUCCESSOR_DB: db, SASSATO_SUCCESSOR_DIST: fileURLToPath(new URL('.', import.meta.url)),
     SASSATO_SUCCESSOR_TRANSITION: secret.transition_id, SASSATO_SUCCESSOR_LAUNCH_TOKEN: secret.launch_token,
     SASSATO_WORKER_GENERATION: String(secret.generation), SASSATO_WORKER_TOKEN: secret.worker_token,
     [MARKER]: scopeMarker(secret.worker_id, secret.generation),
@@ -222,7 +228,17 @@ const notFixture = (context: Row | undefined): string | undefined =>
 const readyDrain = (s: Store, w: Row): Row | undefined =>
   s.get("SELECT * FROM managed_transitions WHERE worker_id=? AND generation=? AND state='ready' ORDER BY rowid DESC LIMIT 1", w.id, w.generation);
 
-type Candidate = { kind: 'planned' | 'half way' } | { kind: 'dead'; marker: string };
+/** How long a successor the supervisor released may take to read its way back in before somebody is told. */
+const RECONCILE_MS = 10 * 60_000;
+/** Whether a successor of the supervisor's own has been reconciling for longer than that. */
+const overdue = (s: Store, w: Row, now: number): boolean => {
+  const released = s.get("SELECT t.bootstrap_released_at at FROM managed_transitions t WHERE t.worker_id=? AND t.generation=? AND t.bootstrap_released_at IS NOT NULL AND EXISTS(SELECT 1 FROM events e WHERE e.workspace_id=? AND e.entity='supervisor-replace' AND e.action='replaced' AND json_extract(e.detail,'$.worker_id')=t.worker_id AND json_extract(e.detail,'$.generation')=t.generation)", w.id, w.generation, s.ws)?.at as string | undefined;
+  return !!released && now - Date.parse(released) > RECONCILE_MS;
+};
+const reportedHung = (s: Store, w: Row): boolean =>
+  !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='blocked' AND json_extract(detail,'$.hung')=? LIMIT 1", s.ws, w.role, scopeMarker(w.id, w.generation));
+
+type Candidate = { kind: 'planned' | 'half way' } | { kind: 'dead' | 'hung'; marker: string };
 /** What there is to do for a role, read without a lock and read again under it. */
 function candidate(s: Store, role: string, now: number, io: RoundIo): Candidate | undefined {
   const none = (reason: string, more: Record<string, unknown> = {}): undefined => { io.log({ event: 'actuation', role, step: 'none', reason, ...more }); };
@@ -234,6 +250,8 @@ function candidate(s: Store, role: string, now: number, io: RoundIo): Candidate 
   if (['starting', 'retiring', 'exited', 'blocked', 'stopped'].includes(w.state)) return none(`the record is ${w.state}`);
   if (w.pid && w.process_start && positivelyGone(w.pid, w.process_start))
     return reportedDead(s, w) ? none('the recorded process is gone; reported before') : { kind: 'dead', marker: scopeMarker(w.id, w.generation) };
+  if (w.state === 'reconciling' && overdue(s, w, now))
+    return reportedHung(s, w) ? none('the successor is still reconciling; reported before') : { kind: 'hung', marker: scopeMarker(w.id, w.generation) };
   const drain = readyDrain(s, w), refused = drain && notFixture(JSON.parse(drain.payload).ready_context);
   if (refused) return none(refused);
   const reads = readNow(s, role, now, io), answer = decideReplacement(reads);
@@ -333,6 +351,18 @@ async function underLocks(s: Store, fn: (lock: SupervisorLease, maintenance: Sup
   } finally { lock.close(); }
 }
 
+/** The successor takes no lock of ours: whether it is still reconciling is read in the transaction that records the block. */
+function blockHung(s: Store, io: RoundIo, role: string, marker: string): void {
+  const phase = 'found hung', reason = 'the released successor has not finished reconciling in 10 minutes; it is not stopped';
+  const still = s.tx(() => {
+    const w = s.get('SELECT id,generation,state FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
+    if (w?.state !== 'reconciling' || scopeMarker(w.id as string, w.generation as number) !== marker) return false;
+    if (!blockedRole(s, role)) record(s, role, 'blocked', { phase, reason, hung: marker });
+    return true;
+  });
+  if (still) blockRole(s, io, role, phase, reason);
+}
+
 const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void> => underLocks(s, async (lock, maintenance, policy) => {
   const found = candidate(s, role, now, io);
   if (found?.kind === 'half way') {
@@ -340,6 +370,7 @@ const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void
     const begun = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='started' ORDER BY id DESC LIMIT 1", s.ws, role)!;
     blockRole(s, io, role, 'found half way', 'an earlier replacement did not finish', { transition: JSON.parse(begun.detail).transition }, { controller: () => new FixtureController(s, lock), maintenance });
   } else if (found?.kind === 'dead') blockRole(s, io, role, 'found dead', 'the recorded process is gone; only a planned replacement is automatic', { dead: found.marker });
+  else if (found?.kind === 'hung') blockHung(s, io, role, found.marker);
   else if (found) {
     const prior = s.get('SELECT pid,process_start FROM managed_controllers WHERE id=?', policy.controller_id);
     const controller = new FixtureController(s, lock);
