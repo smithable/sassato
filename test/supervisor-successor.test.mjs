@@ -510,7 +510,7 @@ for(const [label,arrange,reason] of [
 /** No generation yet: a supervised claude role that holds its task, switched on, with the test's own leases given up. */
 function unstarted(t){
   const f=fixture(t),fake=supervise(t,f),{log,units,io}=service(t,f);fake.real();
-  const ask=(extra=[])=>{const r=spawnSync(process.execPath,[resolve('dist/cli.js'),'supervise','start','builder','--task',f.task.id,'--checkout',f.checkout.checkout_id,'--as','human','--workspace','demo','--json',...extra],{env:{...process.env,SASSATO_DB:f.db},encoding:'utf8'});return {code:r.status,out:r.stdout,err:r.stderr};};
+  const ask=(extra=[])=>{const r=spawnSync(process.execPath,[resolve('bin/sassato.js'),'supervise','start','builder','--task',f.task.id,'--checkout',f.checkout.checkout_id,'--as','human','--workspace','demo','--json',...extra],{env:{...process.env,SASSATO_DB:f.db},encoding:'utf8'});return {code:r.status,out:r.stdout,err:r.stderr};};
   const outcome=()=>f.s.all("SELECT action,detail FROM events WHERE entity='supervisor-start' ORDER BY id").map(row=>({action:row.action,...JSON.parse(row.detail)}));
   return {f,fake,log,units,io,ask,outcome};
 }
