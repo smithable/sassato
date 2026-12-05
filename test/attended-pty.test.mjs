@@ -142,6 +142,7 @@ os.write(1, b"final-words")
     writeFileSync(finish,'');
     await until(()=>ended,'holder exit');
     assert.deepEqual(await exit,[0,null]);
+    await until(()=>recent.includes('final-words'),'the last output to reach the attachment');
     const result=JSON.parse(readFileSync(join(dir,'holder-result.json'),'utf8'));
     assert.equal(result.reaped,true);
     assert.equal(result.wait_status,0);

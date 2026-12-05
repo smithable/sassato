@@ -82,6 +82,20 @@ def holder():
     tail = bytearray()
     pending = bytearray()
     log = TerminalLog(directory)
+
+    def keep(data):
+        nonlocal client
+        log.write(data)
+        tail.extend(data)
+        if len(tail) > 65536:
+            del tail[:-65536]
+        if client:
+            try:
+                client.sendall(data)
+            except OSError:
+                client.close()
+                client = None
+
     while True:
         reaped, status = os.waitpid(child, os.WNOHANG)
         if reaped:
@@ -124,16 +138,7 @@ def holder():
                 raise
             if not data:
                 break
-            log.write(data)
-            tail.extend(data)
-            if len(tail) > 65536:
-                del tail[:-65536]
-            if client:
-                try:
-                    client.sendall(data)
-                except OSError:
-                    client.close()
-                    client = None
+            keep(data)
         if client and client in readable:
             try:
                 data = client.recv(INPUT_LIMIT - len(pending))
@@ -148,7 +153,9 @@ def holder():
     if reaped:
         # The provider's last words may still be in the terminal; a process it left behind gets two seconds.
         until = time.monotonic() + 2
-        while time.monotonic() < until and select.select([master], [], [], 0.05)[0]:
+        while time.monotonic() < until:
+            if not select.select([master], [], [], 0.05)[0]:
+                continue
             try:
                 data = os.read(master, 65536)
             except BlockingIOError:
@@ -159,7 +166,7 @@ def holder():
                 raise
             if not data:
                 break
-            log.write(data)
+            keep(data)
     else:
         _, status = os.waitpid(child, 0)
     (Path(directory) / "holder-result.json").write_text(json.dumps({
