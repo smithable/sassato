@@ -403,11 +403,12 @@ async function handingOver({f,fake},generation){
   writeFileSync(brief,JSON.stringify({...report(f),configuration:{digest:assignment.configuration_digest,provenance:['The assignment']}}));
   const ready=()=>fake.ask(generation,'supervise','ready','--file',brief,'--expect',String(f.s.task(f.task.id).version));
   const endWaiter=async()=>{
+    // Urgent mail from before is acknowledged first, as the prompt asks: a waiter that finds it ends at once, armed too briefly to be seen.
+    for(const {id} of f.s.all("SELECT id FROM messages WHERE urgent=1 ORDER BY id"))await fake.ask(generation,'ack','M'+id);
     const waiting=fake.start(generation,['wake','--since',String(assignment.handled_cursor),'--idle-minutes','50','--settle','0']);
     let ended;const done=waiting();done.then(result=>{ended=result;},()=>{});
-    // A waiter that ended instead of arming says why; a slow start gets more than one wait.
     const armed=()=>{assert.equal(ended,undefined,'the waiter ended instead: '+JSON.stringify(ended));return lookAt(f.s,'builder',Date.now(),[]).waiter!=='ended';};
-    for(let tries=1;;tries++)try{await until(armed,'the waiter armed');break;}catch(error){if(tries===6||ended!==undefined)throw error;console.error('the waiter is slow to arm, wait '+tries);}
+    await until(armed,'the waiter armed');
     const actor=f.s.actor;f.s.actor='reviewer';send(f.s,['builder'],'Hand over now',{urgent:true});f.s.actor=actor;
     json(await done);
   };
@@ -569,6 +570,10 @@ test('a request on a role the round will not act on still ends when it is old',a
   await successorRound(f.s,Date.now()+16*60_000,io);
   assert.deepEqual(outcome().map(row=>row.action),['requested','refused'],JSON.stringify(log));
   assert.equal(units.started.length,0);assert.equal(worker(f),undefined);
+  // The refusal closed that request only: a newer one is open and untouched.
+  f.s.event('supervisor-replace','builder','cleared',{reason:'test'});json(ask());
+  await successorRound(f.s,Date.now(),{...io,locks:[]});
+  assert.notEqual(outcome().at(-1).reason,'The request is older than 15 minutes; ask again');
 });
 
 test('a first start that fails after its launch intent blocks the role and tells the chain, and is not tried again',async t=>{
@@ -580,6 +585,20 @@ test('a first start that fails after its launch intent blocks the role and tells
   assert.equal(mailTo(f,'first').length,1);assert.equal(worker(f).state,'blocked');
   log.length=0;await successorRound(f.s,Date.now(),io);
   assert.equal(log.some(e=>['spawned','released'].includes(e.step)),false,JSON.stringify(log));
+});
+
+test('a first start cut off after its block was written still closes its request',async t=>{
+  const {f,units,io,ask,outcome}=unstarted(t);json(ask());
+  const event=f.s.event.bind(f.s);
+  // The block is written, then the service stops before the refusal is.
+  f.s.event=(entity,id,action,detail)=>{if(entity==='supervisor-start'&&action==='refused')throw new Error('stopped');return event(entity,id,action,detail);};
+  units.start=async()=>{throw new Error('no user manager');};
+  await successorRound(f.s,Date.now(),io).catch(()=>{});
+  f.s.event=event;
+  assert.deepEqual(outcome().map(row=>row.action),['requested']);assert.equal(worker(f).state,'blocked');
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(outcome().map(row=>row.action),['requested','refused']);
+  assert.match(outcome()[1].reason,/cut off/);
 });
 
 test('a first start cut off before its outcome was written is closed from what was recorded',async t=>{

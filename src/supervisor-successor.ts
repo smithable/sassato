@@ -336,6 +336,25 @@ const tooOld = (asked: Asked, now: number): boolean => now - Date.parse(asked.at
 const TOO_OLD = 'The request is older than 15 minutes; ask again';
 
 /**
+ * A request nobody can act on (a blocked role, a controller that cannot be taken) still ends, so it can be asked again:
+ * an old one that never reached its intent, and one cut off after its block was written. Read and written in one
+ * transaction, so that a newer request is never closed in its place.
+ */
+function closeStale(s: Store, role: string, now: number, io: RoundIo): void {
+  const closed = s.tx(() => {
+    const asked = openStart(s, role);
+    if (!asked) return;
+    const made = intentOf(s, role, asked);
+    const reason = !made ? tooOld(asked, now) ? TOO_OLD : undefined : blockedRole(s, role) ? 'it was cut off; the role is blocked' : undefined;
+    if (!reason) return;
+    const detail = { reason, ...(made ? { transition: made.id } : {}) };
+    s.event(START, role, 'refused', { request: asked.id, ...detail });
+    return detail;
+  });
+  if (closed) io.log({ event: 'actuation', role, step: 'start-refused', ...closed });
+}
+
+/**
  * A first start a human asked for: tried once, its outcome recorded, never again by itself. One that was cut off after
  * its launch intent is found by the intent's key and blocks the role.
  */
@@ -505,9 +524,7 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
   for (const role of roles) {
     try {
       if (activeStop(s, [role, actor])) { io.log({ event: 'actuation', role, step: 'none', reason: 'a STOP is active' }); continue; }
-      // A request nobody can act on (a blocked role, a controller that cannot be taken) still ends, so it can be asked again.
-      const old = openStart(s, role);
-      if (old && tooOld(old, now) && !intentOf(s, role, old)) startOutcome(s, role, io, old, 'refused', { reason: TOO_OLD });
+      if (openStart(s, role)) closeStale(s, role, now, io);
       if (blockedRole(s, role)) {
         io.log({ event: 'actuation', role, step: 'none', reason: 'blocked until a human clears it' });
         try { if (unsuspended(s, role)) await underLocks(s, async (lock, maintenance) => { suspendBlocked(s, io, role, { controller: () => new FixtureController(s, lock), maintenance }); }); }
