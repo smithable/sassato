@@ -1,4 +1,4 @@
-import { fixtureConfig } from './fixtures/team.mjs';
+import { fixtureConfig, stripRemovalsSql } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -498,9 +498,7 @@ test('a backup made before removals restores, migrates, and its answer can then 
   const backup = join(dir, 'backup.db'), restored = join(dir, 'restored.db');
   run(['backup', backup, '--as', 'human']);
   const old = new DatabaseSync(backup);
-  old.exec(`DROP TABLE removals; DROP TRIGGER immutable_events_update;
-    CREATE TRIGGER immutable_events_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT,'History is append-only'); END;
-    DELETE FROM schema_migrations WHERE version=26; PRAGMA user_version=25;`);
+  old.exec(`${stripRemovalsSql}PRAGMA user_version=25;`);
   old.close();
   const sassato = (file, args) => spawnSync(process.execPath, [bin, '--db', file, '--workspace', 'team', ...args], { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: '', SASSATO_WORKSPACE: '' } });
   const made = sassato(restored, ['restore', backup, '--as', 'human']);

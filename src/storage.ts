@@ -489,6 +489,7 @@ PRAGMA user_version=25;
 // A human's removal of one answer or note (remove-text.ts, T2329). The history stays append-only but for this: with a
 // row of 'removals', the events that carry that text, named by kind, may have it replaced by the line saying who
 // removed it and when. Nothing else of an event changes, and no other text can be written.
+// The trigger names questions and rule_proposals: a later migration that rebuilds either drops it first.
 const MIGRATION_26 = `
 CREATE TABLE removals(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), ref TEXT NOT NULL, removed_by TEXT NOT NULL, removed_at TEXT NOT NULL, UNIQUE(workspace_id,ref));
 CREATE TRIGGER immutable_removals_update BEFORE UPDATE ON removals BEGIN SELECT RAISE(ABORT,'Removals are append-only'); END;

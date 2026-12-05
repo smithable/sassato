@@ -1,4 +1,4 @@
-import { fixtureConfig, stripNewerSql } from './fixtures/team.mjs';
+import { fixtureConfig, stripNewerSql, stripRemovalsSql } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync,rmSync,writeFileSync,readFileSync,existsSync } from 'node:fs';
@@ -105,11 +105,12 @@ function questionV4Fixture(t) {
   s.close();
   const db=new DatabaseSync(path);
   db.exec(`BEGIN IMMEDIATE;
+    ${stripRemovalsSql}
     CREATE TABLE questions_v4(id INTEGER PRIMARY KEY AUTOINCREMENT,workspace_id INTEGER NOT NULL,task_id INTEGER NOT NULL,blocker_id INTEGER NOT NULL,asked_by TEXT NOT NULL,question TEXT NOT NULL,options TEXT NOT NULL DEFAULT '[]',recommendation TEXT,command TEXT,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','answered')),answer TEXT,answered_by TEXT,created_at TEXT NOT NULL,answered_at TEXT,UNIQUE(workspace_id,id),FOREIGN KEY(workspace_id,task_id) REFERENCES tasks(workspace_id,id),FOREIGN KEY(workspace_id,blocker_id) REFERENCES blockers(workspace_id,id));
     INSERT INTO questions_v4(id,workspace_id,task_id,blocker_id,asked_by,question,options,recommendation,command,status,answer,answered_by,created_at,answered_at) SELECT id,workspace_id,task_id,blocker_id,asked_by,question,options,recommendation,command,status,answer,answered_by,created_at,answered_at FROM questions;
     DROP TABLE questions;ALTER TABLE questions_v4 RENAME TO questions;CREATE INDEX questions_status ON questions(workspace_id,status,id);
     UPDATE sqlite_sequence SET seq=100 WHERE name='questions';
-    ${stripNewerSql.replace('ALTER TABLE questions DROP COLUMN seen; ','')}
+    ${stripNewerSql.replace(stripRemovalsSql,'').replace('ALTER TABLE questions DROP COLUMN seen; ','')}
     DROP TABLE supervisor_waiters; DROP TABLE supervisor_pings; DROP TABLE managed_transitions; DROP TABLE managed_workers; DROP TABLE managed_controllers; DROP TABLE task_briefs; DROP TABLE checkout_bindings; DROP TABLE project_checkouts; DROP TABLE registry_checkouts; DROP TABLE registry_repositories; DROP TABLE registry_projects; DROP TABLE jobs; ALTER TABLE messages DROP COLUMN reply;
     DELETE FROM schema_migrations WHERE version>=5;PRAGMA user_version=4;COMMIT;`);
   db.close();return {path,dropped,pending,completed,obsolete,active,live,answeredTask,answered,external,before};
