@@ -635,6 +635,9 @@ test('retiring a record is refused while a process of the generation is live, an
   const run=unstarted(t),{f,log,units,io,ask}=run;json(ask());
   await successorRound(f.s,Date.now(),io);
   await until(()=>existsSync(run.fake.seen),'the provider started');
+  // Reconciled, so that the record holds a checkout binding and the role a session.
+  json(await run.fake.ask(1,'supervise','assignment'));json(await run.fake.ask(1,'supervise','reconcile','--session-id','conversation-1'));
+  assert.ok(worker(f).binding_id);
   const {id}=worker(f),group=units.cgroup(unitName(id,1)),unit=units.members(group);
   assert.notEqual(unit.length,0,JSON.stringify(log));
   assert.throws(()=>retire(run),/is running|are left/);
@@ -645,6 +648,14 @@ test('retiring a record is refused while a process of the generation is live, an
   await until(()=>!units.members(group).length&&units.show(unitName(id,1)).active==='inactive','the unit ended');
   assert.throws(()=>retire(run),new RegExp(`still running: .*\\b${stray.pid}\\b`));
   assert.equal(worker(f).id,id);assert.equal(retired(f).length,0);
+  // A young process whose environment cannot be read could be one of the generation's.
+  const hidden=path=>{if(path===`/proc/${stray.pid}/environ`)throw Object.assign(new Error('denied'),{code:'EACCES'});return readFileSync(path,'utf8');};
+  assert.throws(()=>retire(run,{read:hidden}),new RegExp(`cannot be read: .*\\b${stray.pid}\\b`));
+  // Records that say all of it predates this boot do not hide a process that carries the marker.
+  const kept=f.s.all('SELECT id,bootstrap_pid,bootstrap_start,created_at,updated_at FROM managed_transitions');
+  f.s.run("UPDATE managed_transitions SET bootstrap_pid=NULL,bootstrap_start=NULL,created_at='2000-01-01T00:00:00.000Z',updated_at='2000-01-01T00:00:00.000Z'");
+  assert.throws(()=>retire(run),new RegExp(`still running: .*\\b${stray.pid}\\b`));
+  for(const row of kept)f.s.run('UPDATE managed_transitions SET bootstrap_pid=?,bootstrap_start=?,created_at=?,updated_at=? WHERE id=?',row.bootstrap_pid,row.bootstrap_start,row.created_at,row.updated_at,row.id);
   const exited=once(stray,'exit');stray.kill('SIGKILL');await exited;
   f.s.run("INSERT INTO supervisor_pings(id,workspace_id,role,generation,nonce,requested_at,deadline,ping_epoch) VALUES('old',?,'builder',1,'old',?,?,0)",f.s.ws,new Date().toISOString(),new Date().toISOString());
   const {result,lines}=retire(run);
@@ -655,6 +666,13 @@ test('retiring a record is refused while a process of the generation is live, an
   assert.doesNotThrow(()=>assertOrdinaryLaunchAllowed(f.s,'builder'));
   const [said]=retired(f);assert.match(said.detail,new RegExp(id));assert.doesNotMatch(said.detail,/token|payload/i);
   assert.equal(f.s.task(f.task.id).owner,'builder');
+});
+
+test('the retire command is wired: a human only, and only for a role with a record',t=>{
+  const f=fixture(t),log=join(mkdtempSync(join(tmpdir(),'sassato-retire-')),'supervisor.log');service(t,f);t.after(()=>rmSync(dirname(log),{recursive:true,force:true}));
+  const run=actor=>spawnSync(process.execPath,[resolve('bin/sassato.js'),'supervise','retire','builder','--reason','looked','--log',log,'--as',actor,'--workspace','demo','--json'],{env:{...process.env,SASSATO_DB:f.db},encoding:'utf8'});
+  const other=run('reviewer');assert.notEqual(other.status,0);assert.match(other.stdout+other.stderr,/human/i);
+  const asked=run('human');assert.notEqual(asked.status,0);assert.match(asked.stdout+asked.stderr,/no managed record|supervisor policy/);
 });
 
 test('retiring a record is refused when anything about the generation cannot be read, or by anyone but a human',async t=>{

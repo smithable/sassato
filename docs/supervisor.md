@@ -338,7 +338,7 @@ controller holds one. Then, for every generation of the record: the recorded wor
 positively gone; its unit is inactive or failed and its control group empty; no process carries its marker. The role
 also has no live or unknown session or waiter and no job waiting or running. Anything that cannot be read is a refusal,
 a process whose environment cannot be read and that could descend from the generation included; a restart of the
-machine settles that. In one transaction it then removes the worker, its transitions, and the waiters and pings of
+machine settles that. A process that carries the marker is refused whatever the records say of when it began. In one transaction it then removes the worker, its transitions, and the waiters and pings of
 its generations, releases its checkout binding, closes an open start request and the block, and records a
 `supervisor-replace` `retired` event with what was removed (no token or token hash). One line goes to the
 supervisor's log. Task ownership is untouched. As with the other finders, a process that has left the unit and

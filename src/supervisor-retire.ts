@@ -20,21 +20,23 @@ const TICKS = 100;
 const CLOCK_MARGIN_S = 300;
 
 /**
- * The earliest start a process of this generation can have had in this boot, as a process identity; undefined when
- * nothing of it can be alive because the machine has booted since. A registered process says it exactly; for one that
- * never registered it is read from the time of its launch intent.
+ * The earliest start a process of this generation can have had in this boot, as a process identity: a younger process
+ * whose environment cannot be read could be one of its. A registered bootstrap says it exactly; without one it is read
+ * from the time of the launch intent. When the records say that all of it predates this boot, no process is young
+ * enough; the marker is looked for all the same, since the boot time follows the wall clock.
  */
-function born(rows: Row[]): string | undefined {
-  const boot = processIdentity(process.pid)!.split(':')[0]!;
+function born(rows: Row[]): string {
+  const boot = processIdentity(process.pid)!.split(':')[0]!, before = `${boot}:${Number.MAX_SAFE_INTEGER}`;
   const registered = rows.map((t) => t.bootstrap_start as string | null).filter((start): start is string => !!start);
   if (registered.length) {
     const ticks = registered.filter((start) => start.startsWith(`${boot}:`)).map((start) => BigInt(start.split(':').at(-1)!));
-    return ticks.length ? `${boot}:${ticks.reduce((a, b) => (a < b ? a : b))}` : undefined;
+    return ticks.length ? `${boot}:${ticks.reduce((a, b) => (a < b ? a : b))}` : before;
   }
   const booted = Number(/^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'utf8'))?.[1]);
-  const first = Math.min(...rows.map((t) => Date.parse(t.created_at))), last = Math.max(...rows.map((t) => Date.parse(t.created_at)));
+  // A transition moves on to the successor: it began when it was created and may have been launched when last written.
+  const first = Math.min(...rows.map((t) => Date.parse(t.created_at))), last = Math.max(...rows.map((t) => Date.parse(t.updated_at)));
   check(Number.isFinite(booted) && Number.isFinite(first) && Number.isFinite(last), 'The boot time or the time of the launch intent cannot be read', 4);
-  if (last / 1000 < booted - CLOCK_MARGIN_S) return undefined;
+  if (last / 1000 < booted - CLOCK_MARGIN_S) return before;
   return `${boot}:${Math.max(0, Math.floor((first / 1000 - booted - CLOCK_MARGIN_S) * TICKS))}`;
 }
 
@@ -44,7 +46,7 @@ function goneProcess(pid: unknown, start: unknown, what: string): void {
 }
 
 /** Every generation of the record: its recorded processes, its unit and control group, and its inherited marker. */
-function proveGone(worker: Row, transitions: Row[], units: UnitHost): void {
+function proveGone(worker: Row, transitions: Row[], units: UnitHost, read?: (path: string) => string): void {
   goneProcess(worker.pid, worker.process_start, 'The recorded worker');
   check(transitions.some((t) => t.generation === worker.generation), 'The generation has no launch intent on record; nothing proves what it started', 4);
   for (const t of transitions) {
@@ -57,17 +59,16 @@ function proveGone(worker: Row, transitions: Row[], units: UnitHost): void {
     const unit = unitName(worker.id, generation), members = units.members(units.cgroup(unit)), { active } = units.show(unit);
     check(!members.length, `Processes are left in the unit of generation ${generation}: ${members.join(', ')}`, 4);
     check(['inactive', 'failed'].includes(active), `The unit of generation ${generation} is ${active || 'unknown'}`, 4);
-    const rows = transitions.filter((t) => t.generation === generation), start = rows.length ? born(rows) : undefined;
-    if (!start) continue;
+    const own = transitions.filter((t) => t.generation === generation), rows = own.length ? own : transitions, start = born(rows);
     const pid = rows.find((t) => t.bootstrap_start === start)?.bootstrap_pid ?? 0;
-    const scope = scanScope(scopeMarker(worker.id, generation), { pid, process_start: start });
+    const scope = scanScope(scopeMarker(worker.id, generation), { pid, process_start: start }, '/proc', read);
     const marked = [...(scope.leader ? [pid] : []), ...scope.others];
     check(!marked.length, `Processes of generation ${generation} are still running: ${marked.join(', ')}`, 4);
     check(!scope.unknown.length, `Whether these processes belong to generation ${generation} cannot be read: ${scope.unknown.join(', ')}. After a restart of the machine nothing of it is left.`, 4);
   }
 }
 
-export interface RetireIo { log: (entry: Row) => void; units?: UnitHost }
+export interface RetireIo { log: (entry: Row) => void; units?: UnitHost; read?: (path: string) => string }
 
 export function retireGeneration(s: Store, role: string, reason: string, io: RetireIo): Row {
   s.requireHuman(); name(role); text(reason, 'reason', 2000);
@@ -78,15 +79,21 @@ export function retireGeneration(s: Store, role: string, reason: string, io: Ret
   try {
     const maintenance = acquireSupervisorLock(policy.maintenance_lock, 'exclusive');
     try {
-      const removed = s.tx(() => {
+      const look = () => {
         const worker = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
         check(worker, 'The role has no managed record', 4);
-        check([FIXTURE, SUPERVISED].includes(JSON.parse(worker.context).evidence_kind), 'Only a supervised generation is retired here; an attended one has its own commands', 4);
-        const transitions = s.all('SELECT * FROM managed_transitions WHERE worker_id=? ORDER BY generation,rowid', worker.id);
+        return { worker, transitions: s.all('SELECT * FROM managed_transitions WHERE worker_id=? ORDER BY generation,rowid', worker.id) };
+      };
+      const seen = look();
+      check([FIXTURE, SUPERVISED].includes(JSON.parse(seen.worker.context).evidence_kind), 'Only a supervised generation is retired here; an attended one has its own commands', 4);
+      // Outside the transaction: asking the user manager and reading /proc take time that no other writer should wait.
+      proveGone(seen.worker, seen.transitions, io.units ?? systemdUnits, io.read);
+      const removed = s.tx(() => {
+        const { worker, transitions } = look();
+        check(JSON.stringify({ worker, transitions }) === JSON.stringify(seen), 'The record changed while it was being looked at; ask again', 4);
         check(s.all('SELECT * FROM sessions WHERE role=?', role).every((row: Row) => row.pid && row.process_start && ['ended', 'stale'].includes(sessionState(row))), 'The role has a live or unknown session', 4);
-        check(!s.get("SELECT 1 FROM jobs WHERE role=? AND status IN ('waiting','running')", role), 'The role has a job waiting or running', 4);
-        for (const waiter of s.all('SELECT pid,process_start FROM supervisor_waiters WHERE role=? AND ended_at IS NULL', role)) goneProcess(waiter.pid, waiter.process_start, 'A waiter of the role');
-        proveGone(worker, transitions, io.units ?? systemdUnits);
+        check(!s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running')", s.ws, role), 'The role has a job waiting or running', 4);
+        for (const waiter of s.all('SELECT pid,process_start FROM supervisor_waiters WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, role)) goneProcess(waiter.pid, waiter.process_start, 'A waiter of the role');
         // No token hash and no payload: they are not for the record of what happened.
         const record = {
           worker_id: worker.id, generation: worker.generation, state: worker.state, pid: worker.pid, process_start: worker.process_start,
