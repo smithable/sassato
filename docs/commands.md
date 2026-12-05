@@ -601,8 +601,11 @@ sassato said list --since 2026-03-01 --search "second one" --as alice
   Without a terminal it refuses and names `said list` and `said show`.
 - **Removing a text.** `said remove N --as HUMAN`, with the number `said list` shows as `#N`, replaces that
   entry's text by a line saying who removed it and when, for a pasted password or another person's data. An
-  answer (`H…`) or a note (`E…`) listed beside them has no such number: `said remove` does not take it, and no
-  command rewrites one. The
+  answer (`H…`) or a task note (`E…`) listed beside them is removed the same way, `said remove H12` or
+  `said remove E345`: the line replaces the text everywhere sassato itself wrote it (the question, its notice,
+  the history, search), the history otherwise stays append-only, and a removal is kept with who and when. The
+  answer is then no longer recorded: record the decision again without the pasted text. Copies made by hand
+  (facts, other notes, mail, WIP, task texts) are named, not changed. The
   row stays, and nothing else about an entry can be changed. A reason given with
   `said link --nothing` goes with the text, since it may quote it. Only a human may: a session with the
   `SASSATO_ROLE` of an agent is refused, a recorded role included (as everywhere in sassato, this guards

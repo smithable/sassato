@@ -1,4 +1,5 @@
-import { fixtureConfig } from './fixtures/team.mjs';
+import { fixtureConfig, stripRemovalsSql } from './fixtures/team.mjs';
+import { withoutAnswer } from '../dist/remove-text.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -411,4 +412,168 @@ test("'said browse' lets an entry rest before asking about it, also after a look
     Object.defineProperty(process, 'stdin', before.stdin);
     Object.defineProperty(process, 'stdout', before.stdout);
   }
+});
+
+/** Every file beside the database, searched for a text. */
+function filesWithout(dir, secret) {
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    if (statSync(path).isFile()) assert.equal(readFileSync(path).includes(secret), false, name);
+  }
+}
+
+test('a human removes an answer: from every place sassato wrote it, and nowhere else', (t) => {
+  const { raw, run, db, dir } = fixture(t);
+  const secret = 'zebrapassword' + 'k4'.repeat(30);
+  const task = run(['add', 'a task', '--as', 'a']).id;
+  const asked = run(['ask-human', task, 'Which value?', '--for', 'human', '--as', 'a']).id;
+  run(['answer', asked, `use "${secret}"\nplease`, '--as', 'human', '--relayed-by', 'b']);
+  run(['note', task, `copied by hand: use "${secret}"\nplease`, '--as', 'a']);
+  const events = () => { const d = new DatabaseSync(db, { readOnly: true }); try { return d.prepare('SELECT id,entity,action,detail FROM events ORDER BY id').all(); } finally { d.close(); } };
+  const before = events(), copy = before.find((e) => e.action === 'note');
+  for (const role of ['a', 'b']) assert.notEqual(raw(['said', 'remove', asked, '--as', 'human'], { role }).status, 0, role);
+  assert.equal(raw(['said', 'remove', asked, '--as', 'b']).status, 3);
+
+  const removed = run(['said', 'remove', asked, '--as', 'human']);
+  assert.match(removed.text, /^Removed by human at \d{4}-/);
+  assert.equal(removed.file_cleared, true);
+  assert.deepEqual(removed.copies, [`E${copy.id}`]);
+  const after = events();
+  const changed = before.filter((e, i) => e.detail !== after[i].detail);
+  assert.deepEqual(changed.map((e) => `${e.entity} ${e.action}`).sort(), ['message sent', 'question answered', 'task blocker-resolved', 'task human-answered']);
+  assert.deepEqual(after.filter((e) => e.detail.includes(secret)).map((e) => e.id), [copy.id]);
+  assert.equal(after.at(-1).action, 'text-removed');
+  assert.deepEqual(JSON.parse(after.at(-1).detail), { ref: asked });
+  assert.equal(run(['show', task]).questions[0].answer, removed.text);
+  assert.equal(run(['said', 'list', '--as', 'human']).items.length, 0);
+  assert.equal(raw(['inbox', '--as', 'a']).stdout.includes(secret), false);
+
+  const count = events().length;
+  const again = run(['said', 'remove', asked, '--as', 'human']);
+  assert.deepEqual([again.text, events().length], [removed.text, count]);
+  const noted = run(['said', 'remove', `E${copy.id}`, '--as', 'human']);
+  assert.deepEqual(noted.copies, []);
+  filesWithout(dir, secret);
+  assert.equal(raw(['search', 'zebrapassword*', '--prefix']).stdout.includes(secret.slice(0, 20)), false);
+  const text = raw(['said', 'remove', asked, '--as', 'human']).stdout;
+  assert.match(text, /decision itself is gone/);
+  assert.match(text, /Not reached: facts/);
+});
+
+test('what said list showed shows the line; a rule answer is replaced too; one removal opens no other question', (t) => {
+  const { raw, run, list, db, dir } = fixture(t);
+  const secret = 'okapipassword' + 'm3'.repeat(30);
+  const task = run(['add', 'a task', '--as', 'a']).id;
+  const other = run(['ask-human', task, 'Another value?', '--for', 'human', '--as', 'a']).id;
+  run(['answer', other, 'the green one', '--as', 'human']);
+  const proposal = run(['rule', 'propose', 'decisions.test', 'Say little.', '--for', 'human', '--as', 'a']);
+  run(['answer', proposal.question_id, `reject: it held ${secret}`, '--as', 'human']);
+  run(['note', task, `under the picture: ${secret}`, '--words', '--as', 'a']);
+  const note = list().items.find((row) => row.source === 'note').ref;
+
+  const removed = run(['said', 'remove', proposal.question_id, '--as', 'human']);
+  assert.equal(removed.rule, proposal.id);
+  assert.match(raw(['said', 'remove', proposal.question_id, '--as', 'human']).stdout, new RegExp(`Exported rule text \\(${proposal.id}\\) is not changed`));
+  run(['said', 'remove', note, '--as', 'human']);
+  assert.deepEqual(list().items.map((row) => row.text.replace(/ at .*/, '')), ['the green one', 'Removed by human', 'Removed by human']);
+  filesWithout(dir, secret);
+
+  const direct = new DatabaseSync(db);
+  t.after(() => direct.close());
+  assert.equal(direct.prepare('SELECT decision FROM rule_proposals').get().decision, removed.text);
+  assert.equal(JSON.parse(direct.prepare("SELECT detail FROM events WHERE entity='rule-proposal' AND action='rejected'").get().detail).decision, removed.text);
+  for (const [path, where] of [
+    ['$.answer', `entity='question' AND action='answered' AND entity_id='${other}'`],
+    ['$.body', `entity='message' AND json_extract(detail,'$.answer')='${other}'`],
+    ['$.decision', "entity='rule-proposal' AND action='proposed'"],
+    ['$.key', "entity='rule-proposal' AND action='rejected'"],
+  ]) assert.throws(() => direct.exec(`UPDATE events SET detail=json_replace(detail,'${path}','${removed.text}') WHERE ${where}`), /append-only/, path);
+  // A decision of the same proposal that is not the removed answer stays.
+  direct.exec("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) SELECT workspace_id,entity,entity_id,actor,action,json_set(detail,'$.decision','another decision'),created_at FROM events WHERE entity='rule-proposal' AND action='rejected'");
+  assert.throws(() => direct.exec(`UPDATE events SET detail=json_replace(detail,'$.decision','${removed.text}') WHERE json_extract(detail,'$.decision')='another decision'`), /append-only/);
+  // Nor does another note on the question's blocker.
+  direct.exec("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) SELECT workspace_id,entity,entity_id,actor,action,json_set(detail,'$.note','another note'),created_at FROM events WHERE action='blocker-resolved' ORDER BY id DESC LIMIT 1");
+  const note2 = direct.prepare("SELECT detail FROM events WHERE json_extract(detail,'$.note')='another note'").get();
+  const asked2 = direct.prepare('SELECT q.id FROM questions q WHERE ? = \'B\' || q.blocker_id').get(JSON.parse(note2.detail).blocker).id;
+  assert.equal(`H${asked2}`, proposal.question_id);
+  assert.throws(() => direct.exec(`UPDATE events SET detail=json_replace(detail,'$.note','${proposal.question_id}: ${removed.text}') WHERE json_extract(detail,'$.note')='another note'`), /append-only/);
+});
+
+test('only a removal opens the history, and only for the removed text', (t) => {
+  const { raw, run, db } = fixture(t);
+  const task = run(['add', 'a task', '--as', 'a']).id;
+  run(['note', task, 'first note', '--as', 'a']);
+  run(['note', task, 'second note', '--as', 'a']);
+  const asked = run(['ask-human', task, 'Which value?', '--for', 'human', '--as', 'a']).id;
+  run(['answer', asked, 'the blue one', '--as', 'human']);
+  assert.equal(raw(['said', 'remove', 'E1', '--as', 'human']).status, 3);
+  assert.equal(raw(['said', 'remove', 'H99', '--as', 'human']).status, 3);
+  const direct = new DatabaseSync(db);
+  t.after(() => direct.close());
+  const [first, second] = direct.prepare("SELECT id FROM events WHERE action='note' ORDER BY id").all().map((e) => e.id);
+  const line = "'Removed by human at now'";
+  const replace = (path, where) => `UPDATE events SET detail=json_replace(detail,'${path}',${line}) WHERE ${where}`;
+  assert.throws(() => direct.exec(replace('$.note', `id=${first}`)), /append-only/, 'without a removal');
+  direct.exec(`INSERT INTO removals(workspace_id,ref,removed_by,removed_at) VALUES(1,'E${first}','human','now')`);
+  for (const sql of [
+    replace('$.note', `id=${second}`),
+    replace('$.answer', "action='answered'"),
+    replace('$.note', "action='blocker-resolved'"),
+    `UPDATE events SET detail=json_replace(detail,'$.note','other words') WHERE id=${first}`,
+    `UPDATE events SET detail=json_replace(detail,'$.note',${line}), actor='b' WHERE id=${first}`,
+    `DELETE FROM events WHERE id=${first}`,
+    "UPDATE removals SET ref='H1'",
+    'DELETE FROM removals',
+  ]) assert.throws(() => direct.exec(sql), /append-only/, sql);
+  direct.exec(`INSERT INTO removals(workspace_id,ref,removed_by,removed_at) VALUES(1,'${asked}','human','now')`);
+  assert.throws(() => direct.exec(replace('$.note', `id=${second}`)), /append-only/, 'a question opens no note');
+  direct.exec(replace('$.note', `id=${first}`));
+  // A removal's row that something else wrote does not count as done while the text is there.
+  assert.equal(run(['said', 'remove', asked, '--as', 'human']).text, 'Removed by human at now');
+  assert.equal(direct.prepare('SELECT answer FROM questions').get().answer, 'Removed by human at now');
+  // The note's search document, left behind by the direct update above, is written anew by a removal.
+  run(['said', 'remove', `E${first}`, '--as', 'human']);
+  assert.equal(direct.prepare("SELECT count(*) AS n FROM documents WHERE body LIKE '%first note%' AND type='event'").get().n, 0);
+});
+
+test('a backup made before removals restores, migrates, and its answer can then be removed', (t) => {
+  const { run, raw, db, dir } = fixture(t);
+  const task = run(['add', 'a task', '--as', 'a']).id;
+  const asked = run(['ask-human', task, 'Which value?', '--for', 'human', '--as', 'a']).id;
+  run(['answer', asked, 'the yellow submarine', '--as', 'human']);
+  const backup = join(dir, 'backup.db'), restored = join(dir, 'restored.db');
+  run(['backup', backup, '--as', 'human']);
+  const old = new DatabaseSync(backup);
+  old.exec(`${stripRemovalsSql}PRAGMA user_version=25;`);
+  old.close();
+  const sassato = (file, args) => spawnSync(process.execPath, [bin, '--db', file, '--workspace', 'team', ...args], { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: '', SASSATO_WORKSPACE: '' } });
+  const made = sassato(restored, ['restore', backup, '--as', 'human']);
+  assert.equal(made.status, 0, made.stderr);
+  const removed = sassato(restored, ['said', 'remove', asked, '--as', 'human']);
+  assert.equal(removed.status, 0, removed.stderr);
+  const check = new DatabaseSync(restored, { readOnly: true });
+  t.after(() => check.close());
+  assert.equal(check.prepare('PRAGMA user_version').get().user_version, 26);
+  assert.match(check.prepare('SELECT answer FROM questions').get().answer, /^Removed by human at /);
+  assert.equal(check.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  assert.equal(raw(['show', task]).stdout.includes('yellow submarine'), true);
+});
+
+test('a question document keeps its question when the answer goes, asked here or imported', () => {
+  assert.equal(withoutAnswer('{"options":[],"answer":"yes"}', 'yes', 'gone'), '{"options":[],"answer":"gone"}');
+  assert.equal(withoutAnswer('Say yes or no?\nyes', 'yes', 'gone'), 'Say yes or no?\ngone');
+  assert.equal(withoutAnswer('{"answer":"a","more":"b"}', '{"answer":"a","more":"b"}', 'gone'), 'gone');
+  assert.equal(withoutAnswer('{"answer":"a","more":"b"}\n', '{"answer":"a","more":"b"}', 'gone'), 'gone');
+  assert.equal(withoutAnswer('yes, then more', 'yes', 'gone'), 'gone, then more');
+  assert.equal(withoutAnswer('Say yes or no?\nyes\n', 'yes', 'gone'), 'Say yes or no?\ngone\n');
+});
+
+test('a reason that quotes a removed answer is named among its copies', (t) => {
+  const { run, say } = fixture(t);
+  const task = run(['add', 'a task', '--as', 'a']).id;
+  const asked = run(['ask-human', task, 'Which value?', '--for', 'human', '--as', 'a']).id;
+  run(['answer', asked, 'the quite long answer', '--as', 'human']);
+  say('words that need nothing');
+  run(['said', 'link', '1', '--nothing', 'it repeats the quite long answer', '--as', 'human']);
+  assert.deepEqual(run(['said', 'remove', asked, '--as', 'human']).copies, ['the reason on said 1']);
 });

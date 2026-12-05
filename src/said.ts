@@ -153,11 +153,16 @@ export async function runSaid(argv: string[], database: (path?: string) => strin
   }
 }
 
+/** The human who may take a text out of the record. A relaying role may write as its human elsewhere; it may not here. */
+export function remover(s: Store): string {
+  const human = s.requireHuman(), session = process.env.SASSATO_ROLE;
+  check(!session || s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?', s.ws, session)?.kind === 'human', `This session is ${session} (SASSATO_ROLE); only a human removes what was said`, 3);
+  return human;
+}
+
 /** A human's removal of one text, for a pasted secret or another person's data. The row stays. */
 export function removeSaid(s: Store, entry: number): Row {
-  const human = s.requireHuman(), session = process.env.SASSATO_ROLE;
-  // A relaying role may write as its human elsewhere; it may not here.
-  check(!session || s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?', s.ws, session)?.kind === 'human', `This session is ${session} (SASSATO_ROLE); only a human removes what was said`, 3);
+  const human = remover(s);
   integer(entry, 'the number of the entry', 1);
   // Overwrites what the update frees, instead of leaving it in the file.
   s.db.exec('PRAGMA secure_delete=ON');

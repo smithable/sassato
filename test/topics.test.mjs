@@ -1,4 +1,4 @@
-import { fixtureConfig } from './fixtures/team.mjs';
+import { stripRemovalsSql, fixtureConfig } from './fixtures/team.mjs';
 import test,{mock} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -25,7 +25,7 @@ test('schema 17 gives every existing task kind work and keeps its rows',t=>{
   const {s,path}=fixture(t);
   addTask(s,{title:'Old work'});addTask(s,{title:'Older work'});s.close();
   const db=new DatabaseSync(path);
-  db.exec("DROP TABLE said_links; DROP TABLE words_marks; ALTER TABLE facts DROP COLUMN words; DROP TABLE said; ALTER TABLE facts DROP COLUMN guards; ALTER TABLE questions DROP COLUMN seen; DROP INDEX refusals_time; DROP TABLE refusals; DROP TABLE schedule_ticks; DROP TABLE occurrences; DROP INDEX schedules_due; DROP TABLE schedules; DROP INDEX topic_links_topic; DROP TABLE topic_links; ALTER TABLE tasks DROP COLUMN kind; DELETE FROM schema_migrations WHERE version>=17; PRAGMA user_version=16;");db.close();
+  db.exec(stripRemovalsSql+"DROP TABLE said_links; DROP TABLE words_marks; ALTER TABLE facts DROP COLUMN words; DROP TABLE said; ALTER TABLE facts DROP COLUMN guards; ALTER TABLE questions DROP COLUMN seen; DROP INDEX refusals_time; DROP TABLE refusals; DROP TABLE schedule_ticks; DROP TABLE occurrences; DROP INDEX schedules_due; DROP TABLE schedules; DROP INDEX topic_links_topic; DROP TABLE topic_links; ALTER TABLE tasks DROP COLUMN kind; DELETE FROM schema_migrations WHERE version>=17; PRAGMA user_version=16;");db.close();
   const again=new Store(path,'a');again.use('team');
   assert.deepEqual(again.all('SELECT title,kind FROM tasks ORDER BY id').map(r=>[r.title,r.kind]),[['Old work','work'],['Older work','work']]);
   assert.equal(again.get('PRAGMA user_version').user_version,SCHEMA_VERSION);

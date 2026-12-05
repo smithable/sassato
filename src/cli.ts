@@ -23,6 +23,7 @@ import { forgotten, renderForgotten, type ForgottenData } from './forgotten.js';
 import { explain, listChecks, renderChecks } from './checks.js';
 import { runReport } from './report.js';
 import { listSaid, removeSaid, renderRemoved, renderSaid, runSaid } from './said.js';
+import { removeText, renderTextRemoved } from './remove-text.js';
 import { linkSaid, renderLinked, renderTrail, showSaid, withSaid } from './said-links.js';
 import { browseSaid } from './said-browse.js';
 import * as c from './coordination.js';
@@ -87,7 +88,7 @@ Setup:      init (interactive in a terminal) | init --workspace NAME
             said show N: entry N, what it led to, and the state of each now
             said link N T1|H1|F1.. | said link N --nothing REASON (a human, or a recorded role); add,
               ask-human, answer and fact set take --said N[,N] and link what they record
-            said remove N --as HUMAN (a human only: replaces the text of entry N)
+            said remove N|H1|E1 --as HUMAN (a human only: replaces the text of entry N, of an answer or of a task note)
             report merge|push|gate: for a harness hook; reads its JSON on stdin, prints nothing, always exits 0
             codex versions | codex accept VERSION [--replace] --as HUMAN (the Codex CLI versions launch accepts)
             codex round [--force] [--model M] [--keep] --as HUMAN (a probe role tries the watched start once per Codex version)
@@ -514,7 +515,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           if(str('wake-roles')!==undefined)try{patch.wake_roles=JSON.parse(str('wake-roles')!);}catch{check(false,'--wake-roles must be valid JSON');}
           result=setWorkspaceSettings(s,patch);break;
         }
-        case 'said remove': {const entry=arg('entry');empty();result=removeSaid(s,Number(entry));break;}
+        case 'said remove': {const entry=arg('entry');empty();result=/^[HE]/.test(entry)?removeText(s,entry):removeSaid(s,Number(entry));break;}
         case 'said list': empty();result=listSaid(s,{since:str('since'),search:str('search'),limit:num('limit'),unlinked:bool('unlinked')});break;
         case 'said browse': empty();await browseSaid(s);return;
         case 'said show': {const entry=arg('entry');empty();result=showSaid(s,entry);break;}
@@ -766,7 +767,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         case 'backup': {const path=arg('backup destination');empty();result=await a.backupDatabase(s,path);break;}
       }
     }
-    console.log(bool('json')?JSON.stringify(result):command==='context'?c.renderContext(result as c.ContextData):command==='prune'?renderPrune(result as PruneData,num('line-length')):command==='forgotten'?renderForgotten(result as ForgottenData,{limit:num('limit'),lineLength:num('line-length')}):command==='tasks'&&str('closed-since')!==undefined?renderClosed(result as ClosedData,num('line-length')):command==='topics'?tp.renderTopics(result as Row[]):command==='checks'?renderChecks(result as Row[]):command==='explain'?`Explained ${(result as Row).ask} (${(result as Row).event}).`:command==='said list'?renderSaid(result as Row):command==='said remove'?renderRemoved(result as Row):command==='said show'?renderTrail(result as Row):command==='said link'?renderLinked(result as Row):command==='schedule list'?sc.renderSchedules(result as Row):command==='humans'&&bool('brief')?t.renderHumanBrief(result as Parameters<typeof t.renderHumanBrief>[0],num('line-length')):command==='status'?a.renderStatus(result as Row,num('line-length')):humanOutput(result,command));
+    console.log(bool('json')?JSON.stringify(result):command==='context'?c.renderContext(result as c.ContextData):command==='prune'?renderPrune(result as PruneData,num('line-length')):command==='forgotten'?renderForgotten(result as ForgottenData,{limit:num('limit'),lineLength:num('line-length')}):command==='tasks'&&str('closed-since')!==undefined?renderClosed(result as ClosedData,num('line-length')):command==='topics'?tp.renderTopics(result as Row[]):command==='checks'?renderChecks(result as Row[]):command==='explain'?`Explained ${(result as Row).ask} (${(result as Row).event}).`:command==='said list'?renderSaid(result as Row):command==='said remove'?('ref' in (result as Row)?renderTextRemoved(result as Row):renderRemoved(result as Row)):command==='said show'?renderTrail(result as Row):command==='said link'?renderLinked(result as Row):command==='schedule list'?sc.renderSchedules(result as Row):command==='humans'&&bool('brief')?t.renderHumanBrief(result as Parameters<typeof t.renderHumanBrief>[0],num('line-length')):command==='status'?a.renderStatus(result as Row,num('line-length')):humanOutput(result,command));
     // After the output, on stderr; a failure here never fails the command that was done.
     if(store&&mark!==undefined) try { const line=waiterGap(store,mark); if(line) { process.stderr.once('error',()=>{}); process.stderr.write(line+'\n'); } } catch { /* only a reminder */ }
   } catch(error) {

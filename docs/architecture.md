@@ -19,7 +19,9 @@ stealing. Readers use snapshot transactions where multiple queries must agree.
 Task reviews require the inspected version for approval and rejection. Task/fact/WIP
 edits use expected versions where stale client edits could overwrite newer
 work. Mutations made by state-machine commands operate on the current row inside the
-transaction. Events are append-only, with database triggers rejecting updates/deletes.
+transaction. Events are append-only, with database triggers rejecting updates/deletes;
+the one exception is a human's removal of a pasted text from an answer or a task note (`said remove`), where a
+trigger passes only the replacement of that text by the line a kept removal names.
 The first migration runs atomically, records schema_migrations and PRAGMA user_version;
 unknown newer schemas are refused. Readonly operations never migrate.
 
