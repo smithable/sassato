@@ -9,6 +9,7 @@ import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask, takeTask, noteTask } from '../dist/tasks.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
+import { allowedKind } from '../dist/supervisor-kind.js';
 import { runRound } from '../dist/supervisor-service.js';
 import { heldLocks } from '../dist/supervisor-service.js';
 import { decideReplacement } from '../dist/supervisor-replace.js';
@@ -66,6 +67,35 @@ test('actuate_roles is a further human switch inside replace_roles, and the comm
   set('--replace-roles', 'b'); set('--actuate-roles', 'b'); set('--supervised', 'a');
   assert.equal('actuate_roles' in workspaceSettings(s), false);
   assert.equal('replace_roles' in workspaceSettings(s), false);
+});
+
+test('real_roles is the last human switch, empty by default, and only it opens a supervised generation', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-replace-'));
+  const db = join(dir, 'state.db');
+  const s = new Store(db, 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
+  t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
+  const set = (...args) => execFileSync(process.execPath, ['bin/sassato.js', 'workspace', 'set', ...args, '--db', db, '--workspace', 'team', '--as', 'human'], { stdio: 'pipe' });
+  const of = (kind, inner = kind) => ({ evidence_kind: kind, configuration: { evidence_kind: inner } });
+  set('--supervised', 'a,b'); set('--replace-roles', 'a,b'); set('--actuate-roles', 'b');
+  assert.equal('real_roles' in workspaceSettings(s), false);
+  assert.equal(allowedKind(s, 'b', of('fixture-only')), true);
+  assert.equal(allowedKind(s, 'b', of('supervised')), false);
+  assert.throws(() => set('--real-roles', 'a'), /actuate_roles/);
+  set('--real-roles', 'b');
+  assert.equal(allowedKind(s, 'b', of('supervised')), true);
+  assert.equal(allowedKind(s, 'a', of('supervised')), false);
+  for (const record of [of('supervised', 'fixture-only'), of('fixture-only', 'supervised'), of('cooperative-attended'), of('provider'), { evidence_kind: 'supervised' }, {}, undefined])
+    assert.equal(allowedKind(s, 'b', record), false, JSON.stringify(record));
+  s.actor = 'b';
+  assert.throws(() => setWorkspaceSettings(s, { ...workspaceSettings(s), real_roles: [] }), /human/i);
+  s.actor = 'human';
+  // Narrowing any switch above it takes the role out of this one too.
+  for (const narrow of [['--actuate-roles', 'none'], ['--replace-roles', 'a'], ['--supervised', 'a']]) {
+    set('--supervised', 'a,b'); set('--replace-roles', 'a,b'); set('--actuate-roles', 'b'); set('--real-roles', 'b');
+    set(...narrow);
+    assert.equal('real_roles' in workspaceSettings(s), false, narrow.join(' '));
+    assert.equal(allowedKind(s, 'b', of('supervised')), false);
+  }
 });
 
 test('a round logs a replacement line for an enrolled role: today it stands down as not launched, and nothing is acted on', (t) => {
