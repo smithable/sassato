@@ -15,21 +15,24 @@ import { send,setRole } from '../dist/coordination.js';
 import { clearReplacementBlock,scanScope,successorRound } from '../dist/supervisor-successor.js';
 import { heldLocks,lookAt } from '../dist/supervisor-service.js';
 import { supervisorDigest } from '../dist/supervisor-snapshot.js';
+import { providerConfigurationNow } from '../dist/provider-configuration.js';
 
 // The hand-over goes to a runtime directory of the tests' own; no test asks the machine's systemd.
 const runtime=mkdtempSync(join(tmpdir(),'sassato-runtime-'));process.env.XDG_RUNTIME_DIR=runtime;
 process.on('exit',()=>rmSync(runtime,{recursive:true,force:true}));
 const handedOver=()=>existsSync(join(runtime,'sassato-units'))?readdirSync(join(runtime,'sassato-units')):[];
+const parentOf=pid=>{try{const stat=readFileSync(`/proc/${pid}/stat`,'utf8');return Number(stat.slice(stat.lastIndexOf(')')+2).split(' ')[1]);}catch{return 0;}};
+const tree=root=>[root,...readdirSync('/proc').filter(name=>/^\d+$/.test(name)).map(Number).filter(pid=>parentOf(pid)===root).flatMap(tree)];
 /** Units without systemd: each is one child started with no environment at all, in a control group of its own. */
 function fakeUnits(t){
   const running=new Map(),live=child=>child&&child.exitCode===null&&child.signalCode===null;
   const host={
     started:[],
     cgroup:unit=>'/fake/'+unit,
-    members:group=>live(running.get(group))?[running.get(group).pid]:[],
+    members:group=>live(running.get(group))?tree(running.get(group).pid):[],
     async start(unit,cwd,command){host.started.push({unit,command});const child=spawn(command[0],command.slice(1),{cwd,env:{},detached:true,stdio:'ignore'});await once(child,'spawn');running.set('/fake/'+unit,child);},
     show:unit=>{const child=running.get('/fake/'+unit);return live(child)?{active:'active',mainPid:child.pid,cgroup:'/fake/'+unit}:{active:'inactive',mainPid:0,cgroup:''};},
-    cgroupOf:pid=>[...running].find(([,child])=>child.pid===pid)?.[0]??'/init.scope',
+    cgroupOf:pid=>[...running].find(([,child])=>live(child)&&tree(child.pid).includes(pid))?.[0]??'/init.scope',
   };
   t.after(async()=>{for(const child of running.values())if(live(child)){const exited=once(child,'exit');child.kill('SIGKILL');await exited;}});
   return host;
@@ -101,14 +104,13 @@ test('a drained fixture generation is replaced: TERM, a successor under the same
 });
 
 test('nothing is signalled without the switch, the locks, a stop file or a tree known to be the recorded process alone',async t=>{
-  for(const [label,options,reason] of [['switch off',{actuate:false},null],['locks held',{keepLocks:true},/lock is busy/],['no stop file',{stopFile:false},/stop file/],['orphan',{},/not known to be the recorded process alone/],['supervised, switch empty',{},/Only fixture generations/],['supervised, switch on',{},/cannot be launched yet/],['not a fixture',{},/Only fixture generations/]]){
+  for(const [label,options,reason] of [['switch off',{actuate:false},null],['locks held',{keepLocks:true},/lock is busy/],['no stop file',{stopFile:false},/stop file/],['orphan',{},/not known to be the recorded process alone/],['supervised, switch empty',{},/Only fixture generations/],['not a fixture',{},/Only fixture generations/]]){
     await t.test(label,async t=>{
       const {f,child}=await drained(t);let orphan;
       if(label==='orphan'){orphan=(await child.request({type:'orphan'})).pid;t.after(()=>{try{process.kill(orphan,'SIGKILL');}catch{/* gone */}});}
       if(label.startsWith('supervised'))f.s.run("UPDATE managed_transitions SET payload=json_set(payload,'$.ready_context.evidence_kind','supervised','$.ready_context.configuration.evidence_kind','supervised') WHERE state='ready'");
       if(label==='not a fixture')f.s.run("UPDATE managed_transitions SET payload=json_set(payload,'$.ready_context.evidence_kind','provider') WHERE state='ready'");
       const {log,io}=service(t,f,options);
-      if(label==='supervised, switch on'){const actor=f.s.actor;f.s.actor='human';setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:['builder']});f.s.actor=actor;}
       await successorRound(f.s,Date.now(),io);
       if(reason)assert.match(log.map(e=>e.reason??e.because?.join()).join(),reason,JSON.stringify(log));else assert.equal(log.length,0);
       assert.equal(log.some(e=>e.step==='signal'),false);assert.equal(worker(f).state,'ready');assert.equal(child.exitCode===null&&child.signalCode===null,true);
@@ -326,4 +328,62 @@ test('a released successor that does not finish reconciling is blocked and told 
   assert.equal(units.show(units.started[0].unit).mainPid,successor);assert.equal(worker(f).state,'reconciling');
   f.s.actor='human';clearReplacementBlock(f.s,'builder','looked');f.s.actor='reviewer';log.length=0;await successorRound(f.s,Date.now()+12*60_000,io);
   assert.equal(log.some(e=>e.step==='blocked'&&e.phase),false,JSON.stringify(log));assert.equal(mailTo(f,'first').length,1);
+});
+
+/**
+ * The drained fixture generation's record turned into a supervised one of a provider that only writes down what it was
+ * started with. Nothing here is a real provider: 'claude' is a script on a PATH of the test's own.
+ */
+function supervise(t,f){
+  const bin=mkdtempSync(join(tmpdir(),'sassato-provider-')),seen=join(bin,'seen.json'),path=process.env.PATH;
+  writeFileSync(join(bin,'claude'),`#!${process.execPath}
+if(process.argv[2]==='--version'){console.log('1.0');process.exit(0);}
+require('node:fs').writeFileSync(${JSON.stringify(seen)},JSON.stringify({env:process.env,argv:process.argv.slice(2),tty:process.stdin.isTTY===true}));
+setInterval(()=>{},1000);
+`,{mode:0o755});
+  process.env.PATH=`${bin}:${path}`;t.after(()=>{process.env.PATH=path;rmSync(bin,{recursive:true,force:true});});
+  const actor=f.s.actor;f.s.actor='human';setRole(f.s,'builder',{kind:'agent',provider:'claude',working_dir:f.root});f.s.actor=actor;
+  const configuration={...providerConfigurationNow(f.s,'builder',{evidence_kind:'supervised',argv_template:['--fake']}),role_settings:f.s.role('builder')};
+  const digest=supervisorDigest(configuration);
+  for(const row of f.s.all("SELECT id,payload FROM managed_transitions WHERE state='ready'")){
+    const payload=JSON.parse(row.payload);
+    for(const context of [payload.context,payload.ready_context])Object.assign(context,{evidence_kind:'supervised',configuration,configuration_digest:digest});
+    f.s.run('UPDATE managed_transitions SET payload=? WHERE id=?',JSON.stringify(payload),row.id);
+    f.s.run('UPDATE managed_workers SET context=?,configuration_digest=? WHERE role=?',JSON.stringify(payload.context),digest,'builder');
+  }
+  return {seen,configuration,real(){const actor=f.s.actor;f.s.actor='human';setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:['builder']});f.s.actor=actor;}};
+}
+
+test('a supervised successor is the child of its terminal holder, and the provider gets no launch token or successor variable',async t=>{
+  const {f,secret,child}=await drained(t),fake=supervise(t,f),{log,units,io}=service(t,f);fake.real();
+  await successorRound(f.s,Date.now(),io);
+  const steps=log.filter(e=>e.event==='actuation').map(e=>e.step);
+  assert.deepEqual(steps.filter(s=>s!=='re-read'),['signal','spawned','released'],JSON.stringify(log));
+  assert.equal(child.signalCode,'SIGTERM');
+  await until(()=>existsSync(fake.seen)&&readFileSync(fake.seen,'utf8').endsWith('}'),'the provider started').catch(error=>{
+    const dir=join(f.dir,readdirSync(f.dir).find(name=>name.startsWith('.sup-'))??'.');throw new Error(error.message+' | '+(existsSync(join(dir,'terminal.log'))?readFileSync(join(dir,'terminal.log'),'utf8').slice(-2000):readdirSync(dir).join()));
+  });
+  const seen=JSON.parse(readFileSync(fake.seen,'utf8')),next=worker(f),holder=JSON.parse(f.s.get('SELECT payload FROM managed_transitions WHERE worker_id=? AND generation=2',secret.worker_id).payload);
+  const main=units.show(unitName(secret.worker_id,2)).mainPid;
+  assert.equal(next.generation,2);assert.equal(holder.holder_pid,main);assert.notEqual(next.pid,main);assert.equal(parentOf(next.pid),main);
+  assert.equal(seen.tty,true);assert.equal(seen.argv[0],'--fake');assert.equal(seen.argv.length,2);
+  assert.deepEqual(Object.keys(seen.env).filter(key=>/^SASSATO_(SUCCESSOR|ATTENDED)/.test(key)),[]);
+  assert.ok(seen.env.SASSATO_WORKER_TOKEN);assert.ok(seen.env.SASSATO_SCOPE_MARKER);assert.equal(seen.env.SASSATO_WORKER_GENERATION,'2');
+  assert.equal(seen.env.SASSATO_ROLE,'builder');assert.equal(seen.env.SASSATO_DB,f.s.path);
+  assert.deepEqual(handedOver(),[]);
+  process.kill(next.pid,'SIGKILL');await until(()=>units.show(unitName(secret.worker_id,2)).active==='inactive','the holder ends with its child');
+});
+
+test('only the recorded terminal holder is excused from the tree, and it must end after its generation',async t=>{
+  for(const [label,start,reason] of [['another start',()=>'1',/not known to be the recorded process alone/],['stays on',processIdentity,/the terminal holder to end/]]){
+    await t.test(label,async t=>{
+      const {f,child}=await drained(t),orphan=(await child.request({type:'orphan'})).pid;t.after(()=>{try{process.kill(orphan,'SIGKILL');}catch{/* gone */}});
+      const fake=supervise(t,f),{log,io}=service(t,f);fake.real();
+      f.s.run("UPDATE managed_transitions SET payload=json_set(payload,'$.holder_pid',?,'$.holder_start',?) WHERE bootstrap_released_at IS NOT NULL",orphan,start(orphan));
+      f.s.run("UPDATE managed_transitions SET payload=json_set(payload,'$.context.evidence_kind','supervised') WHERE bootstrap_released_at IS NOT NULL");
+      await successorRound(f.s,Date.now(),io);
+      assert.match(JSON.stringify(log),reason,JSON.stringify(log));
+      assert.equal(log.some(e=>e.step==='signal'),label==='stays on');assert.equal(log.some(e=>e.step==='spawned'),false);assert.equal(worker(f).generation,1);
+    });
+  }
 });

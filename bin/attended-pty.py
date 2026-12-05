@@ -95,7 +95,7 @@ def holder():
         os.execve(node, [node, bootstrap], dict(os.environ))
     os.close(slave)
     os.set_blocking(master, False)
-    for key in ("SASSATO_WORKER_TOKEN", "SASSATO_ATTENDED_LAUNCH_TOKEN"):
+    for key in ("SASSATO_WORKER_TOKEN", "SASSATO_ATTENDED_LAUNCH_TOKEN", "SASSATO_SUCCESSOR_LAUNCH_TOKEN"):
         os.environ.pop(key, None)
     client = None
     tail = bytearray()

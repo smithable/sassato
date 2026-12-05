@@ -157,9 +157,9 @@ Supervisor: supervise [status] | supervise ping ROLE | supervise ack NONCE --gen
             supervise --attended --role ROLE | supervise attach --role ROLE (human terminals)
             supervise assignment | supervise reconcile --session-id ID
             supervise ready --file JSON --expect TASK_VERSION (last worker tool call)
-            supervise run [--once...] (service; acts only for actuate_roles, fixtures only)
+            supervise run [--once...] (service; acts only for actuate_roles; real_roles too for a real provider)
             supervise unblock ROLE --reason TEXT (human)
-            (supervise status only observes; real provider management remains disabled)
+            (supervise status only observes; real providers need the human setting real_roles, empty by default)
 Sessions:   session register --provider NAME [--session-id ID] [--pid PID]
             [--replace] | session heartbeat [--session-id ID] | session end
             sessions | usage TEXT [--until DATE]
