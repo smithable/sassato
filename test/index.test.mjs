@@ -96,6 +96,17 @@ test('show of a file leads with its header comment and its importers',t=>{
   assert.ok(cached.every(text=>!text.includes('Keeps the time')&&!text.includes('and another char')),'no comment text in any cache file');
 });
 
+test('a header keeps a literal asterisk before the end of a block comment',t=>{
+  const {repo,options}=setup(t);
+  write(repo,'src/star.ts','/* Match foo**/\nexport const a = 1;\n');
+  write(repo,'src/doc.ts','/** Reads x **/\nexport const b = 1;\n');
+  write(repo,'src/banner.ts','/**\n * Banner\n **/\nexport const c = 1;\n');
+  commit(repo);buildIndex(options);
+  assert.equal(showIndex('src/star.ts',options).header,'Match foo*');
+  assert.equal(showIndex('src/doc.ts',options).header,'Reads x');
+  assert.equal(showIndex('src/banner.ts',options).header,'Banner');
+});
+
 function git(repo,...args) {
   const result=spawnSync('git',['-C',repo,...args],{encoding:'utf8',timeout:5000});
   assert.equal(result.status,0,result.stderr);return result.stdout.trimEnd();

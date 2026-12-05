@@ -95,7 +95,7 @@ function headerComment(view:View,path:string,hash:string):string|undefined {
   const source=entry.data.toString('utf8').replace(/\r\n/g,'\n');
   if(!safeSource(source))return undefined;
   const comment=/^(?:#!.*\n)?\s*(\/\*[\s\S]*?\*\/|(?:[ \t]*\/\/.*(?:\n|$))+)/.exec(source)?.[1];
-  const body=comment?.startsWith('/*')?comment.slice(2,-2).replace(/\*+$/,''):comment;
+  const body=comment?.startsWith('/*')?comment.slice(2,-2).replace(/(?<=^|\s)\*+$/,''):comment;
   const text=body?.replace(/^\s*(?:\/\/+|\*+)/gm,' ').replace(/[\x00-\x20\x7f-\x9f]+/g,' ').trim();
   // Checked again as shown: joining the lines can put together what the file's check did not see.
   return text&&safeSource(text)?(text.length>600?text.slice(0,599)+'…':text):undefined;
