@@ -37,6 +37,13 @@ test('ask-human shows the last notes and open questions, and is refused once whe
   const again = ask('Is Tuesday good for the van?');
   assert.equal(again.status, 0, again.stderr);
   assert.match(again.stderr, /H2 open \(a\)/);
+
+  // Another's answer to the asker's own question is news, shown with the answer, and control characters are not printed.
+  ok('answer', 'H2', 'Yes \u001b[31m\u202eTuesday', '--as', 'human');
+  const answered = ask('Where should the ladder be kept?');
+  assert.equal(answered.status, 4, answered.stderr);
+  assert.match(answered.stderr, /H2 answered \(a\): .*answer: Yes \[31mTuesday/);
+  assert.doesNotMatch(answered.stderr, /[\u001b\u202e]/);
 });
 
 test('after a refused ask-human the next send is refused once; a recorded question clears it', (t) => {

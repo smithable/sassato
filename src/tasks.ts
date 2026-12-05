@@ -433,7 +433,8 @@ export function listBlockers(s: Store, options: { task?: string; chain?: string;
 // merged or closed pull request the task names (pulls, looked up by the caller) in seenPulls (the
 // ask-human command; a rule proposal and an answer recorded after the fact are never refused).
 export interface AskOptions { question: string; options?: string[]; recommendation?: string; command?: string; forRole?: string; guard?: boolean; seen?: string[]; pulls?: PullState[]; seenPulls?: number[]; seenFacts?: string[]; seenNotes?: boolean }
-const brief = (value: string) => { const line = value.replace(/\s+/g, ' ').trim(); return line.length > 300 ? `${line.slice(0, 300)}…` : line; };
+// Printed to a terminal: no control or direction characters from anybody's text.
+const brief = (value: string) => { const line = value.replace(/\s+/g, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim(); return line.length > 300 ? `${line.slice(0, 300)}…` : line; };
 function seenQuestions(s: Store, values: string[] = []): string[] {
   return values.map(value => {
     const question = s.get('SELECT id FROM questions WHERE workspace_id=? AND id=?', s.ws, id(value.trim(), 'H'));
@@ -446,12 +447,16 @@ function seenQuestions(s: Store, values: string[] = []): string[] {
 export function taskReading(s: Store, task: Row): { lines: string[]; newer: boolean } {
   const key = `T${task.id}`;
   const notes = s.all("SELECT id,actor,created_at,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 3", s.ws, key).reverse();
-  const open = s.all("SELECT * FROM questions WHERE workspace_id=? AND task_id=? AND status='pending' ORDER BY id", s.ws, task.id);
-  const own = s.get("SELECT id,created_at FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND actor=? ORDER BY id DESC LIMIT 1", s.ws, key, s.actor);
-  const newer = notes.some(note => note.actor !== s.actor && note.id > (own?.id ?? 0))
-    || Boolean(s.get('SELECT 1 FROM questions WHERE workspace_id=? AND task_id=? AND asked_by!=? AND max(created_at,coalesce(answered_at,created_at))>? LIMIT 1', s.ws, task.id, s.actor, own?.created_at ?? ''));
-  const lines = [...notes.map(note => `note ${note.actor} ${String(note.created_at).slice(0, 16)}: ${brief(String(JSON.parse(note.detail).note ?? ''))}`), ...open.map(question => `H${question.id} open (${question.asked_by}): ${brief(question.question)}`)];
-  return { lines: lines.length ? [`${key}, read before asking:`, ...lines.map(line => `  ${line.replace(/[\x00-\x1f\x7f]/g, ' ')}`)] : [], newer };
+  // Questions are judged by their own events: each ask, answer or withdrawal has its actor, and ids order what stamps cannot.
+  const ofTask = "FROM events e JOIN questions q ON q.workspace_id=e.workspace_id AND e.entity_id='H'||q.id WHERE e.workspace_id=? AND e.entity='question' AND q.task_id=?";
+  const own = Number(s.get("SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND actor=?", s.ws, key, s.actor)?.id ?? 0);
+  const ownAsked = Number(s.get(`SELECT max(e.id) AS id ${ofTask} AND e.actor=?`, s.ws, task.id, s.actor)?.id ?? 0);
+  const since = Math.max(own, ownAsked);
+  const changed = new Set(s.all(`SELECT DISTINCT q.id AS id ${ofTask} AND e.actor!=? AND e.id>?`, s.ws, task.id, s.actor, since).map(row => Number(row.id)));
+  const questions = s.all('SELECT * FROM questions WHERE workspace_id=? AND task_id=? ORDER BY id', s.ws, task.id).filter(question => question.status === 'pending' || changed.has(question.id));
+  const newer = changed.size > 0 || notes.some(note => note.actor !== s.actor && note.id > since);
+  const lines = [...notes.map(note => `note ${note.actor} ${String(note.created_at).slice(0, 16)}: ${brief(String(JSON.parse(note.detail).note ?? ''))}`), ...questions.map(question => `H${question.id} ${question.status === 'pending' ? 'open' : question.status} (${question.asked_by}): ${brief(question.question)}${question.answer ? ` | answer: ${brief(question.answer)}` : ''}`)];
+  return { lines: lines.length ? [`${key}, read before asking:`, ...lines.map(line => `  ${line}`)] : [], newer };
 }
 /** The refusal of a mail or handoff that points a working session at work that may be over: the task is closed, or a pull request its text names is merged or closed. Repeat with --seen-closed and --seen-pr naming each one shown. Not asked: mail to a relay or a human, or to the sender or the task's own owner. */
 export function guardHandOn(s: Store, task: Row, recipients: string[] | 'all', lookup: () => PullState[], seen: { pulls?: number[]; closed?: boolean }): void {
