@@ -187,7 +187,9 @@ export class FixtureController {
   }
   async prepareFixtureRetirement(id:string,maintenance:SupervisorLease):Promise<Row> {
     this.authorize(maintenance);const transition=this.transition(id),worker=this.worker(transition.worker_id),payload=JSON.parse(transition.payload);
-    check(['ready','retiring'].includes(transition.state) && ['ready','retiring'].includes(worker.state) && transition.brief_id && payload.ready_barrier?.tool_start_blocked===true && payload.ready_barrier?.inventory_complete===true && payload.ready_barrier?.active_jobs?.length===0,'A complete fixture readiness barrier is required before retirement',4);
+    // A fixture proves a barrier; a supervised worker has none and only declares (docs/supervisor.md section 3).
+    const settledBy=payload.ready_context?.evidence_kind===SUPERVISED?payload.ready_declaration?.worker_declared===true:payload.ready_barrier?.tool_start_blocked===true && payload.ready_barrier?.inventory_complete===true && payload.ready_barrier?.active_jobs?.length===0;
+    check(['ready','retiring'].includes(transition.state) && ['ready','retiring'].includes(worker.state) && transition.brief_id && settledBy,'A complete fixture readiness barrier, or a supervised declaration, is required before retirement',4);
     const permittedKind=()=>check(allowedKind(this.s,worker.role,payload.ready_context),'Real provider retirement is disabled',4);
     permittedKind();
     assertSupervisorSnapshot(this.s,worker.role,payload.ready_context);await this.assertIdle(worker.role,maintenance);
@@ -286,8 +288,8 @@ export class FixtureController {
       assertSupervisorReservation(this.s,worker.role,context);
       const secret={worker_id:worker.id,transition_id:id,generation:worker.generation+1,new_intent:true,worker_token:randomBytes(32).toString('hex'),launch_token:randomBytes(32).toString('hex')},at=now();
       this.s.run("UPDATE managed_workers SET generation=?,token_hash=?,state='starting',pid=NULL,process_start=NULL,context=?,configuration_digest=?,updated_at=? WHERE id=?",secret.generation,workerTokenHash(secret.worker_token),JSON.stringify(context),context.configuration_digest,at,worker.id);
-      const {ready_context,ready_barrier,exit_observation,drain_nonce,holder_pid,holder_start,...rest}=payload;
-      this.s.run("UPDATE managed_transitions SET generation=?,state='starting',launch_token_hash=?,bootstrap_pid=NULL,bootstrap_start=NULL,bootstrap_released_at=NULL,retry_count=?,payload=?,updated_at=? WHERE id=?",secret.generation,workerTokenHash(secret.launch_token),retry?1:0,JSON.stringify({...rest,context,previous_handoff:payload.previous_handoff??(ready_context?{ready_context,ready_barrier,exit_observation,drain_nonce}:undefined),bootstrap_deadline:new Date(Date.now()+120000).toISOString(),previous_generation:worker.generation}),at,id);
+      const {ready_context,ready_barrier,ready_declaration,exit_observation,drain_nonce,holder_pid,holder_start,...rest}=payload;
+      this.s.run("UPDATE managed_transitions SET generation=?,state='starting',launch_token_hash=?,bootstrap_pid=NULL,bootstrap_start=NULL,bootstrap_released_at=NULL,retry_count=?,payload=?,updated_at=? WHERE id=?",secret.generation,workerTokenHash(secret.launch_token),retry?1:0,JSON.stringify({...rest,context,previous_handoff:payload.previous_handoff??(ready_context?{ready_context,ready_barrier,ready_declaration,exit_observation,drain_nonce}:undefined),bootstrap_deadline:new Date(Date.now()+120000).toISOString(),previous_generation:worker.generation}),at,id);
       this.s.event('managed-transition',id,retry?'fixture-startup-retry-intent':'fixture-replacement-intent',{generation:secret.generation,previous_generation:worker.generation,evidence_kind:context.evidence_kind});return secret;
     });
   }

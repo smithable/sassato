@@ -6,7 +6,7 @@ import { check, now } from './errors.js';
 import { workerTokenHash } from './managed-generation.js';
 import { processIdentity } from './coordination.js';
 import { activeStop } from './control.js';
-import { bootstrapPrompt } from './launch.js';
+import { supervisedPrompt } from './supervised.js';
 import { allowedKind, SUPERVISED } from './supervisor-kind.js';
 
 /** A bootstrap that comes to its release later than this after it was given does not start a provider. */
@@ -43,7 +43,7 @@ async function main(): Promise<void> {
     // Reads only, and no transaction: once released, the generation may write nothing until it has reconciled.
     const t = own();
     if (t.bootstrap_released_at && t.state === 'reconciling') {
-      const { configuration } = JSON.parse(t.payload).context as Row, prompt = bootstrapPrompt(s, role, s.role(role).provider as 'claude' | 'codex');
+      const { configuration, task_id } = JSON.parse(t.payload).context as Row, prompt = supervisedPrompt(s, role, task_id, t.generation);
       const environment = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined && !OWN.includes(entry[0])));
       check(process.execve, 'Provider exec requires Node execve on Linux', 4);
       process.chdir(configuration.cwd);

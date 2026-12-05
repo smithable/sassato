@@ -1,0 +1,147 @@
+// A supervised worker's own two steps (T2228 slice 3c): taking over after its release, and declaring itself ready to be
+// replaced. They mirror the attended probe's, without a person at the terminal. Ready is the worker's word that its
+// tools and background work have ended: nothing here stops it from starting another (H332; docs/supervisor.md section 3).
+import { randomUUID } from 'node:crypto';
+import type { Row, Store } from './storage.js';
+import { check, id, now, text } from './errors.js';
+import { ownCaller, sameWorker, saveHandover, settled } from './attended.js';
+import { activeStop } from './control.js';
+import { context, inbox, registerSession } from './coordination.js';
+import { bindCheckout, currentBinding } from './checkouts.js';
+import { validateBriefInput } from './task-briefs.js';
+import { getSupervisorPolicy } from './supervisor-policy.js';
+import { assertSupervisorReservation, assertSupervisorSnapshot, captureSupervisorSnapshot, supervisorDigest as digest } from './supervisor-snapshot.js';
+import { allowedKind, SUPERVISED } from './supervisor-kind.js';
+import { generationWaiter, launchAnchor } from './supervisor-replace.js';
+import { lookAt } from './supervisor-service.js';
+import { bootstrapPrompt } from './launch.js';
+
+const record = (s: Store, role: string): Row | undefined => s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
+/** Which of the two kinds of worker is calling: the commands are the same words for both. */
+export const isSupervised = (s: Store): boolean => {
+  const w = record(s, s.requireActor());
+  return !!w && JSON.parse(w.context).evidence_kind === SUPERVISED;
+};
+function worker(s: Store, role: string): Row {
+  const w = record(s, role);
+  check(w && JSON.parse(w.context).evidence_kind === SUPERVISED, 'No supervised worker generation', 4);
+  return w;
+}
+function latest(s: Store, w: Row): Row {
+  const t = s.get('SELECT * FROM managed_transitions WHERE worker_id=? AND generation=? ORDER BY rowid DESC LIMIT 1', w.id, w.generation);
+  check(t, 'Generation has no durable transition', 4);
+  return t;
+}
+/** The human's switch, STOP, and nothing of the role's own still running: read before and again inside each write. */
+function permitted(s: Store, w: Row): void {
+  check(allowedKind(s, w.role, JSON.parse(w.context)), 'Real provider management is disabled', 4);
+  const controller = getSupervisorPolicy(s)?.controller_role;
+  check(controller, 'No supervisor policy', 4);
+  check(!activeStop(s, [w.role, controller]), 'STOP prevents supervised lifecycle work', 4);
+  settled(s, w.role);
+}
+
+export function supervisedAssignment(s: Store): Row {
+  const w = worker(s, s.requireActor()), t = latest(s, w), at = JSON.parse(w.context) as Row;
+  permitted(s, w);
+  check(['reconciling', 'running'].includes(w.state), 'Worker assignment is frozen', 4);
+  const assignment = {
+    worker_id: w.id, generation: w.generation, state: w.state, transition: t.id, task: at.task_id, configuration_digest: w.configuration_digest,
+    handled_cursor: at.notification_progress.cursor,
+    limitations: 'Unattended. End every tool, background job and waiter before ready; after ready start nothing.',
+  };
+  ownCaller(s, w, worker);
+  return assignment;
+}
+
+export function reconcileSupervised(s: Store, externalId: string): Row {
+  const w = worker(s, s.requireActor()), t = latest(s, w), snapshot = JSON.parse(w.context) as Row;
+  ownCaller(s, w, worker);
+  permitted(s, w);
+  check(w.state === 'reconciling' && t.state === 'reconciling' && t.bootstrap_released_at, 'Bootstrap is not released for reconciliation', 4);
+  text(externalId, 'provider conversation identity', 200);
+  check(externalId !== w.external_id, 'A distinct conversation identity is required', 4);
+  check(!s.get('SELECT id FROM sessions WHERE provider=? AND external_id=? AND (pid IS NULL OR pid!=? OR process_start IS NULL OR process_start!=?)', w.provider, externalId, w.pid, w.process_start), 'Conversation identity was already used by another process/generation', 4);
+  const prior = w.binding_id ? currentBinding(s, snapshot.task_id) : null;
+  check(!prior || prior.id === w.binding_id, 'Binding changed', 4);
+  assertSupervisorSnapshot(s, w.role, snapshot);
+  // Read recovery inputs without consuming receipts or advancing progress.
+  const initial = context(s), mail = inbox(s, { peek: true, limit: 100 });
+  return s.tx(() => {
+    permitted(s, w);
+    assertSupervisorReservation(s, w.role, snapshot);
+    sameWorker(s, w, worker);
+    check(digest(latest(s, w)) === digest(t), 'Generation transition changed', 4);
+    const session = registerSession(s, { provider: w.provider, external_id: externalId, pid: w.pid, replace: true });
+    let binding: Row;
+    if (prior) {
+      binding = currentBinding(s, snapshot.task_id);
+      check(digest(binding) === digest(prior), 'Binding changed', 4);
+      s.run('UPDATE checkout_bindings SET provider_session_id=?,session_row_id=? WHERE id=?', externalId, id(session.id, 'S'), binding.id);
+    } else binding = bindCheckout(s, { checkout: snapshot.checkout_id, directory: snapshot.working_dir, task: snapshot.task_id, provider: w.provider, session: externalId });
+    s.run("UPDATE managed_workers SET state='running',binding_id=?,external_id=?,updated_at=? WHERE id=?", binding.id, externalId, now(), w.id);
+    s.run("UPDATE managed_transitions SET state='complete',updated_at=? WHERE id=?", now(), t.id);
+    s.event('managed-transition', t.id, 'supervised-reconciled', { generation: w.generation, external_id: externalId, handled_cursor: snapshot.notification_progress.cursor, context_cursor: initial.cursor, read_mail: mail.map((row: Row) => row.id), evidence_kind: SUPERVISED });
+    // Fresh admission at the commit boundary; earlier ancestry evidence is not reused.
+    ownCaller(s, worker(s, w.role), worker);
+    return { state: 'running', generation: w.generation, task: snapshot.task_id, handled_cursor: snapshot.notification_progress.cursor };
+  });
+}
+
+/** The same read the supervisor makes before it replaces: ready is refused where that read would stand down on it. */
+function waiterEnded(s: Store, w: Row): void {
+  let anchor: number | 'unreadable';
+  try { anchor = launchAnchor(s, w.id, w.generation); } catch { anchor = 'unreadable'; }
+  check(generationWaiter(s, w.role, anchor, lookAt(s, w.role, Date.now(), []).waiter) === 'ended this generation, none open',
+    'This generation’s waiter has not been armed and ended by itself, or that cannot be read', 4);
+}
+
+export function readySupervised(s: Store, report: unknown, expected: number): Row {
+  const w = worker(s, s.requireActor()), launched = JSON.parse(w.context) as Row, reported = validateBriefInput(report);
+  ownCaller(s, w, worker);
+  permitted(s, w);
+  check(w.state === 'running', 'Worker must be running before handover', 4);
+  waiterEnded(s, w);
+  const task = launched.task_id as string;
+  const snapshot: Row = { ...captureSupervisorSnapshot(s, w.role, launched.checkout_id, launched.working_dir, launched.configuration), task_id: task, evidence_kind: SUPERVISED };
+  const binding = currentBinding(s, task);
+  check(binding.id === w.binding_id && binding.provider_session_id === w.external_id && binding.provider === w.provider && binding.checkout_id === w.checkout_id, 'Worker binding identity changed', 4);
+  const session = s.get('SELECT * FROM sessions WHERE id=?', binding.session_row_id);
+  check(session && !session.ended_at && session.pid === w.pid && session.process_start === w.process_start && session.external_id === w.external_id, 'Bound session identity changed', 4);
+  check(s.task(task).version === expected, 'Task version changed', 4);
+  check(reported.configuration.digest === snapshot.configuration_digest, 'Brief configuration digest differs', 4);
+  const body = { version: 1, reported, observed: { ...snapshot, worker_generation: w.generation, binding_id: binding.id }, readiness: 'supervised; the worker declares every tool and background job ended; no enforced barrier or containment' };
+  check(Buffer.byteLength(JSON.stringify(body)) <= 32768, 'Complete brief exceeds 32768 bytes');
+  return s.tx(() => {
+    permitted(s, w);
+    assertSupervisorReservation(s, w.role, snapshot);
+    sameWorker(s, w, worker);
+    waiterEnded(s, w);
+    check(digest(currentBinding(s, task)) === digest(binding), 'Binding changed', 4);
+    check(digest(s.get('SELECT * FROM sessions WHERE id=?', binding.session_row_id)) === digest(session), 'Bound session changed before readiness', 4);
+    const brief = randomUUID(), transition = randomUUID(), at = now();
+    s.run('INSERT INTO task_briefs VALUES(?,?,?,?,?,?,?,?)', brief, s.ws, id(task, 'T'), w.role, binding.id, JSON.stringify(body), digest(body), at);
+    const payload = { operation: 'supervised-handoff', context: launched, ready_context: snapshot, ready_declaration: { worker_declared: true, at } };
+    s.run('INSERT INTO managed_transitions(id,worker_id,generation,idempotency_key,state,expected_task_versions,brief_id,created_at,updated_at,payload) VALUES(?,?,?,?,?,?,?,?,?,?)', transition, w.id, w.generation, `ready-${w.generation}`, 'ready', JSON.stringify(snapshot.task_versions), brief, at, at, JSON.stringify(payload));
+    saveHandover(s, w.role, snapshot.working_dir, snapshot, reported, `Supervised generation ${w.generation} ready to be replaced. Brief ${brief} on ${task}. Tools, waiter and background work declared ended. Start nothing.`, at);
+    s.run("UPDATE managed_workers SET state='ready',updated_at=? WHERE id=?", at, w.id);
+    s.event('managed-transition', transition, 'supervised-ready', { generation: w.generation, brief_id: brief, evidence_kind: SUPERVISED });
+    ownCaller(s, worker(s, w.role), worker);
+    return { state: 'ready', generation: w.generation, brief_id: brief, instruction: 'Start no tool, waiter or background work. Remain silent until you are replaced.' };
+  });
+}
+
+/**
+ * A supervised generation's first words: take over before anything else (every other write is refused until then), work
+ * as any worker does, and hand over when asked. Only Claude Code arms a waiter, which ready needs.
+ */
+export function supervisedPrompt(s: Store, role: string, task: string, generation: number): string {
+  const as = `--as ${role} --workspace ${s.workspace}`;
+  return [
+    `You are supervised generation ${generation} of the ${s.workspace} worker role ${role}, on task ${task}. The supervisor started this conversation without a person and may replace it later.`,
+    `Before anything else, and before any write (each is refused until then): read sassato supervise assignment ${as}, sassato checkpoint show ${as}, sassato context ${as}, sassato inbox --peek ${as} and sassato show ${task} ${as}, then run sassato supervise reconcile --session-id YOUR_ACTUAL_CONVERSATION_ID ${as}. This is a new conversation, never a resumed one. If it is refused, change nothing, report why with no other command, and remain idle.`,
+    'After it succeeds, carry on as below.',
+    bootstrapPrompt(s, role, 'claude'),
+    `Handing over: only when urgent mail sent to this generation asks you to hand over (a request already handled before you started is not yours). Do not re-arm the waiter: it ends by itself when it delivers that mail. Never kill a waiter: a killed one records no end, and ready is refused. Let every tool, background job and nested session end; commit and push your work; acknowledge the mail you handled, the request included. Write a JSON brief outside the checkout (version 1; objective; acceptance[]; decisions[{decision,source}]; open_issues[]; validation[{command,result}]; artifacts[]; next_action; configuration{digest: the assignment's configuration_digest, provenance[]}; jobs[{id,state,evidence}]), then run sassato supervise ready --file BRIEF --expect CURRENT_TASK_VERSION ${as} as your LAST tool call. After it succeeds remain silent: start no tool, waiter or background work, and do not end this session or start another. If it is refused, arm the waiter again and carry on.`,
+  ].join('\n');
+}

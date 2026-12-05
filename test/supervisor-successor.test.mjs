@@ -338,8 +338,11 @@ function supervise(t,f){
   const bin=mkdtempSync(join(tmpdir(),'sassato-provider-')),seen=join(bin,'seen.json'),path=process.env.PATH;
   writeFileSync(join(bin,'claude'),`#!${process.execPath}
 if(process.argv[2]==='--version'){console.log('1.0');process.exit(0);}
-require('node:fs').writeFileSync(${JSON.stringify(seen)},JSON.stringify({env:process.env,argv:process.argv.slice(2),tty:process.stdin.isTTY===true}));
-setInterval(()=>{},1000);
+const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(seen)},JSON.stringify({env:process.env,argv:process.argv.slice(2),tty:process.stdin.isTTY===true}));
+// Commands the test leaves beside this script are run as the provider's own children: the built CLI, on its own PATH.
+const taken=new Set(),box=${JSON.stringify(bin)};
+setInterval(()=>{for(const name of fs.readdirSync(box)){const m=/^(\\d+-\\d+)\\.cmd$/.exec(name);if(!m||taken.has(name)||!m[1].startsWith(process.env.SASSATO_WORKER_GENERATION+'-'))continue;taken.add(name);
+  require('node:child_process').execFile('sassato',JSON.parse(fs.readFileSync(box+'/'+name,'utf8')),(error,out,err)=>{fs.writeFileSync(box+'/'+m[1]+'.tmp',JSON.stringify({code:error?error.code:0,out,err}));fs.renameSync(box+'/'+m[1]+'.tmp',box+'/'+m[1]+'.out');});}},20);
 `,{mode:0o755});
   process.env.PATH=`${bin}:${path}`;t.after(()=>{process.env.PATH=path;rmSync(bin,{recursive:true,force:true});});
   const actor=f.s.actor;f.s.actor='human';setRole(f.s,'builder',{kind:'agent',provider:'claude',working_dir:f.root});f.s.actor=actor;
@@ -348,10 +351,17 @@ setInterval(()=>{},1000);
   for(const row of f.s.all("SELECT id,payload FROM managed_transitions WHERE state='ready'")){
     const payload=JSON.parse(row.payload);
     for(const context of [payload.context,payload.ready_context])Object.assign(context,{evidence_kind:'supervised',configuration,configuration_digest:digest});
+    // As supervised ready leaves it: the worker's declaration, and no barrier.
+    delete payload.ready_barrier;payload.ready_declaration={worker_declared:true,at:new Date().toISOString()};
     f.s.run('UPDATE managed_transitions SET payload=? WHERE id=?',JSON.stringify(payload),row.id);
     f.s.run('UPDATE managed_workers SET context=?,configuration_digest=? WHERE role=?',JSON.stringify(payload.context),digest,'builder');
   }
-  return {seen,configuration,real(){const actor=f.s.actor;f.s.actor='human';setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:['builder']});f.s.actor=actor;}};
+  let count=0;
+  /** One sassato command run by the provider of that generation: start() leaves it running, ask() waits for it. */
+  const start=(generation,args)=>{const id=`${generation}-${++count}`;writeFileSync(join(bin,id+'.cmd'),JSON.stringify([...args,'--json']));
+    return async()=>{const out=join(bin,id+'.out');await until(()=>existsSync(out),'sassato '+args.join(' '));return JSON.parse(readFileSync(out,'utf8'));};};
+  const ask=(generation,...args)=>start(generation,args)();
+  return {bin,seen,configuration,start,ask,real(){const actor=f.s.actor;f.s.actor='human';setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:['builder']});f.s.actor=actor;}};
 }
 
 test('a supervised successor is the child of its terminal holder, and the provider gets no launch token or successor variable',async t=>{
@@ -372,6 +382,55 @@ test('a supervised successor is the child of its terminal holder, and the provid
   assert.equal(seen.env.SASSATO_ROLE,'builder');assert.equal(seen.env.SASSATO_DB,f.s.path);
   assert.deepEqual(handedOver(),[]);
   process.kill(next.pid,'SIGKILL');await until(()=>units.show(unitName(secret.worker_id,2)).active==='inactive','the holder ends with its child');
+});
+
+const json=result=>{assert.equal(result.code,0,result.err+result.out);return JSON.parse(result.out);};
+const refused=(result,why)=>{assert.notEqual(result.code,0,result.out);assert.match(result.err+result.out,why);};
+/** A drained fixture generation replaced by a supervised one that has registered and been released. */
+async function successor(t){
+  const {f,secret,child}=await drained(t),fake=supervise(t,f),{log,units,io}=service(t,f);fake.real();
+  await successorRound(f.s,Date.now(),io);
+  await until(()=>existsSync(fake.seen),'the provider started').catch(error=>{const dir=join(f.dir,readdirSync(f.dir).find(name=>name.startsWith('.sup-'))??'.');
+    throw new Error(error.message+' | '+(existsSync(join(dir,'terminal.log'))?readFileSync(join(dir,'terminal.log'),'utf8').slice(-2000):readdirSync(dir).join())+' | '+JSON.stringify(log));});
+  return {f,secret,child,fake,log,units,io};
+}
+/** The successor's own steps up to running, with a waiter that urgent mail then ends, and the brief written outside the checkout. */
+async function handingOver({f,fake},generation){
+  const assignment=json(await fake.ask(generation,'supervise','assignment'));
+  json(await fake.ask(generation,'supervise','reconcile','--session-id','conversation-'+generation));
+  assert.equal(worker(f).state,'running');
+  const brief=join(fake.bin,`brief-${generation}.json`);
+  writeFileSync(brief,JSON.stringify({...report(f),configuration:{digest:assignment.configuration_digest,provenance:['The assignment']}}));
+  const ready=()=>fake.ask(generation,'supervise','ready','--file',brief,'--expect',String(f.s.task(f.task.id).version));
+  const endWaiter=async()=>{
+    const waiting=fake.start(generation,['wake','--since',String(assignment.handled_cursor),'--idle-minutes','50','--settle','0']);
+    await until(()=>lookAt(f.s,'builder',Date.now(),[]).waiter!=='ended','the waiter armed');
+    const actor=f.s.actor;f.s.actor='reviewer';send(f.s,['builder'],'Hand over now',{urgent:true});f.s.actor=actor;
+    json(await waiting());
+  };
+  return {assignment,ready,endWaiter};
+}
+
+test('a supervised generation takes over, declares itself ready once its waiter has ended, and is replaced in turn',async t=>{
+  const run=await successor(t),{f,secret,fake,log,units,io}=run;
+  refused(await fake.ask(2,'progress','save','--cursor','1','--expect','1'),/frozen; no new writes/);
+  const {ready,endWaiter}=await handingOver(run,2);
+  // No waiter of this generation yet; the drained predecessor's end is not taken for it.
+  refused(await ready(),/waiter has not been armed and ended/);
+  refused(await fake.ask(2,'supervise','reconcile','--session-id','conversation-again'),/not released for reconciliation/);
+  await endWaiter();
+  const declared=json(await ready());
+  assert.equal(declared.state,'ready');assert.equal(worker(f).state,'ready');
+  const payload=JSON.parse(f.s.get("SELECT payload FROM managed_transitions WHERE brief_id=?",declared.brief_id).payload);
+  assert.equal(payload.ready_declaration.worker_declared,true);assert.equal(payload.ready_barrier,undefined);
+  log.length=0;await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(log.filter(e=>e.event==='actuation').map(e=>e.step).filter(s=>s!=='re-read'),['signal','spawned','released'],JSON.stringify(log));
+  assert.equal(worker(f).generation,3);
+  json(await fake.ask(3,'supervise','reconcile','--session-id','conversation-3'));
+  assert.equal(worker(f).state,'running');assert.equal(units.started.at(-1).unit,unitName(secret.worker_id,3));
+  // The snapshot's digest takes the role record whole: nothing in it may change by itself (a time, a counter), or every
+  // snapshot would be refused. Two generations, their waiter, mail and hand-over have left it as it was first captured.
+  assert.deepEqual({...f.s.role('builder')},{...fake.configuration.role_settings});
 });
 
 test('only the recorded terminal holder is excused from the tree, and it must end after its generation',async t=>{

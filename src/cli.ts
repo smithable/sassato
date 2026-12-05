@@ -46,6 +46,7 @@ import { saveCheckpoint } from './recovery-write.js';
 import * as jobs from './jobs.js';
 import * as supervisor from './supervisor-monitor.js';
 import * as attended from './attended.js';
+import * as supervised from './supervised.js';
 import * as supervisorService from './supervisor-service.js';
 import { clearReplacementBlock, successorRound } from './supervisor-successor.js';
 import { waitWithManagedObservation } from './managed-wait.js';
@@ -676,9 +677,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         case 'supervise attended': empty();check(bool('attended'),'Attended execution requires --attended');check(!bool('json'),'Interactive attended execution cannot use --json');result=await attended.runAttended(s,need('role'));break;
         case 'supervise enroll': empty();result=attended.enrollAttended(s,need('role'),checkpointEvidence(need('file')));break;
         case 'supervise attach': empty();check(!bool('json'),'Terminal attach cannot use --json');await attended.attachAttended(s,need('role'));break;
-        case 'supervise assignment': empty();result=attended.attendedAssignment(s);break;
-        case 'supervise reconcile': empty();result=attended.reconcileAttended(s,need('session-id'));break;
-        case 'supervise ready': empty();result=attended.readyAttended(s,checkpointEvidence(need('file')),expectNum());break;
+        case 'supervise assignment': empty();result=supervised.isSupervised(s)?supervised.supervisedAssignment(s):attended.attendedAssignment(s);break;
+        case 'supervise reconcile': empty();result=(supervised.isSupervised(s)?supervised.reconcileSupervised:attended.reconcileAttended)(s,need('session-id'));break;
+        case 'supervise ready': empty();result=(supervised.isSupervised(s)?supervised.readySupervised:attended.readyAttended)(s,checkpointEvidence(need('file')),expectNum());break;
         case 'supervise run': empty();await supervisorService.runService(s,{act:successorRound,intervalSeconds:integer(str('interval')??'60','interval'),once:bool('one-round'),logPath:str('log'),lockPaths:(str('locks')??'').split(',').filter(Boolean)});return;
         case 'supervise unblock': {const role=arg('worker role');empty();result=clearReplacementBlock(s,role,need('reason'));break;}
         case 'supervise status': empty();result=supervisor.supervisorStatus(s);break;
