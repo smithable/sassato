@@ -17,6 +17,8 @@ import { positivelyGone } from './supervisor-monitor.js';
 import { acquireSupervisorLock, type SupervisorLease } from './supervisor-locks.js';
 import { getSupervisorPolicy, type SupervisorPolicy } from './supervisor-policy.js';
 import { decideReplacement, readReplacement, recordMatches, type Reads } from './supervisor-replace.js';
+import { allowedKind,SUPERVISED } from './supervisor-kind.js';
+import { supervisedLaunch,supervisedRuntime, parentOf } from './supervised-launch.js';
 import { heldLocks, lookAt, type RoundIo } from './supervisor-service.js';
 import { handOver, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
 import { nudgeChain, workspaceSettings } from './workspace-settings.js';
@@ -80,11 +82,21 @@ export function scanScope(marker: string, leader: { pid: number; process_start: 
   return found;
 }
 
+interface Holder { pid: number; start: string }
+/** The terminal holder a supervised generation's bootstrap recorded, if it has one; by default of a released launch only. */
+function holderOf(s: Store, generation: { id: string; generation: number }, released = true): Holder | undefined {
+  const t = s.get(`SELECT payload FROM managed_transitions WHERE worker_id=? AND generation=? AND bootstrap_pid IS NOT NULL${released ? ' AND bootstrap_released_at IS NOT NULL' : ''} ORDER BY rowid DESC LIMIT 1`, generation.id, generation.generation);
+  const payload = t && JSON.parse(t.payload);
+  return payload?.context?.evidence_kind === SUPERVISED && payload.holder_pid && payload.holder_start ? { pid: payload.holder_pid, start: payload.holder_start } : undefined;
+}
+
 /**
  * The generation's tree by both finders: the marker, and the control group of its unit. A generation the supervisor did
- * not start has no unit, and the group is then simply absent. A group that cannot be read throws: unknown.
+ * not start has no unit, and the group is then simply absent. A group that cannot be read throws: unknown. Before the
+ * generation is ended, its own terminal holder, by recorded pid and start, and only while it is the parent of the
+ * recorded process, is not counted against it.
  */
-function scanTree(s: Store, units: UnitHost, old: { id: string; generation: number; pid: number; process_start: string }): Scope {
+function scanTree(s: Store, units: UnitHost, old: { id: string; generation: number; pid: number; process_start: string }, excused?: Holder): Scope {
   const scope = scanScope(scopeMarker(old.id, old.generation), old), unit = unitName(old.id, old.generation), group = units.cgroup(unit);
   const members = units.members(group);
   // A live leader that we started in a unit, or that sits in one of this name, must be seen where we look, or "empty"
@@ -96,6 +108,7 @@ function scanTree(s: Store, units: UnitHost, old: { id: string; generation: numb
     check(actual.startsWith('/') && (inside || (!ours && !actual.split('/').includes(unit))), `The generation's control group is not the one being read: ${actual || 'unreadable'}`, 4);
   }
   for (const pid of members) if (!(scope.leader && pid === old.pid) && !scope.others.includes(pid)) scope.others.push(pid);
+  if (excused && scope.leader && parentOf(old.pid) === excused.pid && processIdentity(excused.pid) === excused.start) scope.others = scope.others.filter((pid) => pid !== excused.pid);
   return scope;
 }
 const unitsOf = (io: RoundIo): UnitHost => io.units ?? systemdUnits;
@@ -222,9 +235,7 @@ async function waitFor<T>(read: () => T | undefined | false, ms: number, label: 
   }
 }
 
-/** Why a ready context is not one this step may act on, or nothing. */
-const notFixture = (context: Row | undefined): string | undefined =>
-  context?.evidence_kind === 'fixture-only' && context.configuration?.evidence_kind === 'fixture-only' ? undefined : 'Only fixture generations are acted on; real providers are not';
+const REFUSED = 'Only fixture generations, and supervised ones of a role in real_roles, are acted on';
 const readyDrain = (s: Store, w: Row): Row | undefined =>
   s.get("SELECT * FROM managed_transitions WHERE worker_id=? AND generation=? AND state='ready' ORDER BY rowid DESC LIMIT 1", w.id, w.generation);
 
@@ -248,12 +259,14 @@ function candidate(s: Store, role: string, now: number, io: RoundIo): Candidate 
   if (!w) return none('not launched by the supervisor');
   // Between its steps, but not through us: a first start, or a person at the controller. It is theirs to finish.
   if (['starting', 'retiring', 'exited', 'blocked', 'stopped'].includes(w.state)) return none(`the record is ${w.state}`);
+  // A record of a kind not to be acted on is not even blocked or mailed about: the human's switch covers all of it.
+  if (!allowedKind(s, role, JSON.parse(w.context))) return none(REFUSED);
   if (w.pid && w.process_start && positivelyGone(w.pid, w.process_start))
     return reportedDead(s, w) ? none('the recorded process is gone; reported before') : { kind: 'dead', marker: scopeMarker(w.id, w.generation) };
   if (w.state === 'reconciling' && overdue(s, w, now))
     return reportedHung(s, w) ? none('the successor is still reconciling; reported before') : { kind: 'hung', marker: scopeMarker(w.id, w.generation) };
-  const drain = readyDrain(s, w), refused = drain && notFixture(JSON.parse(drain.payload).ready_context);
-  if (refused) return none(refused);
+  const drain = readyDrain(s, w);
+  if (drain && !allowedKind(s, role, JSON.parse(drain.payload).ready_context)) return none(REFUSED);
   const reads = readNow(s, role, now, io), answer = decideReplacement(reads);
   if (answer.verdict === 'would replace' && answer.planned) return { kind: 'planned' };
   io.log({ event: 'actuation', role, step: 'none', ...answer });
@@ -265,12 +278,15 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   check(drain, 'No ready drain transition', 4);
   const context = JSON.parse(drain.payload).ready_context as Row;
   // Everything the signal needs is checked before the worker is moved to retiring.
-  check(!notFixture(context), notFixture(context) ?? '', 4);
+  check(allowedKind(s, role, context), REFUSED, 4);
+  const supervised = context.evidence_kind === SUPERVISED;
   check(settings.stop_file !== null, 'A stop file must be configured before the supervisor signals anything', 4);
   check(settings.busy_checks.length > 0, 'Protected-job checks must be configured', 4);
   check(process.env.XDG_RUNTIME_DIR, 'XDG_RUNTIME_DIR is not set: a successor could not be handed its environment', 4);
   const old = { id: w.id as string, generation: w.generation as number, pid: w.pid as number, process_start: w.process_start as string };
-  const units = unitsOf(io), before = scanTree(s, units, old);
+  // A runtime directory or interpreter that cannot be used is found now, not after the predecessor is gone.
+  if (supervised) supervisedRuntime(s.path, old.id, old.generation + 1);
+  const units = unitsOf(io), holder = holderOf(s, old), before = scanTree(s, units, old, holder);
   check(before.leader && !before.others.length && !before.unknown.length,
     `The generation's process tree is not known to be the recorded process alone (marked leader ${before.leader}, others ${before.others.join(',') || 'none'}, unreadable ${before.unknown.join(',') || 'none'})`, 4);
 
@@ -281,9 +297,9 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     phase = 'retiring';
     const answer = decideReplacement(readNow(s, role, now, io, true));
     check(answer.verdict === 'would replace' && answer.planned, answer.because.join('; ') || 'not a planned replacement', 4);
-    const scope = scanTree(s, units, old);
+    const scope = scanTree(s, units, old, holder);
     check(scope.leader && !scope.others.length && !scope.unknown.length, 'The marked process tree changed before the signal', 4);
-    check(enrolled(s, role), SWITCHED_OFF, 4);
+    check(enrolled(s, role) && allowedKind(s, role, context), SWITCHED_OFF, 4);
     io.log({ event: 'actuation', role, step: 'signal', pid: old.pid, signal: 'TERM', generation: old.generation });
     const gone = processObservation({ ...w, signal_guards: {
       db: s.path, workspace: s.ws, roles: [role, policy.controller_role], stop_file: settings.stop_file, worker_id: w.id, generation: w.generation,
@@ -293,9 +309,11 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     check(gone.exited, 'Exit is not conclusive', 4);
     // The helper ran while our event loop stood still: a child of this process is reaped only once it turns again.
     await waitFor(() => positivelyGone(old.pid, old.process_start), 5000, 'the exited process to be reaped');
+    // The holder outlives its child by a moment; after that the group must be empty, the holder included.
+    if (holder) await waitFor(() => positivelyGone(holder.pid, holder.start), 10_000, 'the terminal holder to end');
     const after = scanTree(s, units, old);
     check(!after.leader && !after.others.length && !after.unknown.length, `Processes of the exited generation remain or cannot be read: ${[...after.others, ...after.unknown].join(',')}`, 4);
-    await controller.recordFixtureExit(drain.id, { kind: 'fixture-only', worker_id: w.id, generation: w.generation, pid: old.pid, process_start: old.process_start, descendants: 'empty' }, maintenance);
+    await controller.recordFixtureExit(drain.id, { kind: context.evidence_kind, worker_id: w.id, generation: w.generation, pid: old.pid, process_start: old.process_start, descendants: 'empty' }, maintenance);
     phase = 'exited';
     mustStillHold(s, role, now, io, context, old);
     const secret = await controller.startReplacement(drain.id, maintenance);
@@ -304,11 +322,16 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     const unit = unitName(secret.worker_id, secret.generation), group = units.cgroup(unit);
     // A unit of this name, or anything left in its group, is not ours to start over.
     check(!units.members(group).length, `The successor's control group is not empty: ${unit}`, 4);
-    const handed = handOver({ executable: context.configuration.executable, argv: context.configuration.argv, env: workerEnvironment(s.path, secret) });
+    const env = workerEnvironment(s.path, secret);
+    const handed = handOver(supervised ? supervisedLaunch(s, role, secret, env) : { executable: context.configuration.executable, argv: context.configuration.argv, env });
     const bound = (registered: number): void => {
       const state = units.show(unit);
       check(['active', 'activating'].includes(state.active), `the successor's unit ended (${state.active || 'unknown'})`, 4);
-      check(registered === state.mainPid && state.cgroup === group && units.cgroupOf(registered) === group && units.members(group).includes(registered), 'The registered process is not the main process of the successor\'s unit', 4);
+      // A fixture successor is the unit's main process; a supervised one is the child of the holder, which is.
+      const main = supervised ? holderOf(s, { id: secret.worker_id, generation: secret.generation }, false) : undefined;
+      check(!supervised || main && parentOf(registered) === main.pid && processIdentity(main.pid) === main.start, 'The registered process is not the child of its terminal holder', 4);
+      const members = units.members(group), inUnit = (pid: number): boolean => units.cgroupOf(pid) === group && members.includes(pid);
+      check((main?.pid ?? registered) === state.mainPid && state.cgroup === group && inUnit(registered) && inUnit(state.mainPid), 'The registered process is not the main process of the successor\'s unit', 4);
     };
     let pid: number;
     try {

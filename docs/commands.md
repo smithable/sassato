@@ -49,9 +49,14 @@ anything unreadable, held or different is `stands down` with the reasons; `would
 these lines shows how often it would have acted and why not. Today every session is human-started, so it stands down
 as not launched by the supervisor. The reads are not atomic with an action (no shared lock): 2b rereads them before
 each step.
+Slice 3 (T2228): `workspace set --real-roles b` (human only, a subset of `actuate_roles`, empty by default) is
+the further switch without which nothing of the supervisor acts on a real provider. With it, a supervised
+generation's successor runs under the terminal holder in its own unit; it cannot yet reconcile or report ready
+([supervisor.md](supervisor.md), "A supervised generation"), so leave it empty until it can.
+
 Step 2b-ii (T2228): `workspace set --actuate-roles b` (human only, a subset of `replace_roles`, off by
 default, `none` clears; leaving `replace_roles` drops the role) is the switch for acting on `would replace`, for fixture
-providers only. The role is then replaced by TERM to its recorded process and the start of a successor, at most one
+providers (a real provider needs `real_roles` too). The role is then replaced by TERM to its recorded process and the start of a successor, at most one
 role per round; a change on the way blocks the role and tells `--replace-tells hassist,fable` (human only, the first
 urgently; `none` or unset: the nudge chain). `supervise unblock ROLE --reason TEXT` (human only) lifts the block and
 resumes nothing. What it does, cannot yet do and cannot see: [supervisor.md](supervisor.md), "Unattended same-role

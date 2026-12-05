@@ -28,7 +28,17 @@ class TerminalLog:
     def __init__(self, directory):
         self.path = str(Path(directory) / "terminal.log")
         self.truncated = False
-        self._open()
+        self.failed = False
+        self.fd = None
+        self._keeping(self._open)
+
+    def _keeping(self, step, *args):
+        # A log that cannot be written (a full disk) stops; the holder, and the session on it, goes on.
+        try:
+            step(*args)
+        except OSError:
+            self.failed = True
+            self.close()
 
     def _open(self):
         # Only ever a new file: nothing already there, a link or a pipe included, is written to.
@@ -37,10 +47,14 @@ class TerminalLog:
         self.size = 0
 
     def write(self, data):
+        if not self.failed:
+            self._keeping(self._write, data)
+
+    def _write(self, data):
         rest = memoryview(data)
         while rest:
             if self.size >= TERMINAL_LOG_PART:
-                os.close(self.fd)
+                self.close()
                 self.truncated |= os.path.exists(self.path + ".1")
                 os.replace(self.path, self.path + ".1")
                 self._open()
@@ -49,7 +63,12 @@ class TerminalLog:
             rest = rest[sent:]
 
     def close(self):
-        os.close(self.fd)
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                self.failed = True
 
 
 def holder():
@@ -76,7 +95,7 @@ def holder():
         os.execve(node, [node, bootstrap], dict(os.environ))
     os.close(slave)
     os.set_blocking(master, False)
-    for key in ("SASSATO_WORKER_TOKEN", "SASSATO_ATTENDED_LAUNCH_TOKEN"):
+    for key in ("SASSATO_WORKER_TOKEN", "SASSATO_ATTENDED_LAUNCH_TOKEN", "SASSATO_SUCCESSOR_LAUNCH_TOKEN"):
         os.environ.pop(key, None)
     client = None
     tail = bytearray()
@@ -174,6 +193,7 @@ def holder():
         "wait_status": status,
         "reaped": True,
         "terminal_log_truncated": log.truncated,
+        "terminal_log_failed": log.failed,
     }))
     log.close()
     if client:

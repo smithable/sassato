@@ -1,6 +1,7 @@
+import { providerConfigurationNow } from '../dist/provider-configuration.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync,mkdirSync,rmSync,writeFileSync,readFileSync,copyFileSync } from 'node:fs';
+import { mkdtempSync,mkdirSync,rmSync,writeFileSync,readFileSync,copyFileSync,existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join,resolve } from 'node:path';
 import { execFileSync,spawn,spawnSync } from 'node:child_process';
@@ -11,9 +12,9 @@ import { initWorkspace } from '../dist/admin.js';
 import { addTask,takeTask,noteTask } from '../dist/tasks.js';
 import { registerCheckout,bindCheckout } from '../dist/checkouts.js';
 import { saveNotificationProgress,getNotificationProgress } from '../dist/notification-progress.js';
-import { setWorkspaceSettings } from '../dist/workspace-settings.js';
+import { setWorkspaceSettings,workspaceSettings } from '../dist/workspace-settings.js';
 import { setSupervisorPolicy } from '../dist/supervisor-policy.js';
-import { captureFixtureConfiguration,supervisorDigest } from '../dist/supervisor-snapshot.js';
+import { captureFixtureConfiguration,supervisorDigest,captureSupervisorSnapshot,assertSupervisorReservation } from '../dist/supervisor-snapshot.js';
 import { acquireSupervisorLock } from '../dist/supervisor-locks.js';
 import { FixtureController } from '../dist/fixture-controller.js';
 import { requestStop } from '../dist/control.js';
@@ -218,4 +219,84 @@ test('launch intent reserves its physical checkout before spawn and retains it t
   f.s.actor='other-worker';assert.throws(bind,/reserved by a durable managed launch/);f.s.actor='reviewer';
   assert.equal(f.s.get('SELECT count(*) n FROM managed_workers').n,1);
   const exit=once(ordinary,'exit');ordinary.send('exit');await exit;
+});
+
+/** Writes the kind into every place a lifecycle step reads it from; `inner` differs only to forge a mixed record. */
+function relabel(f,kind,inner=kind){
+  for(const [table,column,paths] of [['managed_workers','context',['$']],['managed_transitions','payload',['$.context','$.ready_context']]])for(const path of paths){
+    f.s.run(`UPDATE ${table} SET ${column}=json_set(${column},'${path}.evidence_kind',?,'${path}.configuration.evidence_kind',?) WHERE json_type(${column},'${path}.configuration')='object'`,kind,inner);
+  }
+  f.s.run("UPDATE managed_transitions SET payload=json_set(payload,'$.exit_observation.kind',?) WHERE json_type(payload,'$.exit_observation')='object'",kind);
+}
+const rows=f=>JSON.stringify([f.s.all('SELECT * FROM managed_workers'),f.s.all('SELECT * FROM managed_transitions')]);
+function switchOn(f){
+  const actor=f.s.actor;f.s.actor='human';
+  setWorkspaceSettings(f.s,{...workspaceSettings(f.s),supervised_roles:['builder'],replace_roles:['builder'],actuate_roles:['builder'],real_roles:['builder']});f.s.actor=actor;
+}
+/** The step refuses a supervised record while real_roles is empty, and a mixed one even with it set, writing nothing. */
+async function refuses(f,label,step,message){
+  // Settings are merged: an empty list is what takes the role out again.
+  const before={real_roles:[],...workspaceSettings(f.s)};
+  for(const [kind,inner,on] of [['supervised','supervised',false],['supervised','fixture-only',true],['fixture-only','supervised',true]]){
+    if(on)switchOn(f);assert.equal(!!workspaceSettings(f.s).real_roles?.length,on,label);relabel(f,kind,inner);const kept=rows(f);
+    await assert.rejects(async()=>step(),message,`${label}: ${kind}/${inner}`);
+    assert.equal(rows(f),kept,label);relabel(f,'fixture-only');
+    const actor=f.s.actor;f.s.actor='human';setWorkspaceSettings(f.s,before);f.s.actor=actor;
+  }
+}
+
+test('with real_roles empty every lifecycle step refuses a supervised record, and a mixed record always',async t=>{
+  const f=fixture(t),supervised={...f.configuration,evidence_kind:'supervised'};
+  const first=start=>f.controller.beginLaunch({role:'builder',task:f.task.id,checkout:f.checkout.checkout_id,directory:f.root,configuration:supervised,idempotency_key:'real'},f.maintenance,start);
+  await assert.rejects(()=>first(false),/no enabled management adapter/);await assert.rejects(()=>first(true),/no enabled management adapter/);
+  switchOn(f);await assert.rejects(()=>first(false),/no enabled management adapter/,'the switch alone starts nothing');
+  f.s.actor='human';setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:[]});f.s.actor='reviewer';
+  assert.equal(f.s.get('SELECT count(*) n FROM managed_workers').n,0);
+
+  const secret=await f.launch(),child=f.start(secret);
+  await until(()=>f.s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?',secret.transition_id).bootstrap_pid);
+  await refuses(f,'release',()=>f.controller.releaseBootstrap(secret.transition_id,f.maintenance),/Only explicit fixture|Real provider/);
+  await f.controller.releaseBootstrap(secret.transition_id,f.maintenance);
+  await until(()=>child.messages.find(row=>row.acting||row.fatal),'reconciliation');
+  await refuses(f,'drain',()=>f.controller.requestDrain(secret.worker_id,1,'handoff'),/Only explicit fixture|Real provider/);
+  const drain=f.controller.requestDrain(secret.worker_id,1,'handoff');
+  const report={version:1,objective:'Preserve worker objective',acceptance:['Dirty files and owner survive'],decisions:[{decision:'Same role',source:'Fixture test'}],open_issues:['Real providers remain unproven'],validation:[{command:'fixture bootstrap',result:'passed'}],artifacts:[],next_action:'Continue with the saved files',configuration:{digest:supervisorDigest(f.configuration),provenance:['Observed fixture executable and role settings']},jobs:[{id:'fixture-tool',state:'completed',evidence:'No active fixture jobs'}]};
+  const ready=await child.request({type:'drain',transition:drain.id,nonce:JSON.parse(drain.payload).drain_nonce,report});
+  assert.equal(ready.error,undefined,JSON.stringify(ready));
+  await refuses(f,'retirement',()=>f.controller.prepareFixtureRetirement(drain.id,f.maintenance),/Real provider retirement is disabled/);
+  await f.controller.prepareFixtureRetirement(drain.id,f.maintenance);
+  const old=f.s.get('SELECT * FROM managed_workers WHERE id=?',secret.worker_id),scope={kind:'fixture-only',worker_id:old.id,generation:old.generation,pid:old.pid,process_start:old.process_start,descendants:'empty'};
+  const exit=once(child,'exit');child.send({type:'exit'});await exit;
+  await refuses(f,'exit',()=>f.controller.recordFixtureExit(drain.id,{...scope,kind:'supervised'},f.maintenance),/Only a ready, retiring fixture/);
+  await f.controller.recordFixtureExit(drain.id,scope,f.maintenance);
+  await refuses(f,'replacement',()=>f.controller.startReplacement(drain.id,f.maintenance),/Real providers remain observe-only/);
+  assert.equal((await f.controller.startReplacement(drain.id,f.maintenance)).generation,2);
+});
+test('with real_roles empty a supervised record is neither reattached nor resumed',async t=>{
+  const f=fixture(t),secret=await f.launch();f.start(secret);
+  await until(()=>f.s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?',secret.transition_id).bootstrap_pid);
+  await refuses(f,'reattach',()=>f.controller.reconcileController(f.maintenance),/Real provider reattachment is disabled/);
+  assert.equal((await f.controller.reconcileController(f.maintenance))[0].live,true);
+  f.controller.blockTransition(secret.transition_id,'Looked at',f.maintenance);
+  const fresh=acquireSupervisorLock(f.maintenancePath,'exclusive');t.after(()=>fresh.close());
+  await refuses(f,'resume',()=>f.controller.resumeFixtureTransition(secret.transition_id,fresh),/Real provider management is disabled/);
+  // The worker's own record naming another kind than the transition's is refused too.
+  const own=f.s.get('SELECT context FROM managed_workers WHERE id=?',secret.worker_id).context;
+  f.s.run("UPDATE managed_workers SET context=json_set(context,'$.evidence_kind','supervised','$.configuration.evidence_kind','supervised') WHERE id=?",secret.worker_id);
+  await assert.rejects(f.controller.resumeFixtureTransition(secret.transition_id,fresh),/Real provider management is disabled/);
+  f.s.run('UPDATE managed_workers SET context=? WHERE id=?',own,secret.worker_id);
+  assert.equal((await f.controller.resumeFixtureTransition(secret.transition_id,fresh)).state,'starting');
+});
+test('a supervised snapshot asks the provider for its version only for a role in real_roles, and sees a change',t=>{
+  const f=fixture(t),bin=mkdtempSync(join(tmpdir(),'sassato-provider-')),asked=join(bin,'asked'),path=process.env.PATH;
+  const install=version=>writeFileSync(join(bin,'claude'),`#!/bin/sh\necho x >> '${asked}'\necho ${version}\n`,{mode:0o755});
+  process.env.PATH=`${bin}:${path}`;t.after(()=>{process.env.PATH=path;rmSync(bin,{recursive:true,force:true});});
+  install('1.0');f.s.actor='human';setRole(f.s,'builder',{kind:'agent',provider:'claude',working_dir:f.root});
+  const configuration={...providerConfigurationNow(f.s,'builder',{evidence_kind:'supervised',argv_template:[]}),role_settings:f.s.role('builder')};
+  assert.equal(configuration.version,'1.0');rmSync(asked);
+  const snapshot=()=>captureSupervisorSnapshot(f.s,'builder',f.checkout.checkout_id,f.root,configuration);
+  assert.throws(snapshot,/Real provider management is disabled/);assert.equal(existsSync(asked),false,'The provider was run for a role not switched on');
+  switchOn(f);
+  const taken=snapshot();assert.equal(taken.configuration.version,'1.0');assertSupervisorReservation(f.s,'builder',taken);
+  install('2.0');assert.throws(snapshot,/Effective configuration changed/);
 });

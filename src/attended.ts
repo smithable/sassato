@@ -13,6 +13,7 @@ import { observeBusyChecks } from './busy-checks.js';
 import { acquireSupervisorLock,type SupervisorLease } from './supervisor-locks.js';
 import { processIdentity,sessionState,registerSession,setWip,getWip,context,inbox } from './coordination.js';
 import { planLaunch,resolveExecutable } from './launch.js';
+import { providerConfigurationNow } from './provider-configuration.js';
 import { inspectCheckout,registeredCheckout,bindCheckout,currentBinding } from './checkouts.js';
 import { dirtyManifest } from './dirty-manifest.js';
 import { assertPhysicalIdentity } from './repository-identity.js';
@@ -69,10 +70,7 @@ export function attendedConfiguration(s:Store,role:string):Row {
 }
 // Revalidation does not use planLaunch's already-running classification.
 export function currentConfiguration(s:Store,role:string,expected:Row):Row {
-  const r=s.role(role),executable=realpathSync(resolveExecutable(r.provider,true));
-  const version=spawnSync(executable,['--version'],{encoding:'utf8',timeout:5000,maxBuffer:16384,stdio:['ignore','pipe','pipe'],shell:false});
-  check(!version.error && version.status===0,'Provider version is unavailable',4);
-  const current={...expected,provider:r.provider,model:r.model,effort:r.reasoning_effort,sandbox:r.sandbox_mode,approval:r.approval_policy,permission_mode:r.permission_mode,executable,version:version.stdout.trim(),cwd:realpathSync(r.working_dir)};
+  const current=providerConfigurationNow(s,role,expected);
   check(digest(current)===digest(expected),'Attended configuration subset changed; reconcile before lifecycle work',4);return current;
 }
 export function attendedSnapshot(s:Store,role:string,p:Row,configuration:Row):Row {

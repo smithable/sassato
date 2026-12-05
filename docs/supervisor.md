@@ -271,8 +271,33 @@ unit only the marker counts, an environment variable that a process may clear. A
 role and is told, once; one that hangs before registering is blocked after 30 seconds. Neither is killed. The successor takes only a fixed list from the service's environment
 (user, home, shell, path, locale, time zone, terminal, temporary and XDG directories) beside its own launch values.
 `DBUS_SESSION_BUS_ADDRESS` is left out on purpose, so the user bus is not handed to it; that is no barrier, since the
-runtime directory holds the socket. Its
-output is dropped, and a real provider needs it logged before it is enabled.
+runtime directory holds the socket. A fixture
+successor's output is dropped.
+
+**A supervised generation** (slice 3b). Beside `actuate_roles` there is one more human switch, `real_roles`, empty by
+default. Without the role in it no step of the supervisor or of the controller drains, retires, replaces, releases,
+reattaches or resumes a supervised record, and such a record's provider is not even asked for its version; a record
+that names two kinds is refused with the switch on too. With it, a supervised generation's successor is started in its
+unit as: the unit's main process is the terminal holder (the one the attended mode uses, with its bounded terminal log
+in a mode-700 directory beside the database, named `.sup-<worker>-<generation>`), and the holder's child, on that
+terminal, is a bootstrap that registers itself and the holder by pid and start time, waits for the release, and becomes
+the provider. The release checks that the registered process is the child of the unit's main process and that this is
+the recorded holder. Before a supervised generation is ended, exactly its recorded holder is not counted against its
+process tree; after its exit the holder must end within 10 seconds and the group must then be empty. The release is refused unless that holder still lives and is the parent of the registered child. A process that
+is not the recorded process's parent is never excused. A bootstrap that sees its release more than 10 seconds late
+starts nothing. A record whose kind is not allowed for the role is not acted on at all, dead or hung included.
+`/proc/<holder>/environ` still shows what the holder was started with, the launch token included, to the same user
+(who can read the database too); the token is spent once the child has registered. The holder passes
+the launch token on and does not use it; the provider is started without the launch token or any other of the
+bootstrap's variables, and with its generation, its worker token and the tree's marker. Attach is not offered for a
+supervised generation. The terminal log can hold whatever the provider prints: it stays on the machine and is sent
+nowhere.
+
+This is not yet a working real replacement: the successor has no unattended way to reconcile and report ready, and
+nothing starts a role's first generation. Both come in the next slice. Until then a human should leave `real_roles`
+empty. Setting and clearing it, as a human:
+`sassato workspace set --real-roles ROLE --as HUMAN --workspace NAME` and
+`sassato workspace set --real-roles none --as HUMAN --workspace NAME`.
 
 ## 1. Scope, identity and authority
 

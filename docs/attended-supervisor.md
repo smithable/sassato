@@ -401,7 +401,9 @@ The terminal files are not automatically deleted.
 `terminal.log` and `terminal.log.1` (mode 600) keep the newest provider output: at
 4 MiB the log is renamed over `.1` and a new one begun, so from 4 to 8 MiB remain.
 Reattach replays the latest 64 KiB. Upon exit, `holder-result.json` sets
-`terminal_log_truncated` to true if older output was dropped.
+`terminal_log_truncated` to true if older output was dropped. If the log cannot be
+written (a full disk), logging stops, `terminal_log_failed` is true and the holder keeps
+relaying.
 Input from an attached client waits when the holder's 64 KiB queue is full, so
 a provider that pauses reading cannot block the holder from draining its output.
 Input accepted by the holder stays queued across detach until the provider can
