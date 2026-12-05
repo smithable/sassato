@@ -10,7 +10,7 @@ const SEARCHABLE = 12;
 
 /** A question's search document with the line for its answer: JSON as asked here, plain text ending in it as imported. */
 export function withoutAnswer(body: string, old: string, line: string): string {
-  if (body === old) return line;
+  if (body.trim() === old.trim()) return line;
   try { const asked = JSON.parse(body) as unknown; if (asked && typeof asked === 'object' && 'answer' in asked) return JSON.stringify({ ...asked, answer: line }); } catch { /* plain text */ }
   // The answer stands after the question: only its last occurrence is the answer's.
   const at = body.lastIndexOf(old);
@@ -77,6 +77,7 @@ export function removeText(s: Store, ref: string): Row {
         ...s.all('SELECT type,entity_id FROM documents WHERE workspace_id=? AND (instr(body,?) OR instr(body,?) OR instr(title,?)) ORDER BY id', s.ws, old, quoted, old)
           .map(holder),
         ...s.all('SELECT id FROM said WHERE workspace_id=? AND instr(text,?) ORDER BY id', s.ws, old).map((r) => `said ${r.id}`),
+        ...s.all("SELECT said_id FROM said_links WHERE workspace_id=? AND kind='nothing' AND instr(ref,?) ORDER BY id", s.ws, old).map((r) => `the reason on said ${r.said_id}`),
         ...s.all('SELECT task_id FROM task_briefs WHERE workspace_id=? AND (instr(body,?) OR instr(body,?))', s.ws, old, quoted).map((r) => `a brief of T${r.task_id}`),
       ])];
     } else out.unsearched = true;

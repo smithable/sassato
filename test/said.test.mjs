@@ -563,6 +563,17 @@ test('a question document keeps its question when the answer goes, asked here or
   assert.equal(withoutAnswer('{"options":[],"answer":"yes"}', 'yes', 'gone'), '{"options":[],"answer":"gone"}');
   assert.equal(withoutAnswer('Say yes or no?\nyes', 'yes', 'gone'), 'Say yes or no?\ngone');
   assert.equal(withoutAnswer('{"answer":"a","more":"b"}', '{"answer":"a","more":"b"}', 'gone'), 'gone');
+  assert.equal(withoutAnswer('{"answer":"a","more":"b"}\n', '{"answer":"a","more":"b"}', 'gone'), 'gone');
   assert.equal(withoutAnswer('yes, then more', 'yes', 'gone'), 'gone, then more');
   assert.equal(withoutAnswer('Say yes or no?\nyes\n', 'yes', 'gone'), 'Say yes or no?\ngone\n');
+});
+
+test('a reason that quotes a removed answer is named among its copies', (t) => {
+  const { run, say } = fixture(t);
+  const task = run(['add', 'a task', '--as', 'a']).id;
+  const asked = run(['ask-human', task, 'Which value?', '--for', 'human', '--as', 'a']).id;
+  run(['answer', asked, 'the quite long answer', '--as', 'human']);
+  say('words that need nothing');
+  run(['said', 'link', '1', '--nothing', 'it repeats the quite long answer', '--as', 'human']);
+  assert.deepEqual(run(['said', 'remove', asked, '--as', 'human']).copies, ['the reason on said 1']);
 });
