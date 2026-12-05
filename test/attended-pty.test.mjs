@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const helper=fileURLToPath(new URL('../bin/attended-pty.py',import.meta.url));
-const logLimit=8*1024*1024;
+const logPart=4*1024*1024;
 const input=Buffer.alloc(512*1024);
 for(let i=0;i<input.length;i++) input[i]=i%251;
 
@@ -94,11 +94,15 @@ wait("finish")
     writeFileSync(emit,'');
     await until(()=>last.includes('after-log-limit'),'live output past the log limit before input is read');
     assert.equal(received,129*65536+'after-log-limit'.length);
-    assert.equal(statSync(log).size,logLimit);
+    // 129 chunks of 64 KiB and the marker: two full parts were dropped or rotated, the newest bytes are in the last.
+    const kept=()=>[readFileSync(log+'.1'),readFileSync(log)];
+    assert.equal(kept()[0].length,logPart);
+    assert.equal(kept()[1].length,(129*65536)%logPart+'after-log-limit'.length);
+    assert.equal(kept()[1].subarray(-'after-log-limit'.length).toString(),'after-log-limit');
+    for(const file of [log,log+'.1']) assert.equal(statSync(file).mode&0o777,0o600);
     writeFileSync(drain,'');
     await until(()=>existsSync(read),'the queued input to drain');
     assert.deepEqual(readFileSync(read),input);
-    assert.equal(statSync(log).size,logLimit);
     const detached=once(client,'close');
     client.end();
     await detached;
@@ -141,6 +145,8 @@ wait("finish")
     assert.equal(result.reaped,true);
     assert.equal(result.wait_status,0);
     assert.equal(result.terminal_log_truncated,true);
+    assert.ok(readFileSync(log).includes('after-slow-attachment'),'the newest output is in the log');
+    assert.equal(statSync(log+'.1').size,logPart);
   }finally{
     client?.destroy();
     if(!ended&&existsSync(ready)){

@@ -18,7 +18,36 @@ from pathlib import Path
 
 
 INPUT_LIMIT = 65536
-TERMINAL_LOG_LIMIT = 8 * 1024 * 1024
+TERMINAL_LOG_PART = 4 * 1024 * 1024
+
+
+class TerminalLog:
+    """The newest provider output, in terminal.log.1 then terminal.log: from 4 to 8 MiB once that much was written."""
+
+    def __init__(self, directory):
+        self.path = str(Path(directory) / "terminal.log")
+        self.truncated = False
+        self._open()
+
+    def _open(self):
+        self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        os.fchmod(self.fd, 0o600)  # whatever the umask or an earlier file said
+        self.size = os.fstat(self.fd).st_size
+
+    def write(self, data):
+        rest = memoryview(data)
+        while rest:
+            if self.size >= TERMINAL_LOG_PART:
+                os.close(self.fd)
+                self.truncated |= os.path.exists(self.path + ".1")
+                os.replace(self.path, self.path + ".1")
+                self._open()
+            sent = os.write(self.fd, rest[:TERMINAL_LOG_PART - self.size])
+            self.size += sent
+            rest = rest[sent:]
+
+    def close(self):
+        os.close(self.fd)
 
 
 def holder():
@@ -50,82 +79,79 @@ def holder():
     client = None
     tail = bytearray()
     pending = bytearray()
-    with open(Path(directory) / "terminal.log", "ab", buffering=0) as log:
-        log_left = max(0, TERMINAL_LOG_LIMIT - log.tell())
-        log_truncated = False
-        while True:
-            reaped, status = os.waitpid(child, os.WNOHANG)
-            if reaped:
-                break
-            readers = [master, listener]
-            # Leave excess input in the socket so a pasted burst backs up at the sender.
-            if client and len(pending) < INPUT_LIMIT:
-                readers.append(client)
-            readable, writable, _ = select.select(readers, [master] if pending else [], [], 0.2)
-            if master in writable:
-                try:
-                    sent = os.write(master, pending)
-                    del pending[:sent]
-                except BlockingIOError:
-                    pass
-                except OSError as error:
-                    if error.errno == errno.EIO:
-                        break
-                    raise
-            if listener in readable:
-                connection, _ = listener.accept()
-                if client:
-                    connection.close()
-                else:
-                    client = connection
-                    client.settimeout(0.2)
-                    try:
-                        client.sendall(tail)
-                    except OSError:
-                        client.close()
-                        client = None
-            if master in readable:
-                try:
-                    data = os.read(master, 65536)
-                except BlockingIOError:
-                    continue
-                except OSError as error:
-                    if error.errno == errno.EIO:
-                        break
-                    raise
-                if not data:
+    log = TerminalLog(directory)
+    while True:
+        reaped, status = os.waitpid(child, os.WNOHANG)
+        if reaped:
+            break
+        readers = [master, listener]
+        # Leave excess input in the socket so a pasted burst backs up at the sender.
+        if client and len(pending) < INPUT_LIMIT:
+            readers.append(client)
+        readable, writable, _ = select.select(readers, [master] if pending else [], [], 0.2)
+        if master in writable:
+            try:
+                sent = os.write(master, pending)
+                del pending[:sent]
+            except BlockingIOError:
+                pass
+            except OSError as error:
+                if error.errno == errno.EIO:
                     break
-                written = log.write(data[:log_left]) if log_left else 0
-                log_left -= written
-                log_truncated |= written < len(data)
-                tail.extend(data)
-                if len(tail) > 65536:
-                    del tail[:-65536]
-                if client:
-                    try:
-                        client.sendall(data)
-                    except OSError:
-                        client.close()
-                        client = None
-            if client and client in readable:
+                raise
+        if listener in readable:
+            connection, _ = listener.accept()
+            if client:
+                connection.close()
+            else:
+                client = connection
+                client.settimeout(0.2)
                 try:
-                    data = client.recv(INPUT_LIMIT - len(pending))
-                    if data:
-                        pending.extend(data)
-                    else:
-                        client.close()
-                        client = None
+                    client.sendall(tail)
                 except OSError:
                     client.close()
                     client = None
+        if master in readable:
+            try:
+                data = os.read(master, 65536)
+            except BlockingIOError:
+                continue
+            except OSError as error:
+                if error.errno == errno.EIO:
+                    break
+                raise
+            if not data:
+                break
+            log.write(data)
+            tail.extend(data)
+            if len(tail) > 65536:
+                del tail[:-65536]
+            if client:
+                try:
+                    client.sendall(data)
+                except OSError:
+                    client.close()
+                    client = None
+        if client and client in readable:
+            try:
+                data = client.recv(INPUT_LIMIT - len(pending))
+                if data:
+                    pending.extend(data)
+                else:
+                    client.close()
+                    client = None
+            except OSError:
+                client.close()
+                client = None
     if not reaped:
         _, status = os.waitpid(child, 0)
     (Path(directory) / "holder-result.json").write_text(json.dumps({
         "child": child,
         "wait_status": status,
         "reaped": True,
-        "terminal_log_truncated": log_truncated,
+        "terminal_log_truncated": log.truncated,
     }))
+    log.close()
     if client:
         client.close()
     listener.close()

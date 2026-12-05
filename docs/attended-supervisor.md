@@ -398,10 +398,10 @@ sha256sum "$PROBE_REPO/attended-sentinel.txt" > "$TRIAL_EVIDENCE/sentinel.sha256
 Keep the `.sat-<controller-id-prefix>-<generation>` runtime directories beside the
 database; they hold terminal sockets/logs and are named in transition payloads.
 The terminal files are not automatically deleted.
-Each `terminal.log` keeps the first 8 MiB of provider output. After that, the holder
-continues to drain and relay output, and reattach still replays the latest 64 KiB.
-Upon exit, `holder-result.json` sets `terminal_log_truncated` to true if the
-holder drained any output it could not keep in the log.
+`terminal.log` and `terminal.log.1` (mode 600) keep the newest provider output: at
+4 MiB the log is renamed over `.1` and a new one begun, so from 4 to 8 MiB remain.
+Reattach replays the latest 64 KiB. Upon exit, `holder-result.json` sets
+`terminal_log_truncated` to true if older output was dropped.
 Input from an attached client waits when the holder's 64 KiB queue is full, so
 a provider that pauses reading cannot block the holder from draining its output.
 Input accepted by the holder stays queued across detach until the provider can
