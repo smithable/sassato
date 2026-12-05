@@ -459,6 +459,14 @@ request. If the mail is still right, repeat it with `--seen-closed` (for a close
 `--seen-pr 12,13` (every number shown). Mail to a human or a relay, to yourself, or to the
 task's owner is not held, nor is a handoff to yourself.
 
+`add --for ROLE` (or `--owner`), `send --re T` and `handoff` from an agent session are also held once when they
+may set a second session on one piece of work: an open or doing task whose owner (or, unowned, the role it is for) is
+neither the sender nor the recipient names, in its title, body or last note, the same workflow run (`run 12345678901`
+or its URL), the same file path (with a directory and an extension) or the same pull request, while that one is open.
+Task numbers are not matched, and a pull request that cannot be looked up matches nothing. The refusal (exit 4) shows
+up to three such tasks, newest note first, and is repeated with `--seen-tasks T1,T2`, naming all of them. Mail to a
+human or a relay, to yourself, or to the `--re` task's owner is not held.
+
 `send` from an agent session also holds once (exit 4, nothing sent) a mail that names a commit as an open pull
 request's head when none of the commits named on that line is GitHub's head of it (a push that failed, an old
 head). A commit after `was`, `from`, `old`, `previous` or `not` is not a claim; a merged or closed pull request,
