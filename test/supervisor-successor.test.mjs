@@ -404,9 +404,12 @@ async function handingOver({f,fake},generation){
   const ready=()=>fake.ask(generation,'supervise','ready','--file',brief,'--expect',String(f.s.task(f.task.id).version));
   const endWaiter=async()=>{
     const waiting=fake.start(generation,['wake','--since',String(assignment.handled_cursor),'--idle-minutes','50','--settle','0']);
-    await until(()=>lookAt(f.s,'builder',Date.now(),[]).waiter!=='ended','the waiter armed');
+    let ended;const done=waiting();done.then(result=>{ended=result;},()=>{});
+    // A waiter that ended instead of arming says why; a slow start gets more than one wait.
+    const armed=()=>{assert.equal(ended,undefined,'the waiter ended instead: '+JSON.stringify(ended));return lookAt(f.s,'builder',Date.now(),[]).waiter!=='ended';};
+    for(let tries=1;;tries++)try{await until(armed,'the waiter armed');break;}catch(error){if(tries===6||ended!==undefined)throw error;console.error('the waiter is slow to arm, wait '+tries);}
     const actor=f.s.actor;f.s.actor='reviewer';send(f.s,['builder'],'Hand over now',{urgent:true});f.s.actor=actor;
-    json(await waiting());
+    json(await done);
   };
   return {assignment,ready,endWaiter};
 }
@@ -556,6 +559,16 @@ for(const [label,arrange,later,reason] of [
   assert.deepEqual(outcome().map(row=>row.action),['requested','refused'],JSON.stringify(log));
   assert.match(outcome()[1].reason,reason);
   assert.equal(units.started.length,0);assert.equal(worker(f),undefined);assert.equal(mailTo(f,'first').length,0);
+});
+
+test('a request on a role the round will not act on still ends when it is old',async t=>{
+  const {f,log,units,io,ask,outcome}=unstarted(t);json(ask());
+  f.s.event('supervisor-replace','builder','blocked',{phase:'test',reason:'test'});
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(outcome().map(row=>row.action),['requested']);
+  await successorRound(f.s,Date.now()+16*60_000,io);
+  assert.deepEqual(outcome().map(row=>row.action),['requested','refused'],JSON.stringify(log));
+  assert.equal(units.started.length,0);assert.equal(worker(f),undefined);
 });
 
 test('a first start that fails after its launch intent blocks the role and tells the chain, and is not tried again',async t=>{

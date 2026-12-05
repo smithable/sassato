@@ -323,17 +323,25 @@ function startClear(s: Store, role: string, now: number, io: RoundIo, context?: 
   for (const key of ['owner', 'checkout', 'dirty', 'configuration', 'cursor'] as const) check(matches[key] === true, `${key} differs from the launch record or cannot be read`, 4);
 }
 
+/** The transition a request's launch intent recorded, if it got that far. */
+const intentOf = (s: Store, role: string, asked: Asked): Row | undefined =>
+  s.get('SELECT t.id,t.worker_id,t.bootstrap_released_at FROM managed_transitions t JOIN managed_workers w ON w.id=t.worker_id WHERE w.workspace_id=? AND w.role=? AND t.idempotency_key=?', s.ws, role, `start-${asked.id}`);
+
+function startOutcome(s: Store, role: string, io: RoundIo, asked: Asked, action: 'started' | 'refused', detail: Record<string, unknown>): void {
+  s.tx(() => { s.event(START, role, action, { request: asked.id, ...detail }); });
+  io.log({ event: 'actuation', role, step: `start-${action}`, ...detail });
+}
+
+const tooOld = (asked: Asked, now: number): boolean => now - Date.parse(asked.at) > START_FRESH_MS;
+const TOO_OLD = 'The request is older than 15 minutes; ask again';
+
 /**
  * A first start a human asked for: tried once, its outcome recorded, never again by itself. One that was cut off after
  * its launch intent is found by the intent's key and blocks the role.
  */
 async function startFirst(s: Store, role: string, now: number, io: RoundIo, controller: FixtureController, maintenance: SupervisorLease, asked: Asked): Promise<void> {
-  const key = `start-${asked.id}`;
-  const outcome = (action: 'started' | 'refused', detail: Record<string, unknown>): void => {
-    s.tx(() => { s.event(START, role, action, { request: asked.id, ...detail }); });
-    io.log({ event: 'actuation', role, step: `start-${action}`, ...detail });
-  };
-  const cut = s.get('SELECT t.id,t.worker_id,t.bootstrap_released_at FROM managed_transitions t JOIN managed_workers w ON w.id=t.worker_id WHERE w.workspace_id=? AND w.role=? AND t.idempotency_key=?', s.ws, role, key);
+  const outcome = (action: 'started' | 'refused', detail: Record<string, unknown>): void => startOutcome(s, role, io, asked, action, detail);
+  const cut = intentOf(s, role, asked);
   if (cut) {
     // Released and recorded as such, it only lacks its outcome. Anything less was cut off on the way.
     const last = lastStep(s, role);
@@ -341,9 +349,9 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     blockRole(s, io, role, 'found half way', 'an earlier first start did not finish', { transition: cut.id }, { controller: () => controller, maintenance });
     return outcome('refused', { reason: 'it was cut off; the role is blocked', transition: cut.id });
   }
-  let secret: FixtureLaunchSecret, context: Row;
+  let secret: FixtureLaunchSecret;
   try {
-    check(now - Date.parse(asked.at) <= START_FRESH_MS, 'The request is older than 15 minutes; ask again', 4);
+    check(!tooOld(asked, now), TOO_OLD, 4);
     const settings = workspaceSettings(s);
     check(settings.stop_file !== null, 'A stop file must be configured before the supervisor starts anything', 4);
     check(settings.busy_checks.length > 0, 'Protected-job checks must be configured', 4);
@@ -357,12 +365,13 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     check(!units.members(units.cgroup(probe)).length, `The successor's control group is not empty: ${probe}`, 4);
     units.show(probe);
     const configuration = startConfiguration(s, role);
-    secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: key }, maintenance, true);
-    context = JSON.parse(s.get('SELECT context FROM managed_workers WHERE id=?', secret.worker_id)!.context as string);
+    secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}` }, maintenance, true);
   } catch (error) { return outcome('refused', { reason: String((error as Error).message ?? error).slice(0, 1500) }); }
   record(s, role, 'started', { worker_id: secret.worker_id, generation: secret.generation, transition: secret.transition_id });
+  // Read after the intent, outside the refusals above: a failure from here on is never "changes nothing".
   let unit: string;
   try {
+    const context = JSON.parse(s.get('SELECT context FROM managed_workers WHERE id=?', secret.worker_id)!.context as string) as Row;
     const up = await bringUp(s, role, io, controller, maintenance, secret.transition_id, secret, context, () => startClear(s, role, now, io, context));
     unit = up.unit;
     record(s, role, 'replaced', { worker_id: secret.worker_id, generation: secret.generation, pid: up.pid, unit, first: true });
@@ -496,6 +505,9 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
   for (const role of roles) {
     try {
       if (activeStop(s, [role, actor])) { io.log({ event: 'actuation', role, step: 'none', reason: 'a STOP is active' }); continue; }
+      // A request nobody can act on (a blocked role, a controller that cannot be taken) still ends, so it can be asked again.
+      const old = openStart(s, role);
+      if (old && tooOld(old, now) && !intentOf(s, role, old)) startOutcome(s, role, io, old, 'refused', { reason: TOO_OLD });
       if (blockedRole(s, role)) {
         io.log({ event: 'actuation', role, step: 'none', reason: 'blocked until a human clears it' });
         try { if (unsuspended(s, role)) await underLocks(s, async (lock, maintenance) => { suspendBlocked(s, io, role, { controller: () => new FixtureController(s, lock), maintenance }); }); }
