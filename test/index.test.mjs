@@ -77,9 +77,11 @@ test('credential and infrastructure secret paths are excluded before source anal
 test('show of a file leads with its header comment and its importers',t=>{
   const {repo,cache,options}=setup(t);
   write(repo,'src/clock.ts','#!/usr/bin/env node\n/** Keeps the time.\n * Twice a day it is right. */\nexport function now() {}\n');
-  write(repo,'src/line.ts','#!/usr/bin/env node\r\n// One line,\r\n// and another.\r\nimport { now } from "./clock.js";\r\nnow();\r\n');
+  write(repo,'src/line.ts','#!/usr/bin/env node\r\n// One line,\r\n  // and another.\r\nimport { now } from "./clock.js";\r\nnow();\r\n');
   write(repo,'src/barrel.ts','export * from "./clock.js";\n// not a header\n');
+  write(repo,'src/empty.ts','/**/\nexport const none = 1;\n');
   commit(repo);const built=buildIndex(options);
+  assert.equal(showIndex('src/empty.ts',options).header,undefined);
   const clock=showIndex('src/clock.ts',options);
   assert.equal(clock.header,'Keeps the time. Twice a day it is right.');
   assert.deepEqual(clock.importers,[{path:'src/barrel.ts',line:1},{path:'src/line.ts',line:4}]);
