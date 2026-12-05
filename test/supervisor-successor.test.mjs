@@ -642,7 +642,6 @@ test('a first start cut off where the controller cannot be recovered ends once i
   assert.equal(blocks(f),0,JSON.stringify(log));
   await successorRound(f.s,Date.now()+20*60_000,io);
   assert.equal(blocks(f),1,JSON.stringify(log));
-  await successorRound(f.s,Date.now()+21*60_000,io);
   assert.deepEqual(outcome().map(row=>row.action),['requested','refused'],JSON.stringify(log));
   assert.equal(units.started.length,0);
 });

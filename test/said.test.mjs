@@ -376,7 +376,7 @@ test("'said browse' lets an entry rest before asking about it, also after a look
   for (const n of [11, 12]) say(`words about smithable/example#${n}`, 'b', ['--re', run(['add', `Look at smithable/example#${n}`, '--as', 'a']).id]);
   // A gh that records each question and answers when the test lets it.
   const asked = join(dir, 'asked'), answer = join(dir, 'answer');
-  writeFileSync(join(dir, 'gh'), `#!/bin/sh\necho "$*" >> '${asked}'\nwhile [ ! -e '${answer}' ]; do sleep 0.02; done\necho '{"state":"OPEN"}'\n`, { mode: 0o755 });
+  writeFileSync(join(dir, 'gh'), `#!/bin/sh\necho "$(date +%s%3N) $*" >> '${asked}'\nwhile [ ! -e '${answer}' ]; do sleep 0.02; done\necho '{"state":"OPEN"}'\n`, { mode: 0o755 });
   const input = new PassThrough(), output = new PassThrough();
   Object.assign(input, { isTTY: true, isRaw: false, setRawMode() {} });
   Object.assign(output, { isTTY: true, columns: 100, rows: 30 });
@@ -401,7 +401,8 @@ test("'said browse' lets an entry rest before asking about it, also after a look
     await delay(20);
     writeFileSync(answer, '');
     await until(() => questions().length === 2);
-    assert.ok(Date.now() - moved >= 240, `asked ${Date.now() - moved} ms after the cursor moved`);
+    const waited = Number(questions()[1].split(' ')[0]) - moved;
+    assert.ok(waited >= 240, `asked ${waited} ms after the cursor moved`);
     assert.match(questions()[1], /\b11\b/);
   } finally {
     input.end();

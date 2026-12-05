@@ -360,7 +360,10 @@ function closeStale(s: Store, role: string, now: number, io: RoundIo): void {
 }
 
 /** Released and recorded as such, a start that was cut off lacks only its outcome. */
-const onlyUnrecorded = (s: Store, role: string, made: Row): boolean => !!made.bootstrap_released_at && lastStep(s, role) === 'replaced';
+function onlyUnrecorded(s: Store, role: string, made: Row): boolean {
+  const last = s.get("SELECT action,detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
+  return !!made.bootstrap_released_at && last?.action === 'replaced' && JSON.parse(last.detail).worker_id === made.worker_id;
+}
 
 /**
  * The controller cannot be recovered. A start that got to its intent and is old by now would be tried at every round
@@ -372,6 +375,7 @@ function giveUpStart(s: Store, role: string, now: number, io: RoundIo, asked: As
   if (onlyUnrecorded(s, role, made)) return startOutcome(s, role, io, asked, 'started', { worker_id: made.worker_id });
   const why = String((error as Error).message ?? error).slice(0, 1000);
   blockRole(s, io, role, 'found half way', `an earlier first start did not finish and the controller cannot be recovered: ${why}`, { transition: made.id });
+  startOutcome(s, role, io, asked, 'refused', { reason: 'it was cut off; the role is blocked', transition: made.id });
 }
 
 /**
