@@ -10,7 +10,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 25;
+export const SCHEMA_VERSION = 26;
 export function databasePath(value?: string): string {
   const path = resolve(value ?? process.env.SASSATO_DB ?? `${process.env.XDG_DATA_HOME ?? `${homedir()}/.local/share`}/sassato/sassato.db`);
   let ancestor = path;
@@ -157,7 +157,8 @@ export class Store {
       if (current === 21) { this.db.exec(MIGRATION_22); current = 22; }
       if (current === 22) { this.db.exec(MIGRATION_23); current = 23; }
       if (current === 23) { this.db.exec(MIGRATION_24); current = 24; }
-      if (current === 24) this.db.exec(MIGRATION_25);
+      if (current === 24) { this.db.exec(MIGRATION_25); current = 25; }
+      if (current === 25) this.db.exec(MIGRATION_26);
     });
   }
   private cancelClosedQuestions(): void {
@@ -483,4 +484,36 @@ CREATE TRIGGER immutable_said_links_update BEFORE UPDATE ON said_links WHEN NOT 
 CREATE TRIGGER immutable_said_links_delete BEFORE DELETE ON said_links BEGIN SELECT RAISE(ABORT,'Links are append-only'); END;
 INSERT INTO schema_migrations VALUES(25,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=25;
+`;
+
+// A human's removal of one answer or note (remove-text.ts, T2329). The history stays append-only but for this: with a
+// row of 'removals', the events that carry that text, named by kind, may have it replaced by the line saying who
+// removed it and when. Nothing else of an event changes, and no other text can be written.
+const MIGRATION_26 = `
+CREATE TABLE removals(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), ref TEXT NOT NULL, removed_by TEXT NOT NULL, removed_at TEXT NOT NULL, UNIQUE(workspace_id,ref));
+CREATE TRIGGER immutable_removals_update BEFORE UPDATE ON removals BEGIN SELECT RAISE(ABORT,'Removals are append-only'); END;
+CREATE TRIGGER immutable_removals_delete BEFORE DELETE ON removals BEGIN SELECT RAISE(ABORT,'Removals are append-only'); END;
+DROP TRIGGER immutable_events_update;
+CREATE TRIGGER immutable_events_update BEFORE UPDATE ON events WHEN NOT (
+  NEW.id IS OLD.id AND NEW.workspace_id IS OLD.workspace_id AND NEW.entity IS OLD.entity AND NEW.entity_id IS OLD.entity_id
+  AND NEW.actor IS OLD.actor AND NEW.action IS OLD.action AND NEW.created_at IS OLD.created_at
+  AND EXISTS (SELECT 1 FROM removals r WHERE r.workspace_id=OLD.workspace_id AND (
+    (r.ref IS ('E' || OLD.id) AND OLD.entity='task' AND OLD.action='note'
+      AND NEW.detail IS json_replace(OLD.detail,'$.note','Removed by ' || r.removed_by || ' at ' || r.removed_at))
+    OR EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=r.workspace_id AND r.ref IS ('H' || q.id) AND (
+      (OLD.entity='question' AND OLD.action='answered' AND OLD.entity_id IS r.ref
+        AND NEW.detail IS json_replace(OLD.detail,'$.answer','Removed by ' || r.removed_by || ' at ' || r.removed_at))
+      OR (OLD.entity='task' AND OLD.action='human-answered' AND json_extract(OLD.detail,'$.question') IS r.ref
+        AND NEW.detail IS json_replace(OLD.detail,'$.answer','Removed by ' || r.removed_by || ' at ' || r.removed_at))
+      OR (OLD.entity='task' AND OLD.action='blocker-resolved' AND json_extract(OLD.detail,'$.blocker') IS ('B' || q.blocker_id)
+        AND NEW.detail IS json_replace(OLD.detail,'$.note',r.ref || ': Removed by ' || r.removed_by || ' at ' || r.removed_at))
+      OR (OLD.entity='message' AND OLD.action='sent' AND json_extract(OLD.detail,'$.answer') IS r.ref
+        AND NEW.detail IS json_replace(OLD.detail,'$.body','Removed by ' || r.removed_by || ' at ' || r.removed_at))
+      OR (OLD.entity='rule-proposal' AND OLD.entity_id IN (SELECT 'P' || p.id FROM rule_proposals p WHERE p.workspace_id=q.workspace_id AND p.question_id=q.id)
+        AND NEW.detail IS json_replace(OLD.detail,'$.decision','Removed by ' || r.removed_by || ' at ' || r.removed_at))
+    ))
+  ))
+) BEGIN SELECT RAISE(ABORT,'History is append-only'); END;
+INSERT INTO schema_migrations VALUES(26,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=26;
 `;

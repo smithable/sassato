@@ -412,3 +412,105 @@ test("'said browse' lets an entry rest before asking about it, also after a look
     Object.defineProperty(process, 'stdout', before.stdout);
   }
 });
+
+/** Every file beside the database, searched for a text. */
+function filesWithout(dir, secret) {
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    if (statSync(path).isFile()) assert.equal(readFileSync(path).includes(secret), false, name);
+  }
+}
+
+test('a human removes an answer: from every place sassato wrote it, and nowhere else', (t) => {
+  const { raw, run, db, dir } = fixture(t);
+  const secret = 'zebrapassword' + 'k4'.repeat(30);
+  const task = run(['add', 'a task', '--as', 'a']).id;
+  const asked = run(['ask-human', task, 'Which value?', '--for', 'human', '--as', 'a']).id;
+  run(['answer', asked, `use "${secret}"\nplease`, '--as', 'human', '--relayed-by', 'b']);
+  run(['note', task, `copied by hand: use "${secret}"\nplease`, '--as', 'a']);
+  const events = () => { const d = new DatabaseSync(db, { readOnly: true }); try { return d.prepare('SELECT id,entity,action,detail FROM events ORDER BY id').all(); } finally { d.close(); } };
+  const before = events(), copy = before.find((e) => e.action === 'note');
+  for (const role of ['a', 'b']) assert.notEqual(raw(['said', 'remove', asked, '--as', 'human'], { role }).status, 0, role);
+  assert.equal(raw(['said', 'remove', asked, '--as', 'b']).status, 3);
+
+  const removed = run(['said', 'remove', asked, '--as', 'human']);
+  assert.match(removed.text, /^Removed by human at \d{4}-/);
+  assert.equal(removed.file_cleared, true);
+  assert.deepEqual(removed.copies, [`E${copy.id}`]);
+  const after = events();
+  const changed = before.filter((e, i) => e.detail !== after[i].detail);
+  assert.deepEqual(changed.map((e) => `${e.entity} ${e.action}`).sort(), ['message sent', 'question answered', 'task blocker-resolved', 'task human-answered']);
+  assert.deepEqual(after.filter((e) => e.detail.includes(secret)).map((e) => e.id), [copy.id]);
+  assert.equal(after.at(-1).action, 'text-removed');
+  assert.deepEqual(JSON.parse(after.at(-1).detail), { ref: asked });
+  assert.equal(run(['show', task]).questions[0].answer, removed.text);
+  assert.equal(run(['said', 'list', '--as', 'human']).items.length, 0);
+  assert.equal(raw(['inbox', '--as', 'a']).stdout.includes(secret), false);
+
+  const count = events().length;
+  const again = run(['said', 'remove', asked, '--as', 'human']);
+  assert.deepEqual([again.text, events().length], [removed.text, count]);
+  const noted = run(['said', 'remove', `E${copy.id}`, '--as', 'human']);
+  assert.deepEqual(noted.copies, []);
+  filesWithout(dir, secret);
+  assert.equal(raw(['search', 'zebrapassword*', '--prefix']).stdout.includes(secret.slice(0, 20)), false);
+  const text = raw(['said', 'remove', asked, '--as', 'human']).stdout;
+  assert.match(text, /decision itself is gone/);
+  assert.match(text, /Not reached: facts/);
+});
+
+test('only a removal opens the history, and only for the removed text', (t) => {
+  const { raw, run, db } = fixture(t);
+  const task = run(['add', 'a task', '--as', 'a']).id;
+  run(['note', task, 'first note', '--as', 'a']);
+  run(['note', task, 'second note', '--as', 'a']);
+  const asked = run(['ask-human', task, 'Which value?', '--for', 'human', '--as', 'a']).id;
+  run(['answer', asked, 'the blue one', '--as', 'human']);
+  assert.equal(raw(['said', 'remove', 'E1', '--as', 'human']).status, 3);
+  assert.equal(raw(['said', 'remove', 'H99', '--as', 'human']).status, 3);
+  const direct = new DatabaseSync(db);
+  t.after(() => direct.close());
+  const [first, second] = direct.prepare("SELECT id FROM events WHERE action='note' ORDER BY id").all().map((e) => e.id);
+  const line = "'Removed by human at now'";
+  const replace = (path, where) => `UPDATE events SET detail=json_replace(detail,'${path}',${line}) WHERE ${where}`;
+  assert.throws(() => direct.exec(replace('$.note', `id=${first}`)), /append-only/, 'without a removal');
+  direct.exec(`INSERT INTO removals(workspace_id,ref,removed_by,removed_at) VALUES(1,'E${first}','human','now')`);
+  for (const sql of [
+    replace('$.note', `id=${second}`),
+    replace('$.answer', "action='answered'"),
+    replace('$.note', "action='blocker-resolved'"),
+    `UPDATE events SET detail=json_replace(detail,'$.note','other words') WHERE id=${first}`,
+    `UPDATE events SET detail=json_replace(detail,'$.note',${line}), actor='b' WHERE id=${first}`,
+    `DELETE FROM events WHERE id=${first}`,
+    "UPDATE removals SET ref='H1'",
+    'DELETE FROM removals',
+  ]) assert.throws(() => direct.exec(sql), /append-only/, sql);
+  direct.exec(`INSERT INTO removals(workspace_id,ref,removed_by,removed_at) VALUES(1,'${asked}','human','now')`);
+  assert.throws(() => direct.exec(replace('$.note', `id=${second}`)), /append-only/, 'a question opens no note');
+  direct.exec(replace('$.note', `id=${first}`));
+});
+
+test('a backup made before removals restores, migrates, and its answer can then be removed', (t) => {
+  const { run, raw, db, dir } = fixture(t);
+  const task = run(['add', 'a task', '--as', 'a']).id;
+  const asked = run(['ask-human', task, 'Which value?', '--for', 'human', '--as', 'a']).id;
+  run(['answer', asked, 'the yellow submarine', '--as', 'human']);
+  const backup = join(dir, 'backup.db'), restored = join(dir, 'restored.db');
+  run(['backup', backup, '--as', 'human']);
+  const old = new DatabaseSync(backup);
+  old.exec(`DROP TABLE removals; DROP TRIGGER immutable_events_update;
+    CREATE TRIGGER immutable_events_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT,'History is append-only'); END;
+    DELETE FROM schema_migrations WHERE version=26; PRAGMA user_version=25;`);
+  old.close();
+  const sassato = (file, args) => spawnSync(process.execPath, [bin, '--db', file, '--workspace', 'team', ...args], { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: '', SASSATO_WORKSPACE: '' } });
+  const made = sassato(restored, ['restore', backup, '--as', 'human']);
+  assert.equal(made.status, 0, made.stderr);
+  const removed = sassato(restored, ['said', 'remove', asked, '--as', 'human']);
+  assert.equal(removed.status, 0, removed.stderr);
+  const check = new DatabaseSync(restored, { readOnly: true });
+  t.after(() => check.close());
+  assert.equal(check.prepare('PRAGMA user_version').get().user_version, 26);
+  assert.match(check.prepare('SELECT answer FROM questions').get().answer, /^Removed by human at /);
+  assert.equal(check.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  assert.equal(raw(['show', task]).stdout.includes('yellow submarine'), true);
+});
