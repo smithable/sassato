@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const helper=fileURLToPath(new URL('../bin/attended-pty.py',import.meta.url));
-const logLimit=8*1024*1024;
+const logPart=4*1024*1024;
 const input=Buffer.alloc(512*1024);
 for(let i=0;i<input.length;i++) input[i]=i%251;
 
@@ -42,8 +42,8 @@ def wait(name):
 tty.setraw(0)
 Path("ready").write_text(str(os.getpid()))
 wait("emit")
-chunk = b"x" * 65536
-for _ in range(129):
+for number in range(129):
+    chunk = bytes([number]) * 65536
     rest = memoryview(chunk)
     while rest:
         rest = rest[os.write(1, rest):]
@@ -72,6 +72,7 @@ for _ in range(32):
 os.write(1, b"after-slow-attachment")
 Path("slow-drained").touch()
 wait("finish")
+os.write(1, b"final-words")
 `);
   const python=execFileSync('python3',['-c','import sys; print(sys.executable)'],{encoding:'utf8'}).trim();
   const holder=spawn(python,['-B',helper,'holder',dir,python,fixture],{cwd:dir,stdio:'ignore'});
@@ -94,11 +95,15 @@ wait("finish")
     writeFileSync(emit,'');
     await until(()=>last.includes('after-log-limit'),'live output past the log limit before input is read');
     assert.equal(received,129*65536+'after-log-limit'.length);
-    assert.equal(statSync(log).size,logLimit);
+    // 129 chunks of 64 KiB and the marker: two full parts were dropped or rotated, the newest bytes are in the last.
+    const kept=()=>[readFileSync(log+'.1'),readFileSync(log)];
+    const written=Buffer.concat([...Array.from({length:129},(_,number)=>Buffer.alloc(65536,number)),Buffer.from('after-log-limit')]);
+    assert.ok(kept()[0].equals(written.subarray(logPart,2*logPart)),'the rotated part is the second one');
+    assert.ok(kept()[1].equals(written.subarray(2*logPart)),'the log has what follows it');
+    for(const file of [log,log+'.1']) assert.equal(statSync(file).mode&0o777,0o600);
     writeFileSync(drain,'');
     await until(()=>existsSync(read),'the queued input to drain');
     assert.deepEqual(readFileSync(read),input);
-    assert.equal(statSync(log).size,logLimit);
     const detached=once(client,'close');
     client.end();
     await detached;
@@ -137,10 +142,13 @@ wait("finish")
     writeFileSync(finish,'');
     await until(()=>ended,'holder exit');
     assert.deepEqual(await exit,[0,null]);
+    await until(()=>recent.includes('final-words'),'the last output to reach the attachment');
     const result=JSON.parse(readFileSync(join(dir,'holder-result.json'),'utf8'));
     assert.equal(result.reaped,true);
     assert.equal(result.wait_status,0);
     assert.equal(result.terminal_log_truncated,true);
+    assert.ok(readFileSync(log).includes('after-slow-attachmentfinal-words'),'the newest output, said just before the exit, is in the log');
+    assert.equal(statSync(log+'.1').size,logPart);
   }finally{
     client?.destroy();
     if(!ended&&existsSync(ready)){
