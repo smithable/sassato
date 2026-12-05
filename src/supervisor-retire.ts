@@ -5,7 +5,8 @@
 import { readFileSync } from 'node:fs';
 import type { Row, Store } from './storage.js';
 import { check, name, now, text } from './errors.js';
-import { processIdentity, sessionState } from './coordination.js';
+import { processIdentity } from './coordination.js';
+import { bootedAt, CLOCK_MARGIN_S, sessionsGone } from './supervisor-sessions.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { acquireSupervisorLock } from './supervisor-locks.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
@@ -16,8 +17,6 @@ import { systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
 
 /** Linux reports process start times to user space in hundredths of a second. */
 const TICKS = 100;
-/** Room for a wall clock that was stepped between a launch intent and now. */
-const CLOCK_MARGIN_S = 300;
 
 /**
  * The earliest start a process of this generation can have had in this boot, as a process identity: a younger process
@@ -32,7 +31,7 @@ function born(rows: Row[]): string {
     const ticks = registered.filter((start) => start.startsWith(`${boot}:`)).map((start) => BigInt(start.split(':').at(-1)!));
     return ticks.length ? `${boot}:${ticks.reduce((a, b) => (a < b ? a : b))}` : before;
   }
-  const booted = Number(/^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'utf8'))?.[1]);
+  const booted = bootedAt((path) => readFileSync(path, 'utf8'));
   // A transition moves on to the successor: it began when it was created and may have been launched when last written.
   const first = Math.min(...rows.map((t) => Date.parse(t.created_at))), last = Math.max(...rows.map((t) => Date.parse(t.updated_at)));
   check(Number.isFinite(booted) && Number.isFinite(first) && Number.isFinite(last), 'The boot time or the time of the launch intent cannot be read', 4);
@@ -94,7 +93,7 @@ export function retireGeneration(s: Store, role: string, reason: string, io: Ret
       const removed = s.tx(() => {
         const { worker, transitions } = look();
         check(JSON.stringify({ worker, transitions }) === JSON.stringify(seen), 'The record changed while it was being looked at; ask again', 4);
-        check(s.all('SELECT * FROM sessions WHERE role=?', role).every((row: Row) => row.pid && row.process_start && ['ended', 'stale'].includes(sessionState(row))), 'The role has a live or unknown session', 4);
+        check(sessionsGone(s, role), 'The role has a live or unknown session', 4);
         check(!s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running')", s.ws, role), 'The role has a job waiting or running', 4);
         for (const waiter of s.all('SELECT pid,process_start FROM supervisor_waiters WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, role)) goneProcess(waiter.pid, waiter.process_start, 'A waiter of the role');
         // No token hash and no payload: they are not for the record of what happened.

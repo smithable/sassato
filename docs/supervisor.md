@@ -297,6 +297,8 @@ nowhere. A worker's three newest runtime directories are kept; older ones are re
 **A first generation** (slice 3c). A human asks once for a role that has never had a managed generation:
 `supervise start ROLE --task T --checkout ID`. It is refused unless the role is in all four switches, runs Claude Code,
 owns the task (doing or in review), has no managed record and no live or unknown session, and the checkout is registered.
+(Here and for retiring: a session row without a process identity counts as over only when it ended more than 300 s
+before this boot; one with no end, ended in this boot, or beside an unreadable boot time is unknown.)
 The request and its outcome are events. The service acts on it at its next round, under both locks, after reading STOP,
 the protected locks, the role's jobs, the switches and the busy checks, again before the release; a request older than
 15 minutes is refused. It is tried once. A refusal before the launch intent changes nothing and may be asked again (a user

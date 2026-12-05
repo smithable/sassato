@@ -2,7 +2,7 @@
 // outcome are sassato events; nothing else holds them.
 import type { Row, Store } from './storage.js';
 import { check, name } from './errors.js';
-import { sessionState } from './coordination.js';
+import { sessionsGone } from './supervisor-sessions.js';
 import { registeredCheckout } from './checkouts.js';
 import { attendedConfiguration } from './attended.js';
 import { workspaceSettings } from './workspace-settings.js';
@@ -32,7 +32,7 @@ export function startable(s: Store, role: string, task: string, checkout: string
   const t = s.task(task);
   check(t.owner === role && ['doing', 'review'].includes(t.status) && !t.human_only, 'The task must be assigned to the role, doing or in review', 4);
   registeredCheckout(s, checkout);
-  check(s.all('SELECT * FROM sessions WHERE role=?', role).every((row: Row) => row.pid && row.process_start && ['ended', 'stale'].includes(sessionState(row))), 'The role has a live or unknown session', 4);
+  check(sessionsGone(s, role), 'The role has a live or unknown session', 4);
 }
 
 /** As the attended mode captures it, for the supervised kind: runs the provider's --version. */
