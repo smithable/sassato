@@ -12,7 +12,11 @@ import { fixture,until } from './fixtures/controller.mjs';
 import { setWorkspaceSettings,workspaceSettings } from '../dist/workspace-settings.js';
 import { runRound } from '../dist/supervisor-service.js';
 import { send,setRole } from '../dist/coordination.js';
-import { clearReplacementBlock,scanScope,successorRound } from '../dist/supervisor-successor.js';
+import { blockedRole,clearReplacementBlock,scanScope,successorRound } from '../dist/supervisor-successor.js';
+import { retireGeneration } from '../dist/supervisor-retire.js';
+import { assertOrdinaryLaunchAllowed } from '../dist/launch-admission.js';
+import { acquireSupervisorLock } from '../dist/supervisor-locks.js';
+import { getSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { heldLocks,lookAt } from '../dist/supervisor-service.js';
 import { supervisorDigest } from '../dist/supervisor-snapshot.js';
 import { providerConfigurationNow } from '../dist/provider-configuration.js';
@@ -610,4 +614,116 @@ test('a first start cut off before its outcome was written is closed from what w
   await successorRound(f.s,Date.now(),io);
   assert.deepEqual(outcome().map(row=>row.action),['requested','started'],JSON.stringify(log));
   assert.equal(units.started.length,1);assert.equal(mailTo(f,'first').length,0);
+});
+
+/** The host's own processes that this user cannot read are not the test's: a runner booted minutes ago has young ones. */
+const ownOnly=path=>{try{return readFileSync(path,'utf8');}catch(error){if(path.endsWith('/environ')&&['EACCES','EPERM'].includes(error.code))return '';throw error;}};
+/** The human retires builder's record, with the test's units. */
+function retire({f,units},extra={}){
+  const lines=[],actor=f.s.actor;f.s.actor='human';
+  try{return {result:retireGeneration(f.s,'builder','looked: nothing is left',{log:line=>lines.push(line),units,read:ownOnly,...extra}),lines};}finally{f.s.actor=actor;}
+}
+const retired=f=>f.s.all("SELECT detail FROM events WHERE entity='supervisor-replace' AND action='retired'");
+async function failedFirstStart(t){
+  const run=unstarted(t),{f,log,units,io,ask}=run,start=units.start;json(ask());
+  units.start=async()=>{throw new Error('no user manager');};
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f)?.state,'blocked',JSON.stringify(log));
+  units.start=start;
+  return run;
+}
+
+test('retiring a record is refused while a process of the generation is live, and done once it is gone',async t=>{
+  const run=unstarted(t),{f,log,units,io,ask}=run;json(ask());
+  await successorRound(f.s,Date.now(),io);
+  await until(()=>existsSync(run.fake.seen),'the provider started');
+  // Reconciled, so that the record holds a checkout binding and the role a session.
+  json(await run.fake.ask(1,'supervise','assignment'));json(await run.fake.ask(1,'supervise','reconcile','--session-id','conversation-1'));
+  assert.ok(worker(f).binding_id);
+  const {id}=worker(f),group=units.cgroup(unitName(id,1)),unit=units.members(group);
+  assert.notEqual(unit.length,0,JSON.stringify(log));
+  assert.throws(()=>retire(run),/is running|are left/);
+  // Gone from the unit and every record of it, but one process still carries the generation's marker.
+  const stray=spawn(process.execPath,['-e','process.stdout.write("up");setInterval(()=>{},1000)'],{env:{SASSATO_SCOPE_MARKER:`${id}:1`},stdio:['ignore','pipe','ignore']});
+  t.after(()=>stray.kill('SIGKILL'));await once(stray.stdout,'data');
+  for(const pid of unit.reverse())try{process.kill(pid,'SIGKILL');}catch{/* gone */}
+  await until(()=>!units.members(group).length&&units.show(unitName(id,1)).active==='inactive','the unit ended');
+  assert.throws(()=>retire(run),new RegExp(`still running: .*\\b${stray.pid}\\b`));
+  assert.equal(worker(f).id,id);assert.equal(retired(f).length,0);
+  // A young process whose environment cannot be read could be one of the generation's.
+  const hidden=path=>{if(path===`/proc/${stray.pid}/environ`)throw Object.assign(new Error('denied'),{code:'EACCES'});return ownOnly(path);};
+  assert.throws(()=>retire(run,{read:hidden}),new RegExp(`cannot be read: .*\\b${stray.pid}\\b`));
+  // Records that say all of it predates this boot do not hide a process that carries the marker.
+  const kept=f.s.all('SELECT id,bootstrap_pid,bootstrap_start,created_at,updated_at FROM managed_transitions');
+  f.s.run("UPDATE managed_transitions SET bootstrap_pid=NULL,bootstrap_start=NULL,created_at='2000-01-01T00:00:00.000Z',updated_at='2000-01-01T00:00:00.000Z'");
+  assert.throws(()=>retire(run),new RegExp(`still running: .*\\b${stray.pid}\\b`));
+  for(const row of kept)f.s.run('UPDATE managed_transitions SET bootstrap_pid=?,bootstrap_start=?,created_at=?,updated_at=? WHERE id=?',row.bootstrap_pid,row.bootstrap_start,row.created_at,row.updated_at,row.id);
+  const exited=once(stray,'exit');stray.kill('SIGKILL');await exited;
+  f.s.run("INSERT INTO supervisor_pings(id,workspace_id,role,generation,nonce,requested_at,deadline,ping_epoch) VALUES('old',?,'builder',1,'old',?,?,0)",f.s.ws,new Date().toISOString(),new Date().toISOString());
+  const {result,lines}=retire(run);
+  assert.equal(result.generation,1);assert.equal(lines.length,1);assert.equal(worker(f),undefined);
+  assert.equal(f.s.all('SELECT * FROM managed_transitions WHERE worker_id=?',id).length,0);
+  assert.equal(f.s.all("SELECT * FROM supervisor_pings WHERE role='builder' AND generation>0").length,0);
+  assert.equal(f.s.all('SELECT * FROM checkout_bindings WHERE released_at IS NULL AND role=?','builder').length,0);
+  assert.doesNotThrow(()=>assertOrdinaryLaunchAllowed(f.s,'builder'));
+  const [said]=retired(f);assert.match(said.detail,new RegExp(id));assert.doesNotMatch(said.detail,/token|payload/i);
+  assert.equal(f.s.task(f.task.id).owner,'builder');
+});
+
+test('the retire command is wired: a human only, and only for a role with a record',t=>{
+  const f=fixture(t),log=join(mkdtempSync(join(tmpdir(),'sassato-retire-')),'supervisor.log');service(t,f);t.after(()=>rmSync(dirname(log),{recursive:true,force:true}));
+  const run=actor=>spawnSync(process.execPath,[resolve('bin/sassato.js'),'supervise','retire','builder','--reason','looked','--log',log,'--as',actor,'--workspace','demo','--json'],{env:{...process.env,SASSATO_DB:f.db},encoding:'utf8'});
+  const other=run('reviewer');assert.notEqual(other.status,0);assert.match(other.stdout+other.stderr,/human/i);
+  const asked=run('human');assert.notEqual(asked.status,0);assert.match(asked.stdout+asked.stderr,/no managed record|supervisor policy/);
+});
+
+test('retiring a record is refused when anything about the generation cannot be read, or by anyone but a human',async t=>{
+  const run=await failedFirstStart(t),{f,units}=run,real={...units};
+  assert.throws(()=>retireGeneration(f.s,'builder','looked',{log:()=>{},units}),/human/i);
+  for(const [change,reason] of [
+    [{cgroup:()=>{throw new Error('Failed to connect to bus');}},/Failed to connect to bus/],
+    [{members:()=>{throw new Error('cgroup unreadable');}},/cgroup unreadable/],
+    [{show:()=>({active:'',mainPid:0,cgroup:''})},/is unknown/],
+    [{show:()=>({active:'activating',mainPid:0,cgroup:''})},/is activating/],
+  ]){Object.assign(units,real,change);assert.throws(()=>retire(run),reason);}
+  Object.assign(units,real);
+  // A recorded process of which only the number is known.
+  f.s.run('UPDATE managed_transitions SET bootstrap_pid=?',process.pid);
+  assert.throws(()=>retire(run),/its end cannot be read/);
+  f.s.run('UPDATE managed_transitions SET bootstrap_pid=NULL');
+  const held=acquireSupervisorLock(getSupervisorPolicy(f.s).controller_lock,'shared');
+  try{assert.throws(()=>retire(run),/lock/i);}finally{held.close();}
+  assert.equal(worker(f).state,'blocked');assert.equal(retired(f).length,0);
+});
+
+test('retiring a record never judges a generation by a later one\'s bootstrap',async t=>{
+  const run=await failedFirstStart(t),{f}=run;
+  // Older than what stands for the later generation's bootstrap: this test's own process.
+  const older=spawn(process.execPath,['-e','process.stdout.write("up");setInterval(()=>{},1000)'],{stdio:['ignore','pipe','ignore']});
+  t.after(()=>older.kill('SIGKILL'));await once(older.stdout,'data');
+  const younger=spawn(process.execPath,['-e','process.stdout.write("up");setInterval(()=>{},1000)'],{stdio:['ignore','pipe','ignore']});
+  await once(younger.stdout,'data');
+  const start=processIdentity(younger.pid),exited=once(younger,'exit');younger.kill('SIGKILL');await exited;
+  // As a retry leaves it: the only row is generation 2's, with generation 2's bootstrap.
+  f.s.run('UPDATE managed_workers SET generation=2');
+  f.s.run('UPDATE managed_transitions SET generation=2,bootstrap_pid=?,bootstrap_start=?',younger.pid,start);
+  const hidden=path=>{if(path===`/proc/${older.pid}/environ`)throw Object.assign(new Error('denied'),{code:'EACCES'});return ownOnly(path);};
+  assert.throws(()=>retire(run,{read:hidden}),new RegExp(`generation 1 .*cannot be read: .*\\b${older.pid}\\b`));
+});
+
+test('a failed first start is retired, its request closed and its block lifted, and the role can be started again',async t=>{
+  const run=unstarted(t),{f,units,io,ask,outcome}=run,start=units.start;json(ask());
+  const event=f.s.event.bind(f.s);
+  f.s.event=(entity,id,action,detail)=>{if(entity==='supervisor-start'&&action==='refused')throw new Error('stopped');return event(entity,id,action,detail);};
+  units.start=async()=>{throw new Error('no user manager');};
+  await successorRound(f.s,Date.now(),io).catch(()=>{});
+  f.s.event=event;units.start=start;
+  const old=worker(f).id;
+  retire(run);
+  assert.deepEqual(outcome().map(row=>row.action),['requested','refused']);
+  assert.equal(blockedRole(f.s,'builder'),false);
+  json(ask());
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(outcome().map(row=>row.action),['requested','refused','requested','started'],JSON.stringify(run.log));
+  assert.notEqual(worker(f).id,old);assert.equal(worker(f).generation,1);
 });
