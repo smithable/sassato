@@ -8,6 +8,37 @@ import { fixtureConfig } from './fixtures/team.mjs';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 
+test('ask-human shows the last notes and open questions, and is refused once when they are newer than the asker\'s last write (T2296)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-ask-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const db = join(dir, 'state.db'), s = new Store(db, 'human', { create: true });
+  initWorkspace(s, 'team', fixtureConfig); s.close();
+  const run = (...args) => spawnSync(process.execPath, [resolve('bin/sassato.js'), ...args, '--workspace', 'team', '--db', db], { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: '' } });
+  const ok = (...args) => { const result = run(...args); assert.equal(result.status, 0, result.stderr); return result; };
+  const ask = (question, ...extra) => run('ask-human', 'T1', question, '--for', 'human', ...extra, '--as', 'a');
+  ok('add', 'A task', '--as', 'a');
+  for (const text of ['first', 'second', 'third']) ok('note', 'T1', text, '--as', 'a');
+
+  const own = ask('Which colour for the door?');
+  assert.equal(own.status, 0, own.stderr);
+  assert.doesNotMatch(own.stderr, /Not recorded/);
+  assert.match(own.stderr, /note a .*: third/, 'shown though nothing is newer');
+  ok('answer', 'H1', 'Red', '--as', 'human');
+
+  ok('note', 'T1', 'The fix is already approved', '--as', 'human');
+  const held = ask('Shall the lamp be replaced?');
+  assert.equal(held.status, 4, held.stderr);
+  assert.match(held.stderr, /newer than your last write/);
+  assert.match(held.stderr, /already approved/);
+  assert.doesNotMatch(held.stderr, /: first/, 'three notes only');
+  assert.match(held.stderr, /repeat it with .*--seen-notes/);
+  const repeated = ask('Shall the lamp be replaced?', '--seen-notes');
+  assert.equal(repeated.status, 0, repeated.stderr);
+  const again = ask('Is Tuesday good for the van?');
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stderr, /H2 open \(a\)/);
+});
+
 test('after a refused ask-human the next send is refused once; a recorded question clears it', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'sassato-ask-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

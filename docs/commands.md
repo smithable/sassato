@@ -412,6 +412,10 @@ A blocker of kind `agent` or `human` wakes the role it waits on (as a decision t
 opened; `other` and `external` wake nobody. So a task parked for later is blocked with `--kind other`
 (`--waits-on` still names who sets it in the order); `agent` is for a question someone must answer now.
 
+`ask-human` on a task prints its last three notes and its pending questions. When another role’s
+note, or a question another role asked or had answered, is newer than the asker’s own last write
+on the task, an agent’s ask is refused with those lines; `--seen-notes` repeats it.
+
 `ask-human` first compares the new question and its task's title with the pending
 questions and those answered in the last 30 days (shared words, no model; an answered
 question on the same task is not counted). When some look like it (the same words, or
