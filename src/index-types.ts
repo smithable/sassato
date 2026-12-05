@@ -20,7 +20,7 @@ export interface IndexHit {path:string;line:number;name:string;kind:string;signa
 export interface IndexResult {
   schema:number;repository:string;checkout:string;commit:string;view:string;
   state:'current'|'overlay'|'missing'|'stale';fallback:boolean;reason?:string;
-  query:string;items:IndexHit[];total:number;total_is_lower_bound?:boolean;truncated:boolean;
+  query:string;header?:string;importers?:{path:string;line:number}[];importers_total?:number;items:IndexHit[];total:number;total_is_lower_bound?:boolean;truncated:boolean;
   ambiguous?:{name:string;definitions:number}[];
   modules:{path:string;description:string}[];
 }

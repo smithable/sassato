@@ -2,12 +2,12 @@ import { posix } from 'node:path';
 import { check, integer } from './errors.js';
 import { probeRepositoryIdentity, repositoryFingerprint, checkoutFingerprint, type RepositoryIdentity } from './repository-identity.js';
 import { INDEX_SCHEMA, type IndexFile, type IndexHit, type IndexResult, type IndexSnapshot, type FileAnalysis } from './index-types.js';
-import { isCodePath, safeName } from './index-policy.js';
+import { isCodePath, safeName, safeSource } from './index-policy.js';
 import { digest, treeFiles, readBlobs, resolveCommit, moduleOf, worktreePaths, worktreeFile } from './index-git.js';
 import { advanceLatest, cachedAnalysis, indexCacheRoot, pruneIndexCache, publish, readSnapshot, snapshotPath } from './index-cache.js';
 import { namedReferences, parserVersion } from './index-extract.js';
 
-export interface IndexOptions {repo?:string;cache?:string;limit?:number;registry?:{repository_id:string;checkout_id?:string};}
+export interface IndexOptions {repo?:string;cache?:string;limit?:number;tests?:boolean;registry?:{repository_id:string;checkout_id?:string};}
 const empty=():FileAnalysis=>({symbols:[],imports:[],exports:[],uses:[]});
 function requireHead(identity:RepositoryIdentity):string {check(identity.head,'Index requires a committed HEAD; commit the initial files first',4);return identity.head;}
 function verifyIdentity(before:RepositoryIdentity):void {
@@ -87,6 +87,19 @@ export function resolveIndexImport(path:string,specifier:string,files:Set<string
 function hit(file:IndexFile,name:string,line:number,kind:string,signature?:string,relation?:string):IndexHit {
   return {path:file.path,line,name,kind,...(signature?{signature}:{}),...(relation?{relation}:{})};
 }
+/** The comment a file starts with, one line. Read from the checkout at query time: the cache holds no source text. */
+function headerComment(view:View,path:string,hash:string):string|undefined {
+  if(!isCodePath(path))return undefined;
+  const entry=worktreeFile(view.identity,path);
+  if(!entry?.data||entry.hash!==hash)return undefined;
+  const source=entry.data.toString('utf8').replace(/\r\n/g,'\n');
+  if(!safeSource(source))return undefined;
+  const comment=/^(?:#!.*\n)?\s*(\/\*[\s\S]*?\*\/|(?:[ \t]*\/\/.*(?:\n|$))+)/.exec(source)?.[1];
+  const body=comment?.startsWith('/*')?comment.slice(2,-2).replace(/\*+$/,''):comment;
+  const text=body?.replace(/^\s*(?:\/\/+|\*+)/gm,' ').replace(/[\x00-\x20\x7f-\x9f]+/g,' ').trim();
+  // Checked again as shown: joining the lines can put together what the file's check did not see.
+  return text&&safeSource(text)?(text.length>600?text.slice(0,599)+'…':text):undefined;
+}
 function queryIndex(query:string,options:IndexOptions,show:boolean):IndexResult {
   check(safeName(query)&&query.trim()===query,'Index query must be a bounded name or repository-relative path');
   const limit=integer(options.limit??30,'index limit',1,100),candidateLimit=limit*20;
@@ -161,12 +174,18 @@ function queryIndex(query:string,options:IndexOptions,show:boolean):IndexResult 
   }
   for(const {file,symbol} of definitions) {
     add(hit(file,symbol.name,symbol.line,symbol.kind,symbol.signature,`defined in module ${file.module}`));
-    for(const {file:user,use} of [...uses.get(symbol.name)??[],...aliases.get(file.path+'\0'+symbol.name)??[]])
+    // A call is also a reference on its line: one hit a line, the call or the named reference.
+    const lines=new Map<string,{file:IndexFile;use:IndexFile['uses'][number]}>();
+    for(const entry of [...uses.get(symbol.name)??[],...aliases.get(file.path+'\0'+symbol.name)??[]]) {
+      const key=entry.file.path+'\0'+entry.use.line,had=lines.get(key);
+      if(!had||had.use.kind==='reference'||entry.use.kind==='call')lines.set(key,entry);
+    }
+    for(const {file:user,use} of lines.values())
       if(!(user.path===file.path&&use.line===symbol.line))add(hit(user,symbol.name,use.line,'use',undefined,`${use.kind}; potential name reference`));
   }
   const unique=new Map<string,IndexHit>();
   const tests=new Map<string,Set<string>>();
-  for(const file of files.filter(file=>/(?:\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:test|tests|__tests__)\/)/.test(file.path)))for(const imported of file.imports) {
+  for(const file of (options.tests?files:[]).filter(file=>/(?:\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:test|tests|__tests__)\/)/.test(file.path)))for(const imported of file.imports) {
     const target=resolveIndexImport(file.path,imported.specifier,paths);if(!target)continue;
     const linked=tests.get(target)??new Set<string>();if(linked.size<8)linked.add(file.path);tests.set(target,linked);
   }
@@ -184,7 +203,13 @@ function queryIndex(query:string,options:IndexOptions,show:boolean):IndexResult 
   const ambiguous=[...counts].filter(([,count])=>count>1).map(([name,definitions])=>({name,definitions}));
   const moduleNames=[...new Set(visible.map(item=>moduleOf(item.path)))].slice(0,10);
   const modules=moduleNames.map(path=>{const members=files.filter(file=>file.module===path);return {path,description:`${members.length} files; ${members.reduce((n,file)=>n+file.symbols.length,0)} definitions; ${members.reduce((n,file)=>n+file.exports.length,0)} exported names (navigation aid)`};});
-  return {schema:INDEX_SCHEMA,repository:view.snapshot.repository,checkout:checkoutFingerprint(view.identity),commit:view.snapshot.commit,view:view.view,state:view.state,fallback:view.fallback,...(view.reason?{reason:view.reason}:{}),...(options.registry??{}),query,items:visible,...(ambiguous.length?{ambiguous}:{}),total:sorted.length,total_is_lower_bound:capped,truncated:capped||sorted.length>limit,modules};
+  const shown=show?files.find(file=>file.path===normalized):undefined;
+  const header=shown&&headerComment(view,shown.path,shown.hash);
+  const importers=shown?files.flatMap(file=>{
+    const found=file.imports.find(imported=>resolveIndexImport(file.path,imported.specifier,paths)===shown.path);
+    return found&&safeName(file.path)?[{path:file.path,line:found.line}]:[];
+  }).sort((a,b)=>a.path.localeCompare(b.path,'en')):undefined;
+  return {schema:INDEX_SCHEMA,repository:view.snapshot.repository,checkout:checkoutFingerprint(view.identity),commit:view.snapshot.commit,view:view.view,state:view.state,fallback:view.fallback,...(view.reason?{reason:view.reason}:{}),...(options.registry??{}),query,...(header?{header}:{}),...(importers?{importers:importers.slice(0,20),importers_total:importers.length}:{}),items:visible,...(ambiguous.length?{ambiguous}:{}),total:sorted.length,total_is_lower_bound:capped,truncated:capped||sorted.length>limit,modules};
 }
 export const findIndex=(query:string,options:IndexOptions={}):IndexResult=>queryIndex(query,options,false);
 export const showIndex=(query:string,options:IndexOptions={}):IndexResult=>queryIndex(query,options,true);
@@ -193,7 +218,9 @@ export function formatIndex(result:IndexResult):string {
   const lines=[`index ${result.state} · repo ${result.repository.slice(0,12)} · HEAD ${result.commit.slice(0,12)} · view ${result.view.slice(0,12)}`,
     ...ambiguity.slice(0,3).map(({name,definitions})=>`Ambiguous symbol ${name} has ${definitions} definitions.`),
     ...(ambiguity.length>3?['More ambiguous symbols are listed in --json.']:[]),
-    ...(result.reason?[result.reason]:[]),...result.modules.map(module=>`${module.path}/: ${module.description}`),...result.items.map(item=>`${item.path}:${item.line} ${item.kind} ${item.signature??item.name}${item.relation?` (${item.relation})`:''}${item.related_tests?` [tests: ${item.related_tests.join(', ')}]`:''}`),
+    ...(result.reason?[result.reason]:[]),...(result.header?[`Header: ${result.header}`]:[]),
+    ...(result.importers?[result.importers.length?`Imported by ${result.importers_total}: ${result.importers.map(item=>`${item.path}:${item.line}`).join(', ')}${result.importers_total!>result.importers.length?', …':''}`:'Imported by no indexed file.']:[]),
+    ...result.modules.map(module=>`${module.path}/: ${module.description}`),...result.items.map(item=>`${item.path}:${item.line} ${item.kind} ${item.signature??item.name}${item.relation?` (${item.relation})`:''}${item.related_tests?` [tests: ${item.related_tests.join(', ')}]`:''}`),
     ...(result.truncated?[`Showing ${result.items.length} of ${result.total_is_lower_bound?'at least ':''}${result.total}; narrow the query or use --limit (max 100).`]:[])];
   let output='';
   for(const line of lines) {
