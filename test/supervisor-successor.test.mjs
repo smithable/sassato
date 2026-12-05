@@ -101,12 +101,15 @@ test('a drained fixture generation is replaced: TERM, a successor under the same
 });
 
 test('nothing is signalled without the switch, the locks, a stop file or a tree known to be the recorded process alone',async t=>{
-  for(const [label,options,reason] of [['switch off',{actuate:false},null],['locks held',{keepLocks:true},/lock is busy/],['no stop file',{stopFile:false},/stop file/],['orphan',{},/not known to be the recorded process alone/],['not a fixture',{},/Only fixture generations/]]){
+  for(const [label,options,reason] of [['switch off',{actuate:false},null],['locks held',{keepLocks:true},/lock is busy/],['no stop file',{stopFile:false},/stop file/],['orphan',{},/not known to be the recorded process alone/],['supervised, switch empty',{},/Only fixture generations/],['supervised, switch on',{},/cannot be launched yet/],['not a fixture',{},/Only fixture generations/]]){
     await t.test(label,async t=>{
       const {f,child}=await drained(t);let orphan;
       if(label==='orphan'){orphan=(await child.request({type:'orphan'})).pid;t.after(()=>{try{process.kill(orphan,'SIGKILL');}catch{/* gone */}});}
+      if(label.startsWith('supervised'))f.s.run("UPDATE managed_transitions SET payload=json_set(payload,'$.ready_context.evidence_kind','supervised','$.ready_context.configuration.evidence_kind','supervised') WHERE state='ready'");
       if(label==='not a fixture')f.s.run("UPDATE managed_transitions SET payload=json_set(payload,'$.ready_context.evidence_kind','provider') WHERE state='ready'");
-      const {log,io}=service(t,f,options);await successorRound(f.s,Date.now(),io);
+      const {log,io}=service(t,f,options);
+      if(label==='supervised, switch on'){const actor=f.s.actor;f.s.actor='human';setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:['builder']});f.s.actor=actor;}
+      await successorRound(f.s,Date.now(),io);
       if(reason)assert.match(log.map(e=>e.reason??e.because?.join()).join(),reason,JSON.stringify(log));else assert.equal(log.length,0);
       assert.equal(log.some(e=>e.step==='signal'),false);assert.equal(worker(f).state,'ready');assert.equal(child.exitCode===null&&child.signalCode===null,true);
     });

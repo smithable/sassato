@@ -17,6 +17,7 @@ import { positivelyGone } from './supervisor-monitor.js';
 import { acquireSupervisorLock, type SupervisorLease } from './supervisor-locks.js';
 import { getSupervisorPolicy, type SupervisorPolicy } from './supervisor-policy.js';
 import { decideReplacement, readReplacement, recordMatches, type Reads } from './supervisor-replace.js';
+import { allowedKind, FIXTURE } from './supervisor-kind.js';
 import { heldLocks, lookAt, type RoundIo } from './supervisor-service.js';
 import { handOver, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
 import { nudgeChain, workspaceSettings } from './workspace-settings.js';
@@ -223,8 +224,10 @@ async function waitFor<T>(read: () => T | undefined | false, ms: number, label: 
 }
 
 /** Why a ready context is not one this step may act on, or nothing. */
-const notFixture = (context: Row | undefined): string | undefined =>
-  context?.evidence_kind === 'fixture-only' && context.configuration?.evidence_kind === 'fixture-only' ? undefined : 'Only fixture generations are acted on; real providers are not';
+/** Until a supervised successor can be launched (its holder and bootstrap), a round neither drains nor ends one. */
+const refusedKind = (s: Store, role: string, context: Row | undefined): string | undefined =>
+  !allowedKind(s, role, context) ? 'Only fixture generations are acted on; real providers are not'
+    : context!.evidence_kind !== FIXTURE ? 'A supervised successor cannot be launched yet' : undefined;
 const readyDrain = (s: Store, w: Row): Row | undefined =>
   s.get("SELECT * FROM managed_transitions WHERE worker_id=? AND generation=? AND state='ready' ORDER BY rowid DESC LIMIT 1", w.id, w.generation);
 
@@ -252,7 +255,7 @@ function candidate(s: Store, role: string, now: number, io: RoundIo): Candidate 
     return reportedDead(s, w) ? none('the recorded process is gone; reported before') : { kind: 'dead', marker: scopeMarker(w.id, w.generation) };
   if (w.state === 'reconciling' && overdue(s, w, now))
     return reportedHung(s, w) ? none('the successor is still reconciling; reported before') : { kind: 'hung', marker: scopeMarker(w.id, w.generation) };
-  const drain = readyDrain(s, w), refused = drain && notFixture(JSON.parse(drain.payload).ready_context);
+  const drain = readyDrain(s, w), refused = drain && refusedKind(s, role, JSON.parse(drain.payload).ready_context);
   if (refused) return none(refused);
   const reads = readNow(s, role, now, io), answer = decideReplacement(reads);
   if (answer.verdict === 'would replace' && answer.planned) return { kind: 'planned' };
@@ -265,7 +268,8 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   check(drain, 'No ready drain transition', 4);
   const context = JSON.parse(drain.payload).ready_context as Row;
   // Everything the signal needs is checked before the worker is moved to retiring.
-  check(!notFixture(context), notFixture(context) ?? '', 4);
+  const refused = refusedKind(s, role, context);
+  check(!refused, refused ?? '', 4);
   check(settings.stop_file !== null, 'A stop file must be configured before the supervisor signals anything', 4);
   check(settings.busy_checks.length > 0, 'Protected-job checks must be configured', 4);
   check(process.env.XDG_RUNTIME_DIR, 'XDG_RUNTIME_DIR is not set: a successor could not be handed its environment', 4);
@@ -283,7 +287,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     check(answer.verdict === 'would replace' && answer.planned, answer.because.join('; ') || 'not a planned replacement', 4);
     const scope = scanTree(s, units, old);
     check(scope.leader && !scope.others.length && !scope.unknown.length, 'The marked process tree changed before the signal', 4);
-    check(enrolled(s, role), SWITCHED_OFF, 4);
+    check(enrolled(s, role) && !refusedKind(s, role, context), SWITCHED_OFF, 4);
     io.log({ event: 'actuation', role, step: 'signal', pid: old.pid, signal: 'TERM', generation: old.generation });
     const gone = processObservation({ ...w, signal_guards: {
       db: s.path, workspace: s.ws, roles: [role, policy.controller_role], stop_file: settings.stop_file, worker_id: w.id, generation: w.generation,
@@ -295,7 +299,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     await waitFor(() => positivelyGone(old.pid, old.process_start), 5000, 'the exited process to be reaped');
     const after = scanTree(s, units, old);
     check(!after.leader && !after.others.length && !after.unknown.length, `Processes of the exited generation remain or cannot be read: ${[...after.others, ...after.unknown].join(',')}`, 4);
-    await controller.recordFixtureExit(drain.id, { kind: 'fixture-only', worker_id: w.id, generation: w.generation, pid: old.pid, process_start: old.process_start, descendants: 'empty' }, maintenance);
+    await controller.recordFixtureExit(drain.id, { kind: context.evidence_kind, worker_id: w.id, generation: w.generation, pid: old.pid, process_start: old.process_start, descendants: 'empty' }, maintenance);
     phase = 'exited';
     mustStillHold(s, role, now, io, context, old);
     const secret = await controller.startReplacement(drain.id, maintenance);

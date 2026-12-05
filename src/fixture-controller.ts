@@ -12,6 +12,7 @@ import { workerTokenHash } from './managed-generation.js';
 import { getSupervisorPolicy,type SupervisorPolicy } from './supervisor-policy.js';
 import { requireSupervisorLease,type SupervisorLease } from './supervisor-locks.js';
 import { captureSupervisorSnapshot,assertSupervisorSnapshot,assertSupervisorReservation,supervisorDigest } from './supervisor-snapshot.js';
+import { allowedKind,FIXTURE,SUPERVISED } from './supervisor-kind.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { observeBusyChecks } from './busy-checks.js';
 import { positivelyGone } from './supervisor-monitor.js';
@@ -22,7 +23,7 @@ export interface FixtureLaunch {role:string;task:string;checkout:string;director
 export interface FixtureLaunchSecret {worker_id:string;transition_id:string;generation:number;new_intent:boolean;worker_token?:string;launch_token?:string}
 // Supplied only by a deterministic fixture adapter. This is never real-provider
 // containment evidence and cannot enable a production adapter or signaling path.
-export interface FixtureScopeObservation {kind:'fixture-only';worker_id:string;generation:number;pid:number;process_start:string;descendants:'empty'|'running'|'unknown'}
+export interface FixtureScopeObservation {kind:'fixture-only'|'supervised';worker_id:string;generation:number;pid:number;process_start:string;descendants:'empty'|'running'|'unknown'}
 export class FixtureController {
   private readonly policy:SupervisorPolicy;
   private recoveryPending=false;
@@ -32,7 +33,7 @@ export class FixtureController {
   private refreshActiveContext(worker:Row,context:Row):Row {
     const task=this.s.task(context.task_id);
     check(task.owner===worker.role && ['doing','review'].includes(task.status) && !task.human_only,'Active assignment changed; human reconciliation is required',4);
-    return {...captureSupervisorSnapshot(this.s,worker.role,context.checkout_id,context.working_dir,context.configuration),task_id:context.task_id,evidence_kind:'fixture-only'};
+    return {...captureSupervisorSnapshot(this.s,worker.role,context.checkout_id,context.working_dir,context.configuration),task_id:context.task_id,evidence_kind:context.evidence_kind};
   }
   constructor(private readonly s:Store,private readonly controllerLease:SupervisorLease) {
     const policy=getSupervisorPolicy(s);check(policy,'A human must configure bounded supervisor policy first',3);this.policy=policy;
@@ -67,7 +68,7 @@ export class FixtureController {
       check(transition,'Generation has no durable transition; ownership is unproven',4);
       const payload=JSON.parse(transition.payload),effectiveState=payload.suspended_from??worker.state;
       const prior=payload.ready_context??JSON.parse(worker.context),context=['running','draining'].includes(effectiveState)?this.refreshActiveContext(worker,prior):prior;
-      check(context.evidence_kind==='fixture-only','Real provider reattachment is disabled',4);
+      check(allowedKind(this.s,worker.role,context),'Real provider reattachment is disabled',4);
       this.permitted(worker.role,context.checkout_id);assertSupervisorSnapshot(this.s,worker.role,context);
       const pid=effectiveState==='starting'?transition.bootstrap_pid:worker.pid,start=effectiveState==='starting'?transition.bootstrap_start:worker.process_start;
       check(pid && start,'Uncertain spawn has no registered identity; reconcile manually without another spawn',4);
@@ -79,7 +80,7 @@ export class FixtureController {
         check(launch,'Live process is not tied to this controller launch token and release',4);
         check(live || ['retiring','exited','blocked','stopped'].includes(worker.state),'Post-release process failure requires human reconciliation',4);
       }
-      observations.push({worker_id:worker.id,transition_id:transition.id,generation:worker.generation,state:worker.state,pid,process_start:start,live,exited:gone,context,refresh:['running','draining'].includes(effectiveState),evidence_kind:'fixture-only'});
+      observations.push({worker_id:worker.id,transition_id:transition.id,generation:worker.generation,state:worker.state,pid,process_start:start,live,exited:gone,context,refresh:['running','draining'].includes(effectiveState),evidence_kind:context.evidence_kind});
     }
     // Recovery itself performs the same nonblocking maintenance and positive-idle
     // checks as an ordinary action. No recovered observation authorizes a spawn.
@@ -90,6 +91,7 @@ export class FixtureController {
       this.authorize(maintenance,true);
       for(const observation of observations) {
         const current=this.worker(observation.worker_id);this.permitted(current.role,observation.context.checkout_id);
+        check(allowedKind(this.s,current.role,observation.context),'Real provider reattachment is disabled',4);
         check(current.generation===observation.generation && current.state===observation.state,'Generation changed during controller recovery',4);
         assertSupervisorReservation(this.s,current.role,observation.context);
         check(observation.live?processIdentity(observation.pid)===observation.process_start:positivelyGone(observation.pid,observation.process_start),'Process changed during controller recovery',4);
@@ -100,7 +102,7 @@ export class FixtureController {
         }
       }
       this.s.run('UPDATE managed_controllers SET pid=?,process_start=? WHERE id=?',process.pid,processIdentity(process.pid),this.policy.controller_id);
-      this.s.event('managed-controller',this.policy.controller_id,'fixture-reconciled',{workers:observations.map(({context,...rest})=>rest),evidence_kind:'fixture-only'});
+      this.s.event('managed-controller',this.policy.controller_id,'fixture-reconciled',{workers:observations.map(({context,...rest})=>rest),evidence_kind:observations.every(o=>o.evidence_kind===FIXTURE)?FIXTURE:SUPERVISED});
       this.recoveryPending=false;return observations.map(({context,...rest})=>rest);
     });
   }
@@ -118,14 +120,16 @@ export class FixtureController {
     check(this.policy.repository_ids.includes(registeredCheckout(this.s,checkout).repository_id),'Repository is outside human policy',3);
     check(!activeStop(this.s,[role,this.s.requireActor()]),'STOP prevents fixture lifecycle work',4);
   }
-  async beginLaunch(input:FixtureLaunch,maintenance:SupervisorLease):Promise<FixtureLaunchSecret> {
+  /** `start` is the human start command: without it only a fixture generation is ever launched first. */
+  async beginLaunch(input:FixtureLaunch,maintenance:SupervisorLease,start=false):Promise<FixtureLaunchSecret> {
     this.authorize(maintenance);this.permitted(input.role,input.checkout);text(input.idempotency_key,'idempotency key',200);
-    check(input.configuration.evidence_kind==='fixture-only','Real providers have no enabled management adapter',4);
+    const kind=input.configuration.evidence_kind,permittedKind=()=>check(kind===FIXTURE || start && allowedKind(this.s,input.role,{evidence_kind:kind,configuration:input.configuration}),'Real providers have no enabled management adapter',4);
+    permittedKind();
     const task=this.s.task(input.task);check(task.owner===input.role && ['doing','review'].includes(task.status) && !task.human_only,'Launch must preserve an existing agent-owned assignment',3);
-    const context:Row={...captureSupervisorSnapshot(this.s,input.role,input.checkout,input.directory,input.configuration),task_id:input.task,evidence_kind:'fixture-only'};
+    const context:Row={...captureSupervisorSnapshot(this.s,input.role,input.checkout,input.directory,input.configuration),task_id:input.task,evidence_kind:kind};
     await this.assertIdle(input.role,maintenance);
     return this.s.tx(()=>{
-      this.authorize(maintenance);this.permitted(input.role,input.checkout);
+      this.authorize(maintenance);this.permitted(input.role,input.checkout);permittedKind();
       assertSupervisorReservation(this.s,input.role,context);
       const existing=this.s.get('SELECT * FROM managed_workers WHERE role=?',input.role);
       if(existing){
@@ -144,7 +148,7 @@ export class FixtureController {
       const secret={worker_id:randomUUID(),transition_id:randomUUID(),generation:1,new_intent:true,worker_token:randomBytes(32).toString('hex'),launch_token:randomBytes(32).toString('hex')},at=now();
       this.s.run('INSERT INTO managed_workers(id,workspace_id,role,controller_id,binding_id,generation,token_hash,state,provider,configuration_digest,updated_at,context,checkout_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',secret.worker_id,this.s.ws,input.role,this.policy.controller_id,null,1,workerTokenHash(secret.worker_token),'starting',input.configuration.provider,context.configuration_digest,at,JSON.stringify(context),input.checkout);
       this.s.run('INSERT INTO managed_transitions(id,worker_id,generation,idempotency_key,state,expected_task_versions,launch_token_hash,retry_count,created_at,updated_at,payload) VALUES(?,?,?,?,?,?,?,?,?,?,?)',secret.transition_id,secret.worker_id,1,input.idempotency_key,'starting',JSON.stringify(context.task_versions),workerTokenHash(secret.launch_token),0,at,at,JSON.stringify({operation:'launch',context,bootstrap_deadline:new Date(Date.now()+120000).toISOString(),initial_launch:true}));
-      this.s.event('managed-transition',secret.transition_id,'launch-intent',{worker_id:secret.worker_id,generation:1,evidence_kind:'fixture-only'});return secret;
+      this.s.event('managed-transition',secret.transition_id,'launch-intent',{worker_id:secret.worker_id,generation:1,evidence_kind:kind});return secret;
     });
   }
   async assertIdle(role:string,maintenance:SupervisorLease):Promise<void> {
@@ -165,35 +169,37 @@ export class FixtureController {
       const previous=this.s.get('SELECT * FROM managed_transitions WHERE worker_id=? AND idempotency_key=?',workerId,idempotencyKey);
       if(previous){const payload=JSON.parse(previous.payload);check(previous.generation===generation && payload.operation==='drain' && payload.requested_generation===generation,'Idempotency key belongs to a different operation or generation',4);return previous;}
       check(worker.state==='running' && !this.s.get("SELECT id FROM managed_transitions WHERE worker_id=? AND state NOT IN ('complete','blocked','stopped')",workerId),'Worker already has an active transition',4);
-      const id=randomUUID(),at=now(),payload={operation:'drain',requested_generation:generation,context,drain_nonce:randomUUID(),evidence_kind:'fixture-only'};
-      check(context.evidence_kind==='fixture-only','Real provider drain remains disabled',4);
+      const id=randomUUID(),at=now(),payload={operation:'drain',requested_generation:generation,context,drain_nonce:randomUUID(),evidence_kind:context.evidence_kind};
+      check(allowedKind(this.s,worker.role,context),'Real provider drain remains disabled',4);
       this.s.run('INSERT INTO managed_transitions(id,worker_id,generation,idempotency_key,state,expected_task_versions,retry_count,created_at,updated_at,payload) VALUES(?,?,?,?,?,?,?,?,?,?)',id,workerId,generation,idempotencyKey,'draining',JSON.stringify(context.task_versions),0,at,at,JSON.stringify(payload));
       this.s.run("UPDATE managed_workers SET state='draining',updated_at=? WHERE id=?",at,workerId);
-      this.s.event('managed-transition',id,'drain-requested',{generation,evidence_kind:'fixture-only'});return this.transition(id);
+      this.s.event('managed-transition',id,'drain-requested',{generation,evidence_kind:context.evidence_kind});return this.transition(id);
     });
   }
   async prepareFixtureRetirement(id:string,maintenance:SupervisorLease):Promise<Row> {
     this.authorize(maintenance);const transition=this.transition(id),worker=this.worker(transition.worker_id),payload=JSON.parse(transition.payload);
     check(['ready','retiring'].includes(transition.state) && ['ready','retiring'].includes(worker.state) && transition.brief_id && payload.ready_barrier?.tool_start_blocked===true && payload.ready_barrier?.inventory_complete===true && payload.ready_barrier?.active_jobs?.length===0,'A complete fixture readiness barrier is required before retirement',4);
-    check(payload.ready_context.evidence_kind==='fixture-only','Real provider retirement is disabled',4);
+    const permittedKind=()=>check(allowedKind(this.s,worker.role,payload.ready_context),'Real provider retirement is disabled',4);
+    permittedKind();
     assertSupervisorSnapshot(this.s,worker.role,payload.ready_context);await this.assertIdle(worker.role,maintenance);
     return this.s.tx(()=>{
       this.authorize(maintenance);const fresh=this.transition(id),current=this.worker(worker.id);
       check(['ready','retiring'].includes(fresh.state) && ['ready','retiring'].includes(current.state) && current.pid && processIdentity(current.pid)===current.process_start,'Fixture process identity or readiness changed',4);
-      this.permitted(worker.role,payload.ready_context.checkout_id);assertSupervisorReservation(this.s,worker.role,payload.ready_context);
+      this.permitted(worker.role,payload.ready_context.checkout_id);permittedKind();assertSupervisorReservation(this.s,worker.role,payload.ready_context);
       const at=now();this.s.run("UPDATE managed_workers SET state='retiring',updated_at=? WHERE id=?",at,worker.id);
       this.s.run("UPDATE managed_transitions SET state='retiring',updated_at=? WHERE id=?",at,id);
-      this.s.event('managed-transition',id,'fixture-retirement-requested',{generation:worker.generation,signaled:false,evidence_kind:'fixture-only'});return this.transition(id);
+      this.s.event('managed-transition',id,'fixture-retirement-requested',{generation:worker.generation,signaled:false,evidence_kind:payload.ready_context.evidence_kind});return this.transition(id);
     });
   }
   async recordFixtureExit(id:string,scope:FixtureScopeObservation,maintenance:SupervisorLease):Promise<Row> {
     this.authorize(maintenance);const transition=this.transition(id),worker=this.worker(transition.worker_id),payload=JSON.parse(transition.payload);
-    check(transition.state==='retiring' && worker.state==='retiring' && payload.ready_context?.evidence_kind==='fixture-only','Only a ready, retiring fixture can record exit',4);
-    check(scope.kind==='fixture-only' && scope.worker_id===worker.id && scope.generation===worker.generation && scope.pid===worker.pid && scope.process_start===worker.process_start && scope.descendants==='empty','Complete matching fixture scope evidence is required; unknown descendants block',4);
+    const permittedKind=()=>check(allowedKind(this.s,worker.role,payload.ready_context),'Only a ready, retiring fixture can record exit',4);
+    check(transition.state==='retiring' && worker.state==='retiring','Only a ready, retiring fixture can record exit',4);permittedKind();
+    check(scope.kind===payload.ready_context.evidence_kind && scope.worker_id===worker.id && scope.generation===worker.generation && scope.pid===worker.pid && scope.process_start===worker.process_start && scope.descendants==='empty','Complete matching fixture scope evidence is required; unknown descendants block',4);
     check(positivelyGone(worker.pid,worker.process_start),'Recorded fixture PID has not conclusively exited',4);
     assertSupervisorSnapshot(this.s,worker.role,payload.ready_context);await this.assertIdle(worker.role,maintenance);
     return this.s.tx(()=>{
-      this.authorize(maintenance);const current=this.worker(worker.id);this.permitted(current.role,payload.ready_context.checkout_id);
+      this.authorize(maintenance);const current=this.worker(worker.id);this.permitted(current.role,payload.ready_context.checkout_id);permittedKind();
       check(current.state==='retiring' && this.transition(id).state==='retiring' && current.pid===scope.pid && current.process_start===scope.process_start && positivelyGone(current.pid,current.process_start),'Fixture exit identity changed or is uncertain',4);
       assertSupervisorReservation(this.s,current.role,payload.ready_context);
       const at=now();this.s.run("UPDATE managed_workers SET state='exited',updated_at=? WHERE id=?",at,worker.id);
@@ -204,7 +210,7 @@ export class FixtureController {
   async startReplacement(id:string,maintenance:SupervisorLease):Promise<FixtureLaunchSecret> {
     this.authorize(maintenance);const transition=this.transition(id),worker=this.worker(transition.worker_id),payload=JSON.parse(transition.payload);
     if(payload.previous_generation && ['starting','reconciling','complete'].includes(transition.state) && ['starting','reconciling','running'].includes(worker.state))return this.existingIntent(transition);
-    check(transition.state==='exited' && worker.state==='exited' && payload.exit_observation?.kind==='fixture-only' && payload.exit_observation?.descendants==='empty','Verified fixture exit is required before generation advance',4);
+    check(transition.state==='exited' && worker.state==='exited' && payload.exit_observation && payload.exit_observation.kind===payload.ready_context?.evidence_kind && payload.exit_observation.descendants==='empty','Verified fixture exit is required before generation advance',4);
     return this.nextFixtureGeneration(id,payload.ready_context,maintenance,false);
   }
   async retryUnreleasedStartup(id:string,maintenance:SupervisorLease):Promise<FixtureLaunchSecret> {
@@ -234,7 +240,7 @@ export class FixtureController {
           this.s.run('UPDATE managed_transitions SET launch_token_hash=NULL WHERE id=?',id);
           this.s.run('UPDATE managed_workers SET token_hash=? WHERE id=?',workerTokenHash(randomBytes(32).toString('hex')),worker.id);
         }
-        this.s.event('managed-transition',id,state,{reason,generation:worker.generation,evidence_kind:'fixture-only'});return this.transition(id);
+        this.s.event('managed-transition',id,state,{reason,generation:worker.generation,evidence_kind:JSON.parse(worker.context).evidence_kind});return this.transition(id);
       });
     } finally {maintenance.close();}
   }
@@ -243,10 +249,11 @@ export class FixtureController {
     const context=payload.suspended_from==='draining'?this.refreshActiveContext(worker,prior):prior;
     check(['blocked','stopped'].includes(transition.state) && worker.state===transition.state && ['starting','reconciling','draining','ready','retiring'].includes(payload.suspended_from),'No suspended fixture transition can resume',4);
     check(!payload.cancelled,'Cancelled uncertain intent remains blocked for human scope reconciliation; never respawn it automatically',4);
-    check(context.evidence_kind==='fixture-only','Real provider management is disabled',4);
+    const permittedKind=()=>check(allowedKind(this.s,worker.role,context),'Real provider management is disabled',4);
+    permittedKind();
     this.permitted(worker.role,context.checkout_id);assertSupervisorSnapshot(this.s,worker.role,context);await this.assertIdle(worker.role,maintenance);
     return this.s.tx(()=>{
-      this.authorize(maintenance);this.permitted(worker.role,context.checkout_id);const fresh=this.transition(id),current=this.worker(worker.id);
+      this.authorize(maintenance);this.permitted(worker.role,context.checkout_id);permittedKind();const fresh=this.transition(id),current=this.worker(worker.id);
       check(fresh.state===transition.state && current.state===worker.state,'Blocked state changed during reconciliation',4);
       assertSupervisorReservation(this.s,worker.role,context);
       if(payload.suspended_from==='starting')check(!fresh.bootstrap_released_at,'A released bootstrap cannot return to startup',4);
@@ -254,15 +261,16 @@ export class FixtureController {
       const at=now(),{suspended_from,...rest}=payload;
       this.s.run('UPDATE managed_transitions SET state=?,reason=NULL,payload=?,updated_at=? WHERE id=?',suspended_from,JSON.stringify({...rest,context}),at,id);
       this.s.run('UPDATE managed_workers SET state=?,context=?,updated_at=? WHERE id=?',suspended_from,JSON.stringify(context),at,worker.id);
-      this.s.event('managed-transition',id,'fixture-resumed',{generation:worker.generation,state:suspended_from,evidence_kind:'fixture-only'});return this.transition(id);
+      this.s.event('managed-transition',id,'fixture-resumed',{generation:worker.generation,state:suspended_from,evidence_kind:context.evidence_kind});return this.transition(id);
     });
   }
   private async nextFixtureGeneration(id:string,context:Row,maintenance:SupervisorLease,retry:boolean):Promise<FixtureLaunchSecret> {
     const transition=this.transition(id),worker=this.worker(transition.worker_id),payload=JSON.parse(transition.payload);
-    check(context?.evidence_kind==='fixture-only','Real providers remain observe-only',4);
+    const permittedKind=()=>check(allowedKind(this.s,worker.role,context),'Real providers remain observe-only',4);
+    permittedKind();
     assertSupervisorSnapshot(this.s,worker.role,context);await this.assertIdle(worker.role,maintenance);
     return this.s.tx(()=>{
-      this.authorize(maintenance);const fresh=this.transition(id),current=this.worker(worker.id);this.permitted(worker.role,context.checkout_id);
+      this.authorize(maintenance);const fresh=this.transition(id),current=this.worker(worker.id);this.permitted(worker.role,context.checkout_id);permittedKind();
       check(fresh.state===transition.state && current.state===worker.state && fresh.retry_count===transition.retry_count && fresh.bootstrap_released_at===transition.bootstrap_released_at,'Transition changed before generation advance',4);
       check(retry?fresh.bootstrap_pid && fresh.bootstrap_start && positivelyGone(fresh.bootstrap_pid,fresh.bootstrap_start):current.pid && current.process_start && positivelyGone(current.pid,current.process_start),'Old process exit is no longer conclusive',4);
       assertSupervisorReservation(this.s,worker.role,context);
@@ -270,7 +278,7 @@ export class FixtureController {
       this.s.run("UPDATE managed_workers SET generation=?,token_hash=?,state='starting',pid=NULL,process_start=NULL,context=?,configuration_digest=?,updated_at=? WHERE id=?",secret.generation,workerTokenHash(secret.worker_token),JSON.stringify(context),context.configuration_digest,at,worker.id);
       const {ready_context,ready_barrier,exit_observation,drain_nonce,...rest}=payload;
       this.s.run("UPDATE managed_transitions SET generation=?,state='starting',launch_token_hash=?,bootstrap_pid=NULL,bootstrap_start=NULL,bootstrap_released_at=NULL,retry_count=?,payload=?,updated_at=? WHERE id=?",secret.generation,workerTokenHash(secret.launch_token),retry?1:0,JSON.stringify({...rest,context,previous_handoff:payload.previous_handoff??(ready_context?{ready_context,ready_barrier,exit_observation,drain_nonce}:undefined),bootstrap_deadline:new Date(Date.now()+120000).toISOString(),previous_generation:worker.generation}),at,id);
-      this.s.event('managed-transition',id,retry?'fixture-startup-retry-intent':'fixture-replacement-intent',{generation:secret.generation,previous_generation:worker.generation,evidence_kind:'fixture-only'});return secret;
+      this.s.event('managed-transition',id,retry?'fixture-startup-retry-intent':'fixture-replacement-intent',{generation:secret.generation,previous_generation:worker.generation,evidence_kind:context.evidence_kind});return secret;
     });
   }
   async releaseBootstrap(transitionId:string,maintenance:SupervisorLease):Promise<Row> {
@@ -280,11 +288,12 @@ export class FixtureController {
     return this.s.tx(()=>{
       this.authorize(maintenance);const fresh=this.transition(transitionId);
       assertSupervisorReservation(this.s,worker.role,payload.context);
+      check(allowedKind(this.s,worker.role,payload.context),'Real provider release is disabled',4);
       check(fresh.state==='starting' && fresh.bootstrap_pid && fresh.bootstrap_start && processIdentity(fresh.bootstrap_pid)===fresh.bootstrap_start,'Bootstrap self-registration is missing or uncertain; do not spawn another',4);
       check(Date.now()<=Date.parse(payload.bootstrap_deadline) && !activeStop(this.s,[worker.role,this.s.requireActor()]),'Bootstrap deadline or STOP prevents release',4);
       const at=now();this.s.run("UPDATE managed_transitions SET bootstrap_released_at=?,state='reconciling',updated_at=? WHERE id=? AND state='starting'",at,at,transitionId);
       this.s.run("UPDATE managed_workers SET state='reconciling',pid=?,process_start=?,updated_at=? WHERE id=?",fresh.bootstrap_pid,fresh.bootstrap_start,at,worker.id);
-      this.s.event('managed-transition',transitionId,'bootstrap-released',{generation:worker.generation,evidence_kind:'fixture-only'});return this.transition(transitionId);
+      this.s.event('managed-transition',transitionId,'bootstrap-released',{generation:worker.generation,evidence_kind:payload.context.evidence_kind});return this.transition(transitionId);
     });
   }
 }
