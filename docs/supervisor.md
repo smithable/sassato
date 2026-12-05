@@ -304,9 +304,10 @@ failure after it blocks the role and tells the chain.
 
 **A supervised worker's own steps.** The generation's first words tell it to read `supervise assignment` and its saved
 state, then `supervise reconcile --session-id ID`; every other write is refused until then. It works as any worker
-does, and hands over only when urgent mail asks it to: its waiter delivers that mail and ends, it ends everything else,
+does, and hands over only when urgent mail from a human, the supervisor policy's controller role or the first role of the
+nudge chain asks it to (the first words name them; anyone else is answered in a line): its waiter delivers that mail and ends, it ends everything else,
 writes its brief and runs `supervise ready` as its last tool call. Nothing asks by itself yet (a full context, say):
-a human or the orchestrator sends the mail. Ready is **the worker's declaration**: no barrier stops it from starting
+one of those sends the mail. This is an instruction to the worker, not a barrier. Ready is **the worker's declaration**: no barrier stops it from starting
 another tool. That is inside H332's option 2, "accepting that an unproven restart may now and then lose a session's step
 in progress". What the rules there do not leave to the worker's word, the supervisor reads itself when it acts: the gate,
 merge, release and heavy-job locks, the jobs on record, the busy checks, STOP, and the processes of the worker's tree (a
