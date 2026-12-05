@@ -51,8 +51,11 @@ as not launched by the supervisor. The reads are not atomic with an action (no s
 each step.
 Slice 3 (T2228): `workspace set --real-roles b` (human only, a subset of `actuate_roles`, empty by default) is
 the further switch without which nothing of the supervisor acts on a real provider. With it, a supervised
-generation's successor runs under the terminal holder in its own unit; it cannot yet reconcile or report ready
-([supervisor.md](supervisor.md), "A supervised generation"), so leave it empty until it can.
+generation's successor runs under the terminal holder in its own unit, takes over with `supervise assignment` and
+`supervise reconcile --session-id ID`, and hands over with `supervise ready --file JSON --expect TASK_VERSION`.
+`supervise start b --task T1 --checkout CK` (human only) asks the service for the role's first supervised generation:
+once, refused after 15 minutes, and not for a role that has had a managed record. What is read and what it cannot do
+yet: [supervisor.md](supervisor.md), "A supervised generation" and after.
 
 Step 2b-ii (T2228): `workspace set --actuate-roles b` (human only, a subset of `replace_roles`, off by
 default, `none` clears; leaving `replace_roles` drops the role) is the switch for acting on `would replace`, for fixture

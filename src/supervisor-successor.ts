@@ -2,6 +2,7 @@
 // names the role in actuate_roles. The service keeps no state of its own: what it did, and what blocks a role, are
 // sassato events; process facts are read from /proc each time. One actuation per round. Anything unknown stops it,
 // and a replacement that stops half way blocks the role until a human clears it.
+import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -16,6 +17,7 @@ import { FixtureController, type FixtureLaunchSecret } from './fixture-controlle
 import { positivelyGone } from './supervisor-monitor.js';
 import { acquireSupervisorLock, type SupervisorLease } from './supervisor-locks.js';
 import { getSupervisorPolicy, type SupervisorPolicy } from './supervisor-policy.js';
+import { openStart, rolesAsked, startable, startConfiguration, START, START_FRESH_MS, type Asked } from './supervisor-start.js';
 import { decideReplacement, readReplacement, recordMatches, type Reads } from './supervisor-replace.js';
 import { allowedKind,SUPERVISED } from './supervisor-kind.js';
 import { supervisedLaunch,supervisedRuntime, parentOf } from './supervised-launch.js';
@@ -272,6 +274,139 @@ function candidate(s: Store, role: string, now: number, io: RoundIo): Candidate 
   io.log({ event: 'actuation', role, step: 'none', ...answer });
 }
 
+/** A generation whose launch intent is recorded: its unit, its registration, the reads again and its release. */
+async function bringUp(s: Store, role: string, io: RoundIo, controller: FixtureController, maintenance: SupervisorLease, transition: string, secret: FixtureLaunchSecret, context: Row, reread: () => void): Promise<{ unit: string; pid: number }> {
+  const units = unitsOf(io), supervised = context.evidence_kind === SUPERVISED;
+  const unit = unitName(secret.worker_id, secret.generation), group = units.cgroup(unit);
+  // A unit of this name, or anything left in its group, is not ours to start over.
+  check(!units.members(group).length, `The successor's control group is not empty: ${unit}`, 4);
+  const env = workerEnvironment(s.path, secret);
+  const handed = handOver(supervised ? supervisedLaunch(s, role, secret, env) : { executable: context.configuration.executable, argv: context.configuration.argv, env });
+  const bound = (registered: number): void => {
+    const state = units.show(unit);
+    check(['active', 'activating'].includes(state.active), `the successor's unit ended (${state.active || 'unknown'})`, 4);
+    // A fixture successor is the unit's main process; a supervised one is the child of the holder, which is.
+    const main = supervised ? holderOf(s, { id: secret.worker_id, generation: secret.generation }, false) : undefined;
+    check(!supervised || main && parentOf(registered) === main.pid && processIdentity(main.pid) === main.start, 'The registered process is not the child of its terminal holder', 4);
+    const members = units.members(group), inUnit = (pid: number): boolean => units.cgroupOf(pid) === group && members.includes(pid);
+    check((main?.pid ?? registered) === state.mainPid && state.cgroup === group && inUnit(registered) && inUnit(state.mainPid), 'The registered process is not the main process of the successor\'s unit', 4);
+  };
+  let pid: number;
+  try {
+    await units.start(unit, context.working_dir, handed.command);
+    io.log({ event: 'actuation', role, step: 'spawned', unit, generation: secret.generation });
+    pid = await waitFor(() => {
+      const state = units.show(unit);
+      check(['active', 'activating'].includes(state.active), `the successor's unit ended (${state.active || 'unknown'})`, 4);
+      const registered = s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?', transition)?.bootstrap_pid as number | null;
+      if (!registered) return false;
+      bound(registered);
+      return registered;
+    }, 30_000, 'the successor to register');
+  } finally { handed.discard(); }
+  reread();
+  bound(pid); // the re-read takes time: the successor is looked at again just before it is let go
+  await controller.releaseBootstrap(transition, maintenance);
+  return { unit, pid };
+}
+
+/** Before a first start and again before its release: there is no predecessor, so STOP, the locks, the jobs and the record. */
+function startClear(s: Store, role: string, now: number, io: RoundIo, context?: Row): void {
+  const look = s.snapshot(() => (io.look ?? lookAt)(s, role, now, heldLocks(io.locks))), locks = lockReads(io);
+  check(!look.stop && !activeStop(s, [role, s.requireActor()]), 'A STOP is active or unknown', 4);
+  check(locks !== 'unreadable', 'The lock table cannot be read, or no lock file is named', 4);
+  check(!locks.length, `Protected lock(s) held: ${locks.join(', ')}`, 4);
+  check(look.jobs === 0, `${look.jobs} sassato job(s) waiting or running for the role`, 4);
+  check(enrolled(s, role), SWITCHED_OFF, 4);
+  if (!context) return;
+  const matches = recordMatches(s, role, context);
+  for (const key of ['owner', 'checkout', 'dirty', 'configuration', 'cursor'] as const) check(matches[key] === true, `${key} differs from the launch record or cannot be read`, 4);
+}
+
+/** The transition a request's launch intent recorded, if it got that far. */
+const intentOf = (s: Store, role: string, asked: Asked): Row | undefined =>
+  s.get('SELECT t.id,t.worker_id,t.bootstrap_released_at FROM managed_transitions t JOIN managed_workers w ON w.id=t.worker_id WHERE w.workspace_id=? AND w.role=? AND t.idempotency_key=?', s.ws, role, `start-${asked.id}`);
+
+function startOutcome(s: Store, role: string, io: RoundIo, asked: Asked, action: 'started' | 'refused', detail: Record<string, unknown>): void {
+  s.tx(() => {
+    // Never after a newer open request: that one would no longer be read.
+    const open = openStart(s, role);
+    if (!open || open.id === asked.id) s.event(START, role, action, { request: asked.id, ...detail });
+  });
+  io.log({ event: 'actuation', role, step: `start-${action}`, ...detail });
+}
+
+const tooOld = (asked: Asked, now: number): boolean => now - Date.parse(asked.at) > START_FRESH_MS;
+const TOO_OLD = 'The request is older than 15 minutes; ask again';
+
+/**
+ * A request nobody can act on (a blocked role, a controller that cannot be taken) still ends, so it can be asked again:
+ * an old one that never reached its intent, and one cut off after its block was written. Read and written in one
+ * transaction, so that a newer request is never closed in its place.
+ */
+function closeStale(s: Store, role: string, now: number, io: RoundIo): void {
+  const closed = s.tx(() => {
+    const asked = openStart(s, role);
+    if (!asked) return;
+    const made = intentOf(s, role, asked);
+    const reason = !made ? tooOld(asked, now) ? TOO_OLD : undefined : blockedRole(s, role) ? 'it was cut off; the role is blocked' : undefined;
+    if (!reason) return;
+    const detail = { reason, ...(made ? { transition: made.id } : {}) };
+    s.event(START, role, 'refused', { request: asked.id, ...detail });
+    return detail;
+  });
+  if (closed) io.log({ event: 'actuation', role, step: 'start-refused', ...closed });
+}
+
+/**
+ * A first start a human asked for: tried once, its outcome recorded, never again by itself. One that was cut off after
+ * its launch intent is found by the intent's key and blocks the role.
+ */
+async function startFirst(s: Store, role: string, now: number, io: RoundIo, controller: FixtureController, maintenance: SupervisorLease, asked: Asked): Promise<void> {
+  const outcome = (action: 'started' | 'refused', detail: Record<string, unknown>): void => startOutcome(s, role, io, asked, action, detail);
+  const cut = intentOf(s, role, asked);
+  if (cut) {
+    // Released and recorded as such, it only lacks its outcome. Anything less was cut off on the way.
+    const last = lastStep(s, role);
+    if (cut.bootstrap_released_at && last === 'replaced') return outcome('started', { worker_id: cut.worker_id });
+    blockRole(s, io, role, 'found half way', 'an earlier first start did not finish', { transition: cut.id }, { controller: () => controller, maintenance });
+    return outcome('refused', { reason: 'it was cut off; the role is blocked', transition: cut.id });
+  }
+  let secret: FixtureLaunchSecret;
+  try {
+    check(!tooOld(asked, now), TOO_OLD, 4);
+    const settings = workspaceSettings(s);
+    check(settings.stop_file !== null, 'A stop file must be configured before the supervisor starts anything', 4);
+    check(settings.busy_checks.length > 0, 'Protected-job checks must be configured', 4);
+    check(process.env.XDG_RUNTIME_DIR, 'XDG_RUNTIME_DIR is not set: a successor could not be handed its environment', 4);
+    startable(s, role, asked.task, asked.checkout);
+    supervisedRuntime(s.path, randomUUID(), 1);
+    startClear(s, role, now, io);
+    // A failure after the intent blocks the role for good, so the commonest one is read first: a user manager that
+    // cannot be asked, or a control group that cannot be read.
+    const units = unitsOf(io), probe = unitName(randomUUID(), 1);
+    check(!units.members(units.cgroup(probe)).length, `The successor's control group is not empty: ${probe}`, 4);
+    units.show(probe);
+    const configuration = startConfiguration(s, role);
+    secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}` }, maintenance, true);
+  } catch (error) { return outcome('refused', { reason: String((error as Error).message ?? error).slice(0, 1500) }); }
+  record(s, role, 'started', { worker_id: secret.worker_id, generation: secret.generation, transition: secret.transition_id });
+  // Read after the intent, outside the refusals above: a failure from here on is never "changes nothing".
+  let unit: string;
+  try {
+    const context = JSON.parse(s.get('SELECT context FROM managed_workers WHERE id=?', secret.worker_id)!.context as string) as Row;
+    const up = await bringUp(s, role, io, controller, maintenance, secret.transition_id, secret, context, () => startClear(s, role, now, io, context));
+    unit = up.unit;
+    record(s, role, 'replaced', { worker_id: secret.worker_id, generation: secret.generation, pid: up.pid, unit, first: true });
+    io.log({ event: 'actuation', role, step: 'released', generation: secret.generation, pid: up.pid });
+  } catch (error) {
+    const reason = String((error as Error).message ?? error).slice(0, 1500);
+    blockRole(s, io, role, 'first start', reason, { transition: secret.transition_id }, { controller: () => controller, maintenance });
+    return outcome('refused', { reason, transition: secret.transition_id });
+  }
+  outcome('started', { worker_id: secret.worker_id, unit });
+}
+
 async function replace(s: Store, role: string, now: number, io: RoundIo, policy: SupervisorPolicy, controller: FixtureController, maintenance: SupervisorLease): Promise<void> {
   const settings = workspaceSettings(s), w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)!;
   const drain = readyDrain(s, w);
@@ -319,36 +454,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     const secret = await controller.startReplacement(drain.id, maintenance);
     phase = 'starting';
     check(enrolled(s, role), SWITCHED_OFF, 4);
-    const unit = unitName(secret.worker_id, secret.generation), group = units.cgroup(unit);
-    // A unit of this name, or anything left in its group, is not ours to start over.
-    check(!units.members(group).length, `The successor's control group is not empty: ${unit}`, 4);
-    const env = workerEnvironment(s.path, secret);
-    const handed = handOver(supervised ? supervisedLaunch(s, role, secret, env) : { executable: context.configuration.executable, argv: context.configuration.argv, env });
-    const bound = (registered: number): void => {
-      const state = units.show(unit);
-      check(['active', 'activating'].includes(state.active), `the successor's unit ended (${state.active || 'unknown'})`, 4);
-      // A fixture successor is the unit's main process; a supervised one is the child of the holder, which is.
-      const main = supervised ? holderOf(s, { id: secret.worker_id, generation: secret.generation }, false) : undefined;
-      check(!supervised || main && parentOf(registered) === main.pid && processIdentity(main.pid) === main.start, 'The registered process is not the child of its terminal holder', 4);
-      const members = units.members(group), inUnit = (pid: number): boolean => units.cgroupOf(pid) === group && members.includes(pid);
-      check((main?.pid ?? registered) === state.mainPid && state.cgroup === group && inUnit(registered) && inUnit(state.mainPid), 'The registered process is not the main process of the successor\'s unit', 4);
-    };
-    let pid: number;
-    try {
-      await units.start(unit, context.working_dir, handed.command);
-      io.log({ event: 'actuation', role, step: 'spawned', unit, generation: secret.generation });
-      pid = await waitFor(() => {
-        const state = units.show(unit);
-        check(['active', 'activating'].includes(state.active), `the successor's unit ended (${state.active || 'unknown'})`, 4);
-        const registered = s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?', drain.id)?.bootstrap_pid as number | null;
-        if (!registered) return false;
-        bound(registered);
-        return registered;
-      }, 30_000, 'the successor to register');
-    } finally { handed.discard(); }
-    mustStillHold(s, role, now, io, context, old);
-    bound(pid); // the re-read takes time: the successor is looked at again just before it is let go
-    await controller.releaseBootstrap(drain.id, maintenance);
+    const { unit, pid } = await bringUp(s, role, io, controller, maintenance, drain.id, secret, context, () => mustStillHold(s, role, now, io, context, old));
     phase = 'released';
     record(s, role, 'replaced', { worker_id: w.id, generation: secret.generation, pid, unit });
     io.log({ event: 'actuation', role, step: 'released', generation: secret.generation, pid });
@@ -386,6 +492,14 @@ function blockHung(s: Store, io: RoundIo, role: string, marker: string): void {
   if (still) blockRole(s, io, role, phase, reason);
 }
 
+/** A restarted service takes over only through the controller's own recovery, which refuses anything uncertain. */
+async function takeController(s: Store, policy: SupervisorPolicy, lock: SupervisorLease, maintenance: SupervisorLease): Promise<FixtureController> {
+  const prior = s.get('SELECT pid,process_start FROM managed_controllers WHERE id=?', policy.controller_id);
+  const controller = new FixtureController(s, lock);
+  if (prior && (prior.pid !== process.pid || prior.process_start !== processIdentity(process.pid))) await controller.reconcileController(maintenance);
+  return controller;
+}
+
 const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void> => underLocks(s, async (lock, maintenance, policy) => {
   const found = candidate(s, role, now, io);
   if (found?.kind === 'half way') {
@@ -395,11 +509,7 @@ const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void
   } else if (found?.kind === 'dead') blockRole(s, io, role, 'found dead', 'the recorded process is gone; only a planned replacement is automatic', { dead: found.marker });
   else if (found?.kind === 'hung') blockHung(s, io, role, found.marker);
   else if (found) {
-    const prior = s.get('SELECT pid,process_start FROM managed_controllers WHERE id=?', policy.controller_id);
-    const controller = new FixtureController(s, lock);
-    // A restarted service takes over only through the controller's own recovery, which refuses anything uncertain.
-    if (prior && (prior.pid !== process.pid || prior.process_start !== processIdentity(process.pid))) await controller.reconcileController(maintenance);
-    await replace(s, role, now, io, policy, controller, maintenance);
+    await replace(s, role, now, io, policy, await takeController(s, policy, lock, maintenance), maintenance);
   }
 });
 
@@ -412,17 +522,25 @@ const unfinished = (s: Store): string[] =>
 
 /** After the observation round: at most one role is acted on. */
 export async function successorRound(s: Store, now: number, io: RoundIo): Promise<void> {
-  const settings = workspaceSettings(s), roles = new Set([...(settings.actuate_roles ?? []).filter((r) => settings.replace_roles?.includes(r)), ...unfinished(s)]);
+  const settings = workspaceSettings(s), roles = new Set([...(settings.actuate_roles ?? []).filter((r) => settings.replace_roles?.includes(r)), ...unfinished(s), ...rolesAsked(s)]);
   if (!roles.size) return;
   const actor = s.requireActor();
   for (const role of roles) {
     try {
       if (activeStop(s, [role, actor])) { io.log({ event: 'actuation', role, step: 'none', reason: 'a STOP is active' }); continue; }
+      if (openStart(s, role)) closeStale(s, role, now, io);
       if (blockedRole(s, role)) {
         io.log({ event: 'actuation', role, step: 'none', reason: 'blocked until a human clears it' });
         try { if (unsuspended(s, role)) await underLocks(s, async (lock, maintenance) => { suspendBlocked(s, io, role, { controller: () => new FixtureController(s, lock), maintenance }); }); }
         finally { tell(s, io, role); }
         continue;
+      }
+      if (openStart(s, role)) {
+        await underLocks(s, async (lock, maintenance, policy) => {
+          const asked = openStart(s, role);
+          if (asked) await startFirst(s, role, now, io, await takeController(s, policy, lock, maintenance), maintenance, asked);
+        });
+        return;
       }
       // Locks are taken only when there is something to do.
       if (!candidate(s, role, now, io)) continue;

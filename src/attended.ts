@@ -94,6 +94,7 @@ function reservationEqual(s:Store,role:string,snapshot:Row):void {
   const tasks=s.all("SELECT id,version,status,owner FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id",s.ws,role);
   check(digest(tasks)===digest(snapshot.task_versions),'Task ownership/version changed',4);
 }
+type ReadWorker=(s:Store,role:string)=>Row;
 function worker(s:Store,role:string):Row {
   const w=s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?',s.ws,role);check(w && JSON.parse(w.context).evidence_kind===kind,'No attended worker generation',4);return w;
 }
@@ -102,7 +103,7 @@ function latest(s:Store,w:Row):Row {
 }
 function stopped(s:Store,p:Row):boolean {return !!activeStop(s,[p.role,p.controller_role]);}
 function permitted(s:Store,p:Row):void {check(!stopped(s,p),'STOP prevents attended lifecycle work',4);const settings=workspaceSettings(s);check(settings.stop_file===p.stop_file && digest(settings.busy_checks)===digest(p.busy_checks),'Enrolled STOP/busy guard configuration changed',4);}
-function settled(s:Store,role:string):void {
+export function settled(s:Store,role:string):void {
   check(!s.get("SELECT id FROM jobs WHERE role=? AND (status IN ('waiting','running') OR (orphans IS NOT NULL AND orphans!='[]')) LIMIT 1",role),'Running or unknown jobs block handover',4);
   for(const waiter of s.all('SELECT * FROM supervisor_waiters WHERE role=? AND ended_at IS NULL',role))check(positivelyGone(waiter.pid,waiter.process_start),'A live or unknown waiter blocks handover',4);
 }
@@ -112,17 +113,17 @@ export function processObservation(w:Row,retire=false):Row {
   check(!result.error && result.status===0,`Attended process observation failed: ${result.stdout.trim()||'unknown identity/membership'}`,4);
   return JSON.parse(result.stdout);
 }
-function sameWorker(s:Store,w:Row):void {
+export function sameWorker(s:Store,w:Row,read:ReadWorker=worker):void {
   s.authenticateManaged();
-  check(digest(worker(s,w.role))===digest(w),'Worker identity or generation changed',4);
+  check(digest(read(s,w.role))===digest(w),'Worker identity or generation changed',4);
 }
-function ownCaller(s:Store,w:Row):void {
-  sameWorker(s,w);
+export function ownCaller(s:Store,w:Row,read:ReadWorker=worker):void {
+  sameWorker(s,w,read);
   check(Number.isSafeInteger(w.pid) && w.pid>1 && typeof w.process_start==='string','Recorded worker identity is missing',4);
   const result=spawnSync('python3',['-B',fileURLToPath(new URL('../bin/attended-ancestry.py',import.meta.url)),String(process.pid),String(w.pid),w.process_start],{encoding:'utf8',timeout:2000,maxBuffer:16384,shell:false});
   check(!result.error && result.status===0,'Command must have a proven live ancestry to the owned provider',3);
   check(JSON.parse(result.stdout).authorized===true,'Caller ancestry authorization is missing',3);
-  sameWorker(s,w);
+  sameWorker(s,w,read);
 }
 export function attendedAssignment(s:Store):Row {
   return s.snapshot(()=>{
@@ -157,6 +158,12 @@ export function reconcileAttended(s:Store,externalId:string):Row {
     return {state:'running',generation:w.generation,task:p.task,handled_cursor:snapshot.notification_progress.cursor};
   });
 }
+/** The worker's brief as the role's WIP and checkpoint, inside the caller's transaction. */
+export function saveHandover(s:Store,role:string,cwd:string,snapshot:Row,reported:ReturnType<typeof validateBriefInput>,notes:string,at:string):void {
+  const wip=setWip(s,{current:reported.objective,next:reported.next_action,notes,expected_version:getWip(s).version});
+  const checkpoint={format:CHECKPOINT_FORMAT,wip,fingerprint:checkpointFingerprint(s,role),evidence:{version:1,observed:{repository:{status:'available',observed_at:at,directory:cwd,root:snapshot.identity.checkout_root,git_dir:snapshot.identity.git_dir,common_dir:snapshot.identity.git_common_dir,branch:snapshot.identity.branch,head:snapshot.identity.head,dirty:snapshot.manifest.length>0,reason:null},tasks:observeTasks(s,role),notification_progress:snapshot.notification_progress},reported:{version:1,validation:reported.validation,artifacts:reported.artifacts,jobs:reported.jobs.map(job=>({id:job.id,description:job.evidence,state:job.state,disposition:'finish'}))}}};
+  check(Buffer.byteLength(JSON.stringify(checkpoint))<=MAX_CHECKPOINT_BYTES,'Complete handover checkpoint exceeds its bound');s.event('checkpoint',role,'saved',checkpoint);
+}
 export function readyAttended(s:Store,report:unknown,expected:number):Row {
   const w=worker(s,s.requireActor()),p=enrollment(s,w.role),reported=validateBriefInput(report);ownCaller(s,w);permitted(s,p);
   check(w.state==='running','Worker must be running before cooperative handover',4);settled(s,w.role);
@@ -176,9 +183,7 @@ export function readyAttended(s:Store,report:unknown,expected:number):Row {
     const pending=s.event('task-handoff',p.task,'pending',{to:w.generation===2?null:w.role,summary:reported.next_action,brief_id:brief,brief_digest:digest(body),task_version:expected,binding_id:binding.id,worker_id:w.id,generation:w.generation,successor_generation:w.generation===2?null:2,mode:kind});
     const payload={pending_handoff_event:`E${pending}`,operation:'attended-handoff',context:snapshot,launch_id:JSON.parse(w.context).launch_id,terminal:JSON.parse(w.context).terminal,completion:w.generation===2};
     s.run('INSERT INTO managed_transitions(id,worker_id,generation,idempotency_key,state,expected_task_versions,brief_id,created_at,updated_at,payload) VALUES(?,?,?,?,?,?,?,?,?,?)',transition,w.id,w.generation,`ready-${w.generation}`,'ready',JSON.stringify(snapshot.task_versions),brief,at,at,JSON.stringify(payload));
-    const old=getWip(s);const wip=setWip(s,{current:reported.objective,next:reported.next_action,notes:`Cooperative attended generation ${w.generation} ready. Complete immutable brief ${brief}. All tools/waiters/background work declared settled. Start nothing; remain silent awaiting retirement.`,expected_version:old.version});
-    const checkpoint={format:CHECKPOINT_FORMAT,wip,fingerprint:checkpointFingerprint(s,w.role),evidence:{version:1,observed:{repository:{status:'available',observed_at:at,directory:p.cwd,root:snapshot.identity.checkout_root,git_dir:snapshot.identity.git_dir,common_dir:snapshot.identity.git_common_dir,branch:snapshot.identity.branch,head:snapshot.identity.head,dirty:snapshot.manifest.length>0,reason:null},tasks:observeTasks(s,w.role),notification_progress:snapshot.notification_progress},reported:{version:1,validation:reported.validation,artifacts:reported.artifacts,jobs:reported.jobs.map(job=>({id:job.id,description:job.evidence,state:job.state,disposition:'finish'}))}}};
-    check(Buffer.byteLength(JSON.stringify(checkpoint))<=MAX_CHECKPOINT_BYTES,'Complete attended checkpoint exceeds its bound');s.event('checkpoint',w.role,'saved',checkpoint);
+    saveHandover(s,w.role,p.cwd,snapshot,reported,`Cooperative attended generation ${w.generation} ready. Complete immutable brief ${brief}. All tools/waiters/background work declared settled. Start nothing; remain silent awaiting retirement.`,at);
     s.run("UPDATE managed_workers SET state='ready',context=?,updated_at=? WHERE id=?",JSON.stringify({...snapshot,launch_id:payload.launch_id,terminal:payload.terminal}),at,w.id);
     s.event('managed-transition',transition,'attended-ready',{generation:w.generation,brief_id:brief,evidence_kind:kind});
     ownCaller(s,worker(s,w.role));

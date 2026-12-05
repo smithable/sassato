@@ -1,5 +1,5 @@
 // What a supervised generation's unit runs: the terminal holder, which starts the bootstrap on a terminal of its own.
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Store } from './storage.js';
@@ -18,10 +18,24 @@ export function supervisedRuntime(db: string, workerId: string, generation: numb
   return { directory, python: realpathSync(resolveExecutable('python3', true)) };
 }
 
+/** How many of a worker's runtime directories stay, the new one counted: each holds a terminal log of a few MiB. */
+const KEPT = 3;
+/** Older ones go, this worker's only. A directory that cannot be removed stays: it must not cost the role its successor. */
+function dropOld(beside: string, workerId: string, generation: number): void {
+  const mine = `.sup-${workerId.slice(0, 12)}-`;
+  try {
+    for (const name of readdirSync(beside)) {
+      const old = name.startsWith(mine) ? name.slice(mine.length) : '';
+      if (/^\d+$/.test(old) && Number(old) <= generation - KEPT) try { rmSync(join(beside, name), { recursive: true, force: true }); } catch { /* it stays */ }
+    }
+  } catch { /* nothing is removed */ }
+}
+
 /** Makes the directory (never one that exists) and says what to run. The executable is absolute: execve searches no PATH. */
 export function supervisedLaunch(s: Store, role: string, generation: { worker_id: string; generation: number }, base: NodeJS.ProcessEnv): Launch {
   const { directory, python } = supervisedRuntime(s.path, generation.worker_id, generation.generation);
   mkdirSync(directory, { mode: 0o700 });
+  dropOld(dirname(s.path), generation.worker_id, generation.generation);
   for (const cli of ['sassato', 'sas']) symlinkSync(fileURLToPath(new URL('../bin/sassato.js', import.meta.url)), join(directory, cli));
   const env = {
     ...base, TERM: base.TERM ?? 'xterm-256color', PATH: [directory, dirname(process.execPath), base.PATH ?? ''].join(':'),

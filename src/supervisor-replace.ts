@@ -41,6 +41,33 @@ function liveConfiguration(s: Store, role: string, stored: Row): boolean {
 /** The events that start a generation: the attended probe's and the fixture controller's (a transition row can serve several generations, so each event is matched by its generation). */
 const LAUNCH_EVENTS = "('attended-launch-intent','launch-intent','fixture-replacement-intent','fixture-startup-retry-intent')";
 
+/**
+ * A generation's anchor is the id of its launch-intent event, not a time: ids only grow, so an event with a higher id was
+ * written after the launch. Exact for this generation because a successor is launched only after the predecessor's exit is
+ * verified (a predecessor still alive could write as the same role; docs/supervisor.md says so).
+ */
+export function launchAnchor(s: Store, workerId: string, generation: number): number {
+  const e = s.get(`SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity='managed-transition' AND action IN ${LAUNCH_EVENTS}
+    AND entity_id IN (SELECT id FROM managed_transitions WHERE worker_id=?) AND json_extract(detail,'$.generation')=?`, s.ws, workerId, generation);
+  if (!e || !Number.isInteger(e.id)) throw new Error('no launch event');
+  return e.id as number;
+}
+
+/**
+ * Whether this generation's waiter has ended with none left open. An end counts only after a waiter was armed by this
+ * generation (an armed event above the anchor), so a late end of a predecessor's waiter is not taken for this one's.
+ */
+export function generationWaiter(s: Store, role: string, anchor: number | Unreadable, latest: Look['waiter']): Reads['waiter'] {
+  const read = readOr(() => {
+    if (typeof anchor !== 'number') throw new Error('no launch event');
+    const last = (action: string) => s.get("SELECT id FROM events WHERE workspace_id=? AND entity_id=? AND entity='waiter' AND action=? ORDER BY id DESC LIMIT 1", s.ws, role, action)?.id as number | undefined;
+    const armed = last('armed') ?? 0, ended = last('ended') ?? 0;
+    const open = s.all('SELECT pid,process_start FROM supervisor_waiters WHERE role=? AND ended_at IS NULL', role).filter((r: Row) => !positivelyGone(r.pid, r.process_start)).length;
+    return armed > anchor && ended > armed && open === 0 && latest === 'ended';
+  });
+  return read === 'unreadable' ? 'unreadable' : read ? 'ended this generation, none open' : 'armed, open or unknown';
+}
+
 /** Owner, checkout, dirty state, configuration and cursor now, each against the generation's record. */
 export function recordMatches(s: Store, role: string, ctx: Row): Exclude<Reads['matches'], Unreadable> {
   const identity = inspectCheckout(s, ctx.checkout_id, ctx.working_dir);
@@ -69,15 +96,7 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
     return c;
   }) : undefined;
   const identified = mine && Number.isSafeInteger(mine.pid) && mine.pid > 1 && typeof mine.process_start === 'string' && mine.process_start !== '';
-  // The generation's anchor is the id of its launch-intent event, not a time: ids only grow, so an event with a higher id was
-  // written after the launch. Exact for this generation because a successor is launched only after the predecessor's exit is
-  // verified (a predecessor still alive could write as the same role; docs/supervisor.md says so).
-  const anchor = mine ? readOr(() => {
-    const e = s.get(`SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity='managed-transition' AND action IN ${LAUNCH_EVENTS}
-      AND entity_id IN (SELECT id FROM managed_transitions WHERE worker_id=?) AND json_extract(detail,'$.generation')=?`, s.ws, mine.id, mine.generation);
-    if (!e || !Number.isInteger(e.id)) throw new Error('no launch event');
-    return e.id as number;
-  }) : 'unreadable';
+  const anchor = mine ? readOr(() => launchAnchor(s, mine.id, mine.generation)) : 'unreadable';
   const after = (where: string) => readOr(() => {
     if (typeof anchor !== 'number') throw new Error('no launch event');
     const e = s.get(`SELECT id FROM events WHERE workspace_id=? AND entity_id=? AND ${where} ORDER BY id DESC LIMIT 1`, s.ws, role);
@@ -85,19 +104,7 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
   });
   const savedEvent = !mine ? 'unreadable' : after("entity='checkpoint' AND action='saved'");
   const checkpoint: Reads['checkpoint'] = savedEvent === 'unreadable' ? 'unreadable' : savedEvent ? 'saved this generation' : 'none this generation';
-  // A waiter's end counts only after a waiter was armed by this generation (an armed event above the anchor), so a late end of
-  // a predecessor's waiter is not taken for this generation's.
-  const armedId = !mine ? 'unreadable' : readOr(() => {
-    if (typeof anchor !== 'number') throw new Error('no launch event');
-    const e = s.get("SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity_id=? AND entity='waiter' AND action='armed'", s.ws, role);
-    return e && Number.isInteger(e.id) && e.id > anchor ? e.id as number : 0;
-  });
-  const endedEvent = !mine || armedId === 'unreadable' ? 'unreadable' : readOr(() => {
-    const e = s.get("SELECT id FROM events WHERE workspace_id=? AND entity_id=? AND entity='waiter' AND action='ended' ORDER BY id DESC LIMIT 1", s.ws, role);
-    return armedId > 0 && e !== undefined && e.id > armedId;
-  });
-  const openRows = !mine ? 'unreadable' : readOr(() => s.all('SELECT pid,process_start FROM supervisor_waiters WHERE role=? AND ended_at IS NULL', role).filter((r: Row) => !positivelyGone(r.pid, r.process_start)).length);
-  const waiter: Reads['waiter'] = endedEvent === 'unreadable' || openRows === 'unreadable' ? 'unreadable' : endedEvent && openRows === 0 && look.waiter === 'ended' ? 'ended this generation, none open' : 'armed, open or unknown';
+  const waiter: Reads['waiter'] = !mine ? 'unreadable' : generationWaiter(s, role, anchor, look.waiter);
 
   const launched: Reads['launched'] = w === 'unreadable' || policy === 'unreadable' ? 'unreadable'
     : mine ? { generation: mine.generation, state: mine.state, external_id: mine.external_id ?? null } : 'not launched by the supervisor';

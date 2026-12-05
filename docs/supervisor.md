@@ -220,8 +220,8 @@ now and then lose a session's step in progress, under these rules: it acts only 
 during a gate, merge, release or heavy job, stands down on a stop or anything unknown, and HA switches it on, on
 Johan's word. It logs everything it sees and does and keeps no state of its own where it can avoid it.
 
-This step carries that out for **fixture providers only**. It cannot yet launch or replace a real provider, start a
-role's first generation, or restart a dead one; those are later steps. The release-2 provider gate of section 4
+Step 2b-ii carried that out for **fixture providers**. Slice 3 adds a supervised Claude role: its first generation on
+a human's request, and its replacement (below). Nothing restarts a dead generation yet. The release-2 provider gate of section 4
 (one real disposable same-role handoff per provider, Codex then Claude) stays a condition HA checks before
 switching the setting on for a real role.
 
@@ -291,13 +291,44 @@ starts nothing. A record whose kind is not allowed for the role is not acted on 
 the launch token on and does not use it; the provider is started without the launch token or any other of the
 bootstrap's variables, and with its generation, its worker token and the tree's marker. Attach is not offered for a
 supervised generation. The terminal log can hold whatever the provider prints: it stays on the machine and is sent
-nowhere.
+nowhere. A worker's three newest runtime directories are kept; older ones are removed when a successor's is made.
 
-This is not yet a working real replacement: the successor has no unattended way to reconcile and report ready, and
-nothing starts a role's first generation. Both come in the next slice. Until then a human should leave `real_roles`
-empty. Setting and clearing it, as a human:
-`sassato workspace set --real-roles ROLE --as HUMAN --workspace NAME` and
+**A first generation** (slice 3c). A human asks once for a role that has never had a managed generation:
+`supervise start ROLE --task T --checkout ID`. It is refused unless the role is in all four switches, runs Claude Code,
+owns the task (doing or in review), has no managed record and no live or unknown session, and the checkout is registered.
+The request and its outcome are events. The service acts on it at its next round, under both locks, after reading STOP,
+the protected locks, the role's jobs, the switches and the busy checks, again before the release; a request older than
+15 minutes is refused. It is tried once. A refusal before the launch intent changes nothing and may be asked again (a user
+manager or control group that cannot be read is one); a
+failure after it blocks the role and tells the chain.
+
+**A supervised worker's own steps.** The generation's first words tell it to read `supervise assignment` and its saved
+state, then `supervise reconcile --session-id ID`; every other write is refused until then. It works as any worker
+does, and hands over only when urgent mail asks it to: its waiter delivers that mail and ends, it ends everything else,
+writes its brief and runs `supervise ready` as its last tool call. Nothing asks by itself yet (a full context, say):
+a human or the orchestrator sends the mail. Ready is **the worker's declaration**: no barrier stops it from starting
+another tool. That is inside H332's option 2, "accepting that an unproven restart may now and then lose a session's step
+in progress". What the rules there do not leave to the worker's word, the supervisor reads itself when it acts: the gate,
+merge, release and heavy-job locks, the jobs on record, the busy checks, STOP, and the processes of the worker's tree (a
+merge or release it still runs is a process there). An unreadable one counts as busy, and each stand-down is a log line
+with its reason.
+
+**What the human runs.** Once, as a human, naming the workspace, with the supervisor service already running with its
+protected locks, and a stop file and busy checks configured:
+
+    sassato workspace set --supervised ROLE --replace-roles ROLE --actuate-roles ROLE --as HUMAN --workspace NAME
+    sassato workspace set --real-roles ROLE --as HUMAN --workspace NAME
+    sassato supervise start ROLE --task T1 --checkout CHECKOUT_ID --as HUMAN --workspace NAME
+
+(each list replaces the one set before: name every role that stays in it). Off again:
 `sassato workspace set --real-roles none --as HUMAN --workspace NAME`.
+
+**Known limits.** Claude Code only: ready needs a waiter that ends by itself. A waiter that is killed records no end, and
+ready is refused until another has ended. A process the worker leaves running, a helper of the provider's included,
+makes the supervisor stand down. A dead generation is not restarted. `real_roles` cleared between the TERM and the
+successor's start leaves the role with no session, blocked and told. No command yet restarts a blocked or dead
+generation, a failed first start included: `supervise unblock ROLE --reason TEXT` lifts only the block, the managed
+record keeps the ordinary launcher refused for that role, and its work is given to another role.
 
 ## 1. Scope, identity and authority
 
@@ -375,8 +406,9 @@ single-controller OS lock fence competing supervisors; lease expiry alone never
 proves a worker dead or permits another launch. Every managed-role write requires
 its current generation in the same transaction, including legacy commands; unmanaged
 roles remain compatible. This
-fences database operations, not filesystem writes. For release 2, an adapter-enforced
-no-new-tool barrier and verified process-tree exit are mandatory. Release 1 uses
+fences database operations, not filesystem writes. For release 2, verified process-tree exit is mandatory; the
+adapter-enforced no-new-tool barrier first planned for it is not built, and a supervised worker's declaration stands
+in its place (H332, above). Release 1 uses
 the cooperative readiness, owned-group checks and per-retirement approval above.
 
 A bound task handoff records pending intent plus brief, retaining both owner and

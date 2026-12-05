@@ -1,0 +1,51 @@
+// A role's first supervised generation (T2228 slice 3c): a human asks once, the service acts once. The request and its
+// outcome are sassato events; nothing else holds them.
+import type { Row, Store } from './storage.js';
+import { check, name } from './errors.js';
+import { sessionState } from './coordination.js';
+import { registeredCheckout } from './checkouts.js';
+import { attendedConfiguration } from './attended.js';
+import { workspaceSettings } from './workspace-settings.js';
+import { SUPERVISED } from './supervisor-kind.js';
+
+export const START = 'supervisor-start';
+/** A request the service could not act on for this long is refused: it must not start a session long after it was made. */
+export const START_FRESH_MS = 15 * 60_000;
+export interface Asked { id: number; at: string; task: string; checkout: string }
+
+/** The role's request that has no outcome yet. */
+export function openStart(s: Store, role: string): Asked | undefined {
+  const row = s.get('SELECT id,action,detail,created_at FROM events WHERE workspace_id=? AND entity=? AND entity_id=? ORDER BY id DESC LIMIT 1', s.ws, START, role);
+  return row?.action === 'requested' ? { id: row.id as number, at: row.created_at as string, ...JSON.parse(row.detail) } : undefined;
+}
+export const rolesAsked = (s: Store): string[] =>
+  s.all('SELECT DISTINCT entity_id role FROM events WHERE workspace_id=? AND entity=?', s.ws, START).map((r) => r.role as string).filter((role) => !!openStart(s, role));
+
+/** What has to be true for a first start, read when it is asked for and again when it is acted on. */
+export function startable(s: Store, role: string, task: string, checkout: string): void {
+  const settings = workspaceSettings(s);
+  for (const [list, flag] of [[settings.supervised_roles, 'supervised'], [settings.replace_roles, 'replace-roles'], [settings.actuate_roles, 'actuate-roles'], [settings.real_roles, 'real-roles']] as const)
+    check(list?.includes(role), `The role is not in --${flag}`, 4);
+  // Ready needs a waiter that ends by itself, and only Claude Code arms one.
+  check(s.role(role).provider === 'claude', 'Only a claude role can be started supervised', 4);
+  check(!s.get('SELECT id FROM managed_workers WHERE role=?', role), 'The role has a managed generation already; a first start is the first only', 4);
+  const t = s.task(task);
+  check(t.owner === role && ['doing', 'review'].includes(t.status) && !t.human_only, 'The task must be assigned to the role, doing or in review', 4);
+  registeredCheckout(s, checkout);
+  check(s.all('SELECT * FROM sessions WHERE role=?', role).every((row: Row) => row.pid && row.process_start && ['ended', 'stale'].includes(sessionState(row))), 'The role has a live or unknown session', 4);
+}
+
+/** As the attended mode captures it, for the supervised kind: runs the provider's --version. */
+export const startConfiguration = (s: Store, role: string): Row =>
+  ({ evidence_kind: SUPERVISED, ...attendedConfiguration(s, role), role_settings: s.role(role) });
+
+export function requestStart(s: Store, role: string, task: string, checkout: string): Row {
+  return s.tx(() => {
+    s.requireHuman();
+    name(role);
+    check(!openStart(s, role), 'A start is asked for already and has no outcome yet', 4);
+    startable(s, role, task, checkout);
+    s.event(START, role, 'requested', { task, checkout });
+    return { role, task, checkout, asked: true, instruction: 'The supervisor service acts on this at its next round and records the outcome in its log.' };
+  });
+}
