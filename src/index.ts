@@ -92,11 +92,12 @@ function headerComment(view:View,path:string,hash:string):string|undefined {
   if(!isCodePath(path))return undefined;
   const entry=worktreeFile(view.identity,path);
   if(!entry?.data||entry.hash!==hash)return undefined;
-  const source=entry.data.toString('utf8');
+  const source=entry.data.toString('utf8').replace(/\r\n/g,'\n');
   if(!safeSource(source))return undefined;
   const comment=/^(?:#!.*\n)?\s*(\/\*[\s\S]*?\*\/|(?:\/\/.*(?:\n|$))+)/.exec(source)?.[1];
   const text=comment?.replace(/^\s*(?:\/\*+|\/\/+|\*+(?!\/))|\*+\/\s*$/gm,' ').replace(/[\x00-\x20\x7f-\x9f]+/g,' ').trim();
-  return text?(text.length>600?text.slice(0,599)+'…':text):undefined;
+  // Checked again as shown: joining the lines can put together what the file's check did not see.
+  return text&&safeSource(text)?(text.length>600?text.slice(0,599)+'…':text):undefined;
 }
 function queryIndex(query:string,options:IndexOptions,show:boolean):IndexResult {
   check(safeName(query)&&query.trim()===query,'Index query must be a bounded name or repository-relative path');
