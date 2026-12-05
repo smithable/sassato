@@ -276,3 +276,78 @@ test('a removed text takes the reasons given for needing nothing with it, and a 
   assert.match(raw(['add', 'Never made', '--said', String(row.id), '--as', 'b'], { role: 'b' }).stderr, /no link today/);
   assert.deepEqual(run(['tasks', '--as', 'human']).items, []);
 });
+
+test('answers a human gave with no relay, and notes said to carry words, are listed beside what was said', (t) => {
+  const { run, say, list, raw } = fixture(t);
+  const task = run(['add', 'Pick a colour', '--as', 'a']);
+  say('first words', 'b');
+  const own = run(['ask-human', task.id, 'Which colour?', '--for', 'human', '--as', 'a']);
+  run(['answer', own.id, 'the blue one', '--as', 'human']);
+  const relayed = run(['ask-human', task.id, 'Which size?', '--for', 'human', '--seen-notes', '--as', 'a']);
+  run(['answer', relayed.id, 'the small one', '--as', 'human', '--relayed-by', 'b']);
+  run(['note', task.id, 'under the second picture: rounder', '--words', '--as', 'a']);
+  run(['note', task.id, 'an ordinary note', '--as', 'a']);
+  // A note on closed work leaves no mark behind, only what the event itself says.
+  const closed = run(['add', 'Old work', '--as', 'a']);
+  run(['drop', closed.id, 'not needed', '--as', 'a']);
+  run(['note', closed.id, 'late words', '--words', '--as', 'a']);
+  const rows = list().items;
+  assert.deepEqual(rows.map((row) => row.text), ['first words', 'the blue one', 'under the second picture: rounder', 'late words']);
+  assert.deepEqual(rows.slice(1).map((row) => [row.source, row.id, row.task_id]), [['answer', undefined, task.id], ['note', undefined, task.id], ['note', undefined, closed.id]]);
+  assert.deepEqual(list(['--unlinked']).items.map((row) => row.text), ['first words']);
+  assert.deepEqual(list(['--search', 'blue']).items.map((row) => row.ref), [own.id]);
+  // The limit counts each kind by itself.
+  const limited = list(['--limit', '1']);
+  assert.deepEqual(limited.items.map((row) => row.text), ['first words', 'late words']);
+  assert.equal(limited.has_more, true);
+  const shown = raw(['said', 'list', '--as', 'human']).stdout;
+  assert.ok(shown.includes(`answered ${own.id} (${task.id}), not through a chat:\n  the blue one`), shown);
+  assert.ok(shown.includes(`words noted by a on ${task.id}:\n  under the second picture: rounder`), shown);
+});
+
+test("'said browse' needs a terminal and says what to use without one", (t) => {
+  const { raw, spooled, list } = fixture(t);
+  const r = raw(['said', 'browse', '--as', 'human'], { input: 'not a message' });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /needs a terminal.*said list.*said show/);
+  assert.deepEqual([spooled(), list().items], [[], []]);
+});
+
+test('the browsing view walks, filters and opens, and prints nothing that moves the cursor', async (t) => {
+  const { run, say, db } = fixture(t);
+  const task = run(['add', 'Pick a colour', '--body', 'smithable/example#12', '--as', 'a']);
+  say('older words about colour', 'b', ['--re', task.id]);
+  say('newer \u001b[2Jwords​ about size\nsecond line', 'b');
+  run(['said', 'link', '2', '--nothing', 'thanks only', '--as', 'human']);
+  const { Store } = await import('../dist/storage.js');
+  const { browseItems, detailOf, firstView, matching, press, screen } = await import('../dist/said-browse.js');
+  const store = new Store(db, 'human', { readonly: true });
+  t.after(() => store.close());
+  store.use('team');
+  const items = browseItems(store);
+  assert.deepEqual(items.map((item) => [item.ref, item.who, item.summary]), [['#2', 'b', 'needs nothing'], ['#1', 'b', '1 link']]);
+  const key = (view, name, input, count = items.length) => press(view, input, { name }, count, 5);
+  let view = key(firstView(), 'down');
+  assert.equal(view.selected, 1);
+  assert.equal(key(view, 'down').selected, 1);
+  const first = screen(view, items, detailOf(store, items[1]), () => '…', 100, 30);
+  assert.match(first.lines.join('\n'), /> #1 /);
+  assert.match(first.lines.join('\n'), /Led to:\n {2}T\d+ open.*Pick a colour\n {4}smithable\/example#12 …/);
+  const newest = screen(firstView(), items, detailOf(store, items[0]), () => '…', 60, 20).lines;
+  assert.ok(newest.every((line) => !/[\p{Cc}\p{Cf}]/u.test(line) && [...line].length <= 60), JSON.stringify(newest));
+  assert.match(newest.join('\n'), /needs nothing: thanks only/);
+  view = key(firstView(), undefined, 's');
+  for (const char of 'ize') view = key(view, undefined, char);
+  assert.deepEqual(matching(items, view.filter).map((item) => item.ref), ['#2']);
+  view = key(view, 'return', '\r', 1);
+  assert.equal(view.open, true);
+  const open = screen({ ...view, scroll: 99 }, items.slice(0, 1), detailOf(store, items[0]), () => 'unknown', 60, 4);
+  assert.equal(open.lines.length, 4);
+  assert.ok(open.view.scroll < 99);
+  view = key(open.view, 'escape', undefined, 1);
+  assert.deepEqual([view.open, view.quit, view.filter], [false, false, 'size']);
+  view = key(view, 'escape', undefined, 1);
+  assert.deepEqual([view.filter, view.quit], ['', false]);
+  assert.equal(key(view, 'escape').quit, true);
+  assert.equal(press(view, '\u0003', { name: 'c', ctrl: true }, 2, 5).quit, true);
+});

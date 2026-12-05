@@ -22,6 +22,7 @@ import { explain, listChecks, renderChecks } from './checks.js';
 import { runReport } from './report.js';
 import { listSaid, removeSaid, renderRemoved, renderSaid, runSaid } from './said.js';
 import { linkSaid, renderLinked, renderTrail, showSaid, withSaid } from './said-links.js';
+import { browseSaid } from './said-browse.js';
 import * as c from './coordination.js';
 import * as fb from './feedback.js';
 import * as tp from './topics.js';
@@ -78,6 +79,7 @@ Setup:      init (interactive in a terminal) | init --workspace NAME
             said --as HUMAN [--relayed-by ROLE] [--re T1] [--at TIME] [--from-hook]: keeps the text on stdin word
               for word, from a session of a recorded role; prints nothing, always exits 0
             said list [--since DATE] [--search WORDS] [--limit N] [--unlinked] (a human, or a recorded role)
+            said browse: walk through the record in a terminal, each entry with what it led to
             said show N: entry N, what it led to, and the state of each now
             said link N T1|H1|F1.. | said link N --nothing REASON (a human, or a recorded role); add,
               ask-human, answer and fact set take --said N[,N] and link what they record
@@ -192,7 +194,7 @@ export const globalFlags = ['db','workspace','as','json','help'];
 export const commandGroups = ['workspace','role','fact','rule','feedback','topic','schedule','session','job','checkout','brief','index','codex','said','words'];
 export const allowed: Record<string,string[]> = {
   'index build':['repo','cache'],'index update':['repo','cache','diff'],'index find':['repo','cache','limit'],'index show':['repo','cache','limit'],
-  init:['config','humans','interactive','no-interactive','launch','dry-run','fresh','resume','no-prompt','terminal','distro','window','stop-file','new-window'], 'workspace attach':[], 'workspace settings':[], 'workspace wake-audit':['limit'], 'workspace set':['default-human','import-timezone','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','open-work-roles','digest-skip','wake-mode','speed','wake-roles','spare-work','spare-providers','feedback-closers','rule-relays','guard-relays','said-relays','pull-repositories','nudge-minutes','nudge-escalate','supervised','replace-roles','actuate-roles','real-roles','replace-tells','pace-setters','quiet-hours','checks'],'workspace pace':[],checks:['since','role'],explain:[],report:[],'said list':['since','search','limit','unlinked'], 'said remove':[], 'said show':[], 'said link':['nothing'],roles:[], 'role set':['provider','model','effort','permission-mode','sandbox','approval','dir','kind','autocompact','advisor','nudge'],
+  init:['config','humans','interactive','no-interactive','launch','dry-run','fresh','resume','no-prompt','terminal','distro','window','stop-file','new-window'], 'workspace attach':[], 'workspace settings':[], 'workspace wake-audit':['limit'], 'workspace set':['default-human','import-timezone','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','open-work-roles','digest-skip','wake-mode','speed','wake-roles','spare-work','spare-providers','feedback-closers','rule-relays','guard-relays','said-relays','pull-repositories','nudge-minutes','nudge-escalate','supervised','replace-roles','actuate-roles','real-roles','replace-tells','pace-setters','quiet-hours','checks'],'workspace pace':[],checks:['since','role'],explain:[],report:[],'said list':['since','search','limit','unlinked'], 'said remove':[], 'said browse':[],'said show':[], 'said link':['nothing'],roles:[], 'role set':['provider','model','effort','permission-mode','sandbox','approval','dir','kind','autocompact','advisor','nudge'],
   add:['title','body','for','owner','priority','human-only','review-required','spare','topic','from-words','said'],tasks:['status','owner','for','available','limit','after','spare','kind','closed-since','line-length'],topics:['all'],'topic add':['body','keeper','link'],'topic from':[],'topic suggest':['limit'],'topic link':['label'],'topic unlink':[],'topic close':['into','reason','acknowledged'],'schedule add':['once','daily','weekly','at','tz','every','anchor','body','for','human-only'],'schedule list':['due','all'],'schedule show':['limit'],'schedule preview':['count'],'schedule edit':['expect','title','body','for','human-only','agent-allowed','once','daily','weekly','at','tz','every','anchor'],'schedule pause':['expect','reason'],'schedule resume':['expect'],'schedule archive':['expect','reason'],'schedule tick':[],show:['limit','before-event'],
   take:['hours'],renew:['hours'],note:['words'],'words clear':['note'],supersede:['by','undo'],update:['expect','title','body','priority','for','human-only','agent-allowed','review-required','no-review','spare','no-spare'],handoff:['brief-file','expect','seen-pr','seen-closed'],release:[],submit:['reviewer'],review:['approve','reject','note','expect'],done:['ref'],drop:[],reopen:[],after:[],unafter:[],block:['kind','waits-on','on'],blockers:['task','chain','limit','all'],resolve:[],
   'ask-human':['for','options','recommend','command','new','seen','seen-pr','seen-facts','seen-notes','topic','said'],answer:['close','relayed-by','asked','on','new','said'],withdraw:[],humans:['for','limit','untouched','brief','line-length'],send:['re','urgent','needs-reply','now','urgency','reason','seen-facts','seen-pr','seen-closed','seen-head'],wait:['urgent','timeout','stop-file','since','idle-minutes','settle','settle-max'],inbox:['peek','state','limit','unread'],wake:['pending','since','ack','timeout','stop-file','idle-minutes','settle','settle-max','waiting-for','expect-minutes'],'idle-reason':['hours'],outbox:['limit'],sent:['limit'],retitle:['owner','apply'],ack:[],
@@ -385,7 +387,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if (argv[0]==='report' && !argv.includes('--help') && !argv.includes('-h')) return runReport(argv.slice(1), databasePath);
   // The same for recording what was said; 'said list' and 'said remove' are ordinary commands.
   const words=argv.filter((a,i)=>!a.startsWith('-')&&!(argv[i-1]?.startsWith('--')&&strings.includes(argv[i-1].slice(2))));
-  if (words[0]==='said' && !['list','remove','show','link'].includes(words[1]) && !argv.includes('--help') && !argv.includes('-h')) return runSaid(argv, databasePath);
+  if (words[0]==='said' && !['list','browse','remove','show','link'].includes(words[1]) && !argv.includes('--help') && !argv.includes('-h')) return runSaid(argv, databasePath);
   const wantsJson=argv.includes('--json'); let store: Store | undefined; let mark: number | undefined;
   try {
     const opts: Record<string,{type:'string'|'boolean';short?:string;multiple?:boolean}> = {};
@@ -448,7 +450,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     else if(command==='restore') {const source=arg('backup');empty();check(str('db'),'Restore requires explicit --db NEW_FILE');result=await a.restoreDatabase(source,db,{force:bool('force'),actor});}
     else if(command==='machine') {empty();result=a.machine();}
     else {
-      const reads=['schedule list','schedule show','schedule preview','watch-status','supervise assignment','supervise status','checkout list','checkout show','checkout resolve','brief show','job list','job stats','stats','tasks','topics','topic suggest','show','blockers','humans','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said show','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
+      const reads=['schedule list','schedule show','schedule preview','watch-status','supervise assignment','supervise status','checkout list','checkout show','checkout resolve','brief show','job list','job stats','stats','tasks','topics','topic suggest','show','blockers','humans','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
       const readonly=reads.includes(command)||command==='retitle'&&!bool('apply')||command==='inbox'&&bool('peek')||['launch','import'].includes(command)&&bool('dry-run');
       store=new Store(db,actor,{readonly,managedWriteMode:command==='supervise reconcile'?'reconcile':command==='supervise ack'?'normal':command==='stopped'?'stop-ack':'normal'});
       const s=store;
@@ -506,6 +508,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         }
         case 'said remove': {const entry=arg('entry');empty();result=removeSaid(s,Number(entry));break;}
         case 'said list': empty();result=listSaid(s,{since:str('since'),search:str('search'),limit:num('limit'),unlinked:bool('unlinked')});break;
+        case 'said browse': empty();await browseSaid(s);return;
         case 'said show': {const entry=arg('entry');empty();result=showSaid(s,entry);break;}
         case 'said link': {const entry=arg('entry');result=linkSaid(s,entry,p.splice(0),str('nothing'));break;}
         case 'roles': {empty();const settings=workspaceSettings(s);result=c.roles(s).map(row=>({...(row.provider==='claude'?{...row,autocompact:roleAutocompact(settings,String(row.name)),advisor:roleAdvisor(settings,String(row.name))}:row),...(roleNudged(settings,String(row.name))?{}:{nudge:false})}));break;}
