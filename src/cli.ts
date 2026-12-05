@@ -1,6 +1,7 @@
 import {guardWrongHead} from './head-guard.js';
 import { lookupPulls, pullName, readReferences, taskText } from './pull-requests.js';
 import { launchWatch, reconcileWatch, watchStatus } from './launch-watch.js';
+import { requestStart } from './supervisor-start.js';
 import { lastEvent, waiterGap } from './waiter-gap.js';
 import { idleReason, wake as wakeCommand } from './wake.js';
 import { formatDigest } from './wait-digest.js';
@@ -160,6 +161,7 @@ Supervisor: supervise [status] | supervise ping ROLE | supervise ack NONCE --gen
             supervise ready --file JSON --expect TASK_VERSION (last worker tool call)
             supervise run [--once...] (service; acts only for actuate_roles; real_roles too for a real provider)
             supervise unblock ROLE --reason TEXT (human)
+            supervise start ROLE --task T1 --checkout ID (human; a role's first supervised generation)
             (supervise status only observes; real providers need the human setting real_roles, empty by default)
 Sessions:   session register --provider NAME [--session-id ID] [--pid PID]
             [--replace] | session heartbeat [--session-id ID] | session end
@@ -201,7 +203,7 @@ export const allowed: Record<string,string[]> = {
   'wip show':[],'wip set':['current','next','notes','expect'],sessions:[], 'session register':['provider','session-id','pid','replace'],'session heartbeat':['session-id'],'session end':['session-id'],usage:['until'],
   stop:['all','timeout','no-wait','force'],'stop-status':['quiet','stop-file'],stopped:[],'resume-work':['all'],
   context:['brief','since','limit','line-length'],status:['line-length'],'job run':['kind','wait','no-wait','job-version','load','mem'],'job list':[],'job settle':[],'job stats':[],stats:['since','role','day'],search:['type','owner','status','since','limit','phrase','prefix'],
-  'supervise attended':['attended','role'],'supervise enroll':['role','file'],'supervise attach':['role'],'supervise assignment':[],'supervise reconcile':['session-id'],'supervise ready':['file','expect'],'supervise status':[],'supervise unblock':['reason'],'supervise run':['interval','log','locks','one-round'],'supervise ping':[],'supervise ack':['generation'],
+  'supervise attended':['attended','role'],'supervise enroll':['role','file'],'supervise attach':['role'],'supervise assignment':[],'supervise reconcile':['session-id'],'supervise ready':['file','expect'],'supervise status':[],'supervise unblock':['reason'],'supervise start':['task','checkout'],'supervise run':['interval','log','locks','one-round'],'supervise ping':[],'supervise ack':['generation'],
   'checkout register':['dir'],'checkout list':[],'checkout show':[],'checkout bind':['dir','task','provider','session-id','mode'],'checkout resolve':['task'],'checkout release':[],'brief save':['file','expect'],'brief show':[],
   'checkpoint show':[], 'checkpoint save':['current','next','notes','expect','evidence'], 'progress show':[], 'progress save':['cursor','expect','scored-receipt','idle-receipt','stop-file'],
   import:['backlog','wip','actions','sessions','dry-run','confirm','repair'],export:[],launch:['fresh','resume','dry-run','no-prompt','terminal','distro','window','stop-file','all','new-window','watched','close-stale'],'launch-watch':['remote','session-id'],'watch-roles':[],'watch-status':[],'watch-close':['epoch'],'launch-unlock':[],migrate:[],doctor:[],backup:[],restore:['force'],machine:[]
@@ -682,6 +684,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         case 'supervise ready': empty();result=(supervised.isSupervised(s)?supervised.readySupervised:attended.readyAttended)(s,checkpointEvidence(need('file')),expectNum());break;
         case 'supervise run': empty();await supervisorService.runService(s,{act:successorRound,intervalSeconds:integer(str('interval')??'60','interval'),once:bool('one-round'),logPath:str('log'),lockPaths:(str('locks')??'').split(',').filter(Boolean)});return;
         case 'supervise unblock': {const role=arg('worker role');empty();result=clearReplacementBlock(s,role,need('reason'));break;}
+        case 'supervise start': {const role=arg('worker role');empty();result=requestStart(s,role,need('task'),need('checkout'));break;}
         case 'supervise status': empty();result=supervisor.supervisorStatus(s);break;
         case 'supervise ping': {const role=arg('worker role');empty();result=supervisor.requestSupervisorPing(s,role);break;}
         case 'supervise ack': {const nonce=arg('ping nonce');empty();result=supervisor.acknowledgeSupervisorPing(s,nonce,integer(need('generation'),'worker generation'));break;}

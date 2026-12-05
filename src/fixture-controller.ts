@@ -166,7 +166,9 @@ export class FixtureController {
     const checks=workspaceSettings(this.s).busy_checks;
     check(checks.length>0,'Positive protected-job checks are required; missing configuration is not idle',4);
     const observations=await observeBusyChecks(checks);
-    check(observations.length===checks.length && observations.every(row=>row.state==='idle'),'Busy or unknown protected-job checks block lifecycle work',4);
+    // The log line names each check that did not read idle: an unreadable one counts as busy.
+    const not=observations.filter(row=>row.state!=='idle').map(row=>`${row.name} ${row.state}: ${row.reason}`).join('; ');
+    check(observations.length===checks.length && !not,`Busy or unknown protected-job checks block lifecycle work${not?` (${not})`:''}`,4);
     this.authorize(maintenance);check(!activeStop(this.s,[role,this.s.requireActor()]),'STOP arrived during idle checks',4);
   }
   requestDrain(workerId:string,generation:number,idempotencyKey:string):Row {
@@ -187,11 +189,13 @@ export class FixtureController {
   }
   async prepareFixtureRetirement(id:string,maintenance:SupervisorLease):Promise<Row> {
     this.authorize(maintenance);const transition=this.transition(id),worker=this.worker(transition.worker_id),payload=JSON.parse(transition.payload);
+    const permittedKind=()=>check(allowedKind(this.s,worker.role,payload.ready_context),'Real provider retirement is disabled',4);
+    const unready='A complete fixture readiness barrier, or a supervised declaration, is required before retirement';
+    check(['ready','retiring'].includes(transition.state) && ['ready','retiring'].includes(worker.state) && transition.brief_id && payload.ready_context,unready,4);
+    permittedKind();
     // A fixture proves a barrier; a supervised worker has none and only declares (docs/supervisor.md section 3).
     const settledBy=payload.ready_context?.evidence_kind===SUPERVISED?payload.ready_declaration?.worker_declared===true:payload.ready_barrier?.tool_start_blocked===true && payload.ready_barrier?.inventory_complete===true && payload.ready_barrier?.active_jobs?.length===0;
-    check(['ready','retiring'].includes(transition.state) && ['ready','retiring'].includes(worker.state) && transition.brief_id && settledBy,'A complete fixture readiness barrier, or a supervised declaration, is required before retirement',4);
-    const permittedKind=()=>check(allowedKind(this.s,worker.role,payload.ready_context),'Real provider retirement is disabled',4);
-    permittedKind();
+    check(settledBy,unready,4);
     assertSupervisorSnapshot(this.s,worker.role,payload.ready_context);await this.assertIdle(worker.role,maintenance);
     return this.s.tx(()=>{
       this.authorize(maintenance);const fresh=this.transition(id),current=this.worker(worker.id);

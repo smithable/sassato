@@ -2,12 +2,12 @@ import { processIdentity } from '../dist/coordination.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync,mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync,readdirSync,statSync,existsSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { spawn,spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { workerEnvironment } from '../dist/supervisor-successor.js';
 import { cgroupMembers,handOver,unitArguments,unitName } from '../dist/supervisor-unit.js';
 import { tmpdir } from 'node:os';
-import { join,dirname } from 'node:path';
+import { join,dirname,resolve } from 'node:path';
 import { fixture,until } from './fixtures/controller.mjs';
 import { setWorkspaceSettings,workspaceSettings } from '../dist/workspace-settings.js';
 import { runRound } from '../dist/supervisor-service.js';
@@ -483,4 +483,98 @@ test('a bootstrap that finds its release old starts no provider',async t=>{
   assert.ok(log.some(e=>e.step==='released'),JSON.stringify(log));
   await until(()=>units.show(unitName(secret.worker_id,2)).active==='inactive','the stale bootstrap ends');
   assert.equal(existsSync(fake.seen),false);
+});
+
+// What the worker's word does not cover is read by the supervisor itself when it would act (H332: never during a gate,
+// merge, release or heavy job; stands down on a stop or anything unknown): each is a named reason in the log and no signal.
+// (A child the worker still runs, a merge or a release in its tree, is the 'orphan' case above and the descendants read.)
+const asHuman=(f,fn)=>{const actor=f.s.actor;f.s.actor='human';try{fn();}finally{f.s.actor=actor;}};
+const check=(code,timeout_ms=5000)=>(t,f)=>asHuman(f,()=>setWorkspaceSettings(f.s,{busy_checks:[{name:'release',type:'command',argv:[process.execPath,'-e',code],cwd:f.dir,timeout_ms}]}));
+for(const [label,arrange,reason] of [
+  ['a held gate lock',async(t,f,io)=>{const holder=spawn('flock',['--exclusive',io.locks[0],process.execPath,'-e','process.stdout.write("held");setInterval(()=>{},1000)'],{stdio:['ignore','pipe','ignore'],detached:true});t.after(()=>{try{process.kill(-holder.pid,'SIGKILL');}catch{/* gone */}});await once(holder.stdout,'data');},/protected lock\(s\) held/],
+  ['a heavy job on record',(t,f)=>{f.s.run("INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",f.s.ws,'builder','gate','[]','running',1,1,1,process.pid,new Date().toISOString());},/sassato job\(s\) waiting or running/],
+  ['a release the check sees',check('process.exit(0)'),/release busy: Command exited 0/],
+  ['a check that cannot say',check('process.exit(2)'),/release unknown: Command exited 2/],
+  ['a check that does not answer',check('setInterval(()=>{},1000)',200),/release unknown: Check timed out/],
+  ['a STOP file',(t,f)=>writeFileSync(workspaceSettings(f.s).stop_file,''),/STOP is active/],
+])test(`the supervisor signals nothing during ${label}`,async t=>{
+  const {f,child}=await drained(t),{log,io}=service(t,f);
+  await arrange(t,f,io);
+  await successorRound(f.s,Date.now(),io);
+  assert.match(JSON.stringify(log),reason);
+  assert.equal(log.some(e=>e.step==='signal'),false,JSON.stringify(log));
+  assert.equal(child.exitCode===null&&child.signalCode===null,true);
+  assert.equal(worker(f).state,'ready');assert.equal(mailTo(f,'first').length,0);
+});
+
+/** No generation yet: a supervised claude role that holds its task, switched on, with the test's own leases given up. */
+function unstarted(t){
+  const f=fixture(t),fake=supervise(t,f),{log,units,io}=service(t,f);fake.real();
+  const ask=(extra=[])=>{const r=spawnSync(process.execPath,[resolve('dist/cli.js'),'supervise','start','builder','--task',f.task.id,'--checkout',f.checkout.checkout_id,'--as','human','--workspace','demo','--json',...extra],{env:{...process.env,SASSATO_DB:f.db},encoding:'utf8'});return {code:r.status,out:r.stdout,err:r.stderr};};
+  const outcome=()=>f.s.all("SELECT action,detail FROM events WHERE entity='supervisor-start' ORDER BY id").map(row=>({action:row.action,...JSON.parse(row.detail)}));
+  return {f,fake,log,units,io,ask,outcome};
+}
+
+test('a human\'s start brings up a first supervised generation, once, which takes over and is later replaced',async t=>{
+  const run=unstarted(t),{f,fake,log,units,io,ask,outcome}=run;
+  await successorRound(f.s,Date.now(),io);assert.equal(units.started.length,0,'nothing starts a role nobody asked for');
+  json(ask());refused(ask(),/asked for already/);
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(outcome().map(row=>row.action),['requested','started'],JSON.stringify(log));
+  assert.equal(worker(f).generation,1);assert.equal(units.started.length,1);
+  await until(()=>existsSync(fake.seen),'the provider started');
+  log.length=0;await successorRound(f.s,Date.now(),io);
+  assert.equal(units.started.length,1,JSON.stringify(log));
+  refused(ask(),/managed generation already/);
+  const {ready,endWaiter}=await handingOver(run,1);await endWaiter();json(await ready());
+  log.length=0;await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(log.filter(e=>e.event==='actuation').map(e=>e.step).filter(s=>s!=='re-read'),['signal','spawned','released'],JSON.stringify(log));
+  assert.equal(worker(f).generation,2);
+});
+
+test('a start is refused to anyone but a human, and for a role that is not fully switched on or does not hold the task',async t=>{
+  const {f,ask,outcome}=unstarted(t);
+  refused(ask(['--as','reviewer']),/human/i);
+  asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:[]}));
+  refused(ask(),/--real-roles/);
+  asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:['builder']}));
+  f.s.run("UPDATE tasks SET owner='reviewer' WHERE workspace_id=?",f.s.ws);
+  refused(ask(),/assigned to the role/);
+  assert.deepEqual(outcome(),[]);
+});
+
+for(const [label,arrange,later,reason] of [
+  ['it has waited too long',()=>{},16*60_000,/older than 15 minutes/],
+  ['a protected lock is held',async(t,f,io)=>{const holder=spawn('flock',['--exclusive',io.locks[0],process.execPath,'-e','process.stdout.write("held");setInterval(()=>{},1000)'],{stdio:['ignore','pipe','ignore'],detached:true});t.after(()=>{try{process.kill(-holder.pid,'SIGKILL');}catch{/* gone */}});await once(holder.stdout,'data');},0,/Protected lock\(s\) held/],
+  ['the role was taken out of the switch',(t,f)=>asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:[]})),0,/--real-roles/],
+  ['a protected job is running',check('process.exit(0)'),0,/release busy/],
+])test(`a start is refused, once and with its reason, when ${label}`,async t=>{
+  const {f,log,units,io,ask,outcome}=unstarted(t);json(ask());
+  await arrange(t,f,io);
+  await successorRound(f.s,Date.now()+later,io);
+  assert.deepEqual(outcome().map(row=>row.action),['requested','refused'],JSON.stringify(log));
+  assert.match(outcome()[1].reason,reason);
+  assert.equal(units.started.length,0);assert.equal(worker(f),undefined);assert.equal(mailTo(f,'first').length,0);
+});
+
+test('a first start that fails after its launch intent blocks the role and tells the chain, and is not tried again',async t=>{
+  const {f,log,units,io,ask,outcome}=unstarted(t);json(ask());
+  units.start=async()=>{throw new Error('no user manager');};
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(outcome().map(row=>row.action),['requested','refused'],JSON.stringify(log));
+  assert.match(outcome()[1].reason,/no user manager/);
+  assert.equal(mailTo(f,'first').length,1);assert.equal(worker(f).state,'blocked');
+  log.length=0;await successorRound(f.s,Date.now(),io);
+  assert.equal(log.some(e=>['spawned','released'].includes(e.step)),false,JSON.stringify(log));
+});
+
+test('a first start cut off before its outcome was written is closed from what was recorded',async t=>{
+  const {f,log,units,io,ask,outcome}=unstarted(t);json(ask());
+  f.s.run("CREATE TRIGGER no_outcome BEFORE INSERT ON events WHEN NEW.entity='supervisor-start' AND NEW.action!='requested' BEGIN SELECT RAISE(ABORT,'cut off'); END");
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(outcome().map(row=>row.action),['requested'],JSON.stringify(log));
+  f.s.run('DROP TRIGGER no_outcome');
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(outcome().map(row=>row.action),['requested','started'],JSON.stringify(log));
+  assert.equal(units.started.length,1);assert.equal(mailTo(f,'first').length,0);
 });
