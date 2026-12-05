@@ -28,7 +28,7 @@ export interface HandOn {
   seen?: string;
 }
 
-/** Refuses once when an open or doing task of someone who is neither the sender nor the recipient names a run, a file path or
+/** Refuses once when an open, doing or in-review task of someone who is neither the sender nor the recipient names a run, a file path or
  * an open pull request that this text names. Task numbers are not matched. Not asked of a human sender, or for mail to
  * yourself, the task's owner, a human or a relay. A pull request that cannot be looked up matches nothing. */
 export function guardSameWork(s: Store, handOn: HandOn): void {
@@ -42,7 +42,7 @@ export function guardSameWork(s: Store, handOn: HandOn): void {
   if (!mine.pulls.length && !mine.plain.size) return;
   const wanted = new Map(mine.pulls.map(pull => [pullKey(pull), pull]));
   const found: { task: Row; holder: string; plain: string[]; pulls: PullRef[]; note?: Row; text: string }[] = [];
-  for (const task of s.all("SELECT * FROM tasks WHERE workspace_id=? AND status IN ('open','doing') AND kind!='topic' ORDER BY id", s.ws)) {
+  for (const task of s.all("SELECT * FROM tasks WHERE workspace_id=? AND status IN ('open','doing','review') AND kind!='topic' ORDER BY id", s.ws)) {
     const holder = (task.owner ?? task.for_role) as string | null;
     if (!holder || holder === sender || task.id === handOn.task?.id || seen.has(Number(task.id)) || handOn.recipients.includes(holder)) continue;
     const note = s.get("SELECT id,actor,created_at,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' AND json_extract(detail,'$.aside') IS NULL ORDER BY id DESC LIMIT 1", s.ws, `T${task.id}`);
@@ -52,7 +52,7 @@ export function guardSameWork(s: Store, handOn: HandOn): void {
     if (plain.length || pulls.length) found.push({ task, holder, plain, pulls, note, text });
   }
   // A merged or closed pull request is the --seen-pr guard's business: only an open one is work two could be doing.
-  const open = new Set(lookupPulls([...new Map(found.filter(row => !row.plain.length).flatMap(row => row.pulls).map(pull => [pullKey(pull), pull])).values()], 8000)
+  const open = new Set(lookupPulls([...new Map(found.flatMap(row => row.pulls).map(pull => [pullKey(pull), pull])).values()], 8000)
     .states.filter(pull => pull.state === 'OPEN').map(pullKey));
   const matches = found.map(row => ({ ...row, names: [...row.plain, ...row.pulls.filter(pull => open.has(pullKey(pull))).map(pullName)] }))
     .filter(row => row.names.length).sort((a, b) => Number(b.note?.id ?? 0) - Number(a.note?.id ?? 0) || Number(b.task.id) - Number(a.task.id));

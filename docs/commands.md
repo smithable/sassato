@@ -460,7 +460,7 @@ request. If the mail is still right, repeat it with `--seen-closed` (for a close
 task's owner is not held, nor is a handoff to yourself.
 
 `add --for ROLE` (or `--owner`), `send --re T` and `handoff` from an agent session are also held once when they
-may set a second session on one piece of work: an open or doing task whose owner (or, unowned, the role it is for) is
+may set a second session on one piece of work: an open, doing or in-review task whose owner (or, unowned, the role it is for) is
 neither the sender nor the recipient names, in its title, body or last note, the same workflow run (`run 12345678901`
 or its URL), the same file path (with a directory and an extension) or the same pull request, while that one is open.
 Task numbers are not matched, and a pull request that cannot be looked up matches nothing. The refusal (exit 4) shows
