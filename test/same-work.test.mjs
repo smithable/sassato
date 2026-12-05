@@ -56,11 +56,14 @@ test('a file path matches in the last note; task numbers, other paths, URLs and 
 });
 
 test('a pull request matches only while it is open, and not when it cannot be looked up', t => {
-  const f = fixture(t, { 12: 'OPEN', 13: 'MERGED' });
+  const f = fixture(t, { 12: 'OPEN', 13: 'MERGED', 15: 'OPEN' });
   for (const n of [12, 13, 14]) tasks.addTask(f.s, { title: `Work on app#${n}`, owner: 'first' });
   f.goes(['add', 'Follow app#13', '--for', 'second']);
   f.goes(['add', 'Follow app#14', '--for', 'second']);
   f.held(['add', 'Follow app#12', '--for', 'second'], /names example\/app#12;/);
+  const both = tasks.addTask(f.s, { title: 'Edit src/c.ts for app#15', owner: 'first' });
+  f.s.run("UPDATE tasks SET status='review' WHERE id=?", Number(both.id.slice(1)));
+  f.held(['add', 'src/c.ts and app#15', '--for', 'second'], new RegExp(`${both.id} \\(first, review\\) names src/c\\.ts, example/app#15;`));
 });
 
 test('not held: the sender or recipient holding it, a human or relay recipient, a human sender', t => {
