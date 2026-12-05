@@ -572,13 +572,35 @@ sassato said list --since 2026-03-01 --search "second one" --as alice
   session of any other role is refused, whatever it passes to `--as`.
 - **Removing a text.** `said remove N --as HUMAN`, with the number `said list` shows as `#N`, replaces that
   entry's text by a line saying who removed it and when, for a pasted password or another person's data. The
-  row stays, and nothing else about an entry can be changed. Only a human may: a session with the
+  row stays, and nothing else about an entry can be changed. A reason given with
+  `said link --nothing` goes with the text, since it may quote it. Only a human may: a session with the
   `SASSATO_ROLE` of an agent is refused, a recorded role included (as everywhere in sassato, this guards
   against mistakes, not against a process of the same account that hides who it is). The database overwrites what it frees and
   empties its write-ahead log (when another process kept it from doing that, the command says so; run it
   again). **A backup
   made before the removal still holds the text**; delete or replace such backups yourself. A message still
   waiting in the spool has no number yet: remove it once `said list` shows it.
+
+**What it led to.** A link is what a session states; nothing is guessed from time or words.
+
+```bash
+sassato said list --limit 5 --as bob                  # find the number
+sassato add "Swedish labels" --said 409 --as bob      # also ask-human, answer, fact set: --said N[,N]
+sassato said link 409 T12 F40 --as bob                # afterwards
+sassato said link 410 --nothing "thanks" --as bob     # it needs nothing
+sassato said show 409 --as bob
+sassato said list --unlinked --since 2026-03-01 --as bob
+```
+
+- `--said` refuses the whole command when a number is not in the record, and links the new task, question
+  or fact in the same transaction. Who may link: those who may read the record.
+- `said link` takes tasks, questions and facts that exist; links are not removed, and repeating one changes
+  nothing. A task given with `said --re` counts as a link.
+- `said show N` prints the entry and each link's state at that moment: a question's status and answer; a
+  task's status, owner and the pull requests its title, body and notes name, each as GitHub says now
+  (`unknown` when it cannot be asked); whether a fact has changed since it was linked. A question's task is
+  listed too.
+- `said list --unlinked` shows the entries with no task and no link.
 
 **As a harness hook.** With `--from-hook` the input is the JSON a prompt-submit hook receives, and its `prompt`
 is what is kept. In Claude Code's settings:

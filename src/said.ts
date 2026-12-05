@@ -167,8 +167,10 @@ export function removeSaid(s: Store, entry: number): Row {
     const row = s.get('SELECT text,removed_at FROM said WHERE workspace_id=? AND id=?', s.ws, entry);
     check(row, `No entry ${entry} in this workspace's record`, 3);
     // Removing again changes nothing, and tries once more to empty the log below.
-    if (row.removed_at !== null) { text = String(row.text); return; }
-    s.run('UPDATE said SET text=?,removed_by=?,removed_at=? WHERE workspace_id=? AND id=?', text, human, at, s.ws, entry);
+    if (row.removed_at !== null) text = String(row.text);
+    else s.run('UPDATE said SET text=?,removed_by=?,removed_at=? WHERE workspace_id=? AND id=?', text, human, at, s.ws, entry);
+    // A reason why it needs nothing may quote the text. Removing again takes one stated since.
+    s.run("UPDATE said_links SET ref='removed ' || id WHERE workspace_id=? AND said_id=? AND kind='nothing' AND ref<>'removed ' || id", s.ws, entry);
   });
   // The write-ahead log still holds the old pages until it is written back and emptied.
   const emptied = s.get('PRAGMA wal_checkpoint(TRUNCATE)')?.busy === 0;
@@ -179,11 +181,16 @@ export function renderRemoved(result: Row): string {
   return `Entry ${result.id}: ${result.text}.${result.log_emptied ? '' : ' Another process was reading, so the write-ahead log may still hold the old text: run the same command again.'}`;
 }
 
-/** For a human, or a role whose own chat is recorded. */
-export function listSaid(s: Store, options: { since?: string; search?: string; limit?: number } = {}): Row {
+/** Who may read the record and say what an entry led to: a human, or a role whose own chat is recorded. */
+export function saidReader(s: Store): string {
   const session = process.env.SASSATO_ROLE, own = session && s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?', s.ws, session)?.kind !== 'human' ? session : undefined;
   const reader = own ?? s.requireActor();
   check(s.role(reader).kind === 'human' || relaysSaid(s, reader), 'The record of what was said is read by a human, or a role whose chat is recorded', 3);
+  return reader;
+}
+
+export function listSaid(s: Store, options: { since?: string; search?: string; limit?: number; unlinked?: boolean } = {}): Row {
+  saidReader(s);
   const limit = integer(options.limit ?? 100, 'limit', 1);
   let since: string | undefined;
   if (options.since !== undefined) {
@@ -192,7 +199,7 @@ export function listSaid(s: Store, options: { since?: string; search?: string; l
   }
   const words = (options.search ?? '').toLowerCase().split(/\s+/).filter(Boolean);
   // Matched here: SQLite folds the case of ASCII letters only.
-  const found = s.all('SELECT id,human,relayed_by,task_id,said_at,recorded_at,removed_at,text FROM said WHERE workspace_id=? AND said_at>=? ORDER BY said_at DESC,id DESC', s.ws, since ?? '')
+  const found = s.all(`SELECT id,human,relayed_by,task_id,said_at,recorded_at,removed_at,text FROM said WHERE workspace_id=? AND said_at>=?${options.unlinked ? ' AND task_id IS NULL AND NOT EXISTS (SELECT 1 FROM said_links l WHERE l.workspace_id=said.workspace_id AND l.said_id=said.id)' : ''} ORDER BY said_at DESC,id DESC`, s.ws, since ?? '')
     .filter((row) => words.every((word) => String(row.text).toLowerCase().includes(word)));
   const dir = spoolDir(s.path);
   return {
