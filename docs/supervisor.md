@@ -242,7 +242,8 @@ transition that replacement named, while still open, is suspended (also for a re
 or a suspension itself cut off, and for a role since taken out of the switch), then mail to `replace_tells` (else
 the nudge chain), the first role urgently and the second by ordinary mail, tried again each round until the urgent
 one has gone. Taking the role out of `actuate_roles` while a replacement runs stops it at the next step, and blocks.
-Nothing resumes by itself: `supervise unblock ROLE --reason TEXT` (human) only lifts the block. A dead worker is
+Nothing resumes by itself: `supervise unblock ROLE --reason TEXT` (human) only lifts the block, and `supervise retire`
+(below, "Retiring a record") frees the role once nothing of it is left. A dead worker is
 blocked and reported once, not restarted. A replacement of the supervisor's own that was cut off, as by a service
 restart, is found half way at the next round and blocked. A start or a retirement the supervisor did not begin is
 left alone.
@@ -326,9 +327,22 @@ protected locks, and a stop file and busy checks configured:
 **Known limits.** Claude Code only: ready needs a waiter that ends by itself. A waiter that is killed records no end, and
 ready is refused until another has ended. A process the worker leaves running, a helper of the provider's included,
 makes the supervisor stand down. A dead generation is not restarted. `real_roles` cleared between the TERM and the
-successor's start leaves the role with no session, blocked and told. No command yet restarts a blocked or dead
-generation, a failed first start included: `supervise unblock ROLE --reason TEXT` lifts only the block, the managed
-record keeps the ordinary launcher refused for that role, and its work is given to another role.
+successor's start leaves the role with no session, blocked and told. No command restarts a blocked or dead
+generation: `supervise unblock ROLE --reason TEXT` lifts only the block, and the managed record keeps the ordinary
+launcher refused for that role until the record is retired.
+
+**Retiring a record.** `sassato supervise retire ROLE --reason TEXT [--log PATH] --as HUMAN` removes the managed record
+of a supervised (or fixture) generation that is blocked, dead or was never finished, so that the role can be launched
+again, ordinary or by a new `supervise start`. It first takes both supervisor locks, and refuses while a round or a
+controller holds one. Then, for every generation of the record: the recorded worker, bootstrap and terminal holder are
+positively gone; its unit is inactive or failed and its control group empty; no process carries its marker. The role
+also has no live or unknown session or waiter and no job waiting or running. Anything that cannot be read is a refusal,
+a process whose environment cannot be read and that could descend from the generation included; a restart of the
+machine settles that. In one transaction it then removes the worker, its transitions, and the waiters and pings of
+its generations, releases its checkout binding, closes an open start request and the block, and records a
+`supervisor-replace` `retired` event with what was removed (no token or token hash). One line goes to the
+supervisor's log. Task ownership is untouched. As with the other finders, a process that has left the unit and
+scrubbed its environment is not seen.
 
 ## 1. Scope, identity and authority
 

@@ -62,7 +62,8 @@ default, `none` clears; leaving `replace_roles` drops the role) is the switch fo
 providers (a real provider needs `real_roles` too). The role is then replaced by TERM to its recorded process and the start of a successor, at most one
 role per round; a change on the way blocks the role and tells `--replace-tells hassist,fable` (human only, the first
 urgently; `none` or unset: the nudge chain). `supervise unblock ROLE --reason TEXT` (human only) lifts the block and
-resumes nothing. What it does, cannot yet do and cannot see: [supervisor.md](supervisor.md), "Unattended same-role
+resumes nothing; `supervise retire ROLE --reason TEXT` (human only) removes the record of a generation that is
+positively gone, so that the role can be launched again. What it does, cannot yet do and cannot see: [supervisor.md](supervisor.md), "Unattended same-role
 replacement".
 Step 2b-i: the checkpoint and waiter reads belong to the generation by event id (above the id of its launch-intent
 event), not by time. That is exact only because a successor is launched after its predecessor's exit is verified: a

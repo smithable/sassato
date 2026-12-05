@@ -12,7 +12,11 @@ import { fixture,until } from './fixtures/controller.mjs';
 import { setWorkspaceSettings,workspaceSettings } from '../dist/workspace-settings.js';
 import { runRound } from '../dist/supervisor-service.js';
 import { send,setRole } from '../dist/coordination.js';
-import { clearReplacementBlock,scanScope,successorRound } from '../dist/supervisor-successor.js';
+import { blockedRole,clearReplacementBlock,scanScope,successorRound } from '../dist/supervisor-successor.js';
+import { retireGeneration } from '../dist/supervisor-retire.js';
+import { assertOrdinaryLaunchAllowed } from '../dist/launch-admission.js';
+import { acquireSupervisorLock } from '../dist/supervisor-locks.js';
+import { getSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { heldLocks,lookAt } from '../dist/supervisor-service.js';
 import { supervisorDigest } from '../dist/supervisor-snapshot.js';
 import { providerConfigurationNow } from '../dist/provider-configuration.js';
@@ -610,4 +614,81 @@ test('a first start cut off before its outcome was written is closed from what w
   await successorRound(f.s,Date.now(),io);
   assert.deepEqual(outcome().map(row=>row.action),['requested','started'],JSON.stringify(log));
   assert.equal(units.started.length,1);assert.equal(mailTo(f,'first').length,0);
+});
+
+/** The human retires builder's record, with the test's units. */
+function retire({f,units},extra={}){
+  const lines=[],actor=f.s.actor;f.s.actor='human';
+  try{return {result:retireGeneration(f.s,'builder','looked: nothing is left',{log:line=>lines.push(line),units,...extra}),lines};}finally{f.s.actor=actor;}
+}
+const retired=f=>f.s.all("SELECT detail FROM events WHERE entity='supervisor-replace' AND action='retired'");
+async function failedFirstStart(t){
+  const run=unstarted(t),{f,log,units,io,ask}=run,start=units.start;json(ask());
+  units.start=async()=>{throw new Error('no user manager');};
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f)?.state,'blocked',JSON.stringify(log));
+  units.start=start;
+  return run;
+}
+
+test('retiring a record is refused while a process of the generation is live, and done once it is gone',async t=>{
+  const run=unstarted(t),{f,log,units,io,ask}=run;json(ask());
+  await successorRound(f.s,Date.now(),io);
+  await until(()=>existsSync(run.fake.seen),'the provider started');
+  const {id}=worker(f),group=units.cgroup(unitName(id,1)),unit=units.members(group);
+  assert.notEqual(unit.length,0,JSON.stringify(log));
+  assert.throws(()=>retire(run),/is running|are left/);
+  // Gone from the unit and every record of it, but one process still carries the generation's marker.
+  const stray=spawn(process.execPath,['-e','process.stdout.write("up");setInterval(()=>{},1000)'],{env:{SASSATO_SCOPE_MARKER:`${id}:1`},stdio:['ignore','pipe','ignore']});
+  t.after(()=>stray.kill('SIGKILL'));await once(stray.stdout,'data');
+  for(const pid of unit.reverse())try{process.kill(pid,'SIGKILL');}catch{/* gone */}
+  await until(()=>!units.members(group).length&&units.show(unitName(id,1)).active==='inactive','the unit ended');
+  assert.throws(()=>retire(run),new RegExp(`still running: .*\\b${stray.pid}\\b`));
+  assert.equal(worker(f).id,id);assert.equal(retired(f).length,0);
+  const exited=once(stray,'exit');stray.kill('SIGKILL');await exited;
+  f.s.run("INSERT INTO supervisor_pings(id,workspace_id,role,generation,nonce,requested_at,deadline,ping_epoch) VALUES('old',?,'builder',1,'old',?,?,0)",f.s.ws,new Date().toISOString(),new Date().toISOString());
+  const {result,lines}=retire(run);
+  assert.equal(result.generation,1);assert.equal(lines.length,1);assert.equal(worker(f),undefined);
+  assert.equal(f.s.all('SELECT * FROM managed_transitions WHERE worker_id=?',id).length,0);
+  assert.equal(f.s.all("SELECT * FROM supervisor_pings WHERE role='builder' AND generation>0").length,0);
+  assert.equal(f.s.all('SELECT * FROM checkout_bindings WHERE released_at IS NULL AND role=?','builder').length,0);
+  assert.doesNotThrow(()=>assertOrdinaryLaunchAllowed(f.s,'builder'));
+  const [said]=retired(f);assert.match(said.detail,new RegExp(id));assert.doesNotMatch(said.detail,/token|payload/i);
+  assert.equal(f.s.task(f.task.id).owner,'builder');
+});
+
+test('retiring a record is refused when anything about the generation cannot be read, or by anyone but a human',async t=>{
+  const run=await failedFirstStart(t),{f,units}=run,real={...units};
+  assert.throws(()=>retireGeneration(f.s,'builder','looked',{log:()=>{},units}),/human/i);
+  for(const [change,reason] of [
+    [{cgroup:()=>{throw new Error('Failed to connect to bus');}},/Failed to connect to bus/],
+    [{members:()=>{throw new Error('cgroup unreadable');}},/cgroup unreadable/],
+    [{show:()=>({active:'',mainPid:0,cgroup:''})},/is unknown/],
+    [{show:()=>({active:'activating',mainPid:0,cgroup:''})},/is activating/],
+  ]){Object.assign(units,real,change);assert.throws(()=>retire(run),reason);}
+  Object.assign(units,real);
+  // A recorded process of which only the number is known.
+  f.s.run('UPDATE managed_transitions SET bootstrap_pid=?',process.pid);
+  assert.throws(()=>retire(run),/its end cannot be read/);
+  f.s.run('UPDATE managed_transitions SET bootstrap_pid=NULL');
+  const held=acquireSupervisorLock(getSupervisorPolicy(f.s).controller_lock,'shared');
+  try{assert.throws(()=>retire(run),/lock/i);}finally{held.close();}
+  assert.equal(worker(f).state,'blocked');assert.equal(retired(f).length,0);
+});
+
+test('a failed first start is retired, its request closed and its block lifted, and the role can be started again',async t=>{
+  const run=unstarted(t),{f,units,io,ask,outcome}=run,start=units.start;json(ask());
+  const event=f.s.event.bind(f.s);
+  f.s.event=(entity,id,action,detail)=>{if(entity==='supervisor-start'&&action==='refused')throw new Error('stopped');return event(entity,id,action,detail);};
+  units.start=async()=>{throw new Error('no user manager');};
+  await successorRound(f.s,Date.now(),io).catch(()=>{});
+  f.s.event=event;units.start=start;
+  const old=worker(f).id;
+  retire(run);
+  assert.deepEqual(outcome().map(row=>row.action),['requested','refused']);
+  assert.equal(blockedRole(f.s,'builder'),false);
+  json(ask());
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(outcome().map(row=>row.action),['requested','refused','requested','started'],JSON.stringify(run.log));
+  assert.notEqual(worker(f).id,old);assert.equal(worker(f).generation,1);
 });
