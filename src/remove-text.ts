@@ -55,12 +55,19 @@ export function removeText(s: Store, ref: string): Row {
     // Copies a session made by hand are named, never printed or changed.
     if (old.trim().length >= SEARCHABLE) {
       const quoted = JSON.stringify(old).slice(1, -1);
-      out.copies = [
+      // A copy in the history is named by what holds it: only a task note has an E number this command takes.
+      const holder = (d: Row): string => {
+        if (d.type === 'wip') return `WIP of ${d.entity_id}`;
+        if (d.type !== 'event') return String(d.entity_id);
+        const e = s.get('SELECT entity,entity_id,action FROM events WHERE workspace_id=? AND id=?', s.ws, id(String(d.entity_id), 'E'))!;
+        return e.entity === 'task' && e.action === 'note' ? String(d.entity_id) : String(e.entity_id);
+      };
+      out.copies = [...new Set([
         ...s.all('SELECT type,entity_id FROM documents WHERE workspace_id=? AND (instr(body,?) OR instr(body,?) OR instr(title,?)) ORDER BY id', s.ws, old, quoted, old)
-          .map((d) => d.type === 'wip' ? `WIP of ${d.entity_id}` : String(d.entity_id)),
+          .map(holder),
         ...s.all('SELECT id FROM said WHERE workspace_id=? AND instr(text,?) ORDER BY id', s.ws, old).map((r) => `said ${r.id}`),
         ...s.all('SELECT task_id FROM task_briefs WHERE workspace_id=? AND (instr(body,?) OR instr(body,?))', s.ws, old, quoted).map((r) => `a brief of T${r.task_id}`),
-      ];
+      ])];
     } else out.unsearched = true;
     s.event(question ? 'question' : 'task', question ? ref : String(note!.entity_id), 'text-removed', { ref });
     return out;

@@ -459,6 +459,34 @@ test('a human removes an answer: from every place sassato wrote it, and nowhere 
   assert.match(text, /Not reached: facts/);
 });
 
+test('what said list showed shows the line; a rule answer is replaced too; one removal opens no other question', (t) => {
+  const { raw, run, list, db, dir } = fixture(t);
+  const secret = 'okapipassword' + 'm3'.repeat(30);
+  const task = run(['add', 'a task', '--as', 'a']).id;
+  const other = run(['ask-human', task, 'Another value?', '--for', 'human', '--as', 'a']).id;
+  run(['answer', other, 'the green one', '--as', 'human']);
+  const proposal = run(['rule', 'propose', 'decisions.test', 'Say little.', '--for', 'human', '--as', 'a']);
+  run(['answer', proposal.question_id, `reject: it held ${secret}`, '--as', 'human']);
+  run(['note', task, `under the picture: ${secret}`, '--words', '--as', 'a']);
+  const note = list().items.find((row) => row.source === 'note').ref;
+
+  const removed = run(['said', 'remove', proposal.question_id, '--as', 'human']);
+  assert.equal(removed.rule, proposal.id);
+  assert.match(raw(['said', 'remove', proposal.question_id, '--as', 'human']).stdout, new RegExp(`Exported rule text \\(${proposal.id}\\) is not changed`));
+  run(['said', 'remove', note, '--as', 'human']);
+  assert.deepEqual(list().items.map((row) => row.text.replace(/ at .*/, '')), ['the green one', 'Removed by human', 'Removed by human']);
+  filesWithout(dir, secret);
+
+  const direct = new DatabaseSync(db);
+  t.after(() => direct.close());
+  assert.equal(direct.prepare('SELECT decision FROM rule_proposals').get().decision, removed.text);
+  assert.equal(JSON.parse(direct.prepare("SELECT detail FROM events WHERE entity='rule-proposal' AND action='rejected'").get().detail).decision, removed.text);
+  for (const [path, where] of [
+    ['$.answer', `entity='question' AND action='answered' AND entity_id='${other}'`],
+    ['$.body', `entity='message' AND json_extract(detail,'$.answer')='${other}'`],
+  ]) assert.throws(() => direct.exec(`UPDATE events SET detail=json_replace(detail,'${path}','${removed.text}') WHERE ${where}`), /append-only/, path);
+});
+
 test('only a removal opens the history, and only for the removed text', (t) => {
   const { raw, run, db } = fixture(t);
   const task = run(['add', 'a task', '--as', 'a']).id;
