@@ -10,7 +10,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 24;
+export const SCHEMA_VERSION = 25;
 export function databasePath(value?: string): string {
   const path = resolve(value ?? process.env.SASSATO_DB ?? `${process.env.XDG_DATA_HOME ?? `${homedir()}/.local/share`}/sassato/sassato.db`);
   let ancestor = path;
@@ -156,7 +156,8 @@ export class Store {
       if (current === 20) { this.db.exec(MIGRATION_21); current = 21; }
       if (current === 21) { this.db.exec(MIGRATION_22); current = 22; }
       if (current === 22) { this.db.exec(MIGRATION_23); current = 23; }
-      if (current === 23) this.db.exec(MIGRATION_24);
+      if (current === 23) { this.db.exec(MIGRATION_24); current = 24; }
+      if (current === 24) this.db.exec(MIGRATION_25);
     });
   }
   private cancelClosedQuestions(): void {
@@ -468,4 +469,13 @@ ALTER TABLE facts ADD COLUMN words INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE words_marks(workspace_id INTEGER NOT NULL REFERENCES workspaces(id), task_id INTEGER NOT NULL, source TEXT NOT NULL, marked_by TEXT NOT NULL, marked_at TEXT NOT NULL, cleared_by TEXT, cleared_at TEXT, clear_note TEXT, PRIMARY KEY(workspace_id,task_id,source));
 INSERT INTO schema_migrations VALUES(24,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=24;
+`;
+
+// What an entry of 'said' led to (said-links.ts, T2069). Append-only; a reason is the ref of a 'nothing' row.
+const MIGRATION_25 = `
+CREATE TABLE said_links(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), said_id INTEGER NOT NULL REFERENCES said(id), kind TEXT NOT NULL CHECK(kind IN ('task','question','fact','nothing')), ref TEXT NOT NULL, fact_version INTEGER, linked_by TEXT NOT NULL, linked_at TEXT NOT NULL, UNIQUE(workspace_id,said_id,kind,ref));
+CREATE TRIGGER immutable_said_links_update BEFORE UPDATE ON said_links BEGIN SELECT RAISE(ABORT,'Links are append-only'); END;
+CREATE TRIGGER immutable_said_links_delete BEFORE DELETE ON said_links BEGIN SELECT RAISE(ABORT,'Links are append-only'); END;
+INSERT INTO schema_migrations VALUES(25,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=25;
 `;

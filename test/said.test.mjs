@@ -213,3 +213,49 @@ test('only a human removes a text, once, and it is gone from the database file',
   ]) assert.throws(() => direct.exec(`${sql}${sql.startsWith('DELETE') ? '' : ' WHERE removed_at IS NULL'}`), /append-only/, sql);
   assert.throws(() => direct.exec(`UPDATE said SET text='Removed by a at later', removed_by='a', removed_at='later' WHERE id=${first.id}`), /append-only/);
 });
+
+test('what an entry led to is what a session stated, read back with the state of each now', (t) => {
+  const { run, raw, say, list } = fixture(t);
+  for (const words of ['make it Swedish', 'thanks', 'ask me first', 'nothing yet']) say(words);
+  const ids = Object.fromEntries(list().items.map((row) => [row.text, row.id]));
+  const task = run(['add', 'Swedish labels', '--said', String(ids['make it Swedish']), '--as', 'b'], { role: 'b' });
+  const asked = run(['ask-human', task.id, 'Which words?', '--for', 'human', '--said', String(ids['ask me first']), '--as', 'b'], { role: 'b' });
+  run(['answer', asked.id, 'Those', '--relayed-by', 'b', '--said', String(ids['ask me first']), '--as', 'human'], { role: 'b' });
+  const fact = run(['fact', 'set', 'words.swedish', 'Wanted', '--source', 'chat', '--said', `${ids['make it Swedish']},${ids['ask me first']}`, '--as', 'b'], { role: 'b' });
+  const show = (n) => run(['said', 'show', String(n), '--as', 'b'], { role: 'b' });
+  let led = show(ids['make it Swedish']).led_to.join('\n');
+  assert.match(led, new RegExp(`${fact.id} words\\.swedish · unchanged since`));
+  assert.match(led, new RegExp(`${task.id} \\w+.*: Swedish labels`));
+  run(['fact', 'set', 'words.swedish', 'Done', '--source', 'chat', '--expect', '1', '--as', 'b'], { role: 'b' });
+  led = show(ids['make it Swedish']).led_to.join('\n');
+  assert.match(led, /changed since \(version 1, now 2\)/);
+  const answered = show(ids['ask me first']).led_to;
+  assert.equal(answered.filter((item) => item.startsWith(`${asked.id} answered`)).length, 1);
+  assert.equal(answered.filter((item) => item.startsWith(`${task.id} `)).length, 1);
+  run(['said', 'link', String(ids.thanks), '--nothing', 'only thanks', '--as', 'b'], { role: 'b' });
+  assert.deepEqual(show(ids.thanks).led_to, ['needs nothing: only thanks']);
+  const unlinked = () => run(['said', 'list', '--unlinked', '--as', 'b'], { role: 'b' }).items.map((row) => row.text);
+  assert.deepEqual(unlinked(), ['nothing yet']);
+  assert.match(raw(['said', 'show', String(ids['nothing yet']), '--as', 'b'], { role: 'b' }).stdout, /Nothing recorded from this yet\./);
+  run(['said', 'link', String(ids['nothing yet']), task.id, task.id, '--as', 'b'], { role: 'b' });
+  assert.deepEqual(unlinked(), []);
+});
+
+test('a wrong number or target refuses the whole command, and other roles neither link nor read', (t) => {
+  const { run, raw, say, list, db } = fixture(t);
+  say('one');
+  const [row] = list().items;
+  const refused = (args, role, pattern) => { const r = raw(args, { role }); assert.notEqual(r.status, 0); assert.match(r.stderr, pattern); };
+  refused(['add', 'Never made', '--said', `${row.id},999`, '--as', 'b'], 'b', /No entry 999/);
+  refused(['said', 'link', String(row.id), 'T999', '--as', 'b'], 'b', /not found/i);
+  refused(['said', 'link', String(row.id), '--as', 'b'], 'b', /--nothing/);
+  refused(['said', 'link', String(row.id), '--nothing', 'x', '--as', 'a'], 'a', /recorded/);
+  refused(['said', 'show', String(row.id), '--as', 'human'], 'a', /recorded/);
+  refused(['add', 'Never made', '--said', String(row.id), '--as', 'a'], 'a', /recorded/);
+  assert.deepEqual(run(['tasks', '--as', 'human']).items, []);
+  run(['said', 'link', String(row.id), '--nothing', 'x', '--as', 'b'], { role: 'b' });
+  const direct = new DatabaseSync(db);
+  t.after(() => direct.close());
+  assert.throws(() => direct.exec('DELETE FROM said_links'), /append-only/);
+  assert.throws(() => direct.exec("UPDATE said_links SET ref='y'"), /append-only/);
+});

@@ -116,7 +116,7 @@ test('schema 23 migrates to 24: facts carry no words, nothing is marked, and wor
   setFact(s, 'decisions.old', { body: 'Before', source: 'chat' });
   s.close();
   const old = new DatabaseSync(db);
-  old.exec('DROP TABLE words_marks; ALTER TABLE facts DROP COLUMN words; DELETE FROM schema_migrations WHERE version=24; PRAGMA user_version=23');
+  old.exec('DROP TABLE said_links; DROP TABLE words_marks; ALTER TABLE facts DROP COLUMN words; DELETE FROM schema_migrations WHERE version>=24; PRAGMA user_version=23');
   old.close();
   const again = new Store(db, 'builder'); again.use('team');
   t.after(() => again.close());

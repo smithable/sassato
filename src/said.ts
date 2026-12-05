@@ -179,11 +179,16 @@ export function renderRemoved(result: Row): string {
   return `Entry ${result.id}: ${result.text}.${result.log_emptied ? '' : ' Another process was reading, so the write-ahead log may still hold the old text: run the same command again.'}`;
 }
 
-/** For a human, or a role whose own chat is recorded. */
-export function listSaid(s: Store, options: { since?: string; search?: string; limit?: number } = {}): Row {
+/** Who may read the record and say what an entry led to: a human, or a role whose own chat is recorded. */
+export function saidReader(s: Store): string {
   const session = process.env.SASSATO_ROLE, own = session && s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?', s.ws, session)?.kind !== 'human' ? session : undefined;
   const reader = own ?? s.requireActor();
   check(s.role(reader).kind === 'human' || relaysSaid(s, reader), 'The record of what was said is read by a human, or a role whose chat is recorded', 3);
+  return reader;
+}
+
+export function listSaid(s: Store, options: { since?: string; search?: string; limit?: number; unlinked?: boolean } = {}): Row {
+  saidReader(s);
   const limit = integer(options.limit ?? 100, 'limit', 1);
   let since: string | undefined;
   if (options.since !== undefined) {
@@ -192,7 +197,7 @@ export function listSaid(s: Store, options: { since?: string; search?: string; l
   }
   const words = (options.search ?? '').toLowerCase().split(/\s+/).filter(Boolean);
   // Matched here: SQLite folds the case of ASCII letters only.
-  const found = s.all('SELECT id,human,relayed_by,task_id,said_at,recorded_at,removed_at,text FROM said WHERE workspace_id=? AND said_at>=? ORDER BY said_at DESC,id DESC', s.ws, since ?? '')
+  const found = s.all(`SELECT id,human,relayed_by,task_id,said_at,recorded_at,removed_at,text FROM said WHERE workspace_id=? AND said_at>=?${options.unlinked ? ' AND task_id IS NULL AND NOT EXISTS (SELECT 1 FROM said_links l WHERE l.workspace_id=said.workspace_id AND l.said_id=said.id)' : ''} ORDER BY said_at DESC,id DESC`, s.ws, since ?? '')
     .filter((row) => words.every((word) => String(row.text).toLowerCase().includes(word)));
   const dir = spoolDir(s.path);
   return {
