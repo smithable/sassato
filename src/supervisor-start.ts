@@ -27,7 +27,7 @@ export function startable(s: Store, role: string, task: string, checkout: string
   for (const [list, flag] of [[settings.supervised_roles, 'supervised'], [settings.replace_roles, 'replace-roles'], [settings.actuate_roles, 'actuate-roles'], [settings.real_roles, 'real-roles']] as const)
     check(list?.includes(role), `The role is not in --${flag}`, 4);
   // The managed record and the sessions are read across workspaces on purpose: a role's name is reserved in all of them.
-  // Ready needs a waiter that ends by itself, and only Claude Code arms one.
+  // Claude Code only until the Codex bootstrap, its grant and its watch exist: a start that can only fail after its intent would block the role for good (T2425).
   check(s.role(role).provider === 'claude', 'Only a claude role can be started supervised', 4);
   check(!s.get('SELECT id FROM managed_workers WHERE role=?', role), 'The role has a managed generation already; a first start is the first only', 4);
   const t = s.task(task);

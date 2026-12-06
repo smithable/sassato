@@ -329,8 +329,10 @@ protected locks, and a stop file and busy checks configured:
 (each list replaces the one set before: name every role that stays in it). Off again:
 `sassato workspace set --real-roles none --as HUMAN --workspace NAME`.
 
-**Known limits.** Claude Code only: ready needs a waiter that ends by itself. A waiter that is killed records no end, and
-ready is refused until another has ended. A process the worker leaves running, a helper of the provider's included,
+**Known limits.** A Claude Code generation's ready needs a waiter that ends by itself; a waiter that is killed records no end, and
+ready is refused until another has ended. A Codex role has no waiter of its own: its `supervise ready` write is the signal, and its launch-watch
+(started by the supervisor's start path with a grant, `watch-admission` events) ends clean on that generation's own ready record and nowhere else (T2425).
+A start for a Codex role is refused until its bootstrap (the process that becomes Codex on the terminal, starts its watch with the grant) is built, which flips that check. A process the worker leaves running, a helper of the provider's included,
 makes the supervisor stand down. A dead generation is not restarted. `real_roles` cleared between the TERM and the
 successor's start leaves the role with no session, blocked and told. No command restarts a blocked or dead
 generation: `supervise unblock ROLE --reason TEXT` lifts only the block, and the managed record keeps the ordinary
@@ -351,6 +353,15 @@ its generations, releases its checkout binding, closes an open start request and
 `supervisor-replace` `retired` event with what was removed (no token or token hash). One line goes to the
 supervisor's log. Task ownership is untouched. As with the other finders, a process that has left the unit and
 scrubbed its environment is not seen.
+
+### Clean or resume (T2425, F531)
+
+A start may be clean (a new session that takes over from the checkpoint and the brief) or a resume. One function,
+`decideStartMode` (`src/supervisor-startmode.ts`), chooses and writes a `start-mode` line to the service log with the
+mode, the reason and the value of each condition. It chooses clean only when the role's earlier task was accepted or
+handed over, this task is another one, nothing of the role is in flight and its checkpoint is current. It chooses
+resume when the same deliverable continues, when the earlier task is still the role's, when the checkpoint is stale
+(resume and repair it), when anything is in flight (reconcile first), and whenever a condition cannot be read.
 
 ## 1. Scope, identity and authority
 

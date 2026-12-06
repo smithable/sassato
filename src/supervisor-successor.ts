@@ -18,6 +18,7 @@ import { positivelyGone } from './supervisor-monitor.js';
 import { acquireSupervisorLock, type SupervisorLease } from './supervisor-locks.js';
 import { getSupervisorPolicy, type SupervisorPolicy } from './supervisor-policy.js';
 import { openStart, rolesAsked, startable, startConfiguration, START, START_FRESH_MS, type Asked } from './supervisor-start.js';
+import { decideStartMode, readStartEvidence } from './supervisor-startmode.js';
 import { decideReplacement, readReplacement, recordMatches, type Reads } from './supervisor-replace.js';
 import { allowedKind,SUPERVISED } from './supervisor-kind.js';
 import { supervisedLaunch,supervisedRuntime, parentOf } from './supervised-launch.js';
@@ -401,6 +402,10 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     startable(s, role, asked.task, asked.checkout);
     supervisedRuntime(s.path, randomUUID(), 1);
     startClear(s, role, now, io);
+    // Clean or resume (F531): one function chooses and the choice is logged with each condition; nothing is in flight here, startClear refused otherwise.
+    const earlier = s.get('SELECT detail FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action=\'requested\' AND id<? ORDER BY id DESC LIMIT 1', s.ws, START, role, asked.id);
+    const choice = decideStartMode(readStartEvidence(s, role, asked.task, earlier ? JSON.parse(earlier.detail as string).task ?? null : null, []), role);
+    io.log({ event: 'start-mode', role, task: asked.task, mode: choice.mode, reason: choice.reason, conditions: choice.conditions });
     // A failure after the intent blocks the role for good, so the commonest one is read first: a user manager that
     // cannot be asked, or a control group that cannot be read.
     const units = unitsOf(io), probe = unitName(randomUUID(), 1);
