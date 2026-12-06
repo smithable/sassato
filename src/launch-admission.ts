@@ -4,6 +4,7 @@ import { Store } from './storage.js';
 import { timingSafeEqual } from 'node:crypto';
 import { check,name } from './errors.js';
 import { workerTokenHash,type ManagedCredentials } from './managed-generation.js';
+import { workspaceSettings } from './workspace-settings.js';
 
 function launchRoot(database:string):string {
   return `${realpathSync(database)}.launch`;
@@ -69,6 +70,19 @@ export function assertOrdinaryLaunchAllowed(s:Store,role:string,grant?:ManagedWa
     :s.get('SELECT generation FROM managed_workers WHERE role=?',name(role))?.generation!==grant.generation?'the grant is for another generation':managedWatchRefusal(s,role,grant.thread);
   if(why)logAdmission(s,role,'refused',{reason:why,thread:grant?.thread??null});
   check(!why,`Role is reserved by a managed generation; ${why}`,4);
+}
+
+/**
+ * Who a managed generation's own watch tells (T2425): the watch runs as the worker, with no human operator, so its alerts go to
+ * the workspace's default human, and a workspace without one refuses the watch (an unwatched alert path is not allowed). Only for a
+ * grant that is valid at this line; without one the caller keeps requiring a human. No command line reaches this.
+ */
+export function grantedHuman(s:Store,role:string,grant:ManagedWatchGrant):string {
+  check(s.actor===name(role),'A managed watch grant is used as the worker itself',4);
+  assertOrdinaryLaunchAllowed(s,role,grant);
+  const human=workspaceSettings(s).default_human;
+  check(!!human && s.role(human).kind==='human','A managed watch needs the workspace default human to tell; none is set',4);
+  return human!;
 }
 
 /** The enrollment and every later read of a watch already opened: the worker's own thread, running or ready; no grant is needed after the opening. */

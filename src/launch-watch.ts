@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { check, name } from './errors.js';
 import { sessionState, send } from './coordination.js';
 import { acquireLaunchLock, resolveExecutable } from './launch.js';
-import { assertOrdinaryLaunchAllowed, assertManagedThreadOwn, grantCredentials, type ManagedWatchGrant } from './launch-admission.js';
+import { assertOrdinaryLaunchAllowed, assertManagedThreadOwn, grantCredentials, grantedHuman, type ManagedWatchGrant } from './launch-admission.js';
 import { waitForWork } from './mail-wait.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { enrollPendingWake, enrollment, closePendingWake, pendingStop, stagePendingWake } from './pending-wake.js';
@@ -130,7 +130,8 @@ export function reconcileWatch(operator:Store,role:string,epoch:number) {
 }
 
 export async function launchWatch(operator:Store,role:string,remote:string,thread:string,clock=()=>performance.now(),timing={queueTimeoutMs,retryPauseMs},grant?:ManagedWatchGrant) {
-  const human=operator.requireHuman();name(role);
+  name(role);
+  const human=grant?grantedHuman(operator,role,grant):operator.requireHuman();
   // Every refused start past this point is recorded and mailed (T663).
   const refused=(error:unknown)=>{
     const reason=reasonOf(error);
@@ -138,12 +139,14 @@ export async function launchWatch(operator:Store,role:string,remote:string,threa
     warnHuman(operator,human,`The Codex waiter for ${role} did not start: ${reason}.`);
     return error;
   };
-  let release:()=>void;
+  let release:()=>void,lockStore:Store|undefined;
   try {
     check(uuid.test(thread),'A registered Codex thread UUID is required');
     check(/^unix:\/\/\/[^\s\0]+$/.test(remote),'Use an explicit local unix:///absolute/path endpoint');
-    release=acquireLaunchLock(operator,role,{managed:grant});
-  } catch(error) {throw refused(error);}
+    // A ready generation is frozen for ordinary writes, and the lock's release is one: a granted watch takes and gives the lock in the stop-acknowledge mode.
+    if(grant){lockStore=new Store(operator.path,role,{managedCredentials:grantCredentials(grant),managedWriteMode:'stop-ack'});lockStore.use(operator.workspace);}
+    release=acquireLaunchLock(lockStore??operator,role,{managed:grant});
+  } catch(error) {lockStore?.close();throw refused(error);}
   try {
     let s:Store;
     try {s=new Store(operator.path,role,grant?{managedCredentials:grantCredentials(grant)}:undefined);} catch(error) {throw refused(error);}
@@ -151,7 +154,7 @@ export async function launchWatch(operator:Store,role:string,remote:string,threa
       try {s.use(operator.workspace);} catch(error) {throw refused(error);}
       return await observe(s,human,remote,thread,clock,timing,refused,grant);
     } finally {s.close();}
-  } finally {release();}
+  } finally {try {release();} finally {lockStore?.close();}}
 }
 
 // One urgent mail to the workspace's default human (else the human who started the watch): fixed text, the role
