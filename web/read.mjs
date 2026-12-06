@@ -30,12 +30,15 @@ export async function readSessions(read) {
         // A missing or unreadable checkpoint must not hide the rest of the session list.
       }
     }
+    const work = worker.work.filter((item) => taskId.test(item.id));
     sessions.push({
       role: worker.role,
       state: running ? (session.heartbeat_stale ? "Heartbeat stale" : "Running") : "Stopped",
       heartbeat: session?.last_seen_at,
       supervision: worker.management?.state,
-      tasks: worker.work.filter((item) => taskId.test(item.id)).map(({ id, status }) => ({ id, status })),
+      tasks: work.filter(({ status }) => status === "doing" || status === "review")
+        .map(({ id, status }) => ({ id, status })),
+      blocked: work.filter(({ status }) => status === "blocked").length,
       checkpoint: worker.checkpoint?.id ? {
         id: worker.checkpoint.id,
         state: checkpoint?.state ?? "unavailable",
@@ -61,6 +64,7 @@ export async function readTasks(read) {
         id: task.id,
         title: task.title,
         owner: task.owner,
+        forRole: task.for_role,
         status: task.status,
         updated: task.updated_at,
         feedback: Array.isArray(task.labels) && task.labels.includes(feedbackLabel),

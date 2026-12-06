@@ -67,9 +67,13 @@ function layout(active, heading, content, at) {
 function sessionCard(session) {
   const appearance = session.state === "Running" ? " good" : session.state === "Heartbeat stale" ? " stale" : "";
   const checkpoint = session.checkpoint;
-  const work = session.tasks.length ? `<ul>${session.tasks.map(({ id, status }) =>
+  const active = session.tasks.map(({ id, status }) =>
     `<li><a href="/tasks?q=${encodeURIComponent(id)}">${escape(id)}</a> · ${escape(status)}</li>`,
-  ).join("")}</ul>` : "—";
+  ).join("");
+  const blocked = session.blocked
+    ? `<li><a href="/tasks?owner=${encodeURIComponent(session.role)}&amp;status=blocked">+${session.blocked} blocked</a></li>`
+    : "";
+  const work = active || blocked ? `<ul>${active}${blocked}</ul>` : "—";
   return `<article class="card"><header><h2>${escape(session.role)}</h2><span class="badge${appearance}">${escape(session.state)}</span></header>
 <dl><dt>Heartbeat</dt><dd>${time(session.heartbeat)}</dd><dt>Work</dt><dd>${work}</dd>
 ${session.supervision ? `<dt>Supervisor</dt><dd>${escape(session.supervision)}</dd>` : ""}</dl>
@@ -120,7 +124,7 @@ export function tasksPage({ at, value: tasks }, query) {
 <th scope="col">ID</th><th scope="col">Task</th><th scope="col">Status</th><th scope="col">Owner</th><th scope="col">Updated</th>
 </tr></thead><tbody>${records.map((task) => `<tr><td>${escape(task.id)}</td><td>${escape(task.title)}
 ${task.feedback ? '<br><span class="badge">Johan’s feedback</span>' : ""}</td><td><span class="badge">${escape(task.status)}</span></td>
-<td>${escape(task.owner ?? "—")}</td><td>${time(task.updated)}</td></tr>`).join("")}</tbody></table></div>
+<td>${escape(task.owner ?? (task.forRole ? `for ${task.forRole}` : "—"))}</td><td>${time(task.updated)}</td></tr>`).join("")}</tbody></table></div>
 <p class="caption subtle">${filtered.length} matching · Page ${position} of ${pages}</p>
 ${pages > 1 ? `<div class="pager">${position > 1 ? pageLink(position - 1, "Previous") : ""}
 ${position < pages ? pageLink(position + 1, "Next") : ""}</div>` : ""}`, at);

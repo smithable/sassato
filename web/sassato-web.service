@@ -3,6 +3,7 @@ Description=Sassato read-only web view
 
 [Service]
 Type=simple
+NoNewPrivileges=yes
 Environment=SASSATO_WEB_WORKSPACE=smithable
 Environment=PATH=%h/.local/share/fnm/node-versions/v24.21.0/installation/bin:/usr/bin:/bin
 ExecStart=%h/.local/share/fnm/node-versions/v24.21.0/installation/bin/node %h/.local/share/sassato-web/server.mjs

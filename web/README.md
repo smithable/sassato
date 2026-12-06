@@ -27,8 +27,11 @@ filter the tasks by status, owner, feedback label and a known task ID.
 ## User service
 
 `sassato-web.service` is the proposed user unit. It assumes Node 24.21.0 and
-`sassato` are already available at the paths shown in the unit. Place the reviewed
-`server.mjs`, `read.mjs`, and `render.mjs` in `~/.local/share/sassato-web/` and
-the reviewed unit in `~/.config/systemd/user/sassato-web.service` during the
-approved installation. Reload the user manager and enable the unit with
+`sassato` are already available at the paths shown in the unit. Use the exact
+reviewed commit SHA from the handoff for every file. For example, read each file
+from the Sassato repository with `git show <reviewed-sha>:web/server.mjs`, changing
+the filename as needed. Place `server.mjs`, `read.mjs`, and `render.mjs` in
+`~/.local/share/sassato-web/` and the unit in
+`~/.config/systemd/user/sassato-web.service` during the approved installation.
+Record the source commit with the installation. Reload the user manager and enable the unit with
 `systemctl --user enable --now sassato-web.service`.

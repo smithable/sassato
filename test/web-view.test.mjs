@@ -16,7 +16,12 @@ function fixture() {
         role: "worker",
         session: { state: "running", last_seen_at: stamp, heartbeat_stale: true, pid: "not-shown" },
         management: { state: "managed" },
-        work: [{ id: "T5", status: "doing" }],
+        work: [
+          { id: "T5", status: "doing" },
+          { id: "T6", status: "review" },
+          { id: "T7", status: "blocked" },
+          { id: "T8", status: "blocked" },
+        ],
         checkpoint: { id: "E5" },
       },
       { role: "offline", session: null, work: [], management: { state: "unmanaged" } },
@@ -28,7 +33,7 @@ function fixture() {
     return argv.includes("--after") ? { items: [
       row("T5", { updated_at: "2026-01-03T03:04:00.000Z", title: "<b>Current work</b>", labels: ["johan-feedback"] }),
     ], has_more: false } : { items: [
-      row("T1", { status: "done", owner: null, body: "private raw body" }),
+      row("T1", { status: "done", owner: null, for_role: "worker", body: "private raw body" }),
       row("T2", { title: "Unknown label", labels: "johan-feedback" }),
     ], has_more: true, next_after: "T2" };
   };
@@ -68,6 +73,9 @@ test("sessions show checkpoint and work, escape text, and coalesce concurrent re
     assert.match(text, /Stopped/);
     assert.match(text, /Managed|managed/);
     assert.match(text, /\/tasks\?q=T5/);
+    assert.match(text, /\/tasks\?q=T6/);
+    assert.match(text, /\/tasks\?owner=worker&amp;status=blocked">\+2 blocked/);
+    assert.doesNotMatch(text, /\/tasks\?q=T[78]/);
     assert.match(text, /E5.*datetime=/);
     assert.match(text, /&lt;img src=x onerror=&quot;oops&quot;&gt;/);
     assert.doesNotMatch(text, /<img|not-shown|private raw notes/);
@@ -89,6 +97,7 @@ test("tasks combine CLI pages, sort recent first, and filter by ID, status, owne
   assert.doesNotMatch(filtered.text, /Example T1|Unknown label/);
   const unassigned = await send(port, "/tasks?status=done&owner=-");
   assert.match(unassigned.text, /Example T1/);
+  assert.match(unassigned.text, />for worker</);
   assert.deepEqual(calls, [
     ["tasks", "--status", "all", "--limit", "1000"],
     ["tasks", "--status", "all", "--limit", "1000", "--after", "T2"],
