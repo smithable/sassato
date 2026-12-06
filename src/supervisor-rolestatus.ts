@@ -1,0 +1,29 @@
+// T2426: `supervise status` per supervised role, read from sassato and process information only.
+import type { Row, Store } from './storage.js';
+import { sessions, sessionState } from './coordination.js';
+import { workspaceSettings } from './workspace-settings.js';
+import { blockedRole } from './supervisor-successor.js';
+import { openStart } from './supervisor-start.js';
+
+export function roleStatus(s: Store, logPath: string): Row[] {
+  return s.snapshot(() => {
+    const settings = workspaceSettings(s), running = sessions(s);
+    return (settings.supervised_roles ?? []).map((role) => {
+      const worker = s.get('SELECT id,generation,state FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
+      const session = running.find((r) => r.role === role);
+      const beat = s.get("SELECT created_at FROM events WHERE workspace_id=? AND entity='session' AND action='heartbeat' AND json_extract(detail,'$.role')=? ORDER BY id DESC LIMIT 1", s.ws, role);
+      const act = s.get("SELECT entity,action,created_at,detail FROM events WHERE workspace_id=? AND entity IN ('supervisor-start','supervisor-replace','supervisor') AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
+      return {
+        role,
+        generation: worker ? { number: worker.generation, state: worker.state } : null,
+        process: session ? { pid: session.pid ?? null, state: sessionState(session) } : null,
+        last_heartbeat: beat?.created_at ?? null,
+        last_action: act ? { what: `${act.entity} ${act.action}`, at: act.created_at } : null,
+        start_asked: !!openStart(s, role),
+        blocked: blockedRole(s, role),
+        enrolled_for_real: !!settings.real_roles?.includes(role),
+        log: logPath,
+      };
+    });
+  });
+}
