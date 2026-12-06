@@ -42,5 +42,5 @@ export function readStartEvidence(s: Store, role: string, task: string, previous
   try { before = previous ? s.task(previous) : undefined; } catch { before = undefined; }
   let checkpoint: StartEvidence['checkpoint'] = 'stale';
   try { const saved = getCheckpoint(s, role); checkpoint = !saved ? 'none' : saved.state === 'current' ? 'current' : 'stale'; } catch { checkpoint = 'stale'; }
-  return { previous_task: previous, previous_status: before ? String(before.status) : null, previous_owner: before ? (before.owner as string | null) ?? 'nobody' : null, task, checkpoint, in_flight: inFlight };
+  return { previous_task: previous, previous_status: before ? String(before.status) : null, previous_owner: before ? (before.owner as string | null) : null, task, checkpoint, in_flight: inFlight };
 }
