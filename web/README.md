@@ -1,0 +1,34 @@
+# Sassato web view
+
+Open <http://127.0.0.1:8300/> for sessions or <http://127.0.0.1:8300/tasks> for recent tasks.
+The web view listens on IPv4 loopback and accepts GET requests with the matching host.
+There are no browser scripts, external assets, or build dependencies.
+
+It calls the `sassato` executable on PATH with the workspace named by
+`SASSATO_WEB_WORKSPACE` and the `web-viewer` role. That viewer needs JSON reads for
+`supervise status`, `checkpoint show ROLE`, and `tasks`. Have a human create and
+verify the read-only role in that workspace before serving live data. The label
+filter uses the `johan-feedback` value in the task's `labels` array.
+
+Session and task snapshots cache for ten seconds in memory. Loading a page triggers a
+refresh if needed. The task list shows titles, statuses, owners and update times, and
+searches titles and IDs. Session cards show checkpoint summaries and task IDs.
+Treat the page as local operational data. Keep it off reverse proxies and public bindings.
+
+## Check
+
+Run `node --test test/web-view.test.mjs` with Node 24. Tests use synthetic data.
+
+For a live foreground check after the viewer exists, run
+`SASSATO_WEB_WORKSPACE=smithable node web/server.mjs`, open the two pages, then stop
+the process. Confirm a recent session and checkpoint timestamp match Sassato, and
+filter the tasks by status, owner, feedback label and a known task ID.
+
+## User service
+
+`sassato-web.service` is the proposed user unit. It assumes Node 24.21.0 and
+`sassato` are already available at the paths shown in the unit. Place the reviewed
+`server.mjs`, `read.mjs`, and `render.mjs` in `~/.local/share/sassato-web/` and
+the reviewed unit in `~/.config/systemd/user/sassato-web.service` during the
+approved installation. Reload the user manager and enable the unit with
+`systemctl --user enable --now sassato-web.service`.
