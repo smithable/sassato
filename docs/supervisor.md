@@ -329,8 +329,10 @@ protected locks, and a stop file and busy checks configured:
 (each list replaces the one set before: name every role that stays in it). Off again:
 `sassato workspace set --real-roles none --as HUMAN --workspace NAME`.
 
-**Known limits.** Claude Code only: ready needs a waiter that ends by itself. A waiter that is killed records no end, and
-ready is refused until another has ended. A process the worker leaves running, a helper of the provider's included,
+**Known limits.** A Claude Code generation's ready needs a waiter that ends by itself; a waiter that is killed records no end, and
+ready is refused until another has ended. A Codex role has no waiter of its own: its `supervise ready` write is the signal, and its launch-watch
+(started by the supervisor's start path with a grant, `watch-admission` events) ends clean on that generation's own ready record and nowhere else (T2425).
+A Codex generation's bootstrap (the process that becomes Codex on the terminal) is not built yet: a start for a Codex role is accepted but its bootstrap stays refused. A process the worker leaves running, a helper of the provider's included,
 makes the supervisor stand down. A dead generation is not restarted. `real_roles` cleared between the TERM and the
 successor's start leaves the role with no session, blocked and told. No command restarts a blocked or dead
 generation: `supervise unblock ROLE --reason TEXT` lifts only the block, and the managed record keeps the ordinary
