@@ -1,5 +1,6 @@
 import type { Store } from './storage.js';
 import { send, sessions } from './coordination.js';
+import { pendingLauncher } from './control.js';
 import { waiterSpans } from './stats-time.js';
 import { idleOpenWork, OWN_WRITE } from './mail-wait.js';
 import { checksSince, leftToCheck, quietKey } from './checks.js';
@@ -192,6 +193,10 @@ const subjectOf = (stall: Stall): string | undefined => subjectOfKey(stall.key);
 /** T2419: how long a heartbeating session may be quiet before the chain is told. */
 export const STALE_SESSION = 30 * MINUTE, STALE_STEP = 15 * MINUTE;
 
+function watchedByLaunch(s: Store, role: string, session: number): boolean {
+  const enrolled = s.get("SELECT action, detail FROM events WHERE workspace_id=? AND entity='wake-enrollment' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
+  return enrolled?.action === "opened" && JSON.parse(String(enrolled.detail)).session === session && pendingLauncher(s, role);
+}
 /**
  * T2419: a session that heartbeats (a codex one, whose watcher does; a claude one never registers a heartbeat, so
  * it is never named here) and has not for STALE_SESSION, or whose process is gone without its end, is told in
@@ -211,10 +216,12 @@ export function tellStaleSessions(s: Store, now: number): void {
       // A Codex session has a watch that beats; one that never has, a start ago, has none running (T2440). Claude sessions that never beat stay out.
       const beat = !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='session' AND entity_id=? AND action='heartbeat' LIMIT 1", s.ws, id);
       if (!beat && row.provider !== "codex") continue;
+      // launch-watch is the watch of a launched Codex session: it does not beat, it holds the role's launcher lock and an open enrollment bound to this session (T2460).
+      const watched = !beat && watchedByLaunch(s, role, Number(id.replace(/\D/g, "")));
       const at = Date.parse(row.last_seen_at);
       const last = s.get("SELECT action,detail FROM events WHERE workspace_id=? AND entity='stale-session' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
       const was = last?.action === "told" ? JSON.parse(last.detail ?? "{}") : undefined, told = was?.session === id ? was : undefined;
-      const quietFor = now - at > STALE_SESSION, gone = beat && row.state === "stale", sick = (row.state === "running" && quietFor) || gone;
+      const quietFor = now - at > STALE_SESSION, gone = beat && row.state === "stale", sick = !watched && ((row.state === "running" && quietFor) || gone);
       // Johan's order: the session itself, then each role of the chain in turn, a step every STALE_STEP while it stays
       // quiet. One fixed order for every looking role; when the next one is the looking role itself, another waiter's look sends it.
       const steps = [role, ...chain.filter((r) => r !== role)], heard: string[] = told?.told ?? [];
