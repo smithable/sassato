@@ -531,6 +531,7 @@ test('a human\'s start brings up a first supervised generation, once, which take
   await successorRound(f.s,Date.now(),io);
   assert.deepEqual(outcome().map(row=>row.action),['requested','started'],JSON.stringify(log));
   assert.equal(worker(f).generation,1);assert.equal(units.started.length,1);
+  const chosen=log.filter(e=>e.event==='start-mode');assert.equal(chosen.length,1,'the choice is logged once');assert.deepEqual([chosen[0].role,chosen[0].mode,chosen[0].conditions.task],['builder','clean',f.task.id]);assert.match(chosen[0].reason,/no earlier session/);
   await until(()=>existsSync(fake.seen),'the provider started');
   log.length=0;await successorRound(f.s,Date.now(),io);
   assert.equal(units.started.length,1,JSON.stringify(log));

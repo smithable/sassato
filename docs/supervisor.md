@@ -352,6 +352,15 @@ its generations, releases its checkout binding, closes an open start request and
 supervisor's log. Task ownership is untouched. As with the other finders, a process that has left the unit and
 scrubbed its environment is not seen.
 
+### Clean or resume (T2425, F531)
+
+A start may be clean (a new session that takes over from the checkpoint and the brief) or a resume. One function,
+`decideStartMode` (`src/supervisor-startmode.ts`), chooses and writes a `start-mode` line to the service log with the
+mode, the reason and the value of each condition. It chooses clean only when the role's earlier task was accepted or
+handed over, this task is another one, nothing of the role is in flight and its checkpoint is current. It chooses
+resume when the same deliverable continues, when the earlier task is still the role's, when the checkpoint is stale
+(resume and repair it), when anything is in flight (reconcile first), and whenever a condition cannot be read.
+
 ## 1. Scope, identity and authority
 
 Start with Linux/WSL `sassato supervise`; an optional service comes later. This
