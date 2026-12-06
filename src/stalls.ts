@@ -217,11 +217,11 @@ export function tellStaleSessions(s: Store, now: number): void {
       const beat = !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='session' AND entity_id=? AND action='heartbeat' LIMIT 1", s.ws, id);
       if (!beat && row.provider !== "codex") continue;
       // launch-watch is the watch of a launched Codex session: it does not beat, it holds the role's launcher lock and an open enrollment bound to this session (T2460).
-      if (!beat && watchedByLaunch(s, role, Number(id.replace(/\D/g, "")))) continue;
+      const watched = !beat && watchedByLaunch(s, role, Number(id.replace(/\D/g, "")));
       const at = Date.parse(row.last_seen_at);
       const last = s.get("SELECT action,detail FROM events WHERE workspace_id=? AND entity='stale-session' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
       const was = last?.action === "told" ? JSON.parse(last.detail ?? "{}") : undefined, told = was?.session === id ? was : undefined;
-      const quietFor = now - at > STALE_SESSION, gone = beat && row.state === "stale", sick = (row.state === "running" && quietFor) || gone;
+      const quietFor = now - at > STALE_SESSION, gone = beat && row.state === "stale", sick = !watched && ((row.state === "running" && quietFor) || gone);
       // Johan's order: the session itself, then each role of the chain in turn, a step every STALE_STEP while it stays
       // quiet. One fixed order for every looking role; when the next one is the looking role itself, another waiter's look sends it.
       const steps = [role, ...chain.filter((r) => r !== role)], heard: string[] = told?.told ?? [];

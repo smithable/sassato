@@ -534,4 +534,9 @@ test('a Codex session whose launch-watch runs is watched: no warning; the warnin
   rmSync(lock);
   look();
   assert.equal(own(), 1, 'the watch gone (no launcher lock): warned');
+  f.later(0.3); look();
+  assert.equal(f.mail('lead', 'Session of b (').length, 1, 'the next in the chain is told');
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, identity: processIdentity(process.pid), token: 'k', phase: 'native' }));
+  look();
+  assert.equal(f.mail('lead', 'running again').length, 1, 'a launch-watch that starts after the warning is heard as back');
 });
