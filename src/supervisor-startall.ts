@@ -44,14 +44,17 @@ export function startAll(s: Store, io: RoundIo, providers: readonly string[] = S
   for (const role of enrolled) {
     try {
       if (!providers.includes(s.role(role).provider as string)) continue;
-      const plan = planStart(s, role, checkpointOf);
-      if (typeof plan === 'string') { out.push({ role, started: false, reason: plan }); continue; }
-      // The request, with the checkpoint it stands on; the same event a human's ask writes, acted on at the next round.
-      s.tx(() => { s.event(START, role, 'requested', { ...plan, by: 'service-start' }); });
-      out.push({ role, started: true, ...plan });
+      // Checked and written in one transaction: a human's ask cannot slip in between and make two requests.
+      out.push(s.tx(() => {
+        const plan = planStart(s, role, checkpointOf);
+        if (typeof plan === 'string') return { role, started: false, reason: plan };
+        s.event(START, role, 'requested', { ...plan, by: 'service-start' });
+        return { role, started: true, ...plan };
+      }));
     } catch (error) { out.push({ role, started: false, reason: String((error as Error).message ?? error).slice(0, 500) }); }
   }
-  io.log({ event: 'start-all', roles: out.length, results: out });
+  for (const line of out) io.log({ event: 'start-all', ...line });
+  io.log({ event: 'start-all', summary: true, roles: out.length, started: out.filter((r) => r.started).length });
   return out;
 }
 

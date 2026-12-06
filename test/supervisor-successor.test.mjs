@@ -791,7 +791,7 @@ test('start-all asks an enrolled role with a current checkpoint, one task and a 
   const out=startAll(f.s,io,['claude'],()=>current);
   assert.deepEqual(out.map(r=>[r.role,r.started]),[['builder',true]],JSON.stringify(out));
   assert.equal(outcome()[0].by,'service-start');
-  assert.equal(log.at(-1).event,'start-all');
+  assert.deepEqual(log.filter(e=>e.event==='start-all'&&e.role==='builder').length,1);assert.equal(log.at(-1).summary,true);
   // Asked once: a second pass sees the open request.
   assert.match(startAll(f.s,io,['claude'],()=>current)[0].reason,/asked for already/);
   await successorRound(f.s,Date.now(),io);
