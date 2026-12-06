@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Store, Row } from './storage.js';
-import { check } from './errors.js';
+import { check, fail } from './errors.js';
 import { send, sessions, sessionState } from './coordination.js';
 import { getCheckpoint } from './checkpoints.js';
 import { activeStop } from './control.js';
@@ -171,10 +171,11 @@ export function readLog(path: string, opts: { since?: string; role?: string; lim
   const lines: Row[] = [];
   for (const file of [`${path}.1`, path]) {
     let text = '';
-    try { text = readFileSync(file, 'utf8'); } catch { continue; }
+    try { text = readFileSync(file, 'utf8'); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; fail(`The log ${file} cannot be read: ${(error as Error).message}`, 1); }
     for (const line of text.split('\n')) {
       let entry: Row;
       try { entry = JSON.parse(line); } catch { continue; }
+      if (entry === null || typeof entry !== 'object') continue;
       if (!(Date.parse(String(entry.ts)) >= from)) continue;
       if (opts.role !== undefined && entry.role !== opts.role && !(entry.event === 'round' && Array.isArray(entry.roles) && entry.roles.includes(opts.role))) continue;
       lines.push(entry);

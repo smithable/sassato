@@ -1,7 +1,7 @@
 import { fixtureConfig } from './fixtures/team.mjs';
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -258,12 +258,14 @@ test('readLog reads the log back: both files, oldest first, by time and role, ne
   const path = join(dir, 'supervisor.log'), now = Date.parse('2026-12-06T12:00:00Z');
   const line = (ts, e) => JSON.stringify({ ts, ...e });
   writeFileSync(path + '.1', line('2026-12-06T08:00:00Z', { event: 'round', roles: ['b'] }) + '\n');
-  writeFileSync(path, [line('2026-12-06T10:30:00Z', { event: 'round', roles: ['b', 'c'] }), 'not json', line('2026-12-06T10:30:01Z', { event: 'look', role: 'b' }), line('2026-12-06T10:30:02Z', { event: 'look', role: 'c' }), line('2026-12-06T11:50:00Z', { event: 'stand-down', role: 'c', reason: 'x' })].join('\n') + '\n');
+  writeFileSync(path, [line('2026-12-06T10:30:00Z', { event: 'round', roles: ['b', 'c'] }), 'not json', 'null', line('2026-12-06T10:30:01Z', { event: 'look', role: 'b' }), line('2026-12-06T10:30:02Z', { event: 'look', role: 'c' }), line('2026-12-06T11:50:00Z', { event: 'stand-down', role: 'c', reason: 'x' })].join('\n') + '\n');
   assert.deepEqual(readLog(path, {}, now).map((e) => e.ts.slice(11, 19)), ['08:00:00', '10:30:00', '10:30:01', '10:30:02', '11:50:00'], 'both files, oldest first, the broken line skipped');
   assert.equal(readLog(path, { since: '2h' }, now).length, 4, 'a time back');
   assert.equal(readLog(path, { since: '2026-12-06T11:00:00Z' }, now).length, 1, 'a date');
   assert.deepEqual(readLog(path, { role: 'c' }, now).map((e) => e.event), ['round', 'look', 'stand-down'], 'one role: its lines and the rounds that list it');
-  assert.equal(readLog(path, { limit: 2 }, now).at(-1).event, 'stand-down', 'the last lines are kept');
+  assert.deepEqual(readLog(path, { limit: 2 }, now).map((e) => e.ts.slice(11, 19)), ['10:30:02', '11:50:00'], 'exactly the last lines are kept');
+  mkdirSync(join(dir, 'bad.log'));
+  assert.throws(() => readLog(join(dir, 'bad.log'), {}, now), /cannot be read/, 'an unreadable log is an error, not a short history');
   assert.deepEqual(readLog(join(dir, 'none.log'), {}, now), [], 'no file: nothing');
   assert.throws(() => readLog(path, { since: 'soon' }, now), /--since/);
 });
