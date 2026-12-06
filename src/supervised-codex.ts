@@ -47,7 +47,7 @@ export async function startChildren(o: { codex: string; args: string[]; cwd: str
     let gone: number | null | undefined;
     server.once('exit', (code) => { gone = code; }); server.once('error', () => { gone = null; });
     while (gone === undefined && !(existsSync(socket) && statSync(socket).isSocket()) && Date.now() < until) await new Promise((done) => setTimeout(done, 50));
-    if (gone !== undefined || !existsSync(socket)) {
+    if (gone !== undefined || !(existsSync(socket) && statSync(socket).isSocket())) {
       o.log({ ...o.base, step: 'app server not ready', exited: gone ?? null });
       server.kill();
       check(false, `The app server did not open its socket within ${waitMs / 1000} seconds; see ${logPath}`, 4);

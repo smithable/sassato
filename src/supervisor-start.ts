@@ -26,6 +26,8 @@ function codexCommand(): string {
 export async function codexReady(s: Store, role: string): Promise<void> {
   if (s.role(role).provider !== 'codex') return;
   const { args, want } = settings(s, role);
+  const human = workspaceSettings(s).default_human;
+  check(!!human && s.role(human).kind === 'human', 'A supervised Codex watch needs the workspace default human to tell; none is set: nothing started', 4);
   await checkSettings(codexCommand(), args, want, s.role(role).working_dir);
 }
 /** A request the service could not act on for this long is refused: it must not start a session long after it was made. */

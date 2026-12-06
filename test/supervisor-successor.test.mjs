@@ -535,6 +535,16 @@ test('a start for a Codex role is refused before any intent when Codex is missin
   assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='supervisor-start'").n,0,'no intent is recorded');
 });
 
+test('a start for a Codex role is refused, with nothing started, when no default human is set (T2425)',async t=>{
+  const {f,log,units,io,ask,outcome}=unstarted(t);f.s.run("UPDATE roles SET provider='codex',model='gpt-6',sandbox_mode='workspace-write',approval_policy='never' WHERE name='builder'");
+  const actor=f.s.actor;f.s.actor='human';setWorkspaceSettings(f.s,{...workspaceSettings(f.s),default_human:null});f.s.actor=actor;
+  const bin=mkdtempSync(join(tmpdir(),'sas-newcodex-')),path=process.env.PATH;
+  writeFileSync(join(bin,'codex'),'#!/bin/sh\necho "codex-cli 99.0.0"\n',{mode:0o755});
+  process.env.PATH=`${bin}:${path}`;t.after(()=>{process.env.PATH=path;rmSync(bin,{recursive:true,force:true});});
+  json(ask());await successorRound(f.s,Date.now(),io);
+  assert.equal(units.started.length,0,JSON.stringify(log));
+  assert.match(JSON.stringify(outcome()),/default human/);
+});
 test('a human\'s start brings up a first supervised generation, once, which takes over and is later replaced',async t=>{
   const run=unstarted(t),{f,fake,log,units,io,ask,outcome}=run;
   await successorRound(f.s,Date.now(),io);assert.equal(units.started.length,0,'nothing starts a role nobody asked for');

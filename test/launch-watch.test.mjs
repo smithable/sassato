@@ -457,8 +457,9 @@ function sidecarRun(f,t,extra={}){
 test('the sidecar queues the real prompt once with the seeded thread, and starts no watch for another conversation (T2425)',async t=>{
   const f=await fixture(t);
   managed(f,'running',1,'another-thread');
-  const {log,run}=sidecarRun(f,t);
+  const ended=[],{log,run}=sidecarRun(f,t,{endWindow:pid=>ended.push(pid)});
   assert.equal(await run,4);
+  assert.deepEqual(ended,[f.child.pid],'the window of an unwatched worker is ended');
   const [first,...rest]=f.calls();
   assert.equal(rest.length,0,'the prompt is queued once');
   assert.deepEqual([first.slice(0,5),first.at(-1)],[['queue','--thread',thread,'--remote',f.remote],'--resume']);

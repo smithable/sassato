@@ -59,7 +59,7 @@ async function main(): Promise<void> {
   for (;;) {
     // Reads only, and no transaction: once released, the generation may write nothing until it has reconciled.
     const t = own();
-    if (children && (children.server.exitCode !== null || children.sidecar.exitCode !== null)) {
+    if (children && (children.server.exitCode !== null || children.server.signalCode !== null || children.sidecar.exitCode !== null || children.sidecar.signalCode !== null)) {
       log({ ...base, step: 'child gone before the window', app_server_exit: children.server.exitCode, sidecar_exit: children.sidecar.exitCode });
       check(false, 'The app server or the sidecar has ended; no window launched', 4);
     }
@@ -73,7 +73,7 @@ async function main(): Promise<void> {
       check(last.state === 'reconciling' && Date.now() - Date.parse(last.bootstrap_released_at) < STALE_MS, 'The release is stale or was withdrawn; no provider launched', 4);
       if (children) {
         // The window is the generation: attached to its own app server, resuming the conversation it was seeded with. The sidecar queues the prompt.
-        check(children.server.exitCode === null && children.sidecar.exitCode === null, 'The app server or the sidecar has ended; no window launched', 4);
+        check(children.server.exitCode === null && children.server.signalCode === null && children.sidecar.exitCode === null && children.sidecar.signalCode === null, 'The app server or the sidecar has ended; no window launched', 4);
         s.close();
         process.execve(configuration.executable, [configuration.executable, ...windowArgs(children.endpoint, thread!)], environment);
       }

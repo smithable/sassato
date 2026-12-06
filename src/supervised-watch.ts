@@ -23,7 +23,7 @@ export function windowUp(pid: number, thread: string, endpoint: string): boolean
   return !!args && args.length > want.length && JSON.stringify(args.slice(-want.length)) === JSON.stringify(want);
 }
 
-export async function sidecar(s: Store, o: { thread: string; endpoint: string; codex: string; server: number; window: number; cwd: string; windowIs?: (pid: number) => boolean; windowMs?: number }, log: (entry: Row) => void, credentials: { generation: string; token: string }): Promise<number> {
+export async function sidecar(s: Store, o: { thread: string; endpoint: string; codex: string; server: number; window: number; cwd: string; windowIs?: (pid: number) => boolean; windowMs?: number; endWindow?: (pid: number) => void }, log: (entry: Row) => void, credentials: { generation: string; token: string }): Promise<number> {
   const role = s.requireActor(), base = { event: 'codex-generation', role, thread: o.thread };
   const stop = (step: string, more: Row = {}): number => { log({ ...base, step, ...more }); return 4; };
   const queued = await (async () => {
@@ -46,7 +46,11 @@ export async function sidecar(s: Store, o: { thread: string; endpoint: string; c
     if (!alive(o.server) || processIdentity(o.server) === undefined) return stop('app server gone');
     if (!alive(o.window)) return stop('window gone');
     // The id is the one the bootstrap made, never the model's word alone: another id ends the generation.
-    if (now?.external_id && now.external_id !== o.thread) return stop('refused: the generation registered another conversation', { registered: now.external_id });
+    if (now?.external_id && now.external_id !== o.thread) {
+      // An unwatched worker must not run on: its window is ended, the generation reads as gone.
+      (o.endWindow ?? ((pid: number) => process.kill(pid, 'SIGTERM')))(o.window);
+      return stop('refused: the generation registered another conversation', { registered: now.external_id });
+    }
     if (now?.state === 'running' && now.external_id === o.thread) {
       const grant = grantManagedWatch(s, role, o.thread, now.controller_id as string, credentials);
       log({ ...base, step: 'watch starting' });
