@@ -10,9 +10,12 @@ import type { Launch } from './supervisor-unit.js';
 const holderHelper = fileURLToPath(new URL('../bin/attended-pty.py', import.meta.url));
 const bootstrap = fileURLToPath(new URL('./supervised-bootstrap.js', import.meta.url));
 
+/** Where a generation's runtime directory is, beside the database. */
+export const runtimeDirectory = (db: string, workerId: string, generation: number): string => join(dirname(db), `.sup-${workerId.slice(0, 12)}-${generation}`);
+
 /** The generation's runtime directory, beside the database. Refused here, before anything is signalled, if it cannot be used. */
 export function supervisedRuntime(db: string, workerId: string, generation: number): { directory: string; python: string } {
-  const directory = join(dirname(db), `.sup-${workerId.slice(0, 12)}-${generation}`);
+  const directory = runtimeDirectory(db, workerId, generation);
   check(Buffer.byteLength(join(directory, 'terminal.sock')) < 104, 'The database path is too long for a Unix terminal socket beside it', 4);
   check(!existsSync(directory), `The generation's runtime directory is there already: ${directory}`, 4);
   return { directory, python: realpathSync(resolveExecutable('python3', true)) };

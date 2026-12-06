@@ -524,9 +524,14 @@ function unstarted(t){
   return {f,fake,log,units,io,ask,outcome};
 }
 
-test('a start for a Codex role is refused until its bootstrap exists (T2425)',t=>{
-  const {f,ask}=unstarted(t);f.s.run("UPDATE roles SET provider='codex' WHERE name='builder'");
-  refused(ask(),/Only a claude role/);
+function codexAsk(f,path){return spawnSync(process.execPath,[resolve('bin/sassato.js'),'supervise','start','builder','--task',f.task.id,'--checkout',f.checkout.checkout_id,'--as','human','--workspace','demo','--json'],{env:{...process.env,SASSATO_DB:f.db,PATH:path},encoding:'utf8'});}
+test('a start for a Codex role is refused before any intent when Codex is missing or too old (T2425)',t=>{
+  const {f}=unstarted(t);f.s.run("UPDATE roles SET provider='codex' WHERE name='builder'");
+  const empty=mkdtempSync(join(tmpdir(),'sas-nocodex-')),old=mkdtempSync(join(tmpdir(),'sas-oldcodex-'));
+  t.after(()=>{rmSync(empty,{recursive:true,force:true});rmSync(old,{recursive:true,force:true});});
+  writeFileSync(join(old,'codex'),'#!/bin/sh\necho "codex-cli 0.1.0"\n',{mode:0o755});
+  refused({code:codexAsk(f,empty).status,out:'',err:codexAsk(f,empty).stderr},/Cannot find executable codex/);
+  refused({code:codexAsk(f,old).status,out:'',err:codexAsk(f,old).stderr},/older than/);
   assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='supervisor-start'").n,0,'no intent is recorded');
 });
 

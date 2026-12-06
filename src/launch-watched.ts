@@ -69,7 +69,7 @@ const since = (pid: number) => {
 };
 
 /** The role's server settings as `-c` overrides, and what a fresh thread must report back. */
-function settings(s: Store, role: string) {
+export function settings(s: Store, role: string) {
   const config = s.role(role);
   check(config.provider === 'codex' && config.kind === 'agent', `${role} is not a Codex agent role`, 3);
   check(config.model && config.sandbox_mode && config.approval_policy, `Set a model, sandbox and approval policy for ${role} first (role set)`, 3);

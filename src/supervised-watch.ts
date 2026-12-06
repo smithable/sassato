@@ -1,0 +1,71 @@
+// The sidecar of a supervised Codex generation (T2425), started in its unit by the bootstrap. It queues the real prompt once the
+// window exists, waits until the worker has reconciled with the thread it was seeded with, and only then asks for the grant and
+// runs the watch as the worker itself. It holds nothing the generation does not have: the credentials are the unit's own.
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Store, type Row } from './storage.js';
+import { check } from './errors.js';
+import { processIdentity } from './coordination.js';
+import { grantManagedWatch } from './launch-admission.js';
+import { launchWatch, WINDOW_SETTINGS } from './launch-watch.js';
+import { queueClient } from './queue-client.js';
+import { supervisedPrompt } from './supervised.js';
+import { supervisorLog } from './supervised-codex.js';
+
+const POLL_MS = 500, RECONCILE_MS = 10 * 60_000, WINDOW_MS = 60_000, QUEUE_MS = 30_000;
+const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; } };
+const cmdline = (pid: number): string[] | undefined => { try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0$/, '').split('\0'); } catch { return undefined; } };
+
+/** True while the generation's window is the program the bootstrap became: exactly the attach form the watch accepts. */
+export function windowUp(pid: number, thread: string, endpoint: string): boolean {
+  const args = cmdline(pid)?.slice(1);
+  return !!args && JSON.stringify(args) === JSON.stringify([...WINDOW_SETTINGS, '--remote', endpoint, 'resume', thread]);
+}
+
+export async function sidecar(s: Store, o: { thread: string; endpoint: string; codex: string; server: number; window: number; cwd: string }, log: (entry: Row) => void, credentials: { generation: string; token: string }): Promise<number> {
+  const role = s.requireActor(), base = { event: 'codex-generation', role, thread: o.thread };
+  const stop = (step: string, more: Row = {}): number => { log({ ...base, step, ...more }); return 4; };
+  const queued = await (async () => {
+    for (const until = Date.now() + WINDOW_MS; !windowUp(o.window, o.thread, o.endpoint);) {
+      if (Date.now() > until || !alive(o.window)) return false;
+      await delay(POLL_MS);
+    }
+    return true;
+  })();
+  if (!queued) return stop('window never came up');
+  const w = s.get('SELECT * FROM managed_workers WHERE role=?', role);
+  if (!w) return stop('no managed worker');
+  const t = s.get('SELECT id FROM managed_transitions WHERE worker_id=? AND generation=? ORDER BY rowid DESC LIMIT 1', w.id, w.generation);
+  const prompt = supervisedPrompt(s, role, JSON.parse(w.context).task_id, w.generation, o.thread);
+  const sent = await queueClient(o.codex, ['queue', '--thread', o.thread, '--remote', o.endpoint, '--message', prompt, '--resume'], { cwd: o.cwd, timeoutMs: QUEUE_MS });
+  log({ ...base, step: 'prompt queued', code: sent.code, timed_out: !!sent.timedOut, transition: t?.id ?? null });
+  if (sent.code !== 0) return stop('prompt not queued');
+  for (const until = Date.now() + RECONCILE_MS; ; await delay(POLL_MS)) {
+    const now = s.get('SELECT state,external_id,controller_id FROM managed_workers WHERE role=?', role);
+    if (!alive(o.server) || processIdentity(o.server) === undefined) return stop('app server gone');
+    if (!alive(o.window)) return stop('window gone');
+    // The id is the one the bootstrap made, never the model's word alone: another id ends the generation.
+    if (now?.external_id && now.external_id !== o.thread) return stop('refused: the generation registered another conversation', { registered: now.external_id });
+    if (now?.state === 'running' && now.external_id === o.thread) {
+      const grant = grantManagedWatch(s, role, o.thread, now.controller_id as string, credentials);
+      log({ ...base, step: 'watch starting' });
+      const ended = await launchWatch(s, role, o.endpoint, o.thread, undefined, undefined, grant);
+      log({ ...base, step: 'watch ended', outcome: String((ended as Row | undefined)?.reason ?? 'ended') });
+      return 0;
+    }
+    if (Date.now() > until) return stop('never reconciled');
+  }
+}
+
+async function main(): Promise<void> {
+  const env = process.env, thread = env.SASSATO_CODEX_THREAD, endpoint = env.SASSATO_CODEX_ENDPOINT, codex = env.SASSATO_CODEX_EXECUTABLE;
+  check(thread && endpoint && codex && env.SASSATO_WORKER_GENERATION && env.SASSATO_WORKER_TOKEN, 'The sidecar is started only by the bootstrap of a supervised Codex generation', 4);
+  const s = new Store(env.SASSATO_DB!, env.SASSATO_ROLE);
+  s.use(env.SASSATO_WORKSPACE);
+  const log = supervisorLog();
+  try { process.exitCode = await sidecar(s, { thread: thread!, endpoint: endpoint!, codex: codex!, server: Number(env.SASSATO_CODEX_SERVER_PID), window: process.ppid, cwd: process.cwd() }, log, { generation: env.SASSATO_WORKER_GENERATION!, token: env.SASSATO_WORKER_TOKEN! }); }
+  catch (error) { log({ event: 'codex-generation', role: env.SASSATO_ROLE, thread, step: 'sidecar failed', reason: String((error as Error).message ?? error).slice(0, 500) }); process.exitCode = 4; }
+  finally { s.close(); }
+}
+if (process.argv[1] === fileURLToPath(import.meta.url)) main().catch(() => { process.exitCode = 4; });

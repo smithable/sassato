@@ -1,5 +1,6 @@
 // A supervised generation's first program on its terminal: registers itself, waits for the release, becomes the provider.
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store, type Row } from './storage.js';
 import { check, now } from './errors.js';
@@ -8,9 +9,14 @@ import { processIdentity } from './coordination.js';
 import { activeStop } from './control.js';
 import { supervisedPrompt } from './supervised.js';
 import { allowedKind, SUPERVISED } from './supervisor-kind.js';
+import { settings, windowArgs } from './launch-watched.js';
+import { runtimeDirectory } from './supervised-launch.js';
+import { seedThread, startChildren, supervisorLog, type Children } from './supervised-codex.js';
 
 /** A bootstrap that comes to its release later than this after it was given does not start a provider. */
 const STALE_MS = 10_000;
+/** What the provider and the sidecar are given: everything but what was this program's alone. */
+const childEnvironment = (): Record<string, string> => Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined && !OWN.includes(entry[0])));
 /** What was this program's alone. The provider keeps the generation, the worker token and the tree's marker. */
 const OWN = ['SASSATO_SUCCESSOR_LAUNCH_TOKEN', 'SASSATO_SUCCESSOR_TRANSITION', 'SASSATO_SUCCESSOR_DB', 'SASSATO_SUCCESSOR_DIST', 'SASSATO_ATTENDED_HOLDER_PID'];
 
@@ -32,24 +38,45 @@ async function main(): Promise<void> {
     check(!['blocked', 'stopped'].includes(t.state), 'Bootstrap cancelled', 4);
     return t;
   };
+  // A Codex generation first makes its conversation and starts its app server and sidecar, before it registers (T2425): a failure here
+  // is a bootstrap that never registered. The supervisor waits for that registration longer for Codex than for Claude.
+  const first = own(), configuration0 = (JSON.parse(first.payload).context as Row).configuration as Row;
+  let children: Children | undefined, thread: string | undefined;
+  const log = supervisorLog(), base = { event: 'codex-generation', role, generation: first.generation };
+  if (configuration0.provider === 'codex') {
+    const { args } = settings(s, role), directory = runtimeDirectory(s.path, first.worker_id, first.generation);
+    thread = await seedThread(configuration0.executable, configuration0.cwd, args, join(directory, 'codex-seed.log'), log, base);
+    children = await startChildren({ codex: configuration0.executable, args, cwd: configuration0.cwd, directory, thread, env: childEnvironment(), log, base });
+    log({ ...base, step: 'children started', thread, app_server: children.server.pid, sidecar: children.sidecar.pid });
+  }
   const deadline = s.tx(() => {
     const t = own(), payload = JSON.parse(t.payload);
     check(t.state === 'starting' && t.worker_state === 'starting' && !t.bootstrap_pid, 'Bootstrap already registered; no duplicate', 4);
     s.run('UPDATE managed_transitions SET bootstrap_pid=?,bootstrap_start=?,payload=?,updated_at=? WHERE id=?', process.pid, start, JSON.stringify({ ...payload, holder_pid: holder, holder_start: holderStart }), now(), t.id);
-    s.event('managed-transition', t.id, 'bootstrap-registered', { generation: t.generation, pid: process.pid, process_start: start, holder_pid: holder, holder_start: holderStart, evidence_kind: SUPERVISED });
+    s.event('managed-transition', t.id, 'bootstrap-registered', { generation: t.generation, pid: process.pid, process_start: start, holder_pid: holder, holder_start: holderStart, evidence_kind: SUPERVISED, ...(thread ? { codex_thread: thread } : {}) });
     return Date.now() + Math.max(0, Math.min(120_000, Date.parse(payload.bootstrap_deadline) - Date.now()));
   });
   for (;;) {
     // Reads only, and no transaction: once released, the generation may write nothing until it has reconciled.
     const t = own();
+    if (children && (children.server.exitCode !== null || children.sidecar.exitCode !== null)) {
+      log({ ...base, step: 'child gone before the window', app_server_exit: children.server.exitCode, sidecar_exit: children.sidecar.exitCode });
+      check(false, 'The app server or the sidecar has ended; no window launched', 4);
+    }
     if (t.bootstrap_released_at && t.state === 'reconciling') {
       const { configuration, task_id } = JSON.parse(t.payload).context as Row, prompt = supervisedPrompt(s, role, task_id, t.generation);
-      const environment = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined && !OWN.includes(entry[0])));
+      const environment = childEnvironment();
       check(process.execve, 'Provider exec requires Node execve on Linux', 4);
       process.chdir(configuration.cwd);
       // Read again at the last moment: the switch, STOP and the record, and how old the release is.
       const last = own();
       check(last.state === 'reconciling' && Date.now() - Date.parse(last.bootstrap_released_at) < STALE_MS, 'The release is stale or was withdrawn; no provider launched', 4);
+      if (children) {
+        // The window is the generation: attached to its own app server, resuming the conversation it was seeded with. The sidecar queues the prompt.
+        check(children.server.exitCode === null && children.sidecar.exitCode === null, 'The app server or the sidecar has ended; no window launched', 4);
+        s.close();
+        process.execve(configuration.executable, [configuration.executable, ...windowArgs(children.endpoint, thread!)], environment);
+      }
       s.close();
       process.execve(configuration.executable, [configuration.executable, ...configuration.argv_template, prompt], environment);
     }
