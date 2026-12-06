@@ -13,7 +13,7 @@ test('a viewer is made by a human as a new role and only reads status, checkpoin
   assert.notEqual(run(f,['role','set','builder','--viewer'],'human').code,0,'an existing role cannot become a viewer');
   const withProvider=run(f,['role','set','eye2','--viewer','--provider','codex'],'human');assert.notEqual(withProvider.code,0);
   for(const args of [['supervise','status'],['checkpoint','show','builder'],['tasks']]){const r=run(f,args,'eye');assert.equal(r.code,0,args.join(' ')+r.err+r.out);JSON.parse(r.out);}
-  for(const args of [['add','a task'],['inbox'],['send','builder','hi'],['note','T1','x'],['role','set','eye','--model','m'],['progress','show'],['wait']]){const r=run(f,args,'eye');assert.notEqual(r.code,0,args.join(' '));assert.match(r.err+r.out,/viewer role may only/,args.join(' '));}
+  for(const args of [['add','a task'],['inbox'],['send','builder','hi'],['note','T1','x'],['role','set','eye','--model','m'],['progress','show'],['wait'],['machine'],['migrate'],['restore','x'],['index','build'],['init','--config','x']]){const r=run(f,args,'eye');assert.notEqual(r.code,0,args.join(' '));assert.match(r.err+r.out,/viewer role may only/,args.join(' '));}
   assert.equal(run(f,['tasks'],'builder').code,0);
 });
 

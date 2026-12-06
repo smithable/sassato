@@ -4,7 +4,6 @@ import { promisify } from "node:util";
 const exec = promisify(execFile);
 const roleName = /^[a-z][a-z0-9_-]*$/i;
 const taskId = /^T[1-9]\d*$/;
-export const feedbackLabel = "johan-feedback";
 
 export function readSassato(workspace) {
   return async (...command) => {
@@ -67,7 +66,7 @@ export async function readTasks(read) {
         forRole: task.for_role,
         status: task.status,
         updated: task.updated_at,
-        feedback: Array.isArray(task.labels) && task.labels.includes(feedbackLabel),
+        feedback: task.johan_feedback === true,
       });
     }
     after = page.has_more ? page.next_after : undefined;

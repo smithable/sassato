@@ -7,7 +7,8 @@ import { lastEvent, waiterGap } from './waiter-gap.js';
 import { idleReason, wake as wakeCommand } from './wake.js';
 import { formatDigest } from './wait-digest.js';
 import { parseArgs } from 'node:util';
-import { readFileSync, openSync, fstatSync, readSync, closeSync, constants } from 'node:fs';
+import { existsSync, readFileSync, openSync, fstatSync, readSync, closeSync, constants } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { unchangedIdleText, waitForWork, type WaitResult } from './mail-wait.js';
 import { Store, databasePath, SCHEMA_VERSION, type Row } from './storage.js';
 import { humanWaits } from './humans.js';
@@ -437,6 +438,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     const launchOptions: l.LaunchOptions={fresh:bool('fresh'),resume:bool('resume'),all:bool('all'),noPrompt:bool('no-prompt'),dryRun:bool('dry-run'),terminal:str('terminal') as l.LaunchOptions['terminal'],distro:str('distro'),window:str('window'),stopFile:str('stop-file'),newWindow:bool('new-window'),watched:bool('watched')};
     const jsonLaunch=()=>check(!bool('json')||bool('dry-run')||str('terminal')==='windows-terminal'||bool('new-window')&&str('terminal')!=='native','Interactive native launch cannot use --json; use --dry-run --json to inspect');
     let result: unknown;
+    // T2496: before any branch (init, restore, machine, migrate and index too), a viewer reads three things and nothing else.
+    if(actor&&workspace&&existsSync(db)){let viewer=false;try{const peek=new DatabaseSync(db,{readOnly:true});try{viewer=!!peek.prepare('SELECT 1 FROM roles r JOIN workspaces w ON w.id=r.workspace_id WHERE w.name=? AND r.name=? AND r.viewer=1').get(workspace,actor);}finally{peek.close();}}catch{/* no database or an older schema: no viewer */}check(!viewer||['supervise status','checkpoint show','tasks'].includes(command),'A viewer role may only run supervise status, checkpoint show and tasks',3);}
     if(command.startsWith('index ')) {
       const index=await import('./index.js');
       const options={repo:str('repo'),cache:str('cache'),limit:num('limit'),tests:bool('tests')};

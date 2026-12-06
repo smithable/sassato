@@ -7,8 +7,8 @@ There are no browser scripts, external assets, or build dependencies.
 It calls the `sassato` executable on PATH with the workspace named by
 `SASSATO_WEB_WORKSPACE` and the `web-viewer` role. That viewer needs JSON reads for
 `supervise status`, `checkpoint show ROLE`, and `tasks`. Have a human create and
-verify the read-only role in that workspace before serving live data. The label
-filter uses the `johan-feedback` value in the task's `labels` array.
+verify the read-only role in that workspace before serving live data. The feedback
+filter uses the explicit `johan_feedback` boolean in the task JSON.
 
 Session and task snapshots cache for ten seconds in memory. Loading a page triggers a
 refresh if needed. The task list shows titles, statuses, owners and update times, and

@@ -58,7 +58,7 @@ export function setRole(s: Store, roleName: string, input: RoleInput): Row {
     if (input.viewer !== undefined || old?.viewer) {
       s.requireHuman();
       check(input.viewer === undefined || input.viewer === true, 'A viewer role cannot be changed; make a new role', 3);
-      check(!old || old.viewer, 'A viewer is a new role; ${role} exists and is not one', 3);
+      check(!old || old.viewer, `A viewer is a new role; ${role} exists and is not one`, 3);
       check(kind === 'agent' && input.provider == null && input.model == null && input.working_dir == null && ROLE_OPTION_KEYS.every(key => input[key] == null), 'A viewer takes no provider, model, directory or launch option', 3);
     }
     if (old?.kind === 'human' && kind !== 'human') {
