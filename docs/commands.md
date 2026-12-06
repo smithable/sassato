@@ -1302,6 +1302,13 @@ inside them. The mail is sent in the name of whichever role’s waiter looked. T
 a workspace whose only waiter is that role's gets no mail. The mail is not the sending role's write: its nudge
 and idle timers run on.
 
+A session that has heartbeated (a codex one, whose watcher does; a claude session never registers a heartbeat and is
+never named) and then goes quiet for 30 minutes while marked running, or whose process is gone without its end (T2419),
+is not a stall: the same look mails, urgent, first the session itself (answer with `idle-reason`, or end it),
+then, 15 minutes apart and while it stays quiet, each role of the chain in turn (Johan's order), naming the role, session,
+pid and when it was last seen. Each role is mailed once per quiet spell; those mailed hear in an ordinary mail when it
+is running again. Nothing is mailed for it inside the quiet hours or in a STOP; the sender is left out.
+
 The pace sets how soon quiet work is chased. It is not the wake mode's `--speed`.
 
 | Pace | Nudge after | Nudges before the escalation mail | Stall time |

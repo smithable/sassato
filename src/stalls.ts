@@ -1,5 +1,5 @@
 import type { Store } from './storage.js';
-import { send } from './coordination.js';
+import { send, sessions } from './coordination.js';
 import { waiterSpans } from './stats-time.js';
 import { idleOpenWork, OWN_WRITE } from './mail-wait.js';
 import { checksSince, leftToCheck, quietKey } from './checks.js';
@@ -189,12 +189,55 @@ const untold = (s: Store, now: number, stalls: Stall[]): Stall[] => stalls.filte
 const subjectOfKey = (key: string): string | undefined => key.startsWith('supervisor:') ? key.split(':')[1] : /^(silent|idle|reason|nudge):/.test(key) ? key.slice(key.indexOf(":") + 1) : undefined;
 const subjectOf = (stall: Stall): string | undefined => subjectOfKey(stall.key);
 
+/** T2419: how long a heartbeating session may be quiet before the chain is told. */
+export const STALE_SESSION = 30 * MINUTE, STALE_STEP = 15 * MINUTE;
+
+/**
+ * T2419: a session that heartbeats (a codex one, whose watcher does; a claude one never registers a heartbeat, so
+ * it is never named here) and has not for STALE_SESSION, or whose process is gone without its end, is told in
+ * Johan's order: the session itself, then each role of the nudge chain, urgent, one step every STALE_STEP while it
+ * stays quiet; those told hear when it is back. Nothing in a STOP or, for the alarm, inside the quiet hours.
+ */
+export function tellStaleSessions(s: Store, now: number): void {
+  const actor = s.requireActor();
+  if (s.role(actor).kind === "human") return;
+  s.tx(() => {
+    if (s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, actor)) return;
+    const settings = workspaceSettings(s), chain = nudgeChain(settings), quiet = quietAt(settings.quiet_hours)(now);
+    if (!chain.length) return;
+    for (const row of sessions(s)) {
+      const role = String(row.role), id = String(row.id), at = Date.parse(row.last_seen_at);
+      if (row.ended_at || !s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='session' AND entity_id=? AND action='heartbeat' LIMIT 1", s.ws, id)) continue;
+      const last = s.get("SELECT action,detail FROM events WHERE workspace_id=? AND entity='stale-session' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
+      const was = last?.action === "told" ? JSON.parse(last.detail ?? "{}") : undefined, told = was?.session === id ? was : undefined;
+      const quietFor = now - at > STALE_SESSION, gone = row.state === "stale", sick = (row.state === "running" && quietFor) || gone;
+      // Johan's order: the session itself, then each role of the chain in turn, a step every STALE_STEP while it stays
+      // quiet. One fixed order for every looking role; when the next one is the looking role itself, another waiter's look sends it.
+      const steps = [role, ...chain.filter((r) => r !== role)], heard: string[] = told?.told ?? [];
+      const target = steps.find((r) => !heard.includes(r)), next = heard.length;
+      if (sick && !quiet && target && target !== actor && (!told || now - Number(told.at) >= STALE_STEP)) {
+        const own = next === 0, since = `last seen ${row.last_seen_at}`;
+        const text = own
+          ? `Your session (${id}, pid ${row.pid ?? "unknown"}) ${gone ? "is gone without ending" : "has a heartbeat that went quiet"}: ${since}. If you read this, answer with sassato idle-reason "why", or end the session; the chain is told in ${Math.round(STALE_STEP / MINUTE)} minutes.`
+          : `Session of ${role} (${id}, pid ${row.pid ?? "unknown"}) ${gone ? "is gone without ending" : "is marked running but its heartbeat is quiet"}: ${since}, after its own session was mailed first. Nobody works as ${role} until it is looked at.`;
+        const mail = send(s, [target], text, { urgent: true, watcher: true });
+        s.event("stale-session", role, "told", { session: id, step: next, at: now, to: target, told: [...heard, target], mail: Number(mail.id.slice(1)) });
+      } else if (told && !sick && !quiet && row.state === "running") {
+        const hear = heard.filter((r) => r !== role && r !== actor);
+        const mail = hear.length ? send(s, hear, `Session of ${role} (${id}, pid ${row.pid ?? "unknown"}) is running again: last seen ${row.last_seen_at}.`, { watcher: true }) : undefined;
+        s.event("stale-session", role, "recovered", { session: id, to: hear, mail: mail ? Number(mail.id.slice(1)) : null });
+      }
+    }
+  });
+}
+
 /** Mails what stands still, once: to the first role in the chain, but never a role's own silence to itself, and
  * what the first role does not acknowledge goes on to the next (T2227). The recipient's own waiter does not look:
  * its mail would not wake it. */
 export function tellStalls(s: Store, now: number): void {
   const actor = s.requireActor();
   if (s.role(actor).kind === "human") return;
+  tellStaleSessions(s, now);
   const look = (): Map<string, Stall[]> | undefined => {
     const settings = workspaceSettings(s);
     if (!nudgeChain(settings).length || quietAt(settings.quiet_hours)(now)) return;
