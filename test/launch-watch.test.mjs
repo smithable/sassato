@@ -13,9 +13,10 @@ import { initWorkspace,status,renderStatus } from '../dist/admin.js';
 import { registerSession,send } from '../dist/coordination.js';
 import { requestStop } from '../dist/control.js';
 import { saveNotificationProgress,getNotificationProgress } from '../dist/notification-progress.js';
-import { launchWatch,reconcileWatch } from '../dist/launch-watch.js';
+import { launchWatch,reconcileWatch,handedOver } from '../dist/launch-watch.js';
 import { windowArgs } from '../dist/launch-watched.js';
-import { launchLockPath } from '../dist/launch-admission.js';
+import { launchLockPath,grantManagedWatch } from '../dist/launch-admission.js';
+import { workerTokenHash } from '../dist/managed-generation.js';
 import { acceptCodexVersion,workspaceSettings,setWorkspaceSettings,checkCodexVersion } from '../dist/workspace-settings.js';
 
 const thread='f837a924-bc2e-472b-9bca-07b93cc531ae';
@@ -388,4 +389,41 @@ test('a quiet watched role gets the idle nudge through the launcher, twice, then
     await until(() => count('escalated') === 1);
     assert.equal(f.calls().length, 2, 'the escalation wakes nobody');
   } finally { performance.now = real; requestStop(f.operator, ['b']); await run; }
+});
+
+// T2425: a supervised Codex generation says it is done with its own ready record; the watch then ends clean.
+const credentials={generation:'1',token:'x'.repeat(40)};
+function managed(f,state,generation,external=thread) {
+  const db=f.operator.db,at=new Date().toISOString();
+  f.operator.run('INSERT INTO managed_controllers(id,workspace_id,role,lock_path,created_at) VALUES(?,?,?,?,?)','c1',f.operator.ws,'human','/x',at);
+  f.operator.run('INSERT INTO managed_workers(id,workspace_id,role,controller_id,generation,token_hash,state,provider,external_id,configuration_digest,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)','w1',f.operator.ws,'b','c1',generation,workerTokenHash(credentials.token),state,'codex',external,'d',at);
+  f.operator.run("INSERT INTO managed_transitions(id,worker_id,generation,idempotency_key,state,expected_task_versions,created_at,updated_at) VALUES('t1','w1',?,'k','ready','{}',?,?)",generation,at,at);
+  return db;
+}
+const readyEvent=f=>f.operator.event('managed-transition','t1','supervised-ready',{generation:1});
+
+test('a Codex watch ends clean, closing its enrollment, on its own generation\'s ready record and on nothing else (T2425)',async t=>{
+  const f=await fixture(t);
+  managed(f,'running',1);
+  const grant=grantManagedWatch(f.operator,'b',thread,'c1',credentials);
+  const run=launchWatch(f.operator,'b',f.remote,thread,undefined,undefined,grant);
+  const settled=run.then(r=>({r}),e=>({e}));
+  await Promise.race([until(()=>f.operator.get("SELECT 1 x FROM events WHERE entity='wake-enrollment' AND action='opened'")),settled.then(o=>{throw Error('ended early: '+(o.e?.message??JSON.stringify(o.r)));})]);
+  const epoch=f.operator.get("SELECT id FROM events WHERE entity='wake-enrollment' AND action='opened' ORDER BY id DESC").id;
+  assert.equal(handedOver(f.operator,'b',thread,epoch),null,'a running generation is not ready');
+  f.operator.run("UPDATE managed_workers SET state='ready'");
+  assert.equal(handedOver(f.operator,'b',thread,epoch),null,'a ready state without its ready event is not enough');
+  f.operator.run("UPDATE managed_workers SET external_id='other'");readyEvent(f);
+  assert.equal(handedOver(f.operator,'b',thread,epoch),null,'another conversation\'s ready is not this watch\'s');
+  f.operator.run("UPDATE managed_workers SET external_id=?",thread);
+  f.operator.run("UPDATE managed_workers SET generation=2");
+  assert.equal(handedOver(f.operator,'b',thread,epoch),null,'an older generation\'s ready event does not count for the new one');
+  f.operator.run("UPDATE managed_workers SET generation=1");
+  assert.equal(handedOver(f.operator,'b',thread,epoch)?.generation,1);
+  const out=await Promise.race([settled,delay(20000).then(()=>({late:true}))]);
+  assert.equal(out.r?.reason,'handover',out.e?.message??JSON.stringify(out));
+  const events=f.operator.all("SELECT action,detail FROM events WHERE entity='watch-dispatch' AND entity_id='b' ORDER BY id").map(r=>[r.action,JSON.parse(r.detail)]);
+  assert.deepEqual(events.map(e=>e[0]).filter(a=>['handover-seen','ended'].includes(a)),['handover-seen','ended']);
+  assert.equal(events.find(e=>e[0]==='ended')[1].reason,'handover');
+  assert.equal(f.operator.get("SELECT action FROM events WHERE entity='wake-enrollment' ORDER BY id DESC").action,'closed');
 });

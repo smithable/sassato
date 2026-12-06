@@ -313,13 +313,17 @@ async function observe(s:Store,human:string,remote:string,thread:string,clock:()
     // The generation said it is done (its own ready record): close the enrollment, say so, and end clean. A failure
     // between seeing the record and writing `ended` falls through to the ordinary exit, which is "gone", never "ready".
     if(error instanceof HandedOver){
+      // A generation that is ready is frozen for ordinary writes; the watch's closing writes use the stop-acknowledge mode, which a ready worker may use.
+      let h:Store|undefined;
       try {
-        const seen=handedOver(s,role,thread,epoch);check(!!seen,'The ready record is no longer readable',4);
-        record(s,role,'handover-seen',{epoch,generation:seen!.generation,ready_event:seen!.event});
-        closePendingWake(s,epoch);
-        s.event('watch-dispatch',role,'ended',{epoch,reason:'handover',generation:seen!.generation,ready_event:seen!.event});
+        check(!!grant,'A watch without a grant cannot end a managed generation',4);
+        h=new Store(s.path,role,{managedCredentials:grantCredentials(grant!),managedWriteMode:'stop-ack'});h.use(s.workspace??undefined);
+        const seen=handedOver(h,role,thread,epoch);check(!!seen,'The ready record is no longer readable',4);
+        record(h,role,'handover-seen',{epoch,generation:seen!.generation,ready_event:seen!.event});
+        closePendingWake(h,epoch);
+        h.event('watch-dispatch',role,'ended',{epoch,reason:'handover',generation:seen!.generation,ready_event:seen!.event});
         return {role,epoch,reason:'handover'};
-      } catch(endError) {error=endError;}
+      } catch(endError) {error=endError;} finally {h?.close();}
     }
     // An interrupt is the human's own act at the terminal: recorded, not mailed, whatever was under way.
     const interrupted=()=>{s.event('watch-dispatch',role,'suspended',{epoch,reason:'interrupted'});};
