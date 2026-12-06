@@ -162,6 +162,26 @@ export function openLog(path: string, cap = LOG_CAP_BYTES): (entry: Row) => void
     } catch (error) { process.stderr.write(`supervisor log failed: ${(error as Error).message}\n`); }
   };
 }
+/** What the service did, read back (T2425): the log's lines of the last file and its rotated copy, oldest first. */
+export function readLog(path: string, opts: { since?: string; role?: string; limit?: number } = {}, now = Date.now()): Row[] {
+  const rel = opts.since?.match(/^(\d+)([mhd])$/), from = opts.since === undefined ? 0 : rel ? now - Number(rel[1]) * { m: MINUTE, h: 60 * MINUTE, d: 24 * 60 * MINUTE }[rel[2] as 'm' | 'h' | 'd'] : Date.parse(opts.since);
+  check(Number.isFinite(from), '--since is a date (2026-12-06T08:00) or a time back (30m, 2h, 1d)');
+  const limit = opts.limit ?? 200;
+  check(Number.isInteger(limit) && limit > 0, '--limit is a positive whole number');
+  const lines: Row[] = [];
+  for (const file of [`${path}.1`, path]) {
+    let text = '';
+    try { text = readFileSync(file, 'utf8'); } catch { continue; }
+    for (const line of text.split('\n')) {
+      let entry: Row;
+      try { entry = JSON.parse(line); } catch { continue; }
+      if (!(Date.parse(String(entry.ts)) >= from)) continue;
+      if (opts.role !== undefined && entry.role !== opts.role && !(entry.event === 'round' && Array.isArray(entry.roles) && entry.roles.includes(opts.role))) continue;
+      lines.push(entry);
+    }
+  }
+  return lines.slice(-limit);
+}
 export const defaultLogPath = (): string => join(process.env.XDG_STATE_HOME ?? join(homedir(), '.local', 'state'), 'sassato', 'supervisor.log');
 
 export async function runService(s: Store, opts: { intervalSeconds: number; once: boolean; logPath?: string; lockPaths: string[]; act?: (s: Store, now: number, io: RoundIo) => Promise<void> }): Promise<void> {
