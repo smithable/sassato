@@ -9,6 +9,7 @@ import { getCheckpoint } from './checkpoints.js';
 import { listCheckouts } from './checkouts.js';
 import { activeStop } from './control.js';
 import { workspaceSettings } from './workspace-settings.js';
+import { getSupervisorPolicy } from './supervisor-policy.js';
 import { blockedRole, successorRound } from './supervisor-successor.js';
 import { openStart, startable, START } from './supervisor-start.js';
 import type { RoundIo } from './supervisor-service.js';
@@ -39,6 +40,10 @@ export function planStart(s: Store, role: string, checkpointOf: (s: Store, role:
 
 /** Asks every enrolled, unstarted role of the providers; returns what each came to. Logged line by line. */
 export function startAll(s: Store, io: RoundIo, providers: readonly string[] = START_ALL_PROVIDERS, checkpointOf?: (s: Store, role: string) => Row | null): Row[] {
+  // Only the policy's controller acts; any other actor writes nothing (the round checks it again under the locks).
+  let controller: string | undefined;
+  try { controller = getSupervisorPolicy(s)?.controller_role; } catch { controller = undefined; }
+  if (!controller || controller !== s.requireActor()) { io.log({ event: 'start-all', summary: true, roles: 0, started: 0, reason: 'the supervisor does not run as the controller role of the policy: nothing asked' }); return []; }
   const settings = workspaceSettings(s), out: Row[] = [];
   const enrolled = (settings.real_roles ?? []).filter((r) => settings.supervised_roles?.includes(r) && settings.replace_roles?.includes(r) && settings.actuate_roles?.includes(r));
   for (const role of enrolled) {
@@ -59,10 +64,14 @@ export function startAll(s: Store, io: RoundIo, providers: readonly string[] = S
 }
 
 /** The service's act: the start-all once, in the first round, then the ordinary successor round every time. */
-export function actWithStartAll(providers?: readonly string[]): (s: Store, now: number, io: RoundIo) => Promise<void> {
-  let first = true;
+export function actWithStartAll(providers?: readonly string[], checkpointOf?: (s: Store, role: string) => Row | null): (s: Store, now: number, io: RoundIo) => Promise<void> {
+  let first = true, waiting = false;
   return async (s, now, io) => {
-    if (first) { first = false; startAll(s, io, providers); }
+    // Done only in a round with no STOP for the supervisor: after a planned restart the STOP may still be up at boot.
+    if (first) {
+      if (activeStop(s, [s.requireActor()])) { if (!waiting) io.log({ event: 'start-all', waits: 'STOP', reason: 'a STOP is active: asked in the first round after it is lifted' }); waiting = true; }
+      else { first = false; startAll(s, io, providers, checkpointOf); }
+    }
     await successorRound(s, now, io);
   };
 }

@@ -783,7 +783,7 @@ test('a failed first start is retired, its request closed and its block lifted, 
 });
 
 // T2426: the start-all at service start.
-import { planStart,startAll } from '../dist/supervisor-startall.js';
+import { actWithStartAll,planStart,startAll } from '../dist/supervisor-startall.js';
 import { roleStatus } from '../dist/supervisor-rolestatus.js';
 const current={state:'current',reasons:[]};
 test('start-all asks an enrolled role with a current checkpoint, one task and a matching checkout, and the round starts it (T2426)',async t=>{
@@ -822,4 +822,15 @@ test('the role status shows generation, process, heartbeat, last action, blocked
   startAll(f.s,io,['claude'],()=>current);await successorRound(f.s,Date.now(),io);
   const [row]=roleStatus(f.s,'/x/log');
   assert.equal(row.generation.number,1);assert.equal(row.last_action.what.startsWith('supervisor-'),true,JSON.stringify(row));assert.equal(row.start_asked,false);
+});
+
+test('start-all waits through a STOP and asks in the first round after it is lifted; another actor asks nothing (T2426)',async t=>{
+  const {f,log,io,outcome}=unstarted(t),act=actWithStartAll(['claude'],()=>current),stop=workspaceSettings(f.s).stop_file;
+  writeFileSync(stop,'');await act(f.s,Date.now(),io);await act(f.s,Date.now(),io);
+  assert.equal(log.filter(e=>e.waits==='STOP').length,1,JSON.stringify(log));assert.deepEqual(outcome(),[]);
+  rmSync(stop);
+  const startAllSpy=log.length;await act(f.s,Date.now(),io);
+  assert.equal(outcome()[0]?.by,'service-start',JSON.stringify(log.slice(startAllSpy)));
+  const other=unstarted(t);other.f.s.actor='builder';
+  assert.deepEqual(startAll(other.f.s,other.io,['claude'],()=>current),[]);assert.deepEqual(other.outcome(),[]);
 });
