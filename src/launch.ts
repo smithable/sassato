@@ -11,7 +11,7 @@ import { processIdentity, registerSession, sessionState, UNVERIFIED_PROVIDER } f
 import { validateRoleOptions } from './role-options.js';
 import { assertWorkAllowed } from './control.js';
 import { workspaceSettings, roleAutocompact, roleAdvisor, validAdvisor, checkCodexVersion } from './workspace-settings.js';
-import { assertOrdinaryLaunchAllowed,launchLockPath,launchDirectory } from './launch-admission.js';
+import { assertOrdinaryLaunchAllowed,launchLockPath,launchDirectory,type ManagedWatchGrant } from './launch-admission.js';
 
 export interface LaunchOptions {
   fresh?: boolean; resume?: boolean; all?: boolean; noPrompt?: boolean; dryRun?: boolean; newWindow?: boolean;
@@ -265,13 +265,13 @@ function lockHeld(path:string,role:string):Error {
   } catch {}
   return new Error(`Launch lock exists for ${role}. ${detail}`);
 }
-export function acquireLaunchLock(store:Store,role:string,options:{dispatch?:StartupRequest;adopt?:StartupRequest}={}):()=>void {
+export function acquireLaunchLock(store:Store,role:string,options:{dispatch?:StartupRequest;adopt?:StartupRequest;managed?:ManagedWatchGrant}={}):()=>void {
   const path=lockPath(store,role),token=options.adopt?.token??options.dispatch?.token??randomUUID(),identity=processIdentity(process.pid);
   // Serialize both acquiring and explicitly removing locks with SQLite's same writer lock.
   // Otherwise two stale-unlock calls could remove a new launcher's replacement lock.
   store.tx(()=>{
     assertWorkAllowed(store,role);
-    assertOrdinaryLaunchAllowed(store,role);
+    assertOrdinaryLaunchAllowed(store,role,options.managed);
     check(statSync(store.path).nlink===1,'Hard-linked coordination databases are unsupported for launch admission',4);
     if(options.adopt) {
       checkStartup(options.adopt);

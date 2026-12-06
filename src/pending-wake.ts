@@ -1,7 +1,7 @@
 // Enrollment and delivery are separate generations. A fresh enrollment invalidates the old
 // observer without advancing the worker's notification cursor. Only the launcher owns enrollment.
 import { activeStop, stopStatus } from './control.js';
-import { assertOrdinaryLaunchAllowed } from './launch-admission.js';
+import { assertOrdinaryLaunchAllowed, assertManagedThreadOwn, type ManagedWatchGrant } from './launch-admission.js';
 import { check } from './errors.js';
 import { getNotificationProgress, saveNotificationProgress, type NotificationProgress } from './notification-progress.js';
 import type { Store } from './storage.js';
@@ -14,9 +14,10 @@ const latest = (s: Store, entity: string) => s.get(
   'SELECT id,action,detail FROM events WHERE workspace_id=? AND entity=? AND entity_id=? ORDER BY id DESC LIMIT 1',
   s.ws, entity, s.requireActor());
 
-function bound(s: Store, binding: Binding): void {
+function bound(s: Store, binding: Binding, grant?: ManagedWatchGrant): void {
   const role = s.requireActor();
-  assertOrdinaryLaunchAllowed(s, role);
+  // Opening an enrollment on a managed role needs the supervisor's grant; every later use only the worker's own thread.
+  if (grant) assertOrdinaryLaunchAllowed(s, role, grant); else assertManagedThreadOwn(s, role, binding.thread);
   const row = s.get('SELECT * FROM sessions WHERE workspace_id=? AND role=? ORDER BY id DESC LIMIT 1', s.ws, role);
   check(row && !row.ended_at && row.id === binding.session && row.provider === 'codex' && binding.thread &&
     row.external_id === binding.thread, 'Codex wake session binding changed', 4);
@@ -40,9 +41,10 @@ export function workerStop(s: Store, thread: string | undefined): WaitResult | u
   return stop;
 }
 
-export function enrollPendingWake(s: Store, binding: Binding): number {
+export function enrollPendingWake(s: Store, binding: Binding, grant?: ManagedWatchGrant): number {
   return s.tx(() => {
-    bound(s,binding);
+    assertOrdinaryLaunchAllowed(s, s.requireActor(), grant);
+    bound(s,binding,grant);
     check(!pendingStop(s),'STOP prevents waiter enrollment',4);
     const previous = latest(s,'wake-enrollment');
     check(!previous || previous.action === 'closed','Close the existing waiter enrollment before replacing it',4);
