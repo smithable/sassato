@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { check, name } from './errors.js';
 import { sessionState, send } from './coordination.js';
 import { acquireLaunchLock, resolveExecutable } from './launch.js';
-import { assertOrdinaryLaunchAllowed } from './launch-admission.js';
+import { assertOrdinaryLaunchAllowed, assertManagedThreadOwn, grantCredentials, type ManagedWatchGrant } from './launch-admission.js';
 import { waitForWork } from './mail-wait.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { enrollPendingWake, enrollment, closePendingWake, pendingStop, stagePendingWake } from './pending-wake.js';
@@ -56,9 +56,10 @@ function guarded(dir:string,uid:number|undefined):boolean {
 /** The settings the watched window starts with (#69); the watcher accepts them in front of the attach form. */
 export const WINDOW_SETTINGS: readonly string[] = Object.freeze(['-c', 'check_for_update_on_startup=false']);
 
-function session(s: Store, thread: string, remote: string) {
+function session(s: Store, thread: string, remote: string, grant?: ManagedWatchGrant) {
   const role=s.requireActor();
-  assertOrdinaryLaunchAllowed(s,role);
+  // The first read of a watch is admitted by the supervisor's grant; every later read by the managed worker's own thread.
+  if(grant)assertOrdinaryLaunchAllowed(s,role,grant);else assertManagedThreadOwn(s,role,thread);
   const config=s.role(role);
   check(config.provider==='codex' && config.kind==='agent','Watch requires a Codex agent role',3);
   const row=s.get('SELECT * FROM sessions WHERE workspace_id=? AND role=? ORDER BY id DESC LIMIT 1',s.ws,role);
@@ -128,7 +129,7 @@ export function reconcileWatch(operator:Store,role:string,epoch:number) {
   finally {release();}
 }
 
-export async function launchWatch(operator:Store,role:string,remote:string,thread:string,clock=()=>performance.now(),timing={queueTimeoutMs,retryPauseMs}) {
+export async function launchWatch(operator:Store,role:string,remote:string,thread:string,clock=()=>performance.now(),timing={queueTimeoutMs,retryPauseMs},grant?:ManagedWatchGrant) {
   const human=operator.requireHuman();name(role);
   // Every refused start past this point is recorded and mailed (T663).
   const refused=(error:unknown)=>{
@@ -141,14 +142,14 @@ export async function launchWatch(operator:Store,role:string,remote:string,threa
   try {
     check(uuid.test(thread),'A registered Codex thread UUID is required');
     check(/^unix:\/\/\/[^\s\0]+$/.test(remote),'Use an explicit local unix:///absolute/path endpoint');
-    release=acquireLaunchLock(operator,role);
+    release=acquireLaunchLock(operator,role,{managed:grant});
   } catch(error) {throw refused(error);}
   try {
     let s:Store;
-    try {s=new Store(operator.path,role);} catch(error) {throw refused(error);}
+    try {s=new Store(operator.path,role,grant?{managedCredentials:grantCredentials(grant)}:undefined);} catch(error) {throw refused(error);}
     try {
       try {s.use(operator.workspace);} catch(error) {throw refused(error);}
-      return await observe(s,human,remote,thread,clock,timing,refused);
+      return await observe(s,human,remote,thread,clock,timing,refused,grant);
     } finally {s.close();}
   } finally {release();}
 }
@@ -165,14 +166,14 @@ function warnHuman(s:Store,human:string,text:string) {
   catch(error) {console.error(`Could not send the urgent mail: ${error instanceof Error?error.message:error}`);}
 }
 
-async function observe(s:Store,human:string,remote:string,thread:string,clock:()=>number,timing:{queueTimeoutMs:number;retryPauseMs:number},refused:(error:unknown)=>unknown) {
+async function observe(s:Store,human:string,remote:string,thread:string,clock:()=>number,timing:{queueTimeoutMs:number;retryPauseMs:number},refused:(error:unknown)=>unknown,grant?:ManagedWatchGrant) {
   const role=s.requireActor();
   let bound:ReturnType<typeof session>,client:string,pinned:string,options:{cwd:string},epoch:number;
   const clientIdentity=()=>{const st=statSync(client,{bigint:true});return [st.dev,st.ino,st.ctimeNs].join(':');};
   const identity=()=>check(pinned===clientIdentity() && JSON.stringify(session(s,thread,remote))===JSON.stringify(bound),
     'Watcher session, endpoint or configuration changed',4);
   try {
-    bound=session(s,thread,remote);client=realpathSync(resolveExecutable('codex',true));
+    bound=session(s,thread,remote,grant);client=realpathSync(resolveExecutable('codex',true));
     pinned=clientIdentity();options={cwd:bound.cwd};
     // A notice on stderr (an update hint) is accepted for these two reads when the exit and the answer are right;
     // the queue call itself stays strict (T664).
@@ -183,7 +184,7 @@ async function observe(s:Store,human:string,remote:string,thread:string,clock:()
     check(help.code===0 && !help.timedOut && ['thread','message','resume','remote'].every(flag=>new RegExp(`--${flag}\\b`).test(help.stdout)),'Required Codex queue interface unavailable',4);
     identity();
     check(getNotificationProgress(s),'Reconcile the role’s notification progress before enrollment',4);
-    epoch=enrollPendingWake(s,{session:bound.session,thread});
+    epoch=enrollPendingWake(s,{session:bound.session,thread},grant);
   } catch(error) {throw refused(error);}
   console.error(`Watching ${role} (enrollment E${epoch}). Interrupt to suspend; reconcile explicitly before restarting.`);
   const controller=new AbortController(),cancel=()=>controller.abort();
