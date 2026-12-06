@@ -443,8 +443,7 @@ test('a heartbeating session gone quiet is told itself first, then the chain one
   f.as('b', () => registerSession(f.s, { provider: 'codex', external_id: 'x', pid: child.pid }));
   const own = () => f.mail('b', 'Your session (').length, told = (to) => f.mail(to, 'Session of b (').filter((m) => !m.body.includes('running again')).length, back = (to) => f.mail(to, 'Session of b (').filter((m) => m.body.includes('running again')).length;
   const look = () => f.as('c', () => tellStalls(f.s, Date.now()));
-  f.later(2); look();
-  assert.equal(own() + told('lead'), 0, 'a session that never heartbeats (a claude one) is not named');
+  f.later(2);
   f.as('b', () => heartbeat(f.s, 'x'));
   f.later(0.4); look();
   assert.equal(own(), 0, 'twenty-four minutes is within the time');
@@ -472,4 +471,40 @@ test('a heartbeating session gone quiet is told itself first, then the chain one
   assert.equal(back('b' ), 0, 'the session is not told about itself');
   f.later(1); look();
   assert.equal(own(), 2, 'quiet again: told again from the first step');
+});
+
+test('a Codex session that never heartbeats is told it has no watch, as a quiet one is (T2440)', async (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'a'] });
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-codex-'));
+  writeFileSync(join(dir, 'codex.js'), 'setInterval(() => {}, 1000);');
+  const child = spawn(process.execPath, [join(dir, 'codex.js')], { stdio: 'ignore' });
+  t.after(() => { child.kill(); rmSync(dir, { recursive: true, force: true }); });
+  await new Promise((done) => setTimeout(done, 300));
+  f.as('b', () => registerSession(f.s, { provider: 'codex', external_id: 'x', pid: child.pid }));
+  const own = () => f.mail('b', 'Your session (').length, told = (to) => f.mail(to, 'Session of b (').length;
+  const look = () => f.as('c', () => tellStalls(f.s, Date.now()));
+  f.later(0.4); look();
+  assert.equal(own(), 0, 'twenty-four minutes after its start is within the time');
+  f.later(0.2); look(); look();
+  assert.equal(own(), 1, 'it is told first, once');
+  assert.match(f.mail('b', 'Your session (')[0].body, /has no watch running for it \(no heartbeat since it started\): last seen 2026-11-22T/);
+  f.later(0.3); f.as('lead', () => tellStalls(f.s, Date.now())); look(); look();
+  assert.equal(told('lead'), 1, 'then the first of the chain, with the same reason');
+  assert.match(f.mail('lead', 'Session of b (')[0].body, /no watch is running for it/);
+  f.as('b', () => heartbeat(f.s, 'x')); look();
+  assert.equal(f.mail('lead', 'running again').length, 1, 'a watch that starts beating is heard as back');
+});
+
+test('a Claude session that never heartbeats is never named (T2440)', async (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'a'] });
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-claude-'));
+  writeFileSync(join(dir, 'claude.js'), 'setInterval(() => {}, 1000);');
+  const child = spawn(process.execPath, [join(dir, 'claude.js')], { stdio: 'ignore' });
+  t.after(() => { child.kill(); rmSync(dir, { recursive: true, force: true }); });
+  await new Promise((done) => setTimeout(done, 300));
+  f.as('b', () => registerSession(f.s, { provider: 'claude', external_id: 'y', pid: child.pid }));
+  f.later(2); f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail('b', 'Your session (').length + f.mail('lead', 'Session of b (').length, 0, 'no heartbeat, claude: nobody is told');
 });

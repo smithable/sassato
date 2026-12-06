@@ -206,11 +206,15 @@ export function tellStaleSessions(s: Store, now: number): void {
     const settings = workspaceSettings(s), chain = nudgeChain(settings), quiet = quietAt(settings.quiet_hours)(now);
     if (!chain.length) return;
     for (const row of sessions(s)) {
-      const role = String(row.role), id = String(row.id), at = Date.parse(row.last_seen_at);
-      if (row.ended_at || !s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='session' AND entity_id=? AND action='heartbeat' LIMIT 1", s.ws, id)) continue;
+      const role = String(row.role), id = String(row.id);
+      if (row.ended_at) continue;
+      // A Codex session has a watch that beats; one that never has, a start ago, has none running (T2440). Claude sessions that never beat stay out.
+      const beat = !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='session' AND entity_id=? AND action='heartbeat' LIMIT 1", s.ws, id);
+      if (!beat && row.provider !== "codex") continue;
+      const at = Date.parse(row.last_seen_at);
       const last = s.get("SELECT action,detail FROM events WHERE workspace_id=? AND entity='stale-session' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
       const was = last?.action === "told" ? JSON.parse(last.detail ?? "{}") : undefined, told = was?.session === id ? was : undefined;
-      const quietFor = now - at > STALE_SESSION, gone = row.state === "stale", sick = (row.state === "running" && quietFor) || gone;
+      const quietFor = now - at > STALE_SESSION, gone = beat && row.state === "stale", sick = (row.state === "running" && quietFor) || gone;
       // Johan's order: the session itself, then each role of the chain in turn, a step every STALE_STEP while it stays
       // quiet. One fixed order for every looking role; when the next one is the looking role itself, another waiter's look sends it.
       const steps = [role, ...chain.filter((r) => r !== role)], heard: string[] = told?.told ?? [];
@@ -218,8 +222,8 @@ export function tellStaleSessions(s: Store, now: number): void {
       if (sick && !quiet && target && target !== actor && (!told || now - Number(told.at) >= STALE_STEP)) {
         const own = next === 0, since = `last seen ${row.last_seen_at}`;
         const text = own
-          ? `Your session (${id}, pid ${row.pid ?? "unknown"}) ${gone ? "is gone without ending" : "has a heartbeat that went quiet"}: ${since}. If you read this, answer with sassato idle-reason "why", or end the session; the chain is told in ${Math.round(STALE_STEP / MINUTE)} minutes.`
-          : `Session of ${role} (${id}, pid ${row.pid ?? "unknown"}) ${gone ? "is gone without ending" : "is marked running but its heartbeat is quiet"}: ${since}, after its own session was mailed first. Nobody works as ${role} until it is looked at.`;
+          ? `Your session (${id}, pid ${row.pid ?? "unknown"}) ${gone ? "is gone without ending" : beat ? "has a heartbeat that went quiet" : "has no watch running for it (no heartbeat since it started)"}: ${since}. If you read this, answer with sassato idle-reason "why", or end the session; the chain is told in ${Math.round(STALE_STEP / MINUTE)} minutes.`
+          : `Session of ${role} (${id}, pid ${row.pid ?? "unknown"}) ${gone ? "is gone without ending" : beat ? "is marked running but its heartbeat is quiet" : "is marked running but no watch is running for it (no heartbeat since it started)"}: ${since}, after its own session was mailed first. Nobody works as ${role} until it is looked at.`;
         const mail = send(s, [target], text, { urgent: true, watcher: true });
         s.event("stale-session", role, "told", { session: id, step: next, at: now, to: target, told: [...heard, target], mail: Number(mail.id.slice(1)) });
       } else if (told && !sick && !quiet && row.state === "running") {
