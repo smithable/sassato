@@ -1,3 +1,9 @@
+import { Store } from '../dist/storage.js';
+import { initWorkspace } from '../dist/admin.js';
+import { addTask,takeTask } from '../dist/tasks.js';
+import { saveNotificationProgress } from '../dist/notification-progress.js';
+import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { processIdentity } from '../dist/coordination.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -833,4 +839,25 @@ test('start-all waits through a STOP and asks in the first round after it is lif
   assert.equal(outcome()[0]?.by,'service-start',JSON.stringify(log.slice(startAllSpy)));
   const other=unstarted(t);other.f.s.actor='builder';
   assert.deepEqual(startAll(other.f.s,other.io,['claude'],()=>current),[]);assert.deepEqual(other.outcome(),[]);
+});
+
+test('from an empty workspace, only CLI commands reach a started first generation: role, checkout, policy, settings, start, round (T2491)',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'sas-e2e-')),root=join(dir,'checkout'),db=join(dir,'state.db');mkdirSync(root);
+  const git=(...a)=>execFileSync('git',['-C',root,...a],{stdio:'pipe'});git('init','-b','main');writeFileSync(join(root,'file.txt'),'x');git('add','.');git('-c','user.name=F','-c','user.email=f@example.test','commit','-m','i');
+  const s=new Store(db,'builder',{create:true});initWorkspace(s,'demo');t.after(()=>{s.close();rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
+  const task=addTask(s,{title:'Own work'});takeTask(s,task.id);saveNotificationProgress(s,{cursor:s.get('SELECT max(id) n FROM events').n,expected_version:0});
+  const f={s,root,task,db,dir},fake=supervise(t,f);
+  const cli=(args,as='human')=>{const r=spawnSync(process.execPath,[resolve('bin/sassato.js'),...args,'--as',as,'--workspace','demo','--json'],{env:{...process.env,SASSATO_DB:db},encoding:'utf8'});return {code:r.status,out:r.stdout,err:r.stderr};};
+  const registered=json(cli(['checkout','register','--dir',root]));
+  json(cli(['role','set','supervisor']));
+  const policyFile=join(dir,'policy.json');
+  writeFileSync(policyFile,JSON.stringify({version:1,controller_id:randomUUID(),controller_role:'supervisor',worker_roles:['builder'],repository_ids:[registered.repository_id],controller_lock:join(dir,'controller.lock'),maintenance_lock:join(dir,'maintenance.lock'),maximum_workers:1}));
+  json(cli(['supervise','policy','--file',policyFile]));assert.equal(json(cli(['supervise','policy'])).controller_role,'supervisor');
+  const protectedLock=join(dir,'protected.lock');writeFileSync(protectedLock,'');
+  json(cli(['workspace','set','--supervised','builder','--replace-roles','builder','--actuate-roles','builder','--real-roles','builder','--stop-file',join(dir,'stop'),'--busy-checks',JSON.stringify([{name:'protected-jobs',type:'command',argv:[process.execPath,'-e','process.exit(1)'],cwd:dir,timeout_ms:1000}])]));
+  json(cli(['supervise','start','builder','--task',task.id,'--checkout',registered.checkout_id]));
+  const log=[],units=fakeUnits(t),io={log:entry=>log.push(entry),locks:[protectedLock],units};
+  s.actor='supervisor';await successorRound(s,Date.now(),io);
+  assert.deepEqual(s.all("SELECT action FROM events WHERE entity='supervisor-start' ORDER BY id").map(r=>r.action),['requested','started'],JSON.stringify(log));
+  assert.equal(units.started.length,1);
 });
