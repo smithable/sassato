@@ -524,6 +524,12 @@ function unstarted(t){
   return {f,fake,log,units,io,ask,outcome};
 }
 
+test('a start for a Codex role is refused until its bootstrap exists (T2425)',t=>{
+  const {f,ask}=unstarted(t);f.s.run("UPDATE roles SET provider='codex' WHERE name='builder'");
+  refused(ask(),/Only a claude role/);
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='supervisor-start'").n,0,'no intent is recorded');
+});
+
 test('a human\'s start brings up a first supervised generation, once, which takes over and is later replaced',async t=>{
   const run=unstarted(t),{f,fake,log,units,io,ask,outcome}=run;
   await successorRound(f.s,Date.now(),io);assert.equal(units.started.length,0,'nothing starts a role nobody asked for');
