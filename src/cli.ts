@@ -52,7 +52,9 @@ import * as supervisor from './supervisor-monitor.js';
 import * as attended from './attended.js';
 import * as supervised from './supervised.js';
 import * as supervisorService from './supervisor-service.js';
-import { clearReplacementBlock, successorRound } from './supervisor-successor.js';
+import { clearReplacementBlock } from './supervisor-successor.js';
+import { actWithStartAll } from './supervisor-startall.js';
+import { roleStatus } from './supervisor-rolestatus.js';
 import { retireGeneration } from './supervisor-retire.js';
 import { waitWithManagedObservation } from './managed-wait.js';
 import * as checkouts from './checkouts.js';
@@ -210,7 +212,7 @@ export const allowed: Record<string,string[]> = {
   'wip show':[],'wip set':['current','next','notes','expect'],sessions:[], 'session register':['provider','session-id','pid','replace'],'session heartbeat':['session-id'],'session end':['session-id'],usage:['until'],
   stop:['all','timeout','no-wait','force'],'stop-status':['quiet','stop-file'],stopped:[],'resume-work':['all'],
   context:['brief','since','limit','line-length'],status:['line-length'],'job run':['kind','wait','no-wait','job-version','load','mem'],'job list':[],'job settle':[],'job stats':[],stats:['since','role','day'],search:['type','owner','status','since','limit','phrase','prefix'],
-  'supervise attended':['attended','role'],'supervise enroll':['role','file'],'supervise attach':['role'],'supervise assignment':[],'supervise reconcile':['session-id'],'supervise ready':['file','expect'],'supervise status':[],'supervise unblock':['reason'],'supervise retire':['reason','log'],'supervise start':['task','checkout'],'supervise run':['interval','log','locks','one-round'],'supervise log':['since','role','log','limit'],'supervise ping':[],'supervise ack':['generation'],
+  'supervise attended':['attended','role'],'supervise enroll':['role','file'],'supervise attach':['role'],'supervise assignment':[],'supervise reconcile':['session-id'],'supervise ready':['file','expect'],'supervise status':['log'],'supervise unblock':['reason'],'supervise retire':['reason','log'],'supervise start':['task','checkout'],'supervise run':['interval','log','locks','one-round'],'supervise log':['since','role','log','limit'],'supervise ping':[],'supervise ack':['generation'],
   'checkout register':['dir'],'checkout list':[],'checkout show':[],'checkout bind':['dir','task','provider','session-id','mode'],'checkout resolve':['task'],'checkout release':[],'brief save':['file','expect'],'brief show':[],
   'checkpoint show':[], 'checkpoint save':['current','next','notes','expect','evidence'], 'progress show':[], 'progress save':['cursor','expect','scored-receipt','idle-receipt','stop-file'],
   import:['backlog','wip','actions','sessions','dry-run','confirm','repair'],export:[],launch:['fresh','resume','dry-run','no-prompt','terminal','distro','window','stop-file','all','new-window','watched','close-stale'],'launch-watch':['remote','session-id'],'watch-roles':[],'watch-status':[],'watch-close':['epoch'],'launch-unlock':[],migrate:[],doctor:[],backup:[],restore:['force'],machine:[]
@@ -692,12 +694,12 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         case 'supervise assignment': empty();result=supervised.isSupervised(s)?supervised.supervisedAssignment(s):attended.attendedAssignment(s);break;
         case 'supervise reconcile': empty();result=(supervised.isSupervised(s)?supervised.reconcileSupervised:attended.reconcileAttended)(s,need('session-id'));break;
         case 'supervise ready': empty();result=(supervised.isSupervised(s)?supervised.readySupervised:attended.readyAttended)(s,checkpointEvidence(need('file')),expectNum());break;
-        case 'supervise run': empty();await supervisorService.runService(s,{act:successorRound,intervalSeconds:integer(str('interval')??'60','interval'),once:bool('one-round'),logPath:str('log'),lockPaths:(str('locks')??'').split(',').filter(Boolean)});return;
+        case 'supervise run': empty();await supervisorService.runService(s,{act:actWithStartAll(),intervalSeconds:integer(str('interval')??'60','interval'),once:bool('one-round'),logPath:str('log'),lockPaths:(str('locks')??'').split(',').filter(Boolean)});return;
         case 'supervise unblock': {const role=arg('worker role');empty();result=clearReplacementBlock(s,role,need('reason'));break;}
         case 'supervise retire': {const role=arg('worker role');empty();result=retireGeneration(s,role,need('reason'),{log:supervisorService.openLog(str('log')??supervisorService.defaultLogPath())});break;}
         case 'supervise start': {const role=arg('worker role');empty();result=requestStart(s,role,need('task'),need('checkout'));break;}
         case 'supervise log': empty();result=supervisorService.readLog(str('log')??supervisorService.defaultLogPath(),{since:str('since'),role:str('role'),limit:str('limit')===undefined?undefined:integer(str('limit')!,'limit')});break;
-        case 'supervise status': empty();result=supervisor.supervisorStatus(s);break;
+        case 'supervise status': empty();result={...supervisor.supervisorStatus(s),supervised_roles:roleStatus(s,str('log')??supervisorService.defaultLogPath())};break;
         case 'supervise ping': {const role=arg('worker role');empty();result=supervisor.requestSupervisorPing(s,role);break;}
         case 'supervise ack': {const nonce=arg('ping nonce');empty();result=supervisor.acknowledgeSupervisorPing(s,nonce,integer(need('generation'),'worker generation'));break;}
         case 'checkout register': empty();result=checkouts.registerCheckout(s,need('dir'));break;

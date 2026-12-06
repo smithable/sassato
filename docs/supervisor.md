@@ -363,6 +363,19 @@ handed over, this task is another one, nothing of the role is in flight and its 
 resume when the same deliverable continues, when the earlier task is still the role's, when the checkpoint is stale
 (resume and repair it), when anything is in flight (reconcile first), and whenever a condition cannot be read.
 
+### Start at service start, and the runbook for hand-started Codex roles (T2426)
+
+When `supervise run` starts (boot, a WSL restart, its own restart) it asks, once, for every Codex role that is in all four of `--supervised`, `--replace-roles`, `--actuate-roles` and `--real-roles` and has no managed generation. It writes the same request a human's `supervise start` writes (marked `by: service-start`) and the round acts on it under every check of a first start (STOP, protected locks, jobs, the switch). The role is left alone, with the reason in the log line `start-all`, when: its checkpoint is missing or not current; it does not hold exactly one task that is doing or in review; no registered checkout matches its working directory; its record, a start, or a block is open; a session of it may still be alive; Codex or its settings are unusable. It never guesses a task, a checkout or a checkpoint. Claude roles are not started this way yet. Known limits: a request refused before its intent for a passing reason (a lock, a job, the controller not taken, older than 15 minutes because one role is acted on per round) is not asked again until the service restarts or a human asks; the controller role of the policy must be the supervisor's actor, or nothing is asked.
+
+`supervise status [--log PATH]` adds `supervised_roles`: per role the generation and its state, the process and its state, the last heartbeat, the last supervisor action, whether a start is asked or the role is blocked, and the log path.
+
+**Moving astra, codex and sol from hand-started to supervised** (HA, one role at a time, on Johan's word):
+
+1. The role saves a checkpoint; whoever runs its session (HA) ends it, the role does not end its own session. Its waiter ends with it. Wait until `supervise status` shows no live process for it.
+2. A human enrols the role: `sassato supervise enroll` is for attended roles; for this path put the role in `--supervised`, `--replace-roles`, `--actuate-roles` and `--real-roles` with `sassato workspace set --supervised … --replace-roles … --actuate-roles … --real-roles …` and register its checkout (`sassato checkout register`) if it is not.
+3. Check that the role holds one task (doing or in review), then ask with `sassato supervise start ROLE --task T --checkout C`, or restart the service and let start-all do it.
+4. Watch `sassato supervise status` and `sassato supervise log --role ROLE --since 10m`. A role whose start failed after its intent is blocked: read the reason, then `sassato supervise unblock ROLE --reason …`.
+
 ## 1. Scope, identity and authority
 
 Start with Linux/WSL `sassato supervise`; an optional service comes later. This

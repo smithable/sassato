@@ -781,3 +781,56 @@ test('a failed first start is retired, its request closed and its block lifted, 
   assert.deepEqual(outcome().map(row=>row.action),['requested','refused','requested','started'],JSON.stringify(run.log));
   assert.notEqual(worker(f).id,old);assert.equal(worker(f).generation,1);
 });
+
+// T2426: the start-all at service start.
+import { actWithStartAll,planStart,startAll } from '../dist/supervisor-startall.js';
+import { roleStatus } from '../dist/supervisor-rolestatus.js';
+const current={state:'current',reasons:[]};
+test('start-all asks an enrolled role with a current checkpoint, one task and a matching checkout, and the round starts it (T2426)',async t=>{
+  const {f,log,units,io,outcome}=unstarted(t);
+  const out=startAll(f.s,io,['claude'],()=>current);
+  assert.deepEqual(out.map(r=>[r.role,r.started]),[['builder',true]],JSON.stringify(out));
+  assert.equal(outcome()[0].by,'service-start');
+  assert.deepEqual(log.filter(e=>e.event==='start-all'&&e.role==='builder').length,1);assert.equal(log.at(-1).summary,true);
+  // Asked once: a second pass sees the open request.
+  assert.match(startAll(f.s,io,['claude'],()=>current)[0].reason,/asked for already/);
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(outcome().map(row=>row.action),['requested','started'],JSON.stringify(log));
+  assert.equal(units.started.length,1);
+  assert.match(startAll(f.s,io,['claude'],()=>current)[0].reason,/generation already/);
+});
+for(const [label,arrange,checkpoint,reason] of [
+  ['the checkpoint is stale',()=>{},()=>({state:'stale',reasons:['Saved work changed']}),/checkpoint is stale: Saved work changed/],
+  ['no checkpoint is saved',()=>{},()=>null,/no checkpoint/],
+  ['two tasks are doing',f=>{f.s.run("INSERT INTO tasks(workspace_id,id,title,status,owner,creator,version,created_at,updated_at) SELECT workspace_id,id+100,'second',status,owner,creator,version,created_at,updated_at FROM tasks LIMIT 1");},()=>current,/2 tasks/],
+  ['the task is not the role\'s',f=>f.s.run("UPDATE tasks SET owner='reviewer'"),()=>current,/no task is doing/],
+  ['a STOP is active',f=>writeFileSync(workspaceSettings(f.s).stop_file,''),()=>current,/STOP/],
+  ['the role is blocked',f=>f.s.event('supervisor-replace','builder','blocked',{phase:'t',reason:'t'}),()=>current,/blocked/],
+])test(`start-all leaves a role alone and says why when ${label} (T2426)`,t=>{
+  const {f,io,outcome}=unstarted(t);arrange(f);
+  const out=startAll(f.s,io,['claude'],checkpoint);
+  assert.equal(out[0].started,false,JSON.stringify(out));assert.match(out[0].reason,reason);
+  assert.deepEqual(outcome(),[]);
+});
+test('start-all keeps to the providers it is given: Claude roles are left for later (T2426)',t=>{
+  const {f,io,outcome}=unstarted(t);
+  assert.deepEqual(startAll(f.s,io,undefined,()=>current),[]);assert.deepEqual(outcome(),[]);
+});
+test('the role status shows generation, process, heartbeat, last action, blocked and the log (T2426)',async t=>{
+  const {f,io}=unstarted(t);
+  assert.deepEqual(roleStatus(f.s,'/x/log').map(r=>[r.role,r.generation,r.blocked,r.log,r.last_action]),[['builder',null,false,'/x/log',null]]);
+  startAll(f.s,io,['claude'],()=>current);await successorRound(f.s,Date.now(),io);
+  const [row]=roleStatus(f.s,'/x/log');
+  assert.equal(row.generation.number,1);assert.equal(row.last_action.what.startsWith('supervisor-'),true,JSON.stringify(row));assert.equal(row.start_asked,false);
+});
+
+test('start-all waits through a STOP and asks in the first round after it is lifted; another actor asks nothing (T2426)',async t=>{
+  const {f,log,io,outcome}=unstarted(t),act=actWithStartAll(['claude'],()=>current),stop=workspaceSettings(f.s).stop_file;
+  writeFileSync(stop,'');await act(f.s,Date.now(),io);await act(f.s,Date.now(),io);
+  assert.equal(log.filter(e=>e.waits==='STOP').length,1,JSON.stringify(log));assert.deepEqual(outcome(),[]);
+  rmSync(stop);
+  const startAllSpy=log.length;await act(f.s,Date.now(),io);
+  assert.equal(outcome()[0]?.by,'service-start',JSON.stringify(log.slice(startAllSpy)));
+  const other=unstarted(t);other.f.s.actor='builder';
+  assert.deepEqual(startAll(other.f.s,other.io,['claude'],()=>current),[]);assert.deepEqual(other.outcome(),[]);
+});
