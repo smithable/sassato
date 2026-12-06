@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Store, Row } from './storage.js';
-import { check } from './errors.js';
+import { check, fail } from './errors.js';
 import { send, sessions, sessionState } from './coordination.js';
 import { getCheckpoint } from './checkpoints.js';
 import { activeStop } from './control.js';
@@ -161,6 +161,27 @@ export function openLog(path: string, cap = LOG_CAP_BYTES): (entry: Row) => void
       appendFileSync(path, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`);
     } catch (error) { process.stderr.write(`supervisor log failed: ${(error as Error).message}\n`); }
   };
+}
+/** What the service did, read back (T2425): the log's lines of the last file and its rotated copy, oldest first. */
+export function readLog(path: string, opts: { since?: string; role?: string; limit?: number } = {}, now = Date.now()): Row[] {
+  const rel = opts.since?.match(/^(\d+)([mhd])$/), from = opts.since === undefined ? 0 : rel ? now - Number(rel[1]) * { m: MINUTE, h: 60 * MINUTE, d: 24 * 60 * MINUTE }[rel[2] as 'm' | 'h' | 'd'] : Date.parse(opts.since);
+  check(Number.isFinite(from), '--since is a date (2026-12-06T08:00) or a time back (30m, 2h, 1d)');
+  const limit = opts.limit ?? 200;
+  check(Number.isInteger(limit) && limit > 0, '--limit is a positive whole number');
+  const lines: Row[] = [];
+  for (const file of [`${path}.1`, path]) {
+    let text = '';
+    try { text = readFileSync(file, 'utf8'); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; fail(`The log ${file} cannot be read: ${(error as Error).message}`, 1); }
+    for (const line of text.split('\n')) {
+      let entry: Row;
+      try { entry = JSON.parse(line); } catch { continue; }
+      if (entry === null || typeof entry !== 'object') continue;
+      if (!(Date.parse(String(entry.ts)) >= from)) continue;
+      if (opts.role !== undefined && entry.role !== opts.role && !(entry.event === 'round' && Array.isArray(entry.roles) && entry.roles.includes(opts.role))) continue;
+      lines.push(entry);
+    }
+  }
+  return lines.slice(-limit);
 }
 export const defaultLogPath = (): string => join(process.env.XDG_STATE_HOME ?? join(homedir(), '.local', 'state'), 'sassato', 'supervisor.log');
 
