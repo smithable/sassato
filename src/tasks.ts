@@ -14,7 +14,7 @@ export type TaskStatus = typeof STATUSES[number];
 export const terminal = (row: Row): boolean => row.status === 'done' || row.status === 'dropped';
 export const human = (s: Store): boolean => s.role(s.requireActor()).kind === 'human';
 const taskId = (row: Row): string => `T${row.id}`;
-export const taskView = (row: Row): Row => ({ ...row, id: taskId(row), human_only: Boolean(row.human_only), review_required: Boolean(row.review_required), spare: Boolean(row.spare), stale: Boolean(row.lease_until && row.lease_until < now() && !terminal(row)) });
+export const taskView = (row: Row): Row => ({ ...row, id: taskId(row), human_only: Boolean(row.human_only), johan_feedback: Boolean(row.johan_feedback), review_required: Boolean(row.review_required), spare: Boolean(row.spare), stale: Boolean(row.lease_until && row.lease_until < now() && !terminal(row)) });
 const blockerView = (row: Row): Row => ({ ...row, id: `B${row.id}`, task_id: `T${row.task_id}` });
 const questionView = (row: Row): Row => ({ ...row, id: `H${row.id}`, task_id: `T${row.task_id}`, blocker_id: `B${row.blocker_id}`, options: JSON.parse(row.options), seen: row.seen ? JSON.parse(row.seen) : null });
 // What to ask for when a task is another role's: who can pass it on, and the command they run (T972).
@@ -96,7 +96,7 @@ function priority(value = 0): number { return integer(value, 'priority', 0, 100)
 export const NOW = 90;
 const nowRule = 'Only a human sets or lowers priority ' + NOW + ' and above (now)';
 
-export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean }
+export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean }
 /** `from.watcher` marks a task a waiter's tick issued (T1805): the role did not write it. */
 export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean } = {}): Row {
   return s.tx(() => {
@@ -111,6 +111,7 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     check(!options.humanOnly || !target || s.role(target).kind === 'human', 'Human-only items must be for a human', 3);
     const n = s.run('INSERT INTO tasks(workspace_id,title,body,owner,priority,human_only,for_role,creator,review_required,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', s.ws, options.title, options.body ?? '', options.owner ?? null, priority(options.priority), options.humanOnly ? 1 : 0, target, actor, options.reviewRequired ? 1 : 0, at, at).lastInsertRowid;
     if (options.spare) s.run('UPDATE tasks SET spare=1 WHERE workspace_id=? AND id=?', s.ws, n);
+    if (options.johanFeedback) s.run('UPDATE tasks SET johan_feedback=1 WHERE workspace_id=? AND id=?', s.ws, n);
     const row = s.task(`T${n}`); s.event('task', `T${n}`, 'created', from.watcher ? { ...taskView(row), watcher: true } : taskView(row)); indexTask(s, row); return taskView(row);
   });
 }
@@ -217,7 +218,7 @@ export function markFactAnswer(s: Store, task: string, fact: { id: string; key: 
     return change(s, row, {}, 'answered-in-fact', { fact: fact.id, key: fact.key });
   });
 }
-export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean }
+export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean }
 export function updateTask(s: Store, task: string, options: UpdateTaskOptions): Row {
   return s.tx(() => {
     const row = s.task(task); writable(s, row); active(row);
@@ -237,6 +238,11 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions): 
       if (options.humanOnly) { patch.owner = null; patch.lease_until = null; patch.for_role = humanRole(s, options.forRole ?? (row.for_role && s.role(row.for_role).kind === 'human' ? row.for_role : undefined)); }
     }
     if (options.reviewRequired !== undefined) { check(options.reviewRequired || !row.review_required || human(s), 'Only a human may remove a required review', 3); patch.review_required = options.reviewRequired ? 1 : 0; }
+    // T2497: the mark is set by anyone who may write the task and cleared only by a human; the history keeps who and when.
+    if (options.johanFeedback !== undefined && (options.johanFeedback ? 1 : 0) !== row.johan_feedback) {
+      check(options.johanFeedback || human(s), 'Only a human may clear the Johan feedback mark', 3);
+      patch.johan_feedback = options.johanFeedback ? 1 : 0;
+    }
     // Setting or clearing spare is an ordinary update: the task's history keeps who changed it, before and after (T1102).
     if (options.spare !== undefined && (options.spare ? 1 : 0) !== row.spare) patch.spare = options.spare ? 1 : 0;
     const target = patch.for_role !== undefined ? patch.for_role : row.for_role;
