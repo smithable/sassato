@@ -156,6 +156,20 @@ export async function launchWatch(operator:Store,role:string,remote:string,threa
 
 // One urgent mail to the workspace's default human (else the human who started the watch): fixed text, the role
 // and the reason only, so a watcher that stops is seen by someone and not only in a terminal tab (T663).
+/** Thrown by the watch's own inspection when its generation has declared itself ready to be replaced (T2425). */
+class HandedOver extends Error {}
+
+/**
+ * Whether the worker generation this watch serves has written its ready record: the managed worker is `ready` on this
+ * thread and its `supervised-ready` event is later than this enrollment. An older generation's ready never counts.
+ */
+export function handedOver(s:Store,role:string,thread:string,epoch:number):{generation:number;event:number}|null {
+  const w=s.get("SELECT id,generation,state,external_id FROM managed_workers WHERE workspace_id=? AND role=?",s.ws,role);
+  if(!w || w.state!=='ready' || w.external_id!==thread)return null;
+  const e=s.get("SELECT e.id FROM events e JOIN managed_transitions m ON m.id=e.entity_id WHERE e.workspace_id=? AND e.entity='managed-transition' AND e.action='supervised-ready' AND m.worker_id=? AND m.generation=? AND e.id>? ORDER BY e.id DESC LIMIT 1",s.ws,w.id,w.generation,epoch);
+  return e?{generation:w.generation as number,event:e.id as number}:null;
+}
+
 /** A watcher event on a failure path: a failed write (a busy database) must not replace the failure or stop the mail. */
 function record(s:Store,role:string,action:string,detail:Record<string,unknown>) {
   try {s.event('watch-dispatch',role,action,detail);}
@@ -200,6 +214,7 @@ async function observe(s:Store,human:string,remote:string,thread:string,clock:()
     controller.signal.throwIfAborted();identity();
     if(pendingStop(s))return;
     enrollment(s,epoch);
+    if(handedOver(s,role,thread,epoch))throw new HandedOver();
     if(!messages.size)return;
     const unhandled=new Set(s.all(`SELECT message_id FROM receipts WHERE workspace_id=? AND recipient=? AND state!='done'
       AND message_id IN (SELECT value FROM json_each(?))`,s.ws,role,JSON.stringify(Array.from(messages.keys(),id=>Number(id.slice(1)))))
@@ -295,6 +310,17 @@ async function observe(s:Store,human:string,remote:string,thread:string,clock:()
       for(const id of ids){messages.set(id,{at:clock(),reported:false});deliveredMail.add(id);}
     }
   } catch(error) {
+    // The generation said it is done (its own ready record): close the enrollment, say so, and end clean. A failure
+    // between seeing the record and writing `ended` falls through to the ordinary exit, which is "gone", never "ready".
+    if(error instanceof HandedOver){
+      try {
+        const seen=handedOver(s,role,thread,epoch);check(!!seen,'The ready record is no longer readable',4);
+        record(s,role,'handover-seen',{epoch,generation:seen!.generation,ready_event:seen!.event});
+        closePendingWake(s,epoch);
+        s.event('watch-dispatch',role,'ended',{epoch,reason:'handover',generation:seen!.generation,ready_event:seen!.event});
+        return {role,epoch,reason:'handover'};
+      } catch(endError) {error=endError;}
+    }
     // An interrupt is the human's own act at the terminal: recorded, not mailed, whatever was under way.
     const interrupted=()=>{s.event('watch-dispatch',role,'suspended',{epoch,reason:'interrupted'});};
     if(controller.signal.aborted){interrupted();throw error;}
