@@ -286,7 +286,9 @@ the provider. The release checks that the registered process is the child of the
 the recorded holder. Before a supervised generation is ended, exactly its recorded holder is not counted against its
 process tree; after its exit the holder must end within 10 seconds and the group must then be empty. The release is refused unless that holder still lives and is the parent of the registered child. A process that
 is not the recorded process's parent is never excused. A bootstrap that sees its release more than 10 seconds late
-starts nothing. A record whose kind is not allowed for the role is not acted on at all, dead or hung included.
+starts nothing. The provider's executable and version are compared with the record before the release; the bootstrap
+does not ask again before it becomes the provider, so a provider upgraded in that moment runs under the older record
+(accepted: asking again would only narrow the gap). A record whose kind is not allowed for the role is not acted on at all, dead or hung included.
 `/proc/<holder>/environ` still shows what the holder was started with, the launch token included, to the same user
 (who can read the database too); the token is spent once the child has registered. The holder passes
 the launch token on and does not use it; the provider is started without the launch token or any other of the
