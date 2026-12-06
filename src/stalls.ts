@@ -211,21 +211,21 @@ export function tellStaleSessions(s: Store, now: number): void {
       const last = s.get("SELECT action,detail FROM events WHERE workspace_id=? AND entity='stale-session' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
       const told = last?.action === "told" ? JSON.parse(last.detail ?? "{}") : undefined;
       const quietFor = now - at > STALE_SESSION, gone = row.state === "stale", sick = (row.state === "running" && quietFor) || gone;
-      const to = chain.filter((r) => r !== actor && r !== role);
-      if (!to.length) continue;
-      // Johan's order: the session itself, then each role of the chain in turn, a step every STALE_STEP while it stays quiet.
-      const steps = [role, ...to], next = told ? Number(told.step) + 1 : 0;
-      if (sick && !quiet && next < steps.length && (!told || now - Number(told.at) >= STALE_STEP)) {
+      // Johan's order: the session itself, then each role of the chain in turn, a step every STALE_STEP while it stays
+      // quiet. One fixed order for every looking role; when the next one is the looking role itself, another waiter's look sends it.
+      const steps = [role, ...chain.filter((r) => r !== role)], heard: string[] = told?.told ?? [];
+      const target = steps.find((r) => !heard.includes(r)), next = heard.length;
+      if (sick && !quiet && target && target !== actor && (!told || now - Number(told.at) >= STALE_STEP)) {
         const own = next === 0, since = `last seen ${row.last_seen_at}`;
         const text = own
           ? `Your session (${id}, pid ${row.pid ?? "unknown"}) ${gone ? "is gone without ending" : "has a heartbeat that went quiet"}: ${since}. If you read this, answer with sassato idle-reason "why", or end the session; the chain is told in ${Math.round(STALE_STEP / MINUTE)} minutes.`
           : `Session of ${role} (${id}, pid ${row.pid ?? "unknown"}) ${gone ? "is gone without ending" : "is marked running but its heartbeat is quiet"}: ${since}, and its own mail went unanswered. Nobody works as ${role} until it is looked at.`;
-        const mail = send(s, [steps[next]], text, { urgent: true, watcher: true });
-        s.event("stale-session", role, "told", { session: id, step: next, at: now, to: steps[next], told: [...(told?.told ?? []), steps[next]], mail: Number(mail.id.slice(1)) });
+        const mail = send(s, [target], text, { urgent: true, watcher: true });
+        s.event("stale-session", role, "told", { session: id, step: next, at: now, to: target, told: [...heard, target], mail: Number(mail.id.slice(1)) });
       } else if (told && !sick && row.state === "running") {
-        const heard = (told.told as string[]).filter((r) => r !== role && r !== actor);
-        const mail = heard.length ? send(s, heard, `Session of ${role} (${id}, pid ${row.pid ?? "unknown"}) is running again: last seen ${row.last_seen_at}.`, { watcher: true }) : undefined;
-        s.event("stale-session", role, "recovered", { session: id, to: heard, mail: mail ? Number(mail.id.slice(1)) : null });
+        const hear = heard.filter((r) => r !== role && r !== actor);
+        const mail = hear.length ? send(s, hear, `Session of ${role} (${id}, pid ${row.pid ?? "unknown"}) is running again: last seen ${row.last_seen_at}.`, { watcher: true }) : undefined;
+        s.event("stale-session", role, "recovered", { session: id, to: hear, mail: mail ? Number(mail.id.slice(1)) : null });
       }
     }
   });
