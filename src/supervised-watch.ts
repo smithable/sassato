@@ -23,7 +23,7 @@ export function windowUp(pid: number, thread: string, endpoint: string): boolean
   return !!args && args.length > want.length && JSON.stringify(args.slice(-want.length)) === JSON.stringify(want);
 }
 
-export async function sidecar(s: Store, o: { thread: string; endpoint: string; codex: string; server: number; window: number; cwd: string; windowIs?: (pid: number) => boolean; windowMs?: number; endWindow?: (pid: number) => void }, log: (entry: Row) => void, credentials: { generation: string; token: string }): Promise<number> {
+async function run(s: Store, o: { thread: string; endpoint: string; codex: string; server: number; window: number; cwd: string; windowIs?: (pid: number) => boolean; windowMs?: number; endWindow?: (pid: number) => void }, log: (entry: Row) => void, credentials: { generation: string; token: string }): Promise<number> {
   const role = s.requireActor(), base = { event: 'codex-generation', role, thread: o.thread };
   const stop = (step: string, more: Row = {}): number => { log({ ...base, step, ...more }); return 4; };
   const queued = await (async () => {
@@ -47,8 +47,6 @@ export async function sidecar(s: Store, o: { thread: string; endpoint: string; c
     if (!alive(o.window)) return stop('window gone');
     // The id is the one the bootstrap made, never the model's word alone: another id ends the generation.
     if (now?.external_id && now.external_id !== o.thread) {
-      // An unwatched worker must not run on: its window is ended, the generation reads as gone.
-      (o.endWindow ?? ((pid: number) => process.kill(pid, 'SIGTERM')))(o.window);
       return stop('refused: the generation registered another conversation', { registered: now.external_id });
     }
     if (now?.state === 'running' && now.external_id === o.thread) {
@@ -60,6 +58,19 @@ export async function sidecar(s: Store, o: { thread: string; endpoint: string; c
     }
     if (Date.now() > until) return stop('never reconciled');
   }
+}
+
+/** Whatever ends the sidecar without a clean watch ends the window too, only while it is still this generation's own: an unwatched worker never runs on. */
+export async function sidecar(s: Store, o: Parameters<typeof run>[1], log: (entry: Row) => void, credentials: Parameters<typeof run>[3]): Promise<number> {
+  const end = (after: string) => {
+    if (!(o.windowIs ?? ((pid) => windowUp(pid, o.thread, o.endpoint)))(o.window)) return;
+    (o.endWindow ?? ((pid: number) => process.kill(pid, 'SIGTERM')))(o.window);
+    log({ event: 'codex-generation', role: s.actor, thread: o.thread, step: 'window ended', after });
+  };
+  let code: number;
+  try { code = await run(s, o, log, credentials); } catch (error) { end('sidecar failed'); throw error; }
+  if (code !== 0) end('sidecar ended with ' + code);
+  return code;
 }
 
 async function main(): Promise<void> {

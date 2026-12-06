@@ -448,10 +448,10 @@ test('a grant lets the worker itself start its watch, telling the default human;
 });
 
 /** The sidecar of a supervised Codex generation (T2425): its window, its conversation and the one watch it may start. */
-function sidecarRun(f,t,extra={}){
+function sidecarRun(f,t,extra={},creds=credentials){
   f.operator.run("UPDATE managed_transitions SET payload=?",JSON.stringify({context:{task_id:'T1'}}));
   const log=[];
-  const run=sidecar(workerStore(f,t),{thread,endpoint:f.remote,codex:join(f.dir,'codex'),server:process.pid,window:f.child.pid,cwd:f.dir,windowIs:()=>true,...extra},entry=>log.push(entry),credentials);
+  const run=sidecar(workerStore(f,t),{thread,endpoint:f.remote,codex:join(f.dir,'codex'),server:process.pid,window:f.child.pid,cwd:f.dir,windowIs:()=>true,...extra},entry=>log.push(entry),creds);
   return {log,run};
 }
 test('the sidecar queues the real prompt once with the seeded thread, and starts no watch for another conversation (T2425)',async t=>{
@@ -464,7 +464,7 @@ test('the sidecar queues the real prompt once with the seeded thread, and starts
   assert.equal(rest.length,0,'the prompt is queued once');
   assert.deepEqual([first.slice(0,5),first.at(-1)],[['queue','--thread',thread,'--remote',f.remote],'--resume']);
   assert.ok(first[first.indexOf('--message')+1].includes(thread),'the prompt names the seeded thread');
-  assert.deepEqual(log.map(e=>e.step),['prompt queued','refused: the generation registered another conversation']);
+  assert.deepEqual(log.map(e=>e.step),['prompt queued','refused: the generation registered another conversation','window ended']);
   assert.equal(log[0].thread,thread);
   assert.equal(f.operator.get("SELECT count(*) n FROM events WHERE entity='wake-enrollment'").n,0,'no grant was asked, no watch started');
 });
@@ -488,4 +488,14 @@ test('the sidecar runs the watch as the worker once its generation is running on
   assert.deepEqual(log.map(e=>e.step),['prompt queued','watch starting','watch ended']);
   assert.equal(log.at(-1).outcome,'handover');
   assert.equal(f.calls()[0][f.calls()[0].indexOf('--message')+1].includes(thread),true,'the first queued message is the supervised prompt');
+});
+test('a sidecar that cannot queue the prompt, or whose watch is refused, ends the window of its generation (T2425)',async t=>{
+  const f=await fixture(t);managed(f,'running',1);
+  const ended=[],a=sidecarRun(f,t,{codex:join(f.dir,'no-such-codex'),endWindow:pid=>ended.push(pid)});
+  assert.equal(await a.run,4);
+  assert.deepEqual(ended,[f.child.pid]);assert.ok(a.log.some(e=>e.step==='prompt not queued'));assert.equal(a.log.at(-1).step,'window ended');
+  const g=await fixture(t);managed(g,'running',1);setWorkspaceSettings(g.operator,{default_human:'human'});
+  const again=[],b=sidecarRun(g,t,{endWindow:pid=>again.push(pid)},{generation:'1',token:'wrong'});
+  await assert.rejects(b.run);
+  assert.deepEqual(again,[g.child.pid]);assert.equal(b.log.at(-1).step,'window ended');
 });
