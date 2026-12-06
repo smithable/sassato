@@ -50,6 +50,7 @@ import { saveCheckpoint } from './recovery-write.js';
 import * as jobs from './jobs.js';
 import * as supervisor from './supervisor-monitor.js';
 import * as attended from './attended.js';
+import { getSupervisorPolicy, setSupervisorPolicy } from './supervisor-policy.js';
 import * as supervised from './supervised.js';
 import * as supervisorService from './supervisor-service.js';
 import { clearReplacementBlock } from './supervisor-successor.js';
@@ -169,6 +170,7 @@ Supervisor: supervise [status] | supervise ping ROLE | supervise ack NONCE --gen
             supervise log [--since 2h|DATE] [--role ROLE] [--limit N] [--log PATH] (read-only: what the service did)
             supervise run [--once...] (service; acts only for actuate_roles; real_roles too for a real provider)
             supervise unblock ROLE --reason TEXT (human)
+            supervise policy [--file JSON] (shows the supervisor policy; with --file a human sets it, once, before the service acts)
             supervise retire ROLE --reason TEXT [--log PATH] (human; removes the record of a generation that is gone)
             supervise start ROLE --task T1 --checkout ID (human; a role's first supervised generation)
             (supervise status only observes; real providers need the human setting real_roles, empty by default)
@@ -212,7 +214,7 @@ export const allowed: Record<string,string[]> = {
   'wip show':[],'wip set':['current','next','notes','expect'],sessions:[], 'session register':['provider','session-id','pid','replace'],'session heartbeat':['session-id'],'session end':['session-id'],usage:['until'],
   stop:['all','timeout','no-wait','force'],'stop-status':['quiet','stop-file'],stopped:[],'resume-work':['all'],
   context:['brief','since','limit','line-length'],status:['line-length'],'job run':['kind','wait','no-wait','job-version','load','mem'],'job list':[],'job settle':[],'job stats':[],stats:['since','role','day'],search:['type','owner','status','since','limit','phrase','prefix'],
-  'supervise attended':['attended','role'],'supervise enroll':['role','file'],'supervise attach':['role'],'supervise assignment':[],'supervise reconcile':['session-id'],'supervise ready':['file','expect'],'supervise status':['log'],'supervise unblock':['reason'],'supervise retire':['reason','log'],'supervise start':['task','checkout'],'supervise run':['interval','log','locks','one-round'],'supervise log':['since','role','log','limit'],'supervise ping':[],'supervise ack':['generation'],
+  'supervise attended':['attended','role'],'supervise enroll':['role','file'],'supervise attach':['role'],'supervise assignment':[],'supervise reconcile':['session-id'],'supervise ready':['file','expect'],'supervise status':['log'],'supervise unblock':['reason'],'supervise policy':['file'],'supervise retire':['reason','log'],'supervise start':['task','checkout'],'supervise run':['interval','log','locks','one-round'],'supervise log':['since','role','log','limit'],'supervise ping':[],'supervise ack':['generation'],
   'checkout register':['dir'],'checkout list':[],'checkout show':[],'checkout bind':['dir','task','provider','session-id','mode'],'checkout resolve':['task'],'checkout release':[],'brief save':['file','expect'],'brief show':[],
   'checkpoint show':[], 'checkpoint save':['current','next','notes','expect','evidence'], 'progress show':[], 'progress save':['cursor','expect','scored-receipt','idle-receipt','stop-file'],
   import:['backlog','wip','actions','sessions','dry-run','confirm','repair'],export:[],launch:['fresh','resume','dry-run','no-prompt','terminal','distro','window','stop-file','all','new-window','watched','close-stale'],'launch-watch':['remote','session-id'],'watch-roles':[],'watch-status':[],'watch-close':['epoch'],'launch-unlock':[],migrate:[],doctor:[],backup:[],restore:['force'],machine:[]
@@ -696,6 +698,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         case 'supervise ready': empty();result=(supervised.isSupervised(s)?supervised.readySupervised:attended.readyAttended)(s,checkpointEvidence(need('file')),expectNum());break;
         case 'supervise run': empty();await supervisorService.runService(s,{act:actWithStartAll(),intervalSeconds:integer(str('interval')??'60','interval'),once:bool('one-round'),logPath:str('log'),lockPaths:(str('locks')??'').split(',').filter(Boolean)});return;
         case 'supervise unblock': {const role=arg('worker role');empty();result=clearReplacementBlock(s,role,need('reason'));break;}
+        case 'supervise policy': {empty();const file=str('file');if(file===undefined){result=getSupervisorPolicy(s);break;}const fd=openSync(file,'r');let body:string;try{check(fstatSync(fd).size<=65536,'--file is larger than 64 KiB');body=readFileSync(fd,'utf8');}finally{closeSync(fd);}let policy:unknown;try{policy=JSON.parse(body);}catch{check(false,'--file must hold valid JSON');}result=setSupervisorPolicy(s,policy);break;}
         case 'supervise retire': {const role=arg('worker role');empty();result=retireGeneration(s,role,need('reason'),{log:supervisorService.openLog(str('log')??supervisorService.defaultLogPath())});break;}
         case 'supervise start': {const role=arg('worker role');empty();result=requestStart(s,role,need('task'),need('checkout'));break;}
         case 'supervise log': empty();result=supervisorService.readLog(str('log')??supervisorService.defaultLogPath(),{since:str('since'),role:str('role'),limit:str('limit')===undefined?undefined:integer(str('limit')!,'limit')});break;

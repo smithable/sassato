@@ -369,6 +369,14 @@ When `supervise run` starts (boot, a WSL restart, its own restart) it asks, once
 
 `supervise status [--log PATH]` adds `supervised_roles`: per role the generation and its state, the process and its state, the last heartbeat, the last supervisor action, whether a start is asked or the role is blocked, and the log path.
 
+**Once, before the first role (a human):**
+
+1. A role of its own for the service: `sassato role set supervisor --as HUMAN --workspace NAME` (an agent role in no chain).
+2. Register the checkouts the supervised roles work in: `sassato checkout register --dir PATH`; `sassato checkout list` shows the repository ids.
+3. The supervisor policy, a JSON file, set with `sassato supervise policy --file policy.json --as HUMAN --workspace NAME` (`sassato supervise policy` shows it): `{"version":1,"controller_id":"<a new UUID>","controller_role":"supervisor","worker_roles":["codex"],"repository_ids":["<id from checkout list>"],"controller_lock":"/home/USER/repos/.sassato-controller.lock","maintenance_lock":"/home/USER/repos/.sassato-git.lock","maximum_workers":1}`. It names every role that may be supervised; changing it needs every generation drained and no job running.
+4. At least one protected-job check: `sassato workspace set --busy-checks '[{"name":"merge","type":"flock","path":"/home/USER/repos/.merge-lock"}]' --as HUMAN --workspace NAME` (the format is in configuration.md).
+5. The service, from `deploy/sassato-supervisor.service` (`--as supervisor`, `--locks`).
+
 **Moving astra, codex and sol from hand-started to supervised** (HA, one role at a time, on Johan's word):
 
 1. The role saves a checkpoint; whoever runs its session (HA) ends it, the role does not end its own session. Its waiter ends with it. Wait until `supervise status` shows no live process for it.
