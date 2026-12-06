@@ -18,6 +18,10 @@ import { context, renderContext } from '../dist/coordination.js';
 import { setPace, setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { idleReason } from '../dist/wake.js';
 import { requestStop } from '../dist/control.js';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { launchLockPath } from '../dist/launch-admission.js';
+import { processIdentity } from '../dist/coordination.js';
 
 // T1800 part 2: virtual time, as in nudge.test.mjs.
 const HOUR = 3_600_000;
@@ -507,4 +511,27 @@ test('a Claude session that never heartbeats is never named (T2440)', async (t) 
   f.as('b', () => registerSession(f.s, { provider: 'claude', external_id: 'y', pid: child.pid }));
   f.later(2); f.as('c', () => tellStalls(f.s, Date.now()));
   assert.equal(f.mail('b', 'Your session (').length + f.mail('lead', 'Session of b (').length, 0, 'no heartbeat, claude: nobody is told');
+});
+
+test('a Codex session whose launch-watch runs is watched: no warning; the warning returns when the watch is gone (T2460)', async (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'a'] });
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-codex-'));
+  writeFileSync(join(dir, 'codex.js'), 'setInterval(() => {}, 1000);');
+  const child = spawn(process.execPath, [join(dir, 'codex.js')], { stdio: 'ignore' });
+  t.after(() => { child.kill(); rmSync(dir, { recursive: true, force: true }); });
+  await new Promise((done) => setTimeout(done, 300));
+  f.as('b', () => registerSession(f.s, { provider: 'codex', external_id: 'x', pid: child.pid }));
+  const id = Number(f.s.get("SELECT id FROM sessions WHERE workspace_id=? AND role='b' ORDER BY id DESC LIMIT 1", f.s.ws).id);
+  const lock = launchLockPath(f.s, 'b');
+  mkdirSync(dirname(lock), { recursive: true });
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, identity: processIdentity(process.pid), token: 'k', phase: 'native' }));
+  f.s.event('wake-enrollment', 'b', 'opened', { session: id, thread: 'x' });
+  const own = () => f.mail('b', 'Your session (').length;
+  const look = () => f.as('c', () => tellStalls(f.s, Date.now()));
+  f.later(0.8); look(); look();
+  assert.equal(own(), 0, 'a running launch-watch with an open enrollment for this session is a watch');
+  rmSync(lock);
+  look();
+  assert.equal(own(), 1, 'the watch gone (no launcher lock): warned');
 });
