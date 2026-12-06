@@ -44,6 +44,7 @@ export function workerStop(s: Store, thread: string | undefined): WaitResult | u
 export function enrollPendingWake(s: Store, binding: Binding, grant?: ManagedWatchGrant): number {
   return s.tx(() => {
     assertOrdinaryLaunchAllowed(s, s.requireActor(), grant);
+    check(!grant||grant.thread===binding.thread,'The watch is for a thread the grant does not name',4);
     bound(s,binding,grant);
     check(!pendingStop(s),'STOP prevents waiter enrollment',4);
     const previous = latest(s,'wake-enrollment');

@@ -18,7 +18,7 @@ export function launchLockPath(s:Store,role:string,workspace=s.workspace):string
  * A grant for one managed Codex generation's own watch (T2425): made only by the supervisor's start path, for one role and
  * one thread, and checked again at every use. No command line, human or session can make one.
  */
-export interface ManagedWatchGrant { readonly role:string;readonly thread:string }
+export interface ManagedWatchGrant { readonly role:string;readonly thread:string;readonly generation:number }
 const grants=new WeakMap<object,ManagedCredentials>();
 
 /** What stands in the way of a watch on a managed worker: null when it may go on, else the reason. */
@@ -49,7 +49,7 @@ export function grantManagedWatch(s:Store,role:string,thread:string,controllerId
     :String(w.generation)!==credentials.generation||supplied.length!==expected.length||!timingSafeEqual(supplied,expected)?'the credentials are not this generation\'s'
     :managedWatchRefusal(s,role,thread);
   if(why){logAdmission(s,role,'refused',{thread,reason:why});check(false,`A watch for a managed generation is refused: ${why}`,4);}
-  const grant=Object.freeze({role:name(role),thread});grants.set(grant,{generation:credentials.generation,token:credentials.token});
+  const grant=Object.freeze({role:name(role),thread,generation:Number(w!.generation)});grants.set(grant,{generation:credentials.generation,token:credentials.token});
   logAdmission(s,role,'allowed',{thread,generation:w!.generation,via:'grant'});
   return grant;
 }
@@ -65,7 +65,8 @@ export function grantCredentials(grant:ManagedWatchGrant):ManagedCredentials {
  */
 export function assertOrdinaryLaunchAllowed(s:Store,role:string,grant?:ManagedWatchGrant):void {
   if(!s.get('SELECT id FROM managed_workers WHERE role=?',name(role)))return;
-  const why=!grant||!grants.has(grant)||grant.role!==name(role)?'ordinary launch cannot adopt or bypass it':managedWatchRefusal(s,role,grant.thread);
+  const why=!grant||!grants.has(grant)||grant.role!==name(role)?'ordinary launch cannot adopt or bypass it'
+    :s.get('SELECT generation FROM managed_workers WHERE role=?',name(role))?.generation!==grant.generation?'the grant is for another generation':managedWatchRefusal(s,role,grant.thread);
   if(why)logAdmission(s,role,'refused',{reason:why,thread:grant?.thread??null});
   check(!why,`Role is reserved by a managed generation; ${why}`,4);
 }

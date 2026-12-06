@@ -58,3 +58,11 @@ test('a grant admits one enrollment, again checks the worker at each use, and a 
   f.set('exited');
   assert.throws(() => enrollPendingWake(f.worker, { session: f.sessionId, thread }, grant), /not running or ready|no new writes are allowed/, 'a grant does not outlive the worker\'s state');
 });
+
+test('a grant is for one generation and one thread (T2425)', (t) => {
+  const f = fixture(t);
+  const grant = grantManagedWatch(f.operator, 'b', thread, controller, credentials);
+  assert.throws(() => enrollPendingWake(f.worker, { session: f.sessionId, thread: 'another-thread' }, grant), /thread the grant does not name/);
+  f.operator.run('UPDATE managed_workers SET generation=2');
+  assert.throws(() => assertOrdinaryLaunchAllowed(f.operator, 'b', grant), /another generation/, 'a replacement generation on the same thread');
+});
