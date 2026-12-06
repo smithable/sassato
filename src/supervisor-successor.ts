@@ -17,7 +17,7 @@ import { FixtureController, type FixtureLaunchSecret } from './fixture-controlle
 import { positivelyGone } from './supervisor-monitor.js';
 import { acquireSupervisorLock, type SupervisorLease } from './supervisor-locks.js';
 import { getSupervisorPolicy, type SupervisorPolicy } from './supervisor-policy.js';
-import { openStart, rolesAsked, startable, startConfiguration, START, START_FRESH_MS, type Asked } from './supervisor-start.js';
+import { codexReady, openStart, rolesAsked, startable, startConfiguration, START, START_FRESH_MS, type Asked } from './supervisor-start.js';
 import { decideStartMode, readStartEvidence } from './supervisor-startmode.js';
 import { decideReplacement, readReplacement, recordMatches, type Reads } from './supervisor-replace.js';
 import { allowedKind,SUPERVISED } from './supervisor-kind.js';
@@ -276,6 +276,8 @@ function candidate(s: Store, role: string, now: number, io: RoundIo): Candidate 
 }
 
 /** A generation whose launch intent is recorded: its unit, its registration, the reads again and its release. */
+/** A Codex bootstrap makes its conversation (one short model call) before it registers. */
+const CODEX_REGISTER_MS = 150_000;
 async function bringUp(s: Store, role: string, io: RoundIo, controller: FixtureController, maintenance: SupervisorLease, transition: string, secret: FixtureLaunchSecret, context: Row, reread: () => void): Promise<{ unit: string; pid: number }> {
   const units = unitsOf(io), supervised = context.evidence_kind === SUPERVISED;
   const unit = unitName(secret.worker_id, secret.generation), group = units.cgroup(unit);
@@ -303,7 +305,7 @@ async function bringUp(s: Store, role: string, io: RoundIo, controller: FixtureC
       if (!registered) return false;
       bound(registered);
       return registered;
-    }, 30_000, 'the successor to register');
+    }, supervised && context.configuration?.provider === 'codex' ? CODEX_REGISTER_MS : 30_000, 'the successor to register');
   } finally { handed.discard(); }
   reread();
   bound(pid); // the re-read takes time: the successor is looked at again just before it is let go
@@ -400,6 +402,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     check(settings.busy_checks.length > 0, 'Protected-job checks must be configured', 4);
     check(process.env.XDG_RUNTIME_DIR, 'XDG_RUNTIME_DIR is not set: a successor could not be handed its environment', 4);
     startable(s, role, asked.task, asked.checkout);
+    await codexReady(s, role);
     supervisedRuntime(s.path, randomUUID(), 1);
     startClear(s, role, now, io);
     // Clean or resume (F531): one function chooses and the choice is logged with each condition; nothing is in flight here, startClear refused otherwise.

@@ -1,14 +1,35 @@
 // A role's first supervised generation (T2228 slice 3c): a human asks once, the service acts once. The request and its
 // outcome are sassato events; nothing else holds them.
+import { spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import type { Row, Store } from './storage.js';
+import { resolveExecutable } from './launch.js';
+import { checkSettings, settings } from './launch-watched.js';
 import { check, name } from './errors.js';
 import { sessionsGone } from './supervisor-sessions.js';
 import { registeredCheckout } from './checkouts.js';
 import { attendedConfiguration } from './attended.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { checkCodexVersion, workspaceSettings } from './workspace-settings.js';
 import { SUPERVISED } from './supervisor-kind.js';
 
 export const START = 'supervisor-start';
+
+/** The Codex executable and its version, as the attended path reads them: refused here, before anything is recorded. */
+function codexCommand(): string {
+  const executable = realpathSync(resolveExecutable('codex', true));
+  const version = spawnSync(executable, ['--version'], { encoding: 'utf8', timeout: 5000, maxBuffer: 16384, stdio: ['ignore', 'pipe', 'pipe'], shell: false });
+  check(!version.error && version.status === 0, 'Codex version is unavailable', 4);
+  checkCodexVersion(String(version.stdout));
+  return executable;
+}
+/** What no model call can tell until the app server runs: the settings the window would get, compared as the attended path does. */
+export async function codexReady(s: Store, role: string): Promise<void> {
+  if (s.role(role).provider !== 'codex') return;
+  const { args, want } = settings(s, role);
+  const human = workspaceSettings(s).default_human;
+  check(!!human && s.role(human).kind === 'human', 'A supervised Codex watch needs the workspace default human to tell; none is set: nothing started', 4);
+  await checkSettings(codexCommand(), args, want, s.role(role).working_dir);
+}
 /** A request the service could not act on for this long is refused: it must not start a session long after it was made. */
 export const START_FRESH_MS = 15 * 60_000;
 export interface Asked { id: number; at: string; task: string; checkout: string }
@@ -27,8 +48,10 @@ export function startable(s: Store, role: string, task: string, checkout: string
   for (const [list, flag] of [[settings.supervised_roles, 'supervised'], [settings.replace_roles, 'replace-roles'], [settings.actuate_roles, 'actuate-roles'], [settings.real_roles, 'real-roles']] as const)
     check(list?.includes(role), `The role is not in --${flag}`, 4);
   // The managed record and the sessions are read across workspaces on purpose: a role's name is reserved in all of them.
-  // Claude Code only until the Codex bootstrap, its grant and its watch exist: a start that can only fail after its intent would block the role for good (T2425).
-  check(s.role(role).provider === 'claude', 'Only a claude role can be started supervised', 4);
+  // A start that can only fail after its intent blocks the role for good, so what a Codex generation needs is read before it.
+  const provider = s.role(role).provider;
+  check(provider === 'claude' || provider === 'codex', 'Only a claude or a codex role can be started supervised', 4);
+  if (provider === 'codex') codexCommand();
   check(!s.get('SELECT id FROM managed_workers WHERE role=?', role), 'The role has a managed generation already; a first start is the first only', 4);
   const t = s.task(task);
   check(t.owner === role && ['doing', 'review'].includes(t.status) && !t.human_only, 'The task must be assigned to the role, doing or in review', 4);
