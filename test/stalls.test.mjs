@@ -459,7 +459,7 @@ test('a heartbeating session gone quiet is told itself first, then the chain one
   look(); look();
   assert.equal(told('lead'), 1, 'then the first of the chain, once');
   const m = f.mail('lead', 'Session of b (')[0];
-  assert.match(m.body, /^Session of b \(S\d+, pid \d+\) is marked running but its heartbeat is quiet: last seen 2026-11-22T12:00:00.*its own mail went unanswered/);
+  assert.match(m.body, /^Session of b \(S\d+, pid \d+\) is marked running but its heartbeat is quiet: last seen 2026-11-22T12:00:00.*its own session was mailed first/);
   assert.ok(m.urgent || m.urgency >= 5, 'urgent');
   assert.equal(told('a'), 0, 'the second role waits its step');
   f.later(0.3); f.as('lead', () => tellStalls(f.s, Date.now())); look();
