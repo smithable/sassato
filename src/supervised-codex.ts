@@ -17,10 +17,10 @@ const sidecar = fileURLToPath(new URL('./supervised-watch.js', import.meta.url))
 export const supervisorLog = (): ((entry: Row) => void) => openLog(process.env.SASSATO_SUPERVISOR_LOG ?? defaultLogPath());
 
 /** The role's own settings as overrides, and the thread the seed turn left (its `thread.started` line). */
-export async function seedThread(codex: string, cwd: string, args: string[], logPath: string, log: (entry: Row) => void, base: Row, waitMs = SEED_MS): Promise<string> {
+export async function seedThread(codex: string, cwd: string, args: string[], env: Record<string, string>, logPath: string, log: (entry: Row) => void, base: Row, waitMs = SEED_MS): Promise<string> {
   const file = openSync(logPath, 'a', 0o600);
   try {
-    const child = spawn(codex, ['exec', '--json', '--skip-git-repo-check', '-C', cwd, ...args, SEED_PROMPT], { cwd, stdio: ['ignore', 'pipe', file] });
+    const child = spawn(codex, ['exec', '--json', '--skip-git-repo-check', '-C', cwd, ...args, SEED_PROMPT], { cwd, env, stdio: ['ignore', 'pipe', file] });
     log({ ...base, step: 'seed started', pid: child.pid });
     let out = '';
     child.stdout!.on('data', (chunk) => { out += chunk; });
@@ -41,7 +41,7 @@ export async function startChildren(o: { codex: string; args: string[]; cwd: str
   const socket = join(o.directory, 'codex.sock'), endpoint = `unix://${socket}`, logPath = join(o.directory, 'codex-children.log');
   const file = openSync(logPath, 'a', 0o600);
   try {
-    const server = spawn(o.codex, ['app-server', ...o.args, '--listen', endpoint], { cwd: o.cwd, stdio: ['ignore', file, file] });
+    const server = spawn(o.codex, ['app-server', ...o.args, '--listen', endpoint], { cwd: o.cwd, env: o.env, stdio: ['ignore', file, file] });
     o.log({ ...o.base, step: 'app server started', pid: server.pid });
     const waitMs = o.waitMs ?? SOCKET_MS, until = Date.now() + waitMs;
     let gone: number | null | undefined;

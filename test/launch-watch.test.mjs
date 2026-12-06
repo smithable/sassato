@@ -17,6 +17,7 @@ import { launchWatch,reconcileWatch,handedOver } from '../dist/launch-watch.js';
 import { windowArgs } from '../dist/launch-watched.js';
 import { launchLockPath,grantManagedWatch } from '../dist/launch-admission.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
+import { sidecar } from '../dist/supervised-watch.js';
 import { acceptCodexVersion,workspaceSettings,setWorkspaceSettings,checkCodexVersion } from '../dist/workspace-settings.js';
 
 const thread='f837a924-bc2e-472b-9bca-07b93cc531ae';
@@ -444,4 +445,46 @@ test('a grant lets the worker itself start its watch, telling the default human;
   await assert.rejects(()=>launchWatch(w,'b',f.remote,thread,undefined,undefined,other),/ordinary launch cannot adopt or bypass it/,'a grant nobody made is refused');
   f.operator.run("UPDATE managed_workers SET state='draining'");
   await assert.rejects(()=>launchWatch(w,'b',f.remote,thread,undefined,undefined,grant),/not running or ready/,'a grant is checked again at the line');
+});
+
+/** The sidecar of a supervised Codex generation (T2425): its window, its conversation and the one watch it may start. */
+function sidecarRun(f,t,extra={}){
+  f.operator.run("UPDATE managed_transitions SET payload=?",JSON.stringify({context:{task_id:'T1'}}));
+  const log=[];
+  const run=sidecar(workerStore(f,t),{thread,endpoint:f.remote,codex:join(f.dir,'codex'),server:process.pid,window:f.child.pid,cwd:f.dir,windowIs:()=>true,...extra},entry=>log.push(entry),credentials);
+  return {log,run};
+}
+test('the sidecar queues the real prompt once with the seeded thread, and starts no watch for another conversation (T2425)',async t=>{
+  const f=await fixture(t);
+  managed(f,'running',1,'another-thread');
+  const {log,run}=sidecarRun(f,t);
+  assert.equal(await run,4);
+  const [first,...rest]=f.calls();
+  assert.equal(rest.length,0,'the prompt is queued once');
+  assert.deepEqual([first.slice(0,5),first.at(-1)],[['queue','--thread',thread,'--remote',f.remote],'--resume']);
+  assert.ok(first[first.indexOf('--message')+1].includes(thread),'the prompt names the seeded thread');
+  assert.deepEqual(log.map(e=>e.step),['prompt queued','refused: the generation registered another conversation']);
+  assert.equal(log[0].thread,thread);
+  assert.equal(f.operator.get("SELECT count(*) n FROM events WHERE entity='wake-enrollment'").n,0,'no grant was asked, no watch started');
+});
+test('the sidecar ends when the window never comes up, and queues nothing (T2425)',async t=>{
+  const f=await fixture(t);
+  managed(f,'running',1);
+  const {log,run}=sidecarRun(f,t,{windowIs:()=>false,windowMs:300});
+  assert.equal(await run,4);
+  assert.deepEqual(log.map(e=>e.step),['window never came up']);
+  assert.equal(f.calls().length,0);
+});
+test('the sidecar runs the watch as the worker once its generation is running on the seeded thread, and ends with its ready (T2425)',async t=>{
+  const f=await fixture(t);
+  managed(f,'running',1);setWorkspaceSettings(f.operator,{default_human:'human'});
+  const {log,run}=sidecarRun(f,t);
+  const settled=run.then(r=>({r}),e=>({e}));
+  await Promise.race([until(()=>f.operator.get("SELECT 1 x FROM events WHERE entity='wake-enrollment' AND action='opened'")),settled.then(o=>{throw Error('ended early: '+(o.e?.message??JSON.stringify(o.r))+JSON.stringify(log));})]);
+  f.operator.run("UPDATE managed_workers SET state='ready'");readyEvent(f);
+  const out=await Promise.race([settled,delay(20000).then(()=>({late:true}))]);
+  assert.equal(out.r,0,out.e?.stack??JSON.stringify(log));
+  assert.deepEqual(log.map(e=>e.step),['prompt queued','watch starting','watch ended']);
+  assert.equal(log.at(-1).outcome,'handover');
+  assert.equal(f.calls()[0][f.calls()[0].indexOf('--message')+1].includes(thread),true,'the first queued message is the supervised prompt');
 });

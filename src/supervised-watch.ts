@@ -17,29 +17,29 @@ const POLL_MS = 500, RECONCILE_MS = 10 * 60_000, WINDOW_MS = 60_000, QUEUE_MS = 
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; } };
 const cmdline = (pid: number): string[] | undefined => { try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0$/, '').split('\0'); } catch { return undefined; } };
 
-/** True while the generation's window is the program the bootstrap became: exactly the attach form the watch accepts. */
+/** True while the generation's window is the program the bootstrap became: the attach form the watch accepts, last on its command line. */
 export function windowUp(pid: number, thread: string, endpoint: string): boolean {
-  const args = cmdline(pid)?.slice(1);
-  return !!args && JSON.stringify(args) === JSON.stringify([...WINDOW_SETTINGS, '--remote', endpoint, 'resume', thread]);
+  const args = cmdline(pid), want = [...WINDOW_SETTINGS, '--remote', endpoint, 'resume', thread];
+  return !!args && args.length > want.length && JSON.stringify(args.slice(-want.length)) === JSON.stringify(want);
 }
 
-export async function sidecar(s: Store, o: { thread: string; endpoint: string; codex: string; server: number; window: number; cwd: string }, log: (entry: Row) => void, credentials: { generation: string; token: string }): Promise<number> {
+export async function sidecar(s: Store, o: { thread: string; endpoint: string; codex: string; server: number; window: number; cwd: string; windowIs?: (pid: number) => boolean; windowMs?: number }, log: (entry: Row) => void, credentials: { generation: string; token: string }): Promise<number> {
   const role = s.requireActor(), base = { event: 'codex-generation', role, thread: o.thread };
   const stop = (step: string, more: Row = {}): number => { log({ ...base, step, ...more }); return 4; };
   const queued = await (async () => {
-    for (const until = Date.now() + WINDOW_MS; !windowUp(o.window, o.thread, o.endpoint);) {
+    for (const until = Date.now() + (o.windowMs ?? WINDOW_MS); !(o.windowIs ?? ((pid) => windowUp(pid, o.thread, o.endpoint)))(o.window);) {
       if (Date.now() > until || !alive(o.window)) return false;
       await delay(POLL_MS);
     }
     return true;
   })();
   if (!queued) return stop('window never came up');
-  const w = s.get('SELECT * FROM managed_workers WHERE role=?', role);
-  if (!w) return stop('no managed worker');
-  const t = s.get('SELECT id FROM managed_transitions WHERE worker_id=? AND generation=? ORDER BY rowid DESC LIMIT 1', w.id, w.generation);
-  const prompt = supervisedPrompt(s, role, JSON.parse(w.context).task_id, w.generation, o.thread);
+  const w = s.get('SELECT id,generation FROM managed_workers WHERE role=?', role);
+  const t = w && s.get('SELECT id,payload FROM managed_transitions WHERE worker_id=? AND generation=? ORDER BY rowid DESC LIMIT 1', w.id, w.generation);
+  if (!w || !t) return stop('no managed transition');
+  const prompt = supervisedPrompt(s, role, JSON.parse(t.payload).context.task_id, w.generation, o.thread);
   const sent = await queueClient(o.codex, ['queue', '--thread', o.thread, '--remote', o.endpoint, '--message', prompt, '--resume'], { cwd: o.cwd, timeoutMs: QUEUE_MS });
-  log({ ...base, step: 'prompt queued', code: sent.code, timed_out: !!sent.timedOut, transition: t?.id ?? null });
+  log({ ...base, step: 'prompt queued', code: sent.code, timed_out: !!sent.timedOut, transition: t.id });
   if (sent.code !== 0) return stop('prompt not queued');
   for (const until = Date.now() + RECONCILE_MS; ; await delay(POLL_MS)) {
     const now = s.get('SELECT state,external_id,controller_id FROM managed_workers WHERE role=?', role);
