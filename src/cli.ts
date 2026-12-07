@@ -153,7 +153,7 @@ Schedules:  schedule add TITLE --once INSTANT | --daily --at HH:MM --tz ZONE | -
             schedule pause C1 --expect REVISION --reason TEXT | schedule resume C1 --expect REVISION (a human)
             schedule archive C1 --expect REVISION --reason TEXT | schedule tick (issues what is due)
 Issues:     issue TEXT [--re T1] [--cost MINUTES] [--to ROLE] (one line: a parked task for the orchestrator, wakes nobody)
-            issues --since DATE [--json] (the daily list: what was reported and what sassato saw, each once with its count)
+            issues --since DATE [--json] (the daily list: what was reported and what sassato saw, each once with its count; DATE is that day's start in the workspace's time zone)
 Feedback:   feedback add workflow|tokens|untested|sampleusers|sassato TEXT [--re T1] (one line; wakes nobody)
             feedback list [--kind K] [--author ROLE] [--all] [--limit N] [--after K1]
             feedback close K1 --task T1 | --fact KEY | --dropped REASON (a human, or a role in --feedback-closers)
