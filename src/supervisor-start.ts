@@ -15,7 +15,7 @@ import { SUPERVISED } from './supervisor-kind.js';
 export const START = 'supervisor-start';
 
 /** The Codex executable and its version, as the attended path reads them: refused here, before anything is recorded. */
-function codexCommand(): string {
+export function codexCommand(): string {
   const executable = realpathSync(resolveExecutable('codex', true));
   const version = spawnSync(executable, ['--version'], { encoding: 'utf8', timeout: 5000, maxBuffer: 16384, stdio: ['ignore', 'pipe', 'pipe'], shell: false });
   check(!version.error && version.status === 0, 'Codex version is unavailable', 4);
@@ -43,7 +43,7 @@ export const rolesAsked = (s: Store): string[] =>
   s.all("SELECT entity_id role FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity=? GROUP BY entity_id) AND action='requested' ORDER BY id", s.ws, START).map((r) => r.role as string);
 
 /** What has to be true for a first start, read when it is asked for and again when it is acted on. */
-export function startable(s: Store, role: string, task: string, checkout: string): void {
+export function startable(s: Store, role: string, task: string, checkout: string, codexChecked = false): void {
   const settings = workspaceSettings(s);
   for (const [list, flag] of [[settings.supervised_roles, 'supervised'], [settings.replace_roles, 'replace-roles'], [settings.actuate_roles, 'actuate-roles'], [settings.real_roles, 'real-roles']] as const)
     check(list?.includes(role), `The role is not in --${flag}`, 4);
@@ -51,7 +51,7 @@ export function startable(s: Store, role: string, task: string, checkout: string
   // A start that can only fail after its intent blocks the role for good, so what a Codex generation needs is read before it.
   const provider = s.role(role).provider;
   check(provider === 'claude' || provider === 'codex', 'Only a claude or a codex role can be started supervised', 4);
-  if (provider === 'codex') codexCommand();
+  if (provider === 'codex' && !codexChecked) codexCommand();
   check(!s.get('SELECT id FROM managed_workers WHERE role=?', role), 'The role has a managed generation already; a first start is the first only', 4);
   const t = s.task(task);
   check(t.owner === role && ['doing', 'review'].includes(t.status) && !t.human_only, 'The task must be assigned to the role, doing or in review', 4);

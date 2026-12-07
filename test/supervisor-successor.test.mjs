@@ -861,3 +861,14 @@ test('from an empty workspace, only CLI commands reach a started first generatio
   assert.deepEqual(s.all("SELECT action FROM events WHERE entity='supervisor-start' ORDER BY id").map(r=>r.action),['requested','started'],JSON.stringify(log));
   assert.equal(units.started.length,1);
 });
+
+// T2490: the provider's --version is probed once, outside the write transactions.
+test('start-all refuses a codex role at once when the provider cannot be run, writing no request (T2490)',t=>{
+  const {f,io,outcome}=unstarted(t);
+  f.s.run("UPDATE roles SET provider='codex' WHERE workspace_id=? AND name='builder'",f.s.ws);
+  const path=process.env.PATH;process.env.PATH='/nonexistent';
+  let out;try{out=startAll(f.s,io,['codex'],()=>current);}finally{process.env.PATH=path;}
+  assert.deepEqual(out.map(r=>[r.role,r.started]),[['builder',false]],JSON.stringify(out));
+  assert.match(out[0].reason,/codex/i);
+  assert.deepEqual(outcome(),[]);
+});
