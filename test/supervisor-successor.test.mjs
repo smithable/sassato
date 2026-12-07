@@ -872,3 +872,13 @@ test('start-all refuses a codex role at once when the provider cannot be run, wr
   assert.match(out[0].reason,/codex/i);
   assert.deepEqual(outcome(),[]);
 });
+
+// T2517: a wake enrollment left open by a hand-started watcher is named before any start, not found by the generation's sidecar.
+test('a start is refused, with the closing command, while the role has an open waiter enrollment (T2517)',t=>{
+  const {f,ask,outcome}=unstarted(t);
+  const id=f.s.event('wake-enrollment','builder','opened',{thread:'t'});
+  refused(ask(),new RegExp(`open waiter enrollment E${id}.*watch-close builder --epoch ${id}`));
+  assert.deepEqual(outcome(),[]);
+  f.s.event('wake-enrollment','builder','closed',{epoch:id});
+  json(ask());
+});
