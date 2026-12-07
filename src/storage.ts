@@ -10,7 +10,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 26;
+export const SCHEMA_VERSION = 27;
 export function databasePath(value?: string): string {
   const path = resolve(value ?? process.env.SASSATO_DB ?? `${process.env.XDG_DATA_HOME ?? `${homedir()}/.local/share`}/sassato/sassato.db`);
   let ancestor = path;
@@ -158,7 +158,8 @@ export class Store {
       if (current === 22) { this.db.exec(MIGRATION_23); current = 23; }
       if (current === 23) { this.db.exec(MIGRATION_24); current = 24; }
       if (current === 24) { this.db.exec(MIGRATION_25); current = 25; }
-      if (current === 25) this.db.exec(MIGRATION_26);
+      if (current === 25) { this.db.exec(MIGRATION_26); current = 26; }
+      if (current === 26) this.db.exec(MIGRATION_27);
     });
   }
   private cancelClosedQuestions(): void {
@@ -490,6 +491,14 @@ PRAGMA user_version=25;
 // row of 'removals', the events that carry that text, named by kind, may have it replaced by the line saying who
 // removed it and when. Nothing else of an event changes, and no other text can be written.
 // The trigger names questions and rule_proposals: a later migration that rebuilds either drops it first.
+// T2496: a viewer role (read-only, fixed to its workspace, made by a human); T2497: the explicit Johan feedback mark on a task.
+const MIGRATION_27 = `
+ALTER TABLE roles ADD COLUMN viewer INTEGER NOT NULL DEFAULT 0 CHECK(viewer IN (0,1));
+ALTER TABLE tasks ADD COLUMN johan_feedback INTEGER NOT NULL DEFAULT 0 CHECK(johan_feedback IN (0,1));
+INSERT INTO schema_migrations VALUES(27,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=27;
+`;
+
 const MIGRATION_26 = `
 CREATE TABLE removals(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), ref TEXT NOT NULL, removed_by TEXT NOT NULL, removed_at TEXT NOT NULL, UNIQUE(workspace_id,ref));
 CREATE TRIGGER immutable_removals_update BEFORE UPDATE ON removals BEGIN SELECT RAISE(ABORT,'Removals are append-only'); END;

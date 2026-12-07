@@ -31,7 +31,7 @@ function fixture() {
       next: "Verify the result", notes: "private raw notes", evidence: { path: "not-shown" },
     };
     return argv.includes("--after") ? { items: [
-      row("T5", { updated_at: "2026-01-03T03:04:00.000Z", title: "<b>Current work</b>", labels: ["johan-feedback"] }),
+      row("T5", { updated_at: "2026-01-03T03:04:00.000Z", title: "<b>Current work</b>", johan_feedback: true }),
     ], has_more: false } : { items: [
       row("T1", { status: "done", owner: null, for_role: "worker", body: "private raw body" }),
       row("T2", { title: "Unknown label", labels: "johan-feedback" }),

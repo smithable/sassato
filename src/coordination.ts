@@ -46,7 +46,7 @@ function externalId(value: string | undefined): string | null {
 }
 
 export function roles(s: Store): Row[] { return s.all('SELECT * FROM roles WHERE workspace_id=? ORDER BY name', s.ws); }
-export interface RoleInput extends RoleOptions { kind?: 'human' | 'agent'; provider?: string | null; model?: string | null; working_dir?: string | null }
+export interface RoleInput extends RoleOptions { kind?: 'human' | 'agent'; provider?: string | null; model?: string | null; working_dir?: string | null; viewer?: boolean }
 export function setRole(s: Store, roleName: string, input: RoleInput): Row {
   const role = name(roleName), actor = s.requireActor();
   return s.tx(() => {
@@ -54,6 +54,13 @@ export function setRole(s: Store, roleName: string, input: RoleInput): Row {
     if (actor !== role || !old || (input.kind !== undefined && input.kind !== old.kind)) s.requireHuman();
     const kind = input.kind ?? old?.kind ?? 'agent';
     check(kind === 'human' || kind === 'agent', 'Role kind must be human or agent');
+    // A viewer (T2496) is made by a human, as a new role, and never changes into another kind or back: it reads, it never writes.
+    if (input.viewer !== undefined || old?.viewer) {
+      s.requireHuman();
+      check(input.viewer === undefined || input.viewer === true, 'A viewer role cannot be changed; make a new role', 3);
+      check(!old || old.viewer, `A viewer is a new role; ${role} exists and is not one`, 3);
+      check(kind === 'agent' && input.provider == null && input.model == null && input.working_dir == null && ROLE_OPTION_KEYS.every(key => input[key] == null), 'A viewer takes no provider, model, directory or launch option', 3);
+    }
     if (old?.kind === 'human' && kind !== 'human') {
       check(workspaceSettings(s).default_human!==role,'Change the workspace default human before demoting this role',3);
       check(s.get("SELECT count(*) AS n FROM roles WHERE workspace_id=? AND kind='human'",s.ws)!.n > 1, 'The last human role must remain human',3);
@@ -72,6 +79,7 @@ export function setRole(s: Store, roleName: string, input: RoleInput): Row {
     let workingDir = input.working_dir === undefined ? old?.working_dir ?? null : optionalText(input.working_dir, 'working directory', 4_096);
     if (workingDir !== null) { workingDir = realpathSync(workingDir); check(statSync(workingDir).isDirectory(), 'Working directory must be a directory'); }
     s.run('INSERT INTO roles(workspace_id,name,kind,provider,model,working_dir,reasoning_effort,permission_mode,sandbox_mode,approval_policy) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id,name) DO UPDATE SET kind=excluded.kind,provider=excluded.provider,model=excluded.model,working_dir=excluded.working_dir,reasoning_effort=excluded.reasoning_effort,permission_mode=excluded.permission_mode,sandbox_mode=excluded.sandbox_mode,approval_policy=excluded.approval_policy', s.ws,role,kind,provider,model,workingDir,launchOptions.reasoning_effort,launchOptions.permission_mode,launchOptions.sandbox_mode,launchOptions.approval_policy);
+    if (input.viewer) s.run('UPDATE roles SET viewer=1 WHERE workspace_id=? AND name=?', s.ws, role);
     const result = s.role(role); s.event('role',role,old ? 'updated' : 'created',{ before: old ?? null, after: result }); return result;
   });
 }

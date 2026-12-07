@@ -1,0 +1,28 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fixture } from './fixtures/controller.mjs';
+
+const run=(f,args,as)=>{const r=spawnSync(process.execPath,[resolve('bin/sassato.js'),...args,'--as',as,'--workspace','demo','--json'],{env:{...process.env,SASSATO_DB:f.db??f.s.path,SASSATO_ROLE:'',SASSATO_WORKSPACE:''},encoding:'utf8'});return {code:r.status,out:r.stdout,err:r.stderr};};
+
+test('a viewer is made by a human as a new role and only reads status, checkpoints and tasks (T2496)',t=>{
+  const f=fixture(t);
+  const agent=run(f,['role','set','eye','--viewer'],'builder');assert.notEqual(agent.code,0);assert.match(agent.err+agent.out,/human/i);
+  const made=run(f,['role','set','eye','--viewer'],'human');assert.equal(made.code,0,made.err+made.out);assert.equal(JSON.parse(made.out).viewer,1);
+  assert.notEqual(run(f,['role','set','builder','--viewer'],'human').code,0,'an existing role cannot become a viewer');
+  const withProvider=run(f,['role','set','eye2','--viewer','--provider','codex'],'human');assert.notEqual(withProvider.code,0);
+  for(const args of [['supervise','status'],['checkpoint','show','builder'],['tasks']]){const r=run(f,args,'eye');assert.equal(r.code,0,args.join(' ')+r.err+r.out);JSON.parse(r.out);}
+  for(const args of [['add','a task'],['inbox'],['send','builder','hi'],['note','T1','x'],['role','set','eye','--model','m'],['progress','show'],['wait'],['machine'],['migrate'],['restore','x'],['index','build'],['init','--config','x']]){const r=run(f,args,'eye');assert.notEqual(r.code,0,args.join(' '));assert.match(r.err+r.out,/viewer role may only/,args.join(' '));}
+  assert.equal(run(f,['tasks'],'builder').code,0);
+});
+
+test('the Johan feedback mark is explicit in task JSON; anyone who writes the task sets it, only a human clears it (T2497)',t=>{
+  const f=fixture(t);
+  const added=run(f,['add','a report','--johan-feedback'],'builder');assert.equal(added.code,0,added.err+added.out);const task=JSON.parse(added.out);assert.equal(task.johan_feedback,true);
+  const plain=JSON.parse(run(f,['add','another'],'builder').out);assert.equal(plain.johan_feedback,false);
+  const listed=JSON.parse(run(f,['tasks'],'builder').out);const rows=listed.items;assert.equal(rows.find(r=>r.id===task.id).johan_feedback,true);assert.equal(rows.find(r=>r.id===plain.id).johan_feedback,false);
+  const set=run(f,['update',plain.id,'--expect',String(plain.version),'--johan-feedback'],'builder');assert.equal(set.code,0,set.err+set.out);assert.equal(JSON.parse(set.out).johan_feedback,true);
+  const clear=run(f,['update',plain.id,'--expect',String(JSON.parse(set.out).version),'--no-johan-feedback'],'builder');assert.notEqual(clear.code,0);assert.match(clear.err+clear.out,/human/i);
+  const human=run(f,['update',plain.id,'--expect',String(JSON.parse(set.out).version),'--no-johan-feedback'],'human');assert.equal(human.code,0,human.err+human.out);assert.equal(JSON.parse(human.out).johan_feedback,false);
+});
