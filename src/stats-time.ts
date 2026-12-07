@@ -25,7 +25,7 @@ export function timeTable(s: Store, options: TimeOptions): Row {
   if (role !== undefined) s.role(role);
   const iso = (t: number) => new Date(t).toISOString();
   return s.snapshot(() => {
-    const roles = role ? [role] : s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' ORDER BY name", s.ws).map(r => String(r.name));
+    const roles = role ? [role] : s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND viewer IS NOT 1 ORDER BY name", s.ws).map(r => String(r.name));
     const rows = roles.map(r => {
       const writes = s.all(`SELECT entity,entity_id,action,detail,created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE}
         AND entity!='idle' AND created_at>=? AND created_at<? ORDER BY id`, s.ws, r, iso(start - WORKING_MINUTES * MINUTE), iso(end));

@@ -26,7 +26,7 @@ export interface SelectionOptions { all?: boolean }
 function selectedRoles(s: Store, selected: string[], options: SelectionOptions, requesting: boolean): string[] {
   check(!(options.all && selected.length), 'Choose named roles or --all');
   const selectedNames = selected.length ? selected.map(name) : requesting
-    ? s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' ORDER BY name",s.ws).map(r=>r.name as string)
+    ? s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND viewer IS NOT 1 ORDER BY name",s.ws).map(r=>r.name as string)
     : s.all('SELECT role FROM stop_requests WHERE workspace_id=? AND cleared_at IS NULL ORDER BY role',s.ws).map(r=>r.role as string);
   check(new Set(selectedNames).size === selectedNames.length, 'A role was selected twice');
   for (const role of selectedNames) {

@@ -93,7 +93,7 @@ export function findStalls(s: Store, now: number, settings: WorkspaceSettings = 
     if (!spans) ran.set(role, spans = waiterSpans(s, role, now - LOOKBACK, now));
     return lasted(since, now, hours * HOUR, quiet, spans);
   };
-  const agents = s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' ORDER BY name", s.ws).map((r) => String(r.name));
+  const agents = s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND viewer IS NOT 1 ORDER BY name", s.ws).map((r) => String(r.name));
 
   // (a) A doing task with no write on it by its owner, with no block or question open. With the session checks
   // on, the owner is asked first, and the task is named here only once the ask is missed.
