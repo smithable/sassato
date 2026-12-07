@@ -144,15 +144,29 @@ function waitingFor(s: Store, role: string, e: Row, previousArm: number): { what
   let d: Row;
   try { d = JSON.parse(e.detail ?? '{}'); } catch { d = {}; }
   const said = typeof d.waiting_for === 'string' ? d.waiting_for : '';
-  if (d.waiting_source !== undefined || (said && !/^T\d+ on /.test(said))) return named(s, said, d.waiting_source === 'block');
+  if (d.waiting_source === 'block') return blockWait(s, role, e, said);
+  if (d.waiting_source !== undefined || (said && !/^T\d+ on /.test(said))) return named(s, said, false);
   const blocks = said.split(', ').map(b => /^T(\d+) on (\S+)$/.exec(b)).filter(m => m !== null).filter(m => s.get(`SELECT 1 FROM blockers WHERE workspace_id=? AND task_id=?
     AND (waiting_on=? OR kind=?) AND kind!='other' AND created_at<=? AND (resolved_at IS NULL OR resolved_at>?)`, s.ws, Number(m![1]), m![2], m![2], e.created_at, e.created_at));
-  if (blocks.length) return named(s, blocks.map(m => m![0]).join(', '), true);
+  if (blocks.length) return blockWait(s, role, e, blocks.map(m => m![0]).join(', '));
   const reason = s.get(`SELECT detail FROM events WHERE workspace_id=? AND actor=? AND entity='idle' AND action='reason' AND id>? AND id<? ORDER BY id DESC LIMIT 1`,
     s.ws, role, previousArm, Number(e.id));
   let text = '';
   try { text = reason ? String(JSON.parse(reason.detail).reason) : ''; } catch { /* unreadable detail */ }
   return named(s, text, false);
+}
+
+/**
+ * A wait the arm took from the role's open blocks (T2541): the role did not say it. It is confirmed only when a block
+ * is on a task the role wrote to in the half hour before arming; any other open block was merely open while the waiter ran, and
+ * is its own cause, never a human's.
+ */
+function blockWait(s: Store, role: string, e: Row, text: string): { what: string; cause: string } {
+  const since = new Date(Date.parse(e.created_at) - WORKING_MINUTES * 2 * MINUTE).toISOString();
+  const written = new Set(s.all(`SELECT entity,entity_id,action,detail FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} AND entity!='idle' AND id<? AND created_at>=?`,
+    s.ws, role, Number(e.id), since).map(writtenTask));
+  const confirmed = text.split(', ').filter(b => written.has(b.split(' ')[0]));
+  return confirmed.length ? named(s, confirmed.join(', '), true) : { what: 'a blocker was open', cause: 'unconfirmed: a blocker was open' };
 }
 
 /** A wait's text, short, and its cause. A block names whom it waits on ('on fable'); a human role is 'a human'. */

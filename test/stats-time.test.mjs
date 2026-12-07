@@ -154,3 +154,14 @@ test("a watched role waits from its watch opening until it closes, and its launc
   assert.deepEqual(b.waiting, [{ what: "its launcher's watch", minutes: 35 }]);
   assert.equal(b.not_running_minutes, 11 * 60 - 35);
 });
+
+test('a dormant first blocker is not the cause of a wait the role never wrote to (T2541)', (t) => {
+  const f = fixture(t);
+  const dormant = f.as('b', () => takeTask(f.s, addTask(f.s, { title: 'Dormant' }).id));
+  f.as('b', () => blockTask(f.s, dormant.id, { kind: 'human', waitingOn: 'human', body: 'which?' }));
+  f.at('10:50'); f.event('b', 'waiter', 'b', 'armed', { waiting_for: `${dormant.id} on human`, waiting_source: 'block' });
+  f.at('11:20');
+  const b = timeTable(f.s, { day: '2026-11-22', role: 'b', now: new Date('2026-11-22T11:30:00Z') }).roles[0];
+  assert.ok(b.waiting_by_cause.every(c => c.what !== 'a human'), JSON.stringify(b.waiting_by_cause));
+  assert.ok(b.waiting_by_cause.some(c => c.what === 'unconfirmed: a blocker was open'), JSON.stringify(b.waiting_by_cause));
+});
