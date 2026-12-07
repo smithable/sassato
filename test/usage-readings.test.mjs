@@ -83,3 +83,21 @@ test('a replacement waits while its provider is out: logged as waiting, nothing 
   assert.match(logs.find((l) => l.step === 'waiting')?.reason ?? '', /held: .* is out of its limit/, JSON.stringify(logs));
   s.close?.(); rmSync(dir, { recursive: true });
 });
+
+test('the Claude statusLine script keeps only the figures; the reader takes the fullest window; an old one is unknown', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { readFileSync } = await import('node:fs');
+  const { readClaudeUsage } = await import('../dist/usage-readings.js');
+  const dir = mkdtempSync(join(tmpdir(), 'claude-usage-')), script = new URL('../scripts/claude-usage-statusline.mjs', import.meta.url).pathname;
+  const input = JSON.stringify({ session_id: 'x', transcript_path: '/private/t.jsonl', rate_limits: { five_hour: { used_percentage: 23.5, resets_at: NOW / 1000 + 3600 }, seven_day: { used_percentage: 41.2, resets_at: NOW / 1000 + 86400 } } });
+  const run = spawnSync('node', [script], { input, env: { ...process.env, SASSATO_USAGE_DIR: dir } });
+  assert.equal(run.status, 0); assert.equal(run.stdout.length, 0);
+  const file = readFileSync(join(dir, 'claude.json'), 'utf8');
+  assert.ok(!file.includes('private') && !file.includes('session_id'));
+  const r = readClaudeUsage(dir);
+  assert.equal(r.window, 'seven_day'); assert.equal(r.used_percent, 41.2);
+  assert.equal(spawnSync('node', [script], { input: 'not json', env: { ...process.env, SASSATO_USAGE_DIR: dir } }).status, 0);
+  assert.equal(readClaudeUsage(join(dir, 'none')), undefined);
+  assert.equal(judge({ ...r, read_at: new Date(Date.now() - 3 * 3600000).toISOString(), resets_at: Date.now() / 1000 + 3600 }, Date.now()).state, 'unknown');
+  rmSync(dir, { recursive: true });
+});

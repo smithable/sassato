@@ -1,6 +1,6 @@
 // T2519: how much of a provider's limit is left, read locally. Codex: the last rate_limits object of its newest session record
 // (the figures only; no message text is kept, no credential file is opened, no plan name is kept). Readings are events, not a table.
-import { closeSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
+import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Row, Store } from './storage.js';
@@ -49,6 +49,17 @@ export function lastCodexReading(path: string): Reading | undefined {
   return undefined;
 }
 
+/** The file the statusLine script writes (scripts/claude-usage-statusline.mjs): the window with the most used, as one reading. */
+export function readClaudeUsage(dir = process.env.SASSATO_USAGE_DIR || join(homedir(), '.local', 'state', 'sassato', 'usage')): Reading | undefined {
+  try {
+    const doc = JSON.parse(readFileSync(join(dir, 'claude.json'), 'utf8')), read_at = new Date(doc.read_at).toISOString();
+    const ws = (['five_hour', 'seven_day'] as const).filter((k) => typeof doc[k]?.used_percentage === 'number' && typeof doc[k]?.resets_at === 'number').map((k) => ({ k, ...doc[k] }));
+    if (!ws.length) return undefined;
+    const w = ws.sort((a, b) => b.used_percentage - a.used_percentage)[0];
+    return { provider: 'claude', window: w.k, used_percent: w.used_percentage, resets_at: w.resets_at, read_at, out: w.used_percentage >= OUT_USED, source: 'claude statusLine file' };
+  } catch { return undefined; }
+}
+
 export function readCodexUsage(root = join(homedir(), '.codex', 'sessions')): Reading | undefined {
   try { const path = newestRollout(root); return path ? lastCodexReading(path) : undefined; } catch { return undefined; }
 }
@@ -61,7 +72,7 @@ export function judge(reading: Reading | undefined, now: number): UsageState {
   const age = now - Date.parse(reading.read_at), resetMs = reading.resets_at * 1000;
   if (reading.out && now < resetMs) return { state: 'out', reading, left_percent: 0, age_minutes: Math.round(age / 60000) };
   if (now >= resetMs) return { state: 'unknown', why: 'the reading is from before its reset' };
-  if (age > (OLD_AFTER_MS[reading.provider] ?? HOUR)) return { state: 'unknown', why: `the reading is ${Math.round(age / 60000)} minutes old` };
+  if (age > (reading.window === 'seven_day' ? 2 * HOUR : (OLD_AFTER_MS[reading.provider] ?? HOUR))) return { state: 'unknown', why: `the reading is ${Math.round(age / 60000)} minutes old` };
   return { state: reading.used_percent >= WARN_USED ? 'warn' : 'ok', reading, left_percent: Math.max(0, Math.round(100 - reading.used_percent)), age_minutes: Math.round(age / 60000) };
 }
 
@@ -71,7 +82,7 @@ export function keepReading(s: Store, reading: Reading | undefined): Row | undef
     const last = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='usage-reading' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, reading.provider);
     const before = last ? JSON.parse(last.detail) : undefined;
     // One event per change of the figure, or when the last kept is over ten minutes old (not every token_count).
-    if (!before || before.used_percent !== reading.used_percent || before.resets_at !== reading.resets_at || Date.parse(reading.read_at) - Date.parse(before.read_at) > 10 * 60000) s.event('usage-reading', reading.provider, 'read', { ...reading });
+    if (!before || before.used_percent !== reading.used_percent || Math.round(before.resets_at / 3600) !== Math.round(reading.resets_at / 3600) || Date.parse(reading.read_at) - Date.parse(before.read_at) > 10 * 60000) s.event('usage-reading', reading.provider, 'read', { ...reading });
   }
   const row = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='usage-reading' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, reading?.provider ?? 'codex');
   return row ? JSON.parse(row.detail) : undefined;
@@ -97,10 +108,9 @@ export function usageStatus(s: Store, now = Date.now()): Row[] {
 }
 
 /** One supervisor-round step: read, keep, log a hold and its end, and tell Fable once per window past WARN_USED. */
-export function usageRound(s: Store, now: number, log: (e: Row) => void, read: () => Reading | undefined = readCodexUsage, to = 'fable'): void {
-  const reading = read();
-  keepReading(s, reading);
-  for (const provider of ['codex']) {
+export function usageRound(s: Store, now: number, log: (e: Row) => void, reads: (() => Reading | undefined) | (() => Reading | undefined)[] = [readCodexUsage, readClaudeUsage], to = 'fable'): void {
+  for (const read of [reads].flat()) keepReading(s, read());
+  for (const provider of ['codex', 'claude']) {
     const u = usageOf(s, provider, now), last = s.get("SELECT action,detail FROM events WHERE workspace_id=? AND entity='usage-hold' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, provider);
     if (u.state === 'out' && last?.action !== 'held') { s.event('usage-hold', provider, 'held', { resets_at: u.reading.resets_at }); log({ event: 'usage-hold', provider, resets_at: new Date(u.reading.resets_at * 1000).toISOString() }); }
     if (u.state !== 'out' && last?.action === 'held') { s.event('usage-hold', provider, 'released', {}); log({ event: 'usage-hold-ended', provider }); }
