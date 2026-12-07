@@ -56,6 +56,7 @@ import * as supervised from './supervised.js';
 import * as supervisorService from './supervisor-service.js';
 import { clearReplacementBlock } from './supervisor-successor.js';
 import { actWithStartAll } from './supervisor-startall.js';
+import { usageStatus } from './usage-readings.js';
 import { roleStatus } from './supervisor-rolestatus.js';
 import { retireGeneration } from './supervisor-retire.js';
 import { waitWithManagedObservation } from './managed-wait.js';
@@ -707,7 +708,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         case 'supervise retire': {const role=arg('worker role');empty();result=retireGeneration(s,role,need('reason'),{log:supervisorService.openLog(str('log')??supervisorService.defaultLogPath())});break;}
         case 'supervise start': {const role=arg('worker role');empty();result=requestStart(s,role,need('task'),need('checkout'));break;}
         case 'supervise log': empty();result=supervisorService.readLog(str('log')??supervisorService.defaultLogPath(),{since:str('since'),role:str('role'),limit:str('limit')===undefined?undefined:integer(str('limit')!,'limit')});break;
-        case 'supervise status': empty();result={...supervisor.supervisorStatus(s),supervised_roles:roleStatus(s,str('log')??supervisorService.defaultLogPath())};break;
+        case 'supervise status': empty();result={...supervisor.supervisorStatus(s),supervised_roles:roleStatus(s,str('log')??supervisorService.defaultLogPath()),usage:usageStatus(s)};break;
         case 'supervise ping': {const role=arg('worker role');empty();result=supervisor.requestSupervisorPing(s,role);break;}
         case 'supervise ack': {const nonce=arg('ping nonce');empty();result=supervisor.acknowledgeSupervisorPing(s,nonce,integer(need('generation'),'worker generation'));break;}
         case 'checkout register': empty();result=checkouts.registerCheckout(s,need('dir'));break;
