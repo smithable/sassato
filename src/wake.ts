@@ -102,6 +102,18 @@ function waiting(s: Store, actor: string, shown: Set<string>): { rows: Row[]; mo
   return { rows, more: Math.max(0, all.length - 20) };
 }
 
+/** A database another process holds for longer than the busy timeout (heavy machine load, a backup, a migration) is not the waiter's end: T2512. */
+const busy = (error: unknown): boolean => /database is locked|SQLITE_BUSY|database table is locked/i.test(String((error as Error)?.message ?? error));
+/** Runs fn again after a pause while the database is busy: at most 40 tries (about ten minutes), then the error is the caller's. */
+export async function retryBusy<T>(fn: () => T | Promise<T>, pause: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms))): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try { return await fn(); } catch (error) {
+      if (!busy(error) || tries >= 40) throw error;
+      await pause(Math.min(15_000, 1000 * tries));
+    }
+  }
+}
+
 export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOutcome> {
   const actor = s.requireActor();
   if (options.pending) {
@@ -124,13 +136,13 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
   const waitingFor = cause?.text ?? '';
   const expect = options.expectMinutes === undefined ? null : integer(options.expectMinutes, 'expected minutes', 0, 10_080);
   // One write transaction: a refused wake acknowledges and records nothing, and two started together cannot both arm.
-  const acknowledged = s.tx(() => {
+  const acknowledged = await retryBusy(() => s.tx(() => {
     refuseSecondWaiter(s, actor);
     const ids = options.ack?.length ? acknowledgeMany(s, options.ack).map((row) => String(row.message_id)) : [];
     // The waiter's own events (T1253) give the time table its waiting spans; they are bookkeeping, never activity.
     s.event('waiter', actor, 'armed', { since, idle_minutes: options.idleMinutes ?? null, waiting_for: waitingFor || null, waiting_source: cause?.source ?? null, expect_minutes: expect, pid: process.pid, identity: processIdentity(process.pid) });
     return ids;
-  });
+  }));
   let result;
   try {
     if (expect !== null && expect >= 10 && options.armNotice) {
@@ -138,13 +150,13 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
       if (ready.length) options.armNotice(`Waiting is not idle: ${ready.join(', ')} ${ready.length > 1 ? 'are' : 'is'} ready for you while this wait (about ${expect} minutes) runs.`);
     }
     const { waitingFor: _w, expectMinutes: _e, armNotice: _a, ...wait } = options;
-    result = await waitWithManagedObservation(s, { ...wait, since, nudge: true });
+    result = await retryBusy(() => waitWithManagedObservation(s, { ...wait, since, nudge: true }));
   } catch (error) {
     // A waiter that failed is not left looking armed.
     try { s.tx(() => s.event('waiter', actor, 'ended', { reason: 'error', cursor: null })); } catch { /* keep the original error */ }
     throw error;
   }
-  s.tx(() => s.event('waiter', actor, 'ended', { reason: result.reason, cursor: result.cursor }));
+  await retryBusy(() => s.tx(() => s.event('waiter', actor, 'ended', { reason: result.reason, cursor: result.cursor })));
   return formatWake(s,options,since,result,acknowledged,before.version,mergedWork(s,result));
 }
 
