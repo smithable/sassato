@@ -317,6 +317,8 @@ never wakes anyone, is never ready work, and needs no check first whether it is 
 
 | Command | Meaning |
 | - | - |
+| `issue TEXT [--re T1] [--cost MINUTES] [--to ROLE]` | Any role. One line; makes the parked feedback task (`Feedback (issue): TEXT`) for `--to`, by default the first role of the escalation chain, blocked with kind `other` so it wakes nobody (T2524). |
+| `issues --since DATE [--json]` | The daily list: what roles reported and what sassato saw by itself (refusals by role and verb, idle reasons, nudges that escalated, stalls, blocks that stood an hour or more), each thing once with its count, newest first, one line each. |
 | `feedback add KIND TEXT [--re T1]` | Any role. KIND is `workflow`, `tokens`, `untested`, `sampleusers` or `sassato`; TEXT is one line of at most 500 characters. Sassato records who wrote it and when, and prints its number (`K1`, `K2`…) |
 | `feedback list [--kind K] [--author ROLE] [--all] [--limit N] [--after K1]` | Open feedback, oldest first, 50 per page; `--all` includes closed ones |
 | `feedback close K1 --task T1 \| --fact KEY \| --dropped REASON` | Closes it as a task, a rule (a fact, which must exist) or a stated no. Only a human, or a role a human named in `feedback_closers` |

@@ -3,7 +3,8 @@
 // a human, or a role a human named in feedback_closers, closes each one as a task, a fact or a stated no.
 import { type Store, type Row } from './storage.js';
 import { check, id, integer, name, now, text } from './errors.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { escalateTo, workspaceSettings } from './workspace-settings.js';
+import { addTask, blockTask } from './tasks.js';
 
 export const FEEDBACK_KINDS = ['workflow','tokens','untested','sampleusers','sassato'] as const;
 export type FeedbackKind = typeof FEEDBACK_KINDS[number];
@@ -81,4 +82,23 @@ export function feedbackSummary(s: Store, actor: string): Row | undefined {
   if (!row.n) return undefined;
   const days = Math.max(0,Math.floor((Date.now()-Date.parse(row.oldest))/86_400_000));
   return {id:'feedback',open:Number(row.n),oldest_days:days,read:'sassato feedback list'};
+}
+
+const ISSUE_PREFIX = 'Feedback (issue): ';
+/** T2524: one command for the parked feedback record the rule asks for (add, then block): a task for the orchestrator,
+ * blocked with kind other, so it wakes nobody and the daily read finds it. `to` defaults to the escalation chain's first role. */
+export function reportIssue(s: Store, what: string, options: {re?: string; cost?: number; to?: string} = {}): Row {
+  const actor = s.requireActor(), line = text(what,'issue',FEEDBACK_MAX);
+  check(!/[\r\n]/.test(line),'An issue is one line; the detail goes in --re\'s task or a note');
+  const to = options.to ?? escalateTo(workspaceSettings(s),actor);
+  check(to,'No role to report to: name one with --to ROLE, or set the escalation chain (workspace set --nudge-escalate)');
+  check(s.role(to).kind === 'agent','Issues go to an agent role');
+  if (options.cost !== undefined) integer(options.cost,'--cost',0,100000);
+  return s.tx(() => {
+    const re = options.re === undefined ? undefined : `T${s.task(options.re).id}`;
+    const body = [`Reported by ${actor}.`,re?`Concerns ${re}.`:'',options.cost===undefined?'':`It cost about ${options.cost} minutes.`].filter(Boolean).join(' ');
+    const task = addTask(s,{title:ISSUE_PREFIX+line,body,forRole:to});
+    const row = blockTask(s,String(task.id),{body:'An issue to read in the daily pass; it needs no one yet.',kind:'other',waitingOn:to});
+    return {...task,status:'blocked',blocker:row.id};
+  });
 }
