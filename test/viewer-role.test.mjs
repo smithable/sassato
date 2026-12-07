@@ -38,3 +38,12 @@ test('a viewer is never given work or mail: add --for/--owner, update --for, han
   const all=run(f,['send','all','hello'],'builder');assert.equal(all.code,0,all.err+all.out);
   const reads=run(f,['sent'],'builder');assert.equal(reads.code,0,reads.err);assert.ok(!JSON.stringify(JSON.parse(reads.out)).includes('"eye"'),'a broadcast leaves the viewer out');
 });
+
+test('a viewer is left out of the worker list and stop targets (T2513)',t=>{
+  const f=fixture(t);
+  assert.equal(run(f,['role','set','eye','--viewer'],'human').code,0);
+  const status=run(f,['supervise','status'],'eye');assert.equal(status.code,0,status.err);
+  assert.ok(!status.out.includes('"eye"'),'supervise status lists no viewer as a worker');
+  const stop=run(f,['stop','request','--all'],'human');
+  assert.ok(!(stop.out+stop.err).includes('eye'),'a stop of all agents does not name the viewer');
+});

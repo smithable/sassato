@@ -81,7 +81,7 @@ export function disarmManagedWaiter(s:Store,lease:Row|null,cursor?:number):void 
 export function supervisorStatus(s:Store,clock=Date.now()):Row {
   return s.snapshot(()=>{
     const runtime=sessions(s);
-    const workers=s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' ORDER BY name LIMIT 100",s.ws).map(({name:role})=>{
+    const workers=s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND viewer IS NOT 1 ORDER BY name LIMIT 100",s.ws).map(({name:role})=>{
       const worker=s.get("SELECT id,generation,state,controller_id,ping_epoch,json_extract(context,'$.evidence_kind') AS mode FROM managed_workers WHERE workspace_id=? AND role=?",s.ws,role);
       const prior=s.get('SELECT * FROM supervisor_pings WHERE workspace_id=? AND role=? AND generation=? ORDER BY rowid DESC LIMIT 1',s.ws,role,worker?.generation??0);
       const ping=prior?.ping_epoch===(worker?.ping_epoch??0)?prior:undefined;
