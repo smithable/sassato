@@ -100,6 +100,8 @@ export class Store {
     const r = this.get('SELECT * FROM roles WHERE workspace_id=? AND name=?', this.ws, role);
     check(r, `Unknown role ${role}`, 3); return r;
   }
+  /** A role that work or mail may be given to: a viewer (T2496) reads only, so nobody would read what it is given (T2502). */
+  workRole(role: string): Row { const r = this.role(role); check(!r.viewer, `${role} is a viewer: it holds no work and reads no mail`, 3); return r; }
   requireActor(): string { check(this.actor, 'Specify --as <role> or SASSATO_ROLE', 3); this.role(this.actor); return this.actor; }
   requireHuman(): string { const a = this.requireActor(); check(this.role(a).kind === 'human', 'This action requires a human role', 3); return a; }
   task(taskId: string): Row {
