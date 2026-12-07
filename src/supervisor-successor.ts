@@ -2,6 +2,7 @@
 // names the role in actuate_roles. The service keeps no state of its own: what it did, and what blocks a role, are
 // sassato events; process facts are read from /proc each time. One actuation per round. Anything unknown stops it,
 // and a replacement that stops half way blocks the role until a human clears it.
+import { providerHold } from './usage-readings.js';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -574,6 +575,9 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
         return;
       }
       // Locks are taken only when there is something to do.
+      // T2519: out of its limit, a replacement waits (not a failure, not counted against the role) until the reset.
+      const held = providerHold(s, String(s.role(role).provider), now);
+      if (held) { io.log({ event: 'actuation', role, step: 'waiting', reason: `held: ${held}` }); continue; }
       if (!candidate(s, role, now, io)) continue;
       await attempt(s, role, now, io);
       return;

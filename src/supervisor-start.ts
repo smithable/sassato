@@ -54,7 +54,7 @@ export function startable(s: Store, role: string, task: string, checkout: string
   check(provider === 'claude' || provider === 'codex', 'Only a claude or a codex role can be started supervised', 4);
   if (provider === 'codex' && !codexChecked) codexCommand();
   const held = providerHold(s, provider as string);
-  check(!held, `Held: ${held}`, 4);
+  check(!held, `Held: ${held}. A first start refused now is not retried by itself: ask again after the reset`, 4);
   check(!s.get('SELECT id FROM managed_workers WHERE role=?', role), 'The role has a managed generation already; a first start is the first only', 4);
   // A wake enrollment left open by a hand-started watcher would refuse the generation's own sidecar after everything else was started (T2517).
   const enrolled = s.get("SELECT id,action FROM events WHERE workspace_id=? AND entity='wake-enrollment' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);

@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { fixtureConfig } from './fixtures/team.mjs';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
+import { setWorkspaceSettings } from '../dist/workspace-settings.js';
+import { successorRound } from '../dist/supervisor-successor.js';
 import { readCodexUsage, judge, usageRound, providerHold, usageStatus } from '../dist/usage-readings.js';
 
 const NOW = Date.parse('2026-12-07T08:00:00Z');
@@ -52,5 +54,32 @@ test('a round keeps the reading, tells once per window past 85%, holds when out 
   usageRound(s, NOW + 7200000, log, read(99.5), 'lead');
   assert.equal(providerHold(s, 'codex', NOW + 7200000), undefined);
   assert.equal(logs.filter((l) => l.event === 'usage-hold-ended').length, 1);
+  s.close?.(); rmSync(dir, { recursive: true });
+});
+
+test('two readings of one window an hour apart and a second off tell once; warned then out tells once more', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'usage-')), s = new Store(join(dir, 'state.db'), 'human', { create: true });
+  initWorkspace(s, 'team', fixtureConfig); s.use('team');
+  const logs = [], log = (e) => logs.push(e);
+  const at = (m) => new Date(NOW - m * 60000).toISOString();
+  const rd = (used, reset, m) => () => ({ provider: 'codex', window: '10080m', used_percent: used, resets_at: reset, read_at: at(m), out: used >= 99, source: 's' });
+  const reset = NOW / 1000 + 90000;
+  usageRound(s, NOW, log, rd(90, reset, 5), 'lead');
+  usageRound(s, NOW, log, rd(91, reset + 1, 1), 'lead');
+  assert.equal(logs.filter((l) => l.event === 'usage-warned').length, 1);
+  usageRound(s, NOW, log, rd(99.5, reset + 1, 0), 'lead');
+  assert.equal(logs.filter((l) => l.event === 'usage-warned').length, 2);
+  s.close?.(); rmSync(dir, { recursive: true });
+});
+
+test('a replacement waits while its provider is out: logged as waiting, nothing attempted', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'usage-')), s = new Store(join(dir, 'state.db'), 'human', { create: true });
+  initWorkspace(s, 'team', fixtureConfig); s.use('team');
+  setWorkspaceSettings(s, { supervised_roles: ['a'], replace_roles: ['a'], actuate_roles: ['a'] });
+  s.event('usage-reading', s.role('a').provider, 'read', { provider: s.role('a').provider, window: '10080m', used_percent: 100, resets_at: Date.now() / 1000 + 3600, read_at: new Date().toISOString(), out: true, source: 's' });
+  s.actor = 'lead';
+  const logs = [];
+  await successorRound(s, Date.now(), { log: (e) => logs.push(e), locks: [] });
+  assert.match(logs.find((l) => l.step === 'waiting')?.reason ?? '', /held: .* is out of its limit/, JSON.stringify(logs));
   s.close?.(); rmSync(dir, { recursive: true });
 });

@@ -70,7 +70,8 @@ export function keepReading(s: Store, reading: Reading | undefined): Row | undef
   if (reading) {
     const last = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='usage-reading' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, reading.provider);
     const before = last ? JSON.parse(last.detail) : undefined;
-    if (before?.read_at !== reading.read_at || before?.used_percent !== reading.used_percent) s.event('usage-reading', reading.provider, 'read', { ...reading });
+    // One event per change of the figure, or when the last kept is over ten minutes old (not every token_count).
+    if (!before || before.used_percent !== reading.used_percent || before.resets_at !== reading.resets_at || Date.parse(reading.read_at) - Date.parse(before.read_at) > 10 * 60000) s.event('usage-reading', reading.provider, 'read', { ...reading });
   }
   const row = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='usage-reading' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, reading?.provider ?? 'codex');
   return row ? JSON.parse(row.detail) : undefined;
@@ -104,7 +105,7 @@ export function usageRound(s: Store, now: number, log: (e: Row) => void, read: (
     if (u.state === 'out' && last?.action !== 'held') { s.event('usage-hold', provider, 'held', { resets_at: u.reading.resets_at }); log({ event: 'usage-hold', provider, resets_at: new Date(u.reading.resets_at * 1000).toISOString() }); }
     if (u.state !== 'out' && last?.action === 'held') { s.event('usage-hold', provider, 'released', {}); log({ event: 'usage-hold-ended', provider }); }
     if (u.state === 'warn' || u.state === 'out') {
-      const key = `${provider}:${u.reading.resets_at}`;
+      const key = `${provider}:${Math.round(u.reading.resets_at / 3600)}:${u.state}`;
       if (!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='usage-warned' AND entity_id=?", s.ws, key)) {
         s.event('usage-warned', key, 'told', { used_percent: u.reading.used_percent });
         const mail = send(s, [to], `${provider} has used ${Math.round(u.reading.used_percent)}% of its ${u.reading.window} window; it resets ${new Date(u.reading.resets_at * 1000).toISOString()}${u.state === 'out' ? '. Starts and replacements of its roles are held until then.' : '.'}`, { watcher: true });
