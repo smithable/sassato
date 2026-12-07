@@ -57,3 +57,10 @@ test('issues lists what was reported and what sassato saw, each once with its co
   assert.notEqual(raw(['issues', '--since', 'soon']).status, 0);
   assert.equal(run(['issues', '--since', '2999-01-01']).items.length, 0);
 });
+
+test('issues --since DATE is that day in the workspace zone (T2549)', (t) => {
+  const { run } = fixture(t);
+  assert.equal(run(['issues', '--since', '2026-12-07', '--as', 'c']).since, '2026-12-06T22:00:00.000Z');
+  assert.equal(run(['issues', '--since', '2026-07-07', '--as', 'c']).since, '2026-07-06T21:00:00.000Z');
+  assert.equal(run(['issues', '--since', '2026-12-07T10:00:00Z', '--as', 'c']).since, '2026-12-07T10:00:00.000Z');
+});
