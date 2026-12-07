@@ -1,5 +1,6 @@
 // A role's first supervised generation (T2228 slice 3c): a human asks once, the service acts once. The request and its
 // outcome are sassato events; nothing else holds them.
+import { providerHold } from './usage-readings.js';
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import type { Row, Store } from './storage.js';
@@ -52,6 +53,8 @@ export function startable(s: Store, role: string, task: string, checkout: string
   const provider = s.role(role).provider;
   check(provider === 'claude' || provider === 'codex', 'Only a claude or a codex role can be started supervised', 4);
   if (provider === 'codex' && !codexChecked) codexCommand();
+  const held = providerHold(s, provider as string);
+  check(!held, `Held: ${held}. A first start refused now is not retried by itself: ask again after the reset`, 4);
   check(!s.get('SELECT id FROM managed_workers WHERE role=?', role), 'The role has a managed generation already; a first start is the first only', 4);
   // A wake enrollment left open by a hand-started watcher would refuse the generation's own sidecar after everything else was started (T2517).
   const enrolled = s.get("SELECT id,action FROM events WHERE workspace_id=? AND entity='wake-enrollment' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);

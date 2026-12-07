@@ -2,6 +2,7 @@
 // every round rebuilds its picture from sassato and process information, decides, acts through sassato's own writes
 // (a ping, a mail, a stall report that travels the nudge chain) and writes what it saw and did to a log that is output
 // only and never read back. It starts, ends and replaces no session; its protected-job locks are read, never taken.
+import { usageRound } from './usage-readings.js';
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -192,6 +193,7 @@ export async function runService(s: Store, opts: { intervalSeconds: number; once
   log({ event: 'start', actor: s.actor, pid: process.pid, interval_seconds: opts.intervalSeconds, locks: opts.lockPaths, observation_only: !workspaceSettings(s).actuate_roles?.length });
   while (!stop.signal.aborted) {
     const io = { log, locks: opts.lockPaths };
+    try { usageRound(s, Date.now(), log); } catch (error) { log({ event: 'error', error: `usage reading: ${String((error as Error).message ?? error)}` }); }
     try { runRound(s, Date.now(), io); await opts.act?.(s, Date.now(), io); } catch (error) { log({ event: 'error', error: String((error as Error).message ?? error) }); }
     if (opts.once) break;
     try { await delay(opts.intervalSeconds * 1000, undefined, { signal: stop.signal }); } catch { break; }
