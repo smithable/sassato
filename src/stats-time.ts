@@ -162,11 +162,28 @@ function waitingFor(s: Store, role: string, e: Row, previousArm: number): { what
  * is its own cause, never a human's.
  */
 function blockWait(s: Store, role: string, e: Row, text: string): { what: string; cause: string } {
-  const since = new Date(Date.parse(e.created_at) - WORKING_MINUTES * 2 * MINUTE).toISOString();
-  const written = new Set(s.all(`SELECT entity,entity_id,action,detail FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} AND entity!='idle' AND id<? AND created_at>=?`,
-    s.ws, role, Number(e.id), since).map(writtenTask));
-  const confirmed = text.split(', ').filter(b => written.has(b.split(' ')[0]));
+  const confirmed = confirmedBlocks(s, role, e, text.split(', '), 0);
   return confirmed.length ? named(s, confirmed.join(', '), true) : { what: 'a blocker was open', cause: 'unconfirmed: a blocker was open' };
+}
+
+/**
+ * The blocks (of those the arm named) the role was waiting on: its task was written to in the half hour before the
+ * arm, or the arm before confirmed the block and the role wrote to no other task between the two (the wait carried on).
+ */
+function confirmedBlocks(s: Store, role: string, e: Row, blocks: string[], depth: number): string[] {
+  const writes = (from: string, beforeId: number) => s.all(`SELECT entity,entity_id,action,detail FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} AND entity!='idle' AND id<? AND created_at>=?`,
+    s.ws, role, beforeId, from).map(writtenTask);
+  const written = new Set(writes(new Date(Date.parse(e.created_at) - WORKING_MINUTES * 2 * MINUTE).toISOString(), Number(e.id)));
+  const prev = depth < 50 ? s.get(`SELECT id,detail,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action='armed' AND id<? ORDER BY id DESC LIMIT 1`, s.ws, role, Number(e.id)) : undefined;
+  let carried: string[] = [];
+  if (prev) {
+    let said = '';
+    try { said = String(JSON.parse(prev.detail ?? '{}').waiting_for ?? ''); } catch { /* unreadable */ }
+    const before = confirmedBlocks(s, role, prev, said.split(', ').filter(x => blocks.includes(x)), depth + 1);
+    const between = new Set(writes(prev.created_at, Number(e.id)));
+    carried = before.filter(x => ![...between].some(w => w !== undefined && w !== x.split(' ')[0]));
+  }
+  return blocks.filter(x => written.has(x.split(' ')[0]) || carried.includes(x));
 }
 
 /** A wait's text, short, and its cause. A block names whom it waits on ('on fable'); a human role is 'a human'. */

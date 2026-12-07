@@ -165,3 +165,20 @@ test('a dormant first blocker is not the cause of a wait the role never wrote to
   assert.ok(b.waiting_by_cause.every(c => c.what !== 'a human'), JSON.stringify(b.waiting_by_cause));
   assert.ok(b.waiting_by_cause.some(c => c.what === 'unconfirmed: a blocker was open'), JSON.stringify(b.waiting_by_cause));
 });
+
+test('a wait over several arms stays confirmed while the role writes to no other task; work elsewhere ends it (T2541)', (t) => {
+  const f = fixture(t);
+  const asked = f.as('b', () => takeTask(f.s, addTask(f.s, { title: 'Asked' }).id));
+  const other = f.as('b', () => takeTask(f.s, addTask(f.s, { title: 'Other' }).id));
+  f.as('b', () => blockTask(f.s, asked.id, { kind: 'human', waitingOn: 'human', body: 'which?' }));
+  const w = `${asked.id} on human`;
+  f.at('10:05'); f.event('b', 'waiter', 'b', 'armed', { waiting_for: w, waiting_source: 'block' });
+  f.at('10:55'); f.event('b', 'waiter', 'b', 'armed', { waiting_for: w, waiting_source: 'block' });
+  f.at('11:45'); f.event('b', 'waiter', 'b', 'armed', { waiting_for: w, waiting_source: 'block' });
+  let b = timeTable(f.s, { day: '2026-11-22', role: 'b', now: new Date('2026-11-22T12:30:00Z') }).roles[0];
+  assert.ok(!b.waiting_by_cause.some(c => c.what.startsWith('unconfirmed')), JSON.stringify(b.waiting_by_cause));
+  f.at('12:00'); f.as('b', () => noteTask(f.s, other.id, 'working'));
+  f.at('12:50'); f.event('b', 'waiter', 'b', 'armed', { waiting_for: w, waiting_source: 'block' });
+  b = timeTable(f.s, { day: '2026-11-22', role: 'b', now: new Date('2026-11-22T13:40:00Z') }).roles[0];
+  assert.ok(b.waiting_by_cause.some(c => c.what.startsWith('unconfirmed')), JSON.stringify(b.waiting_by_cause));
+});
