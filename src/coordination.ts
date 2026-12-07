@@ -234,9 +234,9 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
   check(!reason||!/[\x00-\x1f\x7f]/.test(reason),'urgency reason must fit on one line');
   const sent = s.tx(() => {
     check(urgency<6||reason||s.role(actor).kind==='human','Agents must give --reason for urgency 6–10');
-    const targets = [...new Set(recipients === 'all' ? roles(s).filter(r => r.kind !== 'human' && r.name !== actor).map(r => r.name as string) : recipients.map(name))];
+    const targets = [...new Set(recipients === 'all' ? roles(s).filter(r => r.kind !== 'human' && !r.viewer && r.name !== actor).map(r => r.name as string) : recipients.map(name))];
     check(targets.length > 0 && targets.length <= 100,'Choose 1–100 message recipients');
-    targets.forEach(role => s.role(role));
+    targets.forEach(role => s.workRole(role));
     if (options.guard && s.role(actor).kind !== 'human') {
       const relays = workspaceSettings(s).guard_relays;
       if (targets.some(role => relays.includes(role) || s.role(role).kind === 'human')) {

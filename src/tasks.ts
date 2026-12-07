@@ -103,10 +103,10 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     const actor = s.requireActor(), at = now();
     text(options.title, 'title', 500); safe(options.body ?? '');
     if (options.body !== undefined) check(typeof options.body === 'string' && options.body.length <= 100_000 && !options.body.includes('\0'), 'Body must be at most 100000 characters without NUL');
-    if (options.owner) s.role(options.owner);
+    if (options.owner) s.workRole(options.owner);
     check(priority(options.priority) < NOW || human(s), nowRule, 3);
     const target = options.forRole ?? (options.humanOnly ? humanRole(s, options.owner) : null);
-    if (target) s.role(target);
+    if (target) s.workRole(target);
     check(!options.humanOnly || !options.owner || s.role(options.owner).kind === 'human', 'Human-only items can only be assigned to a human', 3);
     check(!options.humanOnly || !target || s.role(target).kind === 'human', 'Human-only items must be for a human', 3);
     const n = s.run('INSERT INTO tasks(workspace_id,title,body,owner,priority,human_only,for_role,creator,review_required,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', s.ws, options.title, options.body ?? '', options.owner ?? null, priority(options.priority), options.humanOnly ? 1 : 0, target, actor, options.reviewRequired ? 1 : 0, at, at).lastInsertRowid;
@@ -230,7 +230,7 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions): 
       patch.priority = priority(options.priority);
       check((patch.priority < NOW && row.priority < NOW) || patch.priority === row.priority || human(s), nowRule, 3);
     }
-    if (options.forRole !== undefined) { if (options.forRole !== null) s.role(options.forRole); patch.for_role = options.forRole; }
+    if (options.forRole !== undefined) { if (options.forRole !== null) s.workRole(options.forRole); patch.for_role = options.forRole; }
     if (options.humanOnly !== undefined) {
       check(options.humanOnly || !row.human_only || human(s), 'Only a human may remove human-only classification', 3);
       check(!options.humanOnly || row.status === 'open', 'Release work before making it human-only', 4);
@@ -256,7 +256,7 @@ export function handoffTask(s: Store, task: string, to: string, note: string): R
   return s.tx(() => {
     const row = s.task(task); workOnly(row); writable(s, row); active(row); text(note, 'handoff summary');
     check(!pendingHandoff(s,row) && !s.get('SELECT id FROM checkout_bindings WHERE workspace_id=? AND task_id=? AND released_at IS NULL',s.ws,row.id),'Registered checkout handoff requires --brief-file FILE and --expect VERSION; ownership stays pending verified retirement',4);
-    const target = s.role(to); check(!row.human_only || target.kind === 'human', 'Human-only work cannot be handed to an agent', 3);
+    const target = s.workRole(to); check(!row.human_only || target.kind === 'human', 'Human-only work cannot be handed to an agent', 3);
     check(to !== row.owner, 'Task already belongs to this role', 4);
     const result = change(s, row, { owner: to, for_role: to, lease_until: null, status: blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open', reviewed_by: null, review_note: null }, 'handed-off', { note });
     notify(s, [to], `${task} handed to you: ${note}`, row); return result;
