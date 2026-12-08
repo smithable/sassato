@@ -8,7 +8,7 @@
 # A wake writes nothing outside the database (no pid or log file); SQLite's -wal and -shm files sit beside the copy, in the private folder.
 # Error text is never printed (it can carry row text): only exit codes and line counts.
 # Checks: migrate; doctor; a wake for ROLE ends within 150 s naming an urgent mail sent to it; one look of the wake loop
-# is under 1 s; context, inbox, tasks and humans are each under 5 s. The last line is the verdict, for the announcement to quote.
+# is under 1 s (read it on an idle machine: gate-idle.sh exit 0; a gate or test run beside it inflates every time); context, inbox, tasks and humans are each under 5 s. The last line is the verdict, for the announcement to quote.
 set -u
 usage() { echo "usage: $0 BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--from ROLE]" >&2; exit 2; }
 [ $# -ge 2 ] || usage
