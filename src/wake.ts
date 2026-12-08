@@ -16,6 +16,7 @@ import { DIGEST_GROUPS, scoreExplanation, type DigestEntry } from './wait-digest
 import { AppError, check, integer, text } from './errors.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { askChecks, type Ask } from './checks.js';
+import { ownBuild } from './urgent-confirm.js';
 
 export const WAKE_TEXT_LIMIT = 1500;
 export interface WakeOptions extends WaitOptions {
@@ -140,7 +141,7 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
     refuseSecondWaiter(s, actor);
     const ids = options.ack?.length ? acknowledgeMany(s, options.ack).map((row) => String(row.message_id)) : [];
     // The waiter's own events (T1253) give the time table its waiting spans; they are bookkeeping, never activity.
-    s.event('waiter', actor, 'armed', { since, idle_minutes: options.idleMinutes ?? null, waiting_for: waitingFor || null, waiting_source: cause?.source ?? null, expect_minutes: expect, pid: process.pid, identity: processIdentity(process.pid) });
+    s.event('waiter', actor, 'armed', { since, idle_minutes: options.idleMinutes ?? null, waiting_for: waitingFor || null, waiting_source: cause?.source ?? null, expect_minutes: expect, pid: process.pid, identity: processIdentity(process.pid), build: ownBuild() });
     return ids;
   }));
   let result;
