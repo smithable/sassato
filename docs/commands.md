@@ -981,9 +981,6 @@ sas ack M12 M13 M14 --as builder
 
 `--now` implies urgency and bypasses settling. Plain `--urgent` collects normally.
 
-### Urgent sends confirm receipt (T2582)
-
-`send --urgent` and `--now` from an agent role stay after writing the mail and look at its receipt every 5 s, up to the workspace's `urgent_confirm_seconds` (default 180; `workspace set --urgent-confirm-seconds N`, 0 turns the wait off). Received means the recipient's wake delivered the mail (a delivery row, or a wake result naming it) or its receipt is read or done. Output ends with `received by ROLE after N s` (exit 0). When it was not received, one transaction files an issue (`urgent M to ROLE not received in N s`, cost 0, the sender as reporter) and sends one urgent mail naming it to the next role of the nudge chain that is neither sender nor recipient; the line `NOT received by ROLE; issue T and M sent to NEXT; use a direct message if you can` is printed and the exit status is 5. That mail is not confirmed again. A human sender or recipient is never waited on. `--no-confirm` skips the wait and is recorded on the mail's event. Run an urgent send as a background task and read its last line; the sender's own waiter is not involved.
 STOP, a human answer and a valid supervisor ping also return immediately, with
 any notifications already collected attached. Supervisor deadlines remain in
 force. A human answer returns after the events already there are read, so answers
@@ -991,6 +988,11 @@ given together arrive in one digest, each once: its notice mail stays in the inb
 but is not a digest entry. An answer relayed by a role (`--relayed-by`) is not
 delivered back to that role, neither as an entry nor as mail. The `now` bit is stored with recipients in the canonical send audit event;
 old messages without it are false. No schema migration is needed.
+
+### Urgent sends confirm receipt (T2582)
+
+`send --urgent` and `--now` from an agent role stay after writing the mail and look at its receipt every 5 s, up to the workspace's `urgent_confirm_seconds` (default 180; `workspace set --urgent-confirm-seconds N`, 0 turns the wait off). Received means the recipient's wake delivered the mail (a delivery row, or a wake result naming it) or its receipt is read or done. Output ends with `received by ROLE after N s` (exit 0). When it was not received, one transaction files an issue (`urgent M to ROLE not received in N s`, cost 0, the sender as reporter) and sends one urgent mail naming it to the next role of the nudge chain that is neither sender nor recipient; the line `NOT received by ROLE; issue T and M sent to NEXT; use a direct message if you can` is printed and the exit status is 5. That mail is not confirmed again. A human sender or recipient is never waited on. `--no-confirm` skips the wait and is recorded on the mail's event. Run an urgent send as a background task and read its last line; the sender's own waiter is not involved.
+A confirmation cut mid-wait (the caller's Bash call ends it with SIGTERM, SIGINT or SIGHUP) prints `confirmation cut after N s: M.. not yet received by ROLE; look with sassato sent` and exits 5, with no issue and no escalation. An urgent mail's wake can come up to 120 s after the send (weight 5), so the 180 s default is needed, and a Claude session's Bash call is cut at 120 s by default: a Claude session runs an urgent send as its own Bash call, last in its chain, with `timeout: 200000`.
 
 A digest groups entries under `needs-a-decision`, `review-requested`, `finished`
 and `other`. Each entry has record/event IDs, sender, kind, optional task and a

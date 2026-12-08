@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { send } from '../dist/coordination.js';
@@ -60,7 +60,23 @@ test('not received: an issue and one escalation to the next of the chain, exit 5
   const cli = f.cli(['workspace', 'set', '--urgent-confirm-seconds', '1', '--as', 'human']); assert.equal(cli.status, 0, cli.stderr);
   const sent = f.cli(['send', 'b', 'Look at this now', '--urgent', '--as', 'a']);
   assert.equal(sent.status, 5, sent.stderr); assert.match(sent.stderr, /NOT received by b; issue T\d+ and M\d+ sent to lead/);
+  const told = /and (M\d+) sent to lead/.exec(sent.stderr)[1];
+  assert.match(f.s.get('SELECT body FROM messages WHERE id=?', Number(told.slice(1))).body, /was not received/, 'the line names the escalation mail, not the original');
   assert.equal(f.cli(['inbox', '--peek', '--as', 'lead', '--json']).stdout.includes('not received'), true);
+});
+
+test('a send cut mid-wait (SIGTERM) says so and exits 5, with no issue and no escalation', async (t) => {
+  const f = fixture(t);
+  assert.equal(f.cli(['workspace', 'set', '--urgent-confirm-seconds', '60', '--as', 'human']).status, 0);
+  const child = spawn(process.execPath, [bin, '--db', f.path, '--workspace', 'team', 'send', 'b', 'Look at this now', '--urgent', '--as', 'a'], { env: { ...process.env, SASSATO_ROLE: '' } });
+  let err = ''; child.stderr.on('data', (d) => { err += d; });
+  const ended = new Promise((done) => child.on('close', (code) => done(code)));
+  for (let i = 0; i < 100 && !f.s.get("SELECT 1 FROM messages WHERE sender='a' AND urgent=1"); i++) await new Promise((r) => setTimeout(r, 100));
+  assert.ok(f.s.get("SELECT 1 FROM messages WHERE sender='a' AND urgent=1"), 'the mail was written before the wait');
+  await new Promise((r) => setTimeout(r, 300)); child.kill('SIGTERM');
+  assert.equal(await ended, 5); assert.match(err, /confirmation cut after \d+ s: M\d+ not yet received by b; look with sassato sent/);
+  assert.equal(f.s.get("SELECT count(*) n FROM tasks WHERE title LIKE 'Feedback (issue)%'").n, 0);
+  assert.equal(f.s.get("SELECT count(*) n FROM messages WHERE sender='a'").n, 1, 'no escalation mail');
 });
 
 test('a human recipient or sender is never waited on; --no-confirm skips the wait and is recorded', async (t) => {
