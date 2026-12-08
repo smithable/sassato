@@ -90,7 +90,7 @@ export function findStalls(s: Store, now: number, settings: WorkspaceSettings = 
     // The cheap test first: no role has run longer than the clock says.
     if (now - since < hours * HOUR) return false;
     let spans = ran.get(role);
-    if (!spans) ran.set(role, spans = waiterSpans(s, role, now - LOOKBACK, now));
+    if (!spans) ran.set(role, spans = waiterSpans(s, role, now - LOOKBACK, now, false));
     return lasted(since, now, hours * HOUR, quiet, spans);
   };
   const agents = s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND viewer IS NOT 1 ORDER BY name", s.ws).map((r) => String(r.name));

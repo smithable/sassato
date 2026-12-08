@@ -92,7 +92,8 @@ export const WATCH_EVENTS_SQL = `SELECT id,entity,action,detail,created_at FROM 
     AND ((entity='wake-enrollment') OR (entity='watch-dispatch' AND action IN ('exited','suspended'))) ORDER BY id`;
 
 /** Waiter spans: armed to ended; one never ended ends at the next arm, its session's end or replacement, or now. */
-export function waiterSpans(s: Store, role: string, start: number, end: number): Span[] {
+/** `named: false` leaves out what each span waited for (a look that only counts time needs no cause, and finding it is most of the cost, T2579). */
+export function waiterSpans(s: Store, role: string, start: number, end: number, named = true): Span[] {
   const events = s.all(`SELECT id,action,detail,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND created_at<?
     AND id>=coalesce((SELECT max(id) FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action='armed' AND created_at<?),0) ORDER BY id`,
     s.ws, role, new Date(end).toISOString(), s.ws, role, new Date(start).toISOString());
@@ -105,7 +106,7 @@ export function waiterSpans(s: Store, role: string, start: number, end: number):
     s.ws, role, Number(events.find(e => e.action === 'armed')?.id ?? 0))!.id);
   for (const e of events) {
     const at = Date.parse(e.created_at);
-    if (e.action === 'armed') { close(at); open = { id: Number(e.id), from: at, ...waitingFor(s, role, e, previousArm) }; previousArm = Number(e.id); }
+    if (e.action === 'armed') { close(at); open = { id: Number(e.id), from: at, ...(named ? waitingFor(s, role, e, previousArm) : { what: "", cause: "" }) }; previousArm = Number(e.id); }
     else if (e.action === 'ended') close(at);
   }
   close(end);
