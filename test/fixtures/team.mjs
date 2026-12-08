@@ -4,7 +4,9 @@ export const fixtureConfig=fileURLToPath(new URL('./team.json',import.meta.url))
 // Migration fixtures create a current database, then reconstruct its older schema.
 // Undoes migrations 11 to 18, for tests that build an older database from a current one.
 /** Takes migration 29 (T2608: no checkpoint or wip search copies) and 28 (T2579: the two event indices) away. */
-export const stripIndexSql="DELETE FROM schema_migrations WHERE version=29; DROP INDEX events_entity_id; DROP INDEX events_by_entity; DELETE FROM schema_migrations WHERE version=28;";
+/** Takes migration 30 away (T2634): the two task columns. */
+export const stripAreaSql="ALTER TABLE tasks DROP COLUMN area; ALTER TABLE tasks DROP COLUMN work_type; DELETE FROM schema_migrations WHERE version=30; ";
+export const stripIndexSql=stripAreaSql+"DELETE FROM schema_migrations WHERE version=29; DROP INDEX events_entity_id; DROP INDEX events_by_entity; DELETE FROM schema_migrations WHERE version=28;";
 /** Takes migration 27 away (T2496, T2497): the two added columns. */
 export const stripViewerSql=stripIndexSql+"ALTER TABLE roles DROP COLUMN viewer; ALTER TABLE tasks DROP COLUMN johan_feedback; DELETE FROM schema_migrations WHERE version=27; ";
 /** Takes migration 26 away: the history's trigger names tables the older strips drop, so it goes first. */
