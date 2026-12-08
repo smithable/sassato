@@ -138,8 +138,8 @@ function queryTasks(s: Store, options: ListTaskOptions, fetchLimit: number): Row
   if (options.owner) { s.role(options.owner); clauses.push('t.owner=?'); params.push(options.owner); }
   if (options.forRole) { s.role(options.forRole); clauses.push('t.for_role=?'); params.push(options.forRole); }
   if (options.spare !== undefined) clauses.push(options.spare ? 't.spare=1' : 't.spare=0');
-  if (options.area) { const words = areaValue(options.area).split(',').filter(Boolean); clauses.push(`(${words.map(() => 't.area LIKE ?').join(' OR ')})`); params.push(...words.map(w => `%,${w},%`)); }
-  if (options.type) { clauses.push('t.work_type=?'); params.push(typeValue(options.type)); }
+  if (options.area !== undefined) { const words = areaValue(options.area).split(',').filter(Boolean); clauses.push(`(${words.map(() => 't.area LIKE ?').join(' OR ')})`); params.push(...words.map(w => `%,${w},%`)); }
+  if (options.type !== undefined) { clauses.push('t.work_type=?'); params.push(typeValue(options.type)); }
   if (options.uncategorised) { check(!options.area && !options.type, '--uncategorised lists tasks with no area and no type; it takes neither --area nor --type', 2); clauses.push("t.area='' AND t.work_type IS NULL"); }
   // Topics are listed only when asked for (T1419); available work is never a topic.
   const kind = options.available ? 'work' : options.kind ?? 'work'; check(['work', 'topic', 'all'].includes(kind), 'Kind must be work, topic or all');

@@ -37,6 +37,8 @@ test('an unknown area or type is refused with the list; a studio filter does not
   assert.throws(() => addTask(s, { title: 'x', type: 'bugs' }), /Unknown type bugs; use one of: feature, bug/);
   assert.throws(() => listTasks(s, { area: 'nope' }), /Unknown area/);
   assert.throws(() => listTasks(s, { area: 'ui', uncategorised: true }), /neither --area nor --type/);
+  assert.throws(() => listTasks(s, { area: '' }), /Area is empty/);
+  assert.throws(() => listTasks(s, { type: '' }), /Unknown type/);
   assert.equal(listTasks(s).length, 0, 'a refused add leaves no task');
 }));
 

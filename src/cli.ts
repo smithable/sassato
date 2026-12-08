@@ -343,7 +343,7 @@ function humanOutput(value: unknown, command?: string): string {
       const r = row as Row;
       const waited = r.age_days === undefined ? '' : ` (${[r.asked_by ? `asked by ${r.asked_by}` : null, `${r.age_days} d`, r.untouched ? 'untouched' : null].filter(Boolean).join(', ')})`;
       if (r.kind === 'question' || r.question) return `${r.id} ${r.task_id ?? ''} ${r.question}${waited}\n${r.options?.length ? `  Options: ${r.options.map((o: string,i: number)=>`${i+1}. ${o}`).join(' | ')}\n` : ''}${r.recommendation ? `  Recommend: ${r.recommendation}\n` : ''}${r.command ? `  Command: ${r.command}\n` : ''}`;
-      if (r.title || r.body || r.snippet) return [r.id,r.now?'NOW':r.urgent?'URGENT':null,r.status ?? r.state,r.type||r.area?.length?`[${[r.type,r.area?.join(',')].filter(Boolean).join(' ')}]`:null,r.owner ?? r.sender ?? r.role,r.title ?? r.key, String(r.snippet ?? r.body ?? '').replace(/\s+/g,' ').slice(0,220), r.answered_in ? `answered in ${r.answered_in}` : null, waited ? waited.trim() : null].filter(v=>v!==null&&v!==undefined&&v!=='').join(' · ');
+      if (r.title || r.body || r.snippet) return [r.id,r.now?'NOW':r.urgent?'URGENT':null,r.status ?? r.state,Array.isArray(r.area)&&(r.type||r.area.length)?`[${[r.type,r.area?.join(',')].filter(Boolean).join(' ')}]`:null,r.owner ?? r.sender ?? r.role,r.title ?? r.key, String(r.snippet ?? r.body ?? '').replace(/\s+/g,' ').slice(0,220), r.answered_in ? `answered in ${r.answered_in}` : null, waited ? waited.trim() : null].filter(v=>v!==null&&v!==undefined&&v!=='').join(' · ');
       return JSON.stringify(r);
     }).join('\n');
   }
