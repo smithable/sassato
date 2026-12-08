@@ -117,7 +117,7 @@ test('role effort and permission settings reach literal provider argv and can be
   const claude=run(['role','set','c','--provider','claude','--model','claude-opus-5-5','--dir',dir,'--effort','high','--permission-mode','acceptEdits','--as','human']);
   assert.equal(claude.reasoning_effort,'high');assert.equal(claude.permission_mode,'acceptEdits');
   let plan=run(['launch','c','--fresh','--dry-run','--no-prompt'])[0];
-  assert.deepEqual(plan.args,['--model','claude-opus-5-5','--effort','high','--permission-mode','acceptEdits']);
+  assert.deepEqual(plan.args,['--model','claude-opus-5-5','--name','c','--effort','high','--permission-mode','acceptEdits']);
   const resumed='12345678-1234-1234-1234-123456789abc';
   run(['session','register','--provider','claude','--session-id',resumed,'--as','c']);
   run(['session','end','--session-id',resumed,'--as','c']);

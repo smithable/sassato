@@ -73,6 +73,8 @@ export function planLaunch(store:Store, selected:string[], options:LaunchOptions
     check(!options.watched||provider==='codex',`--watched applies to Codex roles only; ${role} is a ${provider} role`);
     if(config.model) args.push('--model',text(config.model,'model',200));
     if(provider==='claude') {
+      // T2613: the session is named by its role, so it is found by that name over Remote Control.
+      args.push('--name',role);
       // The advisor model set for this role (workspace settings, T1224); unset passes nothing.
       const advisor=roleAdvisor(workspaceSettings(store),role);
       if(advisor) {check(validAdvisor(advisor),`The stored advisor for ${role} is not a model name; set it again with role set --advisor`);args.push('--advisor',advisor);}
