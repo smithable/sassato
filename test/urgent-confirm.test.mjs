@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { send } from '../dist/coordination.js';
+import { send, processIdentity } from '../dist/coordination.js';
 import { confirmUrgent, received } from '../dist/urgent-confirm.js';
 
 const bin = resolve('bin/sassato.js');
@@ -92,7 +92,7 @@ test('a human recipient or sender is never waited on; --no-confirm skips the wai
   const off = f.cli(['send', 'b', 'Wait is off', '--urgent', '--as', 'a']); assert.equal(off.status, 0, off.stderr);
 });
 
-function armed(f, role, build) { f.as(role, () => f.s.tx(() => f.s.event('waiter', role, 'armed', { since: 0, pid: 1, ...(build ? { build } : {}) }))); }
+function armed(f, role, build, live = true) { const pid = live ? process.pid : 2147483646; f.as(role, () => f.s.tx(() => f.s.event('waiter', role, 'armed', { since: 0, pid, identity: live ? processIdentity(pid) : 'gone', ...(build ? { build } : {}) }))); }
 
 test('T2619: the wake own progress save, naming the mail it printed, is the receipt, without any ack', async (t) => {
   const f = fixture(t), m = f.mail('a', 'b'), other = f.mail('a', 'b');
@@ -120,6 +120,9 @@ test('T2619: a recipient whose armed waiter is from another build gets no issue 
   assert.equal(f.s.get("SELECT count(*) n FROM messages WHERE sender='a'").n, 1, 'no escalation mail');
   const none = f.mail('a', 'lead'); armed(f, 'lead', undefined);
   assert.deepEqual((await confirmUrgent(f.s, none, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => new Promise(r => setTimeout(r, 400)) })).stale_build, ['lead'], 'an armed waiter that recorded no build is older');
+  const dead = f.mail('a', 'b'); armed(f, 'b', 'old-build-id', false);
+  const gone = await confirmUrgent(f.s, dead, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => new Promise(r => setTimeout(r, 400)) });
+  assert.deepEqual(gone.waiting, ['b'], 'an old-build waiter that is no longer running is a real alarm'); assert.ok(gone.issue);
   const cur = f.mail('a', 'coordinator'); armed(f, 'coordinator', mine);
   const real = await confirmUrgent(f.s, cur, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => new Promise(r => setTimeout(r, 400)) });
   assert.deepEqual(real.waiting, ['coordinator']); assert.ok(real.issue, 'a waiter on this build that did not deliver is a real alarm');

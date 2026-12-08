@@ -1,6 +1,6 @@
 import { Store, type Row } from './storage.js';
 import { reportIssue } from './feedback.js';
-import { send } from './coordination.js';
+import { send, processIdentity } from './coordination.js';
 import { readFileSync } from 'node:fs';
 import { DIGEST_SETTLE_SECONDS } from './mail-wait.js';
 import { nudgeChain, workspaceSettings, DEFAULT_URGENT_CONFIRM_SECONDS } from './workspace-settings.js';
@@ -25,14 +25,16 @@ export function ownBuild(): string | undefined {
   try { return JSON.parse(readFileSync(new URL('./build-info.json', import.meta.url), 'utf8')).build; } catch { return undefined; }
 }
 
-/** Roles whose newest waiter event is an armed waiter started by another build than this one (or by one that recorded none). */
+/** Roles whose newest waiter event is an armed waiter, still running, started by another build than this one (or by one that recorded none). A dead one is a real alarm. */
 function onOtherBuild(s: Store, roles: string[]): string[] {
   const mine = ownBuild();
   if (!mine) return [];
   return roles.filter(r => {
     const last = s.get("SELECT action,detail FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, r);
     if (last?.action !== 'armed') return false;
-    try { return JSON.parse(String(last.detail)).build !== mine; } catch { return true; }
+    let armed: { pid?: unknown; identity?: unknown; build?: unknown };
+    try { armed = JSON.parse(String(last.detail)) ?? {}; } catch { return false; }
+    return typeof armed.identity === 'string' && processIdentity(Number(armed.pid)) === armed.identity && armed.build !== mine;
   });
 }
 
