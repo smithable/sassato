@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# T2578: checks a sassato build against a clone of the real database before it is installed.
+#   scripts/real-db-check.sh BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--from ROLE]
+# The database is copied with SQLite's own backup (never cp of a live file) into a new private folder (mode 700) under the
+# user's state directory, never inside a repository, and the copy is deleted at the end, also on failure. Everything runs
+# against the copy with the build under test; the real database is only read. No row content is printed: only times,
+# exit codes and the verdict. The copy holds people's words: none of it goes into a repository, CI, a pull request or a reviewer's input.
+# Checks: migrate; doctor; a wake for ROLE ends within 150 s naming an urgent mail sent to it; one look of the wake loop
+# is under 1 s; context, inbox, tasks and humans are each under 5 s. The last line is the verdict, for the announcement to quote.
+set -u
+usage() { echo "usage: $0 BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--from ROLE]" >&2; exit 2; }
+[ $# -ge 2 ] || usage
+BUILD=$(cd "$1" 2>/dev/null && pwd) || { echo "no build directory: $1" >&2; exit 2; }
+DB=$2; shift 2
+WORKSPACE=smithable ROLE=c FROM=fable
+while [ $# -gt 0 ]; do
+  case $1 in
+    --workspace) WORKSPACE=${2:-}; shift 2 ;;
+    --role) ROLE=${2:-}; shift 2 ;;
+    --from) FROM=${2:-}; shift 2 ;;
+    *) usage ;;
+  esac
+done
+[ -f "$DB" ] || { echo "no database: $DB" >&2; exit 2; }
+[ -f "$BUILD/bin/sassato.js" ] && [ -f "$BUILD/dist/stalls.js" ] || { echo "not a built sassato: $BUILD (run npm run build)" >&2; exit 2; }
+BUILD_REAL=$(cd "$BUILD" && pwd -P)
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/sassato-real-db-check
+case "$STATE/" in "$BUILD_REAL"/*|*/repos/*) echo "the state directory must not be inside a repository: $STATE" >&2; exit 2 ;; esac
+(umask 077 && mkdir -p "$STATE") && chmod 700 "$STATE" || { echo "cannot make $STATE" >&2; exit 2; }
+DIR=$(mktemp -d "$STATE/run.XXXXXX") && chmod 700 "$DIR" || { echo "cannot make a private folder" >&2; exit 2; }
+WAKE_PID=
+cleanup() { [ -n "$WAKE_PID" ] && kill "$WAKE_PID" 2>/dev/null; rm -rf "$DIR"; }
+trap cleanup EXIT
+trap 'echo "real-db-check INTERRUPTED (the copy is deleted)"; exit 130' INT TERM HUP
+COPY=$DIR/copy.db FAILS=0
+export SASSATO_ROLE= SASSATO_WORKSPACE= SASSATO_DB=
+sas() { node "$BUILD/bin/sassato.js" --db "$COPY" --workspace "$WORKSPACE" "$@"; }
+ms() { echo $(( ($(date +%s%N) - $1) / 1000000 )); }
+fail() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
+
+# The copy: SQLite's backup API, from a read-only handle on the real file.
+START=$(date +%s%N)
+node --input-type=module -e '
+import { DatabaseSync, backup } from "node:sqlite";
+const [from, to] = process.argv.slice(1);
+const src = new DatabaseSync(from, { readOnly: true });
+await backup(src, to); src.close();
+' "$DB" "$COPY" 2>"$DIR/backup.err" || { echo "FAIL copy: $(head -c 200 "$DIR/backup.err")"; echo "real-db-check FAIL (the copy did not start)"; exit 1; }
+chmod 600 "$COPY"
+echo "copy        $(ms "$START") ms, $(( $(stat -c %s "$COPY") / 1048576 )) MB"
+
+# Migrate: opening the copy with the build under test runs its migrations.
+START=$(date +%s%N)
+sas doctor >"$DIR/doctor.out" 2>"$DIR/doctor.err"; DOCTOR=$?
+echo "migrate+doctor $(ms "$START") ms, exit $DOCTOR"
+[ "$DOCTOR" -eq 0 ] || fail "doctor exit $DOCTOR: $(head -c 300 "$DIR/doctor.err")"
+
+# Read commands, each timed. Output goes to files and is never printed.
+timed() { # NAME LIMIT_S ARGS...
+  local name=$1 limit=$2 t; shift 2
+  t=$(date +%s%N); sas "$@" >"$DIR/$name.out" 2>"$DIR/$name.err"; local rc=$?; local took; took=$(ms "$t")
+  echo "$(printf '%-11s' "$name") $took ms, exit $rc"
+  [ "$rc" -eq 0 ] || fail "$name exit $rc"
+  [ "$took" -le $((limit * 1000)) ] || fail "$name took $took ms, limit $limit s"
+}
+timed context 5 context --as "$ROLE" --brief
+timed inbox 5 inbox --as "$ROLE" --peek
+timed tasks 5 tasks
+timed humans 5 humans --for johan
+
+# One look of the wake loop (the stall look a waiter makes at every 5-minute mark), run on the copy as ROLE.
+LOOK=$(node --input-type=module -e '
+const [root, db, ws, role] = process.argv.slice(1);
+const { Store } = await import(root + "/dist/storage.js"), { tellStalls } = await import(root + "/dist/stalls.js");
+const s = new Store(db, role); s.use(ws);
+const t = performance.now(); tellStalls(s, Date.now()); console.log(Math.round(performance.now() - t));
+' "$BUILD" "$COPY" "$WORKSPACE" "$ROLE" 2>"$DIR/look.err") || LOOK=
+if [ -z "$LOOK" ]; then fail "look: $(head -c 200 "$DIR/look.err")"; else
+  echo "look        $LOOK ms"
+  [ "$LOOK" -le 1000 ] || fail "one look of the wake loop took $LOOK ms, limit 1 s"
+fi
+
+# A wake for ROLE, then an urgent mail from FROM: the wake must end within 150 s naming the mail.
+# The wake starts from the role's saved cursor (a newer one is refused); the copy's old unread mail may end it early, so the mail is looked for by name.
+CURSOR=$(sas progress show --as "$ROLE" 2>/dev/null | grep -o '"cursor": *[0-9]*' | grep -o '[0-9]*' | head -1)
+[ -n "$CURSOR" ] || fail "no saved cursor for $ROLE in the copy"
+START=$(date +%s%N)
+sas wake --since "$CURSOR" --idle-minutes 50 --as "$ROLE" >"$DIR/wake.out" 2>"$DIR/wake.err" &
+WAKE_PID=$!
+sleep 3
+# A build that waits for the mail's receipt must not wait here: --no-confirm where it knows the flag.
+send() { sas send "$ROLE" "real-db-check: an urgent mail to see the wake deliver it" --urgent --as "$FROM" "$@" 2>"$DIR/send.err"; }
+MAIL=$(send --no-confirm | grep -o 'M[0-9][0-9]*' | head -1)
+[ -n "$MAIL" ] || MAIL=$(send | grep -o 'M[0-9][0-9]*' | head -1)
+if [ -z "$MAIL" ]; then fail "send: $(head -c 200 "$DIR/send.err")"; else
+  for _ in $(seq 1 150); do kill -0 "$WAKE_PID" 2>/dev/null || break; sleep 1; done
+  if kill -0 "$WAKE_PID" 2>/dev/null; then fail "the wake for $ROLE did not end within 150 s of $MAIL"; kill "$WAKE_PID" 2>/dev/null
+  elif grep -q "$MAIL" "$DIR/wake.out"; then echo "wake        $(ms "$START") ms, ended naming $MAIL"
+  else fail "the wake ended without naming $MAIL (exit code and output kept off the screen)"; fi
+fi
+WAKE_PID=
+
+if [ "$FAILS" -eq 0 ]; then echo "real-db-check PASS $(date -u +%FT%TZ) build $(cd "$BUILD" && git rev-parse --short HEAD 2>/dev/null || echo unknown)"; exit 0; fi
+echo "real-db-check FAIL $FAILS check(s) $(date -u +%FT%TZ) build $(cd "$BUILD" && git rev-parse --short HEAD 2>/dev/null || echo unknown)"; exit 1
