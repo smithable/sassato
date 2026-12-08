@@ -17,9 +17,9 @@ DB=$2; shift 2
 WORKSPACE=smithable ROLE=c FROM=fable
 while [ $# -gt 0 ]; do
   case $1 in
-    --workspace) WORKSPACE=${2:-}; shift 2 ;;
-    --role) ROLE=${2:-}; shift 2 ;;
-    --from) FROM=${2:-}; shift 2 ;;
+    --workspace) [ $# -ge 2 ] || usage; WORKSPACE=$2; shift 2 ;;
+    --role) [ $# -ge 2 ] || usage; ROLE=$2; shift 2 ;;
+    --from) [ $# -ge 2 ] || usage; FROM=$2; shift 2 ;;
     *) usage ;;
   esac
 done
@@ -27,29 +27,30 @@ done
 [ -f "$BUILD/bin/sassato.js" ] && [ -f "$BUILD/dist/stalls.js" ] || { echo "not a built sassato: $BUILD (run npm run build)" >&2; exit 2; }
 BUILD_REAL=$(cd "$BUILD" && pwd -P)
 STATE=${XDG_STATE_HOME:-$HOME/.local/state}/sassato-real-db-check
-(umask 077 && mkdir -p "$STATE") && chmod 700 "$STATE" || { echo "cannot make $STATE" >&2; exit 2; }
+(umask 077 && mkdir -p "$STATE") || { echo "cannot make $STATE" >&2; exit 2; }
 STATE=$(cd "$STATE" && pwd -P)
 case "$STATE/" in "$BUILD_REAL"/*|*/repos/*) echo "the state directory must not be inside a repository: $STATE" >&2; exit 2 ;; esac
 git -C "$STATE" rev-parse --is-inside-work-tree >/dev/null 2>&1 && { echo "the state directory is inside a git work tree: $STATE" >&2; exit 2; }
+chmod 700 "$STATE" || { echo "cannot protect $STATE" >&2; exit 2; }
 DIR=$(mktemp -d "$STATE/run.XXXXXX") && chmod 700 "$DIR" || { echo "cannot make a private folder" >&2; exit 2; }
 WAKE_PID=
 cleanup() { [ -n "$WAKE_PID" ] && { kill "$WAKE_PID" 2>/dev/null; wait "$WAKE_PID" 2>/dev/null; }; WAKE_PID=; rm -rf "$DIR"; [ ! -e "$DIR" ]; }
 trap cleanup EXIT
-trap 'echo "real-db-check INTERRUPTED (the copy is deleted)"; exit 130' INT TERM HUP
+trap 'cleanup && echo "real-db-check INTERRUPTED (the copy is deleted)" || echo "real-db-check INTERRUPTED (the copy may remain: $DIR)"; exit 130' INT TERM HUP
 COPY=$DIR/copy.db FAILS=0
 export SASSATO_ROLE= SASSATO_WORKSPACE= SASSATO_DB=$COPY   # the default database is never the one a command falls back to
-sas() { timeout 120 node "$BUILD/bin/sassato.js" --db "$COPY" --workspace "$WORKSPACE" "$@"; }
+sas() { timeout --kill-after=5 120 node "$BUILD/bin/sassato.js" --db "$COPY" --workspace "$WORKSPACE" "$@"; }
 ms() { echo $(( ($(date +%s%N) - $1) / 1000000 )); }
 fail() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
 
 # The copy: SQLite's backup API, from a read-only handle on the real file.
 START=$(date +%s%N)
-node --input-type=module -e '
+timeout --kill-after=5 300 node --input-type=module -e '
 import { DatabaseSync, backup } from "node:sqlite";
 const [from, to] = process.argv.slice(1);
 const src = new DatabaseSync(from, { readOnly: true });
 await backup(src, to); src.close();
-' "$DB" "$COPY" 2>"$DIR/backup.err" || { echo "FAIL copy ($(wc -l <"$DIR/backup.err") error lines, not shown)"; echo "real-db-check FAIL (the copy did not start)"; exit 1; }
+' "$DB" "$COPY" 2>"$DIR/backup.err" || { echo "FAIL copy ($(wc -l <"$DIR/backup.err") error lines, not shown)"; cleanup; echo "real-db-check FAIL (the copy did not start)"; exit 1; }
 chmod 600 "$COPY"
 echo "copy        $(ms "$START") ms, $(( $(stat -c %s "$COPY") / 1048576 )) MB"
 
@@ -74,7 +75,7 @@ timed humans 5 humans --for johan
 
 # One look of the wake loop: findStalls itself (what a waiter's look works out), run on the copy as ROLE, inside a snapshot.
 # tellStalls is not timed: it does nothing when the mark is taken or in quiet hours. The run must print its count of stalls.
-LOOK=$(node --input-type=module -e '
+LOOK=$(timeout --kill-after=5 120 node --input-type=module -e '
 const [root, db, ws, role] = process.argv.slice(1);
 const { Store } = await import(root + "/dist/storage.js"), { findStalls } = await import(root + "/dist/stalls.js");
 const s = new Store(db, role); s.use(ws);
@@ -91,20 +92,22 @@ fi
 # The wake starts from the role's saved cursor (a newer one is refused); the copy's old unread mail may end it early, so the mail is looked for by name.
 CURSOR=$(sas progress show --as "$ROLE" 2>/dev/null | grep -o '"cursor": *[0-9]*' | grep -o '[0-9]*' | head -1)
 [ -n "$CURSOR" ] || fail "no saved cursor for $ROLE in the copy"
-START=$(date +%s%N)
-timeout 160 node "$BUILD/bin/sassato.js" --db "$COPY" --workspace "$WORKSPACE" wake --since "$CURSOR" --idle-minutes 50 --as "$ROLE" >"$DIR/wake.out" 2>"$DIR/wake.err" &
-WAKE_PID=$!
+wake() { timeout --kill-after=5 170 node "$BUILD/bin/sassato.js" --db "$COPY" --workspace "$WORKSPACE" wake --since "$CURSOR" --idle-minutes 50 --as "$ROLE" >"$DIR/wake.out" 2>"$DIR/wake.err" & WAKE_PID=$!; }
+wake
 sleep 3
-# A build that waits for the mail's receipt must not wait here: --no-confirm where it knows the flag.
+# A send that waits for receipt must not wait here: --no-confirm where the build knows the flag.
 send() { sas send "$ROLE" "real-db-check: an urgent mail to see the wake deliver it" --urgent --as "$FROM" "$@" 2>"$DIR/send.err"; }
 MAIL=$(send --no-confirm | grep -o 'M[0-9][0-9]*' | head -1)
 [ -n "$MAIL" ] || MAIL=$(send | grep -o 'M[0-9][0-9]*' | head -1)
+START=$(date +%s%N)   # the 150 s run from the send
 if [ -z "$MAIL" ]; then fail "send ($(wc -l <"$DIR/send.err") error lines, not shown)"; else
+  # Old unread mail in the copy can end the first wake before the send: it is started again, once, after the send.
+  kill -0 "$WAKE_PID" 2>/dev/null || { wait "$WAKE_PID" 2>/dev/null; wake; }
   for _ in $(seq 1 150); do kill -0 "$WAKE_PID" 2>/dev/null || break; sleep 1; done
   if kill -0 "$WAKE_PID" 2>/dev/null; then fail "the wake for $ROLE did not end within 150 s of $MAIL"
   else
-    wait "$WAKE_PID"; WRC=$?
-    if [ "$WRC" -eq 0 ] && grep -qw "$MAIL" "$DIR/wake.out"; then echo "wake        $(ms "$START") ms, ended naming $MAIL"
+    wait "$WAKE_PID"; WRC=$?; WAKE_PID=
+    if [ "$WRC" -eq 0 ] && grep -qw "$MAIL" "$DIR/wake.out"; then echo "wake        $(ms "$START") ms after the send, ended naming $MAIL"
     else fail "the wake ended with exit $WRC without naming $MAIL (output kept off the screen)"; fi
   fi
 fi
