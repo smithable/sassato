@@ -243,6 +243,19 @@ records are evidence, not permission to transfer it.
 Unbound legacy `handoff` behavior remains unchanged. Ordinary commands need no daemon
 or model calls. Do not install a development build against a live coordination database.
 
+### Before an install: the real-database check (T2578)
+
+HA runs `scripts/real-db-check.sh BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--from ROLE]` before every install, with the
+built checkout and the live database's path; the install announcement quotes its last line (`real-db-check PASS …` or `FAIL …`).
+The order is: build, real-db check, install, migrate, doctor. A FAIL is not installed; it goes to Fable.
+
+It copies the database with SQLite's own backup (read-only handle; never `cp` of a live file) into a new mode-700 folder under
+`$XDG_STATE_HOME/sassato-real-db-check` (default `~/.local/state/`), refuses a folder inside a repository, and deletes the copy at the end,
+also on failure or a signal. It never writes to the real database and prints no row content, only times and exit codes. On the copy,
+with the build under test: `migrate` then `doctor` (both exit 0); `context --brief`, `inbox`, `tasks` and `humans` each under 5 s; one look of the
+wake loop (`findStalls`, which must run) under 1 s; a wake for the role ends within 150 s naming an urgent mail sent to it. The copy holds people's
+words: none of it goes into a repository, CI, a pull request or a reviewer's input. Exit 0 on PASS, 1 on FAIL, 2 on a usage error.
+
 ## Tasks, ownership and reviews
 
 | Command | Behavior |
