@@ -122,7 +122,7 @@ test('multi-ack is atomic, deduplicated and idempotent; single-ack return stays 
 });
 test('CLI validates settle flags and supports now plus atomic multi-id ack',t=>{
   const f=fixture(t),run=(...args)=>spawnSync(process.execPath,[resolve('bin/sassato.js'),'--db',f.path,'--workspace','team','--json',...args],{encoding:'utf8',timeout:5000});
-  const first=run('send','b','Immediate','--now','--as','a');assert.equal(first.status,0,first.stderr);const one=JSON.parse(first.stdout);assert.equal(one.now,true);
+  const first=run('send','b','Immediate','--now','--no-confirm','--as','a');assert.equal(first.status,0,first.stderr);const one=JSON.parse(first.stdout);assert.equal(one.now,true);
   const two=mail(f,'Also acknowledge');assert.equal(run('ack',one.id,two.id,'--as','b').status,0);
   for(const args of [['--settle','-1'],['--settle-max','0']])assert.equal(run('wait','--since',String(f.cursor()),'--timeout','1','--as','b',...args).status,2);
 });

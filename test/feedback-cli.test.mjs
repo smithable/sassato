@@ -21,7 +21,7 @@ test('CLI waiter exits on later urgent mail, prints one line, and timeout exits 
  const cursor=String(run(['context','--as','b']).snapshot_cursor);
  const child=spawn(process.execPath,[bin,...args,'wait','--settle','0','--since',cursor,'--urgent','--as','b','--timeout','3','--stop-file',stopFile],{stdio:['ignore','pipe','pipe']});
  t.after(()=>{if(child.exitCode===null)child.kill();});let out='',err='';child.stdout.on('data',d=>out+=d);child.stderr.on('data',d=>err+=d);const done=new Promise(resolveExit=>child.on('close',code=>resolveExit(code)));
- const message=run(['send','b','Please inspect the failure','--urgent','--as','a']);assert.equal(message.urgent,true);
+ const message=run(['send','b','Please inspect the failure','--urgent','--no-confirm','--as','a']);assert.equal(message.urgent,true);
  assert.equal(await done,0,err);assert.match(out,/^URGENT M\d+ from a: Please inspect the failure · cursor \d+\n$/);
  assert.equal(run(['inbox','--peek','--as','b'])[0].state,'unread');run(['inbox','--as','b']);run(['ack',message.id,'--as','b']);
  const timed=raw(['wait','--settle','0','--since',cursor,'--urgent','--timeout','1','--as','b','--json']);assert.equal(timed.status,5,timed.stderr);assert.equal(JSON.parse(timed.stdout).reason,'timeout');
