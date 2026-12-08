@@ -41,6 +41,7 @@ test('migration 29 removes the existing checkpoint and wip search copies and kee
     otherId = add('task', '{"x":"numbat"}');
     assert.equal(s.get("SELECT count(*) n FROM documents WHERE type='event' AND body LIKE '%quokka%'").n, 1);
     assert.ok(JSON.stringify(search(s, 'wallaby', { type: 'event' })).includes('wallaby'), 'the seeded wip copy is searchable before');
+    s.run('ALTER TABLE tasks DROP COLUMN area'); s.run('ALTER TABLE tasks DROP COLUMN work_type'); s.run('DELETE FROM schema_migrations WHERE version=30');
     s.run('DELETE FROM schema_migrations WHERE version=29');
     s.run('PRAGMA user_version=28');
   } finally {
@@ -49,7 +50,7 @@ test('migration 29 removes the existing checkpoint and wip search copies and kee
   const s3 = new Store(path, 'builder', { create: true });
   s3.use('demo');
   try {
-    assert.equal(s3.get('PRAGMA user_version').user_version, 29);
+    assert.equal(s3.get('PRAGMA user_version').user_version, 30);
     assert.equal(s3.get("SELECT count(*) n FROM documents WHERE type='event' AND body LIKE '%quokka%'").n, 0);
     assert.equal(s3.get("SELECT count(*) n FROM events WHERE detail LIKE '%quokka%'").n, 1);
     assert.equal(s3.get("SELECT count(*) n FROM events WHERE id=?", Number(wipId)).n, 1);

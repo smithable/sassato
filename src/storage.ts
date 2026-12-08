@@ -10,7 +10,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 29;
+export const SCHEMA_VERSION = 30;
 export function databasePath(value?: string): string {
   const path = resolve(value ?? process.env.SASSATO_DB ?? `${process.env.XDG_DATA_HOME ?? `${homedir()}/.local/share`}/sassato/sassato.db`);
   let ancestor = path;
@@ -163,7 +163,8 @@ export class Store {
       if (current === 25) { this.db.exec(MIGRATION_26); current = 26; }
       if (current === 26) { this.db.exec(MIGRATION_27); current = 27; }
       if (current === 27) { this.db.exec(MIGRATION_28); current = 28; }
-      if (current === 28) this.db.exec(MIGRATION_29);
+      if (current === 28) { this.db.exec(MIGRATION_29); current = 29; }
+      if (current === 29) this.db.exec(MIGRATION_30);
     });
   }
   private cancelClosedQuestions(): void {
@@ -520,6 +521,14 @@ DELETE FROM documents WHERE type='event' AND entity_id IN (
 );
 INSERT INTO schema_migrations VALUES(29,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=29;
+`;
+
+// T2634: a task's area (one or more, kept as ',a,b,' so a filter matches whole words) and type (one). Both optional; no backfill.
+const MIGRATION_30 = `
+ALTER TABLE tasks ADD COLUMN area TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN work_type TEXT;
+INSERT INTO schema_migrations VALUES(30,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=30;
 `;
 
 const MIGRATION_26 = `

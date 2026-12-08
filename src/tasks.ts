@@ -14,7 +14,17 @@ export type TaskStatus = typeof STATUSES[number];
 export const terminal = (row: Row): boolean => row.status === 'done' || row.status === 'dropped';
 export const human = (s: Store): boolean => s.role(s.requireActor()).kind === 'human';
 const taskId = (row: Row): string => `T${row.id}`;
-export const taskView = (row: Row): Row => ({ ...row, id: taskId(row), human_only: Boolean(row.human_only), johan_feedback: Boolean(row.johan_feedback), review_required: Boolean(row.review_required), spare: Boolean(row.spare), stale: Boolean(row.lease_until && row.lease_until < now() && !terminal(row)) });
+export const AREAS = ['studio', 'ui', 'spec', 'apps', 'ai', 'service', 'security', 'workflow', 'docs'];
+export const TYPES = ['feature', 'bug', 'test', 'chore', 'research', 'design', 'review', 'decision'];
+/** `--area a,b` to the stored ',a,b,' (sorted, no repeats); an unknown word is refused with the list (T2634). */
+export function areaValue(value: string): string {
+  const words = [...new Set(String(value).split(',').map(v => v.trim()).filter(Boolean))].sort();
+  check(words.length > 0, `Area is empty; use one or more of: ${AREAS.join(', ')}`, 2);
+  const bad = words.filter(w => !AREAS.includes(w)); check(!bad.length, `Unknown area ${bad.join(', ')}; use one or more of: ${AREAS.join(', ')}`, 2);
+  return `,${words.join(',')},`;
+}
+export function typeValue(value: string): string { check(TYPES.includes(value), `Unknown type ${value}; use one of: ${TYPES.join(', ')}`, 2); return value; }
+export const taskView = (row: Row): Row => ({ ...row, area: String(row.area ?? '').split(',').filter(Boolean), type: row.work_type ?? null, id: taskId(row), human_only: Boolean(row.human_only), johan_feedback: Boolean(row.johan_feedback), review_required: Boolean(row.review_required), spare: Boolean(row.spare), stale: Boolean(row.lease_until && row.lease_until < now() && !terminal(row)) });
 const blockerView = (row: Row): Row => ({ ...row, id: `B${row.id}`, task_id: `T${row.task_id}` });
 const questionView = (row: Row): Row => ({ ...row, id: `H${row.id}`, task_id: `T${row.task_id}`, blocker_id: `B${row.blocker_id}`, options: JSON.parse(row.options), seen: row.seen ? JSON.parse(row.seen) : null });
 // What to ask for when a task is another role's: who can pass it on, and the command they run (T972).
@@ -96,7 +106,7 @@ function priority(value = 0): number { return integer(value, 'priority', 0, 100)
 export const NOW = 90;
 const nowRule = 'Only a human sets or lowers priority ' + NOW + ' and above (now)';
 
-export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean }
+export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string }
 /** `from.watcher` marks a task a waiter's tick issued (T1805): the role did not write it. */
 export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean } = {}): Row {
   return s.tx(() => {
@@ -112,11 +122,13 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     const n = s.run('INSERT INTO tasks(workspace_id,title,body,owner,priority,human_only,for_role,creator,review_required,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', s.ws, options.title, options.body ?? '', options.owner ?? null, priority(options.priority), options.humanOnly ? 1 : 0, target, actor, options.reviewRequired ? 1 : 0, at, at).lastInsertRowid;
     if (options.spare) s.run('UPDATE tasks SET spare=1 WHERE workspace_id=? AND id=?', s.ws, n);
     if (options.johanFeedback) s.run('UPDATE tasks SET johan_feedback=1 WHERE workspace_id=? AND id=?', s.ws, n);
+    if (options.area !== undefined) s.run('UPDATE tasks SET area=? WHERE workspace_id=? AND id=?', areaValue(options.area), s.ws, n);
+    if (options.type !== undefined) s.run('UPDATE tasks SET work_type=? WHERE workspace_id=? AND id=?', typeValue(options.type), s.ws, n);
     const row = s.task(`T${n}`); s.event('task', `T${n}`, 'created', from.watcher ? { ...taskView(row), watcher: true } : taskView(row)); indexTask(s, row); return taskView(row);
   });
 }
 // spare: true lists only spare tasks, false only the others; unset lists both (T1102).
-export interface ListTaskOptions { status?: string; owner?: string; forRole?: string; available?: boolean; limit?: number; after?: string; spare?: boolean; kind?: string }
+export interface ListTaskOptions { status?: string; owner?: string; forRole?: string; available?: boolean; limit?: number; after?: string; spare?: boolean; kind?: string; area?: string; type?: string; uncategorised?: boolean }
 function queryTasks(s: Store, options: ListTaskOptions, fetchLimit: number): Row[] {
   const clauses = ['t.workspace_id=?'], params: Param[] = [s.ws];
   if (options.status && options.status !== 'all') {
@@ -126,6 +138,9 @@ function queryTasks(s: Store, options: ListTaskOptions, fetchLimit: number): Row
   if (options.owner) { s.role(options.owner); clauses.push('t.owner=?'); params.push(options.owner); }
   if (options.forRole) { s.role(options.forRole); clauses.push('t.for_role=?'); params.push(options.forRole); }
   if (options.spare !== undefined) clauses.push(options.spare ? 't.spare=1' : 't.spare=0');
+  if (options.area) { const words = areaValue(options.area).split(',').filter(Boolean); clauses.push(`(${words.map(() => 't.area LIKE ?').join(' OR ')})`); params.push(...words.map(w => `%,${w},%`)); }
+  if (options.type) { clauses.push('t.work_type=?'); params.push(typeValue(options.type)); }
+  if (options.uncategorised) { check(!options.area && !options.type, '--uncategorised lists tasks with no area and no type; it takes neither --area nor --type', 2); clauses.push("t.area='' AND t.work_type IS NULL"); }
   // Topics are listed only when asked for (T1419); available work is never a topic.
   const kind = options.available ? 'work' : options.kind ?? 'work'; check(['work', 'topic', 'all'].includes(kind), 'Kind must be work, topic or all');
   if (kind !== 'all') { clauses.push('t.kind=?'); params.push(kind); }
@@ -218,7 +233,7 @@ export function markFactAnswer(s: Store, task: string, fact: { id: string; key: 
     return change(s, row, {}, 'answered-in-fact', { fact: fact.id, key: fact.key });
   });
 }
-export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean }
+export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string | null; type?: string | null }
 export function updateTask(s: Store, task: string, options: UpdateTaskOptions): Row {
   return s.tx(() => {
     const row = s.task(task); writable(s, row); active(row);
@@ -245,6 +260,8 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions): 
     }
     // Setting or clearing spare is an ordinary update: the task's history keeps who changed it, before and after (T1102).
     if (options.spare !== undefined && (options.spare ? 1 : 0) !== row.spare) patch.spare = options.spare ? 1 : 0;
+    if (options.area !== undefined) patch.area = options.area === null ? '' : areaValue(options.area);
+    if (options.type !== undefined) patch.work_type = options.type === null ? null : typeValue(options.type);
     const target = patch.for_role !== undefined ? patch.for_role : row.for_role;
     const onlyHuman = patch.human_only ?? row.human_only;
     check(!onlyHuman || !target || s.role(target).kind === 'human', 'Human-only items must be for a human', 3);
