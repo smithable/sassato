@@ -100,23 +100,24 @@ wake() { timeout --kill-after=5 170 node "$BUILD/bin/sassato.js" --db "$COPY" --
 wake
 sleep 3
 # A send that waits for receipt must not wait here: --no-confirm where the build knows the flag.
-send() { sas send "$ROLE" "real-db-check: an urgent mail to see the wake deliver it" --urgent --as "$FROM" "$@" 2>"$DIR/send.err"; }
+send() { timeout --kill-after=2 30 node "$BUILD/bin/sassato.js" --db "$COPY" --workspace "$WORKSPACE" send "$ROLE" "real-db-check: an urgent mail to see the wake deliver it" --urgent --as "$FROM" "$@" 2>"$DIR/send.err"; }
 START=$(date +%s%N)   # one deadline: 150 s from before the send, never reset
 MAIL=
 send --no-confirm >"$DIR/send.out"; SRC=$?
 # Sent again without the flag only when the build refused the flag (a failed send that wrote mail is not repeated).
-if [ "$SRC" -ne 0 ] && grep -q 'no-confirm' "$DIR/send.err"; then send >"$DIR/send.out"; SRC=$?; fi
+if [ "$SRC" -ne 0 ] && grep -q "Unknown option '--no-confirm'" "$DIR/send.err"; then send >"$DIR/send.out"; SRC=$?; fi
 [ "$SRC" -eq 0 ] && MAIL=$(grep -o 'M[0-9][0-9]*' "$DIR/send.out" | head -1)
 if [ -z "$MAIL" ]; then fail "send (exit $SRC, $(wc -l <"$DIR/send.err") error lines, not shown)"; else
   # Old unread mail in the copy can end the first wake before the send: a wake that ended without the mail is started again, once.
   RESTARTED=; VERDICT=
   while :; do
-    if [ "$(ms "$START")" -ge 150000 ]; then VERDICT="the wake for $ROLE did not end naming $MAIL within 150 s of the start of the send"; break; fi
     if ! kill -0 "$WAKE_PID" 2>/dev/null; then
       wait "$WAKE_PID"; WRC=$?; WAKE_PID=
       if [ "$WRC" -eq 0 ] && grep -qw "$MAIL" "$DIR/wake.out"; then VERDICT=ok; break; fi
-      if [ -z "$RESTARTED" ]; then RESTARTED=1; wake; else VERDICT="the wake ended with exit $WRC without naming $MAIL (output kept off the screen)"; break; fi
+      # Started again only after a clean end that did not name the mail (old mail in the copy); a crash is a failure.
+      if [ "$WRC" -eq 0 ] && [ -z "$RESTARTED" ]; then RESTARTED=1; wake; else VERDICT="the wake ended with exit $WRC without naming $MAIL (output kept off the screen)"; break; fi
     fi
+    if [ "$(ms "$START")" -ge 150000 ]; then VERDICT="the wake for $ROLE did not end naming $MAIL within 150 s of the start of the send"; break; fi
     sleep 1
   done
   if [ "$VERDICT" = ok ]; then echo "wake        $(ms "$START") ms after the start of the send, ended naming $MAIL"; else fail "$VERDICT"; fi
