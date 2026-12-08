@@ -94,8 +94,18 @@ fi
 
 # A wake for ROLE, then an urgent mail from FROM: the wake must end within 150 s naming the mail.
 # The wake starts from the role's saved cursor (a newer one is refused); the copy's old unread mail may end it early, so the mail is looked for by name.
+# The copy carries the live waiter of ROLE (its process is alive on this machine), and a second waiter is refused (exit 4): the check closes it in the copy only.
+node -e '
+const { DatabaseSync } = require("node:sqlite");
+const d = new DatabaseSync(process.argv[1]);
+const w = d.prepare("SELECT id FROM workspaces WHERE name=?").get(process.argv[2]);
+if (w) d.prepare("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,?,?,?,?,?,?)").run(w.id, "waiter", process.argv[3], process.argv[3], "ended", "{\"reason\":\"real-db-check\",\"cursor\":null}", new Date().toISOString());
+d.close();
+' "$COPY" "$WORKSPACE" "$ROLE" || fail "could not close the live waiter of $ROLE in the copy"
 CURSOR=$(sas progress show --as "$ROLE" 2>/dev/null | grep -o '"cursor": *[0-9]*' | grep -o '[0-9]*' | head -1)
 [ -n "$CURSOR" ] || fail "no saved cursor for $ROLE in the copy"
+# What a failed wake shows: only a known refusal, by pattern; any other error text is never printed (it could carry the copy's data).
+wake_reason() { if grep -Eq '^sassato: A waiter for [a-z0-9_-]+ in [a-z0-9_-]+ is already running' "$DIR/wake.err"; then echo "another waiter for the role is still armed"; else echo "error text not shown"; fi; }
 wake() { timeout --kill-after=5 170 node "$BUILD/bin/sassato.js" --db "$COPY" --workspace "$WORKSPACE" wake --since "$CURSOR" --idle-minutes 50 --as "$ROLE" >"$DIR/wake.out" 2>"$DIR/wake.err" & WAKE_PID=$!; }
 wake
 sleep 3
@@ -115,7 +125,7 @@ if [ -z "$MAIL" ]; then fail "send (exit $SRC, $(wc -l <"$DIR/send.err") error l
       wait "$WAKE_PID"; WRC=$?; WAKE_PID=
       if [ "$WRC" -eq 0 ] && grep -qw "$MAIL" "$DIR/wake.out"; then VERDICT=ok; break; fi
       # Started again only after a clean end that did not name the mail (old mail in the copy); a crash is a failure.
-      if [ "$WRC" -eq 0 ] && [ -z "$RESTARTED" ]; then RESTARTED=1; wake; else VERDICT="the wake ended with exit $WRC without naming $MAIL (output kept off the screen)"; break; fi
+      if [ "$WRC" -eq 0 ] && [ -z "$RESTARTED" ]; then RESTARTED=1; wake; else VERDICT="the wake ended with exit $WRC without naming $MAIL ($(wake_reason))"; break; fi
     fi
     if [ "$(ms "$START")" -ge 150000 ]; then VERDICT="the wake for $ROLE did not end naming $MAIL within 150 s of the start of the send"; break; fi
     sleep 1
