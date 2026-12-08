@@ -131,13 +131,13 @@ test('one waiter looks per 5-minute mark (T2579)', (t) => {
   f.later(5);
   const marks = () => f.s.all("SELECT actor,action FROM events WHERE entity='stall' AND entity_id LIKE 'look:%' ORDER BY id").map((e) => `${e.actor}:${e.action}`);
   f.as('c', () => tellStalls(f.s, Date.now()));
-  f.as('a', () => tellStalls(f.s, Date.now()));
-  assert.deepEqual(marks(), ['c:taken'], 'the second waiter spent nothing on the look');
+  assert.equal(f.as('a', () => tellStalls(f.s, Date.now())), undefined, 'after a finished look no busy');
+  assert.deepEqual(marks(), ['c:taken', 'c:looked'], 'the second waiter spent nothing on the look');
   assert.equal(f.mail().length, 1);
   // The next mark is looked at again, by whoever comes first.
   f.later(1);
   f.as('a', () => tellStalls(f.s, Date.now()));
-  assert.deepEqual(marks(), ['c:taken', 'a:taken']);
+  assert.deepEqual(marks(), ['c:taken', 'c:looked', 'a:taken', 'a:looked']);
 });
 
 test('a waiter that finds a mark held and unfinished is told to look again (T2579)', (t) => {

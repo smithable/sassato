@@ -249,15 +249,24 @@ function claimLook(s: Store, now: number): boolean | "busy" {
   const mark = `look:${Math.floor(now / STALL_EVERY)}`, actor = s.requireActor();
   // Free when nobody took the mark, or everyone who did passed it on (its stalls were its own, which it cannot mail), and not twice by one role.
   const free = (): boolean => {
-    const taken = new Set<string>(), passed = new Set<string>();
-    for (const e of s.all("SELECT actor,action FROM events WHERE workspace_id=? AND entity='stall' AND entity_id=?", s.ws, mark)) (e.action === "taken" ? taken : passed).add(String(e.actor));
+    const { taken, passed } = marks();
     return !taken.has(actor) && [...taken].every((role) => passed.has(role));
+  };
+  // Busy only while a taker has neither passed the mark on nor finished its look ('looked'): then the others look again soon.
+  const marks = () => {
+    const taken = new Set<string>(), passed = new Set<string>(), looked = new Set<string>();
+    for (const e of s.all("SELECT actor,action FROM events WHERE workspace_id=? AND entity='stall' AND entity_id=?", s.ws, mark)) (e.action === "taken" ? taken : e.action === "looked" ? looked : passed).add(String(e.actor));
+    return { taken, passed, looked };
+  };
+  const busy = (): boolean => {
+    const { taken, passed, looked } = marks();
+    return [...taken].some((role) => !passed.has(role) && !looked.has(role));
   };
   // A role under a STOP looks at nothing, and so takes no mark from the others.
   if (s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, actor)) return false;
-  if (!free()) return "busy";
+  if (!free()) return busy() ? "busy" : false;
   return s.tx(() => {
-    if (!free()) return "busy";
+    if (!free()) return busy() ? "busy" : false;
     s.event("stall", mark, "taken", {});
     return true;
   });
@@ -280,7 +289,7 @@ export function tellStalls(s: Store, now: number): "busy" | void {
       if (to === actor) own = true;
       else if (to) groups.set(to, [...(groups.get(to) ?? []), stall]);
     }
-    if (own) s.tx(() => s.event("stall", `look:${Math.floor(now / STALL_EVERY)}`, "passed", {}));
+    s.tx(() => s.event("stall", `look:${Math.floor(now / STALL_EVERY)}`, own ? "passed" : "looked", {}));
     if (groups.size) {
       // The look is worked out once (T2579) and reused in the write: only what was told since, a STOP given since
       // and the settings as they are now are asked again, all cheap.
