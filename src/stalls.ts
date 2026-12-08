@@ -353,13 +353,14 @@ function tellFrozen(s: Store, now: number): void {
   if (quietAt(settings.quiet_hours)(now)) return;
   for (const row of s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND viewer IS NOT 1 ORDER BY name", s.ws)) {
     const role = String(row.name), frozen = frozenWaiter(s, role, now);
-    if (!frozen || s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, role) || s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='frozen' AND entity_id=? AND created_at>?", s.ws, role, new Date(now - DAY).toISOString())) continue;
+    if (!frozen || s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='frozen' AND entity_id=? AND created_at>?", s.ws, role, new Date(now - DAY).toISOString())) continue;
     s.tx(() => {
-      if (s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, actor)) return;
+      const stopped = (r: string) => !!s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, r);
+      if (stopped(actor) || stopped(role)) return;
       const since = new Date(frozen.since).toISOString().slice(0, 16) + "Z", told: string[] = [];
       const own = send(s, [role], `Your waiter (pid ${frozen.pid}) has not polled since ${since}: its process is stopped or blocked while urgent ${frozen.mail} from ${frozen.sender} waits. If it is only paused, \`kill -CONT ${frozen.pid}\` resumes it. Otherwise stop its background task, start a new waiter (sas wake refuses while this one is armed) and read your inbox.`, { urgent: true, watcher: true });
       told.push(role);
-      if (frozen.sender !== role && s.role(frozen.sender).kind !== "human") {
+      if (frozen.sender !== role && s.role(frozen.sender).kind !== "human" && !stopped(frozen.sender)) {
         send(s, [frozen.sender], `Your urgent ${frozen.mail} to ${role} has not been seen: ${role}'s waiter has not polled since ${since}. It is told; ask another role if it cannot wait.`, { urgent: true, watcher: true });
         told.push(frozen.sender);
       }

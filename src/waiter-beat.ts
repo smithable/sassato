@@ -12,7 +12,7 @@ export const BEAT_EVERY = 60_000;
 export const BEAT_STALE = 10 * 60_000;
 
 export function beatFile(s: Store, role: string): string | undefined {
-  return s.path === ':memory:' ? undefined : join(dirname(s.path), 'waiter-beats', `${basename(s.path)}.${encodeURIComponent(s.workspace)}.${encodeURIComponent(role)}`);
+  return s.path === ':memory:' ? undefined : join(dirname(s.path), 'waiter-beats', `${basename(s.path)}.${encodeURIComponent(JSON.stringify([s.workspace, role]))}`);
 }
 
 /** Touches the role's beat file. A failure never costs the wait. */
