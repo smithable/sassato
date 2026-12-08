@@ -5,6 +5,8 @@
 # user's state directory, never inside a repository, and the copy is deleted at the end, also on failure. Everything runs
 # against the copy with the build under test; the real database is only read. No row content is printed: only times,
 # exit codes and the verdict. The copy holds people's words: none of it goes into a repository, CI, a pull request or a reviewer's input.
+# A wake writes nothing outside the database (no pid or log file); SQLite's -wal and -shm files sit beside the copy, in the private folder.
+# Error text is never printed (it can carry row text): only exit codes and line counts.
 # Checks: migrate; doctor; a wake for ROLE ends within 150 s naming an urgent mail sent to it; one look of the wake loop
 # is under 1 s; context, inbox, tasks and humans are each under 5 s. The last line is the verdict, for the announcement to quote.
 set -u
@@ -45,7 +47,7 @@ import { DatabaseSync, backup } from "node:sqlite";
 const [from, to] = process.argv.slice(1);
 const src = new DatabaseSync(from, { readOnly: true });
 await backup(src, to); src.close();
-' "$DB" "$COPY" 2>"$DIR/backup.err" || { echo "FAIL copy: $(head -c 200 "$DIR/backup.err")"; echo "real-db-check FAIL (the copy did not start)"; exit 1; }
+' "$DB" "$COPY" 2>"$DIR/backup.err" || { echo "FAIL copy ($(wc -l <"$DIR/backup.err") error lines, not shown)"; echo "real-db-check FAIL (the copy did not start)"; exit 1; }
 chmod 600 "$COPY"
 echo "copy        $(ms "$START") ms, $(( $(stat -c %s "$COPY") / 1048576 )) MB"
 
@@ -53,7 +55,7 @@ echo "copy        $(ms "$START") ms, $(( $(stat -c %s "$COPY") / 1048576 )) MB"
 START=$(date +%s%N)
 sas doctor >"$DIR/doctor.out" 2>"$DIR/doctor.err"; DOCTOR=$?
 echo "migrate+doctor $(ms "$START") ms, exit $DOCTOR"
-[ "$DOCTOR" -eq 0 ] || fail "doctor exit $DOCTOR: $(head -c 300 "$DIR/doctor.err")"
+[ "$DOCTOR" -eq 0 ] || fail "doctor exit $DOCTOR ($(wc -l <"$DIR/doctor.err") error lines, not shown)"
 
 # Read commands, each timed. Output goes to files and is never printed.
 timed() { # NAME LIMIT_S ARGS...
@@ -68,14 +70,17 @@ timed inbox 5 inbox --as "$ROLE" --peek
 timed tasks 5 tasks
 timed humans 5 humans --for johan
 
-# One look of the wake loop (the stall look a waiter makes at every 5-minute mark), run on the copy as ROLE.
+# One look of the wake loop: findStalls itself (what a waiter's look works out), run on the copy as ROLE, inside a snapshot.
+# tellStalls is not timed: it does nothing when the mark is taken or in quiet hours. The run must print its count of stalls.
 LOOK=$(node --input-type=module -e '
 const [root, db, ws, role] = process.argv.slice(1);
-const { Store } = await import(root + "/dist/storage.js"), { tellStalls } = await import(root + "/dist/stalls.js");
+const { Store } = await import(root + "/dist/storage.js"), { findStalls } = await import(root + "/dist/stalls.js");
 const s = new Store(db, role); s.use(ws);
-const t = performance.now(); tellStalls(s, Date.now()); console.log(Math.round(performance.now() - t));
+const t = performance.now(); const r = findStalls(s, Date.now());
+if (!Array.isArray(r)) throw new Error("findStalls returned no list");
+console.log(Math.round(performance.now() - t));
 ' "$BUILD" "$COPY" "$WORKSPACE" "$ROLE" 2>"$DIR/look.err") || LOOK=
-if [ -z "$LOOK" ]; then fail "look: $(head -c 200 "$DIR/look.err")"; else
+if ! [[ "$LOOK" =~ ^[0-9]+$ ]]; then fail "look: findStalls did not run (exit, $(wc -l <"$DIR/look.err") error lines)"; else
   echo "look        $LOOK ms"
   [ "$LOOK" -le 1000 ] || fail "one look of the wake loop took $LOOK ms, limit 1 s"
 fi
@@ -92,7 +97,7 @@ sleep 3
 send() { sas send "$ROLE" "real-db-check: an urgent mail to see the wake deliver it" --urgent --as "$FROM" "$@" 2>"$DIR/send.err"; }
 MAIL=$(send --no-confirm | grep -o 'M[0-9][0-9]*' | head -1)
 [ -n "$MAIL" ] || MAIL=$(send | grep -o 'M[0-9][0-9]*' | head -1)
-if [ -z "$MAIL" ]; then fail "send: $(head -c 200 "$DIR/send.err")"; else
+if [ -z "$MAIL" ]; then fail "send ($(wc -l <"$DIR/send.err") error lines, not shown)"; else
   for _ in $(seq 1 150); do kill -0 "$WAKE_PID" 2>/dev/null || break; sleep 1; done
   if kill -0 "$WAKE_PID" 2>/dev/null; then fail "the wake for $ROLE did not end within 150 s of $MAIL"; kill "$WAKE_PID" 2>/dev/null
   elif grep -q "$MAIL" "$DIR/wake.out"; then echo "wake        $(ms "$START") ms, ended naming $MAIL"

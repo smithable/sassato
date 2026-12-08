@@ -253,7 +253,7 @@ It copies the database with SQLite's own backup (read-only handle; never `cp` of
 `$XDG_STATE_HOME/sassato-real-db-check` (default `~/.local/state/`), refuses a folder inside a repository, and deletes the copy at the end,
 also on failure or a signal. It never writes to the real database and prints no row content, only times and exit codes. On the copy,
 with the build under test: migrate and `doctor` (exit 0); `context --brief`, `inbox`, `tasks` and `humans` each under 5 s; one look of the
-wake loop (`tellStalls`) under 1 s; a wake for the role ends within 150 s naming an urgent mail sent to it. The copy holds people's
+wake loop (`findStalls`, which must run) under 1 s; a wake for the role ends within 150 s naming an urgent mail sent to it. The copy holds people's
 words: none of it goes into a repository, CI, a pull request or a reviewer's input. Exit 0 on PASS, 1 on FAIL, 2 on a usage error.
 
 ## Tasks, ownership and reviews
