@@ -201,3 +201,22 @@ test('firstIdFrom finds the first event at or after a time by bisection, and a l
   assert.ok(performance.now() - began < 3000, `took ${performance.now() - began} ms`);
   assert.ok(b.waiting_by_cause.length > 0);
 });
+
+test('waiter spans without causes cover the same time as the named ones, and work out no cause (T2579)', async (t) => {
+  const { waiterSpans } = await import('../dist/stats-time.js');
+  const f = fixture(t);
+  const task = f.as('b', () => takeTask(f.s, f.as('a', () => addTask(f.s, { title: 'Held', forRole: 'b' })).id));
+  f.at('10:15'); f.event('b', 'waiter', 'b', 'armed', { waiting_for: `${task.id} on fable`, expect_minutes: null });
+  f.at('11:00'); f.event('b', 'waiter', 'b', 'ended', { reason: 'mail' });
+  f.at('11:40'); f.event('b', 'waiter', 'b', 'armed', { waiting_for: null });
+  const start = Date.parse('2026-11-22T09:00:00Z'), end = Date.parse('2026-11-22T12:00:00Z');
+  const named = waiterSpans(f.s, 'b', start, end), plain = waiterSpans(f.s, 'b', start, end, false);
+  assert.ok(named.length >= 2);
+  assert.deepEqual(plain.map(({ from, to }) => ({ from, to })), named.map(({ from, to }) => ({ from, to })));
+  assert.ok(plain.every((x) => x.cause === ''), 'no cause is looked for');
+  const calls = [];
+  const get = f.s.get.bind(f.s);
+  f.s.get = (sql, ...a) => { calls.push(String(sql)); return get(sql, ...a); };
+  waiterSpans(f.s, 'b', start, end, false);
+  assert.ok(!calls.some((q) => q.includes('id>=? ORDER BY id LIMIT 1')), 'no bisection per arm');
+});

@@ -253,7 +253,7 @@ export function askChecks(s: Store, now: number): Ask[] {
     const passed = (from: number, need: number, working?: boolean): boolean => {
       if (!need) return true;
       if (now - from < need) return false;
-      return lasted(from, now, need, quiet, working ? workingSpans(s, role, from) : (waited ??= waiterSpans(s, role, now - 2 * LOOKBACK, now)));
+      return lasted(from, now, need, quiet, working ? workingSpans(s, role, from) : (waited ??= waiterSpans(s, role, now - 2 * LOOKBACK, now, false)));
     };
     // Twice as far back as a first ask goes, so that one already asked is not lost before its miss and repeat.
     return items(s, role, settings, since, now - 2 * LOOKBACK).flatMap((item): Step[] => {
