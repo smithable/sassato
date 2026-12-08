@@ -104,6 +104,8 @@ d.close();
 ' "$COPY" "$WORKSPACE" "$ROLE" || fail "could not close the live waiter of $ROLE in the copy"
 CURSOR=$(sas progress show --as "$ROLE" 2>/dev/null | grep -o '"cursor": *[0-9]*' | grep -o '[0-9]*' | head -1)
 [ -n "$CURSOR" ] || fail "no saved cursor for $ROLE in the copy"
+# What a failed wake shows: only a known refusal, by pattern; any other error text is never printed (it could carry the copy's data).
+wake_reason() { if grep -Eq '^sassato: A waiter for [a-z0-9_-]+ in [a-z0-9_-]+ is already running' "$DIR/wake.err"; then echo "another waiter for the role is still armed"; else echo "error text not shown"; fi; }
 wake() { timeout --kill-after=5 170 node "$BUILD/bin/sassato.js" --db "$COPY" --workspace "$WORKSPACE" wake --since "$CURSOR" --idle-minutes 50 --as "$ROLE" >"$DIR/wake.out" 2>"$DIR/wake.err" & WAKE_PID=$!; }
 wake
 sleep 3
@@ -123,7 +125,7 @@ if [ -z "$MAIL" ]; then fail "send (exit $SRC, $(wc -l <"$DIR/send.err") error l
       wait "$WAKE_PID"; WRC=$?; WAKE_PID=
       if [ "$WRC" -eq 0 ] && grep -qw "$MAIL" "$DIR/wake.out"; then VERDICT=ok; break; fi
       # Started again only after a clean end that did not name the mail (old mail in the copy); a crash is a failure.
-      if [ "$WRC" -eq 0 ] && [ -z "$RESTARTED" ]; then RESTARTED=1; wake; else VERDICT="the wake ended with exit $WRC without naming $MAIL ($(head -c 200 "$DIR/wake.err" | tr "\n" " "))"; break; fi
+      if [ "$WRC" -eq 0 ] && [ -z "$RESTARTED" ]; then RESTARTED=1; wake; else VERDICT="the wake ended with exit $WRC without naming $MAIL ($(wake_reason))"; break; fi
     fi
     if [ "$(ms "$START")" -ge 150000 ]; then VERDICT="the wake for $ROLE did not end naming $MAIL within 150 s of the start of the send"; break; fi
     sleep 1
