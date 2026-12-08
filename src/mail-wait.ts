@@ -359,7 +359,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
       return priority?digest('immediate',priority):undefined;
     });
     // Before the return: a waiter that wakes at each mark would otherwise never look.
-    if(clock.now()>=stallsNext) {tellStalls(s,Math.floor(clock.now()));stallsNext=nextLook(clock.now());}
+    if(clock.now()>=stallsNext) {const busy=tellStalls(s,Math.floor(clock.now()))==='busy';stallsNext=busy&&nextLook(clock.now())-clock.now()>20000?clock.now()+10000:nextLook(clock.now());}
     if(ticks)tickIfDue(s,Math.floor(clock.now()));
     if(result)return result;
     if(idle&&!idleReceipt&&clock.monotonic()>=idleState.next) {
@@ -670,7 +670,7 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
     const stop=s.snapshot(()=>stopResult(workspaceSettings(s)));
     if(stop)return stop;
     observer?.inspect();
-    if(clock.now()>=stallsNext) {tellStalls(s,Math.floor(clock.now()));stallsNext=nextLook(clock.now());}
+    if(clock.now()>=stallsNext) {const busy=tellStalls(s,Math.floor(clock.now()))==='busy';stallsNext=busy&&nextLook(clock.now())-clock.now()>20000?clock.now()+10000:nextLook(clock.now());}
     if(ticks)tickIfDue(s,Math.floor(clock.now()));
     const scan=s.snapshot(()=>{
       const settings=workspaceSettings(s);

@@ -1298,7 +1298,9 @@ and at most once per stall a week, so the last role in the chain is told once an
 the chain.
 
 With a role in `nudge_escalate`, a waiter that asks for nudges (`wake`, or a launcher's) also looks every five
-minutes for work that stands still, and mails that role one ordinary mail naming all it finds:
+minutes for work that stands still, and mails that role one ordinary mail naming all it finds. Only one waiter looks at each
+five-minute mark (T2579): it takes the mark with a `stall` event (`look:MARK`), the others spend nothing, and a role under STOP
+takes none. The look reaches 72 hours back, so a quiet window must leave its open hours inside that. About 0.6 s on a 92,000-event database:
 
 - a doing task with no write on it by its owner for the stall time, with no block or question open;
 - a role idle with ready work for 2 h;

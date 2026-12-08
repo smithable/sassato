@@ -123,14 +123,45 @@ test('a waiter told to stop mails nothing; another still does', (t) => {
   assert.equal(f.mail().length, 1);
 });
 
+test('one waiter looks per 5-minute mark (T2579)', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_escalate: 'lead' });
+  f.doing('b', 'Held');
+  f.running('b');
+  f.later(5);
+  const marks = () => f.s.all("SELECT actor,action FROM events WHERE entity='stall' AND entity_id LIKE 'look:%' ORDER BY id").map((e) => `${e.actor}:${e.action}`);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.as('a', () => tellStalls(f.s, Date.now())), undefined, 'after a finished look no busy');
+  assert.deepEqual(marks(), ['c:taken', 'c:looked'], 'the second waiter spent nothing on the look');
+  assert.equal(f.mail().length, 1);
+  // The next mark is looked at again, by whoever comes first.
+  f.later(1);
+  f.as('a', () => tellStalls(f.s, Date.now()));
+  assert.deepEqual(marks(), ['c:taken', 'c:looked', 'a:taken', 'a:looked']);
+});
+
+test('a waiter that finds a mark held and unfinished is told to look again (T2579)', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_escalate: 'lead' });
+  f.doing('b', 'Held');
+  f.running('b');
+  f.later(5);
+  // c took the mark and has not passed it on yet (a look in progress).
+  f.as('c', () => f.s.tx(() => f.s.event('stall', `look:${Math.floor(Date.now() / 300000)}`, 'taken', {})));
+  assert.equal(f.as('a', () => tellStalls(f.s, Date.now())), 'busy');
+  f.as('c', () => f.s.tx(() => f.s.event('stall', `look:${Math.floor(Date.now() / 300000)}`, 'passed', {})));
+  assert.equal(f.as('a', () => tellStalls(f.s, Date.now())), undefined);
+  assert.equal(f.mail().length, 1, 'the stall is told once the mark is passed on');
+});
+
 test('quiet hours may cross midnight', (t) => {
   const f = fixture(t);
-  setWorkspaceSettings(f.s, { quiet_hours: { from: '12:00', to: '11:00', zone: 'UTC' } });
+  setWorkspaceSettings(f.s, { quiet_hours: { from: '12:00', to: '06:00', zone: 'UTC' } });
   const task = f.doing('b', 'Held');
   f.running('b');
-  f.later(48);
-  assert.deepEqual(f.keys(), [], 'two open hours so far: one a day');
-  f.later(48);
+  f.later(12);
+  assert.deepEqual(f.keys(), [], 'under the open hours the window leaves');
+  f.later(36);
   assert.deepEqual(f.keys(), [task]);
 });
 

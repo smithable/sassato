@@ -37,7 +37,7 @@ export function listIssues(s: Store, sinceDate: string): { since: string; items:
   }
   for (const r of s.all("SELECT entity_id,action,created_at FROM events WHERE workspace_id=? AND entity='nudge' AND action='escalated' AND created_at>=?", s.ws, from))
     add(`nudge:${r.entity_id}`, { source: 'nudge', role: r.entity_id, task: null, line: 'quiet, nudged and escalated', last: r.created_at });
-  for (const r of s.all("SELECT entity_id,action,created_at FROM events WHERE workspace_id=? AND entity='stall' AND created_at>=?", s.ws, from))
+  for (const r of s.all("SELECT entity_id,action,created_at FROM events WHERE workspace_id=? AND entity='stall' AND entity_id NOT LIKE 'look:%' AND created_at>=?", s.ws, from))
     add(`stall:${r.entity_id}:${r.action}`, { source: 'stall', role: null, task: /^T\d+$/.test(r.entity_id) ? r.entity_id : null, line: `${r.action} (${one(r.entity_id, 60)})`, last: r.created_at });
   for (const r of s.all("SELECT entity_id,action,detail,created_at FROM events WHERE workspace_id=? AND created_at>=? AND ((entity='waiter' AND action='missed') OR (entity='waiter' AND action='ended' AND detail LIKE '%\"reason\":\"error\"%') OR (entity='session' AND action='launcher-exited'))", s.ws, from)) {
     let exit: unknown; try { exit = JSON.parse(r.detail).exit_code; } catch { /* unreadable detail */ }
