@@ -82,6 +82,9 @@ export function lasted(since: number, now: number, need: number, quiet: (at: num
   return false;
 }
 
+/** The calendar day of a moment in a zone, as text. */
+const dayIn = (zone: string) => { const f = new Intl.DateTimeFormat('en-CA', { timeZone: zone }); return (at: number): string => f.format(at); };
+
 export function findStalls(s: Store, now: number, settings: WorkspaceSettings = workspaceSettings(s)): Stall[] {
   const quiet = quietAt(settings.quiet_hours), found: Stall[] = [];
   const stallHours = PACES[settings.pace].stallHours;
@@ -108,7 +111,9 @@ export function findStalls(s: Store, now: number, settings: WorkspaceSettings = 
   for (const role of agents) {
     // (b) Idle with ready work.
     if (roleNudged(settings, role) && !s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND owner=? AND status='doing'", s.ws, role)) {
-      const ready = idleOpenWork(s, role);
+      // T2644: a standing task the role released today, with the release reason as its note, is not work for it until tomorrow.
+      const today = dayIn(settings.quiet_hours?.zone ?? settings.import_timezone);
+      const ready = idleOpenWork(s, role).filter((id) => !s.all("SELECT created_at FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='released' AND actor=? ORDER BY id DESC LIMIT 1", s.ws, id, role).some((e) => today(Date.parse(String(e.created_at))) === today(now)));
       if (ready.length) {
         const write = s.get(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`, s.ws, role);
         // Work that became ready a moment ago has not waited: count from the longest-ready task.

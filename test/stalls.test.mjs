@@ -12,7 +12,7 @@ import { writeFileSync } from 'node:fs';
 import { getCheckpoint } from '../dist/checkpoints.js';
 import { saveCheckpoint } from '../dist/recovery-write.js';
 import { waitForWork } from '../dist/mail-wait.js';
-import { addTask, takeTask, noteTask, submitTask, doneTask, updateTask, addDependency, removeDependency } from '../dist/tasks.js';
+import { addTask, takeTask, noteTask, submitTask, doneTask, updateTask, addDependency, removeDependency, releaseTask } from '../dist/tasks.js';
 import { findStalls, tellStalls } from '../dist/stalls.js';
 import { context, renderContext } from '../dist/coordination.js';
 import { setPace, setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
@@ -570,4 +570,21 @@ test('a Codex session whose launch-watch runs is watched: no warning; the warnin
   writeFileSync(lock, JSON.stringify({ pid: process.pid, identity: processIdentity(process.pid), token: 'k', phase: 'native' }));
   look();
   assert.equal(f.mail('lead', 'running again').length, 1, 'a launch-watch that starts after the warning is heard as back');
+});
+
+test('T2644: a standing task its role released today is not ready work for it until tomorrow', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { quiet_hours: { from: '03:00', to: '04:00', zone: 'UTC' } });
+  const standing = f.as('a', () => addTask(f.s, { title: 'Daily', forRole: 'b' }));
+  const fresh = f.as('a', () => addTask(f.s, { title: 'Never taken', forRole: 'b' }));
+  f.running('b');
+  f.as('b', () => { takeTask(f.s, standing.id); noteTask(f.s, standing.id, 'the day\'s result'); releaseTask(f.s, standing.id, 'done for today'); });
+  f.later(3);
+  const text = () => findStalls(f.s, Date.now()).map((x) => x.text).join('\n');
+  assert.match(text(), new RegExp(`ready work \\(${fresh.id}\\)`), 'a task never taken counts, the released one does not');
+  assert.ok(!text().includes(standing.id), 'released today with a note: not counted');
+  assert.equal(f.s.task(standing.id).status, 'open', 'it stays open');
+  f.later(14);
+  assert.match(text(), new RegExp(`${standing.id}`), 'released yesterday: counted');
+  assert.ok(findStalls(f.s, Date.now()).length > 0);
 });
