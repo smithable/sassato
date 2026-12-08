@@ -1,6 +1,8 @@
 import { Store, type Row } from './storage.js';
 import { reportIssue } from './feedback.js';
 import { send } from './coordination.js';
+import { readFileSync } from 'node:fs';
+import { DIGEST_SETTLE_SECONDS } from './mail-wait.js';
 import { nudgeChain, workspaceSettings, DEFAULT_URGENT_CONFIRM_SECONDS } from './workspace-settings.js';
 
 /** T2582: an urgent send from an agent stays and looks for the mail's receipt, then escalates when none comes. */
@@ -13,16 +15,34 @@ export function received(s: Store, messageId: string, role: string, sentEvent = 
   const receipt = s.get('SELECT state FROM receipts WHERE workspace_id=? AND message_id=? AND recipient=?', s.ws, n, role);
   if (receipt && receipt.state !== 'unread' && receipt.state !== undefined) return true;
   if (s.get(`SELECT 1 FROM scored_wake_delivery d JOIN events e ON e.id=d.event_id WHERE d.workspace_id=? AND d.role=? AND e.entity='message' AND e.entity_id=? AND e.action='sent'`, s.ws, role, messageId)) return true;
+  // T2619: the wake saves its progress, with the mail ids it printed, after the text was delivered: that event is the receipt, not the later ack.
+  if (s.get(`SELECT 1 FROM events e, json_each(CASE WHEN json_valid(e.detail) THEN e.detail ELSE '{}' END,'$.delivered') j WHERE e.workspace_id=? AND e.id>? AND e.entity='notification-progress' AND e.entity_id=? AND e.action='saved' AND j.value=? LIMIT 1`, s.ws, sentEvent, role, messageId)) return true;
   return !!s.get(`SELECT 1 FROM events WHERE workspace_id=? AND id>? AND entity='wake-delivery' AND entity_id=? AND action IN ('pending','consumed') AND CASE WHEN json_valid(detail) THEN json_extract(detail,'$.result.message.id')=? ELSE 0 END LIMIT 1`, s.ws, sentEvent, role, messageId);
 }
 
-export interface Confirmed { received: boolean; waited: number; waiting: string[]; issue?: string; escalated_to?: string; escalation?: string; cut?: boolean; }
+/** The running build's id (dist/build-info.json); undefined when the file is absent. */
+export function ownBuild(): string | undefined {
+  try { return JSON.parse(readFileSync(new URL('./build-info.json', import.meta.url), 'utf8')).build; } catch { return undefined; }
+}
 
-/** Wait for every agent recipient of a sent urgent mail; humans are never waited on. `sleep` and `everyMs` are for tests. */
-export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: number; everyMs?: number; sleep?: (ms: number) => Promise<void> } = {}): Promise<Confirmed | undefined> {
+/** Roles whose newest waiter event is an armed waiter started by another build than this one (or by one that recorded none). */
+function onOtherBuild(s: Store, roles: string[]): string[] {
+  const mine = ownBuild();
+  if (!mine) return [];
+  return roles.filter(r => {
+    const last = s.get("SELECT action,detail FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, r);
+    if (last?.action !== 'armed') return false;
+    try { return JSON.parse(String(last.detail)).build !== mine; } catch { return true; }
+  });
+}
+
+export interface Confirmed { received: boolean; waited: number; waiting: string[]; stale_build?: string[]; issue?: string; escalated_to?: string; escalation?: string; cut?: boolean; }
+
+/** Wait for every agent recipient of a sent urgent mail; humans are never waited on. The wait is the recipient's digest settle plus the setting, counted from the send (T2619). `sleep`, `everyMs` and `settle` are for tests. */
+export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: number; everyMs?: number; settle?: number; sleep?: (ms: number) => Promise<void> } = {}): Promise<Confirmed | undefined> {
   const actor = s.requireActor(), settings = workspaceSettings(s);
-  const seconds = options.seconds ?? settings.urgent_confirm_seconds ?? DEFAULT_URGENT_CONFIRM_SECONDS, every = options.everyMs ?? EVERY_MS;
-  if (s.role(actor).kind === 'human' || !seconds) return undefined;
+  const settle = options.settle ?? Number(process.env.SASSATO_URGENT_SETTLE ?? DIGEST_SETTLE_SECONDS), seconds = (options.seconds ?? settings.urgent_confirm_seconds ?? DEFAULT_URGENT_CONFIRM_SECONDS) + settle, every = options.everyMs ?? EVERY_MS;
+  if (s.role(actor).kind === 'human' || seconds <= settle) return undefined;
   let waiting = (mail.recipients as string[]).filter(r => s.role(r).kind !== 'human' && r !== actor);
   if (!waiting.length) return undefined;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>(done => setTimeout(done, ms)));
@@ -40,11 +60,14 @@ export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: nu
   }
   } finally { signals.forEach((sig, i) => process.removeListener(sig, handlers[i]!)); }
   if (!waiting.length) return { received: true, waited, waiting };
+  // A waiter armed by an older build may not save the progress the receipt reads: say so, raise nothing for it.
+  const stale = onOtherBuild(s, waiting); waiting = waiting.filter(r => !stale.includes(r));
+  if (!waiting.length) return { received: false, waited, waiting: [], stale_build: stale };
   // One transaction: the issue record and the single escalation mail, which is not confirmed again.
   const names = waiting.join(', '), next = nudgeChain(settings).find(r => r !== actor && !waiting.includes(r) && !(mail.recipients as string[]).includes(r) && s.role(r).kind === 'agent');
   return s.tx(() => {
     const issue = reportIssue(s, `urgent ${mail.id} to ${names} not received in ${waited} s`, { cost: 0, ...(next ? { to: next } : {}) });
     const escalation = next ? send(s, [next], `${actor}'s urgent ${mail.id} to ${names} was not received in ${waited} s (issue ${issue.id}). Reach ${names} by a direct message if you can, and look at why its waiter did not deliver.`, { urgent: true }) : undefined;
-    return { received: false, waited, waiting, issue: String(issue.id), ...(next ? { escalated_to: next, escalation: String(escalation!.id) } : {}) };
+    return { received: false, waited, waiting, ...(stale.length ? { stale_build: stale } : {}), issue: String(issue.id), ...(next ? { escalated_to: next, escalation: String(escalation!.id) } : {}) };
   });
 }

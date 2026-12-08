@@ -1,5 +1,8 @@
 import { DIGEST_LIMIT, DigestWindow, digestText, digestGroup, messageSent, MESSAGE_NOW_SQL, type DigestEntry, type WaitDigest } from './wait-digest.js';
 import { existsSync } from 'node:fs';
+
+/** The digest window of an agent role settles this long after its first entry (T2619: an urgent confirmation counts it). */
+export const DIGEST_SETTLE_SECONDS=120;
 import { resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { Store, WATCHERS, type Row, type Param } from './storage.js';
@@ -258,7 +261,7 @@ export interface WaitObserver {
 export async function waitForWork(s:Store, options:WaitOptions={}, observer?:WaitObserver):Promise<WaitResult> {
   const actor=s.requireActor(),timeout=integer(options.timeout??0,'timeout seconds',0,2_147_483);
   const clock=options.clock??systemClock;
-  const settle=integer(options.settle??(s.role(actor).kind==='human'?0:120),'settle seconds',0,3600),settleMax=integer(options.settleMax??600,'settle maximum seconds',1,3600);
+  const settle=integer(options.settle??(s.role(actor).kind==='human'?0:DIGEST_SETTLE_SECONDS),'settle seconds',0,3600),settleMax=integer(options.settleMax??600,'settle maximum seconds',1,3600);
   const window=new DigestWindow(settle,settleMax),entries=new Map<string,DigestEntry>();
   const configuredStopFile=options.stopFile??workspaceSettings(s).stop_file;
   const stopFile=configuredStopFile===null?null:resolve(configuredStopFile);

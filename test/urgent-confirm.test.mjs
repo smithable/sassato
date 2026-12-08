@@ -16,7 +16,7 @@ function fixture(t) {
   const s = new Store(path, 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
   t.after(() => { if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
   const as = (role, fn) => { const before = s.actor; s.actor = role; try { return fn(); } finally { s.actor = before; } };
-  const cli = (a) => spawnSync(process.execPath, [bin, '--db', path, '--workspace', 'team', ...a], { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: '' } });
+  const cli = (a) => spawnSync(process.execPath, [bin, '--db', path, '--workspace', 'team', ...a], { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: '', SASSATO_URGENT_SETTLE: '0' } });
   as('human', () => s.tx(() => s.event('workspace', 'team', 'noop', {})));
   const chain = cli(['workspace', 'set', '--nudge-escalate', 'lead,coordinator', '--as', 'human']); assert.equal(chain.status, 0, chain.stderr);
   const mail = (from, to) => as(from, () => send(s, [to], 'Merge is blocked, look first', { urgent: true }));
@@ -28,7 +28,7 @@ const nosleep = async () => {};
 test('received by a read receipt: the wait ends at once', async (t) => {
   const f = fixture(t), m = f.mail('a', 'b');
   let looks = 0;
-  const got = await confirmUrgent((f.s.actor = 'a', f.s), m, { seconds: 30, sleep: async () => { if (++looks === 2) f.read(m.id, 'b'); } });
+  const got = await confirmUrgent((f.s.actor = 'a', f.s), m, { seconds: 30, settle: 0, sleep: async () => { if (++looks === 2) f.read(m.id, 'b'); } });
   assert.equal(got.received, true); assert.ok(looks >= 2);
   assert.equal(f.s.get("SELECT count(*) n FROM tasks WHERE title LIKE 'Feedback (issue)%'").n, 0);
 });
@@ -48,7 +48,7 @@ test('received by a wake delivery: a wake result naming the mail counts without 
 test('not received: an issue and one escalation to the next of the chain, exit 5 on the command line, no second escalation', async (t) => {
   const f = fixture(t), m = f.mail('a', 'lead');
   f.s.actor = 'a';
-  const got = await confirmUrgent(f.s, m, { seconds: 1, everyMs: 10, sleep: async () => new Promise(r => setTimeout(r, 400)) });
+  const got = await confirmUrgent(f.s, m, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => new Promise(r => setTimeout(r, 400)) });
   assert.equal(got.received, false); assert.deepEqual(got.waiting, ['lead']);
   assert.equal(got.escalated_to, 'coordinator', 'the recipient lead is skipped, the next role of the chain told');
   const issue = f.s.get('SELECT title,for_role,creator FROM tasks WHERE id=?', Number(String(got.issue).replace(/^T/, '')));
@@ -68,7 +68,7 @@ test('not received: an issue and one escalation to the next of the chain, exit 5
 test('a send cut mid-wait (SIGTERM) says so and exits 5, with no issue and no escalation', async (t) => {
   const f = fixture(t);
   assert.equal(f.cli(['workspace', 'set', '--urgent-confirm-seconds', '60', '--as', 'human']).status, 0);
-  const child = spawn(process.execPath, [bin, '--db', f.path, '--workspace', 'team', 'send', 'b', 'Look at this now', '--urgent', '--as', 'a'], { env: { ...process.env, SASSATO_ROLE: '' } });
+  const child = spawn(process.execPath, [bin, '--db', f.path, '--workspace', 'team', 'send', 'b', 'Look at this now', '--urgent', '--as', 'a'], { env: { ...process.env, SASSATO_ROLE: '', SASSATO_URGENT_SETTLE: '0' } });
   let err = ''; child.stderr.on('data', (d) => { err += d; });
   const ended = new Promise((done) => child.on('close', (code) => done(code)));
   for (let i = 0; i < 100 && !f.s.get("SELECT 1 FROM messages WHERE sender='a' AND urgent=1"); i++) await new Promise((r) => setTimeout(r, 100));
@@ -82,12 +82,45 @@ test('a send cut mid-wait (SIGTERM) says so and exits 5, with no issue and no es
 test('a human recipient or sender is never waited on; --no-confirm skips the wait and is recorded', async (t) => {
   const f = fixture(t);
   const toHuman = f.mail('a', 'human'); f.s.actor = 'a';
-  assert.equal(await confirmUrgent(f.s, toHuman, { seconds: 30, sleep: async () => assert.fail('waited') }), undefined);
+  assert.equal(await confirmUrgent(f.s, toHuman, { seconds: 30, settle: 0, sleep: async () => assert.fail('waited') }), undefined);
   const fromHuman = f.as('human', () => send(f.s, ['b'], 'Please look', { urgent: true })); f.s.actor = 'human';
-  assert.equal(await confirmUrgent(f.s, fromHuman, { seconds: 30, sleep: async () => assert.fail('waited') }), undefined);
+  assert.equal(await confirmUrgent(f.s, fromHuman, { seconds: 30, settle: 0, sleep: async () => assert.fail('waited') }), undefined);
   const cli = f.cli(['send', 'b', 'Skip the wait', '--urgent', '--no-confirm', '--as', 'a', '--json']); assert.equal(cli.status, 0, cli.stderr);
   const id = JSON.parse(cli.stdout).id;
   assert.equal(JSON.parse(f.s.get("SELECT detail FROM events WHERE entity='message' AND entity_id=? AND action='sent'", id).detail).no_confirm, true);
   assert.equal(f.cli(['workspace', 'set', '--urgent-confirm-seconds', '0', '--as', 'human']).status, 0);
   const off = f.cli(['send', 'b', 'Wait is off', '--urgent', '--as', 'a']); assert.equal(off.status, 0, off.stderr);
+});
+
+function armed(f, role, build) { f.as(role, () => f.s.tx(() => f.s.event('waiter', role, 'armed', { since: 0, pid: 1, ...(build ? { build } : {}) }))); }
+
+test('T2619: the wake own progress save, naming the mail it printed, is the receipt, without any ack', async (t) => {
+  const f = fixture(t), m = f.mail('a', 'b'), other = f.mail('a', 'b');
+  assert.equal(received(f.s, m.id, 'b'), false);
+  f.as('b', () => f.s.tx(() => f.s.event('notification-progress', 'b', 'saved', { format: 1, cursor: 1, version: 1, delivered: [m.id] })));
+  assert.equal(received(f.s, m.id, 'b'), true);
+  assert.equal(received(f.s, other.id, 'b'), false, 'a mail the wake did not list is not received');
+  assert.equal(received(f.s, m.id, 'lead'), false, 'another role progress does not count');
+});
+
+test('T2619: the wait is the digest settle plus the setting, counted from the send', async (t) => {
+  const f = fixture(t), m = f.mail('a', 'b'); f.s.actor = 'a';
+  const began = Date.now();
+  const got = await confirmUrgent(f.s, m, { seconds: 1, settle: 1, everyMs: 100, sleep: (ms) => new Promise(r => setTimeout(r, ms)) });
+  const took = Date.now() - began;
+  assert.equal(got.received, false); assert.ok(took >= 1900 && took < 3000, `waited ${took} ms: 1 s setting + 1 s settle`);
+});
+
+test('T2619: a recipient whose armed waiter is from another build gets no issue and no escalation; one on this build does', async (t) => {
+  const f = fixture(t), mine = JSON.parse((await import('node:fs')).readFileSync(new URL('../dist/build-info.json', import.meta.url), 'utf8')).build;
+  const m = f.mail('a', 'b'); armed(f, 'b', 'old-build-id'); f.s.actor = 'a';
+  const got = await confirmUrgent(f.s, m, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => new Promise(r => setTimeout(r, 400)) });
+  assert.equal(got.received, false); assert.deepEqual(got.stale_build, ['b']); assert.deepEqual(got.waiting, []); assert.equal(got.issue, undefined);
+  assert.equal(f.s.get("SELECT count(*) n FROM tasks WHERE title LIKE 'Feedback (issue)%'").n, 0);
+  assert.equal(f.s.get("SELECT count(*) n FROM messages WHERE sender='a'").n, 1, 'no escalation mail');
+  const none = f.mail('a', 'lead'); armed(f, 'lead', undefined);
+  assert.deepEqual((await confirmUrgent(f.s, none, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => new Promise(r => setTimeout(r, 400)) })).stale_build, ['lead'], 'an armed waiter that recorded no build is older');
+  const cur = f.mail('a', 'coordinator'); armed(f, 'coordinator', mine);
+  const real = await confirmUrgent(f.s, cur, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => new Promise(r => setTimeout(r, 400)) });
+  assert.deepEqual(real.waiting, ['coordinator']); assert.ok(real.issue, 'a waiter on this build that did not deliver is a real alarm');
 });
