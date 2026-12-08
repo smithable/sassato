@@ -1,5 +1,6 @@
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { dirname, join } from 'node:path';
 import type { Store } from './storage.js';
 
 /**
@@ -12,7 +13,7 @@ export const BEAT_EVERY = 60_000;
 export const BEAT_STALE = 10 * 60_000;
 
 export function beatFile(s: Store, role: string): string | undefined {
-  return s.path === ':memory:' ? undefined : join(dirname(s.path), 'waiter-beats', `${basename(s.path)}.${encodeURIComponent(JSON.stringify([s.workspace, role]))}`);
+  return s.path === ':memory:' ? undefined : join(dirname(s.path), 'waiter-beats', createHash('sha256').update(JSON.stringify([s.path, s.workspace, role])).digest('hex').slice(0, 40));
 }
 
 /** Touches the role's beat file. A failure never costs the wait. */
