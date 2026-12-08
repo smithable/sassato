@@ -101,26 +101,25 @@ wake
 sleep 3
 # A send that waits for receipt must not wait here: --no-confirm where the build knows the flag.
 send() { sas send "$ROLE" "real-db-check: an urgent mail to see the wake deliver it" --urgent --as "$FROM" "$@" 2>"$DIR/send.err"; }
-START=$(date +%s%N)   # the 150 s run from before the send
+START=$(date +%s%N)   # one deadline: 150 s from before the send, never reset
 MAIL=
-send --no-confirm >"$DIR/send.out" && MAIL=$(grep -o 'M[0-9][0-9]*' "$DIR/send.out" | head -1)
-[ -n "$MAIL" ] || { send >"$DIR/send.out" && MAIL=$(grep -o 'M[0-9][0-9]*' "$DIR/send.out" | head -1); }
-if [ -z "$MAIL" ]; then fail "send ($(wc -l <"$DIR/send.err") error lines, not shown)"; else
-  # Old unread mail in the copy can end the first wake before the send: it is started again, once, after the send.
-  if ! kill -0 "$WAKE_PID" 2>/dev/null; then
-    wait "$WAKE_PID"; WRC=$?
-    # It may already have delivered the mail; only a wake that ended without it is started again.
-    if [ "$WRC" -eq 0 ] && grep -qw "$MAIL" "$DIR/wake.out"; then WAKE_PID=; echo "wake        $(ms "$START") ms after the start of the send, ended naming $MAIL"; WAKE_DONE=1
-    else wake; START=$(date +%s%N); fi
-  fi
-  [ -n "${WAKE_DONE:-}" ] || for _ in $(seq 1 150); do kill -0 "$WAKE_PID" 2>/dev/null || break; sleep 1; done
-  if [ -n "${WAKE_DONE:-}" ]; then :
-  elif kill -0 "$WAKE_PID" 2>/dev/null; then fail "the wake for $ROLE did not end within 150 s of $MAIL"
-  else
-    wait "$WAKE_PID"; WRC=$?; WAKE_PID=
-    if [ "$WRC" -eq 0 ] && grep -qw "$MAIL" "$DIR/wake.out"; then echo "wake        $(ms "$START") ms after the send started, ended naming $MAIL"
-    else fail "the wake ended with exit $WRC without naming $MAIL (output kept off the screen)"; fi
-  fi
+send --no-confirm >"$DIR/send.out"; SRC=$?
+# Sent again without the flag only when the build refused the flag (a failed send that wrote mail is not repeated).
+if [ "$SRC" -ne 0 ] && grep -q 'no-confirm' "$DIR/send.err"; then send >"$DIR/send.out"; SRC=$?; fi
+[ "$SRC" -eq 0 ] && MAIL=$(grep -o 'M[0-9][0-9]*' "$DIR/send.out" | head -1)
+if [ -z "$MAIL" ]; then fail "send (exit $SRC, $(wc -l <"$DIR/send.err") error lines, not shown)"; else
+  # Old unread mail in the copy can end the first wake before the send: a wake that ended without the mail is started again, once.
+  RESTARTED=; VERDICT=
+  while :; do
+    if [ "$(ms "$START")" -ge 150000 ]; then VERDICT="the wake for $ROLE did not end naming $MAIL within 150 s of the start of the send"; break; fi
+    if ! kill -0 "$WAKE_PID" 2>/dev/null; then
+      wait "$WAKE_PID"; WRC=$?; WAKE_PID=
+      if [ "$WRC" -eq 0 ] && grep -qw "$MAIL" "$DIR/wake.out"; then VERDICT=ok; break; fi
+      if [ -z "$RESTARTED" ]; then RESTARTED=1; wake; else VERDICT="the wake ended with exit $WRC without naming $MAIL (output kept off the screen)"; break; fi
+    fi
+    sleep 1
+  done
+  if [ "$VERDICT" = ok ]; then echo "wake        $(ms "$START") ms after the start of the send, ended naming $MAIL"; else fail "$VERDICT"; fi
 fi
 [ -n "$WAKE_PID" ] && { kill "$WAKE_PID" 2>/dev/null; wait "$WAKE_PID" 2>/dev/null; }
 WAKE_PID=
