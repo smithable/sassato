@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 /** The digest window of an agent role settles this long after its first entry (T2619: an urgent confirmation counts it). */
 export const DIGEST_SETTLE_SECONDS=120;
 import { resolve } from 'node:path';
+import { BEAT_EVERY, touchBeat } from './waiter-beat.js';
 import { performance } from 'node:perf_hooks';
 import { Store, WATCHERS, type Row, type Param } from './storage.js';
 import { AppError, check, integer } from './errors.js';
@@ -317,9 +318,11 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   // The waiters that look for stalls issue the due schedules too (T1805), from their first look on.
   const ticks=!!options.nudge;
   const nudgeState:NudgeState={next:nudgeMinutes?clock.now():Infinity,start:{id:latest,at:clock.now()},checked:0,answer:0};
-  let nudged=false;
+  let nudged=false,beatNext=0;
   for(;;) {
     priority=undefined;
+    // T2664: the waiters that look for stalls leave a mark that the loop still runs.
+    if(options.nudge&&clock.monotonic()>=beatNext){touchBeat(s,actor);beatNext=clock.monotonic()+BEAT_EVERY;}
     if(stopFile&&existsSync(stopFile))return digest('immediate',{reason:'stop',role:actor,cursor,stop:{file:stopFile}});
     observer?.inspect();
     let more=false;
@@ -669,10 +672,12 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
     const request=s.get('SELECT id,acknowledged_at FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL',s.ws,actor);
     if(request)return {reason:'stop',role:actor,cursor,stop:{id:`R${request.id}`,acknowledged:!!request.acknowledged_at}};
   };
+  let beatNext=0;
   for(;;){
     const stop=s.snapshot(()=>stopResult(workspaceSettings(s)));
     if(stop)return stop;
     observer?.inspect();
+    if(ticks&&clock.monotonic()>=beatNext){touchBeat(s,actor);beatNext=clock.monotonic()+BEAT_EVERY;}
     if(clock.now()>=stallsNext) {const busy=tellStalls(s,Math.floor(clock.now()))==='busy';stallsNext=busy&&nextLook(clock.now())-clock.now()>20000?clock.now()+10000:nextLook(clock.now());}
     if(ticks)tickIfDue(s,Math.floor(clock.now()));
     const scan=s.snapshot(()=>{
