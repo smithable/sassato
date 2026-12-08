@@ -27,16 +27,18 @@ done
 [ -f "$BUILD/bin/sassato.js" ] && [ -f "$BUILD/dist/stalls.js" ] || { echo "not a built sassato: $BUILD (run npm run build)" >&2; exit 2; }
 BUILD_REAL=$(cd "$BUILD" && pwd -P)
 STATE=${XDG_STATE_HOME:-$HOME/.local/state}/sassato-real-db-check
-case "$STATE/" in "$BUILD_REAL"/*|*/repos/*) echo "the state directory must not be inside a repository: $STATE" >&2; exit 2 ;; esac
 (umask 077 && mkdir -p "$STATE") && chmod 700 "$STATE" || { echo "cannot make $STATE" >&2; exit 2; }
+STATE=$(cd "$STATE" && pwd -P)
+case "$STATE/" in "$BUILD_REAL"/*|*/repos/*) echo "the state directory must not be inside a repository: $STATE" >&2; exit 2 ;; esac
+git -C "$STATE" rev-parse --is-inside-work-tree >/dev/null 2>&1 && { echo "the state directory is inside a git work tree: $STATE" >&2; exit 2; }
 DIR=$(mktemp -d "$STATE/run.XXXXXX") && chmod 700 "$DIR" || { echo "cannot make a private folder" >&2; exit 2; }
 WAKE_PID=
-cleanup() { [ -n "$WAKE_PID" ] && kill "$WAKE_PID" 2>/dev/null; rm -rf "$DIR"; }
+cleanup() { [ -n "$WAKE_PID" ] && { kill "$WAKE_PID" 2>/dev/null; wait "$WAKE_PID" 2>/dev/null; }; WAKE_PID=; rm -rf "$DIR"; [ ! -e "$DIR" ]; }
 trap cleanup EXIT
 trap 'echo "real-db-check INTERRUPTED (the copy is deleted)"; exit 130' INT TERM HUP
 COPY=$DIR/copy.db FAILS=0
-export SASSATO_ROLE= SASSATO_WORKSPACE= SASSATO_DB=
-sas() { node "$BUILD/bin/sassato.js" --db "$COPY" --workspace "$WORKSPACE" "$@"; }
+export SASSATO_ROLE= SASSATO_WORKSPACE= SASSATO_DB=$COPY   # the default database is never the one a command falls back to
+sas() { timeout 120 node "$BUILD/bin/sassato.js" --db "$COPY" --workspace "$WORKSPACE" "$@"; }
 ms() { echo $(( ($(date +%s%N) - $1) / 1000000 )); }
 fail() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
 
@@ -90,7 +92,7 @@ fi
 CURSOR=$(sas progress show --as "$ROLE" 2>/dev/null | grep -o '"cursor": *[0-9]*' | grep -o '[0-9]*' | head -1)
 [ -n "$CURSOR" ] || fail "no saved cursor for $ROLE in the copy"
 START=$(date +%s%N)
-sas wake --since "$CURSOR" --idle-minutes 50 --as "$ROLE" >"$DIR/wake.out" 2>"$DIR/wake.err" &
+timeout 160 node "$BUILD/bin/sassato.js" --db "$COPY" --workspace "$WORKSPACE" wake --since "$CURSOR" --idle-minutes 50 --as "$ROLE" >"$DIR/wake.out" 2>"$DIR/wake.err" &
 WAKE_PID=$!
 sleep 3
 # A build that waits for the mail's receipt must not wait here: --no-confirm where it knows the flag.
@@ -99,11 +101,17 @@ MAIL=$(send --no-confirm | grep -o 'M[0-9][0-9]*' | head -1)
 [ -n "$MAIL" ] || MAIL=$(send | grep -o 'M[0-9][0-9]*' | head -1)
 if [ -z "$MAIL" ]; then fail "send ($(wc -l <"$DIR/send.err") error lines, not shown)"; else
   for _ in $(seq 1 150); do kill -0 "$WAKE_PID" 2>/dev/null || break; sleep 1; done
-  if kill -0 "$WAKE_PID" 2>/dev/null; then fail "the wake for $ROLE did not end within 150 s of $MAIL"; kill "$WAKE_PID" 2>/dev/null
-  elif grep -q "$MAIL" "$DIR/wake.out"; then echo "wake        $(ms "$START") ms, ended naming $MAIL"
-  else fail "the wake ended without naming $MAIL (exit code and output kept off the screen)"; fi
+  if kill -0 "$WAKE_PID" 2>/dev/null; then fail "the wake for $ROLE did not end within 150 s of $MAIL"
+  else
+    wait "$WAKE_PID"; WRC=$?
+    if [ "$WRC" -eq 0 ] && grep -qw "$MAIL" "$DIR/wake.out"; then echo "wake        $(ms "$START") ms, ended naming $MAIL"
+    else fail "the wake ended with exit $WRC without naming $MAIL (output kept off the screen)"; fi
+  fi
 fi
+[ -n "$WAKE_PID" ] && { kill "$WAKE_PID" 2>/dev/null; wait "$WAKE_PID" 2>/dev/null; }
 WAKE_PID=
 
-if [ "$FAILS" -eq 0 ]; then echo "real-db-check PASS $(date -u +%FT%TZ) build $(cd "$BUILD" && git rev-parse --short HEAD 2>/dev/null || echo unknown)"; exit 0; fi
-echo "real-db-check FAIL $FAILS check(s) $(date -u +%FT%TZ) build $(cd "$BUILD" && git rev-parse --short HEAD 2>/dev/null || echo unknown)"; exit 1
+HEAD_ID=$(cd "$BUILD" && git rev-parse --short HEAD 2>/dev/null || echo unknown)
+rm -rf "$DIR"; [ ! -e "$DIR" ] || { echo "real-db-check FAIL the copy could not be deleted: $DIR"; exit 1; }
+if [ "$FAILS" -eq 0 ]; then echo "real-db-check PASS $(date -u +%FT%TZ) build $HEAD_ID"; exit 0; fi
+echo "real-db-check FAIL $FAILS check(s) $(date -u +%FT%TZ) build $HEAD_ID"; exit 1
