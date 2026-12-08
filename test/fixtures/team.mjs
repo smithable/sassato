@@ -3,8 +3,10 @@ export const fixtureConfig=fileURLToPath(new URL('./team.json',import.meta.url))
 
 // Migration fixtures create a current database, then reconstruct its older schema.
 // Undoes migrations 11 to 18, for tests that build an older database from a current one.
+/** Takes migration 28 away (T2579): the two event indices. */
+export const stripIndexSql="DROP INDEX events_entity_id; DROP INDEX events_by_entity; DELETE FROM schema_migrations WHERE version=28;";
 /** Takes migration 27 away (T2496, T2497): the two added columns. */
-export const stripViewerSql="ALTER TABLE roles DROP COLUMN viewer; ALTER TABLE tasks DROP COLUMN johan_feedback; DELETE FROM schema_migrations WHERE version=27; ";
+export const stripViewerSql=stripIndexSql+"ALTER TABLE roles DROP COLUMN viewer; ALTER TABLE tasks DROP COLUMN johan_feedback; DELETE FROM schema_migrations WHERE version=27; ";
 /** Takes migration 26 away: the history's trigger names tables the older strips drop, so it goes first. */
 export const stripRemovalsSql=stripViewerSql+"DROP TRIGGER immutable_events_update; CREATE TRIGGER immutable_events_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT,'History is append-only'); END; DROP TABLE removals; DELETE FROM schema_migrations WHERE version=26; ";
 export const stripNewerSql=stripRemovalsSql+'DROP TABLE said_links; DROP TABLE words_marks; ALTER TABLE facts DROP COLUMN words; DROP TABLE said; ALTER TABLE facts DROP COLUMN guards; ALTER TABLE questions DROP COLUMN seen; DROP INDEX refusals_time; DROP TABLE refusals; DROP TABLE schedule_ticks; DROP TABLE occurrences; DROP INDEX schedules_due; DROP TABLE schedules; DROP INDEX topic_links_topic; DROP TABLE topic_links; ALTER TABLE tasks DROP COLUMN kind; ALTER TABLE facts DROP COLUMN expires_at; DROP TABLE rule_loads; DROP TABLE rule_versions; DROP TABLE rule_proposals; DROP INDEX feedback_open; DROP TABLE feedback; ALTER TABLE tasks DROP COLUMN spare; DROP TABLE scored_wake_delivery; ALTER TABLE messages DROP COLUMN urgency; ALTER TABLE messages DROP COLUMN urgency_reason; ALTER TABLE messages DROP COLUMN immediate;';

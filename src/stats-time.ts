@@ -85,14 +85,19 @@ function writtenTask(e: Row): string | undefined {
 }
 const heldAt = (held: { task: string; from: number; to: number }[], at: number) => held.filter(h => h.from <= at && at < h.to).sort((a, b) => b.from - a.from)[0]?.task;
 
+// The two reads the stall look repeats for every role; exported so a test can assert their plans use an index (T2579).
+export const SESSION_ENDS_SQL = `SELECT id,created_at FROM events WHERE workspace_id=? AND entity='session' AND action IN ('ended','replaced')
+    AND json_extract(detail,'$.role')=? AND created_at<? ORDER BY id`;
+export const WATCH_EVENTS_SQL = `SELECT id,entity,action,detail,created_at FROM events WHERE workspace_id=? AND entity_id=? AND created_at<?
+    AND ((entity='wake-enrollment') OR (entity='watch-dispatch' AND action IN ('exited','suspended'))) ORDER BY id`;
+
 /** Waiter spans: armed to ended; one never ended ends at the next arm, its session's end or replacement, or now. */
 export function waiterSpans(s: Store, role: string, start: number, end: number): Span[] {
   const events = s.all(`SELECT id,action,detail,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND created_at<?
     AND id>=coalesce((SELECT max(id) FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action='armed' AND created_at<?),0) ORDER BY id`,
     s.ws, role, new Date(end).toISOString(), s.ws, role, new Date(start).toISOString());
   // A session's end closes the waiter armed before it (by event order, so one armed in the same millisecond after it is not).
-  const sessionEnds = s.all(`SELECT id,created_at FROM events WHERE workspace_id=? AND entity='session' AND action IN ('ended','replaced')
-    AND json_extract(detail,'$.role')=? AND created_at<? ORDER BY id`, s.ws, role, new Date(end).toISOString()).map(e => ({ id: Number(e.id), at: Date.parse(e.created_at) }));
+  const sessionEnds = s.all(SESSION_ENDS_SQL, s.ws, role, new Date(end).toISOString()).map(e => ({ id: Number(e.id), at: Date.parse(e.created_at) }));
   const spans: Span[] = [];
   let open: { id: number; from: number; what: string; cause: string } | undefined;
   const close = (to: number) => { if (open) { const stop = Math.min(to, sessionEnds.find(x => x.id > open!.id)?.at ?? Infinity); if (stop > open.from) spans.push({ from: open.from, to: stop, what: open.what, cause: open.cause }); open = undefined; } };
@@ -112,8 +117,7 @@ export function waiterSpans(s: Store, role: string, start: number, end: number):
  * the watch says it left, a newer one opens or the role's session ends.
  */
 function watchSpans(s: Store, role: string, end: number, sessionEnds: { id: number; at: number }[]): Span[] {
-  const events = s.all(`SELECT id,entity,action,detail,created_at FROM events WHERE workspace_id=? AND entity_id=? AND created_at<?
-    AND ((entity='wake-enrollment') OR (entity='watch-dispatch' AND action IN ('exited','suspended'))) ORDER BY id`, s.ws, role, new Date(end).toISOString());
+  const events = s.all(WATCH_EVENTS_SQL, s.ws, role, new Date(end).toISOString());
   const spans: Span[] = [];
   let open: { id: number; from: number } | undefined;
   const close = (to: number) => {

@@ -10,7 +10,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 27;
+export const SCHEMA_VERSION = 28;
 export function databasePath(value?: string): string {
   const path = resolve(value ?? process.env.SASSATO_DB ?? `${process.env.XDG_DATA_HOME ?? `${homedir()}/.local/share`}/sassato/sassato.db`);
   let ancestor = path;
@@ -161,7 +161,8 @@ export class Store {
       if (current === 23) { this.db.exec(MIGRATION_24); current = 24; }
       if (current === 24) { this.db.exec(MIGRATION_25); current = 25; }
       if (current === 25) { this.db.exec(MIGRATION_26); current = 26; }
-      if (current === 26) this.db.exec(MIGRATION_27);
+      if (current === 26) { this.db.exec(MIGRATION_27); current = 27; }
+      if (current === 27) this.db.exec(MIGRATION_28);
     });
   }
   private cancelClosedQuestions(): void {
@@ -499,6 +500,15 @@ ALTER TABLE roles ADD COLUMN viewer INTEGER NOT NULL DEFAULT 0 CHECK(viewer IN (
 ALTER TABLE tasks ADD COLUMN johan_feedback INTEGER NOT NULL DEFAULT 0 CHECK(johan_feedback IN (0,1));
 INSERT INTO schema_migrations VALUES(27,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=27;
+`;
+
+// T2579: two indices only, no table change. The stall look's session-end and watch-span reads filter events by entity_id
+// alone or by entity ordered by id; with event_entity (workspace_id,entity,entity_id,id) the planner scanned every event of the workspace (130 ms and 210 ms a call on 92,000 events).
+const MIGRATION_28 = `
+CREATE INDEX events_entity_id ON events(workspace_id,entity_id,id);
+CREATE INDEX events_by_entity ON events(workspace_id,entity,id);
+INSERT INTO schema_migrations VALUES(28,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=28;
 `;
 
 const MIGRATION_26 = `
