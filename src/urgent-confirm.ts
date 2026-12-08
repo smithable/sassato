@@ -26,8 +26,7 @@ export function ownBuild(): string | undefined {
 }
 
 /** Roles whose newest waiter event is an armed waiter, still running, started by another build than this one (or by one that recorded none). A dead one is a real alarm. */
-function onOtherBuild(s: Store, roles: string[]): string[] {
-  const mine = ownBuild();
+function onOtherBuild(s: Store, roles: string[], mine: string | undefined): string[] {
   if (!mine) return [];
   return roles.filter(r => {
     const last = s.get("SELECT action,detail FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, r);
@@ -48,7 +47,7 @@ export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: nu
   let waiting = (mail.recipients as string[]).filter(r => s.role(r).kind !== 'human' && r !== actor);
   if (!waiting.length) return undefined;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>(done => setTimeout(done, ms)));
-  const began = Date.now(); let waited = 0;
+  const mine = ownBuild(), began = Date.now(); let waited = 0; // the build is read at the start: an install during the wait must not make every waiter look old
   const sentEvent = Number(s.get(`SELECT min(id) id FROM events WHERE workspace_id=? AND entity='message' AND entity_id=? AND action='sent'`, s.ws, mail.id)?.id ?? 0);
   // A Bash call cut mid-wait (SIGTERM, SIGINT, SIGHUP) says so and exits 5: no issue, no escalation (Fable's read of T2582).
   const cut = (signal: string) => { console.error(`sassato: confirmation cut after ${Math.round((Date.now() - began) / 1000)} s: ${mail.id} not yet received by ${waiting.join(', ')}; look with sassato sent (${signal})`); process.exit(5); };
@@ -63,7 +62,7 @@ export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: nu
   } finally { signals.forEach((sig, i) => process.removeListener(sig, handlers[i]!)); }
   if (!waiting.length) return { received: true, waited, waiting };
   // A waiter armed by an older build may not save the progress the receipt reads: say so, raise nothing for it.
-  const stale = onOtherBuild(s, waiting); waiting = waiting.filter(r => !stale.includes(r));
+  const stale = onOtherBuild(s, waiting, mine); waiting = waiting.filter(r => !stale.includes(r));
   if (!waiting.length) return { received: false, waited, waiting: [], stale_build: stale };
   // One transaction: the issue record and the single escalation mail, which is not confirmed again.
   const names = waiting.join(', '), next = nudgeChain(settings).find(r => r !== actor && !waiting.includes(r) && !(mail.recipients as string[]).includes(r) && s.role(r).kind === 'agent');
