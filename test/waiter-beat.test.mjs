@@ -105,3 +105,24 @@ test('a watcher alert, or mail already read, does not start a frozen report (T26
   s.run("UPDATE receipts SET state='read' WHERE workspace_id=? AND recipient='a'", s.ws);
   assert.equal(frozenWaiter(s, 'a', later), undefined, 'mail already read shows someone is there');
 });
+
+test('a role under STOP is not told to restart its waiter (T2664)', async (t) => {
+  const { mock } = await import('node:test');
+  const { setWorkspaceSettings } = await import('../dist/workspace-settings.js');
+  const { tellStalls } = await import('../dist/stalls.js');
+  const { inbox } = await import('../dist/coordination.js');
+  const { requestStop } = await import('../dist/control.js');
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-09T10:00:00Z') });
+  t.after(() => mock.timers.reset());
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-beat-'));
+  const s = new Store(join(dir, 'state.db'), 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
+  t.after(() => { if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
+  const as = (role, fn) => { const before = s.actor; s.actor = role; try { return fn(); } finally { s.actor = before; } };
+  setWorkspaceSettings(s, { nudge_escalate: 'lead' });
+  as('a', () => s.tx(() => s.event('waiter', 'a', 'armed', { pid: process.pid, identity: processIdentity(process.pid), beat: true })));
+  as('b', () => send(s, ['a'], 'urgent one', { urgent: true }));
+  requestStop(s, ['a']);
+  mock.timers.tick(30 * 60_000);
+  as('c', () => tellStalls(s, Date.now()));
+  assert.equal(as('a', () => inbox(s, { peek: true })).filter((m) => /has not polled/.test(m.body)).length, 0);
+});

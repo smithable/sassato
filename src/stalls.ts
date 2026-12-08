@@ -353,7 +353,7 @@ function tellFrozen(s: Store, now: number): void {
   if (quietAt(settings.quiet_hours)(now)) return;
   for (const row of s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND viewer IS NOT 1 ORDER BY name", s.ws)) {
     const role = String(row.name), frozen = frozenWaiter(s, role, now);
-    if (!frozen || s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='frozen' AND entity_id=? AND created_at>?", s.ws, role, new Date(now - DAY).toISOString())) continue;
+    if (!frozen || s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, role) || s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='frozen' AND entity_id=? AND created_at>?", s.ws, role, new Date(now - DAY).toISOString())) continue;
     s.tx(() => {
       if (s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, actor)) return;
       const since = new Date(frozen.since).toISOString().slice(0, 16) + "Z", told: string[] = [];
