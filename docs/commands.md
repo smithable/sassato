@@ -542,7 +542,7 @@ on the task or on a new one owned by and for the relaying role. `--relayed-by` i
 
 | Command | Behavior |
 | --- | --- |
-| `send ROLE[,ROLE]\|all TEXT [--re T1] [--urgent \| --now] [--needs-reply]` | Append message, snapshot recipients, optional task link; `all` is every agent role but the sender (a human role is reached only by name); `--needs-reply` asks each recipient for a reply or review. With `--re`, one line on stderr gives the sender the task's status and the first 200 characters of its last note, so a done or overtaken job shows |
+| `send ROLE[,ROLE]\|all TEXT [--re T1] [--urgent \| --now] [--needs-reply] [--no-confirm]` | Append message, snapshot recipients, optional task link; `all` is every agent role but the sender (a human role is reached only by name); `--needs-reply` asks each recipient for a reply or review. With `--re`, one line on stderr gives the sender the task's status and the first 200 characters of its last note, so a done or overtaken job shows |
 | `inbox [--peek] [--state unread\|read\|done] [--limit N]` | Unread first; marks only returned unread messages read unless --peek |
 | `sent [--limit N]` (alias `outbox`) | Sent messages with unread/read/acked status per recipient; JSON retains receipt timestamps |
 | `ack M1 [M2 ...]` | Atomically mark up to 100 addressed messages done; validate the whole batch first; retries preserve timestamps |
@@ -980,6 +980,10 @@ sas ack M12 M13 M14 --as builder
 ```
 
 `--now` implies urgency and bypasses settling. Plain `--urgent` collects normally.
+
+### Urgent sends confirm receipt (T2582)
+
+`send --urgent` and `--now` from an agent role stay after writing the mail and look at its receipt every 5 s, up to the workspace's `urgent_confirm_seconds` (default 180; `workspace set --urgent-confirm-seconds N`, 0 turns the wait off). Received means the recipient's wake delivered the mail (a delivery row, or a wake result naming it) or its receipt is read or done. Output ends with `received by ROLE after N s` (exit 0). When it was not received, one transaction files an issue (`urgent M to ROLE not received in N s`, cost 0, the sender as reporter) and sends one urgent mail naming it to the next role of the nudge chain that is neither sender nor recipient; the line `NOT received by ROLE; issue T and M sent to NEXT; use a direct message if you can` is printed and the exit status is 5. That mail is not confirmed again. A human sender or recipient is never waited on. `--no-confirm` skips the wait and is recorded on the mail's event. Run an urgent send as a background task and read its last line; the sender's own waiter is not involved.
 STOP, a human answer and a valid supervisor ping also return immediately, with
 any notifications already collected attached. Supervisor deadlines remain in
 force. A human answer returns after the events already there are read, so answers

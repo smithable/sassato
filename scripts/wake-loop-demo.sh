@@ -24,7 +24,7 @@ show 0 context --as builder --brief
 show 4 wake --idle-minutes 1 --as builder
 show 0 progress save --cursor 4 --expect 0 --as builder
 show 0 take T1 --as builder
-show 0 send builder "T1: the parser change blocks my merge, please look first" --urgent --as lead
+show 0 send builder "T1: the parser change blocks my merge, please look first" --urgent --no-confirm --as lead
 show 0 wake --idle-minutes 1 --as builder
 show 3 take T3 --as builder
 show 0 note T1 "Fixed the tokenizer; tests in test/parse.test.mjs" --as builder
