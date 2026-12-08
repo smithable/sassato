@@ -10,7 +10,7 @@ import { initWorkspace } from '../dist/admin.js';
 import { addTask, takeTask, noteTask, blockTask } from '../dist/tasks.js';
 import { send } from '../dist/coordination.js';
 import { idleReason } from '../dist/wake.js';
-import { timeTable, formatTimeTable, causeOf } from '../dist/stats-time.js';
+import { timeTable, formatTimeTable, causeOf, firstIdFrom } from '../dist/stats-time.js';
 
 process.env.TZ = 'UTC';
 const MIN = 60_000;
@@ -181,4 +181,23 @@ test('a wait over several arms stays confirmed while the role writes to no other
   f.at('12:50'); f.event('b', 'waiter', 'b', 'armed', { waiting_for: w, waiting_source: 'block' });
   b = timeTable(f.s, { day: '2026-11-22', role: 'b', now: new Date('2026-11-22T13:40:00Z') }).roles[0];
   assert.ok(b.waiting_by_cause.some(c => c.what.startsWith('unconfirmed')), JSON.stringify(b.waiting_by_cause));
+});
+
+test('firstIdFrom finds the first event at or after a time by bisection, and a long wait over a large events table stays quick (T2568)', (t) => {
+  const f = fixture(t);
+  const asked = f.as('b', () => takeTask(f.s, addTask(f.s, { title: 'Asked' }).id));
+  f.as('b', () => blockTask(f.s, asked.id, { kind: 'human', waitingOn: 'human', body: 'which?' }));
+  // 200 000 events from another role stand before everything the role does later: an unbounded scan reads them at every arm and level.
+  f.s.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200000)
+    INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) SELECT ${f.s.ws},'task','T1','a','note','{}','2026-11-22T10:00:00.000Z' FROM n`);
+  const w = `${asked.id} on human`;
+  for (let m = 5; m <= 115; m += 5) { f.at(`${String(12 + Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`); f.event('b', 'waiter', 'b', 'armed', { waiting_for: w, waiting_source: 'block' }); }
+  assert.ok(firstIdFrom(f.s, '2026-11-22T00:00:00.000Z') <= 1);
+  assert.ok(firstIdFrom(f.s, '2026-11-22T10:02:00.000Z') > 200000);
+  assert.equal(firstIdFrom(f.s, '2999-01-01T00:00:00.000Z'), f.s.get('SELECT max(id) m FROM events').m + 1);
+  mock.timers.reset();
+  const began = performance.now();
+  const b = timeTable(f.s, { day: '2026-11-22', role: 'b', now: new Date('2026-11-22T15:00:00Z') }).roles[0];
+  assert.ok(performance.now() - began < 3000, `took ${performance.now() - began} ms`);
+  assert.ok(b.waiting_by_cause.length > 0);
 });

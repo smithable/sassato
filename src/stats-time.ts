@@ -166,13 +166,36 @@ function blockWait(s: Store, role: string, e: Row, text: string): { what: string
   return confirmed.length ? named(s, confirmed.join(', '), true) : { what: 'a blocker was open', cause: 'unconfirmed: a blocker was open' };
 }
 
+/** The first event id at or after a time, by bisection on the primary key (ids and times rise together): a few reads, never a scan (T2568). */
+export function firstIdFrom(s: Store, from: string): number {
+  const top = s.get('SELECT max(id) m FROM events WHERE workspace_id=?', s.ws)?.m;
+  let lo = 0, hi = Number(top ?? 0) + 1;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2), row = s.get('SELECT created_at FROM events WHERE id>=? ORDER BY id LIMIT 1', mid);
+    if (!row || String(row.created_at) >= from) hi = mid; else lo = mid + 1;
+  }
+  return lo;
+}
+
 /**
  * The blocks (of those the arm named) the role was waiting on: its task was written to in the half hour before the
  * arm, or the arm before confirmed the block and the role wrote to no other task between the two (the wait carried on).
  */
 function confirmedBlocks(s: Store, role: string, e: Row, blocks: string[], depth: number): string[] {
-  const writes = (from: string, beforeId: number) => s.all(`SELECT entity,entity_id,action,detail FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} AND entity!='idle' AND id<? AND created_at>=?`,
-    s.ws, role, beforeId, from).map(writtenTask);
+  // An arm's answer never changes (events are append-only): remembered per store, each arm is worked out once, not once per later arm (T2568).
+  let memo = confirmedMemo.get(s);
+  if (!memo) confirmedMemo.set(s, memo = new Map());
+  const key = `${role}|${e.id}|${depth < 50 ? '' : 'cut'}|${blocks.join(',')}`, known = memo.get(key);
+  if (known) return known;
+  const out = confirmedBlocksOf(s, role, e, blocks, depth);
+  memo.set(key, out);
+  return out;
+}
+const confirmedMemo = new WeakMap<Store, Map<string, string[]>>();
+function confirmedBlocksOf(s: Store, role: string, e: Row, blocks: string[], depth: number): string[] {
+  // Bounded by id: an unbounded `id<?` with a time test scans every event before the arm, once per arm and level (T2568).
+  const writes = (from: string, beforeId: number) => s.all(`SELECT entity,entity_id,action,detail FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} AND entity!='idle' AND id>=? AND id<? AND created_at>=?`,
+    s.ws, role, firstIdFrom(s, from), beforeId, from).map(writtenTask);
   const written = new Set(writes(new Date(Date.parse(e.created_at) - WORKING_MINUTES * 2 * MINUTE).toISOString(), Number(e.id)));
   const prev = depth < 50 ? s.get(`SELECT id,detail,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action='armed' AND id<? ORDER BY id DESC LIMIT 1`, s.ws, role, Number(e.id)) : undefined;
   let carried: string[] = [];
