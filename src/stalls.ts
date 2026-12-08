@@ -1,8 +1,9 @@
 import type { Store } from './storage.js';
-import { send, sessions } from './coordination.js';
+import { processIdentity, send, sessions } from './coordination.js';
+import { BEAT_STALE, beatAt } from './waiter-beat.js';
 import { pendingLauncher } from './control.js';
 import { waiterSpans } from './stats-time.js';
-import { idleOpenWork, OWN_WRITE } from './mail-wait.js';
+import { DIGEST_SETTLE_SECONDS, idleOpenWork, OWN_WRITE } from './mail-wait.js';
 import { checksSince, leftToCheck, quietKey } from './checks.js';
 import { escalateTo, nudgeChain, nudgePace, PACES, roleNudged, workspaceSettings, type QuietHours, type WorkspaceSettings } from './workspace-settings.js';
 
@@ -125,6 +126,9 @@ export function findStalls(s: Store, now: number, settings: WorkspaceSettings = 
     // (e) Silent with no waiter: the nudge cannot reach it, so the escalation role is told here.
     const silent = silentSince(s, role, settings, now, quiet);
     if (silent) found.push({ key: `silent:${role}`, text: `${role}: silent since ${new Date(silent.since).toISOString().slice(0, 16)}Z with no waiter running (last write ${silent.lastWrite}), so no nudge reaches it` });
+    // (f) T2664: a waiter whose loop stopped polling (no beat for BEAT_STALE) while urgent mail waits for it.
+    const frozen = frozenWaiter(s, role, now);
+    if (frozen) found.push({ key: `frozen:${role}`, text: `${role}: its waiter (pid ${frozen.pid}) has not polled since ${new Date(frozen.since).toISOString().slice(0, 16)}Z while urgent ${frozen.mail} waits for it` });
     // (c) The same idle reason, in answer to nudge after nudge.
     const events = s.all(`SELECT entity,detail,created_at FROM events WHERE workspace_id=? AND entity IN ('idle','nudge') AND entity_id=? AND action IN ('reason','sent')
       ORDER BY +id DESC LIMIT 50`, s.ws, role);
@@ -191,8 +195,28 @@ function becameReady(s: Store, id: string): number {
 const untold = (s: Store, now: number, stalls: Stall[]): Stall[] => stalls.filter((stall) =>
   !s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='stall' AND entity_id=? AND created_at>?", s.ws, stall.key, new Date(now - DAY).toISOString()));
 
+/**
+ * T2664: the role's waiter is armed and its process still the one that armed, it asks for beats (its armed event says
+ * so; an older one never beat and is not judged), the last beat is older than BEAT_STALE, and an urgent mail has
+ * waited longer than a live waiter needs (the digest settle and 180 s).
+ */
+export function frozenWaiter(s: Store, role: string, now: number): { pid: number; since: number; mail: string; sender: string } | undefined {
+  const last = s.get("SELECT action,detail,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action IN ('armed','ended') ORDER BY id DESC LIMIT 1", s.ws, role);
+  if (last?.action !== 'armed') return;
+  let armed: { pid?: unknown; identity?: unknown; beat?: unknown };
+  try { armed = JSON.parse(String(last.detail)) ?? {}; } catch { return; }
+  if (armed.beat !== true || typeof armed.identity !== 'string' || processIdentity(Number(armed.pid)) !== armed.identity) return;
+  const since = Math.max(beatAt(s, role) ?? 0, Date.parse(last.created_at));
+  if (now - since < BEAT_STALE) return;
+  const mail = s.get(`SELECT m.id,m.sender FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id
+    WHERE r.workspace_id=? AND r.recipient=? AND r.state='unread' AND m.urgent=1 AND m.sender!=? AND m.created_at<=?
+    AND NOT EXISTS (SELECT 1 FROM events e WHERE e.workspace_id=m.workspace_id AND e.entity='message' AND e.entity_id='M'||m.id AND e.action='sent' AND json_extract(e.detail,'$.watcher')=1) ORDER BY m.id LIMIT 1`,
+    s.ws, role, role, new Date(now - (DIGEST_SETTLE_SECONDS + 180) * 1000).toISOString());
+  return mail ? { pid: Number(armed.pid), since, mail: `M${mail.id}`, sender: String(mail.sender) } : undefined;
+}
+
 /** Whose standing still a stall is, when it is a role's: the one a chain skips when it picks who is told (T2227). */
-const subjectOfKey = (key: string): string | undefined => key.startsWith('supervisor:') ? key.split(':')[1] : /^(silent|idle|reason|nudge):/.test(key) ? key.slice(key.indexOf(":") + 1) : undefined;
+const subjectOfKey = (key: string): string | undefined => key.startsWith('supervisor:') ? key.split(':')[1] : /^(silent|idle|reason|nudge|frozen):/.test(key) ? key.slice(key.indexOf(":") + 1) : undefined;
 const subjectOf = (stall: Stall): string | undefined => subjectOfKey(stall.key);
 
 /** T2419: how long a heartbeating session may be quiet before the chain is told. */
@@ -287,6 +311,7 @@ export function tellStalls(s: Store, now: number): "busy" | void {
   const settings = workspaceSettings(s);
   const claim = nudgeChain(settings).length && !quietAt(settings.quiet_hours)(now) ? claimLook(s, now) : false;
   if (claim === true) {
+    tellFrozen(s, now);
     const groups = new Map<string, Stall[]>();
     let own = false;
     for (const stall of untold(s, now, s.snapshot(() => findStalls(s, now, settings)) ?? [])) {
@@ -316,6 +341,32 @@ export function tellStalls(s: Store, now: number): "busy" | void {
   forwardUnacked(s, now, actor);
   // Another waiter holds this mark and has not finished (its stalls may all be its own, which it passes on): look again soon, inside the mark.
   if (claim === "busy") return "busy";
+}
+
+/**
+ * T2664: a role whose waiter froze while urgent mail waited is told itself and the mail's sender is told, both urgent,
+ * once a day per role. The stall mail to the escalation role goes through findStalls; this is the direct word. Nothing in a
+ * STOP or inside the quiet hours.
+ */
+function tellFrozen(s: Store, now: number): void {
+  const actor = s.requireActor(), settings = workspaceSettings(s);
+  if (quietAt(settings.quiet_hours)(now)) return;
+  for (const row of s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND viewer IS NOT 1 ORDER BY name", s.ws)) {
+    const role = String(row.name), frozen = frozenWaiter(s, role, now);
+    if (!frozen || s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='frozen' AND entity_id=? AND created_at>?", s.ws, role, new Date(now - DAY).toISOString())) continue;
+    s.tx(() => {
+      const stopped = (r: string) => !!s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, r);
+      if (stopped(actor) || stopped(role)) return;
+      const since = new Date(frozen.since).toISOString().slice(0, 16) + "Z", told: string[] = [];
+      const own = send(s, [role], `Your waiter (pid ${frozen.pid}) has not polled since ${since}: its process is stopped or blocked while urgent ${frozen.mail} from ${frozen.sender} waits. If it is only paused, \`kill -CONT ${frozen.pid}\` resumes it. Otherwise stop its background task, start a new waiter (sas wake refuses while this one is armed) and read your inbox.`, { urgent: true, watcher: true });
+      told.push(role);
+      if (frozen.sender !== role && s.role(frozen.sender).kind !== "human" && !stopped(frozen.sender)) {
+        send(s, [frozen.sender], `Your urgent ${frozen.mail} to ${role} has not been seen: ${role}'s waiter has not polled since ${since}. It is told; ask another role if it cannot wait.`, { urgent: true, watcher: true });
+        told.push(frozen.sender);
+      }
+      s.event("frozen", role, "told", { mail: frozen.mail, told, own: Number(own.id.slice(1)) });
+    });
+  }
 }
 
 /** One report of the supervisor service (T2228), told like a stall: once a day per key, to the first role in the chain that is
