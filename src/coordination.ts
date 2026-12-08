@@ -361,7 +361,8 @@ export function setWip(s: Store, input: WipInput): Row {
     s.run('INSERT INTO wip(workspace_id,role,current,next,notes,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,role) DO UPDATE SET current=excluded.current,next=excluded.next,notes=excluded.notes,updated_at=excluded.updated_at,version=wip.version+1',s.ws,actor,current,next,notes,at);
     const result = s.get('SELECT * FROM wip WHERE workspace_id=? AND role=?',s.ws,actor)!;
     s.index('wip',actor,`${actor} WIP`,`${current}\n${next}\n${notes}`,{role:actor,updated_at:at});
-    s.event('wip',actor,old ? 'updated' : 'created',{ before:old ?? null, after:result }); return result;
+    // T2609: an update keeps no 'before' (the old text is the previous event's 'after'); a first write keeps its null.
+    s.event('wip',actor,old ? 'updated' : 'created',old ? { after:result } : { before:null, after:result }); return result;
   });
 }
 export function getWip(s: Store, role?: string): Row {
