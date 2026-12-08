@@ -10,7 +10,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 28;
+export const SCHEMA_VERSION = 29;
 export function databasePath(value?: string): string {
   const path = resolve(value ?? process.env.SASSATO_DB ?? `${process.env.XDG_DATA_HOME ?? `${homedir()}/.local/share`}/sassato/sassato.db`);
   let ancestor = path;
@@ -112,7 +112,7 @@ export class Store {
     safe(detail);
     const actor = this.requireActor(), at = now();
     const n = this.run('INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,?,?,?,?,?,?)', this.ws, entity, entityId, actor, action, JSON.stringify(detail), at).lastInsertRowid;
-    if (!((entity==='session'&&action==='heartbeat') || (entity==='message'&&['read','done'].includes(action)) || entity==='notification-progress' || entity==='waiter' || entity==='nudge' || entity==='stall'||entity==='escalation'||entity==='supervisor' || (entity==='check'&&action!=='explained') || entity==='report')) {
+    if (!((entity==='session'&&action==='heartbeat') || (entity==='message'&&['read','done'].includes(action)) || entity==='notification-progress' || entity==='waiter' || entity==='nudge' || entity==='stall'||entity==='escalation'||entity==='supervisor' || (entity==='check'&&action!=='explained') || entity==='report' || entity==='checkpoint' || entity==='wip')) {
       this.index('event', `E${n}`, `${entityId} ${action}`, JSON.stringify(detail), { role: actor, updated_at: at });
     }
     return n;
@@ -162,7 +162,8 @@ export class Store {
       if (current === 24) { this.db.exec(MIGRATION_25); current = 25; }
       if (current === 25) { this.db.exec(MIGRATION_26); current = 26; }
       if (current === 26) { this.db.exec(MIGRATION_27); current = 27; }
-      if (current === 27) this.db.exec(MIGRATION_28);
+      if (current === 27) { this.db.exec(MIGRATION_28); current = 28; }
+      if (current === 28) this.db.exec(MIGRATION_29);
     });
   }
   private cancelClosedQuestions(): void {
@@ -509,6 +510,16 @@ CREATE INDEX events_entity_id ON events(workspace_id,entity_id,id);
 CREATE INDEX events_by_entity ON events(workspace_id,entity,id);
 INSERT INTO schema_migrations VALUES(28,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=28;
+`;
+
+// T2608: a checkpoint and a wip update are not search documents (the role's current wip document stays). The events and their cursors survive;
+// only the search copies go, and the documents_ad trigger keeps the index in step. No VACUUM here: it is a step of its own after the install.
+const MIGRATION_29 = `
+DELETE FROM documents WHERE type='event' AND entity_id IN (
+  SELECT 'E'||e.id FROM events e WHERE e.entity IN ('checkpoint','wip')
+);
+INSERT INTO schema_migrations VALUES(29,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=29;
 `;
 
 const MIGRATION_26 = `
