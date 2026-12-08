@@ -142,12 +142,12 @@ test('one waiter looks per 5-minute mark (T2579)', (t) => {
 
 test('quiet hours may cross midnight', (t) => {
   const f = fixture(t);
-  setWorkspaceSettings(f.s, { quiet_hours: { from: '12:00', to: '11:00', zone: 'UTC' } });
+  setWorkspaceSettings(f.s, { quiet_hours: { from: '12:00', to: '06:00', zone: 'UTC' } });
   const task = f.doing('b', 'Held');
   f.running('b');
-  f.later(48);
-  assert.deepEqual(f.keys(), [], 'two open hours so far: one a day');
-  f.later(48);
+  f.later(12);
+  assert.deepEqual(f.keys(), [], 'under the open hours the window leaves');
+  f.later(36);
   assert.deepEqual(f.keys(), [task]);
 });
 
