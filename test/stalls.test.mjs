@@ -123,6 +123,23 @@ test('a waiter told to stop mails nothing; another still does', (t) => {
   assert.equal(f.mail().length, 1);
 });
 
+test('one waiter looks per 5-minute mark (T2579)', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_escalate: 'lead' });
+  f.doing('b', 'Held');
+  f.running('b');
+  f.later(5);
+  const marks = () => f.s.all("SELECT actor,action FROM events WHERE entity='stall' AND entity_id LIKE 'look:%' ORDER BY id").map((e) => `${e.actor}:${e.action}`);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  f.as('a', () => tellStalls(f.s, Date.now()));
+  assert.deepEqual(marks(), ['c:taken'], 'the second waiter spent nothing on the look');
+  assert.equal(f.mail().length, 1);
+  // The next mark is looked at again, by whoever comes first.
+  f.later(1);
+  f.as('a', () => tellStalls(f.s, Date.now()));
+  assert.deepEqual(marks(), ['c:taken', 'a:taken']);
+});
+
 test('quiet hours may cross midnight', (t) => {
   const f = fixture(t);
   setWorkspaceSettings(f.s, { quiet_hours: { from: '12:00', to: '11:00', zone: 'UTC' } });

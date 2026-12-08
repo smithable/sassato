@@ -17,8 +17,8 @@ export const STALL_EVERY = 5 * 60_000;
 export const nextLook = (now: number): number => (Math.floor(now / STALL_EVERY) + 1) * STALL_EVERY;
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 const IDLE_HOURS = 2, REVIEW_HOURS = 24, SAME_REASONS = 3;
-/** How far back countable time is looked for: long, so that mostly quiet hours or a seldom running role still add up. */
-const LOOKBACK = 30 * DAY;
+/** How far back countable time is looked for (T2579: 72 h, the longest need is a day and a half of countable time; 30 days made the span walk the cost of every look). */
+const LOOKBACK = 72 * HOUR;
 
 /** Slack after a waiter's own idle time before it counts as gone: a live one has ended and been re-armed by then. */
 const WAITER_SLACK = 15 * MINUTE, RETIRED_DAYS = 7;
@@ -242,6 +242,26 @@ export function tellStaleSessions(s: Store, now: number): void {
   });
 }
 
+/** T2579: one waiter looks per 5-minute mark. The first to take the mark's marker event does (and says so when what it found was
+ * its own, which another waiter then looks for); the others spend nothing on the look
+ * (the look is seconds of reads on a large database, and four waiters each doing it every five minutes was most of the load). */
+function claimLook(s: Store, now: number): boolean {
+  const mark = `look:${Math.floor(now / STALL_EVERY)}`, actor = s.requireActor();
+  // Free when nobody took the mark, or everyone who did passed it on (its stalls were its own, which it cannot mail), and not twice by one role.
+  const free = (): boolean => {
+    const taken = new Set<string>(), passed = new Set<string>();
+    for (const e of s.all("SELECT actor,action FROM events WHERE workspace_id=? AND entity='stall' AND entity_id=?", s.ws, mark)) (e.action === "taken" ? taken : passed).add(String(e.actor));
+    return !taken.has(actor) && [...taken].every((role) => passed.has(role));
+  };
+  // A role under a STOP looks at nothing, and so takes no mark from the others.
+  if (s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, actor) || !free()) return false;
+  return s.tx(() => {
+    if (!free()) return false;
+    s.event("stall", mark, "taken", {});
+    return true;
+  });
+}
+
 /** Mails what stands still, once: to the first role in the chain, but never a role's own silence to itself, and
  * what the first role does not acknowledge goes on to the next (T2227). The recipient's own waiter does not look:
  * its mail would not wake it. */
@@ -249,33 +269,33 @@ export function tellStalls(s: Store, now: number): void {
   const actor = s.requireActor();
   if (s.role(actor).kind === "human") return;
   tellStaleSessions(s, now);
-  const look = (): Map<string, Stall[]> | undefined => {
-    const settings = workspaceSettings(s);
-    if (!nudgeChain(settings).length || quietAt(settings.quiet_hours)(now)) return;
+  const settings = workspaceSettings(s);
+  if (nudgeChain(settings).length && !quietAt(settings.quiet_hours)(now) && claimLook(s, now)) {
     const groups = new Map<string, Stall[]>();
-    for (const stall of untold(s, now, findStalls(s, now, settings))) {
+    let own = false;
+    for (const stall of untold(s, now, s.snapshot(() => findStalls(s, now, settings)) ?? [])) {
       const to = escalateTo(settings, subjectOf(stall));
-      if (to && to !== actor) groups.set(to, [...(groups.get(to) ?? []), stall]);
+      if (to === actor) own = true;
+      else if (to) groups.set(to, [...(groups.get(to) ?? []), stall]);
     }
-    return groups.size ? groups : undefined;
-  };
-  const stopped = (): boolean => !!s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, actor);
-  const seen = s.snapshot(look);
-  if (seen) {
-    // Looked up again inside the write, settings and all: two waiters send one mail, to the role that is the
-    // recipient now, and nothing that has moved is named.
-    s.tx(() => {
-      // A STOP given since the waiter looked: asked inside the write, so that none gets in between.
-      if (stopped()) return;
-      // Another waiter told them first: said without the second look, which takes seconds on a large database
-      // and would hold the write lock while the other waiters queue for it.
-      if (!untold(s, now, [...seen.values()].flat()).length) return;
-      for (const [to, stalls] of look() ?? []) {
-        // The mail is not the sender's work: marked like a watcher's, it leaves the nudge and idle timers alone.
-        const mail = send(s, [to], [`Standing still (${stalls.length}):`, ...stalls.map((stall) => `- ${stall.text}`)].join("\n"), { watcher: true });
-        for (const stall of stalls) s.event("stall", stall.key, "told", { to, mail: Number(mail.id.slice(1)) });
-      }
-    });
+    if (own) s.tx(() => s.event("stall", `look:${Math.floor(now / STALL_EVERY)}`, "passed", {}));
+    if (groups.size) {
+      // The look is worked out once (T2579) and reused in the write: only what was told since, a STOP given since
+      // and the settings as they are now are asked again, all cheap.
+      s.tx(() => {
+        if (s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, actor)) return;
+        const now_ = workspaceSettings(s), again = new Map<string, Stall[]>();
+        for (const stall of untold(s, now, [...groups.values()].flat())) {
+          const to = escalateTo(now_, subjectOf(stall));
+          if (to && to !== actor) again.set(to, [...(again.get(to) ?? []), stall]);
+        }
+        for (const [to, stalls] of again) {
+          // The mail is not the sender's work: marked like a watcher's, it leaves the nudge and idle timers alone.
+          const mail = send(s, [to], [`Standing still (${stalls.length}):`, ...stalls.map((stall) => `- ${stall.text}`)].join("\n"), { watcher: true });
+          for (const stall of stalls) s.event("stall", stall.key, "told", { to, mail: Number(mail.id.slice(1)) });
+        }
+      });
+    }
   }
   forwardUnacked(s, now, actor);
 }
