@@ -91,3 +91,17 @@ test('a look tells the frozen role and the sender of the urgent mail once a day,
   as('c', () => tellStalls(s, Date.now()));
   assert.equal(heard('a').length, 1, 'once a day');
 });
+
+test('a watcher alert, or mail already read, does not start a frozen report (T2664)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-beat-'));
+  const s = new Store(join(dir, 'state.db'), 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
+  t.after(() => { if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
+  s.tx(() => s.event('waiter', 'a', 'armed', { pid: process.pid, identity: processIdentity(process.pid), beat: true }));
+  s.actor = 'b'; send(s, ['a'], 'alert', { urgent: true, watcher: true }); s.actor = 'human';
+  const later = Date.now() + 30 * 60_000;
+  assert.equal(frozenWaiter(s, 'a', later), undefined, 'a watcher’s own alert does not count');
+  s.actor = 'b'; send(s, ['a'], 'real', { urgent: true }); s.actor = 'human';
+  assert.ok(frozenWaiter(s, 'a', later));
+  s.run("UPDATE receipts SET state='read' WHERE workspace_id=? AND recipient='a'", s.ws);
+  assert.equal(frozenWaiter(s, 'a', later), undefined, 'mail already read shows someone is there');
+});

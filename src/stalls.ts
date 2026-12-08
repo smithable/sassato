@@ -209,7 +209,8 @@ export function frozenWaiter(s: Store, role: string, now: number): { pid: number
   const since = Math.max(beatAt(s, role) ?? 0, Date.parse(last.created_at));
   if (now - since < BEAT_STALE) return;
   const mail = s.get(`SELECT m.id,m.sender FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id
-    WHERE r.workspace_id=? AND r.recipient=? AND r.state IN ('unread','read') AND m.urgent=1 AND m.sender!=? AND m.created_at<=? ORDER BY m.id LIMIT 1`,
+    WHERE r.workspace_id=? AND r.recipient=? AND r.state='unread' AND m.urgent=1 AND m.sender!=? AND m.created_at<=?
+    AND NOT EXISTS (SELECT 1 FROM events e WHERE e.workspace_id=m.workspace_id AND e.entity='message' AND e.entity_id='M'||m.id AND e.action='sent' AND json_extract(e.detail,'$.watcher')=1) ORDER BY m.id LIMIT 1`,
     s.ws, role, role, new Date(now - (DIGEST_SETTLE_SECONDS + 180) * 1000).toISOString());
   return mail ? { pid: Number(armed.pid), since, mail: `M${mail.id}`, sender: String(mail.sender) } : undefined;
 }
@@ -356,9 +357,9 @@ function tellFrozen(s: Store, now: number): void {
     s.tx(() => {
       if (s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, actor)) return;
       const since = new Date(frozen.since).toISOString().slice(0, 16) + "Z", told: string[] = [];
-      const own = send(s, [role], `Your waiter (pid ${frozen.pid}) has not polled since ${since}: its process is stopped or blocked while urgent ${frozen.mail} from ${frozen.sender} waits. If you read this, start a new waiter (sas wake) and read your inbox.`, { urgent: true, watcher: true });
+      const own = send(s, [role], `Your waiter (pid ${frozen.pid}) has not polled since ${since}: its process is stopped or blocked while urgent ${frozen.mail} from ${frozen.sender} waits. If it is only paused, \`kill -CONT ${frozen.pid}\` resumes it. Otherwise stop its background task, start a new waiter (sas wake refuses while this one is armed) and read your inbox.`, { urgent: true, watcher: true });
       told.push(role);
-      if (frozen.sender !== role && frozen.sender !== actor && s.role(frozen.sender).kind !== "human") {
+      if (frozen.sender !== role && s.role(frozen.sender).kind !== "human") {
         send(s, [frozen.sender], `Your urgent ${frozen.mail} to ${role} has not been seen: ${role}'s waiter has not polled since ${since}. It is told; ask another role if it cannot wait.`, { urgent: true, watcher: true });
         told.push(frozen.sender);
       }
