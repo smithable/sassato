@@ -140,6 +140,20 @@ test('one waiter looks per 5-minute mark (T2579)', (t) => {
   assert.deepEqual(marks(), ['c:taken', 'a:taken']);
 });
 
+test('a waiter that finds a mark held and unfinished is told to look again (T2579)', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_escalate: 'lead' });
+  f.doing('b', 'Held');
+  f.running('b');
+  f.later(5);
+  // c took the mark and has not passed it on yet (a look in progress).
+  f.as('c', () => f.s.tx(() => f.s.event('stall', `look:${Math.floor(Date.now() / 300000)}`, 'taken', {})));
+  assert.equal(f.as('a', () => tellStalls(f.s, Date.now())), 'busy');
+  f.as('c', () => f.s.tx(() => f.s.event('stall', `look:${Math.floor(Date.now() / 300000)}`, 'passed', {})));
+  assert.equal(f.as('a', () => tellStalls(f.s, Date.now())), undefined);
+  assert.equal(f.mail().length, 1, 'the stall is told once the mark is passed on');
+});
+
 test('quiet hours may cross midnight', (t) => {
   const f = fixture(t);
   setWorkspaceSettings(f.s, { quiet_hours: { from: '12:00', to: '06:00', zone: 'UTC' } });

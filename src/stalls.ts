@@ -245,7 +245,7 @@ export function tellStaleSessions(s: Store, now: number): void {
 /** T2579: one waiter looks per 5-minute mark. The first to take the mark's marker event does (and says so when what it found was
  * its own, which another waiter then looks for); the others spend nothing on the look
  * (the look is seconds of reads on a large database, and four waiters each doing it every five minutes was most of the load). */
-function claimLook(s: Store, now: number): boolean {
+function claimLook(s: Store, now: number): boolean | "busy" {
   const mark = `look:${Math.floor(now / STALL_EVERY)}`, actor = s.requireActor();
   // Free when nobody took the mark, or everyone who did passed it on (its stalls were its own, which it cannot mail), and not twice by one role.
   const free = (): boolean => {
@@ -254,9 +254,10 @@ function claimLook(s: Store, now: number): boolean {
     return !taken.has(actor) && [...taken].every((role) => passed.has(role));
   };
   // A role under a STOP looks at nothing, and so takes no mark from the others.
-  if (s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, actor) || !free()) return false;
+  if (s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, actor)) return false;
+  if (!free()) return "busy";
   return s.tx(() => {
-    if (!free()) return false;
+    if (!free()) return "busy";
     s.event("stall", mark, "taken", {});
     return true;
   });
@@ -265,12 +266,13 @@ function claimLook(s: Store, now: number): boolean {
 /** Mails what stands still, once: to the first role in the chain, but never a role's own silence to itself, and
  * what the first role does not acknowledge goes on to the next (T2227). The recipient's own waiter does not look:
  * its mail would not wake it. */
-export function tellStalls(s: Store, now: number): void {
+export function tellStalls(s: Store, now: number): "busy" | void {
   const actor = s.requireActor();
   if (s.role(actor).kind === "human") return;
   tellStaleSessions(s, now);
   const settings = workspaceSettings(s);
-  if (nudgeChain(settings).length && !quietAt(settings.quiet_hours)(now) && claimLook(s, now)) {
+  const claim = nudgeChain(settings).length && !quietAt(settings.quiet_hours)(now) ? claimLook(s, now) : false;
+  if (claim === true) {
     const groups = new Map<string, Stall[]>();
     let own = false;
     for (const stall of untold(s, now, s.snapshot(() => findStalls(s, now, settings)) ?? [])) {
@@ -298,6 +300,8 @@ export function tellStalls(s: Store, now: number): void {
     }
   }
   forwardUnacked(s, now, actor);
+  // Another waiter holds this mark and has not finished (its stalls may all be its own, which it passes on): look again soon, inside the mark.
+  if (claim === "busy") return "busy";
 }
 
 /** One report of the supervisor service (T2228), told like a stall: once a day per key, to the first role in the chain that is
