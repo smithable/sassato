@@ -362,7 +362,9 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
         if(wake?.reason==='supervisor-ping')return digest('immediate',priority??wake);
         if(wake?.reason==='answer')priority??=wake;
       }
-      return priority?digest('immediate',priority):undefined;
+      // A full page with an answer still ahead goes on to the next page (T2780): returning here put the same answer in each of a
+      // fresh role's ~480 pages. It is delivered once, when the scan reaches it or runs out of events.
+      return priority&&!(more&&priority.cursor>cursor)?digest('immediate',priority):undefined;
     });
     // Before the return: a waiter that wakes at each mark would otherwise never look.
     if(clock.now()>=stallsNext) {const busy=tellStalls(s,Math.floor(clock.now()))==='busy';stallsNext=busy&&nextLook(clock.now())-clock.now()>20000?clock.now()+10000:nextLook(clock.now());}

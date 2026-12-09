@@ -190,3 +190,12 @@ test('an answer a role relayed does not wake that role, and another asker still 
   as(f.s,'human',()=>answerQuestion(f.s,q.id,'No',{relayedBy:'a'}));
   const woken=await wait(f,next,{settle:120,settleMax:600});assert.equal(woken.reason,'answer');assert.equal(woken.question,q.id);assert.ok(relayed.id);
 });
+
+test('a role far behind the answer scans on past full pages and gets the answer once (T2780)',async t=>{
+  const f=fixture(t),task=as(f.s,'b',()=>addTask(f.s,{title:'Old decision'})),question=as(f.s,'b',()=>askHuman(f.s,task.id,{question:'Proceed?'})),since=f.cursor();
+  for(let i=0;i<25;i++)as(f.s,'a',()=>f.s.tx(()=>{for(let j=0;j<20;j++)f.s.event('note','x','noted',{i,j});}));   // 500 events before the answer: two full pages
+  as(f.s,'human',()=>answerQuestion(f.s,question.id,'Yes'));
+  const first=await wait(f,since,{settle:120,settleMax:600});
+  assert.equal(first.reason,'answer');assert.equal(first.cursor,f.cursor());assert.equal(first.digest.has_more,false);
+  assert.equal((await wait(f,first.cursor,{timeout:1})).reason,'timeout');   // delivered once
+});
