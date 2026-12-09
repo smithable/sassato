@@ -34,7 +34,8 @@ export function ownChangesSince(s: Store, role: string, eventId: number): { coun
 }
 
 /** The texts a newer checkpoint refers to: the wip event's own record, only when its version and lengths are the ones the checkpoint saved. */
-function referencedWip(s: Store, role: string, ref: Row): Row {
+function referencedWip(s: Store, role: string, ref: Row, checkpointEvent: number): Row {
+  if (!Number.isSafeInteger(ref.event) || ref.event<=0 || ref.event>=checkpointEvent) return {version:ref.version};
   const e=s.get("SELECT detail FROM events WHERE workspace_id=? AND id=? AND entity='wip' AND entity_id=?",s.ws,ref.event,role);
   let after:Row={};
   try { const parsed=e?JSON.parse(e.detail)?.after:null; after=parsed && typeof parsed==='object' && !Array.isArray(parsed)?parsed:{}; } catch { after={}; }
@@ -60,7 +61,7 @@ export function getCheckpoint(s: Store, target?: string): Row | null {
     if (since.count>=OWN_CHANGES_MAX || (since.count>0 && Date.now()-Date.parse(since.first)>OWN_CHANGES_MINUTES*60_000))
       reasons.push(`${since.count} of your own changes (sent mail, tasks, reviews, facts) since the checkpoint, the first at ${since.first}; save a new checkpoint.`);
     let wip:Row=detail.wip && typeof detail.wip==='object' && !Array.isArray(detail.wip)?detail.wip:{};
-    if (typeof wip.current!=='string' && Number.isSafeInteger(wip.event)) wip=referencedWip(s,role,wip);
+    if ('event' in wip) wip=referencedWip(s,role,wip,event.id);
     const version=Number.isSafeInteger(wip.version) && wip.version>0?wip.version:null;
     const recovery=(key:string):string|null=>typeof wip[key]==='string'?wip[key]:null;
     const current=recovery('current'), next=recovery('next'), notes=recovery('notes');

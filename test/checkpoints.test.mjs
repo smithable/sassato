@@ -202,7 +202,7 @@ test('a new checkpoint stores no recovery text of its own and shows what an old 
 test('a checkpoint whose wip event does not match its saved version or lengths is incomplete, never filled from another event',test=>{
   const {s}=setup(test);save(s);
   const detail=JSON.parse(s.get("SELECT detail FROM events WHERE entity='checkpoint' ORDER BY id DESC LIMIT 1").detail);
-  for(const patch of [{lengths:{current:1,next:1,notes:1}},{version:7},{event:999999},{event:s.get("SELECT min(id) AS n FROM events").n}]) {
+  for(const patch of [{lengths:{current:1,next:1,notes:1}},{version:7},{event:999999},{event:s.get("SELECT min(id) AS n FROM events").n},{current:'inline text with a dangling reference',next:'x',notes:'y',event:999999}]) {
     const bad=structuredClone(detail);Object.assign(bad.wip,patch);
     s.tx(()=>s.event('checkpoint','builder','saved',bad));
     const shown=getCheckpoint(s);
@@ -210,4 +210,14 @@ test('a checkpoint whose wip event does not match its saved version or lengths i
     assert.equal(shown.current,null,JSON.stringify(patch));
     assert.ok(shown.reasons.some(r=>/incomplete or malformed/.test(r)),JSON.stringify(patch));
   }
+});
+
+test('a reference to a wip event that was written after the checkpoint never gives text, even when its version and lengths fit',test=>{
+  const {s}=setup(test);save(s);
+  const detail=JSON.parse(s.get("SELECT detail FROM events WHERE entity='checkpoint' ORDER BY id DESC LIMIT 1").detail),w=c.getWip(s);
+  const next=s.get("SELECT max(id)+1 AS n FROM events").n,bad=structuredClone(detail);bad.wip.event=next+1;
+  s.tx(()=>s.event('checkpoint','builder','saved',bad));
+  const written=s.tx(()=>s.event('wip','builder','updated',{after:{version:detail.wip.version,current:w.current,next:w.next,notes:w.notes}}));
+  assert.equal(written,next+1,'the wip event the checkpoint named now exists, after the checkpoint');
+  const shown=getCheckpoint(s);assert.equal(shown.state,'stale');assert.deepEqual([shown.current,shown.next,shown.notes],[null,null,null]);
 });
