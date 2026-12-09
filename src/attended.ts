@@ -12,7 +12,7 @@ import { activeStop } from './control.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { observeBusyChecks } from './busy-checks.js';
 import { acquireSupervisorLock,type SupervisorLease } from './supervisor-locks.js';
-import { processIdentity,sessionState,registerSession,setWip,getWip,context,inbox } from './coordination.js';
+import { processIdentity,sessionState,registerSession,setWipEvent,getWip,context,inbox } from './coordination.js';
 import { planLaunch,resolveExecutable } from './launch.js';
 import { providerConfigurationNow } from './provider-configuration.js';
 import { inspectCheckout,registeredCheckout,bindCheckout,currentBinding } from './checkouts.js';
@@ -23,7 +23,7 @@ import { workerTokenHash } from './managed-generation.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { positivelyGone,requestSupervisorPing } from './supervisor-monitor.js';
 import { validateBriefInput } from './task-briefs.js';
-import { CHECKPOINT_FORMAT,checkpointFingerprint } from './checkpoints.js';
+import { CHECKPOINT_FORMAT,checkpointFingerprint,checkpointWip } from './checkpoints.js';
 import { observeTasks,MAX_CHECKPOINT_BYTES } from './recovery-evidence.js';
 import { assertNoOrdinaryLauncher } from './launch-admission.js';
 
@@ -161,8 +161,8 @@ export function reconcileAttended(s:Store,externalId:string):Row {
 }
 /** The worker's brief as the role's WIP and checkpoint, inside the caller's transaction. */
 export function saveHandover(s:Store,role:string,cwd:string,snapshot:Row,reported:ReturnType<typeof validateBriefInput>,notes:string,at:string):void {
-  const wip=setWip(s,{current:reported.objective,next:reported.next_action,notes,expected_version:getWip(s).version});
-  const checkpoint={format:CHECKPOINT_FORMAT,wip,fingerprint:checkpointFingerprint(s,role),evidence:{version:1,observed:{repository:{status:'available',observed_at:at,directory:cwd,root:snapshot.identity.checkout_root,git_dir:snapshot.identity.git_dir,common_dir:snapshot.identity.git_common_dir,branch:snapshot.identity.branch,head:snapshot.identity.head,dirty:snapshot.manifest.length>0,reason:null},tasks:observeTasks(s,role),notification_progress:snapshot.notification_progress},reported:{version:1,validation:reported.validation,artifacts:reported.artifacts,jobs:reported.jobs.map(job=>({id:job.id,description:job.evidence,state:job.state,disposition:'finish'}))}}};
+  const {wip,event}=setWipEvent(s,{current:reported.objective,next:reported.next_action,notes,expected_version:getWip(s).version});
+  const checkpoint={format:CHECKPOINT_FORMAT,wip:checkpointWip(wip,event),fingerprint:checkpointFingerprint(s,role),evidence:{version:1,observed:{repository:{status:'available',observed_at:at,directory:cwd,root:snapshot.identity.checkout_root,git_dir:snapshot.identity.git_dir,common_dir:snapshot.identity.git_common_dir,branch:snapshot.identity.branch,head:snapshot.identity.head,dirty:snapshot.manifest.length>0,reason:null},tasks:observeTasks(s,role),notification_progress:snapshot.notification_progress},reported:{version:1,validation:reported.validation,artifacts:reported.artifacts,jobs:reported.jobs.map(job=>({id:job.id,description:job.evidence,state:job.state,disposition:'finish'}))}}};
   check(Buffer.byteLength(JSON.stringify(checkpoint))<=MAX_CHECKPOINT_BYTES,'Complete handover checkpoint exceeds its bound');s.event('checkpoint',role,'saved',checkpoint);
 }
 export function readyAttended(s:Store,report:unknown,expected:number):Row {

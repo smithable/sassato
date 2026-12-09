@@ -4,6 +4,10 @@ import { name } from './errors.js';
 import { inspectRecoveryEvidence } from './recovery-evidence.js';
 
 export const CHECKPOINT_FORMAT=3;
+/** T2718: a checkpoint keeps its wip's version, the lengths of its three texts and the wip event that holds them; the texts are written once, in that event. Older checkpoints carry the texts themselves. */
+export function checkpointWip(wip: Row, event: number): Row {
+  return { version:wip.version, lengths:{ current:String(wip.current??'').length, next:String(wip.next??'').length, notes:String(wip.notes??'').length }, event };
+}
 // Recovery metadata does not change the durable-input algorithm used by format 2.
 const FINGERPRINT_FORMAT=2;
 
@@ -29,6 +33,16 @@ export function ownChangesSince(s: Store, role: string, eventId: number): { coun
   return {count:Number(row.n),first:String(row.first??'')};
 }
 
+/** The texts a newer checkpoint refers to: the wip event's own record, only when its version and lengths are the ones the checkpoint saved. */
+function referencedWip(s: Store, role: string, ref: Row): Row {
+  const e=s.get("SELECT detail FROM events WHERE workspace_id=? AND id=? AND entity='wip' AND entity_id=?",s.ws,ref.event,role);
+  let after:Row={};
+  try { const parsed=e?JSON.parse(e.detail)?.after:null; after=parsed && typeof parsed==='object' && !Array.isArray(parsed)?parsed:{}; } catch { after={}; }
+  const lengths=ref.lengths && typeof ref.lengths==='object'?ref.lengths:{};
+  const same=after.version===ref.version && ['current','next','notes'].every(k=>typeof after[k]==='string' && after[k].length===lengths[k]);
+  return same?{version:after.version,current:after.current,next:after.next,notes:after.notes}:{version:ref.version};
+}
+
 export function getCheckpoint(s: Store, target?: string): Row | null {
   const role=target ? name(target) : s.requireActor();s.role(role);
   return s.snapshot(()=>{
@@ -45,7 +59,8 @@ export function getCheckpoint(s: Store, target?: string): Row | null {
     const since=ownChangesSince(s,role,event.id);
     if (since.count>=OWN_CHANGES_MAX || (since.count>0 && Date.now()-Date.parse(since.first)>OWN_CHANGES_MINUTES*60_000))
       reasons.push(`${since.count} of your own changes (sent mail, tasks, reviews, facts) since the checkpoint, the first at ${since.first}; save a new checkpoint.`);
-    const wip=detail.wip && typeof detail.wip==='object' && !Array.isArray(detail.wip)?detail.wip:{};
+    let wip:Row=detail.wip && typeof detail.wip==='object' && !Array.isArray(detail.wip)?detail.wip:{};
+    if (typeof wip.current!=='string' && Number.isSafeInteger(wip.event)) wip=referencedWip(s,role,wip);
     const version=Number.isSafeInteger(wip.version) && wip.version>0?wip.version:null;
     const recovery=(key:string):string|null=>typeof wip[key]==='string'?wip[key]:null;
     const current=recovery('current'), next=recovery('next'), notes=recovery('notes');

@@ -350,7 +350,9 @@ export function factHistory(s: Store, key: string): Row[] {
   return s.all("SELECT * FROM events WHERE workspace_id=? AND entity='fact' AND entity_id=? ORDER BY id",s.ws,`F${fact.id}`).map(row => ({ ...row,id:`E${row.id}`,detail:JSON.parse(row.detail) }));
 }
 export interface WipInput { current?: string; next?: string; notes?: string; expected_version?: number }
-export function setWip(s: Store, input: WipInput): Row {
+export function setWip(s: Store, input: WipInput): Row { return setWipEvent(s,input).wip; }
+/** setWip, also giving the id of the wip event it wrote (T2718: a checkpoint refers to it instead of copying the text). */
+export function setWipEvent(s: Store, input: WipInput): { wip: Row; event: number } {
   const actor = s.requireActor();
   for (const value of [input.current,input.next,input.notes]) if (value !== undefined && value !== '') text(value,'WIP entry',10_000);
   return s.tx(() => {
@@ -362,7 +364,7 @@ export function setWip(s: Store, input: WipInput): Row {
     const result = s.get('SELECT * FROM wip WHERE workspace_id=? AND role=?',s.ws,actor)!;
     s.index('wip',actor,`${actor} WIP`,`${current}\n${next}\n${notes}`,{role:actor,updated_at:at});
     // T2609: an update keeps no 'before' (the old text is the previous event's 'after'); a first write keeps its null.
-    s.event('wip',actor,old ? 'updated' : 'created',old ? { after:result } : { before:null, after:result }); return result;
+    const event = s.event('wip',actor,old ? 'updated' : 'created',old ? { after:result } : { before:null, after:result }); return { wip:result, event };
   });
 }
 export function getWip(s: Store, role?: string): Row {

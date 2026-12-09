@@ -178,3 +178,36 @@ test('a checkpoint behind its role\'s own writes turns stale after thirty minute
   save(s);as(s,'reviewer',()=>c.send(s,['human'],'Not builder\'s'));c.setWip(s,{current:'Still mine',expected_version:c.getWip(s).version});
   assert.equal(getCheckpoint(s).own_changes_since,0);
 });
+
+// T2718: the checkpoint event refers to the wip event instead of copying the three texts.
+test('a new checkpoint stores no recovery text of its own and shows what an old one with its texts showed',test=>{
+  const {s}=setup(test),first=save(s);
+  const row=s.get("SELECT detail FROM events WHERE entity='checkpoint' ORDER BY id DESC LIMIT 1"),detail=JSON.parse(row.detail);
+  assert.deepEqual(Object.keys(detail.wip).sort(),['event','lengths','version']);
+  assert.equal(detail.wip.event,s.get("SELECT max(id) AS n FROM events WHERE entity='wip'").n);
+  assert.ok(!row.detail.includes('Run parser tests'),'the text is in the wip event only');
+  const wip=c.getWip(s);
+  assert.deepEqual(detail.wip.lengths,{current:wip.current.length,next:wip.next.length,notes:wip.notes.length});
+  const shown=getCheckpoint(s);
+  assert.equal(shown.state,'current');
+  assert.deepEqual([shown.current,shown.next,shown.notes,shown.wip_version],[wip.current,wip.next,wip.notes,1]);
+  // An old checkpoint, written with the texts in it, shows the same fields.
+  const old=structuredClone(detail);old.wip={...wip,role:undefined};
+  s.tx(()=>s.event('checkpoint','builder','saved',old));
+  const again=getCheckpoint(s);
+  assert.deepEqual([again.current,again.next,again.notes,again.wip_version,again.state],[shown.current,shown.next,shown.notes,1,'current']);
+  assert.ok(first.id!==again.id);
+});
+
+test('a checkpoint whose wip event does not match its saved version or lengths is incomplete, never filled from another event',test=>{
+  const {s}=setup(test);save(s);
+  const detail=JSON.parse(s.get("SELECT detail FROM events WHERE entity='checkpoint' ORDER BY id DESC LIMIT 1").detail);
+  for(const patch of [{lengths:{current:1,next:1,notes:1}},{version:7},{event:999999},{event:s.get("SELECT min(id) AS n FROM events").n}]) {
+    const bad=structuredClone(detail);Object.assign(bad.wip,patch);
+    s.tx(()=>s.event('checkpoint','builder','saved',bad));
+    const shown=getCheckpoint(s);
+    assert.equal(shown.state,'stale',JSON.stringify(patch));
+    assert.equal(shown.current,null,JSON.stringify(patch));
+    assert.ok(shown.reasons.some(r=>/incomplete or malformed/.test(r)),JSON.stringify(patch));
+  }
+});
