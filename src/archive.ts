@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { statSync, writeFileSync, existsSync } from 'node:fs';
+import { statSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { check, now as clock } from './errors.js';
 import { ARCHIVE_TABLES, SCHEMA_VERSION, type Row, type Store } from './storage.js';
@@ -30,8 +30,9 @@ function cursors(s: Store): { lowest: number; none: string[] } {
   if (lowest === Infinity) lowest = Number(s.get('SELECT coalesce(max(id),0)+1 AS n FROM events WHERE workspace_id=?', s.ws)!.n);
   return { lowest, none };
 }
-function armed(s: Store): string[] {
-  return (s.all("SELECT entity_id,action FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity='waiter' AND action IN ('armed','ended') GROUP BY entity_id)", s.ws) as Row[])
+function armed(s: Store, everyWorkspace = false): string[] {
+  const scope = everyWorkspace ? '' : 'workspace_id=? AND ';
+  return (s.all(`SELECT entity_id,action FROM events WHERE id IN (SELECT max(id) FROM events WHERE ${scope}entity='waiter' AND action IN ('armed','ended') GROUP BY workspace_id,entity_id)`, ...(everyWorkspace ? [] : [s.ws])) as Row[])
     .filter(x => x.action === 'armed').map(x => x.entity_id).sort();
 }
 /** Mail a role's latest wake still points at: the pending wake reloads its text from messages. */
@@ -105,13 +106,26 @@ export function dryRunArchive(s: Store, days = ARCHIVE_DAYS): ArchivePlan {
 /** A backup file made just before: readable, intact, this schema, and as new as the live history (within an hour). */
 function checkBackup(s: Store, file: string): void {
   check(existsSync(file), `The backup ${file} does not exist; run sassato backup FILE first`, 2);
-  check(file !== s.path, 'The backup must be another file than the database', 2);
+  const same = (a: string, b: string) => { const x = statSync(a), y = statSync(b); return x.dev === y.dev && x.ino === y.ino; };
+  check(realpathSync(file) !== realpathSync(s.path) && !same(file, s.path), 'The backup must be another file than the database', 2);
   const copy = new DatabaseSync(file, { readOnly: true });
   try {
     check((copy.prepare('PRAGMA integrity_check').get() as Row)?.integrity_check === 'ok', 'The backup fails its integrity check', 2);
     check(Number((copy.prepare('PRAGMA user_version').get() as Row).user_version) === SCHEMA_VERSION, 'The backup has another schema version; make a new one', 2);
     const live = String(s.get('SELECT max(created_at) AS at FROM events')?.at ?? ''), kept = String((copy.prepare('SELECT max(created_at) AS at FROM events').get() as Row).at ?? '');
     check(!live || Date.parse(kept) >= Date.parse(live) - 3_600_000, 'The backup is more than an hour older than the history; make a new one', 2);
+  } finally { copy.close(); }
+}
+
+/** The backup holds every row about to move (by id, in chunks): a look-alike or older file does not pass. */
+function backupHasRows(s: Store, file: string): void {
+  const copy = new DatabaseSync(file, { readOnly: true });
+  try {
+    for (const [name, sql, ids] of [['events', 'SELECT count(*) AS n FROM events WHERE id IN', s.all('SELECT id FROM temp.cand_events') as Row[]], ['messages', 'SELECT count(*) AS n FROM messages WHERE id IN', s.all('SELECT id FROM temp.cand_messages') as Row[]]] as const)
+      for (let i = 0; i < ids.length; i += 500) {
+        const part = ids.slice(i, i + 500).map(r => Number(r.id));
+        check(Number((copy.prepare(`${sql} (${part.map(() => '?').join(',')})`).get(...part) as Row).n) === part.length, `The backup does not hold every ${name} row to move; make a new one`, 2);
+      }
   } finally { copy.close(); }
 }
 
@@ -126,11 +140,13 @@ export function runArchive(s: Store, options: { days?: number; backup?: string; 
   const actor = s.requireHuman(), days = options.days ?? ARCHIVE_DAYS;
   check(options.backup, 'archive needs --backup FILE: run sassato backup FILE first', 2);
   checkBackup(s, options.backup);
+  check(!options.manifest || !existsSync(options.manifest), `${options.manifest} exists; the manifest is written once`, 2);
   const before = sizes(s);
   const result = s.tx(() => {
     // Everything below is read again inside the write lock: eligibility, armed waiters and cursors.
     const p = plan(s, days, options.now ?? Date.now());
     check(options.whileRunning || !p.waiters_armed.length, `A waiter is armed for ${p.waiters_armed.join(', ')}; stop it or add --while-running`, 4);
+    backupHasRows(s, options.backup!);
     const live = members(s, 'live'), digest = digestOf(live);
     const count = (kind: string) => live.filter(x => x.kind === kind).length;
     check(count('event') === p.counts.events && count('message') === p.counts.messages && count('receipt') === p.counts.receipts, 'The rows read differ from the rows planned; nothing moved', 1);
@@ -197,7 +213,7 @@ export function checkArchive(s: Store, run: number): Row {
 /** VACUUM is its own step: it needs no open transaction and rewrites the whole file. */
 export function vacuumArchive(s: Store, options: { whileRunning?: boolean }): Row {
   s.requireHuman();
-  const a = armed(s);
+  const a = armed(s, true);
   check(options.whileRunning || !a.length, `A waiter is armed for ${a.join(', ')}; stop it or add --while-running`, 4);
   const before = sizes(s);
   s.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); s.db.exec('VACUUM'); s.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
@@ -208,7 +224,7 @@ export function vacuumArchive(s: Store, options: { whileRunning?: boolean }): Ro
 export function searchArchived(s: Store, text: string, options: { type?: string; limit?: number }): Row {
   const limit = Math.min(Math.max(options.limit ?? 20, 1), 200), like = `%${text.replace(/[\\%_]/g, c => `\\${c}`)}%`, results: Row[] = [];
   if (!options.type || ['event', 'task'].includes(options.type))
-    for (const r of s.all("SELECT id,entity,entity_id,action,created_at,substr(detail,1,200) AS text FROM archive_events WHERE workspace_id=? AND detail LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT ?", s.ws, like, limit) as Row[])
+    for (const r of s.all("SELECT id,entity,entity_id,action,created_at,substr(detail,1,200) AS text FROM archive_events WHERE workspace_id=? AND detail LIKE ? ESCAPE '\\' AND (?<>'task' OR entity='task') ORDER BY id DESC LIMIT ?", s.ws, like, options.type ?? '', limit) as Row[])
       if (options.type !== 'task' || r.entity === 'task') results.push({ type: 'event', id: `E${r.id}`, about: `${r.entity_id} ${r.action}`, at: r.created_at, text: r.text });
   if (!options.type || options.type === 'message')
     for (const r of s.all("SELECT id,sender,created_at,substr(body,1,200) AS text FROM archive_messages WHERE workspace_id=? AND body LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT ?", s.ws, like, limit) as Row[])

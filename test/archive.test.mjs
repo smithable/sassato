@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -119,6 +119,18 @@ test('archive refuses without a fresh backup, for a non-human, while a waiter is
   assert.equal(count(), before + 1);
   assert.equal(Number(s.get('SELECT count(*) AS n FROM archive_events').n), 0);
   assert.ok(as(s, 'human', () => runArchive(s, { backup: file, whileRunning: true })).counts.events > 0);
+});
+
+test('the database itself, by a link or by a copy of other rows, is no backup; an existing manifest refuses before anything moves', async t => {
+  const { s, dir, db } = build(t);
+  const before = Number(s.get('SELECT count(*) AS n FROM events').n);
+  symlinkSync(db, join(dir, 'link.db'));
+  assert.throws(() => as(s, 'human', () => runArchive(s, { backup: join(dir, 'link.db') })), /another file/);
+  const file = await backup(s, dir), manifest = join(dir, 'm.json');
+  writeFileSync(manifest, '{}');
+  assert.throws(() => as(s, 'human', () => runArchive(s, { backup: file, manifest })), /exists/);
+  assert.equal(Number(s.get('SELECT count(*) AS n FROM events').n), before);
+  assert.equal(Number(s.get('SELECT count(*) AS n FROM archive_events').n), 0);
 });
 
 test('a role without a saved cursor holds nothing back and is named; a low cursor holds mail back', t => {
