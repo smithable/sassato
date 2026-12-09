@@ -4,6 +4,7 @@ import { accessSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lst
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { linkCli } from './runtime-link.js';
 import { Store } from './storage.js';
 import { relaysSaid } from './said.js';
 import { check, id, name, now, text } from './errors.js';
@@ -216,8 +217,7 @@ async function awaitStartup(store:Store,role:string,request:StartupRequest,termi
 }
 function runtimeEnvironment(store:Store,role:string,parentPath:string):{directory:string;env:NodeJS.ProcessEnv} {
   const directory=mkdtempSync(join(dirname(lockPath(store,role)),`.runtime-${role}-`));
-  const cli=fileURLToPath(new URL('../bin/sassato.js',import.meta.url));
-  try{symlinkSync(cli,join(directory,'sassato'));symlinkSync(cli,join(directory,'sas'));}
+  try{linkCli(directory,['sassato','sas'],parentPath);}
   catch(error){rmSync(directory,{recursive:true,force:true});throw error;}
   return {directory,env:{...process.env,PATH:[directory,dirname(process.execPath),parentPath].join(':'),SASSATO_DB:store.path,SASSATO_WORKSPACE:store.workspace,SASSATO_ROLE:role}};
 }

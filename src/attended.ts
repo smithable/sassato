@@ -4,6 +4,7 @@ import { spawn,spawnSync } from 'node:child_process';
 import { constants,existsSync,mkdirSync,readFileSync,realpathSync,statSync,symlinkSync } from 'node:fs';
 import { dirname,isAbsolute,join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { linkCli } from './runtime-link.js';
 import { createInterface } from 'node:readline/promises';
 import { Store,type Row } from './storage.js';
 import { check,id,name,now,safe,text } from './errors.js';
@@ -223,7 +224,8 @@ function prepareRuntime(s:Store,p:Row,generation:number):string {
 }
 function createRuntime(directory:string):void {
   mkdirSync(directory,{mode:0o700});
-  for(const cli of ['sassato','sas']){const target=join(directory,cli);check(!existsSync(target),'Runtime already exists; reconcile uncertain startup instead of spawning again',4);symlinkSync(fileURLToPath(new URL('../bin/sassato.js',import.meta.url)),target);}
+  for(const cli of ['sassato','sas'])check(!existsSync(join(directory,cli)),'Runtime already exists; reconcile uncertain startup instead of spawning again',4);
+  linkCli(directory,['sassato','sas'],process.env.PATH??'');
 }
 function intent(s:Store,p:Row,snapshot:Row,previous?:Row):{w:Row;t:Row;token:string;launch:string} {
   const generation=previous?previous.generation+1:1;check(generation<=2,'The attended probe has exactly two generations');

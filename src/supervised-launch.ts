@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { linkCli } from './runtime-link.js';
 import type { Store } from './storage.js';
 import { check } from './errors.js';
 import { resolveExecutable } from './launch.js';
@@ -39,7 +40,7 @@ export function supervisedLaunch(s: Store, role: string, generation: { worker_id
   const { directory, python } = supervisedRuntime(s.path, generation.worker_id, generation.generation);
   mkdirSync(directory, { mode: 0o700 });
   dropOld(dirname(s.path), generation.worker_id, generation.generation);
-  for (const cli of ['sassato', 'sas']) symlinkSync(fileURLToPath(new URL('../bin/sassato.js', import.meta.url)), join(directory, cli));
+  linkCli(directory, ['sassato', 'sas'], base.PATH ?? '');
   const env = {
     ...base, TERM: base.TERM ?? 'xterm-256color', PATH: [directory, dirname(process.execPath), base.PATH ?? ''].join(':'),
     SASSATO_DB: s.path, SASSATO_WORKSPACE: s.workspace, SASSATO_ROLE: role,
