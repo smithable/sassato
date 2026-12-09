@@ -103,9 +103,9 @@ function members(s: Store, source: 'live' | 'archive'): { kind: string; key: str
 const digestOf = (list: { kind: string; key: string; digest: string }[]) => sha(list.map(x => `${x.kind}:${x.key}:${x.digest}`).join('\n'));
 
 function scoredWakeRows(s: Store): { count: number; events: string[] } {
-  const ids = s.all('SELECT DISTINCT d.event_id AS id FROM scored_wake_delivery d WHERE d.workspace_id=? AND d.event_id IN (SELECT id FROM temp.cand_events) ORDER BY d.event_id', s.ws);
+  const ids = s.all('SELECT DISTINCT d.event_id AS id FROM scored_wake_delivery d WHERE d.workspace_id=? AND d.event_id IN (SELECT id FROM temp.cand_events) ORDER BY d.event_id LIMIT 20', s.ws);
   const count = Number(s.get('SELECT count(*) AS n FROM scored_wake_delivery d WHERE d.workspace_id=? AND d.event_id IN (SELECT id FROM temp.cand_events)', s.ws)!.n);
-  return { count, events: ids.slice(0, 20).map(r => `E${r.id}`) };
+  return { count, events: ids.map(r => `E${r.id}`) };
 }
 
 export function dryRunArchive(s: Store, days = ARCHIVE_DAYS): ArchivePlan {
