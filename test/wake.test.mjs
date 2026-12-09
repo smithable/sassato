@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
@@ -12,6 +12,7 @@ import { requestStop } from '../dist/control.js';
 import { getNotificationProgress, saveNotificationProgress } from '../dist/notification-progress.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { wake, wakeText } from '../dist/wake.js';
+import { beatFile } from '../dist/waiter-beat.js';
 import { fixtureConfig } from './fixtures/team.mjs';
 
 // T977: sas wake, one call per wake.
@@ -270,8 +271,9 @@ test('a second waiter for the same role is refused while the first runs, and a d
   const receipt = () => f.b.get('SELECT state FROM receipts WHERE workspace_id=? AND message_id=? AND recipient=?', f.b.ws, Number(other.id.slice(1)), 'b').state;
   const before = receipt();
   const second = spawnSync(process.execPath, [...args, '--ack', other.id, '--timeout', '1'], { encoding: 'utf8' });
-  assert.equal(second.status, 4, second.stderr);
-  assert.match(second.stderr, new RegExp(`already running \\(pid ${first.pid}, armed `));
+  assert.equal(second.status, 6, second.stderr);
+  assert.match(second.stderr, new RegExp(`already running \\(pid ${first.pid}, started `));
+  assert.match(second.stderr, /saved cursor is still \d+/);
   assert.equal(armed(), 1);
   assert.equal(receipt(), before);
   // Killed, it records no end: its process is gone, so the next one arms.
@@ -284,4 +286,38 @@ test('a second waiter for the same role is refused while the first runs, and a d
   as(f.b, 'b', () => f.b.tx(() => f.b.event('waiter', 'b', 'armed', { pid: process.pid, identity: 'another-boot:1' })));
   await quick(f, { timeout: 1 });
   assert.equal(armed(), 5);
+});
+
+test('the beat refuses a second waiter only while its process lives, per role, and an end removes it (T2684)', async t => {
+  const f = fixture(t);
+  const args = (role, timeout) => ['bin/sassato.js', 'wake', '--db', f.b.path, '--as', role, '--workspace', 'team', '--stop-file', f.stopFile, '--timeout', String(timeout)];
+  const armed = (role) => f.b.all("SELECT id FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action='armed'", f.b.ws, role).length;
+  const until = async (ok, what) => { for (let n = 0; !ok(); n++) { assert.ok(n < 600, what); await new Promise(done => setTimeout(done, 50)); } };
+  const first = spawn(process.execPath, args('b', 60));
+  t.after(() => first.kill('SIGKILL'));
+  await until(() => existsSync(beatFile(f.b, 'b')), 'the waiter beats at once');
+  const cursor = getNotificationProgress(f.b).cursor;
+  // Refused with its own exit code; nothing saved or armed.
+  const second = spawnSync(process.execPath, args('b', 1), { encoding: 'utf8' });
+  assert.equal(second.status, 6, second.stderr);
+  assert.match(second.stderr, new RegExp(`pid ${first.pid}, started `));
+  assert.equal(getNotificationProgress(f.b).cursor, cursor);
+  assert.equal(armed('b'), 1);
+  // Another role's waiter does not count.
+  const a = new Store(f.b.path, 'a'); a.use('team');
+  saveNotificationProgress(a, { cursor, expected_version: 0 });
+  const other = spawn(process.execPath, args('a', 60));
+  t.after(() => { other.kill('SIGKILL'); a.close(); });
+  await until(() => armed('a') === 1, 'role a armed beside b');
+  // A killed waiter leaves its beat, but its process is gone: the next one arms, ends, and takes its beat away.
+  const gone = new Promise(done => first.once('exit', done));
+  first.kill('SIGKILL'); await gone;
+  assert.ok(existsSync(beatFile(f.b, 'b')));
+  const third = spawnSync(process.execPath, args('b', 1), { encoding: 'utf8' });
+  assert.equal(third.status, 0, third.stderr);
+  assert.equal(existsSync(beatFile(f.b, 'b')), false, 'an end removes the beat');
+  // So the re-arm right after an end is never refused.
+  const fourth = spawnSync(process.execPath, args('b', 1), { encoding: 'utf8' });
+  assert.equal(fourth.status, 0, fourth.stderr);
+  assert.equal(armed('b'), 3);
 });

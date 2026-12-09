@@ -11,6 +11,7 @@ import type { Row, Store } from './storage.js';
 import { waitWithManagedObservation } from './managed-wait.js';
 import { getNotificationProgress, saveNotificationProgress } from './notification-progress.js';
 import { acknowledgeMany, processIdentity } from './coordination.js';
+import { dropBeat, runningWaiter, touchBeat } from './waiter-beat.js';
 import { idleOpenWork, unchangedIdleText, type WaitOptions, type WaitResult } from './mail-wait.js';
 import { DIGEST_GROUPS, scoreExplanation, type DigestEntry } from './wait-digest.js';
 import { AppError, check, integer, text } from './errors.js';
@@ -138,7 +139,8 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
   const expect = options.expectMinutes === undefined ? null : integer(options.expectMinutes, 'expected minutes', 0, 10_080);
   // One write transaction: a refused wake acknowledges and records nothing, and two started together cannot both arm.
   const acknowledged = await retryBusy(() => s.tx(() => {
-    refuseSecondWaiter(s, actor);
+    refuseSecondWaiter(s, actor, before.cursor);
+    touchBeat(s, actor);
     const ids = options.ack?.length ? acknowledgeMany(s, options.ack).map((row) => String(row.message_id)) : [];
     // The waiter's own events (T1253) give the time table its waiting spans; they are bookkeeping, never activity.
     s.event('waiter', actor, 'armed', { since, idle_minutes: options.idleMinutes ?? null, waiting_for: waitingFor || null, waiting_source: cause?.source ?? null, expect_minutes: expect, pid: process.pid, identity: processIdentity(process.pid), build: ownBuild(), beat: true });
@@ -154,9 +156,11 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
     result = await retryBusy(() => waitWithManagedObservation(s, { ...wait, since, nudge: true }));
   } catch (error) {
     // A waiter that failed is not left looking armed.
+    dropBeat(s, actor);
     try { s.tx(() => s.event('waiter', actor, 'ended', { reason: 'error', cursor: null })); } catch { /* keep the original error */ }
     throw error;
   }
+  dropBeat(s, actor);
   await retryBusy(() => s.tx(() => s.event('waiter', actor, 'ended', { reason: result.reason, cursor: result.cursor })));
   return formatWake(s,options,since,result,acknowledged,before.version,mergedWork(s,result));
 }
@@ -166,7 +170,10 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
  * the very one that armed (start time and boot, so a killed waiter, a reused PID or a reboot never blocks).
  * Where the identity cannot be read (not Linux, another PID namespace) nothing is refused.
  */
-function refuseSecondWaiter(s: Store, actor: string): void {
+function refuseSecondWaiter(s: Store, actor: string, cursor: number): void {
+  // T2684: the waiter's own beat names its process; one that still lives is the waiter, whatever the log says. Exit 6.
+  const running = runningWaiter(s, actor);
+  check(!running, `A waiter for ${actor} in ${s.workspace} is already running (pid ${running?.pid}, started ${running?.started}). Nothing was saved or acknowledged: the saved cursor is still ${cursor}. Keep that one: its end wakes you.`, 6);
   const last = s.get(`SELECT action,detail,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action IN ('armed','ended') ORDER BY id DESC LIMIT 1`, s.ws, actor);
   if (last?.action !== 'armed') return;
   let armed: { pid?: unknown; identity?: unknown };
