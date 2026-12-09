@@ -15,9 +15,9 @@ test('T2695: a launch link runs the sassato found on the launcher PATH when the 
     const runtime = join(root, 'rt'), old = join(root, '.runtime-a-X'), empty = join(root, 'empty'), installed = join(root, 'installed');
     mkdirSync(runtime); mkdirSync(empty); fake(old, 'sassato', 'old-runtime');
     linkCli(runtime, ['sassato', 'sas'], [old, runtime, empty, installed, 'relative'].join(':'));
-    fake(installed, 'sassato', 'installed-build'); fake(installed, 'sas', 'installed-sas');
+    fake(installed, 'sassato', 'installed-build'); fake(installed, 'sas', 'unrelated-sas');
     assert.equal(run(runtime, 'sassato').stdout.trim(), 'installed-build', 'found when the command runs; another runtime directory and the launcher own directory are skipped');
-    assert.equal(run(runtime, 'sas').stdout.trim(), 'installed-sas');
+    assert.equal(run(runtime, 'sas').stdout.trim(), 'installed-build', 'sas runs the sassato found, never another program called sas');
     fake(empty, 'sassato', 'newer-install');
     assert.equal(run(runtime, 'sassato').stdout.trim(), 'newer-install', 'an earlier PATH directory that gains the command wins at once');
     assert.throws(() => linkCli(runtime, ['sassato'], ''), /EEXIST/, 'never overwrites an existing link');
@@ -43,6 +43,9 @@ test('T2695: the newer-database refusal names this build and another sassato on 
     const text = newerBuildMessage(`${mine}:${other}`, join(mine, 'sassato'));
     assert.match(text, /upgrade this CLI/);
     assert.ok(text.includes(`this one is ${join(mine, 'sassato')}`) && text.includes(join(other, 'sassato')), text);
+    const wrapper = join(root, '.runtime-a-X');
+    mkdirSync(wrapper); linkCli(wrapper, ['sassato'], mine);
+    assert.ok(!newerBuildMessage(`${wrapper}:${mine}`, join(mine, 'sassato')).includes('another on PATH'), 'a runtime wrapper is never named');
     const alone = newerBuildMessage(mine, join(mine, 'sassato'));
     assert.ok(!alone.includes('another on PATH'), alone);
   } finally { rmSync(root, { recursive: true, force: true }); }
