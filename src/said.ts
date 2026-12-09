@@ -198,7 +198,7 @@ export function saidReader(s: Store): string {
  * said to carry a human's words (note --words). Read where they are written, nothing is copied, and none has a
  * number in the record. A note from before the event said so is found by the mark it left on open work. */
 function otherInputs(s: Store, since: string): Row[] {
-  const events = s.all(`SELECT e.id,e.entity,e.entity_id,e.actor,e.detail,e.created_at,q.task_id AS asked_on FROM events e
+  const events = s.all(`SELECT e.id,e.entity,e.entity_id,e.actor,e.detail,e.created_at,q.task_id AS asked_on FROM events_all e
     LEFT JOIN questions q ON e.entity='question' AND q.workspace_id=e.workspace_id AND 'H'||q.id=e.entity_id
     WHERE e.workspace_id=? AND e.created_at>=? AND (
       (e.entity='question' AND e.action='answered' AND json_extract(e.detail,'$.relayed_by') IS NULL)

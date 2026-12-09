@@ -11,7 +11,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 30;
+export const SCHEMA_VERSION = 31;
 export function databasePath(value?: string): string {
   const path = resolve(value ?? process.env.SASSATO_DB ?? `${process.env.XDG_DATA_HOME ?? `${homedir()}/.local/share`}/sassato/sassato.db`);
   let ancestor = path;
@@ -165,7 +165,8 @@ export class Store {
       if (current === 26) { this.db.exec(MIGRATION_27); current = 27; }
       if (current === 27) { this.db.exec(MIGRATION_28); current = 28; }
       if (current === 28) { this.db.exec(MIGRATION_29); current = 29; }
-      if (current === 29) this.db.exec(MIGRATION_30);
+      if (current === 29) { this.db.exec(MIGRATION_30); current = 30; }
+      if (current === 30) this.db.exec(archiveMigration(this.db));
     });
   }
   private cancelClosedQuestions(): void {
@@ -531,6 +532,44 @@ ALTER TABLE tasks ADD COLUMN work_type TEXT;
 INSERT INTO schema_migrations VALUES(30,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=30;
 `;
+
+/**
+ * T2580: archive tables for old history (docs/archive.md). They hold exact copies of rows the live tables
+ * lose, with the live tables' columns (read here, so a column added later fails test/archive.test.mjs until
+ * this is extended). A delete from events, messages or receipts is allowed only for a row whose exact copy
+ * (every column, byte for byte) is already in its archive table, so a wrong WHERE cannot lose a row.
+ */
+export const ARCHIVE_TABLES = [
+  { live: 'events', archive: 'archive_events', key: ['id'] },
+  { live: 'messages', archive: 'archive_messages', key: ['id'] },
+  { live: 'receipts', archive: 'archive_receipts', key: ['workspace_id', 'message_id', 'recipient'] },
+] as const;
+export function archiveMigration(db: DatabaseSync): string {
+  const cols = (table: string) => (db.prepare('SELECT name,type FROM pragma_table_info(?)').all(table) as Row[]);
+  const sql: string[] = [];
+  for (const { live, archive, key } of ARCHIVE_TABLES) {
+    const c = cols(live), rest = c.filter(x => !(key as readonly string[]).includes(x.name));
+    sql.push(`CREATE TABLE ${archive}(${c.map(x => `${x.name} ${x.type}`).join(', ')}, PRIMARY KEY(${key.join(',')}));`);
+    sql.push(`CREATE TRIGGER ${archive}_update BEFORE UPDATE ON ${archive} BEGIN SELECT RAISE(ABORT,'The archive is append-only'); END;`);
+    sql.push(`CREATE TRIGGER ${archive}_delete BEFORE DELETE ON ${archive} BEGIN SELECT RAISE(ABORT,'The archive is append-only'); END;`);
+    const copy = `EXISTS (SELECT 1 FROM ${archive} a WHERE ${key.map(k => `a.${k}=OLD.${k}`).join(' AND ')} AND ${rest.map(x => `a.${x.name} IS OLD.${x.name}`).join(' AND ')})`;
+    if (live === 'events') sql.push('DROP TRIGGER immutable_events_delete;');
+    const name = live === 'events' ? 'immutable_events_delete' : `${live}_delete_needs_copy`;
+    sql.push(`CREATE TRIGGER ${name} BEFORE DELETE ON ${live} WHEN NOT ${copy} BEGIN SELECT RAISE(ABORT,'${live === 'events' ? 'History is append-only' : 'Mail is moved only by archive'}'); END;`);
+  }
+  const list = cols('events').map(x => x.name).join(',');
+  sql.push('CREATE INDEX archive_event_entity ON archive_events(workspace_id,entity,entity_id,id);');
+  sql.push('CREATE INDEX archive_event_cursor ON archive_events(workspace_id,id);');
+  sql.push(`CREATE VIEW events_all AS SELECT ${list} FROM events UNION ALL SELECT ${list} FROM archive_events;`);
+  sql.push(`CREATE TABLE archive_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), actor TEXT NOT NULL, days INTEGER NOT NULL, events INTEGER NOT NULL, messages INTEGER NOT NULL, receipts INTEGER NOT NULL, digest TEXT NOT NULL, created_at TEXT NOT NULL);`);
+  sql.push('CREATE TABLE archive_members(run_id INTEGER NOT NULL REFERENCES archive_runs(id), kind TEXT NOT NULL CHECK(kind IN (\'event\',\'message\',\'receipt\')), key TEXT NOT NULL, PRIMARY KEY(run_id,kind,key)) WITHOUT ROWID;');
+  for (const t of ['archive_runs', 'archive_members']) {
+    sql.push(`CREATE TRIGGER ${t}_update BEFORE UPDATE ON ${t} BEGIN SELECT RAISE(ABORT,'The archive is append-only'); END;`);
+    sql.push(`CREATE TRIGGER ${t}_delete BEFORE DELETE ON ${t} BEGIN SELECT RAISE(ABORT,'The archive is append-only'); END;`);
+  }
+  sql.push("INSERT INTO schema_migrations VALUES(31,strftime('%Y-%m-%dT%H:%M:%fZ','now'));", 'PRAGMA user_version=31;');
+  return sql.join('\n');
+}
 
 const MIGRATION_26 = `
 CREATE TABLE removals(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), ref TEXT NOT NULL, removed_by TEXT NOT NULL, removed_at TEXT NOT NULL, UNIQUE(workspace_id,ref));

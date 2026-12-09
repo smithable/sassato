@@ -213,7 +213,8 @@ export function showRecord(s: Store, recordId: string): Row {
   const tables: Record<string,string> = {M:'messages',F:'facts',K:'feedback',B:'blockers',H:'questions',E:'events',I:'imports'};
   const prefix = recordId[0], table = tables[prefix];
   check(table, 'Expected a task, message, fact, feedback, blocker, question, event or import ID');
-  const row = s.get(`SELECT * FROM ${table} WHERE workspace_id=? AND id=?`,s.ws,id(recordId,prefix));
+  const row = s.get(`SELECT * FROM ${table} WHERE workspace_id=? AND id=?`,s.ws,id(recordId,prefix))
+    ?? (table==='events'||table==='messages' ? s.get(`SELECT * FROM archive_${table} WHERE workspace_id=? AND id=?`,s.ws,id(recordId,prefix)) : undefined);
   check(row, `${recordId} not found in this workspace`,3);
   const result: Row = {...row,id:recordId};
   if (row.task_id) result.task_id=`T${row.task_id}`;
@@ -224,6 +225,6 @@ export function showRecord(s: Store, recordId: string): Row {
     result.now=messageIsNow(s,recordId);
     result.urgency=row.urgency??(row.urgent?5:row.reply?3:1);
   }
-  if (prefix==='M') result.receipts=s.all('SELECT recipient,state,read_at,done_at FROM receipts WHERE workspace_id=? AND message_id=? ORDER BY recipient',s.ws,row.id);
+  if (prefix==='M') result.receipts=s.all('SELECT recipient,state,read_at,done_at FROM receipts WHERE workspace_id=? AND message_id=? UNION ALL SELECT recipient,state,read_at,done_at FROM archive_receipts WHERE workspace_id=? AND message_id=? ORDER BY recipient',s.ws,row.id,s.ws,row.id);
   return result;
 }
