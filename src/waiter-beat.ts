@@ -1,6 +1,7 @@
-import { mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
+import { processIdentity } from './coordination.js';
 import type { Store } from './storage.js';
 
 /**
@@ -16,11 +17,37 @@ export function beatFile(s: Store, role: string): string | undefined {
   return s.path === ':memory:' ? undefined : join(dirname(s.path), 'waiter-beats', createHash('sha256').update(JSON.stringify([basename(s.path), s.workspace, role])).digest('hex').slice(0, 40));
 }
 
-/** Touches the role's beat file. A failure never costs the wait. */
+/**
+ * Touches the role's beat file. It holds the waiter's process (T2684): pid, the identity that tells the very process
+ * from a reused pid, and when it started. A failure never costs the wait.
+ */
 export function touchBeat(s: Store, role: string, at = Date.now()): void {
   const file = beatFile(s, role);
   if (!file) return;
-  try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, String(at)); } catch { /* the wait goes on */ }
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}`;
+    writeFileSync(tmp, JSON.stringify({ at, pid: process.pid, identity: processIdentity(process.pid), started: new Date(at - process.uptime() * 1000).toISOString() }));
+    renameSync(tmp, file); // a reader sees the whole file or the old one, never half
+  } catch { /* the wait goes on */ }
+}
+
+/** The role's waiter that beats now: its beat names a process that is still the very one that wrote it, and not this one. */
+export function runningWaiter(s: Store, role: string): { pid: number; started: string } | undefined {
+  const file = beatFile(s, role);
+  if (!file) return undefined;
+  try {
+    const beat = JSON.parse(readFileSync(file, 'utf8'));
+    if (typeof beat.identity !== 'string' || !Number.isSafeInteger(beat.pid) || beat.pid === process.pid || processIdentity(beat.pid) !== beat.identity) return undefined;
+    return { pid: beat.pid, started: String(beat.started ?? '') };
+  } catch { return undefined; }
+}
+
+/** A waiter that ends takes its own beat away, so the next one is never refused for it. Another process's beat stays. */
+export function dropBeat(s: Store, role: string): void {
+  const file = beatFile(s, role);
+  if (!file) return;
+  try { if (JSON.parse(readFileSync(file, 'utf8')).pid === process.pid) rmSync(file, { force: true }); } catch { /* nothing of ours to remove */ }
 }
 
 /** When the role's waiter last beat, as the file's modification time. */

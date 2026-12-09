@@ -1227,9 +1227,12 @@ sas wake --since 123 --idle-minutes 50 --as builder  # first wake after context
 sas wake --since 140 --ack M12,M13 --as builder      # the re-arm: acknowledge what was handled, wait again
 ```
 
-A role has one waiter per workspace: while one is running, a second `wake` exits 4 naming its process and
-when it armed, and acknowledges and records nothing. A waiter that was killed, or ran before a reboot, never
-blocks (Linux; where the process cannot be read nothing is refused). `--pending` arms nothing and is not affected.
+A role has one waiter per workspace (T2684): the waiter's beat file (beside the database) holds its pid, its process identity and
+its start time; while that process lives, a second `wake` exits 6 naming the pid and start time and the saved cursor, which is
+unchanged, and saves, acknowledges and records nothing. There is no flag to override it. A waiter that ends removes its beat, so
+the re-arm right after a wake is never refused; a waiter that was killed, or ran before a reboot, leaves a beat whose process is
+gone, and it is ignored (Linux; where the process cannot be read nothing is refused). Where no beat exists the log still decides: the
+latest armed event whose process lives refuses with exit 4. `--pending` arms nothing and is not affected.
 
 In one call, `wake`:
 1. acknowledges the mail named with `--ack`, once its cursor checks have passed;
