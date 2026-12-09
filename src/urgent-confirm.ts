@@ -52,10 +52,10 @@ export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: nu
   const actor = s.requireActor(), settings = workspaceSettings(s);
   const settle = options.settle ?? Number(process.env.SASSATO_URGENT_SETTLE ?? DIGEST_SETTLE_SECONDS), confirm = options.seconds ?? settings.urgent_confirm_seconds ?? DEFAULT_URGENT_CONFIRM_SECONDS, every = options.everyMs ?? EVERY_MS;
   // T2620: each recipient's window is the setting plus the settle its own waiter was armed with (the default when it recorded none).
-  const seconds = (r: string) => confirm + (options.settle ?? armedSettle(s, r) ?? settle);
   if (s.role(actor).kind === 'human' || confirm <= 0) return undefined;
   let waiting = (mail.recipients as string[]).filter(r => s.role(r).kind !== 'human' && r !== actor);
   if (!waiting.length) return undefined;
+  const windows = new Map(waiting.map(r => [r, confirm + (options.settle ?? armedSettle(s, r) ?? settle)] as const)), seconds = (r: string) => windows.get(r) ?? confirm + settle;   // read once: a waiter that ends during the wait must not stretch its window
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>(done => setTimeout(done, ms)));
   const cap = settings.busy_cap_minutes ?? DEFAULT_BUSY_CAP_MINUTES, mine = ownBuild(), began = Date.now(); let waited = 0; // the build is read at the start: an install during the wait must not make every waiter look old
   const sentEvent = Number(s.get(`SELECT min(id) id FROM events WHERE workspace_id=? AND entity='message' AND entity_id=? AND action='sent'`, s.ws, mail.id)?.id ?? 0);

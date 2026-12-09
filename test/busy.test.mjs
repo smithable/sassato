@@ -108,9 +108,9 @@ test('a recipient armed with a custom --settle is waited on for the setting plus
   f.as('lead', () => f.s.tx(() => f.s.event('waiter', 'lead', 'armed', { settle: 2 })));
   assert.equal(armedSettle(f.s, 'lead'), 2);
   const m = f.mail('a', 'lead'); f.s.actor = 'a';
-  const got = await confirmUrgent(f.s, m, { seconds: 1, everyMs: 10, sleep: async () => new Promise(r => setTimeout(r, 30)) });   // no options.settle: the armed 2 s counts, so 3 s, not 1 + 120
+  let ended = false;   // the waiter ends during the wait: its window was read at the start and stays 3 s
+  const got = await confirmUrgent(f.s, m, { seconds: 1, everyMs: 10, sleep: async () => { if (!ended) { ended = true; f.as('lead', () => f.s.tx(() => f.s.event('waiter', 'lead', 'ended', {}))); } await new Promise(r => setTimeout(r, 30)); } });   // no options.settle: the armed 2 s counts, so 3 s, not 1 + 120
   assert.equal(got.received, false); assert.deepEqual(got.waiting, ['lead']);
   assert.ok(got.waited >= 3 && got.waited < 10, `waited ${got.waited} s`);
-  f.as('lead', () => f.s.tx(() => f.s.event('waiter', 'lead', 'ended', {})));
   assert.equal(armedSettle(f.s, 'lead'), undefined, 'an ended waiter records no settle');
 });
