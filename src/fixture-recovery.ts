@@ -5,7 +5,7 @@ import { check,now } from './errors.js';
 import { activeStop } from './control.js';
 import * as coordination from './coordination.js';
 import { bindCheckout,currentBinding } from './checkouts.js';
-import { getCheckpoint,checkpointFingerprint,CHECKPOINT_FORMAT } from './checkpoints.js';
+import { getCheckpoint,checkpointFingerprint,checkpointWip,CHECKPOINT_FORMAT } from './checkpoints.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { observeTasks,validateRecoveryEvidence,MAX_CHECKPOINT_BYTES } from './recovery-evidence.js';
 import { validateBriefInput } from './task-briefs.js';
@@ -20,7 +20,8 @@ function ownTransition(s:Store,id:string):{worker:Row;transition:Row;payload:Row
   check(worker.pid===process.pid && worker.process_start===coordination.processIdentity(process.pid),'Only the recorded fixture process may reconcile its generation',3);
   return {worker,transition,payload};
 }
-function saveObservedFixtureCheckpoint(s:Store,snapshot:Row,wip:Row,reported:unknown):void {
+function saveObservedFixtureCheckpoint(s:Store,snapshot:Row,saved:{wip:Row;event:number},reported:unknown):void {
+  const wip=checkpointWip(saved.wip,saved.event);
   const repository={status:'available',observed_at:now(),directory:snapshot.working_dir,root:snapshot.identity.checkout_root,git_dir:snapshot.identity.git_dir,common_dir:snapshot.identity.git_common_dir,branch:snapshot.identity.branch,head:snapshot.identity.head,dirty:snapshot.manifest.length>0,reason:null};
   const detail={format:CHECKPOINT_FORMAT,wip,fingerprint:checkpointFingerprint(s,s.requireActor()),evidence:{version:1,observed:{repository,tasks:observeTasks(s,s.requireActor()),notification_progress:getNotificationProgress(s)},reported}};
   check(Buffer.byteLength(JSON.stringify(detail))<=MAX_CHECKPOINT_BYTES,'Complete fixture checkpoint exceeds its bound');
@@ -47,7 +48,7 @@ export function acknowledgeFixtureRecovery(s:Store,id:string,externalId:string):
     } else binding=bindCheckout(s,{checkout:payload.context.checkout_id,directory:payload.context.working_dir,task:payload.context.task_id,provider:worker.provider,session:externalId});
     const at=now();s.run("UPDATE managed_workers SET binding_id=?,external_id=?,state='running',updated_at=? WHERE id=?",binding.id,externalId,at,worker.id);
     s.run("UPDATE managed_transitions SET state='complete',updated_at=? WHERE id=?",at,id);
-    const recoveredWip=coordination.setWip(s,{current:wip.current||s.task(payload.context.task_id).title,next:wip.next||'Read the assigned task and continue in the verified checkout.',notes:wip.notes||`Fixture-only generation ${worker.generation}; initial context, inbox, task records, configuration, dirty files and handled cursor verified. Real provider management remains disabled.`,expected_version:wip.version});
+    const recoveredWip=coordination.setWipEvent(s,{current:wip.current||s.task(payload.context.task_id).title,next:wip.next||'Read the assigned task and continue in the verified checkout.',notes:wip.notes||`Fixture-only generation ${worker.generation}; initial context, inbox, task records, configuration, dirty files and handled cursor verified. Real provider management remains disabled.`,expected_version:wip.version});
     saveObservedFixtureCheckpoint(s,payload.context,recoveredWip,checkpoint?.evidence?.reported??null);
     s.event('managed-transition',id,'reconciled',{generation:worker.generation,checkpoint:checkpoint?.id??null,context_cursor:context.cursor,read_tasks:records.map((row:Row)=>`T${row.id}`),read_mail:mail.map(row=>row.id),handled_cursor:payload.context.notification_progress.cursor,evidence_kind:'fixture-only'});
     return {worker_id:worker.id,generation:worker.generation,state:'running',external_id:externalId,binding_id:binding.id};
@@ -73,7 +74,7 @@ export function saveFixtureReady(s:Store,id:string,report:unknown,barrier:Fixtur
       s.run('UPDATE supervisor_waiters SET ended_at=? WHERE id=?',now(),waiter.id);
     }
     const briefId=randomUUID(),at=now();s.run('INSERT INTO task_briefs VALUES(?,?,?,?,?,?,?,?)',briefId,s.ws,Number(snapshot.task_id.slice(1)),worker.role,binding.id,JSON.stringify(body),supervisorDigest(body),at);
-    const nextWip=coordination.setWip(s,{current:reported.objective,next:reported.next_action,notes:`Fixture-only managed handoff ready. Complete immutable brief ${briefId}; transition ${id}; generation ${worker.generation}. The brief contains acceptance, decisions/provenance, open issues, validation and exact next action. Wait for verified retirement; do not start new tools.`,expected_version:wip.version});
+    const nextWip=coordination.setWipEvent(s,{current:reported.objective,next:reported.next_action,notes:`Fixture-only managed handoff ready. Complete immutable brief ${briefId}; transition ${id}; generation ${worker.generation}. The brief contains acceptance, decisions/provenance, open issues, validation and exact next action. Wait for verified retirement; do not start new tools.`,expected_version:wip.version});
     s.run("UPDATE managed_workers SET state='ready',updated_at=? WHERE id=?",at,worker.id);
     s.run("UPDATE managed_transitions SET state='ready',brief_id=?,expected_task_versions=?,payload=?,updated_at=? WHERE id=?",briefId,JSON.stringify(snapshot.task_versions),JSON.stringify({...payload,ready_context:snapshot,ready_barrier:barrier}),at,id);
     saveObservedFixtureCheckpoint(s,snapshot,nextWip,evidence);

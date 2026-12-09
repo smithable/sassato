@@ -1,7 +1,7 @@
 import { type Store, type Row } from './storage.js';
 import { check, text } from './errors.js';
-import { setWip, type WipInput } from './coordination.js';
-import { CHECKPOINT_FORMAT, checkpointFingerprint, getCheckpoint } from './checkpoints.js';
+import { setWipEvent, type WipInput } from './coordination.js';
+import { CHECKPOINT_FORMAT, checkpointFingerprint, checkpointWip, getCheckpoint } from './checkpoints.js';
 import { MAX_CHECKPOINT_BYTES, observeRepository, observeTasks, validateRecoveryEvidence } from './recovery-evidence.js';
 import { getNotificationProgress } from './notification-progress.js';
 
@@ -17,9 +17,9 @@ export function saveCheckpoint(s: Store, input: RecoveryInput): Row {
   const repository=observeRepository(configuredDirectory);
   return s.tx(()=>{
     check((s.role(role).working_dir??null)===configuredDirectory,'Role working directory changed during checkpoint capture; retry',4);
-    const wip=setWip(s,input);
+    const {wip,event}=setWipEvent(s,input);
     const evidence={version:1,observed:{repository,tasks:observeTasks(s,role),notification_progress:getNotificationProgress(s)},reported};
-    const detail={format:CHECKPOINT_FORMAT,wip,fingerprint:checkpointFingerprint(s,role),evidence};
+    const detail={format:CHECKPOINT_FORMAT,wip:checkpointWip(wip,event),fingerprint:checkpointFingerprint(s,role),evidence};
     check(Buffer.byteLength(JSON.stringify(detail),'utf8')<=MAX_CHECKPOINT_BYTES,'Checkpoint exceeds 96000 bytes; shorten recovery text or evidence');
     s.event('checkpoint',role,'saved',detail);
     return getCheckpoint(s)!;
