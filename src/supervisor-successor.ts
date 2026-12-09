@@ -258,8 +258,8 @@ const AFTER_UNBLOCK = `nothing starts a dead role: a human runs 'sassato supervi
 function deadReported(s: Store, role: string, none: (reason: string) => undefined): undefined {
   const block = latestBlock(s, role);
   if (block?.action !== 'cleared') return none('the recorded process is gone; reported before');
-  if (since(s, role, 'noted', block.id)) return;
-  record(s, role, 'noted', { reason: 'cleared by a human' });
+  // Check and write in one transaction: only the round that wrote the mark says it.
+  if (!s.tx(() => { if (since(s, role, 'noted', block.id)) return false; s.event('supervisor-replace', role, 'noted', { reason: 'cleared by a human' }); return true; })) return;
   return none(`cleared by a human; the recorded process is gone and ${AFTER_UNBLOCK.split('ROLE').join(role)}`);
 }
 

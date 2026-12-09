@@ -228,7 +228,7 @@ test('a dead worker is not replaced: it is blocked and told',async t=>{
   log.length=0;await successorRound(f.s,Date.now(),io);
   assert.match(log[0].reason,/cleared by a human.*supervise retire builder.*supervise start builder/s,JSON.stringify(log));assert.equal(log.length,1);
   log.length=0;await successorRound(f.s,Date.now(),io);await successorRound(f.s,Date.now(),io);
-  assert.equal(log.filter(e=>e.step==='none'&&/gone/.test(e.reason??'')).length,0,JSON.stringify(log));assert.equal(mailTo(f,'first').length,1);
+  assert.equal(log.length,0,JSON.stringify(log));assert.equal(mailTo(f,'first').length,1);
 });
 
 test('a start or a retirement that is not the supervisor\'s own is left alone; its own, cut off, is blocked',async t=>{
