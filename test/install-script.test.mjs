@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readlinkSync, symlinkSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, spawn } from 'node:child_process';
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -26,7 +26,8 @@ function fixture(t) {
   const db = join(dir, 'state.db'); writeFileSync(db, '');
   const run = (...args) => spawnSync('bash', [resolve('scripts/install.sh'), '--repo', clone, ...args], { encoding: 'utf8', env: { ...process.env, npm_config_prefix: prefix, SASSATO_DB: db } });
   const untouched = () => assert.equal(readlinkSync(join(prefix, 'lib', 'node_modules', 'sassato')), installed);
-  return { dir, run, onMain, offMain, untouched };
+  const lockFile = join(prefix, 'lib', 'node_modules', 'sassato.lock');
+  return { dir, run, onMain, offMain, untouched, lockFile };
 }
 
 test('a commit that is not on origin/main, or does not exist, is refused and nothing is exported (T2564)', (t) => {
@@ -51,4 +52,14 @@ test('a build that fails leaves the installed build in place and installs nothin
   const into = join(f.dir, 'into');
   const r = f.run('--commit', f.onMain, '--into', into);   // the fixture has no lockfile, so npm ci fails
   assert.notEqual(r.status, 0); assert.equal(existsSync(join(into, 'src', 'INSTALLED_COMMIT')), false); f.untouched();
+});
+
+test('a second install while one holds the lock is refused and touches nothing (T2564)', (t) => {
+  const f = fixture(t);
+  const holder = spawn('bash', ['-c', `exec 9>"${f.lockFile}"; flock 9; sleep 20`]);
+  t.after(() => holder.kill());
+  spawnSync('sleep', ['1']);
+  const into = join(f.dir, 'into');
+  const r = f.run('--commit', f.onMain, '--into', into);
+  assert.notEqual(r.status, 0); assert.match(r.stderr, /another install holds/); assert.equal(existsSync(into), false); f.untouched();
 });
