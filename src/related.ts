@@ -135,8 +135,8 @@ export function topicWork(s: Store, task: string): string[] {
     const name = `T${topic.id}`, targets = s.all("SELECT target FROM topic_links WHERE workspace_id=? AND topic_id=? AND status='linked'", s.ws, topic.id).map(l => String(l.target));
     const members = targets.filter(v => /^T\d+$/.test(v)).map(v => s.get('SELECT * FROM tasks WHERE workspace_id=? AND id=?', s.ws, id(v, 'T'))).filter((m): m is Row => !!m && m.kind === 'work');
     const others = members.filter(m => m.id !== row.id && m.status !== 'done' && m.status !== 'dropped' && !supersededBy(s, `T${m.id}`)).map(m => {
-      const found = s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1", s.ws, `T${m.id}`);
-      const note = found ? noteText(found.detail) : '', last = s.get("SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=?", s.ws, `T${m.id}`);
+      const found = s.get("SELECT id,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1", s.ws, `T${m.id}`);
+      const note = found ? noteText(found.detail) : '', last = s.get("SELECT max(id) AS id FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=?", s.ws, `T${m.id}`);
       return { at: Number(last?.id ?? 0), line: `  T${m.id} ${m.status}${m.owner ? ` ${quiet(m.owner, 40)}` : ''} · ${quiet(m.title, 80)}${note ? ` · last note: ${note}` : ''}` };
     }).sort((a, b) => b.at - a.at);
     const said: { at: string; line: string }[] = [];

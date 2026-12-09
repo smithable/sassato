@@ -96,7 +96,7 @@ export function stats(s: Store, options: StatsOptions = {}): Row {
       .map(([r, spells]) => ({ role: r, ...summary([...spells.values()]), tasks: [...(ready.get(r) ?? [])] }));
 
     // Review requests: from each submit to the next verdict on that task.
-    const reviewEvents = s.all(`SELECT entity_id AS task, actor, action, created_at FROM events WHERE workspace_id=? AND entity='task'
+    const reviewEvents = s.all(`SELECT entity_id AS task, actor, action, created_at FROM events_all WHERE workspace_id=? AND entity='task'
       AND action IN ('submitted','review-approved','review-rejected') AND created_at>=? ORDER BY id`, s.ws, since);
     const asked = new Map<string, Row>();
     const reviews: Row[] = [];
