@@ -38,13 +38,22 @@ function onOtherBuild(s: Store, roles: string[], mine: string | undefined): stri
   });
 }
 
+/** T2620: the digest settle the recipient's running waiter was armed with (wake --settle); undefined when it recorded none or none is running. */
+export function armedSettle(s: Store, role: string): number | undefined {
+  const last = s.get("SELECT action,detail FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action IN ('armed','ended') ORDER BY id DESC LIMIT 1", s.ws, role);
+  if (last?.action !== 'armed') return undefined;
+  try { const v = JSON.parse(String(last.detail))?.settle; return typeof v === 'number' && v >= 0 ? v : undefined; } catch { return undefined; }
+}
+
 export interface Confirmed { received: boolean; waited: number; waiting: string[]; busy?: { role: string; minutes: number }[]; stale_build?: string[]; issue?: string; escalated_to?: string; escalation?: string; cut?: boolean; }
 
 /** Wait for every agent recipient of a sent urgent mail; humans are never waited on. The wait is the recipient's digest settle plus the setting, counted from the send (T2619). `sleep`, `everyMs` and `settle` are for tests. */
 export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: number; everyMs?: number; settle?: number; sleep?: (ms: number) => Promise<void>; onBusy?: (role: string, minutes: number) => void } = {}): Promise<Confirmed | undefined> {
   const actor = s.requireActor(), settings = workspaceSettings(s);
-  const settle = options.settle ?? Number(process.env.SASSATO_URGENT_SETTLE ?? DIGEST_SETTLE_SECONDS), seconds = (options.seconds ?? settings.urgent_confirm_seconds ?? DEFAULT_URGENT_CONFIRM_SECONDS) + settle, every = options.everyMs ?? EVERY_MS;
-  if (s.role(actor).kind === 'human' || seconds <= settle) return undefined;
+  const settle = options.settle ?? Number(process.env.SASSATO_URGENT_SETTLE ?? DIGEST_SETTLE_SECONDS), confirm = options.seconds ?? settings.urgent_confirm_seconds ?? DEFAULT_URGENT_CONFIRM_SECONDS, every = options.everyMs ?? EVERY_MS;
+  // T2620: each recipient's window is the setting plus the settle its own waiter was armed with (the default when it recorded none).
+  const seconds = (r: string) => confirm + (options.settle ?? armedSettle(s, r) ?? settle);
+  if (s.role(actor).kind === 'human' || confirm <= 0) return undefined;
   let waiting = (mail.recipients as string[]).filter(r => s.role(r).kind !== 'human' && r !== actor);
   if (!waiting.length) return undefined;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>(done => setTimeout(done, ms)));
@@ -57,7 +66,7 @@ export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: nu
   let issue: Row | undefined, escalatedTo: string | undefined, escalationId: string | undefined; const alarmed: string[] = [];
   try {
   // T2764: every recipient is judged at its own deadline: the send plus the window; one that became free during the window gets its window from then, at most one window more. At the deadline a fresh busy mark is told to the sender and not waited on (the mail waits for the end of its turn); free, unmarked or stale-busy is alarmed.
-  const deadline = (r: string) => { const b = busyOf(s, r, cap), base = began + seconds * 1000; return b?.state === 'free' ? Math.min(Math.max(base, Date.parse(b.at) + seconds * 1000), base + seconds * 1000) : base; };
+  const deadline = (r: string) => { const b = busyOf(s, r, cap), window = seconds(r) * 1000, base = began + window; return b?.state === 'free' ? Math.min(Math.max(base, Date.parse(b.at) + window), base + window) : base; };
   const raise = (late: string[]) => {
     const old = onOtherBuild(s, late, mine); stale.push(...old); old.forEach(r => handled.add(r));
     const names = late.filter(r => !old.includes(r)); if (!names.length) return;
