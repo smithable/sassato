@@ -131,7 +131,7 @@ test('missing claims are distinct from explicit empty reports; malformed saved e
   assert.doesNotMatch(empty.missing_evidence.join(' '),/Agent validation/);
   const detail=JSON.parse(s.get("SELECT detail FROM events WHERE entity='checkpoint' ORDER BY id DESC LIMIT 1").detail);
   s.tx(()=>s.event('checkpoint','builder','saved',{...detail,evidence:{version:1,observed:{},reported:null}}));
-  const malformed=getCheckpoint(s);assert.equal(malformed.state,'stale');assert.equal(malformed.current,detail.wip.current);assert.equal(malformed.evidence,null);
+  const malformed=getCheckpoint(s);assert.equal(malformed.state,'stale');assert.equal(malformed.current,getWip(s).current);assert.equal(malformed.evidence,null);
 });
 
 test('evidence validation rejects oversized, unknown, secret or ambiguous job claims without changing WIP',test=>{
@@ -169,11 +169,11 @@ test('historical evidence rejects malformed progress identities, times and curso
   ]) {
     const corrupted=structuredClone(detail);Object.assign(corrupted.evidence.observed.notification_progress,patch);
     s.tx(()=>s.event('checkpoint','builder','saved',corrupted));
-    const shown=getCheckpoint(s);assert.equal(shown.state,'stale',JSON.stringify(patch));assert.equal(shown.current,detail.wip.current);assert.equal(shown.evidence,null);
+    const shown=getCheckpoint(s);assert.equal(shown.state,'stale',JSON.stringify(patch));assert.equal(shown.current,getWip(s).current);assert.equal(shown.evidence,null);
   }
   for(const observed_at of ['not-a-date','42','2026-02-30T00:00:00.000Z']) {
     const corrupted=structuredClone(detail);corrupted.evidence.observed.repository.observed_at=observed_at;
     s.tx(()=>s.event('checkpoint','builder','saved',corrupted));
-    const shown=getCheckpoint(s);assert.equal(shown.state,'stale');assert.equal(shown.current,detail.wip.current);
+    const shown=getCheckpoint(s);assert.equal(shown.state,'stale');assert.equal(shown.current,getWip(s).current);
   }
 });
