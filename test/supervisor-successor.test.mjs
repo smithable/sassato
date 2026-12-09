@@ -220,9 +220,15 @@ test('a dead worker is not replaced: it is blocked and told',async t=>{
   assert.equal(log.find(e=>e.step==='blocked')?.phase,'found dead',JSON.stringify(log));
   assert.equal(worker(f).generation,1);assert.equal(mailTo(f,'first').length,1);
   assert.equal(mailTo(f,'second')[0].urgent,1);assert.equal(mailTo(f,'first')[0].urgent,0);
-  f.s.actor='human';clearReplacementBlock(f.s,'builder','looked');f.s.actor='reviewer';
+  // Reported but not cleared: said every round. Cleared: what is the human's to do, once, and then quiet (T2688).
   log.length=0;await successorRound(f.s,Date.now(),io);
-  assert.match(log[0].reason,/reported before/,JSON.stringify(log));assert.equal(log.length,1);assert.equal(mailTo(f,'first').length,1);
+  assert.match(log[0].reason,/blocked until a human clears it/,JSON.stringify(log));
+  f.s.actor='human';const out=clearReplacementBlock(f.s,'builder','looked');f.s.actor='reviewer';
+  assert.match(out.next,/starts nothing.*supervise retire builder.*supervise start builder/s,JSON.stringify(out));
+  log.length=0;await successorRound(f.s,Date.now(),io);
+  assert.match(log[0].reason,/cleared by a human.*supervise retire builder.*supervise start builder/s,JSON.stringify(log));assert.equal(log.length,1);
+  log.length=0;await successorRound(f.s,Date.now(),io);await successorRound(f.s,Date.now(),io);
+  assert.equal(log.length,0,JSON.stringify(log));assert.equal(mailTo(f,'first').length,1);
 });
 
 test('a start or a retirement that is not the supervisor\'s own is left alone; its own, cut off, is blocked',async t=>{
