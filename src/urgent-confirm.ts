@@ -3,7 +3,8 @@ import { reportIssue } from './feedback.js';
 import { send, processIdentity } from './coordination.js';
 import { readFileSync } from 'node:fs';
 import { DIGEST_SETTLE_SECONDS } from './mail-wait.js';
-import { nudgeChain, workspaceSettings, DEFAULT_URGENT_CONFIRM_SECONDS } from './workspace-settings.js';
+import { nudgeChain, workspaceSettings, DEFAULT_URGENT_CONFIRM_SECONDS, DEFAULT_BUSY_CAP_MINUTES } from './workspace-settings.js';
+import { busyOf } from './busy.js';
 
 /** T2582: an urgent send from an agent stays and looks for the mail's receipt, then escalates when none comes. */
 const EVERY_MS = 5000;
@@ -37,38 +38,49 @@ function onOtherBuild(s: Store, roles: string[], mine: string | undefined): stri
   });
 }
 
-export interface Confirmed { received: boolean; waited: number; waiting: string[]; stale_build?: string[]; issue?: string; escalated_to?: string; escalation?: string; cut?: boolean; }
+export interface Confirmed { received: boolean; waited: number; waiting: string[]; busy?: { role: string; minutes: number }[]; stale_build?: string[]; issue?: string; escalated_to?: string; escalation?: string; cut?: boolean; }
 
 /** Wait for every agent recipient of a sent urgent mail; humans are never waited on. The wait is the recipient's digest settle plus the setting, counted from the send (T2619). `sleep`, `everyMs` and `settle` are for tests. */
-export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: number; everyMs?: number; settle?: number; sleep?: (ms: number) => Promise<void> } = {}): Promise<Confirmed | undefined> {
+export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: number; everyMs?: number; settle?: number; sleep?: (ms: number) => Promise<void>; onBusy?: (role: string, minutes: number) => void } = {}): Promise<Confirmed | undefined> {
   const actor = s.requireActor(), settings = workspaceSettings(s);
   const settle = options.settle ?? Number(process.env.SASSATO_URGENT_SETTLE ?? DIGEST_SETTLE_SECONDS), seconds = (options.seconds ?? settings.urgent_confirm_seconds ?? DEFAULT_URGENT_CONFIRM_SECONDS) + settle, every = options.everyMs ?? EVERY_MS;
   if (s.role(actor).kind === 'human' || seconds <= settle) return undefined;
   let waiting = (mail.recipients as string[]).filter(r => s.role(r).kind !== 'human' && r !== actor);
   if (!waiting.length) return undefined;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>(done => setTimeout(done, ms)));
-  const mine = ownBuild(), began = Date.now(); let waited = 0; // the build is read at the start: an install during the wait must not make every waiter look old
+  const cap = settings.busy_cap_minutes ?? DEFAULT_BUSY_CAP_MINUTES, mine = ownBuild(), began = Date.now(); let waited = 0; // the build is read at the start: an install during the wait must not make every waiter look old
   const sentEvent = Number(s.get(`SELECT min(id) id FROM events WHERE workspace_id=? AND entity='message' AND entity_id=? AND action='sent'`, s.ws, mail.id)?.id ?? 0);
   // A Bash call cut mid-wait (SIGTERM, SIGINT, SIGHUP) says so and exits 5: no issue, no escalation (Fable's read of T2582).
   const cut = (signal: string) => { console.error(`sassato: confirmation cut after ${Math.round((Date.now() - began) / 1000)} s: ${mail.id} not yet received by ${waiting.join(', ')}; look with sassato sent (${signal})`); process.exit(5); };
   const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const, handlers = signals.map(sig => { const h = () => cut(sig); process.once(sig, h); return h; });
+  const handled = new Set<string>(), busy: { role: string; minutes: number }[] = [], stale: string[] = [];
+  let issue: Row | undefined, escalatedTo: string | undefined, escalationId: string | undefined; const alarmed: string[] = [];
   try {
+  // T2764: every recipient is judged at its own deadline: the send plus the window; one that became free during the window gets its window from then, at most one window more. At the deadline a fresh busy mark is told to the sender and not waited on (the mail waits for the end of its turn); free, unmarked or stale-busy is alarmed.
+  const deadline = (r: string) => { const b = busyOf(s, r, cap), base = began + seconds * 1000; return b?.state === 'free' ? Math.min(Math.max(base, Date.parse(b.at) + seconds * 1000), base + seconds * 1000) : base; };
+  const raise = (late: string[]) => {
+    const old = onOtherBuild(s, late, mine); stale.push(...old); old.forEach(r => handled.add(r));
+    const names = late.filter(r => !old.includes(r)); if (!names.length) return;
+    const text = names.join(', '), next = nudgeChain(settings).find(r => r !== actor && !names.includes(r) && !(mail.recipients as string[]).includes(r) && s.role(r).kind === 'agent');
+    // One transaction: the issue record and the single escalation mail, which is not confirmed again.
+    s.tx(() => {
+      const raised = reportIssue(s, `urgent ${mail.id} to ${text} not received in ${Math.round((Date.now() - began) / 1000)} s`, { cost: 0, ...(next ? { to: next } : {}) });
+      const sent = next ? send(s, [next], `${actor}'s urgent ${mail.id} to ${text} was not received in ${Math.round((Date.now() - began) / 1000)} s (issue ${raised.id}). Reach ${text} by a direct message if you can, and look at why its waiter did not deliver.`, { urgent: true }) : undefined;
+      issue ??= raised; if (next && !escalatedTo) { escalatedTo = next; escalationId = String(sent!.id); }
+    });
+    names.forEach(r => handled.add(r)); alarmed.push(...names);
+  };
   for (;;) {
     waiting = waiting.filter(r => !received(s, mail.id as string, r, sentEvent));
     waited = Math.round((Date.now() - began) / 1000);
-    if (!waiting.length || Date.now() - began >= seconds * 1000) break;
-    await sleep(Math.min(every, seconds * 1000 - (Date.now() - began)));
+    const now = Date.now(), pending = waiting.filter(r => !handled.has(r)), late = pending.filter(r => now >= deadline(r));
+    const alarm = late.filter(r => { const b = busyOf(s, r, cap); if (b?.state === 'busy' && !b.stale) { busy.push({ role: r, minutes: b.minutes }); handled.add(r); options.onBusy?.(r, b.minutes); return false; } return true; });
+    if (alarm.length) raise(alarm);
+    const open = pending.filter(r => !late.includes(r));
+    if (!open.length) break;
+    await sleep(Math.max(1, Math.min(every, Math.min(...open.map(deadline)) - now)));
   }
   } finally { signals.forEach((sig, i) => process.removeListener(sig, handlers[i]!)); }
-  if (!waiting.length) return { received: true, waited, waiting };
-  // A waiter armed by an older build may not save the progress the receipt reads: say so, raise nothing for it.
-  const stale = onOtherBuild(s, waiting, mine); waiting = waiting.filter(r => !stale.includes(r));
-  if (!waiting.length) return { received: false, waited, waiting: [], stale_build: stale };
-  // One transaction: the issue record and the single escalation mail, which is not confirmed again.
-  const names = waiting.join(', '), next = nudgeChain(settings).find(r => r !== actor && !waiting.includes(r) && !(mail.recipients as string[]).includes(r) && s.role(r).kind === 'agent');
-  return s.tx(() => {
-    const issue = reportIssue(s, `urgent ${mail.id} to ${names} not received in ${waited} s`, { cost: 0, ...(next ? { to: next } : {}) });
-    const escalation = next ? send(s, [next], `${actor}'s urgent ${mail.id} to ${names} was not received in ${waited} s (issue ${issue.id}). Reach ${names} by a direct message if you can, and look at why its waiter did not deliver.`, { urgent: true }) : undefined;
-    return { received: false, waited, waiting, ...(stale.length ? { stale_build: stale } : {}), issue: String(issue.id), ...(next ? { escalated_to: next, escalation: String(escalation!.id) } : {}) };
-  });
+  if (!waiting.length && !alarmed.length && !stale.length) return { received: true, waited, waiting }; // an alarm already raised is never taken back by a late receipt
+  return { received: false, waited, waiting: alarmed, ...(busy.length ? { busy } : {}), ...(stale.length ? { stale_build: stale } : {}), ...(issue ? { issue: String(issue.id) } : {}), ...(escalatedTo ? { escalated_to: escalatedTo, escalation: escalationId } : {}) };
 }
