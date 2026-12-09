@@ -61,6 +61,7 @@ test('each recipient is judged at its own deadline: one busy does not hold the o
   const got = await confirmUrgent(f.s, m, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => { await new Promise(r => setTimeout(r, 30)); if (f.issues() === 1 && !alarmedWhileOpen) { alarmedWhileOpen = true; f.read(m.id, 'coordinator'); } if (++looks > 400) f.read(m.id, 'coordinator'); } });
   assert.equal(alarmedWhileOpen, true, 'lead was alarmed while coordinator was still busy');
   assert.deepEqual(got.waiting, ['lead']); assert.equal(f.issues(), 1);
+  assert.equal(got.received, false); assert.ok(got.issue, 'the alarm for lead stays in the result although coordinator read it');
 });
 
 test('free and unread: the alarm is raised as before', async (t) => {

@@ -81,6 +81,6 @@ export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: nu
     await sleep(Math.max(1, Math.min(every, Math.min(...open.map(deadline)) - now)));
   }
   } finally { signals.forEach((sig, i) => process.removeListener(sig, handlers[i]!)); }
-  if (!waiting.length) return { received: true, waited, waiting };
+  if (!waiting.length && !alarmed.length && !stale.length) return { received: true, waited, waiting }; // an alarm already raised is never taken back by a late receipt
   return { received: false, waited, waiting: alarmed, ...(busy.length ? { busy } : {}), ...(stale.length ? { stale_build: stale } : {}), ...(issue ? { issue: String(issue.id) } : {}), ...(escalatedTo ? { escalated_to: escalatedTo, escalation: escalationId } : {}) };
 }
