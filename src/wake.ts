@@ -142,7 +142,7 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
     refuseSecondWaiter(s, actor, before.cursor);
     const ids = options.ack?.length ? acknowledgeMany(s, options.ack).map((row) => String(row.message_id)) : [];
     // The waiter's own events (T1253) give the time table its waiting spans; they are bookkeeping, never activity.
-    s.event('waiter', actor, 'armed', { since, idle_minutes: options.idleMinutes ?? null, waiting_for: waitingFor || null, waiting_source: cause?.source ?? null, expect_minutes: expect, pid: process.pid, identity: processIdentity(process.pid), build: ownBuild(), beat: true });
+    s.event('waiter', actor, 'armed', { since, idle_minutes: options.idleMinutes ?? null, waiting_for: waitingFor || null, waiting_source: cause?.source ?? null, expect_minutes: expect, settle: options.settle ?? null, pid: process.pid, identity: processIdentity(process.pid), build: ownBuild(), beat: true });
     return ids;
   }));
   // After the commit: a refused or failed arming leaves no beat. Until it is written the armed event itself refuses a second one.

@@ -101,3 +101,16 @@ test('the commands: busy and free write a mark with no text, take no argument, a
   assert.equal(f.cli(['free', '--as', 'lead']).status, 0); assert.equal(busyOf(f.s, 'lead', 45).state, 'free');
   assert.notEqual(f.cli(['busy', 'now', '--as', 'lead']).status, 0);
 });
+
+test('a recipient armed with a custom --settle is waited on for the setting plus that settle, not the fixed digest settle (T2620)', async (t) => {
+  const f = fixture(t), { armedSettle } = await import('../dist/urgent-confirm.js');
+  assert.equal(armedSettle(f.s, 'lead'), undefined, 'no waiter, no armed settle');
+  f.as('lead', () => f.s.tx(() => f.s.event('waiter', 'lead', 'armed', { settle: 2 })));
+  assert.equal(armedSettle(f.s, 'lead'), 2);
+  const m = f.mail('a', 'lead'); f.s.actor = 'a';
+  let ended = false;   // the waiter ends during the wait: its window was read at the start and stays 3 s
+  const got = await confirmUrgent(f.s, m, { seconds: 1, everyMs: 10, sleep: async () => { if (!ended) { ended = true; f.as('lead', () => f.s.tx(() => f.s.event('waiter', 'lead', 'ended', {}))); } await new Promise(r => setTimeout(r, 30)); } });   // no options.settle: the armed 2 s counts, so 3 s, not 1 + 120
+  assert.equal(got.received, false); assert.deepEqual(got.waiting, ['lead']);
+  assert.ok(got.waited >= 3 && got.waited < 10, `waited ${got.waited} s`);
+  assert.equal(armedSettle(f.s, 'lead'), undefined, 'an ended waiter records no settle');
+});
