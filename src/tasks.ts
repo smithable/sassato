@@ -1,5 +1,6 @@
 import { similarQuestions } from './similar.js';
 import { markWork, openTopicsOf, requireWordsCleared } from './words.js';
+import { VERIFY_FORM, closingNotes, verifyOf } from './verify-line.js';
 import { guardedFacts, guardReason } from './fact-guards.js';
 import { pullName, type PullState } from './pull-requests.js';
 import { type Store, type Row, type Param } from './storage.js';
@@ -128,7 +129,7 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
   });
 }
 // spare: true lists only spare tasks, false only the others; unset lists both (T1102).
-export interface ListTaskOptions { status?: string; owner?: string; forRole?: string; available?: boolean; limit?: number; after?: string; spare?: boolean; kind?: string; area?: string; type?: string; uncategorised?: boolean }
+export interface ListTaskOptions { status?: string; owner?: string; forRole?: string; available?: boolean; limit?: number; after?: string; spare?: boolean; kind?: string; area?: string; type?: string; uncategorised?: boolean; johanFeedback?: boolean }
 function queryTasks(s: Store, options: ListTaskOptions, fetchLimit: number): Row[] {
   const clauses = ['t.workspace_id=?'], params: Param[] = [s.ws];
   if (options.status && options.status !== 'all') {
@@ -138,6 +139,7 @@ function queryTasks(s: Store, options: ListTaskOptions, fetchLimit: number): Row
   if (options.owner) { s.role(options.owner); clauses.push('t.owner=?'); params.push(options.owner); }
   if (options.forRole) { s.role(options.forRole); clauses.push('t.for_role=?'); params.push(options.forRole); }
   if (options.spare !== undefined) clauses.push(options.spare ? 't.spare=1' : 't.spare=0');
+  if (options.johanFeedback) clauses.push('t.johan_feedback=1');
   if (options.area !== undefined) { const words = areaValue(options.area).split(',').filter(Boolean); clauses.push(`(${words.map(() => 't.area LIKE ?').join(' OR ')})`); params.push(...words.map(w => `%,${w},%`)); }
   if (options.type !== undefined) { clauses.push('t.work_type=?'); params.push(typeValue(options.type)); }
   if (options.uncategorised) { check(!options.area && !options.type, '--uncategorised lists tasks with no area and no type; it takes neither --area nor --type', 2); clauses.push("t.area='' AND t.work_type IS NULL"); }
@@ -321,6 +323,8 @@ function completeTask(s: Store, row: Row, options: { ref?: string }, allowOpen: 
   unblocked(s, row);
   // A human may always close.
   if (!human(s)) requireWordsCleared(s, row);
+  // T2436: Johan's feedback is closed with a line that says where he can check it.
+  check(!row.johan_feedback || human(s) || verifyOf(closingNotes(s, taskId(row))), `This task is marked Johan feedback: before it is closed, a note on it needs a line:\n${VERIFY_FORM}`, 4);
   check(!row.review_required || row.reviewed_by, 'This task needs an approved review before completion', 4);
   if (options.ref !== undefined) text(options.ref, 'reference', 1000);
   return change(s, row, { status: 'done', lease_until: null, completed_at: now() }, 'completed', { ref: options.ref ?? null });
