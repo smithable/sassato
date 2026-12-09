@@ -3,6 +3,7 @@ import { mkdirSync, existsSync, realpathSync, chmodSync } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { check, name, now, safe, id } from './errors.js';
+import { newerBuildMessage } from './runtime-link.js';
 import { assertManagedIdentity,assertManagedWrite,type ManagedCredentials,type ManagedWriteMode } from './managed-generation.js';
 
 // SQLite rows deliberately stay flexible at this small adapter boundary.
@@ -48,7 +49,7 @@ export class Store {
       this.migrate();
     } else {
       const version = Number(this.get('PRAGMA user_version')?.user_version);
-      check(version <= SCHEMA_VERSION, 'Database was created by a newer Sassato; upgrade this CLI', 3);
+      if (version > SCHEMA_VERSION) check(false, newerBuildMessage(), 3);
       check(version === SCHEMA_VERSION, 'Database schema requires a writable migration; run sassato migrate with this database', 3);
     }
     } catch (error) { this.db.close(); throw error; }
@@ -123,12 +124,12 @@ export class Store {
   }
   private migrate(): void {
     const version = Number(this.get('PRAGMA user_version')?.user_version);
-    check(version <= SCHEMA_VERSION, 'Database was created by a newer Sassato; upgrade this CLI', 3);
+    if (version > SCHEMA_VERSION) check(false, newerBuildMessage(), 3);
     if (version === SCHEMA_VERSION) return;
     this.tx(() => {
       // Re-read under the write lock: another CLI may have migrated while we waited.
       let current = Number(this.get('PRAGMA user_version')?.user_version);
-      check(current <= SCHEMA_VERSION, 'Database was created by a newer Sassato; upgrade this CLI', 3);
+      if (current > SCHEMA_VERSION) check(false, newerBuildMessage(), 3);
       if (current === 0) { this.db.exec(SCHEMA); current = 1; }
       if (current === 1) { this.db.exec(MIGRATION_2); current = 2; }
       if (current === 2) { this.db.exec(MIGRATION_3); current = 3; }

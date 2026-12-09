@@ -18,7 +18,7 @@ function fixture(t,provider='codex') {
   const dir=mkdtempSync(join(tmpdir(),'sassato-attended-')),db=join(dir,'state.db'),repo=join(dir,'repo'),bin=join(dir,'bin');mkdirSync(repo);mkdirSync(bin);
   const run=(cmd,args,options={})=>{const result=spawnSync(cmd,args,{encoding:'utf8',timeout:60000,...options});assert.equal(result.status,0,result.stdout+result.stderr);return result.stdout;};
   for(const args of [['init','-b','main'],['config','user.name','Fixture'],['config','user.email','fixture@example.invalid'],['-c','core.hooksPath=/dev/null','commit','--allow-empty','-m','seed']])run('git',args,{cwd:repo});
-  copyFileSync(resolve('test/fixtures/attended-provider.py'),join(bin,provider));chmodSync(join(bin,provider),0o700);
+  copyFileSync(resolve('test/fixtures/attended-provider.py'),join(bin,provider));chmodSync(join(bin,provider),0o700);for(const name of ['sassato','sas'])symlinkSync(resolve('bin/sassato.js'),join(bin,name)); // the launcher's PATH starts at the build under test, as the runtime links now follow PATH (T2695)
   const s=new Store(db,'human',{create:true});initWorkspace(s,'demo');
   setRole(s,'builder',{kind:'agent',provider,working_dir:repo});setRole(s,'controller',{kind:'agent'});
   setWorkspaceSettings(s,{busy_checks:[{name:'fixture-protected-work',type:'command',argv:['/usr/bin/false'],cwd:dir,timeout_ms:1000},{name:'late-fixture-guard',type:'command',argv:['python3','-c','import pathlib,sys;sys.exit(0 if pathlib.Path(sys.argv[1]).exists() else 1)',join(dir,'late-busy')],cwd:dir,timeout_ms:1000}],stop_file:join(dir,'STOP')});
@@ -72,7 +72,7 @@ test('external guard becoming busy after Enter and the first idle check blocks t
 test('the documented setup script enrolls a fresh disposable role without provider calls',t=>{
   const f=fixture(t),cli=resolve('bin/sassato.js');
   f.run(process.execPath,[cli,'init','--db',f.db,'--workspace','supervisor-probe','--humans','operator','--as','operator','--no-interactive']);
-  writeFileSync(join(f.dir,'source-roles.json'),JSON.stringify([f.s.role('builder')]));symlinkSync(cli,join(f.bin,'sassato'));
+  writeFileSync(join(f.dir,'source-roles.json'),JSON.stringify([f.s.role('builder')]));
   const setup=readFileSync('docs/attended-supervisor.md','utf8').split("python3 - <<'PY'\n")[1].split('\nPY')[0];
   f.run('python3',['-c',setup],{env:{...process.env,PATH:f.bin+':'+process.env.PATH,TRIAL_EVIDENCE:f.dir,PROBE_DB:f.db,PROBE_ROLE:'probe-script',PROBE_REPO:f.repo,SOURCE_ROLE:'builder',PROVIDER:'codex'}});
   assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='attended-enrollment' AND entity_id='probe-script'").n,1);assert.equal(f.s.get('SELECT count(*) n FROM managed_workers').n,0);
