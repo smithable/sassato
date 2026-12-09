@@ -53,11 +53,11 @@ export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: nu
   // A Bash call cut mid-wait (SIGTERM, SIGINT, SIGHUP) says so and exits 5: no issue, no escalation (Fable's read of T2582).
   const cut = (signal: string) => { console.error(`sassato: confirmation cut after ${Math.round((Date.now() - began) / 1000)} s: ${mail.id} not yet received by ${waiting.join(', ')}; look with sassato sent (${signal})`); process.exit(5); };
   const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const, handlers = signals.map(sig => { const h = () => cut(sig); process.once(sig, h); return h; });
-  const MINUTE = 60_000, ceiling = began + seconds * 1000 + cap * MINUTE, handled = new Set<string>(), busy: { role: string; minutes: number }[] = [], stale: string[] = [];
+  const handled = new Set<string>(), busy: { role: string; minutes: number }[] = [], stale: string[] = [];
   let issue: Row | undefined, escalatedTo: string | undefined, escalationId: string | undefined; const alarmed: string[] = [];
   try {
-  // T2764: every recipient is judged at its own deadline: the send plus the window, counted from when it became free; a fresh busy mark holds the alarm until the cap runs out. A ceiling (the window plus one cap) stops busy and free marks from putting an alarm off for ever.
-  const deadline = (r: string) => { const b = busyOf(s, r, cap), base = began + seconds * 1000; return Math.min(b?.state === 'free' ? Math.max(began, Date.parse(b.at)) + seconds * 1000 : b?.state === 'busy' && !b.stale ? Math.max(base, Date.parse(b.at) + cap * MINUTE) : base, ceiling); };
+  // T2764: every recipient is judged at its own deadline: the send plus the window; one that became free during the window gets its window from then, at most one window more. At the deadline a fresh busy mark is told to the sender and not waited on (the mail waits for the end of its turn); free, unmarked or stale-busy is alarmed.
+  const deadline = (r: string) => { const b = busyOf(s, r, cap), base = began + seconds * 1000; return b?.state === 'free' ? Math.min(Math.max(base, Date.parse(b.at) + seconds * 1000), base + seconds * 1000) : base; };
   const raise = (late: string[]) => {
     const old = onOtherBuild(s, late, mine); stale.push(...old); old.forEach(r => handled.add(r));
     const names = late.filter(r => !old.includes(r)); if (!names.length) return;
@@ -74,8 +74,8 @@ export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: nu
     waiting = waiting.filter(r => !received(s, mail.id as string, r, sentEvent));
     waited = Math.round((Date.now() - began) / 1000);
     const now = Date.now(), pending = waiting.filter(r => !handled.has(r)), late = pending.filter(r => now >= deadline(r));
-    for (const r of pending) { const b = busyOf(s, r, cap); if (now >= began + seconds * 1000 && b?.state === 'busy' && !b.stale && !busy.some(x => x.role === r)) { busy.push({ role: r, minutes: b.minutes }); options.onBusy?.(r, b.minutes); } }
-    if (late.length) raise(late);
+    const alarm = late.filter(r => { const b = busyOf(s, r, cap); if (b?.state === 'busy' && !b.stale) { busy.push({ role: r, minutes: b.minutes }); handled.add(r); options.onBusy?.(r, b.minutes); return false; } return true; });
+    if (alarm.length) raise(alarm);
     const open = pending.filter(r => !late.includes(r));
     if (!open.length) break;
     await sleep(Math.max(1, Math.min(every, Math.min(...open.map(deadline)) - now)));

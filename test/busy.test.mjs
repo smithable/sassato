@@ -31,37 +31,29 @@ function fixture(t) {
   return { s, as, cli, mail, mailTo, read, mark, oldMark, confirm, issues, path };
 }
 
-test('busy within the cap: the mail waits, the sender is told, no alarm while it is read in the turn', async (t) => {
+test('busy at the end of the window: the sender is told the mail waits, and carries on: no issue, no escalation', async (t) => {
   const f = fixture(t); f.mark('lead', 'busy');
-  const m = f.mail('a', 'lead'), told = []; let looks = 0; f.s.actor = 'a';
-  const got = await confirmUrgent(f.s, m, { seconds: 1, settle: 0, everyMs: 10, onBusy: (r, min) => told.push([r, min]), sleep: async () => { await new Promise(r => setTimeout(r, 30)); if (++looks === 60) f.read(m.id, 'lead'); } });
-  assert.equal(got.received, true); assert.deepEqual(told, [['lead', 0]]); assert.equal(got.issue, undefined);
+  const m = f.mail('a', 'lead'), told = []; f.s.actor = 'a';
+  const began = Date.now(), got = await confirmUrgent(f.s, m, { seconds: 1, settle: 0, everyMs: 10, onBusy: (r, min) => told.push([r, min]), sleep: async () => new Promise(r => setTimeout(r, 30)) });
+  assert.equal(got.received, false); assert.deepEqual(got.waiting, []); assert.deepEqual(got.busy, [{ role: 'lead', minutes: 0 }]); assert.deepEqual(told, [['lead', 0]]);
+  assert.equal(got.issue, undefined); assert.ok(Date.now() - began < 3000, 'no waiting to the cap');
   assert.equal(f.issues(), 0);
   assert.equal(f.s.get("SELECT count(*) n FROM messages WHERE sender='a' AND id>?", Number(m.id.slice(1))).n, 0, 'no escalation mail');
 });
 
-test('busy longer than the cap: the alarm is raised when the mark runs out', async (t) => {
-  const f = fixture(t); f.oldMark('lead', 'busy', 44.98);
-  const began = Date.now(), got = await f.confirm(f.mail('a', 'lead'));
-  assert.deepEqual(got.waiting, ['lead']); assert.ok(got.issue); assert.ok(Date.now() - began >= 400, 'it held until the cap ran out');
-  assert.equal(f.issues(), 1);
-});
-
-test('busy, then free and still unread: the window counts from when it became free', async (t) => {
+test('busy, then free during the window and still unread: the window counts from when it became free, one extra window at most', async (t) => {
   const f = fixture(t); f.mark('lead', 'busy');
-  const m = f.mail('a', 'lead'); let looks = 0; f.s.actor = 'a'; let freedAt = 0;
-  const got = await confirmUrgent(f.s, m, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => { await new Promise(r => setTimeout(r, 30)); if (++looks === 50) { freedAt = Date.now(); f.mark('lead', 'free'); } } });
+  const m = f.mail('a', 'lead'); let looks = 0; f.s.actor = 'a'; const began = Date.now();
+  const got = await confirmUrgent(f.s, m, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => { await new Promise(r => setTimeout(r, 30)); if (++looks === 15) f.mark('lead', 'free'); } });
   assert.deepEqual(got.waiting, ['lead']); assert.ok(got.issue);
-  assert.ok(Date.now() - freedAt >= 900, 'a second of free time first');
+  const took = Date.now() - began; assert.ok(took >= 1300 && took < 2600, 'took ' + took);
 });
 
-test('each recipient is judged at its own deadline: one busy does not hold the other\'s alarm', async (t) => {
+test('each recipient is judged on its own: the busy one is told, the free one is alarmed', async (t) => {
   const f = fixture(t); f.mark('coordinator', 'busy');
-  const m = f.mailTo('a', ['lead', 'coordinator']); let alarmedWhileOpen = false; f.s.actor = 'a'; let looks = 0;
-  const got = await confirmUrgent(f.s, m, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => { await new Promise(r => setTimeout(r, 30)); if (f.issues() === 1 && !alarmedWhileOpen) { alarmedWhileOpen = true; f.read(m.id, 'coordinator'); } if (++looks > 400) f.read(m.id, 'coordinator'); } });
-  assert.equal(alarmedWhileOpen, true, 'lead was alarmed while coordinator was still busy');
-  assert.deepEqual(got.waiting, ['lead']); assert.equal(f.issues(), 1);
-  assert.equal(got.received, false); assert.ok(got.issue, 'the alarm for lead stays in the result although coordinator read it');
+  const m = f.mailTo('a', ['lead', 'coordinator']); f.s.actor = 'a';
+  const got = await confirmUrgent(f.s, m, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => new Promise(r => setTimeout(r, 30)) });
+  assert.deepEqual(got.waiting, ['lead']); assert.deepEqual(got.busy.map(x => x.role), ['coordinator']); assert.equal(f.issues(), 1);
 });
 
 test('free and unread: the alarm is raised as before', async (t) => {
@@ -83,9 +75,8 @@ test('a stale busy mark (older than the cap) is never an excuse; the cap is a wo
   assert.deepEqual(got.waiting, ['lead']); assert.ok(got.issue, 'busy for 50 min with the default cap of 45');
   const f2 = fixture(t); f2.oldMark('lead', 'busy', 50);
   const set = f2.cli(['workspace', 'set', '--busy-cap-minutes', '90', '--as', 'human']); assert.equal(set.status, 0, set.stderr);
-  const m = f2.mail('a', 'lead'), told = []; f2.s.actor = 'a'; let looks = 0;
-  got = await confirmUrgent(f2.s, m, { seconds: 1, settle: 0, everyMs: 10, onBusy: (r, min) => told.push(r), sleep: async () => { await new Promise(r => setTimeout(r, 30)); if (++looks === 60) f2.read(m.id, 'lead'); } });
-  assert.deepEqual(told, ['lead']); assert.equal(got.received, true); assert.equal(f2.issues(), 0);
+  got = await f2.confirm(f2.mail('a', 'lead'));
+  assert.equal(got.busy[0].role, 'lead'); assert.equal(got.issue, undefined); assert.equal(f2.issues(), 0);
   assert.notEqual(f2.cli(['workspace', 'set', '--busy-cap-minutes', '0', '--as', 'human']).status, 0);
 });
 
