@@ -27,7 +27,7 @@ test('verifyOf: the two forms, the last one wins, anything else is not a Verify 
   assert.equal(verifyOf(['Verify: nothing to see: a script on the machine']), 'nothing to see: a script on the machine');
   assert.equal(verifyOf(['Verify: old | cmd one\nlater\nVerify: new | cmd two']), 'new | cmd two');
   assert.equal(verifyOf(['newer, none', 'Verify: a | b']), 'a | b', 'newest note first, and a note without the line is skipped');
-  for (const bad of ['Verify:', 'Verify: only a page', 'Verify: | cmd', 'Verify: page |', 'verify later', 'Verify: nothing to see:']) assert.equal(verifyOf([bad]), null, bad);
+  for (const bad of ['Verify:', 'Verify: only a page', 'Verify: | cmd', 'Verify: page |', 'verify later', 'Verify: nothing to see:', 'Verify: || cmd', 'Verify: a || ']) assert.equal(verifyOf([bad]), null, bad);
 });
 
 test('done on a task marked Johan feedback needs a Verify line; others close as before', (t) => {
@@ -51,6 +51,14 @@ test('done on a task marked Johan feedback needs a Verify line; others close as 
   assert.deepEqual(all.map((i) => i.johan_feedback), [false, true, true]);
   assert.equal(all[0].verify, null);
   assert.match(renderClosed({ since: 'x', has_more: false, items: [items[0]] }), /\n    Verify: smithable\.ai\/studio in release 0\.9\.4 \| pnpm smithable studio$/);
+});
+
+test('a valid Verify note is not forgotten behind many later notes', (t) => {
+  const { s } = fixture(t);
+  const a = tasks.addTask(s, { title: 'Many notes', johanFeedback: true }); tasks.takeTask(s, a.id);
+  tasks.noteTask(s, a.id, 'Verify: p | c');
+  for (let i = 0; i < 60; i++) tasks.noteTask(s, a.id, `note ${i}`);
+  tasks.doneTask(s, a.id);
 });
 
 test('a note from before a reopen is not the closing Verify line; tasks --johan-feedback lists the open ones', (t) => {
