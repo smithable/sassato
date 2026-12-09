@@ -127,7 +127,7 @@ export function clearReplacementBlock(s: Store, role: string, reason: string): R
     s.requireHuman();name(role);text(reason, 'reason', 2000);
     check(blockedRole(s, role), 'The role has no replacement block', 4);
     s.event('supervisor-replace', role, 'cleared', { reason });
-    return { role, cleared: true };
+    return { role, cleared: true, next: `This starts nothing and resumes nothing: ${AFTER_UNBLOCK.split('ROLE').join(role)}. A role that is not dead needs no more.` };
   });
 }
 
@@ -253,6 +253,16 @@ const overdue = (s: Store, w: Row, now: number): boolean => {
 const reportedHung = (s: Store, w: Row): boolean =>
   !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='blocked' AND json_extract(detail,'$.hung')=? LIMIT 1", s.ws, w.role, scopeMarker(w.id, w.generation));
 
+const AFTER_UNBLOCK = `nothing starts a dead role: a human runs 'sassato supervise retire ROLE --reason TEXT', then 'sassato supervise start ROLE --task T --checkout CK'`;
+/** A dead role already reported: until a human clears it, say so each round; once cleared, say what is theirs to do, once, and be quiet. */
+function deadReported(s: Store, role: string, none: (reason: string) => undefined): undefined {
+  const block = latestBlock(s, role);
+  if (block?.action !== 'cleared') return none('the recorded process is gone; reported before');
+  if (since(s, role, 'noted', block.id)) return;
+  record(s, role, 'noted', { reason: 'cleared by a human' });
+  return none(`cleared by a human; the recorded process is gone and ${AFTER_UNBLOCK.split('ROLE').join(role)}`);
+}
+
 type Candidate = { kind: 'planned' | 'half way' } | { kind: 'dead' | 'hung'; marker: string };
 /** What there is to do for a role, read without a lock and read again under it. */
 function candidate(s: Store, role: string, now: number, io: RoundIo): Candidate | undefined {
@@ -266,7 +276,7 @@ function candidate(s: Store, role: string, now: number, io: RoundIo): Candidate 
   // A record of a kind not to be acted on is not even blocked or mailed about: the human's switch covers all of it.
   if (!allowedKind(s, role, JSON.parse(w.context))) return none(REFUSED);
   if (w.pid && w.process_start && positivelyGone(w.pid, w.process_start))
-    return reportedDead(s, w) ? none('the recorded process is gone; reported before') : { kind: 'dead', marker: scopeMarker(w.id, w.generation) };
+    return reportedDead(s, w) ? deadReported(s, role, none) : { kind: 'dead', marker: scopeMarker(w.id, w.generation) };
   if (w.state === 'reconciling' && overdue(s, w, now))
     return reportedHung(s, w) ? none('the successor is still reconciling; reported before') : { kind: 'hung', marker: scopeMarker(w.id, w.generation) };
   const drain = readyDrain(s, w);
