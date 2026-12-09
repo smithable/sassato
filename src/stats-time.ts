@@ -68,7 +68,7 @@ const sorted = (m: Record<string, number>) => Object.entries(m).sort(([, a], [, 
 function heldTasks(s: Store, role: string, until: string): { task: string; from: number; to: number }[] {
   const out: { task: string; from: number; to: number }[] = [];
   const open = new Map<string, number>();
-  for (const e of s.all(`SELECT entity_id,action,actor,detail,created_at FROM events WHERE workspace_id=? AND entity='task'
+  for (const e of s.all(`SELECT entity_id,action,actor,detail,created_at FROM events_all WHERE workspace_id=? AND entity='task'
       AND action IN ('claimed','completed','dropped','handed-off','released','submitted') AND created_at<? ORDER BY id`, s.ws, until)) {
     const at = Date.parse(e.created_at);
     if (e.action === 'claimed' && e.actor === role) { if (!open.has(e.entity_id)) open.set(e.entity_id, at); }

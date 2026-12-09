@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { Store, SCHEMA_VERSION } from '../dist/storage.js';
+import { stripArchiveSql } from './fixtures/team.mjs';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask, updateTask, listTasks } from '../dist/tasks.js';
 
@@ -49,7 +50,7 @@ test('the migration adds both columns and invents no values for old tasks', () =
     const s = new Store(file, 'builder', { create: true });
     initWorkspace(s, 'demo'); addTask(s, { title: 'old' }); s.close();
     const db = new DatabaseSync(file);
-    db.exec('ALTER TABLE tasks DROP COLUMN area; ALTER TABLE tasks DROP COLUMN work_type; DELETE FROM schema_migrations WHERE version=30; PRAGMA user_version=29;');
+    db.exec(stripArchiveSql + 'ALTER TABLE tasks DROP COLUMN area; ALTER TABLE tasks DROP COLUMN work_type; DELETE FROM schema_migrations WHERE version=30; PRAGMA user_version=29;');
     db.close();
     const again = new Store(file, 'builder');
     try {

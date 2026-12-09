@@ -179,7 +179,7 @@ export function listTaskPage(s: Store, options: ListTaskOptions = {}): TaskPage 
 export function showTask(s: Store, task: string, options: { historyLimit?: number; beforeEvent?: number } = {}): Row {
   return s.snapshot(() => {
     const row = s.task(task), limit = integer(options.historyLimit ?? 100, 'history limit', 1, 1000);
-    const history = s.all('SELECT * FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND id<? ORDER BY id DESC LIMIT ?', s.ws, 'task', task, integer(options.beforeEvent ?? Number.MAX_SAFE_INTEGER, 'before event', 1), limit).map(r => ({ ...r, id: `E${r.id}`, detail: JSON.parse(r.detail) }));
+    const history = s.all('SELECT * FROM events_all WHERE workspace_id=? AND entity=? AND entity_id=? AND id<? ORDER BY id DESC LIMIT ?', s.ws, 'task', task, integer(options.beforeEvent ?? Number.MAX_SAFE_INTEGER, 'before event', 1), limit).map(r => ({ ...r, id: `E${r.id}`, detail: JSON.parse(r.detail) }));
     return { ...taskView(row), blockers: blocking(s, row), dependencies: s.all('SELECT t.* FROM dependencies d JOIN tasks t ON t.workspace_id=d.workspace_id AND t.id=d.depends_on WHERE d.workspace_id=? AND d.task_id=? ORDER BY t.id', s.ws, row.id).map(taskView), questions: s.all('SELECT * FROM questions WHERE workspace_id=? AND task_id=? ORDER BY id', s.ws, row.id).map(questionView), history };
   });
 }
@@ -217,7 +217,7 @@ export function noteTask(s: Store, task: string, note: string, options: { words?
     const result = change(s, row, {}, 'note', { note, ...(aside ? { aside } : {}), ...(options.words ? { words: true } : {}) });
     if (options.words) {
       // A relayed comment reaches its own task too, in a topic or not.
-      const event = s.get("SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note'", s.ws, `T${row.id}`)!;
+      const event = s.get("SELECT max(id) AS id FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note'", s.ws, `T${row.id}`)!;
       markWork(s, isTopic(row) ? (terminal(row) ? [] : [Number(row.id)]) : openTopicsOf(s, `T${row.id}`), `E${event.id}`, row);
     }
     return result;
@@ -334,7 +334,7 @@ export function doneTask(s: Store, task: string, options: { ref?: string } = {})
     const row = s.task(task), actor = s.requireActor(), isHuman = human(s); workOnly(row);
     // Imported status is historical: an authorized editor may reconcile finished work without
     // manufacturing a new claim. Ordinary open agent work still requires take.
-    const imported = s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='imported' LIMIT 1", s.ws, task);
+    const imported = s.get("SELECT 1 FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='imported' LIMIT 1", s.ws, task);
     const allowOpen = Boolean((imported && (isHuman || row.owner === actor || unownedEditor(row, actor))) || (row.human_only && isHuman));
     return completeTask(s, row, options, allowOpen);
   });
@@ -407,7 +407,7 @@ function block(s: Store, row: Row, options: BlockOptions, actor: string): Row {
 function restoredState(s: Store, task: Row, at: string): Row {
   // Existing transition events retain the status before the first blocker. Skip
   // additional blockers; release/handoff/reopen deliberately start a new open phase.
-  const transition = s.get(`SELECT action,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=?
+  const transition = s.get(`SELECT action,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=?
     AND json_extract(detail,'$.after.status')='blocked'
     AND (json_extract(detail,'$.before.status')!='blocked' OR action IN ('released','handed-off','reopened'))
     ORDER BY id DESC LIMIT 1`, s.ws, taskId(task));
@@ -473,7 +473,7 @@ function seenQuestions(s: Store, values: string[] = []): string[] {
  * role's note, or a question asked or answered by another, came after the asker's own last write there (or they never wrote there). */
 export function taskReading(s: Store, task: Row): { lines: string[]; newer: boolean } {
   const key = `T${task.id}`;
-  const notes = s.all("SELECT id,actor,created_at,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 3", s.ws, key).reverse();
+  const notes = s.all("SELECT id,actor,created_at,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 3", s.ws, key).reverse();
   // Questions are judged by their own events: each ask, answer or withdrawal has its actor, and ids order what stamps cannot.
   const ofTask = "FROM events e JOIN questions q ON q.workspace_id=e.workspace_id AND e.entity_id='H'||q.id WHERE e.workspace_id=? AND e.entity='question' AND q.task_id=?";
   const own = Number(s.get("SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND actor=?", s.ws, key, s.actor)?.id ?? 0);
@@ -495,7 +495,7 @@ export function guardHandOn(s: Store, task: Row, recipients: string[] | 'all', l
   const pulls = lookup();
   const over = pulls.filter(pull => pull.state !== "OPEN" && !(seen.pulls ?? []).includes(pull.number));
   if (!closed && !over.length) return;
-  const last = s.get("SELECT actor,created_at,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1", s.ws, `T${task.id}`);
+  const last = s.get("SELECT actor,created_at,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1", s.ws, `T${task.id}`);
   const note = last ? String(JSON.parse(last.detail).note ?? "").replace(/[\s\x00-\x1f\x7f]+/g, " ").trim().slice(0, 300) : "";
   const lines = [`T${task.id} is ${task.status}${note ? `; last note (${last!.actor}, ${String(last!.created_at).slice(0, 10)}): ${note}` : ""}`, ...pulls.filter(pull => pull.state !== "OPEN").map(pull => `${pullName(pull)}: ${pull.state}${pull.date ? ` ${pull.date}` : ""}${pull.via ? ` (named by ${pull.via === "mail" ? "this mail" : `T${task.id}'s text`})` : ""}`)];
   const flags = [terminal(task) ? "--seen-closed" : "", pulls.some(pull => pull.state !== "OPEN") ? `--seen-pr ${[...new Set(pulls.filter(pull => pull.state !== "OPEN").map(pull => pull.number))].join(",")}` : ""].filter(Boolean);
@@ -509,7 +509,7 @@ export function guardNamedClosed(s: Store, named: Row[], recipients: string[] | 
   const closed = named.filter(task => terminal(task) && to.some(role => role !== s.actor && role !== task.owner && !relays.includes(role) && s.role(role).kind !== 'human'));
   if (!closed.length) return;
   const lines = (re && terminal(re) ? [re, ...closed] : closed).map(task => {
-    const last = s.get("SELECT actor,created_at,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1", s.ws, `T${task.id}`);
+    const last = s.get("SELECT actor,created_at,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1", s.ws, `T${task.id}`);
     const note = last ? String(JSON.parse(last.detail).note ?? "").replace(/[\s\x00-\x1f\x7f]+/g, " ").trim().slice(0, 300) : "";
     return `T${task.id} is ${task.status}${note ? `; last note (${last!.actor}, ${String(last!.created_at).slice(0, 10)}): ${note}` : ""}`;
   });
@@ -678,7 +678,7 @@ export function humanQueue(s: Store, options: { limit?: number; forRole?: string
     // A task a fact answers says so, so the human closes it instead of being asked again (T707).
     for (const row of shown) {
       if (row.kind !== 'task') continue;
-      const mark = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='answered-in-fact' ORDER BY id DESC LIMIT 1", s.ws, row.id);
+      const mark = s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='answered-in-fact' ORDER BY id DESC LIMIT 1", s.ws, row.id);
       if (mark) { const d = JSON.parse(mark.detail); row.answered_in = `${d.fact} (${d.key}): close the task if it settles it`; }
     }
     return shown;

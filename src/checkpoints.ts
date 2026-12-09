@@ -36,7 +36,7 @@ export function ownChangesSince(s: Store, role: string, eventId: number): { coun
 /** The texts a newer checkpoint refers to: the wip event's own record, only when its version and lengths are the ones the checkpoint saved. */
 function referencedWip(s: Store, role: string, ref: Row, checkpointEvent: number): Row {
   if (!Number.isSafeInteger(ref.event) || ref.event<=0 || ref.event>=checkpointEvent) return {version:ref.version};
-  const e=s.get("SELECT detail FROM events WHERE workspace_id=? AND id=? AND entity='wip' AND entity_id=?",s.ws,ref.event,role);
+  const e=s.get("SELECT detail FROM events_all WHERE workspace_id=? AND id=? AND entity='wip' AND entity_id=?",s.ws,ref.event,role);
   let after:Row={};
   try { const parsed=e?JSON.parse(e.detail)?.after:null; after=parsed && typeof parsed==='object' && !Array.isArray(parsed)?parsed:{}; } catch { after={}; }
   const lengths=ref.lengths && typeof ref.lengths==='object'?ref.lengths:{};

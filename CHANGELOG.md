@@ -2,6 +2,7 @@
 
 ## 0.1.3 — unreleased
 
+- **Added:** `archive` (T2580, schema 31): moves old history (events of tasks done or dropped for 14 days, old checkpoint and wip events, finished mail) into append-only archive tables after a fresh backup, in one transaction, refused while a waiter is armed; `archive --dry-run`, `archive check RUN`, `archive vacuum` and `search --archived`. A row leaves a live table only when its exact copy is archived. Readers of history use the view `events_all`. See docs/archive.md.
 - **Changed:** a checkpoint saved from now on keeps its wip version, the lengths of its three texts and a reference to the wip event that holds them, not a second copy of the text (T2718). `checkpoint show` reads the texts through the reference and says the checkpoint is incomplete if that event does not match; checkpoints saved before keep their texts and show as before. Roughly halves what each save adds to the event table.
 - **Changed:** any role may add a note to any task, not only its holder, creator or target (T2251). A note from
   outside those and the humans is marked `aside` and is not read as the task's result; every other change to a

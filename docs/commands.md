@@ -133,6 +133,10 @@ advances handled notification progress or permits work in the frozen generation.
 | `doctor` | Schema, SQLite/FTS availability, WAL/FULL, integrity and foreign-key checks |
 | `backup NEW_FILE --as alice` | Online consistent backup of **all workspaces**; no overwrite |
 | `restore BACKUP --db NEW_FILE [--force --as HUMAN]` | Validate and restore into a new file; never overwrite an existing database. Refused (exit 4) when a workspace's rules are older than the rule export beside the new file, unless a human accepts the older set with `--force` (recorded as a `rule-set` event) |
+| `archive --dry-run [--older-than DAYS]` | Read-only: what an archive run would move (events, checkpoint and wip events, finished mail), what it holds back, roles without a saved cursor, and sizes. See [archive.md](archive.md) |
+| `archive --backup FILE [--older-than DAYS] [--manifest FILE] [--while-running]` | **Human.** Move old history and finished mail into archive tables, in one transaction, after a fresh backup; refused while a waiter is armed |
+| `archive check RUN` / `archive vacuum [--while-running]` | Read-only proof that a run's rows are archived and gone from the live tables / **human**: rewrite the file to give the space back |
+| `search TEXT --archived` | Search the archive tables; the result says it is archived |
 | `machine` | Host load, CPU, memory and uptime; no per-job ownership attribution |
 
 Use `init --config ./sassato.config.json` for a workspace and its team. See
