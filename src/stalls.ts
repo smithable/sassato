@@ -114,7 +114,11 @@ export function findStalls(s: Store, now: number, settings: WorkspaceSettings = 
     if (roleNudged(settings, role) && !s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND owner=? AND status='doing'", s.ws, role)) {
       // T2644: a standing task the role released today, with the release reason as its note, is not work for it until tomorrow.
       const today = dayIn(settings.quiet_hours?.zone ?? settings.import_timezone);
-      const ready = idleOpenWork(s, role).filter((id) => !s.all("SELECT created_at FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='released' AND actor=? ORDER BY id DESC LIMIT 1", s.ws, id, role).some((e) => today(Date.parse(String(e.created_at))) === today(now)));
+      const open = idleOpenWork(s, role);
+      // T2647: the role's releases of the last two days read once; the ones that fall on today are set aside.
+      const releasedToday = open.length ? new Set(s.all("SELECT entity_id,created_at FROM events WHERE workspace_id=? AND entity='task' AND action='released' AND actor=? AND created_at>?", s.ws, role, new Date(now - 2 * DAY).toISOString())
+        .filter((e) => today(Date.parse(String(e.created_at))) === today(now)).map((e) => String(e.entity_id))) : new Set<string>();
+      const ready = open.filter((id) => !releasedToday.has(id));
       if (ready.length) {
         const write = s.get(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`, s.ws, role);
         // Work that became ready a moment ago has not waited: count from the longest-ready task.
