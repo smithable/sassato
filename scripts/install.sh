@@ -43,15 +43,15 @@ db="$(realpath "$db")"; export SASSATO_DB="$db"   # the proof and the live steps
 exec 9>"$global.lock" && flock -n 9 || die "another install holds $global.lock"
 old=$(readlink -f "$global")   # read again under the lock
 
-src="$into/src"; mkdir -p "$src"
+src="$into/src"; mkdir "$into" || die "$into exists; the export goes to a fresh folder"; mkdir "$src"
 echo "== export $sha to $src"
 git -C "$repo" archive "$sha" | tar -x -C "$src"
 cd "$src"
-echo "== npm ci"; npm ci
-echo "== build"; npm run build
+echo "== npm ci"; SASSATO_DB="$into/none.db" npm ci
+echo "== build"; SASSATO_DB="$into/none.db" npm run build
 [ -f dist/cli.js ] || die "the build left no dist/cli.js; nothing was installed"
 # The session's environment (SASSATO_*, the harness's variables) must not leak into the tests: they write as their own roles.
-echo "== tests"; env -i HOME="$HOME" PATH="$PATH" LANG="${LANG:-C.UTF-8}" npm test || die "the tests failed; nothing was installed"
+echo "== tests"; env -i HOME="$HOME" SASSATO_DB="$into/none.db" PATH="$PATH" LANG="${LANG:-C.UTF-8}" npm test || die "the tests failed; nothing was installed"
 printf '%s\n' "$sha" > INSTALLED_COMMIT
 new_build=$(SASSATO_DB="$into/none.db" "$node_bin" bin/sassato.js --version --json | "$node_bin" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).build)')
 [ -n "$new_build" ] || die "the new build reports no build id; nothing was installed"
@@ -73,7 +73,7 @@ if [ "$dry" = 1 ]; then echo "dry run: the proof passed for $sha ($new_build); n
 echo "== switch the global link"
 migrated=0; switched=0
 restore() {
-  [ "$switched" = 1 ] || return 0
+  [ "$(readlink -f "$global")" = "$(readlink -f "$src")" ] || return 0   # the real link decides, not a flag set after the rename
   if [ "$migrated" = 1 ] && [ "$oldreads" = 0 ]; then echo "install.sh: the live migrate ran and the old build cannot read it: the NEW build stays linked ($src); fix forward" >&2; return 0; fi
   ln -sfn "$old" "$global.tmp" && mv -T "$global.tmp" "$global" && [ "$(readlink -f "$global")" = "$old" ] || { echo "install.sh: COULD NOT put the old build $old back; relink $global by hand" >&2; return 0; }
   echo "install.sh: the old build $old is back in place" >&2
