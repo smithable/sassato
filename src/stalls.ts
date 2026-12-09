@@ -153,7 +153,7 @@ export function findStalls(s: Store, now: number, settings: WorkspaceSettings = 
   // (d) In review for a day. A reviewer that is not running is part of the stall, so only quiet hours are left out.
   for (const task of s.all("SELECT id,owner FROM tasks WHERE workspace_id=? AND status='review' AND kind='work' ORDER BY id", s.ws)) {
     const id = `T${task.id}`;
-    const submitted = s.get("SELECT detail,created_at FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1", s.ws, id);
+    const submitted = s.get("SELECT detail,created_at FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1", s.ws, id);
     if (!submitted || !lasted(Date.parse(submitted.created_at), now, REVIEW_HOURS * HOUR, quiet)) continue;
     found.push({ key: `review:${id}`, text: `${id} (${task.owner ?? 'no owner'}): in review for ${REVIEW_HOURS} h` });
   }

@@ -59,7 +59,7 @@ export function readReferences(text: string, repositories: Record<string, string
 
 /** The task's title, body and notes, as one text; an outsider's aside note is not the task's own text (T2251). */
 export function taskText(s: Store, task: Row): string {
-  const notes = s.all("SELECT detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' AND json_extract(detail,'$.aside') IS NULL ORDER BY id", s.ws, `T${task.id}`)
+  const notes = s.all("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' AND json_extract(detail,'$.aside') IS NULL ORDER BY id", s.ws, `T${task.id}`)
     .map((e) => { try { return String(JSON.parse(e.detail).note ?? ''); } catch { return ''; } });
   return [task.title, task.body ?? '', ...notes].join('\n');
 }

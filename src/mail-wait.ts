@@ -69,7 +69,7 @@ function available(s:Store,actor:string,condition:string,params:Param[],includeD
     AND (${condition}) ORDER BY t.id`,s.ws,...(includeDoing?[actor]:[]),actor,actor,s.role(actor).kind==='human'?1:0,takesOpen,...params).map(t=>`T${t.id}`);
 }
 function asked(s:Store,id:number,task:Row):string[] {
-  const submitted=s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1",s.ws,`T${id}`);
+  const submitted=s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1",s.ws,`T${id}`);
   let named:unknown;try{named=submitted?JSON.parse(String(submitted.detail)).reviewers:undefined;}catch{named=undefined;}
   if(Array.isArray(named)&&named.length)return named.map(String);
   // A creator that is a person runs no waiter, so its tasks stay open to every eligible role.

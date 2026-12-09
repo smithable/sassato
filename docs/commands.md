@@ -136,6 +136,7 @@ advances handled notification progress or permits work in the frozen generation.
 | `archive --dry-run [--older-than DAYS]` | Read-only: what an archive run would move (events, checkpoint and wip events, finished mail), what it holds back, roles without a saved cursor, and sizes. See [archive.md](archive.md) |
 | `archive --backup FILE [--older-than DAYS] [--manifest FILE] [--while-running]` | **Human.** Move old history and finished mail into archive tables, in one transaction, after a fresh backup; refused while a waiter is armed |
 | `archive check RUN` / `archive vacuum [--while-running]` | Read-only proof that a run's rows are archived and gone from the live tables / **human**: rewrite the file to give the space back |
+| `show M<id>` of archived mail | Prints it with `archived: true`; a task's own history (`show T`, the last note beside a mail) reads live and archived rows together |
 | `search TEXT --archived` | Search the archive tables; the result says it is archived |
 | `machine` | Host load, CPU, memory and uptime; no per-job ownership attribution |
 

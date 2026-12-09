@@ -123,10 +123,10 @@ function items(s: Store, role: string, settings: WorkspaceSettings, since: { id:
     .map((row) => ({ id: Number(row.id), kind: String(row.action), at: Date.parse(row.created_at), ...JSON.parse(row.detail) as Report & { task?: string; held?: boolean } }))
     .filter((step) => step.state !== 'failed');
   const approves = (task: string, head: string, before = Number.MAX_SAFE_INTEGER): boolean =>
-    s.all(`SELECT detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='review-approved' AND id<?`, s.ws, task, before)
+    s.all(`SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='review-approved' AND id<?`, s.ws, task, before)
       .some((review) => commits(noteOf(review.detail)).some((named) => head.startsWith(named) || named.startsWith(head)));
   const reviewed = (task: string, before: number): boolean =>
-    !!s.get(`SELECT 1 AS found FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND id<? AND action IN ('submitted','review-approved','review-rejected')`, s.ws, task, before);
+    !!s.get(`SELECT 1 AS found FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND id<? AND action IN ('submitted','review-approved','review-rejected')`, s.ws, task, before);
   /** The tasks whose submission or notes name a pull request. */
   const naming = ({ repo, pr }: { repo?: string; pr?: number }): string[] => {
     if (!repo || !pr) return [];
@@ -187,7 +187,7 @@ function items(s: Store, role: string, settings: WorkspaceSettings, since: { id:
     if (!named.length) continue;
     // A merge a hook reported is judged from that record, not from the note about it.
     if (reports.some((step) => step.kind === 'merge' && step.head && tasksOf(step).includes(String(note.entity_id)) && named.some((commit) => step.head!.startsWith(commit) || commit.startsWith(step.head!)))) continue;
-    const approved = s.all(`SELECT detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='review-approved'`, s.ws, note.entity_id)
+    const approved = s.all(`SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='review-approved'`, s.ws, note.entity_id)
       .some((review) => commits(noteOf(review.detail)).some((head) => named.some((commit) => commit.startsWith(head) || head.startsWith(commit))));
     if (approved) continue;
     found.push({ key: `merge:E${note.id}`, kind: 'merge', seen: `${note.entity_id} noted as merged, no approved review on it names a commit of that note`, from: Date.parse(note.created_at), need: 0 });
