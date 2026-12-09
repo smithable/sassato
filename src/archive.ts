@@ -14,6 +14,8 @@ const columns = (s: Store, name: string): string => (s.all('SELECT name FROM pra
 export interface ArchivePlan {
   days: number; cutoff: string; lowest_cursor: number; roles_without_cursor: string[];
   held_pending_wake: string[]; waiters_armed: string[];
+  /** T2766: scored_wake_delivery rows that point at an event the run would move. Such a row (a role without a cursor can leave one) stops the run on the foreign key before anything moves; named here so the stop is explained. */
+  scored_wake_rows: { count: number; events: string[] };
   counts: { events: number; messages: number; receipts: number };
   rules: Record<string, number>;
   bytes: { events: number; messages: number };
@@ -81,6 +83,7 @@ function plan(s: Store, days: number, nowMs: number): ArchivePlan {
   rules.mail = n('SELECT count(*) n FROM temp.cand_messages');
   return {
     days, cutoff, lowest_cursor: lowest, roles_without_cursor: none, held_pending_wake: held.map(x => `M${x}`).sort(), waiters_armed: armed(s),
+    scored_wake_rows: scoredWakeRows(s),
     counts: { events: n('SELECT count(*) n FROM temp.cand_events'), messages: rules.mail, receipts: n('SELECT count(*) n FROM temp.cand_receipts') },
     rules, bytes: { events: n('SELECT coalesce(sum(length(detail)),0) n FROM events WHERE id IN (SELECT id FROM temp.cand_events)'), messages: n('SELECT coalesce(sum(length(body)),0) n FROM messages WHERE id IN (SELECT id FROM temp.cand_messages)') },
   };
@@ -98,6 +101,12 @@ function members(s: Store, source: 'live' | 'archive'): { kind: string; key: str
   return out;
 }
 const digestOf = (list: { kind: string; key: string; digest: string }[]) => sha(list.map(x => `${x.kind}:${x.key}:${x.digest}`).join('\n'));
+
+function scoredWakeRows(s: Store): { count: number; events: string[] } {
+  const ids = s.all('SELECT DISTINCT d.event_id AS id FROM scored_wake_delivery d WHERE d.workspace_id=? AND d.event_id IN (SELECT id FROM temp.cand_events) ORDER BY d.event_id LIMIT 20', s.ws);
+  const count = Number(s.get('SELECT count(*) AS n FROM scored_wake_delivery d WHERE d.workspace_id=? AND d.event_id IN (SELECT id FROM temp.cand_events)', s.ws)!.n);
+  return { count, events: ids.map(r => `E${r.id}`) };
+}
 
 export function dryRunArchive(s: Store, days = ARCHIVE_DAYS): ArchivePlan {
   return s.snapshot(() => plan(s, days, Date.now()));

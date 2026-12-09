@@ -370,7 +370,7 @@ function guardHandOn(s: Store, taskId: string, targets: string[] | 'all', seen: 
 function briefText(path:string|undefined){try{return path===undefined?'':readFileSync(path,'utf8');}catch{return '';}}
 function taskNow(s: Store, taskId: string): string {
   const task=s.task(taskId),id=`T${task.id}`;
-  const last=s.get("SELECT actor,created_at,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1",s.ws,id);
+  const last=s.get("SELECT actor,created_at,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1",s.ws,id);
   const note=last?Array.from(String(JSON.parse(last.detail).note??'').replace(/[\s\x00-\x1f\x7f]+/g,' ').trim()):[];
   return `${id} is ${task.status}; ${last?`last note (${last.actor}, ${String(last.created_at).slice(0,10)}): ${note.slice(0,200).join('')}${note.length>200?'…':''}`:'no notes'}`;
 }

@@ -8,6 +8,8 @@ import { Store, SCHEMA_VERSION } from '../dist/storage.js';
 import { initWorkspace, backupDatabase, showRecord as show } from '../dist/admin.js';
 import * as c from '../dist/coordination.js';
 import * as t from '../dist/tasks.js';
+import * as t_ from '../dist/tasks.js';
+import { taskText } from '../dist/pull-requests.js';
 import { saveNotificationProgress } from '../dist/notification-progress.js';
 import { dryRunArchive, runArchive, checkArchive, searchArchived, ARCHIVE_DAYS } from '../dist/archive.js';
 
@@ -178,4 +180,31 @@ test('a wip event a kept checkpoint refers to stays, and the checkpoint still re
   as(s, 'human', () => runArchive(s, { backup: file }));
   assert.ok(s.get("SELECT 1 AS x FROM events WHERE id=? AND entity='wip'", ref), 'the referenced wip event is live');
   assert.equal(getCheckpoint(s, 'builder').current, 'Implement the parser');
+});
+
+test('T2766: a task reopened after its history moved still shows its earlier notes', async t => {
+  const { s, dir, ids } = build(t);
+  const file = await backup(s, dir);
+  as(s, 'human', () => runArchive(s, { backup: file }));
+  assert.equal(Number(s.get("SELECT count(*) AS n FROM events WHERE entity='task' AND entity_id=?", `T${ids.done}`).n), 0, 'the history moved');
+  as(s, 'builder', () => t_.reopenTask(s, ids.done, 'again'));
+  assert.match(taskText(s, s.task(ids.done)), /a note/);
+});
+
+test('T2766: show M<id> of archived mail prints it, marked archived; live mail is not marked', async t => {
+  const { s, dir, ids } = build(t);
+  assert.equal(show(s, `M${ids.plain}`).archived, undefined);
+  const file = await backup(s, dir);
+  as(s, 'human', () => runArchive(s, { backup: file }));
+  const row = show(s, `M${ids.plain}`);
+  assert.equal(row.archived, true); assert.match(String(row.body), /plain old mail/);
+  assert.equal(show(s, `M${ids.fresh}`).archived, undefined);
+});
+
+test('T2766: the dry run names scored_wake_delivery rows that point at an event it would move', t => {
+  const { s } = build(t);
+  assert.deepEqual(dryRunArchive(s).scored_wake_rows, { count: 0, events: [] });
+  const ev = Number(s.get("SELECT min(id) AS n FROM events WHERE entity='wip'").n);
+  s.db.prepare('INSERT INTO scored_wake_delivery(workspace_id,role,event_id) VALUES(?,?,?)').run(s.ws, 'reviewer', ev);
+  assert.deepEqual(dryRunArchive(s).scored_wake_rows, { count: 1, events: [`E${ev}`] });
 });

@@ -45,7 +45,7 @@ export function guardSameWork(s: Store, handOn: HandOn): void {
   for (const task of s.all("SELECT * FROM tasks WHERE workspace_id=? AND status IN ('open','doing','review') AND kind!='topic' ORDER BY id", s.ws)) {
     const holder = (task.owner ?? task.for_role) as string | null;
     if (!holder || holder === sender || task.id === handOn.task?.id || seen.has(Number(task.id)) || handOn.recipients.includes(holder)) continue;
-    const note = s.get("SELECT id,actor,created_at,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' AND json_extract(detail,'$.aside') IS NULL ORDER BY id DESC LIMIT 1", s.ws, `T${task.id}`);
+    const note = s.get("SELECT id,actor,created_at,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' AND json_extract(detail,'$.aside') IS NULL ORDER BY id DESC LIMIT 1", s.ws, `T${task.id}`);
     const text = note ? String(JSON.parse(note.detail).note ?? '') : '';
     const theirs = references([task.title, task.body ?? '', text].join('\n'), repositories);
     const plain = [...mine.plain].filter(ref => theirs.plain.has(ref)), pulls = theirs.pulls.filter(pull => wanted.has(pullKey(pull)));
