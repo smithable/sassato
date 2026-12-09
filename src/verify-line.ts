@@ -12,13 +12,13 @@ function formOf(rest: string): string | null {
   const text = rest.trim(), nothing = /^nothing to see:(.*)$/i.exec(text);
   if (nothing) return nothing[1].trim() ? text : null;
   const bar = text.indexOf('|');
-  return bar > 0 && text.slice(0, bar).trim() && /[^|\s]/.test(text.slice(bar + 1)) ? text : null;
+  return bar > 0 && text.slice(0, bar).trim() && /^[^|\s]/.test(text.slice(bar + 1).trim()) ? text : null;
 }
 
 /** The last Verify line of these notes (newest first), without its label; null when none has the form. */
 export function verifyOf(notes: string[]): string | null {
   for (const note of notes) {
-    const lines = note.split('\n');
+    const lines = note.split(/\r?\n/);
     for (let i = lines.length - 1; i >= 0; i--) {
       const m = LABEL.exec(lines[i]);
       const form = m && formOf(m[1]);

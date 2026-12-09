@@ -27,7 +27,8 @@ test('verifyOf: the two forms, the last one wins, anything else is not a Verify 
   assert.equal(verifyOf(['Verify: nothing to see: a script on the machine']), 'nothing to see: a script on the machine');
   assert.equal(verifyOf(['Verify: old | cmd one\nlater\nVerify: new | cmd two']), 'new | cmd two');
   assert.equal(verifyOf(['newer, none', 'Verify: a | b']), 'a | b', 'newest note first, and a note without the line is skipped');
-  for (const bad of ['Verify:', 'Verify: only a page', 'Verify: | cmd', 'Verify: page |', 'verify later', 'Verify: nothing to see:', 'Verify: || cmd', 'Verify: a || ']) assert.equal(verifyOf([bad]), null, bad);
+  assert.equal(verifyOf(['Fixed.\r\nVerify: p | c\r\nlater']), 'p | c', 'CRLF notes');
+  for (const bad of ['Verify:', 'Verify: only a page', 'Verify: | cmd', 'Verify: page |', 'verify later', 'Verify: nothing to see:', 'Verify: || cmd', 'Verify: a || ', 'Verify: page || cmd']) assert.equal(verifyOf([bad]), null, bad);
 });
 
 test('done on a task marked Johan feedback needs a Verify line; others close as before', (t) => {
