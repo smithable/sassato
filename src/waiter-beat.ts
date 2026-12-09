@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { processIdentity } from './coordination.js';
@@ -26,7 +26,9 @@ export function touchBeat(s: Store, role: string, at = Date.now()): void {
   if (!file) return;
   try {
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, JSON.stringify({ at, pid: process.pid, identity: processIdentity(process.pid), started: new Date(at - process.uptime() * 1000).toISOString() }));
+    const tmp = `${file}.${process.pid}`;
+    writeFileSync(tmp, JSON.stringify({ at, pid: process.pid, identity: processIdentity(process.pid), started: new Date(at - process.uptime() * 1000).toISOString() }));
+    renameSync(tmp, file); // a reader sees the whole file or the old one, never half
   } catch { /* the wait goes on */ }
 }
 

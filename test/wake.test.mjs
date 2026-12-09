@@ -321,3 +321,10 @@ test('the beat refuses a second waiter only while its process lives, per role, a
   assert.equal(fourth.status, 0, fourth.stderr);
   assert.equal(armed('b'), 3);
 });
+
+test('a wake refused at its acknowledgement leaves no beat behind (T2684)', t => {
+  const f = fixture(t);
+  const run = spawnSync(process.execPath, ['bin/sassato.js', 'wake', '--db', f.b.path, '--as', 'b', '--workspace', 'team', '--stop-file', f.stopFile, '--timeout', '1', '--ack', 'M999999'], { encoding: 'utf8' });
+  assert.notEqual(run.status, 0, run.stdout);
+  assert.equal(existsSync(beatFile(f.b, 'b')), false);
+});
