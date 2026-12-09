@@ -24,17 +24,43 @@ function fixture(t) {
   const mark = (role, state) => as(role, () => s.tx(() => markBusy(s, state)));
   /** A busy mark as it would have been written `minutes` ago (events are append-only, so it is inserted). */
   const oldMark = (role, state, minutes) => s.run("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,?,?,?,?,?,?)", s.ws, 'session', role, role, state, '{}', new Date(Date.now() - minutes * 60_000).toISOString());
+  const read = (id, role) => as(role, () => s.tx(() => s.run("UPDATE receipts SET state='read',read_at=? WHERE workspace_id=? AND message_id=? AND recipient=?", new Date().toISOString(), s.ws, Number(id.slice(1)), role)));
+  const mailTo = (from, to) => as(from, () => send(s, to, 'Merge is blocked, look first', { urgent: true }));
   const confirm = (m) => { s.actor = 'a'; return confirmUrgent(s, m, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => new Promise(r => setTimeout(r, 30)) }); };
   const issues = () => Number(s.get("SELECT count(*) n FROM tasks WHERE title LIKE 'Feedback (issue)%'").n);
-  return { s, as, cli, mail, mark, oldMark, confirm, issues, path };
+  return { s, as, cli, mail, mailTo, read, mark, oldMark, confirm, issues, path };
 }
 
-test('busy within the cap: the mail waits, the sender is told, no issue and no escalation', async (t) => {
+test('busy within the cap: the mail waits, the sender is told, no alarm while it is read in the turn', async (t) => {
   const f = fixture(t); f.mark('lead', 'busy');
-  const m = f.mail('a', 'lead'), got = await f.confirm(m);
-  assert.equal(got.received, false); assert.deepEqual(got.waiting, []); assert.equal(got.busy[0].role, 'lead'); assert.equal(got.issue, undefined);
+  const m = f.mail('a', 'lead'), told = []; let looks = 0; f.s.actor = 'a';
+  const got = await confirmUrgent(f.s, m, { seconds: 1, settle: 0, everyMs: 10, onBusy: (r, min) => told.push([r, min]), sleep: async () => { await new Promise(r => setTimeout(r, 30)); if (++looks === 60) f.read(m.id, 'lead'); } });
+  assert.equal(got.received, true); assert.deepEqual(told, [['lead', 0]]); assert.equal(got.issue, undefined);
   assert.equal(f.issues(), 0);
   assert.equal(f.s.get("SELECT count(*) n FROM messages WHERE sender='a' AND id>?", Number(m.id.slice(1))).n, 0, 'no escalation mail');
+});
+
+test('busy longer than the cap: the alarm is raised when the mark runs out', async (t) => {
+  const f = fixture(t); f.oldMark('lead', 'busy', 44.98);
+  const began = Date.now(), got = await f.confirm(f.mail('a', 'lead'));
+  assert.deepEqual(got.waiting, ['lead']); assert.ok(got.issue); assert.ok(Date.now() - began >= 400, 'it held until the cap ran out');
+  assert.equal(f.issues(), 1);
+});
+
+test('busy, then free and still unread: the window counts from when it became free', async (t) => {
+  const f = fixture(t); f.mark('lead', 'busy');
+  const m = f.mail('a', 'lead'); let looks = 0; f.s.actor = 'a'; let freedAt = 0;
+  const got = await confirmUrgent(f.s, m, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => { await new Promise(r => setTimeout(r, 30)); if (++looks === 50) { freedAt = Date.now(); f.mark('lead', 'free'); } } });
+  assert.deepEqual(got.waiting, ['lead']); assert.ok(got.issue);
+  assert.ok(Date.now() - freedAt >= 900, 'a second of free time first');
+});
+
+test('each recipient is judged at its own deadline: one busy does not hold the other\'s alarm', async (t) => {
+  const f = fixture(t); f.mark('coordinator', 'busy');
+  const m = f.mailTo('a', ['lead', 'coordinator']); let alarmedWhileOpen = false; f.s.actor = 'a'; let looks = 0;
+  const got = await confirmUrgent(f.s, m, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => { await new Promise(r => setTimeout(r, 30)); if (f.issues() === 1 && !alarmedWhileOpen) { alarmedWhileOpen = true; f.read(m.id, 'coordinator'); } if (++looks > 400) f.read(m.id, 'coordinator'); } });
+  assert.equal(alarmedWhileOpen, true, 'lead was alarmed while coordinator was still busy');
+  assert.deepEqual(got.waiting, ['lead']); assert.equal(f.issues(), 1);
 });
 
 test('free and unread: the alarm is raised as before', async (t) => {
@@ -56,20 +82,22 @@ test('a stale busy mark (older than the cap) is never an excuse; the cap is a wo
   assert.deepEqual(got.waiting, ['lead']); assert.ok(got.issue, 'busy for 50 min with the default cap of 45');
   const f2 = fixture(t); f2.oldMark('lead', 'busy', 50);
   const set = f2.cli(['workspace', 'set', '--busy-cap-minutes', '90', '--as', 'human']); assert.equal(set.status, 0, set.stderr);
-  got = await f2.confirm(f2.mail('a', 'lead'));
-  assert.equal(got.busy[0].role, 'lead'); assert.equal(got.issue, undefined); assert.equal(f2.issues(), 0);
+  const m = f2.mail('a', 'lead'), told = []; f2.s.actor = 'a'; let looks = 0;
+  got = await confirmUrgent(f2.s, m, { seconds: 1, settle: 0, everyMs: 10, onBusy: (r, min) => told.push(r), sleep: async () => { await new Promise(r => setTimeout(r, 30)); if (++looks === 60) f2.read(m.id, 'lead'); } });
+  assert.deepEqual(told, ['lead']); assert.equal(got.received, true); assert.equal(f2.issues(), 0);
   assert.notEqual(f2.cli(['workspace', 'set', '--busy-cap-minutes', '0', '--as', 'human']).status, 0);
 });
 
-test('marks: free after free and busy after a fresh busy change nothing; a stale busy is marked again', async (t) => {
+test('marks: the same mark twice changes nothing, so one busy period cannot renew its own excuse', async (t) => {
   const f = fixture(t);
   assert.equal(f.mark('lead', 'free').changed, true);
   assert.equal(f.mark('lead', 'free').changed, false);
   assert.equal(f.mark('lead', 'busy').changed, true);
   assert.equal(f.mark('lead', 'busy').changed, false, 'the turn keeps its start time');
   const f2 = fixture(t); f2.oldMark('lead', 'busy', 60);
-  assert.equal(f2.mark('lead', 'busy').changed, true, 'a stale mark is replaced by the new turn');
-  assert.equal(busyOf(f2.s, 'lead', 45).stale, false);
+  assert.equal(f2.mark('lead', 'busy').changed, false, 'a stale busy stays stale until a free');
+  assert.equal(busyOf(f2.s, 'lead', 45).stale, true);
+  assert.equal(f2.mark('lead', 'free').changed, true); assert.equal(f2.mark('lead', 'busy').changed, true); assert.equal(busyOf(f2.s, 'lead', 45).stale, false);
 });
 
 test('the commands: busy and free write a mark with no text, take no argument, and add nothing to search', t => {
