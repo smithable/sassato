@@ -3,7 +3,8 @@ import { reportIssue } from './feedback.js';
 import { send, processIdentity } from './coordination.js';
 import { readFileSync } from 'node:fs';
 import { DIGEST_SETTLE_SECONDS } from './mail-wait.js';
-import { nudgeChain, workspaceSettings, DEFAULT_URGENT_CONFIRM_SECONDS } from './workspace-settings.js';
+import { nudgeChain, workspaceSettings, DEFAULT_URGENT_CONFIRM_SECONDS, DEFAULT_BUSY_CAP_MINUTES } from './workspace-settings.js';
+import { busyOf } from './busy.js';
 
 /** T2582: an urgent send from an agent stays and looks for the mail's receipt, then escalates when none comes. */
 const EVERY_MS = 5000;
@@ -37,7 +38,7 @@ function onOtherBuild(s: Store, roles: string[], mine: string | undefined): stri
   });
 }
 
-export interface Confirmed { received: boolean; waited: number; waiting: string[]; stale_build?: string[]; issue?: string; escalated_to?: string; escalation?: string; cut?: boolean; }
+export interface Confirmed { received: boolean; waited: number; waiting: string[]; busy?: { role: string; minutes: number }[]; stale_build?: string[]; issue?: string; escalated_to?: string; escalation?: string; cut?: boolean; }
 
 /** Wait for every agent recipient of a sent urgent mail; humans are never waited on. The wait is the recipient's digest settle plus the setting, counted from the send (T2619). `sleep`, `everyMs` and `settle` are for tests. */
 export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: number; everyMs?: number; settle?: number; sleep?: (ms: number) => Promise<void> } = {}): Promise<Confirmed | undefined> {
@@ -47,7 +48,7 @@ export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: nu
   let waiting = (mail.recipients as string[]).filter(r => s.role(r).kind !== 'human' && r !== actor);
   if (!waiting.length) return undefined;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>(done => setTimeout(done, ms)));
-  const mine = ownBuild(), began = Date.now(); let waited = 0; // the build is read at the start: an install during the wait must not make every waiter look old
+  const cap = settings.busy_cap_minutes ?? DEFAULT_BUSY_CAP_MINUTES, mine = ownBuild(), began = Date.now(); let waited = 0; // the build is read at the start: an install during the wait must not make every waiter look old
   const sentEvent = Number(s.get(`SELECT min(id) id FROM events WHERE workspace_id=? AND entity='message' AND entity_id=? AND action='sent'`, s.ws, mail.id)?.id ?? 0);
   // A Bash call cut mid-wait (SIGTERM, SIGINT, SIGHUP) says so and exits 5: no issue, no escalation (Fable's read of T2582).
   const cut = (signal: string) => { console.error(`sassato: confirmation cut after ${Math.round((Date.now() - began) / 1000)} s: ${mail.id} not yet received by ${waiting.join(', ')}; look with sassato sent (${signal})`); process.exit(5); };
@@ -56,19 +57,25 @@ export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: nu
   for (;;) {
     waiting = waiting.filter(r => !received(s, mail.id as string, r, sentEvent));
     waited = Math.round((Date.now() - began) / 1000);
-    if (!waiting.length || Date.now() - began >= seconds * 1000) break;
-    await sleep(Math.min(every, seconds * 1000 - (Date.now() - began)));
+    // T2764: a recipient is judged from the moment it is free: its window starts when it became free, if that was after the send.
+    const due = Math.max(0, ...waiting.map(r => { const b = busyOf(s, r, cap); return b?.state === 'free' ? Math.max(began, Date.parse(b.at)) + seconds * 1000 : began + seconds * 1000; }));
+    if (!waiting.length || Date.now() >= due) break;
+    await sleep(Math.min(every, due - Date.now()));
   }
   } finally { signals.forEach((sig, i) => process.removeListener(sig, handlers[i]!)); }
   if (!waiting.length) return { received: true, waited, waiting };
+  // T2764: a recipient that is busy in a turn (a fresh mark) is not late: the mail waits for the end of the turn, nothing is raised.
+  const busy = waiting.map(r => ({ role: r, look: busyOf(s, r, cap) })).filter(x => x.look?.state === 'busy' && !x.look.stale).map(x => ({ role: x.role, minutes: x.look!.minutes }));
+  waiting = waiting.filter(r => !busy.some(b => b.role === r));
+  if (!waiting.length) return { received: false, waited, waiting: [], busy };
   // A waiter armed by an older build may not save the progress the receipt reads: say so, raise nothing for it.
   const stale = onOtherBuild(s, waiting, mine); waiting = waiting.filter(r => !stale.includes(r));
-  if (!waiting.length) return { received: false, waited, waiting: [], stale_build: stale };
+  if (!waiting.length) return { received: false, waited, waiting: [], stale_build: stale, ...(busy.length ? { busy } : {}) };
   // One transaction: the issue record and the single escalation mail, which is not confirmed again.
   const names = waiting.join(', '), next = nudgeChain(settings).find(r => r !== actor && !waiting.includes(r) && !(mail.recipients as string[]).includes(r) && s.role(r).kind === 'agent');
   return s.tx(() => {
     const issue = reportIssue(s, `urgent ${mail.id} to ${names} not received in ${waited} s`, { cost: 0, ...(next ? { to: next } : {}) });
     const escalation = next ? send(s, [next], `${actor}'s urgent ${mail.id} to ${names} was not received in ${waited} s (issue ${issue.id}). Reach ${names} by a direct message if you can, and look at why its waiter did not deliver.`, { urgent: true }) : undefined;
-    return { received: false, waited, waiting, ...(stale.length ? { stale_build: stale } : {}), issue: String(issue.id), ...(next ? { escalated_to: next, escalation: String(escalation!.id) } : {}) };
+    return { received: false, waited, waiting, ...(busy.length ? { busy } : {}), ...(stale.length ? { stale_build: stale } : {}), issue: String(issue.id), ...(next ? { escalated_to: next, escalation: String(escalation!.id) } : {}) };
   });
 }
