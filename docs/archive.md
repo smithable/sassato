@@ -9,7 +9,7 @@ only when an exact copy of it (every column) is already in its archive table.
 
 ## What moves
 
-- **Events** of a task that has been done or dropped for more than `--older-than` days (default 30),
+- **Events** of a task that has been done or dropped for more than `--older-than` days (default 14),
   only when no event of that task is newer than the cutoff and the event is older than the lowest
   saved notification cursor of any role.
 - **Checkpoint and wip events** older than the cutoff, except each role's newest 20, each role's

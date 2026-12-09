@@ -191,7 +191,7 @@ Jobs:       job run --kind KIND [--wait | --no-wait] [--job-version TEXT] [--loa
             job list | job settle | job stats
 Read:       context [--brief] [--since EVENT_CURSOR] [--line-length N] | status [--line-length N]
             search TEXT [--type task,message,fact,feedback,event] [--phrase|--prefix] [--archived]
-            archive [--older-than DAYS (30)] [--dry-run] --backup FILE [--manifest FILE] [--while-running]   (a human) move old history and finished mail into archive tables
+            archive [--older-than DAYS (14)] [--dry-run] --backup FILE [--manifest FILE] [--while-running]   (a human) move old history and finished mail into archive tables
             archive check RUN   (read-only) compare a finished run with the archive tables
             archive vacuum [--while-running]   (a human) rewrite the file to give the space back
 Migration:  import --backlog FILE --wip FILE --actions DIR --sessions FILE

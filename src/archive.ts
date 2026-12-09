@@ -5,7 +5,7 @@ import { check, now as clock } from './errors.js';
 import { ARCHIVE_TABLES, SCHEMA_VERSION, type Row, type Store } from './storage.js';
 
 /** T2580: moves old history and finished mail into archive_* tables. Nothing is deleted without an exact archive copy (triggers). */
-export const ARCHIVE_DAYS = 30;
+export const ARCHIVE_DAYS = 14;
 const KEEP_NEWEST = 20;
 const DAY = 86_400_000;
 const table = (name: string) => ARCHIVE_TABLES.find(t => t.live === name)!;
