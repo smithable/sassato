@@ -1,0 +1,54 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readlinkSync, symlinkSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { resolve, join } from 'node:path';
+import { tmpdir } from 'node:os';
+
+// scripts/install.sh (T2564): every refusal before the switch leaves the installed build and the database alone.
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-install-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (cwd, ...args) => { const r = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=F', '-c', 'user.email=f@example.invalid', ...args], { cwd, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  const bare = join(dir, 'origin.git'), clone = join(dir, 'clone');
+  git(dir, 'init', '-q', '--bare', '-b', 'main', bare);
+  git(dir, 'clone', '-q', bare, clone);
+  writeFileSync(join(clone, 'package.json'), '{"name":"fixture","version":"0.0.0"}\n');
+  git(clone, 'add', '.'); git(clone, 'commit', '-q', '-m', 'main'); git(clone, 'push', '-q', 'origin', 'HEAD:main');
+  const onMain = git(clone, 'rev-parse', 'HEAD');
+  git(clone, 'checkout', '-q', '-b', 'side'); writeFileSync(join(clone, 'x'), 'x'); git(clone, 'add', '.'); git(clone, 'commit', '-q', '-m', 'side');
+  const offMain = git(clone, 'rev-parse', 'HEAD');
+  // The installed build: a global prefix whose sassato is a link to an export folder with a dist/cli.js.
+  const prefix = join(dir, 'prefix'), installed = join(dir, 'installed');
+  mkdirSync(join(prefix, 'lib', 'node_modules'), { recursive: true }); mkdirSync(join(installed, 'dist'), { recursive: true });
+  writeFileSync(join(installed, 'dist', 'cli.js'), '');
+  symlinkSync(installed, join(prefix, 'lib', 'node_modules', 'sassato'));
+  const db = join(dir, 'state.db'); writeFileSync(db, '');
+  const run = (...args) => spawnSync('bash', [resolve('scripts/install.sh'), '--repo', clone, ...args], { encoding: 'utf8', env: { ...process.env, npm_config_prefix: prefix, SASSATO_DB: db } });
+  const untouched = () => assert.equal(readlinkSync(join(prefix, 'lib', 'node_modules', 'sassato')), installed);
+  return { dir, run, onMain, offMain, untouched };
+}
+
+test('a commit that is not on origin/main, or does not exist, is refused and nothing is exported (T2564)', (t) => {
+  const f = fixture(t);
+  for (const [ref, text] of [[f.offMain, /not on origin\/main/], ['nonexistent-ref', /no such commit/]]) {
+    const into = join(f.dir, `into-${ref.slice(0, 4)}`);
+    const r = f.run('--commit', ref, '--into', into);
+    assert.notEqual(r.status, 0); assert.match(r.stderr, text); assert.equal(existsSync(into), false); f.untouched();
+  }
+});
+
+test('an export folder that exists is refused, and an argument it does not know is a usage error (T2564)', (t) => {
+  const f = fixture(t);
+  const r = f.run('--commit', f.onMain, '--into', f.dir);
+  assert.notEqual(r.status, 0); assert.match(r.stderr, /fresh folder/); f.untouched();
+  const u = f.run('--force');
+  assert.equal(u.status, 2); assert.match(u.stderr, /unknown argument/);
+});
+
+test('a build that fails leaves the installed build in place and installs nothing (T2564)', (t) => {
+  const f = fixture(t);
+  const into = join(f.dir, 'into');
+  const r = f.run('--commit', f.onMain, '--into', into);   // the fixture has no lockfile, so npm ci fails
+  assert.notEqual(r.status, 0); assert.equal(existsSync(join(into, 'src', 'INSTALLED_COMMIT')), false); f.untouched();
+});

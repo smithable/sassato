@@ -248,6 +248,8 @@ records are evidence, not permission to transfer it.
 Unbound legacy `handoff` behavior remains unchanged. Ordinary commands need no daemon
 or model calls. Do not install a development build against a live coordination database.
 
+**Installing a build (T2564).** `scripts/install.sh [--commit REF] [--into DIR] [--dry-run]` is run by a human, never by a session. It exports a commit of origin/main (default origin/main) to `DIR/src`, runs `npm ci`, `npm run build` and `npm test`, refuses unless `dist/cli.js` exists and the tests pass, proves `migrate` and `doctor` on a copy of the live database, and only then switches the global `sassato` link to the new folder, migrates and runs `doctor` on the live database. The old build stays linked until then, every earlier failure leaves it untouched, and a failure after the switch puts the old link back. `--dry-run` stops after the proof. It prints the installed commit; `DIR/INSTALLED_COMMIT` and `DIR/before.db` (the database copy) are kept.
+
 ### Before an install: the real-database check (T2578)
 
 HA runs `scripts/real-db-check.sh BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--from ROLE]` before every install, with the
