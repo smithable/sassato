@@ -98,6 +98,7 @@ test('note --words reaches its own task and the topic; take, show and forgotten 
   const cleared = run('words', 'clear', b.id, source, '--note', 'done so');
   assert.equal(cleared.status, 0, cleared.stderr);
   assert.equal(JSON.parse(run('show', b.id).stdout).newer_words, undefined);
+  assert.equal(run('note', b.id, 'No evidence: a words test, nothing to show').status, 0);
   assert.equal(run('done', b.id).status, 0);
   const c = addTask(s, { title: 'Three' }), d = addTask(s, { title: 'Four' }), over = addTopic(s, { title: 'Over', links: [c.id] });
   takeTask(s, d.id); noteTask(s, d.id, 'new', { words: true });

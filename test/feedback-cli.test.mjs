@@ -60,11 +60,11 @@ test('resolve and done give concise terminal success while JSON keeps full recor
  const {run,raw}=fixture(t),task=run(['add','Clear confirmation','--as','a']);run(['take',task.id,'--as','a']);
  const blocker=run(['block',task.id,'Wait for validation','--kind','agent','--waits-on','b','--as','a']);
  const resolved=raw(['resolve',blocker.id,'Validated','--as','b']);assert.equal(resolved.status,0,resolved.stderr);assert.equal(resolved.stdout,`${blocker.id} resolved for ${task.id}.\n`);
- const completed=raw(['done',task.id,'--as','a']);assert.equal(completed.status,0,completed.stderr);assert.equal(completed.stdout,`${task.id} done: Clear confirmation\n`);
+ run(['note',task.id,'No evidence: a test of the terminal output','--as','a']);const completed=raw(['done',task.id,'--as','a']);assert.equal(completed.status,0,completed.stderr);assert.equal(completed.stdout,`${task.id} done: Clear confirmation\n`);
  const another=run(['add','JSON unchanged','--as','a']);run(['take',another.id,'--as','a']);
  const held=run(['block',another.id,'Wait','--kind','agent','--waits-on','b','--as','a']);
  const json=run(['resolve',held.id,'Done','--as','b']);assert.equal(json.id,held.id);assert.equal(json.task_id,another.id);assert.equal(json.status,'resolved');assert.equal(json.body,'Wait');
- const done=run(['done',another.id,'--as','a']);assert.equal(done.id,another.id);assert.equal(done.status,'done');assert.equal(done.title,'JSON unchanged');assert.ok(done.completed_at);
+ run(['note',another.id,'No evidence: a test of the JSON output','--as','a']);const done=run(['done',another.id,'--as','a']);assert.equal(done.id,another.id);assert.equal(done.status,'done');assert.equal(done.title,'JSON unchanged');assert.ok(done.completed_at);
 });
 test('wip get shows the version; a non-number --expect says where the version is',t=>{
  const {run,raw}=fixture(t);run(['wip','set','--current','Start','--as','a']);
