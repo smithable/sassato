@@ -541,7 +541,7 @@ function scanFree(s:Store,actor:string,wall:number):{next:number;nudge?:{minutes
     return {next:later};
   }
   s.event('nudge',actor,'free',{minutes,count:count+1,tasks});
-  const text=`You have been free for ${minutes} minutes and written nothing, with ${tasks[0]} in hand (nudge ${count+1} of 2, then ${escalateTo(settings,actor)??'the escalation role'} is told). Answer with sassato idle-reason "why" --as ${actor} --workspace ${s.workspace}, or take a task.`;
+  const text=`You have been marked free for ${minutes} minutes, with ${tasks[0]} in hand (nudge ${count+1} of 2, then ${escalateTo(settings,actor)??'the escalation role'} is told). Answer with sassato idle-reason "why" --as ${actor} --workspace ${s.workspace}, or take a task.`;
   return {next:wall+again,nudge:{minutes,count:count+1,tasks,text}};
 }
 function reasonUntil(detail:string):number|undefined {
