@@ -187,6 +187,7 @@ export function firstIdFrom(s: Store, from: string): number {
  * arm, or the arm before confirmed the block and the role wrote to no other task between the two (the wait carried on).
  */
 function confirmedBlocks(s: Store, role: string, e: Row, blocks: string[], depth: number): string[] {
+  if (!blocks.length) return []; // nothing to carry: no walk back through the earlier arms (T2559)
   // An arm's answer never changes (events are append-only): remembered per store, each arm is worked out once, not once per later arm (T2568).
   let memo = confirmedMemo.get(s);
   if (!memo) confirmedMemo.set(s, memo = new Map());
