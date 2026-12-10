@@ -9,7 +9,7 @@ import { formatDigest } from './wait-digest.js';
 import { parseArgs } from 'node:util';
 import { existsSync, readFileSync, openSync, fstatSync, readSync, closeSync, constants } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { unchangedIdleText, waitForWork, type WaitResult } from './mail-wait.js';
+import { unchangedIdleText, type WaitResult } from './mail-wait.js';
 import { Store, databasePath, SCHEMA_VERSION, type Row } from './storage.js';
 import { humanWaits } from './humans.js';
 import { mootWarnings } from './similar.js';
@@ -520,19 +520,15 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           if(str('default-human')!==undefined)patch.default_human=str('default-human')==='none'?null:str('default-human')!;
           if(str('import-timezone')!==undefined)patch.import_timezone=str('import-timezone')!;
           if(str('stop-file')!==undefined)patch.stop_file=str('stop-file')==='none'?null:configPath(str('stop-file')!);
-          for(const [flag,key] of [['busy-checks','busy_checks'],['import-answer-markers','import_answer_markers'],['import-role-aliases','import_role_aliases'],['import-timezone-aliases','import_timezone_aliases']] as const) if(str(flag)!==undefined) {
+          if(str('human-relays')!==undefined)try{patch.human_relays=str('human-relays')==='none'?{}:JSON.parse(str('human-relays')!);}catch{check(false,'--human-relays must be valid JSON, such as {"johan":["fable"]}, or none');}
+          for(const [flag,key] of [['busy-checks','busy_checks'],['import-answer-markers','import_answer_markers'],['import-role-aliases','import_role_aliases'],['import-timezone-aliases','import_timezone_aliases'],['digest-skip','digest_skip'],['pull-repositories','pull_repositories'],['wake-roles','wake_roles']] as const) if(str(flag)!==undefined) {
             try {patch[key]=JSON.parse(str(flag)!);}catch {check(false,`--${flag} must be valid JSON`);}
           }
-          if(str('digest-skip')!==undefined)try{patch.digest_skip=JSON.parse(str('digest-skip')!);}catch{check(false,'--digest-skip must be valid JSON');}
           if(str('open-work-roles')!==undefined)patch.open_work_roles=str('open-work-roles')==='all'?null:str('open-work-roles')!.split(',').map(role=>role.trim()).filter(Boolean);
           if(str('spare-work')!==undefined){check(['on','off'].includes(str('spare-work')!),'--spare-work takes on or off');patch.spare_work=str('spare-work')==='on';}
           if(str('spare-providers')!==undefined){const list=str('spare-providers')==='any'?[]:str('spare-providers')!.split(',').map(p=>p.trim());check(list.every(Boolean),'--spare-providers takes provider names separated by commas, or any');patch.spare_providers=list;}
-          if(str('guard-relays')!==undefined)patch.guard_relays=str('guard-relays')==='none'?[]:str('guard-relays')!.split(',').map(r=>r.trim());
-          if(str('said-relays')!==undefined)patch.said_relays=str('said-relays')==='none'?[]:str('said-relays')!.split(',').map(r=>r.trim());
-          if(str('human-relays')!==undefined)try{patch.human_relays=str('human-relays')==='none'?{}:JSON.parse(str('human-relays')!);}catch{check(false,'--human-relays must be valid JSON, such as {"johan":["fable"]}, or none');}
-          if(str('rule-relays')!==undefined)patch.rule_relays=str('rule-relays')==='none'?[]:str('rule-relays')!.split(',').map(r=>r.trim());
-          if(str('pull-repositories')!==undefined)try{patch.pull_repositories=JSON.parse(str('pull-repositories')!);}catch{check(false,'--pull-repositories must be valid JSON');}
-          if(str('feedback-closers')!==undefined)patch.feedback_closers=str('feedback-closers')==='none'?[]:str('feedback-closers')!.split(',').map(r=>r.trim());
+          for(const [flag,key] of [['guard-relays','guard_relays'],['said-relays','said_relays'],['rule-relays','rule_relays'],['feedback-closers','feedback_closers'],['replace-tells','replace_tells'],['pace-setters','pace_setters']] as const)
+            if(str(flag)!==undefined)patch[key]=str(flag)==='none'?[]:str(flag)!.split(',').map(r=>r.trim());
           if(str('urgent-confirm-seconds')!==undefined){check(/^[0-9]+$/.test(str('urgent-confirm-seconds')!),'--urgent-confirm-seconds takes a whole number of seconds (0 turns the wait off)');patch.urgent_confirm_seconds=Number(str('urgent-confirm-seconds'));}
           if(str('busy-cap-minutes')!==undefined){check(/^[0-9]+$/.test(str('busy-cap-minutes')!),'--busy-cap-minutes takes a whole number of minutes (1 to 1440)');patch.busy_cap_minutes=Number(str('busy-cap-minutes'));}
           for(const [flag,key,min] of [['free-nudge-minutes','free_nudge_minutes',0],['free-nudge-repeat-minutes','free_nudge_repeat_minutes',1]] as const)if(str(flag)!==undefined){check(/^[0-9]+$/.test(str(flag)!)&&Number(str(flag))>=min,`--${flag} takes a whole number of minutes (${min}${min?'':', 0 turns it off'} to 1440)`);patch[key]=Number(str(flag));}
@@ -545,8 +541,6 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           else if(patch.replace_roles!==undefined)patch.actuate_roles=(workspaceSettings(s).actuate_roles??[]).filter(r=>(patch.replace_roles as string[]).includes(r));
           if(str('real-roles')!==undefined)patch.real_roles=str('real-roles')==='none'?[]:str('real-roles')!.split(',').map(r=>r.trim());
           else if(patch.actuate_roles!==undefined)patch.real_roles=(workspaceSettings(s).real_roles??[]).filter(r=>(patch.actuate_roles as string[]).includes(r));
-          if(str('replace-tells')!==undefined)patch.replace_tells=str('replace-tells')==='none'?[]:str('replace-tells')!.split(',').map(r=>r.trim());
-          if(str('pace-setters')!==undefined)patch.pace_setters=str('pace-setters')==='none'?[]:str('pace-setters')!.split(',').map(r=>r.trim());
           if(str('quiet-hours')!==undefined){
             const quiet=/^([0-9:]{5})-([0-9:]{5})@(.+)$/.exec(str('quiet-hours')!);
             check(str('quiet-hours')==='none'||quiet,'--quiet-hours takes FROM-TO@ZONE, such as 02:00-08:00@Europe/Helsinki, or none');
@@ -555,7 +549,6 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           if(str('checks')!==undefined){check(['on','off'].includes(str('checks')!),'--checks takes on or off');patch.checks=str('checks')==='on';}
           if(str('wake-mode')!==undefined)patch.wake_mode=str('wake-mode') as WorkspaceSettings['wake_mode'];
           if(str('speed')!==undefined)patch.speed=str('speed') as WorkspaceSettings['speed'];
-          if(str('wake-roles')!==undefined)try{patch.wake_roles=JSON.parse(str('wake-roles')!);}catch{check(false,'--wake-roles must be valid JSON');}
           result=setWorkspaceSettings(s,patch);break;
         }
         case 'said remove': {const entry=arg('entry');empty();result=/^[HE]/.test(entry)?removeText(s,entry):removeSaid(s,Number(entry));break;}

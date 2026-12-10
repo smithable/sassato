@@ -18,6 +18,7 @@ import { saveNotificationProgress } from './notification-progress.js';
 import { stop } from './stop.js';
 import { checkCodexVersion, workspaceSettings } from './workspace-settings.js';
 import { Store, type Row } from './storage.js';
+import { launcherEnvironment } from './launcher-env.js';
 
 const PROBE = 'probe', WORKSPACE = 'round';
 const bin = fileURLToPath(new URL('../bin/sassato.js', import.meta.url));
@@ -156,7 +157,7 @@ async function runRound(real: Store, codex: string, version: string, options: Ro
     const started = await launchWatched(scratch, [PROBE], {
       waitMs: timing.startMs,
       openWindow: (exe, args, at) => {
-        const child = spawn('python3', ['-I', '-B', helper, term], { cwd: at, detached: true, stdio: 'ignore', env: { ...process.env, TERM: 'xterm-256color', CODEX_ROUND_ARGV: JSON.stringify([exe, ...args]) } });
+        const child = spawn('python3', ['-I', '-B', helper, term], { cwd: at, detached: true, stdio: 'ignore', env: { ...launcherEnvironment(), TERM: 'xterm-256color', CODEX_ROUND_ARGV: JSON.stringify([exe, ...args]) } });
         child.on('error', () => {}); child.unref();
       },
     });

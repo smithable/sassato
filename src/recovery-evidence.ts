@@ -74,7 +74,7 @@ export function observeRepository(directory:string|null):RepositoryEvidence {
   if(directory!==null)text(directory,'repository directory',4_096);
   const result:RepositoryEvidence={status:'unavailable',observed_at:now(),directory,root:null,git_dir:null,common_dir:null,branch:null,head:null,dirty:null,reason:null};
   if(directory===null) {result.reason='Role has no configured working_dir; the caller directory was not inspected.';return result;}
-  const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('GIT_'))),GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0',GIT_ATTR_NOSYSTEM:'1'};
+  const env={...Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('GIT_'))),GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0',GIT_ATTR_NOSYSTEM:'1',GIT_NO_LAZY_FETCH:'1',GIT_NO_REPLACE_OBJECTS:'1'};
   const config=['-c','core.fsmonitor=false','-c','core.untrackedCache=false','-c','core.attributesFile=/dev/null'];
   const run=(args:string[],maxBuffer=16_384)=>spawnSync('git',[...config,'-C',directory,...args],{encoding:'utf8',timeout:2_000,maxBuffer,env,shell:false});
   const root=run(['rev-parse','--show-toplevel']);

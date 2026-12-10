@@ -373,6 +373,7 @@ export function cancelPending(s: Store, row: Row, actor: string, note: string, a
       const questionId = `H${question.id}`, blockerId = `B${question.blocker_id}`;
       s.run("UPDATE questions SET status='cancelled',cancelled_at=?,cancelled_by=?,cancel_reason=? WHERE workspace_id=? AND id=?", at, actor, note, s.ws, question.id);
       s.run("UPDATE blockers SET status='resolved',resolved_at=? WHERE workspace_id=? AND id=? AND status='open'", at, s.ws, question.blocker_id);
+      withdrawnRuleProposal(s, question.id, note, actor);
       s.index('blocker', blockerId, `${normalizedTask} waits on ${question.waiting_on}`, question.blocker_body, { role: question.waiting_on, status: 'resolved', updated_at: at });
       s.index('question', questionId, question.question, JSON.stringify({ options: JSON.parse(question.options), recommendation: question.recommendation, command: question.command, cancel_reason: note }), { role: question.waiting_on, status: 'cancelled', updated_at: at });
       s.event('question', questionId, 'cancelled', { task: normalizedTask, blocker: blockerId, reason: note });

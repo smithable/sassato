@@ -194,10 +194,6 @@ export function renderTopics(rows: Row[]): string {
     return parts.join(' · ');
   }).join('\n');
 }
-/** The open topics a quiet-topics prune lists: no event for TOPIC_DAYS. */
-export function quietTopics(s: Store): Row[] {
-  return listTopics(s).filter(r => r.quiet_days >= TOPIC_DAYS);
-}
 export { TOPIC_DAYS };
 
 /** The brief's counts: open topics and the questions pending on them. */

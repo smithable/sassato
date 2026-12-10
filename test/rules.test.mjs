@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { Store } from '../dist/storage.js';
 import { initWorkspace, backupDatabase, restoreDatabase } from '../dist/admin.js';
-import { answerQuestion } from '../dist/tasks.js';
+import { answerQuestion, dropTask } from '../dist/tasks.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { proposeRule, retireRule, withdrawRule, getRule, listRules, diffRules, ruleSet, rulesExportPath, exportRules, decideRuleProposal, RULE_MAX } from '../dist/rules.js';
 
@@ -238,4 +238,25 @@ test('the brief prints the rules in full; a session records reading them before 
   assert.ok(!as(s, 'c', () => renderContext(context(s, { brief: true, since: cursor }))).includes('Rules:'), 'a wake says nothing while the set is the one read');
   approve('decisions.later', 'Later.', 'always');
   assert.match(as(s, 'c', () => renderContext(context(s, { brief: true, since: cursor }))), /Rules: set 4 is in force and this session read 3; read them all: sas context --brief/);
+});
+
+test('ending the session is no way round the rules-read gate on take (T2967 L7)', async t => {
+  const { s } = fixture(t);
+  const { registerSession, endSession } = await import('../dist/coordination.js');
+  const { addTask, takeTask } = await import('../dist/tasks.js');
+  const [one] = as(s, 'human', () => [addTask(s, { title: 'one', forRole: 'c' })]);
+  const p = as(s, 'a', () => proposeRule(s, 'decisions.hello', 'Say hello first.', { kind: 'always' }));
+  as(s, 'human', () => answerQuestion(s, p.question_id, 'approve'));
+  as(s, 'c', () => registerSession(s, { provider: 'claude', external_id: 'one' }));
+  as(s, 'c', () => endSession(s));
+  assert.throws(() => as(s, 'c', () => takeTask(s, one.id)), code(3), 'no active session, and the last one never read the rules');
+});
+
+test('dropping the task of a rule proposal withdraws the proposal, not only its question (T2967 N1)', t => {
+  const { s } = fixture(t);
+  const p = as(s, 'c', () => proposeRule(s, 'decisions.example', 'Text'));
+  const task = `T${s.get('SELECT task_id FROM questions WHERE workspace_id=? AND id=?', s.ws, Number(String(p.question_id).replace(/^H/, ''))).task_id}`;
+  as(s, 'human', () => dropTask(s, task, 'not wanted'));
+  assert.equal(getRule(s, p.id).status, 'withdrawn');
+  assert.equal(s.get('SELECT status FROM questions WHERE workspace_id=? AND id=?', s.ws, Number(String(p.question_id).replace(/^H/, ''))).status, 'cancelled');
 });

@@ -9,6 +9,7 @@ import { performance } from 'node:perf_hooks';
 import { Store, WATCHERS, type Row, type Param } from './storage.js';
 import { AppError, check, integer } from './errors.js';
 import { send } from './coordination.js';
+import { stopFilesOf } from './control.js';
 import { DEFAULT_FREE_NUDGE_MINUTES, DEFAULT_FREE_NUDGE_REPEAT_MINUTES, escalateTo, nudgePace, roleWakePolicy, workspaceSettings, type WorkspaceSettings } from './workspace-settings.js';
 import { nextLook, tellStalls } from './stalls.js';
 import { tickIfDue } from './schedules.js';
@@ -264,12 +265,11 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   const clock=options.clock??systemClock;
   const settle=integer(options.settle??(s.role(actor).kind==='human'?0:DIGEST_SETTLE_SECONDS),'settle seconds',0,3600),settleMax=integer(options.settleMax??600,'settle maximum seconds',1,3600);
   const window=new DigestWindow(settle,settleMax),entries=new Map<string,DigestEntry>();
-  const configuredStopFile=options.stopFile??workspaceSettings(s).stop_file;
-  const stopFile=configuredStopFile===null?null:resolve(configuredStopFile);
+  const stopFiles=stopFilesOf(options.stopFile,workspaceSettings(s).stop_file),stopHit=()=>stopFiles.find(file=>existsSync(file));
   const initial=s.snapshot(()=>{
     const latest=maximum(s);
     const request=s.get('SELECT id,acknowledged_at FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL',s.ws,actor);
-    const stopped=stopFile&&existsSync(stopFile)?{file:stopFile}:request?{id:`R${request.id}`,acknowledged:!!request.acknowledged_at}:undefined;
+    const first=stopHit(),stopped=first?{file:first}:request?{id:`R${request.id}`,acknowledged:!!request.acknowledged_at}:undefined;
     let cursor:number;
     if(options.since!==undefined) cursor=integer(options.since,'event cursor',0,Number.MAX_SAFE_INTEGER);
     else {
@@ -324,7 +324,8 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
     priority=undefined;
     // T2664: the waiters that look for stalls leave a mark that the loop still runs.
     if(options.nudge&&clock.monotonic()>=beatNext){touchBeat(s,actor);beatNext=clock.monotonic()+BEAT_EVERY;}
-    if(stopFile&&existsSync(stopFile))return digest('immediate',{reason:'stop',role:actor,cursor,stop:{file:stopFile}});
+    const hit=stopHit();
+    if(hit)return digest('immediate',{reason:'stop',role:actor,cursor,stop:{file:hit}});
     observer?.inspect();
     let more=false;
     const result=s.snapshot(():WaitResult|undefined=>{
@@ -722,8 +723,8 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
   // The waiters that look for stalls issue the due schedules too (T1805), from their first look on.
   const ticks=!!options.nudge;
   const stopResult=(settings:WorkspaceSettings):WaitResult|undefined=>{
-    const file=options.stopFile??settings.stop_file;
-    if(file&&existsSync(resolve(file)))return {reason:'stop',role:actor,cursor,stop:{file:resolve(file)}};
+    const file=stopFilesOf(options.stopFile,settings.stop_file).find(path=>existsSync(path));
+    if(file)return {reason:'stop',role:actor,cursor,stop:{file}};
     const request=s.get('SELECT id,acknowledged_at FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL',s.ws,actor);
     if(request)return {reason:'stop',role:actor,cursor,stop:{id:`R${request.id}`,acknowledged:!!request.acknowledged_at}};
   };
