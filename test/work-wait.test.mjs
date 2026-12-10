@@ -159,11 +159,11 @@ test('dependency completion and removal wake owned doing work but respect other 
 
 test('queued self actions are skipped without losing other-role blocker notifications',async t=>{
   const f=fixture(t),work=task(f.s,'Reconcile blockers'),blockers=[];
-  for(let i=0;i<4;i++)blockers.push(blockTask(f.s,work.id,{kind:'agent',waitingOn:'b',body:`Blocker ${i}`}));
+  for(let i=0;i<4;i++)blockers.push(as(f.s,'a',()=>blockTask(f.s,work.id,{kind:'agent',waitingOn:'b',body:`Blocker ${i}`})));
   const since=f.cursor();as(f.s,'a',()=>{for(const blocker of blockers.slice(0,3))resolveBlocker(f.s,blocker.id,'Resolved during own reconciliation');});
   resolveBlocker(f.s,blockers[3].id,'Human cleared the remaining blocker');
   const external=await wait(f,since);assert.equal(external.reason,'blocker-resolved');assert.equal(external.blocker,blockers[3].id);
-  const next=blockTask(f.s,work.id,{kind:'external',waitingOn:'service',body:'One more'});
+  const next=as(f.s,'a',()=>blockTask(f.s,work.id,{kind:'external',waitingOn:'service',body:'One more'}));
   as(f.s,'a',()=>resolveBlocker(f.s,next.id,'I checked it'));as(f.s,'a',()=>addTask(f.s,{title:'Own assignment',owner:'a'}));
   const skipped=await wait(f,external.cursor);assert.equal(skipped.reason,'timeout');assert.equal(skipped.cursor,f.cursor());
   assert.equal((await wait(f,skipped.cursor)).reason,'timeout','rearm never loops on skipped self events');

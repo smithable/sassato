@@ -501,3 +501,16 @@ test('a blocked task\'s take and done refusals name what holds it (T1417)', t =>
   const mb = tasks.blockTask(s, mixed.id, { kind: 'external', waitingOn: 'vendor', body: 'x' });
   assert.throws(() => tasks.takeTask(s, mixed.id), e => e.message.includes(`sas resolve ${mb.id} REASON; finish what it depends on, then take it`) && e.message.includes(`${first.id} (not done)`));
 });
+
+test('a hold a human placed is cleared by a human or the role it waits on, not by the task\'s holder (T2989)', t => {
+  const { s } = fixture(t);
+  const task = tasks.addTask(s, { title: 'Held work', owner: 'a' });
+  const placed = as(s, 'human', () => tasks.blockTask(s, task.id, { kind: 'external', waitingOn: 'b', body: 'Hold until b says' }));
+  expectCode(() => as(s, 'a', () => tasks.resolveBlocker(s, placed.id, 'on my own word')), 3);
+  assert.equal(as(s, 'b', () => tasks.resolveBlocker(s, placed.id, 'b says go')).status, 'resolved', 'the role it waits on');
+  const again = as(s, 'human', () => tasks.blockTask(s, task.id, { kind: 'external', waitingOn: 'vendor', body: 'Human hold' }));
+  expectCode(() => as(s, 'a', () => tasks.resolveBlocker(s, again.id, 'no')), 3);
+  assert.equal(as(s, 'human', () => tasks.resolveBlocker(s, again.id, 'ok')).status, 'resolved', 'a human');
+  const own = as(s, 'a', () => tasks.blockTask(s, task.id, { kind: 'external', waitingOn: 'vendor', body: 'My own hold' }));
+  assert.equal(as(s, 'a', () => tasks.resolveBlocker(s, own.id, 'done')).status, 'resolved', 'its holder clears a hold an agent placed');
+});
