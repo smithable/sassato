@@ -809,6 +809,33 @@ Jobs count across every workspace in the database, since they share one machine.
 version the runs, failures, median and highest peak, CPU and wall time, how the peaks compared
 with the needs asked for, the estimates given, and what the next run will ask for.
 
+## Picking the next worker (T2834)
+
+A task carries the model class it needs and whether it leads to a heavy job. Both are set on `add` and
+`update`, and `show` and `tasks --json` print them:
+
+- `--needs sonnet|opus|core|review`: `core` is Opus with Fable's read before merge. Unset reads as `opus`;
+  `update T1 --needs none` clears it.
+- `--heavy` / `--no-heavy`: the task leads to a gate, a benchmark or container tests.
+
+`sassato pick [--slots N] [--load X] [--mem MB] [--json]` is read-only: it starts no session and changes no
+task. It prints up to N lines (default 1), each `T1 NEEDS [heavy] new worker|to ROLE: TITLE (why)`.
+
+- Candidates: open work tasks, not blocked, with no pending question, not human-only, not spare, with every
+  `after` dependency done, and not owned by or for a human role or a role outside `open_work_roles` (when it
+  is set). Order: priority, then age.
+- Affinity: a task owned by or for a role is proposed only to that role (`to ROLE`), never to a new worker; tasks for a human role, fable or hassist are left out. Otherwise, when an eligible role holds a doing task sharing an area with the candidate, the line says `to ROLE`. Such lines use no slot, one per role, and
+  every exclusion is in the query, with no row cap, so skipped rows never hide eligible work.
+- Heavy: none while a heavy job is running (the jobs table), and at most one per run.
+- Room: when the one-minute load is at or above the core count, or available memory is under 3000 MB,
+  one line says nothing is picked and why. `--load` and `--mem` override the readings, as `job run` does.
+
+Later (not in this cut):
+
+- Plan usage: weigh the providers' remaining usage before picking.
+- Starting or ending a session for a picked task.
+- Worker roles made per run.
+
 ## Search, migration and launch
 
 `search TEXT [--type task,message,fact,feedback,blocker,question,wip,event,import] [--owner ROLE]
