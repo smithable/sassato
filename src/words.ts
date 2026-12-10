@@ -70,7 +70,7 @@ export function requireWordsCleared(s: Store, row: Row): void {
 
 export function clearWords(s: Store, task: string, sources: string[], note: string | undefined): Row {
   return s.tx(() => {
-    const row = s.task(task), actor = s.requireActor(), isHuman = s.role(actor).kind === 'human';
+    const row = s.task(task), actor = s.requireActor(), isHuman = s.acts(actor);
     check(isHuman || row.owner === actor, `Only the holder of T${row.id} or a human clears its words${row.owner ? ` (held by ${row.owner})` : ': take it first'}`, 3);
     check(sources.length > 0, `Name what is cleared: sassato words clear T${row.id} F1|H1|E1 … --note "how"`);
     check(note !== undefined, 'Say how the work meets the words, or why they do not apply: --note "…"');

@@ -79,3 +79,10 @@ test('legacy CLI mutations cannot omit generation credentials; reads and unmanag
     const observed=run(args);assert.equal(observed.status,0,observed.stderr);
   }
 });
+test('a relay writing as a human is held to its own generation, not the human\'s', t => {
+  const {admin,db,task}=fixture(t);
+  const relay=new Store(db,'human',{managedCredentials:{generation:'2',token}});relay.use('demo');relay.relay='builder';
+  t.after(()=>relay.close());
+  assert.throws(()=>noteTask(relay,task,'Stale session as the human'),/generation/);
+  assert.equal(admin.get("SELECT count(*) n FROM events WHERE entity_id=? AND action='note'",task).n,0);
+});

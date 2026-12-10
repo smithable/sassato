@@ -2,6 +2,7 @@
 
 ## 0.1.3 — unreleased
 
+- **Changed:** a session whose SASSATO_ROLE is an agent writes as a human role only when the workspace names it a relay for that human (`workspace set --human-relays`, empty until a human sets it); the events it writes record the relay, answers, stops and rule decisions stay open to it and the human's own administration does not (T2950)
 - **Fixed:** an idle reason written inside the turn that ends free (busy, reason, free) now holds the free nudge, with or without `--hours` (T2956); it was only looked for after the free mark.
 - **Fixed:** a Codex session that never sent a heartbeat and whose process is gone is now named to the chain as gone (it was left unnamed), and one that answers while still having no heartbeat or watch is no longer announced as running again (T2456).
 - **Fixed:** the free nudge no longer repeats every 10 minutes after the role answered with idle-reason (T2903): the reason holds it as the quiet nudge's does, for its hours or until something changes for the role (urgent or needs-reply mail, a task assigned or made ready, a block resolved), as the reason's own message says.

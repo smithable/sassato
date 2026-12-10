@@ -13,7 +13,7 @@ import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRulePropo
 export const STATUSES = ['open', 'doing', 'blocked', 'review', 'done', 'dropped'] as const;
 export type TaskStatus = typeof STATUSES[number];
 export const terminal = (row: Row): boolean => row.status === 'done' || row.status === 'dropped';
-export const human = (s: Store): boolean => s.role(s.requireActor()).kind === 'human';
+export const human = (s: Store): boolean => s.acts(s.requireActor());
 const taskId = (row: Row): string => `T${row.id}`;
 export const AREAS = ['studio', 'ui', 'spec', 'apps', 'ai', 'service', 'security', 'workflow', 'docs'];
 export const TYPES = ['feature', 'bug', 'test', 'chore', 'research', 'design', 'review', 'decision'];
@@ -304,7 +304,7 @@ export function submitTask(s: Store, task: string, note: string, reviewers?: str
     check(row.status === 'doing', 'Only doing work can be submitted for review', 4); unblocked(s, row);
     requireWordsCleared(s, row);
     const asked = [...new Set((reviewers ?? []).map(r => r.trim()).filter(Boolean))];
-    for (const r of asked) { s.role(r); check(r !== row.owner || s.role(r).kind === 'human', `${r} owns ${task} and cannot review it`, 3); }
+    for (const r of asked) { s.role(r); check(r !== row.owner || s.acts(r), `${r} owns ${task} and cannot review it`, 3); }
     return change(s, row, { status: 'review', lease_until: null, reviewed_by: null, review_note: null }, 'submitted', { note, ...(asked.length ? { reviewers: asked } : {}) });
   });
 }
@@ -614,7 +614,9 @@ export function askHumanNew(s: Store, title: string, options: AskOptions): Row {
 }
 export function answerQuestion(s: Store, questionOrTask: string, answer: string, options: { close?: boolean; relayedBy?: string } = {}): Row {
   return s.tx(() => {
-    const actor = s.requireHuman(); text(answer, 'answer');
+    const actor = s.requireHuman(true); text(answer, 'answer');
+    // T2950: a session that relays is the relay of record; naming another is refused.
+    if (s.relay) { check(options.relayedBy === undefined || options.relayedBy === s.relay, `This session relays as ${s.relay}; --relayed-by names it or nothing`, 3); options = { ...options, relayedBy: s.relay }; }
     if (options.relayedBy !== undefined) s.role(options.relayedBy);
     const attribution = options.relayedBy === undefined ? {} : { relayed_by: options.relayedBy };
     let question: Row | undefined;
@@ -657,7 +659,8 @@ export function answerQuestion(s: Store, questionOrTask: string, answer: string,
 // or on a new one owned by and for that role, with the same events and notices as ask then answer.
 export function recordAnswered(s: Store, options: { question: string; answer: string; relayedBy: string; task?: string; title?: string; close?: boolean }): Row {
   return s.tx(() => {
-    const actor = s.requireHuman(); s.role(options.relayedBy); text(options.question, 'question'); text(options.answer, 'answer');
+    const actor = s.requireHuman(true); s.role(options.relayedBy);
+    check(!s.relay || options.relayedBy === s.relay, `This session relays as ${s.relay}; --relayed-by names it`, 3); text(options.question, 'question'); text(options.answer, 'answer');
     check((options.task === undefined) !== (options.title === undefined), 'Give the task the question was about (--on T1) or a title for a new one (--new TITLE)');
     const task = options.task ?? addTask(s, { title: options.title!, body: options.question, owner: options.relayedBy, forRole: options.relayedBy }).id;
     const asked = askHuman(s, task, { question: options.question, forRole: actor }, options.relayedBy);

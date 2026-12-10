@@ -18,7 +18,7 @@ function kind(value: string): FeedbackKind {
   return value as FeedbackKind;
 }
 export function canCloseFeedback(s: Store, actor: string): boolean {
-  return s.role(actor).kind === 'human' || workspaceSettings(s).feedback_closers.includes(actor);
+  return s.acts(actor) || workspaceSettings(s).feedback_closers.includes(actor);
 }
 
 export function addFeedback(s: Store, kindName: string, body: string, options: {re?: string} = {}): Row {

@@ -54,7 +54,7 @@ const words = (old: Ref): boolean => old.type === 'answer' || (old.type === 'fac
 // that carries them only by its creator, an answer only by the role that relayed it; a human either.
 function allowed(s: Store, old: Ref): void {
   const actor = s.requireActor();
-  if (s.role(actor).kind === 'human') return;
+  if (s.acts(actor)) return;
   if (old.type === 'answer') {
     const e = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='question' AND entity_id=? AND action='answered' ORDER BY id DESC LIMIT 1", s.ws, old.entity);
     const relayer = e ? (JSON.parse(String(e.detail)) as { relayed_by?: string }).relayed_by : undefined;

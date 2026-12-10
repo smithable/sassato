@@ -613,6 +613,12 @@ printf '%s' "Yes, the second one." | sassato said --as alice --re T12
 sassato said list --since 2026-03-01 --search "second one" --as alice
 ```
 
+- **Who may write as a human.** A session whose `SASSATO_ROLE` is an agent writes as a human (`--as alice`) only when
+  the workspace names it a relay for that human: `workspace set --human-relays '{"alice":["fable"]}' --as alice`
+  (empty until a human sets it). The events it writes name the human and, as `relayed_by`, the relay. A relay
+  answers questions, decides rule proposals and stops on the human's word; everything that is the human's own
+  (settings, schedules, archive, backup, removing said text, completing a human-only task) is refused to it. The
+  managed-generation check runs on the session's own role, not the human's.
 - **Which chats.** The session's own role is SASSATO_ROLE; without one, nothing happens. That role must be named
   in `workspace set --said-relays ROLE,ROLE --as HUMAN`, or in `--guard-relays`, whose mail is also held on
   guard words. `--relayed-by` may be given and must then name the session's role.
