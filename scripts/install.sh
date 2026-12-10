@@ -76,8 +76,20 @@ cd "$src"
 echo "== npm ci"; SASSATO_DB="$into/none.db" npm ci
 echo "== build"; SASSATO_DB="$into/none.db" npm run build
 [ -f dist/cli.js ] || die "the build left no dist/cli.js; nothing was installed"
+# T2812: the tests are timing-bound; on a loaded machine they fail on timeouts. Wait (INSTALL_LOAD_WAIT seconds, 900; 0 = off) until the load is below the cores.
+loadwait="${INSTALL_LOAD_WAIT:-900}"; loadat=$SECONDS
+case "$loadwait" in ''|*[!0-9]*) loadwait=0;; esac
+loadnow() { awk '{print int($1)}' "${INSTALL_LOADAVG:-/proc/loadavg}" 2>/dev/null || echo 0; }
+if [ "$loadwait" -gt 0 ]; then
+  cores=$(nproc 2>/dev/null || echo 1); l=$(loadnow)
+  if [ "$l" -ge "$cores" ]; then
+    echo "install.sh: load $l on $cores cores: waiting for it to fall below the cores before the tests, $loadwait seconds at most (INSTALL_LOAD_WAIT)."
+    while [ "$(loadnow)" -ge "$cores" ] && [ $((SECONDS - loadat)) -lt "$loadwait" ]; do p=${INSTALL_LOAD_POLL:-30}; left=$((loadwait - (SECONDS - loadat))); [ "$p" -le "$left" ] || p=$left; sleep "$p"; done
+    echo "install.sh: went on after $((SECONDS - loadat)) seconds, load $(loadnow)."
+  fi
+fi
 # The session's environment (SASSATO_*, the harness's variables) must not leak into the tests: they write as their own roles.
-echo "== tests"; env -i HOME="$HOME" SASSATO_DB="$into/none.db" PATH="$into/shim:$PATH" LANG="${LANG:-C.UTF-8}" npm test || die "the tests failed; nothing was installed"
+echo "== tests"; env -i HOME="$HOME" SASSATO_DB="$into/none.db" PATH="$into/shim:$PATH" LANG="${LANG:-C.UTF-8}" npm test || { [ "$(loadnow)" -lt "$(nproc 2>/dev/null || echo 1)" ] || echo "install.sh: the load is $(loadnow) on this machine: timeouts under load (a spawn killed at its limit, a deadline elapsed) may be the cause; run again when it is quiet." >&2; die "the tests failed; nothing was installed"; }
 printf '%s\n' "$sha" > INSTALLED_COMMIT
 new_build=$(SASSATO_DB="$into/none.db" "$node_bin" bin/sassato.js --version --json | "$node_bin" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).build)')
 [ -n "$new_build" ] || die "the new build reports no build id; nothing was installed"
