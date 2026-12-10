@@ -29,7 +29,7 @@ export function humanWaits(s: Store, fields: Record<string, string | undefined>)
   for (const [flag, value] of Object.entries(fields)) {
     if (!value || /\bH[0-9]+\b|\bhumans --for\b/.test(value)) continue;
     // Within one sentence: the separators between words never cross . ! ? ; or a line break.
-    const who = humans.find(human => new RegExp(`\\b(?:waiting on|waits on|wait(?:ing)? for)[^\\w.!?;\\n]+(?:[\\w'-]+[^\\w.!?;\\n]+){0,3}?${human.replace(/[^a-z0-9]/gi, c => `\\${c}`)}(?![\\w-])`, 'i').test(value));
+    const who = humans.find(human => new RegExp(`\\b(?:waiting on|waits on|wait(?:ing)? for)[^\\w.!?;\\n]+(?:\\w+[^\\w.!?;\\n]+){0,3}?${human.replace(/[^a-z0-9]/gi, c => `\\${c}`)}(?![\\w-])`, 'i').test(value));
     if (who) warnings.push(`--${flag} names a wait on ${who} with no question recorded: ask it with sas ask-human (--new when it has no task) and point to sas humans --for ${who}`);
   }
   return warnings;

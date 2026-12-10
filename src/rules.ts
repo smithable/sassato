@@ -77,7 +77,8 @@ export function recordRulesLoaded(s: Store, version: number, sum: string, sessio
 /** Refuses work to a registered session that has not recorded reading the rules, once any rule exists. */
 export function requireRulesLoaded(s: Store, actor: string): void {
   if (setVersion(s) === 0) return;
-  const session = activeSession(s, actor);
+  // T2967 L7: ending the session is no way round the gate; with none active, the role's latest one counts. A role that never had a session is left as before.
+  const session = activeSession(s, actor) ?? s.get('SELECT id FROM sessions WHERE workspace_id=? AND role=? ORDER BY id DESC LIMIT 1', s.ws, actor);
   if (!session) return;
   check(s.get('SELECT 1 FROM rule_loads WHERE workspace_id=? AND session_id=? AND set_version>0', s.ws, session.id),
     `Read the rules before taking work: sas context --brief --as ${actor}, then the sas rule loaded line it prints`, 3);
