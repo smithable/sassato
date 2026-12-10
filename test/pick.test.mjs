@@ -8,7 +8,7 @@ import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask, updateTask, takeTask, addDependency, blockTask } from '../dist/tasks.js';
 import { pick, renderPick } from '../dist/pick.js';
-import { fixtureConfig } from './fixtures/team.mjs';
+import { fixtureConfig, stripPickSql } from './fixtures/team.mjs';
 
 // T2834: pick proposes; it reads tasks, jobs and the machine and changes nothing.
 function fixture(t) {
@@ -74,4 +74,32 @@ test('room: high load or low memory picks nothing and says why; the CLI prints i
   assert.equal(out.status, 0, out.stderr); assert.match(out.stdout, /nothing picked: one-minute load 9/);
   const json = spawnSync(process.execPath, [resolve('bin/sassato.js'), 'pick', '--load', '0', '--mem', '8000', '--json'], { env, encoding: 'utf8' });
   assert.equal(JSON.parse(json.stdout).picked[0].needs, 'opus');
+});
+
+test('routing: a task for another role is never proposed to an area holder; it goes to its own role', t => {
+  const f = fixture(t), s = f.store('human'), a = f.store('a');
+  const held = addTask(s, { title: 'held', area: 'studio' }); takeTask(a, held.id);
+  const routed = addTask(s, { title: 'for b', area: 'studio', forRole: 'b', priority: 60 });
+  addTask(s, { title: 'for the human', forRole: 'human', priority: 70 });
+  const r = pick(s, room);
+  assert.deepEqual(r.picked.map(p => [p.task, p.to]), [[routed.id, 'to b']]);
+  assert.match(r.picked[0].why, /routed to b/);
+});
+
+test('paging: skipped rows never hide eligible work', t => {
+  const s = fixture(t).store('human');
+  for (let i = 0; i < 520; i++) addTask(s, { title: `heavy ${i}`, heavy: true, priority: 60 });
+  const light = addTask(s, { title: 'light', priority: 10 });
+  s.run("INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)", s.ws, 'human', 'gate', '[]', 'running', 1000, 1, 1, 1, new Date().toISOString());
+  assert.deepEqual(pick(s, room).picked.map(p => p.task), [light.id]);
+});
+
+test('migration 32: a task from a v31 database reads opus and not heavy', t => {
+  const f = fixture(t), s = f.store('human');
+  const old = addTask(s, { title: 'old' });
+  s.db.exec(stripPickSql + 'PRAGMA user_version=31;'); s.close();
+  const s2 = f.store('human');
+  assert.equal(s2.get('PRAGMA user_version').user_version, 32);
+  const row = updateTask(s2, old.id, { version: old.version, title: 'old still' });
+  assert.equal(row.needs, 'opus'); assert.equal(row.heavy, false);
 });
