@@ -164,7 +164,7 @@ export function openLog(path: string, cap = LOG_CAP_BYTES): (entry: Row) => void
   };
 }
 /** What the service did, read back (T2425): the log's lines of the last file and its rotated copy, oldest first. */
-export function readLog(path: string, opts: { since?: string; role?: string; limit?: number } = {}, now = Date.now()): Row[] {
+export function readLog(path: string, opts: { since?: string; role?: string; limit?: number; skipped?: { count: number } } = {}, now = Date.now()): Row[] {
   const rel = opts.since?.match(/^(\d+)([mhd])$/), from = opts.since === undefined ? 0 : rel ? now - Number(rel[1]) * { m: MINUTE, h: 60 * MINUTE, d: 24 * 60 * MINUTE }[rel[2] as 'm' | 'h' | 'd'] : Date.parse(opts.since);
   check(Number.isFinite(from), '--since is a date (2026-12-06T08:00) or a time back (30m, 2h, 1d)');
   const limit = opts.limit ?? 200;
@@ -175,9 +175,11 @@ export function readLog(path: string, opts: { since?: string; role?: string; lim
     try { text = readFileSync(file, 'utf8'); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; fail(`The log ${file} cannot be read: ${(error as Error).message}`, 1); }
     for (const line of text.split('\n')) {
       let entry: Row;
-      try { entry = JSON.parse(line); } catch { continue; }
-      if (entry === null || typeof entry !== 'object') continue;
-      if (!(Date.parse(String(entry.ts)) >= from)) continue;
+      if (line === '') continue;
+      const bad = () => { if (opts.skipped) opts.skipped.count++; };
+      try { entry = JSON.parse(line); } catch { bad(); continue; }
+      if (entry === null || typeof entry !== 'object' || !Number.isFinite(Date.parse(String(entry.ts)))) { bad(); continue; }
+      if (Date.parse(String(entry.ts)) < from) continue;
       if (opts.role !== undefined && entry.role !== opts.role && !(entry.event === 'round' && Array.isArray(entry.roles) && entry.roles.includes(opts.role))) continue;
       lines.push(entry);
     }
