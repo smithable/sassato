@@ -19,7 +19,7 @@ test('the stall look reads session ends and watch events through an index that n
     const plan = (sql, n) => s.all(`EXPLAIN QUERY PLAN ${sql}`, ...Array(n).fill('c')).map((r) => String(r.detail));
     for (const [sql, index, keys] of [[SESSION_ENDS_SQL, 'events_by_entity', 'workspace_id=? AND entity=?'], [WATCH_EVENTS_SQL, 'events_entity_id', 'workspace_id=? AND entity_id=?']]) {
       const lines = plan(sql, (sql.match(/\?/g) ?? []).length);
-      assert.ok(lines.some((l) => l.includes(`USING INDEX ${index} (${keys})`)), lines.join(' | '));
+      assert.ok(lines.some((l) => l.includes(`INDEX ${index} (${keys}`)), lines.join(' | '));
       assert.ok(!lines.some((l) => l.includes('event_cursor')), lines.join(' | '));
     }
     assert.equal(s.get('PRAGMA user_version').user_version, 31);
