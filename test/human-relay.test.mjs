@@ -56,6 +56,16 @@ test('a session role the workspace does not know is no relay and no human', (t) 
   assert.equal(s.get('SELECT count(*) n FROM tasks').n, 0);
 });
 
+test('a relay that has become a viewer no longer writes as the human', (t) => {
+  const { s, run } = fixture(t);
+  setWorkspaceSettings(s, { human_relays: { alice: ['fable'] } });
+  assert.equal(run('fable', ['add', 'before', '--as', 'alice']).status, 0);
+  s.run("UPDATE roles SET viewer=1 WHERE workspace_id=? AND name='fable'", s.ws);
+  const out = run('fable', ['add', 'after', '--as', 'alice']);
+  assert.equal(out.status, 4);
+  assert.match(out.stderr, /viewer/);
+});
+
 test('a relay answers and stops on the human\'s word, but the human\'s own administration is refused to it', (t) => {
   const { s, run } = fixture(t);
   setWorkspaceSettings(s, { human_relays: { alice: ['fable'] } });

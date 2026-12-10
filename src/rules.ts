@@ -137,7 +137,8 @@ export function withdrawRule(s: Store, proposal: string, reason: string): Row {
 // Called by answerQuestion inside its transaction, after the question is marked answered, for any
 // answered question; undefined when it is not a rule proposal's. A throw refuses the answer as a whole.
 // answerQuestion writes the export last, once nothing else in the transaction can refuse it.
-export function decideRuleProposal(s: Store, questionId: number, answer: string, actor: string, relayedBy?: string): Row | undefined {
+export function decideRuleProposal(s: Store, questionId: number, answer: string, actor: string, relayedByArg?: string): Row | undefined {
+  const relayedBy = s.relay ?? relayedByArg; // T2950: a relaying session is the relay of record
   const p = s.get('SELECT * FROM rule_proposals WHERE workspace_id=? AND question_id=?', s.ws, questionId);
   if (!p) return undefined;
   check(s.requireHuman(true) === actor, 'Only the human who answers decides a rule proposal', 3);

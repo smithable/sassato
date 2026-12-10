@@ -418,6 +418,7 @@ function checkOwnRole(s: Store, own: string | undefined): void {
   // T2950: an agent session writes as a human only as a relay the workspace names for that human; the write records both.
   if(kind(s.actor)==='human'&&kind(own)!=='human'){
     check((workspaceSettings(s).human_relays[s.actor]??[]).includes(own),`This session is ${own} (SASSATO_ROLE), which is not a relay for ${s.actor}; the workspace names the relays (workspace set --human-relays)`,4);
+    check(!s.get('SELECT viewer FROM roles WHERE workspace_id=? AND name=?',s.ws,own)?.viewer,`${own} is a viewer (read-only) and relays for no one`,4);
     s.relay=own;
   }
 }
