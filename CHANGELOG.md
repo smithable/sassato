@@ -2,6 +2,7 @@
 
 ## 0.1.3 — unreleased
 
+- **Fixed:** `supervise log` (T2475) no longer drops a line without a readable `ts` in silence: it counts the lines it leaves out (not JSON, not an object, no parseable time) and says so on stderr.
 - **Changed:** an urgent send that waits for a receipt (T2620) counts the settle its recipient's waiter was armed with (`wake --settle`, now recorded in the waiter's armed event) instead of the fixed 120 s, so a recipient armed with `--settle 600` is no longer reported unreceived at 300 s; a recipient with no recorded settle keeps the default.
 - **Fixed:** a waiter far behind an answered question (a fresh role at its bootstrap cursor) returned the same answer on each 200-event page, hundreds of wakes in a row (T2780); it now scans on past full pages and delivers the answer once.
 - **Fixed:** the stall warning no longer takes an unreadable or unverifiable launcher lock for a watch (T2474); the stop and status views still read such a lock as a launcher that may be running.
