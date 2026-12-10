@@ -35,7 +35,9 @@ test('done on a task marked Johan feedback needs a Verify line; others close as 
   const { s, db } = fixture(t);
   const plain = tasks.addTask(s, { title: 'Plain' }); tasks.takeTask(s, plain.id); tasks.doneTask(s, plain.id);
   const marked = tasks.addTask(s, { title: 'His report', johanFeedback: true }); tasks.takeTask(s, marked.id);
-  assert.throws(() => tasks.doneTask(s, marked.id), /marked Johan feedback[\s\S]*Verify: <a smithable\.ai page and the release it is in> \| <a local command>/);
+  assert.throws(() => tasks.doneTask(s, marked.id), /marked Johan feedback[\s\S]*Verify: <a smithable\.ai page and the release it is in> \| <a local command>\nBoth halves are needed[\s\S]*\n  Verify: https:\/\/smithable\.ai\/apps, release 0\.9\.3 \| pnpm test[\s\S]*\n  Verify: nothing to see: <why>/);
+  // The example line in the refusal is itself a line that closes.
+  assert.ok(verifyOf(['Verify: https://smithable.ai/apps, release 0.9.3 | pnpm test -- packages/core']));
   tasks.noteTask(s, marked.id, 'Fixed in #5. Verify: only a page');
   assert.throws(() => tasks.doneTask(s, marked.id), /Verify:/);
   tasks.noteTask(s, marked.id, 'Merged as #5.\nVerify: smithable.ai/studio in release 0.9.4 | pnpm smithable studio');
