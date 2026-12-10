@@ -127,3 +127,10 @@ test('a plain reason written inside the turn that ends free holds until somethin
   assert.equal((await g.wait('b', 3 * 3600)).reason, 'timeout');
   assert.equal(g.events('free').length, 0);
 });
+
+test('with no busy mark before the free mark, a reason from before it does not hold the nudge (T2956)', async (t) => {
+  const f = fixture(t);
+  f.holds();
+  f.as('b', () => { idleReason(f.s, 'an old reason, written before any busy mark'); markBusy(f.s, 'free'); });
+  assert.equal((await f.wait('b')).reason, 'nudge');
+});
