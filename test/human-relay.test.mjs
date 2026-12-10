@@ -47,6 +47,15 @@ test('a named relay writes as its human and the event records both; another agen
   assert.throws(() => setWorkspaceSettings(s, { human_relays: { alice: ['alice'] } }), /agent roles, not humans/);
 });
 
+test('a session role the workspace does not know is no relay and no human', (t) => {
+  const { s, run } = fixture(t);
+  setWorkspaceSettings(s, { human_relays: { alice: ['fable'] } });
+  const out = run('stranger', ['add', 'by a stranger', '--as', 'alice']);
+  assert.equal(out.status, 4);
+  assert.match(out.stderr, /stranger \(SASSATO_ROLE\), which is not a relay for alice/);
+  assert.equal(s.get('SELECT count(*) n FROM tasks').n, 0);
+});
+
 test('a relay answers and stops on the human\'s word, but the human\'s own administration is refused to it', (t) => {
   const { s, run } = fixture(t);
   setWorkspaceSettings(s, { human_relays: { alice: ['fable'] } });
@@ -69,4 +78,11 @@ test('a relay answers and stops on the human\'s word, but the human\'s own admin
   const answered = run('fable', ['answer', question, 'yes', '--as', 'alice']);
   assert.equal(answered.status, 0, answered.stderr);
   assert.equal(JSON.parse(s.get("SELECT detail FROM events WHERE entity='question' AND action='answered' ORDER BY id DESC").detail).relayed_by, 'fable');
+  // The relay of record is the session itself: naming another in --relayed-by is refused.
+  assert.equal(run('fable', ['add', 'second own work', '--as', 'fable']).status, 0);
+  const second = `T${s.get('SELECT max(id) n FROM tasks').n}`;
+  assert.equal(run('fable', ['ask-human', second, 'Again?', '--for', 'alice', '--as', 'fable']).status, 0);
+  const named = run('fable', ['answer', `H${s.get('SELECT max(id) n FROM questions').n}`, 'yes', '--as', 'alice', '--relayed-by', 'worker']);
+  assert.equal(named.status, 3);
+  assert.match(named.stderr, /relays as fable/);
 });

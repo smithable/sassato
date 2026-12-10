@@ -120,7 +120,7 @@ export class Store {
     const stored = this.relay && detail && typeof detail === 'object' && !Array.isArray(detail) ? { ...detail, relayed_by: (detail as Record<string, unknown>).relayed_by ?? this.relay } : detail;
     const n = this.run('INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,?,?,?,?,?,?)', this.ws, entity, entityId, actor, action, JSON.stringify(stored), at).lastInsertRowid;
     if (!((entity==='session'&&['heartbeat','busy','free'].includes(action)) || (entity==='message'&&['read','done'].includes(action)) || entity==='notification-progress' || entity==='waiter' || entity==='nudge' || entity==='stall'||entity==='escalation'||entity==='supervisor' || (entity==='check'&&action!=='explained') || entity==='report' || entity==='checkpoint' || entity==='wip')) {
-      this.index('event', `E${n}`, `${entityId} ${action}`, JSON.stringify(detail), { role: actor, updated_at: at });
+      this.index('event', `E${n}`, `${entityId} ${action}`, JSON.stringify(stored), { role: actor, updated_at: at });
     }
     return n;
   }

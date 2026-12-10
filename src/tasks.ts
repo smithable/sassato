@@ -615,6 +615,8 @@ export function askHumanNew(s: Store, title: string, options: AskOptions): Row {
 export function answerQuestion(s: Store, questionOrTask: string, answer: string, options: { close?: boolean; relayedBy?: string } = {}): Row {
   return s.tx(() => {
     const actor = s.requireHuman(true); text(answer, 'answer');
+    // T2950: a session that relays is the relay of record; naming another is refused.
+    if (s.relay) { check(options.relayedBy === undefined || options.relayedBy === s.relay, `This session relays as ${s.relay}; --relayed-by names it or nothing`, 3); options = { ...options, relayedBy: s.relay }; }
     if (options.relayedBy !== undefined) s.role(options.relayedBy);
     const attribution = options.relayedBy === undefined ? {} : { relayed_by: options.relayedBy };
     let question: Row | undefined;
@@ -657,7 +659,8 @@ export function answerQuestion(s: Store, questionOrTask: string, answer: string,
 // or on a new one owned by and for that role, with the same events and notices as ask then answer.
 export function recordAnswered(s: Store, options: { question: string; answer: string; relayedBy: string; task?: string; title?: string; close?: boolean }): Row {
   return s.tx(() => {
-    const actor = s.requireHuman(true); s.role(options.relayedBy); text(options.question, 'question'); text(options.answer, 'answer');
+    const actor = s.requireHuman(true); s.role(options.relayedBy);
+    check(!s.relay || options.relayedBy === s.relay, `This session relays as ${s.relay}; --relayed-by names it`, 3); text(options.question, 'question'); text(options.answer, 'answer');
     check((options.task === undefined) !== (options.title === undefined), 'Give the task the question was about (--on T1) or a title for a new one (--new TITLE)');
     const task = options.task ?? addTask(s, { title: options.title!, body: options.question, owner: options.relayedBy, forRole: options.relayedBy }).id;
     const asked = askHuman(s, task, { question: options.question, forRole: actor }, options.relayedBy);

@@ -410,13 +410,13 @@ function expectSource(command: string): string {
   if (command.startsWith('schedule ')) return 'the schedule revision, from sassato schedule show C1.';
   return 'the item version, from sassato show ID.';
 }
-/** A session started as one agent role does not write as another (a mistyped --as); a human role is not held back. */
+/** A session started as one agent role does not write as another (a mistyped --as); it writes as a human only as a named relay (T2950). */
 function checkOwnRole(s: Store, own: string | undefined): void {
   if(!own||!s.actor||own===s.actor) return;
   const kind=(name:string)=>s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?',s.ws,name)?.kind;
   check(kind(own)!=='agent'||kind(s.actor)!=='agent',`This session is ${own} (SASSATO_ROLE), so it does not write as ${s.actor}`,4);
   // T2950: an agent session writes as a human only as a relay the workspace names for that human; the write records both.
-  if(kind(own)==='agent'&&kind(s.actor)==='human'){
+  if(kind(s.actor)==='human'&&kind(own)!=='human'){
     check((workspaceSettings(s).human_relays[s.actor]??[]).includes(own),`This session is ${own} (SASSATO_ROLE), which is not a relay for ${s.actor}; the workspace names the relays (workspace set --human-relays)`,4);
     s.relay=own;
   }
