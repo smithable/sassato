@@ -63,7 +63,10 @@ test('a relay that has become a viewer no longer writes as the human', (t) => {
   s.run("UPDATE roles SET viewer=1 WHERE workspace_id=? AND name='fable'", s.ws);
   const out = run('fable', ['add', 'after', '--as', 'alice']);
   assert.equal(out.status, 4);
-  assert.match(out.stderr, /viewer/);
+  assert.match(out.stderr, /relays for no one/);
+  // A name still on the list after its role is gone relays for no one either.
+  s.run("DELETE FROM roles WHERE workspace_id=? AND name='fable'", s.ws);
+  assert.equal(run('fable', ['add', 'gone', '--as', 'alice']).status, 4);
 });
 
 test('a relay answers and stops on the human\'s word, but the human\'s own administration is refused to it', (t) => {
