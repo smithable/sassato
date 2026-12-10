@@ -212,6 +212,9 @@ export function frozenWaiter(s: Store, role: string, now: number): { pid: number
   if (armed.beat !== true || typeof armed.identity !== 'string' || processIdentity(Number(armed.pid)) !== armed.identity) return;
   const since = Math.max(beatAt(s, role) ?? 0, Date.parse(last.created_at));
   if (now - since < BEAT_STALE) return;
+  // T2669: after a sleep every beat is stale until the loops run again; a looker whose own beat is stale judges nobody.
+  const own = !s.actor || s.actor === role ? undefined : beatAt(s, s.actor);
+  if (own !== undefined && now - own >= BEAT_STALE) return;
   const mail = s.get(`SELECT m.id,m.sender FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id
     WHERE r.workspace_id=? AND r.recipient=? AND r.state='unread' AND m.urgent=1 AND m.sender!=? AND m.created_at<=?
     AND NOT EXISTS (SELECT 1 FROM events e WHERE e.workspace_id=m.workspace_id AND e.entity='message' AND e.entity_id='M'||m.id AND e.action='sent' AND json_extract(e.detail,'$.watcher')=1) ORDER BY m.id LIMIT 1`,
