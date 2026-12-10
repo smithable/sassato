@@ -531,8 +531,10 @@ function scanFree(s:Store,actor:string,wall:number):{next:number;nudge?:{minutes
   let expect=0;
   try { expect=Number(JSON.parse(armed?.detail??'{}').expect_minutes)>0?Date.parse(armed!.created_at)+Math.min(Number(JSON.parse(armed!.detail).expect_minutes),10)*60_000:0; } catch { /* unreadable */ }
   const free=Date.parse(mark.created_at),count=nudges.length;
+  // T2956: the reason is written inside the turn that ends in this free mark (busy, reason, free), so it comes after the busy mark before it, not after the free mark.
+  const turnStart=Number(s.get("SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=? AND entity='session' AND entity_id=? AND action='busy' AND id<?",s.ws,actor,mark.id)?.n??0);
   // T2903: an idle reason answers as the quiet nudge's does (its message says so): no new nudge until its hours run out, or something changes for the role.
-  const reason=s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='idle' AND entity_id=? AND action='reason' AND id>? ORDER BY id DESC LIMIT 1",s.ws,actor,mark.id);
+  const reason=s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='idle' AND entity_id=? AND action='reason' AND id>? ORDER BY id DESC LIMIT 1",s.ws,actor,turnStart);
   const until=reason?reasonUntil(reason.detail):undefined;
   if(until!==undefined&&wall<until)return {next:Math.min(Math.max(until,wall+1000),later)};
   const change=reason&&until===undefined?changeFor(s,actor,Number(reason.id)):undefined;

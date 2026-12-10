@@ -110,3 +110,20 @@ test('a write of its own after a nudge starts the count again', async (t) => {
   assert.equal(second.nudge.count, 1, 'answered: the count restarts');
   assert.equal(minutes(again), 10, 'a write holds it one repeat interval');
 });
+
+test('a reason written inside the turn that ends free holds the nudge, with or without hours (T2956)', async (t) => {
+  const f = fixture(t);
+  f.holds();
+  // As a real turn goes: busy, the reason, free.
+  f.as('b', () => { markBusy(f.s, 'busy'); idleReason(f.s, 'a heavy job waits in the gate queue', 2); markBusy(f.s, 'free'); });
+  assert.equal((await f.wait('b', 90 * 60)).reason, 'timeout', 'no free nudge inside its two hours');
+  assert.equal(f.events('free').length, 0);
+});
+
+test('a plain reason written inside the turn that ends free holds until something changes (T2956)', async (t) => {
+  const g = fixture(t);
+  g.holds();
+  g.as('b', () => { markBusy(g.s, 'busy'); idleReason(g.s, 'waiting for a read'); markBusy(g.s, 'free'); });
+  assert.equal((await g.wait('b', 3 * 3600)).reason, 'timeout');
+  assert.equal(g.events('free').length, 0);
+});
