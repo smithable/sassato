@@ -521,17 +521,17 @@ function scanFree(s:Store,actor:string,wall:number):{next:number;nudge?:{minutes
   const mark=s.get("SELECT id,action,created_at FROM events WHERE workspace_id=? AND entity='session' AND entity_id=? AND action IN ('busy','free') ORDER BY id DESC LIMIT 1",s.ws,actor);
   const work=mark?.action==='free'&&first&&nudgePace(settings).minutes?idleWork(s,actor):undefined;
   if(!mark||!work||work.reason==='spare-work')return {next:later};
-  // A write of its own (a take, an idle reason) is the answer: only the nudges after it count. Once escalated, nothing more until a new mark.
-  const wrote=s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND actor=? AND id>? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`,s.ws,actor,mark.id);
-  if(s.get("SELECT id FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action='free-escalated' AND id>?",s.ws,actor,mark.id))return {next:later};
-  const nudges=s.all("SELECT created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action='free' AND id>? ORDER BY id",s.ws,actor,wrote?.id??mark.id);
+  // A write of its own (a take, an idle reason) is the answer: only the nudges after it count. The busy and free marks a nudged turn writes do not restart the count; once escalated, nothing more until a write.
+  const wrote=s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`,s.ws,actor);
+  if(s.get("SELECT id FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action='free-escalated' AND id>?",s.ws,actor,wrote?.id??0))return {next:later};
+  const nudges=s.all("SELECT created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action='free' AND id>? ORDER BY id",s.ws,actor,wrote?.id??0);
   // A quiet nudge since the mark counts as the last one, so the two never arrive back to back.
   const quiet=s.get("SELECT created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action IN ('sent','escalated') AND id>? ORDER BY id DESC LIMIT 1",s.ws,actor,mark.id);
   const armed=s.get("SELECT created_at,detail FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action='armed' ORDER BY id DESC LIMIT 1",s.ws,actor);
   let expect=0;
   try { expect=Number(JSON.parse(armed?.detail??'{}').expect_minutes)>0?Date.parse(armed!.created_at)+Math.min(Number(JSON.parse(armed!.detail).expect_minutes),10)*60_000:0; } catch { /* unreadable */ }
   const free=Date.parse(mark.created_at),count=nudges.length;
-  const due=Math.max(count?Date.parse(nudges[count-1].created_at)+again:wrote?Date.parse(wrote.created_at)+again:free+first,expect,quiet?Date.parse(quiet.created_at)+again:0);
+  const due=Math.max(count?Date.parse(nudges[count-1].created_at)+again:Math.max(free+first,wrote?Date.parse(wrote.created_at)+again:0),expect,quiet?Date.parse(quiet.created_at)+again:0);
   if(wall<due)return {next:Math.min(Math.max(due,wall+1000),later)};
   const tasks=work.tasks.slice(0,1),minutes=Math.round((wall-free)/60_000);
   if(count>=2) {
