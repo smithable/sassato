@@ -17,7 +17,11 @@ test('a session started as one agent role does not write as another', (t) => {
   const refused = cli('b', 'a', 'add', 'Mistyped');
   assert.equal(refused.status, 4, refused.stderr);
   assert.match(refused.stderr, /This session is b \(SASSATO_ROLE\), so it does not write as a/);
-  for (const [own, as, ...args] of [['b', 'b', 'add', 'Own'], ['b', 'human', 'add', 'For a person'], ['b', 'a', 'tasks'], ['', 'a', 'add', 'No session role'], ['elsewhere', 'a', 'add', 'A role of another workspace']]) {
+  // T2950: an agent session writes as a human only as a named relay.
+  const person = cli('b', 'human', 'add', 'For a person');
+  assert.equal(person.status, 4, person.stderr);
+  assert.match(person.stderr, /b \(SASSATO_ROLE\), which is not a relay for human/);
+  for (const [own, as, ...args] of [['b', 'b', 'add', 'Own'], ['b', 'a', 'tasks'], ['', 'a', 'add', 'No session role'], ['elsewhere', 'a', 'add', 'A role of another workspace']]) {
     const run = cli(own, as, ...args);
     assert.equal(run.status, 0, `${own} as ${as} ${args[0]}: ${run.stderr}`);
   }

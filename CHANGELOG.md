@@ -2,6 +2,7 @@
 
 ## 0.1.3 — unreleased
 
+- **Changed:** a session whose SASSATO_ROLE is an agent writes as a human role only when the workspace names it a relay for that human (`workspace set --human-relays`, empty until a human sets it); the events it writes record the relay, answers, stops and rule decisions stay open to it and the human's own administration does not (T2950)
 - **Changed:** every `sassato` command reuses Node's compile cache in `~/.cache/smithable/node-compile-cache`, the folder supervised Codex starts already use (T2847: mode 700, no cache when it is unusable; a set `NODE_COMPILE_CACHE` is left in effect). A command starts about a fifth faster.
 - **Changed:** the database adapter keeps up to 256 prepared statements per connection instead of preparing each query again: `context`, `status` and `send` take about half the time in the database, and a waiter's polling about 40%.
 - **Fixed:** an idle reason written inside the turn that ends free (busy, reason, free) now holds the free nudge, with or without `--hours` (T2956); it was only looked for after the free mark.

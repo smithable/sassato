@@ -233,11 +233,11 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
   const reason=options.reason===undefined?null:text(options.reason,'urgency reason',240).trim();
   check(!reason||!/[\x00-\x1f\x7f]/.test(reason),'urgency reason must fit on one line');
   const sent = s.tx(() => {
-    check(urgency<6||reason||s.role(actor).kind==='human','Agents must give --reason for urgency 6–10');
+    check(urgency<6||reason||s.acts(actor),'Agents must give --reason for urgency 6–10');
     const targets = [...new Set(recipients === 'all' ? roles(s).filter(r => r.kind !== 'human' && !r.viewer && r.name !== actor).map(r => r.name as string) : recipients.map(name))];
     check(targets.length > 0 && targets.length <= 100,'Choose 1–100 message recipients');
     targets.forEach(role => s.workRole(role));
-    if (options.guard && s.role(actor).kind !== 'human') {
+    if (options.guard && !s.acts(actor)) {
       const relays = workspaceSettings(s).guard_relays;
       if (targets.some(role => relays.includes(role) || s.role(role).kind === 'human')) {
         const facts = guardedFacts(s, `${content}\n${reason ?? ''}`, options.seenFacts);
@@ -251,7 +251,7 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
       `The text starts with '${first}', a role's name: give several recipients comma-separated (send ${[...new Set([...targets, first])].join(',')} TEXT), or start the text another way`);
     const task = options.task ? s.task(options.task).id : null, at = now();
     // After every other check, so that a send refused for itself does not use it up. Returning, not throwing, keeps the note.
-    if (options.guard && !options.now && s.role(actor).kind !== 'human' && heldAfterRefusedAsk(s, actor)) return undefined;
+    if (options.guard && !options.now && !s.acts(actor) && heldAfterRefusedAsk(s, actor)) return undefined;
     const n = s.run('INSERT INTO messages(workspace_id,sender,body,task_id,created_at,urgent,reply,urgency,urgency_reason,immediate) VALUES(?,?,?,?,?,?,?,?,?,?)',s.ws,actor,content,task,at,options.urgent||options.now?1:0,options.needsReply?1:0,urgency,reason,options.now?1:0).lastInsertRowid;
     for (const recipient of targets) s.run('INSERT INTO receipts(workspace_id,message_id,recipient) VALUES(?,?,?)',s.ws,n,recipient);
     s.index('message',`M${n}`,`${actor} → ${targets.join(', ')}`,content,{role:actor,updated_at:at});

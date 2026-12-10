@@ -22,12 +22,12 @@ export function retitleImportedTasks(s:Store, options:{owner?:string;apply?:bool
   const run=()=>{
     const actor=s.requireActor(),owner=options.owner??actor;
     s.role(owner);
-    check(owner===actor||s.role(actor).kind==='human','Only a human may retitle another role\'s tasks',3);
+    check(owner===actor||s.acts(actor),'Only a human may retitle another role\'s tasks',3);
     if(options.apply)assertWorkAllowed(s,actor);
     const rows=s.all("SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.owner=? AND t.status NOT IN ('done','dropped') AND EXISTS (SELECT 1 FROM import_items i WHERE i.workspace_id=t.workspace_id AND i.task_id=t.id) ORDER BY t.id",s.ws,owner);
     const result:Row[]=[];
     for(const row of rows) {
-      if(row.human_only&&s.role(actor).kind!=='human')continue;
+      if(row.human_only&&!s.acts(actor))continue;
       // A human or agent may have deliberately revised the heading or source
       // body. Leave such work alone even when its new title starts with '('.
       if(s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND (json_type(detail,'$.after.title') IS NOT NULL OR json_type(detail,'$.after.body') IS NOT NULL) LIMIT 1",s.ws,`T${row.id}`))continue;

@@ -27,6 +27,12 @@ export class Store {
   ws = 0;
   workspace = '';
   actor: string | null;
+  /** T2950: the agent role whose session writes as a human actor (a named relay); null otherwise. */
+  relay: string | null = null;
+  /** Who really writes: the relay when there is one, else the selected role. Managed-worker checks run on this. */
+  /** True when this role is a human and the session is no relay writing as it (T2950): every place that grants a human's power asks this. */
+  acts(role: string): boolean { return this.role(role).kind === 'human' && !(this.relay && role === this.actor); }
+  get caller(): string | null { return this.relay ?? this.actor; }
   path: string;
   private depth = 0;
   private statements = new Map<string, StatementSync>();
@@ -62,7 +68,7 @@ export class Store {
   writableFork():Store {
     check(this.path!==':memory:','Runtime observation needs a file-backed coordination database',4);
     const fork=new Store(this.path,this.actor??undefined,{managedCredentials:this.credentials,managedWriteMode:this.managedWriteMode});
-    fork.use(this.workspace);return fork;
+    fork.use(this.workspace);fork.relay=this.relay;return fork;
   }
   private prepare(sql: string): StatementSync {
     let statement = this.statements.get(sql);
@@ -115,7 +121,8 @@ export class Store {
   /** A role that work or mail may be given to: a viewer (T2496) reads only, so nobody would read what it is given (T2502). */
   workRole(role: string): Row { const r = this.role(role); check(!r.viewer, `${role} is a viewer: it holds no work and reads no mail`, 3); return r; }
   requireActor(): string { check(this.actor, 'Specify --as <role> or SASSATO_ROLE', 3); this.role(this.actor); return this.actor; }
-  requireHuman(): string { const a = this.requireActor(); check(this.role(a).kind === 'human', 'This action requires a human role', 3); return a; }
+  /** A human's own action; with `relayed`, one a named relay may do on the human's word too (an answer, a stop, a rule decision). */
+  requireHuman(relayed = false): string { const a = this.requireActor(); check(this.role(a).kind === 'human', 'This action requires a human role', 3); check(relayed || !this.relay, `${this.relay} relays for ${a}; this action is the human's own and no relay does it`, 3); return a; }
   task(taskId: string): Row {
     const row = this.get('SELECT * FROM tasks WHERE workspace_id=? AND id=?', this.ws, id(taskId, 'T'));
     check(row, `Task ${taskId} not found in this workspace`, 3); return row;
@@ -123,9 +130,10 @@ export class Store {
   event(entity: string, entityId: string, action: string, detail: unknown = {}): number {
     safe(detail);
     const actor = this.requireActor(), at = now();
-    const n = this.run('INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,?,?,?,?,?,?)', this.ws, entity, entityId, actor, action, JSON.stringify(detail), at).lastInsertRowid;
+    const stored = this.relay && detail && typeof detail === 'object' && !Array.isArray(detail) ? { ...detail, relayed_by: this.relay } : this.relay ? { ...(detail === undefined || detail === null ? {} : { value: detail }), relayed_by: this.relay } : detail;
+    const n = this.run('INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,?,?,?,?,?,?)', this.ws, entity, entityId, actor, action, JSON.stringify(stored), at).lastInsertRowid;
     if (!((entity==='session'&&['heartbeat','busy','free'].includes(action)) || (entity==='message'&&['read','done'].includes(action)) || entity==='notification-progress' || entity==='waiter' || entity==='nudge' || entity==='stall'||entity==='escalation'||entity==='supervisor' || (entity==='check'&&action!=='explained') || entity==='report' || entity==='checkpoint' || entity==='wip')) {
-      this.index('event', `E${n}`, `${entityId} ${action}`, JSON.stringify(detail), { role: actor, updated_at: at });
+      this.index('event', `E${n}`, `${entityId} ${action}`, JSON.stringify(stored), { role: actor, updated_at: at });
     }
     return n;
   }
