@@ -43,7 +43,7 @@ test('a role free for 12 minutes with a task in hand is asked why, again after 1
   assert.equal(first.reason, 'nudge');
   assert.equal(minutes(start), 12);
   assert.equal(first.nudge.count, 1);
-  assert.match(first.nudge.text, /free for 12 minutes .* with T\d+ in hand \(nudge 1 of 2, then lead is told\)/);
+  assert.match(first.nudge.text, /marked free for 12 minutes, with T\d+ in hand \(nudge 1 of 2, then lead is told\)/);
   assert.match(first.nudge.text, /sassato idle-reason "why" --as b --workspace team/);
   assert.deepEqual(first.tasks.length, 1, 'it names the one task it holds');
   f.as('b', () => markBusy(f.s, 'busy')); f.as('b', () => markBusy(f.s, 'free')); // the nudged turn's hooks
