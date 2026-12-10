@@ -48,8 +48,9 @@ export function pendingLauncher(s: Store, role: string, unreadable = true): bool
       typeof lock.identity !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9]+$/i.test(lock.identity)) return unreadable;
   const pid = Number(lock.pid), identity = processIdentity(pid);
   if (identity) return identity === lock.identity;
-  try { process.kill(pid,0); return true; }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+  // Identity unreadable: a live pid may be a reused one, so it is unverified like an unreadable lock.
+  try { process.kill(pid,0); return unreadable; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH' && unreadable; }
 }
 function view(s: Store, row: Row): StopRequest {
   const history = s.all('SELECT * FROM sessions WHERE workspace_id=? AND role=? ORDER BY id DESC',s.ws,row.role);
