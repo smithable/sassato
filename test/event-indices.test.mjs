@@ -22,7 +22,7 @@ test('the stall look reads session ends and watch events through an index that n
       assert.ok(lines.some((l) => l.includes(`INDEX ${index} (${keys}`)), lines.join(' | '));
       assert.ok(!lines.some((l) => l.includes('event_cursor')), lines.join(' | '));
     }
-    assert.equal(s.get('PRAGMA user_version').user_version, 32);
+    assert.equal(s.get('PRAGMA user_version').user_version, 33);
   } finally {
     s.close();
     rmSync(dir, { recursive: true, force: true });

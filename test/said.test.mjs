@@ -562,7 +562,7 @@ test('a backup made before removals restores, migrates, and its answer can then 
   assert.equal(removed.status, 0, removed.stderr);
   const check = new DatabaseSync(restored, { readOnly: true });
   t.after(() => check.close());
-  assert.equal(check.prepare('PRAGMA user_version').get().user_version, 32);
+  assert.equal(check.prepare('PRAGMA user_version').get().user_version, 33);
   assert.match(check.prepare('SELECT answer FROM questions').get().answer, /^Removed by human at /);
   assert.equal(check.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
   assert.equal(raw(['show', task]).stdout.includes('yellow submarine'), true);

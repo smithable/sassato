@@ -816,10 +816,11 @@ A task carries the model class it needs and whether it leads to a heavy job. Bot
 
 - `--needs sonnet|opus|core|review`: `core` is Opus with Fable's read before merge. Unset reads as `opus`;
   `update T1 --needs none` clears it.
+- `--effort low|medium|high|xhigh|max` (T2848): the effort level the task's start should use. Unset means the model's own default, and `update T1 --effort none` clears it. Who may set it is the same as for `--needs` (whoever may update the task). `show` and `tasks --json` print `effort` (null when unset). Nothing else reads it yet: no workspace map, no change to role rows, the supervisor or a resume.
 - `--heavy` / `--no-heavy`: the task leads to a gate, a benchmark or container tests.
 
 `sassato pick [--slots N] [--load X] [--mem MB] [--json]` is read-only: it starts no session and changes no
-task. It prints up to N lines (default 1), each `T1 NEEDS [heavy] new worker|to ROLE: TITLE (why)`.
+task. It prints up to N lines (default 1), each `T1 NEEDS [EFFORT] [heavy] new worker|to ROLE: TITLE (why)`; the effort is printed only when the task names one, and `--json` carries `effort` (null when unset).
 
 - Candidates: open work tasks, not blocked, with no pending question, not human-only, not spare, with every
   `after` dependency done, and not owned by or for a human role or a role outside `open_work_roles` (when it

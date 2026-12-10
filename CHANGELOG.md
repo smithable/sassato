@@ -2,6 +2,7 @@
 
 ## 0.1.3 — unreleased
 
+- **Added:** a task may name an effort level (T2848, Johan H402): `add` and `update` take `--effort low|medium|high|xhigh|max` (`none` clears it; unset means the model's default), `show` and `tasks --json` print it, and `pick` prints it after the class when set (`effort` in `--json`, null when unset). Schema 33.
 - **Changed:** a supervised Codex start (T2847) exports `NODE_COMPILE_CACHE=$HOME/.cache/smithable/node-compile-cache`, one folder for all Codex roles (made if missing, mode 700); the supervisor log has a `compile cache` step naming it. A Claude start is unchanged.
 - **Added:** `sassato pick` (T2834), read-only: the next tasks a worker could be started for, with the model class each needs, heavy or not, and why (affinity to a role already working in the area, one heavy at most and none beside a running heavy job, nothing when load or memory leaves no room). Tasks take `--needs sonnet|opus|core|review` (unset reads `opus`) and `--heavy`/`--no-heavy` on `add` and `update`; migration 32 adds the two columns.
 - **Changed:** `done` by an agent role is refused unless a note by that role on the task has a line `Evidence: …` or `No evidence: <why>` (T2835, Johan's feedback), at least 10 characters after the label; the refusal gives the form and an example of each. A path in the Evidence line that is not on disk is a warning. Humans and `drop` are unchanged.

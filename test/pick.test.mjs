@@ -99,7 +99,7 @@ test('migration 32: a task from a v31 database reads opus and not heavy', t => {
   const old = addTask(s, { title: 'old' });
   s.db.exec(stripPickSql + 'PRAGMA user_version=31;'); s.close();
   const s2 = f.store('human');
-  assert.equal(s2.get('PRAGMA user_version').user_version, 32);
+  assert.equal(s2.get('PRAGMA user_version').user_version, 33);
   const row = updateTask(s2, old.id, { version: old.version, title: 'old still' });
   assert.equal(row.needs, 'opus'); assert.equal(row.heavy, false);
 });

@@ -25,7 +25,7 @@ export function areaValue(value: string): string {
   return `,${words.join(',')},`;
 }
 export function typeValue(value: string): string { check(TYPES.includes(value), `Unknown type ${value}; use one of: ${TYPES.join(', ')}`, 2); return value; }
-export const taskView = (row: Row): Row => ({ ...row, area: String(row.area ?? '').split(',').filter(Boolean), type: row.work_type ?? null, id: taskId(row), human_only: Boolean(row.human_only), johan_feedback: Boolean(row.johan_feedback), review_required: Boolean(row.review_required), spare: Boolean(row.spare), needs: row.needs ?? 'opus', heavy: Boolean(row.heavy), stale: Boolean(row.lease_until && row.lease_until < now() && !terminal(row)) });
+export const taskView = (row: Row): Row => ({ ...row, area: String(row.area ?? '').split(',').filter(Boolean), type: row.work_type ?? null, id: taskId(row), human_only: Boolean(row.human_only), johan_feedback: Boolean(row.johan_feedback), review_required: Boolean(row.review_required), spare: Boolean(row.spare), needs: row.needs ?? 'opus', effort: row.effort ?? null, heavy: Boolean(row.heavy), stale: Boolean(row.lease_until && row.lease_until < now() && !terminal(row)) });
 const blockerView = (row: Row): Row => ({ ...row, id: `B${row.id}`, task_id: `T${row.task_id}` });
 const questionView = (row: Row): Row => ({ ...row, id: `H${row.id}`, task_id: `T${row.task_id}`, blocker_id: `B${row.blocker_id}`, options: JSON.parse(row.options), seen: row.seen ? JSON.parse(row.seen) : null });
 // What to ask for when a task is another role's: who can pass it on, and the command they run (T972).
@@ -109,8 +109,11 @@ const nowRule = 'Only a human sets or lowers priority ' + NOW + ' and above (now
 
 // T2834: the model class a task needs; core is Opus with Fable's read before merge.
 export const NEEDS = ['sonnet', 'opus', 'core', 'review'];
+// T2848: the effort level a start uses; unset means the model's own default.
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const effortValue = (v: string) => { check(EFFORTS.includes(v), `--effort takes ${EFFORTS.join(', ')}, or none to clear it`, 2); return v; };
 const needsValue = (v: string) => { check(NEEDS.includes(v), `--needs takes ${NEEDS.join(', ')}`, 2); return v; };
-export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; heavy?: boolean }
+export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean }
 /** `from.watcher` marks a task a waiter's tick issued (T1805): the role did not write it. */
 export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean } = {}): Row {
   return s.tx(() => {
@@ -129,6 +132,7 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     if (options.area !== undefined) s.run('UPDATE tasks SET area=? WHERE workspace_id=? AND id=?', areaValue(options.area), s.ws, n);
     if (options.type !== undefined) s.run('UPDATE tasks SET work_type=? WHERE workspace_id=? AND id=?', typeValue(options.type), s.ws, n);
     if (options.needs !== undefined) s.run('UPDATE tasks SET needs=? WHERE workspace_id=? AND id=?', needsValue(options.needs), s.ws, n);
+    if (options.effort !== undefined) s.run('UPDATE tasks SET effort=? WHERE workspace_id=? AND id=?', effortValue(options.effort), s.ws, n);
     if (options.heavy) s.run('UPDATE tasks SET heavy=1 WHERE workspace_id=? AND id=?', s.ws, n);
     const row = s.task(`T${n}`); s.event('task', `T${n}`, 'created', from.watcher ? { ...taskView(row), watcher: true } : taskView(row)); indexTask(s, row); return taskView(row);
   });
@@ -240,7 +244,7 @@ export function markFactAnswer(s: Store, task: string, fact: { id: string; key: 
     return change(s, row, {}, 'answered-in-fact', { fact: fact.id, key: fact.key });
   });
 }
-export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string | null; type?: string | null; needs?: string | null; heavy?: boolean }
+export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string | null; type?: string | null; needs?: string | null; effort?: string | null; heavy?: boolean }
 export function updateTask(s: Store, task: string, options: UpdateTaskOptions): Row {
   return s.tx(() => {
     const row = s.task(task); writable(s, row); active(row);
@@ -270,6 +274,7 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions): 
     if (options.area !== undefined) patch.area = options.area === null ? '' : areaValue(options.area);
     if (options.type !== undefined) patch.work_type = options.type === null ? null : typeValue(options.type);
     if (options.needs !== undefined) patch.needs = options.needs === null ? null : needsValue(options.needs);
+    if (options.effort !== undefined) patch.effort = options.effort === null ? null : effortValue(options.effort);
     if (options.heavy !== undefined && (options.heavy ? 1 : 0) !== row.heavy) patch.heavy = options.heavy ? 1 : 0;
     const target = patch.for_role !== undefined ? patch.for_role : row.for_role;
     const onlyHuman = patch.human_only ?? row.human_only;

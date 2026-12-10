@@ -8,7 +8,7 @@ import type { Row, Store } from './storage.js';
 export const PICK_MIN_MB = 3000;
 const COORDINATORS = ['fable', 'hassist'];
 export interface PickOptions { slots?: number; load?: number; mem?: number }
-export interface PickLine { task: string; title: string; needs: string; heavy: boolean; to: string; why: string }
+export interface PickLine { task: string; title: string; needs: string; effort: string | null; heavy: boolean; to: string; why: string }
 export interface PickResult { picked: PickLine[]; reason: string | null; load: number; cores: number; mem_mb: number }
 
 const areas = (row: Row) => String(row.area ?? '').split(',').filter(Boolean);
@@ -51,12 +51,12 @@ export function pick(s: Store, options: PickOptions = {}): PickResult {
     else if (target) why.push(`routed to ${target}`);
     else used++;
     if (heavy) heavyShown = true;
-    picked.push({ task: `T${row.id}`, title: row.title, needs: row.needs ?? 'opus', heavy, to: holder ? `to ${holder.owner}` : 'new worker', why: why.join('; ') });
+    picked.push({ task: `T${row.id}`, title: row.title, needs: row.needs ?? 'opus', effort: row.effort ?? null, heavy, to: holder ? `to ${holder.owner}` : 'new worker', why: why.join('; ') });
   }
   return { ...base, picked, reason: picked.length ? null : 'nothing picked: no open task fits' };
 }
 
 export function renderPick(r: PickResult): string {
   if (!r.picked.length) return r.reason ?? 'nothing picked';
-  return r.picked.map(p => `${p.task} ${p.needs}${p.heavy ? ' heavy' : ''} ${p.to}: ${p.title} (${p.why})`).join('\n');
+  return r.picked.map(p => `${p.task} ${p.needs}${p.effort ? ` ${p.effort}` : ''}${p.heavy ? ' heavy' : ''} ${p.to}: ${p.title} (${p.why})`).join('\n');
 }
