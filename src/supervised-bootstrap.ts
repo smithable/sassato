@@ -10,7 +10,7 @@ import { activeStop } from './control.js';
 import { supervisedPrompt } from './supervised.js';
 import { allowedKind, SUPERVISED } from './supervisor-kind.js';
 import { settings, windowArgs } from './launch-watched.js';
-import { runtimeDirectory } from './supervised-launch.js';
+import { compileCacheFolder, runtimeDirectory } from './supervised-launch.js';
 import { seedThread, startChildren, supervisorLog, type Children } from './supervised-codex.js';
 
 /** A bootstrap that comes to its release later than this after it was given does not start a provider. */
@@ -45,6 +45,10 @@ async function main(): Promise<void> {
   const log = supervisorLog(), base = { event: 'codex-generation', role, generation: first.generation };
   if (configuration0.provider === 'codex') {
     const { args } = settings(s, role), directory = runtimeDirectory(s.path, first.worker_id, first.generation);
+    // Every Codex role shares one compile cache folder; a Claude start is left as it was (T2847).
+    const cache = compileCacheFolder();
+    if (cache) process.env.NODE_COMPILE_CACHE = cache;
+    log({ ...base, step: 'compile cache', folder: cache ?? 'none: the shared folder is not usable' });
     thread = await seedThread(configuration0.executable, configuration0.cwd, args, childEnvironment(), join(directory, 'codex-seed.log'), log, base);
     children = await startChildren({ codex: configuration0.executable, args, cwd: configuration0.cwd, directory, thread, env: childEnvironment(), log, base });
     log({ ...base, step: 'children started', thread, app_server: children.server.pid, sidecar: children.sidecar.pid });
