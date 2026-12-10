@@ -824,8 +824,8 @@ task. It prints up to N lines (default 1), each `T1 NEEDS [heavy] new worker|to 
 - Candidates: open work tasks, not blocked, with no pending question, not human-only, not spare, with every
   `after` dependency done, and not owned by or for a human role or a role outside `open_work_roles` (when it
   is set). Order: priority, then age.
-- Affinity: a task owned by or for a role is proposed only to that role (`to ROLE`); otherwise, when an eligible role holds a doing task sharing an area with the candidate, the line says `to ROLE`. Such lines use no slot, one per role, and
-  skipped rows never hide eligible work (the scan pages through every candidate).
+- Affinity: a task owned by or for a role is proposed only to that role (`to ROLE`), never to a new worker; tasks for a human role, fable or hassist are left out. Otherwise, when an eligible role holds a doing task sharing an area with the candidate, the line says `to ROLE`. Such lines use no slot, one per role, and
+  every exclusion is in the query, with no row cap, so skipped rows never hide eligible work.
 - Heavy: none while a heavy job is running (the jobs table), and at most one per run.
 - Room: when the one-minute load is at or above the core count, or available memory is under 3000 MB,
   one line says nothing is picked and why. `--load` and `--mem` override the readings, as `job run` does.

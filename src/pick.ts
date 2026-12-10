@@ -6,6 +6,7 @@ import { workspaceSettings } from './workspace-settings.js';
 import type { Row, Store } from './storage.js';
 
 export const PICK_MIN_MB = 3000;
+const COORDINATORS = ['fable', 'hassist'];
 export interface PickOptions { slots?: number; load?: number; mem?: number }
 export interface PickLine { task: string; title: string; needs: string; heavy: boolean; to: string; why: string }
 export interface PickResult { picked: PickLine[]; reason: string | null; load: number; cores: number; mem_mb: number }
@@ -22,22 +23,25 @@ export function pick(s: Store, options: PickOptions = {}): PickResult {
   const humans = new Set(s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human'", s.ws).map(r => r.name as string));
   const doing = s.all("SELECT owner,area FROM tasks WHERE workspace_id=? AND status='doing' AND owner IS NOT NULL AND area!='' ORDER BY id", s.ws);
   const heavyRunning = !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1");
-  const eligible = (role: string) => !humans.has(role) && (open === null || open.includes(role));
-  const page = (offset: number) => s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=0 AND t.human_only=0
+  // Fable's decision on T2834: tasks for a human role, fable or hassist are left out.
+  const barred = [...humans, ...COORDINATORS, ...(open === null ? [] : s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(r => r.name as string).filter(n => !open.includes(n)))];
+  const eligible = (role: string) => !barred.includes(role);
+  const out = barred.map(() => '?').join(',') || "''";
+  // Every exclusion is in SQL and there is no row cap, so skipped rows never hide eligible work.
+  const rows = s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=0 AND t.human_only=0${heavyRunning ? ' AND t.heavy=0' : ''}
+    AND (t.owner IS NULL OR t.owner NOT IN (${out})) AND (t.for_role IS NULL OR t.for_role NOT IN (${out})) AND (t.owner IS NULL OR t.for_role IS NULL OR t.owner=t.for_role)
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
     AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
     AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
-    ORDER BY t.priority DESC,t.id LIMIT 500 OFFSET ?`, s.ws, offset);
+    ORDER BY t.priority DESC,t.id`, s.ws, ...barred, ...barred);
   const picked: PickLine[] = [];
   let used = 0, heavyShown = false;
   const given = new Set<string>(); // one line per existing role: it takes one task at a time
-  // Paged, so tasks the filters below skip never hide eligible work behind them.
-  for (let offset = 0, rows = page(0); rows.length; offset += rows.length, rows = page(offset)) for (const row of rows) {
-    // A task owned by or routed to a role goes only to that role (owner and for_role are checked apart).
-    if ((row.owner && !eligible(row.owner)) || (row.for_role && !eligible(row.for_role)) || (row.owner && row.for_role && row.owner !== row.for_role)) continue;
+  for (const row of rows) {
+    // A task owned by or for a role goes only to that role, never to a new worker.
     const target = (row.owner ?? row.for_role) as string | null;
     const heavy = row.heavy === 1;
-    if (heavy && (heavyRunning || heavyShown)) continue;
+    if (heavy && heavyShown) continue;
     const mine = areas(row), near = mine.length ? doing.find(d => eligible(d.owner) && (!target || d.owner === target) && areas(d).some(a => mine.includes(a))) : undefined;
     const holder = near ?? (target ? { owner: target, area: '' } : undefined);
     if (holder ? given.has(holder.owner) : used >= slots) continue;
