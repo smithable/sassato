@@ -2,6 +2,7 @@
 
 ## 0.1.3 — unreleased
 
+- **Fixed:** a Codex session that never sent a heartbeat and whose process is gone is now named to the chain as gone (it was left unnamed), and one that answers while still having no heartbeat or watch is no longer announced as running again (T2456).
 - **Fixed:** the free nudge no longer repeats every 10 minutes after the role answered with idle-reason (T2903): the reason holds it as the quiet nudge's does, for its hours or until something changes for the role (urgent or needs-reply mail, a task assigned or made ready, a block resolved), as the reason's own message says.
 - **Changed:** the refusal of `done` for a missing Verify line says both halves around the | are needed, gives one full example line and the line for a change with no page (T2901). The check is unchanged.
 - **Fixed:** a replacement session of a role after a stale-session warning now gives those told the "running again" mail (T2431); the recovery was keyed to the old session id and never fired.

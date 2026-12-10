@@ -525,6 +525,8 @@ test('a replacement session after a stale-session warning gives those told the r
   kids[0].kill(); await new Promise((done) => setTimeout(done, 300));
   f.as('b', () => registerSession(f.s, { provider: 'codex', external_id: 'y', pid: kids[1].pid, replace: true }));
   look(); look();
+  assert.equal(back('lead'), 0, 'no watch yet (T2456): not running again');
+  f.as('b', () => heartbeat(f.s, 'y')); look(); look();
   assert.equal(back('lead'), 1, 'the one told hears that a new session is running, once');
   assert.equal(back('a'), 0, 'one the chain never reached is not mailed');
   assert.equal(back('b'), 0, 'the role is not told about itself');
@@ -572,6 +574,28 @@ test('a Codex session that never heartbeats is told it has no watch, as a quiet 
   assert.match(f.mail('lead', 'Session of b (')[0].body, /no watch is running for it/);
   f.as('b', () => heartbeat(f.s, 'x')); look();
   assert.equal(f.mail('lead', 'running again').length, 1, 'a watch that starts beating is heard as back');
+});
+
+test('a Codex session that never heartbeated and whose process is gone is named, and answering without a watch is not running again (T2456)', async (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'a'] });
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-codex-'));
+  writeFileSync(join(dir, 'codex.js'), 'setInterval(() => {}, 1000);');
+  const kids = [1, 2].map(() => spawn(process.execPath, [join(dir, 'codex.js')], { stdio: 'ignore' }));
+  t.after(() => { for (const k of kids) k.kill(); rmSync(dir, { recursive: true, force: true }); });
+  await new Promise((done) => setTimeout(done, 300));
+  const look = () => f.as('c', () => tellStalls(f.s, Date.now()));
+  // (2) quiet and unwatched: told; it answers (last seen moves, still no heartbeat or watch): the chain does not hear running again.
+  f.as('b', () => registerSession(f.s, { provider: 'codex', external_id: 'x', pid: kids[0].pid }));
+  f.later(0.6); look(); look();
+  assert.equal(f.mail('b', 'Your session (').length, 1);
+  f.s.run('UPDATE sessions SET last_seen_at=? WHERE workspace_id=? AND role=?', new Date(Date.now()).toISOString(), f.s.ws, 'b');
+  look(); look();
+  assert.equal(f.mail('lead', 'running again').length, 0, 'it still has no watch');
+  // (1) its process goes without an end: gone, told at once though it never beat.
+  kids[0].kill(); await new Promise((done) => setTimeout(done, 300));
+  f.later(0.3); f.as('lead', () => tellStalls(f.s, Date.now())); look(); look();
+  assert.match(f.mail('lead', 'Session of b (')[0].body, /is gone without ending/, 'the chain hears gone, not no watch');
 });
 
 test('a Claude session that never heartbeats is never named (T2440)', async (t) => {

@@ -258,7 +258,8 @@ export function tellStaleSessions(s: Store, now: number): void {
       const last = s.get("SELECT action,detail FROM events WHERE workspace_id=? AND entity='stale-session' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
       // A warning about an earlier session of the role still stands when a new one registers (T2431): the new one is no part of its chain, but those told hear it is running again.
       const was = last?.action === "told" ? JSON.parse(last.detail ?? "{}") : undefined, told = was?.session === id ? was : undefined, earlier = was?.session !== id ? was : undefined;
-      const quietFor = now - at > STALE_SESSION, gone = beat && row.state === "stale", sick = !watched && ((row.state === "running" && quietFor) || gone);
+      // T2456: a Codex session that never beat is gone as well when its process is (a watch cannot outlive it).
+      const quietFor = now - at > STALE_SESSION, gone = row.state === "stale", sick = gone || (!watched && row.state === "running" && quietFor);
       // Johan's order: the session itself, then each role of the chain in turn, a step every STALE_STEP while it stays
       // quiet. One fixed order for every looking role; when the next one is the looking role itself, another waiter's look sends it.
       const steps = [role, ...chain.filter((r) => r !== role)], heard: string[] = told?.told ?? [];
@@ -270,7 +271,8 @@ export function tellStaleSessions(s: Store, now: number): void {
           : `Session of ${role} (${id}, pid ${row.pid ?? "unknown"}) ${gone ? "is gone without ending" : beat ? "is marked running but its heartbeat is quiet" : "is marked running but no watch is running for it (no heartbeat since it started)"}: ${since}, after its own session was mailed first. Nobody works as ${role} until it is looked at.`;
         const mail = send(s, [target], text, { urgent: true, watcher: true });
         s.event("stale-session", role, "told", { session: id, step: next, at: now, to: target, told: [...heard, target], ...(was ? { carried: [...(was.carried ?? []), ...(earlier ? was.told ?? [] : [])] } : {}), mail: Number(mail.id.slice(1)) });
-      } else if ((told || earlier) && !sick && !quiet && row.state === "running") {
+      } else if ((told || earlier) && !sick && !quiet && row.state === "running" && (beat || watched)) {
+        // T2456: a session with no heartbeat and no watch is not running again for having answered: the chain was told it has no watch.
         const known = told ?? earlier, hear = [...new Set([...(known.told ?? []), ...(known.carried ?? [])] as string[])].filter((r) => r !== role && r !== actor);
         const mail = hear.length ? send(s, hear, `Session of ${role} (${id}, pid ${row.pid ?? "unknown"}) is running again: last seen ${row.last_seen_at}.`, { watcher: true }) : undefined;
         s.event("stale-session", role, "recovered", { session: id, to: hear, ...(earlier ? { replaced: earlier.session } : {}), mail: mail ? Number(mail.id.slice(1)) : null });
