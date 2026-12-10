@@ -324,7 +324,7 @@ const RETRY = 60_000;
  */
 export function tickIfDue(s: Store, now: number): void {
   const actor = s.requireActor();
-  if (s.role(actor).kind === 'human') return;
+  if (s.acts(actor)) return;
   const at = new Date(now).toISOString();
   if (s.get(`SELECT 1 FROM schedules c WHERE c.workspace_id=? AND c.state='active' AND c.next_due IS NOT NULL AND c.next_due<=?
       AND NOT EXISTS (SELECT 1 FROM schedule_ticks t WHERE t.workspace_id=c.workspace_id AND t.last_tick_at>=c.next_due
