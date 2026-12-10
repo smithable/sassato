@@ -8,7 +8,7 @@ import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { inbox } from '../dist/coordination.js';
 import { waitForWork } from '../dist/mail-wait.js';
-import { addTask, takeTask } from '../dist/tasks.js';
+import { addTask, noteTask, takeTask } from '../dist/tasks.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { markBusy } from '../dist/busy.js';
 
@@ -84,4 +84,14 @@ test('a wait the role recorded holds the nudge for its minutes, at most 10; the 
   assert.equal(minutes(start), 10, 'held by the wait, capped at 10 minutes, not 3 and not 30');
   assert.throws(() => setWorkspaceSettings(f.s, { free_nudge_minutes: -1 }), /free_nudge_minutes/);
   assert.throws(() => setWorkspaceSettings(f.s, { free_nudge_repeat_minutes: 0 }), /free_nudge_repeat_minutes/);
+});
+
+test('a write of its own after a nudge starts the count again', async (t) => {
+  const f = fixture(t);
+  const held = f.holds(); f.as('b', () => markBusy(f.s, 'free'));
+  assert.equal((await f.wait('b')).nudge.count, 1);
+  f.as('b', () => noteTask(f.s, held.id, 'on it'));
+  const again = Date.now(), second = await f.wait('b');
+  assert.equal(second.nudge.count, 1, 'answered: the count restarts');
+  assert.equal(minutes(again), 12);
 });

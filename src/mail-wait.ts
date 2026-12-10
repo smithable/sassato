@@ -521,14 +521,19 @@ function scanFree(s:Store,actor:string,wall:number):{next:number;nudge?:{minutes
   const mark=s.get("SELECT id,action,created_at FROM events WHERE workspace_id=? AND entity='session' AND entity_id=? AND action IN ('busy','free') ORDER BY id DESC LIMIT 1",s.ws,actor);
   const work=mark?.action==='free'&&first&&nudgePace(settings).minutes?idleWork(s,actor):undefined;
   if(!mark||!work||work.reason==='spare-work')return {next:later};
-  const nudges=s.all("SELECT action,created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action IN ('free','free-escalated') AND id>? ORDER BY id",s.ws,actor,mark.id);
+  let nudges=s.all("SELECT id,action,created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action IN ('free','free-escalated') AND id>? ORDER BY id",s.ws,actor,mark.id);
+  // A write of its own after the last free nudge (a take, an idle reason) is the answer: the count starts again from it.
+  const wrote=s.get(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND id>? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`,s.ws,actor,nudges.length?nudges[nudges.length-1].id:mark.id);
+  if(wrote)nudges=[];
   if(nudges.some(n=>n.action==='free-escalated'))return {next:later};
+  // A quiet nudge since the mark counts as the last one, so the two never arrive back to back.
+  const quiet=s.get("SELECT created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action IN ('sent','escalated') AND id>? ORDER BY id DESC LIMIT 1",s.ws,actor,mark.id);
   const armed=s.get("SELECT created_at,detail FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action='armed' ORDER BY id DESC LIMIT 1",s.ws,actor);
   const reason=s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='idle' AND entity_id=? AND action='reason' ORDER BY id DESC LIMIT 1",s.ws,actor);
   let expect=0;
   try { expect=Number(JSON.parse(armed?.detail??'{}').expect_minutes)>0?Date.parse(armed!.created_at)+Math.min(Number(JSON.parse(armed!.detail).expect_minutes),10)*60_000:0; } catch { /* unreadable */ }
   const free=Date.parse(mark.created_at),count=nudges.length;
-  const due=Math.max(count?Date.parse(nudges[count-1].created_at)+again:Math.max(free+first,expect),(reason&&reasonUntil(reason.detail))||0);
+  const due=Math.max(count?Date.parse(nudges[count-1].created_at)+again:wrote?Date.parse(wrote.created_at)+first:free+first,expect,quiet?Date.parse(quiet.created_at)+again:0,(reason&&reasonUntil(reason.detail))||0);
   if(wall<due)return {next:Math.min(Math.max(due,wall+1000),later)};
   const tasks=work.tasks.slice(0,1),minutes=Math.round((wall-free)/60_000);
   if(count>=2) {
