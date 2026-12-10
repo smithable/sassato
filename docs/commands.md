@@ -292,7 +292,7 @@ words: none of it goes into a repository, CI, a pull request or a reviewer's inp
 | `release T1 REASON` | Remove ownership/lease, keep routing target; clear --for separately if needed |
 | `submit T1 SUMMARY [--reviewer ROLE[,ROLE]]` | Doing → review; summary should include refs/tests/handoff details. The waiters of the named reviewers wake; without `--reviewer`, the task's creator's waiter wakes when an agent other than the owner created it, else every eligible role's |
 | `review T1 --approve\|--reject --expect VERSION --note TEXT` | Review the inspected task version; stale approvals/rejections fail; rejection returns to doing and notifies owner. Work not yet submitted is refused with the `submit` command its owner runs first |
-| `done T1 [--ref TEXT]` | Complete owned doing/review task, with blockers/dependencies and required review checked |
+| `done T1 [--ref TEXT]` | Complete owned doing/review task, with blockers/dependencies and required review checked. An agent's `done` is refused unless a note on the task by that role holds a line `Evidence: …` or `No evidence: <why>` of at least 10 characters after the label (T2835; the refusal gives the form and an example of each). Evidence is text (pull request and merge commit, the test that now passes, a line of output, figures) or the path of a file, a picture; a path that is not on disk draws a warning, not a refusal. A human is never refused, and `drop` is not touched. It sits beside the Johan-feedback Verify line, which is checked the same way. |
 | `drop T1 REASON` | Close without successful completion; cancel pending questions and resolve their linked blockers |
 | `reopen T1 REASON` | Reopen closed work, retain owner, clear approval; explicitly claim again and ask new questions as needed |
 

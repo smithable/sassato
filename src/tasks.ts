@@ -1,6 +1,6 @@
 import { similarQuestions } from './similar.js';
 import { markWork, openTopicsOf, requireWordsCleared } from './words.js';
-import { VERIFY_FORM, closingNotes, verifyOf } from './verify-line.js';
+import { EVIDENCE_FORM, VERIFY_FORM, closingNotes, evidenceOf, missingPaths, verifyOf } from './verify-line.js';
 import { guardedFacts, guardReason } from './fact-guards.js';
 import { pullName, type PullState } from './pull-requests.js';
 import { type Store, type Row, type Param } from './storage.js';
@@ -323,7 +323,7 @@ export function reviewTask(s: Store, task: string, options: { approve: boolean; 
     if (row.owner) notify(s, [row.owner], `${task} review rejected: ${options.note}`, row); return result;
   });
 }
-function completeTask(s: Store, row: Row, options: { ref?: string }, allowOpen: boolean): Row {
+function completeTask(s: Store, row: Row, options: { ref?: string; evidence?: boolean }, allowOpen: boolean): Row {
   // Every way to finish work (done, answer --close) refuses a topic: it closes with topic close.
   workOnly(row); writable(s, row); executable(s, row);
   check(row.status === 'doing' || row.status === 'review' || (allowOpen && row.status === 'open' && !row.lease_until), row.status === 'blocked' ? `Cannot complete: ${notWorkable(s, row, 'take it and complete it')}` : row.status === 'done' || row.status === 'dropped' ? `Cannot complete: ${taskId(row)} is already ${row.status}` : 'Claim the task before completing it, or reconcile eligible imported/human-only work', 4);
@@ -332,11 +332,18 @@ function completeTask(s: Store, row: Row, options: { ref?: string }, allowOpen: 
   if (!human(s)) requireWordsCleared(s, row);
   // T2436: Johan's feedback is closed with a line that says where he can check it.
   check(!row.johan_feedback || human(s) || verifyOf(closingNotes(s, taskId(row))), `This task is marked Johan feedback: before it is closed, a note on it needs a line:\n${VERIFY_FORM}`, 4);
+  // T2835: beside it, an agent's closing note by itself holds an Evidence or No evidence line (asked by the done command; a human is never refused).
+  check(!options.evidence || human(s) || evidenceOf(closingNotes(s, taskId(row), s.requireActor())), `Before this task is closed, a note by you on it needs a line:\n${EVIDENCE_FORM}`, 4);
   check(!row.review_required || row.reviewed_by, 'This task needs an approved review before completion', 4);
   if (options.ref !== undefined) text(options.ref, 'reference', 1000);
   return change(s, row, { status: 'done', lease_until: null, completed_at: now() }, 'completed', { ref: options.ref ?? null });
 }
-export function doneTask(s: Store, task: string, options: { ref?: string } = {}): Row {
+/** T2835: the warnings of the Evidence line a done task was closed with: paths in it that are not on disk. */
+export function evidenceWarnings(s: Store, task: string): string[] {
+  const line = evidenceOf(closingNotes(s, taskId(s.task(task)), s.requireActor()));
+  return line ? missingPaths(line).map((p) => `the Evidence line names ${p}, which is not on disk`) : [];
+}
+export function doneTask(s: Store, task: string, options: { ref?: string; evidence?: boolean } = {}): Row {
   return s.tx(() => {
     const row = s.task(task), actor = s.requireActor(), isHuman = human(s); workOnly(row);
     // Imported status is historical: an authorized editor may reconcile finished work without
