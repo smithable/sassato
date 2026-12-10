@@ -273,11 +273,11 @@ test('readLog reads the log back: both files, oldest first, by time and role, ne
 test('readLog counts the lines it leaves out: broken JSON, null, no or bad ts; blank lines are no loss (T2475)', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'sassato-readlog-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'supervisor.log'), now = Date.parse('2026-12-06T12:00:00Z');
-  writeFileSync(path, [JSON.stringify({ ts: '2026-12-06T10:00:00Z', event: 'look' }), 'not json', 'null', JSON.stringify({ event: 'look' }), JSON.stringify({ ts: 'x', event: 'look' }), ''].join('\n') + '\n');
+  writeFileSync(path, [JSON.stringify({ ts: '2026-12-06T10:00:00Z', event: 'look' }), 'not json', 'null', JSON.stringify({ event: 'look' }), JSON.stringify({ ts: 'x', event: 'look' }), JSON.stringify({ ts: { toString: null } }), '\r', ''].join('\n') + '\n');
   const skipped = { count: 0 };
   assert.equal(readLog(path, { skipped }, now).length, 1);
-  assert.equal(skipped.count, 4);
+  assert.equal(skipped.count, 5);
   const older = { count: 0 };
   readLog(path, { since: '1h', skipped: older }, now);
-  assert.equal(older.count, 4, 'a line before --since is not a skipped one');
+  assert.equal(older.count, 5, 'a line before --since is not a skipped one');
 });

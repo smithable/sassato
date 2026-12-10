@@ -175,11 +175,11 @@ export function readLog(path: string, opts: { since?: string; role?: string; lim
     try { text = readFileSync(file, 'utf8'); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; fail(`The log ${file} cannot be read: ${(error as Error).message}`, 1); }
     for (const line of text.split('\n')) {
       let entry: Row;
-      if (line === '') continue;
+      if (line.trim() === '') continue;
       const bad = () => { if (opts.skipped) opts.skipped.count++; };
       try { entry = JSON.parse(line); } catch { bad(); continue; }
-      if (entry === null || typeof entry !== 'object' || !Number.isFinite(Date.parse(String(entry.ts)))) { bad(); continue; }
-      if (Date.parse(String(entry.ts)) < from) continue;
+      if (entry === null || typeof entry !== 'object' || typeof entry.ts !== 'string' || !Number.isFinite(Date.parse(entry.ts))) { bad(); continue; }
+      if (Date.parse(entry.ts) < from) continue;
       if (opts.role !== undefined && entry.role !== opts.role && !(entry.event === 'round' && Array.isArray(entry.roles) && entry.roles.includes(opts.role))) continue;
       lines.push(entry);
     }
