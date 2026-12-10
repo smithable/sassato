@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -11,19 +11,20 @@ import { SESSION_ENDS_SQL, WATCH_EVENTS_SQL } from '../dist/stats-time.js';
 // T2579: on the live database (92,000 events) these two reads scanned every event of the workspace through
 // event_cursor, 130 and 210 ms a call, once per role per stall look. Their plans must search an index by entity or entity_id.
 test('the stall look reads session ends and watch events through an index that names entity or entity_id', () => {
-  const s = new Store(join(mkdtempSync(join(tmpdir(), 'sassato-index-')), 'a.db'), 'human', { create: true });
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-index-')), s = new Store(join(dir, 'a.db'), 'human', { create: true });
   initWorkspace(s, 'team', fixtureConfig);
   s.use('team');
   try {
     for (let i = 0; i < 3000; i++) s.event(i % 3 ? 'waiter' : 'session', 'c', i % 3 ? 'armed' : 'ended', { role: 'c' });
     const plan = (sql, n) => s.all(`EXPLAIN QUERY PLAN ${sql}`, ...Array(n).fill('c')).map((r) => String(r.detail));
-    for (const [sql, index] of [[SESSION_ENDS_SQL, 'events_by_entity'], [WATCH_EVENTS_SQL, 'events_entity_id']]) {
+    for (const [sql, index, keys] of [[SESSION_ENDS_SQL, 'events_by_entity', 'workspace_id=? AND entity=?'], [WATCH_EVENTS_SQL, 'events_entity_id', 'workspace_id=? AND entity_id=?']]) {
       const lines = plan(sql, (sql.match(/\?/g) ?? []).length);
-      assert.ok(lines.some((l) => l.includes(`USING INDEX ${index}`)), lines.join(' | '));
+      assert.ok(lines.some((l) => l.includes(`USING INDEX ${index} (${keys})`)), lines.join(' | '));
       assert.ok(!lines.some((l) => l.includes('event_cursor')), lines.join(' | '));
     }
     assert.equal(s.get('PRAGMA user_version').user_version, 31);
   } finally {
     s.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
