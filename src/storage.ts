@@ -1,4 +1,4 @@
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
 import { mkdirSync, existsSync, realpathSync, chmodSync } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
@@ -12,6 +12,8 @@ export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
 export const SCHEMA_VERSION = 33;
+// Prepared statements kept per connection; bounded because some SQL embeds a variable number of placeholders.
+const STATEMENT_CACHE = 256;
 export function databasePath(value?: string): string {
   const path = resolve(value ?? process.env.SASSATO_DB ?? `${process.env.XDG_DATA_HOME ?? `${homedir()}/.local/share`}/sassato/sassato.db`);
   let ancestor = path;
@@ -33,6 +35,7 @@ export class Store {
   get caller(): string | null { return this.relay ?? this.actor; }
   path: string;
   private depth = 0;
+  private statements = new Map<string, StatementSync>();
   private authorizedWriter:{workspace:number;actor:string|null}|null=null;
   private readonly credentials:ManagedCredentials;
   private readonly managedWriteMode:ManagedWriteMode;
@@ -67,15 +70,23 @@ export class Store {
     const fork=new Store(this.path,this.actor??undefined,{managedCredentials:this.credentials,managedWriteMode:this.managedWriteMode});
     fork.use(this.workspace);fork.relay=this.relay;return fork;
   }
-  get(sql: string, ...params: Param[]): Row | undefined { return this.db.prepare(sql).get(...params); }
-  all(sql: string, ...params: Param[]): Row[] { return this.db.prepare(sql).all(...params); }
+  private prepare(sql: string): StatementSync {
+    let statement = this.statements.get(sql);
+    if (!statement) {
+      if (this.statements.size >= STATEMENT_CACHE) this.statements.delete(this.statements.keys().next().value!);
+      this.statements.set(sql, statement = this.db.prepare(sql));
+    }
+    return statement;
+  }
+  get(sql: string, ...params: Param[]): Row | undefined { return this.prepare(sql).get(...params); }
+  all(sql: string, ...params: Param[]): Row[] { return this.prepare(sql).all(...params); }
   run(sql: string, ...params: Param[]): { changes: number; lastInsertRowid: number } {
     if(!this.depth)return this.tx(()=>this.run(sql,...params));
     if(this.authorizedWriter?.workspace!==this.ws || this.authorizedWriter.actor!==this.actor) {
       assertManagedWrite(this,this.credentials,this.managedWriteMode);
       this.authorizedWriter={workspace:this.ws,actor:this.actor};
     }
-    const r = this.db.prepare(sql).run(...params); return { changes: Number(r.changes), lastInsertRowid: Number(r.lastInsertRowid) };
+    const r = this.prepare(sql).run(...params); return { changes: Number(r.changes), lastInsertRowid: Number(r.lastInsertRowid) };
   }
   tx<T>(fn: () => T): T {
     if (this.depth) return fn();
@@ -138,45 +149,17 @@ export class Store {
       // Re-read under the write lock: another CLI may have migrated while we waited.
       let current = Number(this.get('PRAGMA user_version')?.user_version);
       if (current > SCHEMA_VERSION) check(false, newerBuildMessage(), 3);
-      if (current === 0) { this.db.exec(SCHEMA); current = 1; }
-      if (current === 1) { this.db.exec(MIGRATION_2); current = 2; }
-      if (current === 2) { this.db.exec(MIGRATION_3); current = 3; }
-      if (current === 3) { this.db.exec(MIGRATION_4); current = 4; }
-      if (current === 4) {
+      // Index N upgrades version N to N+1.
+      const steps: (string | (() => void))[] = [SCHEMA, MIGRATION_2, MIGRATION_3, MIGRATION_4, () => {
         const questionSequence = this.get("SELECT seq FROM sqlite_sequence WHERE name='questions'")?.seq ?? 0;
         this.db.exec(MIGRATION_5);
         this.run("UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name='questions'",questionSequence);
         this.cancelClosedQuestions();
-        current = 5;
-      }
-      if (current === 5) { this.db.exec(MIGRATION_6); current = 6; }
-      if (current === 6) { this.db.exec(MIGRATION_7); current = 7; }
-      if (current === 7) { this.db.exec(MIGRATION_8); current = 8; }
-      if (current === 8) { this.db.exec(MIGRATION_9); current = 9; }
-      if (current === 9) { this.db.exec(MIGRATION_10); current = 10; }
-      if (current === 10) { this.db.exec(MIGRATION_11); current = 11; }
-      if (current === 11) { this.db.exec(MIGRATION_12); current = 12; }
-      if (current === 12) { this.db.exec(MIGRATION_13); current = 13; }
-      if (current === 13) { this.db.exec(MIGRATION_14); current = 14; }
-      if (current === 14) { this.db.exec(MIGRATION_15); current = 15; }
-      if (current === 15) { this.db.exec(MIGRATION_16); current = 16; }
-      if (current === 16) { this.db.exec(MIGRATION_17); current = 17; }
-      if (current === 17) { this.db.exec(MIGRATION_18); current = 18; }
-      if (current === 18) { this.db.exec(MIGRATION_19); current = 19; }
-      if (current === 19) { this.db.exec(MIGRATION_20); current = 20; }
-      if (current === 20) { this.db.exec(MIGRATION_21); current = 21; }
-      if (current === 21) { this.db.exec(MIGRATION_22); current = 22; }
-      if (current === 22) { this.db.exec(MIGRATION_23); current = 23; }
-      if (current === 23) { this.db.exec(MIGRATION_24); current = 24; }
-      if (current === 24) { this.db.exec(MIGRATION_25); current = 25; }
-      if (current === 25) { this.db.exec(MIGRATION_26); current = 26; }
-      if (current === 26) { this.db.exec(MIGRATION_27); current = 27; }
-      if (current === 27) { this.db.exec(MIGRATION_28); current = 28; }
-      if (current === 28) { this.db.exec(MIGRATION_29); current = 29; }
-      if (current === 29) { this.db.exec(MIGRATION_30); current = 30; }
-      if (current === 30) { this.db.exec(archiveMigration(this.db)); current = 31; }
-      if (current === 31) { this.db.exec(MIGRATION_32); current = 32; }
-      if (current === 32) this.db.exec(MIGRATION_33);
+      }, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11, MIGRATION_12, MIGRATION_13, MIGRATION_14,
+      MIGRATION_15, MIGRATION_16, MIGRATION_17, MIGRATION_18, MIGRATION_19, MIGRATION_20, MIGRATION_21, MIGRATION_22, MIGRATION_23,
+      MIGRATION_24, MIGRATION_25, MIGRATION_26, MIGRATION_27, MIGRATION_28, MIGRATION_29, MIGRATION_30,
+      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33];
+      for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
     });
   }
   private cancelClosedQuestions(): void {

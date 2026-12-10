@@ -1,7 +1,7 @@
 // Cooperative attended controller. This never enables the enforced fixture path.
 import { randomBytes,randomUUID } from 'node:crypto';
 import { spawn,spawnSync } from 'node:child_process';
-import { constants,existsSync,mkdirSync,readFileSync,realpathSync,statSync,symlinkSync } from 'node:fs';
+import { existsSync,mkdirSync,realpathSync,statSync } from 'node:fs';
 import { dirname,isAbsolute,join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { linkCli } from './runtime-link.js';
