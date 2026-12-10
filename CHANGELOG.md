@@ -2,6 +2,7 @@
 
 ## 0.1.3 — unreleased
 
+- **Fixed:** a replacement session of a role after a stale-session warning now gives those told the "running again" mail (T2431); the recovery was keyed to the old session id and never fired.
 - **Fixed:** the time table (T2583, Fable's read of #201): `firstIdFrom` searches from a minute before the time, so two events a few ms out of id order no longer drop one from a wait's look-back; and the memo of confirmed blocks remembers how far each answer reached back, so how far a carried wait reaches (50 arms) no longer depends on which arm was worked out first: a wait carried past 50 arms is unconfirmed whatever the order.
 - **Changed:** the Evidence line's missing-file warning (T2838) also covers a relative file path (a slash and an extension, not a URL), checked against the directory `done` runs in; prose like `and/or` and `sassato#234` draws nothing. Still a warning, never a refusal.
 - **Added:** a task may name an effort level (T2848, Johan H402): `add` and `update` take `--effort low|medium|high|xhigh|max` (`none` clears it; unset means the model's default), `show` and `tasks --json` print it, and `pick` prints it after the class when set (`effort` in `--json`, null when unset). Schema 33.
