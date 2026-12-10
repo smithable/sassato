@@ -149,3 +149,20 @@ test('a dry run that passes leaves its folder marked done, so the next run refus
   const again = f.run('--commit', f.onMain, '--into', into, '--dry-run');
   assert.notEqual(again.status, 0); assert.match(again.stderr, /fresh folder/); assert.equal(existsSync(join(into, 'done')), true);
 });
+
+test('the tests wait for the load to fall below the cores, up to INSTALL_LOAD_WAIT, and go on after that; 0 turns it off (T2812)', (t) => {
+  delete process.env.SASSATO_WORKSPACE;
+  const f = fixture(t, { fake: true }); const busy = join(f.dir, 'loadavg'); writeFileSync(busy, '999.00 999.00 999.00 1/1 1\n');
+  const env = (extra) => { for (const [k, v] of Object.entries({ INSTALL_LOADAVG: busy, INSTALL_LOAD_POLL: '1', ...extra })) process.env[k] = v; t.after(() => { for (const k of Object.keys({ INSTALL_LOADAVG: 1, INSTALL_LOAD_POLL: 1, INSTALL_LOAD_WAIT: 1 })) delete process.env[k]; }); };
+  env({ INSTALL_LOAD_WAIT: '2' });
+  const r = f.run('--commit', f.onMain, '--into', join(f.dir, 'a'), '--dry-run');
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.match(r.stdout, /load 999 on \d+ cores: waiting for it to fall below the cores before the tests, 2 seconds at most \(INSTALL_LOAD_WAIT\)/);
+  assert.match(r.stdout, /went on after [2-9] seconds, load 999/);
+  process.env.INSTALL_LOAD_WAIT = '0';
+  const off = f.run('--commit', f.onMain, '--into', join(f.dir, 'b'), '--dry-run');
+  assert.equal(off.status, 0, off.stderr + off.stdout); assert.doesNotMatch(off.stdout, /waiting for it to fall/);
+  writeFileSync(busy, '0.10 0.10 0.10 1/1 1\n'); process.env.INSTALL_LOAD_WAIT = '600';
+  const quiet = f.run('--commit', f.onMain, '--into', join(f.dir, 'c'), '--dry-run');
+  assert.equal(quiet.status, 0, quiet.stderr + quiet.stdout); assert.doesNotMatch(quiet.stdout, /waiting for it to fall|went on after/);
+});

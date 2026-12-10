@@ -252,6 +252,8 @@ or model calls. Do not install a development build against a live coordination d
 
 The installed package may be a link or a real folder (as on this machine): a folder is renamed to `DIR/old-build` and the link made at once after (two renames, a moment without the command; refused when DIR is on another file system), and a failure puts it back. The tests run with a `DIR/shim` `sassato` for the new build first on PATH. After an install the older `install-*` folders are listed with their sizes (each holds a copy of the live database); a human removes them, nothing here deletes.
 
+Load (T2812): before the tests the script waits until the load is below the cores, `INSTALL_LOAD_WAIT` seconds at most (900; 0 turns it off), and says so; a failed test run on a loaded machine adds a line that timeouts under load may be the cause.
+
 The workspace (T2818): `--workspace NAME` (or `SASSATO_WORKSPACE`) is given to every `sassato` command the script runs on the copy and on the live database; with neither, the database's one workspace is used, and several are refused in one line before any step (an unknown name too). A run that fails before the switch removes the export folder it made. A folder left by an earlier such run (it holds `.install-sh` and neither `switched` nor `done`) is said so and replaced; a folder of a finished run (`done`), one that reached the switch (`switched`, it holds the old build and the database copy) and any folder the script did not make are refused as before.
 
 ### Before an install: the real-database check (T2578)

@@ -2,6 +2,7 @@
 
 ## 0.1.3 — unreleased
 
+- **Changed:** `scripts/install.sh` (T2812) waits before the test step until the load is below the cores (`INSTALL_LOAD_WAIT` seconds, 900, 0 turns it off; `INSTALL_LOAD_POLL`, `INSTALL_LOADAVG` for tests), and when the tests fail on a loaded machine says that timeouts under load may be the cause.
 - **Changed:** `scripts/install.sh` (T2818) takes `--workspace NAME` (or `SASSATO_WORKSPACE`) for every `sassato` command it runs, uses the database's only workspace, and refuses several at its start; a run that fails before the switch removes its export folder, and a folder left by such a run is replaced (a finished or switched one still refuses).
 - **Fixed:** `supervise log` (T2475) no longer drops a line without a readable `ts` in silence: it counts the lines it leaves out (not JSON, not an object, no parseable time) and says so on stderr.
 - **Changed:** an urgent send that waits for a receipt (T2620) counts the settle its recipient's waiter was armed with (`wake --settle`, now recorded in the waiter's armed event) instead of the fixed 120 s, so a recipient armed with `--settle 600` is no longer reported unreceived at 300 s; a recipient with no recorded settle keeps the default.
