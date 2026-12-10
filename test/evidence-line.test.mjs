@@ -32,6 +32,13 @@ test('evidenceOf: both labels, ten characters, the last line of the newest note'
   assert.deepEqual(missingPaths('No evidence: see /nonexistent/xyz'), []);
 });
 
+test('a relative file path that is not on disk is a warning too, prose and URLs are not', () => {
+  assert.deepEqual(missingPaths('Evidence: test/nonexistent-xyz.mjs passes (9 cases)'), ['test/nonexistent-xyz.mjs']);
+  assert.deepEqual(missingPaths('Evidence: the tests in (src/nonexistent/a.ts, b.ts) pass'), ['src/nonexistent/a.ts']);
+  assert.deepEqual(missingPaths('Evidence: package.json and test/evidence-line.test.mjs exist'), [], 'files that are on disk, from the repository root');
+  assert.deepEqual(missingPaths('Evidence: both and/or either, 3/4 done, sassato#234 merged, see https://example.com/a/b.html'), []);
+});
+
 test('done by an agent is refused without the line, with the form and one example of each', (t) => {
   const f = fixture(t), id = f.task();
   const refused = f.run('builder', ['done', id]);
