@@ -530,6 +530,27 @@ test('a replacement session after a stale-session warning gives those told the r
   assert.equal(back('b'), 0, 'the role is not told about itself');
 });
 
+test('a replacement that goes quiet itself keeps the recipients of the earlier warning for its recovery mail (T2431)', async (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'a'] });
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-codex-'));
+  writeFileSync(join(dir, 'codex.js'), 'setInterval(() => {}, 1000);');
+  const kids = [1, 2].map(() => spawn(process.execPath, [join(dir, 'codex.js')], { stdio: 'ignore' }));
+  t.after(() => { for (const k of kids) k.kill(); rmSync(dir, { recursive: true, force: true }); });
+  await new Promise((done) => setTimeout(done, 300));
+  f.as('b', () => registerSession(f.s, { provider: 'codex', external_id: 'x', pid: kids[0].pid }));
+  const back = (to) => f.mail(to, 'Session of b (').filter((m) => m.body.includes('running again')).length;
+  const look = () => f.as('c', () => tellStalls(f.s, Date.now()));
+  f.later(0.4); f.as('b', () => heartbeat(f.s, 'x')); f.later(0.6); look(); look();
+  f.later(0.3); f.as('lead', () => tellStalls(f.s, Date.now())); look();
+  kids[0].kill(); await new Promise((done) => setTimeout(done, 300));
+  f.as('b', () => registerSession(f.s, { provider: 'codex', external_id: 'y', pid: kids[1].pid, replace: true }));
+  f.as('b', () => heartbeat(f.s, 'y')); f.later(0.6); look(); look(); // the replacement is quiet in its turn: its own warning is now the latest record
+  assert.equal(back('lead'), 0, 'nothing yet');
+  f.as('b', () => heartbeat(f.s, 'y')); look(); look();
+  assert.equal(back('lead'), 1, 'the one the earlier warning told still hears, once');
+});
+
 test('a Codex session that never heartbeats is told it has no watch, as a quiet one is (T2440)', async (t) => {
   const f = fixture(t);
   setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'a'] });

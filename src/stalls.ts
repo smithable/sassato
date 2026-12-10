@@ -269,9 +269,9 @@ export function tellStaleSessions(s: Store, now: number): void {
           ? `Your session (${id}, pid ${row.pid ?? "unknown"}) ${gone ? "is gone without ending" : beat ? "has a heartbeat that went quiet" : "has no watch running for it (no heartbeat since it started)"}: ${since}. If you read this, answer with sassato idle-reason "why", or end the session; the chain is told in ${Math.round(STALE_STEP / MINUTE)} minutes.`
           : `Session of ${role} (${id}, pid ${row.pid ?? "unknown"}) ${gone ? "is gone without ending" : beat ? "is marked running but its heartbeat is quiet" : "is marked running but no watch is running for it (no heartbeat since it started)"}: ${since}, after its own session was mailed first. Nobody works as ${role} until it is looked at.`;
         const mail = send(s, [target], text, { urgent: true, watcher: true });
-        s.event("stale-session", role, "told", { session: id, step: next, at: now, to: target, told: [...heard, target], mail: Number(mail.id.slice(1)) });
+        s.event("stale-session", role, "told", { session: id, step: next, at: now, to: target, told: [...heard, target], ...(was ? { carried: [...(was.carried ?? []), ...(earlier ? was.told ?? [] : [])] } : {}), mail: Number(mail.id.slice(1)) });
       } else if ((told || earlier) && !sick && !quiet && row.state === "running") {
-        const hear = (told ? heard : (earlier.told ?? []) as string[]).filter((r) => r !== role && r !== actor);
+        const known = told ?? earlier, hear = [...new Set([...(known.told ?? []), ...(known.carried ?? [])] as string[])].filter((r) => r !== role && r !== actor);
         const mail = hear.length ? send(s, hear, `Session of ${role} (${id}, pid ${row.pid ?? "unknown"}) is running again: last seen ${row.last_seen_at}.`, { watcher: true }) : undefined;
         s.event("stale-session", role, "recovered", { session: id, to: hear, ...(earlier ? { replaced: earlier.session } : {}), mail: mail ? Number(mail.id.slice(1)) : null });
       }
