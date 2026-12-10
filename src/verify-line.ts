@@ -62,6 +62,6 @@ export function evidenceOf(notes: string[]): string | null {
  */
 export function missingPaths(line: string): string[] {
   if (/^no evidence/i.test(line)) return [];
-  const found = [...line.matchAll(/(?:^|[\s(=])((?:~\/|\/)[^\s,;)]+)|(?:^|[\s(])([\w.-]+(?:\/[\w.-]+)+\.[A-Za-z]\w*)(?::\d+){0,2}(?![\w/])/g)].map((m) => (m[1] ?? m[2]).replace(/[.:]+$/, ''));
+  const found = [...line.matchAll(/(?:^|[\s(])((?:~\/|\/)[^\s,;)]+)|(?:^|[\s(])([\w.-]+(?:\/[\w.-]+)+\.[A-Za-z]\w*)(?::\d+){0,2}(?![\w/]|\.\w)/g)].map((m) => (m[1] ?? m[2]).replace(/(?::\d+){1,2}$/, '').replace(/[.:]+$/, ''));
   return found.filter((p) => !p.includes('://') && !existsSync(p.startsWith('~') ? homedir() + p.slice(1) : p));
 }
