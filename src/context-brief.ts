@@ -25,7 +25,7 @@ function changedTask(s:Store,actor:string,event:Row):Row|undefined {
   const row=s.get('SELECT id,title,status,owner,for_role,creator,version,human_only,kind FROM tasks WHERE workspace_id=? AND id=?',s.ws,Number(event.entity_id.slice(1)));
   // A topic's changes are its own section (changedTopics), never work.
   if(!row||row.kind==='topic')return undefined;
-  const relevant=[row.owner,row.for_role,row.creator,before.owner,before.for_role].includes(actor)||(!row.owner&&(!row.for_role||row.for_role===actor)&&(!row.human_only||s.role(actor).kind==='human'));
+  const relevant=[row.owner,row.for_role,row.creator,before.owner,before.for_role].includes(actor)||(!row.owner&&(!row.for_role||row.for_role===actor)&&(!row.human_only||s.acts(actor)));
   return relevant?{id:event.entity_id,title:contextLine(row.title,200),status:row.status,owner:row.owner,version:row.version}:undefined;
 }
 function change(s:Store,actor:string,event:Row):{section:string;row:Row}|undefined {

@@ -33,7 +33,7 @@ export interface HandOn {
  * yourself, the task's owner, a human or a relay. A pull request that cannot be looked up matches nothing. */
 export function guardSameWork(s: Store, handOn: HandOn): void {
   const sender = s.requireActor();
-  if (s.role(sender).kind === 'human') return;
+  if (s.acts(sender)) return;
   const { guard_relays: relays, pull_repositories: repositories } = workspaceSettings(s);
   const seen = new Set(handOn.seen?.split(',').map(value => { check(/^T?[0-9]+$/i.test(value.trim()), '--seen-tasks takes task numbers separated by commas'); return Number(value.trim().replace(/^T/i, '')); }));
   const to = handOn.recipients.filter(role => role !== sender && role !== handOn.task?.owner && !relays.includes(role) && s.role(role).kind !== 'human');

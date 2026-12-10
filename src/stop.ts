@@ -104,7 +104,7 @@ function forceSignals(store:Store,requested:StopRequest[],signal:'SIGTERM'|'SIGK
 }
 /** Persist requests first. Waiting observes cooperative acknowledgement or verified exit. */
 export async function stop(store:Store,selected:string[],options:StopOptions={}):Promise<StopResult> {
-  store.requireHuman();
+  store.requireHuman(true);
   const timeout=integer(options.timeout??0,'timeout seconds',0,2_147_483);
   const deadline=timeout?performance.now()+timeout*1000:Infinity;
   const checks=options.all||selected.length===0?workspaceSettings(store).busy_checks:[];

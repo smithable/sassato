@@ -9,8 +9,8 @@ export function workerTokenHash(token:string):string {
 }
 /** Authenticate reads as well as writes without changing lifecycle state. */
 export function assertManagedIdentity(s:Store,credentials:ManagedCredentials):void {
-  if(!s.ws || !s.actor)return;
-  const worker=s.get('SELECT workspace_id,generation,token_hash,state FROM managed_workers WHERE role=?',s.actor);
+  if(!s.ws || !s.caller)return;
+  const worker=s.get('SELECT workspace_id,generation,token_hash,state FROM managed_workers WHERE role=?',s.caller);
   if(!worker)return;
   check(worker.workspace_id===s.ws,'Managed role is reserved in another workspace',4);
   check(typeof credentials.generation==='string' && /^[1-9][0-9]*$/.test(credentials.generation) && Number.isSafeInteger(Number(credentials.generation)) && Number(credentials.generation)===worker.generation,'Managed worker generation is missing or stale; reconcile the current assignment',4);
@@ -21,8 +21,8 @@ export function assertManagedIdentity(s:Store,credentials:ManagedCredentials):vo
 /** Invoked inside BEGIN IMMEDIATE, including for legacy mutation commands. */
 export function assertManagedWrite(s:Store,credentials:ManagedCredentials,mode:ManagedWriteMode='normal'):void {
   assertManagedIdentity(s,credentials);
-  if(!s.ws || !s.actor)return;
-  const worker=s.get('SELECT state FROM managed_workers WHERE role=?',s.actor);if(!worker)return;
+  if(!s.ws || !s.caller)return;
+  const worker=s.get('SELECT state FROM managed_workers WHERE role=?',s.caller);if(!worker)return;
   const allowed=mode==='bootstrap'?worker.state==='starting':mode==='reconcile'?worker.state==='reconciling':mode==='stop-ack'?!['exited','starting'].includes(worker.state):['running','draining'].includes(worker.state);
   check(allowed,'Managed worker is frozen; no new writes are allowed in this lifecycle state',4);
 }
