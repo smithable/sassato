@@ -514,7 +514,7 @@ function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeSt
 /**
  * T2829: a role whose last mark is free, holding a doing task or open tasks, is asked why after free_nudge_minutes (default 12), again every
  * free_nudge_repeat_minutes (10), and the third in a row is one mail to the escalation role. A busy mark ends it. A wait the role recorded with
- * --expect-minutes holds it for those minutes, at most 10; an idle reason with hours holds until it runs out. A role that never marks is left to the quiet nudge.
+ * --expect-minutes holds it for those minutes, at most 10; an idle reason (any write of its own) holds it one repeat interval, 10 minutes, whatever its hours. A role that never marks is left to the quiet nudge.
  */
 function scanFree(s:Store,actor:string,wall:number):{next:number;nudge?:{minutes:number;count:number;tasks:string[];text:string}} {
   const settings=workspaceSettings(s),first=(settings.free_nudge_minutes??DEFAULT_FREE_NUDGE_MINUTES)*60_000,again=(settings.free_nudge_repeat_minutes??DEFAULT_FREE_NUDGE_REPEAT_MINUTES)*60_000,later=wall+NUDGE_RECHECK;
@@ -528,11 +528,10 @@ function scanFree(s:Store,actor:string,wall:number):{next:number;nudge?:{minutes
   // A quiet nudge since the mark counts as the last one, so the two never arrive back to back.
   const quiet=s.get("SELECT created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action IN ('sent','escalated') AND id>? ORDER BY id DESC LIMIT 1",s.ws,actor,mark.id);
   const armed=s.get("SELECT created_at,detail FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action='armed' ORDER BY id DESC LIMIT 1",s.ws,actor);
-  const reason=s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='idle' AND entity_id=? AND action='reason' ORDER BY id DESC LIMIT 1",s.ws,actor);
   let expect=0;
   try { expect=Number(JSON.parse(armed?.detail??'{}').expect_minutes)>0?Date.parse(armed!.created_at)+Math.min(Number(JSON.parse(armed!.detail).expect_minutes),10)*60_000:0; } catch { /* unreadable */ }
   const free=Date.parse(mark.created_at),count=nudges.length;
-  const due=Math.max(count?Date.parse(nudges[count-1].created_at)+again:wrote?Date.parse(wrote.created_at)+first:free+first,expect,quiet?Date.parse(quiet.created_at)+again:0,(reason&&reasonUntil(reason.detail))||0);
+  const due=Math.max(count?Date.parse(nudges[count-1].created_at)+again:wrote?Date.parse(wrote.created_at)+again:free+first,expect,quiet?Date.parse(quiet.created_at)+again:0);
   if(wall<due)return {next:Math.min(Math.max(due,wall+1000),later)};
   const tasks=work.tasks.slice(0,1),minutes=Math.round((wall-free)/60_000);
   if(count>=2) {

@@ -93,5 +93,5 @@ test('a write of its own after a nudge starts the count again', async (t) => {
   f.as('b', () => noteTask(f.s, held.id, 'on it'));
   const again = Date.now(), second = await f.wait('b');
   assert.equal(second.nudge.count, 1, 'answered: the count restarts');
-  assert.equal(minutes(again), 12);
+  assert.equal(minutes(again), 10, 'a write holds it one repeat interval');
 });
