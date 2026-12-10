@@ -127,6 +127,8 @@ launcher, waiter, provider trust prompts and optional hooks.
 The database defaults to `$XDG_DATA_HOME/sassato/sassato.db` or
 `~/.local/share/sassato/sassato.db`. Override it with `--db` or `SASSATO_DB`.
 Use a native local filesystem for SQLite and its WAL files.
+Node's compile cache for faster starts goes to `~/.cache/smithable/node-compile-cache`
+(mode 700); set `NODE_DISABLE_COMPILE_CACHE=1` to turn it off.
 
 Roles protect against accidental interference, not a hostile process under the same
 OS account. State is unencrypted and shared by roles within a workspace. Store secret

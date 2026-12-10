@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chmodSync, statSync, symlinkSync as link } from 'node:fs';
-import { compileCacheFolder, supervisedLaunch } from '../dist/supervised-launch.js';
+import { supervisedLaunch } from '../dist/supervised-launch.js';
+import { compileCacheFolder } from '../dist/compile-cache.js';
 
 test('a new generation keeps its worker\'s three newest runtime directories and nobody else\'s are touched', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'sup-')); t.after(() => rmSync(dir, { recursive: true, force: true }));

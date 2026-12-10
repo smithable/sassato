@@ -2,6 +2,8 @@
 
 ## 0.1.3 — unreleased
 
+- **Changed:** every `sassato` command reuses Node's compile cache in `~/.cache/smithable/node-compile-cache`, the folder supervised Codex starts already use (T2847: mode 700, no cache when it is unusable; a set `NODE_COMPILE_CACHE` is left in effect). A command starts about a fifth faster.
+- **Changed:** the database adapter keeps up to 256 prepared statements per connection instead of preparing each query again: `context`, `status` and `send` take about half the time in the database, and a waiter's polling about 40%.
 - **Fixed:** a Codex session that never sent a heartbeat and whose process is gone is now named to the chain as gone (it was left unnamed), and one that answers while still having no heartbeat or watch is no longer announced as running again (T2456).
 - **Fixed:** the free nudge no longer repeats every 10 minutes after the role answered with idle-reason (T2903): the reason holds it as the quiet nudge's does, for its hours or until something changes for the role (urgent or needs-reply mail, a task assigned or made ready, a block resolved), as the reason's own message says.
 - **Changed:** the refusal of `done` for a missing Verify line says both halves around the | are needed, gives one full example line and the line for a change with no page (T2901). The check is unchanged.

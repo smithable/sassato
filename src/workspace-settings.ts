@@ -250,21 +250,23 @@ export function freeNudgeMinutes(v:unknown,name:string,min:number):number{check(
 export function busyCapMinutes(v:unknown):number{check(typeof v==='number'&&Number.isSafeInteger(v)&&v>=1&&v<=1440,'busy_cap_minutes must be a whole number of minutes from 1 to 1440');return v as number;}
 export function urgentSeconds(v:unknown):number{check(typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=3600,'urgent_confirm_seconds must be a whole number of seconds from 0 (no wait) to 3600');return v as number;}
 export const DIGEST_SKIPPABLE=['own-work','open-work','spare-work','task-finished','mail'];
+// Fresh objects on each call, since callers may change what they are given.
+const defaults=():Omit<WorkspaceSettings,'default_human'|'import_timezone'|'stop_file'>=>({busy_checks:[],import_answer_markers:[],import_role_aliases:{},import_timezone_aliases:{},open_work_roles:null,digest_skip:{},autocompact:{},advisor:{},wake_mode:'legacy',speed:'normal',wake_roles:{},codex_versions:[...DEFAULT_CODEX_VERSIONS],spare_work:true,spare_providers:[],rule_relays:[],guard_relays:[],said_relays:[],pull_repositories:{},feedback_closers:[],nudge_minutes:DEFAULT_NUDGE_MINUTES,nudge_escalate:null,nudge_off:[],pace:'normal',pace_setters:[],quiet_hours:null,checks:false});
 /** Workspace configuration is recorded in its existing append-only audit history. */
 export function workspaceSettings(s: Store): WorkspaceSettings {
   const event=s.get("SELECT actor,detail FROM events WHERE workspace_id=? AND entity='workspace' AND action IN ('created','settings-updated') ORDER BY id DESC LIMIT 1",s.ws);
-  if (!event) return {default_human:null,import_timezone:'UTC',stop_file:null,busy_checks:[],import_answer_markers:[],import_role_aliases:{},import_timezone_aliases:{},open_work_roles:null,digest_skip:{},autocompact:{},advisor:{},wake_mode:'legacy',speed:'normal',wake_roles:{},codex_versions:[...DEFAULT_CODEX_VERSIONS],spare_work:true,spare_providers:[],rule_relays:[],guard_relays:[],said_relays:[],pull_repositories:{},feedback_closers:[],nudge_minutes:DEFAULT_NUDGE_MINUTES,nudge_escalate:null,nudge_off:[],pace:'normal',pace_setters:[],quiet_hours:null,checks:false};
+  if (!event) return {default_human:null,import_timezone:'UTC',stop_file:null,...defaults()};
   const detail=JSON.parse(event.detail);
   if (detail.settings) {
     // Older builds allowed aliases such as EST/CET. Ignore those overrides on
     // read so standard meanings win and unrelated settings remain editable.
-    const settings={busy_checks:[],import_answer_markers:[],import_role_aliases:{},import_timezone_aliases:{},open_work_roles:null,digest_skip:{},autocompact:{},advisor:{},wake_mode:'legacy',speed:'normal',wake_roles:{},codex_versions:[...DEFAULT_CODEX_VERSIONS],spare_work:true,spare_providers:[],rule_relays:[],guard_relays:[],said_relays:[],pull_repositories:{},feedback_closers:[],nudge_minutes:DEFAULT_NUDGE_MINUTES,nudge_escalate:null,nudge_off:[],pace:'normal',pace_setters:[],quiet_hours:null,checks:false,...detail.settings};
+    const settings={...defaults(),...detail.settings};
     settings.import_timezone_aliases=Object.fromEntries(Object.entries(settings.import_timezone_aliases).filter(([key])=>!standardTimezone(key)));
     return settings;
   }
   // Preserve the recorded bootstrap human; unconfigured imports use generic UTC.
   const human=s.get("SELECT name FROM roles WHERE workspace_id=? AND name=? AND kind='human'",s.ws,event.actor)?.name ?? null;
-  return {default_human:human,import_timezone:'UTC',stop_file:null,busy_checks:[],import_answer_markers:[],import_role_aliases:{},import_timezone_aliases:{},open_work_roles:null,digest_skip:{},autocompact:{},advisor:{},wake_mode:'legacy',speed:'normal',wake_roles:{},codex_versions:[...DEFAULT_CODEX_VERSIONS],spare_work:true,spare_providers:[],rule_relays:[],guard_relays:[],said_relays:[],pull_repositories:{},feedback_closers:[],nudge_minutes:DEFAULT_NUDGE_MINUTES,nudge_escalate:null,nudge_off:[],pace:'normal',pace_setters:[],quiet_hours:null,checks:false};
+  return {default_human:human,import_timezone:'UTC',stop_file:null,...defaults()};
 }
 export function setWorkspaceSettings(s: Store, patch: Partial<WorkspaceSettings>): WorkspaceSettings {
   return s.tx(()=>{

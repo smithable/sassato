@@ -1,6 +1,5 @@
 // What a supervised generation's unit runs: the terminal holder, which starts the bootstrap on a terminal of its own.
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { linkCli } from './runtime-link.js';
@@ -52,15 +51,3 @@ export function supervisedLaunch(s: Store, role: string, generation: { worker_id
 /** The parent of a process, as /proc has it now; throws when it cannot be read. */
 export const parentOf = (pid: number): number => { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'); return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]); };
 
-/** One folder for Node's compile cache, shared by every supervised Codex role (T2847): made if missing, mode 700, outside ~/repos.
- *  An existing one must be a real directory of this user (made 700 if it was wider); anything else, or any failure, means no cache: null. */
-export function compileCacheFolder(home = homedir()): string | null {
-  const folder = join(home, '.cache', 'smithable', 'node-compile-cache');
-  try {
-    mkdirSync(folder, { recursive: true, mode: 0o700 });
-    const stat = lstatSync(folder);
-    if (!stat.isDirectory() || (process.getuid && stat.uid !== process.getuid())) return null;
-    if (stat.mode & 0o077) chmodSync(folder, 0o700);
-    return folder;
-  } catch { return null; }
-}

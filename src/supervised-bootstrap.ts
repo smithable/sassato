@@ -10,7 +10,8 @@ import { activeStop } from './control.js';
 import { supervisedPrompt } from './supervised.js';
 import { allowedKind, SUPERVISED } from './supervisor-kind.js';
 import { settings, windowArgs } from './launch-watched.js';
-import { compileCacheFolder, runtimeDirectory } from './supervised-launch.js';
+import { runtimeDirectory } from './supervised-launch.js';
+import { compileCacheFolder } from './compile-cache.js';
 import { seedThread, startChildren, supervisorLog, type Children } from './supervised-codex.js';
 
 /** A bootstrap that comes to its release later than this after it was given does not start a provider. */
