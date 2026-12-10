@@ -49,6 +49,7 @@ test('a fact that carries a human\'s words is corrected by a human, a relay or i
   assert.throws(() => setFact(b, 'decisions.said', { body: 'B', source: 'chat', expected_version: 1 }), coded(3));
   assert.throws(() => setFact(b, 'decisions.said', { body: 'x', source: 'chat', expected_version: 1, expires: '2030-01-01' }), coded(3));
   assert.equal(setFact(a, 'decisions.said', { body: 'Johan said A, and B', source: 'chat', expected_version: 1 }).version, 2, 'its writer');
+  assert.throws(() => setFact(b, 'decisions.said', { body: 'C', source: 'chat', expected_version: 2 }), coded(3), 'still words after its writer corrected it');
   assert.equal(setFact(human, 'decisions.said', { body: 'A again', source: 'chat', expected_version: 2 }).version, 3, 'a human');
   setFact(b, 'decisions.plain', { body: 'plain', source: 'x' });
   assert.equal(setFact(a, 'decisions.plain', { body: 'plain 2', source: 'x', expected_version: 1 }).version, 2, 'a fact without words stays open to all');
