@@ -13,7 +13,7 @@ import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRulePropo
 export const STATUSES = ['open', 'doing', 'blocked', 'review', 'done', 'dropped'] as const;
 export type TaskStatus = typeof STATUSES[number];
 export const terminal = (row: Row): boolean => row.status === 'done' || row.status === 'dropped';
-export const human = (s: Store): boolean => s.role(s.requireActor()).kind === 'human' && !s.relay;
+export const human = (s: Store): boolean => s.acts(s.requireActor());
 const taskId = (row: Row): string => `T${row.id}`;
 export const AREAS = ['studio', 'ui', 'spec', 'apps', 'ai', 'service', 'security', 'workflow', 'docs'];
 export const TYPES = ['feature', 'bug', 'test', 'chore', 'research', 'design', 'review', 'decision'];
@@ -304,7 +304,7 @@ export function submitTask(s: Store, task: string, note: string, reviewers?: str
     check(row.status === 'doing', 'Only doing work can be submitted for review', 4); unblocked(s, row);
     requireWordsCleared(s, row);
     const asked = [...new Set((reviewers ?? []).map(r => r.trim()).filter(Boolean))];
-    for (const r of asked) { s.role(r); check(r !== row.owner || s.role(r).kind === 'human', `${r} owns ${task} and cannot review it`, 3); }
+    for (const r of asked) { s.role(r); check(r !== row.owner || s.acts(r), `${r} owns ${task} and cannot review it`, 3); }
     return change(s, row, { status: 'review', lease_until: null, reviewed_by: null, review_note: null }, 'submitted', { note, ...(asked.length ? { reviewers: asked } : {}) });
   });
 }

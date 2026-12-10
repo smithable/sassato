@@ -285,7 +285,7 @@ export function explain(s: Store, ask: string, why: string): Row {
     const asked = s.get(`SELECT entity_id,detail FROM events WHERE workspace_id=? AND id=? AND entity='check' AND action='asked'`, s.ws, Number(ask.slice(1)));
     check(asked, `${ask} is not an ask in this workspace`, 3);
     const role = String(asked!.entity_id);
-    check(role === actor || s.role(actor).kind === 'human', `${ask} was asked of ${role}`, 3);
+    check(role === actor || s.acts(actor), `${ask} was asked of ${role}`, 3);
     const key = String(JSON.parse(asked!.detail).key), since = checksSince(s)?.id ?? 0;
     check(Number(ask.slice(1)) > since, `${ask} was asked before the checks were last turned on`, 4);
     check(history(s, role, since).get(key)?.why === undefined, `${ask} is answered already`, 4);

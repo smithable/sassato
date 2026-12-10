@@ -219,7 +219,7 @@ const CODEX_VERSION=/^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$/;
 export function acceptCodexVersion(s:Store,version:string,replace=false):string[] {
   check(CODEX_VERSION.test(version),'Give an exact Codex version such as 0.168.0');
   return s.tx(()=>{
-    check(s.role(s.requireActor()).kind==='human','Only a human accepts a Codex version',3);
+    check(s.acts(s.requireActor()),'Only a human accepts a Codex version',3);
     const before=workspaceSettings(s).codex_versions;
     return setWorkspaceSettings(s,{codex_versions:replace?[version]:before.includes(version)?before:[...before,version]}).codex_versions;
   });
@@ -287,7 +287,7 @@ export function setPace(s:Store,value:string):Pace {
   check(isPace(value),'pace is low, normal or high');
   return s.tx(()=>{
     const actor=s.requireActor(),before=workspaceSettings(s);
-    check(s.role(actor).kind==='human'||(before.pace_setters??[]).includes(actor),'Only a human or a role in pace_setters sets the pace',3);
+    check(s.acts(actor)||(before.pace_setters??[]).includes(actor),'Only a human or a role in pace_setters sets the pace',3);
     s.event('workspace',s.workspace,'settings-updated',{before,settings:validateSettings(s,{...before,pace:value})});
     return value;
   });

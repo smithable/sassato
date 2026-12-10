@@ -56,7 +56,7 @@ export function bindCheckout(s:Store,input:BindCheckoutInput):Row {
     assertWorkAllowed(s,actor);
     const task=s.task(input.task);
     check(task.owner===actor && ['doing','review'].includes(task.status),'Only the current active task owner can bind its checkout',3);
-    check(!task.human_only || s.role(actor).kind==='human','Human-only work cannot be bound by an agent',3);
+    check(!task.human_only || s.acts(actor),'Human-only work cannot be bound by an agent',3);
     const configured=s.role(actor).provider;
     check(configured===null || configured===provider,'Provider differs from the configured role',4);
     assertPhysicalIdentity(identity);

@@ -99,3 +99,28 @@ test('a relay answers and stops on the human\'s word, but the human\'s own admin
   assert.equal(named.status, 3);
   assert.match(named.stderr, /relays as fable/);
 });
+
+test('a relay keeps no human power: each granted power is refused to it and works from the human\'s own terminal', (t) => {
+  const { s, run } = fixture(t);
+  setWorkspaceSettings(s, { human_relays: { alice: ['fable'] } });
+  assert.equal(run('worker', ['add', 'owned by worker', '--as', 'worker']).status, 0);
+  const cases = [
+    ['retitle another role\'s tasks', ['retitle', '--owner', 'worker', '--apply'], 3, /Only a human may retitle/],
+    ['accept a Codex version', ['codex', 'accept', '0.168.0'], 3, /Only a human accepts a Codex version/],
+    ['send urgent mail without a reason', ['send', 'worker', 'now please', '--urgency', '7', '--no-confirm'], 2, /--reason/],
+  ];
+  for (const [what, args, status, message] of cases) {
+    const relayed = run('fable', [...args, '--as', 'alice']);
+    assert.equal(relayed.status, status, `${what}: ${relayed.stderr}`);
+    assert.match(relayed.stderr, message, what);
+    assert.equal(run('', [...args, '--as', 'alice']).status, 0, `${what} from the human`);
+  }
+});
+
+test('a relay\'s event is recorded even where the detail is not an object', (t) => {
+  const { s } = fixture(t);
+  s.actor = 'alice'; s.relay = 'fable';
+  s.tx(() => { s.event('task', 1, 'probe', ['a', 'b']); s.event('task', 1, 'probe', 'text'); });
+  const rows = s.all("SELECT detail FROM events WHERE action='probe' ORDER BY id").map(r => JSON.parse(r.detail));
+  assert.deepEqual(rows, [{ value: ['a', 'b'], relayed_by: 'fable' }, { value: 'text', relayed_by: 'fable' }]);
+});

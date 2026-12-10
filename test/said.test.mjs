@@ -232,6 +232,7 @@ test('what an entry led to is what a session stated, read back with the state of
   const ids = Object.fromEntries(list().items.map((row) => [row.text, row.id]));
   const task = run(['add', 'Swedish labels', '--said', String(ids['make it Swedish']), '--as', 'b'], { role: 'b' });
   const asked = run(['ask-human', task.id, 'Which words?', '--for', 'human', '--said', String(ids['ask me first']), '--as', 'b'], { role: 'b' });
+  run(['workspace', 'set', '--human-relays', '{"human":["b"]}', '--as', 'human'], { role: '' }); // b relays for the human (T2950)
   run(['answer', asked.id, 'Those', '--relayed-by', 'b', '--said', String(ids['ask me first']), '--as', 'human'], { role: 'b' });
   const fact = run(['fact', 'set', 'words.swedish', 'Wanted', '--source', 'chat', '--said', `${ids['make it Swedish']},${ids['ask me first']}`, '--as', 'b'], { role: 'b' });
   const show = (n) => run(['said', 'show', String(n), '--as', 'b'], { role: 'b' });
