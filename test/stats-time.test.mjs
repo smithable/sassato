@@ -202,6 +202,42 @@ test('firstIdFrom finds the first event at or after a time by bisection, and a l
   assert.ok(b.waiting_by_cause.length > 0);
 });
 
+test('firstIdFrom never lands after an event at or after the time, even when ids and times are a few ms out of order (T2583)', (t) => {
+  const f = fixture(t);
+  // 40 events 10 ms apart, with neighbours swapped here and there: the id order is not the time order.
+  const base = Date.parse('2026-11-22T10:30:00.000Z'), ins = f.s.db.prepare("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES (?,'task','T1','a','note','{}',?)");
+  const order = Array.from({ length: 40 }, (_, i) => i);
+  for (const i of [3, 11, 12, 19, 27, 33]) [order[i], order[i + 1]] = [order[i + 1], order[i]];
+  for (const i of order) ins.run(f.s.ws, new Date(base + i * 10).toISOString());
+  for (let ms = -5; ms <= 405; ms++) {
+    const from = new Date(base + ms).toISOString(), first = f.s.get('SELECT min(id) m FROM events WHERE created_at >= ?', from)?.m;
+    if (first != null) assert.ok(firstIdFrom(f.s, from) <= first, `from ${from}: ${firstIdFrom(f.s, from)} is after the first event ${first}`);
+  }
+});
+
+test('how far a carried wait reaches back does not depend on which arm was worked out first (T2583)', (t) => {
+  const f = fixture(t);
+  const asked = f.as('b', () => takeTask(f.s, addTask(f.s, { title: 'Asked' }).id));
+  f.at('10:10'); f.as('b', () => blockTask(f.s, asked.id, { kind: 'human', waitingOn: 'human', body: 'which?' }));
+  const w = `${asked.id} on human`;
+  // 62 arms five minutes apart, the role writing nothing in between: each carries the block from the one before, but only 50 arms back.
+  for (let i = 0; i < 62; i++) {
+    const m = 15 + i * 5;
+    f.at(`${String(10 + Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
+    f.event('b', 'waiter', 'b', 'armed', { waiting_for: w, waiting_source: 'block' });
+  }
+  const day = { day: '2026-11-22', role: 'b', now: new Date('2026-11-22T17:00:00Z') };
+  // Worked out oldest first, as the table does: an older arm's answer must not carry the newest ones past the stop.
+  const forward = timeTable(f.s, day).roles[0].waiting_by_cause;
+  assert.ok(forward.some(c => c.what.startsWith('unconfirmed')), JSON.stringify(forward));
+  assert.ok(forward.some(c => c.what === 'a human'), JSON.stringify(forward));
+  // The same store again (every answer remembered) and a fresh one say the same.
+  assert.deepEqual(timeTable(f.s, day).roles[0].waiting_by_cause, forward);
+  const other = new Store(f.path, 'human'); other.use('team');
+  t.after(() => { if (other.db.isOpen) other.close(); });
+  assert.deepEqual(timeTable(other, day).roles[0].waiting_by_cause, forward);
+});
+
 test('waiter spans without causes cover the same time as the named ones, and work out no cause (T2579)', async (t) => {
   const { waiterSpans } = await import('../dist/stats-time.js');
   const f = fixture(t);
