@@ -103,3 +103,10 @@ test('migration 32: a task from a v31 database reads opus and not heavy', t => {
   const row = updateTask(s2, old.id, { version: old.version, title: 'old still' });
   assert.equal(row.needs, 'opus'); assert.equal(row.heavy, false);
 });
+
+test('affinity: two holders in one area get one candidate each; a third goes to a new worker', t => {
+  const f = fixture(t), s = f.store('human');
+  for (const role of ['a', 'b']) { const h = addTask(s, { title: `held ${role}`, area: 'studio' }); takeTask(f.store(role), h.id); }
+  const one = addTask(s, { title: 'one', area: 'studio', priority: 60 }), two = addTask(s, { title: 'two', area: 'studio', priority: 55 }), three = addTask(s, { title: 'three', area: 'studio', priority: 50 });
+  assert.deepEqual(pick(s, room).picked.map(p => [p.task, p.to]), [[one.id, 'to a'], [two.id, 'to b'], [three.id, 'new worker']]);
+});

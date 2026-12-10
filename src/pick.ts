@@ -42,7 +42,7 @@ export function pick(s: Store, options: PickOptions = {}): PickResult {
     const target = (row.owner ?? row.for_role) as string | null;
     const heavy = row.heavy === 1;
     if (heavy && heavyShown) continue;
-    const mine = areas(row), near = mine.length ? doing.find(d => eligible(d.owner) && (!target || d.owner === target) && areas(d).some(a => mine.includes(a))) : undefined;
+    const mine = areas(row), near = mine.length ? doing.find(d => eligible(d.owner) && !given.has(d.owner) && (!target || d.owner === target) && areas(d).some(a => mine.includes(a))) : undefined;
     const holder = near ?? (target ? { owner: target, area: '' } : undefined);
     if (holder ? given.has(holder.owner) : used >= slots) continue;
     if (holder) given.add(holder.owner);
