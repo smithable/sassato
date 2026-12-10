@@ -84,7 +84,7 @@ if [ "$loadwait" -gt 0 ]; then
   cores=$(nproc 2>/dev/null || echo 1); l=$(loadnow)
   if [ "$l" -ge "$cores" ]; then
     echo "install.sh: load $l on $cores cores: waiting for it to fall below the cores before the tests, $loadwait seconds at most (INSTALL_LOAD_WAIT)."
-    while [ "$(loadnow)" -ge "$cores" ] && [ $((SECONDS - loadat)) -lt "$loadwait" ]; do sleep "${INSTALL_LOAD_POLL:-30}"; done
+    while [ "$(loadnow)" -ge "$cores" ] && [ $((SECONDS - loadat)) -lt "$loadwait" ]; do p=${INSTALL_LOAD_POLL:-30}; left=$((loadwait - (SECONDS - loadat))); [ "$p" -le "$left" ] || p=$left; sleep "$p"; done
     echo "install.sh: went on after $((SECONDS - loadat)) seconds, load $(loadnow)."
   fi
 fi
