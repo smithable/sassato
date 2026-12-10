@@ -501,6 +501,16 @@ export function guardHandOn(s: Store, task: Row, recipients: string[] | 'all', l
   const flags = [terminal(task) ? "--seen-closed" : "", pulls.some(pull => pull.state !== "OPEN") ? `--seen-pr ${[...new Set(pulls.filter(pull => pull.state !== "OPEN").map(pull => pull.number))].join(",")}` : ""].filter(Boolean);
   check(false, `Not sent: this hands work on to a session, and ${closed ? "the task is closed" : "a pull request named by this mail or by the task's own text is no longer open"}. Check that there is still something to do.\n  ${lines.join("\n  ")}\nIf it is still needed, repeat it with ${flags.join(" ")}`, 4);
 }
+/** T2819: a send about a task the sender owns, or closed, reports on their own work: it is delivered, and the receipt carries a line for each closed task or merged pull request it names (closedNotes) instead of the hold. */
+export function ownsOrClosed(s: Store, task: Row): boolean {
+  if (task.owner === s.actor) return true;
+  if (!terminal(task)) return false;
+  return s.get("SELECT actor FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('completed','dropped') ORDER BY id DESC LIMIT 1", s.ws, `T${task.id}`)?.actor === s.actor;
+}
+export function closedNotes(named: Row[], re: Row, pulls: PullState[]): string[] {
+  return [...(terminal(re) ? [re] : []), ...named.filter(terminal)].map(task => `Note: T${task.id} is closed (${task.status})`)
+    .concat(pulls.filter(pull => pull.state !== "OPEN").map(pull => `Note: PR ${pullName(pull)} is ${pull.state.toLowerCase()}`));
+}
 /** T2166: a mail whose text names a task that is done or dropped is held once, like the --re task by guardHandOn; --seen-closed repeats it. */
 export function guardNamedClosed(s: Store, named: Row[], recipients: string[] | 'all', seen: { closed?: boolean }, re?: Row): void {
   if (seen.closed) return;
