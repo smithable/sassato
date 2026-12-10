@@ -65,7 +65,8 @@ function allowed(s: Store, old: Ref): void {
   if (creator === actor) return;
   const by = creator ? ` (${creator})` : '';
   check(!words(old), `Only the creator of ${old.name}${by} or a human says a human's words are superseded`, 3);
-  const keeper = s.get("SELECT 1 FROM topic_links l JOIN tasks t ON t.workspace_id=l.workspace_id AND t.id=l.topic_id WHERE l.workspace_id=? AND l.target=? AND l.status='linked' AND t.status='open' AND t.for_role=?", s.ws, old.name, actor);
+  // T2967 L5: a link the actor made itself is no keeping; only a human's or the creator's link counts.
+  const keeper = s.get("SELECT 1 FROM topic_links l JOIN tasks t ON t.workspace_id=l.workspace_id AND t.id=l.topic_id WHERE l.workspace_id=? AND l.target=? AND l.status='linked' AND t.status='open' AND t.for_role=? AND (l.added_by=? OR l.added_by IN (SELECT name FROM roles WHERE workspace_id=? AND kind='human'))", s.ws, old.name, actor, creator ?? null, s.ws);
   check(keeper, `Only the creator of ${old.name}${by}, the keeper of an open topic that holds it, or a human says it is superseded`, 3);
 }
 

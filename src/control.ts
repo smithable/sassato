@@ -1,4 +1,5 @@
 import { readFileSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { Store, type Row } from './storage.js';
 import { check, id, name, now, text } from './errors.js';
 import { processIdentity, sessionState } from './coordination.js';
@@ -99,14 +100,19 @@ export function stopStatus(s: Store, selected: string[] = []): StopRequest[] {
     });
   });
 }
+/** T2967 L9: a stop file the caller names adds to the workspace's own; it never replaces it. */
+export function stopFilesOf(given:string|null|undefined,configured:string|null|undefined):string[] {
+  return [...new Set([given,configured].filter((path):path is string=>typeof path==='string'&&path!=='').map(path=>resolve(path)))];
+}
 /** Scriptable stop intent includes acknowledged requests until a human resumes work. */
 export function activeStop(s:Store,selected:string[]=[],stopFile?:string):boolean {
   const active=stopStatus(s,selected).length>0;
-  const path=stopFile??workspaceSettings(s).stop_file;
   if(active)return true;
-  if(path!==null)try{statSync(text(path,'stop file',4096));return true;}catch(error){
-    if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
+  let failure:unknown;
+  for(const path of stopFilesOf(stopFile,workspaceSettings(s).stop_file))try{statSync(text(path,'stop file',4096));return true;}catch(error){
+    if((error as NodeJS.ErrnoException).code!=='ENOENT')failure??=error;
   }
+  if(failure)throw failure;
   return false;
 }
 /** A role confirms it has saved a resumable checkpoint; it must name this exact active generation. */

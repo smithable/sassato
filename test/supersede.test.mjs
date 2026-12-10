@@ -124,3 +124,15 @@ test('one read of the workspace says the same as a lookup for each target', (t) 
   assert.deepEqual(targets.map(over), [c.id, undefined, undefined, 'fact:decisions.new', undefined, undefined, undefined, undefined]);
   assert.ok(!suggest(s).items.some(i => i.id === a.id), 'superseded work is not suggested for');
 });
+
+test('a topic the actor made itself is no keeping of another role\'s work (T2967 L5)', (t) => {
+  const { s } = fixture(t);
+  const a = addTask(s, { title: 'One' }), c = addTask(s, { title: 'Three' });
+  s.actor = 'reviewer';
+  addTopic(s, { title: 'Mine', links: [a.id] });
+  assert.throws(() => supersede(s, a.id, { by: c.id }), /Only the creator of T\d+ \(builder\)/, 'a link the reviewer made itself does not count');
+  s.actor = 'alice';
+  addTopic(s, { title: 'Kept by a human', keeper: 'reviewer', links: [a.id] });
+  s.actor = 'reviewer';
+  assert.equal(supersede(s, a.id, { by: c.id }).superseded_by, c.id, "a human's link keeps it");
+});

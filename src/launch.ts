@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { linkCli } from './runtime-link.js';
 import { Store } from './storage.js';
+import { launcherEnvironment } from './launcher-env.js';
 import { relaysSaid } from './said.js';
 import { check, id, name, now, text } from './errors.js';
 import { processIdentity, registerSession, sessionState, UNVERIFIED_PROVIDER } from './coordination.js';
@@ -219,7 +220,7 @@ function runtimeEnvironment(store:Store,role:string,parentPath:string):{director
   const directory=mkdtempSync(join(dirname(lockPath(store,role)),`.runtime-${role}-`));
   try{linkCli(directory,['sassato','sas'],parentPath);}
   catch(error){rmSync(directory,{recursive:true,force:true});throw error;}
-  return {directory,env:{...process.env,PATH:[directory,dirname(process.execPath),parentPath].join(':'),SASSATO_DB:store.path,SASSATO_WORKSPACE:store.workspace,SASSATO_ROLE:role}};
+  return {directory,env:{...launcherEnvironment(),PATH:[directory,dirname(process.execPath),parentPath].join(':'),SASSATO_DB:store.path,SASSATO_WORKSPACE:store.workspace,SASSATO_ROLE:role}};
 }
 const lockPath=launchLockPath;
 function readLaunchLock(path:string):{token?:string;phase?:string;pid?:number;identity?:string} {
