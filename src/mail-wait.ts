@@ -521,11 +521,10 @@ function scanFree(s:Store,actor:string,wall:number):{next:number;nudge?:{minutes
   const mark=s.get("SELECT id,action,created_at FROM events WHERE workspace_id=? AND entity='session' AND entity_id=? AND action IN ('busy','free') ORDER BY id DESC LIMIT 1",s.ws,actor);
   const work=mark?.action==='free'&&first&&nudgePace(settings).minutes?idleWork(s,actor):undefined;
   if(!mark||!work||work.reason==='spare-work')return {next:later};
-  let nudges=s.all("SELECT id,action,created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action IN ('free','free-escalated') AND id>? ORDER BY id",s.ws,actor,mark.id);
-  // A write of its own after the last free nudge (a take, an idle reason) is the answer: the count starts again from it.
-  const wrote=s.get(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND id>? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`,s.ws,actor,nudges.length?nudges[nudges.length-1].id:mark.id);
-  if(wrote)nudges=[];
-  if(nudges.some(n=>n.action==='free-escalated'))return {next:later};
+  // A write of its own (a take, an idle reason) is the answer: only the nudges after it count. Once escalated, nothing more until a new mark.
+  const wrote=s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND actor=? AND id>? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`,s.ws,actor,mark.id);
+  if(s.get("SELECT id FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action='free-escalated' AND id>?",s.ws,actor,mark.id))return {next:later};
+  const nudges=s.all("SELECT created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action='free' AND id>? ORDER BY id",s.ws,actor,wrote?.id??mark.id);
   // A quiet nudge since the mark counts as the last one, so the two never arrive back to back.
   const quiet=s.get("SELECT created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action IN ('sent','escalated') AND id>? ORDER BY id DESC LIMIT 1",s.ws,actor,mark.id);
   const armed=s.get("SELECT created_at,detail FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action='armed' ORDER BY id DESC LIMIT 1",s.ws,actor);
