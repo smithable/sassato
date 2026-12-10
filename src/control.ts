@@ -35,20 +35,22 @@ function selectedRoles(s: Store, selected: string[], options: SelectionOptions, 
   }
   return selectedNames;
 }
-export function pendingLauncher(s: Store, role: string): boolean {
+/** `unreadable`: what a lock that cannot be read or checked counts as; true for the stop views (never imply inactivity), false for the stall warning (T2474: a corrupt lock is no watch). */
+export function pendingLauncher(s: Store, role: string, unreadable = true): boolean {
   if (s.path === ':memory:') return false;
   const path = launchLockPath(s,role);
   let lock: {pid?: unknown; identity?: unknown};
   try { lock = JSON.parse(readFileSync(path,'utf8')); }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT'; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT' && unreadable; }
   // A launcher owns this lock before spawning and until cleanup. Its provider may not yet
   // be in the session registry, so unreadable/unverifiable locks must not imply inactivity.
   if (!lock || !Number.isSafeInteger(lock.pid) || Number(lock.pid) < 1 || Number(lock.pid) > 2**31-1 ||
-      typeof lock.identity !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9]+$/i.test(lock.identity)) return true;
+      typeof lock.identity !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9]+$/i.test(lock.identity)) return unreadable;
   const pid = Number(lock.pid), identity = processIdentity(pid);
   if (identity) return identity === lock.identity;
-  try { process.kill(pid,0); return true; }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+  // Identity unreadable: a live pid may be a reused one, so it is unverified like an unreadable lock.
+  try { process.kill(pid,0); return unreadable; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH' && unreadable; }
 }
 function view(s: Store, row: Row): StopRequest {
   const history = s.all('SELECT * FROM sessions WHERE workspace_id=? AND role=? ORDER BY id DESC',s.ws,row.role);
