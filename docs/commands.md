@@ -497,7 +497,7 @@ unknown they say nothing. A launcher's pending digest does not carry this line.
 is merged or closed. The refusal prints the task's state, its last note and each such pull
 request. If the mail is still right, repeat it with `--seen-closed` (for a closed task) and
 `--seen-pr 12,13` (every number shown). Mail to a human or a relay, to yourself, or to the
-task's owner is not held, nor is a handoff to yourself.
+task's owner is not held, nor is a handoff to yourself. A `send --re T` by T's owner, or by the session that closed it (T2819), is not held either: it is delivered, and the receipt prints `Note: T… is closed (done)` and `Note: PR … is merged` for each closed task or merged or closed pull request it names. A send without `--re`, a send `--re` another's task, and every handoff are held as above.
 
 `add --for ROLE` (or `--owner`), `send --re T` and `handoff` from an agent session are also held once when they
 may set a second session on one piece of work: an open, doing or in-review task whose owner (or, unowned, the role it is for) is

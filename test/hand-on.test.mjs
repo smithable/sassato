@@ -23,7 +23,8 @@ if (!state) process.exit(1);
 console.log(JSON.stringify({ state, mergedAt: state === 'MERGED' ? '2026-01-02T03:04:05Z' : null, closedAt: state === 'OPEN' ? null : '2026-01-02T03:04:05Z' }));
 `);
   chmodSync(join(dir, 'gh'), 0o755);
-  const run = (args, as = 'builder') => spawnSync(process.execPath, [cli, '--db', db, '--workspace', 'team', '--as', as, ...args], {
+  s.run('INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)', s.ws, 'sender', 'agent');   // T2819: a send about a task the sender owns or closed is not held, so the tasks' owner is not the default sender
+  const run = (args, as = 'sender') => spawnSync(process.execPath, [cli, '--db', db, '--workspace', 'team', '--as', as, ...args], {
     encoding: 'utf8', timeout: 20000, env: { ...process.env, PATH: dir, SASSATO_ROLE: '', SASSATO_WORKSPACE: '', SASSATO_DB: '' }
   });
   return { s, run, sent: () => s.all('SELECT * FROM messages').length };
@@ -58,14 +59,14 @@ test('a handoff is held the same way; mail to the owner, to a human or about ope
   f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
   const merged = tasks.addTask(f.s, { title: 'Move app#12', owner: 'builder' });
   const open = tasks.addTask(f.s, { title: 'Move app#13', owner: 'builder' });
-  let out = f.run(['handoff', merged.id, 'worker', 'Yours now']);
+  let out = f.run(['handoff', merged.id, 'worker', 'Yours now'], 'builder');
   assert.equal(out.status, 4, out.stderr);
   assert.match(out.stderr, /--seen-pr 12/);
-  out = f.run(['handoff', merged.id, 'worker', 'Yours now', '--seen-pr', '12']);
+  out = f.run(['handoff', merged.id, 'worker', 'Yours now', '--seen-pr', '12'], 'builder');
   assert.equal(out.status, 0, out.stderr);
   assert.equal(f.run(['send', 'alice', 'Question about it', '--re', merged.id]).status, 0);
   assert.equal(f.run(['send', 'worker', 'Take a look', '--re', open.id]).status, 0);
-  assert.equal(f.run(['send', 'builder', 'A note to myself', '--re', merged.id]).status, 0);
+  assert.equal(f.run(['send', 'builder', 'A note to myself', '--re', merged.id], 'builder').status, 0);
 });
 
 test('a human among the recipients does not excuse an agent beside it, nor does "all"; a closed task shows both flags at once', t => {
@@ -194,5 +195,37 @@ test("an outsider's aside note naming a merged pull request holds nothing (T2273
   const out = f.run(['send', 'worker', 'Please carry on with it', '--re', task.id]);
   assert.equal(out.status, 0, out.stderr);
   // The note itself is read once before a question (T2296); the pull request it names asks for nothing.
-  assert.equal(f.run(['ask-human', task.id, 'Go on?', '--for', 'alice', '--seen-notes']).status, 0);
+  assert.equal(f.run(['ask-human', task.id, 'Go on?', '--for', 'alice', '--seen-notes'], 'builder').status, 0);
+});
+
+test('a send --re a task the sender owns or closed is delivered with a note line per closed task or merged pull request; another sender, a send without --re and a handoff are held as before (T2819)', t => {
+  const f = fixture(t, { 12: 'MERGED' });
+  f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
+  const gone = tasks.addTask(f.s, { title: 'Old run', owner: 'builder' });
+  tasks.takeTask(f.s, gone.id); tasks.doneTask(f.s, gone.id);
+  const mine = tasks.addTask(f.s, { title: 'Move app#12', owner: 'builder' });
+  const text = `Result: ${gone.id} is done, app#12 is merged`;
+  // another sender: held as before, nothing sent
+  let out = f.run(['send', 'worker', text, '--re', mine.id]);
+  assert.equal(out.status, 4, out.stderr); assert.equal(f.sent(), 0);
+  // the owner: delivered, one note line each
+  out = f.run(['send', 'worker', text, '--re', mine.id], 'builder');
+  assert.equal(out.status, 0, out.stderr); assert.equal(f.sent(), 1);
+  assert.match(out.stderr, new RegExp(`Note: ${gone.id} is closed \\(done\\)`));
+  assert.match(out.stderr, /Note: PR example\/app#12 is merged/);
+  // no --re: still held
+  out = f.run(['send', 'worker', text], 'builder');
+  assert.equal(out.status, 4, out.stderr); assert.equal(f.sent(), 1);
+  // the one who closed it, not its owner any more: delivered
+  const handed = tasks.addTask(f.s, { title: 'Move app#12 again', owner: 'builder' });
+  tasks.takeTask(f.s, handed.id); tasks.doneTask(f.s, handed.id);
+  f.s.run('UPDATE tasks SET owner=? WHERE workspace_id=? AND id=?', 'worker', f.s.ws, Number(String(handed.id).replace(/^T/, '')));
+  out = f.run(['send', 'worker', 'Merged, done', '--re', handed.id], 'builder');
+  assert.equal(out.status, 0, out.stderr); assert.match(out.stderr, new RegExp(`Note: ${handed.id} is closed \\(done\\)`)); assert.equal(f.sent(), 2);
+  // a handoff of the owner's task is held as before
+  out = f.run(['handoff', mine.id, 'worker', 'Yours now'], 'builder');
+  assert.equal(out.status, 4, out.stderr); assert.match(out.stderr, /--seen-pr 12/);
+  // --seen-closed still accepted
+  out = f.run(['send', 'worker', text, '--seen-closed'], 'builder');
+  assert.equal(out.status, 0, out.stderr);
 });
