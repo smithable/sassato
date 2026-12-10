@@ -11,7 +11,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 32;
+export const SCHEMA_VERSION = 33;
 export function databasePath(value?: string): string {
   const path = resolve(value ?? process.env.SASSATO_DB ?? `${process.env.XDG_DATA_HOME ?? `${homedir()}/.local/share`}/sassato/sassato.db`);
   let ancestor = path;
@@ -167,7 +167,8 @@ export class Store {
       if (current === 28) { this.db.exec(MIGRATION_29); current = 29; }
       if (current === 29) { this.db.exec(MIGRATION_30); current = 30; }
       if (current === 30) { this.db.exec(archiveMigration(this.db)); current = 31; }
-      if (current === 31) this.db.exec(MIGRATION_32);
+      if (current === 31) { this.db.exec(MIGRATION_32); current = 32; }
+      if (current === 32) this.db.exec(MIGRATION_33);
     });
   }
   private cancelClosedQuestions(): void {
@@ -532,6 +533,13 @@ ALTER TABLE tasks ADD COLUMN area TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN work_type TEXT;
 INSERT INTO schema_migrations VALUES(30,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=30;
+`;
+
+// T2848: the effort level a task names for its start; unset means the model's default. No backfill.
+const MIGRATION_33 = `
+ALTER TABLE tasks ADD COLUMN effort TEXT CHECK(effort IN ('low','medium','high','xhigh','max'));
+INSERT INTO schema_migrations VALUES(33,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=33;
 `;
 
 // T2834: the model class a task needs (unset reads as opus) and whether it leads to a heavy job. No backfill.
