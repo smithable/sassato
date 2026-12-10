@@ -168,3 +168,10 @@ test('the tests wait for the load to fall below the cores, up to INSTALL_LOAD_WA
   const quiet = f.run('--commit', f.onMain, '--into', join(f.dir, 'c'), '--dry-run');
   assert.equal(quiet.status, 0, quiet.stderr + quiet.stdout); assert.doesNotMatch(quiet.stdout, /waiting for it to fall|went on after/);
 });
+
+test('the script works under umask 077 and makes its folder and the database copy owner-only (T2967 L3)', () => {
+  const text = readFileSync(resolve('scripts/install.sh'), 'utf8');
+  assert.match(text, /^set -euo pipefail\numask 077/m);
+  assert.match(text, /mkdir "\$into"[^\n]*\nchmod 700 "\$into"/);
+  assert.match(text, /chmod 600 "\$into\/before\.db"/);
+});

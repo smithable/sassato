@@ -9,7 +9,7 @@ import { AppError } from './errors.js';
 /** Legacy unmanaged waits remain read-only. Managed waits add PID-bound observations. */
 export async function waitWithManagedObservation(s:Store,options:WaitOptions):Promise<WaitResult> {
   const actor=s.requireActor();
-  if(!s.get('SELECT id FROM managed_workers WHERE workspace_id=? AND role=?',s.ws,actor) || activeStop(s,[actor],options.stopFile??workspaceSettings(s).stop_file??undefined))return waitForWork(s,options);
+  if(!s.get('SELECT id FROM managed_workers WHERE workspace_id=? AND role=?',s.ws,actor) || activeStop(s,[actor],options.stopFile))return waitForWork(s,options);
   const cursor=options.since??getNotificationProgress(s)?.cursor;
   // Preserve the waiter's existing validation and error without inventing a cursor.
   if(cursor===undefined)return waitForWork(s,options);

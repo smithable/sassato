@@ -19,6 +19,7 @@
 # A run that fails before the switch removes the folder it made; a folder left by an earlier such run (it holds
 # .install-sh and neither `switched` nor `done`) is replaced, any other existing folder is refused (T2818).
 set -euo pipefail
+umask 077   # the export and the database copy hold the whole workspace: owner only
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"; ref=origin/main; into=""; dry=0; ws="${SASSATO_WORKSPACE:-}"; armed=0
 unset SASSATO_WORKSPACE   # only the sassato commands below get it, and only through onws
@@ -67,6 +68,7 @@ if [ -e "$into" ]; then
   else die "$into exists; the export goes to a fresh folder"; fi
 fi
 src="$into/src"; mkdir "$into" || die "$into exists; the export goes to a fresh folder"
+chmod 700 "$into"
 : > "$into/.install-sh"; armed=1; trap 'if [ "$armed" = 1 ]; then rm -rf "$into"; fi' EXIT
 mkdir "$src" "$into/shim"
 printf '#!/bin/sh\nexec "%s" "%s/bin/sassato.js" "$@"\n' "$node_bin" "$src" > "$into/shim/sassato"; chmod +x "$into/shim/sassato"
@@ -100,6 +102,7 @@ const { DatabaseSync, backup } = require("node:sqlite");
 const [from, to] = process.argv.slice(1);
 const d = new DatabaseSync(from, { readOnly: true });
 backup(d, to).then(() => d.close());' "$db" "$into/before.db" || die "could not copy the database"
+chmod 600 "$into/before.db"
 cp -p "$into/before.db" "$into/proof.db"
 SASSATO_DB="$into/proof.db" onws "$node_bin" bin/sassato.js migrate || die "migrate failed on the copy; nothing was installed"
 SASSATO_DB="$into/proof.db" onws "$node_bin" bin/sassato.js doctor || die "doctor failed on the copy; nothing was installed"
