@@ -39,6 +39,7 @@ test('a relative file path that is not on disk is a warning too, prose and URLs 
   assert.deepEqual(missingPaths('Evidence: src/nonexistent/a.test.ts:12 and src/nonexistent/b.ts:3:4 fail'), ['src/nonexistent/a.test.ts', 'src/nonexistent/b.ts'], 'a :line suffix is not part of the path');
   assert.deepEqual(missingPaths('Evidence: see https://example.com/?file=src/nonexistent/a.ts, ratio 1/2.5'), [], 'inside a URL, and a numeric extension');
   assert.deepEqual(missingPaths('Evidence: /nonexistent/xyz/a.ts:12:3 fails, ~/nonexistent-xyz/b.ts:9 too'), ['/nonexistent/xyz/a.ts', '~/nonexistent-xyz/b.ts'], 'a :line suffix on an absolute path');
+  assert.deepEqual(missingPaths('Evidence: it fails at /nonexistent/xyz/c.ts:12:3.'), ['/nonexistent/xyz/c.ts'], 'sentence punctuation after a :line suffix');
   assert.deepEqual(missingPaths('Evidence: https://example.com/?file=/nonexistent/a.ts and src/nonexistent/a.ts.123'), [], 'inside a URL; a name that goes on after the dot');
   assert.deepEqual(missingPaths('Evidence: both and/or either, 3/4 done, sassato#234 merged, see https://example.com/a/b.html'), []);
 });
