@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One install of sassato that builds before it installs (T2564). For a human (HA) to run; no session runs it.
 #
-#   scripts/install.sh [--commit REF] [--into DIR] [--repo DIR] [--dry-run]
+#   scripts/install.sh [--commit REF] [--into DIR] [--repo DIR] [--workspace NAME] [--dry-run]
 #
 # From a commit of origin/main (default origin/main): export it to DIR/src (a fresh folder), npm ci, npm run build,
 # npm test; refuse unless dist/cli.js exists and the tests pass; prove the new build on a copy of the live database
@@ -14,19 +14,26 @@
 # to DIR/old-build and the link made at once after, so for a moment there are two renames and no `sassato` command;
 # the script refuses when DIR is on another file system than the folder. A restore removes the link and renames back.
 # The tests run with DIR/shim first on PATH, so the commands they start are the new build, not the installed one.
+# --workspace NAME (or SASSATO_WORKSPACE) is given to every sassato command the script runs on the copy and on the live
+# database (T2818); with neither, one workspace in the database is used and several are refused at the start.
+# A run that fails before the switch removes the folder it made; a folder left by an earlier such run (it holds
+# .install-sh and neither `switched` nor `done`) is replaced, any other existing folder is refused (T2818).
 set -euo pipefail
 
-repo="$(cd "$(dirname "$0")/.." && pwd)"; ref=origin/main; into=""; dry=0
+repo="$(cd "$(dirname "$0")/.." && pwd)"; ref=origin/main; into=""; dry=0; ws="${SASSATO_WORKSPACE:-}"; armed=0
+unset SASSATO_WORKSPACE   # only the sassato commands below get it, and only through onws
 while [ $# -gt 0 ]; do
   case "$1" in
     --commit) ref="${2:?--commit needs a ref}"; shift 2 ;;
     --into) into="${2:?--into needs a folder}"; shift 2 ;;
     --repo) repo="${2:?--repo needs a folder}"; shift 2 ;;
+    --workspace) ws="${2:?--workspace needs a name}"; shift 2 ;;
     --dry-run) dry=1; shift ;;
     *) echo "install.sh: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 die() { echo "install.sh: $*" >&2; exit 1; }
+onws() { if [ -n "$ws" ]; then env SASSATO_WORKSPACE="$ws" "$@"; else "$@"; fi; }
 
 git -C "$repo" fetch -q origin main || die "could not fetch origin main"
 sha=$(git -C "$repo" rev-parse --verify "$ref^{commit}") || die "no such commit: $ref"
@@ -34,7 +41,6 @@ git -C "$repo" merge-base --is-ancestor "$sha" origin/main || die "$sha is not o
 
 [ -n "$into" ] || into="$HOME/repos/.session-scripts/hassist/install-${sha:0:8}"
 into="$(realpath -m "$into")"   # absolute: the script changes folder, and the global link must not be relative
-[ ! -e "$into" ] || die "$into exists; the export goes to a fresh folder"
 node_bin=$(command -v node) || die "node is not on PATH"
 global="$(npm prefix -g)/lib/node_modules/sassato"
 if [ -L "$global" ]; then kind=link; elif [ -d "$global" ]; then kind=folder; else die "$global is neither a link nor a folder"; fi
@@ -43,12 +49,24 @@ old=$(readlink -f "$global")
 db="${SASSATO_DB:-${XDG_DATA_HOME:-$HOME/.local/share}/sassato/sassato.db}"
 [ -f "$db" ] || die "no database at $db"
 db="$(realpath "$db")"; export SASSATO_DB="$db"   # the proof and the live steps use the very file checked here
+# T2818: the workspace the proof and the live steps run in, settled before any step
+names=$("$node_bin" -e 'try{const d=new (require("node:sqlite").DatabaseSync)(process.argv[1],{readOnly:true});process.stdout.write(d.prepare("SELECT name FROM workspaces ORDER BY id").all().map(r=>r.name).join("\n"))}catch{}' "$db" 2>/dev/null) || names=""
+count=$(printf '%s' "$names" | grep -c . || true)
+if [ -z "$ws" ]; then
+  [ "$count" -le 1 ] || die "the database has $count workspaces; pass --workspace NAME (or set SASSATO_WORKSPACE)"
+  ws="$names"
+elif [ "$count" -gt 0 ]; then printf '%s\n' "$names" | grep -qxF -- "$ws" || die "the database has no workspace $ws"; fi
 # 2: one install at a time, from before the old target is read to the last doctor
 exec 9>"$global.lock" && flock -n 9 || die "another install holds $global.lock"
 old=$(readlink -f "$global")   # read again under the lock
 
 if [ "$kind" = folder ] && [ "$(stat -c %d "$global")" != "$(stat -c %d "$(dirname "$into")")" ]; then die "$into is on another file system than $global; the folder cannot be renamed into it"; fi
+if [ -e "$into" ]; then
+  if [ -f "$into/.install-sh" ] && [ ! -e "$into/done" ] && [ ! -e "$into/switched" ]; then echo "install.sh: $into was left by an earlier run that failed before the switch; replacing it" >&2; rm -rf "$into"
+  else die "$into exists; the export goes to a fresh folder"; fi
+fi
 src="$into/src"; mkdir "$into" || die "$into exists; the export goes to a fresh folder"; mkdir "$src" "$into/shim"
+: > "$into/.install-sh"; armed=1; trap 'if [ "$armed" = 1 ]; then rm -rf "$into"; fi' EXIT
 printf '#!/bin/sh\nexec "%s" "%s/bin/sassato.js" "$@"\n' "$node_bin" "$src" > "$into/shim/sassato"; chmod +x "$into/shim/sassato"
 echo "== export $sha to $src"
 git -C "$repo" archive "$sha" | tar -x -C "$src"
@@ -69,14 +87,15 @@ const [from, to] = process.argv.slice(1);
 const d = new DatabaseSync(from, { readOnly: true });
 backup(d, to).then(() => d.close());' "$db" "$into/before.db" || die "could not copy the database"
 cp -p "$into/before.db" "$into/proof.db"
-SASSATO_DB="$into/proof.db" "$node_bin" bin/sassato.js migrate || die "migrate failed on the copy; nothing was installed"
-SASSATO_DB="$into/proof.db" "$node_bin" bin/sassato.js doctor || die "doctor failed on the copy; nothing was installed"
+SASSATO_DB="$into/proof.db" onws "$node_bin" bin/sassato.js migrate || die "migrate failed on the copy; nothing was installed"
+SASSATO_DB="$into/proof.db" onws "$node_bin" bin/sassato.js doctor || die "doctor failed on the copy; nothing was installed"
 oldreads=1
-if ! SASSATO_DB="$into/proof.db" "$node_bin" "$old/bin/sassato.js" doctor >/dev/null 2>&1; then oldreads=0; echo "install.sh: warning: the old build cannot read the migrated schema, so a failure after the live migrate will NOT put the old build back" >&2; fi
+if ! SASSATO_DB="$into/proof.db" onws "$node_bin" "$old/bin/sassato.js" doctor >/dev/null 2>&1; then oldreads=0; echo "install.sh: warning: the old build cannot read the migrated schema, so a failure after the live migrate will NOT put the old build back" >&2; fi
 rm -f "$into"/proof.db*
-if [ "$dry" = 1 ]; then echo "dry run: the proof passed for $sha ($new_build); nothing was installed"; exit 0; fi
+if [ "$dry" = 1 ]; then : > "$into/done"; armed=0; echo "dry run: the proof passed for $sha ($new_build); nothing was installed"; exit 0; fi
 
 echo "== switch the global link"
+: > "$into/switched"; armed=0   # from here the folder holds the old build and the database copy: never removed by a later run
 migrated=0
 restore() {
   if [ "$kind" = folder ] && [ ! -e "$global" ] && [ -d "$into/old-build" ]; then   # stopped between the two renames
@@ -99,8 +118,9 @@ fi
 got=$(sassato --version --json | "$node_bin" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).build)') || fail
 [ "$got" = "$new_build" ] || { echo "install.sh: the installed command reports build $got, not $new_build" >&2; fail; }
 migrated=1
-sassato migrate || fail
-sassato doctor || fail
+onws sassato migrate || fail
+onws sassato doctor || fail
+: > "$into/done"
 trap - INT TERM
 echo "installed $sha (build $new_build) from $src; the old build and the database copy $into/before.db are kept"
 others=$(find "$(dirname "$into")" -maxdepth 1 -name 'install-*' ! -path "$into" 2>/dev/null | sort)
