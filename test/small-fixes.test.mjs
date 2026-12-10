@@ -40,6 +40,7 @@ test('a long run of hyphens after "waiting on" is checked in linear time (T2967 
   assert.deepEqual(humanWaits(s, { notes: `waiting on ${"'-".repeat(30_000)} x` }), []);
   assert.ok(Date.now() - started < 2000, 'no backtracking stall');
   assert.equal(humanWaits(s, { notes: 'waiting on the answer from human' }).length, 1, 'a real wait is still named');
+  assert.equal(humanWaits(s, { notes: "waiting for the on-call lead's human" }).length, 1, 'hyphenated and apostrophe words still count as one word each');
 });
 
 test('a stop file the caller names adds to the workspace stop file, never replaces it (T2967 L9)', (t) => {
@@ -50,6 +51,11 @@ test('a stop file the caller names adds to the workspace stop file, never replac
   assert.equal(activeStop(s, [], other), true, 'the configured file still stops');
   assert.equal(activeStop(s), true);
   assert.deepEqual(stopFilesOf(other, machine), [other, machine]);
+  const broken = join(machine, 'inside');   // ENOTDIR: the stop file is a file, not a folder
+  assert.equal(activeStop(s, [], broken), true, 'an unreadable caller path does not hide the configured file that exists');
+  rmSync(machine); writeFileSync(machine, 'x');   // now nothing exists beside the unreadable path
+  setWorkspaceSettings(s, { stop_file: null });
+  assert.throws(() => activeStop(s, [], broken), /ENOTDIR/, 'with nothing found the lookup error is still raised');
   assert.deepEqual(stopFilesOf(machine, machine), [machine]);
   assert.deepEqual(stopFilesOf(undefined, null), []);
 });

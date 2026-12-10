@@ -108,9 +108,11 @@ export function stopFilesOf(given:string|null|undefined,configured:string|null|u
 export function activeStop(s:Store,selected:string[]=[],stopFile?:string):boolean {
   const active=stopStatus(s,selected).length>0;
   if(active)return true;
+  let failure:unknown;
   for(const path of stopFilesOf(stopFile,workspaceSettings(s).stop_file))try{statSync(text(path,'stop file',4096));return true;}catch(error){
-    if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
+    if((error as NodeJS.ErrnoException).code!=='ENOENT')failure??=error;
   }
+  if(failure)throw failure;
   return false;
 }
 /** A role confirms it has saved a resumable checkpoint; it must name this exact active generation. */

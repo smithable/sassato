@@ -269,7 +269,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   const initial=s.snapshot(()=>{
     const latest=maximum(s);
     const request=s.get('SELECT id,acknowledged_at FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL',s.ws,actor);
-    const stopped=stopHit()?{file:stopHit()!}:request?{id:`R${request.id}`,acknowledged:!!request.acknowledged_at}:undefined;
+    const first=stopHit(),stopped=first?{file:first}:request?{id:`R${request.id}`,acknowledged:!!request.acknowledged_at}:undefined;
     let cursor:number;
     if(options.since!==undefined) cursor=integer(options.since,'event cursor',0,Number.MAX_SAFE_INTEGER);
     else {
