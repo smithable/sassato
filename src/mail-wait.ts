@@ -9,7 +9,7 @@ import { performance } from 'node:perf_hooks';
 import { Store, WATCHERS, type Row, type Param } from './storage.js';
 import { AppError, check, integer } from './errors.js';
 import { send } from './coordination.js';
-import { escalateTo, nudgePace, roleWakePolicy, workspaceSettings, type WorkspaceSettings } from './workspace-settings.js';
+import { DEFAULT_FREE_NUDGE_MINUTES, DEFAULT_FREE_NUDGE_REPEAT_MINUTES, escalateTo, nudgePace, roleWakePolicy, workspaceSettings, type WorkspaceSettings } from './workspace-settings.js';
 import { nextLook, tellStalls } from './stalls.js';
 import { tickIfDue } from './schedules.js';
 import { getNotificationProgress, IDLE_TASK_LIMIT, lastIdleDelivery, scoredDeliveryState, type IdleDelivery, type ScoredDelivery } from './notification-progress.js';
@@ -318,6 +318,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   // The waiters that look for stalls issue the due schedules too (T1805), from their first look on.
   const ticks=!!options.nudge;
   const nudgeState:NudgeState={next:nudgeMinutes?clock.now():Infinity,start:{id:latest,at:clock.now()},checked:0,answer:0};
+  let freeNext=nudgeMinutes?clock.now():Infinity;
   let nudged=false,beatNext=0;
   for(;;) {
     priority=undefined;
@@ -408,13 +409,24 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
         nudged=true;
       }
     }
+    if(nudgeMinutes&&!nudged&&clock.now()>=freeNext) {
+      // T2829: the free nudge, from the busy and free marks, shares the nudge's wake and its one-per-wait rule.
+      const free=s.tx(()=>scanFree(s,actor,Math.floor(clock.now())));
+      freeNext=free.next;
+      if(free.nudge) {
+        const wake:WaitResult={reason:'nudge',role:actor,cursor,tasks:free.nudge.tasks,nudge:{minutes:free.nudge.minutes,count:free.nudge.count,text:free.nudge.text}};
+        if(!settle)return wake;
+        if(!add(entryFor(s,wake)))return digest('capacity');
+        nudged=true;
+      }
+    }
     const at=clock.monotonic(),flush=window.reason(at);
     if(entries.size&&flush)return digest(flush);
     const remaining=deadline-at;
     if(remaining<=0)return entries.size?digest('deadline'):{reason:'timeout',role:actor,cursor};
     // A bounded snapshot permits writers and checkpoints between batches and sleeps.
     const idleDelay=idle&&!idleReceipt?idleState.next-at:Infinity;
-    const nudgeDelay=nudgeMinutes&&!nudged?Math.max(0,nudgeState.next-clock.now()):Infinity;
+    const nudgeDelay=nudgeMinutes&&!nudged?Math.max(0,Math.min(nudgeState.next,freeNext)-clock.now()):Infinity;
     await clock.sleep(nextPause(more,remaining,Math.min(window.deadline()-at,idleDelay,nudgeDelay)));
   }
 }
@@ -498,6 +510,36 @@ function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeSt
   state.next=wall+NUDGE_RECHECK;
   if(sent.length>=nudgePace(workspaceSettings(s)).nudges)return {count:sent.length,tasks:[],escalate:true};
   return {count:sent.length+1,tasks:idleWork(s,actor)?.tasks??[]};
+}
+/**
+ * T2829: a role whose last mark is free, holding a doing task or open tasks, is asked why after free_nudge_minutes (default 12), again every
+ * free_nudge_repeat_minutes (10), and the third in a row is one mail to the escalation role. A busy mark ends it. A wait the role recorded with
+ * --expect-minutes holds it for those minutes, at most 10; an idle reason with hours holds until it runs out. A role that never marks is left to the quiet nudge.
+ */
+function scanFree(s:Store,actor:string,wall:number):{next:number;nudge?:{minutes:number;count:number;tasks:string[];text:string}} {
+  const settings=workspaceSettings(s),first=(settings.free_nudge_minutes??DEFAULT_FREE_NUDGE_MINUTES)*60_000,again=(settings.free_nudge_repeat_minutes??DEFAULT_FREE_NUDGE_REPEAT_MINUTES)*60_000,later=wall+NUDGE_RECHECK;
+  const mark=s.get("SELECT id,action,created_at FROM events WHERE workspace_id=? AND entity='session' AND entity_id=? AND action IN ('busy','free') ORDER BY id DESC LIMIT 1",s.ws,actor);
+  const work=mark?.action==='free'&&first&&nudgePace(settings).minutes?idleWork(s,actor):undefined;
+  if(!mark||!work||work.reason==='spare-work')return {next:later};
+  const nudges=s.all("SELECT action,created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action IN ('free','free-escalated') AND id>? ORDER BY id",s.ws,actor,mark.id);
+  if(nudges.some(n=>n.action==='free-escalated'))return {next:later};
+  const armed=s.get("SELECT created_at,detail FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action='armed' ORDER BY id DESC LIMIT 1",s.ws,actor);
+  const reason=s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='idle' AND entity_id=? AND action='reason' ORDER BY id DESC LIMIT 1",s.ws,actor);
+  let expect=0;
+  try { expect=Number(JSON.parse(armed?.detail??'{}').expect_minutes)>0?Date.parse(armed!.created_at)+Math.min(Number(JSON.parse(armed!.detail).expect_minutes),10)*60_000:0; } catch { /* unreadable */ }
+  const free=Date.parse(mark.created_at),count=nudges.length;
+  const due=Math.max(count?Date.parse(nudges[count-1].created_at)+again:Math.max(free+first,expect),(reason&&reasonUntil(reason.detail))||0);
+  if(wall<due)return {next:Math.min(Math.max(due,wall+1000),later)};
+  const tasks=work.tasks.slice(0,1),minutes=Math.round((wall-free)/60_000);
+  if(count>=2) {
+    const to=escalateTo(settings,actor);
+    const mail=to?send(s,[to],`${actor} has been free for ${minutes} minutes with ${tasks[0]} in hand and answered neither of two nudges (an idle reason or a take). No more nudges until it goes busy.`):undefined;
+    s.event('nudge',actor,'free-escalated',{minutes,tasks,to,...(mail?{mail:Number(mail.id.slice(1))}:{})});
+    return {next:later};
+  }
+  s.event('nudge',actor,'free',{minutes,count:count+1,tasks});
+  const text=`You have been free for ${minutes} minutes and written nothing, with ${tasks[0]} in hand (nudge ${count+1} of 2, then ${escalateTo(settings,actor)??'the escalation role'} is told). Answer with sassato idle-reason "why" --as ${actor} --workspace ${s.workspace}, or take a task.`;
+  return {next:wall+again,nudge:{minutes,count:count+1,tasks,text}};
 }
 function reasonUntil(detail:string):number|undefined {
   try { const at=Date.parse(JSON.parse(detail).until); return Number.isFinite(at)?at:undefined; } catch { return undefined; }
