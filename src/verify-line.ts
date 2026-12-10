@@ -57,11 +57,11 @@ export function evidenceOf(notes: string[]): string | null {
 
 /**
  * A path in an Evidence line that is not on disk is a warning, not a refusal. An absolute or ~ path is
- * checked as written; a relative one (T2838) only when it looks like a file (a slash and an extension,
- * not a URL) and against the directory the command runs in, so prose like "and/or" draws nothing.
+ * checked as written; a relative one (T2838) only when it looks like a file (a slash and a letter extension,
+ * not a URL; a :line suffix is allowed) and against the directory the command runs in, so prose like "and/or" draws nothing.
  */
 export function missingPaths(line: string): string[] {
   if (/^no evidence/i.test(line)) return [];
-  const found = [...line.matchAll(/(?:^|[\s(=])((?:~\/|\/)[^\s,;)]+|[\w.-]+(?:\/[\w.-]+)+\.\w+(?![\w/:]))/g)].map((m) => m[1].replace(/[.:]+$/, ''));
+  const found = [...line.matchAll(/(?:^|[\s(=])((?:~\/|\/)[^\s,;)]+)|(?:^|[\s(])([\w.-]+(?:\/[\w.-]+)+\.[A-Za-z]\w*)(?::\d+){0,2}(?![\w/])/g)].map((m) => (m[1] ?? m[2]).replace(/[.:]+$/, ''));
   return found.filter((p) => !p.includes('://') && !existsSync(p.startsWith('~') ? homedir() + p.slice(1) : p));
 }
