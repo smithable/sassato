@@ -2,6 +2,7 @@
 
 ## 0.1.3 — unreleased
 
+- **Fixed:** the free nudge no longer repeats every 10 minutes after the role answered with idle-reason (T2903): the reason holds it as the quiet nudge's does, for its hours or until something changes for the role (urgent or needs-reply mail, a task assigned or made ready, a block resolved), as the reason's own message says.
 - **Changed:** the refusal of `done` for a missing Verify line says both halves around the | are needed, gives one full example line and the line for a change with no page (T2901). The check is unchanged.
 - **Fixed:** a replacement session of a role after a stale-session warning now gives those told the "running again" mail (T2431); the recovery was keyed to the old session id and never fired.
 - **Fixed:** the time table (T2583, Fable's read of #201): `firstIdFrom` searches from a minute before the time, so two events a few ms out of id order no longer drop one from a wait's look-back; and the memo of confirmed blocks remembers how far each answer reached back, so how far a carried wait reaches (50 arms) no longer depends on which arm was worked out first: a wait carried past 50 arms is unconfirmed whatever the order.

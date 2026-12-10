@@ -9,6 +9,7 @@ import { initWorkspace } from '../dist/admin.js';
 import { inbox } from '../dist/coordination.js';
 import { waitForWork } from '../dist/mail-wait.js';
 import { addTask, noteTask, takeTask } from '../dist/tasks.js';
+import { idleReason } from '../dist/wake.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { markBusy } from '../dist/busy.js';
 
@@ -59,6 +60,18 @@ test('a role free for 12 minutes with a task in hand is asked why, again after 1
   assert.equal(mail[0].urgent, false);
   assert.equal((await f.wait('b', 3000)).reason, 'timeout', 'and nothing more until it goes busy');
   assert.equal(f.events('free').length, 2);
+});
+
+test('an idle reason holds the free nudge until something changes for the role, as its own message says (T2903)', async (t) => {
+  const f = fixture(t);
+  f.holds(); f.as('b', () => markBusy(f.s, 'free'));
+  assert.equal((await f.wait('b')).reason, 'nudge');
+  f.as('b', () => idleReason(f.s, 'working on the held task'));
+  assert.equal((await f.wait('b', 3 * 3600)).reason, 'timeout', 'three hours later, no second nudge');
+  assert.equal(f.events('free').length, 1);
+  f.as('lead', () => addTask(f.s, { title: 'New', forRole: 'b' }));
+  const next = await f.wait('b', 1800);
+  assert.notEqual(next.reason, 'timeout', 'a task assigned is a change');
 });
 
 test('a busy mark ends the stretch, and a role with no mark is left to the quiet nudge', async (t) => {
