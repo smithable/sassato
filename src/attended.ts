@@ -1,7 +1,7 @@
 // Cooperative attended controller. This never enables the enforced fixture path.
 import { randomBytes,randomUUID } from 'node:crypto';
 import { spawn,spawnSync } from 'node:child_process';
-import { constants,existsSync,mkdirSync,readFileSync,realpathSync,statSync,symlinkSync } from 'node:fs';
+import { existsSync,mkdirSync,realpathSync,statSync } from 'node:fs';
 import { dirname,isAbsolute,join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { linkCli } from './runtime-link.js';
@@ -118,10 +118,13 @@ export function sameWorker(s:Store,w:Row,read:ReadWorker=worker):void {
   s.authenticateManaged();
   check(digest(read(s,w.role))===digest(w),'Worker identity or generation changed',4);
 }
+/** The proof of ancestry runs a pinned system interpreter in isolated mode with a scrubbed environment: a caller's own PATH or
+ *  PYTHONPATH cannot stand in for the helper (T2967 L1). */
+const PYTHON='/usr/bin/python3';
 export function ownCaller(s:Store,w:Row,read:ReadWorker=worker):void {
   sameWorker(s,w,read);
   check(Number.isSafeInteger(w.pid) && w.pid>1 && typeof w.process_start==='string','Recorded worker identity is missing',4);
-  const result=spawnSync('python3',['-B',fileURLToPath(new URL('../bin/attended-ancestry.py',import.meta.url)),String(process.pid),String(w.pid),w.process_start],{encoding:'utf8',timeout:2000,maxBuffer:16384,shell:false});
+  const result=spawnSync(PYTHON,['-I','-B',fileURLToPath(new URL('../bin/attended-ancestry.py',import.meta.url)),String(process.pid),String(w.pid),w.process_start],{encoding:'utf8',timeout:2000,maxBuffer:16384,shell:false,env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});
   check(!result.error && result.status===0,'Command must have a proven live ancestry to the owned provider',3);
   check(JSON.parse(result.stdout).authorized===true,'Caller ancestry authorization is missing',3);
   sameWorker(s,w,read);

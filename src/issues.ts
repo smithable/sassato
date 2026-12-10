@@ -1,6 +1,6 @@
 // T2524: one list for the daily read of what went wrong: what sessions reported (sas issue, feedback tasks) and what
 // sassato saw by itself. The same thing is counted once, newest first, each with its task. One line each, never a mail's text.
-import type { Row, Store } from './storage.js';
+import type { Store } from './storage.js';
 import { check } from './errors.js';
 import { workspaceSettings } from './workspace-settings.js';
 

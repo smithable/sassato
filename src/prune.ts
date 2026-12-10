@@ -35,7 +35,7 @@ export function closedSince(s: Store, options: { since: string; owner?: string; 
   return s.snapshot(() => {
     if (options.owner) s.role(options.owner);
     if (options.forRole) s.role(options.forRole);
-    const rows = s.all(`SELECT t.id,t.title,t.status,t.owner,t.for_role,t.completed_at,t.johan_feedback FROM tasks t WHERE t.workspace_id=? AND t.kind='work' AND t.status IN ('done','dropped') AND t.completed_at>=?${options.owner ? ' AND t.owner=?' : ''}${options.forRole ? ' AND t.for_role=?' : ''}${options.johanFeedback ? ' AND t.johan_feedback=1' : ''} ORDER BY t.completed_at,t.id LIMIT ?`,
+    const rows = s.all(`SELECT t.id,t.title,t.status,t.owner,t.for_role,t.completed_at,t.johan_feedback FROM tasks t WHERE t.workspace_id=? AND t.kind IN ('work','topic') AND t.status IN ('done','dropped') AND t.completed_at>=?${options.owner ? ' AND t.owner=?' : ''}${options.forRole ? ' AND t.for_role=?' : ''}${options.johanFeedback ? ' AND t.johan_feedback=1' : ''} ORDER BY t.completed_at,t.id LIMIT ?`,
       s.ws, since, ...(options.owner ? [options.owner] : []), ...(options.forRole ? [options.forRole] : []), limit + 1);
     const items = rows.slice(0, limit).map((r) => {
       const self = `T${r.id}`;

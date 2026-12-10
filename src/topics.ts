@@ -1,6 +1,6 @@
 import { supersededBy } from './supersede.js';
 import { type Store, type Row } from './storage.js';
-import { factSource, markWork } from './words.js';
+import { factSource, markWork, requireWordsCleared } from './words.js';
 import { check, text, safe, id, now } from './errors.js';
 import { cancelPending, change, human, isTopic, pendingHandoff, taskView, terminal, writable } from './tasks.js';
 
@@ -73,6 +73,9 @@ export function topicFrom(s: Store, task: string): Row {
     const row = s.task(task), actor = writable(s, row);
     check(!isTopic(row), `T${row.id} is already a topic`, 4);
     check(!row.human_only, 'Human-only work cannot become a topic', 3);
+    // A topic closes without done's guards, so work those guards watch stays work (T2966).
+    check(!row.johan_feedback, `T${row.id} is Johan's feedback: it closes with done, its Verify line and result`, 4);
+    requireWordsCleared(s, row);
     // A topic closes into follow-ups without a review, so work that requires one stays work.
     check(!row.review_required, `T${row.id} requires a review: only work without one becomes a topic`, 4);
     check(['open', 'doing', 'blocked'].includes(row.status), `T${row.id} is ${row.status}: only open, held or blocked work becomes a topic`, 4);
@@ -190,10 +193,6 @@ export function renderTopics(rows: Row[]): string {
     if (r.tasks.length) parts.push(r.tasks.map((t: Row) => `${t.id} ${t.status ?? '?'}${t.follow_up ? ' (follow-up)' : ''}`).join(', '));
     return parts.join(' · ');
   }).join('\n');
-}
-/** The open topics a quiet-topics prune lists: no event for TOPIC_DAYS. */
-export function quietTopics(s: Store): Row[] {
-  return listTopics(s).filter(r => r.quiet_days >= TOPIC_DAYS);
 }
 export { TOPIC_DAYS };
 

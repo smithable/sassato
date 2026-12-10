@@ -1,11 +1,12 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { accessSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { linkCli } from './runtime-link.js';
 import { Store } from './storage.js';
+import { launcherEnvironment } from './launcher-env.js';
 import { relaysSaid } from './said.js';
 import { check, id, name, now, text } from './errors.js';
 import { processIdentity, registerSession, sessionState, UNVERIFIED_PROVIDER } from './coordination.js';
@@ -219,7 +220,7 @@ function runtimeEnvironment(store:Store,role:string,parentPath:string):{director
   const directory=mkdtempSync(join(dirname(lockPath(store,role)),`.runtime-${role}-`));
   try{linkCli(directory,['sassato','sas'],parentPath);}
   catch(error){rmSync(directory,{recursive:true,force:true});throw error;}
-  return {directory,env:{...process.env,PATH:[directory,dirname(process.execPath),parentPath].join(':'),SASSATO_DB:store.path,SASSATO_WORKSPACE:store.workspace,SASSATO_ROLE:role}};
+  return {directory,env:{...launcherEnvironment(),PATH:[directory,dirname(process.execPath),parentPath].join(':'),SASSATO_DB:store.path,SASSATO_WORKSPACE:store.workspace,SASSATO_ROLE:role}};
 }
 const lockPath=launchLockPath;
 function readLaunchLock(path:string):{token?:string;phase?:string;pid?:number;identity?:string} {
@@ -329,7 +330,7 @@ export function unlockLaunch(store:Store,roles:string[]):{unlocked:string[]} {
 // A provider that is only slow to answer under load (a busy machine, a cold disk) is not missing: wait long
 // enough for it, since a launch that waits a little longer costs less than a refused one (T1057).
 const VERSION_PROBE_MS=30_000,REGISTER_WINDOW_MS=10_000;
-function verifyExecutable(store:Store,plan:LaunchPlan,env:NodeJS.ProcessEnv):void {
+function verifyExecutable(plan:LaunchPlan,env:NodeJS.ProcessEnv):void {
   const executable=plan.executable;
   const result=spawnSync(executable,['--version'],{encoding:'utf8',timeout:VERSION_PROBE_MS,killSignal:'SIGKILL',stdio:['ignore','pipe','pipe'],shell:false,env});
   check(!result.error&&result.status===0,`Cannot run ${executable}. Install it or use launch --dry-run. ${result.error?.message??''}`,3);
@@ -360,7 +361,7 @@ async function runNative(store:Store,plan:LaunchPlan,options:LaunchOptions,runti
     check(!runtime||runtime.provider===fresh.provider,'Provider configuration changed during launch; retry the preview',4);
     fresh.executable=resolveExecutable(runtime?.executable??fresh.executable,true);plan.executable=fresh.executable;
     environment=runtimeEnvironment(store,plan.role,runtime?.path??process.env.PATH??'');
-    verifyExecutable(store,fresh,environment.env);
+    verifyExecutable(fresh,environment.env);
     const child=store.tx(()=>{
       assertWorkAllowed(store,fresh.role);
       assertOrdinaryLaunchAllowed(store,fresh.role);

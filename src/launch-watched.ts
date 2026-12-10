@@ -14,6 +14,7 @@ import { acquireLaunchLock, planLaunch, resolveExecutable } from './launch.js';
 import { launchDirectory, launchLockPath } from './launch-admission.js';
 import { closeEnrollment, launchWatch, watchStatus, WINDOW_SETTINGS } from './launch-watch.js';
 import { Store, type Row } from './storage.js';
+import { launcherEnvironment } from './launcher-env.js';
 
 export interface WatchedOptions {
   all?: boolean; closeStale?: boolean; dryRun?: boolean; codexHome?: string; distro?: string;
@@ -261,7 +262,7 @@ function startWatcher(operator: Store, codex: string) {
     const log = openSync(join(stateDir(operator), 'watcher.log'), 'a', 0o600);
     const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'sassato.js');
     const child = spawn(process.execPath, [bin, 'watch-roles', ...list, '--db', operator.path, '--workspace', operator.workspace, '--as', operator.actor!],
-      { detached: true, stdio: ['ignore', log, log], env: { ...process.env, PATH: `${dirname(codex)}:${process.env.PATH ?? ''}` } });
+      { detached: true, stdio: ['ignore', log, log], env: { ...launcherEnvironment(), PATH: `${dirname(codex)}:${process.env.PATH ?? ''}` } });
     child.on('error', () => {}); child.unref(); closeSync(log);
     return child.pid;
   };

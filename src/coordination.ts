@@ -10,6 +10,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { Store, type Row } from './storage.js';
 import { AppError, check, id, integer, name, now, text } from './errors.js';
 import { workspaceSettings } from './workspace-settings.js';
+import { relaysSaid } from './said.js';
 import { feedbackSummary } from './feedback.js';
 import { getCheckpoint } from './checkpoints.js';
 import { aged } from './tasks.js';
@@ -314,12 +315,18 @@ export function acknowledgeMany(s:Store,messageIds:string[]):Row[] {
 }
 export function acknowledge(s:Store,messageId:string):Row {return acknowledgeMany(s,[messageId])[0];}
 
+function factWordsWriter(s: Store, actor: string, old: Row): boolean {
+  if (s.acts(actor) || relaysSaid(s, actor) || Object.values(workspaceSettings(s).human_relays).some(list => list.includes(actor))) return true;
+  return s.get("SELECT actor FROM events WHERE workspace_id=? AND entity='fact' AND entity_id=? ORDER BY id LIMIT 1", s.ws, `F${old.id}`)?.actor === actor;
+}
 export interface FactInput { words?: boolean; body: string; source: string; checked_at?: string; expected_version?: number; expires?: string; guard?: string }
 export function setFact(s: Store, key: string, input: FactInput): Row {
   const actor = s.requireActor(); text(key,'fact key',200);
   const body = text(input.body,'fact'), source = text(input.source,'fact source',4_096), checked = input.checked_at ? date(input.checked_at,'checked date') : now();
   return s.tx(() => {
     const old = s.get('SELECT * FROM facts WHERE workspace_id=? AND key=?',s.ws,key);
+    // A fact said to carry a human's words is rewritten by a human, a relay of the workspace, or the role that first wrote it (T2966).
+    if (old && Number(old.words) === 1) check(factWordsWriter(s, actor, old), `${key} carries a human's words: only a human, a relay or its writer corrects it`, 3);
     if (old) check(input.expected_version !== undefined && integer(input.expected_version,'expected version',1) === old.version,'Fact changed or expected version missing; read it and retry with --expect',4);
     else check(input.expected_version === undefined || input.expected_version === 0,'Fact does not exist at that version',4);
     // A correction keeps a future expiry; one already past must be restated, so a short-lived fact never turns permanent by accident.

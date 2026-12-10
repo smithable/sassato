@@ -35,10 +35,11 @@ function retarget(row: Row, actor: string): string {
   const who = [...new Set([row.creator, row.for_role].filter(Boolean))].join(' or ');
   return `Ask ${who || 'a human'} to retarget it to you (sassato update ${id} --for ${actor} --expect ${row.version}), then take it.`;
 }
-const unownedEditor = (row: Row, actor: string): boolean => !row.owner && (row.creator === actor || (!row.human_only && row.for_role === actor));
-export function writable(s: Store, row: Row): string {
+// A human-only task is edited by a human or its holder: an agent that made it, or ticked it, may not, but may still ask the human a question on it (T2966).
+const unownedEditor = (row: Row, actor: string, asking = false): boolean => !row.owner && (row.creator === actor ? asking || !row.human_only : !row.human_only && row.for_role === actor);
+export function writable(s: Store, row: Row, asking = false): string {
   const actor = s.requireActor();
-  check(human(s) || row.owner === actor || unownedEditor(row, actor), `Only the owner, an unowned task's creator or target, or a human role may modify this task. ${retarget(row, actor)}`, 3);
+  check(human(s) || row.owner === actor || unownedEditor(row, actor, asking), `Only the owner, an unowned task's creator or target, or a human role may modify this task. ${retarget(row, actor)}`, 3);
   return actor;
 }
 export function pendingHandoff(s:Store,row:Row):boolean {
@@ -115,7 +116,7 @@ const effortValue = (v: string) => { check(EFFORTS.includes(v), `--effort takes 
 const needsValue = (v: string) => { check(NEEDS.includes(v), `--needs takes ${NEEDS.join(', ')}`, 2); return v; };
 export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean }
 /** `from.watcher` marks a task a waiter's tick issued (T1805): the role did not write it. */
-export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean } = {}): Row {
+export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean; creator?: string } = {}): Row {
   return s.tx(() => {
     const actor = s.requireActor(), at = now();
     text(options.title, 'title', 500); safe(options.body ?? '');
@@ -126,7 +127,7 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     if (target) s.workRole(target);
     check(!options.humanOnly || !options.owner || s.role(options.owner).kind === 'human', 'Human-only items can only be assigned to a human', 3);
     check(!options.humanOnly || !target || s.role(target).kind === 'human', 'Human-only items must be for a human', 3);
-    const n = s.run('INSERT INTO tasks(workspace_id,title,body,owner,priority,human_only,for_role,creator,review_required,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', s.ws, options.title, options.body ?? '', options.owner ?? null, priority(options.priority), options.humanOnly ? 1 : 0, target, actor, options.reviewRequired ? 1 : 0, at, at).lastInsertRowid;
+    const n = s.run('INSERT INTO tasks(workspace_id,title,body,owner,priority,human_only,for_role,creator,review_required,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', s.ws, options.title, options.body ?? '', options.owner ?? null, priority(options.priority), options.humanOnly ? 1 : 0, target, from.creator ?? actor, options.reviewRequired ? 1 : 0, at, at).lastInsertRowid;
     if (options.spare) s.run('UPDATE tasks SET spare=1 WHERE workspace_id=? AND id=?', s.ws, n);
     if (options.johanFeedback) s.run('UPDATE tasks SET johan_feedback=1 WHERE workspace_id=? AND id=?', s.ws, n);
     if (options.area !== undefined) s.run('UPDATE tasks SET area=? WHERE workspace_id=? AND id=?', areaValue(options.area), s.ws, n);
@@ -372,6 +373,7 @@ export function cancelPending(s: Store, row: Row, actor: string, note: string, a
       const questionId = `H${question.id}`, blockerId = `B${question.blocker_id}`;
       s.run("UPDATE questions SET status='cancelled',cancelled_at=?,cancelled_by=?,cancel_reason=? WHERE workspace_id=? AND id=?", at, actor, note, s.ws, question.id);
       s.run("UPDATE blockers SET status='resolved',resolved_at=? WHERE workspace_id=? AND id=? AND status='open'", at, s.ws, question.blocker_id);
+      withdrawnRuleProposal(s, question.id, note, actor);
       s.index('blocker', blockerId, `${normalizedTask} waits on ${question.waiting_on}`, question.blocker_body, { role: question.waiting_on, status: 'resolved', updated_at: at });
       s.index('question', questionId, question.question, JSON.stringify({ options: JSON.parse(question.options), recommendation: question.recommendation, command: question.command, cancel_reason: note }), { role: question.waiting_on, status: 'cancelled', updated_at: at });
       s.event('question', questionId, 'cancelled', { task: normalizedTask, blocker: blockerId, reason: note });
@@ -579,7 +581,7 @@ function guardAsk(s: Store, task: Row, options: AskOptions): { seen: string[]; s
 // up (task undefined: --new), and askHuman again inside its transaction.
 export function checkAsk(s: Store, task: string | undefined, options: AskOptions, title?: string) {
   if (task === undefined && title !== undefined) text(title, 'title', 500);
-  const row = task === undefined ? undefined : s.task(task), actor = row === undefined || isTopic(row) ? s.requireActor() : writable(s, row);
+  const row = task === undefined ? undefined : s.task(task), actor = row === undefined || isTopic(row) ? s.requireActor() : writable(s, row, true);
   if (row) active(row);
   text(options.question, 'question');
   const choices = options.options ?? []; check(Array.isArray(choices) && choices.length <= 20, 'At most 20 options are allowed'); for (const choice of choices) text(choice, 'option', 2000);
