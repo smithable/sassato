@@ -10,7 +10,7 @@ import { OWN_WRITE } from './mail-wait.js';
  * nudges of that day: sent, answered (an idle reason or a take before the next one), escalated, and the reasons.
  */
 export type TimeOptions = { day: string; role?: string; now?: Date };
-const MINUTE = 60_000, WORKING_MINUTES = 15;
+const MINUTE = 60_000, WORKING_MINUTES = 15, SKEW_MS = MINUTE;
 
 type Span = { from: number; to: number; what: string; cause: string };
 
@@ -171,13 +171,18 @@ function blockWait(s: Store, role: string, e: Row, text: string): { what: string
   return confirmed.length ? named(s, confirmed.join(', '), true) : { what: 'a blocker was open', cause: 'unconfirmed: a blocker was open' };
 }
 
-/** The first event id at or after a time, by bisection on the primary key (ids and times rise together): a few reads, never a scan (T2568). */
+/**
+ * An event id from which every event at or after a time follows, by bisection on the primary key: a few reads, never a scan (T2568).
+ * Ids and times rise together only to within a little (two writers' clocks, T2583), so the search is for a minute before the time:
+ * the id may be a little early, never late, and the caller's own time test (created_at >= from) keeps the answer exact.
+ */
 export function firstIdFrom(s: Store, from: string): number {
+  const at = Date.parse(from), bound = Number.isNaN(at) ? from : new Date(at - SKEW_MS).toISOString();
   const top = s.get('SELECT max(id) m FROM events WHERE workspace_id=?', s.ws)?.m;
   let lo = 0, hi = Number(top ?? 0) + 1;
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2), row = s.get('SELECT created_at FROM events WHERE id>=? ORDER BY id LIMIT 1', mid);
-    if (!row || String(row.created_at) >= from) hi = mid; else lo = mid + 1;
+    if (!row || String(row.created_at) >= bound) hi = mid; else lo = mid + 1;
   }
   return lo;
 }
@@ -186,19 +191,27 @@ export function firstIdFrom(s: Store, from: string): number {
  * The blocks (of those the arm named) the role was waiting on: its task was written to in the half hour before the
  * arm, or the arm before confirmed the block and the role wrote to no other task between the two (the wait carried on).
  */
-function confirmedBlocks(s: Store, role: string, e: Row, blocks: string[], depth: number): string[] {
+function confirmedBlocks(s: Store, role: string, e: Row, blocks: string[], depth: number, up?: Walk): string[] {
   if (!blocks.length) return []; // nothing to carry: no walk back through the earlier arms (T2559)
   // An arm's answer never changes (events are append-only): remembered per store, each arm is worked out once, not once per later arm (T2568).
+  // The walk back stops 50 arms down, so an answer holds at another depth only as far as it did not reach that stop (T2583): one that
+  // reached `reach` arms down is used at depths where depth + reach is still under 50; one that met the stop only at the depth it was made.
   let memo = confirmedMemo.get(s);
   if (!memo) confirmedMemo.set(s, memo = new Map());
-  const key = `${role}|${e.id}|${depth < 50 ? '' : 'cut'}|${blocks.join(',')}`, known = memo.get(key);
-  if (known) return known;
-  const out = confirmedBlocksOf(s, role, e, blocks, depth);
-  memo.set(key, out);
+  const base = `${role}|${e.id}|${blocks.join(',')}`, free = memo.get(base), cut = memo.get(`${base}|${depth}`);
+  if (free && depth + free.reach < 50) { if (up) up.reach = Math.max(up.reach, free.reach + 1); return free.out; }
+  if (cut) { if (up) { up.reach = Math.max(up.reach, cut.reach + 1); up.cut = true; } return cut.out; }
+  const walk: Walk = { reach: 0, cut: depth >= 50 };
+  const out = confirmedBlocksOf(s, role, e, blocks, depth, walk);
+  if (walk.cut) memo.set(`${base}|${depth}`, { out, reach: walk.reach });
+  else if (!free || walk.reach < free.reach) memo.set(base, { out, reach: walk.reach });
+  if (up) { up.reach = Math.max(up.reach, walk.reach + 1); up.cut ||= walk.cut; }
   return out;
 }
-const confirmedMemo = new WeakMap<Store, Map<string, string[]>>();
-function confirmedBlocksOf(s: Store, role: string, e: Row, blocks: string[], depth: number): string[] {
+/** How a walk back through the earlier arms went: the most arms below this one it read, and whether it met the stop at 50. */
+type Walk = { reach: number; cut: boolean };
+const confirmedMemo = new WeakMap<Store, Map<string, { out: string[]; reach: number }>>();
+function confirmedBlocksOf(s: Store, role: string, e: Row, blocks: string[], depth: number, walk: Walk): string[] {
   // Bounded by id: an unbounded `id<?` with a time test scans every event before the arm, once per arm and level (T2568).
   const writes = (from: string, beforeId: number) => s.all(`SELECT entity,entity_id,action,detail FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} AND entity!='idle' AND id>=? AND id<? AND created_at>=?`,
     s.ws, role, firstIdFrom(s, from), beforeId, from).map(writtenTask);
@@ -208,7 +221,7 @@ function confirmedBlocksOf(s: Store, role: string, e: Row, blocks: string[], dep
   if (prev) {
     let said = '';
     try { said = String(JSON.parse(prev.detail ?? '{}').waiting_for ?? ''); } catch { /* unreadable */ }
-    const before = confirmedBlocks(s, role, prev, said.split(', ').filter(x => blocks.includes(x)), depth + 1);
+    const before = confirmedBlocks(s, role, prev, said.split(', ').filter(x => blocks.includes(x)), depth + 1, walk);
     const between = new Set(writes(prev.created_at, Number(e.id)));
     carried = before.filter(x => ![...between].some(w => w !== undefined && w !== x.split(' ')[0]));
   }
