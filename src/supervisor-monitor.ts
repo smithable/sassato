@@ -89,7 +89,7 @@ export function supervisorStatus(s:Store,clock=Date.now()):Row {
       const checkpoint=getCheckpoint(s,role),session=runtime.find(row=>row.role===role)??null;
       const response=!ping?'unconfirmed':ping.acknowledged_at?(Date.parse(ping.acknowledged_at)<=Date.parse(ping.deadline)?'acknowledged':'late'):clock>Date.parse(ping.deadline)?'overdue':'pending';
       const armed=Boolean(waiter && waiter.generation===(worker?.generation??0) && processIdentity(waiter.pid)===waiter.process_start);
-      const jobs=s.all("SELECT id,status,kind FROM jobs WHERE role=? AND status IN ('waiting','running') ORDER BY id LIMIT 100",role);
+      const jobs=s.all("SELECT id,status,kind FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running') ORDER BY id LIMIT 100",s.ws,role);
       const work=s.all("SELECT id,status,version FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id LIMIT 100",s.ws,role).map(row=>({...row,id:`T${row.id}`}));
       return {role,management:worker??{state:'observe-only'},session,responsiveness:{state:acting(worker)?response:'suspended',lifecycle_state:worker?.state??null,ping:ping??null,prior_ping:prior??null},checkpoint:checkpoint?{id:checkpoint.id,state:checkpoint.state,reasons:checkpoint.reasons}:null,waiter:{registered:Boolean(waiter),armed,observation:waiter??null},jobs,work};
     });

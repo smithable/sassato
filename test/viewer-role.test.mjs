@@ -47,3 +47,17 @@ test('a viewer is left out of the worker list and stop targets (T2513)',t=>{
   const stop=run(f,['stop','request','--all'],'human');
   assert.ok(!(stop.out+stop.err).includes('eye'),'a stop of all agents does not name the viewer');
 });
+
+test('a viewer is refused on every entry path: the report and said hooks, no --workspace, and the session role (T2951)',t=>{
+  const f=fixture(t);
+  assert.equal(run(f,['role','set','eye','--viewer'],'human').code,0);
+  const raw=(args,env={})=>{const r=spawnSync(process.execPath,[resolve('bin/sassato.js'),...args],{env:{...process.env,SASSATO_DB:f.db??f.s.path,SASSATO_ROLE:'',SASSATO_WORKSPACE:'',...env},encoding:'utf8',input:'text'});return {code:r.status,text:r.stdout+r.stderr};};
+  const refused=(r,what)=>{assert.equal(r.code,3,what+r.text);assert.match(r.text,/A viewer role may only run/,what);};
+  // The two hooks run quietly: a viewer's call does nothing and writes nothing.
+  const before=f.s.get('SELECT count(*) n FROM events').n;
+  for(const hook of ['report','said']){const r=raw([hook,'--as','eye','--workspace','demo']);assert.equal(r.code,0,hook+r.text);assert.equal(r.text,'',hook);}
+  assert.equal(f.s.get('SELECT count(*) n FROM events').n,before,'the hooks wrote nothing');
+  refused(raw(['add','x','--as','eye']),'no --workspace, none in the environment');
+  refused(raw(['add','x','--as','builder','--workspace','demo'],{SASSATO_ROLE:'eye'}),'the session role is the viewer');
+  assert.equal(raw(['tasks','--as','eye','--workspace','demo']).code,0);
+});
