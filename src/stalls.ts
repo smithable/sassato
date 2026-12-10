@@ -228,7 +228,7 @@ export const STALE_SESSION = 30 * MINUTE, STALE_STEP = 15 * MINUTE;
 
 function watchedByLaunch(s: Store, role: string, session: number): boolean {
   const enrolled = s.get("SELECT action, detail FROM events WHERE workspace_id=? AND entity='wake-enrollment' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
-  return enrolled?.action === "opened" && JSON.parse(String(enrolled.detail)).session === session && pendingLauncher(s, role);
+  return enrolled?.action === "opened" && JSON.parse(String(enrolled.detail)).session === session && pendingLauncher(s, role, false);
 }
 /**
  * T2419: a session that heartbeats (a codex one, whose watcher does; a claude one never registers a heartbeat, so

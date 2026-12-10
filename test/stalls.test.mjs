@@ -588,3 +588,23 @@ test('T2644: a standing task its role released today is not ready work for it un
   assert.match(text(), new RegExp(`${standing.id}`), 'released yesterday: counted');
   assert.ok(findStalls(f.s, Date.now()).length > 0);
 });
+
+test('an unreadable launcher lock is no watch for the stall warning, though the stop views still read it as pending (T2474)', async (t) => {
+  const f = fixture(t), { pendingLauncher } = await import('../dist/control.js');
+  setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'a'] });
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-codex-'));
+  writeFileSync(join(dir, 'codex.js'), 'setInterval(() => {}, 1000);');
+  const child = spawn(process.execPath, [join(dir, 'codex.js')], { stdio: 'ignore' });
+  t.after(() => { child.kill(); rmSync(dir, { recursive: true, force: true }); });
+  await new Promise((done) => setTimeout(done, 300));
+  f.as('b', () => registerSession(f.s, { provider: 'codex', external_id: 'x', pid: child.pid }));
+  const id = Number(f.s.get("SELECT id FROM sessions WHERE workspace_id=? AND role='b' ORDER BY id DESC LIMIT 1", f.s.ws).id);
+  const lock = launchLockPath(f.s, 'b');
+  mkdirSync(dirname(lock), { recursive: true });
+  writeFileSync(lock, '{ not json');
+  f.s.event('wake-enrollment', 'b', 'opened', { session: id, thread: 'x' });
+  assert.equal(pendingLauncher(f.s, 'b'), true, 'the stop views keep reading an unreadable lock as a launcher');
+  assert.equal(pendingLauncher(f.s, 'b', false), false);
+  f.later(0.8); f.as('c', () => tellStalls(f.s, Date.now())); f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail('b', 'Your session (').length, 1, 'a corrupt lock is not a watch: warned');
+});
