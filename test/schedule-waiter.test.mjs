@@ -49,7 +49,7 @@ for (const [mode, options] of [['a set settle time', {}], ['the scored wake', { 
     const [task] = f.issued(id);
     assert.ok(task);
     assert.equal(woke.task, task);
-    assert.equal(f.s.task(task).creator, 'b');
+    assert.equal(f.s.task(task).creator, 'human', 'the schedule\'s maker, not the waker (T2966)');
   });
 }
 
