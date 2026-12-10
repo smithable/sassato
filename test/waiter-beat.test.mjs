@@ -1,9 +1,9 @@
 import { fixtureConfig } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { spawn } from 'node:child_process';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
@@ -49,6 +49,13 @@ test('a SIGSTOPped waiter shows as a stale beat, a running one does not, and onl
   assert.ok(frozenWaiter(s, 'a', later));
   s.tx(() => s.event('waiter', 'a', 'ended', { reason: 'timeout' }));
   assert.equal(frozenWaiter(s, 'a', later), undefined);
+  // T2669: the looker's own beat is stale too (the machine slept): nobody is judged.
+  s.tx(() => s.event('waiter', 'a', 'armed', { pid: child.pid, identity: processIdentity(child.pid), beat: true }));
+  assert.ok(frozenWaiter(s, 'a', later), 'a looker with no beat file still judges');
+  const ownFile = beatFile(s, 'b'); mkdirSync(dirname(ownFile), { recursive: true }); writeFileSync(ownFile, '{}');
+  s.actor = 'b';
+  assert.equal(frozenWaiter(s, 'a', later), undefined, 'a stale own beat: no judgement');
+  s.actor = 'human';
   child.kill('SIGCONT');
 });
 
