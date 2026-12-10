@@ -35,6 +35,7 @@ test('CLI cross-provider work, decisions, receipts and recovery across attached 
   for(const verdict of ['--approve','--reject']) assert.equal(raw(['review',task.id,verdict,'--expect',String(submission.version-1),'--note','Stale review','--as','codex']).status,4);
   assert.equal(run(['show',task.id]).version,submission.version);
   run(['review',task.id,'--approve','--expect',String(submission.version),'--note','Verified independently','--as','codex']);
+  run(['note',task.id,'Evidence: demo#12 merged in the test','--as','a']);
   run(['done',task.id,'--ref','demo#12','--as','a']);
   for(const cwd of [engine,cloud]) {
     const r=spawnSync(process.execPath,[bin,'--db',db,'tasks','--status','done','--json'],{cwd,encoding:'utf8',env:{...process.env,SASSATO_WORKSPACE:'',SASSATO_ROLE:''}});
