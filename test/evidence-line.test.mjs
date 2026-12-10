@@ -26,6 +26,7 @@ test('evidenceOf: both labels, ten characters, the last line of the newest note'
   assert.equal(evidenceOf(['No evidence: research read, nothing was changed']), 'No evidence: research read, nothing was changed');
   assert.equal(evidenceOf(['Evidence: short']), null, 'under ten characters');
   assert.equal(evidenceOf(['Evidence:']), null);
+  assert.equal(evidenceOf(['> Evidence: a quoted line of somebody else']), null, 'a quotation is not the closer’s own line');
   assert.equal(evidenceOf(['x', 'evidence: an older note line is enough']), 'evidence: an older note line is enough');
   assert.deepEqual(missingPaths('Evidence: picture at /nonexistent/xyz/shot.png.'), ['/nonexistent/xyz/shot.png']);
   assert.deepEqual(missingPaths('No evidence: see /nonexistent/xyz'), []);

@@ -41,7 +41,7 @@ export function closingNotes(s: Store, task: string, actor?: string): string[] {
  * ten characters. Evidence is text (the pull request and merge commit, a test, a line of output, figures) or the path of a file, a picture.
  */
 export const EVIDENCE_FORM = "Evidence: <the pull request and merge commit, the test that now passes, a line of output, or the path of a picture>   (or: No evidence: <why there is none>)\n  e.g. Evidence: sassato#234 merged as 8cc4682d; test/free-nudge.test.mjs passes\n  e.g. No evidence: research read, nothing was changed, the findings are in the note above";
-const EVIDENCE = /^[ \t>*-]*(No evidence|Evidence):[ \t]*(.*)$/i;
+const EVIDENCE = /^[ \t*-]*(No evidence|Evidence):[ \t]*(.*)$/i;
 
 /** The last Evidence or No evidence line of these notes (newest first), with its label; null when none has text of ten characters. */
 export function evidenceOf(notes: string[]): string | null {
