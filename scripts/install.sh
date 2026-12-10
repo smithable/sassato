@@ -40,6 +40,7 @@ sha=$(git -C "$repo" rev-parse --verify "$ref^{commit}") || die "no such commit:
 git -C "$repo" merge-base --is-ancestor "$sha" origin/main || die "$sha is not on origin/main; install a commit of main only"
 
 [ -n "$into" ] || into="$HOME/repos/.session-scripts/hassist/install-${sha:0:8}"
+[ ! -L "$into" ] || die "$into is a symbolic link; give the folder itself"
 into="$(realpath -m "$into")"   # absolute: the script changes folder, and the global link must not be relative
 node_bin=$(command -v node) || die "node is not on PATH"
 global="$(npm prefix -g)/lib/node_modules/sassato"
@@ -55,7 +56,7 @@ count=$(printf '%s' "$names" | grep -c . || true)
 if [ -z "$ws" ]; then
   [ "$count" -le 1 ] || die "the database has $count workspaces; pass --workspace NAME (or set SASSATO_WORKSPACE)"
   ws="$names"
-elif [ "$count" -gt 0 ]; then printf '%s\n' "$names" | grep -qxF -- "$ws" || die "the database has no workspace $ws"; fi
+elif [ "$count" -gt 0 ]; then grep -qxF -- "$ws" <<<"$names" || die "the database has no workspace $ws"; fi
 # 2: one install at a time, from before the old target is read to the last doctor
 exec 9>"$global.lock" && flock -n 9 || die "another install holds $global.lock"
 old=$(readlink -f "$global")   # read again under the lock
@@ -65,8 +66,9 @@ if [ -e "$into" ]; then
   if [ -f "$into/.install-sh" ] && [ ! -e "$into/done" ] && [ ! -e "$into/switched" ]; then echo "install.sh: $into was left by an earlier run that failed before the switch; replacing it" >&2; rm -rf "$into"
   else die "$into exists; the export goes to a fresh folder"; fi
 fi
-src="$into/src"; mkdir "$into" || die "$into exists; the export goes to a fresh folder"; mkdir "$src" "$into/shim"
+src="$into/src"; mkdir "$into" || die "$into exists; the export goes to a fresh folder"
 : > "$into/.install-sh"; armed=1; trap 'if [ "$armed" = 1 ]; then rm -rf "$into"; fi' EXIT
+mkdir "$src" "$into/shim"
 printf '#!/bin/sh\nexec "%s" "%s/bin/sassato.js" "$@"\n' "$node_bin" "$src" > "$into/shim/sassato"; chmod +x "$into/shim/sassato"
 echo "== export $sha to $src"
 git -C "$repo" archive "$sha" | tar -x -C "$src"

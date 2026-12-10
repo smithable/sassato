@@ -134,6 +134,13 @@ test('a folder left by a run that failed is replaced; a finished or switched one
   f.untouched();
 });
 
+test('a symbolic link as the export folder is refused and its target left alone (T2818)', (t) => {
+  const f = fixture(t); const target = join(f.dir, 'target'); mkdirSync(target); writeFileSync(join(target, '.install-sh'), ''); writeFileSync(join(target, 'keep'), '');
+  const link = join(f.dir, 'link'); symlinkSync(target, link);
+  const r = f.run('--commit', f.onMain, '--into', link);
+  assert.notEqual(r.status, 0); assert.match(r.stderr, /symbolic link/); assert.equal(existsSync(join(target, 'keep')), true);
+});
+
 test('a dry run that passes leaves its folder marked done, so the next run refuses it (T2818)', (t) => {
   delete process.env.SASSATO_WORKSPACE;
   const f = fixture(t, { fake: true }); const into = join(f.dir, 'into');
