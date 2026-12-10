@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readlinkSync, symlinkSync, lstatSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readlinkSync, symlinkSync, lstatSync, chmodSync, readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { spawnSync, spawn } from 'node:child_process';
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -17,7 +18,7 @@ function fixture(t, { folder = false, fake = false } = {}) {
   if (fake) {   // a project that builds, with a CLI that answers --version and fails doctor on the database named FAIL_DB
     writeFileSync(join(clone, 'package-lock.json'), '{"name":"fixture","version":"0.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"fixture","version":"0.0.0"}}}\n');
     mkdirSync(join(clone, 'bin'));
-    writeFileSync(join(clone, 'bin', 'sassato.js'), 'const a=process.argv[2];if(a==="--version")console.log(JSON.stringify({build:"fx1"}));else if(a==="doctor"&&process.env.SASSATO_DB===process.env.FAIL_DB)process.exit(1);\n');
+    writeFileSync(join(clone, 'bin', 'sassato.js'), 'const a=process.argv[2];if(a==="doctor"&&process.env.WS_LOG)require("fs").appendFileSync(process.env.WS_LOG,(process.env.SASSATO_WORKSPACE||"-")+"\\n");if(a==="--version")console.log(JSON.stringify({build:"fx1"}));else if(a==="doctor"&&process.env.SASSATO_DB===process.env.FAIL_DB)process.exit(1);\n');
   }
   git(clone, 'add', '.'); git(clone, 'commit', '-q', '-m', 'main'); git(clone, 'push', '-q', 'origin', 'HEAD:main');
   const onMain = git(clone, 'rev-parse', 'HEAD');
@@ -62,6 +63,7 @@ test('a build that fails leaves the installed build in place and installs nothin
   const into = join(f.dir, 'into');
   const r = f.run('--commit', f.onMain, '--into', into);   // the fixture has no lockfile, so npm ci fails
   assert.notEqual(r.status, 0); assert.equal(existsSync(join(into, 'src', 'INSTALLED_COMMIT')), false); f.untouched();
+  assert.equal(existsSync(into), false, 'a run that fails before the switch removes the folder it made (T2818)');
 });
 
 test('a second install while one holds the lock is refused and touches nothing (T2564)', (t) => {
@@ -88,4 +90,62 @@ test('a real folder as the installed package is switched by two renames, and a f
   const b = bad.run('--commit', bad.onMain, '--into', intoBad);   // doctor fails on the live database only, after the switch
   assert.notEqual(b.status, 0); assert.match(b.stderr, /is back in place/);
   bad.untouched(); assert.equal(existsSync(join(bad.pkg, 'dist', 'cli.js')), true); assert.equal(existsSync(join(intoBad, 'old-build')), false);
+});
+
+// T2818: the workspace, and the export folder of a run that failed.
+const withWorkspaces = (db, names) => { const d = new DatabaseSync(db); d.exec('CREATE TABLE workspaces(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, created_at TEXT)'); for (const n of names) d.prepare('INSERT INTO workspaces(name, created_at) VALUES (?, ?)').run(n, 'x'); d.close(); };
+
+test('several workspaces need --workspace, refused before any step; an unknown one is refused (T2818)', (t) => {
+  delete process.env.SASSATO_WORKSPACE;
+  const f = fixture(t); withWorkspaces(f.db, ['a', 'b']);
+  const into = join(f.dir, 'into');
+  const r = f.run('--commit', f.onMain, '--into', into);
+  assert.notEqual(r.status, 0); assert.match(r.stderr, /2 workspaces; pass --workspace/); assert.equal(existsSync(into), false); f.untouched();
+  const u = f.run('--commit', f.onMain, '--into', into, '--workspace', 'zzz');
+  assert.notEqual(u.status, 0); assert.match(u.stderr, /no workspace zzz/); assert.equal(existsSync(into), false);
+});
+
+test('the workspace reaches the commands run on the copy: given, from the environment, or the only one (T2818)', (t) => {
+  delete process.env.SASSATO_WORKSPACE;
+  t.after(() => { delete process.env.WS_LOG; delete process.env.SASSATO_WORKSPACE; });
+  const seen = (args, names, env) => {
+    const f = fixture(t, { fake: true }); withWorkspaces(f.db, names);
+    process.env.WS_LOG = join(f.dir, 'ws.log'); if (env) process.env.SASSATO_WORKSPACE = env; else delete process.env.SASSATO_WORKSPACE;
+    const r = f.run('--commit', f.onMain, '--into', join(f.dir, 'into'), '--dry-run', ...args);
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    return readFileSync(process.env.WS_LOG, 'utf8').trim();
+  };
+  assert.equal(seen(['--workspace', 'b'], ['a', 'b']), 'b');
+  assert.equal(seen([], ['a', 'b'], 'a'), 'a');
+  assert.equal(seen([], ['only']), 'only');
+});
+
+test('a folder left by a run that failed is replaced; a finished or switched one, and any other folder, is refused (T2818)', (t) => {
+  const f = fixture(t);
+  const left = (name, files) => { const d = join(f.dir, name); mkdirSync(d); for (const x of files) writeFileSync(join(d, x), ''); return d; };
+  const stale = left('stale', ['.install-sh', 'stray']);
+  const r = f.run('--commit', f.onMain, '--into', stale);   // not a fake project: it fails again at npm ci, and removes what it made
+  assert.match(r.stderr, /earlier run that failed before the switch; replacing/); assert.equal(existsSync(join(stale, 'stray')), false); assert.equal(existsSync(stale), false);
+  for (const files of [['.install-sh', 'done', 'keep'], ['.install-sh', 'switched', 'keep'], ['keep']]) {
+    const d = left('kept-' + files.join('-'), files);
+    const k = f.run('--commit', f.onMain, '--into', d);
+    assert.notEqual(k.status, 0); assert.match(k.stderr, /fresh folder/); assert.equal(existsSync(join(d, 'keep')), true, files.join());
+  }
+  f.untouched();
+});
+
+test('a symbolic link as the export folder is refused and its target left alone (T2818)', (t) => {
+  const f = fixture(t); const target = join(f.dir, 'target'); mkdirSync(target); writeFileSync(join(target, '.install-sh'), ''); writeFileSync(join(target, 'keep'), '');
+  const link = join(f.dir, 'link'); symlinkSync(target, link);
+  const r = f.run('--commit', f.onMain, '--into', link);
+  assert.notEqual(r.status, 0); assert.match(r.stderr, /symbolic link/); assert.equal(existsSync(join(target, 'keep')), true);
+});
+
+test('a dry run that passes leaves its folder marked done, so the next run refuses it (T2818)', (t) => {
+  delete process.env.SASSATO_WORKSPACE;
+  const f = fixture(t, { fake: true }); const into = join(f.dir, 'into');
+  const r = f.run('--commit', f.onMain, '--into', into, '--dry-run');
+  assert.equal(r.status, 0, r.stderr + r.stdout); assert.equal(existsSync(join(into, 'done')), true);
+  const again = f.run('--commit', f.onMain, '--into', into, '--dry-run');
+  assert.notEqual(again.status, 0); assert.match(again.stderr, /fresh folder/); assert.equal(existsSync(join(into, 'done')), true);
 });
