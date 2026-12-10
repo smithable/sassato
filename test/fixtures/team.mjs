@@ -6,7 +6,9 @@ export const fixtureConfig=fileURLToPath(new URL('./team.json',import.meta.url))
 /** Takes migration 29 (T2608: no checkpoint or wip search copies) and 28 (T2579: the two event indices) away. */
 /** Takes migration 30 away (T2634): the two task columns. */
 /** Takes migration 31 away (T2580): the archive tables, their view and triggers, and restores the plain history delete trigger. */
-export const stripArchiveSql="DROP VIEW events_all; DROP TABLE archive_members; DROP TABLE archive_runs; DROP TABLE archive_receipts; DROP TABLE archive_messages; DROP TABLE archive_events; DROP TRIGGER immutable_events_delete; DROP TRIGGER messages_delete_needs_copy; DROP TRIGGER receipts_delete_needs_copy; CREATE TRIGGER immutable_events_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT,'History is append-only'); END; DELETE FROM schema_migrations WHERE version=31; ";
+/** Takes migration 32 away (T2834): the needs and heavy task columns. */
+export const stripPickSql="ALTER TABLE tasks DROP COLUMN needs; ALTER TABLE tasks DROP COLUMN heavy; DELETE FROM schema_migrations WHERE version=32; ";
+export const stripArchiveSql=stripPickSql+"DROP VIEW events_all; DROP TABLE archive_members; DROP TABLE archive_runs; DROP TABLE archive_receipts; DROP TABLE archive_messages; DROP TABLE archive_events; DROP TRIGGER immutable_events_delete; DROP TRIGGER messages_delete_needs_copy; DROP TRIGGER receipts_delete_needs_copy; CREATE TRIGGER immutable_events_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT,'History is append-only'); END; DELETE FROM schema_migrations WHERE version=31; ";
 export const stripAreaSql=stripArchiveSql+"ALTER TABLE tasks DROP COLUMN area; ALTER TABLE tasks DROP COLUMN work_type; DELETE FROM schema_migrations WHERE version=30; ";
 export const stripIndexSql=stripAreaSql+"DELETE FROM schema_migrations WHERE version=29; DROP INDEX events_entity_id; DROP INDEX events_by_entity; DELETE FROM schema_migrations WHERE version=28;";
 /** Takes migration 27 away (T2496, T2497): the two added columns. */

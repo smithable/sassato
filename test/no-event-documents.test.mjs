@@ -52,7 +52,7 @@ test('migration 29 removes the existing checkpoint and wip search copies and kee
   const s3 = new Store(path, 'builder', { create: true });
   s3.use('demo');
   try {
-    assert.equal(s3.get('PRAGMA user_version').user_version, 31);
+    assert.equal(s3.get('PRAGMA user_version').user_version, 32);
     assert.equal(s3.get("SELECT count(*) n FROM documents WHERE type='event' AND body LIKE '%quokka%'").n, 0);
     assert.equal(s3.get("SELECT count(*) n FROM events WHERE detail LIKE '%quokka%'").n, 1);
     assert.equal(s3.get("SELECT count(*) n FROM events WHERE id=?", Number(wipId)).n, 1);
