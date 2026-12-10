@@ -189,6 +189,20 @@ test('the log touches nothing before its first entry, follows no link, and a des
   assert.equal(existsSync(join(dir, 'real', 'other.log')), false);
   log({ event: 'ok' });
   assert.match(readFileSync(path, 'utf8'), /"event":"ok"/);
+  // A link higher up, between the state folder and the log, is refused too; and a folder or file made wide is narrowed (T2951).
+  const state = join(dir, 'st'), root = join(state, 'sassato'), env = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = state;
+  try {
+    mkdirSync(root, { recursive: true, mode: 0o755 });
+    writeFileSync(join(root, 'wide.log'), '', { mode: 0o644 });
+    openLog(join(root, 'wide.log'))({ event: 'x' });
+    assert.equal(statSync(root).mode & 0o777, 0o700);
+    assert.equal(statSync(join(root, 'wide.log')).mode & 0o777, 0o600);
+    mkdirSync(join(dir, 'elsewhere'));
+    symlinkSync(join(dir, 'elsewhere'), join(root, 'hop'));
+    openLog(join(root, 'hop', 'deep', 'x.log'))({ event: 'x' });
+    assert.equal(existsSync(join(dir, 'elsewhere', 'deep')), false);
+  } finally { if (env === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = env; }
   const folder = join(dir, 'state', 'sassato');
   assert.equal(logDestination(join(folder, 'a.log'), folder), join(folder, 'a.log'));
   for (const bad of [join(dir, 'a.log'), join(folder, '..', 'a.log'), folder]) assert.throws(() => logDestination(bad, folder), /names a file inside/);

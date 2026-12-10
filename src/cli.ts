@@ -24,7 +24,7 @@ import { closedSince, prune, renderClosed, renderPrune, type ClosedData, type Pr
 import { forgotten, renderForgotten, type ForgottenData } from './forgotten.js';
 import { explain, listChecks, renderChecks } from './checks.js';
 import { runReport } from './report.js';
-import { hookCaller, isViewer } from './viewer.js';
+import { hookCaller, viewerCaller } from './viewer.js';
 import { listSaid, removeSaid, renderRemoved, renderSaid, runSaid } from './said.js';
 import { removeText, renderTextRemoved } from './remove-text.js';
 import { linkSaid, renderLinked, renderTrail, showSaid, withSaid } from './said-links.js';
@@ -422,7 +422,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   // Ahead of every other step: a hook's report must never print or fail, whatever its arguments.
   // T2951: a viewer's hook is refused as quietly as any other failure, on every path that skips the ordinary check below.
   const hook=hookCaller(argv);
-  const viewerHook=():boolean=>isViewer(databasePath(hook.db),hook.workspace,hook.as,process.env.SASSATO_ROLE||undefined);
+  const viewerHook=():boolean=>viewerCaller(databasePath(hook.db),hook.workspace,hook.as,process.env.SASSATO_ROLE||undefined);
   if (argv[0]==='report' && !argv.includes('--help') && !argv.includes('-h')) return viewerHook()?undefined:runReport(argv.slice(1), databasePath);
   // The same for recording what was said; 'said list' and 'said remove' are ordinary commands.
   const words=argv.filter((a,i)=>!a.startsWith('-')&&!(argv[i-1]?.startsWith('--')&&strings.includes(argv[i-1].slice(2))));
@@ -464,7 +464,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     const jsonLaunch=()=>check(!bool('json')||bool('dry-run')||str('terminal')==='windows-terminal'||bool('new-window')&&str('terminal')!=='native','Interactive native launch cannot use --json; use --dry-run --json to inspect');
     let result: unknown;
     // T2496: before any branch (init, restore, machine, migrate and index too), a viewer reads three things and nothing else.
-    check(!isViewer(db,workspace,actor,process.env.SASSATO_ROLE||undefined)||['supervise status','checkpoint show','tasks'].includes(command),'A viewer role may only run supervise status, checkpoint show and tasks',3);
+    check(!viewerCaller(db,workspace,actor?[actor]:[],process.env.SASSATO_ROLE||undefined)||['supervise status','checkpoint show','tasks'].includes(command),'A viewer role may only run supervise status, checkpoint show and tasks',3);
     if(command.startsWith('index ')) {
       const index=await import('./index.js');
       const options={repo:str('repo'),cache:str('cache'),limit:num('limit'),tests:bool('tests')};

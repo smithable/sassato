@@ -58,6 +58,8 @@ test('a viewer is refused on every entry path: the report and said hooks, no --w
   for(const hook of ['report','said']){const r=raw([hook,'--as','eye','--workspace','demo']);assert.equal(r.code,0,hook+r.text);assert.equal(r.text,'',hook);}
   assert.equal(f.s.get('SELECT count(*) n FROM events').n,before,'the hooks wrote nothing');
   refused(raw(['add','x','--as','eye']),'no --workspace, none in the environment');
+  refused(raw(['add','x','--as=eye','--workspace=demo']),'the --name=value form');
+  refused(raw(['add','x','--as','builder','--workspace','nowhere'],{SASSATO_ROLE:'eye'}),'the session role in another workspace');
   refused(raw(['add','x','--as','builder','--workspace','demo'],{SASSATO_ROLE:'eye'}),'the session role is the viewer');
   assert.equal(raw(['tasks','--as','eye','--workspace','demo']).code,0);
 });
