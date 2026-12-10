@@ -140,7 +140,7 @@ export function withdrawRule(s: Store, proposal: string, reason: string): Row {
 export function decideRuleProposal(s: Store, questionId: number, answer: string, actor: string, relayedBy?: string): Row | undefined {
   const p = s.get('SELECT * FROM rule_proposals WHERE workspace_id=? AND question_id=?', s.ws, questionId);
   if (!p) return undefined;
-  check(s.requireHuman() === actor, 'Only the human who answers decides a rule proposal', 3);
+  check(s.requireHuman(true) === actor, 'Only the human who answers decides a rule proposal', 3);
   check(s.get('SELECT status FROM questions WHERE workspace_id=? AND id=?', s.ws, questionId)?.status === 'answered', 'A rule proposal is decided by answering its question', 4);
   const relays = workspaceSettings(s).rule_relays ?? [];
   check(relayedBy === undefined || relays.includes(relayedBy), `${relayedBy} may not relay an answer to a rule proposal; the relays are ${relays.length ? relays.join(', ') : 'none'} (workspace set --rule-relays)`, 3);

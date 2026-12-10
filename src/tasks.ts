@@ -13,7 +13,7 @@ import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRulePropo
 export const STATUSES = ['open', 'doing', 'blocked', 'review', 'done', 'dropped'] as const;
 export type TaskStatus = typeof STATUSES[number];
 export const terminal = (row: Row): boolean => row.status === 'done' || row.status === 'dropped';
-export const human = (s: Store): boolean => s.role(s.requireActor()).kind === 'human';
+export const human = (s: Store): boolean => s.role(s.requireActor()).kind === 'human' && !s.relay;
 const taskId = (row: Row): string => `T${row.id}`;
 export const AREAS = ['studio', 'ui', 'spec', 'apps', 'ai', 'service', 'security', 'workflow', 'docs'];
 export const TYPES = ['feature', 'bug', 'test', 'chore', 'research', 'design', 'review', 'decision'];
@@ -614,7 +614,7 @@ export function askHumanNew(s: Store, title: string, options: AskOptions): Row {
 }
 export function answerQuestion(s: Store, questionOrTask: string, answer: string, options: { close?: boolean; relayedBy?: string } = {}): Row {
   return s.tx(() => {
-    const actor = s.requireHuman(); text(answer, 'answer');
+    const actor = s.requireHuman(true); text(answer, 'answer');
     if (options.relayedBy !== undefined) s.role(options.relayedBy);
     const attribution = options.relayedBy === undefined ? {} : { relayed_by: options.relayedBy };
     let question: Row | undefined;
@@ -657,7 +657,7 @@ export function answerQuestion(s: Store, questionOrTask: string, answer: string,
 // or on a new one owned by and for that role, with the same events and notices as ask then answer.
 export function recordAnswered(s: Store, options: { question: string; answer: string; relayedBy: string; task?: string; title?: string; close?: boolean }): Row {
   return s.tx(() => {
-    const actor = s.requireHuman(); s.role(options.relayedBy); text(options.question, 'question'); text(options.answer, 'answer');
+    const actor = s.requireHuman(true); s.role(options.relayedBy); text(options.question, 'question'); text(options.answer, 'answer');
     check((options.task === undefined) !== (options.title === undefined), 'Give the task the question was about (--on T1) or a title for a new one (--new TITLE)');
     const task = options.task ?? addTask(s, { title: options.title!, body: options.question, owner: options.relayedBy, forRole: options.relayedBy }).id;
     const asked = askHuman(s, task, { question: options.question, forRole: actor }, options.relayedBy);
