@@ -295,7 +295,7 @@ export function tickSchedules(s: Store, o: { watcher?: boolean } = {}): Row {
             title: `${row.title} (due ${civil(rule, iso(last))})`,
             body: `${row.body ? `${row.body}\n\n` : ''}From schedule C${row.id} (revision ${row.revision}): due ${when}.`,
             forRole: row.for_role ?? undefined, humanOnly: Boolean(row.human_only),
-          }, o);
+          }, { ...o, creator: String(row.created_by) });
           result = record(s, row, first, last, slots, 'issued', Number(String(task.id).slice(1)), at, o.watcher); into = issued;
         }
         s.run('UPDATE schedules SET next_due=? WHERE workspace_id=? AND id=?', next === null ? null : iso(next), s.ws, row.id);
