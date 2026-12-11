@@ -8,6 +8,7 @@ import { AppError, check, text, safe, integer, id, now } from './errors.js';
 import { assertWorkAllowed } from './control.js';
 import { humanRole } from './humans.js';
 import { workspaceSettings } from './workspace-settings.js';
+import { isRelay } from './said.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
 
 export const STATUSES = ['open', 'doing', 'blocked', 'review', 'done', 'dropped'] as const;
@@ -224,6 +225,8 @@ export function noteTask(s: Store, task: string, note: string, options: { words?
     // Any role could always note an open topic, so only a closed one marks it.
     const aside = !(isTopic(row) && !terminal(row)) && ![row.owner, row.creator, row.for_role].includes(actor) && !human(s);
     text(note, 'note');
+    // Newer words mark a topic's open work, so only a human, the task's owner or creator, or a relay of a human's words may write them (T2990).
+    if (options.words) check(human(s) || [row.owner, row.creator].includes(actor) || isRelay(s, actor), 'Words are recorded by a human, the task\'s owner or creator, or a workspace relay', 3);
     const result = change(s, row, {}, 'note', { note, ...(aside ? { aside } : {}), ...(options.words ? { words: true } : {}) });
     if (options.words) {
       // A relayed comment reaches its own task too, in a topic or not.

@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { fixtureConfig } from './fixtures/team.mjs';
-import { addTask, askHuman, dropTask, takeTask } from '../dist/tasks.js';
+import { addTask, askHuman, dropTask, noteTask, takeTask } from '../dist/tasks.js';
+import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { setFact } from '../dist/coordination.js';
 import { addTopic, closeTopic, topicFrom } from '../dist/topics.js';
 import { closedSince } from '../dist/prune.js';
@@ -68,4 +69,18 @@ test('a tick makes the schedule\'s maker the task\'s creator, and an agent creat
   assert.throws(() => dropTask(a, made.id, 'changed my mind'), coded(3), 'its agent creator may not');
   assert.equal(askHuman(a, made.id, { question: 'Still wanted?' }).status, 'pending', 'but it may ask him a question on it');
   dropTask(human, made.id, 'he can');
+});
+
+test('a words note is written only by a human, the task\'s owner or creator, or a relay (T2990)', (t) => {
+  const { as, human } = fixture(t), a = as('a'), b = as('b'), c = as('c');
+  const task = addTask(a, { title: 'Held by a' }); takeTask(a, task.id);
+  assert.throws(() => noteTask(b, task.id, 'Johan said so', { words: true }), coded(3));
+  noteTask(b, task.id, 'a plain note from anyone');
+  noteTask(a, task.id, 'owner words', { words: true });
+  noteTask(human, task.id, 'human words', { words: true });
+  const other = addTask(b, { title: 'Made by b' });
+  noteTask(b, other.id, 'creator words', { words: true });
+  assert.throws(() => noteTask(c, other.id, 'not its own', { words: true }), coded(3));
+  setWorkspaceSettings(human, { human_relays: { human: ['c'] } });
+  noteTask(c, other.id, 'a relay records them', { words: true });
 });
