@@ -15,7 +15,7 @@ export function setSupervisorPolicy(s:Store,input:unknown):SupervisorPolicy {
   const p=input as Row;check(Object.keys(p).every(key=>['version','controller_id','controller_role','worker_roles','repository_ids','controller_lock','maintenance_lock','maximum_workers'].includes(key)),'Unknown supervisor policy field');
   check(p.version===1 && typeof p.controller_id==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(p.controller_id),'Policy needs version 1 and an explicit controller UUID');
   check(s.role(name(p.controller_role)).kind==='agent','Controller reporting identity must be an agent role');
-  check(Array.isArray(p.worker_roles) && p.worker_roles.length>0 && p.worker_roles.length<=16,'Policy needs 1–16 existing worker roles');
+  check(Array.isArray(p.worker_roles) && p.worker_roles.length>0 && p.worker_roles.length<=32,'Policy needs 1–32 existing worker roles');
   for(const role of p.worker_roles)check(role!==p.controller_role && s.role(name(role)).kind==='agent','Worker and controller identities must be distinct agent roles');
   check(new Set(p.worker_roles).size===p.worker_roles.length,'Duplicate worker role in policy');
   check(Array.isArray(p.repository_ids) && p.repository_ids.length<=32,'Repository policy must be an array of at most 32 IDs');
@@ -43,7 +43,7 @@ export function addSupervisorRoles(s:Store,roles:unknown,maximum?:number,log?:(e
     const added=(roles as unknown[]).map(role=>name(role as string));
     check(new Set(added).size===added.length,'Duplicate role in the list to add');
     for(const role of added){check(!previous.worker_roles.includes(role),`${role} is already a worker role of the policy`);check(role!==previous.controller_role && s.role(role).kind==='agent','Worker and controller identities must be distinct agent roles');}
-    const worker_roles=[...previous.worker_roles,...added];check(worker_roles.length<=16,'Policy allows at most 16 worker roles');
+    const worker_roles=[...previous.worker_roles,...added];check(worker_roles.length<=32,'Policy allows at most 32 worker roles');
     const limit=maximum??Math.min(previous.maximum_workers+added.length,worker_roles.length);
     check(Number.isSafeInteger(limit) && limit>=previous.maximum_workers && limit<=worker_roles.length,'The worker limit may rise, never fall, and not past the number of roles');
     check(!s.all("SELECT entity_id FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity='supervisor-start' GROUP BY entity_id) AND action='requested'",s.ws).length,'A supervised start is asked for and has no outcome yet; let it finish or be refused first',4);

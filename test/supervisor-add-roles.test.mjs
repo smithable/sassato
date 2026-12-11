@@ -49,6 +49,13 @@ test('a human adds worker roles after a first generation exists, an agent cannot
   assert.deepEqual([logged.event, logged.by, logged.roles, logged.maximum_workers, typeof logged.ts], ['roles-added', 'human', ['extra'], 2, 'string'], 'the supervisor log says who and when');
   assert.equal(f.s.get("SELECT actor FROM events WHERE entity='supervisor-policy' ORDER BY id DESC LIMIT 1").actor, 'human');
 
+  const names = Array.from({ length: 31 }, (_, i) => 'slot-' + i);
+  f.s.actor = 'human'; for (const name of names) setRole(f.s, name, { kind: 'agent', provider: 'claude' }); f.s.actor = controllerActor;
+  assert.notEqual(run(f, ['--roles', names.join(',')]).code, 0, 'a list of 33 roles is refused');
+  assert.deepEqual(getSupervisorPolicy(f.s).worker_roles.length, 2, 'the refused call changes nothing');
+  assert.equal(run(f, ['--roles', names.slice(0, 30).join(',')]).code, 0, 'a list of exactly 32 roles is accepted');
+  assert.equal(getSupervisorPolicy(f.s).worker_roles.length, 32);
+  assert.notEqual(run(f, ['--roles', names[30]]).code, 0, 'the 33rd role is refused');
   const lockAfter = acquireSupervisorLock(f.controllerPath, 'exclusive'); t.after(() => lockAfter.close());
   await assert.rejects(() => launch(new FixtureController(f.s, lockAfter)), /already reserved by a durable managed launch/, 'the policy now permits the role; only the live generation holds the checkout');
 });
