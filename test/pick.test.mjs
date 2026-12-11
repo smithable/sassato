@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { Store } from '../dist/storage.js';
+import { Store, SCHEMA_VERSION } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask, updateTask, takeTask, addDependency, blockTask } from '../dist/tasks.js';
 import { pick, renderPick } from '../dist/pick.js';
@@ -99,7 +99,7 @@ test('migration 32: a task from a v31 database reads opus and not heavy', t => {
   const old = addTask(s, { title: 'old' });
   s.db.exec(stripPickSql + 'PRAGMA user_version=31;'); s.close();
   const s2 = f.store('human');
-  assert.equal(s2.get('PRAGMA user_version').user_version, 33);
+  assert.equal(s2.get('PRAGMA user_version').user_version, SCHEMA_VERSION);
   const row = updateTask(s2, old.id, { version: old.version, title: 'old still' });
   assert.equal(row.needs, 'opus'); assert.equal(row.heavy, false);
 });

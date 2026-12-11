@@ -11,7 +11,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 33;
+export const SCHEMA_VERSION = 34;
 // Prepared statements kept per connection; bounded because some SQL embeds a variable number of placeholders.
 const STATEMENT_CACHE = 256;
 export function databasePath(value?: string): string {
@@ -158,7 +158,7 @@ export class Store {
       }, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11, MIGRATION_12, MIGRATION_13, MIGRATION_14,
       MIGRATION_15, MIGRATION_16, MIGRATION_17, MIGRATION_18, MIGRATION_19, MIGRATION_20, MIGRATION_21, MIGRATION_22, MIGRATION_23,
       MIGRATION_24, MIGRATION_25, MIGRATION_26, MIGRATION_27, MIGRATION_28, MIGRATION_29, MIGRATION_30,
-      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33];
+      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34];
       for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
     });
   }
@@ -531,6 +531,23 @@ const MIGRATION_33 = `
 ALTER TABLE tasks ADD COLUMN effort TEXT CHECK(effort IN ('low','medium','high','xhigh','max'));
 INSERT INTO schema_migrations VALUES(33,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=33;
+`;
+
+// T3033: a task's category and size, set at add or update (both optional, no backfill), and one row per closing
+// with the figures sassato has at done; token spans a helper outside sassato imports (figures only, no text).
+const MIGRATION_34 = `
+ALTER TABLE tasks ADD COLUMN category TEXT CHECK(category IN ('engine','studio','service','scripts','sassato','docs','review','diagnosis','research','design'));
+ALTER TABLE tasks ADD COLUMN size TEXT CHECK(size IN ('small','medium','large'));
+CREATE TABLE task_closings(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), task_id INTEGER NOT NULL,
+  closed_at TEXT NOT NULL, role TEXT NOT NULL, provider TEXT, model TEXT, effort TEXT, task_effort TEXT, category TEXT, size TEXT,
+  taken_at TEXT, minutes INTEGER, blocked_minutes INTEGER NOT NULL, refusals INTEGER NOT NULL, review_rounds INTEGER NOT NULL,
+  johan_feedback INTEGER NOT NULL CHECK(johan_feedback IN (0,1)), verify TEXT, answered_questions TEXT NOT NULL DEFAULT '[]');
+CREATE INDEX task_closings_time ON task_closings(workspace_id,closed_at);
+CREATE TABLE token_spans(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), role TEXT NOT NULL,
+  session_id TEXT NOT NULL, from_at TEXT NOT NULL, to_at TEXT NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER NOT NULL,
+  imported_by TEXT NOT NULL, imported_at TEXT NOT NULL, UNIQUE(workspace_id,role,session_id,from_at,to_at));
+INSERT INTO schema_migrations VALUES(34,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=34;
 `;
 
 // T2834: the model class a task needs (unset reads as opus) and whether it leads to a heavy job. No backfill.

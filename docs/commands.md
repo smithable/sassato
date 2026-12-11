@@ -824,6 +824,7 @@ A task carries the model class it needs and whether it leads to a heavy job. Bot
   `update T1 --needs none` clears it.
 - `--effort low|medium|high|xhigh|max` (T2848): the effort level the task's start should use. Unset means the model's own default, and `update T1 --effort none` clears it. Who may set it is the same as for `--needs` (whoever may update the task). `show` and `tasks --json` print `effort` (null when unset). Nothing else reads it yet: no workspace map, no change to role rows, the supervisor or a resume.
 - `--heavy` / `--no-heavy`: the task leads to a gate, a benchmark or container tests.
+- `--category engine|studio|service|scripts|sassato|docs|review|diagnosis|research|design` and `--size small|medium|large` (T3033): what kind of work the task is and how big, for `stats tasks`. Both optional, one value each, `none` clears; an unknown value is refused with the list. Task JSON carries `category` and `size` (null when unset). They sit beside `--area` and `--type` (T2634) and the task's own `kind` (work or topic), which are unchanged.
 
 `sassato pick [--slots N] [--load X] [--mem MB] [--json]` is read-only: it starts no session and changes no
 task. It prints up to N lines (default 1), each `T1 NEEDS [EFFORT] [heavy] new worker|to ROLE: TITLE (why)`; the effort is printed only when the task names one, and `--json` carries `effort` (null when unset).
@@ -1475,6 +1476,25 @@ it reads current task states, so it shows what still applies, not every past wak
 `sas stats [--since DATE] [--role ROLE]` counts, from stored records: mail unread times, urgent mail not
 acknowledged, mail a cursor passed unread, idle with ready work, review and question waits, and refused
 `take`, `note` and `done` (per role and verb, with the five latest and their reasons; kept from schema 19).
+
+`sas stats tasks [--since DATE] [--json]` (T3033) lists closed tasks with the figures of their latest closing, and the
+sums per category, size, model and effort: count, median minutes from take to done, median tokens (input and output),
+review rounds, refused writes, reopenings and feedback tasks that name the task. Each `done` writes one row in the same
+transaction: the holder, the provider, model and effort its role record names, the task's own effort, category and size,
+minutes from the first take of this closing (after its last reopen) to done, minutes blocked in that time, refused
+`take`/`note`/`done` on it, review verdicts (`review --approve`/`--reject`; a read given only in mail or a note is not
+counted), Johan's feedback mark with its Verify line, and the numbers of the questions on it a human answered (the
+answer is read where it is kept when `stats tasks` runs, so `said remove` reaches it). Reopenings and feedback tasks (a
+title that starts with Feedback and names the task as T123) are counted when `stats tasks` runs. Tasks closed before
+schema 34 have no row. Nothing here leaves the machine.
+
+`sas stats import-tokens FILE` reads token figures a helper outside sassato writes: one line per session span,
+`role session-id from to input output cached`, tab or space separated, times in ISO form; an empty line or one that
+starts with # is skipped. A bad line refuses the whole file with its line number; the same span (role, session, from,
+to) imported again takes the newer figures. sassato opens no transcript: it reads only the file it is given.
+`stats tasks` spreads each span over the tasks its role held then (from its claim to the task's completion, drop,
+hand-over, release or submission): the span is cut where a hold begins or ends, each piece goes in equal parts to the
+tasks held through it, and a piece in which none was held is counted as tokens in no held task.
 
 `sas stats --day DATE [--role ROLE]` shows where each agent role's day went, in the machine's time zone,
 minute by minute, summing to the part of the day gone:

@@ -1,5 +1,6 @@
 import { type Row, type Store } from './storage.js';
 import { check, name } from './errors.js';
+import { closingNotes, verifyOf } from './verify-line.js';
 
 /**
  * A read-only report from what sassato already stores (T1241): how long mail stayed unread, urgent
@@ -185,5 +186,189 @@ export function formatStats(r: Row): string {
   lines.push('', `Refused take, note and done: ${refused.count}${refused.count ? ` (${counts(refused.by_role)}; ${counts(refused.by_verb)})` : ''}`);
   for (const x of refused.latest) lines.push(`  ${x.at} ${x.role} ${x.verb} ${x.task}: ${x.reason}`);
   lines.push('', 'Not stored, so not counted:', ...r.not_stored.map((x: string) => `  ${x}`));
+  return lines.join('\n');
+}
+
+/** The spans in which a role held each task: from its own claim to the task's completion, drop, hand-over, release,
+ * submission or another's claim (used by stats --day and by the token spread of stats tasks). */
+export function heldTasks(s: Store, role: string, until: string): { task: string; from: number; to: number }[] {
+  const out: { task: string; from: number; to: number }[] = [];
+  const open = new Map<string, number>();
+  for (const e of s.all(`SELECT entity_id,action,actor,detail,created_at FROM events_all WHERE workspace_id=? AND entity='task'
+      AND action IN ('claimed','completed','dropped','handed-off','released','submitted') AND created_at<? ORDER BY id`, s.ws, until)) {
+    const at = Date.parse(e.created_at);
+    if (e.action === 'claimed' && e.actor === role) { if (!open.has(e.entity_id)) open.set(e.entity_id, at); }
+    else if (open.has(e.entity_id)) { out.push({ task: e.entity_id, from: open.get(e.entity_id)!, to: at }); open.delete(e.entity_id); }
+  }
+  for (const [task, from] of open) out.push({ task, from, to: Infinity });
+  return out;
+}
+
+/**
+ * T3033: one row per closing, written in the done's own transaction, with the figures sassato has then: the holder's
+ * role and the model and effort its role record names, minutes from the first take of this closing (after its last
+ * reopen) to done, minutes blocked in that time, refused writes on it, review verdicts, Johan's feedback mark with the
+ * Verify line, and the questions on it a human answered (their numbers: the answer is read where it is kept, so said remove reaches it). Reopenings, later feedback tasks and tokens are counted when
+ * stats tasks runs, since they come after.
+ */
+export function recordClosing(s: Store, row: Row): void {
+  const task = `T${row.id}`, closedAt = String(row.completed_at), closed = Date.parse(closedAt);
+  const holder = row.owner ?? s.requireActor();
+  const role = s.get('SELECT provider,model,reasoning_effort FROM roles WHERE workspace_id=? AND name=?', s.ws, holder) ?? {};
+  const events = s.all(`SELECT action,created_at,json_extract(detail,'$.after.status') AS status FROM events_all
+    WHERE workspace_id=? AND entity='task' AND entity_id=? ORDER BY id`, s.ws, task);
+  const start = events.map(e => e.action).lastIndexOf('reopened') + 1, closing = events.slice(start);
+  const taken = closing.find(e => e.action === 'claimed')?.created_at ?? null;
+  const from = taken ? Date.parse(taken) : Date.parse(closing[0]?.created_at ?? closedAt);
+  let blockedMs = 0, blockedSince: number | null = null;
+  const add = (a: number, b: number) => { blockedMs += Math.max(0, Math.min(b, closed) - Math.max(a, from)); };
+  for (const e of closing) {
+    if (e.status === null) continue;
+    const at = Date.parse(e.created_at);
+    if (blockedSince !== null && e.status !== 'blocked') { add(blockedSince, at); blockedSince = null; }
+    else if (blockedSince === null && e.status === 'blocked') blockedSince = at;
+  }
+  const since = closing[0]?.created_at ?? closedAt;
+  const refused = Number(s.get('SELECT count(*) AS n FROM refusals WHERE workspace_id=? AND task=? AND created_at>=?', s.ws, task, since)?.n ?? 0);
+  const rounds = closing.filter(e => e.action === 'review-approved' || e.action === 'review-rejected').length;
+  const answered = s.all(`SELECT q.id FROM questions q JOIN roles r ON r.workspace_id=q.workspace_id AND r.name=q.answered_by AND r.kind='human'
+    WHERE q.workspace_id=? AND q.task_id=? AND q.status='answered' ORDER BY q.id`, s.ws, row.id).map(q => `H${q.id}`);
+  s.run(`INSERT INTO task_closings(workspace_id,task_id,closed_at,role,provider,model,effort,task_effort,category,size,taken_at,minutes,blocked_minutes,refusals,review_rounds,johan_feedback,verify,answered_questions)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, s.ws, row.id, closedAt, holder, role.provider ?? null, role.model ?? null, role.reasoning_effort ?? null,
+    row.effort ?? null, row.category ?? null, row.size ?? null, taken, taken ? minutes(taken, closedAt) : null, Math.round(blockedMs / MINUTE), refused, rounds,
+    row.johan_feedback ? 1 : 0, row.johan_feedback ? verifyOf(closingNotes(s, task)) : null, JSON.stringify(answered));
+}
+
+const SESSION_ID = /^[A-Za-z0-9._:@-]{1,200}$/;
+/**
+ * T3033: token figures per session span, from a helper outside sassato (lines of role, session id, from, to, input,
+ * output, cached; tab or space separated; # starts a comment). All lines or none: a bad line refuses the file with its
+ * number. A span already imported (same role, session, from and to) takes the newer figures.
+ */
+export function importTokens(s: Store, content: string): Row {
+  const rows: (string | number)[][] = [];
+  content.split(/\r?\n/).forEach((raw, i) => {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) return;
+    const f = line.split(/\s+/), where = `Line ${i + 1}`;
+    check(f.length === 7, `${where}: give role, session id, from, to, input, output, cached (7 fields, ${f.length} given)`, 2);
+    const [role, session, fromAt, toAt, ...counts] = f;
+    s.role(name(role));
+    check(SESSION_ID.test(session), `${where}: a session id is letters, digits and . _ : @ - (at most 200)`, 2);
+    check(!Number.isNaN(Date.parse(fromAt)) && !Number.isNaN(Date.parse(toAt)), `${where}: from and to are times, such as 2026-12-11T08:00:00Z`, 2);
+    check(Date.parse(fromAt) <= Date.parse(toAt), `${where}: from is after to`, 2);
+    check(counts.every(c => /^\d{1,15}$/.test(c)), `${where}: input, output and cached are whole numbers`, 2);
+    rows.push([role, session, new Date(fromAt).toISOString(), new Date(toAt).toISOString(), ...counts.map(Number)]);
+  });
+  return s.tx(() => {
+    const actor = s.requireActor(), at = new Date().toISOString();
+    let added = 0;
+    for (const r of rows) {
+      const known = s.get('SELECT 1 FROM token_spans WHERE workspace_id=? AND role=? AND session_id=? AND from_at=? AND to_at=?', s.ws, ...r.slice(0, 4));
+      s.run(`INSERT INTO token_spans(workspace_id,role,session_id,from_at,to_at,input,output,cached,imported_by,imported_at) VALUES(?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(workspace_id,role,session_id,from_at,to_at) DO UPDATE SET input=excluded.input,output=excluded.output,cached=excluded.cached,imported_by=excluded.imported_by,imported_at=excluded.imported_at`, s.ws, ...r, actor, at);
+      if (!known) added++;
+    }
+    s.event('stats', 'tokens', 'imported', { spans: rows.length, added, replaced: rows.length - added });
+    return { spans: rows.length, added, replaced: rows.length - added };
+  });
+}
+
+type Tokens = { input: number; output: number; cached: number };
+/** Each span's figures spread over the tasks its role held in that time: the span is cut where a hold begins or ends,
+ * each piece goes in equal parts to the tasks held through it, and a piece in which none was held stays unassigned. */
+function spreadTokens(s: Store, until: string): { byTask: Map<string, Tokens>; unassigned: Tokens } {
+  const byTask = new Map<string, Tokens>(), unassigned = { input: 0, output: 0, cached: 0 }, held = new Map<string, ReturnType<typeof heldTasks>>();
+  const put = (t: Tokens, r: Row, share: number) => { t.input += r.input * share; t.output += r.output * share; t.cached += r.cached * share; };
+  for (const r of s.all('SELECT role,from_at,to_at,input,output,cached FROM token_spans WHERE workspace_id=? ORDER BY id', s.ws)) {
+    if (!held.has(r.role)) held.set(r.role, heldTasks(s, r.role, until));
+    const a = Date.parse(r.from_at), b = Date.parse(r.to_at), holds = held.get(r.role)!;
+    if (b <= a) { // A span with no length goes to what was held at its moment.
+      const at = holds.filter(h => h.from <= a && a < h.to);
+      if (!at.length) put(unassigned, r, 1);
+      for (const h of at) { const t = byTask.get(h.task) ?? { input: 0, output: 0, cached: 0 }; put(t, r, 1 / at.length); byTask.set(h.task, t); }
+      continue;
+    }
+    const cuts = [...new Set([a, b, ...holds.flatMap(h => [h.from, h.to]).filter(x => x > a && x < b)])].sort((x, y) => x - y);
+    for (let i = 0; i + 1 < cuts.length; i++) {
+      const share = (cuts[i + 1] - cuts[i]) / (b - a), through = holds.filter(h => h.from <= cuts[i] && cuts[i + 1] <= h.to);
+      if (!through.length) { put(unassigned, r, share); continue; }
+      for (const h of through) { const t = byTask.get(h.task) ?? { input: 0, output: 0, cached: 0 }; put(t, r, share / through.length); byTask.set(h.task, t); }
+    }
+  }
+  return { byTask, unassigned };
+}
+
+const median = (values: number[]) => {
+  const v = values.filter(x => Number.isFinite(x)).sort((a, b) => a - b), mid = v.length >> 1;
+  return !v.length ? null : v.length % 2 ? Math.round(v[mid]) : Math.round((v[mid - 1] + v[mid]) / 2);
+};
+const total = (t: Tokens | undefined) => t ? Math.round(t.input + t.output) : NaN;
+export type TaskStatsOptions = { since?: string; now?: Date };
+
+/** T3033: closed tasks since a date, each with its latest closing's figures, and the sums per category, size, model and effort. */
+export function taskStats(s: Store, options: TaskStatsOptions = {}): Row {
+  check(options.since === undefined || !Number.isNaN(Date.parse(options.since)), 'Use --since with a date, such as 2026-11-22', 2);
+  const since = options.since === undefined ? '' : new Date(options.since).toISOString(), now = (options.now ?? new Date()).toISOString();
+  return s.snapshot(() => {
+    const first = new Map<number, string>();
+    for (const r of s.all('SELECT task_id,min(closed_at) AS at FROM task_closings WHERE workspace_id=? GROUP BY task_id', s.ws)) first.set(r.task_id, r.at);
+    const rows = s.all(`SELECT c.* FROM task_closings c WHERE c.workspace_id=? AND c.id=(SELECT max(id) FROM task_closings x WHERE x.workspace_id=c.workspace_id AND x.task_id=c.task_id)
+      AND c.closed_at>=? ORDER BY c.closed_at`, s.ws, since);
+    const reopened = new Map<string, number>();
+    for (const r of s.all(`SELECT entity_id,created_at FROM events_all WHERE workspace_id=? AND entity='task' AND action='reopened'`, s.ws)) {
+      const at = first.get(Number(r.entity_id.slice(1)));
+      if (at !== undefined && r.created_at > at) reopened.set(r.entity_id, (reopened.get(r.entity_id) ?? 0) + 1);
+    }
+    // Feedback tasks (their title starts Feedback) that name a task by its number.
+    const named = new Map<string, number>();
+    for (const f of s.all("SELECT title,body FROM tasks WHERE workspace_id=? AND title LIKE 'Feedback%'", s.ws))
+      for (const id of new Set(`${f.title}\n${f.body}`.match(/\bT\d+\b/g) ?? [])) named.set(id, (named.get(id) ?? 0) + 1);
+    const { byTask, unassigned } = spreadTokens(s, now);
+    // A human's answers as they are kept now (a removed one reads as its removal).
+    const answers = new Map<string, string>(s.all("SELECT id,answer FROM questions WHERE workspace_id=? AND status='answered'", s.ws).map(q => [`H${q.id}`, String(q.answer ?? '')]));
+    const tasks = rows.map(r => {
+      const id = `T${r.task_id}`, t = byTask.get(id);
+      return { task: id, closed_at: r.closed_at, role: r.role, provider: r.provider, model: r.model, effort: r.task_effort ?? r.effort, category: r.category, size: r.size,
+        minutes: r.minutes, blocked_minutes: r.blocked_minutes, refusals: r.refusals, review_rounds: r.review_rounds, reopenings: reopened.get(id) ?? 0, feedback: named.get(id) ?? 0,
+        tokens: t ? { input: Math.round(t.input), output: Math.round(t.output), cached: Math.round(t.cached) } : null,
+        johan_feedback: Boolean(r.johan_feedback), verify: r.verify,
+        human_answers: (JSON.parse(r.answered_questions) as string[]).map(q => ({ question: q, answer: answers.get(q) ?? null })) };
+    });
+    const group = (key: 'category' | 'size' | 'model' | 'effort') => {
+      const groups = new Map<string, Row[]>();
+      for (const t of tasks) { const k = t[key] ?? 'unset'; groups.set(k, [...(groups.get(k) ?? []), t]); }
+      return [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([value, list]) => ({
+        [key]: value, count: list.length, median_minutes: median(list.map(t => t.minutes ?? NaN)), median_tokens: median(list.map(t => total(t.tokens ?? undefined))),
+        review_rounds: list.reduce((n, t) => n + t.review_rounds, 0), refusals: list.reduce((n, t) => n + t.refusals, 0),
+        reopenings: list.reduce((n, t) => n + t.reopenings, 0), feedback: list.reduce((n, t) => n + t.feedback, 0),
+        johan_feedback: list.filter(t => t.johan_feedback).length,
+      }));
+    };
+    return {
+      since: since || null, generated_at: now, count: tasks.length,
+      by_category: group('category'), by_size: group('size'), by_model: group('model'), by_effort: group('effort'),
+      tokens_unassigned: { input: Math.round(unassigned.input), output: Math.round(unassigned.output), cached: Math.round(unassigned.cached) },
+      tasks,
+      not_stored: [
+        'tasks closed before schema 34: no row was written at their done',
+        'reads given only in mail or notes (not sassato review verdicts) are not review rounds',
+        'tokens of a session before its role took a task, or while it held none, are unassigned; tokens are what import-tokens was given',
+      ],
+    };
+  });
+}
+
+/** One screen of text. */
+export function formatTaskStats(r: Row): string {
+  const lines = [`Closed tasks${r.since ? ` since ${String(r.since).slice(0, 10)}` : ''}: ${r.count}.`];
+  const head = 'count · median minutes · median tokens · review rounds · refusals · reopenings · feedback';
+  for (const key of ['category', 'size', 'model', 'effort']) {
+    lines.push('', `By ${key} (${head}):`);
+    for (const g of r[`by_${key}`]) lines.push(`  ${g[key]}: ${g.count} · ${g.median_minutes ?? '-'} · ${g.median_tokens ?? '-'} · ${g.review_rounds} · ${g.refusals} · ${g.reopenings} · ${g.feedback}`);
+    if (!r[`by_${key}`].length) lines.push('  none');
+  }
+  const u = r.tokens_unassigned;
+  lines.push('', `Tokens in no held task: input ${u.input}, output ${u.output}, cached ${u.cached}`, '', 'Not stored, so not counted:', ...r.not_stored.map((x: string) => `  ${x}`));
   return lines.join('\n');
 }

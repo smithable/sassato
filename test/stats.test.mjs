@@ -4,16 +4,16 @@ import {AppError} from '../dist/errors.js';
 import { fixtureConfig } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Store} from '../dist/storage.js';
 import {initWorkspace} from '../dist/admin.js';
 import {send,inbox,context} from '../dist/coordination.js';
 import {saveNotificationProgress} from '../dist/notification-progress.js';
-import {addTask,takeTask,submitTask,reviewTask,askHuman,showTask,noteTask,doneTask,recordRefusal} from '../dist/tasks.js';
+import {addTask,takeTask,submitTask,reviewTask,askHuman,showTask,noteTask,doneTask,recordRefusal,updateTask,blockTask,resolveBlocker,reopenTask,answerQuestion} from '../dist/tasks.js';
 const cli=new URL('../bin/sassato.js',import.meta.url).pathname;
-import {stats,formatStats} from '../dist/stats.js';
+import {stats,formatStats,taskStats,formatTaskStats,importTokens} from '../dist/stats.js';
 
 function fixture(t){
   const dir=mkdtempSync(join(tmpdir(),'sassato-stats-')),path=join(dir,'state.db'),s=new Store(path,'a',{create:true});
@@ -140,4 +140,106 @@ test('idle with ready work names the tasks the wakes named, so a spell can be ch
   const r=stats(s,{now:later(1)});
   assert.deepEqual(r.idle_with_work.map(x=>[x.role,x.count,x.tasks]),[['c',2,[one.id,two.id]]]);
   assert.match(formatStats(r),new RegExp(`  c: 2 · .* · 20m · ready: ${one.id}, ${two.id}`));
+});
+
+// T3033: figures per closed task and their sums.
+const ago=minutes=>new Date(Date.now()-minutes*60_000).toISOString();
+// Moves the first event of each action on a task back in time, so minutes are not all zero (events are append-only: a fixture-only trigger drop).
+function shift(s,task,map){s.db.exec('DROP TRIGGER IF EXISTS immutable_events_update');for(const [action,at] of map)s.run("UPDATE events SET created_at=? WHERE id=(SELECT min(id) FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action=?)",at,s.ws,task,action);}
+
+test('a task takes a category and a size at add and update; unknown values are refused, none clears (T3033)',t=>{
+  const s=fixture(t);s.actor='a';
+  const task=addTask(s,{title:'Sized',category:'sassato',size:'medium'});
+  assert.equal(task.category,'sassato');assert.equal(task.size,'medium');
+  assert.equal(addTask(s,{title:'Unset'}).category,null);
+  assert.throws(()=>addTask(s,{title:'x',category:'engines'}),/Unknown category engines; use one of: engine, studio/);
+  assert.throws(()=>addTask(s,{title:'x',size:'huge'}),/Unknown size huge; use one of: small, medium, large/);
+  const u=updateTask(s,task.id,{version:task.version,category:'engine',size:null});
+  assert.equal(u.category,'engine');assert.equal(u.size,null);
+});
+
+test('done writes one row with the holder, its model, minutes, blocked minutes, refusals, verdicts, the Verify line and a human answer (T3033)',t=>{
+  const s=fixture(t);s.actor='lead';
+  const task=addTask(s,{title:'Measured',category:'sassato',size:'small',effort:'high',johanFeedback:true,reviewRequired:true,forRole:'a'});
+  s.actor='a';takeTask(s,task.id);
+  const blocked=blockTask(s,task.id,{body:'Waits on b',kind:'agent',waitingOn:'b'});
+  const blocker=s.get("SELECT id FROM blockers WHERE task_id=?",Number(task.id.slice(1))).id;
+  resolveBlocker(s,`B${blocker}`,'b answered');
+  s.actor='b';let error;try{doneTask(s,task.id,{});}catch(e){error=e;}recordRefusal(s,'done',task.id,error);
+  s.actor='a';askHuman(s,task.id,{question:'Ship it?',options:['yes','no']});
+  s.actor='human';answerQuestion(s,task.id,'yes, ship it');
+  s.actor='a';
+  const sub=submitTask(s,task.id,'Ready');
+  s.actor='lead';reviewTask(s,task.id,{approve:false,note:'One more test',expected_version:sub.version});
+  s.actor='a';
+  const again=submitTask(s,task.id,'Test added');
+  s.actor='lead';reviewTask(s,task.id,{approve:true,note:'Good',expected_version:again.version});
+  s.actor='a';noteTask(s,task.id,'Evidence: test/stats.test.mjs passes\nVerify: nothing to see: a sassato figure, read with sas stats tasks');
+  shift(s,task.id,[['claimed',ago(90)],['blocked',ago(80)],['blocker-resolved',ago(50)]]);
+  doneTask(s,task.id,{evidence:true});
+  const rows=s.all('SELECT * FROM task_closings');
+  assert.equal(rows.length,1);const r=rows[0];
+  assert.equal(r.role,'a');assert.equal(r.provider,'claude');assert.equal(r.model,'fixture-model');assert.equal(r.task_effort,'high');
+  assert.equal(r.category,'sassato');assert.equal(r.size,'small');
+  assert.ok(r.minutes>=89&&r.minutes<=91,`minutes ${r.minutes}`);
+  assert.ok(r.blocked_minutes>=29&&r.blocked_minutes<=31,`blocked ${r.blocked_minutes}`);
+  assert.equal(r.refusals,1);assert.equal(r.review_rounds,2);assert.equal(r.johan_feedback,1);
+  assert.equal(r.verify,'nothing to see: a sassato figure, read with sas stats tasks');
+  assert.equal(JSON.parse(r.answered_questions).length,1,'the question number, not its answer');
+  assert.ok(!JSON.stringify(r).includes('ship it'),'no answer text is copied into the row');
+  assert.deepEqual(taskStats(s).tasks[0].human_answers.map(x=>x.answer),['yes, ship it']);
+});
+
+test('stats tasks sums per category, size, model and effort, with reopenings, feedback naming the task and tokens spread over held tasks (T3033)',t=>{
+  const s=fixture(t);s.actor='a';
+  const one=addTask(s,{title:'One',category:'sassato',size:'small'}),two=addTask(s,{title:'Two',category:'sassato',size:'large'}),three=addTask(s,{title:'Three',category:'docs'});
+  for(const x of [one,two,three]){takeTask(s,x.id);noteTask(s,x.id,'Evidence: fixture work done');}
+  shift(s,one.id,[['claimed',ago(60)]]);shift(s,two.id,[['claimed',ago(30)]]);
+  for(const x of [one,two,three])doneTask(s,x.id,{evidence:true});
+  reopenTask(s,one.id,'Not done after all');takeTask(s,one.id);noteTask(s,one.id,'Evidence: fixture work done again');doneTask(s,one.id,{evidence:true});
+  addTask(s,{title:'Feedback (workflow): the close of '+one.id+' missed a step',body:'see '+one.id});
+  // One span over the hour in which a held one, then two: a third of it is before any take.
+  const tokens=join(mkdtempSync(join(tmpdir(),'sassato-tokens-')),'t.tsv');
+  writeFileSync(tokens,`# role session from to input output cached\na\ts1\t${ago(90)}\t${ago(0)}\t9000\t900\t90000\n`);
+  const imported=importTokens(s,readFileSync(tokens,'utf8'));
+  assert.deepEqual(imported,{spans:1,added:1,replaced:0});
+  assert.deepEqual(importTokens(s,readFileSync(tokens,'utf8')),{spans:1,added:0,replaced:1},'the same span again replaces its figures');
+  const r=taskStats(s);
+  assert.equal(r.count,3);
+  const byTask=Object.fromEntries(r.tasks.map(x=>[x.task,x]));
+  assert.equal(byTask[one.id].reopenings,1);assert.equal(byTask[one.id].feedback,1);assert.equal(byTask[two.id].reopenings,0);
+  const given=r.tasks.reduce((n,x)=>n+(x.tokens?.input??0),0)+r.tokens_unassigned.input;
+  assert.ok(Math.abs(given-9000)<=3,`all input tokens accounted for: ${given}`);
+  assert.ok(r.tokens_unassigned.input>=2900&&r.tokens_unassigned.input<=3100,`the first half hour is in no task: ${r.tokens_unassigned.input}`);
+  const sassato=r.by_category.find(g=>g.category==='sassato');
+  assert.equal(sassato.count,2);assert.equal(sassato.reopenings,1);assert.equal(sassato.feedback,1);
+  assert.deepEqual(r.by_size.map(g=>[g.size,g.count]),[['large',1],['small',1],['unset',1]]);
+  assert.deepEqual(r.by_model.map(g=>[g.model,g.count]),[['fixture-model',3]]);
+  assert.equal(taskStats(s,{since:new Date(Date.now()+60_000).toISOString()}).count,0);
+  assert.match(formatTaskStats(r),/By category \(count · median minutes · median tokens/);
+  assert.match(formatTaskStats(r),/  sassato: 2 · /);
+});
+
+test('import-tokens refuses a file with a bad line and imports none of it (T3033)',t=>{
+  const s=fixture(t);s.actor='a';
+  assert.throws(()=>importTokens(s,`a s1 ${ago(10)} ${ago(0)} 1 2 3\na s2 ${ago(10)} ${ago(0)} 1 two 3\n`),/Line 2: input, output and cached are whole numbers/);
+  assert.throws(()=>importTokens(s,`a s1 ${ago(0)} ${ago(10)} 1 2 3\n`),/Line 1: from is after to/);
+  assert.throws(()=>importTokens(s,`nobody s1 ${ago(10)} ${ago(0)} 1 2 3\n`),/nobody/);
+  assert.throws(()=>importTokens(s,`a s1 ${ago(10)} 1 2 3\n`),/7 fields, 6 given/);
+  assert.equal(s.get('SELECT count(*) AS n FROM token_spans').n,0);
+});
+
+test('the CLI imports a token file and prints stats tasks as text and JSON (T3033)',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'sassato-stats-cli-')),db=join(dir,'state.db');t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const s=new Store(db,'a',{create:true});initWorkspace(s,'team',fixtureConfig);s.use('team');
+  const task=addTask(s,{title:'Closed',category:'scripts'});takeTask(s,task.id);noteTask(s,task.id,'Evidence: fixture work done');doneTask(s,task.id,{evidence:true});s.close();
+  const file=join(dir,'tokens.tsv');writeFileSync(file,`a\ts1\t${ago(5)}\t${ago(0)}\t10\t20\t30\n`);
+  const run=(...args)=>spawnSync(process.execPath,[cli,'--db',db,'--workspace','team','--as','a',...args],{env:{...process.env,SASSATO_ROLE:''},encoding:'utf8'});
+  const imported=run('stats','import-tokens',file,'--json');
+  assert.equal(imported.status,0,imported.stderr);assert.equal(JSON.parse(imported.stdout).added,1);
+  const json=run('stats','tasks','--json');
+  assert.equal(json.status,0,json.stderr);assert.equal(JSON.parse(json.stdout).by_category[0].category,'scripts');
+  const text=run('stats','tasks','--since','2026-01-01');
+  assert.equal(text.status,0,text.stderr);assert.match(text.stdout,/Closed tasks since 2026-01-01: 1\./);
+  const bad=run('add','x','--category','nope');assert.equal(bad.status,2);assert.match(bad.stderr,/Unknown category nope/);
 });
