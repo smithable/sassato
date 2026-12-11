@@ -168,7 +168,8 @@ export function openLog(path: string, cap = LOG_CAP_BYTES): (entry: Row) => void
       if (resolve(dir) === root) chmodSync(dir, 0o700);
       let size = 0;
       try { const st = lstatSync(path); check(st.isFile(), 'the log is not a regular file'); size = st.size; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-      if (size >= cap) renameSync(path, `${path}.1`);
+      // Private before it is renamed, so no step leaves the archived copy wider than the live one (the file was checked to be regular above).
+      if (size >= cap) { chmodSync(path, 0o600); renameSync(path, `${path}.1`); }
       const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
       try { fchmodSync(fd, 0o600); writeSync(fd, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`); } finally { closeSync(fd); }
     } catch (error) { process.stderr.write(`supervisor log failed: ${(error as Error).message}\n`); }
