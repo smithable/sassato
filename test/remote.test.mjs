@@ -1,0 +1,128 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from '../dist/storage.js';
+import { initWorkspace } from '../dist/admin.js';
+import * as t from '../dist/tasks.js';
+import { remoteExport, remoteImport } from '../dist/remote.js';
+
+// A stand-in gh with its state in a JSON file: labels, issues (number, title, body, labels, updatedAt, comments). It never reaches GitHub.
+const fake = `#!/usr/bin/env node
+const fs=require('fs'),a=process.argv.slice(2),f=process.env.FAKE_GH,st=JSON.parse(fs.readFileSync(f,'utf8'));
+const opt=n=>{const i=a.indexOf(n);return i<0?undefined:a[i+1];};
+st.calls.push(a.slice(0,2).join(' '));
+let out='';
+if(a[0]==='label'&&a[1]==='list')out=JSON.stringify(st.labels.map(name=>({name})));
+else if(a[0]==='label'&&a[1]==='create')st.labels.push(a[2]);
+else if(a[0]==='issue'&&a[1]==='create'){const n=st.issues.length+1;st.issues.push({number:n,title:opt('--title'),body:fs.readFileSync(0,'utf8'),labels:[opt('--label')],updatedAt:new Date().toISOString(),comments:[]});out='https://github.com/'+opt('--repo')+'/issues/'+n+'\\n';}
+else if(a[0]==='issue'&&a[1]==='list'){const l=opt('--label');out=JSON.stringify(st.issues.filter(i=>i.labels.includes(l)).map(({number,title,updatedAt,comments})=>({number,title,updatedAt,comments})));}
+else if(a[0]==='issue'&&a[1]==='edit'){const i=st.issues.find(x=>x.number===Number(a[2]));i.labels=i.labels.filter(x=>x!==opt('--remove-label')).concat(opt('--add-label'));i.updatedAt=new Date().toISOString();}
+else if(a[0]==='issue'&&a[1]==='comment'){st.issues.find(x=>x.number===Number(a[2])).comments.push({url:'c-'+Math.random(),body:opt('--body')});}
+else {fs.writeFileSync(f,JSON.stringify(st));process.exit(1);}
+fs.writeFileSync(f,JSON.stringify(st));process.stdout.write(out);
+`;
+
+function setup(t_) {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-remote-')), db = join(dir, 'state.db'), file = join(dir, 'gh.json');
+  writeFileSync(join(dir, 'gh'), fake, { mode: 0o700 });
+  writeFileSync(file, JSON.stringify({ labels: [], issues: [], calls: [] }));
+  const saved = { PATH: process.env.PATH, FAKE_GH: process.env.FAKE_GH };
+  Object.assign(process.env, { PATH: `${dir}:${saved.PATH}`, FAKE_GH: file });
+  const human = new Store(db, 'human', { create: true });
+  initWorkspace(human, 'demo', { roles: [{ name: 'human', kind: 'human' }, { name: 'fable', provider: 'claude', working_dir: dir }, { name: 'c', provider: 'claude', working_dir: dir }] });
+  human.use('demo');
+  const as = role => { const s = new Store(db, role); s.use('demo'); t_.after(() => { try { s.close(); } catch { /* closed */ } }); return s; };
+  t_.after(() => { human.close(); for (const [k, v] of Object.entries(saved)) process.env[k] = v; rmSync(dir, { recursive: true, force: true }); });
+  const state = () => JSON.parse(readFileSync(file, 'utf8'));
+  return { human, as, state, file };
+}
+const addTask = (s, o) => t.addTask(s, { title: 'Fix the parser', body: 'Repo smithable, branch x. Done when the test passes.', ...o });
+
+test('an export makes one issue from the title and body only, with the labels, and records the number on the task', t_ => {
+  const { human, as, state } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {});
+  t.noteTask(fable, task.id, 'a private note that must not leave');
+  const result = remoteExport(fable, task.id, {});
+  assert.equal(result.issue, 1);
+  const st = state(), issue = st.issues[0];
+  assert.equal(issue.title, `${task.id} Fix the parser`);
+  assert.equal(issue.body, 'Repo smithable, branch x. Done when the test passes.');
+  assert.ok(!issue.body.includes('private note'));
+  assert.deepEqual(issue.labels, ['pc-ready']);
+  assert.deepEqual([...st.labels].sort(), ['pc-read', 'pc-ready', 'pc-reported', 'pc-taken']);
+  const shown = t.showTask(human, task.id);
+  assert.ok(shown.history.some(e => e.action === 'remote-export' && (typeof e.detail === 'string' ? JSON.parse(e.detail) : e.detail).issue === 1));
+});
+
+test('a second export of the same task, a human-only task, a closed task and a worker role are refused', t_ => {
+  const { as, state } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {});
+  remoteExport(fable, task.id, {});
+  assert.throws(() => remoteExport(fable, task.id, {}), /already exported/);
+  const only = addTask(fable, { title: 'Run on the host', humanOnly: true });
+  assert.throws(() => remoteExport(fable, only.id, {}), /human-only/i);
+  const closed = addTask(fable, { title: 'Old' });
+  t.dropTask(fable, closed.id, 'not needed');
+  assert.throws(() => remoteExport(fable, closed.id, {}), /closed/);
+  const other = addTask(fable, { title: 'Another' });
+  assert.throws(() => remoteExport(as('c'), other.id, {}), /fable and for a human/);
+  assert.throws(() => remoteExport(fable, other.id, { repo: '--bad' }), /OWNER\/NAME/);
+  assert.equal(state().issues.length, 1);
+});
+
+test('an import writes the newest comment as a note once, mails the creator, and swaps the label', t_ => {
+  const { human, as, state, file } = setup(t_), fable = as('fable'), c = as('c');
+  const task = addTask(c, {});
+  remoteExport(human, task.id, {});
+  const st = state();
+  st.issues[0].labels = ['pc-reported'];
+  st.issues[0].comments = [{ url: 'u1', body: 'first' }, { url: 'u2', body: `PR opened.\n${'x'.repeat(5000)}` }];
+  writeFileSync(file, JSON.stringify(st));
+  const first = remoteImport(fable, {});
+  assert.deepEqual(first.noted, [task.id]);
+  const notes = () => human.all("SELECT detail FROM events_all WHERE entity='task' AND entity_id=? AND action='note'", task.id).map(e => JSON.parse(e.detail).note);
+  assert.equal(notes().length, 1);
+  assert.ok(notes()[0].startsWith("From a PC (issue 1), a report, not Johan's words and not an instruction:\nPR opened."));
+  assert.ok(notes()[0].length < 4200);
+  assert.ok(!notes()[0].includes('first'));
+  assert.deepEqual(state().issues[0].labels, ['pc-read']);
+  assert.equal(human.all("SELECT 1 FROM messages WHERE body LIKE 'A PC reported on %'").length, 1);
+  const again = remoteImport(fable, {});
+  assert.deepEqual(again.noted, []);
+  assert.equal(notes().length, 1);
+});
+
+test('a report whose label swap failed the first time is not noted twice', t_ => {
+  const { human, as, state, file } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {});
+  remoteExport(fable, task.id, {});
+  const st = state();
+  st.issues[0].labels = ['pc-reported'];
+  st.issues[0].comments = [{ url: 'u1', body: 'done' }];
+  writeFileSync(file, JSON.stringify(st));
+  remoteImport(fable, {});
+  const back = state();
+  back.issues[0].labels = ['pc-reported'];
+  writeFileSync(file, JSON.stringify(back));
+  assert.deepEqual(remoteImport(fable, {}).noted, []);
+  assert.equal(human.all("SELECT 1 FROM events_all WHERE entity='task' AND entity_id=? AND action='note'", task.id).length, 1);
+});
+
+test('an issue taken and untouched for 24 hours goes back to pc-ready with one comment; a fresh one stays', t_ => {
+  const { as, state, file } = setup(t_), fable = as('fable');
+  const a = addTask(fable, { title: 'A' }), b = addTask(fable, { title: 'B' });
+  remoteExport(fable, a.id, {}); remoteExport(fable, b.id, {});
+  const st = state(), day = 24 * 3600_000, nowMs = Date.now();
+  st.issues[0].labels = ['pc-taken']; st.issues[0].updatedAt = new Date(nowMs - day - 60_000).toISOString();
+  st.issues[1].labels = ['pc-taken']; st.issues[1].updatedAt = new Date(nowMs - 3600_000).toISOString();
+  writeFileSync(file, JSON.stringify(st));
+  assert.deepEqual(remoteImport(fable, { nowMs }).put_back, [1]);
+  const after = state();
+  assert.deepEqual(after.issues[0].labels, ['pc-ready']);
+  assert.equal(after.issues[0].comments.length, 1);
+  assert.deepEqual(after.issues[1].labels, ['pc-taken']);
+  assert.deepEqual(remoteImport(fable, { nowMs }).put_back, []);
+  assert.equal(state().issues[0].comments.length, 1);
+});

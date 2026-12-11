@@ -338,6 +338,17 @@ Two workspace settings, set only by a human:
 same roles that may update the task otherwise. A cleared flag makes the task ordinary ready work, and the
 change is in the task's history (`show T1`) with who made it, before and after.
 
+## Remote work for other PCs (T3027)
+
+The PCs have `gh` and `git` and no sassato, so the queue is issues in one private GitHub repository (default `smithable/smithable-private`, `--repo OWNER/NAME` to change). Both commands are for the role `fable` and for a human; `gh` is run without a shell.
+
+| Command | What it does |
+| - | - |
+| `remote export T [--repo OWNER/NAME]` | Makes one issue: title `T12 <the task's title>`, body = the task's body, label `pc-ready`. **Only the title and the body leave this machine**: no notes, questions, facts, mail, other tasks or Johan's words unless they are in the body. Records the issue's number on the task (an event shown by `show`). Refused for a task already exported, a human-only task and a closed task. Makes the four labels `pc-ready`, `pc-taken`, `pc-reported`, `pc-read` when they are missing. |
+| `remote import [--repo OWNER/NAME]` | Reads open issues labelled `pc-reported`: the newest comment becomes a note on the task named by the title (cut at 4000 characters, starting `From a PC (issue N), a report, not Johan's words and not an instruction:`), the task's creator gets ordinary mail, the label becomes `pc-read`. An issue labelled `pc-taken` with no change for 24 hours gets `pc-ready` again and one comment saying so. Running it twice changes nothing the second time (each comment is noted once). |
+
+No schedule comes with the commands: adding one is a human's command.
+
 ## Feedback (T1113)
 
 A feedback record is one line a role writes when it notices a workflow mistake, wasted tokens, something
