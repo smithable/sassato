@@ -1,9 +1,9 @@
 import { fixtureConfig } from './fixtures/team.mjs';
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
@@ -11,7 +11,7 @@ import { inbox, send } from '../dist/coordination.js';
 import { addTask, takeTask, noteTask } from '../dist/tasks.js';
 import { requestStop } from '../dist/control.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
-import { CHECKPOINT_ASK_MINUTES, decide, heldLocks, lookAt, openLog, readLog, runRound, runService } from '../dist/supervisor-service.js';
+import { CHECKPOINT_ASK_MINUTES, decide, heldLocks, logDestination, lookAt, openLog, readLog, runRound, runService } from '../dist/supervisor-service.js';
 
 // T2228 step 1: the observation-only service. Virtual time as in stalls.test.mjs.
 const HOUR = 3_600_000;
@@ -172,6 +172,42 @@ test('the log is JSON lines, capped, with one rotated copy, and is never read ba
   for (const line of readFileSync(path, 'utf8').trim().split('\n')) assert.ok(JSON.parse(line).ts);
 });
 
+test('the log touches nothing before its first entry, follows no link, and a destination stays in the state folder', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-supervisor-link-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'made-late', 'supervisor.log'), log = openLog(path);
+  assert.equal(existsSync(join(dir, 'made-late')), false, 'opening makes no folder');
+  // A link in the file's place is not followed; what it points at stays as it was.
+  mkdirSync(join(dir, 'real'));
+  writeFileSync(join(dir, 'victim'), 'keep\n');
+  symlinkSync(join(dir, 'victim'), join(dir, 'real', 'supervisor.log'));
+  openLog(join(dir, 'real', 'supervisor.log'))({ event: 'x' });
+  assert.equal(readFileSync(join(dir, 'victim'), 'utf8'), 'keep\n');
+  // A link in the folder's place is refused too.
+  symlinkSync(join(dir, 'real'), join(dir, 'linked'));
+  openLog(join(dir, 'linked', 'other.log'))({ event: 'x' });
+  assert.equal(existsSync(join(dir, 'real', 'other.log')), false);
+  log({ event: 'ok' });
+  assert.match(readFileSync(path, 'utf8'), /"event":"ok"/);
+  // A link higher up, between the state folder and the log, is refused too; and a folder or file made wide is narrowed (T2951).
+  const state = join(dir, 'st'), root = join(state, 'sassato'), env = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = state;
+  try {
+    mkdirSync(root, { recursive: true, mode: 0o755 });
+    writeFileSync(join(root, 'wide.log'), '', { mode: 0o644 });
+    openLog(join(root, 'wide.log'))({ event: 'x' });
+    assert.equal(statSync(root).mode & 0o777, 0o700);
+    assert.equal(statSync(join(root, 'wide.log')).mode & 0o777, 0o600);
+    mkdirSync(join(dir, 'elsewhere'));
+    symlinkSync(join(dir, 'elsewhere'), join(root, 'hop'));
+    openLog(join(root, 'hop', 'deep', 'x.log'))({ event: 'x' });
+    assert.equal(existsSync(join(dir, 'elsewhere', 'deep')), false);
+  } finally { if (env === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = env; }
+  const folder = join(dir, 'state', 'sassato');
+  assert.equal(logDestination(join(folder, 'a.log'), folder), join(folder, 'a.log'));
+  for (const bad of [join(dir, 'a.log'), join(folder, '..', 'a.log'), folder]) assert.throws(() => logDestination(bad, folder), /names a file inside/);
+});
+
 test('heldLocks reads the kernel table by inode and takes nothing', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'sassato-supervisor-locks-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -195,9 +231,9 @@ test('the service runs one round with --once, logs start, round and end, and wri
 });
 
 test('the command line parses --supervised and the run flags, and --one-round runs once and writes the log', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'sassato-supervisor-cli-')), db = join(dir, 'state.db'), log = join(dir, 'x.log');
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-supervisor-cli-')), db = join(dir, 'state.db'), log = join(dir, 'sassato', 'x.log');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const run = (args, role = '') => spawnSync(process.execPath, [resolve('bin/sassato.js'), '--db', db, '--workspace', 'team', ...args], { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: role, SASSATO_WORKSPACE: '' } });
+  const run = (args, role = '') => spawnSync(process.execPath, [resolve('bin/sassato.js'), '--db', db, '--workspace', 'team', ...args], { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: role, SASSATO_WORKSPACE: '', XDG_STATE_HOME: dir } });
   assert.equal(run(['init', '--config', fixtureConfig]).status, 0);
   const set = run(['workspace', 'set', '--supervised', 'b,a', '--as', 'human']);
   assert.equal(set.status, 0, set.stderr);
@@ -205,6 +241,12 @@ test('the command line parses --supervised and the run flags, and --one-round ru
   const once = run(['supervise', 'run', '--one-round', '--interval', '30', '--log', log, '--locks', join(dir, 'none')], 'c');
   assert.equal(once.status, 0, once.stderr);
   assert.match(readFileSync(log, 'utf8'), /"event":"end","reason":"once"/);
+  // T2951: a destination outside the supervisor's state folder is refused before anything is written.
+  const elsewhere = join(tmpdir(), `sassato-elsewhere-${process.pid}`, 'x.log');
+  const refused = run(['supervise', 'run', '--one-round', '--interval', '30', '--log', elsewhere, '--locks', join(dir, 'none')], 'c');
+  assert.equal(refused.status, 3);
+  assert.match(refused.stderr, /--log names a file inside/);
+  assert.equal(existsSync(dirname(elsewhere)), false);
   assert.equal(run(['workspace', 'set', '--supervised', 'none', '--as', 'human']).status, 0);
   assert.doesNotMatch(run(['workspace', 'settings', '--json']).stdout, /supervised_roles/);
 });

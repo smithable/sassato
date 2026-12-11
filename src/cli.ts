@@ -24,6 +24,7 @@ import { closedSince, prune, renderClosed, renderPrune, type ClosedData, type Pr
 import { forgotten, renderForgotten, type ForgottenData } from './forgotten.js';
 import { explain, listChecks, renderChecks } from './checks.js';
 import { runReport } from './report.js';
+import { hookCaller, viewerCaller } from './viewer.js';
 import { listSaid, removeSaid, renderRemoved, renderSaid, runSaid } from './said.js';
 import { removeText, renderTextRemoved } from './remove-text.js';
 import { linkSaid, renderLinked, renderTrail, showSaid, withSaid } from './said-links.js';
@@ -427,10 +428,13 @@ function checkOwnRole(s: Store, own: string | undefined): void {
 export async function main(argv = process.argv.slice(2)): Promise<void> {
   process.umask(0o077);
   // Ahead of every other step: a hook's report must never print or fail, whatever its arguments.
-  if (argv[0]==='report' && !argv.includes('--help') && !argv.includes('-h')) return runReport(argv.slice(1), databasePath);
+  // T2951: a viewer's hook is refused as quietly as any other failure, on every path that skips the ordinary check below.
+  const hook=hookCaller(argv);
+  const viewerHook=():boolean=>viewerCaller(databasePath(hook.db),hook.workspace,hook.as,process.env.SASSATO_ROLE||undefined);
+  if (argv[0]==='report' && !argv.includes('--help') && !argv.includes('-h')) return viewerHook()?undefined:runReport(argv.slice(1), databasePath);
   // The same for recording what was said; 'said list' and 'said remove' are ordinary commands.
   const words=argv.filter((a,i)=>!a.startsWith('-')&&!(argv[i-1]?.startsWith('--')&&strings.includes(argv[i-1].slice(2))));
-  if (words[0]==='said' && !['list','browse','remove','show','link'].includes(words[1]) && !argv.includes('--help') && !argv.includes('-h')) return runSaid(argv, databasePath);
+  if (words[0]==='said' && !['list','browse','remove','show','link'].includes(words[1]) && !argv.includes('--help') && !argv.includes('-h')) return viewerHook()?undefined:runSaid(argv, databasePath);
   const wantsJson=argv.includes('--json'); let store: Store | undefined; let mark: number | undefined;
   try {
     const opts: Record<string,{type:'string'|'boolean';short?:string;multiple?:boolean}> = {};
@@ -468,7 +472,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     const jsonLaunch=()=>check(!bool('json')||bool('dry-run')||str('terminal')==='windows-terminal'||bool('new-window')&&str('terminal')!=='native','Interactive native launch cannot use --json; use --dry-run --json to inspect');
     let result: unknown;
     // T2496: before any branch (init, restore, machine, migrate and index too), a viewer reads three things and nothing else.
-    if(actor&&workspace&&existsSync(db)){let viewer=false;try{const peek=new DatabaseSync(db,{readOnly:true});try{viewer=!!peek.prepare('SELECT 1 FROM roles r JOIN workspaces w ON w.id=r.workspace_id WHERE w.name=? AND r.name=? AND r.viewer=1').get(workspace,actor);}finally{peek.close();}}catch{/* no database or an older schema: no viewer */}check(!viewer||['supervise status','checkpoint show','tasks'].includes(command),'A viewer role may only run supervise status, checkpoint show and tasks',3);}
+    check(!viewerCaller(db,workspace,actor?[actor]:[],process.env.SASSATO_ROLE||undefined)||['supervise status','checkpoint show','tasks'].includes(command),'A viewer role may only run supervise status, checkpoint show and tasks',3);
     if(command.startsWith('index ')) {
       const index=await import('./index.js');
       const options={repo:str('repo'),cache:str('cache'),limit:num('limit'),tests:bool('tests')};
@@ -730,13 +734,13 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         case 'supervise assignment': empty();result=supervised.isSupervised(s)?supervised.supervisedAssignment(s):attended.attendedAssignment(s);break;
         case 'supervise reconcile': empty();result=(supervised.isSupervised(s)?supervised.reconcileSupervised:attended.reconcileAttended)(s,need('session-id'));break;
         case 'supervise ready': empty();result=(supervised.isSupervised(s)?supervised.readySupervised:attended.readyAttended)(s,checkpointEvidence(need('file')),expectNum());break;
-        case 'supervise run': empty();await supervisorService.runService(s,{act:actWithStartAll(),intervalSeconds:integer(str('interval')??'60','interval'),once:bool('one-round'),logPath:str('log'),lockPaths:(str('locks')??'').split(',').filter(Boolean)});return;
+        case 'supervise run': empty();await supervisorService.runService(s,{act:actWithStartAll(),intervalSeconds:integer(str('interval')??'60','interval'),once:bool('one-round'),logPath:supervisorService.logDestination(str('log')),lockPaths:(str('locks')??'').split(',').filter(Boolean)});return;
         case 'supervise unblock': {const role=arg('worker role');empty();result=clearReplacementBlock(s,role,need('reason'));break;}
         case 'supervise policy': {empty();const file=str('file');if(file===undefined){result=getSupervisorPolicy(s);break;}const fd=openSync(file,'r');let body:string;try{check(fstatSync(fd).isFile(),'--file must be a regular file');const buffer=Buffer.alloc(65537),n=readSync(fd,buffer,0,65537,0);check(n<=65536,'--file is larger than 64 KiB');body=buffer.toString('utf8',0,n);}finally{closeSync(fd);}let policy:unknown;try{policy=JSON.parse(body);}catch{check(false,'--file must hold valid JSON');}result=setSupervisorPolicy(s,policy);break;}
-        case 'supervise retire': {const role=arg('worker role');empty();result=retireGeneration(s,role,need('reason'),{log:supervisorService.openLog(str('log')??supervisorService.defaultLogPath())});break;}
+        case 'supervise retire': {const role=arg('worker role');empty();result=retireGeneration(s,role,need('reason'),{log:supervisorService.openLog(supervisorService.logDestination(str('log')))});break;}
         case 'supervise start': {const role=arg('worker role');empty();result=requestStart(s,role,need('task'),need('checkout'));break;}
-        case 'supervise log': {empty();const skipped={count:0};result=supervisorService.readLog(str('log')??supervisorService.defaultLogPath(),{since:str('since'),role:str('role'),limit:str('limit')===undefined?undefined:integer(str('limit')!,'limit'),skipped});if(skipped.count)process.stderr.write(`sassato: ${skipped.count} log line(s) with no readable time or not JSON were left out\n`);break;}
-        case 'supervise status': empty();result={...supervisor.supervisorStatus(s),supervised_roles:roleStatus(s,str('log')??supervisorService.defaultLogPath()),usage:usageStatus(s)};break;
+        case 'supervise log': {empty();const skipped={count:0};result=supervisorService.readLog(supervisorService.logDestination(str('log')),{since:str('since'),role:str('role'),limit:str('limit')===undefined?undefined:integer(str('limit')!,'limit'),skipped});if(skipped.count)process.stderr.write(`sassato: ${skipped.count} log line(s) with no readable time or not JSON were left out\n`);break;}
+        case 'supervise status': empty();result={...supervisor.supervisorStatus(s),supervised_roles:roleStatus(s,supervisorService.logDestination(str('log'))),usage:usageStatus(s)};break;
         case 'supervise ping': {const role=arg('worker role');empty();result=supervisor.requestSupervisorPing(s,role);break;}
         case 'supervise ack': {const nonce=arg('ping nonce');empty();result=supervisor.acknowledgeSupervisorPing(s,nonce,integer(need('generation'),'worker generation'));break;}
         case 'checkout register': empty();result=checkouts.registerCheckout(s,need('dir'));break;

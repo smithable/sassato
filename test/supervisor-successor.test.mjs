@@ -737,10 +737,14 @@ test('retiring a record is refused while a process of the generation is live, an
 });
 
 test('the retire command is wired: a human only, and only for a role with a record',t=>{
-  const f=fixture(t),log=join(mkdtempSync(join(tmpdir(),'sassato-retire-')),'supervisor.log');service(t,f);t.after(()=>rmSync(dirname(log),{recursive:true,force:true}));
-  const run=actor=>spawnSync(process.execPath,[resolve('bin/sassato.js'),'supervise','retire','builder','--reason','looked','--log',log,'--as',actor,'--workspace','demo','--json'],{env:{...process.env,SASSATO_DB:f.db},encoding:'utf8'});
+  const f=fixture(t),state=mkdtempSync(join(tmpdir(),'sassato-retire-')),log=join(state,'sassato','supervisor.log');service(t,f);t.after(()=>rmSync(state,{recursive:true,force:true}));
+  const run=actor=>spawnSync(process.execPath,[resolve('bin/sassato.js'),'supervise','retire','builder','--reason','looked','--log',log,'--as',actor,'--workspace','demo','--json'],{env:{...process.env,SASSATO_DB:f.db,XDG_STATE_HOME:state},encoding:'utf8'});
   const other=run('reviewer');assert.notEqual(other.status,0);assert.match(other.stdout+other.stderr,/human/i);
   const asked=run('human');assert.notEqual(asked.status,0);assert.match(asked.stdout+asked.stderr,/no managed record|supervisor policy/);
+  // The refusal made nothing in the state folder, and a destination outside it is refused (T2951).
+  assert.equal(existsSync(join(state,'sassato')),false);
+  const elsewhere=spawnSync(process.execPath,[resolve('bin/sassato.js'),'supervise','retire','builder','--reason','looked','--log',join(state,'elsewhere.log'),'--as','human','--workspace','demo','--json'],{env:{...process.env,SASSATO_DB:f.db,XDG_STATE_HOME:state},encoding:'utf8'});
+  assert.equal(elsewhere.status,3);assert.match(elsewhere.stdout+elsewhere.stderr,/--log names a file inside/);
 });
 
 test('retiring a record is refused when anything about the generation cannot be read, or by anyone but a human',async t=>{

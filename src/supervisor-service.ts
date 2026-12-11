@@ -3,9 +3,9 @@
 // (a ping, a mail, a stall report that travels the nudge chain) and writes what it saw and did to a log that is output
 // only and never read back. It starts, ends and replaces no session; its protected-job locks are read, never taken.
 import { usageRound } from './usage-readings.js';
-import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
+import { chmodSync, closeSync, constants, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Store, Row } from './storage.js';
 import { check, fail } from './errors.js';
@@ -153,15 +153,34 @@ function perform(s: Store, now: number, role: string, act: Act, look: Look, deci
 
 /** The log: JSON lines in one file, size-capped with one rotated copy; written, never read back. */
 export function openLog(path: string, cap = LOG_CAP_BYTES): (entry: Row) => void {
-  mkdirSync(dirname(path), { recursive: true });
+  // T2951: nothing is made or touched before the first entry, so a command that refuses first leaves the disk as it was;
+  // the folder is not a link, the file is a regular one opened without following a link, and the rotated copy is replaced, not followed.
   return (entry) => {
     try {
+      const dir = dirname(path);
+      // From the state folder down to the log's folder no step is a link, and each is looked at before anything is made in it;
+      // the state folder keeps mode 0700.
+      const root = resolve(dirname(defaultLogPath())), rel = relative(root, resolve(dir));
+      const steps = rel.startsWith('..') || isAbsolute(rel) ? [resolve(dir)] : ['', ...rel.split(sep).filter(Boolean)].map((_, i, all) => join(root, ...all.slice(0, i + 1)));
+      for (const step of steps) {
+        try { check(!lstatSync(step).isSymbolicLink(), 'the log folder is a link'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; mkdirSync(step, { recursive: true, mode: 0o700 }); }
+      }
+      if (resolve(dir) === root) chmodSync(dir, 0o700);
       let size = 0;
-      try { size = statSync(path).size; } catch { /* a new file */ }
+      try { const st = lstatSync(path); check(st.isFile(), 'the log is not a regular file'); size = st.size; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
       if (size >= cap) renameSync(path, `${path}.1`);
-      appendFileSync(path, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`);
+      const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+      try { fchmodSync(fd, 0o600); writeSync(fd, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`); } finally { closeSync(fd); }
     } catch (error) { process.stderr.write(`supervisor log failed: ${(error as Error).message}\n`); }
   };
+}
+
+/** T2951: a --log destination is a file under the supervisor's own state folder, not a path elsewhere on the account. */
+export function logDestination(path: string | undefined, folder = dirname(defaultLogPath())): string {
+  if (path === undefined) return defaultLogPath();
+  const target = resolve(path), rel = relative(resolve(folder), target);
+  check(rel !== '' && !rel.startsWith('..') && !isAbsolute(rel), `--log names a file inside ${folder}`, 3);
+  return target;
 }
 /** What the service did, read back (T2425): the log's lines of the last file and its rotated copy, oldest first. */
 export function readLog(path: string, opts: { since?: string; role?: string; limit?: number; skipped?: { count: number } } = {}, now = Date.now()): Row[] {

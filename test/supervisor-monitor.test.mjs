@@ -102,3 +102,12 @@ test('a generation frozen during wait still returns its cursor and leaves a posi
   controller.run("UPDATE managed_workers SET state='running' WHERE id='worker'");
   const lease=armManagedWaiter(worker,result.cursor);assert.ok(lease);disarmManagedWaiter(worker,lease,result.cursor);
 });
+
+test('status lists a role\'s open jobs of its own workspace only (T2951)',t=>{
+  const {controller,db}=fixture(t);
+  const other=new Store(db,'builder',{create:true});initWorkspace(other,'elsewhere');t.after(()=>other.close());
+  const job=(s,kind)=>s.run("INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",s.ws,'builder',kind,'x','running',1,1,1,process.pid,new Date().toISOString());
+  job(controller,'mine');job(other,'theirs');
+  const row=supervisorStatus(controller).workers.find(r=>r.role==='builder');
+  assert.deepEqual(row.jobs.map(j=>j.kind),['mine']);
+});
