@@ -8,10 +8,18 @@ export function isViewer(db: string, workspace: string | undefined, ...names: (s
   try {
     const peek = new DatabaseSync(db, { readOnly: true });
     try {
+      // A writer holding the file for a moment is not a viewer: wait for it before giving up (T3014).
+      peek.exec('PRAGMA busy_timeout = 2000');
       const sql = 'SELECT 1 FROM roles r JOIN workspaces w ON w.id=r.workspace_id WHERE r.name=? AND r.viewer=1' + (workspace ? ' AND w.name=?' : '');
       return roles.some((role) => !!peek.prepare(sql).get(...(workspace ? [role, workspace] : [role])));
     } finally { peek.close(); }
-  } catch (error) { return !/no such (column|table)/.test(String((error as Error).message)); }
+  } catch (error) {
+    const message = String((error as Error).message);
+    if (/no such (column|table)/.test(message)) return false;
+    // Fails closed, but not in silence: a read error is said once, so a refused command or a dropped hook line has its reason (T3014).
+    process.stderr.write(`sassato: the viewer check could not read the database (${message}); treating the caller as a viewer\n`);
+    return true;
+  }
 }
 
 /** The caller is a viewer if any name it gave with --as is one in the workspace it named, or its session role (SASSATO_ROLE) is one in any workspace. */
