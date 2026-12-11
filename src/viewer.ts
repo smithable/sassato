@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
 /** T2951: is any of these names a viewer role (read-only), in the workspace named, or in any when none is? A database that cannot be read means yes (fails closed); one without the viewer column yet, or none, means no. */
-export function isViewer(db: string, workspace: string | undefined, ...names: (string | undefined)[]): boolean {
+export function isViewer(db: string, workspace: string | undefined, names: (string | undefined)[], say?: (line: string) => void): boolean {
   const roles = names.filter((n): n is string => !!n);
   if (!roles.length || !existsSync(db)) return false;
   try {
@@ -16,15 +16,15 @@ export function isViewer(db: string, workspace: string | undefined, ...names: (s
   } catch (error) {
     const message = String((error as Error).message);
     if (/no such (column|table)/.test(message)) return false;
-    // Fails closed, but not in silence: a read error is said once, so a refused command or a dropped hook line has its reason (T3014).
-    process.stderr.write(`sassato: the viewer check could not read the database (${message}); treating the caller as a viewer\n`);
+    // Fails closed, but not in silence: a read error is said to the command's own caller (never a hook, which prints nothing), so a refused command or a dropped hook line has its reason (T3014).
+    say?.(`sassato: the viewer check could not read the database (${message}); treating the caller as a viewer\n`);
     return true;
   }
 }
 
 /** The caller is a viewer if any name it gave with --as is one in the workspace it named, or its session role (SASSATO_ROLE) is one in any workspace. */
-export function viewerCaller(db: string, workspace: string | undefined, as: string[], sessionRole: string | undefined): boolean {
-  return isViewer(db, workspace, ...as) || isViewer(db, undefined, sessionRole);
+export function viewerCaller(db: string, workspace: string | undefined, as: string[], sessionRole: string | undefined, say?: (line: string) => void): boolean {
+  return isViewer(db, workspace, as, say) || isViewer(db, undefined, [sessionRole], say);
 }
 
 /** The caller a hook's argv names (--as, --workspace, --db), the environment's otherwise, for the checks that run before parsing. */

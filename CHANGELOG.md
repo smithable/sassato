@@ -3,7 +3,7 @@
 ## 0.1.3 — unreleased
 
 - **Fixed:** a viewer role is refused on every entry path (T2951): the report and said hooks, a call with no `--workspace`, and a session whose own role is the viewer. The supervisor's log is made only at its first entry, inside its own state folder (mode 0700/0600, no symlink followed), and `--log` must name a file there; supervise status lists a role's jobs of its own workspace only.
-- **Changed:** a viewer check that cannot read the database waits up to two seconds for a writer, and says why when it still refuses (T3014).
+- **Changed:** a viewer check that cannot read the database waits up to two seconds for a writer, and says why when a command it refuses cannot read it (T3014).
 - **Changed:** a hold a human placed on a task is cleared only by a human or the role it waits on, not by the task's holder (T2989).
 - **Changed:** a note with `--words` is accepted only from a human, the task's owner or creator, or a workspace relay (T2990).
 - **Changed:** a task with a Johan-feedback mark or newer words not yet answered for no longer becomes a topic, and `tasks --closed-since` lists closed topics too; a fact that carries a human's words is corrected only by a human, a relay or its writer; a task a schedule issues records the schedule's maker as its creator, and an agent that made a human-only task may no longer edit it, only ask on it (T2966).
