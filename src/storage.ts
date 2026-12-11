@@ -541,7 +541,7 @@ ALTER TABLE tasks ADD COLUMN size TEXT CHECK(size IN ('small','medium','large'))
 CREATE TABLE task_closings(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), task_id INTEGER NOT NULL,
   closed_at TEXT NOT NULL, role TEXT NOT NULL, provider TEXT, model TEXT, effort TEXT, task_effort TEXT, category TEXT, size TEXT,
   taken_at TEXT, minutes INTEGER, blocked_minutes INTEGER NOT NULL, refusals INTEGER NOT NULL, review_rounds INTEGER NOT NULL,
-  johan_feedback INTEGER NOT NULL CHECK(johan_feedback IN (0,1)), verify TEXT, answered_questions TEXT NOT NULL DEFAULT '[]');
+  johan_feedback INTEGER NOT NULL CHECK(johan_feedback IN (0,1)), verify_note INTEGER, answered_questions TEXT NOT NULL DEFAULT '[]');
 CREATE INDEX task_closings_time ON task_closings(workspace_id,closed_at);
 CREATE TABLE token_spans(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), role TEXT NOT NULL,
   session_id TEXT NOT NULL, from_at TEXT NOT NULL, to_at TEXT NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER NOT NULL,

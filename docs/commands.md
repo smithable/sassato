@@ -1483,10 +1483,12 @@ review rounds, refused writes, reopenings and feedback tasks that name the task.
 transaction: the holder, the provider, model and effort its role record names, the task's own effort, category and size,
 minutes from the first take of this closing (after its last reopen) to done, minutes blocked in that time, refused
 `take`/`note`/`done` on it, review verdicts (`review --approve`/`--reject`; a read given only in mail or a note is not
-counted), Johan's feedback mark with its Verify line, and the numbers of the questions on it a human answered (the
-answer is read where it is kept when `stats tasks` runs, so `said remove` reaches it). Reopenings and feedback tasks (a
-title that starts with Feedback and names the task as T123) are counted when `stats tasks` runs. Tasks closed before
-schema 34 have no row. Nothing here leaves the machine.
+counted), Johan's feedback mark with the note that holds its Verify line, and the numbers of the questions on it a
+human answered. The row keeps event and question numbers only: the Verify line and the answers are read where they are
+kept when `stats tasks` runs, so `said remove` reaches every copy. Reopenings (every `reopened` in the task's history) and
+feedback tasks (a title that starts with Feedback and names the task as T123) are counted when `stats tasks` runs. A task
+reopened and not closed again is left out until its next `done`; tasks closed before schema 34 have no row. Nothing
+here leaves the machine.
 
 `sas stats import-tokens FILE` reads token figures a helper outside sassato writes: one line per session span,
 `role session-id from to input output cached`, tab or space separated, times in ISO form; an empty line or one that
@@ -1494,7 +1496,8 @@ starts with # is skipped. A bad line refuses the whole file with its line number
 to) imported again takes the newer figures. sassato opens no transcript: it reads only the file it is given.
 `stats tasks` spreads each span over the tasks its role held then (from its claim to the task's completion, drop,
 hand-over, release or submission): the span is cut where a hold begins or ends, each piece goes in equal parts to the
-tasks held through it, and a piece in which none was held is counted as tokens in no held task.
+tasks held through it, and a piece in which none was held is counted as tokens in no held task. A task's tokens are
+its closing holder's: what another role spent while it held the task (before a reopen or a hand-over) is not in them.
 
 `sas stats --day DATE [--role ROLE]` shows where each agent role's day went, in the machine's time zone,
 minute by minute, summing to the part of the day gone:

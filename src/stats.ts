@@ -1,6 +1,6 @@
 import { type Row, type Store } from './storage.js';
 import { check, name } from './errors.js';
-import { closingNotes, verifyOf } from './verify-line.js';
+import { verifyOf } from './verify-line.js';
 
 /**
  * A read-only report from what sassato already stores (T1241): how long mail stayed unread, urgent
@@ -208,14 +208,15 @@ export function heldTasks(s: Store, role: string, until: string): { task: string
  * T3033: one row per closing, written in the done's own transaction, with the figures sassato has then: the holder's
  * role and the model and effort its role record names, minutes from the first take of this closing (after its last
  * reopen) to done, minutes blocked in that time, refused writes on it, review verdicts, Johan's feedback mark with the
- * Verify line, and the questions on it a human answered (their numbers: the answer is read where it is kept, so said remove reaches it). Reopenings, later feedback tasks and tokens are counted when
+ * note that holds its Verify line, and the questions on it a human answered: event and question numbers only, so the words
+ * are read where they are kept when stats tasks runs, and said remove reaches every copy. Reopenings, later feedback tasks and tokens are counted when
  * stats tasks runs, since they come after.
  */
 export function recordClosing(s: Store, row: Row): void {
   const task = `T${row.id}`, closedAt = String(row.completed_at), closed = Date.parse(closedAt);
   const holder = row.owner ?? s.requireActor();
   const role = s.get('SELECT provider,model,reasoning_effort FROM roles WHERE workspace_id=? AND name=?', s.ws, holder) ?? {};
-  const events = s.all(`SELECT action,created_at,json_extract(detail,'$.after.status') AS status FROM events_all
+  const events = s.all(`SELECT id,action,created_at,CASE WHEN json_valid(detail) THEN json_extract(detail,'$.after.status') END AS status FROM events_all
     WHERE workspace_id=? AND entity='task' AND entity_id=? ORDER BY id`, s.ws, task);
   const start = events.map(e => e.action).lastIndexOf('reopened') + 1, closing = events.slice(start);
   const taken = closing.find(e => e.action === 'claimed')?.created_at ?? null;
@@ -233,10 +234,14 @@ export function recordClosing(s: Store, row: Row): void {
   const rounds = closing.filter(e => e.action === 'review-approved' || e.action === 'review-rejected').length;
   const answered = s.all(`SELECT q.id FROM questions q JOIN roles r ON r.workspace_id=q.workspace_id AND r.name=q.answered_by AND r.kind='human'
     WHERE q.workspace_id=? AND q.task_id=? AND q.status='answered' ORDER BY q.id`, s.ws, row.id).map(q => `H${q.id}`);
-  s.run(`INSERT INTO task_closings(workspace_id,task_id,closed_at,role,provider,model,effort,task_effort,category,size,taken_at,minutes,blocked_minutes,refusals,review_rounds,johan_feedback,verify,answered_questions)
+  // The newest note of this closing whose text holds a Verify line in its form (the line done checked).
+  const verifyNote = row.johan_feedback ? s.all(`SELECT id,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note'
+    AND id>? AND json_valid(detail) AND json_extract(detail,'$.aside') IS NULL ORDER BY id DESC`, s.ws, task, start ? Number(events[start - 1].id) : 0)
+    .find(e => verifyOf([String(JSON.parse(e.detail).note ?? '')]))?.id ?? null : null;
+  s.run(`INSERT INTO task_closings(workspace_id,task_id,closed_at,role,provider,model,effort,task_effort,category,size,taken_at,minutes,blocked_minutes,refusals,review_rounds,johan_feedback,verify_note,answered_questions)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, s.ws, row.id, closedAt, holder, role.provider ?? null, role.model ?? null, role.reasoning_effort ?? null,
     row.effort ?? null, row.category ?? null, row.size ?? null, taken, taken ? minutes(taken, closedAt) : null, Math.round(blockedMs / MINUTE), refused, rounds,
-    row.johan_feedback ? 1 : 0, row.johan_feedback ? verifyOf(closingNotes(s, task)) : null, JSON.stringify(answered));
+    row.johan_feedback ? 1 : 0, verifyNote, JSON.stringify(answered));
 }
 
 const SESSION_ID = /^[A-Za-z0-9._:@-]{1,200}$/;
@@ -275,7 +280,7 @@ export function importTokens(s: Store, content: string): Row {
 }
 
 type Tokens = { input: number; output: number; cached: number };
-/** Each span's figures spread over the tasks its role held in that time: the span is cut where a hold begins or ends,
+/** Each span's figures spread over the tasks its role held in that time, kept per role and task (role|T1): the span is cut where a hold begins or ends,
  * each piece goes in equal parts to the tasks held through it, and a piece in which none was held stays unassigned. */
 function spreadTokens(s: Store, until: string): { byTask: Map<string, Tokens>; unassigned: Tokens } {
   const byTask = new Map<string, Tokens>(), unassigned = { input: 0, output: 0, cached: 0 }, held = new Map<string, ReturnType<typeof heldTasks>>();
@@ -286,14 +291,14 @@ function spreadTokens(s: Store, until: string): { byTask: Map<string, Tokens>; u
     if (b <= a) { // A span with no length goes to what was held at its moment.
       const at = holds.filter(h => h.from <= a && a < h.to);
       if (!at.length) put(unassigned, r, 1);
-      for (const h of at) { const t = byTask.get(h.task) ?? { input: 0, output: 0, cached: 0 }; put(t, r, 1 / at.length); byTask.set(h.task, t); }
+      for (const h of at) { const t = byTask.get(`${r.role}|${h.task}`) ?? { input: 0, output: 0, cached: 0 }; put(t, r, 1 / at.length); byTask.set(`${r.role}|${h.task}`, t); }
       continue;
     }
     const cuts = [...new Set([a, b, ...holds.flatMap(h => [h.from, h.to]).filter(x => x > a && x < b)])].sort((x, y) => x - y);
     for (let i = 0; i + 1 < cuts.length; i++) {
       const share = (cuts[i + 1] - cuts[i]) / (b - a), through = holds.filter(h => h.from <= cuts[i] && cuts[i + 1] <= h.to);
       if (!through.length) { put(unassigned, r, share); continue; }
-      for (const h of through) { const t = byTask.get(h.task) ?? { input: 0, output: 0, cached: 0 }; put(t, r, share / through.length); byTask.set(h.task, t); }
+      for (const h of through) { const t = byTask.get(`${r.role}|${h.task}`) ?? { input: 0, output: 0, cached: 0 }; put(t, r, share / through.length); byTask.set(`${r.role}|${h.task}`, t); }
     }
   }
   return { byTask, unassigned };
@@ -311,15 +316,15 @@ export function taskStats(s: Store, options: TaskStatsOptions = {}): Row {
   check(options.since === undefined || !Number.isNaN(Date.parse(options.since)), 'Use --since with a date, such as 2026-11-22', 2);
   const since = options.since === undefined ? '' : new Date(options.since).toISOString(), now = (options.now ?? new Date()).toISOString();
   return s.snapshot(() => {
-    const first = new Map<number, string>();
-    for (const r of s.all('SELECT task_id,min(closed_at) AS at FROM task_closings WHERE workspace_id=? GROUP BY task_id', s.ws)) first.set(r.task_id, r.at);
-    const rows = s.all(`SELECT c.* FROM task_closings c WHERE c.workspace_id=? AND c.id=(SELECT max(id) FROM task_closings x WHERE x.workspace_id=c.workspace_id AND x.task_id=c.task_id)
+    // A task reopened and not closed again is not counted until its next done.
+    const rows = s.all(`SELECT c.* FROM task_closings c JOIN tasks t ON t.workspace_id=c.workspace_id AND t.id=c.task_id AND t.status='done'
+      WHERE c.workspace_id=? AND c.id=(SELECT max(id) FROM task_closings x WHERE x.workspace_id=c.workspace_id AND x.task_id=c.task_id)
       AND c.closed_at>=? ORDER BY c.closed_at`, s.ws, since);
+    // Every reopen in the task's history, from before schema 34 too (a reopen follows a closing).
     const reopened = new Map<string, number>();
-    for (const r of s.all(`SELECT entity_id,created_at FROM events_all WHERE workspace_id=? AND entity='task' AND action='reopened'`, s.ws)) {
-      const at = first.get(Number(r.entity_id.slice(1)));
-      if (at !== undefined && r.created_at > at) reopened.set(r.entity_id, (reopened.get(r.entity_id) ?? 0) + 1);
-    }
+    for (const r of s.all(`SELECT entity_id,count(*) AS n FROM events_all WHERE workspace_id=? AND entity='task' AND action='reopened' GROUP BY entity_id`, s.ws)) reopened.set(r.entity_id, Number(r.n));
+    const verifyNotes = new Map<number, string>(s.all(`SELECT c.verify_note AS id,e.detail FROM task_closings c JOIN events e ON e.workspace_id=c.workspace_id AND e.id=c.verify_note
+      WHERE c.workspace_id=? AND json_valid(e.detail)`, s.ws).map(e => [Number(e.id), String(JSON.parse(e.detail).note ?? '')]));
     // Feedback tasks (their title starts Feedback) that name a task by its number.
     const named = new Map<string, number>();
     for (const f of s.all("SELECT title,body FROM tasks WHERE workspace_id=? AND title LIKE 'Feedback%'", s.ws))
@@ -328,11 +333,12 @@ export function taskStats(s: Store, options: TaskStatsOptions = {}): Row {
     // A human's answers as they are kept now (a removed one reads as its removal).
     const answers = new Map<string, string>(s.all("SELECT id,answer FROM questions WHERE workspace_id=? AND status='answered'", s.ws).map(q => [`H${q.id}`, String(q.answer ?? '')]));
     const tasks = rows.map(r => {
-      const id = `T${r.task_id}`, t = byTask.get(id);
+      // The holder's own tokens on the task: another role that held it before (a reopen, a hand-over) is not credited to this model.
+      const id = `T${r.task_id}`, t = byTask.get(`${r.role}|${id}`);
       return { task: id, closed_at: r.closed_at, role: r.role, provider: r.provider, model: r.model, effort: r.task_effort ?? r.effort, category: r.category, size: r.size,
         minutes: r.minutes, blocked_minutes: r.blocked_minutes, refusals: r.refusals, review_rounds: r.review_rounds, reopenings: reopened.get(id) ?? 0, feedback: named.get(id) ?? 0,
         tokens: t ? { input: Math.round(t.input), output: Math.round(t.output), cached: Math.round(t.cached) } : null,
-        johan_feedback: Boolean(r.johan_feedback), verify: r.verify,
+        johan_feedback: Boolean(r.johan_feedback), verify: r.verify_note === null ? null : verifyOf([verifyNotes.get(Number(r.verify_note)) ?? '']),
         human_answers: (JSON.parse(r.answered_questions) as string[]).map(q => ({ question: q, answer: answers.get(q) ?? null })) };
     });
     const group = (key: 'category' | 'size' | 'model' | 'effort') => {
@@ -354,6 +360,7 @@ export function taskStats(s: Store, options: TaskStatsOptions = {}): Row {
         'tasks closed before schema 34: no row was written at their done',
         'reads given only in mail or notes (not sassato review verdicts) are not review rounds',
         'tokens of a session before its role took a task, or while it held none, are unassigned; tokens are what import-tokens was given',
+        'a task closes with its holder\'s tokens on it; tokens another role spent while it held the task are not in its figures',
       ],
     };
   });

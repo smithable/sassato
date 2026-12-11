@@ -11,7 +11,7 @@ import {Store} from '../dist/storage.js';
 import {initWorkspace} from '../dist/admin.js';
 import {send,inbox,context} from '../dist/coordination.js';
 import {saveNotificationProgress} from '../dist/notification-progress.js';
-import {addTask,takeTask,submitTask,reviewTask,askHuman,showTask,noteTask,doneTask,recordRefusal,updateTask,blockTask,resolveBlocker,reopenTask,answerQuestion} from '../dist/tasks.js';
+import {addTask,takeTask,submitTask,reviewTask,askHuman,showTask,noteTask,doneTask,recordRefusal,updateTask,blockTask,resolveBlocker,reopenTask,answerQuestion,releaseTask} from '../dist/tasks.js';
 const cli=new URL('../bin/sassato.js',import.meta.url).pathname;
 import {stats,formatStats,taskStats,formatTaskStats,importTokens} from '../dist/stats.js';
 
@@ -184,9 +184,14 @@ test('done writes one row with the holder, its model, minutes, blocked minutes, 
   assert.ok(r.minutes>=89&&r.minutes<=91,`minutes ${r.minutes}`);
   assert.ok(r.blocked_minutes>=29&&r.blocked_minutes<=31,`blocked ${r.blocked_minutes}`);
   assert.equal(r.refusals,1);assert.equal(r.review_rounds,2);assert.equal(r.johan_feedback,1);
-  assert.equal(r.verify,'nothing to see: a sassato figure, read with sas stats tasks');
+  assert.equal(typeof r.verify_note,'number','the note that holds the Verify line, not its text');
+  assert.equal(taskStats(s).tasks[0].verify,'nothing to see: a sassato figure, read with sas stats tasks');
+  // A removed note (said remove rewrites it) leaves no Verify text behind in the figures.
+  s.db.exec('DROP TRIGGER IF EXISTS immutable_events_update');
+  s.run("UPDATE events SET detail=json_replace(detail,'$.note','Removed by human') WHERE id=?",r.verify_note);
+  assert.equal(taskStats(s).tasks[0].verify,null);
   assert.equal(JSON.parse(r.answered_questions).length,1,'the question number, not its answer');
-  assert.ok(!JSON.stringify(r).includes('ship it'),'no answer text is copied into the row');
+  assert.ok(!JSON.stringify(r).includes('ship it')&&!JSON.stringify(r).includes('nothing to see'),'no answer or Verify text is copied into the row');
   assert.deepEqual(taskStats(s).tasks[0].human_answers.map(x=>x.answer),['yes, ship it']);
 });
 
@@ -216,6 +221,9 @@ test('stats tasks sums per category, size, model and effort, with reopenings, fe
   assert.deepEqual(r.by_size.map(g=>[g.size,g.count]),[['large',1],['small',1],['unset',1]]);
   assert.deepEqual(r.by_model.map(g=>[g.model,g.count]),[['fixture-model',3]]);
   assert.equal(taskStats(s,{since:new Date(Date.now()+60_000).toISOString()}).count,0);
+  // Reopened and not closed again: out of the figures until its next done.
+  reopenTask(s,two.id,'Back to work');
+  assert.deepEqual(taskStats(s).tasks.map(x=>x.task).sort(),[one.id,three.id].sort());
   assert.match(formatTaskStats(r),/By category \(count · median minutes · median tokens/);
   assert.match(formatTaskStats(r),/  sassato: 2 · /);
 });
@@ -242,4 +250,25 @@ test('the CLI imports a token file and prints stats tasks as text and JSON (T303
   const text=run('stats','tasks','--since','2026-01-01');
   assert.equal(text.status,0,text.stderr);assert.match(text.stdout,/Closed tasks since 2026-01-01: 1\./);
   const bad=run('add','x','--category','nope');assert.equal(bad.status,2);assert.match(bad.stderr,/Unknown category nope/);
+});
+
+test('a done after an event with unreadable detail still writes its row (T3033)',t=>{
+  const s=fixture(t);s.actor='a';
+  const task=addTask(s,{title:'Old history'});takeTask(s,task.id);noteTask(s,task.id,'Evidence: fixture work done');
+  s.run("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,?,?,?,?,?,?)",s.ws,'task',task.id,'a','legacy','not json',new Date().toISOString());
+  doneTask(s,task.id,{evidence:true});
+  assert.equal(s.get('SELECT count(*) AS n FROM task_closings').n,1);
+});
+
+test('a reopened task keeps only its holder\'s tokens; another role that held it first is not credited to this model (T3033)',t=>{
+  const s=fixture(t);
+  s.actor='b';const task=addTask(s,{title:'Two holders'});takeTask(s,task.id);noteTask(s,task.id,'Evidence: fixture work done');doneTask(s,task.id,{evidence:true});
+  shift(s,task.id,[['claimed',ago(60)],['completed',ago(40)]]);
+  reopenTask(s,task.id,'Again');if(showTask(s,task.id).status!=='doing')takeTask(s,task.id);releaseTask(s,task.id,'For a');
+  s.actor='a';takeTask(s,task.id);noteTask(s,task.id,'Evidence: fixture work done again');
+  s.run("UPDATE events SET created_at=? WHERE id=(SELECT max(id) FROM events WHERE entity='task' AND entity_id=? AND action='claimed')",ago(20),task.id);
+  doneTask(s,task.id,{evidence:true});
+  importTokens(s,`b s1 ${ago(60)} ${ago(40)} 1000 0 0\na s2 ${ago(20)} ${ago(0)} 50 0 0\n`);
+  const r=taskStats(s);
+  assert.equal(r.tasks[0].role,'a');assert.equal(r.tasks[0].tokens.input,50);assert.equal(r.tasks[0].reopenings,1);
 });
