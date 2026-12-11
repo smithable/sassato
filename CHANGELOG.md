@@ -2,6 +2,7 @@
 
 ## 0.1.3 — unreleased
 
+- **Added:** `supervise add-roles`: a human adds worker roles to the supervisor policy after the first generation exists; the rest of the policy stays final (T3016).
 - **Fixed:** a viewer role is refused on every entry path (T2951): the report and said hooks, a call with no `--workspace`, and a session whose own role is the viewer. The supervisor's log is made only at its first entry, inside its own state folder (mode 0700/0600, no symlink followed), and `--log` must name a file there; supervise status lists a role's jobs of its own workspace only.
 - **Changed:** a viewer check that cannot read the database waits up to two seconds for a writer, and says why when a command it refuses cannot read it (T3014).
 - **Changed:** a hold a human placed on a task is cleared only by a human or the role it waits on, not by the task's holder (T2989).
