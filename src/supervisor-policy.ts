@@ -32,3 +32,24 @@ export function setSupervisorPolicy(s:Store,input:unknown):SupervisorPolicy {
     s.event('supervisor-policy',p.controller_id,'configured',{policy:p});return p as SupervisorPolicy;
   });
 }
+
+/** T3016: a human adds worker roles to the policy once generations exist, where the rest of it stays final. The list only grows; the limit rises by the roles added unless one is given, and never falls. */
+export function addSupervisorRoles(s:Store,roles:unknown,maximum?:number,log?:(entry:Row)=>void):SupervisorPolicy {
+  s.requireHuman();
+  const done=s.tx(()=>{
+    s.requireHuman();
+    const previous=getSupervisorPolicy(s);check(previous,'A human must configure bounded supervisor policy first',3);
+    check(Array.isArray(roles) && roles.length>0,'Name at least one role to add');
+    const added=(roles as unknown[]).map(role=>name(role as string));
+    check(new Set(added).size===added.length,'Duplicate role in the list to add');
+    for(const role of added){check(!previous.worker_roles.includes(role),`${role} is already a worker role of the policy`);check(role!==previous.controller_role && s.role(role).kind==='agent','Worker and controller identities must be distinct agent roles');}
+    const worker_roles=[...previous.worker_roles,...added];check(worker_roles.length<=16,'Policy allows at most 16 worker roles');
+    const limit=maximum??Math.min(previous.maximum_workers+added.length,worker_roles.length);
+    check(Number.isSafeInteger(limit) && limit>=previous.maximum_workers && limit<=worker_roles.length,'The worker limit may rise, never fall, and not past the number of roles');
+    check(!s.all("SELECT entity_id FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity='supervisor-start' GROUP BY entity_id) AND action='requested'",s.ws).length,'A supervised start is asked for and has no outcome yet; let it finish or be refused first',4);
+    const policy:SupervisorPolicy={...previous,worker_roles,maximum_workers:limit};
+    s.event('supervisor-policy',policy.controller_id,'configured',{policy,added,previous_maximum:previous.maximum_workers});return {policy,added,previous:previous.maximum_workers};
+  });
+  log?.({event:'roles-added',by:s.requireActor(),roles:done.added,maximum_workers:done.policy.maximum_workers,previous_maximum:done.previous});
+  return done.policy;
+}
