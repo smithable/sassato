@@ -1,6 +1,7 @@
 import { type Row, type Store } from './storage.js';
 import { check, name } from './errors.js';
 import { OWN_WRITE } from './mail-wait.js';
+import { heldTasks } from './stats.js';
 
 /**
  * Where each role's time went on one day (T1253), from events alone, minute by minute, summing to the day:
@@ -65,18 +66,6 @@ export function timeTable(s: Store, options: TimeOptions): Row {
 
 const sorted = (m: Record<string, number>) => Object.entries(m).sort(([, a], [, b]) => b - a).map(([what, minutes]) => ({ what, minutes }));
 
-function heldTasks(s: Store, role: string, until: string): { task: string; from: number; to: number }[] {
-  const out: { task: string; from: number; to: number }[] = [];
-  const open = new Map<string, number>();
-  for (const e of s.all(`SELECT entity_id,action,actor,detail,created_at FROM events_all WHERE workspace_id=? AND entity='task'
-      AND action IN ('claimed','completed','dropped','handed-off','released','submitted') AND created_at<? ORDER BY id`, s.ws, until)) {
-    const at = Date.parse(e.created_at);
-    if (e.action === 'claimed' && e.actor === role) { if (!open.has(e.entity_id)) open.set(e.entity_id, at); }
-    else if (open.has(e.entity_id)) { out.push({ task: e.entity_id, from: open.get(e.entity_id)!, to: at }); open.delete(e.entity_id); }
-  }
-  for (const [task, from] of open) out.push({ task, from, to: Infinity });
-  return out;
-}
 /** The task a write is about: a task event's own, or the task a sent mail names (--re T, or a mirrored question's task). */
 function writtenTask(e: Row): string | undefined {
   if (e.entity === 'task' && ['note', 'claimed', 'completed', 'blocked', 'submitted'].includes(e.action)) return e.entity_id;

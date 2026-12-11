@@ -4,11 +4,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { Store } from '../dist/storage.js';
+import { Store, SCHEMA_VERSION } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask, updateTask } from '../dist/tasks.js';
 import { pick, renderPick } from '../dist/pick.js';
-import { fixtureConfig, stripPickSql } from './fixtures/team.mjs';
+import { fixtureConfig, stripPickSql, stripStatsSql } from './fixtures/team.mjs';
 
 // T2848: a task may name an effort level; unset means the model's default.
 function fixture(t) {
@@ -57,8 +57,8 @@ test('the command line: add and update take --effort, none clears it, show and p
 test('migration 33: a task from a v32 database reads effort null', t => {
   const f = fixture(t), s = f.store('human');
   const old = addTask(s, { title: 'old' });
-  s.db.exec('ALTER TABLE tasks DROP COLUMN effort; DELETE FROM schema_migrations WHERE version=33; PRAGMA user_version=32;'); s.close();
+  s.db.exec(stripStatsSql + 'ALTER TABLE tasks DROP COLUMN effort; DELETE FROM schema_migrations WHERE version=33; PRAGMA user_version=32;'); s.close();
   const s2 = f.store('human');
-  assert.equal(s2.get('PRAGMA user_version').user_version, 33);
+  assert.equal(s2.get('PRAGMA user_version').user_version, SCHEMA_VERSION);
   assert.equal(updateTask(s2, old.id, { version: old.version, title: 'old still' }).effort, null);
 });

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fixtureConfig } from './fixtures/team.mjs';
-import { Store } from '../dist/storage.js';
+import { Store, SCHEMA_VERSION } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { SESSION_ENDS_SQL, WATCH_EVENTS_SQL } from '../dist/stats-time.js';
 
@@ -22,7 +22,7 @@ test('the stall look reads session ends and watch events through an index that n
       assert.ok(lines.some((l) => l.includes(`INDEX ${index} (${keys}`)), lines.join(' | '));
       assert.ok(!lines.some((l) => l.includes('event_cursor')), lines.join(' | '));
     }
-    assert.equal(s.get('PRAGMA user_version').user_version, 33);
+    assert.equal(s.get('PRAGMA user_version').user_version, SCHEMA_VERSION);
   } finally {
     s.close();
     rmSync(dir, { recursive: true, force: true });
