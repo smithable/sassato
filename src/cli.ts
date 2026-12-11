@@ -472,7 +472,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     const jsonLaunch=()=>check(!bool('json')||bool('dry-run')||str('terminal')==='windows-terminal'||bool('new-window')&&str('terminal')!=='native','Interactive native launch cannot use --json; use --dry-run --json to inspect');
     let result: unknown;
     // T2496: before any branch (init, restore, machine, migrate and index too), a viewer reads three things and nothing else.
-    check(!viewerCaller(db,workspace,actor?[actor]:[],process.env.SASSATO_ROLE||undefined)||['supervise status','checkpoint show','tasks'].includes(command),'A viewer role may only run supervise status, checkpoint show and tasks',3);
+    check(!viewerCaller(db,workspace,actor?[actor]:[],process.env.SASSATO_ROLE||undefined,line=>process.stderr.write(line))||['supervise status','checkpoint show','tasks'].includes(command),'A viewer role may only run supervise status, checkpoint show and tasks',3);
     if(command.startsWith('index ')) {
       const index=await import('./index.js');
       const options={repo:str('repo'),cache:str('cache'),limit:num('limit'),tests:bool('tests')};
