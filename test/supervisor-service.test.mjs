@@ -1,7 +1,7 @@
 import { fixtureConfig } from './fixtures/team.mjs';
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -160,6 +160,16 @@ test('an error on one role is logged and skips that role only', (t) => {
   const out = f.round((s, role, now, locks) => { if (role === 'a') throw new Error('unreadable'); return look({ role, session: 'stale' }); });
   assert.deepEqual(out.map((o) => o.role), ['b']);
   assert.ok(f.entries.some((e) => e.event === 'stand-down' && e.role === 'a' && /unreadable/.test(e.error)));
+});
+
+test('a rotated copy of a log that had a wider mode is made private (T2977)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-supervisor-log-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'supervisor.log');
+  writeFileSync(path, 'x'.repeat(300)); chmodSync(path, 0o644);
+  openLog(path, 200)({ event: 'look' });
+  assert.equal(statSync(`${path}.1`).mode & 0o777, 0o600);
+  assert.equal(statSync(path).mode & 0o777, 0o600);
 });
 
 test('the log is JSON lines, capped, with one rotated copy, and is never read back', (t) => {
