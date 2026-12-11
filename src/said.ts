@@ -36,6 +36,11 @@ export function relaysSaid(s: Store, role: string): boolean {
   return guard_relays.includes(role) || said_relays.includes(role);
 }
 
+/** A role the workspace names as a relay of a human's words: a said or guard relay, or a human_relays entry. */
+export function isRelay(s: Store, role: string): boolean {
+  return relaysSaid(s, role) || Object.values(workspaceSettings(s).human_relays).some(list => list.includes(role));
+}
+
 /** Why this message is not to be kept; undefined when it is. A database that cannot answer is thrown. */
 function refusal(s: Store, message: Message): string | undefined {
   try {

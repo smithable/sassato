@@ -10,7 +10,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { Store, type Row } from './storage.js';
 import { AppError, check, id, integer, name, now, text } from './errors.js';
 import { workspaceSettings } from './workspace-settings.js';
-import { relaysSaid } from './said.js';
+import { isRelay } from './said.js';
 import { feedbackSummary } from './feedback.js';
 import { getCheckpoint } from './checkpoints.js';
 import { aged } from './tasks.js';
@@ -316,7 +316,7 @@ export function acknowledgeMany(s:Store,messageIds:string[]):Row[] {
 export function acknowledge(s:Store,messageId:string):Row {return acknowledgeMany(s,[messageId])[0];}
 
 function factWordsWriter(s: Store, actor: string, old: Row): boolean {
-  if (s.acts(actor) || relaysSaid(s, actor) || Object.values(workspaceSettings(s).human_relays).some(list => list.includes(actor))) return true;
+  if (s.acts(actor) || isRelay(s, actor)) return true;
   return s.get("SELECT actor FROM events WHERE workspace_id=? AND entity='fact' AND entity_id=? ORDER BY id LIMIT 1", s.ws, `F${old.id}`)?.actor === actor;
 }
 export interface FactInput { words?: boolean; body: string; source: string; checked_at?: string; expected_version?: number; expires?: string; guard?: string }
