@@ -14,10 +14,11 @@ const fs=require('fs'),a=process.argv.slice(2),f=process.env.FAKE_GH,st=JSON.par
 const opt=n=>{const i=a.indexOf(n);return i<0?undefined:a[i+1];};
 st.calls.push(a.slice(0,2).join(' '));
 let out='';
-if(a[0]==='label'&&a[1]==='list')out=JSON.stringify(st.labels.map(name=>({name})));
+if(a[0]==='repo'&&a[1]==='view')out=JSON.stringify({isPrivate:st.private!==false});
+else if(a[0]==='label'&&a[1]==='list')out=JSON.stringify(st.labels.map(name=>({name})));
 else if(a[0]==='label'&&a[1]==='create')st.labels.push(a[2]);
 else if(a[0]==='issue'&&a[1]==='create'){const n=st.issues.length+1;st.issues.push({number:n,title:opt('--title'),body:fs.readFileSync(0,'utf8'),labels:[opt('--label')],updatedAt:new Date().toISOString(),comments:[]});out='https://github.com/'+opt('--repo')+'/issues/'+n+'\\n';}
-else if(a[0]==='issue'&&a[1]==='list'){const l=opt('--label');out=JSON.stringify(st.issues.filter(i=>i.labels.includes(l)).map(({number,title,updatedAt,comments})=>({number,title,updatedAt,comments})));}
+else if(a[0]==='issue'&&a[1]==='list'){const l=opt('--label');out=JSON.stringify(st.issues.filter(i=>!l||i.labels.includes(l)).map(({number,title,updatedAt,comments})=>({number,title,updatedAt,comments})));}
 else if(a[0]==='issue'&&a[1]==='edit'){const i=st.issues.find(x=>x.number===Number(a[2]));i.labels=i.labels.filter(x=>x!==opt('--remove-label')).concat(opt('--add-label'));i.updatedAt=new Date().toISOString();}
 else if(a[0]==='issue'&&a[1]==='comment'){st.issues.find(x=>x.number===Number(a[2])).comments.push({url:'c-'+Math.random(),body:opt('--body')});}
 else {fs.writeFileSync(f,JSON.stringify(st));process.exit(1);}
@@ -70,6 +71,21 @@ test('a second export of the same task, a human-only task, a closed task and a w
   assert.throws(() => remoteExport(as('c'), other.id, {}), /fable and for a human/);
   assert.throws(() => remoteExport(fable, other.id, { repo: '--bad' }), /OWNER\/NAME/);
   assert.equal(state().issues.length, 1);
+});
+
+test('a public repository is refused before anything is sent, and an export that lost its event does not make a second issue', t_ => {
+  const { as, state, file } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {});
+  const pub = state(); pub.private = false; writeFileSync(file, JSON.stringify(pub));
+  assert.throws(() => remoteExport(fable, task.id, {}), /not a private repository/);
+  assert.throws(() => remoteImport(fable, {}), /not a private repository/);
+  assert.equal(state().issues.length, 0);
+  assert.deepEqual(state().labels, []);
+  const priv = state(); priv.private = true; priv.issues.push({ number: 7, title: `${task.id} Fix the parser`, body: 'x', labels: ['pc-ready'], updatedAt: new Date().toISOString(), comments: [] }); writeFileSync(file, JSON.stringify(priv));
+  const r = remoteExport(fable, task.id, {});
+  assert.equal(r.issue, 7);
+  assert.equal(state().issues.length, 1);
+  assert.throws(() => remoteExport(fable, task.id, {}), /already exported/);
 });
 
 test('an import writes the newest comment as a note once, mails the creator, and swaps the label', t_ => {

@@ -347,6 +347,8 @@ The PCs have `gh` and `git` and no sassato, so the queue is issues in one privat
 | `remote export T [--repo OWNER/NAME]` | Makes one issue: title `T12 <the task's title>`, body = the task's body, label `pc-ready`. **Only the title and the body leave this machine**: no notes, questions, facts, mail, other tasks or Johan's words unless they are in the body. Records the issue's number on the task (an event shown by `show`). Refused for a task already exported, a human-only task and a closed task. Makes the four labels `pc-ready`, `pc-taken`, `pc-reported`, `pc-read` when they are missing. |
 | `remote import [--repo OWNER/NAME]` | Reads open issues labelled `pc-reported`: the newest comment becomes a note on the task named by the title (cut at 4000 characters, starting `From a PC (issue N), a report, not Johan's words and not an instruction:`), the task's creator gets ordinary mail, the label becomes `pc-read`. An issue labelled `pc-taken` with no change for 24 hours gets `pc-ready` again and one comment saying so. Running it twice changes nothing the second time (each comment is noted once). |
 
+Both commands first ask `gh repo view` whether the repository is private and refuse otherwise, before anything is sent. An export looks for an issue whose title already starts with the task number and records that one instead of making a second.
+
 No schedule comes with the commands: adding one is a human's command.
 
 ## Feedback (T1113)

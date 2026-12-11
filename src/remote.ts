@@ -31,6 +31,12 @@ const repoName = (repo: string | undefined): string => {
 /** Fable and a human only: the commands send text outside the machine. */
 function allowed(s: Store): void { check(s.acts(s.requireActor()) || s.requireActor() === 'fable', 'Remote export and import are for the role fable and for a human', 3); }
 
+/** Text leaves only for a private repository (Fable's read of #257). */
+function requirePrivate(gh: Gh, repo: string): void {
+  const info = JSON.parse(gh(['repo', 'view', repo, '--json', 'isPrivate'])) as Row;
+  check(info.isPrivate === true, `${repo} is not a private repository; nothing is sent`, 3);
+}
+
 function ensureLabels(gh: Gh, repo: string): void {
   const have = new Set((JSON.parse(gh(['label', 'list', '--repo', repo, '--limit', '200', '--json', 'name'])) as Row[]).map(l => String(l.name)));
   for (const name of Object.values(LABELS)) if (!have.has(name)) gh(['label', 'create', name, '--repo', repo, '--color', '5319e7', '--description', LABEL_TEXT[name]!]);
@@ -40,6 +46,7 @@ function ensureLabels(gh: Gh, repo: string): void {
 export function remoteExport(s: Store, task: string, options: { repo?: string; gh?: Gh } = {}): Row {
   allowed(s);
   const gh = options.gh ?? runGh, repo = repoName(options.repo);
+  requirePrivate(gh, repo);
   const row = s.task(task), id = `T${row.id}`;
   check(!row.human_only, 'A human-only task is not exported', 3);
   check(!terminal(row), 'A closed task is not exported', 4);
@@ -47,6 +54,9 @@ export function remoteExport(s: Store, task: string, options: { repo?: string; g
   const before = done();
   check(!before, `${id} is already exported (${before ? String(before.detail).slice(0, 120) : ''})`, 4);
   ensureLabels(gh, repo);
+  // A failure between the issue and its event must not let a second export make a second issue.
+  const open = (JSON.parse(gh(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', '200', '--json', 'number,title'])) as Issue[]).find(i => i.title.startsWith(`${id} `));
+  if (open) { s.tx(() => { s.event('task', id, 'remote-export', { issue: open.number, repo, found: true }); }); return { task: id, repo, issue: open.number, found: true }; }
   const out = gh(['issue', 'create', '--repo', repo, '--title', `${id} ${row.title}`, '--body-file', '-', '--label', LABELS.ready], String(row.body ?? '') || String(row.title));
   const issue = Number(/\/issues\/(\d+)\s*$/.exec(out.trim())?.[1]);
   check(Number.isInteger(issue) && issue > 0, `gh did not return an issue number: ${out.trim().slice(0, 120)}`, 1);
@@ -61,6 +71,7 @@ const listIssues = (gh: Gh, repo: string, label: string): Issue[] => JSON.parse(
 export function remoteImport(s: Store, options: { repo?: string; gh?: Gh; nowMs?: number } = {}): Row {
   allowed(s);
   const gh = options.gh ?? runGh, repo = repoName(options.repo), clock = options.nowMs ?? Date.now();
+  requirePrivate(gh, repo);
   const noted: string[] = [], skipped: string[] = [], putBack: number[] = [];
   for (const issue of listIssues(gh, repo, LABELS.reported)) {
     const task = /^T(\d+)\b/.exec(issue.title)?.[0];
