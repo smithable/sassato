@@ -8,6 +8,7 @@ import { AppError, check, text, safe, integer, id, now } from './errors.js';
 import { assertWorkAllowed } from './control.js';
 import { humanRole } from './humans.js';
 import { workspaceSettings } from './workspace-settings.js';
+import { isRelay } from './said.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
 
 export const STATUSES = ['open', 'doing', 'blocked', 'review', 'done', 'dropped'] as const;
@@ -224,6 +225,8 @@ export function noteTask(s: Store, task: string, note: string, options: { words?
     // Any role could always note an open topic, so only a closed one marks it.
     const aside = !(isTopic(row) && !terminal(row)) && ![row.owner, row.creator, row.for_role].includes(actor) && !human(s);
     text(note, 'note');
+    // Newer words mark a topic's open work, so only a human, the task's owner or creator, or a relay of a human's words may write them (T2990).
+    if (options.words) check(human(s) || [row.owner, row.creator].includes(actor) || isRelay(s, actor), 'Words are recorded by a human, the task\'s owner or creator, or a workspace relay', 3);
     const result = change(s, row, {}, 'note', { note, ...(aside ? { aside } : {}), ...(options.words ? { words: true } : {}) });
     if (options.words) {
       // A relayed comment reaches its own task too, in a topic or not.
@@ -456,7 +459,9 @@ export function resolveBlocker(s: Store, blockerId: string, note: string): Row {
     text(note, 'resolution');
     const blocker = s.get('SELECT * FROM blockers WHERE workspace_id=? AND id=?', s.ws, id(blockerId, 'B')); check(blocker, 'Blocker not found in this workspace', 3);
     const task = s.task(`T${blocker.task_id}`), actor = s.requireActor();
-    check(human(s) || task.owner === actor || unownedEditor(task, actor) || blocker.waiting_on === actor, 'Only a task editor, waiting role or a human can resolve this blocker', 3);
+    // A hold a human placed is cleared by a human or the role it waits on, not by the task's holder (T2989).
+    const heldByHuman = s.role(blocker.created_by).kind === 'human';
+    check(human(s) || blocker.waiting_on === actor || (!heldByHuman && (task.owner === actor || unownedEditor(task, actor))), heldByHuman ? 'A hold a human placed is resolved by a human or the role it waits on' : 'Only a task editor, waiting role or a human can resolve this blocker', 3);
     check(!s.get("SELECT 1 FROM questions WHERE workspace_id=? AND blocker_id=? AND status='pending'", s.ws, blocker.id), 'Answer the linked human question instead of resolving its blocker directly', 4);
     return resolve(s, blocker, note);
   });
