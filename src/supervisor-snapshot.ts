@@ -26,34 +26,23 @@ function recaptureConfiguration(s:Store,role:string,configuration:Row):Row {
   return {...providerConfigurationNow(s,role,configuration),role_settings:s.role(role)};
 }
 /**
- * The only keys whose old and new values may be shown, each with the form its value must have: the full key, never a
- * suffix, and a value that does not have that form is not shown either (a token where a version should be stays hidden).
- * Every other key is named alone, and a key name of another form as "a key".
- */
-const NAME=/^[A-Za-z0-9_-]{1,40}$/,SETTING=/^[A-Za-z0-9_.:-]{1,40}$/;
-const SHOWN:Record<string,RegExp>={
-  provider:NAME,model:SETTING,effort:NAME,sandbox:NAME,approval:NAME,permission_mode:NAME,
-  // A version is what the provider printed: a dotted number, with at most a short name or note around it.
-  version:/^(?=.*\d+\.\d+)[A-Za-z0-9 ._()+-]{1,64}$/,
-  'role_settings.provider':NAME,'role_settings.model':SETTING,'role_settings.reasoning_effort':NAME,'role_settings.sandbox_mode':NAME,
-  'role_settings.approval_policy':NAME,'role_settings.permission_mode':NAME,
-};
-const ABSENT=Symbol('absent');
-const valueOf=(key:string,value:unknown)=>value===ABSENT?'absent':value===null?'null':typeof value==='string'&&SHOWN[key]?.test(value)?JSON.stringify(value):undefined;
-const keyName=(key:string)=>/^[a-z][a-z0-9_]{0,40}(\.[a-z][a-z0-9_]{0,40})?$/.test(key)?key:'a key';
-/**
- * Which keys of a recorded configuration differ from what is there now (T3196), role_settings key by key: each named,
- * with its old and new value only where that is a short setting such as the provider's version or the model.
+ * The keys of a recorded configuration that differ from what is there now (T3196), compared by their full path,
+ * role_settings key by key. Each is named; a value is shown for the provider's version alone, and then only the dotted
+ * number in it (0.171.0 -> 0.177.3), never the rest of what was printed. No other value is shown: nothing in the form
+ * of a model name or a setting tells it from a token. A key name of another form than a plain word prints as "a key".
  */
 export function configurationDifference(recorded:Row,now:Row):string[] {
-  const flat=(o:Row,prefix=''):Row=>Object.fromEntries(Object.entries(o??{}).flatMap(([k,v])=>prefix===''&&k==='role_settings'&&v&&typeof v==='object'&&!Array.isArray(v)?Object.entries(flat(v as Row,'role_settings.')):[[prefix+k,v]]));
-  const a=flat(recorded),b=flat(now),keys=[...new Set([...Object.keys(a),...Object.keys(b)])].sort();
-  const at=(o:Row,k:string)=>Object.hasOwn(o,k)?o[k]:ABSENT,same=(x:unknown,y:unknown)=>x===ABSENT||y===ABSENT?x===y:supervisorDigest(x)===supervisorDigest(y);
-  return keys.filter(k=>!same(at(a,k),at(b,k))).map(k=>{
-    const name=keyName(k);if(name!==k)return name;
-    const before=valueOf(k,at(a,k)),after=valueOf(k,at(b,k));
-    return before!==undefined && after!==undefined && SHOWN[k]?`${k} ${before} -> ${after}`:k;
-  });
+  const entries=(o:Row):[string[],unknown][]=>Object.entries(o??{}).flatMap(([k,v]):[string[],unknown][]=>
+    k==='role_settings'&&v&&typeof v==='object'&&!Array.isArray(v)?Object.entries(v as Row).map(([n,w]):[string[],unknown]=>[[k,n],w]):[[[k],v]]);
+  const a=new Map(entries(recorded).map(([path,v])=>[JSON.stringify(path),v])),b=new Map(entries(now).map(([path,v])=>[JSON.stringify(path),v]));
+  const word=/^[a-z][a-z0-9_]{0,40}$/,number=(v:unknown)=>v===undefined?'absent':typeof v==='string'?/\d+(?:\.\d+)+/.exec(v)?.[0]:undefined;
+  return [...new Set([...a.keys(),...b.keys()])].sort()
+    .filter(k=>a.has(k)!==b.has(k)||supervisorDigest(a.get(k))!==supervisorDigest(b.get(k)))
+    .map(k=>{
+      const path=JSON.parse(k) as string[];if(!path.every(part=>word.test(part)))return 'a key';
+      const name=path.join('.'),before=number(a.has(k)?a.get(k):undefined),after=number(b.has(k)?b.get(k):undefined);
+      return name==='version'&&before&&after?`version ${before} -> ${after}`:name;
+    });
 }
 /** The named difference between a role's recorded configuration and its configuration now, or undefined when there is none. */
 export function configurationChangeNow(s:Store,role:string,configuration:Row):string|undefined {
