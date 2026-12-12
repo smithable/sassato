@@ -14,7 +14,7 @@ import { registerCheckout,bindCheckout } from '../dist/checkouts.js';
 import { saveNotificationProgress,getNotificationProgress } from '../dist/notification-progress.js';
 import { setWorkspaceSettings,workspaceSettings } from '../dist/workspace-settings.js';
 import { setSupervisorPolicy } from '../dist/supervisor-policy.js';
-import { captureFixtureConfiguration,supervisorDigest,captureSupervisorSnapshot,assertSupervisorReservation } from '../dist/supervisor-snapshot.js';
+import { captureFixtureConfiguration,supervisorDigest,captureSupervisorSnapshot,assertSupervisorReservation,configurationDifference } from '../dist/supervisor-snapshot.js';
 import { acquireSupervisorLock } from '../dist/supervisor-locks.js';
 import { FixtureController } from '../dist/fixture-controller.js';
 import { requestStop } from '../dist/control.js';
@@ -188,6 +188,107 @@ test('recovery leaves a live generation whose task moved on for a human, and its
   await recovered.releaseBootstrap(started.transition_id,fresh);
   await until(()=>worker.messages.find(row=>row.acting||row.fatal),'the other role acting');assert.equal(worker.messages.find(row=>row.fatal),undefined,JSON.stringify(worker.messages));
 });
+test('recovery leaves a live generation recorded under another provider version for a human, named, and recovers the other role (T3196)',async t=>{
+  const f=fixture(t,true),secret=await f.launch(),child=f.start(secret);
+  await until(()=>f.s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?',secret.transition_id).bootstrap_pid);
+  await f.controller.releaseBootstrap(secret.transition_id,f.maintenance);
+  await until(()=>child.messages.find(row=>row.acting||row.fatal));assert.equal(child.messages.find(row=>row.fatal),undefined);
+  // A second managed record: another role on a checkout of its own.
+  const second=join(f.dir,'second');execFileSync('git',['-C',f.root,'worktree','add','-q','-b','second',second],{stdio:'pipe'});
+  const actor=f.s.actor;f.s.actor='other-worker';const registered=registerCheckout(f.s,second);f.s.actor=actor;
+  const other=captureFixtureConfiguration(f.s,'other-worker',f.program);
+  const started=await f.controller.beginLaunch({role:'other-worker',task:f.extraTask.id,checkout:registered.checkout_id,directory:second,configuration:other,idempotency_key:'other'},f.maintenance);
+  const worker=f.start(started,{SASSATO_FIXTURE_ROLE:'other-worker'},second);
+  await until(()=>f.s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?',started.transition_id).bootstrap_pid,'the other role registered');
+  await f.controller.releaseBootstrap(started.transition_id,f.maintenance);
+  await until(()=>worker.messages.find(row=>row.acting||row.fatal),'the other role acting');assert.equal(worker.messages.find(row=>row.fatal),undefined);
+  // builder's record was made under an older provider version; the controller restarts.
+  f.s.run("UPDATE managed_workers SET context=json_set(context,'$.configuration.version','v0.0.1') WHERE role='builder'");
+  const former=spawn(process.execPath,['-e',"process.send('ready');process.on('message',()=>process.exit(0));"],{stdio:['ignore','ignore','ignore','ipc']});
+  await once(former,'message');const formerStart=processIdentity(former.pid),exited=once(former,'exit');former.send('exit');await exited;
+  f.s.run('UPDATE managed_controllers SET pid=?,process_start=?',former.pid,formerStart);
+  f.lock.close();const nextLock=acquireSupervisorLock(f.controllerPath,'exclusive');t.after(()=>nextLock.close());const recovered=new FixtureController(f.s,nextLock);
+  const before=f.s.get("SELECT context,state FROM managed_workers WHERE role='builder'");
+  const seen=await recovered.reconcileController(f.maintenance),mine=seen.find(o=>o.role==='builder'),theirs=seen.find(o=>o.role==='other-worker');
+  assert.equal(seen.length,2);
+  assert.equal(mine.live,true);assert.equal(mine.refresh,false);
+  assert.match(mine.configuration_changed,new RegExp(`^Effective configuration changed for builder \\(version 0\\.0\\.1 -> ${process.version.slice(1).replace(/\./g,'\\.')}\\); human reconciliation is required: once builder's session has ended, a human runs 'sassato supervise retire builder --reason TEXT'$`));
+  assert.equal(theirs.refresh,true);assert.equal(theirs.configuration_changed,undefined);
+  assert.deepEqual(f.s.get("SELECT context,state FROM managed_workers WHERE role='builder'"),before,'the record is left as it was');
+  assert.match(f.s.get("SELECT detail FROM events WHERE action='fixture-reconciled' ORDER BY id DESC LIMIT 1").detail,/configuration_changed/);
+  // The role takes its next task while the generation still runs.
+  const own=new Store(f.db,'builder',{managedCredentials:{generation:'1',token:secret.worker_token}});own.use('demo');
+  const next=addTask(own,{title:'Another task for builder'});takeTask(own,next.id);own.close();
+  // Its own steps still refuse, naming the role, what changed and what a human runs.
+  const drain=recovered.requestDrain(secret.worker_id,1,'changed');recovered.blockTransition(drain.id,'Looked at by a human',f.maintenance);
+  const fresh=acquireSupervisorLock(f.maintenancePath,'exclusive');t.after(()=>fresh.close());
+  await assert.rejects(()=>recovered.resumeFixtureTransition(drain.id,fresh),/Effective configuration changed for builder \(version 0\.0\.1 -> .*supervise retire builder --reason/);
+  // Nothing signalled it, and its role and checkout stay its own.
+  assert.equal(processIdentity(child.pid),f.s.get("SELECT process_start FROM managed_workers WHERE role='builder'").process_start,'builder still runs');
+  assert.equal(child.exitCode,null);assert.equal(child.signalCode,null);
+  await assert.rejects(()=>recovered.beginLaunch({role:'builder',task:next.id,checkout:f.checkout.checkout_id,directory:f.root,configuration:f.configuration,idempotency_key:'builder-again'},fresh),/Role already has a durable generation/);
+  // The other role's own next step is not held up: its drain is asked and blocked like any.
+  const theirDrain=recovered.requestDrain(started.worker_id,1,'its own');assert.ok(theirDrain.id,'the other role\'s drain was asked');
+});
+
+test('recovery leaves a ready record with no process, recorded under another version, for a human, and another role then starts (T3196)',async t=>{
+  const f=fixture(t,true),secret=await f.launch(),child=f.start(secret);
+  await until(()=>f.s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?',secret.transition_id).bootstrap_pid);
+  await f.controller.releaseBootstrap(secret.transition_id,f.maintenance);
+  await until(()=>child.messages.find(row=>row.acting||row.fatal));assert.equal(child.messages.find(row=>row.fatal),undefined);
+  // builder declares ready, then its process ends: a ready record with no process, as sol-1's on 2026-12-13.
+  const drain=f.controller.requestDrain(secret.worker_id,1,'handoff');
+  const report={version:1,objective:'Preserve worker objective',acceptance:['Dirty files and owner survive'],decisions:[{decision:'Same role',source:'Fixture test'}],open_issues:['Real providers remain unproven'],validation:[{command:'fixture bootstrap',result:'passed'}],artifacts:[],next_action:'Continue with the saved files',configuration:{digest:supervisorDigest(f.configuration),provenance:['Observed fixture executable and role settings']},jobs:[{id:'fixture-tool',state:'completed',evidence:'No active fixture jobs'}]};
+  const ready=await child.request({type:'drain',transition:drain.id,nonce:JSON.parse(drain.payload).drain_nonce,report});
+  assert.equal(ready.error,undefined,JSON.stringify(ready));assert.equal(f.s.get("SELECT state FROM managed_workers WHERE role='builder'").state,'ready');
+  const ended=once(child,'exit');child.kill('SIGKILL');await ended;
+  // Its ready record was made under an older provider version; the controller restarts.
+  f.s.run("UPDATE managed_transitions SET payload=json_set(payload,'$.ready_context.configuration.version','v0.0.1') WHERE id=?",drain.id);
+  const former=spawn(process.execPath,['-e',"process.send('ready');process.on('message',()=>process.exit(0));"],{stdio:['ignore','ignore','ignore','ipc']});
+  await once(former,'message');const formerStart=processIdentity(former.pid),exited=once(former,'exit');former.send('exit');await exited;
+  f.s.run('UPDATE managed_controllers SET pid=?,process_start=?',former.pid,formerStart);
+  f.lock.close();const nextLock=acquireSupervisorLock(f.controllerPath,'exclusive');t.after(()=>nextLock.close());const recovered=new FixtureController(f.s,nextLock);
+  const before=f.s.get("SELECT context,state FROM managed_workers WHERE role='builder'");
+  // Recovery is not held up by it: the record is named and left as it was.
+  const [mine]=await recovered.reconcileController(f.maintenance);
+  assert.equal(mine.live,false);assert.equal(mine.exited,true);assert.equal(mine.refresh,false);
+  assert.match(mine.configuration_changed,/^Effective configuration changed for builder \(version 0\.0\.1 -> [0-9.]+\); human reconciliation is required: once builder's session has ended, a human runs 'sassato supervise retire builder --reason TEXT'$/);
+  assert.deepEqual(f.s.get("SELECT context,state FROM managed_workers WHERE role='builder'"),before,'the record is left as it was');
+  // Its own next step refuses with the named message; no launch takes its role or its checkout.
+  await assert.rejects(()=>recovered.prepareFixtureRetirement(drain.id,f.maintenance),/Effective configuration changed for builder \(version 0\.0\.1 -> /);
+  const other=captureFixtureConfiguration(f.s,'other-worker',f.program),launch=(role,task,checkout,directory,key,configuration)=>recovered.beginLaunch({role,task,checkout,directory,configuration,idempotency_key:key},f.maintenance);
+  await assert.rejects(()=>launch('builder',f.task.id,f.checkout.checkout_id,f.root,'builder-again',f.configuration),/Role already has a durable generation/);
+  await assert.rejects(()=>launch('other-worker',f.extraTask.id,f.checkout.checkout_id,f.root,'other-same',other),/Existing checkout\/worker reservation blocks launch/);
+  // Another role on a checkout of its own starts and acts, as astra-1's start was to.
+  const second=join(f.dir,'second');execFileSync('git',['-C',f.root,'worktree','add','-q','-b','second',second],{stdio:'pipe'});
+  const actor=f.s.actor;f.s.actor='other-worker';const registered=registerCheckout(f.s,second);f.s.actor=actor;
+  const started=await launch('other-worker',f.extraTask.id,registered.checkout_id,second,'other-second',other),worker=f.start(started,{SASSATO_FIXTURE_ROLE:'other-worker'},second);
+  await until(()=>f.s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?',started.transition_id).bootstrap_pid,'the other role registered');
+  await recovered.releaseBootstrap(started.transition_id,f.maintenance);
+  await until(()=>worker.messages.find(row=>row.acting||row.fatal),'the other role acting');assert.equal(worker.messages.find(row=>row.fatal),undefined,JSON.stringify(worker.messages));
+});
+
+test('the named difference shows the version number alone and names every other key, compared by full path (T3196)',()=>{
+  const v='codex-cli 0.171.0',w='codex-cli 0.177.3',at=(before,after)=>configurationDifference({version:v,role_settings:{model:'a'},...before},{version:w,role_settings:{model:'a'},...after});
+  assert.deepEqual(at({},{}),['version 0.171.0 -> 0.177.3']);
+  // A token where a model, a provider or a version should be: named, never shown; a version shows its number alone.
+  assert.deepEqual(at({model:'sk-abcdef0123456789',provider:'sk-1'},{model:'sk-zyxw9876543210',provider:'sk-2'}),['model','provider','version 0.171.0 -> 0.177.3']);
+  assert.deepEqual(configurationDifference({version:'1.2 sk-abcdef0123456789'},{version:'1.3 sk-zyxw9876543210'}),['version 1.2 -> 1.3']);
+  assert.deepEqual(configurationDifference({version:'sk-abcdef'},{version:'sk-zyxw'}),['version']);
+  // The same number with another suffix, and a long run of digits: named alone, and read in bounded time.
+  assert.deepEqual(configurationDifference({version:'1.2.3-beta'},{version:'1.2.3'}),['version']);
+  const long='9'.repeat(100_000),began=Date.now();assert.deepEqual(configurationDifference({version:long},{version:long+'1'}),['version']);assert.ok(Date.now()-began<1000);
+  // Environment and argv, a key named like an inherited property, and an odd key name: named alone, and nothing throws.
+  assert.deepEqual(at({environment_provenance:[{name:'TOKEN',value:'s3cret'}],argv:['/bin/x','--key=1'],constructor:'a'},{environment_provenance:[{name:'TOKEN',value:'0ther'}],argv:['/bin/x','--key=2'],constructor:'b'}),['argv','constructor','environment_provenance','version 0.171.0 -> 0.177.3']);
+  assert.deepEqual(configurationDifference({'Weird Key!':1},{'Weird Key!':2}),['a key']);
+  // A literal top-level key spelt like a nested one is a key of its own, not role_settings.model.
+  assert.deepEqual(configurationDifference({'role_settings.model':'x',role_settings:{model:'a'}},{'role_settings.model':'x',role_settings:{model:'b'}}),['role_settings.model']);
+  assert.deepEqual(configurationDifference({'role_settings.model':'x',role_settings:{model:'a'}},{'role_settings.model':'y',role_settings:{model:'a'}}),['a key']);
+  // role_settings key by key; absent and null told apart; arrays compared whole.
+  assert.deepEqual(configurationDifference({role_settings:{model:null}},{role_settings:{}}),['role_settings.model']);
+  assert.deepEqual(configurationDifference({files:[{path:'a'},{path:'b'}]},{files:[{path:'b'},{path:'a'}]}),['files']);
+  assert.deepEqual(configurationDifference({version:'1.0'},{version:'1.0'}),[]);
+});
 test('a live or uncertain prior controller cannot be superseded even if its lock was dropped',async t=>{
   const f=fixture(t),other=spawn(process.execPath,['-e',"process.send('ready');setInterval(()=>{},1000)"],{stdio:['ignore','ignore','ignore','ipc']});
   await once(other,'message');t.after(async()=>{if(other.exitCode===null&&other.signalCode===null){const exited=once(other,'exit');other.kill();await exited;}});
@@ -332,5 +433,5 @@ test('a supervised snapshot asks the provider for its version only for a role in
   assert.throws(snapshot,/Real provider management is disabled/);assert.equal(existsSync(asked),false,'The provider was run for a role not switched on');
   switchOn(f);
   const taken=snapshot();assert.equal(taken.configuration.version,'1.0');assertSupervisorReservation(f.s,'builder',taken);
-  install('2.0');assert.throws(snapshot,/Effective configuration changed/);
+  install('2.0');assert.throws(snapshot,/Effective configuration changed for builder \(version 1\.0 -> 2\.0\); human reconciliation is required: once builder's session has ended, a human runs 'sassato supervise retire builder --reason TEXT'/);
 });

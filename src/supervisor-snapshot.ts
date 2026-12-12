@@ -25,6 +25,34 @@ function recaptureConfiguration(s:Store,role:string,configuration:Row):Row {
   check(allowedKind(s,role,{evidence_kind:SUPERVISED,configuration}),'Real provider management is disabled',4);
   return {...providerConfigurationNow(s,role,configuration),role_settings:s.role(role)};
 }
+/**
+ * The keys of a recorded configuration that differ from what is there now (T3196), compared by their full path,
+ * role_settings key by key. Each is named; a value is shown for the provider's version alone, and then only the dotted
+ * number in it (0.171.0 -> 0.177.3), never the rest of what was printed. No other value is shown: nothing in the form
+ * of a model name or a setting tells it from a token. A key name of another form than a plain word prints as "a key".
+ */
+export function configurationDifference(recorded:Row,now:Row):string[] {
+  const entries=(o:Row):[string[],unknown][]=>Object.entries(o??{}).flatMap(([k,v]):[string[],unknown][]=>
+    k==='role_settings'&&v&&typeof v==='object'&&!Array.isArray(v)?Object.entries(v as Row).map(([n,w]):[string[],unknown]=>[[k,n],w]):[[[k],v]]);
+  const a=new Map(entries(recorded).map(([path,v])=>[JSON.stringify(path),v])),b=new Map(entries(now).map(([path,v])=>[JSON.stringify(path),v]));
+  // The version's text is bounded before it is read, and read only for that key.
+  const word=/^[a-z][a-z0-9_]{0,40}$/,number=(v:unknown)=>typeof v==='string'&&v.length<=200?/\d{1,9}(?:\.\d{1,9}){1,5}/.exec(v)?.[0]:undefined;
+  return [...new Set([...a.keys(),...b.keys()])].sort()
+    .filter(k=>a.has(k)!==b.has(k)||supervisorDigest(a.get(k))!==supervisorDigest(b.get(k)))
+    .map(k=>{
+      const path=JSON.parse(k) as string[];if(!path.every(part=>word.test(part)))return 'a key';
+      const name=path.join('.');if(name!=='version')return name;
+      const before=number(a.get(k)),after=number(b.get(k));
+      return before&&after&&before!==after?`version ${before} -> ${after}`:name;
+    });
+}
+/** The named difference between a role's recorded configuration and its configuration now, or undefined when there is none. */
+export function configurationChangeNow(s:Store,role:string,configuration:Row):string|undefined {
+  const now=recaptureConfiguration(s,role,configuration);
+  if(supervisorDigest(configuration)===supervisorDigest(now))return undefined;
+  return configurationDifference(configuration,now).join('; ')||'its digest';
+}
+export const configurationChanged=(role:string,difference:string)=>`Effective configuration changed for ${role} (${difference}); human reconciliation is required: once ${role}'s session has ended, a human runs 'sassato supervise retire ${role} --reason TEXT'`;
 export function captureSupervisorSnapshot(s:Store,role:string,checkout:string,directory:string,configuration:Row):Row {
   const identity=inspectCheckout(s,checkout,directory),manifest=dirtyManifest(identity.checkout_root);
   const cwd=statSync(identity.working_dir,{bigint:true});
@@ -32,7 +60,7 @@ export function captureSupervisorSnapshot(s:Store,role:string,checkout:string,di
   check(task_versions.length<=100,'Too many tasks for a bounded handoff');
   const progress=getNotificationProgress(s,role);check(progress,'Worker must retain its handled notification cursor before managed launch or handoff',4);
   const current=recaptureConfiguration(s,role,configuration);
-  check(supervisorDigest(configuration)===supervisorDigest(current),'Effective configuration changed',4);
+  if(supervisorDigest(configuration)!==supervisorDigest(current))check(false,configurationChanged(role,configurationDifference(configuration,current).join('; ')||'its digest'),4);
   const second=inspectCheckout(s,checkout,directory);
   const after=statSync(identity.working_dir,{bigint:true});
   check(cwd.dev===after.dev && cwd.ino===after.ino && supervisorDigest(identity)===supervisorDigest(second) && supervisorDigest(manifest)===supervisorDigest(dirtyManifest(identity.checkout_root)),'Files changed during supervisor snapshot capture',4);
