@@ -154,6 +154,27 @@ test('controller recovery reconciles the registered child and refuses uncertain 
   await assert.rejects(()=>recovered.retryUnreleasedStartup(drain.id,freshMaintenance),/Only one/);
   await assert.rejects(()=>recovered.reconcileController(freshMaintenance),/Post-release process failure/);
 });
+test('recovery leaves a live generation whose task moved on for a human, and its own steps name what a human runs (T3151)',async t=>{
+  const f=fixture(t),secret=await f.launch(),child=f.start(secret);
+  await until(()=>f.s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?',secret.transition_id).bootstrap_pid);
+  await f.controller.releaseBootstrap(secret.transition_id,f.maintenance);
+  await until(()=>child.messages.find(row=>row.acting||row.fatal));assert.equal(child.messages.find(row=>row.fatal),undefined);
+  // The worker's task closes while it runs, and the controller restarts.
+  f.s.run("UPDATE tasks SET status='done',version=version+1 WHERE workspace_id=?",f.s.ws);
+  const former=spawn(process.execPath,['-e',"process.send('ready');process.on('message',()=>process.exit(0));"],{stdio:['ignore','ignore','ignore','ipc']});
+  await once(former,'message');const formerStart=processIdentity(former.pid),exited=once(former,'exit');former.send('exit');await exited;
+  f.s.run('UPDATE managed_controllers SET pid=?,process_start=?',former.pid,formerStart);
+  f.lock.close();const nextLock=acquireSupervisorLock(f.controllerPath,'exclusive');t.after(()=>nextLock.close());const recovered=new FixtureController(f.s,nextLock);
+  const before=f.s.get('SELECT context,state FROM managed_workers');
+  const [seen]=await recovered.reconcileController(f.maintenance);
+  assert.equal(seen.live,true);assert.equal(seen.refresh,false);assert.match(seen.assignment_moved,new RegExp(`builder's task ${f.task.id} is done`));
+  assert.deepEqual(f.s.get('SELECT context,state FROM managed_workers'),before,'the record is left as it was');
+  assert.match(f.s.get("SELECT detail FROM events WHERE action='fixture-reconciled' ORDER BY id DESC LIMIT 1").detail,/assignment_moved/);
+  // Recovery is over: lifecycle work is no longer held up, and the moved generation's own step refuses with the next step named.
+  const drain=recovered.requestDrain(secret.worker_id,1,'moved');recovered.blockTransition(drain.id,'Looked at by a human',f.maintenance);
+  const fresh=acquireSupervisorLock(f.maintenancePath,'exclusive');t.after(()=>fresh.close());
+  await assert.rejects(()=>recovered.resumeFixtureTransition(drain.id,fresh),new RegExp(`Active assignment changed \\(builder's task ${f.task.id} is done\\).*supervise retire builder --reason`));
+});
 test('a live or uncertain prior controller cannot be superseded even if its lock was dropped',async t=>{
   const f=fixture(t),other=spawn(process.execPath,['-e',"process.send('ready');setInterval(()=>{},1000)"],{stdio:['ignore','ignore','ignore','ipc']});
   await once(other,'message');t.after(async()=>{if(other.exitCode===null&&other.signalCode===null){const exited=once(other,'exit');other.kill();await exited;}});
