@@ -14,7 +14,8 @@ import importlib.util, os, json, shutil, signal, subprocess, sys, tempfile, time
 spec = importlib.util.spec_from_file_location("ap", ${JSON.stringify(helper)})
 ap = importlib.util.module_from_spec(spec); spec.loader.exec_module(ap)
 mode = ${JSON.stringify(mode)}
-HOST = "import time; time.sleep(120)"
+HOST = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)" if mode == "stubborn host" else "import time; time.sleep(120)"
+ap.CODEX_RETIRE_SECONDS = 3
 ap.CODE_MODE_HOST_ARGS = ["-c", HOST]
 ap.WSL_INIT_EXE = os.path.realpath(sys.executable)
 ap.signal_guards = lambda fd: signal.pidfd_send_signal(fd, signal.SIGTERM)  # the guards have tests of their own
@@ -107,4 +108,11 @@ test('a second code-mode host is not the one: nothing is signalled', () => {
   const r = result('two hosts');
   assert.match(r.error, /another process is under the generation/);
   assert.deepEqual(r.left.sort(), ['app server', 'host', 'host', 'leader', 'reader']);
+});
+
+test('a code-mode host that ignores TERM blocks at its step, with its pid, inside the deadline, and is not KILLed',()=>{
+  const started=Date.now(),r=result('stubborn host');
+  assert.match(r.error,/TERM deadline elapsed at the code-mode host step: pid \d+ is left/);
+  assert.deepEqual(r.left,['host']);
+  assert.ok(Date.now()-started<30_000);
 });

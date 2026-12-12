@@ -263,14 +263,18 @@ def gone(fd):
     return any(mask & select.POLLIN for _, mask in poll.poll(0))
 
 
-def end_helper(helper, seconds=30):
+# One deadline for the whole Codex retirement, from the first TERM: well inside the 50 s the supervisor gives the helper,
+# so a step that does not end is reported with its step and pid instead of the helper being killed mid-wait (T3159).
+CODEX_RETIRE_SECONDS = 30
+
+
+def end_helper(helper, deadline):
     """TERM through the pinned pidfd, after proving it once more; wait for the exit. No KILL."""
     fd, row, what = helper["fd"], helper["row"], helper["what"]
     if gone(fd):
         return "ended by itself"
     check_helper(fd, row, what, helper["exe"], helper["args"])
     signal.pidfd_send_signal(fd, signal.SIGTERM)
-    deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if gone(fd):
             return "TERM"
@@ -278,11 +282,10 @@ def end_helper(helper, seconds=30):
     raise RuntimeError(f"TERM deadline elapsed at the {what} step: pid {row['pid']} is left; no KILL and no successor")
 
 
-def await_leader(fd, pid, identity, mine, seconds=30):
+def await_leader(fd, pid, identity, mine, deadline):
     """The leader's exit, and its clipboard reader with it; the pinned helpers, now reparented, are ended next."""
     poll = select.poll()
     poll.register(fd, select.POLLIN)
-    deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if any(mask & select.POLLIN for _, mask in poll.poll(50)):
             try:
@@ -327,10 +330,15 @@ def main():
         signal_guards(fd)
         if own is None:
             return await_exit(fd, pid, identity)
+        deadline = time.monotonic() + CODEX_RETIRE_SECONDS
         # The order (T3159): the leader with its clipboard reader, then the app server, then its host if it outlived it.
-        after = await_leader(fd, pid, identity, {h["row"]["pid"] for h in helpers})
-        steps = {h["what"]: end_helper(h) for h in helpers}
-        return {**after, "exited": True, "pidfd_exit": True, "signal": "TERM", "codex_steps": steps}
+        await_leader(fd, pid, identity, {h["row"]["pid"] for h in helpers}, deadline)
+        steps = {h["what"]: end_helper(h, deadline) for h in helpers}
+        # Look once more with the helpers gone: exited only when the whole generation is (T3159).
+        after = observe(pid, identity)
+        if not after["exited"] or after["outside_group"]:
+            raise RuntimeError("The generation is not gone after its helpers ended: no successor")
+        return {**after, "pidfd_exit": True, "signal": "TERM", "codex_steps": steps}
     finally:
         for h in helpers:
             os.close(h["fd"])
