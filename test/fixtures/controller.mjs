@@ -49,9 +49,9 @@ export function fixture(t,extraWorker=false){
     // A killed successor may still be on its way out and writing here.
     rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
   const launch=()=>controller.beginLaunch({role:'builder',task:task.id,checkout:checkout.checkout_id,directory:root,configuration,idempotency_key:'initial'},maintenance);
-  function start(secret,overrides={}){
+  function start(secret,overrides={},cwd=root){
     assert.equal(secret.new_intent,true,'Replayed intents never carry credentials or authorize another spawn');
-    const child=spawn(process.execPath,[program],{cwd:root,env:{...workerEnvironment(db,secret),...overrides},stdio:['ignore','ignore','pipe','ipc'],detached:true});children.push(child);
+    const child=spawn(process.execPath,[program],{cwd,env:{...workerEnvironment(db,secret),...overrides},stdio:['ignore','ignore','pipe','ipc'],detached:true});children.push(child);
     child.messages=[];child.on('message',message=>child.messages.push(message));let request=0;
     child.request=async message=>{const id=++request;child.send({...message,request:id});return until(()=>child.messages.find(row=>row.request===id),'fixture reply');};
     return child;

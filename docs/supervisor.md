@@ -39,7 +39,15 @@ Replaying an existing launch intent returns its durable identity with
 uncertain, unregistered spawn remains blocked for a human. Cancellation revokes
 both release credentials without erasing the reservation or permitting a retry.
 Active running/draining recovery observes current work; immutable Ready snapshots
-remain strict requirements for retirement and replacement.
+remain strict requirements for retirement and replacement. A running or draining
+generation whose task has closed, gone to another owner or become human-only is not
+refreshed: recovery still checks its process, leaves its record as it is, and names
+it (`assignment_moved` in the `fixture-reconciled` event), so that one generation
+does not hold up every other role's start (T3151). A drain request or a block on it is
+only recorded; every step that refreshes it or acts on its process or record (a resume,
+its retirement or exit, a successor, a release) refuses with "Active assignment changed
+(ROLE's task T is …)" and the human's step, and no launch takes its role or its checkout
+while its record stands.
 
 When a human policy exists in the source fixture API, `job run` acquires shared
 leases for every configured workspace maintenance lock before admission and holds
@@ -386,6 +394,7 @@ When `supervise run` starts (boot, a WSL restart, its own restart) it asks, once
 2. A human enrols the role: `sassato supervise enroll` is for attended roles; for this path put the role in `--supervised`, `--replace-roles`, `--actuate-roles` and `--real-roles` with `sassato workspace set --supervised … --replace-roles … --actuate-roles … --real-roles …` and register its checkout (`sassato checkout register`) if it is not.
 3. Check that the role holds one task (doing or in review), then ask with `sassato supervise start ROLE --task T --checkout C`, or restart the service and let start-all do it.
 4. Watch `sassato supervise status` and `sassato supervise log --role ROLE --since 10m`. A role whose start failed after its intent is blocked: read the reason, then `sassato supervise unblock ROLE --reason …`.
+5. **A live generation whose task moved on** (closed, handed to another role, or human-only) shows "Active assignment changed (ROLE's task T is …)" in that role's log. Nothing of the supervisor's acts on it. What a human does: whoever runs its session ends it (step 1), `supervise status` shows no live process, and a human runs `sassato supervise retire ROLE --reason TEXT`. The role is then free: give it its next task (`sassato take` as the role, or a hand-over) and ask `sassato supervise start ROLE --task T --checkout C`. A ready generation is retired and started again the same way; a service restart between the two needs nothing more. `supervise reconcile --session-id` is the worker's own first step, and `supervise unblock` lifts only a block; neither is this step.
 
 ## 1. Scope, identity and authority
 

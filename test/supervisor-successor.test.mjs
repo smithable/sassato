@@ -736,6 +736,25 @@ test('retiring a record is refused while a process of the generation is live, an
   assert.equal(f.s.task(f.task.id).owner,'builder');
 });
 
+test('a ready generation, retired by a human after the service restarted, is followed by a new start on the same task (T3151)',async t=>{
+  const run=unstarted(t),{f,log,units,io,ask,outcome}=run;json(ask());
+  await successorRound(f.s,Date.now(),io);
+  await until(()=>existsSync(run.fake.seen),'the provider started');
+  const {ready,endWaiter}=await handingOver(run,1);await endWaiter();json(await ready());
+  assert.equal(worker(f).state,'ready');
+  const {id}=worker(f),group=units.cgroup(unitName(id,1));
+  for(const pid of units.members(group).reverse())try{process.kill(pid,'SIGKILL');}catch{/* gone */}
+  await until(()=>!units.members(group).length&&units.show(unitName(id,1)).active==='inactive','the unit ended');
+  retire(run);assert.equal(worker(f),undefined);
+  // The service restarts: its first action takes the controller over through recovery.
+  f.s.run('UPDATE managed_controllers SET pid=?,process_start=?',2**22+1,'00000000-0000-0000-0000-000000000000:1');
+  assert.equal(f.s.task(f.task.id).owner,'builder');assert.equal(f.s.task(f.task.id).status,'doing');
+  json(ask());log.length=0;
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(outcome().map(row=>row.action),['requested','started','requested','started'],JSON.stringify(log));
+  assert.equal(worker(f).generation,1);assert.notEqual(worker(f).id,id);assert.equal(units.started.length,2);
+});
+
 test('the retire command is wired: a human only, and only for a role with a record',t=>{
   const f=fixture(t),state=mkdtempSync(join(tmpdir(),'sassato-retire-')),log=join(state,'sassato','supervisor.log');service(t,f);t.after(()=>rmSync(state,{recursive:true,force:true}));
   const run=actor=>spawnSync(process.execPath,[resolve('bin/sassato.js'),'supervise','retire','builder','--reason','looked','--log',log,'--as',actor,'--workspace','demo','--json'],{env:{...process.env,SASSATO_DB:f.db,XDG_STATE_HOME:state},encoding:'utf8'});
