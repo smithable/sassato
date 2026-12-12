@@ -64,12 +64,16 @@ try:
         os.write(master, b'\n')
     began = time.monotonic()
     deadline = began + STALL_SECONDS
-    mark = (len(output), progress_mark())
+    mark = (len(output), progress_mark() or "")
     acknowledged_prompts = 0
     looked = began
     while time.monotonic() < deadline:
-        now = (len(output), progress_mark() if time.monotonic() - looked >= 0.5 else mark[1])
-        looked = time.monotonic() if now[1] is not mark[1] else looked
+        store = mark[1]
+        if time.monotonic() - looked >= 0.5:
+            looked = time.monotonic()
+            # A read that fails (the store busy) is no progress either way.
+            store = progress_mark() or mark[1]
+        now = (len(output), store)
         if now != mark:
             mark = now
             deadline = min(time.monotonic() + STALL_SECONDS, began + TOTAL_SECONDS)
