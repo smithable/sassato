@@ -956,18 +956,20 @@ waiter still running, or a running session) gets one urgent line when the hold i
 ("finish the run you are in; start no build, lint or test run; read and write only") and one
 when it ends, and `context` shows the line to every role while it holds.
 
-Each build records its first start (a `build` event holding the start time of its earliest
-process) with its writing commands. The hold ends by itself when a build that first started
-after it runs, and after 45 minutes at the latest. A build that ran before the hold, an older
-supervisor say, never ends it, even when its start is recorded only later; a build whose
-start is not recorded yet reads the hold as in force. The workspace that set the hold
-records its end with its first writing command or supervisor round after it, which ends it for
-every build, and tells its live roles and hassist which way it ended. A clear that comes after
-that end returns the end, not an error. Like heavy jobs, the hold is machine-wide: set in one
-workspace, it holds for every workspace in the database, which read it in `context` and as
-ended when it ends; its lines and its end stay with the workspace that set it. Any workspace
-may clear it. A rollback to a build that already ran before the hold does not end it: clear
-it by hand, or it ends after the 45 minutes. Each step is an event on `hold install` in the audit log.
+A new build is one built after the hold was set (`built_at` in its `dist/build-info.json`;
+`install.sh` builds the build it installs, so after the hold). Each build says once that it
+exists, with a `build` event and its `built_at`, from its first writing command. The hold
+ends by itself when a build built after it is first seen on the machine, in any workspace,
+and after 45 minutes at the latest; the cause is the 45 minutes when the new build was first
+seen after them. An older build, any process of it, never ends the hold, and a rollback to a
+build built before the hold does not end it either: clear it by hand, or it ends after the 45
+minutes. The workspace that set the hold records its end with its first writing command or
+supervisor round after it, and tells its live roles and hassist which way it ended; a clear
+that comes after that end returns the end, not an error. Like heavy jobs, the hold is
+machine-wide: set in one workspace, it holds for every workspace in the database, which see
+it in `context` and read it as ended when it ends. Its lines, its end and its clear stay
+with the workspace that set it, and another workspace may not set a new hold over it until
+its end is recorded. Each step is an event on `hold install` in the audit log.
 
 ## Stop control
 
