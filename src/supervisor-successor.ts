@@ -2,6 +2,7 @@
 // names the role in actuate_roles. The service keeps no state of its own: what it did, and what blocks a role, are
 // sassato events; process facts are read from /proc each time. One actuation per round. Anything unknown stops it,
 // and a replacement that stops half way blocks the role until a human clears it.
+import { holdActive, holdReason, settleHold } from './install-hold.js';
 import { providerHold } from './usage-readings.js';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -584,6 +585,10 @@ const unfinished = (s: Store): string[] =>
 
 /** After the observation round: at most one role is acted on. */
 export async function successorRound(s: Store, now: number, io: RoundIo): Promise<void> {
+  // T3102: a hold that ended by itself is recorded here once, with the mail; one in force starts no worker below.
+  try { const ended = settleHold(s); if (ended) io.log({ event: 'install-hold', cleared: ended.how }); }
+  catch (error) { io.log({ event: 'install-hold', error: String((error as Error).message ?? error).slice(0, 500) }); }
+  const holding = holdActive(s);
   const settings = workspaceSettings(s), roles = new Set([...(settings.actuate_roles ?? []).filter((r) => settings.replace_roles?.includes(r)), ...unfinished(s), ...rolesAsked(s)]);
   if (!roles.size) return;
   const actor = s.requireActor();
@@ -597,6 +602,7 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
         finally { tell(s, io, role); }
         continue;
       }
+      if (openStart(s, role) && holding) { io.log({ event: 'actuation', role, step: 'waiting', reason: holdReason(holding) }); continue; }
       if (openStart(s, role)) {
         await underLocks(s, async (lock, maintenance, policy) => {
           const asked = openStart(s, role);
@@ -613,6 +619,7 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
       const held = providerHold(s, String(s.role(role).provider), now);
       if (held) { io.log({ event: 'actuation', role, step: 'waiting', reason: `held: ${held}` }); continue; }
       if (!candidate(s, role, now, io)) continue;
+      if (holding) { io.log({ event: 'actuation', role, step: 'waiting', reason: holdReason(holding) }); continue; }
       await attempt(s, role, now, io);
       return;
     } catch (error) {

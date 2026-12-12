@@ -1,4 +1,5 @@
 import type { Store,Row } from './storage.js';
+import { holdContext } from './install-hold.js';
 import { feedbackSummary } from './feedback.js';
 import { changedTopics, topicCounts } from './topics.js';
 import { HELD_WORDS } from './words.js';
@@ -51,6 +52,8 @@ export function contextDelta(s:Store,options:{since:number;limit?:number;lineLen
     const latest=Number(s.get('SELECT coalesce(max(id),0) AS n FROM events WHERE workspace_id=?',s.ws)!.n);
     check(since<=latest,'Cursor is ahead of this workspace; check the workspace or reset --since');
     const data:ContextData={workspace:s.workspace,role:actor,permissions:'Facts never grant permission.',cursor:since,snapshot_cursor:latest,since,truncated:false,counts_are_lower_bounds:false,counts:{},sections:{},brief:true,delta:true,line_length:lineLength};
+    const hold=holdContext(s);
+    if(hold)data.sections.hold=hold;
     const stop=s.get('SELECT id,acknowledged_at FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL',s.ws,actor);
     if(stop)data.sections.stop=[{id:`R${stop.id}`,instruction:stop.acknowledged_at?'Stay stopped until a human resumes work.':`Stop new work; finish tools, checkpoint, then sas stopped R${stop.id} --as ${actor}.`}];
     const seen=new Map<string,Row>();

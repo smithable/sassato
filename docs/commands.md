@@ -940,6 +940,24 @@ permission/not-found and 4 conflict/state/version. The runtime may emit its own 
 to stderr on Node versions where node:sqlite is experimental. Query/parameter values are
 bound, and no-match is never confused with a permission failure.
 
+## Install hold
+
+| Command | Behavior |
+| --- | --- |
+| `hold set install REASON --as alice` | Hold the machine still while a new build is installed; a human or hassist only, one hold at a time |
+| `hold clear install --as alice` | End the hold by hand; a human or hassist only |
+| `hold show` | The hold in force, or the last one and how it ended |
+
+While the hold is in force, `pick` picks nothing and says why, `job run` refuses a new
+heavy job (exit 4; nothing is queued), and the supervisor starts no worker: the start-all
+waits and an asked start stays open. Running jobs and processes are not stopped. Every agent
+role gets one urgent line when the hold is set ("finish the run you are in; start no build,
+lint or test run; read and write only") and one when it ends, and `context` shows the line
+while it holds. The hold ends by itself when a build other than the one that set it runs
+(the new build's first start), and after 45 minutes at the latest; the first command or
+supervisor round that sees it ended records it, tells every role, and mails hassist which
+way it ended. Each step is an event on `hold install` in the audit log.
+
 ## Stop control
 
 | Command | Behavior |

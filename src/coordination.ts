@@ -1,4 +1,5 @@
 import { unhandledMail, UNHANDLED_HOURS } from './forgotten.js';
+import { holdContext } from './install-hold.js';
 import { supersededBy } from './supersede.js';
 import { guardWords, guardedFacts, guardReason } from './fact-guards.js';
 import { HELD_WORDS, factSource, markWork, openTopicsOf } from './words.js';
@@ -411,6 +412,8 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
       }
       sections[key] = rows.slice(0,count).map(transform);
     };
+    const hold = holdContext(s);
+    if (hold) sections.hold = hold;
     const stop = s.get('SELECT id,requested_at,acknowledged_at FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL',s.ws,actor);
     if (stop) sections.stop = [{id:`R${stop.id}`,requested_at:stop.requested_at,acknowledged:!!stop.acknowledged_at,
       instruction:stop.acknowledged_at ? 'Checkpoint acknowledged. Stay stopped until a human resumes work.' : `Stop new work. Finish safely; wait for your tools/background jobs to stop; save a resumable checkpoint; then run sas stopped R${stop.id} --as ${actor}.`}];
@@ -457,7 +460,7 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
       // Keep delta notifications ahead of snapshots: a bounded snapshot must not prevent the
       // next cursor from making progress, nor hide a returned delta in terminal rendering.
       const delta = (key: string) => key === 'facts' || key === 'answers' || key === 'replies';
-      const candidates = Object.entries(sections).filter(([key,rows])=>key !== 'session' && key !== 'stop' && key !== 'wip' && key !== 'checkpoint' && key !== 'notification_progress' && rows.length > 0)// The feedback count goes first: it is never work (T1113).
+      const candidates = Object.entries(sections).filter(([key,rows])=>key !== 'session' && key !== 'stop' && key !== 'hold' && key !== 'wip' && key !== 'checkpoint' && key !== 'notification_progress' && rows.length > 0)// The feedback count goes first: it is never work (T1113).
       .sort((a,b)=>Number(b[0]==='feedback')-Number(a[0]==='feedback') || Number(delta(a[0]))-Number(delta(b[0])) || JSON.stringify(b[1]).length-JSON.stringify(a[1]).length);
       if (!candidates.length) break;
       const omitted = candidates[0][1].pop()!;
@@ -485,11 +488,12 @@ function renderRules(data: ContextData): string[] {
 export function renderContext(data: ContextData): string {
   const lines = [`${data.workspace} / ${data.role} · ${data.delta?`changes since ${data.since} · `:''}cursor ${data.cursor}`];
   for (const stop of data.sections.stop ?? []) lines.push(`STOP ${stop.id}: ${stop.instruction}`);
+  for (const hold of data.sections.hold ?? []) lines.push(`INSTALL HOLD (${hold.reason}, until ${hold.until} at the latest): ${hold.instruction}`);
   lines.push(data.permissions);
   if(data.delta)lines.push(`${data.counts.facts_unchanged??0} unchanged facts; sas facts to read them.`);
   else lines.push(`Inbox: ${data.counts.inbox_unread ?? 0} unread, ${data.counts.inbox_read ?? 0} read and pending.`);
   if (data.counts.topics_open) lines.push(`Topics: ${data.counts.topics_open} open (${data.counts.topics_questions ?? 0} pending questions); sas topics to read them.`);
-  for (const [section,rows] of Object.entries(data.sections)) if (section !== 'stop') for (const row of rows) {
+  for (const [section,rows] of Object.entries(data.sections)) if (section !== 'stop' && section !== 'hold') for (const row of rows) {
     const values = Object.entries(row).filter(([,value])=>value !== null && value !== '' && value !== false).map(([key,value])=>key === 'id' ? value : `${key}=${value}`).join(' · ');
     lines.push(`${section}: ${clip(values,300)}`);
   }

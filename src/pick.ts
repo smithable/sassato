@@ -1,5 +1,6 @@
 // T2834: `sassato pick` proposes the next tasks a worker could be started for, with the model class each
 // needs. Read-only: it starts no session and changes no task. Candidates follow idleOpenWork's gates.
+import { holdActive, holdReason } from './install-hold.js';
 import { loadavg } from 'node:os';
 import { machine } from './jobs.js';
 import { workspaceSettings } from './workspace-settings.js';
@@ -19,6 +20,9 @@ export function pick(s: Store, options: PickOptions = {}): PickResult {
   const base = { load, cores, mem_mb: mem };
   if (load >= cores) return { ...base, picked: [], reason: `nothing picked: one-minute load ${load} is at or above ${cores} cores` };
   if (mem < PICK_MIN_MB) return { ...base, picked: [], reason: `nothing picked: ${mem} MB available, under ${PICK_MIN_MB} MB` };
+  // T3102: no worker starts while a new build is installed.
+  const held = holdActive(s);
+  if (held) return { ...base, picked: [], reason: `nothing picked: ${holdReason(held)}` };
   const open = workspaceSettings(s).open_work_roles;
   const humans = new Set(s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human'", s.ws).map(r => r.name as string));
   const doing = s.all("SELECT owner,area FROM tasks WHERE workspace_id=? AND status='doing' AND owner IS NOT NULL AND area!='' ORDER BY id", s.ws);

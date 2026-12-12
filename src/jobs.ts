@@ -1,6 +1,7 @@
 // Heavy jobs on a shared machine (T753): a job asks before it starts, waits its turn while the
 // machine has no room for it, and its memory and CPU are measured, so the next run of its kind
 // asks for what it really used. Jobs are machine-wide: every workspace in this database counts.
+import { holdActive, holdReason } from './install-hold.js';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { availableParallelism, constants } from 'node:os';
@@ -325,6 +326,8 @@ export async function runJob(s: Store, options: RunOptions): Promise<number> {
   let reported=false;
   for(;;){
     assertWorkAllowed(s,s.requireActor());
+    // T3102: a new heavy job waits for nobody while a build is installed: it is refused, and the caller runs it later.
+    const held=holdActive(s);check(!held,`Job not started: ${held?holdReason(held):''}`,4);
     const policy=maintenancePolicy(s),leases:SupervisorLease[]=[];
     let acquired=false;
     try {
