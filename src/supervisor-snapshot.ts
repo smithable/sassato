@@ -35,13 +35,15 @@ export function configurationDifference(recorded:Row,now:Row):string[] {
   const entries=(o:Row):[string[],unknown][]=>Object.entries(o??{}).flatMap(([k,v]):[string[],unknown][]=>
     k==='role_settings'&&v&&typeof v==='object'&&!Array.isArray(v)?Object.entries(v as Row).map(([n,w]):[string[],unknown]=>[[k,n],w]):[[[k],v]]);
   const a=new Map(entries(recorded).map(([path,v])=>[JSON.stringify(path),v])),b=new Map(entries(now).map(([path,v])=>[JSON.stringify(path),v]));
-  const word=/^[a-z][a-z0-9_]{0,40}$/,number=(v:unknown)=>v===undefined?'absent':typeof v==='string'?/\d+(?:\.\d+)+/.exec(v)?.[0]:undefined;
+  // The version's text is bounded before it is read, and read only for that key.
+  const word=/^[a-z][a-z0-9_]{0,40}$/,number=(v:unknown)=>typeof v==='string'&&v.length<=200?/\d{1,9}(?:\.\d{1,9}){1,5}/.exec(v)?.[0]:undefined;
   return [...new Set([...a.keys(),...b.keys()])].sort()
     .filter(k=>a.has(k)!==b.has(k)||supervisorDigest(a.get(k))!==supervisorDigest(b.get(k)))
     .map(k=>{
       const path=JSON.parse(k) as string[];if(!path.every(part=>word.test(part)))return 'a key';
-      const name=path.join('.'),before=number(a.has(k)?a.get(k):undefined),after=number(b.has(k)?b.get(k):undefined);
-      return name==='version'&&before&&after?`version ${before} -> ${after}`:name;
+      const name=path.join('.');if(name!=='version')return name;
+      const before=number(a.get(k)),after=number(b.get(k));
+      return before&&after&&before!==after?`version ${before} -> ${after}`:name;
     });
 }
 /** The named difference between a role's recorded configuration and its configuration now, or undefined when there is none. */

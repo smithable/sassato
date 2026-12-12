@@ -238,6 +238,9 @@ test('the named difference shows the version number alone and names every other 
   assert.deepEqual(at({model:'sk-abcdef0123456789',provider:'sk-1'},{model:'sk-zyxw9876543210',provider:'sk-2'}),['model','provider','version 0.171.0 -> 0.177.3']);
   assert.deepEqual(configurationDifference({version:'1.2 sk-abcdef0123456789'},{version:'1.3 sk-zyxw9876543210'}),['version 1.2 -> 1.3']);
   assert.deepEqual(configurationDifference({version:'sk-abcdef'},{version:'sk-zyxw'}),['version']);
+  // The same number with another suffix, and a long run of digits: named alone, and read in bounded time.
+  assert.deepEqual(configurationDifference({version:'1.2.3-beta'},{version:'1.2.3'}),['version']);
+  const long='9'.repeat(100_000),began=Date.now();assert.deepEqual(configurationDifference({version:long},{version:long+'1'}),['version']);assert.ok(Date.now()-began<1000);
   // Environment and argv, a key named like an inherited property, and an odd key name: named alone, and nothing throws.
   assert.deepEqual(at({environment_provenance:[{name:'TOKEN',value:'s3cret'}],argv:['/bin/x','--key=1'],constructor:'a'},{environment_provenance:[{name:'TOKEN',value:'0ther'}],argv:['/bin/x','--key=2'],constructor:'b'}),['argv','constructor','environment_provenance','version 0.171.0 -> 0.177.3']);
   assert.deepEqual(configurationDifference({'Weird Key!':1},{'Weird Key!':2}),['a key']);
