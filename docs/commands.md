@@ -326,7 +326,7 @@ confirms it. It is on once a human names two agent roles:
 - `confirm` closes it. The first role named confirms the close of any other role's task; the second confirms
   the first role's own and a human-only task's; a human confirms any. The role that ran `done` is refused.
 - `confirm --reject` gives it back (above). When the role that closed it runs no session (no waiter beats,
-  nothing supervised runs), the task is left open for the pick instead, with the reason as a note and no mail;
+  nothing supervised runs, nothing written by it for an hour; when unsure it counts as running), the task is left open for the pick instead, with the reason as a note and no mail;
   a routing to that role is cleared, so any worker the pick gives it to may take it (T3201).
 - A confirmer's wake and context carry one quiet line, the count of the closes waiting for its confirm and the
   oldest one's age; no other role gets it (T3200).

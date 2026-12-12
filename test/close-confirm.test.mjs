@@ -11,7 +11,7 @@ import { Store } from '../dist/storage.js';
 import * as tasks from '../dist/tasks.js';
 import { closedSince, renderClosed } from '../dist/prune.js';
 import { taskStats } from '../dist/stats.js';
-import { closesFor, closesLine, confirmCloses, confirmerOf, liveSession, rejectClose } from '../dist/close-confirm.js';
+import { closesFor, closesLine, confirmCloses, confirmerOf, LIVE_WRITE_MINUTES, liveSession, rejectClose } from '../dist/close-confirm.js';
 import { context, processIdentity, renderContext } from '../dist/coordination.js';
 import { beatFile } from '../dist/waiter-beat.js';
 import { wake } from '../dist/wake.js';
@@ -51,6 +51,8 @@ async function waiting(t, s, role) {
 }
 /** The close as tasks --closing names it: T1@VERSION. */
 const at = (s, id) => `${id}@${s.task(id).version}`;
+/** A time past the last write's hour: the role counts as running no session unless its waiter beats. */
+const later = () => Date.now() + (LIVE_WRITE_MINUTES + 1) * 60_000;
 
 test('without close confirmers a done closes at once, as before (T3105)', (t) => {
   const s = fixture(t, null), done = closed(s, 'a');
@@ -203,12 +205,15 @@ test('a rejected close clears an approved review; the closed-since list counts a
 
 test('a rejected close whose role runs no session is left open for the pick, routing to that role cleared, the reason noted, no mail (T3201)', async (t) => {
   const s = fixture(t);
-  assert.equal(liveSession(s, 'a'), false);
+  assert.equal(liveSession(s, 'a'), false, 'never wrote');
   const first = as(s, 'f', () => tasks.addTask(s, { title: 'Routed to a temporary worker', forRole: 'a' })), next = as(s, 'b', () => tasks.addTask(s, { title: 'Next' }));
   as(s, 'b', () => tasks.addDependency(s, next.id, first.id));
   as(s, 'a', () => { tasks.takeTask(s, first.id); tasks.noteTask(s, first.id, 'Evidence: the test that now passes, 1/1'); tasks.doneTask(s, first.id, { evidence: true }); });
   const mails = s.get('SELECT count(*) n FROM messages').n;
-  const back = as(s, 'f', () => rejectClose(s, at(s, first.id), 'the Evidence line names no commit'));
+  // Its own done is a write within the hour: a, which just closed it, counts as running a session.
+  assert.equal(liveSession(s, 'a'), true);
+  assert.equal(liveSession(s, 'a', later()), false);
+  const back = as(s, 'f', () => rejectClose(s, at(s, first.id), 'the Evidence line names no commit', later()));
   assert.equal(back.status, 'open'); assert.equal(back.owner, null); assert.equal(back.for_role, null);
   assert.match(back.left_open, /^a runs no session: T\d+ is open for the pick, the reason noted on it$/);
   assert.equal(row(s, first.id).lease_until, null); assert.equal(row(s, first.id).completed_at, null);
@@ -220,9 +225,9 @@ test('a rejected close whose role runs no session is left open for the pick, rou
   assert.equal(as(s, 'b', () => tasks.listTasks(s, { available: true })).some((x) => x.id === first.id), true);
   // With a waiter beating for the role, the same reject gives it back as doing.
   await waiting(t, s, 'a');
-  assert.equal(liveSession(s, 'a'), true);
+  assert.equal(liveSession(s, 'a', later()), true, 'a beating waiter counts at any time');
   as(s, 'a', () => { tasks.takeTask(s, first.id); tasks.noteTask(s, first.id, 'Evidence: the test that now passes, 2/2'); tasks.doneTask(s, first.id, { evidence: true }); });
-  const again = as(s, 'f', () => rejectClose(s, at(s, first.id), 'still no commit'));
+  const again = as(s, 'f', () => rejectClose(s, at(s, first.id), 'still no commit', later()));
   assert.equal(again.status, 'doing'); assert.equal(again.owner, 'a'); assert.equal(again.left_open, undefined);
 });
 
@@ -267,6 +272,17 @@ test('a confirmer\'s wake with nothing else new still names the closes that wait
   assert.match(other.text, /Nothing new for b|nothing new: re-arm only/);
   assert.doesNotMatch(other.text, /Closes waiting/);
   assert.throws(() => as(s, 'f', () => rejectClose(s, at(s, done.id), 'x'.repeat(1501))), /reject reason must be nonempty and at most 1500 characters/);
-  const back = as(s, 'f', () => rejectClose(s, at(s, done.id), 'x'.repeat(1500)));
+  const back = as(s, 'f', () => rejectClose(s, at(s, done.id), 'x'.repeat(1500), later()));
   assert.equal(back.status, 'open');
+});
+
+test('a role with no waiter that wrote within the hour, as an orchestrator handling a wake, gets its close back as doing with mail (T3201)', (t) => {
+  const s = fixture(t), done = closed(s, 'f', 'The first confirmer\'s own');
+  // f handles a wake: no waiter beats and nothing is supervised, but it wrote a moment ago.
+  as(s, 'f', () => tasks.noteTask(s, done.id, 'reading the batch'));
+  assert.equal(liveSession(s, 'f'), true);
+  const back = as(s, 'h', () => rejectClose(s, at(s, done.id), 'the Verify line is missing'));
+  assert.equal(back.status, 'doing'); assert.equal(back.owner, 'f'); assert.equal(back.left_open, undefined);
+  const mail = s.get("SELECT m.body,m.urgent FROM messages m JOIN receipts r ON r.message_id=m.id WHERE r.recipient='f' ORDER BY m.id DESC LIMIT 1");
+  assert.equal(mail.urgent, 1); assert.match(mail.body, /close was given back to you by h: the Verify line is missing$/);
 });
