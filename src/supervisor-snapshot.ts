@@ -25,9 +25,22 @@ function recaptureConfiguration(s:Store,role:string,configuration:Row):Row {
   check(allowedKind(s,role,{evidence_kind:SUPERVISED,configuration}),'Real provider management is disabled',4);
   return {...providerConfigurationNow(s,role,configuration),role_settings:s.role(role)};
 }
-/** Settings whose old and new values may be shown: short, and never a secret. Every other key is named alone. */
-const SHOWN=new Set(['provider','model','effort','sandbox','approval','permission_mode','version','reasoning_effort','sandbox_mode','approval_policy']);
-const shown=(key:string,value:unknown)=>SHOWN.has(key.split('.').pop()!) && (typeof value==='string'?value.length<=80 && !/[\r\n]/.test(value):typeof value==='number'||typeof value==='boolean'||value===null||value===undefined);
+/**
+ * The only keys whose old and new values may be shown, each with the form its value must have: the full key, never a
+ * suffix, and a value that does not have that form is not shown either (a token where a version should be stays hidden).
+ * Every other key is named alone, and a key name of another form as "a key".
+ */
+const NAME=/^[A-Za-z0-9_-]{1,40}$/,SETTING=/^[A-Za-z0-9_.:-]{1,40}$/;
+const SHOWN:Record<string,RegExp>={
+  provider:NAME,model:SETTING,effort:NAME,sandbox:NAME,approval:NAME,permission_mode:NAME,
+  // A version is what the provider printed: a dotted number, with at most a short name or note around it.
+  version:/^(?=.*\d+\.\d+)[A-Za-z0-9 ._()+-]{1,64}$/,
+  'role_settings.provider':NAME,'role_settings.model':SETTING,'role_settings.reasoning_effort':NAME,'role_settings.sandbox_mode':NAME,
+  'role_settings.approval_policy':NAME,'role_settings.permission_mode':NAME,
+};
+const ABSENT=Symbol('absent');
+const valueOf=(key:string,value:unknown)=>value===ABSENT?'absent':value===null?'null':typeof value==='string'&&SHOWN[key]?.test(value)?JSON.stringify(value):undefined;
+const keyName=(key:string)=>/^[a-z][a-z0-9_]{0,40}(\.[a-z][a-z0-9_]{0,40})?$/.test(key)?key:'a key';
 /**
  * Which keys of a recorded configuration differ from what is there now (T3196), role_settings key by key: each named,
  * with its old and new value only where that is a short setting such as the provider's version or the model.
@@ -35,8 +48,12 @@ const shown=(key:string,value:unknown)=>SHOWN.has(key.split('.').pop()!) && (typ
 export function configurationDifference(recorded:Row,now:Row):string[] {
   const flat=(o:Row,prefix=''):Row=>Object.fromEntries(Object.entries(o??{}).flatMap(([k,v])=>prefix===''&&k==='role_settings'&&v&&typeof v==='object'&&!Array.isArray(v)?Object.entries(flat(v as Row,'role_settings.')):[[prefix+k,v]]));
   const a=flat(recorded),b=flat(now),keys=[...new Set([...Object.keys(a),...Object.keys(b)])].sort();
-  return keys.filter(k=>supervisorDigest(a[k]??null)!==supervisorDigest(b[k]??null))
-    .map(k=>shown(k,a[k])&&shown(k,b[k])?`${k} ${JSON.stringify(a[k]??null)} -> ${JSON.stringify(b[k]??null)}`:k);
+  const at=(o:Row,k:string)=>Object.hasOwn(o,k)?o[k]:ABSENT,same=(x:unknown,y:unknown)=>x===ABSENT||y===ABSENT?x===y:supervisorDigest(x)===supervisorDigest(y);
+  return keys.filter(k=>!same(at(a,k),at(b,k))).map(k=>{
+    const name=keyName(k);if(name!==k)return name;
+    const before=valueOf(k,at(a,k)),after=valueOf(k,at(b,k));
+    return before!==undefined && after!==undefined && SHOWN[k]?`${k} ${before} -> ${after}`:k;
+  });
 }
 /** The named difference between a role's recorded configuration and its configuration now, or undefined when there is none. */
 export function configurationChangeNow(s:Store,role:string,configuration:Row):string|undefined {

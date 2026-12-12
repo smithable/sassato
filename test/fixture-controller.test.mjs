@@ -14,7 +14,7 @@ import { registerCheckout,bindCheckout } from '../dist/checkouts.js';
 import { saveNotificationProgress,getNotificationProgress } from '../dist/notification-progress.js';
 import { setWorkspaceSettings,workspaceSettings } from '../dist/workspace-settings.js';
 import { setSupervisorPolicy } from '../dist/supervisor-policy.js';
-import { captureFixtureConfiguration,supervisorDigest,captureSupervisorSnapshot,assertSupervisorReservation } from '../dist/supervisor-snapshot.js';
+import { captureFixtureConfiguration,supervisorDigest,captureSupervisorSnapshot,assertSupervisorReservation,configurationDifference } from '../dist/supervisor-snapshot.js';
 import { acquireSupervisorLock } from '../dist/supervisor-locks.js';
 import { FixtureController } from '../dist/fixture-controller.js';
 import { requestStop } from '../dist/control.js';
@@ -216,10 +216,35 @@ test('recovery leaves a live generation recorded under another provider version 
   assert.equal(theirs.refresh,true);assert.equal(theirs.configuration_changed,undefined);
   assert.deepEqual(f.s.get("SELECT context,state FROM managed_workers WHERE role='builder'"),before,'the record is left as it was');
   assert.match(f.s.get("SELECT detail FROM events WHERE action='fixture-reconciled' ORDER BY id DESC LIMIT 1").detail,/configuration_changed/);
+  // The role takes its next task while the generation still runs.
+  const own=new Store(f.db,'builder',{managedCredentials:{generation:'1',token:secret.worker_token}});own.use('demo');
+  const next=addTask(own,{title:'Another task for builder'});takeTask(own,next.id);own.close();
   // Its own steps still refuse, naming the role, what changed and what a human runs.
   const drain=recovered.requestDrain(secret.worker_id,1,'changed');recovered.blockTransition(drain.id,'Looked at by a human',f.maintenance);
   const fresh=acquireSupervisorLock(f.maintenancePath,'exclusive');t.after(()=>fresh.close());
   await assert.rejects(()=>recovered.resumeFixtureTransition(drain.id,fresh),/Effective configuration changed for builder \(version "v0\.0\.1" -> .*supervise retire builder --reason/);
+  // Nothing signalled it, and its role and checkout stay its own.
+  assert.equal(processIdentity(child.pid),f.s.get("SELECT process_start FROM managed_workers WHERE role='builder'").process_start,'builder still runs');
+  assert.equal(child.exitCode,null);assert.equal(child.signalCode,null);
+  await assert.rejects(()=>recovered.beginLaunch({role:'builder',task:next.id,checkout:f.checkout.checkout_id,directory:f.root,configuration:f.configuration,idempotency_key:'builder-again'},fresh),/Role already has a durable generation/);
+  // The other role's own next step is not held up: its drain is asked and blocked like any.
+  const theirDrain=recovered.requestDrain(started.worker_id,1,'its own');assert.ok(theirDrain.id,'the other role\'s drain was asked');
+});
+
+test('the named difference shows values only for trusted keys of a checked form, and names every other key alone (T3196)',()=>{
+  const at=(o)=>configurationDifference({version:'codex-cli 0.171.0',model:'gpt-x',role_settings:{model:'a',sandbox_mode:'x'},...o.before},{version:'codex-cli 0.177.3',model:'gpt-x',role_settings:{model:'a',sandbox_mode:'x'},...o.after});
+  assert.deepEqual(at({}),['version "codex-cli 0.171.0" -> "codex-cli 0.177.3"']);
+  // A token where a version should be, a secret-looking environment, argv and files: named, never shown.
+  assert.deepEqual(at({before:{version:'sk-abcdef0123456789'},after:{version:'sk-zyxw9876543210'}}),['version']);
+  assert.deepEqual(at({before:{environment_provenance:[{name:'TOKEN',value:'s3cret'}],argv:['/bin/x','--key=1']},after:{environment_provenance:[{name:'TOKEN',value:'0ther'}],argv:['/bin/x','--key=2']}}),['argv','environment_provenance','version "codex-cli 0.171.0" -> "codex-cli 0.177.3"']);
+  // Only the full key: a key that merely ends like a trusted one is named alone, and an odd key name is not printed.
+  assert.deepEqual(at({before:{env:{model:'s3cret'}},after:{env:{model:'0ther'}}}),['env','version "codex-cli 0.171.0" -> "codex-cli 0.177.3"']);
+  assert.deepEqual(at({before:{'Weird Key!':1},after:{'Weird Key!':2}}),['a key','version "codex-cli 0.171.0" -> "codex-cli 0.177.3"']);
+  // role_settings key by key; absent and null are told apart; arrays compared whole.
+  assert.deepEqual(at({before:{role_settings:{model:'a',sandbox_mode:'x'}},after:{role_settings:{model:'b',sandbox_mode:'x'}}}),['role_settings.model "a" -> "b"','version "codex-cli 0.171.0" -> "codex-cli 0.177.3"']);
+  assert.deepEqual(configurationDifference({role_settings:{model:null}},{role_settings:{}}),['role_settings.model null -> absent']);
+  assert.deepEqual(configurationDifference({files:[{path:'a'},{path:'b'}]},{files:[{path:'b'},{path:'a'}]}),['files']);
+  assert.deepEqual(configurationDifference({version:'1.0'},{version:'1.0'}),[]);
 });
 test('a live or uncertain prior controller cannot be superseded even if its lock was dropped',async t=>{
   const f=fixture(t),other=spawn(process.execPath,['-e',"process.send('ready');setInterval(()=>{},1000)"],{stdio:['ignore','ignore','ignore','ipc']});
