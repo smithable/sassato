@@ -1091,6 +1091,34 @@ test('a silent generation whose guard refuses before the signal goes back to run
   assert.equal(worker(f).state,'running');assert.equal(positivelyGone(pid,process_start),false);
 });
 
+test('a silent generation that writes while its tree is read is not frozen and not ended',async t=>{
+  const {f,log,io,units,pid,process_start}=await runningGeneration(t);io.look=silentLook(f);
+  // The write lands while the round reads the units, after the silence was read and before the record is frozen.
+  const members=units.members;let once=false;
+  units.members=unit=>{if(!once){once=true;f.s.run("INSERT INTO events(workspace_id,actor,entity,entity_id,action,detail,created_at) VALUES(?,?,?,?,?,?,?)",f.s.ws,'builder','task','T1','noted','{}',new Date().toISOString());}return members(unit);};
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(log.find(e=>e.event==='restart')?.step,'stand-down',JSON.stringify(log));assert.match(log.find(e=>e.event==='restart').reason,/wrote/);
+  assert.equal(worker(f).state,'running');assert.equal(positivelyGone(pid,process_start),false);assert.equal(restartEvents(f).length,0);
+});
+
+test('an ending cut off by a crash after the freeze goes back to running while the process lives, and restarts once it is gone',async t=>{
+  const {f,log,io,id,pid,process_start}=await runningGeneration(t);
+  // What a crash leaves: frozen, the ending begun, no end recorded.
+  f.s.run("UPDATE managed_workers SET state='retiring' WHERE id=?",id);
+  f.s.event('supervisor-restart','builder','ending-silent',{role:'builder',worker_id:id,generation:1});
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(log.find(e=>e.event==='restart')?.step,'back to running',JSON.stringify(log));assert.equal(worker(f).state,'running');
+  // Cut again, and this time the TERM had gone: the process ends, and the restart takes over.
+  f.s.run("UPDATE managed_workers SET state='retiring' WHERE id=?",id);
+  f.s.event('supervisor-restart','builder','ending-silent',{role:'builder',worker_id:id,generation:1});
+  process.kill(pid,'SIGTERM');await until(()=>positivelyGone(pid,process_start),'the process gone');
+  // While the terminal holder still lives a round waits, ending nothing; once it has ended the restart takes over.
+  for(let i=0;i<20;i++){log.length=0;await successorRound(f.s,Date.now(),io);if(!log.some(e=>e.step==='waiting'))break;
+    assert.equal(restartEvents(f).at(-1).action,'ending-silent');await new Promise(r=>setTimeout(r,500));}
+  assert.deepEqual(log.filter(e=>e.event==='restart').map(e=>e.step).filter(s=>s!=='tries-reset'),['ended-silent','asked'],JSON.stringify(log));
+  assert.equal(worker(f),undefined);
+});
+
 test('end_silent_roles lists only roles in restart_roles',t=>{
   const {f}=unstarted(t);f.s.actor='human';f.s.run("UPDATE roles SET provider='claude' WHERE name='builder'");
   setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:['builder']});

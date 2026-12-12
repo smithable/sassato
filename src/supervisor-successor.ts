@@ -290,7 +290,7 @@ function deadReported(s: Store, role: string, none: (reason: string) => undefine
   return none(`cleared by a human; the recorded process is gone and ${AFTER_UNBLOCK.split('ROLE').join(role)}`);
 }
 
-type Candidate = { kind: 'planned' | 'half way' } | { kind: 'dead' | 'hung' | 'silent'; marker: string };
+type Candidate = { kind: 'planned' | 'half way' } | { kind: 'dead' | 'hung' | 'silent' | 'ending cut'; marker: string };
 
 /** A live generation this long silent, past an unanswered ping, is ended for a role in end_silent_roles (T2425 slice 3 B). */
 export const SILENT_MS = 30 * 60_000;
@@ -303,9 +303,9 @@ function silence(s: Store, w: Row, now: number, io: RoundIo): { silent: boolean;
   const role = w.role as string;
   if (w.state !== 'running' || !workspaceSettings(s).end_silent_roles?.includes(role) || !restartable(s, w)) return { silent: false, why: 'not a role whose silent generation is ended' };
   const released = s.get('SELECT max(bootstrap_released_at) at FROM managed_transitions WHERE worker_id=? AND generation=?', w.id, w.generation)?.at as string | null;
-  if (!released || now - Date.parse(released) < SILENT_MS) return { silent: false, why: 'released less than half an hour ago' };
+  if (!released || !Number.isFinite(Date.parse(released)) || now - Date.parse(released) < SILENT_MS) return { silent: false, why: 'released less than half an hour ago, or when is unreadable' };
   let decision;
-  try { const look = (io.look ?? lookAt)(s, role, now, io.locks); if (look.last_write && now - Date.parse(look.last_write) < SILENT_MS) return { silent: false, why: 'wrote within half an hour' }; decision = decide(look, nudgePace(workspaceSettings(s)).minutes); }
+  try { const look = (io.look ?? lookAt)(s, role, now, io.locks); if (look.last_write && !(now - Date.parse(look.last_write) >= SILENT_MS)) return { silent: false, why: 'wrote within half an hour, or when is unreadable' }; decision = decide(look, nudgePace(workspaceSettings(s)).minutes); }
   catch (error) { return { silent: false, why: `cannot be read: ${String((error as Error).message ?? error).slice(0, 300)}` }; }
   return decision.verdict === 'unanswered' ? { silent: true, why: decision.reason } : { silent: false, why: `${decision.verdict}: ${decision.reason}` };
 }
@@ -316,6 +316,8 @@ function candidate(s: Store, role: string, now: number, io: RoundIo): Candidate 
   if (lastStep(s, role) === 'started') return { kind: 'half way' };
   const w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
   if (!w) return none('not launched by the supervisor');
+  // An ending of a silent generation that a crash cut off between its retiring and its end: ours to finish.
+  if (w.state === 'retiring' && openEnding(s, w)) return { kind: 'ending cut', marker: scopeMarker(w.id, w.generation) };
   // Between its steps, but not through us: a first start, or a person at the controller. It is theirs to finish.
   if (['starting', 'retiring', 'exited', 'blocked', 'stopped'].includes(w.state)) return none(`the record is ${w.state}`);
   // A record of a kind not to be acted on is not even blocked or mailed about: the human's switch covers all of it.
@@ -576,6 +578,10 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
   if (!still.silent) return void io.log({ event: 'restart', role, step: 'stand-down', reason: `no longer silent: ${still.why}` });
   const held = heldLocks(io.locks, '/proc/locks', true);
   if (held.length) return void io.log({ event: 'restart', role, step: 'stand-down', reason: `a protected job holds ${held.join(', ')}` });
+  // What the silence was read from: the role's last write and its last ping, compared again when it is frozen.
+  const mark = Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=? AND actor=?', s.ws, role)!.n);
+  const pingNow = () => JSON.stringify(s.get('SELECT rowid,requested_at,acknowledged_at FROM supervisor_pings WHERE workspace_id=? AND role=? ORDER BY rowid DESC LIMIT 1', s.ws, role) ?? null);
+  const ping = pingNow();
   const base = { role, worker_id: w.id, generation: w.generation };
   try {
     check(settings.stop_file !== null, 'A stop file must be configured before the supervisor signals anything', 4);
@@ -584,15 +590,25 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
     const units = unitsOf(io), holder = holderOf(s, old), codex = codexHelpers(s, w, context);
     const scope = ownTree(scanTree(s, units, old, holder), w, codex);
     check(scope.leader && !scope.others.length && !scope.unknown.length, `The generation's process tree is not known to be its own (others ${scope.others.join(',') || 'none'}, unreadable ${scope.unknown.join(',') || 'none'})`, 4);
-    // What the guard compares just before the signal: the tasks it holds and its cursor, as they are now.
-    const task_versions = s.all("SELECT id,version,status,owner FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id", s.ws, role);
-    // Moved to retiring in one transaction, only from the state, generation and process just read: the guard signals
-    // only a retiring generation, and a retiring one makes no write of its own.
-    check(s.tx(() => s.run("UPDATE managed_workers SET state='retiring',updated_at=? WHERE id=? AND generation=? AND state='running' AND pid=? AND process_start=?", new Date().toISOString(), w.id, w.generation, old.pid, old.process_start).changes === 1 && (s.event(RESTART, role, 'ending-silent', { ...base, why: still.why }), true)), 'The generation changed before it could be moved to retiring', 4);
+    // A protected job that began while the tree was read stands down too (the guard reads the busy checks, not these locks).
+    const late = heldLocks(io.locks, '/proc/locks', true);
+    if (late.length) return void io.log({ event: 'restart', ...base, step: 'stand-down', reason: `a protected job holds ${late.join(', ')}` });
+    // Moved to retiring in one transaction, only from the state, generation and process just read, and only if the role
+    // wrote nothing and its ping did not change since the silence was read: a retiring generation makes no write of its
+    // own, so the tasks it holds and its cursor, taken here, are what the guard compares just before the signal.
+    const frozen = s.tx(() => {
+      if (Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=? AND actor=?', s.ws, role)!.n) !== mark || pingNow() !== ping) return undefined;
+      if (s.run("UPDATE managed_workers SET state='retiring',updated_at=? WHERE id=? AND generation=? AND state='running' AND pid=? AND process_start=?", new Date().toISOString(), w.id, w.generation, old.pid, old.process_start).changes !== 1) return undefined;
+      const taken = { task_versions: s.all("SELECT id,version,status,owner FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id", s.ws, role), notification_progress: getNotificationProgress(s, role) };
+      s.event(RESTART, role, 'ending-silent', { ...base, why: still.why });
+      return taken;
+    });
+    if (!frozen) return void io.log({ event: 'restart', ...base, step: 'stand-down', reason: 'the generation wrote, its ping changed, or its record moved while it was looked at' });
+    const { task_versions, notification_progress } = frozen;
     io.log({ event: 'restart', ...base, step: 'signal', signal: 'TERM', pid: old.pid, why: still.why });
     const gone = processObservation({ ...w, signal_guards: {
       db: s.path, workspace: s.ws, roles: [role, policy.controller_role], stop_file: settings.stop_file, worker_id: w.id, generation: w.generation,
-      task_versions, notification_progress: getNotificationProgress(s, role), node: process.execPath,
+      task_versions, notification_progress, node: process.execPath,
       busy_helper: fileURLToPath(new URL('./attended-checks.js', import.meta.url)), busy_checks: settings.busy_checks,
     } }, true, codex);
     if (gone.codex_steps) io.log({ event: 'restart', ...base, step: 'helpers ended', ...gone.codex_steps });
@@ -613,11 +629,40 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
     const signalled = /TERM deadline elapsed|Exit is not conclusive|to be reaped|holder to end/.test(reason);
     if (!signalled && processIdentity(w.pid as number) === w.process_start
       && s.tx(() => s.run("UPDATE managed_workers SET state='running',updated_at=? WHERE id=? AND generation=? AND state='retiring'", new Date().toISOString(), w.id, w.generation).changes === 1)) {
+      s.event(RESTART, role, 'back-to-running', { ...base, reason });
       io.log({ event: 'restart', ...base, step: 'back to running', reason });
       if (/STOP/.test(reason)) return;
     }
     blockRole(s, io, role, 'ending silent', `a silent generation could not be ended: ${reason}`, { dead: marker });
   }
+}
+
+/** An ending-silent event of this generation with no ended-silent or back-to-running after it. */
+function openEnding(s: Store, w: Row): boolean {
+  const last = s.get("SELECT action FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action IN ('ending-silent','ended-silent','back-to-running') AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? ORDER BY id DESC LIMIT 1", s.ws, RESTART, w.role, w.id, w.generation);
+  return last?.action === 'ending-silent';
+}
+
+/**
+ * A crash cut an ending off after the record was moved to retiring. Whether the TERM went is not known. Gone: it ended,
+ * and the restart takes over. The same process alive: back to running (a TERM it got still ends it, and the next round
+ * finds it dead). Anything that cannot be read: blocked and told.
+ */
+function finishCutEnding(s: Store, role: string, now: number, io: RoundIo, marker: string): void {
+  const w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
+  if (!w || scopeMarker(w.id, w.generation) !== marker || w.state !== 'retiring' || !openEnding(s, w)) return;
+  const base = { role, worker_id: w.id, generation: w.generation };
+  if (w.pid && w.process_start && positivelyGone(w.pid, w.process_start)) {
+    // Its terminal holder outlives it by a moment: the next round, not a block.
+    const holder = holderOf(s, { id: w.id, generation: w.generation });
+    if (holder && !positivelyGone(holder.pid, holder.start)) return void io.log({ event: 'restart', ...base, step: 'waiting', reason: 'the terminal holder has not ended yet' });
+    s.event(RESTART, role, 'ended-silent', { ...base, recovered: true });
+    io.log({ event: 'restart', ...base, step: 'ended-silent', recovered: true });
+    restartDead(s, w, now, { log: io.log, units: io.units, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) });
+  } else if (w.pid && processIdentity(w.pid as number) === w.process_start
+    && s.tx(() => s.run("UPDATE managed_workers SET state='running',updated_at=? WHERE id=? AND generation=? AND state='retiring'", new Date().toISOString(), w.id, w.generation).changes === 1 && (s.event(RESTART, role, 'back-to-running', { ...base, reason: 'an ending cut off, the process alive' }), true))) {
+    io.log({ event: 'restart', ...base, step: 'back to running', reason: 'an ending cut off, the process alive' });
+  } else blockRole(s, io, role, 'ending silent', 'an ending of a silent generation was cut off and its process cannot be read', { dead: marker });
 }
 
 /** Both of the controller's locks, exclusive, for the role the human policy names. */
@@ -666,6 +711,7 @@ const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void
   }
   else if (found?.kind === 'hung') blockHung(s, io, role, found.marker);
   else if (found?.kind === 'silent') await endSilent(s, role, now, io, policy, found.marker);
+  else if (found?.kind === 'ending cut') finishCutEnding(s, role, now, io, found.marker);
   else if (found) {
     await replace(s, role, now, io, policy, await takeController(s, policy, lock, maintenance), maintenance);
   }
