@@ -7,7 +7,7 @@
 //
 // "A new build" is one built after the hold was set (built_at in dist/build-info.json: install.sh builds the build it
 // installs, after the hold). A build says it exists once, with a 'build' event carrying its built_at, the first time
-// one of its writing commands runs; the record decides nothing by its order, so no race between processes matters.
+// one of its writing commands runs while a hold built before it is set; the record decides nothing by its order.
 // Every build reads every build's record: once a new build has been seen anywhere, the old supervisor reads the hold
 // as ended too. A rollback to a build built before the hold does not end it (by hand, or after 45 minutes).
 import { readFileSync } from 'node:fs';
@@ -22,13 +22,15 @@ const PAUSE = 'Finish the run you are in; start no build, lint or test run; read
 export interface Hold { reason: string; set_by: string; set_at: string; ends_at: string; event: string; id: number; workspace_id: number }
 export interface Build { build: string; built_at: string }
 
-/** The running build (dist/build-info.json); undefined when it has none. */
-export function ownBuildInfo(): Build | undefined {
+/** Read once, when the module loads: an install that replaces the files under a running process does not change it. */
+const LOADED: Build | undefined = (() => {
   try {
     const info = JSON.parse(readFileSync(new URL('./build-info.json', import.meta.url), 'utf8'));
     return typeof info.build === 'string' && Number.isFinite(Date.parse(info.built_at)) ? { build: info.build, built_at: info.built_at } : undefined;
   } catch { return undefined; }
-}
+})();
+/** The running build, as it was when this process loaded it; undefined when it has none. */
+export const ownBuildInfo = (): Build | undefined => LOADED;
 
 const workspaces = (s: Store): number[] => s.all('SELECT id FROM workspaces').map((w) => w.id as number);
 
@@ -61,32 +63,31 @@ function builtAfter(s: Store, since: number): { build: string; seen: number }[] 
   return [...out].map(([build, seen]) => ({ build, seen }));
 }
 
-/** Says this build exists, once on the machine. */
+/** Says this build exists, once on the machine, and only when it was built after a hold that is set: with no hold, a command writes nothing (an event would read as news to every waiter). */
 function recordBuild(s: Store, me: Build | undefined): void {
-  if (!me) return;
+  const hold = me && recorded(s);
+  if (!me || !hold || Date.parse(me.built_at) <= Date.parse(hold.set_at)) return;
   for (const w of workspaces(s)) if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='build' AND entity_id=? LIMIT 1", w, me.build)) return;
   s.event('build', me.build, 'seen', { built_at: me.built_at });
 }
 
 /**
- * Why a recorded hold has ended by itself, if it has: a build built after it was seen (here, or anywhere on the machine)
- * before its time; else its time is up.
+ * Why a recorded hold has ended by itself, if it has: a build built after it was recorded as seen (anywhere on the
+ * machine) before its time; else its time is up. Only the stored first-seen time counts, so every process and every
+ * workspace reads the same answer; a new build is held until its first writing command records it.
  */
-export function endedBy(s: Store, hold: Hold, at = Date.now(), me = ownBuildInfo()): string | undefined {
+export function endedBy(s: Store, hold: Hold, at = Date.now()): string | undefined {
   const set = Date.parse(hold.set_at), ends = Date.parse(hold.ends_at);
-  const seen = builtAfter(s, set);
-  // The running build is seen now at the latest, whatever its record says (written a moment after `at`, or not yet).
-  if (me && Date.parse(me.built_at) > set) { const mine = seen.find((b) => b.build === me.build); if (mine) mine.seen = Math.min(mine.seen, at); else seen.push({ build: me.build, seen: at }); }
-  const first = seen.filter((b) => b.seen <= at).sort((a, b) => a.seen - b.seen)[0];
+  const first = builtAfter(s, set).filter((b) => b.seen <= at).sort((a, b) => a.seen - b.seen)[0];
   if (first && first.seen < ends) return `the new build ${first.build} started`;
   if (at >= ends) return `${HOLD_MINUTES} minutes passed`;
   return undefined;
 }
 
 /** The hold in force now, or undefined. A read only: what ended by itself is recorded by settleHold. */
-export function holdActive(s: Store, at = Date.now(), me = ownBuildInfo()): Hold | undefined {
+export function holdActive(s: Store, at = Date.now()): Hold | undefined {
   const hold = recorded(s);
-  return hold && !endedBy(s, hold, at, me) ? hold : undefined;
+  return hold && !endedBy(s, hold, at) ? hold : undefined;
 }
 
 /** The line a refusal gives. */
@@ -134,14 +135,14 @@ export function setHold(s: Store, kind: string, reason: string, me = ownBuildInf
   const why = text(reason, 'reason', 300).trim();
   check(why !== '' && !/[\x00-\x1f\x7f]/.test(why), 'The reason is one line', 2);
   return s.tx(() => {
-    const actor = mayHold(s), at = Date.now();
+    const actor = mayHold(s);
     recordBuild(s, me);
-    const earlier = recorded(s);
+    const at = Date.now(), earlier = recorded(s);
     if (earlier) {
       inItsWorkspace(s, earlier, 'clear it or let its workspace record its end');
       settle(s, at, me); // an earlier hold that ended by itself keeps its own end and line
     }
-    const current = holdActive(s, at, me);
+    const current = holdActive(s, at);
     check(!current, `An install hold is set already (${current?.event}, by ${current?.set_by}); clear it first`, 4);
     const event = s.event('hold', KIND, 'set', { reason: why, build: me?.build ?? null });
     const hold = recorded(s)!;
@@ -162,9 +163,9 @@ function clear(s: Store, hold: Hold, how: string, by: 'hand' | 'itself', me: Bui
 export function clearHold(s: Store, kind: string, me = ownBuildInfo()): Row {
   kindOf(kind);
   return s.tx(() => {
-    const actor = mayHold(s), at = Date.now();
+    const actor = mayHold(s);
     recordBuild(s, me);
-    const hold = recorded(s);
+    const at = Date.now(), hold = recorded(s);
     if (!hold) {
       const last = newestHoldEvent(s), d = last ? JSON.parse(last.detail) as Row : {};
       check(last?.action === 'cleared' && d.by === 'itself', 'No install hold is set', 4);
@@ -179,7 +180,7 @@ export function clearHold(s: Store, kind: string, me = ownBuildInfo()): Row {
 function settle(s: Store, at: number, me: Build | undefined): Row | undefined {
   const hold = recorded(s);
   if (!hold || hold.workspace_id !== s.ws) return undefined;
-  const how = endedBy(s, hold, at, me);
+  const how = endedBy(s, hold, at);
   return how ? clear(s, hold, how, 'itself', me) : undefined;
 }
 
@@ -188,8 +189,9 @@ function settle(s: Store, at: number, me: Build | undefined): Row | undefined {
  * it, with the line to the live roles there and hassist saying which way it ended. Called by every writing command and
  * by the supervisor's round. Nothing when none ended.
  */
-export function settleHold(s: Store, at = Date.now(), me = ownBuildInfo()): Row | undefined {
-  return s.tx(() => { recordBuild(s, me); return settle(s, at, me); });
+export function settleHold(s: Store, at?: number, me = ownBuildInfo()): Row | undefined {
+  // The time is taken inside the write transaction, after the record: a writer that waited for the lock is not early.
+  return s.tx(() => { recordBuild(s, me); return settle(s, at ?? Date.now(), me); });
 }
 
 /** What hold show gives: the hold in force, or the last one of any workspace and how it ended. */

@@ -117,8 +117,8 @@ test('a build built after the hold ends it; an older build, any of its processes
   assert.equal(settleHold(sup, Date.now(), old), undefined, 'the old build keeps it');
   assert.equal(settleHold(f.store('a'), Date.now(), old), undefined, 'so does another process of it');
   assert.ok(holdActive(sup, Date.now(), old));
-  assert.equal(holdActive(sup, Date.now(), newer(set)), undefined, 'the new build is not held, even before it is recorded');
-  assert.match(settleHold(sup, Date.now(), newer(set)).how, /the new build new started/);
+  assert.ok(holdActive(sup), 'a new build is held until its first writing command records it');
+  assert.match(settleHold(sup, undefined, newer(set)).how, /the new build new started/);
   assert.match(mailTo(sup, 'hassist').at(-1).body, /ended by itself: the new build new started/);
   assert.equal(holdActive(sup, Date.now(), old), undefined, 'recorded, the old build reads no hold either');
 });
@@ -128,15 +128,18 @@ test('a new build seen in another workspace ends the hold for the old supervisor
   const other = new Store(f.db, 'human'); t.after(() => { try { other.close(); } catch {} });
   initWorkspace(other, 'other', fixtureConfig); other.use('other');
   const set = setHold(f.store('hassist'), 'install', 'install build new', old);
-  assert.equal(settleHold(other, Date.now(), newer(set)), undefined, 'the other workspace says the build exists and writes no end');
+  assert.equal(settleHold(other, undefined, newer(set)), undefined, 'the other workspace says the build exists and writes no end');
   assert.equal(holdActive(sup, Date.now(), old), undefined, 'the old supervisor reads it as ended');
   assert.match(settleHold(sup, Date.now(), old).how, /the new build new started/, 'and records the end where it was set');
 });
 
-test('a new build first seen after the 45 minutes did not end the hold: its time did', t => {
+test('a new build first seen after the 45 minutes did not end the hold: its time did, read alike everywhere', t => {
   const f = fixture(t), sup = f.store('supervisor');
-  const set = setHold(f.store('hassist'), 'install', 'install build new', old);
-  assert.equal(endedBy(sup, holdActive(sup, Date.now(), old), after(), newer(set)), '45 minutes passed');
+  const set = setHold(f.store('hassist'), 'install', 'install build new', old), hold = holdActive(sup);
+  // The new build's record as a writer that first ran a minute after the deadline leaves it.
+  sup.run("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,'build','new','a','seen',?,?)", sup.ws, JSON.stringify({ built_at: newer(set).built_at }), new Date(Date.parse(set.ends_at) + 60_000).toISOString());
+  assert.equal(endedBy(sup, hold, Date.parse(set.ends_at) - 1000), undefined, 'not before its time');
+  assert.equal(endedBy(sup, hold, after() + 120_000), '45 minutes passed');
 });
 
 test('a late clear is not refused: it records the end it found, or returns the end already recorded', t => {

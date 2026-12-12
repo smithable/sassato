@@ -958,7 +958,11 @@ when it ends, and `context` shows the line to every role while it holds.
 
 A new build is one built after the hold was set (`built_at` in its `dist/build-info.json`;
 `install.sh` builds the build it installs, so after the hold). Each build says once that it
-exists, with a `build` event and its `built_at`, from its first writing command. The hold
+exists, with a `build` event and its `built_at`, from its first writing command while a hold
+set before it was built is in force (with no hold, a command writes nothing); a build reads
+its own identity once, when it loads, so files replaced under a running process do not change
+it, and a new build is held until that first record. Only the recorded first-seen time
+counts, so every process and workspace reads the same answer. The hold
 ends by itself when a build built after it is first seen on the machine, in any workspace,
 and after 45 minutes at the latest; the cause is the 45 minutes when the new build was first
 seen after them. An older build, any process of it, never ends the hold, and a rollback to a
