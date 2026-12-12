@@ -20,21 +20,23 @@ export function lateHandover(s: Store, role: string, now: number, answer: Replac
   if (!w) return undefined;
   const anchor = launchAnchor(s, w.id, w.generation);
   const old = (at: string) => now - Date.parse(at) >= HANDOVER_LATE_MS;
+  const said = (key: string) => !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor' AND entity_id=? AND action='handover-late' AND json_extract(detail,'$.key')=? LIMIT 1", s.ws, role, key);
   if (w.state === 'running') {
     const askers = askerRoles(s, role);
     const asked = s.all(`SELECT m.id,m.sender,m.body,e.created_at FROM messages m
       JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id AND r.recipient=?
       JOIN events e ON e.workspace_id=m.workspace_id AND e.entity='message' AND e.entity_id='M'||m.id AND e.action='sent'
-      WHERE m.workspace_id=? AND m.urgent=1 AND e.id>? ORDER BY m.id`, role, s.ws, anchor)
-      .find((m: Row) => askers.includes(m.sender) && ASKS.test(m.body));
-    if (!asked || !old(asked.created_at)) return undefined;
+      WHERE m.workspace_id=? AND m.urgent=1 AND e.id>? ORDER BY m.id DESC`, role, s.ws, anchor)
+      // The newest matching request old enough: one that only mentions a hand-over neither hides a later real one nor is said after it.
+      .find((m: Row) => askers.includes(m.sender) && ASKS.test(m.body) && old(m.created_at));
+    if (!asked || said(`asked:${w.generation}:M${asked.id}`)) return undefined;
     return { key: `asked:${w.generation}:M${asked.id}`, generation: w.generation, since: asked.created_at,
       text: `${role}: generation ${w.generation} was asked to hand over by ${asked.sender} (M${asked.id}, ${asked.created_at}) and has not written ready. It is not ended without ready; look at its window.` };
   }
   if (w.state === 'ready' && answer.verdict === 'stands down') {
     const ready = s.get(`SELECT e.created_at FROM events e JOIN managed_transitions m ON m.id=e.entity_id WHERE e.workspace_id=? AND e.entity='managed-transition'
       AND e.action='supervised-ready' AND m.worker_id=? AND m.generation=? AND e.id>? ORDER BY e.id DESC LIMIT 1`, s.ws, w.id, w.generation, anchor);
-    if (!ready || !old(ready.created_at)) return undefined;
+    if (!ready || !old(ready.created_at) || said(`ready:${w.generation}`)) return undefined;
     return { key: `ready:${w.generation}`, generation: w.generation, since: ready.created_at,
       text: `${role}: generation ${w.generation} wrote ready at ${ready.created_at} and is not replaced: ${answer.because.join('; ')}.` };
   }

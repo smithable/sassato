@@ -79,6 +79,34 @@ test('a handover asked by one who may ask and not declared in the set time is sa
   assert.match(told[0].body, /Handover half done: b: generation 3 was asked to hand over by human .* has not written ready/);
 });
 
+test('an earlier mail that only mentions a hand-over neither hides a later request nor is said after it', (t) => {
+  const s = generation(t, 'running');
+  s.event('managed-transition', 't4', 'attended-launch-intent', { generation: 3 });
+  const mention = send(s, ['b'], 'Note the hand-over of T1 to c is done.', { urgent: true });
+  s.actor = 'c';
+  const first = lateHandover(s, 'b', later(), standsDown);
+  assert.equal(first.key, `asked:3:${mention.id}`); // alone, it is the one matching mail and is said
+  reportLateHandover(s, 'b', first);
+  s.actor = 'human';
+  const asked = send(s, ['b'], 'Please hand over now.', { urgent: true });
+  s.actor = 'c';
+  const late = lateHandover(s, 'b', later(), standsDown);
+  assert.equal(late.key, `asked:3:${asked.id}`); // the later request is not hidden by the earlier, already said
+  reportLateHandover(s, 'b', late);
+  assert.equal(lateHandover(s, 'b', later(), standsDown), undefined); // and the earlier is not said again after it
+  // Two matching mails, neither said: only the newest is said, the older never after it.
+  const s2 = generation(t, 'running');
+  s2.event('managed-transition', 't4', 'attended-launch-intent', { generation: 3 });
+  send(s2, ['b'], 'The hand-over of T1 is done.', { urgent: true });
+  const real = send(s2, ['b'], 'Hand over, please.', { urgent: true });
+  s2.actor = 'c';
+  const only = lateHandover(s2, 'b', later(), standsDown);
+  assert.equal(only.key, `asked:3:${real.id}`);
+  reportLateHandover(s2, 'b', only);
+  assert.equal(lateHandover(s2, 'b', later(), standsDown), undefined);
+  assert.equal(mailTo(s2, 'lead').length, 1);
+});
+
 test('a generation that wrote ready and is still not replaced after the set time is said once, with the reasons', (t) => {
   const s = generation(t, 'ready');
   s.event('managed-transition', 't4', 'attended-launch-intent', { generation: 3 });
