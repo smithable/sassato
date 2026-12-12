@@ -952,7 +952,8 @@ While the hold is in force, `pick` picks nothing and says why, `job run` refuses
 heavy job (exit 4; nothing is queued), and the supervisor starts no worker: the start-all
 waits and an asked start stays open. Running jobs and processes are not stopped, and a job
 already waiting keeps waiting and starts after the hold. Each live agent role (an armed
-waiter still running, or a running session) gets one urgent line when the hold is set
+waiter still running, or a running session), but not the one that sets or clears it by
+hand, gets one urgent line when the hold is set
 ("finish the run you are in; start no build, lint or test run; read and write only") and one
 when it ends, and `context` shows the line to every role while it holds.
 
@@ -973,7 +974,10 @@ that comes after that end returns the end, not an error. Like heavy jobs, the ho
 machine-wide: set in one workspace, it holds for every workspace in the database, which see
 it in `context` and read it as ended when it ends. Its lines, its end and its clear stay
 with the workspace that set it, and another workspace may not set a new hold over it until
-its end is recorded. Each step is an event on `hold install` in the audit log.
+its end is recorded. The cause that counts is the one the end's record carries: before
+it, a reader may see the other cause for a moment (a new build seen just before the deadline
+and written just after), and `hold show` marks it provisional. Each step is an event on
+`hold install` in the audit log.
 
 ## Stop control
 

@@ -215,3 +215,16 @@ test('once the hold has ended, a new build writes nothing in any workspace: no w
   assert.equal(Date.parse(record.created_at), Date.parse(late.ends_at) - 2000);
   assert.equal(endedBy(sup, lateHold, Date.parse(late.ends_at) + 60_000), 'the new build fourth started', 'read alike everywhere');
 });
+
+test('before its workspace records the end, hold show marks the cause provisional; the recorded cause is the one that counts', t => {
+  const f = fixture(t), sup = f.store('supervisor');
+  const other = new Store(f.db, 'human'); t.after(() => { try { other.close(); } catch {} });
+  initWorkspace(other, 'other', fixtureConfig); other.use('other');
+  const set = setHold(f.store('hassist'), 'install', 'install build new', old);
+  settleHold(other, undefined, newer(set)); // seen in the other workspace; the end is not recorded yet
+  const shown = showHold(sup);
+  assert.equal(shown.last.recorded, false); assert.match(shown.last.provisional, /final once/); assert.match(shown.last.ended, /the new build new started/);
+  const recorded = settleHold(sup, undefined, old);
+  assert.equal(recorded.how, 'the new build new started');
+  assert.equal(showHold(sup).last.how, 'the new build new started', 'and hold show now gives the recorded one');
+});

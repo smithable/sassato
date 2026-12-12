@@ -200,7 +200,7 @@ export function settleHold(s: Store, at?: number, me = ownBuildInfo()): Row | un
 export function showHold(s: Store): Row {
   const hold = recorded(s), at = Date.now(), how = hold && endedBy(s, hold, at);
   if (hold && !how) return { ...hold, state: 'set', instruction: PAUSE };
-  if (hold) return { state: 'none', last: { event: hold.event, action: 'set', reason: hold.reason, at: hold.set_at, ended: how, recorded: false } };
+  if (hold) return { state: 'none', last: { event: hold.event, action: 'set', reason: hold.reason, at: hold.set_at, ended: how, provisional: 'the cause is final once its workspace records the end', recorded: false } };
   const last = newestHoldEvent(s);
   return last ? { state: 'none', last: { event: `E${last.id}`, action: last.action, at: last.created_at, ...JSON.parse(last.detail) } } : { state: 'none' };
 }
