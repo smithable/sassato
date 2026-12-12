@@ -60,7 +60,9 @@ export function restartDead(s: Store, w: Row, now: number, io: RestartIo): void 
   const { tries, last, lived_ms } = triesOf(s, w);
   const base = { role, worker_id: w.id, generation };
   // Read once per dead generation: the retirement below or a block ends its record or its turn either way.
-  if (lived_ms >= RESTART_RESET_MS) {
+  // Once per dead generation: a STOP or a refused retirement holds it here round after round.
+  const resetDone = !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='tries-reset' AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? LIMIT 1", s.ws, RESTART, role, w.id, generation);
+  if (lived_ms >= RESTART_RESET_MS && !resetDone) {
     s.event(RESTART, role, 'tries-reset', { ...base, lived_minutes: Math.floor(lived_ms / 60_000) });
     io.log({ event: 'restart', ...base, step: 'tries-reset', lived_minutes: Math.floor(lived_ms / 60_000) });
   }

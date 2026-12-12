@@ -24,6 +24,7 @@ import { assertOrdinaryLaunchAllowed } from '../dist/launch-admission.js';
 import { acquireSupervisorLock } from '../dist/supervisor-locks.js';
 import { getSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { heldLocks,lookAt } from '../dist/supervisor-service.js';
+import { positivelyGone } from '../dist/supervisor-monitor.js';
 import { supervisorDigest } from '../dist/supervisor-snapshot.js';
 import { providerConfigurationNow } from '../dist/provider-configuration.js';
 import { FixtureController } from '../dist/fixture-controller.js';
@@ -1035,4 +1036,104 @@ test('a generation that worked an hour gives the role its tries back',async t=>{
   await successorRound(f.s,Date.now()+10*60_000,io);
   assert.deepEqual(log.filter(e=>e.event==='restart').map(e=>e.step),['tries-reset','asked'],JSON.stringify(log));
   assert.equal(restartEvents(f).at(-1).try,1);assert.equal(blockedRole(f.s,'builder'),false);
+});
+
+// T2425 slice 3 B: a live supervised Codex generation of a role in end_silent_roles, silent past an unanswered ping and half
+// an hour, is ended by TERM; the next round finds it dead and the restart asks for a new start. The look is the test's.
+const silentLook=(f,over={})=>(s,role,now,locks)=>({...lookAt(s,role,now,locks),session:'running',tasks:1,unread:0,jobs:0,ping:'overdue',nudged:true,stop:false,quiet:false,silent_enough:true,last_write:null,...over});
+async function runningGeneration(t,{silentEnd=true}={}){
+  const run=unstarted(t),{f,log,units,io,ask}=run;json(ask());
+  await successorRound(f.s,Date.now(),io);
+  await until(()=>existsSync(run.fake.seen),'the provider started');
+  json(await run.fake.ask(1,'supervise','assignment'));json(await run.fake.ask(1,'supervise','reconcile','--session-id','conversation-1'));
+  await until(()=>worker(f).state==='running','the generation running');
+  const actor=f.s.actor;f.s.actor='human';
+  setWorkspaceSettings(f.s,{...workspaceSettings(f.s),restart_roles:['builder'],...(silentEnd?{end_silent_roles:['builder']}:{})});
+  f.s.event('checkpoint','builder','saved',{format:2});f.s.actor=actor;
+  f.s.run('UPDATE managed_transitions SET bootstrap_released_at=? WHERE worker_id=?',new Date(Date.now()-2*3600_000).toISOString(),worker(f).id);
+  asCodex(f,true);log.length=0;
+  return {...run,id:worker(f).id,pid:worker(f).pid,process_start:worker(f).process_start};
+}
+
+test('a silent Codex generation of a role in end_silent_roles is ended by TERM, and the next round restarts it',async t=>{
+  const run=await runningGeneration(t),{f,log,io,id,pid,process_start}=run;
+  io.look=silentLook(f);
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(log.filter(e=>e.event==='restart').map(e=>e.step).filter(s=>s!=='tries-reset'),['signal','ended-silent','asked'],JSON.stringify(log));
+  assert.equal(positivelyGone(pid,process_start),true);
+  // It ran two hours before it fell silent: its tries are back, and this is try 1.
+  assert.deepEqual(restartEvents(f).map(e=>e.action),['ending-silent','ended-silent','tries-reset','asked']);
+  assert.equal(worker(f),undefined);assert.equal(retired(f).map(r=>JSON.parse(r.detail))[0].worker_id,id);
+});
+
+test('a silent generation is not ended outside end_silent_roles, nor while its ping is only pending, nor during a protected job',async t=>{
+  for(const [label,arrange] of [
+    ['not in end_silent_roles',async t=>{const run=await runningGeneration(t,{silentEnd:false});run.io.look=silentLook(run.f);return run;}],
+    ['ping pending',async t=>{const run=await runningGeneration(t);run.io.look=silentLook(run.f,{ping:'pending'});return run;}],
+    ['wrote within half an hour',async t=>{const run=await runningGeneration(t);run.io.look=silentLook(run.f,{last_write:new Date().toISOString()});return run;}],
+    ['a held gate lock',async t=>{const run=await runningGeneration(t);run.io.look=silentLook(run.f);
+      const holder=spawn('flock',['--exclusive',run.io.locks[0],process.execPath,'-e','process.stdout.write("held");setInterval(()=>{},1000)'],{stdio:['ignore','pipe','ignore'],detached:true});
+      t.after(()=>{try{process.kill(-holder.pid,'SIGKILL');}catch{/* gone */}});await once(holder.stdout,'data');return run;}],
+  ])await t.test(label,async t=>{
+    const {f,log,io,pid,process_start}=await arrange(t);
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(log.some(e=>e.step==='signal'),false,JSON.stringify(log));assert.equal(positivelyGone(pid,process_start),false);
+    assert.equal(restartEvents(f).length,0);assert.equal(blockedRole(f.s,'builder'),false);
+  });
+});
+
+test('a silent generation whose guard refuses before the signal goes back to running and is not ended',async t=>{
+  const {f,log,io,pid,process_start}=await runningGeneration(t);io.look=silentLook(f);
+  // A job on record: the guard just before the signal refuses.
+  f.s.run("INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",f.s.ws,'builder','gate','[]','running',1,1,1,process.pid,new Date().toISOString());
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(log.some(e=>e.step==='back to running'),true,JSON.stringify(log));
+  assert.equal(worker(f).state,'running');assert.equal(positivelyGone(pid,process_start),false);
+});
+
+test('a silent generation that writes while its tree is read is not frozen and not ended',async t=>{
+  const {f,log,io,units,pid,process_start}=await runningGeneration(t);io.look=silentLook(f);
+  // The write lands while the round reads the units, after the silence was read and before the record is frozen.
+  const members=units.members;let once=false;
+  units.members=unit=>{if(!once){once=true;f.s.run("INSERT INTO events(workspace_id,actor,entity,entity_id,action,detail,created_at) VALUES(?,?,?,?,?,?,?)",f.s.ws,'builder','task','T1','noted','{}',new Date().toISOString());}return members(unit);};
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(log.find(e=>e.event==='restart')?.step,'stand-down',JSON.stringify(log));assert.match(log.find(e=>e.event==='restart').reason,/wrote/);
+  assert.equal(worker(f).state,'running');assert.equal(positivelyGone(pid,process_start),false);assert.equal(restartEvents(f).length,0);
+});
+
+test('an ending cut off by a crash after the freeze goes back to running while the process lives, and restarts once it is gone',async t=>{
+  const {f,log,io,id,pid,process_start}=await runningGeneration(t);
+  // What a crash leaves: frozen, the ending begun, no end recorded.
+  f.s.run("UPDATE managed_workers SET state='retiring' WHERE id=?",id);
+  f.s.event('supervisor-restart','builder','ending-silent',{role:'builder',worker_id:id,generation:1});
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(log.find(e=>e.event==='restart')?.step,'back to running',JSON.stringify(log));assert.equal(worker(f).state,'running');
+  // Cut again, and this time the TERM had gone: the process ends, and the restart takes over.
+  f.s.run("UPDATE managed_workers SET state='retiring' WHERE id=?",id);
+  f.s.event('supervisor-restart','builder','ending-silent',{role:'builder',worker_id:id,generation:1});
+  process.kill(pid,'SIGTERM');await until(()=>positivelyGone(pid,process_start),'the process gone');
+  // While the terminal holder still lives a round waits, ending nothing; once it has ended the restart takes over.
+  for(let i=0;i<20;i++){log.length=0;await successorRound(f.s,Date.now(),io);if(!log.some(e=>e.step==='waiting'))break;
+    assert.equal(restartEvents(f).at(-1).action,'ending-silent');await new Promise(r=>setTimeout(r,500));}
+  assert.deepEqual(log.filter(e=>e.event==='restart').map(e=>e.step).filter(s=>s!=='tries-reset'),['ended-silent','asked'],JSON.stringify(log));
+  assert.equal(worker(f),undefined);
+});
+
+test('an ending cut off after ended-silent, before the restart, is still finished by the next round',async t=>{
+  const {f,log,io,id,pid,process_start}=await runningGeneration(t);
+  f.s.run("UPDATE managed_workers SET state='retiring' WHERE id=?",id);
+  f.s.event('supervisor-restart','builder','ending-silent',{role:'builder',worker_id:id,generation:1});
+  process.kill(pid,'SIGTERM');await until(()=>positivelyGone(pid,process_start),'the process gone');
+  f.s.event('supervisor-restart','builder','ended-silent',{role:'builder',worker_id:id,generation:1});
+  for(let i=0;i<20;i++){log.length=0;await successorRound(f.s,Date.now(),io);if(!log.some(e=>e.step==='waiting'))break;await new Promise(r=>setTimeout(r,500));}
+  assert.equal(log.filter(e=>e.event==='restart').at(-1)?.step,'asked',JSON.stringify(log));assert.equal(worker(f),undefined);
+  assert.equal(restartEvents(f).filter(e=>e.action==='ended-silent').length,1);
+});
+
+test('end_silent_roles lists only roles in restart_roles',t=>{
+  const {f}=unstarted(t);f.s.actor='human';f.s.run("UPDATE roles SET provider='claude' WHERE name='builder'");
+  setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:['builder']});
+  assert.throws(()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),end_silent_roles:['builder']}),/end_silent_roles lists only roles in restart_roles/);
+  setWorkspaceSettings(f.s,{...workspaceSettings(f.s),restart_roles:['builder'],end_silent_roles:['builder']});
+  assert.deepEqual(workspaceSettings(f.s).end_silent_roles,['builder']);
 });

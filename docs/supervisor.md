@@ -392,6 +392,19 @@ For each dead generation, under both supervisor locks:
 Every step is a line in the service log (`event: restart`, with `step` asked, waiting, tries-reset, gave-up or
 stand-down, and the reason) and an event. A reboot that killed the generation is the same case.
 
+**A silent live generation** (part B). `sassato workspace set --end-silent-roles ROLE --as HUMAN` (human only, a subset of
+`restart_roles`, empty by default; on only after Johan's answer to H433, since H332 forbids a forced end of a worker that
+has not declared ready) lets the round end a live generation that is silent: running, released half an hour or more ago,
+no write of its own for half an hour, and the observation's verdict `unanswered` (ready work, alive, no job, a ping past
+its deadline). Anything unreadable is not silent. Under both supervisor locks, with STOP clear and no protected lock held
+(else it stands down, logged): its tree must be its own (Codex's three helpers proven as for retirement, T3159); the
+record is moved from running to retiring in one transaction, only from the state, generation and process just read; the
+process helper signals TERM through every guard of the planned replacement, read again just before it (STOP, jobs, busy
+checks, the held tasks by owner and status, the cursor), and ends the helpers in their order. Gone, the restart above takes
+over in the same round, as a try. Refused by a guard before the signal, the generation goes back to running (a STOP then
+stands down; anything else blocks and tells); a TERM that did not end it, or anything uncertain, blocks and tells. Steps:
+`signal`, `ended-silent`, `back to running`, `stand-down`; events `ending-silent` and `ended-silent`. Nothing is KILLed.
+
 ### Clean or resume (T2425, F531)
 
 A start may be clean (a new session that takes over from the checkpoint and the brief) or a resume. One function,
