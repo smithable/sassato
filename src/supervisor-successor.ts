@@ -586,7 +586,9 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
     check(scope.leader && !scope.others.length && !scope.unknown.length, `The generation's process tree is not known to be its own (others ${scope.others.join(',') || 'none'}, unreadable ${scope.unknown.join(',') || 'none'})`, 4);
     // What the guard compares just before the signal: the tasks it holds and its cursor, as they are now.
     const task_versions = s.all("SELECT id,version,status,owner FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id", s.ws, role);
-    s.event(RESTART, role, 'ending-silent', { ...base, why: still.why });
+    // Moved to retiring in one transaction, only from the state, generation and process just read: the guard signals
+    // only a retiring generation, and a retiring one makes no write of its own.
+    check(s.tx(() => s.run("UPDATE managed_workers SET state='retiring',updated_at=? WHERE id=? AND generation=? AND state='running' AND pid=? AND process_start=?", new Date().toISOString(), w.id, w.generation, old.pid, old.process_start).changes === 1 && (s.event(RESTART, role, 'ending-silent', { ...base, why: still.why }), true)), 'The generation changed before it could be moved to retiring', 4);
     io.log({ event: 'restart', ...base, step: 'signal', signal: 'TERM', pid: old.pid, why: still.why });
     const gone = processObservation({ ...w, signal_guards: {
       db: s.path, workspace: s.ws, roles: [role, policy.controller_role], stop_file: settings.stop_file, worker_id: w.id, generation: w.generation,
@@ -599,9 +601,21 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
     if (holder) await waitFor(() => positivelyGone(holder.pid, holder.start), 10_000, 'the terminal holder to end');
     s.event(RESTART, role, 'ended-silent', base);
     io.log({ event: 'restart', ...base, step: 'ended-silent' });
+    // Gone now, its record still says retiring, which no later round reads as dead: the restart takes over here, under the
+    // locks this round holds, as a try like any dead generation's.
+    const ended = s.get('SELECT * FROM managed_workers WHERE id=? AND generation=?', w.id, w.generation);
+    if (ended) restartDead(s, ended, now, { log: io.log, units: io.units, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) });
   } catch (error) {
     const reason = String((error as Error).message ?? error).slice(0, 1500);
     io.log({ event: 'restart', ...base, step: 'stand-down', reason });
+    // Refused before any signal (the guards: a STOP, a task, a job, the cursor) and the process the same live one: it goes
+    // back to running, as it was. Only a TERM that did not end it, or anything uncertain, blocks.
+    const signalled = /TERM deadline elapsed|Exit is not conclusive|to be reaped|holder to end/.test(reason);
+    if (!signalled && processIdentity(w.pid as number) === w.process_start
+      && s.tx(() => s.run("UPDATE managed_workers SET state='running',updated_at=? WHERE id=? AND generation=? AND state='retiring'", new Date().toISOString(), w.id, w.generation).changes === 1)) {
+      io.log({ event: 'restart', ...base, step: 'back to running', reason });
+      if (/STOP/.test(reason)) return;
+    }
     blockRole(s, io, role, 'ending silent', `a silent generation could not be ended: ${reason}`, { dead: marker });
   }
 }

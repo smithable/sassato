@@ -1059,11 +1059,11 @@ test('a silent Codex generation of a role in end_silent_roles is ended by TERM, 
   const run=await runningGeneration(t),{f,log,io,id,pid,process_start}=run;
   io.look=silentLook(f);
   await successorRound(f.s,Date.now(),io);
-  assert.deepEqual(log.filter(e=>e.event==='restart').map(e=>e.step),['signal','ended-silent'],JSON.stringify(log));
+  assert.deepEqual(log.filter(e=>e.event==='restart').map(e=>e.step).filter(s=>s!=='tries-reset'),['signal','ended-silent','asked'],JSON.stringify(log));
   assert.equal(positivelyGone(pid,process_start),true);
-  assert.deepEqual(restartEvents(f).map(e=>e.action),['ending-silent','ended-silent']);
-  log.length=0;io.look=undefined;await successorRound(f.s,Date.now(),io);
-  assert.equal(log.find(e=>e.event==='restart')?.step,'asked',JSON.stringify(log));assert.notEqual(worker(f)?.id,id);
+  // It ran two hours before it fell silent: its tries are back, and this is try 1.
+  assert.deepEqual(restartEvents(f).map(e=>e.action),['ending-silent','ended-silent','tries-reset','asked']);
+  assert.equal(worker(f),undefined);assert.equal(retired(f).map(r=>JSON.parse(r.detail))[0].worker_id,id);
 });
 
 test('a silent generation is not ended outside end_silent_roles, nor while its ping is only pending, nor during a protected job',async t=>{
@@ -1080,6 +1080,15 @@ test('a silent generation is not ended outside end_silent_roles, nor while its p
     assert.equal(log.some(e=>e.step==='signal'),false,JSON.stringify(log));assert.equal(positivelyGone(pid,process_start),false);
     assert.equal(restartEvents(f).length,0);assert.equal(blockedRole(f.s,'builder'),false);
   });
+});
+
+test('a silent generation whose guard refuses before the signal goes back to running and is not ended',async t=>{
+  const {f,log,io,pid,process_start}=await runningGeneration(t);io.look=silentLook(f);
+  // A job on record: the guard just before the signal refuses.
+  f.s.run("INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",f.s.ws,'builder','gate','[]','running',1,1,1,process.pid,new Date().toISOString());
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(log.some(e=>e.step==='back to running'),true,JSON.stringify(log));
+  assert.equal(worker(f).state,'running');assert.equal(positivelyGone(pid,process_start),false);
 });
 
 test('end_silent_roles lists only roles in restart_roles',t=>{

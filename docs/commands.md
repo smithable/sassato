@@ -58,7 +58,8 @@ as not launched by the supervisor. The reads are not atomic with an action (no s
 each step.
 T2425 slice 3: `workspace set --restart-roles b` (human only, a subset of `real_roles`, empty by default) lets the supervisor
 start a dead supervised Codex generation of that role again, at most three times, five minutes apart (docs/supervisor.md,
-"Restarting a dead generation").
+"Restarting a dead generation"). `workspace set --end-silent-roles b` (human only, within `restart_roles`, empty by default, on only after H433)
+also ends a live generation that is silent past an unanswered ping and half an hour, so that the restart takes over.
 
 Slice 3 (T2228): `workspace set --real-roles b` (human only, a subset of `actuate_roles`, empty by default) is
 the further switch without which nothing of the supervisor acts on a real provider. With it, a supervised
