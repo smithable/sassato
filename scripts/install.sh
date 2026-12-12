@@ -86,23 +86,25 @@ echo "== build"; SASSATO_DB="$into/none.db" npm run build
 # going, a failed one, gh or GitHub not answering, a dirty tree, another HEAD) runs the tests here as before, and the
 # log says why. No flag turns these checks off. The proof on a copy of the live database and the smoke test always run
 # here; nothing of the database goes anywhere.
-ci_repo=smithable/sassato
+ci_repo=github.com/smithable/sassato   # the host named too: GH_HOST cannot point it at another server
 ci_green() {   # prints the passing run's id, or the reason there is none on stderr; status 0 only for a passing run
   local head dirty answer
-  dirty=$(git -C "$repo" status --porcelain 2>/dev/null) || { echo "the checkout's state cannot be read" >&2; return 1; }
+  dirty=$(git -C "$repo" status --porcelain --untracked-files=all 2>/dev/null) || { echo "the checkout's state cannot be read" >&2; return 1; }
   [ -z "$dirty" ] || { echo "the checkout in $repo has changes" >&2; return 1; }
   head=$(git -C "$repo" rev-parse --verify HEAD 2>/dev/null) || { echo "the checkout has no HEAD" >&2; return 1; }
   [ "$head" = "$sha" ] || { echo "the checkout's HEAD is $head, not $sha" >&2; return 1; }
   command -v gh >/dev/null 2>&1 || { echo "gh is not on PATH" >&2; return 1; }
   answer=$(timeout 60 gh run list -R "$ci_repo" --workflow ci.yml --commit "$sha" --event push --branch main --limit 20 \
-    --json databaseId,status,conclusion,headSha,event,headBranch 2>&1) || { echo "gh did not answer: ${answer:0:300}" >&2; return 1; }
+    --json databaseId,status,conclusion,headSha,event,headBranch,createdAt 2>&1) || { echo "gh did not answer: ${answer:0:300}" >&2; return 1; }
   "$node_bin" -e '
     const [sha] = process.argv.slice(1); let runs;
     try { runs = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch { console.error("gh gave no JSON"); process.exit(1); }
     if (!Array.isArray(runs)) { console.error("gh gave no list of runs"); process.exit(1); }
-    const mine = runs.filter((r) => r && r.headSha === sha && r.event === "push" && r.headBranch === "main");
-    const green = mine.find((r) => r.status === "completed" && r.conclusion === "success" && Number.isSafeInteger(r.databaseId));
-    if (green) { process.stdout.write(String(green.databaseId)); process.exit(0); }
+    // Only the newest run of this commit counts: an older success does not outweigh a later failure or one still going.
+    const mine = runs.filter((r) => r && r.headSha === sha && r.event === "push" && r.headBranch === "main")
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    const newest = mine[0];
+    if (newest && newest.status === "completed" && newest.conclusion === "success" && Number.isSafeInteger(newest.databaseId) && !Number.isNaN(Date.parse(newest.createdAt))) { process.stdout.write(String(newest.databaseId)); process.exit(0); }
     console.error(mine.length ? "no passing run: " + mine.map((r) => r.status + "/" + (r.conclusion || "none")).join(", ") : "no CI run on a push to main for this commit");
     process.exit(1);' "$sha" <<<"$answer"
 }

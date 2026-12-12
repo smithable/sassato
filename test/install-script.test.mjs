@@ -192,12 +192,13 @@ test('install.sh skips the local tests only for a commit GitHub CI passed on mai
     assert.equal(r.status, 0, label + ': ' + r.stderr + r.stdout);
     return { r, tests: existsSync(join(into, 'src', 'tests-ran')), smoke: existsSync(join(into, 'src', 'smoke-ran')) };
   };
-  const ok = { databaseId: 4242, status: 'completed', conclusion: 'success', headSha: f.onMain, event: 'push', headBranch: 'main' };
+  const ok = { databaseId: 4242, status: 'completed', conclusion: 'success', headSha: f.onMain, event: 'push', headBranch: 'main', createdAt: '2026-12-12T20:00:00Z' };
+  const later = { createdAt: '2026-12-12T21:00:00Z', databaseId: 4343 };
   const green = run('green', [ok]);
   assert.equal(green.tests, false); assert.equal(green.smoke, true);
-  assert.match(green.r.stdout, /GitHub CI run 4242 of smithable\/sassato passed for [0-9a-f]{40} on a push to main; the local npm test is skipped/);
+  assert.match(green.r.stdout, /GitHub CI run 4242 of github.com\/smithable\/sassato passed for [0-9a-f]{40} on a push to main; the local npm test is skipped/);
   const asked = readFileSync(join(f.dir, 'gh.log'), 'utf8').trim().split('\n').at(-1);
-  assert.match(asked, new RegExp(`^run list -R smithable/sassato --workflow ci.yml --commit ${f.onMain} --event push --branch main `));
+  assert.match(asked, new RegExp(`^run list -R github.com/smithable/sassato --workflow ci.yml --commit ${f.onMain} --event push --branch main `));
   for (const [label, runs, why, prepare] of [
     ['missing', [], /no CI run on a push to main for this commit/],
     ['running', [{ ...ok, status: 'in_progress', conclusion: '' }], /no passing run: in_progress\/none/],
@@ -205,12 +206,16 @@ test('install.sh skips the local tests only for a commit GitHub CI passed on mai
     ['other commit', [{ ...ok, headSha: f.offMain }], /no CI run on a push to main for this commit/],
     ['pull request', [{ ...ok, event: 'pull_request' }], /no CI run on a push to main for this commit/],
     ['not json', 'oops', /gh gave no JSON/],
+    ['an older success, a later failure', [{ ...ok }, { ...ok, ...later, conclusion: 'failure' }], /no passing run: completed\/failure/],
+    ['an older success, a later run going', [{ ...ok, ...later, status: 'in_progress', conclusion: '' }, { ...ok }], /no passing run: in_progress\/none/],
+    ['untracked file', [ok], /the checkout in .* has changes/, () => { f.git(f.clone, 'config', 'status.showUntrackedFiles', 'no'); writeFileSync(join(f.clone, 'stray'), 'x'); }],
     ['unreachable', undefined, /gh did not answer: could not connect/],
     ['dirty tree', [ok], /the checkout in .* has changes/, () => writeFileSync(join(f.clone, 'package.json'), '{}\n')],
   ]) {
     const x = run(label, runs, prepare);
     assert.equal(x.tests, true, label); assert.equal(x.smoke, true, label); assert.match(x.r.stdout, why, label);
     if (label === 'dirty tree') f.git(f.clone, 'checkout', '-q', '--', 'package.json');
+    if (label === 'untracked file') rmSync(join(f.clone, 'stray'));
   }
   // The checkout's HEAD is another commit than the one installed: the tests run here, whatever CI says of it.
   f.git(f.clone, 'checkout', '-q', '--detach', f.offMain);
