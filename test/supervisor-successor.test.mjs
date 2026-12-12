@@ -24,6 +24,7 @@ import { assertOrdinaryLaunchAllowed } from '../dist/launch-admission.js';
 import { acquireSupervisorLock } from '../dist/supervisor-locks.js';
 import { getSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { heldLocks,lookAt } from '../dist/supervisor-service.js';
+import { positivelyGone } from '../dist/supervisor-monitor.js';
 import { supervisorDigest } from '../dist/supervisor-snapshot.js';
 import { providerConfigurationNow } from '../dist/provider-configuration.js';
 import { FixtureController } from '../dist/fixture-controller.js';
@@ -1035,4 +1036,56 @@ test('a generation that worked an hour gives the role its tries back',async t=>{
   await successorRound(f.s,Date.now()+10*60_000,io);
   assert.deepEqual(log.filter(e=>e.event==='restart').map(e=>e.step),['tries-reset','asked'],JSON.stringify(log));
   assert.equal(restartEvents(f).at(-1).try,1);assert.equal(blockedRole(f.s,'builder'),false);
+});
+
+// T2425 slice 3 B: a live supervised Codex generation of a role in end_silent_roles, silent past an unanswered ping and half
+// an hour, is ended by TERM; the next round finds it dead and the restart asks for a new start. The look is the test's.
+const silentLook=(f,over={})=>(s,role,now,locks)=>({...lookAt(s,role,now,locks),session:'running',tasks:1,unread:0,jobs:0,ping:'overdue',nudged:true,stop:false,quiet:false,silent_enough:true,last_write:null,...over});
+async function runningGeneration(t,{silentEnd=true}={}){
+  const run=unstarted(t),{f,log,units,io,ask}=run;json(ask());
+  await successorRound(f.s,Date.now(),io);
+  await until(()=>existsSync(run.fake.seen),'the provider started');
+  json(await run.fake.ask(1,'supervise','assignment'));json(await run.fake.ask(1,'supervise','reconcile','--session-id','conversation-1'));
+  await until(()=>worker(f).state==='running','the generation running');
+  const actor=f.s.actor;f.s.actor='human';
+  setWorkspaceSettings(f.s,{...workspaceSettings(f.s),restart_roles:['builder'],...(silentEnd?{end_silent_roles:['builder']}:{})});
+  f.s.event('checkpoint','builder','saved',{format:2});f.s.actor=actor;
+  f.s.run('UPDATE managed_transitions SET bootstrap_released_at=? WHERE worker_id=?',new Date(Date.now()-2*3600_000).toISOString(),worker(f).id);
+  asCodex(f,true);log.length=0;
+  return {...run,id:worker(f).id,pid:worker(f).pid,process_start:worker(f).process_start};
+}
+
+test('a silent Codex generation of a role in end_silent_roles is ended by TERM, and the next round restarts it',async t=>{
+  const run=await runningGeneration(t),{f,log,io,id,pid,process_start}=run;
+  io.look=silentLook(f);
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(log.filter(e=>e.event==='restart').map(e=>e.step),['signal','ended-silent'],JSON.stringify(log));
+  assert.equal(positivelyGone(pid,process_start),true);
+  assert.deepEqual(restartEvents(f).map(e=>e.action),['ending-silent','ended-silent']);
+  log.length=0;io.look=undefined;await successorRound(f.s,Date.now(),io);
+  assert.equal(log.find(e=>e.event==='restart')?.step,'asked',JSON.stringify(log));assert.notEqual(worker(f)?.id,id);
+});
+
+test('a silent generation is not ended outside end_silent_roles, nor while its ping is only pending, nor during a protected job',async t=>{
+  for(const [label,arrange] of [
+    ['not in end_silent_roles',async t=>{const run=await runningGeneration(t,{silentEnd:false});run.io.look=silentLook(run.f);return run;}],
+    ['ping pending',async t=>{const run=await runningGeneration(t);run.io.look=silentLook(run.f,{ping:'pending'});return run;}],
+    ['wrote within half an hour',async t=>{const run=await runningGeneration(t);run.io.look=silentLook(run.f,{last_write:new Date().toISOString()});return run;}],
+    ['a held gate lock',async t=>{const run=await runningGeneration(t);run.io.look=silentLook(run.f);
+      const holder=spawn('flock',['--exclusive',run.io.locks[0],process.execPath,'-e','process.stdout.write("held");setInterval(()=>{},1000)'],{stdio:['ignore','pipe','ignore'],detached:true});
+      t.after(()=>{try{process.kill(-holder.pid,'SIGKILL');}catch{/* gone */}});await once(holder.stdout,'data');return run;}],
+  ])await t.test(label,async t=>{
+    const {f,log,io,pid,process_start}=await arrange(t);
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(log.some(e=>e.step==='signal'),false,JSON.stringify(log));assert.equal(positivelyGone(pid,process_start),false);
+    assert.equal(restartEvents(f).length,0);assert.equal(blockedRole(f.s,'builder'),false);
+  });
+});
+
+test('end_silent_roles lists only roles in restart_roles',t=>{
+  const {f}=unstarted(t);f.s.actor='human';f.s.run("UPDATE roles SET provider='claude' WHERE name='builder'");
+  setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:['builder']});
+  assert.throws(()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),end_silent_roles:['builder']}),/end_silent_roles lists only roles in restart_roles/);
+  setWorkspaceSettings(f.s,{...workspaceSettings(f.s),restart_roles:['builder'],end_silent_roles:['builder']});
+  assert.deepEqual(workspaceSettings(f.s).end_silent_roles,['builder']);
 });
