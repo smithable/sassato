@@ -4,7 +4,8 @@
 #   scripts/install.sh [--commit REF] [--into DIR] [--repo DIR] [--workspace NAME] [--dry-run]
 #
 # From a commit of origin/main (default origin/main): export it to DIR/src (a fresh folder), npm ci, npm run build,
-# npm test; refuse unless dist/cli.js exists and the tests pass; prove the new build on a copy of the live database
+# npm test (skipped only for a commit GitHub's CI already passed on main, T3182, below), npm run smoke; refuse unless
+# dist/cli.js exists and the tests and the smoke test pass; prove the new build on a copy of the live database
 # (migrate, doctor); only then switch the global `sassato` package to DIR/src, migrate and run doctor on the live
 # database. The old build stays in place until the new one is proven, and every step before the switch leaves it
 # untouched. A failure after the switch puts the old build back (the database copy DIR/before.db is kept; a
@@ -78,8 +79,49 @@ cd "$src"
 echo "== npm ci"; SASSATO_DB="$into/none.db" npm ci
 echo "== build"; SASSATO_DB="$into/none.db" npm run build
 [ -f dist/cli.js ] || die "the build left no dist/cli.js; nothing was installed"
+# T3182 (Johan, 2026-12-12: "Can the sassato heavy test run GitHub instead as it's public repo?"): the local npm test
+# is skipped when, and only when, the checkout in --repo is clean, its HEAD is this exact commit, the commit is on
+# origin/main (checked above), and GitHub shows a completed, successful run of the CI workflow (npm test, lint,
+# typecheck, smoke) for this same commit on a push to main of the public repository. Anything else (no run, one still
+# going, a failed one, gh or GitHub not answering, a dirty tree, another HEAD) runs the tests here as before, and the
+# log says why. No flag turns these checks off. The proof on a copy of the live database and the smoke test always run
+# here; nothing of the database goes anywhere.
+ci_repo=github.com/smithable/sassato   # the host named too: GH_HOST cannot point it at another server
+ci_green() {   # prints the passing run's id, or the reason there is none on stderr; status 0 only for a passing run
+  local head dirty answer
+  dirty=$(git -C "$repo" status --porcelain --untracked-files=all 2>/dev/null) || { echo "the checkout's state cannot be read" >&2; return 1; }
+  [ -z "$dirty" ] || { echo "the checkout in $repo has changes" >&2; return 1; }
+  head=$(git -C "$repo" rev-parse --verify HEAD 2>/dev/null) || { echo "the checkout has no HEAD" >&2; return 1; }
+  [ "$head" = "$sha" ] || { echo "the checkout's HEAD is $head, not $sha" >&2; return 1; }
+  command -v gh >/dev/null 2>&1 || { echo "gh is not on PATH" >&2; return 1; }
+  answer=$(timeout 60 gh run list -R "$ci_repo" --workflow ci.yml --commit "$sha" --event push --branch main --limit 20 \
+    --json databaseId,status,conclusion,headSha,event,headBranch,createdAt 2>&1) || { echo "gh did not answer: ${answer:0:300}" >&2; return 1; }
+  "$node_bin" -e '
+    const [sha] = process.argv.slice(1); let runs;
+    try { runs = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch { console.error("gh gave no JSON"); process.exit(1); }
+    if (!Array.isArray(runs)) { console.error("gh gave no list of runs"); process.exit(1); }
+    // Only the newest run of this commit counts: an older success does not outweigh a later failure or one still going.
+    const mine = runs.filter((r) => r && r.headSha === sha && r.event === "push" && r.headBranch === "main")
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    const newest = mine[0];
+    // Two runs of the same moment: which came last is not known, so neither is trusted.
+    if (mine.length > 1 && String(mine[1].createdAt) === String(newest.createdAt)) { console.error("two runs of this commit at the same time " + newest.createdAt + "; which is newest is not known"); process.exit(1); }
+    if (newest && newest.status === "completed" && newest.conclusion === "success" && Number.isSafeInteger(newest.databaseId) && !Number.isNaN(Date.parse(newest.createdAt))) { process.stdout.write(String(newest.databaseId)); process.exit(0); }
+    console.error(mine.length ? "no passing run: " + mine.map((r) => r.status + "/" + (r.conclusion || "none")).join(", ") : "no CI run on a push to main for this commit");
+    process.exit(1);' "$sha" <<<"$answer"
+}
+ci_why=$(mktemp); ci_run=$(ci_green 2>"$ci_why") || ci_run=""
+if [ -n "$ci_run" ]; then
+  echo "install.sh: GitHub CI run $ci_run of $ci_repo passed for $sha on a push to main; the local npm test is skipped (T3182)."
+  skip_tests=1
+else
+  echo "install.sh: the tests run here: $(head -c 400 "$ci_why")"
+  skip_tests=0
+fi
+rm -f "$ci_why"
 # T2812: the tests are timing-bound; on a loaded machine they fail on timeouts. Wait (INSTALL_LOAD_WAIT seconds, 900; 0 = off) until the load is below the cores.
 loadwait="${INSTALL_LOAD_WAIT:-900}"; loadat=$SECONDS
+[ "$skip_tests" = 0 ] || loadwait=0
 case "$loadwait" in ''|*[!0-9]*) loadwait=0;; esac
 loadnow() { awk '{print int($1)}' "${INSTALL_LOADAVG:-/proc/loadavg}" 2>/dev/null || echo 0; }
 if [ "$loadwait" -gt 0 ]; then
@@ -91,7 +133,9 @@ if [ "$loadwait" -gt 0 ]; then
   fi
 fi
 # The session's environment (SASSATO_*, the harness's variables) must not leak into the tests: they write as their own roles.
-echo "== tests"; env -i HOME="$HOME" SASSATO_DB="$into/none.db" PATH="$into/shim:$PATH" LANG="${LANG:-C.UTF-8}" npm test || { [ "$(loadnow)" -lt "$(nproc 2>/dev/null || echo 1)" ] || echo "install.sh: the load is $(loadnow) on this machine: timeouts under load (a spawn killed at its limit, a deadline elapsed) may be the cause; run again when it is quiet." >&2; die "the tests failed; nothing was installed"; }
+if [ "$skip_tests" = 0 ]; then echo "== tests"; env -i HOME="$HOME" SASSATO_DB="$into/none.db" PATH="$into/shim:$PATH" LANG="${LANG:-C.UTF-8}" npm test || { [ "$(loadnow)" -lt "$(nproc 2>/dev/null || echo 1)" ] || echo "install.sh: the load is $(loadnow) on this machine: timeouts under load (a spawn killed at its limit, a deadline elapsed) may be the cause; run again when it is quiet." >&2; die "the tests failed; nothing was installed"; }
+fi
+echo "== smoke"; env -i HOME="$HOME" SASSATO_DB="$into/none.db" PATH="$into/shim:$PATH" LANG="${LANG:-C.UTF-8}" npm run smoke || die "the smoke test failed; nothing was installed"
 printf '%s\n' "$sha" > INSTALLED_COMMIT
 new_build=$(SASSATO_DB="$into/none.db" "$node_bin" bin/sassato.js --version --json | "$node_bin" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).build)')
 [ -n "$new_build" ] || die "the new build reports no build id; nothing was installed"
