@@ -574,14 +574,15 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
 async function endSilent(s: Store, role: string, now: number, io: RoundIo, policy: SupervisorPolicy, marker: string): Promise<void> {
   const settings = workspaceSettings(s), w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
   if (!w || scopeMarker(w.id, w.generation) !== marker) return void io.log({ event: 'restart', role, step: 'stand-down', reason: 'the generation changed' });
+  // What the silence is read from, taken before it is read: the role's last write and its last ping, compared again when
+  // it is frozen, so a write or an answer at any moment from here on stands it down.
+  const mark = Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=? AND actor=?', s.ws, role)!.n);
+  const pingNow = () => JSON.stringify(s.get('SELECT rowid,requested_at,acknowledged_at FROM supervisor_pings WHERE workspace_id=? AND role=? ORDER BY rowid DESC LIMIT 1', s.ws, role) ?? null);
+  const ping = pingNow();
   const still = silence(s, w, now, io);
   if (!still.silent) return void io.log({ event: 'restart', role, step: 'stand-down', reason: `no longer silent: ${still.why}` });
   const held = heldLocks(io.locks, '/proc/locks', true);
   if (held.length) return void io.log({ event: 'restart', role, step: 'stand-down', reason: `a protected job holds ${held.join(', ')}` });
-  // What the silence was read from: the role's last write and its last ping, compared again when it is frozen.
-  const mark = Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=? AND actor=?', s.ws, role)!.n);
-  const pingNow = () => JSON.stringify(s.get('SELECT rowid,requested_at,acknowledged_at FROM supervisor_pings WHERE workspace_id=? AND role=? ORDER BY rowid DESC LIMIT 1', s.ws, role) ?? null);
-  const ping = pingNow();
   const base = { role, worker_id: w.id, generation: w.generation };
   try {
     check(settings.stop_file !== null, 'A stop file must be configured before the supervisor signals anything', 4);
@@ -615,7 +616,7 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
     check(gone.exited, 'Exit is not conclusive', 4);
     await waitFor(() => positivelyGone(old.pid, old.process_start), 5000, 'the exited process to be reaped');
     if (holder) await waitFor(() => positivelyGone(holder.pid, holder.start), 10_000, 'the terminal holder to end');
-    s.event(RESTART, role, 'ended-silent', base);
+    endedOnce(s, w);
     io.log({ event: 'restart', ...base, step: 'ended-silent' });
     // Gone now, its record still says retiring, which no later round reads as dead: the restart takes over here, under the
     // locks this round holds, as a try like any dead generation's.
@@ -628,8 +629,7 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
     // back to running, as it was. Only a TERM that did not end it, or anything uncertain, blocks.
     const signalled = /TERM deadline elapsed|Exit is not conclusive|to be reaped|holder to end/.test(reason);
     if (!signalled && processIdentity(w.pid as number) === w.process_start
-      && s.tx(() => s.run("UPDATE managed_workers SET state='running',updated_at=? WHERE id=? AND generation=? AND state='retiring'", new Date().toISOString(), w.id, w.generation).changes === 1)) {
-      s.event(RESTART, role, 'back-to-running', { ...base, reason });
+      && s.tx(() => s.run("UPDATE managed_workers SET state='running',updated_at=? WHERE id=? AND generation=? AND state='retiring'", new Date().toISOString(), w.id, w.generation).changes === 1 && (s.event(RESTART, role, 'back-to-running', { ...base, reason }), true))) {
       io.log({ event: 'restart', ...base, step: 'back to running', reason });
       if (/STOP/.test(reason)) return;
     }
@@ -637,10 +637,19 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
   }
 }
 
-/** An ending-silent event of this generation with no ended-silent or back-to-running after it. */
+const endingOf = (s: Store, w: Row, actions: string): Row | undefined => s.get(`SELECT action FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action IN (${actions}) AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? ORDER BY id DESC LIMIT 1`, s.ws, RESTART, w.role, w.id, w.generation);
+
+/**
+ * An ending-silent event of this generation with no back-to-running after it. Only that closes it: ended-silent says the
+ * process went, and until the restart has retired the record (which removes it) the ending is still ours to finish.
+ */
 function openEnding(s: Store, w: Row): boolean {
-  const last = s.get("SELECT action FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action IN ('ending-silent','ended-silent','back-to-running') AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? ORDER BY id DESC LIMIT 1", s.ws, RESTART, w.role, w.id, w.generation);
-  return last?.action === 'ending-silent';
+  return endingOf(s, w, "'ending-silent','back-to-running'")?.action === 'ending-silent';
+}
+
+/** ended-silent, written once per generation. */
+function endedOnce(s: Store, w: Row, recovered = false): void {
+  if (!endingOf(s, w, "'ended-silent'")) s.event(RESTART, w.role, 'ended-silent', { role: w.role, worker_id: w.id, generation: w.generation, ...(recovered ? { recovered } : {}) });
 }
 
 /**
@@ -656,7 +665,7 @@ function finishCutEnding(s: Store, role: string, now: number, io: RoundIo, marke
     // Its terminal holder outlives it by a moment: the next round, not a block.
     const holder = holderOf(s, { id: w.id, generation: w.generation });
     if (holder && !positivelyGone(holder.pid, holder.start)) return void io.log({ event: 'restart', ...base, step: 'waiting', reason: 'the terminal holder has not ended yet' });
-    s.event(RESTART, role, 'ended-silent', { ...base, recovered: true });
+    endedOnce(s, w, true);
     io.log({ event: 'restart', ...base, step: 'ended-silent', recovered: true });
     restartDead(s, w, now, { log: io.log, units: io.units, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) });
   } else if (w.pid && processIdentity(w.pid as number) === w.process_start

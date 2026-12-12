@@ -1119,6 +1119,17 @@ test('an ending cut off by a crash after the freeze goes back to running while t
   assert.equal(worker(f),undefined);
 });
 
+test('an ending cut off after ended-silent, before the restart, is still finished by the next round',async t=>{
+  const {f,log,io,id,pid,process_start}=await runningGeneration(t);
+  f.s.run("UPDATE managed_workers SET state='retiring' WHERE id=?",id);
+  f.s.event('supervisor-restart','builder','ending-silent',{role:'builder',worker_id:id,generation:1});
+  process.kill(pid,'SIGTERM');await until(()=>positivelyGone(pid,process_start),'the process gone');
+  f.s.event('supervisor-restart','builder','ended-silent',{role:'builder',worker_id:id,generation:1});
+  for(let i=0;i<20;i++){log.length=0;await successorRound(f.s,Date.now(),io);if(!log.some(e=>e.step==='waiting'))break;await new Promise(r=>setTimeout(r,500));}
+  assert.equal(log.filter(e=>e.event==='restart').at(-1)?.step,'asked',JSON.stringify(log));assert.equal(worker(f),undefined);
+  assert.equal(restartEvents(f).filter(e=>e.action==='ended-silent').length,1);
+});
+
 test('end_silent_roles lists only roles in restart_roles',t=>{
   const {f}=unstarted(t);f.s.actor='human';f.s.run("UPDATE roles SET provider='claude' WHERE name='builder'");
   setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:['builder']});
