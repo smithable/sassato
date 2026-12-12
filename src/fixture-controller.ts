@@ -85,11 +85,14 @@ export class FixtureController {
       // T3151: a live generation whose task moved on is left as recorded, for a human, instead of holding up recovery
       // for every role. Its process is still checked below; each step that acts on it checks its snapshot and refuses,
       // and its record keeps its role and checkout from any launch.
-      const active=['running','draining'].includes(effectiveState),moved=active?this.assignmentMoved(worker,prior):undefined;
-      // T3196, as T3151 for a moved task: a live generation recorded under another configuration (a provider version or a
-      // role setting changed since) is left as recorded, for a human, named, instead of holding up recovery for every role.
-      // Nothing accepts the new configuration and nothing ends its session; every step that acts on it refuses as before.
-      const changed=active && !moved?configurationChangeNow(this.s,worker.role,prior.configuration):undefined;
+      // T3151 and T3196: a record whose task moved on, or that was recorded under another configuration (a provider
+      // version or a role setting changed since), is left as recorded, for a human, named, instead of holding up recovery
+      // for every role. That holds in every state, a ready record with no process as much as a live one (T3196, Fable): the
+      // recovery only reads it, and every step that would act on it (its drain, its retirement, its release) runs its own
+      // snapshot check and refuses with the same named message, while its record keeps its role and checkout from any launch.
+      // Nothing accepts the new configuration, and nothing ends a session.
+      const active=['running','draining'].includes(effectiveState),moved=this.assignmentMoved(worker,prior);
+      const changed=moved?undefined:configurationChangeNow(this.s,worker.role,prior.configuration);
       const held=moved??(changed?configurationChanged(worker.role,changed):undefined);
       const context=active && !held?this.refreshActiveContext(worker,prior):prior;
       check(allowedKind(this.s,worker.role,context),'Real provider reattachment is disabled',4);
@@ -102,7 +105,9 @@ export class FixtureController {
       else {
         const launch=this.s.get('SELECT id FROM managed_transitions WHERE worker_id=? AND generation=? AND bootstrap_pid=? AND bootstrap_start=? AND bootstrap_released_at IS NOT NULL',worker.id,worker.generation,pid,start);
         check(launch,'Live process is not tied to this controller launch token and release',4);
-        check(live || ['retiring','exited','blocked','stopped'].includes(worker.state),'Post-release process failure requires human reconciliation',4);
+        // A record already left for a human (held above) is only read: a process of it that ended is theirs to reconcile too,
+        // and does not hold up the other roles. Whether it is gone or the same live process is still checked, above and below.
+        check(live || held || ['retiring','exited','blocked','stopped'].includes(worker.state),'Post-release process failure requires human reconciliation',4);
       }
       observations.push({worker_id:worker.id,role:worker.role,transition_id:transition.id,generation:worker.generation,state:worker.state,pid,process_start:start,live,exited:gone,context,refresh:active && !held,...(moved?{assignment_moved:moved}:{}),...(changed?{configuration_changed:configurationChanged(worker.role,changed)}:{}),evidence_kind:context.evidence_kind});
     }
