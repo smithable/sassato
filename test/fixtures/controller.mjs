@@ -34,7 +34,7 @@ export function fixture(t,extraWorker=false){
   const task=addTask(s,{title:'Preserve worker objective'});takeTask(s,task.id);
   const checkout=registerCheckout(s,root),cursor=s.get('SELECT max(id) n FROM events').n;
   const progress=saveNotificationProgress(s,{cursor,expected_version:0}),configuration=captureFixtureConfiguration(s,'builder',program);
-  s.actor='human';setWorkspaceSettings(s,{busy_checks:[{name:'fixture-protected-jobs',type:'command',argv:[process.execPath,'-e','process.exit(1)'],cwd:dir,timeout_ms:1000}]});
+  s.actor='human';setWorkspaceSettings(s,{busy_checks:[{name:'fixture-protected-jobs',type:'command',argv:[process.execPath,'-e','process.exit(1)'],cwd:dir,timeout_ms:10000}]}); // a node start passes 1 s on a loaded machine; the check's time is not what these tests read (T3109)
   let extraTask;
   if(extraWorker){
     setRole(s,'other-worker',{kind:'agent',provider:'claude'});s.actor='other-worker';extraTask=addTask(s,{title:'Independent competing work'});takeTask(s,extraTask.id);saveNotificationProgress(s,{cursor:s.get('SELECT max(id) n FROM events').n,expected_version:0});s.actor='human';

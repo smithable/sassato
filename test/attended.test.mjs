@@ -25,7 +25,8 @@ function fixture(t,provider='codex') {
   const task=addTask(s,{title:'Disposable attended fixture',forRole:'builder',owner:'builder'});s.actor='builder';takeTask(s,task.id);saveNotificationProgress(s,{cursor:0,expected_version:0});s.actor='human';
   const registered=registerCheckout(s,repo);const enrollment={checkout:registered.checkout_id,task:task.id,controller_role:'controller',controller_lock:join(dir,'controller.lock'),maintenance_lock:join(dir,'maintenance.lock')};enrollAttended(s,'builder',enrollment);
   t.after(()=>{s.close();rmSync(dir,{recursive:true,force:true});});
-  const drive=(scenario,extra={})=>JSON.parse(run('python3',['-B',resolve('test/fixtures/attended-driver.py'),process.execPath,resolve('bin/sassato.js'),db,scenario],{env:{...process.env,PATH:bin+':'+process.env.PATH,ATTENDED_FIXTURE_DB:db,...extra}}));
+  // The driver decides when the controller is stuck (no progress for 35 s, 300 s in all, T3109); this outer limit only catches the driver.
+  const drive=(scenario,extra={})=>JSON.parse(run('python3',['-B',resolve('test/fixtures/attended-driver.py'),process.execPath,resolve('bin/sassato.js'),db,scenario],{env:{...process.env,PATH:bin+':'+process.env.PATH,ATTENDED_FIXTURE_DB:db,...extra},timeout:330000}));
   return {s,dir,db,repo,bin,drive,task,run};
 }
 test('attended controller completes two generations, keeps dirty bytes, replays mail and releases only after verified exit',t=>{
