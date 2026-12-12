@@ -32,7 +32,7 @@ function fixture(t){
   for(const [source,target] of [['attended-provider.py','codex'],['admission-terminal.py','wt.exe']]){copyFileSync(resolve('test/fixtures',source),join(bin,target));chmodSync(join(bin,target),0o700);}
   const realPython=spawnSync('python3',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).stdout.trim();
   const s=new Store(db,'human',{create:true});initWorkspace(s,'demo');setRole(s,'builder',{kind:'agent',provider:'codex',working_dir:repo});setRole(s,'controller',{kind:'agent'});
-  setWorkspaceSettings(s,{busy_checks:[{name:'fixture-idle',type:'command',argv:['/usr/bin/false'],cwd:dir,timeout_ms:1000}],stop_file:join(dir,'STOP')});
+  setWorkspaceSettings(s,{busy_checks:[{name:'fixture-idle',type:'command',argv:['/usr/bin/false'],cwd:dir,timeout_ms:10000}],stop_file:join(dir,'STOP')});
   const task=addTask(s,{title:'Disposable admission trial',forRole:'builder',owner:'builder'});s.actor='builder';takeTask(s,task.id);saveNotificationProgress(s,{cursor:0,expected_version:0});s.actor='human';
   const checkout=registerCheckout(s,repo);enrollAttended(s,'builder',{checkout:checkout.checkout_id,task:task.id,controller_role:'controller',controller_lock:join(dir,'controller.lock'),maintenance_lock:join(dir,'maintenance.lock')});
   const env={...process.env,PATH:bin+':'+process.env.PATH,WSL_DISTRO_NAME:'FixtureWSL',ATTENDED_FIXTURE_REAL_PYTHON:realPython};

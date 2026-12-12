@@ -36,6 +36,20 @@ def rows(sql):
         return [dict(row) for row in connection.execute(sql)]
 
 
+# The controller is given 35 s without progress, not 35 s in all (T3109): on a loaded machine the two generations
+# take longer, and a fixed total failed tests that were only slow. Progress is new terminal output or a change in what
+# the store records (workers, transitions, events); 300 s in all is still a hang.
+STALL_SECONDS = 35
+TOTAL_SECONDS = 300
+
+
+def progress_mark():
+    try:
+        return json.dumps([rows('SELECT state, generation FROM managed_workers ORDER BY id'), rows('SELECT count(*) n FROM managed_transitions'), rows('SELECT max(id) n FROM events')])
+    except sqlite3.Error:
+        return None
+
+
 def valid(pid, identity):
     try:
         fields = Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()
@@ -48,9 +62,21 @@ try:
     child = start()
     if scenario == 'pre-enter':
         os.write(master, b'\n')
-    deadline = time.monotonic() + 35
+    began = time.monotonic()
+    deadline = began + STALL_SECONDS
+    mark = (len(output), progress_mark() or "")
     acknowledged_prompts = 0
+    looked = began
     while time.monotonic() < deadline:
+        store = mark[1]
+        if time.monotonic() - looked >= 0.5:
+            looked = time.monotonic()
+            # A read that fails (the store busy) is no progress either way.
+            store = progress_mark() or mark[1]
+        now = (len(output), store)
+        if now != mark:
+            mark = now
+            deadline = min(time.monotonic() + STALL_SECONDS, began + TOTAL_SECONDS)
         readable, _, _ = select.select([master], [], [], 0.05)
         if readable:
             try:
@@ -102,7 +128,7 @@ try:
         if child.poll() is not None:
             break
     else:
-        raise RuntimeError('Controller deadline elapsed')
+        raise RuntimeError(f'Controller deadline elapsed: no progress for {STALL_SECONDS} s, or {TOTAL_SECONDS} s in all')
     if child.poll() is None:
         child.wait(timeout=5)
     # Drain output after process exit.

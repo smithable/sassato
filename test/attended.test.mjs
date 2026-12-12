@@ -21,11 +21,12 @@ function fixture(t,provider='codex') {
   copyFileSync(resolve('test/fixtures/attended-provider.py'),join(bin,provider));chmodSync(join(bin,provider),0o700);for(const name of ['sassato','sas'])symlinkSync(resolve('bin/sassato.js'),join(bin,name)); // the launcher's PATH starts at the build under test, as the runtime links now follow PATH (T2695)
   const s=new Store(db,'human',{create:true});initWorkspace(s,'demo');
   setRole(s,'builder',{kind:'agent',provider,working_dir:repo});setRole(s,'controller',{kind:'agent'});
-  setWorkspaceSettings(s,{busy_checks:[{name:'fixture-protected-work',type:'command',argv:['/usr/bin/false'],cwd:dir,timeout_ms:1000},{name:'late-fixture-guard',type:'command',argv:['python3','-c','import pathlib,sys;sys.exit(0 if pathlib.Path(sys.argv[1]).exists() else 1)',join(dir,'late-busy')],cwd:dir,timeout_ms:1000}],stop_file:join(dir,'STOP')});
+  setWorkspaceSettings(s,{busy_checks:[{name:'fixture-protected-work',type:'command',argv:['/usr/bin/false'],cwd:dir,timeout_ms:10000},{name:'late-fixture-guard',type:'command',argv:['python3','-c','import pathlib,sys;sys.exit(0 if pathlib.Path(sys.argv[1]).exists() else 1)',join(dir,'late-busy')],cwd:dir,timeout_ms:10000}],stop_file:join(dir,'STOP')});
   const task=addTask(s,{title:'Disposable attended fixture',forRole:'builder',owner:'builder'});s.actor='builder';takeTask(s,task.id);saveNotificationProgress(s,{cursor:0,expected_version:0});s.actor='human';
   const registered=registerCheckout(s,repo);const enrollment={checkout:registered.checkout_id,task:task.id,controller_role:'controller',controller_lock:join(dir,'controller.lock'),maintenance_lock:join(dir,'maintenance.lock')};enrollAttended(s,'builder',enrollment);
   t.after(()=>{s.close();rmSync(dir,{recursive:true,force:true});});
-  const drive=(scenario,extra={})=>JSON.parse(run('python3',['-B',resolve('test/fixtures/attended-driver.py'),process.execPath,resolve('bin/sassato.js'),db,scenario],{env:{...process.env,PATH:bin+':'+process.env.PATH,ATTENDED_FIXTURE_DB:db,...extra}}));
+  // The driver decides when the controller is stuck (no progress for 35 s, 300 s in all, T3109); this outer limit only catches the driver.
+  const drive=(scenario,extra={})=>JSON.parse(run('python3',['-B',resolve('test/fixtures/attended-driver.py'),process.execPath,resolve('bin/sassato.js'),db,scenario],{env:{...process.env,PATH:bin+':'+process.env.PATH,ATTENDED_FIXTURE_DB:db,...extra},timeout:330000}));
   return {s,dir,db,repo,bin,drive,task,run};
 }
 test('attended controller completes two generations, keeps dirty bytes, replays mail and releases only after verified exit',t=>{
