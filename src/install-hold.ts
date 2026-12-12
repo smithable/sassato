@@ -64,8 +64,9 @@ function builtAfter(s: Store, since: number): { build: string; seen: number }[] 
 }
 
 /** Says this build exists, once on the machine, and only when it was built after a hold that is set: with no hold, a command writes nothing (an event would read as news to every waiter). */
-function recordBuild(s: Store, me: Build | undefined): void {
-  const hold = me && recorded(s);
+function recordBuild(s: Store, me: Build | undefined, at = Date.now()): void {
+  // Only while the hold is still in force: one already ended (its time, or another new build) needs no record.
+  const hold = me && holdActive(s, at);
   if (!me || !hold || Date.parse(me.built_at) <= Date.parse(hold.set_at)) return;
   for (const w of workspaces(s)) if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='build' AND entity_id=? LIMIT 1", w, me.build)) return;
   s.event('build', me.build, 'seen', { built_at: me.built_at });
@@ -191,7 +192,7 @@ function settle(s: Store, at: number, me: Build | undefined): Row | undefined {
  */
 export function settleHold(s: Store, at?: number, me = ownBuildInfo()): Row | undefined {
   // The time is taken inside the write transaction, after the record: a writer that waited for the lock is not early.
-  return s.tx(() => { recordBuild(s, me); return settle(s, at ?? Date.now(), me); });
+  return s.tx(() => { recordBuild(s, me, at ?? Date.now()); return settle(s, at ?? Date.now(), me); });
 }
 
 /** What hold show gives: the hold in force, or the last one of any workspace and how it ended. */

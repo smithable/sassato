@@ -192,3 +192,19 @@ test('the supervisor starts no worker while it holds: start-all waits and an ask
   assert.equal(waited.step, 'waiting'); assert.match(waited.reason, /install hold \(sassato 1\.2\.3\)/);
   assert.equal(sup.get(`SELECT action FROM events WHERE entity=? ORDER BY id DESC LIMIT 1`, START).action, 'requested', 'the request is still open');
 });
+
+test('once the hold has ended, a new build writes nothing in any workspace: no waiter cursor moves', t => {
+  const f = fixture(t), sup = f.store('supervisor');
+  const other = new Store(f.db, 'human'); t.after(() => { try { other.close(); } catch {} });
+  initWorkspace(other, 'other', fixtureConfig); other.use('other');
+  const set = setHold(f.store('hassist'), 'install', 'install build new', old);
+  settleHold(sup, undefined, newer(set, 'first')); // the first new build ends it and records the end
+  const count = () => other.get('SELECT count(*) n FROM events').n;
+  const before = count();
+  assert.equal(settleHold(other, undefined, newer(set, 'second')), undefined);
+  assert.equal(count(), before, 'a second new build after the end writes no event');
+  const late = setHold(f.store('hassist'), 'install', 'again', old);
+  const expiredOnly = count();
+  assert.equal(settleHold(other, Date.parse(late.ends_at) + 1000, newer(late, 'third')), undefined, 'expired, not yet recorded by its workspace');
+  assert.equal(count(), expiredOnly, 'and nothing is written for it either');
+});
