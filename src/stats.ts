@@ -317,7 +317,7 @@ export function taskStats(s: Store, options: TaskStatsOptions = {}): Row {
   const since = options.since === undefined ? '' : new Date(options.since).toISOString(), now = (options.now ?? new Date()).toISOString();
   return s.snapshot(() => {
     // A task reopened and not closed again is not counted until its next done.
-    const rows = s.all(`SELECT c.* FROM task_closings c JOIN tasks t ON t.workspace_id=c.workspace_id AND t.id=c.task_id AND t.status='done'
+    const rows = s.all(`SELECT c.* FROM task_closings c JOIN tasks t ON t.workspace_id=c.workspace_id AND t.id=c.task_id AND t.status='done' AND t.closing_since IS NULL
       WHERE c.workspace_id=? AND c.id=(SELECT max(id) FROM task_closings x WHERE x.workspace_id=c.workspace_id AND x.task_id=c.task_id)
       AND c.closed_at>=? ORDER BY c.closed_at`, s.ws, since);
     // Every reopen in the task's history, from before schema 34 too (a reopen follows a closing).

@@ -15,8 +15,10 @@ import { recordClosing } from './stats.js';
 export const STATUSES = ['open', 'doing', 'blocked', 'review', 'done', 'dropped'] as const;
 export type TaskStatus = typeof STATUSES[number];
 export const terminal = (row: Row): boolean => row.status === 'done' || row.status === 'dropped';
+/** T3105: done by an agent and not yet confirmed by a second session; shown as closing. */
+export const closing = (row: Row): boolean => row.status === 'done' && Boolean(row.closing_since);
 export const human = (s: Store): boolean => s.acts(s.requireActor());
-const taskId = (row: Row): string => `T${row.id}`;
+export const taskId = (row: Row): string => `T${row.id}`;
 export const AREAS = ['studio', 'ui', 'spec', 'apps', 'ai', 'service', 'security', 'workflow', 'docs'];
 export const TYPES = ['feature', 'bug', 'test', 'chore', 'research', 'design', 'review', 'decision'];
 /** `--area a,b` to the stored ',a,b,' (sorted, no repeats); an unknown word is refused with the list (T2634). */
@@ -32,7 +34,7 @@ export const SIZES = ['small', 'medium', 'large'];
 export function categoryValue(value: string): string { check(CATEGORIES.includes(value), `Unknown category ${value}; use one of: ${CATEGORIES.join(', ')}`, 2); return value; }
 export function sizeValue(value: string): string { check(SIZES.includes(value), `Unknown size ${value}; use one of: ${SIZES.join(', ')}`, 2); return value; }
 export function typeValue(value: string): string { check(TYPES.includes(value), `Unknown type ${value}; use one of: ${TYPES.join(', ')}`, 2); return value; }
-export const taskView = (row: Row): Row => ({ ...row, area: String(row.area ?? '').split(',').filter(Boolean), type: row.work_type ?? null, id: taskId(row), human_only: Boolean(row.human_only), johan_feedback: Boolean(row.johan_feedback), review_required: Boolean(row.review_required), spare: Boolean(row.spare), needs: row.needs ?? 'opus', effort: row.effort ?? null, category: row.category ?? null, size: row.size ?? null, heavy: Boolean(row.heavy), stale: Boolean(row.lease_until && row.lease_until < now() && !terminal(row)) });
+export const taskView = (row: Row): Row => ({ ...row, status: closing(row) ? 'closing' : row.status, area: String(row.area ?? '').split(',').filter(Boolean), type: row.work_type ?? null, id: taskId(row), human_only: Boolean(row.human_only), johan_feedback: Boolean(row.johan_feedback), review_required: Boolean(row.review_required), spare: Boolean(row.spare), needs: row.needs ?? 'opus', effort: row.effort ?? null, category: row.category ?? null, size: row.size ?? null, heavy: Boolean(row.heavy), stale: Boolean(row.lease_until && row.lease_until < now() && !terminal(row)) });
 const blockerView = (row: Row): Row => ({ ...row, id: `B${row.id}`, task_id: `T${row.task_id}` });
 const questionView = (row: Row): Row => ({ ...row, id: `H${row.id}`, task_id: `T${row.task_id}`, blocker_id: `B${row.blocker_id}`, options: JSON.parse(row.options), seen: row.seen ? JSON.parse(row.seen) : null });
 // What to ask for when a task is another role's: who can pass it on, and the command they run (T972).
@@ -58,7 +60,7 @@ export function pendingHandoff(s:Store,row:Row):boolean {
 }
 // A topic (T1419) is never work: it is noted, linked and closed with sas topic close, never taken.
 export const isTopic = (row: Row): boolean => row.kind === 'topic';
-function workOnly(row: Row): void { check(!isTopic(row), `${taskId(row)} is a topic: note it, link it, or close it with sas topic close`, 4); }
+export function workOnly(row: Row): void { check(!isTopic(row), `${taskId(row)} is a topic: note it, link it, or close it with sas topic close`, 4); }
 function active(row: Row): void { check(!terminal(row), 'Task is closed; reopen it before changing work state', 4); }
 function executable(s: Store, row: Row): void { check(!row.human_only || human(s), 'Human-only work cannot be claimed or completed by an agent', 3); }
 function indexTask(s: Store, row: Row): void { s.index('task', taskId(row), row.title, row.body, { role: row.owner ?? row.for_role, status: row.status, updated_at: row.updated_at }); }
@@ -109,7 +111,7 @@ function notify(s: Store, recipients: string[], body: string, task: Row, extra: 
   s.index('message', `M${n}`, `${sender} → ${to.join(', ')}`, body, { role: sender, updated_at: at });
   s.event('message', `M${n}`, 'sent', { recipients: to, task_id: taskId(task), body, workflow_mirror:true, ...extra });
 }
-function lease(hours = 4): string { return new Date(Date.now() + integer(hours, 'lease hours', 1, 168) * 3_600_000).toISOString(); }
+export function lease(hours = 4): string { return new Date(Date.now() + integer(hours, 'lease hours', 1, 168) * 3_600_000).toISOString(); }
 function priority(value = 0): number { return integer(value, 'priority', 0, 100); }
 /** Priority NOW and above is a human's word: only a human role puts a task there or takes it out. */
 export const NOW = 90;
@@ -152,8 +154,11 @@ export interface ListTaskOptions { status?: string; owner?: string; forRole?: st
 function queryTasks(s: Store, options: ListTaskOptions, fetchLimit: number): Row[] {
   const clauses = ['t.workspace_id=?'], params: Param[] = [s.ws];
   if (options.status && options.status !== 'all') {
-    const statuses = options.status.split(','); check(statuses.every(v => STATUSES.includes(v as TaskStatus)), 'Invalid task status');
-    clauses.push(`t.status IN (${statuses.map(() => '?').join(',')})`); params.push(...statuses);
+    const statuses = options.status.split(','); check(statuses.every(v => STATUSES.includes(v as TaskStatus) || v === 'closing'), 'Invalid task status');
+    // T3105: done means a confirmed close; closing, a done one that waits for its second session.
+    const plain = statuses.filter((v) => v !== 'done' && v !== 'closing');
+    const parts = [...(plain.length ? [`t.status IN (${plain.map(() => '?').join(',')})`] : []), ...(statuses.includes('done') ? ["(t.status='done' AND t.closing_since IS NULL)"] : []), ...(statuses.includes('closing') ? ["(t.status='done' AND t.closing_since IS NOT NULL)"] : [])];
+    clauses.push(`(${parts.join(' OR ')})`); params.push(...plain);
   } else if (!options.status) clauses.push("t.status NOT IN ('done','dropped')");
   if (options.owner) { s.role(options.owner); clauses.push('t.owner=?'); params.push(options.owner); }
   if (options.forRole) { s.role(options.forRole); clauses.push('t.for_role=?'); params.push(options.forRole); }
@@ -355,7 +360,10 @@ function completeTask(s: Store, row: Row, options: { ref?: string; evidence?: bo
   check(!options.evidence || human(s) || evidenceOf(closingNotes(s, taskId(row), s.requireActor())), `Before this task is closed, a note by you on it needs a line:\n${EVIDENCE_FORM}`, 4);
   check(!row.review_required || row.reviewed_by, 'This task needs an approved review before completion', 4);
   if (options.ref !== undefined) text(options.ref, 'reference', 1000);
-  const done = change(s, row, { status: 'done', lease_until: null, completed_at: now() }, 'completed', { ref: options.ref ?? null });
+  // T3105: with close confirmers named, an agent's done is a proposal: the task is done (its role is free, the tasks
+  // after it are released) and closing until a second session confirms it. A human's done is the close itself.
+  const at = now(), proposed = workspaceSettings(s).close_confirmers.length > 0 && !human(s);
+  const done = change(s, row, { status: 'done', lease_until: null, completed_at: at, closing_since: proposed ? at : null, closed_by: s.requireActor(), confirmed_at: null }, 'completed', { ref: options.ref ?? null, ...(proposed ? { closing: true } : {}) });
   // T3033: the figures of this closing, in the same transaction as the done itself.
   recordClosing(s, s.task(taskId(row)));
   return done;
@@ -401,7 +409,7 @@ export function reopenTask(s: Store, task: string, note: string): Row {
   return s.tx(() => {
     const row = s.task(task); writable(s, row); check(terminal(row), 'Task is already open', 4); text(note, 'reopen reason');
     // A topic is never blocked: reopened, it is open again.
-    return change(s, row, { status: !isTopic(row) && blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open', lease_until: null, completed_at: null, reviewed_by: null, review_note: null }, 'reopened', { note });
+    return change(s, row, { status: !isTopic(row) && blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open', lease_until: null, completed_at: null, closing_since: null, confirmed_at: null, reviewed_by: null, review_note: null }, 'reopened', { note });
   });
 }
 export function addDependency(s: Store, task: string, after: string): Row {
