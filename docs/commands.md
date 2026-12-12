@@ -325,8 +325,12 @@ confirms it. It is on once a human names two agent roles:
   the tasks that wait on it are released at once, so no worker waits on the confirm.
 - `confirm` closes it. The first role named confirms the close of any other role's task; the second confirms
   the first role's own and a human-only task's; a human confirms any. The role that ran `done` is refused.
-- `confirm --reject` gives it back (above).
-- `tasks --closed-since` (from the confirm's time), `stats tasks` and the archive count only confirmed closes; `tasks --closing`
+- `confirm --reject` gives it back (above). When the role that closed it runs no session (no waiter beats,
+  nothing supervised runs, nothing written by it for an hour; when unsure it counts as running), the task is left open for the pick instead, with the reason as a note and no mail;
+  a routing to that role is cleared, so any worker the pick gives it to may take it (T3201).
+- A confirmer's wake and context carry one quiet line, the count of the closes waiting for its confirm and the
+  oldest one's age; no other role gets it (T3200).
+- `tasks --closed-since` and `stats tasks --since` (both from the confirm's time) and the archive count only confirmed closes; `tasks --closing`
   lists the rest. A human's own `done`, a topic's close and every task closed before this are confirmed.
 - A close not confirmed for 12 hours, outside the quiet hours, is named in the stall mail to the escalation
   chain's next role after its confirmer.
