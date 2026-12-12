@@ -80,44 +80,51 @@ export function retireGeneration(s: Store, role: string, reason: string, io: Ret
   const controller = acquireSupervisorLock(policy.controller_lock, 'exclusive');
   try {
     const maintenance = acquireSupervisorLock(policy.maintenance_lock, 'exclusive');
-    try {
-      const look = () => {
-        const worker = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
-        check(worker, 'The role has no managed record', 4);
-        return { worker, transitions: s.all('SELECT * FROM managed_transitions WHERE worker_id=? ORDER BY generation,rowid', worker.id) };
-      };
-      const seen = look();
-      check([FIXTURE, SUPERVISED].includes(JSON.parse(seen.worker.context).evidence_kind), 'Only a supervised generation is retired here; an attended one has its own commands', 4);
-      // Outside the transaction: asking the user manager and reading /proc take time that no other writer should wait.
-      proveGone(seen.worker, seen.transitions, io.units ?? systemdUnits, io.read);
-      const removed = s.tx(() => {
-        const { worker, transitions } = look();
-        check(JSON.stringify({ worker, transitions }) === JSON.stringify(seen), 'The record changed while it was being looked at; ask again', 4);
-        check(sessionsGone(s, role), 'The role has a live or unknown session', 4);
-        check(!s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running')", s.ws, role), 'The role has a job waiting or running', 4);
-        for (const waiter of s.all('SELECT pid,process_start FROM supervisor_waiters WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, role)) goneProcess(waiter.pid, waiter.process_start, 'A waiter of the role');
-        // No token hash and no payload: they are not for the record of what happened.
-        const record = {
-          worker_id: worker.id, generation: worker.generation, state: worker.state, pid: worker.pid, process_start: worker.process_start,
-          binding_id: worker.binding_id, checkout_id: worker.checkout_id,
-          transitions: transitions.map((t) => ({ id: t.id, generation: t.generation, state: t.state, bootstrap_pid: t.bootstrap_pid, bootstrap_start: t.bootstrap_start, reason: t.reason })),
-        };
-        s.run('DELETE FROM managed_transitions WHERE worker_id=?', worker.id);
-        s.run('DELETE FROM managed_workers WHERE id=?', worker.id);
-        // A new record counts its generations from 1 again: nothing of the old one's may answer for it.
-        s.run('DELETE FROM supervisor_waiters WHERE workspace_id=? AND role=? AND generation>0', s.ws, role);
-        s.run('DELETE FROM supervisor_pings WHERE workspace_id=? AND role=? AND generation>0', s.ws, role);
-        if (worker.binding_id && s.run('UPDATE checkout_bindings SET released_at=? WHERE id=? AND released_at IS NULL', now(), worker.binding_id).changes) s.event('checkout-binding', worker.binding_id, 'released', {});
-        const asked = openStart(s, role);
-        if (asked) s.event(START, role, 'refused', { request: asked.id, reason: 'A human retired the record' });
-        if (blockedRole(s, role)) s.event('supervisor-replace', role, 'cleared', { reason });
-        // Also the role's last step now, so that a replacement begun and never answered is no longer one.
-        s.event('supervisor-replace', role, 'retired', { reason, ...record });
-        return record;
-      });
-      const entry = { event: 'retired', role, worker_id: removed.worker_id, generation: removed.generation, state: removed.state };
-      io.log(entry);
-      return { ...entry, reason };
-    } finally { maintenance.close(); }
+    try { return retireHeld(s, role, reason, io); } finally { maintenance.close(); }
   } finally { controller.close(); }
+}
+
+/**
+ * The retirement itself, for a caller that holds both supervisor locks: a human's command above, or the service's
+ * restart of a dead generation (T2425 slice 3), which proves the same things before it asks for a new start. `by`
+ * says which in the event.
+ */
+export function retireHeld(s: Store, role: string, reason: string, io: RetireIo, by?: string): Row {
+  const look = () => {
+    const worker = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
+    check(worker, 'The role has no managed record', 4);
+    return { worker, transitions: s.all('SELECT * FROM managed_transitions WHERE worker_id=? ORDER BY generation,rowid', worker.id) };
+  };
+  const seen = look();
+  check([FIXTURE, SUPERVISED].includes(JSON.parse(seen.worker.context).evidence_kind), 'Only a supervised generation is retired here; an attended one has its own commands', 4);
+  // Outside the transaction: asking the user manager and reading /proc take time that no other writer should wait.
+  proveGone(seen.worker, seen.transitions, io.units ?? systemdUnits, io.read);
+  const removed = s.tx(() => {
+    const { worker, transitions } = look();
+    check(JSON.stringify({ worker, transitions }) === JSON.stringify(seen), 'The record changed while it was being looked at; ask again', 4);
+    check(sessionsGone(s, role), 'The role has a live or unknown session', 4);
+    check(!s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running')", s.ws, role), 'The role has a job waiting or running', 4);
+    for (const waiter of s.all('SELECT pid,process_start FROM supervisor_waiters WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, role)) goneProcess(waiter.pid, waiter.process_start, 'A waiter of the role');
+    // No token hash and no payload: they are not for the record of what happened.
+    const record = {
+      worker_id: worker.id, generation: worker.generation, state: worker.state, pid: worker.pid, process_start: worker.process_start,
+      binding_id: worker.binding_id, checkout_id: worker.checkout_id,
+      transitions: transitions.map((t) => ({ id: t.id, generation: t.generation, state: t.state, bootstrap_pid: t.bootstrap_pid, bootstrap_start: t.bootstrap_start, reason: t.reason })),
+    };
+    s.run('DELETE FROM managed_transitions WHERE worker_id=?', worker.id);
+    s.run('DELETE FROM managed_workers WHERE id=?', worker.id);
+    // A new record counts its generations from 1 again: nothing of the old one's may answer for it.
+    s.run('DELETE FROM supervisor_waiters WHERE workspace_id=? AND role=? AND generation>0', s.ws, role);
+    s.run('DELETE FROM supervisor_pings WHERE workspace_id=? AND role=? AND generation>0', s.ws, role);
+    if (worker.binding_id && s.run('UPDATE checkout_bindings SET released_at=? WHERE id=? AND released_at IS NULL', now(), worker.binding_id).changes) s.event('checkout-binding', worker.binding_id, 'released', {});
+    const asked = openStart(s, role);
+    if (asked) s.event(START, role, 'refused', { request: asked.id, reason: 'A human retired the record' });
+    if (blockedRole(s, role)) s.event('supervisor-replace', role, 'cleared', { reason });
+    // Also the role's last step now, so that a replacement begun and never answered is no longer one.
+    s.event('supervisor-replace', role, 'retired', { reason, ...(by ? { by } : {}), ...record });
+    return record;
+  });
+  const entry = { event: 'retired', role, worker_id: removed.worker_id, generation: removed.generation, state: removed.state, ...(by ? { by } : {}) };
+  io.log(entry);
+  return { ...entry, reason };
 }

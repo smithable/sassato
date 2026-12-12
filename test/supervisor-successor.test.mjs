@@ -928,3 +928,96 @@ test('a start is refused, with the closing command, while the role has an open w
   f.s.event('wake-enrollment','builder','closed',{epoch:id});
   json(ask());
 });
+
+// T2425 slice 3: a dead supervised Codex generation of a role in restart_roles is retired and asked to start again, at
+// most three times. The fixture's provider is not Codex, so the role reads as Codex while the dead generation is found and
+// as the fixture's provider again for the new start, which the round carries out under every check of a first start.
+const restartEvents=f=>f.s.all("SELECT action,detail FROM events WHERE entity='supervisor-restart' ORDER BY id").map(row=>({action:row.action,...JSON.parse(row.detail)}));
+const asCodex=(f,on)=>{f.s.run('UPDATE roles SET provider=? WHERE name=?',on?'codex':'claude','builder');f.s.run('UPDATE managed_workers SET provider=? WHERE role=?',on?'codex':'claude','builder');};
+async function deadGeneration(t,{restart=true}={}){
+  const run=unstarted(t),{f,log,units,io,ask}=run;json(ask());
+  await successorRound(f.s,Date.now(),io);
+  await until(()=>existsSync(run.fake.seen),'the provider started');
+  const actor=f.s.actor;f.s.actor='human';
+  if(restart)setWorkspaceSettings(f.s,{...workspaceSettings(f.s),restart_roles:['builder']});
+  f.s.event('checkpoint','builder','saved',{format:2});f.s.actor=actor;
+  const {id}=worker(f),group=units.cgroup(unitName(id,1));
+  for(const pid of units.members(group).reverse())try{process.kill(pid,'SIGKILL');}catch{/* gone */}
+  await until(()=>!units.members(group).length&&units.show(unitName(id,1)).active!=='active','the unit ended');
+  asCodex(f,true);log.length=0;
+  return {...run,id};
+}
+
+test('a dead Codex generation of a role in restart_roles is retired and started again, and each step is logged',async t=>{
+  const run=await deadGeneration(t),{f,log,io,outcome,id}=run;
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f),undefined,JSON.stringify(log));
+  const said=retired(f).map(r=>JSON.parse(r.detail));assert.equal(said.length,1);assert.equal(said[0].by,'restart');assert.equal(said[0].worker_id,id);
+  assert.deepEqual(restartEvents(f).map(e=>[e.action,e.try]),[['asked',1]]);
+  assert.deepEqual(log.filter(e=>e.event==='restart').map(e=>e.step),['asked'],JSON.stringify(log));
+  const asked=outcome().at(-1);assert.equal(asked.action,'requested');assert.equal(asked.by,'restart');assert.equal(asked.task,f.task.id);
+  assert.equal(blockedRole(f.s,'builder'),false);
+  // The new start is the round's, as for a human's request.
+  asCodex(f,false);log.length=0;
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(outcome().at(-1).action,'started',JSON.stringify(log));assert.notEqual(worker(f).id,id);
+});
+
+test('a restart waits five minutes after the last try, and after three tries the role is blocked and told',async t=>{
+  const {f,log,io}=await deadGeneration(t);
+  f.s.event('supervisor-restart','builder','asked',{try:1});
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(log.find(e=>e.event==='restart')?.step,'waiting',JSON.stringify(log));assert.ok(worker(f));assert.equal(retired(f).length,0);
+  // Events are not rewritten: the round is run as if ten minutes later.
+  f.s.event('supervisor-restart','builder','asked',{try:2});f.s.event('supervisor-restart','builder','asked',{try:3});
+  log.length=0;await successorRound(f.s,Date.now()+10*60_000,io);
+  assert.equal(log.find(e=>e.event==='restart')?.step,'gave-up',JSON.stringify(log));
+  assert.equal(blockedRole(f.s,'builder'),true);assert.equal(log.find(e=>e.step==='blocked')?.phase,'restart gave up');
+  assert.ok(worker(f));assert.equal(retired(f).length,0);assert.equal(mailTo(f,'first').length+mailTo(f,'second').length>0,true);
+});
+
+test('a dead generation whose task moved on, or of a role outside restart_roles, is blocked and not started again',async t=>{
+  await t.test('task moved on',async t=>{
+    const {f,log,io}=await deadGeneration(t);
+    f.s.run("UPDATE tasks SET status='done' WHERE id=?",Number(String(f.task.id).slice(1)));
+    await successorRound(f.s,Date.now(),io);
+    assert.match(log.find(e=>e.event==='restart')?.reason??'',/moved on/,JSON.stringify(log));
+    assert.equal(log.find(e=>e.step==='blocked')?.phase,'restart refused');assert.ok(worker(f));assert.equal(retired(f).length,0);
+  });
+  await t.test('not in restart_roles',async t=>{
+    const {f,log,io}=await deadGeneration(t,{restart:false});
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(log.find(e=>e.step==='blocked')?.phase,'found dead',JSON.stringify(log));assert.equal(restartEvents(f).length,0);assert.ok(worker(f));
+  });
+});
+
+test('a restart whose new start is refused blocks the role and tells',async t=>{
+  const {f,log,io,outcome}=await deadGeneration(t);
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(outcome().at(-1).by,'restart');
+  // Still Codex, with a Codex too old to start: the round refuses the start, and says so.
+  const bin=mkdtempSync(join(tmpdir(),'sas-oldcodex-')),path=process.env.PATH;
+  writeFileSync(join(bin,'codex'),'#!/bin/sh\necho "codex-cli 0.1.0"\n',{mode:0o755});
+  process.env.PATH=`${bin}:${path}`;t.after(()=>{process.env.PATH=path;rmSync(bin,{recursive:true,force:true});});
+  log.length=0;await successorRound(f.s,Date.now(),io);
+  assert.equal(outcome().at(-1).action,'refused',JSON.stringify(log));
+  assert.equal(blockedRole(f.s,'builder'),true);assert.equal(log.find(e=>e.step==='blocked')?.phase,'restart refused');
+});
+
+test('restart_roles lists only roles in real_roles, and follows real_roles when it shrinks',t=>{
+  const {f}=unstarted(t);f.s.actor='human';
+  assert.throws(()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),restart_roles:['first']}),/restart_roles lists only roles in real_roles/);
+  setWorkspaceSettings(f.s,{...workspaceSettings(f.s),restart_roles:['builder']});
+  assert.deepEqual(workspaceSettings(f.s).restart_roles,['builder']);
+});
+
+test('a generation that worked an hour gives the role its tries back',async t=>{
+  const {f,log,io}=await deadGeneration(t);
+  for(const n of [1,2,3])f.s.event('supervisor-restart','builder','asked',{try:n});
+  f.s.run('UPDATE managed_transitions SET bootstrap_released_at=? WHERE worker_id=?',new Date(Date.now()-2*3600_000).toISOString(),worker(f).id);
+  // The role's own last write, as its generation made it before it died.
+  f.s.run("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,'note','builder','builder','written','{}',?)",f.s.ws,new Date().toISOString());
+  await successorRound(f.s,Date.now()+10*60_000,io);
+  assert.deepEqual(log.filter(e=>e.event==='restart').map(e=>e.step),['tries-reset','asked'],JSON.stringify(log));
+  assert.equal(restartEvents(f).at(-1).try,1);assert.equal(blockedRole(f.s,'builder'),false);
+});

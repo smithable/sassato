@@ -229,7 +229,7 @@ during a gate, merge, release or heavy job, stands down on a stop or anything un
 Johan's word. It logs everything it sees and does and keeps no state of its own where it can avoid it.
 
 Step 2b-ii carried that out for **fixture providers**. Slice 3 adds a supervised Claude role: its first generation on
-a human's request, and its replacement (below). Nothing restarts a dead generation yet. The release-2 provider gate of section 4
+a human's request, and its replacement (below). A dead Codex generation is started again only for a role in `restart_roles` ("Restarting a dead generation", below). The release-2 provider gate of section 4
 (one real disposable same-role handoff per provider, Codex then Claude) stays a condition HA checks before
 switching the setting on for a real role.
 
@@ -252,7 +252,7 @@ the nudge chain), the first role urgently and the second by ordinary mail, tried
 one has gone. Taking the role out of `actuate_roles` while a replacement runs stops it at the next step, and blocks.
 Nothing resumes by itself: `supervise unblock ROLE --reason TEXT` (human) only lifts the block, and `supervise retire`
 (below, "Retiring a record") frees the role once nothing of it is left. A dead worker is
-blocked and reported once, not restarted. A replacement of the supervisor's own that was cut off, as by a service
+blocked and reported once, not restarted, except a Codex role in `restart_roles` (below). A replacement of the supervisor's own that was cut off, as by a service
 restart, is found half way at the next round and blocked. A start or a retirement the supervisor did not begin is
 left alone.
 
@@ -364,6 +364,33 @@ its generations, releases its checkout binding, closes an open start request and
 `supervisor-replace` `retired` event with what was removed (no token or token hash). One line goes to the
 supervisor's log. Task ownership is untouched. As with the other finders, a process that has left the unit and
 scrubbed its environment is not seen.
+
+### Restarting a dead generation (T2425 slice 3)
+
+`sassato workspace set --restart-roles ROLE --as HUMAN` (human only, a subset of `real_roles`, empty by default) is the
+switch for a supervised **Codex** role whose generation the supervisor started: when the round finds it dead (the
+recorded process positively gone), the supervisor starts it again by itself. A Claude role, a fixture, an attended or a
+hand-started role is untouched, and a live generation is never ended here: ending a silent one is a separate switch,
+off until Johan's answer (H433).
+
+For each dead generation, under both supervisor locks:
+1. **Tries.** At most three, five minutes apart, counted from the `supervisor-restart` events since the role last gave up
+   or had its tries back. A generation that ran an hour from its release to the role's last write of its own gives the
+   role its tries back (`tries-reset`). A fourth death blocks the role (`restart gave up`) and tells `replace_tells`,
+   else the nudge chain, as any block does. Within the five minutes the round only logs `waiting`.
+2. **What the new start needs**, read before anything is removed: the record's task is still the role's, doing or in
+   review and not human-only; a checkpoint is saved; no start is asked for already. If not, the role is blocked
+   (`restart refused`) with the reason and the chain told.
+3. **Retirement** with every check of `supervise retire` (below): every recorded process of every generation positively
+   gone, its units inactive and control groups empty, no process with its marker, no session, waiter or job of the role,
+   nothing unreadable. Anything else blocks the role (`restart refused`) and tells. The `retired` event says `by: restart`.
+4. **The request**: the same `supervisor-start` request a human's `supervise start` writes, for the record's task and
+   checkout, marked `by: restart` with the try, and a `supervisor-restart` `asked` event. The next round acts on it
+   under every check of a first start (STOP, protected locks and jobs, the switch, Codex usable); clean or resume is
+   chosen and logged as for any start. A restart whose start is refused blocks the role and tells.
+
+Every step is a line in the service log (`event: restart`, with `step` asked, waiting, tries-reset, gave-up or
+stand-down, and the reason) and an event. A reboot that killed the generation is the same case.
 
 ### Clean or resume (T2425, F531)
 
