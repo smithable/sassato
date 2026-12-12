@@ -298,6 +298,9 @@ words: none of it goes into a repository, CI, a pull request or a reviewer's inp
 | `submit T1 SUMMARY [--reviewer ROLE[,ROLE]]` | Doing → review; summary should include refs/tests/handoff details. The waiters of the named reviewers wake; without `--reviewer`, the task's creator's waiter wakes when an agent other than the owner created it, else every eligible role's |
 | `review T1 --approve\|--reject --expect VERSION --note TEXT` | Review the inspected task version; stale approvals/rejections fail; rejection returns to doing and notifies owner. Work not yet submitted is refused with the `submit` command its owner runs first |
 | `done T1 [--ref TEXT]` | Complete owned doing/review task, with blockers/dependencies and required review checked. An agent's `done` is refused unless a note on the task by that role holds a line `Evidence: …` or `No evidence: <why>` of at least 10 characters after the label (T2835; the refusal gives the form and an example of each). Evidence is text (pull request and merge commit, the test that now passes, a line of output, figures) or the path of a file, a picture; a path that is not on disk draws a warning, not a refusal. A human is never refused, and `drop` is not touched. It sits beside the Johan-feedback Verify line, which is checked the same way. |
+| `confirm T1 [T2 …]` | Confirm closes that wait for a second session (below). All or none: one refusal confirms nothing |
+| `confirm --reject T1 REASON` | Give a close back to the role that closed it: doing again, its done time cleared, with urgent mail. The tasks after it, released at the close, stay released (their dependency on it is removed) and the mail names them |
+| `tasks --closing [--owner ROLE] [--for ROLE] [--limit N] [--line-length N]` | The closes that wait for a second session, oldest first, each with its result, Evidence and Verify lines, so a batch is read in one command |
 | `drop T1 REASON` | Close without successful completion; cancel pending questions and resolve their linked blockers |
 | `reopen T1 REASON` | Reopen closed work, retain owner, clear approval; explicitly claim again and ask new questions as needed |
 
@@ -309,6 +312,24 @@ created them. Untargeted work is available to any otherwise eligible worker.
 An unowned agent task may be edited by its creator or target role.
 Ordinary completion still requires a claim; an authorized editor may reconcile an
 imported item without manufacturing a new claim. Human-only restrictions still apply.
+
+### Two sessions close a task (T3105)
+
+Johan's rule (H422, 2026-12-11): the session that did the work proposes the close, and a second session
+confirms it. It is on once a human names two agent roles:
+`workspace set --close-confirmers fable,hassist --as HUMAN` (`none` turns it off; off is the default, and then
+`done` closes at once, as before).
+
+- An agent's `done`, with the same checks as before, leaves the task `done` and **closing**: `show`, `tasks`
+  and their JSON print `status: closing`. It is no longer its role's work (the role is free for the pick), and
+  the tasks that wait on it are released at once, so no worker waits on the confirm.
+- `confirm` closes it. The first role named confirms the close of any other role's task; the second confirms
+  the first role's own and a human-only task's; a human confirms any. The role that ran `done` is refused.
+- `confirm --reject` gives it back (above).
+- `tasks --closed-since`, `stats tasks` and the archive count only confirmed closes; `tasks --closing`
+  lists the rest. A human's own `done`, a topic's close and every task closed before this are confirmed.
+- A close not confirmed for 12 hours, outside the quiet hours, is named in the stall mail to the escalation
+  chain's next role after its confirmer.
 
 `retitle [--owner ROLE]` previews active imported titles for one owner (your own by
 default). `retitle --apply` removes a recognized leading status parenthesis when the

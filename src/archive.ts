@@ -55,7 +55,7 @@ function plan(s: Store, days: number, nowMs: number): ArchivePlan {
   for (const id of held) db.prepare('INSERT OR IGNORE INTO temp.held_mail VALUES(?)').run(Number(id));
   // 1. Events of a task done or dropped more than DAYS ago, with no event of that task after the cutoff.
   db.prepare(`INSERT INTO temp.cand_events SELECT e.id,'task' FROM events e JOIN tasks t ON t.workspace_id=e.workspace_id AND e.entity_id='T'||t.id
-    WHERE e.workspace_id=? AND e.entity='task' AND t.status IN ('done','dropped') AND coalesce(t.completed_at,t.updated_at)<? AND e.id<?
+    WHERE e.workspace_id=? AND e.entity='task' AND t.status IN ('done','dropped') AND t.closing_since IS NULL AND coalesce(t.completed_at,t.updated_at)<? AND e.id<?
     AND NOT EXISTS (SELECT 1 FROM events x WHERE x.workspace_id=e.workspace_id AND x.entity='task' AND x.entity_id=e.entity_id AND x.created_at>=?)`).run(w, cutoff, lowest, cutoff);
   // 2. Checkpoints older than DAYS, but each role's newest 20 and its latest saved one stay.
   db.prepare(`INSERT INTO temp.cand_events SELECT e.id,'checkpoint' FROM events e WHERE e.workspace_id=? AND e.entity='checkpoint' AND e.created_at<? AND e.id<?

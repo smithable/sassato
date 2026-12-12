@@ -1,7 +1,7 @@
 // A read-only listing of what may be closed, dropped or corrected (T1415, docs/prune.md). Each section is one
 // rule, so a line says why it is there. Nothing is changed: a session judges the list and closes under the usual rules.
 import type { Row, Store } from './storage.js';
-import { verifyOf } from './verify-line.js';
+import { evidenceOf, verifyOf } from './verify-line.js';
 import { check, integer, now } from './errors.js';
 import { contextLine } from './context-brief.js';
 import { factUntil } from './coordination.js';
@@ -28,14 +28,15 @@ export interface PruneData { days: number; sections: Record<string, Row[]> }
 // A result names a merged pull request, a pull request number, a commit or another task; a row with none is marked for the daily read.
 export const namesResult = (note: string, self: string) =>
   saysMerged(note) || /#\d+\b/.test(note) || /\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/.test(note) || [...note.matchAll(/\bT(\d+)\b/g)].some((m) => `T${m[1]}` !== self);
-export interface ClosedData { since: string; items: Row[]; has_more: boolean }
-export function closedSince(s: Store, options: { since: string; owner?: string; forRole?: string; limit?: number; johanFeedback?: boolean }): ClosedData {
+export interface ClosedData { since: string; items: Row[]; has_more: boolean; closing?: boolean }
+/** Closed work since a time: confirmed closes only (T3105). With closing, instead the closes that wait for a second session, oldest first, each with its Evidence line. */
+export function closedSince(s: Store, options: { since: string; owner?: string; forRole?: string; limit?: number; johanFeedback?: boolean; closing?: boolean }): ClosedData {
   // A bare date is midnight UTC; a time needs Z or an offset, and an impossible calendar date is refused.
   const since = strictInstant(/^\d{4}-\d{2}-\d{2}$/.test(options.since) ? `${options.since}T00:00:00Z` : options.since, '--closed-since (a date, midnight UTC, or a time)'), limit = integer(options.limit ?? 1000, 'limit', 1, 5000);
   return s.snapshot(() => {
     if (options.owner) s.role(options.owner);
     if (options.forRole) s.role(options.forRole);
-    const rows = s.all(`SELECT t.id,t.title,t.status,t.owner,t.for_role,t.completed_at,t.johan_feedback FROM tasks t WHERE t.workspace_id=? AND t.kind IN ('work','topic') AND t.status IN ('done','dropped') AND t.completed_at>=?${options.owner ? ' AND t.owner=?' : ''}${options.forRole ? ' AND t.for_role=?' : ''}${options.johanFeedback ? ' AND t.johan_feedback=1' : ''} ORDER BY t.completed_at,t.id LIMIT ?`,
+    const rows = s.all(`SELECT t.id,t.title,t.status,t.owner,t.for_role,t.completed_at,t.johan_feedback,t.closed_by FROM tasks t WHERE t.workspace_id=? AND t.kind IN ('work','topic') AND t.status IN ('done','dropped') AND ${options.closing ? "t.status='done' AND t.closing_since IS NOT NULL" : 't.closing_since IS NULL'} AND t.completed_at>=?${options.owner ? ' AND t.owner=?' : ''}${options.forRole ? ' AND t.for_role=?' : ''}${options.johanFeedback ? ' AND t.johan_feedback=1' : ''} ORDER BY ${options.closing ? 't.closing_since,t.id' : 't.completed_at,t.id'} LIMIT ?`,
       s.ws, since, ...(options.owner ? [options.owner] : []), ...(options.forRole ? [options.forRole] : []), limit + 1);
     const items = rows.slice(0, limit).map((r) => {
       const self = `T${r.id}`;
@@ -49,21 +50,24 @@ export function closedSince(s: Store, options: { since: string; owner?: string; 
       const result = [note, ref].filter(Boolean).join(' · '), shown = [clip(note, ref ? 280 : 400), clip(ref, 117)].filter(Boolean).join(' · ');
       // The Verify line of this closing (T2436), whole, for a script to read without a text search.
       const verify = verifyOf(closing.filter((e) => e.action === 'note').map((e) => String(e.d.note ?? '')));
-      return { id: self, status: r.status, closed_at: r.completed_at, holder: r.owner ?? r.for_role ?? null, title: clip(r.title), result: shown, names_result: namesResult(result, self), johan_feedback: Boolean(r.johan_feedback), verify };
+      const row = { id: self, status: r.status, closed_at: r.completed_at, holder: r.owner ?? r.for_role ?? null, title: clip(r.title), result: shown, names_result: namesResult(result, self), johan_feedback: Boolean(r.johan_feedback), verify };
+      // A close waiting for a second session shows its Evidence line too, so a batch is judged in one read.
+      return options.closing ? { ...row, status: 'closing', closed_by: r.closed_by, evidence: evidenceOf(closing.filter((e) => e.action === 'note').map((e) => String(e.d.note ?? ''))) } : row;
     });
-    return { since, items, has_more: rows.length > limit };
+    return { since, items, has_more: rows.length > limit, ...(options.closing ? { closing: true } : {}) };
   });
 }
 export function renderClosed(data: ClosedData, lineLength = 160): string {
   integer(lineLength, 'line length', 60, 1000);
   const without = data.items.filter((r) => !r.names_result).length;
-  const lines = [`Closed since ${data.since}: ${data.items.length} task(s).`, `${without} marked ! (no result named).`];
+  const lines = [data.closing ? `Closing, waiting for a second session (oldest first): ${data.items.length} task(s). Confirm with sassato confirm T…, or give one back with sassato confirm --reject T REASON.` : `Closed since ${data.since}: ${data.items.length} task(s).`, `${without} marked ! (no result named).`];
   for (const r of data.items) {
     const head = `${r.names_result ? '  ' : '! '}${r.id} · ${r.status} ${String(r.closed_at).slice(0, 16).replace('T', ' ')}${r.holder ? ` · ${r.holder}` : ''} · `;
     const text = r.result || '(no note)', room = lineLength - head.length - 3, cut = (t: string, n: number) => (t.length > n ? `${t.slice(0, Math.max(n - 1, 0))}…` : t);
     // The title gives way to the result: at most two fifths of the room when both do not fit.
     const title = String(r.title).length + text.length > room ? cut(String(r.title), Math.max(Math.floor(room * 0.4), room - text.length)) : String(r.title);
     lines.push(cut(`${head}${title} → ${cut(text, Math.max(room - title.length, 1))}`, lineLength));
+    if (r.evidence) lines.push(`    ${r.evidence}`);
     if (r.verify) lines.push(`    Verify: ${r.verify}`);
   }
   if (data.has_more) lines.push('More closed tasks exist: raise --limit or narrow --closed-since.');

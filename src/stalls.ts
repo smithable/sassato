@@ -5,6 +5,7 @@ import { pendingLauncher } from './control.js';
 import { waiterSpans } from './stats-time.js';
 import { DIGEST_SETTLE_SECONDS, idleOpenWork, OWN_WRITE } from './mail-wait.js';
 import { checksSince, leftToCheck, quietKey } from './checks.js';
+import { confirmerOf } from './close-confirm.js';
 import { escalateTo, nudgeChain, nudgePace, PACES, roleNudged, workspaceSettings, type QuietHours, type WorkspaceSettings } from './workspace-settings.js';
 
 /**
@@ -17,7 +18,7 @@ export const STALL_EVERY = 5 * 60_000;
  * puts the look off for ever. */
 export const nextLook = (now: number): number => (Math.floor(now / STALL_EVERY) + 1) * STALL_EVERY;
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
-const IDLE_HOURS = 2, REVIEW_HOURS = 24, SAME_REASONS = 3;
+const IDLE_HOURS = 2, REVIEW_HOURS = 24, CLOSING_HOURS = 12, SAME_REASONS = 3;
 /** How far back countable time is looked for (T2579: 72 h, the longest need is a day and a half of countable time; 30 days made the span walk the cost of every look). */
 const LOOKBACK = 72 * HOUR;
 
@@ -157,6 +158,12 @@ export function findStalls(s: Store, now: number, settings: WorkspaceSettings = 
     if (!submitted || !lasted(Date.parse(submitted.created_at), now, REVIEW_HOURS * HOUR, quiet)) continue;
     found.push({ key: `review:${id}`, text: `${id} (${task.owner ?? 'no owner'}): in review for ${REVIEW_HOURS} h` });
   }
+  // (g) T3105: a close waiting for its second session for 12 h is named to the chain's next role after that confirmer.
+  for (const task of s.all("SELECT id,closed_by,human_only,closing_since FROM tasks WHERE workspace_id=? AND status='done' AND closing_since IS NOT NULL ORDER BY closing_since", s.ws)) {
+    if (!lasted(Date.parse(task.closing_since), now, CLOSING_HOURS * HOUR, quiet)) continue;
+    const id = `T${task.id}`, by = confirmerOf(settings, task) ?? 'a human';
+    found.push({ key: `closing:${by}:${id}`, text: `${id} (closed by ${task.closed_by ?? 'nobody'}): closing for ${CLOSING_HOURS} h, its close not yet confirmed by ${by} (sassato tasks --closing)` });
+  }
   return found;
 }
 
@@ -223,7 +230,7 @@ export function frozenWaiter(s: Store, role: string, now: number): { pid: number
 }
 
 /** Whose standing still a stall is, when it is a role's: the one a chain skips when it picks who is told (T2227). */
-const subjectOfKey = (key: string): string | undefined => key.startsWith('supervisor:') ? key.split(':')[1] : /^(silent|idle|reason|nudge|frozen):/.test(key) ? key.slice(key.indexOf(":") + 1) : undefined;
+const subjectOfKey = (key: string): string | undefined => key.startsWith('supervisor:') || key.startsWith('closing:') ? key.split(':')[1] : /^(silent|idle|reason|nudge|frozen):/.test(key) ? key.slice(key.indexOf(":") + 1) : undefined;
 const subjectOf = (stall: Stall): string | undefined => subjectOfKey(stall.key);
 
 /** T2419: how long a heartbeating session may be quiet before the chain is told. */
