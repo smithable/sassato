@@ -247,7 +247,8 @@ function mustStillHold(s: Store, role: string, now: number, io: RoundIo, context
     descendants: scope === 'unreadable' || scope.unknown.length ? 'unreadable' : scope.others.length,
     jobs: look.jobs, locks: lockReads(io), stop: look.stop || !!activeStop(s, [role, s.requireActor()]), matches: unreadable(() => recordMatches(s, role, context)),
   };
-  const answer = decideReplacement(reads);
+  const held = holdActive(s);
+  const answer = held ? { verdict: 'held', because: [holdReason(held)] } : decideReplacement(reads);
   io.log({ event: 'actuation', step: 're-read', ...reads, ...(scope === 'unreadable' ? {} : { marked: scope.others, unreadable_processes: scope.unknown }), ...answer });
   check(answer.verdict === 'would replace', answer.because.join('; '), 4);
   check(enrolled(s, role), SWITCHED_OFF, 4);
@@ -352,6 +353,8 @@ async function bringUp(s: Store, role: string, io: RoundIo, controller: FixtureC
 function startClear(s: Store, role: string, now: number, io: RoundIo, context?: Row): void {
   const look = s.snapshot(() => (io.look ?? lookAt)(s, role, now, heldLocks(io.locks))), locks = lockReads(io);
   check(!look.stop && !activeStop(s, [role, s.requireActor()]), 'A STOP is active or unknown', 4);
+  const held = holdActive(s);
+  check(!held, held ? holdReason(held) : '', 4);
   check(locks !== 'unreadable', 'The lock table cannot be read, or no lock file is named', 4);
   check(!locks.length, `Protected lock(s) held: ${locks.join(', ')}`, 4);
   check(look.jobs === 0, `${look.jobs} sassato job(s) waiting or running for the role`, 4);
@@ -588,7 +591,6 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
   // T3102: a hold that ended by itself is recorded here once, with the mail; one in force starts no worker below.
   try { const ended = settleHold(s); if (ended) io.log({ event: 'install-hold', cleared: ended.how }); }
   catch (error) { io.log({ event: 'install-hold', error: String((error as Error).message ?? error).slice(0, 500) }); }
-  const holding = holdActive(s);
   const settings = workspaceSettings(s), roles = new Set([...(settings.actuate_roles ?? []).filter((r) => settings.replace_roles?.includes(r)), ...unfinished(s), ...rolesAsked(s)]);
   if (!roles.size) return;
   const actor = s.requireActor();
@@ -602,6 +604,7 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
         finally { tell(s, io, role); }
         continue;
       }
+      const holding = holdActive(s);
       if (openStart(s, role) && holding) { io.log({ event: 'actuation', role, step: 'waiting', reason: holdReason(holding) }); continue; }
       if (openStart(s, role)) {
         await underLocks(s, async (lock, maintenance, policy) => {

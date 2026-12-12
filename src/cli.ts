@@ -230,7 +230,7 @@ export const booleans = ['while-running','archived','uncategorised','no-confirm'
 export const globalFlags = ['db','workspace','as','json','help'];
 /** Commands named by two words, the second read from the next positional. */
 /** T3102: records an install hold that ended by itself before a command that reads it; a refused write changes nothing. */
-const settled=(s:Store):void=>{try{hold.settleHold(s);}catch{/* read only */}};
+const settled=(s:Store):void=>{try{hold.settleHold(s);}catch(error){process.stderr.write(`sassato: an install hold that ended could not be recorded: ${String((error as Error).message??error).slice(0,300)}\n`);}};
 export const commandGroups = ['workspace','role','remote','fact','rule','feedback','topic','schedule','session','job','hold','checkout','brief','index','codex','said','words'];
 export const allowed: Record<string,string[]> = {
   'index build':['repo','cache'],'index update':['repo','cache','diff'],'index find':['repo','cache','limit','tests'],'index show':['repo','cache','limit','tests'],
@@ -522,6 +522,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       // T2496: a viewer role reads three things and nothing else; the store is already read-only for these commands.
       if(command!=='migrate'&&actor&&s.get('SELECT 1 AS v FROM roles WHERE workspace_id=? AND name=? AND viewer=1',s.ws,actor)) check(readonly&&['supervise status','checkpoint show','tasks'].includes(command),'A viewer role may only run supervise status, checkpoint show and tasks',3);
       if(!readonly&&command!=='migrate') checkOwnRole(s,process.env.SASSATO_ROLE);
+      // T3102: any writing command of the new build records the hold's end, so the old build stops holding too.
+      if(!readonly&&command!=='migrate'&&actor) settled(s);
       // The waiters' own commands, and the stop's, are never reminded of a waiter.
       if(!readonly&&!['migrate','wake','wait','supervise run','stop','stopped','supervise reconcile','supervise ack'].includes(command)) try { mark=lastEvent(s); } catch { /* only a reminder */ }
       switch(command) {
@@ -745,8 +747,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         case 'forgotten': empty();result=forgotten(s,{days:num('days'),sections:str('section')});break;
         case 'hold set': {const kind=arg('hold');result=hold.setHold(s,kind,rest('reason'));break;}
         case 'hold clear': {const kind=arg('hold');empty();result=hold.clearHold(s,kind);break;}
-        case 'hold show': empty();settled(s);result=hold.showHold(s);break;
-        case 'context': empty();settled(s);result=c.context(s,{since:num('since'),limit:num('limit'),brief:bool('brief'),lineLength:num('line-length')});break;
+        case 'hold show': empty();result=hold.showHold(s);break;
+        case 'context': empty();result=c.context(s,{since:num('since'),limit:num('limit'),brief:bool('brief'),lineLength:num('line-length')});break;
         case 'supervise attended': empty();check(bool('attended'),'Attended execution requires --attended');check(!bool('json'),'Interactive attended execution cannot use --json');result=await attended.runAttended(s,need('role'));break;
         case 'supervise enroll': empty();result=attended.enrollAttended(s,need('role'),checkpointEvidence(need('file')));break;
         case 'supervise attach': empty();check(!bool('json'),'Terminal attach cannot use --json');await attended.attachAttended(s,need('role'));break;
@@ -794,13 +796,13 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           break;
         }
         case 'status': empty();result=a.status(s);break;
-        case 'job run': {settled(s);check(!(bool('wait')&&bool('no-wait')),'Choose --wait or --no-wait');process.exitCode=await jobs.runJob(s,{kind:need('kind'),wait:!bool('no-wait'),command:p.splice(0),estimate:{version:str('job-version'),load:str('load') as jobs.Estimate['load'],mem:num('mem')}});return;}
+        case 'job run': {check(!(bool('wait')&&bool('no-wait')),'Choose --wait or --no-wait');process.exitCode=await jobs.runJob(s,{kind:need('kind'),wait:!bool('no-wait'),command:p.splice(0),estimate:{version:str('job-version'),load:str('load') as jobs.Estimate['load'],mem:num('mem')}});return;}
         case 'job list': empty();result=jobs.listJobs(s);break;
         case 'job settle': empty();s.requireActor();result=s.tx(()=>jobs.settleOrphans(s));break;
         case 'job stats': empty();result=jobs.jobStats(s);break;
         case 'stats tasks': empty();result=st.taskStats(s,{since:str('since')});break;
         case 'stats import-tokens': {const file=arg('file');empty();const fd=openSync(file,'r');let body:string;try{check(fstatSync(fd).size<=16*1024*1024,'The token file is larger than 16 MiB');body=readFileSync(fd,'utf8');}finally{closeSync(fd);}result=st.importTokens(s,body);break;}
-        case 'pick': {empty();settled(s);const load=str('load');check(load===undefined||Number.isFinite(Number(load))&&Number(load)>=0,'--load takes a number',2);result=pick(s,{slots:num('slots'),load:load===undefined?undefined:Number(load),mem:num('mem')});break;}
+        case 'pick': {empty();const load=str('load');check(load===undefined||Number.isFinite(Number(load))&&Number(load)>=0,'--load takes a number',2);result=pick(s,{slots:num('slots'),load:load===undefined?undefined:Number(load),mem:num('mem')});break;}
         case 'stats': empty();result=str('day')!==undefined?(check(str('since')===undefined,'Use --day or --since, not both',2),timeTable(s,{day:str('day')!,role:str('role')})):st.stats(s,{since:str('since'),role:str('role')});break;
         case 'search': if(bool('archived')){result=ar.searchArchived(s,rest('query'),{type:str('type'),limit:num('limit')});break;}
           result=a.search(s,rest('query'),{type:str('type'),role:str('owner'),status:str('status'),since:str('since'),limit:num('limit'),phrase:bool('phrase'),prefix:bool('prefix')});break;

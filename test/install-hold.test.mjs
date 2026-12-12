@@ -9,7 +9,7 @@ import { addTask } from '../dist/tasks.js';
 import { context } from '../dist/coordination.js';
 import { contextDelta } from '../dist/context-brief.js';
 import { pick } from '../dist/pick.js';
-import { runJob } from '../dist/jobs.js';
+import { runJob, enqueue, admit, machine } from '../dist/jobs.js';
 import { setHold, clearHold, holdActive, settleHold, showHold, HOLD_MINUTES } from '../dist/install-hold.js';
 import { successorRound } from '../dist/supervisor-successor.js';
 import { actWithStartAll } from '../dist/supervisor-startall.js';
@@ -27,7 +27,7 @@ function fixture(t) {
   config.roles.push(...['hassist', 'supervisor'].map(name => ({ name, provider: 'claude', model: 'fixture-model' })));
   const init = new Store(db, 'human', { create: true }); initWorkspace(init, 'team', config); init.close();
   const store = role => { const x = new Store(db, role); x.use('team'); t.after(() => { try { x.close(); } catch {} }); return x; };
-  return { store };
+  return { db, store };
 }
 const mailTo = (s, role) => s.all("SELECT m.body,m.urgent,m.sender FROM messages m JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id WHERE r.recipient=? ORDER BY m.id", role);
 const holdEvents = s => s.all("SELECT actor,action,detail FROM events WHERE entity='hold' ORDER BY id");
@@ -112,4 +112,36 @@ test('the supervisor starts no worker while it holds: start-all waits and an ask
   const waited = log.find(e => e.event === 'actuation' && e.role === 'a');
   assert.equal(waited.step, 'waiting'); assert.match(waited.reason, /install hold \(sassato 1\.2\.3\)/);
   assert.equal(sup.get(`SELECT action FROM events WHERE entity=? ORDER BY id DESC LIMIT 1`, START).action, 'requested', 'the request is still open');
+});
+
+test('a job queued before the hold is refused at admission: the hold is read in the transaction that would start it', t => {
+  const f = fixture(t), a = f.store('a');
+  const id = enqueue(a, 'test', [process.execPath, '-e', ''], machine());
+  setHold(f.store('human'), 'install', 'sassato 1.2.3');
+  const decision = admit(a, id, machine());
+  assert.equal(decision.start, false); assert.equal(decision.never, true); assert.match(decision.reason, /install hold \(sassato 1\.2\.3\)/);
+});
+
+test('the hold is machine-wide: another workspace in the database is held too, and is not the one to end or clear it', t => {
+  const f = fixture(t), human = f.store('human');
+  const other = new Store(f.db, 'human'); t.after(() => { try { other.close(); } catch {} });
+  initWorkspace(other, 'other', fixtureConfig); other.use('other');
+  setHold(human, 'install', 'sassato 1.2.3');
+  addTask(other, { title: 'work elsewhere' });
+  assert.match(pick(other, room).reason, /install hold/);
+  assert.throws(() => clearHold(other, 'install'), /set in another workspace/);
+  assert.equal(settleHold(other, Date.now() + HOLD_MINUTES * 60_000 + 1000), undefined, 'the setting workspace records its end');
+  assert.equal(holdActive(other, Date.now() + HOLD_MINUTES * 60_000 + 1000), undefined, 'but it reads as ended');
+});
+
+test('a hold that ended by itself keeps its own end when a new one is set or a clear comes late, and the writer is told too', t => {
+  const f = fixture(t), human = f.store('human');
+  setHold(human, 'install', 'first', 'build-1');
+  // The running build is not build-1: for it the first hold has ended. A new set records that end first.
+  setHold(f.store('hassist'), 'install', 'second');
+  assert.deepEqual(holdEvents(human).map(e => [e.action, JSON.parse(e.detail).by ?? null]), [['set', null], ['cleared', 'itself'], ['set', null]]);
+  assert.match(mailTo(human, 'hassist').find(m => /ended by itself/.test(m.body)).body, /first\) ended by itself: the new build/);
+  const sup = f.store('supervisor'), late = Date.now() + HOLD_MINUTES * 60_000 + 1000;
+  settleHold(sup, late);
+  assert.match(mailTo(sup, 'supervisor').at(-1).body, /second\) ended by itself: 45 minutes passed/, 'the supervisor that recorded it is told as well');
 });

@@ -954,9 +954,13 @@ waits and an asked start stays open. Running jobs and processes are not stopped.
 role gets one urgent line when the hold is set ("finish the run you are in; start no build,
 lint or test run; read and write only") and one when it ends, and `context` shows the line
 while it holds. The hold ends by itself when a build other than the one that set it runs
-(the new build's first start), and after 45 minutes at the latest; the first command or
-supervisor round that sees it ended records it, tells every role, and mails hassist which
-way it ended. Each step is an event on `hold install` in the audit log.
+(the new build's first start), and after 45 minutes at the latest; the first writing command
+or supervisor round that sees it ended records it, which ends it for the old build too, and
+tells every agent role, hassist included, which way it ended. Like heavy jobs, the hold is
+machine-wide: set in one workspace, it holds for every workspace in the database, and its
+end is recorded and cleared in the workspace that set it. A job already waiting when the
+hold is set is refused when it would be admitted. Each step is an event on `hold install` in
+the audit log.
 
 ## Stop control
 

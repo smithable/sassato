@@ -168,6 +168,9 @@ export type Decision = { start: true } | { start: false; reason: string; never?:
 export function admit(s: Store, jobId: number, m: Machine): Decision {
   const job = s.get('SELECT * FROM jobs WHERE id=?', jobId);
   check(job, `Job J${jobId} not found`, 3);
+  // T3102: read in the transaction that starts the job, so a hold set meanwhile is never missed; a held job is refused.
+  const held = holdActive(s);
+  if (held) return { start: false, never: true, reason: holdReason(held) };
   if (job.need_mb + m.reserveMb > m.totalMb)
     return { start: false, never: true, reason: `${job.kind} needs ${job.need_mb} MB and ${m.reserveMb} MB stays free, but the machine has ${m.totalMb} MB` };
   const waiting = s.all("SELECT * FROM jobs WHERE status='waiting' ORDER BY id");
