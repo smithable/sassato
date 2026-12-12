@@ -40,6 +40,22 @@ export interface WaitOptions {
   nudge?:boolean;
 }
 const maximum=(s:Store):number=>Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?',s.ws)!.n);
+/**
+ * The events that can wake a role or join its digest (workflow and extraDuringDigest read nothing else): tasks, questions,
+ * this role's pings, and mail this role received. Every session's own marks (busy, said, heartbeats, wip) are passed over
+ * in SQL instead of being read and dropped one by one in each waiter (T3107). Takes the role twice.
+ */
+export const RELEVANT_EVENTS=`(entity IN ('task','question') OR (entity='supervisor-ping' AND entity_id=?)
+  OR (entity='message' AND action='sent' AND EXISTS (SELECT 1 FROM receipts r WHERE r.workspace_id=events.workspace_id
+    AND r.recipient=? AND r.message_id=CAST(substr(events.entity_id,2) AS INTEGER))))`;
+/**
+ * What another connection has committed, and the newest event, as one cheap read (T3107): while both stay as they were, a
+ * pass would read exactly what the last one read, so the waiter only checks its clocks and stop files and sleeps again.
+ * The newest event covers the waiter's own writes (a nudge, a schedule's task), which do not move `data_version`.
+ */
+export function changeMark(s:Store):string {
+  return `${Number(s.get('PRAGMA data_version')!.data_version)}:${maximum(s)}`;
+}
 export function idleOpenWork(s:Store,actor:string,spare=false):string[] {
   const roles=workspaceSettings(s).open_work_roles,takesOpen=roles===null||roles.includes(actor)?1:0;
   return s.all(`SELECT t.id FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=?
@@ -319,7 +335,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   const ticks=!!options.nudge;
   const nudgeState:NudgeState={next:nudgeMinutes?clock.now():Infinity,start:{id:latest,at:clock.now()},checked:0,answer:0};
   let freeNext=nudgeMinutes?clock.now():Infinity;
-  let nudged=false,beatNext=0;
+  let nudged=false,beatNext=0,seenMark='',scanned:number|undefined;
   for(;;) {
     priority=undefined;
     // T2664: the waiters that look for stalls leave a mark that the loop still runs.
@@ -328,9 +344,18 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
     if(hit)return digest('immediate',{reason:'stop',role:actor,cursor,stop:{file:hit}});
     observer?.inspect();
     let more=false;
-    const result=s.snapshot(():WaitResult|undefined=>{
+    // Nothing committed since the last full pass: its reads would come out the same (T3107).
+    const mark=changeMark(s),unchanged=mark===seenMark;
+    const result=unchanged?undefined:s.snapshot(():WaitResult|undefined=>{
       const stop=s.get('SELECT id,acknowledged_at FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL',s.ws,actor);
       if(stop)return digest('immediate',{reason:'stop',role:actor,cursor,stop:{id:`R${stop.id}`,acknowledged:!!stop.acknowledged_at}});
+      // Up to the newest event now: with fewer than a page of relevant events, everything up to it has been looked at.
+      const bound=maximum(s);
+      // Urgent mail, an answer and a ping each come with an event of their own that concerns this role. With none since the
+      // last full pass there is nothing new to read, and the pass ends here (T3107).
+      if(scanned!==undefined&&!s.get(`SELECT 1 FROM events WHERE workspace_id=? AND id>? AND id<=? AND ${RELEVANT_EVENTS} LIMIT 1`,s.ws,scanned,bound,actor,actor)) {
+        cursor=Math.max(cursor,bound);scanned=bound;return undefined;
+      }
       const immediate=settle?priorityWorkflow(s,actor,cursor):[];priority=immediate[0]?.wake;
       for(const signal of immediate)add(entryFor(s,signal.wake,signal.event));
       const messages=s.all(`SELECT m.id,m.sender,substr(m.body,1,2000) AS body,length(m.body)>2000 AS truncated,m.reply,m.task_id,${MESSAGE_NOW_SQL} AS wake_now
@@ -346,7 +371,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
         if(!included)return priority?digest('immediate',priority):digest('capacity');
       }
       if(entries.size&&window.reason(clock.monotonic())==='max')return priority?digest('immediate',priority):digest('max');
-      const events=s.all('SELECT id,entity,entity_id,actor,action,detail FROM events WHERE workspace_id=? AND id>? ORDER BY id LIMIT 200',s.ws,cursor);
+      const events=s.all(`SELECT id,entity,entity_id,actor,action,detail FROM events WHERE workspace_id=? AND id>? AND id<=? AND ${RELEVANT_EVENTS} ORDER BY id LIMIT 200`,s.ws,cursor,bound,actor,actor);
       more=events.length===200;
       for(const event of events) {
         const wake=workflow(s,actor,event);
@@ -364,6 +389,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
         if(wake?.reason==='supervisor-ping')return digest('immediate',priority??wake);
         if(wake?.reason==='answer')priority??=wake;
       }
+      if(!more){cursor=Math.max(cursor,bound);scanned=bound;}
       // A full page with an answer still ahead goes on to the next page (T2780): returning here put the same answer in each of a
       // fresh role's ~480 pages. It is delivered once, when the scan reaches it or runs out of events.
       return priority&&!(more&&priority.cursor>cursor)?digest('immediate',priority):undefined;
@@ -372,6 +398,8 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
     if(clock.now()>=stallsNext) {const busy=tellStalls(s,Math.floor(clock.now()))==='busy';stallsNext=busy&&nextLook(clock.now())-clock.now()>20000?clock.now()+10000:nextLook(clock.now());}
     if(ticks)tickIfDue(s,Math.floor(clock.now()));
     if(result)return result;
+    // A pass that ran to its end has read everything up to the mark; a full page has more to read at once.
+    if(!unchanged)seenMark=more?'':mark;
     if(idle&&!idleReceipt&&clock.monotonic()>=idleState.next) {
       const receipt=s.snapshot(()=>scanIdle(s,actor,clock,idle,idleState,skip));
       if(receipt) {

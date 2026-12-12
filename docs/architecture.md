@@ -86,6 +86,7 @@ boot ID with process start time; provider argv is also checked. A heartbeat alon
 prove a process is alive. Unknown state prevents automatic duplication. The optional launcher
 uses argv arrays, per-role exclusive locks and explicit foreground supervision. No daemon, LLM calls, resident scheduler, remote API or direct provider wake-up is involved.
 The optional mail waiter polls only for the lifetime of an explicit CLI invocation.
+Each poll first reads `PRAGMA data_version` and the newest event id; while neither moved it reads nothing else. It reads only the events that can concern its role (tasks, questions, its own pings, mail it received), in SQL, and looks for urgent mail, answers and pings again only after such an event (T3107).
 
 Stop requests are durable per-role generations with an explicit acknowledgment and human
 clear operation. Claim/launch checks share their transaction with the stop guard. Context
