@@ -21,6 +21,7 @@ import { acquireSupervisorLock, type SupervisorLease } from './supervisor-locks.
 import { getSupervisorPolicy, type SupervisorPolicy } from './supervisor-policy.js';
 import { codexReady, openStart, rolesAsked, startable, startConfiguration, START, START_FRESH_MS, type Asked } from './supervisor-start.js';
 import { decideStartMode, readStartEvidence } from './supervisor-startmode.js';
+import { restartable, restartDead } from './supervisor-restart.js';
 import { decideReplacement, readReplacement, recordMatches, type Reads } from './supervisor-replace.js';
 import { allowedKind,SUPERVISED } from './supervisor-kind.js';
 import { supervisedLaunch,supervisedRuntime, parentOf } from './supervised-launch.js';
@@ -375,6 +376,9 @@ function startOutcome(s: Store, role: string, io: RoundIo, asked: Asked, action:
     if (!open || open.id === asked.id) s.event(START, role, action, { request: asked.id, ...detail });
   });
   io.log({ event: 'actuation', role, step: `start-${action}`, ...detail });
+  // A restart the round could not carry out leaves the role with no session: said, never left quiet (T2425 slice 3).
+  if (action === 'refused' && (asked as Asked & { by?: string }).by === 'restart' && !blockedRole(s, role))
+    blockRole(s, io, role, 'restart refused', `the new start after a dead generation was refused: ${String(detail.reason ?? 'no reason')}`);
 }
 
 // The round's own time may lie behind: what came before in the round took its while.
@@ -572,7 +576,13 @@ const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void
     // Only the transition that replacement named: whatever was started for the role since is not its own.
     const begun = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='started' ORDER BY id DESC LIMIT 1", s.ws, role)!;
     blockRole(s, io, role, 'found half way', 'an earlier replacement did not finish', { transition: JSON.parse(begun.detail).transition }, { controller: () => new FixtureController(s, lock), maintenance });
-  } else if (found?.kind === 'dead') blockRole(s, io, role, 'found dead', 'the recorded process is gone; only a planned replacement is automatic', { dead: found.marker });
+  } else if (found?.kind === 'dead') {
+    // T2425 slice 3: for a role in restart_roles the dead generation is retired and started again, at most three times.
+    const w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
+    if (w && scopeMarker(w.id, w.generation) === found.marker && restartable(s, w))
+      restartDead(s, w, now, { log: io.log, units: io.units, block: (phase, reason, more) => blockRole(s, io, role, phase, reason, more) });
+    else blockRole(s, io, role, 'found dead', 'the recorded process is gone; only a planned replacement is automatic', { dead: found.marker });
+  }
   else if (found?.kind === 'hung') blockHung(s, io, role, found.marker);
   else if (found) {
     await replace(s, role, now, io, policy, await takeController(s, policy, lock, maintenance), maintenance);
