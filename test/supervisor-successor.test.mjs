@@ -966,9 +966,14 @@ test('a dead Codex generation of a role in restart_roles is retired and started 
 });
 
 test('a STOP that comes while a dead generation is looked at stands the restart down, unblocked, and nothing is retired',async t=>{
-  const {f,log,io}=await deadGeneration(t);
-  const actor=f.s.actor;f.s.actor='human';f.s.run("INSERT INTO stop_requests(workspace_id,role,requested_at,requested_by) VALUES(?,'builder',datetime('now'),'human')",f.s.ws);f.s.actor=actor;
+  const {f,log,io,units}=await deadGeneration(t);
+  // The STOP comes after the round's own check, while the retirement reads the units: only the check in its transaction sees it.
+  const members=units.members;let stopped=false;
+  units.members=group=>{if(!stopped){stopped=true;f.s.run("INSERT INTO stop_requests(workspace_id,role,requested_at,requested_by) VALUES(?,'builder',datetime('now'),'human')",f.s.ws);}return members(group);};
+  t.after(()=>{units.members=members;});
   await successorRound(f.s,Date.now(),io);
+  assert.equal(stopped,true,JSON.stringify(log));assert.match(log.find(e=>e.event==='restart')?.reason??'',/A STOP came/,JSON.stringify(log));
+  assert.equal(restartEvents(f).length,0);
   assert.equal(log.some(e=>e.event==='restart'&&e.step==='asked'),false,JSON.stringify(log));
   assert.ok(worker(f));assert.equal(retired(f).length,0);assert.equal(blockedRole(f.s,'builder'),false);
 });
