@@ -127,12 +127,13 @@ export class Store {
     const row = this.get('SELECT * FROM tasks WHERE workspace_id=? AND id=?', this.ws, id(taskId, 'T'));
     check(row, `Task ${taskId} not found in this workspace`, 3); return row;
   }
-  event(entity: string, entityId: string, action: string, detail: unknown = {}): number {
+  /** `at`: the time a caller judged the event by, when the record must carry that time (T3102); otherwise now. */
+  event(entity: string, entityId: string, action: string, detail: unknown = {}, at: string = now()): number {
     safe(detail);
-    const actor = this.requireActor(), at = now();
+    const actor = this.requireActor();
     const stored = this.relay && detail && typeof detail === 'object' && !Array.isArray(detail) ? { ...detail, relayed_by: this.relay } : this.relay ? { ...(detail === undefined || detail === null ? {} : { value: detail }), relayed_by: this.relay } : detail;
     const n = this.run('INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,?,?,?,?,?,?)', this.ws, entity, entityId, actor, action, JSON.stringify(stored), at).lastInsertRowid;
-    if (!((entity==='session'&&['heartbeat','busy','free'].includes(action)) || (entity==='message'&&['read','done'].includes(action)) || entity==='notification-progress' || entity==='waiter' || entity==='nudge' || entity==='stall'||entity==='escalation'||entity==='supervisor' || (entity==='check'&&action!=='explained') || entity==='report' || entity==='checkpoint' || entity==='wip')) {
+    if (!((entity==='session'&&['heartbeat','busy','free'].includes(action)) || (entity==='message'&&['read','done'].includes(action)) || entity==='notification-progress' || entity==='waiter' || entity==='nudge' || entity==='stall'||entity==='escalation'||entity==='supervisor' || (entity==='check'&&action!=='explained') || entity==='report' || entity==='checkpoint' || entity==='wip' || entity==='build')) {
       this.index('event', `E${n}`, `${entityId} ${action}`, JSON.stringify(stored), { role: actor, updated_at: at });
     }
     return n;

@@ -940,6 +940,45 @@ permission/not-found and 4 conflict/state/version. The runtime may emit its own 
 to stderr on Node versions where node:sqlite is experimental. Query/parameter values are
 bound, and no-match is never confused with a permission failure.
 
+## Install hold
+
+| Command | Behavior |
+| --- | --- |
+| `hold set install REASON --as alice` | Hold the machine still while a new build is installed; a human or hassist only, one hold at a time |
+| `hold clear install --as alice` | End the hold by hand; a human or hassist only |
+| `hold show` | The hold in force, or the last one and how it ended |
+
+While the hold is in force, `pick` picks nothing and says why, `job run` refuses a new
+heavy job (exit 4; nothing is queued), and the supervisor starts no worker: the start-all
+waits and an asked start stays open. Running jobs and processes are not stopped, and a job
+already waiting keeps waiting and starts after the hold. Each live agent role (an armed
+waiter still running, or a running session), but not the one that sets or clears it by
+hand, gets one urgent line when the hold is set
+("finish the run you are in; start no build, lint or test run; read and write only") and one
+when it ends, and `context` shows the line to every role while it holds.
+
+A new build is one built after the hold was set (`built_at` in its `dist/build-info.json`;
+`install.sh` builds the build it installs, so after the hold). Each build says once that it
+exists, with a `build` event and its `built_at`, from its first writing command while a hold
+set before it was built is in force (with no hold, a command writes nothing); a build reads
+its own identity once, when it loads, so files replaced under a running process do not change
+it, and a new build is held until that first record. Only the recorded first-seen time
+counts, so every process and workspace reads the same answer. The hold
+ends by itself when a build built after it is first seen on the machine, in any workspace,
+and after 45 minutes at the latest; the cause is the 45 minutes when the new build was first
+seen after them. An older build, any process of it, never ends the hold, and a rollback to a
+build built before the hold does not end it either: clear it by hand, or it ends after the 45
+minutes. The workspace that set the hold records its end with its first writing command or
+supervisor round after it, and tells its live roles and hassist which way it ended; a clear
+that comes after that end returns the end, not an error. Like heavy jobs, the hold is
+machine-wide: set in one workspace, it holds for every workspace in the database, which see
+it in `context` and read it as ended when it ends. Its lines, its end and its clear stay
+with the workspace that set it, and another workspace may not set a new hold over it until
+its end is recorded. The cause that counts is the one the end's record carries: before
+it, a reader may see the other cause for a moment (a new build seen just before the deadline
+and written just after), and `hold show` marks it provisional. Each step is an event on
+`hold install` in the audit log.
+
 ## Stop control
 
 | Command | Behavior |

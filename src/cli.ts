@@ -49,6 +49,7 @@ import { promptSetup } from './setup-prompt.js';
 import { loadConfig, configPath } from './config.js';
 import { workspaceSettings, setWorkspaceSettings, setRoleAutocompact, roleAutocompact, setRoleAdvisor, roleAdvisor, validAdvisor, acceptCodexVersion, setRoleNudge, roleNudged, setPace, type WorkspaceSettings } from './workspace-settings.js';
 import * as control from './control.js';
+import * as hold from './install-hold.js';
 import { stop } from './stop.js';
 import { getCheckpoint } from './checkpoints.js';
 import { getNotificationProgress, parseIdleReceipt, parseScoredReceipt, saveNotificationProgress } from './notification-progress.js';
@@ -198,6 +199,8 @@ Sessions:   session register --provider NAME [--session-id ID] [--pid PID]
             sessions | usage TEXT [--until DATE]
 Control:    stop [ROLE...] [--all] [--timeout SECONDS | --no-wait | --force]
             stop-status [ROLE...] [--quiet] [--stop-file PATH] | stopped R1 | resume-work [ROLE...] [--all]
+            hold set install REASON | hold clear install (a human or hassist) | hold show: while a build is installed,
+            pick and job run refuse, the supervisor starts no worker; ends with the new build or after 45 minutes
 Jobs:       job run --kind KIND [--wait | --no-wait] [--job-version TEXT] [--load more|same|less]
             [--mem MB] -- COMMAND [ARGS...] (heavy work: waits for room, measured)
             job list | job settle | job stats
@@ -226,7 +229,9 @@ export const strings = ['category','size','slots','roles','maximum','needs','eff
 export const booleans = ['while-running','archived','uncategorised','no-confirm','viewer','johan-feedback','no-johan-feedback','unlinked','undo','words','seen-head','seen-closed','seen-notes','one-round','daily','due','watched','close-stale','spare','no-spare','pending','untouched','unread','attended','now','json','help','version','human-only','agent-allowed','review-required','no-review','available','heavy','no-heavy','approve','reject','peek','replace','brief','phrase','prefix','dry-run','fresh','resume','all','no-prompt','new-window','force','no-wait','wait','keep','urgent','needs-reply','close','repair','interactive','no-interactive','quiet','apply','tests'];
 export const globalFlags = ['db','workspace','as','json','help'];
 /** Commands named by two words, the second read from the next positional. */
-export const commandGroups = ['workspace','role','remote','fact','rule','feedback','topic','schedule','session','job','checkout','brief','index','codex','said','words'];
+/** T3102: records an install hold that ended by itself before a command that reads it; a refused write changes nothing. */
+const settled=(s:Store):void=>{try{hold.settleHold(s);}catch(error){process.stderr.write(`sassato: an install hold that ended could not be recorded: ${String((error as Error).message??error).slice(0,300)}\n`);}};
+export const commandGroups = ['workspace','role','remote','fact','rule','feedback','topic','schedule','session','job','hold','checkout','brief','index','codex','said','words'];
 export const allowed: Record<string,string[]> = {
   'index build':['repo','cache'],'index update':['repo','cache','diff'],'index find':['repo','cache','limit','tests'],'index show':['repo','cache','limit','tests'],
   init:['config','humans','interactive','no-interactive','launch','dry-run','fresh','resume','no-prompt','terminal','distro','window','stop-file','new-window'], 'workspace attach':[], 'workspace settings':[], 'workspace wake-audit':['limit'], 'workspace set':['default-human','import-timezone','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','open-work-roles','digest-skip','wake-mode','speed','wake-roles','spare-work','spare-providers','feedback-closers','rule-relays','guard-relays','said-relays','human-relays','pull-repositories','nudge-minutes','nudge-escalate','urgent-confirm-seconds','busy-cap-minutes','free-nudge-minutes','free-nudge-repeat-minutes','supervised','replace-roles','actuate-roles','real-roles','replace-tells','pace-setters','quiet-hours','checks'],'workspace pace':[],checks:['since','role'],explain:[],report:[],'said list':['since','search','limit','unlinked'], 'said remove':[], 'said browse':[],'said show':[], 'said link':['nothing'],roles:[], 'role set':['provider','model','effort','permission-mode','sandbox','approval','dir','kind','viewer','autocompact','advisor','nudge'],
@@ -237,7 +242,7 @@ export const allowed: Record<string,string[]> = {
   issue:['re','cost','to'],issues:['since'],'fact set':['source','checked-at','expect','answers','expires','guard','topic','words','said'],prune:['days','section','line-length'],forgotten:['days','section','limit','line-length'],'feedback add':['re'],'feedback list':['kind','author','all','limit','after'],'feedback close':['task','fact','dropped'],'fact get':[],'fact history':[],'codex accept':['replace'],'codex versions':[],'codex round':['force','model','keep'],facts:['limit'],'rule propose':['file','scope','kind','for'],'rule retire':['for'],'rule withdraw':[],'rule get':[],'rule list':['for','pending'],'rule diff':[],'rule export':['force'],'rule loaded':[],
   'archive run':['older-than','backup','manifest','dry-run','while-running'],'archive check':[],'archive vacuum':['while-running'],
   'wip show':[],'wip set':['current','next','notes','expect'],sessions:[], 'session register':['provider','session-id','pid','replace'],'session heartbeat':['session-id'],'session end':['session-id'],usage:['until'],
-  stop:['all','timeout','no-wait','force'],'stop-status':['quiet','stop-file'],stopped:[],'resume-work':['all'],
+  stop:['all','timeout','no-wait','force'],'stop-status':['quiet','stop-file'],stopped:[],'resume-work':['all'],'hold set':[],'hold clear':[],'hold show':[],
   context:['brief','since','limit','line-length'],status:['line-length'],'job run':['kind','wait','no-wait','job-version','load','mem'],'job list':[],'job settle':[],'job stats':[],pick:['slots','load','mem'],stats:['since','role','day'],'stats tasks':['since'],'stats import-tokens':[],search:['type','owner','status','since','limit','phrase','prefix','archived'],
   'supervise add-roles':['roles','maximum','log'],'supervise attended':['attended','role'],'supervise enroll':['role','file'],'supervise attach':['role'],'supervise assignment':[],'supervise reconcile':['session-id'],'supervise ready':['file','expect'],'supervise status':['log'],'supervise unblock':['reason'],'supervise policy':['file'],'supervise retire':['reason','log'],'supervise start':['task','checkout'],'supervise run':['interval','log','locks','one-round'],'supervise log':['since','role','log','limit'],'supervise ping':[],'supervise ack':['generation'],
   'checkout register':['dir'],'checkout list':[],'checkout show':[],'checkout bind':['dir','task','provider','session-id','mode'],'checkout resolve':['task'],'checkout release':[],'brief save':['file','expect'],'brief show':[],
@@ -517,6 +522,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       // T2496: a viewer role reads three things and nothing else; the store is already read-only for these commands.
       if(command!=='migrate'&&actor&&s.get('SELECT 1 AS v FROM roles WHERE workspace_id=? AND name=? AND viewer=1',s.ws,actor)) check(readonly&&['supervise status','checkpoint show','tasks'].includes(command),'A viewer role may only run supervise status, checkpoint show and tasks',3);
       if(!readonly&&command!=='migrate') checkOwnRole(s,process.env.SASSATO_ROLE);
+      // T3102: any writing command of the new build records the hold's end, so the old build stops holding too.
+      if(!readonly&&!['migrate','hold set','hold clear'].includes(command)&&actor) settled(s);
       // The waiters' own commands, and the stop's, are never reminded of a waiter.
       if(!readonly&&!['migrate','wake','wait','supervise run','stop','stopped','supervise reconcile','supervise ack'].includes(command)) try { mark=lastEvent(s); } catch { /* only a reminder */ }
       switch(command) {
@@ -738,6 +745,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         case 'usage': result=c.setUsage(s,rest('usage note'),str('until'));break;
         case 'prune': empty();result=prune(s,{days:num('days'),sections:str('section')});break;
         case 'forgotten': empty();result=forgotten(s,{days:num('days'),sections:str('section')});break;
+        case 'hold set': {const kind=arg('hold');result=hold.setHold(s,kind,rest('reason'));break;}
+        case 'hold clear': {const kind=arg('hold');empty();result=hold.clearHold(s,kind);break;}
+        case 'hold show': empty();result=hold.showHold(s);break;
         case 'context': empty();result=c.context(s,{since:num('since'),limit:num('limit'),brief:bool('brief'),lineLength:num('line-length')});break;
         case 'supervise attended': empty();check(bool('attended'),'Attended execution requires --attended');check(!bool('json'),'Interactive attended execution cannot use --json');result=await attended.runAttended(s,need('role'));break;
         case 'supervise enroll': empty();result=attended.enrollAttended(s,need('role'),checkpointEvidence(need('file')));break;
