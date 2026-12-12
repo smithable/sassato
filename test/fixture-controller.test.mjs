@@ -183,7 +183,10 @@ test('recovery leaves a live generation whose task moved on for a human, and its
   await assert.rejects(()=>launch('other-worker',f.extraTask.id,f.checkout.checkout_id,f.root,'other-same',other),/Existing checkout\/worker reservation blocks launch/);
   const second=join(f.dir,'second');execFileSync('git',['-C',f.root,'worktree','add','-q','-b','second',second],{stdio:'pipe'});
   f.s.actor='other-worker';const registered=registerCheckout(f.s,second);f.s.actor=actor;
-  assert.equal((await launch('other-worker',f.extraTask.id,registered.checkout_id,second,'other-second',other)).new_intent,true);
+  const started=await launch('other-worker',f.extraTask.id,registered.checkout_id,second,'other-second',other),worker=f.start(started,{SASSATO_FIXTURE_ROLE:'other-worker'},second);
+  await until(()=>f.s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?',started.transition_id).bootstrap_pid,'the other role registered');
+  await recovered.releaseBootstrap(started.transition_id,fresh);
+  await until(()=>worker.messages.find(row=>row.acting||row.fatal),'the other role acting');assert.equal(worker.messages.find(row=>row.fatal),undefined,JSON.stringify(worker.messages));
 });
 test('a live or uncertain prior controller cannot be superseded even if its lock was dropped',async t=>{
   const f=fixture(t),other=spawn(process.execPath,['-e',"process.send('ready');setInterval(()=>{},1000)"],{stdio:['ignore','ignore','ignore','ipc']});

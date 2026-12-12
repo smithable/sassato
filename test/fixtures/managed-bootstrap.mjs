@@ -12,7 +12,7 @@ const {registerFixtureBootstrap}=await moduleAt('supervisor-bootstrap');
 const {acknowledgeFixtureRecovery,saveFixtureReady}=await moduleAt('fixture-recovery');
 const {wake}=await moduleAt('wake');
 const options={managedCredentials:{generation:process.env.SASSATO_WORKER_GENERATION,token:process.env.SASSATO_WORKER_TOKEN}};
-const open=mode=>{const s=new Store(process.env.SASSATO_SUCCESSOR_DB,'builder',{...options,managedWriteMode:mode});s.use('demo');return s;};
+const open=mode=>{const s=new Store(process.env.SASSATO_SUCCESSOR_DB,process.env.SASSATO_FIXTURE_ROLE??'builder',{...options,managedWriteMode:mode});s.use('demo');return s;};
 let store=open('bootstrap'),acting=false,barrier=false;
 let allowReconcile;
 const reconciliationGate=new Promise(resolve=>{allowReconcile=resolve;});
