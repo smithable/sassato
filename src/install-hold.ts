@@ -2,11 +2,13 @@
 // heavy jobs are refused, the supervisor starts no worker, and the live roles are told to pause builds, lints and
 // tests. Running jobs, jobs already waiting and processes are left alone. The hold is its own audit record: events on
 // entity 'hold', id 'install'. Heavy jobs are machine-wide, so the hold is too: set in one workspace, it holds for every
-// workspace in the database, and whichever workspace sees it end first records the end.
+// workspace in the database. Its lines and its end belong to the workspace that set it; another workspace reads it as
+// ended by itself without writing (a store cannot write into another workspace's transaction).
 //
-// "A new build" is one whose first start (a 'build' event, written once per build by its first writing command) comes
-// after the hold was set. A build that ran before, an older supervisor still running say, never ends the hold; a
-// build whose start is not recorded yet reads the hold as in force until its first writing command records it.
+// "A new build" is one whose first start comes after the hold was set: the start time of the earliest process of that
+// build, recorded as a 'build' event by its writing commands. The time is the process's own start, not the write's,
+// so an older supervisor whose record came late is still older. A build whose start is not recorded yet reads the hold
+// as in force until a writing command records it.
 import type { Store, Row } from './storage.js';
 import { check, text } from './errors.js';
 import { send, processIdentity, sessionState } from './coordination.js';
@@ -16,7 +18,7 @@ export const HOLD_MINUTES = 45;
 const KIND = 'install';
 const PAUSE = 'Finish the run you are in; start no build, lint or test run; read and write only.';
 
-export interface Hold { reason: string; set_by: string; set_at: string; ends_at: string; build: string | null; event: string; id: number }
+export interface Hold { reason: string; set_by: string; set_at: string; ends_at: string; build: string | null; event: string; id: number; workspace_id: number }
 
 /** The newest (or first) event of an entity id in any workspace (one indexed read per workspace). */
 function across(s: Store, entity: string, entityId: string, first = false): Row | undefined {
@@ -33,22 +35,35 @@ function recorded(s: Store): Hold | undefined {
   const e = across(s, 'hold', KIND);
   if (!e || e.action !== 'set') return undefined;
   const d = JSON.parse(e.detail) as Row;
-  return { reason: String(d.reason), set_by: e.actor, set_at: e.created_at, ends_at: new Date(Date.parse(e.created_at) + HOLD_MINUTES * 60_000).toISOString(), build: d.build ?? null, event: `E${e.id}`, id: e.id };
+  return { reason: String(d.reason), set_by: e.actor, set_at: e.created_at, ends_at: new Date(Date.parse(e.created_at) + HOLD_MINUTES * 60_000).toISOString(), build: d.build ?? null, event: `E${e.id}`, id: e.id, workspace_id: e.workspace_id };
 }
 
-/** The event id of a build's first start on this machine, if it is recorded. */
-const firstStart = (s: Store, build: string): number | undefined => across(s, 'build', build, true)?.id;
+/** When this process started: what a build's first start is measured by. */
+export const processStartedAt = (): number => Math.floor(Date.now() - process.uptime() * 1000);
 
-/** Records this build's first start, once on the machine. */
-function recordStart(s: Store, build: string | undefined): void {
-  if (build && firstStart(s, build) === undefined) s.event('build', build, 'first-start', {});
+/** The earliest recorded process start of a build on this machine, in ms, if any is recorded. */
+function firstStart(s: Store, build: string): number | undefined {
+  let first: number | undefined;
+  for (const w of s.all('SELECT id FROM workspaces'))
+    for (const e of s.all("SELECT detail FROM events WHERE workspace_id=? AND entity='build' AND entity_id=?", w.id, build)) {
+      const at = Number(JSON.parse(e.detail)?.started_at);
+      if (Number.isFinite(at) && (first === undefined || at < first)) first = at;
+    }
+  return first;
 }
 
-/** Why a recorded hold has ended by itself, if it has: a build that first started after it runs, or its time is up. */
+/** Records a build's start when it is the build's first or earlier than the one recorded: one row per build, rarely two. */
+function recordStart(s: Store, build: string | undefined, startedAt: number): void {
+  if (!build) return;
+  const first = firstStart(s, build);
+  if (first === undefined || startedAt < first) s.event('build', build, 'first-start', { started_at: startedAt });
+}
+
+/** Why a recorded hold has ended by itself, if it has: a build first started after it and before its time, or its time. */
 export function endedBy(s: Store, hold: Hold, at = Date.now(), build = ownBuild()): string | undefined {
-  const started = build ? firstStart(s, build) : undefined;
-  if (build && started !== undefined && started > hold.id) return `the new build ${build} started`;
-  if (at >= Date.parse(hold.ends_at)) return `${HOLD_MINUTES} minutes passed`;
+  const started = build ? firstStart(s, build) : undefined, set = Date.parse(hold.set_at), ends = Date.parse(hold.ends_at);
+  if (build && started !== undefined && started > set && started < ends && started <= at) return `the new build ${build} started`;
+  if (at >= ends) return `${HOLD_MINUTES} minutes passed`;
   return undefined;
 }
 
@@ -91,14 +106,14 @@ function tell(s: Store, body: string, byHand: boolean, also: string[] = []): voi
   if (roles.length) send(s, roles, body, { urgent: true });
 }
 
-export function setHold(s: Store, kind: string, reason: string, build = ownBuild()): Row {
+export function setHold(s: Store, kind: string, reason: string, build = ownBuild(), startedAt = processStartedAt()): Row {
   kindOf(kind);
   const why = text(reason, 'reason', 300).trim();
   check(why !== '' && !/[\x00-\x1f\x7f]/.test(why), 'The reason is one line', 2);
   return s.tx(() => {
     const actor = mayHold(s), at = Date.now();
-    recordStart(s, build);
-    settle(s, at, build); // an earlier hold that ended by itself, in any workspace, keeps its own end and line
+    recordStart(s, build, startedAt);
+    settle(s, at, build, true); // an earlier hold that ended by itself, in any workspace, keeps its own end
     const current = holdActive(s, at, build);
     check(!current, `An install hold is set already (${current?.event}, by ${current?.set_by}); clear it first`, 4);
     const event = s.event('hold', KIND, 'set', { reason: why, build: build ?? null });
@@ -116,33 +131,39 @@ function clear(s: Store, hold: Hold, how: string, by: 'hand' | 'itself', build: 
   return { ...hold, state: 'cleared', how };
 }
 
-/** Clears the hold by hand; one that already ended by itself is recorded as such and returned, not refused. */
-export function clearHold(s: Store, kind: string, build = ownBuild()): Row {
+/** Clears the hold by hand. One that already ended by itself, recorded now or before, is returned, not refused. */
+export function clearHold(s: Store, kind: string, build = ownBuild(), startedAt = processStartedAt()): Row {
   kindOf(kind);
   return s.tx(() => {
     const actor = mayHold(s), at = Date.now();
-    recordStart(s, build);
-    const ended = settle(s, at, build);
+    recordStart(s, build, startedAt);
+    const ended = settle(s, at, build, true);
     if (ended) return ended;
     const hold = recorded(s);
-    check(hold, 'No install hold is set', 4);
-    return clear(s, hold!, `by ${actor}`, 'hand', build);
+    if (!hold) {
+      const last = across(s, 'hold', KIND), d = last ? JSON.parse(last.detail) as Row : {};
+      check(last?.action === 'cleared' && d.by === 'itself', 'No install hold is set', 4);
+      return { state: 'cleared', how: d.how, event: `E${last!.id}`, already: true };
+    }
+    return clear(s, hold, `by ${actor}`, 'hand', build);
   });
 }
 
-function settle(s: Store, at: number, build: string | undefined): Row | undefined {
+/** Records an ended hold: in the workspace that set it, or, by a new set or a clear, in any workspace. */
+function settle(s: Store, at: number, build: string | undefined, anywhere = false): Row | undefined {
   const hold = recorded(s);
-  const how = hold && endedBy(s, hold, at, build);
-  return hold && how ? clear(s, hold, how, 'itself', build) : undefined;
+  if (!hold || (!anywhere && hold.workspace_id !== s.ws)) return undefined;
+  const how = endedBy(s, hold, at, build);
+  return how ? clear(s, hold, how, 'itself', build) : undefined;
 }
 
 /**
- * Records this build's first start and a hold that ended by itself, once, in whichever workspace sees it first, with
- * the line to the live roles there and hassist saying which way it ended. Called by every writing command and by the
- * supervisor's round: once recorded, every build reads no hold. Nothing when none ended.
+ * Records this build's start and a hold that ended by itself, once, in the workspace that set it, with the line to the
+ * live roles there and hassist saying which way it ended. Called by every writing command and by the supervisor's
+ * round. Nothing when none ended. A failure here leaves the hold read as in force by a build not yet recorded.
  */
-export function settleHold(s: Store, at = Date.now(), build = ownBuild()): Row | undefined {
-  return s.tx(() => { recordStart(s, build); return settle(s, at, build); });
+export function settleHold(s: Store, at = Date.now(), build = ownBuild(), startedAt = processStartedAt()): Row | undefined {
+  return s.tx(() => { recordStart(s, build, startedAt); return settle(s, at, build); });
 }
 
 /** What hold show gives: the hold in force, or the last one of any workspace and how it ended. */

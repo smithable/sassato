@@ -956,14 +956,18 @@ waiter still running, or a running session) gets one urgent line when the hold i
 ("finish the run you are in; start no build, lint or test run; read and write only") and one
 when it ends, and `context` shows the line to every role while it holds.
 
-Each build records its first start (a `build` event) with its first writing command. The
-hold ends by itself when a build that first started after it runs, and after 45 minutes at
-the latest; a build that ran before the hold, an older supervisor say, never ends it. The
-first writing command or supervisor round that sees it ended records the end, which ends it
-for every build, and tells the live roles and hassist which way it ended. A clear that comes
-after that end records the end it found. Like heavy jobs, the hold is machine-wide: set in
-one workspace, it holds for every workspace in the database, and any of them may clear it or
-record its end. Each step is an event on `hold install` in the audit log.
+Each build records its first start (a `build` event holding the start time of its earliest
+process) with its writing commands. The hold ends by itself when a build that first started
+after it runs, and after 45 minutes at the latest. A build that ran before the hold, an older
+supervisor say, never ends it, even when its start is recorded only later; a build whose
+start is not recorded yet reads the hold as in force. The workspace that set the hold
+records its end with its first writing command or supervisor round after it, which ends it for
+every build, and tells its live roles and hassist which way it ended. A clear that comes after
+that end returns the end, not an error. Like heavy jobs, the hold is machine-wide: set in one
+workspace, it holds for every workspace in the database, which read it in `context` and as
+ended when it ends; its lines and its end stay with the workspace that set it. Any workspace
+may clear it. A rollback to a build that already ran before the hold does not end it: clear
+it by hand, or it ends after the 45 minutes. Each step is an event on `hold install` in the audit log.
 
 ## Stop control
 

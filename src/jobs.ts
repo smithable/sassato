@@ -203,9 +203,13 @@ export function enqueue(s: Store, kind: string, command: string[], m: Machine, o
   // The command line is kept for job list; one that looks like it holds a secret keeps its program only.
   let shown = command.join(' ').slice(0, 500);
   try { safe(shown); } catch { shown = `${basename(command[0])} …`; }
-  return s.tx(() => s.run(
+  return s.tx(() => {
+    // T3102: a new heavy job is refused while a build is installed, in the transaction that would queue it; nothing is queued.
+    const held = holdActive(s); check(!held, `Job not started: ${held ? holdReason(held) : ''}`, 4);
+    return s.run(
     "INSERT INTO jobs(workspace_id,role,kind,version,command,status,need_mb,cpu_need,margin,measured_mb,load_estimate,mem_estimate,pid,process_start,created_at) VALUES(?,?,?,?,?,'waiting',?,?,?,?,?,?,?,?,?)",
-    s.ws, role, kind, estimate.version ?? null, shown, need.mb, need.cpus, need.margin, need.measured, estimate.load ?? null, estimate.mem ?? null, owner, processIdentity(owner), now()).lastInsertRowid);
+    s.ws, role, kind, estimate.version ?? null, shown, need.mb, need.cpus, need.margin, need.measured, estimate.load ?? null, estimate.mem ?? null, owner, processIdentity(owner), now()).lastInsertRowid;
+  });
 }
 
 let scopeWorks: boolean | undefined;
@@ -330,8 +334,6 @@ export async function runJob(s: Store, options: RunOptions): Promise<number> {
   let reported=false;
   for(;;){
     assertWorkAllowed(s,s.requireActor());
-    // T3102: a new heavy job is refused while a build is installed, and the caller runs it later.
-    const held=holdActive(s);check(!held,`Job not started: ${held?holdReason(held):''}`,4);
     const policy=maintenancePolicy(s),leases:SupervisorLease[]=[];
     let acquired=false;
     try {
