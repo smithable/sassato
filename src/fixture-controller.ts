@@ -11,7 +11,7 @@ import { registeredCheckout } from './checkouts.js';
 import { workerTokenHash } from './managed-generation.js';
 import { getSupervisorPolicy,type SupervisorPolicy } from './supervisor-policy.js';
 import { requireSupervisorLease,type SupervisorLease } from './supervisor-locks.js';
-import { captureSupervisorSnapshot,assertSupervisorSnapshot,assertSupervisorReservation,supervisorDigest } from './supervisor-snapshot.js';
+import { captureSupervisorSnapshot,assertSupervisorSnapshot,assertSupervisorReservation,supervisorDigest,configurationChangeNow,configurationChanged } from './supervisor-snapshot.js';
 import { allowedKind,FIXTURE,SUPERVISED } from './supervisor-kind.js';
 import {parentOf} from './supervised-launch.js';
 import { workspaceSettings } from './workspace-settings.js';
@@ -86,9 +86,14 @@ export class FixtureController {
       // for every role. Its process is still checked below; each step that acts on it checks its snapshot and refuses,
       // and its record keeps its role and checkout from any launch.
       const active=['running','draining'].includes(effectiveState),moved=active?this.assignmentMoved(worker,prior):undefined;
-      const context=active && !moved?this.refreshActiveContext(worker,prior):prior;
+      // T3196, as T3151 for a moved task: a live generation recorded under another configuration (a provider version or a
+      // role setting changed since) is left as recorded, for a human, named, instead of holding up recovery for every role.
+      // Nothing accepts the new configuration and nothing ends its session; every step that acts on it refuses as before.
+      const changed=active && !moved?configurationChangeNow(this.s,worker.role,prior.configuration):undefined;
+      const held=moved??(changed?configurationChanged(worker.role,changed):undefined);
+      const context=active && !held?this.refreshActiveContext(worker,prior):prior;
       check(allowedKind(this.s,worker.role,context),'Real provider reattachment is disabled',4);
-      this.permitted(worker.role,context.checkout_id);if(!moved)assertSupervisorSnapshot(this.s,worker.role,context);
+      this.permitted(worker.role,context.checkout_id);if(!held)assertSupervisorSnapshot(this.s,worker.role,context);
       const pid=effectiveState==='starting'?transition.bootstrap_pid:worker.pid,start=effectiveState==='starting'?transition.bootstrap_start:worker.process_start;
       check(pid && start,'Uncertain spawn has no registered identity; reconcile manually without another spawn',4);
       const live=processIdentity(pid)===start,gone=positivelyGone(pid,start);
@@ -99,7 +104,7 @@ export class FixtureController {
         check(launch,'Live process is not tied to this controller launch token and release',4);
         check(live || ['retiring','exited','blocked','stopped'].includes(worker.state),'Post-release process failure requires human reconciliation',4);
       }
-      observations.push({worker_id:worker.id,role:worker.role,transition_id:transition.id,generation:worker.generation,state:worker.state,pid,process_start:start,live,exited:gone,context,refresh:active && !moved,...(moved?{assignment_moved:moved}:{}),evidence_kind:context.evidence_kind});
+      observations.push({worker_id:worker.id,role:worker.role,transition_id:transition.id,generation:worker.generation,state:worker.state,pid,process_start:start,live,exited:gone,context,refresh:active && !held,...(moved?{assignment_moved:moved}:{}),...(changed?{configuration_changed:configurationChanged(worker.role,changed)}:{}),evidence_kind:context.evidence_kind});
     }
     // Recovery itself performs the same nonblocking maintenance and positive-idle
     // checks as an ordinary action. No recovered observation authorizes a spawn.
@@ -112,7 +117,7 @@ export class FixtureController {
         const current=this.worker(observation.worker_id);this.permitted(current.role,observation.context.checkout_id);
         check(allowedKind(this.s,current.role,observation.context),'Real provider reattachment is disabled',4);
         check(current.generation===observation.generation && current.state===observation.state,'Generation changed during controller recovery',4);
-        if(!observation.assignment_moved)assertSupervisorReservation(this.s,current.role,observation.context);
+        if(!observation.assignment_moved && !observation.configuration_changed)assertSupervisorReservation(this.s,current.role,observation.context);
         check(observation.live?processIdentity(observation.pid)===observation.process_start:positivelyGone(observation.pid,observation.process_start),'Process changed during controller recovery',4);
         if(observation.refresh){
           this.s.run('UPDATE managed_workers SET context=?,updated_at=? WHERE id=?',JSON.stringify(observation.context),now(),current.id);
