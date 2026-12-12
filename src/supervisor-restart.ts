@@ -9,6 +9,8 @@ import { SUPERVISED } from './supervisor-kind.js';
 import { openStart, START } from './supervisor-start.js';
 import { retireHeld, type RetireIo } from './supervisor-retire.js';
 import { workspaceSettings } from './workspace-settings.js';
+import { activeStop } from './control.js';
+import { check } from './errors.js';
 
 export const RESTART = 'supervisor-restart';
 /** Tries before the role is blocked and the chain told (Fable, M10106). */
@@ -17,6 +19,11 @@ export const RESTART_TRIES = 3;
 export const RESTART_GAP_MS = 5 * 60_000;
 /** A generation that worked this long gives the role its tries back. */
 export const RESTART_RESET_MS = 60 * 60_000;
+
+/** Whether a request the round is about to carry out as a restart still may be: the switch and a Codex role, now. */
+export function restartStillAllowed(s: Store, role: string): boolean {
+  return !!workspaceSettings(s).restart_roles?.includes(role) && s.role(role).provider === 'codex';
+}
 
 /** Whether a dead generation of this record is the restart's: the human's switch, a Codex role, a supervised record. */
 export function restartable(s: Store, w: Row): boolean {
@@ -34,6 +41,7 @@ const lastOf = (s: Store, role: string, actions: string[]): Row | undefined =>
 export function triesOf(s: Store, w: Row): { tries: number; last?: number; lived_ms: number } {
   const role = w.role as string;
   const released = s.get('SELECT max(bootstrap_released_at) at FROM managed_transitions WHERE worker_id=? AND generation=?', w.id, w.generation)?.at as string | null;
+  // While the record exists, only its generation's token writes as the role, so these writes are that generation's.
   const wrote = s.get("SELECT max(created_at) at FROM events WHERE workspace_id=? AND actor=? AND entity NOT IN ('idle')", s.ws, role)?.at as string | null;
   const lived = released && wrote ? Math.max(0, Date.parse(wrote) - Date.parse(released)) : 0;
   const from = lastOf(s, role, ['gave-up', 'tries-reset'])?.id ?? 0;
@@ -57,9 +65,11 @@ export function restartDead(s: Store, w: Row, now: number, io: RestartIo): void 
     io.log({ event: 'restart', ...base, step: 'tries-reset', lived_minutes: Math.floor(lived_ms / 60_000) });
   }
   if (tries >= RESTART_TRIES) {
+    // The block first: cut off between the two, the role stays blocked, never back to a fresh budget.
+    io.block('restart gave up', `the generation died ${tries + 1} times; ${tries} restarts did not hold`, { dead: `${w.id}:${generation}` });
     s.event(RESTART, role, 'gave-up', { ...base, tries });
     io.log({ event: 'restart', ...base, step: 'gave-up', tries });
-    return io.block('restart gave up', `the generation died ${tries + 1} times; ${tries} restarts did not hold`, { dead: `${w.id}:${generation}` });
+    return;
   }
   if (last !== undefined && Math.max(now, Date.now()) - last < RESTART_GAP_MS) {
     io.log({ event: 'restart', ...base, step: 'waiting', reason: `the last try was asked ${Math.floor((Math.max(now, Date.now()) - last) / 1000)} s ago; tries are ${RESTART_GAP_MS / 60_000} min apart`, tries });
@@ -77,15 +87,20 @@ export function restartDead(s: Store, w: Row, now: number, io: RestartIo): void 
     return io.block('restart refused', `the generation is dead and ${why}: not started again`, { dead: `${w.id}:${generation}` });
   }
   const reason = `generation ${generation} is dead (the recorded process is gone); restart ${tries + 1} of ${RESTART_TRIES}`;
-  try { retireHeld(s, role, reason, io, 'restart'); }
+  // The record goes, and the new request is made, in one transaction, after STOP and the switch are read again there.
+  const ask = (): void => {
+    check(!activeStop(s, [role, s.requireActor()]), 'A STOP came while the generation was looked at', 4);
+    check(restartable(s, w), 'The role left restart_roles, or is no longer Codex, while the generation was looked at', 4);
+    s.event(START, role, 'requested', { task, checkout, by: 'restart', try: tries + 1 });
+    s.event(RESTART, role, 'asked', { ...base, try: tries + 1, task, checkout, reason });
+  };
+  try { retireHeld(s, role, reason, io, 'restart', ask); }
   catch (error) {
     const said = String((error as Error).message ?? error).slice(0, 1000);
     io.log({ event: 'restart', ...base, step: 'stand-down', reason: said });
+    // A STOP is waited out like any other: the next round after it looks again.
+    if (said.startsWith('A STOP came')) return;
     return io.block('restart refused', `the dead generation could not be retired: ${said}`, { dead: `${w.id}:${generation}` });
   }
-  s.tx(() => {
-    s.event(START, role, 'requested', { task, checkout, by: 'restart', try: tries + 1 });
-    s.event(RESTART, role, 'asked', { ...base, try: tries + 1, task, checkout, reason });
-  });
   io.log({ event: 'restart', ...base, step: 'asked', try: tries + 1, task, checkout, reason });
 }

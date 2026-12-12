@@ -89,7 +89,7 @@ export function retireGeneration(s: Store, role: string, reason: string, io: Ret
  * restart of a dead generation (T2425 slice 3), which proves the same things before it asks for a new start. `by`
  * says which in the event.
  */
-export function retireHeld(s: Store, role: string, reason: string, io: RetireIo, by?: string): Row {
+export function retireHeld(s: Store, role: string, reason: string, io: RetireIo, by?: string, also?: () => void): Row {
   const look = () => {
     const worker = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
     check(worker, 'The role has no managed record', 4);
@@ -122,6 +122,8 @@ export function retireHeld(s: Store, role: string, reason: string, io: RetireIo,
     if (blockedRole(s, role)) s.event('supervisor-replace', role, 'cleared', { reason });
     // Also the role's last step now, so that a replacement begun and never answered is no longer one.
     s.event('supervisor-replace', role, 'retired', { reason, ...(by ? { by } : {}), ...record });
+    // The caller's own writes, in the same transaction: a restart's new request is never lost between the two (T2425).
+    also?.();
     return record;
   });
   const entry = { event: 'retired', role, worker_id: removed.worker_id, generation: removed.generation, state: removed.state, ...(by ? { by } : {}) };

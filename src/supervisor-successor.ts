@@ -21,7 +21,7 @@ import { acquireSupervisorLock, type SupervisorLease } from './supervisor-locks.
 import { getSupervisorPolicy, type SupervisorPolicy } from './supervisor-policy.js';
 import { codexReady, openStart, rolesAsked, startable, startConfiguration, START, START_FRESH_MS, type Asked } from './supervisor-start.js';
 import { decideStartMode, readStartEvidence } from './supervisor-startmode.js';
-import { restartable, restartDead } from './supervisor-restart.js';
+import { restartable, restartDead, restartStillAllowed } from './supervisor-restart.js';
 import { decideReplacement, readReplacement, recordMatches, type Reads } from './supervisor-replace.js';
 import { allowedKind,SUPERVISED } from './supervisor-kind.js';
 import { supervisedLaunch,supervisedRuntime, parentOf } from './supervised-launch.js';
@@ -444,6 +444,8 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     check(settings.busy_checks.length > 0, 'Protected-job checks must be configured', 4);
     check(process.env.XDG_RUNTIME_DIR, 'XDG_RUNTIME_DIR is not set: a successor could not be handed its environment', 4);
     startable(s, role, asked.task, asked.checkout);
+    // A restart is carried out only while the role is still Codex and in restart_roles: taken out, its request ends (T2425).
+    check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role), 'A restart is asked for a role no longer in restart_roles or no longer Codex', 4);
     await codexReady(s, role);
     supervisedRuntime(s.path, randomUUID(), 1);
     startClear(s, role, now, io);

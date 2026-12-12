@@ -957,10 +957,20 @@ test('a dead Codex generation of a role in restart_roles is retired and started 
   assert.deepEqual(log.filter(e=>e.event==='restart').map(e=>e.step),['asked'],JSON.stringify(log));
   const asked=outcome().at(-1);assert.equal(asked.action,'requested');assert.equal(asked.by,'restart');assert.equal(asked.task,f.task.id);
   assert.equal(blockedRole(f.s,'builder'),false);
-  // The new start is the round's, as for a human's request.
+  // The round carries a restart out only for a role still Codex and in restart_roles: here it no longer is Codex, so the
+  // request ends refused and the role is blocked and told. (A real Codex start is a trial's, not this fixture's.)
   asCodex(f,false);log.length=0;
   await successorRound(f.s,Date.now(),io);
-  assert.equal(outcome().at(-1).action,'started',JSON.stringify(log));assert.notEqual(worker(f).id,id);
+  assert.equal(outcome().at(-1).action,'refused',JSON.stringify(log));assert.match(outcome().at(-1).reason,/no longer in restart_roles or no longer Codex/);
+  assert.equal(worker(f),undefined);assert.equal(blockedRole(f.s,'builder'),true);
+});
+
+test('a STOP that comes while a dead generation is looked at stands the restart down, unblocked, and nothing is retired',async t=>{
+  const {f,log,io}=await deadGeneration(t);
+  const actor=f.s.actor;f.s.actor='human';f.s.run("INSERT INTO stop_requests(workspace_id,role,requested_at,requested_by) VALUES(?,'builder',datetime('now'),'human')",f.s.ws);f.s.actor=actor;
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(log.some(e=>e.event==='restart'&&e.step==='asked'),false,JSON.stringify(log));
+  assert.ok(worker(f));assert.equal(retired(f).length,0);assert.equal(blockedRole(f.s,'builder'),false);
 });
 
 test('a restart waits five minutes after the last try, and after three tries the role is blocked and told',async t=>{
