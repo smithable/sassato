@@ -68,6 +68,23 @@ export function generationWaiter(s: Store, role: string, anchor: number | Unread
   return read === 'unreadable' ? 'unreadable' : read ? 'ended this generation, none open' : 'armed, open or unknown';
 }
 
+/**
+ * A Codex generation arms no waiter: its launcher's watch is the waiter, and it ends on the generation's own ready record
+ * (launch-watch.ts, `ended` with reason handover). It counts when it names this generation, comes after the launch, and no
+ * enrollment was opened after it (T3136).
+ */
+export function codexWatchEnded(s: Store, role: string, generation: number, anchor: number | Unreadable): Reads['waiter'] {
+  const read = readOr(() => {
+    if (typeof anchor !== 'number') throw new Error('no launch event');
+    const ended = s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='watch-dispatch' AND entity_id=? AND action='ended' ORDER BY id DESC LIMIT 1", s.ws, role);
+    if (!ended || ended.id <= anchor) return false;
+    const detail = JSON.parse(ended.detail) as Row;
+    if (detail.reason !== 'handover' || detail.generation !== generation) return false;
+    return !s.get("SELECT id FROM events WHERE workspace_id=? AND entity='wake-enrollment' AND entity_id=? AND action='opened' AND id>? LIMIT 1", s.ws, role, ended.id);
+  });
+  return read === 'unreadable' ? 'unreadable' : read ? 'ended this generation, none open' : 'armed, open or unknown';
+}
+
 /** Owner, checkout, dirty state, configuration and cursor now, each against the generation's record. */
 export function recordMatches(s: Store, role: string, ctx: Row): Exclude<Reads['matches'], Unreadable> {
   const identity = inspectCheckout(s, ctx.checkout_id, ctx.working_dir);
@@ -104,7 +121,7 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
   });
   const savedEvent = !mine ? 'unreadable' : after("entity='checkpoint' AND action='saved'");
   const checkpoint: Reads['checkpoint'] = savedEvent === 'unreadable' ? 'unreadable' : savedEvent ? 'saved this generation' : 'none this generation';
-  const waiter: Reads['waiter'] = !mine ? 'unreadable' : generationWaiter(s, role, anchor, look.waiter);
+  const waiter: Reads['waiter'] = !mine ? 'unreadable' : mine.provider === 'codex' ? codexWatchEnded(s, role, mine.generation, anchor) : generationWaiter(s, role, anchor, look.waiter);
 
   const launched: Reads['launched'] = w === 'unreadable' || policy === 'unreadable' ? 'unreadable'
     : mine ? { generation: mine.generation, state: mine.state, external_id: mine.external_id ?? null } : 'not launched by the supervisor';

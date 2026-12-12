@@ -180,6 +180,36 @@ test('checkpoint and waiter reads bind to the generation by event id, not by tim
   assert.equal(read().waiter, 'ended this generation, none open');
 });
 
+// T3136: a Codex generation arms no waiter; its watch's own end on handover, for this generation, is the boundary's waiter read.
+test('a ready Codex generation is at its boundary once its watch ended on handover for this generation', async (t) => {
+  const { readReplacement } = await import('../dist/supervisor-replace.js');
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-replace-'));
+  const s = new Store(join(dir, 'state.db'), 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
+  t.after(() => { if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
+  const cid = '33333333-3333-4333-8333-333333333333', at = new Date().toISOString();
+  s.event('supervisor-policy', cid, 'configured', { policy: { controller_id: cid } });
+  s.run('INSERT INTO managed_controllers VALUES(?,?,?,?,?,?,?)', cid, s.ws, 'c', join(dir, 'lock'), process.pid, processIdentity(process.pid), at);
+  s.run("INSERT INTO managed_workers(id,workspace_id,role,controller_id,generation,token_hash,state,provider,configuration_digest,updated_at,context,pid,process_start) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    'w3', s.ws, 'b', cid, 2, 'h', 'ready', 'codex', 'd', at, '{}', process.pid, processIdentity(process.pid));
+  s.run('INSERT INTO managed_transitions(id,worker_id,generation,idempotency_key,state,expected_task_versions,launch_token_hash,created_at,updated_at,payload) VALUES(?,?,?,?,?,?,?,?,?,?)', 't3', 'w3', 2, 'k', 'ready', '[]', 'h', at, at, '{}');
+  // The look's waiter is a Claude session's; for Codex it is never read.
+  const read = () => readReplacement(s, 'b', { waiter: 'none', jobs: 0, stop: false }, [], true);
+  s.event('watch-dispatch', 'b', 'ended', { epoch: 1, reason: 'handover', generation: 2 }); // before the launch: not this generation's
+  s.event('managed-transition', 't3', 'attended-launch-intent', { generation: 2 });
+  assert.equal(read().waiter, 'armed, open or unknown');
+  s.event('checkpoint', 'b', 'saved', {});
+  s.event('watch-dispatch', 'b', 'ended', { epoch: 2, reason: 'handover', generation: 1 }); // a predecessor's generation
+  assert.equal(read().waiter, 'armed, open or unknown');
+  s.event('watch-dispatch', 'b', 'ended', { epoch: 3, reason: 'stopped' });
+  assert.equal(read().waiter, 'armed, open or unknown');
+  s.event('watch-dispatch', 'b', 'ended', { epoch: 4, reason: 'handover', generation: 2 });
+  assert.equal(read().waiter, 'ended this generation, none open');
+  assert.equal(read().boundary, 'acknowledged with a saved checkpoint');
+  s.event('wake-enrollment', 'b', 'opened', { epoch: 5 }); // a watch opened again after it: no longer ended
+  assert.equal(read().waiter, 'armed, open or unknown');
+  assert.equal(read().boundary, 'not at a boundary');
+});
+
 // T2228 2b-i: look.jobs counts a finished job that left orphans, as attended.ts's settled() does; this also makes a nudge 'busy'.
 test('look.jobs counts a job with orphans like the attended probe does', async (t) => {
   const { lookAt } = await import('../dist/supervisor-service.js');
