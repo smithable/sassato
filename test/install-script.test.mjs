@@ -16,7 +16,7 @@ function fixture(t, { folder = false, fake = false } = {}) {
   const bare = join(dir, 'origin.git'), clone = join(dir, 'clone');
   git(dir, 'init', '-q', '--bare', '-b', 'main', bare);
   git(dir, 'clone', '-q', bare, clone);
-  writeFileSync(join(clone, 'package.json'), fake ? '{"name":"fixture","version":"0.0.0","scripts":{"build":"mkdir -p dist && touch dist/cli.js","test":"true"}}\n' : '{"name":"fixture","version":"0.0.0"}\n');
+  writeFileSync(join(clone, 'package.json'), fake ? '{"name":"fixture","version":"0.0.0","scripts":{"build":"mkdir -p dist && touch dist/cli.js","test":"touch tests-ran","smoke":"touch smoke-ran"}}\n' : '{"name":"fixture","version":"0.0.0"}\n');
   if (fake) {   // a project that builds, with a CLI that answers --version and fails doctor on the database named FAIL_DB
     writeFileSync(join(clone, 'package-lock.json'), '{"name":"fixture","version":"0.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"fixture","version":"0.0.0"}}}\n');
     mkdirSync(join(clone, 'bin'));
@@ -37,10 +37,12 @@ function fixture(t, { folder = false, fake = false } = {}) {
   // The `sassato` command the script calls after the switch: whatever the global package then is.
   const cmd = join(dir, 'cmd'); mkdirSync(cmd);
   writeFileSync(join(cmd, 'sassato'), `#!/bin/sh\nexec "${process.execPath}" "${pkg}/bin/sassato.js" "$@"\n`); chmodSync(join(cmd, 'sassato'), 0o755);
+  // T3182: a gh of the fixture's own, never GitHub: it logs its arguments and answers from FAKE_GH_OUT, or fails without one.
+  writeFileSync(join(cmd, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${dir}/gh.log"\n[ -n "$FAKE_GH_OUT" ] || { echo "could not connect" >&2; exit 1; }\ncat "$FAKE_GH_OUT"\n`); chmodSync(join(cmd, 'gh'), 0o755);
   const run = (...args) => spawnSync('bash', [resolve('scripts/install.sh'), '--repo', clone, ...args], { encoding: 'utf8', env: { ...process.env, PATH: cmd + ':' + process.env.PATH, npm_config_prefix: prefix, SASSATO_DB: db, FAIL_DB: process.env.FAIL_DB ?? '' } });
   const untouched = () => folder ? assert.equal(lstatSync(pkg).isDirectory(), true) : assert.equal(readlinkSync(pkg), installed);
   const lockFile = join(prefix, 'lib', 'node_modules', 'sassato.lock');
-  return { dir, run, onMain, offMain, untouched, lockFile, pkg, db };
+  return { dir, run, onMain, offMain, untouched, lockFile, pkg, db, clone, git };
 }
 
 test('a commit that is not on origin/main, or does not exist, is refused and nothing is exported (T2564)', (t) => {
@@ -174,4 +176,44 @@ test('the script works under umask 077 and makes its folder and the database cop
   assert.match(text, /^set -euo pipefail\numask 077/m);
   assert.match(text, /mkdir "\$into"[^\n]*\nchmod 700 "\$into"/);
   assert.match(text, /chmod 600 "\$into\/before\.db"/);
+});
+
+// T3182: the local npm test is skipped only for a clean checkout at the exact commit, on origin/main, with a completed,
+// successful CI run of that commit on a push to main. Every other case runs the tests here. The smoke test always runs.
+test('install.sh skips the local tests only for a commit GitHub CI passed on main, and runs them in every other case (T3182)', (t) => {
+  const f = fixture(t, { fake: true });
+  f.git(f.clone, 'checkout', '-q', '--detach', f.onMain);
+  const run = (label, runs, prepare = () => {}, ref = f.onMain) => {
+    const out = join(f.dir, `gh-${label}.json`);
+    if (runs !== undefined) writeFileSync(out, typeof runs === 'string' ? runs : JSON.stringify(runs));
+    process.env.FAKE_GH_OUT = runs === undefined ? '' : out; t.after(() => { delete process.env.FAKE_GH_OUT; });
+    prepare();
+    const into = join(f.dir, `into-${label}`), r = f.run('--commit', ref, '--into', into, '--dry-run');
+    assert.equal(r.status, 0, label + ': ' + r.stderr + r.stdout);
+    return { r, tests: existsSync(join(into, 'src', 'tests-ran')), smoke: existsSync(join(into, 'src', 'smoke-ran')) };
+  };
+  const ok = { databaseId: 4242, status: 'completed', conclusion: 'success', headSha: f.onMain, event: 'push', headBranch: 'main' };
+  const green = run('green', [ok]);
+  assert.equal(green.tests, false); assert.equal(green.smoke, true);
+  assert.match(green.r.stdout, /GitHub CI run 4242 of smithable\/sassato passed for [0-9a-f]{40} on a push to main; the local npm test is skipped/);
+  const asked = readFileSync(join(f.dir, 'gh.log'), 'utf8').trim().split('\n').at(-1);
+  assert.match(asked, new RegExp(`^run list -R smithable/sassato --workflow ci.yml --commit ${f.onMain} --event push --branch main `));
+  for (const [label, runs, why, prepare] of [
+    ['missing', [], /no CI run on a push to main for this commit/],
+    ['running', [{ ...ok, status: 'in_progress', conclusion: '' }], /no passing run: in_progress\/none/],
+    ['failed', [{ ...ok, conclusion: 'failure' }], /no passing run: completed\/failure/],
+    ['other commit', [{ ...ok, headSha: f.offMain }], /no CI run on a push to main for this commit/],
+    ['pull request', [{ ...ok, event: 'pull_request' }], /no CI run on a push to main for this commit/],
+    ['not json', 'oops', /gh gave no JSON/],
+    ['unreachable', undefined, /gh did not answer: could not connect/],
+    ['dirty tree', [ok], /the checkout in .* has changes/, () => writeFileSync(join(f.clone, 'package.json'), '{}\n')],
+  ]) {
+    const x = run(label, runs, prepare);
+    assert.equal(x.tests, true, label); assert.equal(x.smoke, true, label); assert.match(x.r.stdout, why, label);
+    if (label === 'dirty tree') f.git(f.clone, 'checkout', '-q', '--', 'package.json');
+  }
+  // The checkout's HEAD is another commit than the one installed: the tests run here, whatever CI says of it.
+  f.git(f.clone, 'checkout', '-q', '--detach', f.offMain);
+  const wrong = run('wrong head', [ok]);
+  assert.equal(wrong.tests, true); assert.match(wrong.r.stdout, /the checkout's HEAD is [0-9a-f]{40}, not [0-9a-f]{40}/);
 });
