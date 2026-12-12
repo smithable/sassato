@@ -3,7 +3,8 @@
 import type { Row, Store } from './storage.js';
 import { check, now, text } from './errors.js';
 import { send } from './coordination.js';
-import { change, closing, human, lease, taskId, workOnly } from './tasks.js';
+import { change, closing, human, lease, noteTask, taskId, taskView, workOnly } from './tasks.js';
+import { runningWaiter } from './waiter-beat.js';
 import { workspaceSettings, type WorkspaceSettings } from './workspace-settings.js';
 
 /** Who confirms a close besides a human: the first confirmer for any other role's task, the second for the first's
@@ -43,9 +44,32 @@ export function confirmCloses(s: Store, tasks: string[]): Row[] {
   }));
 }
 
+/** T3201: a role runs a session now when its waiter beats or the supervisor has it running. */
+export function liveSession(s: Store, role: string): boolean {
+  return Boolean(runningWaiter(s, role) || s.get("SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=? AND state IN ('running','draining') LIMIT 1", s.ws, role));
+}
+
+/** T3200: the closes waiting for this role's confirm, and since when the oldest has waited; none for a human or another role. */
+export function closesFor(s: Store, role: string): { count: number; oldest: string } | undefined {
+  const settings = workspaceSettings(s);
+  if (!settings.close_confirmers.includes(role)) return undefined;
+  const mine = s.all("SELECT closed_by,human_only,closing_since FROM tasks WHERE workspace_id=? AND status='done' AND closing_since IS NOT NULL AND kind='work' ORDER BY closing_since", s.ws)
+    .filter((r) => r.closed_by !== role && confirmerOf(settings, r) === role);
+  return mine.length ? { count: mine.length, oldest: String(mine[0].closing_since) } : undefined;
+}
+/** The quiet line a confirmer's wake and context carry: one line, never an entry per task. */
+export function closesLine(s: Store, role: string, now = Date.now()): string | undefined {
+  const w = closesFor(s, role);
+  if (!w) return undefined;
+  const hours = Math.max(0, Math.floor((now - Date.parse(w.oldest)) / 3_600_000));
+  return `Closes waiting for your confirm: ${w.count}, the oldest ${hours ? `${hours} h` : 'under an hour'}; read them with sassato tasks --closing`;
+}
+
 /** Gives a close back to the role that closed it: doing again, its done time cleared, with urgent mail. The tasks after
  * it, released at its close, stay released: their dependency on it is removed, and the mail names them. An approved review
- * is cleared, as on a reopen: the work may change before its next done. */
+ * is cleared, as on a reopen: the work may change before its next done. T3201: when that role runs no session (no waiter
+ * beats, nothing supervised runs), the task is left open for the pick instead, with the reason as a note and no mail;
+ * a routing to that role is cleared with it, so any worker the pick gives it to may take it. */
 export function rejectClose(s: Store, task: string, reason: string): Row {
   text(reason, 'reject reason');
   return s.tx(() => {
@@ -56,9 +80,15 @@ export function rejectClose(s: Store, task: string, reason: string): Row {
       change(s, dependant, {}, 'dependency-removed', { depends_on: id, reason: `${id}'s close was given back; it stays released` });
     }
     const released = after.map((t) => taskId(t));
-    const result = change(s, row, { status: 'doing', owner: row.owner ?? row.closed_by, lease_until: lease(), completed_at: null, closing_since: null, confirmed_at: null, reviewed_by: null, review_note: null }, 'close-rejected', { reason, closed_by: row.closed_by, released });
-    const holder = row.owner ?? row.closed_by;
-    if (holder && holder !== s.requireActor())
+    const holder = row.owner ?? row.closed_by, actor = s.requireActor(), live = Boolean(holder) && liveSession(s, holder);
+    const cleared = { completed_at: null, closing_since: null, confirmed_at: null, reviewed_by: null, review_note: null };
+    if (!live) {
+      change(s, row, { ...cleared, status: 'open', owner: null, lease_until: null, for_role: row.for_role === holder ? null : row.for_role }, 'close-rejected', { reason, closed_by: row.closed_by, released, left_open: true });
+      noteTask(s, id, `Close given back by ${actor}: ${reason}. ${holder ?? 'Its role'} runs no session, so it is open for the pick.${released.length ? ` ${released.join(', ')}, released at the close, stay released.` : ''}`);
+      return { ...taskView(s.task(id)), left_open: `${holder ?? 'its role'} runs no session: ${id} is open for the pick, the reason noted on it` };
+    }
+    const result = change(s, row, { ...cleared, status: 'doing', owner: holder, lease_until: lease() }, 'close-rejected', { reason, closed_by: row.closed_by, released });
+    if (holder !== actor)
       send(s, [holder], `${id}'s close was given back to you by ${s.requireActor()}: ${reason}${released.length ? ` (${released.join(', ')}, released at the close, stay released)` : ''}`, { task: id, urgent: true });
     return result;
   });

@@ -316,10 +316,11 @@ export function taskStats(s: Store, options: TaskStatsOptions = {}): Row {
   check(options.since === undefined || !Number.isNaN(Date.parse(options.since)), 'Use --since with a date, such as 2026-11-22', 2);
   const since = options.since === undefined ? '' : new Date(options.since).toISOString(), now = (options.now ?? new Date()).toISOString();
   return s.snapshot(() => {
-    // A task reopened and not closed again is not counted until its next done.
+    // A task reopened and not closed again is not counted until its next done. A close confirmed by a second session
+    // (T3105) counts from the confirm, as the closed-since list does (T3201).
     const rows = s.all(`SELECT c.* FROM task_closings c JOIN tasks t ON t.workspace_id=c.workspace_id AND t.id=c.task_id AND t.status='done' AND t.closing_since IS NULL
       WHERE c.workspace_id=? AND c.id=(SELECT max(id) FROM task_closings x WHERE x.workspace_id=c.workspace_id AND x.task_id=c.task_id)
-      AND c.closed_at>=? ORDER BY c.closed_at`, s.ws, since);
+      AND coalesce(t.confirmed_at,c.closed_at)>=? ORDER BY coalesce(t.confirmed_at,c.closed_at)`, s.ws, since);
     // Every reopen in the task's history, from before schema 34 too (a reopen follows a closing).
     const reopened = new Map<string, number>();
     for (const r of s.all(`SELECT entity_id,count(*) AS n FROM events_all WHERE workspace_id=? AND entity='task' AND action='reopened' GROUP BY entity_id`, s.ws)) reopened.set(r.entity_id, Number(r.n));

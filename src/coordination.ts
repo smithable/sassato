@@ -18,6 +18,7 @@ import { aged } from './tasks.js';
 import { topicCounts } from './topics.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { normalizeOption, ROLE_OPTION_KEYS, validateRoleOptions, type RoleOptions } from './role-options.js';
+import { closesLine } from './close-confirm.js';
 
 function optionalText(value: string | null | undefined, label: string, max = 2_000): string | null {
   if (value === undefined || value === null || value === '') return null;
@@ -383,12 +384,12 @@ export function getWip(s: Store, role?: string): Row {
 const clip = (value: unknown, max = 160): string => String(value ?? '').replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').slice(0,max);
 export interface ContextData {
   workspace: string; role: string; permissions: string; cursor: number; snapshot_cursor: number; since: number; truncated: boolean; counts_are_lower_bounds: boolean;
-  counts: Record<string,number>; sections: Record<string,Row[]>; brief?:boolean; delta?:boolean; line_length?:number; rules?:Row;
+  counts: Record<string,number>; sections: Record<string,Row[]>; brief?:boolean; delta?:boolean; line_length?:number; rules?:Row; closes?: string;
 }
 /** A consistent, bounded read snapshot. The cursor stops before omitted fact/answer events; repeat delivery is possible, lost delivery is not. It is never an acknowledgement. */
 export function context(s: Store, options: { since?: number; limit?: number; brief?:boolean; lineLength?:number } = {}): ContextData {
   const since0=options.since;
-  if(options.brief&&since0!==undefined)return s.snapshot(()=>{const data=contextDelta(s,{...options,since:since0}),rules=ruleBrief(s,data.role);if(rules.set_version!==0&&rules.loaded!==rules.set_version)data.rules={set_version:rules.set_version,loaded:rules.loaded};return data;});
+  if(options.brief&&since0!==undefined)return s.snapshot(()=>{const data=contextDelta(s,{...options,since:since0}),rules=ruleBrief(s,data.role);withCloses(s,data);if(rules.set_version!==0&&rules.loaded!==rules.set_version)data.rules={set_version:rules.set_version,loaded:rules.loaded};return data;});
   const lineLength=integer(options.lineLength??200,'line length',80,500);
   const actor = s.requireActor(), since = integer(options.since ?? 0,'since cursor'), count = integer(options.limit ?? 3,'context limit',1,5);
   return s.snapshot(() => {
@@ -468,10 +469,16 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
       data.truncated = true;
     }
     Object.assign(data.counts,topicCounts(s));
+    withCloses(s,data);
     // The rules are never cut short: a set read in part is no answer (T1276).
     if (options.brief) data.rules = ruleBrief(s,actor);
     return data;
   });
+}
+/** T3200: the closes waiting for this role's confirm, as a count and the oldest's age: one quiet line, read before the rest. */
+function withCloses(s: Store, data: ContextData): void {
+  const line = closesLine(s, data.role);
+  if (line) data.closes = line;
 }
 // Rule text keeps its lines; only control and direction characters go.
 const ruleText = (value: string): string => value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,' ');
@@ -492,6 +499,7 @@ export function renderContext(data: ContextData): string {
   lines.push(data.permissions);
   if(data.delta)lines.push(`${data.counts.facts_unchanged??0} unchanged facts; sas facts to read them.`);
   else lines.push(`Inbox: ${data.counts.inbox_unread ?? 0} unread, ${data.counts.inbox_read ?? 0} read and pending.`);
+  if (data.closes) lines.push(data.closes);
   if (data.counts.topics_open) lines.push(`Topics: ${data.counts.topics_open} open (${data.counts.topics_questions ?? 0} pending questions); sas topics to read them.`);
   for (const [section,rows] of Object.entries(data.sections)) if (section !== 'stop' && section !== 'hold') for (const row of rows) {
     const values = Object.entries(row).filter(([,value])=>value !== null && value !== '' && value !== false).map(([key,value])=>key === 'id' ? value : `${key}=${value}`).join(' · ');

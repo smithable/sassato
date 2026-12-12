@@ -18,6 +18,7 @@ import { AppError, check, integer, text } from './errors.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { askChecks, type Ask } from './checks.js';
 import { ownBuild } from './urgent-confirm.js';
+import { closesLine } from './close-confirm.js';
 
 export const WAKE_TEXT_LIMIT = 1500;
 export interface WakeOptions extends WaitOptions {
@@ -322,7 +323,9 @@ function formatWake(s: Store, options: WakeOptions, since: number, result: WaitR
     lines.push(`nothing new: re-arm only · ${unchanged} · ${options.pending?'The launcher owns the waiter.':rearm([])}`);
     return {text:lines.join('\n'),result,acknowledged,delivered,commit};
   }
-  lines.push(`Wake for ${actor}: ${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}${result.digest ? ` (${result.digest.flush})` : ''} · cursor ${result.cursor}`, ...body, ...asks);
+  // T3200: a confirmer's wake names the closes that wait for it in one line, never an entry per task.
+  const closes = closesLine(s, actor);
+  lines.push(`Wake for ${actor}: ${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}${result.digest ? ` (${result.digest.flush})` : ''} · cursor ${result.cursor}`, ...body, ...(closes ? [closes] : []), ...asks);
   if (options.pending) {
     lines.push('Handle this digest and checkpoint. The launcher owns the waiter.');
     if (toAck.length) lines.push(`Acknowledge handled mail with sassato ack ${toAck.join(' ')} --as ${actor} --workspace ${s.workspace}.`);
