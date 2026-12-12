@@ -38,14 +38,18 @@ export function captureSupervisorSnapshot(s:Store,role:string,checkout:string,di
   check(cwd.dev===after.dev && cwd.ino===after.ino && supervisorDigest(identity)===supervisorDigest(second) && supervisorDigest(manifest)===supervisorDigest(dirtyManifest(identity.checkout_root)),'Files changed during supervisor snapshot capture',4);
   return {checkout_id:checkout,working_dir:identity.working_dir,cwd_device:String(cwd.dev),cwd_inode:String(cwd.ino),identity,manifest,manifest_digest:supervisorDigest(manifest),task_versions,notification_progress:progress,configuration,configuration_digest:supervisorDigest(configuration)};
 }
+/** The held tasks without their versions (T3159). */
+const held=(rows:unknown)=>Array.isArray(rows)?rows.map((r:Row)=>({id:r.id,status:r.status,owner:r.owner})):rows;
 export function assertSupervisorSnapshot(s:Store,role:string,expected:Row):void {
   const current=captureSupervisorSnapshot(s,role,expected.checkout_id,expected.working_dir,expected.configuration);
-  const expectedFields=Object.fromEntries(Object.keys(current).map(key=>[key,expected[key]]));
-  check(supervisorDigest(current)===supervisorDigest(expectedFields),'Repository, dirty files, settings, tasks or notification progress changed; reconcile before lifecycle work',4);
+  // Tasks by which are held and in what state, not by version: another role's note after ready changes a version and
+  // nothing the next generation takes over (T3159, as the replacement read since T3136).
+  const expectedFields=Object.fromEntries(Object.keys(current).map(key=>[key,key==='task_versions'?held(expected[key]):expected[key]]));
+  check(supervisorDigest({...current,task_versions:held(current.task_versions)})===supervisorDigest(expectedFields),'Repository, dirty files, settings, tasks or notification progress changed; reconcile before lifecycle work',4);
 }
 export function assertSupervisorReservation(s:Store,role:string,expected:Row):void {
   assertPhysicalIdentity(expected.identity);const cwd=statSync(expected.working_dir,{bigint:true});
   check(String(cwd.dev)===expected.cwd_device && String(cwd.ino)===expected.cwd_inode,'Working directory identity changed',4);
   const tasks=s.all("SELECT id,version,status,owner FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id",s.ws,role);
-  check(supervisorDigest(tasks)===supervisorDigest(expected.task_versions) && supervisorDigest(getNotificationProgress(s,role))===supervisorDigest(expected.notification_progress) && supervisorDigest(s.role(role))===supervisorDigest(expected.configuration.role_settings),'Tasks, progress or role configuration changed during capture',4);
+  check(supervisorDigest(held(tasks))===supervisorDigest(held(expected.task_versions)) && supervisorDigest(getNotificationProgress(s,role))===supervisorDigest(expected.notification_progress) && supervisorDigest(s.role(role))===supervisorDigest(expected.configuration.role_settings),'Tasks, progress or role configuration changed during capture',4);
 }

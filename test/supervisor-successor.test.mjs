@@ -1,6 +1,6 @@
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { addTask,takeTask } from '../dist/tasks.js';
+import { addTask,takeTask,noteTask } from '../dist/tasks.js';
 import { saveNotificationProgress } from '../dist/notification-progress.js';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -112,6 +112,23 @@ test('a drained fixture generation is replaced: TERM, a successor under the same
   for(const token of [secret.worker_token,secret.launch_token,'SASSATO_WORKER_TOKEN'])assert.equal(said.includes(token),false);
   log.length=0;await successorRound(f.s,Date.now(),io);
   assert.equal(log.some(e=>['signal','spawned','blocked'].includes(e.step)),false,JSON.stringify(log));
+});
+
+// T3159: the guard just before TERM compares which tasks are held and in what state, not their versions.
+test('a note by another role after ready no longer fails the retirement; a task that left the worker still does',async t=>{
+  await t.test('a note',async t=>{
+    const {f,child}=await drained(t),{log,io}=service(t,f);
+    f.s.actor='reviewer';noteTask(f.s,f.task.id,'Read after ready.');
+    await successorRound(f.s,Date.now(),io);
+    assert.deepEqual(log.filter(e=>e.event==='actuation').map(e=>e.step).filter(s=>s!=='re-read'),['signal','spawned','released'],JSON.stringify(log));
+    assert.equal(child.signalCode,'SIGTERM');
+  });
+  await t.test('a task that left',async t=>{
+    const {f,child}=await drained(t),{log,io}=service(t,f);
+    f.s.run("UPDATE tasks SET owner='reviewer' WHERE id=?",Number(String(f.task.id).slice(1)));
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(log.some(e=>e.step==='signal'),false,JSON.stringify(log));assert.equal(child.exitCode===null&&child.signalCode===null,true);
+  });
 });
 
 test('nothing is signalled without the switch, the locks, a stop file or a tree known to be the recorded process alone',async t=>{
