@@ -104,6 +104,8 @@ ci_green() {   # prints the passing run's id, or the reason there is none on std
     const mine = runs.filter((r) => r && r.headSha === sha && r.event === "push" && r.headBranch === "main")
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
     const newest = mine[0];
+    // Two runs of the same moment: which came last is not known, so neither is trusted.
+    if (mine.length > 1 && String(mine[1].createdAt) === String(newest.createdAt)) { console.error("two runs of this commit at the same time " + newest.createdAt + "; which is newest is not known"); process.exit(1); }
     if (newest && newest.status === "completed" && newest.conclusion === "success" && Number.isSafeInteger(newest.databaseId) && !Number.isNaN(Date.parse(newest.createdAt))) { process.stdout.write(String(newest.databaseId)); process.exit(0); }
     console.error(mine.length ? "no passing run: " + mine.map((r) => r.status + "/" + (r.conclusion || "none")).join(", ") : "no CI run on a push to main for this commit");
     process.exit(1);' "$sha" <<<"$answer"

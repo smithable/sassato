@@ -208,6 +208,7 @@ test('install.sh skips the local tests only for a commit GitHub CI passed on mai
     ['not json', 'oops', /gh gave no JSON/],
     ['an older success, a later failure', [{ ...ok }, { ...ok, ...later, conclusion: 'failure' }], /no passing run: completed\/failure/],
     ['an older success, a later run going', [{ ...ok, ...later, status: 'in_progress', conclusion: '' }, { ...ok }], /no passing run: in_progress\/none/],
+    ['a success and a failure at the same time', [{ ...ok }, { ...ok, databaseId: 4344, conclusion: 'failure' }], /two runs of this commit at the same time/],
     ['untracked file', [ok], /the checkout in .* has changes/, () => { f.git(f.clone, 'config', 'status.showUntrackedFiles', 'no'); writeFileSync(join(f.clone, 'stray'), 'x'); }],
     ['unreachable', undefined, /gh did not answer: could not connect/],
     ['dirty tree', [ok], /the checkout in .* has changes/, () => writeFileSync(join(f.clone, 'package.json'), '{}\n')],
