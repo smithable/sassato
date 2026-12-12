@@ -16,7 +16,6 @@ import { check, text } from './errors.js';
 import { send, processIdentity, sessionState } from './coordination.js';
 
 export const HOLD_MINUTES = 45;
-const RECORD_MARGIN_MS = 5_000;
 const KIND = 'install';
 const PAUSE = 'Finish the run you are in; start no build, lint or test run; read and write only.';
 
@@ -67,12 +66,11 @@ function builtAfter(s: Store, since: number): { build: string; seen: number }[] 
 /** Says this build exists, once on the machine, and only when it was built after a hold that is set: with no hold, a command writes nothing (an event would read as news to every waiter). */
 function recordBuild(s: Store, me: Build | undefined, at = Date.now()): void {
   // Only while the hold is still in force: one already ended (its time, or another new build) needs no record. The
-  // event takes its own time a moment later, so the last seconds before the deadline count as ended: a new build is
-  // then held a few seconds longer, and no record falls after the deadline.
-  const hold = me && holdActive(s, at + RECORD_MARGIN_MS);
+  // record carries the very time it was judged by, so no record is dated after the deadline, however late it is written.
+  const hold = me && holdActive(s, at);
   if (!me || !hold || Date.parse(me.built_at) <= Date.parse(hold.set_at)) return;
   for (const w of workspaces(s)) if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='build' AND entity_id=? LIMIT 1", w, me.build)) return;
-  s.event('build', me.build, 'seen', { built_at: me.built_at });
+  s.event('build', me.build, 'seen', { built_at: me.built_at }, new Date(at).toISOString());
 }
 
 /**

@@ -205,10 +205,13 @@ test('once the hold has ended, a new build writes nothing in any workspace: no w
   assert.equal(settleHold(other, undefined, newer(set, 'second')), undefined);
   assert.equal(count(), before, 'a second new build after the end writes no event');
   settleHold(sup, undefined, old); // its workspace records that end
-  const late = setHold(f.store('hassist'), 'install', 'again', old);
+  const late = setHold(f.store('hassist'), 'install', 'again', old), lateHold = holdActive(sup);
   const expiredOnly = count();
   assert.equal(settleHold(other, Date.parse(late.ends_at) + 1000, newer(late, 'third')), undefined, 'expired, not yet recorded by its workspace');
   assert.equal(count(), expiredOnly, 'and nothing is written for it either');
-  assert.equal(settleHold(other, Date.parse(late.ends_at) - 2000, newer(late, 'fourth')), undefined, 'two seconds before the deadline');
-  assert.equal(count(), expiredOnly, 'counts as ended for the record: none can land after the deadline');
+  // Judged two seconds before the deadline and written whenever: the record carries the time it was judged by.
+  settleHold(other, Date.parse(late.ends_at) - 2000, newer(late, 'fourth'));
+  const record = other.get("SELECT created_at FROM events WHERE entity='build' AND entity_id='fourth'");
+  assert.equal(Date.parse(record.created_at), Date.parse(late.ends_at) - 2000);
+  assert.equal(endedBy(sup, lateHold, Date.parse(late.ends_at) + 60_000), 'the new build fourth started', 'read alike everywhere');
 });
