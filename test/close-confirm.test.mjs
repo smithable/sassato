@@ -14,6 +14,8 @@ import { taskStats } from '../dist/stats.js';
 import { closesFor, closesLine, confirmCloses, confirmerOf, liveSession, rejectClose } from '../dist/close-confirm.js';
 import { context, processIdentity, renderContext } from '../dist/coordination.js';
 import { beatFile } from '../dist/waiter-beat.js';
+import { wake } from '../dist/wake.js';
+import { saveNotificationProgress } from '../dist/notification-progress.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { findStalls } from '../dist/stalls.js';
 
@@ -251,4 +253,20 @@ test('the confirmer\'s wake and context carry one line with the count and the ol
   as(s, 'f', () => confirmCloses(s, [at(s, one.id), at(s, two.id)]));
   assert.equal(closesLine(s, 'f'), undefined);
   assert.equal(own.status, 'closing');
+});
+
+test('a confirmer\'s wake with nothing else new still names the closes that wait, and another role\'s does not; a reject reason stays short enough for its note (T3200, T3201)', async (t) => {
+  const s = fixture(t), done = closed(s, 'a', 'Waiting');
+  const stopFile = join(dirname(s.path), 'STOP'), latest = s.get('SELECT coalesce(max(id),0) AS n FROM events').n;
+  for (const role of ['f', 'b']) as(s, role, () => saveNotificationProgress(s, { cursor: latest, expected_version: 0 }));
+  // wake is async: the actor is set for the whole wait, not by as(), which restores it at the first await.
+  const woken = async (role) => { const before = s.actor; s.actor = role; try { return await wake(s, { stopFile, timeout: 1, settle: 1, settleMax: 1 }); } finally { s.actor = before; } };
+  const fable = await woken('f');
+  assert.match(fable.text, /Closes waiting for your confirm: 1, the oldest under an hour; read them with sassato tasks --closing\n(Nothing new for f|nothing new: re-arm only)/);
+  const other = await woken('b');
+  assert.match(other.text, /Nothing new for b|nothing new: re-arm only/);
+  assert.doesNotMatch(other.text, /Closes waiting/);
+  assert.throws(() => as(s, 'f', () => rejectClose(s, at(s, done.id), 'x'.repeat(1501))), /reject reason must be nonempty and at most 1500 characters/);
+  const back = as(s, 'f', () => rejectClose(s, at(s, done.id), 'x'.repeat(1500)));
+  assert.equal(back.status, 'open');
 });

@@ -315,16 +315,19 @@ function formatWake(s: Store, options: WakeOptions, since: number, result: WaitR
   // Session checks ride a wake that was coming anyway (docs/session-checks.md), so a quiet wake with an ask
   // is printed in full.
   const asks=askLines(s,actor);
+  // T3200: a confirmer's wake names the closes that wait for it in one line, never an entry per task; a wake with
+  // nothing else new carries it too, since a waiting close may be all there is.
+  const closes = closesLine(s, actor);
   if (quiet && !asks.length) {
+    if (closes) lines.push(closes);
     lines.push(`Nothing new for ${actor} · cursor ${result.cursor} · re-arm: ${rearm([])}`);
     return { text: lines.join('\n'), result, acknowledged, delivered, commit };
   }
   if(idleOnly && !asks.length){
+    if (closes) lines.push(closes);
     lines.push(`nothing new: re-arm only · ${unchanged} · ${options.pending?'The launcher owns the waiter.':rearm([])}`);
     return {text:lines.join('\n'),result,acknowledged,delivered,commit};
   }
-  // T3200: a confirmer's wake names the closes that wait for it in one line, never an entry per task.
-  const closes = closesLine(s, actor);
   lines.push(`Wake for ${actor}: ${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}${result.digest ? ` (${result.digest.flush})` : ''} · cursor ${result.cursor}`, ...body, ...(closes ? [closes] : []), ...asks);
   if (options.pending) {
     lines.push('Handle this digest and checkpoint. The launcher owns the waiter.');

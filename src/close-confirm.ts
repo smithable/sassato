@@ -71,7 +71,8 @@ export function closesLine(s: Store, role: string, now = Date.now()): string | u
  * beats, nothing supervised runs), the task is left open for the pick instead, with the reason as a note and no mail;
  * a routing to that role is cleared with it, so any worker the pick gives it to may take it. */
 export function rejectClose(s: Store, task: string, reason: string): Row {
-  text(reason, 'reject reason');
+  // Short enough to stay whole inside the note it becomes when the role runs no session (T3201).
+  text(reason, 'reject reason', 1500);
   return s.tx(() => {
     const row = proposal(s, task), id = taskId(row); confirmable(s, row);
     const after = s.all("SELECT t.* FROM dependencies d JOIN tasks t ON t.workspace_id=d.workspace_id AND t.id=d.task_id WHERE d.workspace_id=? AND d.depends_on=? AND t.status NOT IN ('done','dropped') ORDER BY t.id", s.ws, row.id);
