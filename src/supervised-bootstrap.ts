@@ -57,7 +57,10 @@ async function main(): Promise<void> {
   const deadline = s.tx(() => {
     const t = own(), payload = JSON.parse(t.payload);
     check(t.state === 'starting' && t.worker_state === 'starting' && !t.bootstrap_pid, 'Bootstrap already registered; no duplicate', 4);
-    s.run('UPDATE managed_transitions SET bootstrap_pid=?,bootstrap_start=?,payload=?,updated_at=? WHERE id=?', process.pid, start, JSON.stringify({ ...payload, holder_pid: holder, holder_start: holderStart }), now(), t.id);
+    // The app server is the generation's own, for its whole life: recorded here, so the replacement read can tell it from work the worker started (T3136).
+    const server = children?.server.pid ? { pid: children.server.pid, start: processIdentity(children.server.pid) } : undefined;
+    check(!children || server?.start, 'The app server has no readable identity', 4);
+    s.run('UPDATE managed_transitions SET bootstrap_pid=?,bootstrap_start=?,payload=?,updated_at=? WHERE id=?', process.pid, start, JSON.stringify({ ...payload, holder_pid: holder, holder_start: holderStart, ...(server ? { codex_app_server: server } : {}) }), now(), t.id);
     s.event('managed-transition', t.id, 'bootstrap-registered', { generation: t.generation, pid: process.pid, process_start: start, holder_pid: holder, holder_start: holderStart, evidence_kind: SUPERVISED, ...(thread ? { codex_thread: thread } : {}) });
     return Date.now() + Math.max(0, Math.min(120_000, Date.parse(payload.bootstrap_deadline) - Date.now()));
   });

@@ -139,11 +139,12 @@ export function readySupervised(s: Store, report: unknown, expected: number): Ro
  * as any worker does, and hand over when asked. Only Claude Code arms a waiter, which ready needs.
  */
 /** Who may ask a generation to hand over: the humans, the policy's controller role and the first of the nudge chain. */
-function askers(s: Store, role: string): string {
+export function askerRoles(s: Store, role: string): string[] {
   const humans = s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human' ORDER BY name", s.ws).map((r: Row) => r.name as string);
   const agents = [getSupervisorPolicy(s)?.controller_role, workspaceSettings(s).nudge_escalate].filter((r): r is string => !!r && r !== role);
-  return [...new Set([...humans, ...agents])].join(', ');
+  return [...new Set([...humans, ...agents])];
 }
+const askers = (s: Store, role: string): string => askerRoles(s, role).join(', ');
 /** A Codex generation's conversation is made for it: `thread` is the one it reconciles with, not one it guesses. */
 export function supervisedPrompt(s: Store, role: string, task: string, generation: number, thread?: string): string {
   const codex = s.role(role).provider === 'codex';

@@ -1,9 +1,10 @@
 // T2228 step 2a: what a same-role replacement would need. Nothing here signals, spawns or writes; the actuation
 // (step 2b, supervisor-successor.ts) is behind its own human-only flag. Each read is a value or 'unreadable';
 // anything unreadable, held or unknown makes the answer "stands down because X" (Fable's M9187 and M9207).
-import { realpathSync } from 'node:fs';
+import { readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { Row, Store } from './storage.js';
-import { sessionState } from './coordination.js';
+import { processIdentity, sessionState } from './coordination.js';
 import { inspectCheckout } from './checkouts.js';
 import { dirtyManifest } from './dirty-manifest.js';
 import { getNotificationProgress } from './notification-progress.js';
@@ -85,12 +86,44 @@ export function codexWatchEnded(s: Store, role: string, generation: number, anch
   return read === 'unreadable' ? 'unreadable' : read ? 'ended this generation, none open' : 'armed, open or unknown';
 }
 
+/** A process row of the observation helper (bin/attended-process.py). */
+interface ProcessRow { pid: number; parent: number; start: string }
+const readLink = (path: string): string | undefined => { try { return readlinkSync(path); } catch { return undefined; } };
+const readArgs = (pid: number): string[] | undefined => { try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0$/, '').split('\0'); } catch { return undefined; } };
+/**
+ * A Codex generation's own processes, which live as long as it does: the app server its bootstrap recorded (pid and start),
+ * and the one code-mode host that app server starts, a direct child whose executable is codex-code-mode-host beside the app
+ * server's own and whose arguments are exactly that host's. Nothing else is left out: a command the worker runs is a child
+ * of one of them and still counts (T3136).
+ */
+export function codexOwnProcesses(server: { pid: number; start: string } | undefined, rows: ProcessRow[], io: { identity: (pid: number) => string | null; exe: (pid: number) => string | undefined; args: (pid: number) => string[] | undefined } = { identity: processIdentity, exe: (pid) => readLink(`/proc/${pid}/exe`), args: readArgs }): Set<number> {
+  const own = new Set<number>();
+  if (!server || !Number.isSafeInteger(server.pid) || typeof server.start !== 'string' || io.identity(server.pid) !== server.start) return own;
+  const row = rows.find((r) => r.pid === server.pid && server.start.endsWith(`:${r.start}`));
+  if (row) own.add(row.pid);
+  const exe = io.exe(server.pid);
+  if (!exe) return own;
+  const host = join(dirname(exe), 'codex-code-mode-host');
+  const hosts = rows.filter((r) => r.parent === server.pid && io.exe(r.pid) === host && JSON.stringify(io.args(r.pid)?.slice(1)) === JSON.stringify(['--listen', 'grpc+stdio://']));
+  if (hosts.length === 1) own.add(hosts[0].pid);
+  return own;
+}
+
+/**
+ * Which tasks the worker holds and in what state, not their versions: another role's note after ready changes a version and
+ * nothing the next generation takes over; a task that left the worker, was closed or changed state still differs (T3136).
+ */
+export function sameHeld(now: Row[], recorded: unknown): boolean {
+  const held = (rows: Row[]) => rows.map((r) => ({ id: r.id, status: r.status, owner: r.owner }));
+  return Array.isArray(recorded) && digest(held(now)) === digest(held(recorded));
+}
+
 /** Owner, checkout, dirty state, configuration and cursor now, each against the generation's record. */
 export function recordMatches(s: Store, role: string, ctx: Row): Exclude<Reads['matches'], Unreadable> {
   const identity = inspectCheckout(s, ctx.checkout_id, ctx.working_dir);
-  const owned = s.all("SELECT id,version,status,owner FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id", s.ws, role);
+  const owned = s.all("SELECT id,status,owner FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id", s.ws, role);
   return {
-    owner: digest(owned) === digest(ctx.task_versions),
+    owner: sameHeld(owned, ctx.task_versions),
     checkout: digest(identity) === digest(ctx.identity),
     dirty: digest(dirtyManifest(identity.checkout_root)) === digest(ctx.manifest),
     configuration: ctx.evidence_kind === 'fixture-only' ? digest(recaptureFixtureConfiguration(s, role, ctx.configuration)) === digest(ctx.configuration) : liveConfiguration(s, role, ctx.configuration),
@@ -134,10 +167,15 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
     // With the leader gone a setsid child is reparented and no longer descends from it by parent: nothing here can then say
     // there is none, so the read is unknown (a marker inherited by the whole tree is 2b-ii's).
     if (!(observed as Row).leader || ['Z', 'X'].includes(((observed as Row).leader as Row).state)) throw new Error('the leader has exited: descendants by parent are no longer traceable');
-    const members = observed.live_members as Row[];
+    let members = observed.live_members as Row[];
     if (!Array.isArray(members)) throw new Error('membership unknown');
-    const outside = (observed as Row).outside_group as Row[];
+    let outside = (observed as Row).outside_group as Row[];
     if (!Array.isArray(outside)) throw new Error('descendants by parent unknown');
+    if (mine.provider === 'codex') {
+      const t = s.get('SELECT payload FROM managed_transitions WHERE worker_id=? AND generation=? AND bootstrap_pid IS NOT NULL ORDER BY rowid DESC LIMIT 1', mine.id, mine.generation);
+      const own = codexOwnProcesses(t ? JSON.parse(t.payload).codex_app_server : undefined, [...members, ...outside] as unknown as ProcessRow[]);
+      members = members.filter((m) => !own.has(m.pid)); outside = outside.filter((m) => !own.has(m.pid));
+    }
     // The helper names a process's start alone; the worker's record is "boot:start" (the helper has checked the boot).
     const others = members.filter((m) => !(m.pid === mine.pid && mine.process_start.endsWith(`:${m.start}`))).length + outside.length;
     if (!others && gone === false && members.length === 0) throw new Error('a live leader is missing from its own group');

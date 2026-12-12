@@ -17,6 +17,7 @@ import { lasted, quietAt, reportStall } from './stalls.js';
 import { requestSupervisorPing } from './supervisor-monitor.js';
 import { nudgePace, roleNudged, workspaceSettings } from './workspace-settings.js';
 import { decideReplacement, readReplacement } from './supervisor-replace.js';
+import { lateHandover, reportLateHandover, type LateHandover } from './supervisor-handover.js';
 import type { UnitHost } from './supervisor-unit.js';
 
 const MINUTE = 60_000;
@@ -117,7 +118,11 @@ export function runRound(s: Store, now: number, io: RoundIo): { role: string; de
       out.push({ role, decision });
       if (settings.replace_roles?.includes(role)) {
         const reads = readReplacement(s, role, look, readOr(() => heldLocks(io.locks, '/proc/locks', true)), io.locks.length > 0);
-        io.log({ event: 'replacement', ...reads, ...decideReplacement(reads), acted: false });
+        const answer = decideReplacement(reads);
+        io.log({ event: 'replacement', ...reads, ...answer, acted: false });
+        const late = readOr(() => lateHandover(s, role, now, answer));
+        const told = late && late !== 'unreadable' ? reportLateHandover(s, role, late) : undefined;
+        if (told) io.log({ event: 'handover-late', role, ...told, text: (late as LateHandover).text });
       }
       const lines: Row[] = [];
       s.tx(() => {
