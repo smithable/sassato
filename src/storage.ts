@@ -539,9 +539,11 @@ PRAGMA user_version=33;
 // T3105 (Johan's H422): two sessions close a task. A task an agent closes while the workspace names close confirmers
 // stays done with closing_since set, by closed_by, until a second session confirms it; every other way to done (a
 // human, a topic, an attended close, an import, every task done before this) leaves closing_since empty: confirmed.
+// confirmed_at is the confirm's time, which the closed-since list counts from (empty: the done time).
 const MIGRATION_35 = `
 ALTER TABLE tasks ADD COLUMN closing_since TEXT;
 ALTER TABLE tasks ADD COLUMN closed_by TEXT;
+ALTER TABLE tasks ADD COLUMN confirmed_at TEXT;
 CREATE INDEX tasks_closing ON tasks(workspace_id,closing_since) WHERE closing_since IS NOT NULL;
 INSERT INTO schema_migrations VALUES(35,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=35;

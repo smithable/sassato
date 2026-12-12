@@ -36,7 +36,7 @@ export function closedSince(s: Store, options: { since: string; owner?: string; 
   return s.snapshot(() => {
     if (options.owner) s.role(options.owner);
     if (options.forRole) s.role(options.forRole);
-    const rows = s.all(`SELECT t.id,t.title,t.status,t.owner,t.for_role,t.completed_at,t.johan_feedback,t.closed_by FROM tasks t WHERE t.workspace_id=? AND t.kind IN ('work','topic') AND t.status IN ('done','dropped') AND ${options.closing ? "t.status='done' AND t.closing_since IS NOT NULL" : 't.closing_since IS NULL'} AND t.completed_at>=?${options.owner ? ' AND t.owner=?' : ''}${options.forRole ? ' AND t.for_role=?' : ''}${options.johanFeedback ? ' AND t.johan_feedback=1' : ''} ORDER BY ${options.closing ? 't.closing_since,t.id' : 't.completed_at,t.id'} LIMIT ?`,
+    const rows = s.all(`SELECT t.id,t.title,t.status,t.owner,t.for_role,coalesce(t.confirmed_at,t.completed_at) AS completed_at,t.johan_feedback,t.closed_by,t.version FROM tasks t WHERE t.workspace_id=? AND t.kind IN ('work','topic') AND t.status IN ('done','dropped') AND ${options.closing ? "t.status='done' AND t.closing_since IS NOT NULL" : 't.closing_since IS NULL'} AND coalesce(t.confirmed_at,t.completed_at)>=?${options.owner ? ' AND t.owner=?' : ''}${options.forRole ? ' AND t.for_role=?' : ''}${options.johanFeedback ? ' AND t.johan_feedback=1' : ''} ORDER BY ${options.closing ? 't.closing_since,t.id' : 'coalesce(t.confirmed_at,t.completed_at),t.id'} LIMIT ?`,
       s.ws, since, ...(options.owner ? [options.owner] : []), ...(options.forRole ? [options.forRole] : []), limit + 1);
     const items = rows.slice(0, limit).map((r) => {
       const self = `T${r.id}`;
@@ -52,7 +52,7 @@ export function closedSince(s: Store, options: { since: string; owner?: string; 
       const verify = verifyOf(closing.filter((e) => e.action === 'note').map((e) => String(e.d.note ?? '')));
       const row = { id: self, status: r.status, closed_at: r.completed_at, holder: r.owner ?? r.for_role ?? null, title: clip(r.title), result: shown, names_result: namesResult(result, self), johan_feedback: Boolean(r.johan_feedback), verify };
       // A close waiting for a second session shows its Evidence line too, so a batch is judged in one read.
-      return options.closing ? { ...row, status: 'closing', closed_by: r.closed_by, evidence: evidenceOf(closing.filter((e) => e.action === 'note').map((e) => String(e.d.note ?? ''))) } : row;
+      return options.closing ? { ...row, status: 'closing', closed_by: r.closed_by, version: r.version, confirm: `${self}@${r.version}`, evidence: evidenceOf(closing.filter((e) => e.action === 'note').map((e) => String(e.d.note ?? ''))) } : row;
     });
     return { since, items, has_more: rows.length > limit, ...(options.closing ? { closing: true } : {}) };
   });
@@ -60,9 +60,9 @@ export function closedSince(s: Store, options: { since: string; owner?: string; 
 export function renderClosed(data: ClosedData, lineLength = 160): string {
   integer(lineLength, 'line length', 60, 1000);
   const without = data.items.filter((r) => !r.names_result).length;
-  const lines = [data.closing ? `Closing, waiting for a second session (oldest first): ${data.items.length} task(s). Confirm with sassato confirm T…, or give one back with sassato confirm --reject T REASON.` : `Closed since ${data.since}: ${data.items.length} task(s).`, `${without} marked ! (no result named).`];
+  const lines = [data.closing ? `Closing, waiting for a second session (oldest first): ${data.items.length} task(s). Confirm what you read with sassato confirm T1@VERSION …, or give one back with sassato confirm --reject T1@VERSION REASON.` : `Closed since ${data.since}: ${data.items.length} task(s).`, `${without} marked ! (no result named).`];
   for (const r of data.items) {
-    const head = `${r.names_result ? '  ' : '! '}${r.id} · ${r.status} ${String(r.closed_at).slice(0, 16).replace('T', ' ')}${r.holder ? ` · ${r.holder}` : ''} · `;
+    const head = `${r.names_result ? '  ' : '! '}${r.confirm ?? r.id} · ${r.status} ${String(r.closed_at).slice(0, 16).replace('T', ' ')}${r.holder ? ` · ${r.holder}` : ''} · `;
     const text = r.result || '(no note)', room = lineLength - head.length - 3, cut = (t: string, n: number) => (t.length > n ? `${t.slice(0, Math.max(n - 1, 0))}…` : t);
     // The title gives way to the result: at most two fifths of the room when both do not fit.
     const title = String(r.title).length + text.length > room ? cut(String(r.title), Math.max(Math.floor(room * 0.4), room - text.length)) : String(r.title);
@@ -70,6 +70,7 @@ export function renderClosed(data: ClosedData, lineLength = 160): string {
     if (r.evidence) lines.push(`    ${r.evidence}`);
     if (r.verify) lines.push(`    Verify: ${r.verify}`);
   }
+  if (data.closing && data.items.length) lines.push(`All of them: sassato confirm ${data.items.map((r) => r.confirm).join(' ')}`);
   if (data.has_more) lines.push('More closed tasks exist: raise --limit or narrow --closed-since.');
   return lines.join('\n');
 }

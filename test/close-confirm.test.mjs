@@ -34,6 +34,8 @@ function closed(s, role, title = 'Work') {
   });
 }
 const row = (s, id) => s.task(id);
+/** The close as tasks --closing names it: T1@VERSION. */
+const at = (s, id) => `${id}@${s.task(id).version}`;
 
 test('without close confirmers a done closes at once, as before (T3105)', (t) => {
   const s = fixture(t, null), done = closed(s, 'a');
@@ -71,7 +73,7 @@ test('an agent\'s done is closing: its role is free, the task after it released,
   const waiting = closedSince(s, { since: '1970-01-01', closing: true });
   assert.deepEqual(waiting.items.map((x) => [x.id, x.status, x.closed_by, x.evidence]), [[first.id, 'closing', 'a', 'Evidence: the test that now passes, 1/1']]);
   assert.match(renderClosed(waiting), /^Closing, waiting for a second session \(oldest first\): 1 task\(s\)\..*\n.*\n.*First.*\n {4}Evidence: the test that now passes, 1\/1/);
-  as(s, 'f', () => confirmCloses(s, [first.id]));
+  as(s, 'f', () => confirmCloses(s, [at(s, first.id)]));
   assert.equal(tasks.showTask(s, first.id).status, 'done');
   assert.equal(row(s, first.id).closing_since, null);
   assert.equal(closedSince(s, { since: '2000-01-01' }).items.length, 1);
@@ -83,17 +85,17 @@ test('an agent\'s done is closing: its role is free, the task after it released,
 test('who confirms: the first confirmer for others\' tasks, the second for the first\'s own and a human-only task, a human for any; never the closer (T3105)', (t) => {
   const s = fixture(t);
   const ordinary = closed(s, 'a', 'Ordinary'), fable = closed(s, 'f', 'The first confirmer\'s own');
-  assert.throws(() => as(s, 'a', () => confirmCloses(s, [ordinary.id])), /closed by you: a second session confirms it/);
-  assert.throws(() => as(s, 'b', () => confirmCloses(s, [ordinary.id])), /confirmed by f or a human, not b/);
-  assert.throws(() => as(s, 'h', () => confirmCloses(s, [ordinary.id])), /confirmed by f or a human, not h/);
-  assert.throws(() => as(s, 'f', () => confirmCloses(s, [fable.id])), /closed by you/);
-  assert.throws(() => as(s, 'a', () => confirmCloses(s, [fable.id])), /confirmed by h or a human, not a/);
+  assert.throws(() => as(s, 'a', () => confirmCloses(s, [at(s, ordinary.id)])), /closed by you: a second session confirms it/);
+  assert.throws(() => as(s, 'b', () => confirmCloses(s, [at(s, ordinary.id)])), /confirmed by f or a human, not b/);
+  assert.throws(() => as(s, 'h', () => confirmCloses(s, [at(s, ordinary.id)])), /confirmed by f or a human, not h/);
+  assert.throws(() => as(s, 'f', () => confirmCloses(s, [at(s, fable.id)])), /closed by you/);
+  assert.throws(() => as(s, 'a', () => confirmCloses(s, [at(s, fable.id)])), /confirmed by h or a human, not a/);
   // One refusal confirms nothing.
-  assert.throws(() => as(s, 'h', () => confirmCloses(s, [fable.id, ordinary.id])), /not h/);
+  assert.throws(() => as(s, 'h', () => confirmCloses(s, [at(s, fable.id), at(s, ordinary.id)])), /not h/);
   assert.equal(tasks.showTask(s, fable.id).status, 'closing');
-  as(s, 'h', () => confirmCloses(s, [fable.id]));
-  as(s, 'human', () => confirmCloses(s, [ordinary.id]));
-  assert.throws(() => as(s, 'f', () => confirmCloses(s, [ordinary.id])), /is not closing/);
+  as(s, 'h', () => confirmCloses(s, [at(s, fable.id)]));
+  as(s, 'human', () => confirmCloses(s, [at(s, ordinary.id)]));
+  assert.throws(() => as(s, 'f', () => confirmCloses(s, [at(s, ordinary.id)])), /is not closing/);
   assert.equal(confirmerOf(workspaceSettings(s), { closed_by: 'a', human_only: 1 }), 'h');
   assert.equal(confirmerOf(workspaceSettings(s), { closed_by: 'a', human_only: 0 }), 'f');
   // A human's own done is the close itself.
@@ -106,9 +108,9 @@ test('a rejected close goes back to its role as doing, done time cleared, with u
   const first = as(s, 'a', () => tasks.addTask(s, { title: 'First' })), next = as(s, 'b', () => tasks.addTask(s, { title: 'Next' }));
   as(s, 'b', () => tasks.addDependency(s, next.id, first.id));
   as(s, 'a', () => { tasks.takeTask(s, first.id); tasks.noteTask(s, first.id, 'Evidence: the test that now passes, 1/1'); tasks.doneTask(s, first.id, { evidence: true }); });
-  assert.throws(() => as(s, 'a', () => rejectClose(s, first.id, 'mine')), /closed by you/);
-  assert.throws(() => as(s, 'b', () => rejectClose(s, first.id, 'no')), /not b/);
-  const back = as(s, 'f', () => rejectClose(s, first.id, 'the Evidence line names no commit'));
+  assert.throws(() => as(s, 'a', () => rejectClose(s, at(s, first.id), 'mine')), /closed by you/);
+  assert.throws(() => as(s, 'b', () => rejectClose(s, at(s, first.id), 'no')), /not b/);
+  const back = as(s, 'f', () => rejectClose(s, at(s, first.id), 'the Evidence line names no commit'));
   assert.equal(back.status, 'doing'); assert.equal(back.owner, 'a');
   assert.equal(row(s, first.id).completed_at, null); assert.equal(row(s, first.id).closing_since, null);
   const history = s.get("SELECT detail FROM events WHERE entity='task' AND entity_id=? AND action='close-rejected'", first.id);
@@ -137,4 +139,43 @@ test('a close waiting 12 h is named to the chain\'s next role after its confirme
   assert.deepEqual(keys().map((x) => [x.key, x.text]), [
     [`closing:f:${ordinary.id}`, `${ordinary.id} (closed by a): closing for 12 h, its close not yet confirmed by f (sassato tasks --closing)`],
     [`closing:h:${own.id}`, `${own.id} (closed by f): closing for 12 h, its close not yet confirmed by h (sassato tasks --closing)`]]);
+});
+
+test('a confirm or a reject names the version it read: a close proposed again since is refused (T3105)', (t) => {
+  const s = fixture(t), done = closed(s, 'a'), read = at(s, done.id);
+  assert.throws(() => as(s, 'f', () => confirmCloses(s, [done.id])), /Name the close you read as T1@VERSION/);
+  assert.throws(() => as(s, 'f', () => confirmCloses(s, [read, read])), /Name each task once/);
+  // The closer reopens and closes again after the read: the read version no longer names it.
+  as(s, 'a', () => { tasks.reopenTask(s, done.id, 'one more'); tasks.takeTask(s, done.id); tasks.noteTask(s, done.id, 'Evidence: the test that now passes, 2/2'); tasks.doneTask(s, done.id, { evidence: true }); });
+  assert.throws(() => as(s, 'f', () => confirmCloses(s, [read])), /changed since version \d+ \(now \d+\): read it again/);
+  assert.throws(() => as(s, 'f', () => rejectClose(s, read, 'no')), /changed since version/);
+  assert.equal(tasks.showTask(s, done.id).status, 'closing');
+  // tasks --closing prints the version to confirm, one per line and all on a last line.
+  const listed = closedSince(s, { since: '1970-01-01', closing: true });
+  assert.equal(listed.items[0].confirm, at(s, done.id));
+  assert.match(renderClosed(listed), new RegExp(`All of them: sassato confirm ${at(s, done.id)}$`));
+  as(s, 'f', () => confirmCloses(s, [listed.items[0].confirm]));
+  assert.equal(tasks.showTask(s, done.id).status, 'done');
+});
+
+test('a rejected close clears an approved review; the closed-since list counts a close from its confirm; --status tells done from closing (T3105)', (t) => {
+  const s = fixture(t);
+  const task = as(s, 'a', () => tasks.addTask(s, { title: 'Reviewed', reviewRequired: true }));
+  as(s, 'a', () => { tasks.takeTask(s, task.id); tasks.submitTask(s, task.id, 'please read', ['b']); });
+  as(s, 'b', () => tasks.reviewTask(s, task.id, { approve: true, note: 'fine', expected_version: s.task(task.id).version }));
+  as(s, 'a', () => { tasks.noteTask(s, task.id, 'Evidence: the test that now passes, 1/1'); tasks.doneTask(s, task.id, { evidence: true }); });
+  as(s, 'f', () => rejectClose(s, at(s, task.id), 'changes needed'));
+  assert.equal(s.task(task.id).reviewed_by, null);
+  assert.throws(() => as(s, 'a', () => tasks.doneTask(s, task.id, { evidence: true })), /needs an approved review/);
+  // Proposed yesterday, confirmed now: listed among today's closes, from the confirm's time.
+  const other = closed(s, 'a', 'Proposed yesterday');
+  s.run('UPDATE tasks SET completed_at=?,closing_since=? WHERE id=?', '2026-01-01T23:00:00.000Z', '2026-01-01T23:00:00.000Z', Number(other.id.slice(1)));
+  assert.deepEqual(as(s, 'a', () => tasks.listTasks(s, { status: 'closing' })).map((x) => [x.id, x.status]), [[other.id, 'closing']]);
+  assert.deepEqual(as(s, 'a', () => tasks.listTasks(s, { status: 'done' })).map((x) => x.id), []);
+  const before = new Date().toISOString();
+  as(s, 'f', () => confirmCloses(s, [at(s, other.id)]));
+  assert.deepEqual(closedSince(s, { since: before }).items.map((x) => x.id), [other.id]);
+  assert.ok(closedSince(s, { since: before }).items[0].closed_at >= before);
+  assert.deepEqual(as(s, 'a', () => tasks.listTasks(s, { status: 'done' })).map((x) => x.id), [other.id]);
+  assert.deepEqual(as(s, 'a', () => tasks.listTasks(s, { status: 'closing' })), []);
 });

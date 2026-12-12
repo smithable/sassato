@@ -154,8 +154,11 @@ export interface ListTaskOptions { status?: string; owner?: string; forRole?: st
 function queryTasks(s: Store, options: ListTaskOptions, fetchLimit: number): Row[] {
   const clauses = ['t.workspace_id=?'], params: Param[] = [s.ws];
   if (options.status && options.status !== 'all') {
-    const statuses = options.status.split(','); check(statuses.every(v => STATUSES.includes(v as TaskStatus)), 'Invalid task status');
-    clauses.push(`t.status IN (${statuses.map(() => '?').join(',')})`); params.push(...statuses);
+    const statuses = options.status.split(','); check(statuses.every(v => STATUSES.includes(v as TaskStatus) || v === 'closing'), 'Invalid task status');
+    // T3105: done means a confirmed close; closing, a done one that waits for its second session.
+    const plain = statuses.filter((v) => v !== 'done' && v !== 'closing');
+    const parts = [...(plain.length ? [`t.status IN (${plain.map(() => '?').join(',')})`] : []), ...(statuses.includes('done') ? ["(t.status='done' AND t.closing_since IS NULL)"] : []), ...(statuses.includes('closing') ? ["(t.status='done' AND t.closing_since IS NOT NULL)"] : [])];
+    clauses.push(`(${parts.join(' OR ')})`); params.push(...plain);
   } else if (!options.status) clauses.push("t.status NOT IN ('done','dropped')");
   if (options.owner) { s.role(options.owner); clauses.push('t.owner=?'); params.push(options.owner); }
   if (options.forRole) { s.role(options.forRole); clauses.push('t.for_role=?'); params.push(options.forRole); }
@@ -360,7 +363,7 @@ function completeTask(s: Store, row: Row, options: { ref?: string; evidence?: bo
   // T3105: with close confirmers named, an agent's done is a proposal: the task is done (its role is free, the tasks
   // after it are released) and closing until a second session confirms it. A human's done is the close itself.
   const at = now(), proposed = workspaceSettings(s).close_confirmers.length > 0 && !human(s);
-  const done = change(s, row, { status: 'done', lease_until: null, completed_at: at, closing_since: proposed ? at : null, closed_by: s.requireActor() }, 'completed', { ref: options.ref ?? null, ...(proposed ? { closing: true } : {}) });
+  const done = change(s, row, { status: 'done', lease_until: null, completed_at: at, closing_since: proposed ? at : null, closed_by: s.requireActor(), confirmed_at: null }, 'completed', { ref: options.ref ?? null, ...(proposed ? { closing: true } : {}) });
   // T3033: the figures of this closing, in the same transaction as the done itself.
   recordClosing(s, s.task(taskId(row)));
   return done;
@@ -406,7 +409,7 @@ export function reopenTask(s: Store, task: string, note: string): Row {
   return s.tx(() => {
     const row = s.task(task); writable(s, row); check(terminal(row), 'Task is already open', 4); text(note, 'reopen reason');
     // A topic is never blocked: reopened, it is open again.
-    return change(s, row, { status: !isTopic(row) && blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open', lease_until: null, completed_at: null, closing_since: null, reviewed_by: null, review_note: null }, 'reopened', { note });
+    return change(s, row, { status: !isTopic(row) && blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open', lease_until: null, completed_at: null, closing_since: null, confirmed_at: null, reviewed_by: null, review_note: null }, 'reopened', { note });
   });
 }
 export function addDependency(s: Store, task: string, after: string): Row {

@@ -122,7 +122,7 @@ Tasks:      add TITLE [--body TEXT] [--for ROLE] [--owner ROLE] [--human-only] [
             handoff T1 ROLE SUMMARY | release T1 REASON
             submit T1 SUMMARY [--reviewer ROLE[,ROLE]] | review T1 --approve|--reject --expect VERSION --note TEXT
             done T1 [--ref COMMIT] | drop T1 REASON | reopen T1 REASON
-            confirm T1 [T2 ...] | confirm --reject T1 REASON (a second session confirms an agent's close, or gives it back; see workspace set --close-confirmers)
+            confirm T1@VERSION [T2@VERSION ...] | confirm --reject T1@VERSION REASON (a second session confirms an agent's close, or gives it back; see workspace set --close-confirmers)
             tasks --closing [--owner ROLE] [--for ROLE] (closes that wait for a second session, oldest first, with their Evidence lines)
             after T1 T2 | unafter T1 T2
 Blockers:   block T1 TEXT --kind agent|human|external|other --waits-on NAME
