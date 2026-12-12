@@ -155,12 +155,12 @@ test('controller recovery reconciles the registered child and refuses uncertain 
   await assert.rejects(()=>recovered.reconcileController(freshMaintenance),/Post-release process failure/);
 });
 test('recovery leaves a live generation whose task moved on for a human, and its own steps name what a human runs (T3151)',async t=>{
-  const f=fixture(t),secret=await f.launch(),child=f.start(secret);
+  const f=fixture(t,true),secret=await f.launch(),child=f.start(secret);
   await until(()=>f.s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?',secret.transition_id).bootstrap_pid);
   await f.controller.releaseBootstrap(secret.transition_id,f.maintenance);
   await until(()=>child.messages.find(row=>row.acting||row.fatal));assert.equal(child.messages.find(row=>row.fatal),undefined);
   // The worker's task closes while it runs, and the controller restarts.
-  f.s.run("UPDATE tasks SET status='done',version=version+1 WHERE workspace_id=?",f.s.ws);
+  f.s.run("UPDATE tasks SET status='done',version=version+1 WHERE workspace_id=? AND owner='builder'",f.s.ws);
   const former=spawn(process.execPath,['-e',"process.send('ready');process.on('message',()=>process.exit(0));"],{stdio:['ignore','ignore','ignore','ipc']});
   await once(former,'message');const formerStart=processIdentity(former.pid),exited=once(former,'exit');former.send('exit');await exited;
   f.s.run('UPDATE managed_controllers SET pid=?,process_start=?',former.pid,formerStart);
@@ -171,9 +171,19 @@ test('recovery leaves a live generation whose task moved on for a human, and its
   assert.deepEqual(f.s.get('SELECT context,state FROM managed_workers'),before,'the record is left as it was');
   assert.match(f.s.get("SELECT detail FROM events WHERE action='fixture-reconciled' ORDER BY id DESC LIMIT 1").detail,/assignment_moved/);
   // Recovery is over: lifecycle work is no longer held up, and the moved generation's own step refuses with the next step named.
+  // The role takes its next task while the old generation still runs.
+  const own=new Store(f.db,'builder',{managedCredentials:{generation:'1',token:secret.worker_token}});own.use('demo');
+  const next=addTask(own,{title:'The next task'});takeTask(own,next.id);own.close();const actor=f.s.actor;
   const drain=recovered.requestDrain(secret.worker_id,1,'moved');recovered.blockTransition(drain.id,'Looked at by a human',f.maintenance);
   const fresh=acquireSupervisorLock(f.maintenancePath,'exclusive');t.after(()=>fresh.close());
   await assert.rejects(()=>recovered.resumeFixtureTransition(drain.id,fresh),new RegExp(`Active assignment changed \\(builder's task ${f.task.id} is done\\).*supervise retire builder --reason`));
+  // It keeps its role and its checkout: no launch takes either, while another role on a checkout of its own starts.
+  const other=captureFixtureConfiguration(f.s,'other-worker',f.program),launch=(role,task,checkout,directory,key,configuration)=>recovered.beginLaunch({role,task,checkout,directory,configuration,idempotency_key:key},fresh);
+  await assert.rejects(()=>launch('builder',next.id,f.checkout.checkout_id,f.root,'builder-again',f.configuration),/Role already has a durable generation/);
+  await assert.rejects(()=>launch('other-worker',f.extraTask.id,f.checkout.checkout_id,f.root,'other-same',other),/Existing checkout\/worker reservation blocks launch/);
+  const second=join(f.dir,'second');execFileSync('git',['-C',f.root,'worktree','add','-q','-b','second',second],{stdio:'pipe'});
+  f.s.actor='other-worker';const registered=registerCheckout(f.s,second);f.s.actor=actor;
+  assert.equal((await launch('other-worker',f.extraTask.id,registered.checkout_id,second,'other-second',other)).new_intent,true);
 });
 test('a live or uncertain prior controller cannot be superseded even if its lock was dropped',async t=>{
   const f=fixture(t),other=spawn(process.execPath,['-e',"process.send('ready');setInterval(()=>{},1000)"],{stdio:['ignore','ignore','ignore','ipc']});

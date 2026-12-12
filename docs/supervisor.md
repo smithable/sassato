@@ -43,8 +43,11 @@ remain strict requirements for retirement and replacement. A running or draining
 generation whose task has closed, gone to another owner or become human-only is not
 refreshed: recovery still checks its process, leaves its record as it is, and names
 it (`assignment_moved` in the `fixture-reconciled` event), so that one generation
-does not hold up every other role's start (T3151). Any later step on that generation
-refuses with "Active assignment changed (ROLE's task T is …)" and the human's step.
+does not hold up every other role's start (T3151). A drain request or a block on it is
+only recorded; every step that refreshes it or acts on its process or record (a resume,
+its retirement or exit, a successor, a release) refuses with "Active assignment changed
+(ROLE's task T is …)" and the human's step, and no launch takes its role or its checkout
+while its record stands.
 
 When a human policy exists in the source fixture API, `job run` acquires shared
 leases for every configured workspace maintenance lock before admission and holds

@@ -83,7 +83,8 @@ export class FixtureController {
       // Before the refresh, which asks a supervised record's provider for its version.
       check(this.allowedRecords(worker,prior),'Real provider reattachment is disabled',4);
       // T3151: a live generation whose task moved on is left as recorded, for a human, instead of holding up recovery
-      // for every role. Its process is still checked below; any lifecycle step on it checks its snapshot and refuses.
+      // for every role. Its process is still checked below; each step that acts on it checks its snapshot and refuses,
+      // and its record keeps its role and checkout from any launch.
       const active=['running','draining'].includes(effectiveState),moved=active?this.assignmentMoved(worker,prior):undefined;
       const context=active && !moved?this.refreshActiveContext(worker,prior):prior;
       check(allowedKind(this.s,worker.role,context),'Real provider reattachment is disabled',4);
