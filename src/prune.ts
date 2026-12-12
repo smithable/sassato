@@ -2,6 +2,8 @@
 // rule, so a line says why it is there. Nothing is changed: a session judges the list and closes under the usual rules.
 import type { Row, Store } from './storage.js';
 import { evidenceOf, verifyOf } from './verify-line.js';
+import { confirmerOf } from './close-confirm.js';
+import { workspaceSettings } from './workspace-settings.js';
 import { check, integer, now } from './errors.js';
 import { contextLine } from './context-brief.js';
 import { factUntil } from './coordination.js';
@@ -36,8 +38,9 @@ export function closedSince(s: Store, options: { since: string; owner?: string; 
   return s.snapshot(() => {
     if (options.owner) s.role(options.owner);
     if (options.forRole) s.role(options.forRole);
-    const rows = s.all(`SELECT t.id,t.title,t.status,t.owner,t.for_role,coalesce(t.confirmed_at,t.completed_at) AS completed_at,t.johan_feedback,t.closed_by,t.version FROM tasks t WHERE t.workspace_id=? AND t.kind IN ('work','topic') AND t.status IN ('done','dropped') AND ${options.closing ? "t.status='done' AND t.closing_since IS NOT NULL" : 't.closing_since IS NULL'} AND coalesce(t.confirmed_at,t.completed_at)>=?${options.owner ? ' AND t.owner=?' : ''}${options.forRole ? ' AND t.for_role=?' : ''}${options.johanFeedback ? ' AND t.johan_feedback=1' : ''} ORDER BY ${options.closing ? 't.closing_since,t.id' : 'coalesce(t.confirmed_at,t.completed_at),t.id'} LIMIT ?`,
+    const rows = s.all(`SELECT t.id,t.title,t.status,t.owner,t.for_role,coalesce(t.confirmed_at,t.completed_at) AS completed_at,t.johan_feedback,t.closed_by,t.version,t.human_only FROM tasks t WHERE t.workspace_id=? AND t.kind IN ('work','topic') AND t.status IN ('done','dropped') AND ${options.closing ? "t.status='done' AND t.closing_since IS NOT NULL" : 't.closing_since IS NULL'} AND coalesce(t.confirmed_at,t.completed_at)>=?${options.owner ? ' AND t.owner=?' : ''}${options.forRole ? ' AND t.for_role=?' : ''}${options.johanFeedback ? ' AND t.johan_feedback=1' : ''} ORDER BY ${options.closing ? 't.closing_since,t.id' : 'coalesce(t.confirmed_at,t.completed_at),t.id'} LIMIT ?`,
       s.ws, since, ...(options.owner ? [options.owner] : []), ...(options.forRole ? [options.forRole] : []), limit + 1);
+    const settings = options.closing ? workspaceSettings(s) : undefined;
     const items = rows.slice(0, limit).map((r) => {
       const self = `T${r.id}`;
       // Only this closing counts: a note from before the last reopen is not its result.
@@ -52,7 +55,7 @@ export function closedSince(s: Store, options: { since: string; owner?: string; 
       const verify = verifyOf(closing.filter((e) => e.action === 'note').map((e) => String(e.d.note ?? '')));
       const row = { id: self, status: r.status, closed_at: r.completed_at, holder: r.owner ?? r.for_role ?? null, title: clip(r.title), result: shown, names_result: namesResult(result, self), johan_feedback: Boolean(r.johan_feedback), verify };
       // A close waiting for a second session shows its Evidence line too, so a batch is judged in one read.
-      return options.closing ? { ...row, status: 'closing', closed_by: r.closed_by, version: r.version, confirm: `${self}@${r.version}`, evidence: evidenceOf(closing.filter((e) => e.action === 'note').map((e) => String(e.d.note ?? ''))) } : row;
+      return options.closing ? { ...row, status: 'closing', closed_by: r.closed_by, version: r.version, confirm: `${self}@${r.version}`, confirmer: confirmerOf(settings!, r) ?? null, evidence: evidenceOf(closing.filter((e) => e.action === 'note').map((e) => String(e.d.note ?? ''))) } : row;
     });
     return { since, items, has_more: rows.length > limit, ...(options.closing ? { closing: true } : {}) };
   });
@@ -70,7 +73,9 @@ export function renderClosed(data: ClosedData, lineLength = 160): string {
     if (r.evidence) lines.push(`    ${r.evidence}`);
     if (r.verify) lines.push(`    Verify: ${r.verify}`);
   }
-  if (data.closing && data.items.length) lines.push(`All of them: sassato confirm ${data.items.map((r) => r.confirm).join(' ')}`);
+  // One line per confirmer: a batch with a close another role confirms would be refused whole.
+  if (data.closing) for (const by of [...new Set(data.items.map((r) => r.confirmer ?? 'a human'))])
+    lines.push(`For ${by}: sassato confirm ${data.items.filter((r) => (r.confirmer ?? 'a human') === by).map((r) => r.confirm).join(' ')}`);
   if (data.has_more) lines.push('More closed tasks exist: raise --limit or narrow --closed-since.');
   return lines.join('\n');
 }

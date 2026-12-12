@@ -153,7 +153,11 @@ test('a confirm or a reject names the version it read: a close proposed again si
   // tasks --closing prints the version to confirm, one per line and all on a last line.
   const listed = closedSince(s, { since: '1970-01-01', closing: true });
   assert.equal(listed.items[0].confirm, at(s, done.id));
-  assert.match(renderClosed(listed), new RegExp(`All of them: sassato confirm ${at(s, done.id)}$`));
+  assert.match(renderClosed(listed), new RegExp(`For f: sassato confirm ${at(s, done.id)}$`));
+  // Another close, confirmed by the second role, gets its own line.
+  const own = closed(s, 'f', 'Own');
+  const both = renderClosed(closedSince(s, { since: '1970-01-01', closing: true }));
+  assert.match(both, new RegExp(`\nFor f: sassato confirm ${at(s, done.id)}\nFor h: sassato confirm ${at(s, own.id)}$`));
   as(s, 'f', () => confirmCloses(s, [listed.items[0].confirm]));
   assert.equal(tasks.showTask(s, done.id).status, 'done');
 });
