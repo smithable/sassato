@@ -117,6 +117,29 @@ function scanTree(s: Store, units: UnitHost, old: { id: string; generation: numb
 }
 const unitsOf = (io: RoundIo): UnitHost => io.units ?? systemdUnits;
 
+/**
+ * A supervised Codex generation's recorded app server (its bootstrap's `codex_app_server`), and only for one: a Claude
+ * generation, or a Codex one whose bootstrap recorded none, gets no allowance for helpers (T3159).
+ */
+function codexHelpers(s: Store, w: Row, context: Row): { app_server: { pid: number; start: string } } | undefined {
+  if (w.provider !== 'codex' || context.evidence_kind !== SUPERVISED) return undefined;
+  const t = s.get('SELECT payload FROM managed_transitions WHERE worker_id=? AND generation=? AND bootstrap_pid IS NOT NULL ORDER BY rowid DESC LIMIT 1', w.id, w.generation);
+  const server = t ? JSON.parse(t.payload).codex_app_server : undefined;
+  return Number.isSafeInteger(server?.pid) && typeof server?.start === 'string' ? { app_server: { pid: server.pid, start: server.start } } : undefined;
+}
+
+/**
+ * The tree less what the process helper proves to be the Codex generation's own: its recorded app server, that server's one
+ * code-mode host, and the leader's one clipboard reader (T953). Each is proven there, from /proc, never by a name here; what
+ * it does not prove stays in the tree and stands the replacement down, with its pid.
+ */
+function ownTree(scope: Scope, w: Row, codex: ReturnType<typeof codexHelpers>): Scope {
+  if (!codex || !scope.leader) return scope;
+  const seen = processObservation(w, false, codex), own = (seen.codex_own ?? {}) as Row;
+  const proven = new Set<number>([own.app_server?.pid, own.host?.pid, ...((seen.helpers as Row[] | undefined) ?? []).map((h) => h.pid)].filter((pid): pid is number => Number.isSafeInteger(pid)));
+  return { ...scope, others: scope.others.filter((pid) => !proven.has(pid)) };
+}
+
 const latestBlock = (s: Store, role: string): Row | undefined =>
   s.get("SELECT id,action,detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action IN ('blocked','cleared') ORDER BY id DESC LIMIT 1", s.ws, role);
 export const blockedRole = (s: Store, role: string): boolean => latestBlock(s, role)?.action === 'blocked';
@@ -459,7 +482,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   const old = { id: w.id as string, generation: w.generation as number, pid: w.pid as number, process_start: w.process_start as string };
   // A runtime directory or interpreter that cannot be used is found now, not after the predecessor is gone.
   if (supervised) supervisedRuntime(s.path, old.id, old.generation + 1);
-  const units = unitsOf(io), holder = holderOf(s, old), before = scanTree(s, units, old, holder);
+  const units = unitsOf(io), holder = holderOf(s, old), codex = codexHelpers(s, w, context), before = ownTree(scanTree(s, units, old, holder), w, codex);
   check(before.leader && !before.others.length && !before.unknown.length,
     `The generation's process tree is not known to be the recorded process alone (marked leader ${before.leader}, others ${before.others.join(',') || 'none'}, unreadable ${before.unknown.join(',') || 'none'})`, 4);
 
@@ -470,7 +493,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     phase = 'retiring';
     const answer = decideReplacement(readNow(s, role, now, io, true));
     check(answer.verdict === 'would replace' && answer.planned, answer.because.join('; ') || 'not a planned replacement', 4);
-    const scope = scanTree(s, units, old, holder);
+    const scope = ownTree(scanTree(s, units, old, holder), w, codex);
     check(scope.leader && !scope.others.length && !scope.unknown.length, 'The marked process tree changed before the signal', 4);
     check(enrolled(s, role) && allowedKind(s, role, context), SWITCHED_OFF, 4);
     io.log({ event: 'actuation', role, step: 'signal', pid: old.pid, signal: 'TERM', generation: old.generation });
@@ -478,7 +501,8 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
       db: s.path, workspace: s.ws, roles: [role, policy.controller_role], stop_file: settings.stop_file, worker_id: w.id, generation: w.generation,
       task_versions: context.task_versions, notification_progress: context.notification_progress, node: process.execPath,
       busy_helper: fileURLToPath(new URL('./attended-checks.js', import.meta.url)), busy_checks: settings.busy_checks,
-    } }, true);
+    } }, true, codex);
+    if (gone.codex_steps) io.log({ event: 'actuation', role, step: 'helpers ended', generation: old.generation, ...gone.codex_steps });
     check(gone.exited, 'Exit is not conclusive', 4);
     // The helper ran while our event loop stood still: a child of this process is reaped only once it turns again.
     await waitFor(() => positivelyGone(old.pid, old.process_start), 5000, 'the exited process to be reaped');

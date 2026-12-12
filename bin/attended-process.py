@@ -77,6 +77,63 @@ def clipboard_helper(row, leader):
             and argv[6].strip() == CLIPBOARD_SCRIPT)
 
 
+# A supervised Codex generation's own two long-lived helpers (T3159), known only by proof, never by a name alone:
+# the app server its bootstrap started and recorded (pid and boot:start, passed in SASSATO_ATTENDED_CODEX), a direct
+# child of the leader in its group; and the one code-mode host that app server starts, a direct child of it whose
+# executable is codex-code-mode-host in the app server's own executable directory, with exactly these arguments.
+# Anything else under either of them is not theirs and is left in the lists, where it blocks as before.
+CODE_MODE_HOST = "codex-code-mode-host"
+CODE_MODE_HOST_ARGS = ["--listen", "grpc+stdio://"]
+
+
+def codex_recorded():
+    raw = os.environ.get("SASSATO_ATTENDED_CODEX", "")
+    if not raw:
+        return None
+    server = json.loads(raw)["app_server"]
+    return {"pid": int(server["pid"]), "start": str(server["start"])}
+
+
+def exe_of(pid):
+    try:
+        return os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        return None
+
+
+def args_of(pid):
+    argv = [part.decode("utf-8", "replace") for part in cmdline(pid)]
+    if argv and argv[-1] == "":
+        argv.pop()
+    return argv
+
+
+def is_app_server(row, leader, recorded):
+    boot, start = recorded["start"].split(":")
+    return (row is not None and row["pid"] == recorded["pid"] and row["start"] == start and row["parent"] == leader
+            and row["group"] == leader and Path("/proc/sys/kernel/random/boot_id").read_text().strip() == boot)
+
+
+def host_path(server_pid):
+    exe = exe_of(server_pid)
+    return os.path.join(os.path.dirname(exe), CODE_MODE_HOST) if exe else None
+
+
+def is_host(row, server_pid, path):
+    return (path is not None and row["parent"] == server_pid and exe_of(row["pid"]) == path
+            and args_of(row["pid"])[1:] == CODE_MODE_HOST_ARGS)
+
+
+def codex_own(leader, everyone, recorded):
+    """The proven app server and its one host among the live rows, or None for each; a second host is not one."""
+    server = everyone.get(recorded["pid"])
+    if not is_app_server(server, leader, recorded):
+        return {"app_server": None, "host": None}
+    path = host_path(server["pid"])
+    hosts = [row for row in everyone.values() if is_host(row, server["pid"], path)]
+    return {"app_server": server, "host": hosts[0] if len(hosts) == 1 else None}
+
+
 def observe(pid, identity):
     boot, start = identity.split(":")
     if Path("/proc/sys/kernel/random/boot_id").read_text().strip() != boot:
@@ -109,14 +166,24 @@ def observe(pid, identity):
                 break
             at = everyone.get(at["parent"])
     outside.sort(key=lambda row: row["pid"])
+    own = None
+    recorded = codex_recorded()
+    if recorded:
+        own = codex_own(pid, everyone, recorded)
+        mine = {row["pid"] for row in own.values() if row}
+        members = [row for row in members if row["pid"] not in mine]
+        outside = [row for row in outside if row["pid"] not in mine]
     # The leader is read again after the scan: if it exited or changed meanwhile, a survivor may have been
     # reparented before its row was read, so the parent-derived list cannot be trusted (None = unknown).
     if leader and leader["state"] not in ("Z", "X"):
         after = record(pid)
         if not after or after["start"] != leader["start"] or after["state"] in ("Z", "X"):
             leader, outside = after, None
-    return {"leader": leader, "live_members": members, "helpers": helpers, "outside_group": outside,
-            "exited": not members and not helpers and (leader is None or leader["state"] in ("Z", "X"))}
+    result = {"leader": leader, "live_members": members, "helpers": helpers, "outside_group": outside,
+              "exited": not members and not helpers and (leader is None or leader["state"] in ("Z", "X"))}
+    if own is not None:
+        result["codex_own"] = own
+    return result
 
 
 def signal_guards(fd):
@@ -133,9 +200,13 @@ def signal_guards(fd):
         worker = connection.execute("SELECT generation,state,pid,process_start FROM managed_workers WHERE id=?", (guards['worker_id'],)).fetchone()
         if not worker or worker[0] != guards['generation'] or worker[1] != 'retiring':
             raise RuntimeError('Generation or retirement state changed')
-        tasks = [dict(zip(('id', 'version', 'status', 'owner'), row)) for row in connection.execute("SELECT id,version,status,owner FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id", (guards['workspace'], guards['roles'][0]))]
-        if tasks != guards['task_versions']:
-            raise RuntimeError('Task ownership/version changed before signal')
+        # Which tasks it holds and in what state, not their versions: another role's note after ready changes a version
+        # and nothing the successor takes over (T3159, as the replacement read since T3136). A task held must still be
+        # doing or in review and not human-only.
+        held = lambda rows: [{'id': r['id'], 'status': r['status'], 'owner': r['owner']} for r in rows]
+        rows = [dict(zip(('id', 'status', 'owner', 'human_only'), row)) for row in connection.execute("SELECT id,status,owner,human_only FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id", (guards['workspace'], guards['roles'][0]))]
+        if held(rows) != held(guards['task_versions']) or any(r['status'] not in ('doing', 'review') or r['human_only'] for r in rows):
+            raise RuntimeError('Task ownership/status changed before signal')
         progress = connection.execute("SELECT id,detail FROM events WHERE workspace_id=? AND entity='notification-progress' AND entity_id=? AND action='saved' ORDER BY id DESC LIMIT 1", (guards['workspace'], guards['roles'][0])).fetchone()
         expected = guards['notification_progress']
         if not progress or 'E' + str(progress[0]) != expected['id']:
@@ -169,6 +240,67 @@ def await_exit(fd, pid, identity, seconds=30):
     raise RuntimeError("TERM deadline elapsed; no KILL and no successor")
 
 
+def pinned_helper(row, what):
+    """Open the helper's pidfd first, then prove it is still the process that was proven: start, executable, arguments."""
+    fd = os.pidfd_open(row["pid"])
+    try:
+        check_helper(fd, row, what, exe_of(row["pid"]), args_of(row["pid"]))
+    except Exception:
+        os.close(fd)
+        raise
+    return {"fd": fd, "row": row, "exe": exe_of(row["pid"]), "args": args_of(row["pid"]), "what": what}
+
+
+def check_helper(fd, row, what, exe, args):
+    now = record(row["pid"])
+    if not now or now["start"] != row["start"] or now["state"] in ("Z", "X") or exe_of(row["pid"]) != exe or args_of(row["pid"]) != args:
+        raise RuntimeError(f"The {what} (pid {row['pid']}) changed before its signal")
+
+
+def gone(fd):
+    poll = select.poll()
+    poll.register(fd, select.POLLIN)
+    return any(mask & select.POLLIN for _, mask in poll.poll(0))
+
+
+# One deadline for the whole Codex retirement, from the first TERM: well inside the 50 s the supervisor gives the helper,
+# so a step that does not end is reported with its step and pid instead of the helper being killed mid-wait (T3159).
+CODEX_RETIRE_SECONDS = 30
+
+
+def end_helper(helper, deadline):
+    """TERM through the pinned pidfd, after proving it once more; wait for the exit. No KILL."""
+    fd, row, what = helper["fd"], helper["row"], helper["what"]
+    if gone(fd):
+        return "ended by itself"
+    check_helper(fd, row, what, helper["exe"], helper["args"])
+    signal.pidfd_send_signal(fd, signal.SIGTERM)
+    while time.monotonic() < deadline:
+        if gone(fd):
+            return "TERM"
+        time.sleep(0.01)
+    raise RuntimeError(f"TERM deadline elapsed at the {what} step: pid {row['pid']} is left; no KILL and no successor")
+
+
+def await_leader(fd, pid, identity, mine, deadline):
+    """The leader's exit, and its clipboard reader with it; the pinned helpers, now reparented, are ended next."""
+    poll = select.poll()
+    poll.register(fd, select.POLLIN)
+    while time.monotonic() < deadline:
+        if any(mask & select.POLLIN for _, mask in poll.poll(50)):
+            try:
+                after = observe(pid, identity)
+            except ProcessLookupError:
+                time.sleep(0.01)
+                continue
+            members = [row for row in after["live_members"] if row["pid"] not in mine]
+            outside = [row for row in (after["outside_group"] or []) if row["pid"] not in mine]
+            if not members and not after["helpers"] and not outside and (after["leader"] is None or after["leader"]["state"] in ("Z", "X")):
+                return after
+        time.sleep(0.01)
+    raise RuntimeError(f"TERM deadline elapsed at the leader step: pid {pid} or its clipboard reader is left; no KILL and no successor")
+
+
 def main():
     action, raw_pid, identity = sys.argv[1:]
     pid = int(raw_pid)
@@ -179,17 +311,37 @@ def main():
         return before
     if [row["pid"] for row in before["live_members"]] != [pid]:
         raise RuntimeError("Other live process-group members block retirement")
+    own = before.get("codex_own")
+    if own is not None and (own["app_server"] is None or before["outside_group"] is None or before["outside_group"]):
+        raise RuntimeError("The recorded app server is not proven, or another process is under the generation: retirement stands down")
     fd = os.pidfd_open(pid)
+    helpers = []
     try:
         # Pin first, then revalidate; never signal through a numeric PID/PGID.
+        if own is not None:
+            helpers = [pinned_helper(own["app_server"], "app server")] + ([pinned_helper(own["host"], "code-mode host")] if own["host"] else [])
         pinned = observe(pid, identity)
         if pinned["exited"]:
             return pinned
         if [row["pid"] for row in pinned["live_members"]] != [pid]:
             raise RuntimeError("Process group changed before retirement")
+        if own is not None and ({h["row"]["pid"] for h in helpers} != {row["pid"] for row in pinned["codex_own"].values() if row} or pinned["outside_group"] is None or pinned["outside_group"]):
+            raise RuntimeError("The generation's own helpers changed before retirement")
         signal_guards(fd)
-        return await_exit(fd, pid, identity)
+        if own is None:
+            return await_exit(fd, pid, identity)
+        deadline = time.monotonic() + CODEX_RETIRE_SECONDS
+        # The order (T3159): the leader with its clipboard reader, then the app server, then its host if it outlived it.
+        await_leader(fd, pid, identity, {h["row"]["pid"] for h in helpers}, deadline)
+        steps = {h["what"]: end_helper(h, deadline) for h in helpers}
+        # Look once more with the helpers gone: exited only when the whole generation is (T3159).
+        after = observe(pid, identity)
+        if not after["exited"] or after["outside_group"]:
+            raise RuntimeError("The generation is not gone after its helpers ended: no successor")
+        return {**after, "pidfd_exit": True, "signal": "TERM", "codex_steps": steps}
     finally:
+        for h in helpers:
+            os.close(h["fd"])
         os.close(fd)
 
 
