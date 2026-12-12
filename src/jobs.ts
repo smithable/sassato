@@ -168,9 +168,10 @@ export type Decision = { start: true } | { start: false; reason: string; never?:
 export function admit(s: Store, jobId: number, m: Machine): Decision {
   const job = s.get('SELECT * FROM jobs WHERE id=?', jobId);
   check(job, `Job J${jobId} not found`, 3);
-  // T3102: read in the transaction that starts the job, so a hold set meanwhile is never missed; a held job is refused.
+  // T3102: read in the transaction that starts the job, so a hold set meanwhile is never missed. Fable's decision: a
+  // job that already waits keeps waiting through the hold and starts after it; only a new job run is refused.
   const held = holdActive(s);
-  if (held) return { start: false, never: true, reason: holdReason(held) };
+  if (held) return { start: false, reason: holdReason(held) };
   if (job.need_mb + m.reserveMb > m.totalMb)
     return { start: false, never: true, reason: `${job.kind} needs ${job.need_mb} MB and ${m.reserveMb} MB stays free, but the machine has ${m.totalMb} MB` };
   const waiting = s.all("SELECT * FROM jobs WHERE status='waiting' ORDER BY id");
@@ -329,7 +330,7 @@ export async function runJob(s: Store, options: RunOptions): Promise<number> {
   let reported=false;
   for(;;){
     assertWorkAllowed(s,s.requireActor());
-    // T3102: a new heavy job waits for nobody while a build is installed: it is refused, and the caller runs it later.
+    // T3102: a new heavy job is refused while a build is installed, and the caller runs it later.
     const held=holdActive(s);check(!held,`Job not started: ${held?holdReason(held):''}`,4);
     const policy=maintenancePolicy(s),leases:SupervisorLease[]=[];
     let acquired=false;

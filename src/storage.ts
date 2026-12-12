@@ -132,7 +132,7 @@ export class Store {
     const actor = this.requireActor(), at = now();
     const stored = this.relay && detail && typeof detail === 'object' && !Array.isArray(detail) ? { ...detail, relayed_by: this.relay } : this.relay ? { ...(detail === undefined || detail === null ? {} : { value: detail }), relayed_by: this.relay } : detail;
     const n = this.run('INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,?,?,?,?,?,?)', this.ws, entity, entityId, actor, action, JSON.stringify(stored), at).lastInsertRowid;
-    if (!((entity==='session'&&['heartbeat','busy','free'].includes(action)) || (entity==='message'&&['read','done'].includes(action)) || entity==='notification-progress' || entity==='waiter' || entity==='nudge' || entity==='stall'||entity==='escalation'||entity==='supervisor' || (entity==='check'&&action!=='explained') || entity==='report' || entity==='checkpoint' || entity==='wip')) {
+    if (!((entity==='session'&&['heartbeat','busy','free'].includes(action)) || (entity==='message'&&['read','done'].includes(action)) || entity==='notification-progress' || entity==='waiter' || entity==='nudge' || entity==='stall'||entity==='escalation'||entity==='supervisor' || (entity==='check'&&action!=='explained') || entity==='report' || entity==='checkpoint' || entity==='wip' || entity==='build')) {
       this.index('event', `E${n}`, `${entityId} ${action}`, JSON.stringify(stored), { role: actor, updated_at: at });
     }
     return n;

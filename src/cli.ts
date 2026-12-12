@@ -523,7 +523,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       if(command!=='migrate'&&actor&&s.get('SELECT 1 AS v FROM roles WHERE workspace_id=? AND name=? AND viewer=1',s.ws,actor)) check(readonly&&['supervise status','checkpoint show','tasks'].includes(command),'A viewer role may only run supervise status, checkpoint show and tasks',3);
       if(!readonly&&command!=='migrate') checkOwnRole(s,process.env.SASSATO_ROLE);
       // T3102: any writing command of the new build records the hold's end, so the old build stops holding too.
-      if(!readonly&&command!=='migrate'&&actor) settled(s);
+      if(!readonly&&!['migrate','hold set','hold clear'].includes(command)&&actor) settled(s);
       // The waiters' own commands, and the stop's, are never reminded of a waiter.
       if(!readonly&&!['migrate','wake','wait','supervise run','stop','stopped','supervise reconcile','supervise ack'].includes(command)) try { mark=lastEvent(s); } catch { /* only a reminder */ }
       switch(command) {

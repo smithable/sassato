@@ -950,17 +950,20 @@ bound, and no-match is never confused with a permission failure.
 
 While the hold is in force, `pick` picks nothing and says why, `job run` refuses a new
 heavy job (exit 4; nothing is queued), and the supervisor starts no worker: the start-all
-waits and an asked start stays open. Running jobs and processes are not stopped. Every agent
-role gets one urgent line when the hold is set ("finish the run you are in; start no build,
-lint or test run; read and write only") and one when it ends, and `context` shows the line
-while it holds. The hold ends by itself when a build other than the one that set it runs
-(the new build's first start), and after 45 minutes at the latest; the first writing command
-or supervisor round that sees it ended records it, which ends it for the old build too, and
-tells every agent role, hassist included, which way it ended. Like heavy jobs, the hold is
-machine-wide: set in one workspace, it holds for every workspace in the database, and its
-end is recorded and cleared in the workspace that set it. A job already waiting when the
-hold is set is refused when it would be admitted. Each step is an event on `hold install` in
-the audit log.
+waits and an asked start stays open. Running jobs and processes are not stopped, and a job
+already waiting keeps waiting and starts after the hold. Each live agent role (an armed
+waiter still running, or a running session) gets one urgent line when the hold is set
+("finish the run you are in; start no build, lint or test run; read and write only") and one
+when it ends, and `context` shows the line to every role while it holds.
+
+Each build records its first start (a `build` event) with its first writing command. The
+hold ends by itself when a build that first started after it runs, and after 45 minutes at
+the latest; a build that ran before the hold, an older supervisor say, never ends it. The
+first writing command or supervisor round that sees it ended records the end, which ends it
+for every build, and tells the live roles and hassist which way it ended. A clear that comes
+after that end records the end it found. Like heavy jobs, the hold is machine-wide: set in
+one workspace, it holds for every workspace in the database, and any of them may clear it or
+record its end. Each step is an event on `hold install` in the audit log.
 
 ## Stop control
 
