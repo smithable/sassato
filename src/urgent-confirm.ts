@@ -2,12 +2,30 @@ import { Store, type Row } from './storage.js';
 import { reportIssue } from './feedback.js';
 import { send, processIdentity } from './coordination.js';
 import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { DIGEST_SETTLE_SECONDS } from './mail-wait.js';
-import { nudgeChain, workspaceSettings, DEFAULT_URGENT_CONFIRM_SECONDS, DEFAULT_BUSY_CAP_MINUTES } from './workspace-settings.js';
+import { escalateTo, nudgeChain, workspaceSettings, DEFAULT_URGENT_CONFIRM_SECONDS, DEFAULT_BUSY_CAP_MINUTES } from './workspace-settings.js';
 import { busyOf } from './busy.js';
 
-/** T2582: an urgent send from an agent stays and looks for the mail's receipt, then escalates when none comes. */
+/** T2582: look for an agent's urgent-mail receipt, then escalate when none comes. */
 const EVERY_MS = 5000;
+
+/** Start the receipt check after storing the mail (T3056). Wait for process startup, without waiting for the receipt. */
+export async function startUrgentConfirmation(s: Store, mail: Row): Promise<void> {
+  const actor = s.requireActor();
+  const seconds = workspaceSettings(s).urgent_confirm_seconds ?? DEFAULT_URGENT_CONFIRM_SECONDS;
+  if (s.acts(actor) || seconds <= 0 ||
+      !(mail.recipients as string[]).some(r => r !== actor && s.role(r).kind === 'agent')) return;
+  const child = spawn(process.execPath, [
+    fileURLToPath(new URL('./urgent-confirm-worker.js', import.meta.url)), s.path, s.workspace, actor, s.relay ?? '', String(mail.id),
+  ], { detached: true, stdio: 'ignore' });
+  await new Promise<void>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('spawn', resolve);
+  });
+  child.unref();
+}
 
 /** Received: the recipient's wake delivered the mail (a delivery row, or a wake result naming it), or its receipt is read or done. */
 /** `sentEvent`: the id of the mail's own sent event; a delivery of it comes after it, so the wake-delivery look is bounded by id (T2568's class: it ran over every delivery of the role). */
@@ -57,7 +75,9 @@ export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: nu
   if (!waiting.length) return undefined;
   const windows = new Map(waiting.map(r => [r, confirm + (options.settle ?? armedSettle(s, r) ?? settle)] as const)), seconds = (r: string) => windows.get(r) ?? confirm + settle;   // read once: a waiter that ends during the wait must not stretch its window
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>(done => setTimeout(done, ms)));
-  const cap = settings.busy_cap_minutes ?? DEFAULT_BUSY_CAP_MINUTES, mine = ownBuild(), began = Date.now(); let waited = 0; // the build is read at the start: an install during the wait must not make every waiter look old
+  const cap = settings.busy_cap_minutes ?? DEFAULT_BUSY_CAP_MINUTES, mine = ownBuild();
+  const sentAt = Date.parse(mail.created_at), began = Number.isFinite(sentAt) ? sentAt : Date.now();
+  let waited = 0; // the build is read at the start: an install during the wait must not make every waiter look old
   const sentEvent = Number(s.get(`SELECT min(id) id FROM events WHERE workspace_id=? AND entity='message' AND entity_id=? AND action='sent'`, s.ws, mail.id)?.id ?? 0);
   // A Bash call cut mid-wait (SIGTERM, SIGINT, SIGHUP) says so and exits 5: no issue, no escalation (Fable's read of T2582).
   const cut = (signal: string) => { console.error(`sassato: confirmation cut after ${Math.round((Date.now() - began) / 1000)} s: ${mail.id} not yet received by ${waiting.join(', ')}; look with sassato sent (${signal})`); process.exit(5); };
@@ -71,9 +91,10 @@ export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: nu
     const old = onOtherBuild(s, late, mine); stale.push(...old); old.forEach(r => handled.add(r));
     const names = late.filter(r => !old.includes(r)); if (!names.length) return;
     const text = names.join(', '), next = nudgeChain(settings).find(r => r !== actor && !names.includes(r) && !(mail.recipients as string[]).includes(r) && s.role(r).kind === 'agent');
+    const issueRole = next ?? escalateTo(settings, actor);
     // One transaction: the issue record and the single escalation mail, which is not confirmed again.
-    s.tx(() => {
-      const raised = reportIssue(s, `urgent ${mail.id} to ${text} not received in ${Math.round((Date.now() - began) / 1000)} s`, { cost: 0, ...(next ? { to: next } : {}) });
+    if (issueRole) s.tx(() => {
+      const raised = reportIssue(s, `urgent ${mail.id} to ${text} not received in ${Math.round((Date.now() - began) / 1000)} s`, { cost: 0, to: issueRole });
       const sent = next ? send(s, [next], `${actor}'s urgent ${mail.id} to ${text} was not received in ${Math.round((Date.now() - began) / 1000)} s (issue ${raised.id}). Reach ${text} by a direct message if you can, and look at why its waiter did not deliver.`, { urgent: true }) : undefined;
       issue ??= raised; if (next && !escalatedTo) { escalatedTo = next; escalationId = String(sent!.id); }
     });

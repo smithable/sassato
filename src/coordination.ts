@@ -311,7 +311,23 @@ export function inbox(s: Store, options: InboxOptions = {}): Row[] {
 }
 export function outbox(s: Store, options: { limit?: number } = {}): Row[] {
   const actor = s.requireActor();
-  return s.snapshot(() => s.all('SELECT * FROM messages WHERE workspace_id=? AND sender=? ORDER BY id DESC LIMIT ?',s.ws,actor,limit(options.limit)).map(row => ({ ...publicMessage(row,messageIsNow(s,`M${row.id}`)),receipts:s.all('SELECT recipient,state,read_at,done_at FROM receipts WHERE workspace_id=? AND message_id=? ORDER BY recipient',s.ws,row.id) })));
+  return s.snapshot(() => s.all('SELECT * FROM messages WHERE workspace_id=? AND sender=? ORDER BY id DESC LIMIT ?',s.ws,actor,limit(options.limit)).map(row => {
+    const id = `M${row.id}`;
+    const event = row.urgent ? s.get(`SELECT action,detail FROM events WHERE workspace_id=? AND entity='message' AND entity_id=?
+      AND action IN ('confirmation-started','confirmation-finished') ORDER BY id DESC LIMIT 1`, s.ws, id) : undefined;
+    let confirmation: Row | undefined;
+    if (event) {
+      const { watcher: _watcher, ...detail } = JSON.parse(event.detail);
+      if (event.action === 'confirmation-finished') confirmation = detail;
+      else confirmation = typeof detail.identity === 'string' && processIdentity(detail.pid) !== detail.identity
+        ? { failed: true } : { pending: true };
+    }
+    return {
+      ...publicMessage(row, messageIsNow(s, id)),
+      receipts: s.all('SELECT recipient,state,read_at,done_at FROM receipts WHERE workspace_id=? AND message_id=? ORDER BY recipient', s.ws, row.id),
+      ...(confirmation ? { confirmation } : {}),
+    };
+  }));
 }
 /** Validate the entire batch before mutating any receipt; retries are idempotent. */
 export function acknowledgeMany(s:Store,messageIds:string[]):Row[] {
