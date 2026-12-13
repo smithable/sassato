@@ -67,7 +67,7 @@ test('heavy: at most one, none while a heavy job runs', t => {
 test('room: high load or low memory picks nothing and says why; the CLI prints it', t => {
   const f = fixture(t), s = f.store('human');
   addTask(s, { title: 'work' });
-  assert.match(pick(s, { load: 8, mem: 8000 }).reason, /nothing picked: one-minute load 8 is at or above 8 cores, and no open task is research, review, design or docs/);
+  assert.match(pick(s, { load: 8, mem: 8000 }).reason, /nothing picked: one-minute load 8 is at or above 8 cores, and no eligible task is research, review, design or docs and not heavy/);
   const mem = pick(s, { load: 0, mem: 2999 }); assert.deepEqual(mem.picked, []); assert.match(mem.reason, /2999 MB available, under 3000/);
   const env = { ...process.env, SASSATO_DB: f.db, SASSATO_WORKSPACE: 'team', SASSATO_ROLE: 'human' };
   const out = spawnSync(process.execPath, [resolve('bin/sassato.js'), 'pick', '--load', '9', '--mem', '8000'], { env, encoding: 'utf8' });
@@ -125,5 +125,8 @@ test('high load: a research, review, design or docs task that is not heavy is st
   // At a normal load the engine task leads as before, and nothing is said of the load.
   const calm = pick(s, { load: 1, mem: 8000 });
   assert.equal(calm.picked[0].title, 'uncategorised'); assert.equal(calm.reason, null); assert.doesNotMatch(calm.picked[0].why, /load/);
-  for (const c of ['review', 'design', 'docs']) assert.equal(pick(s, { load: 12, mem: 8000, slots: 9 }).picked.length, ['review', 'design', 'docs'].indexOf(c) + 1, addTask(s, { title: c, category: c }) && c);
+  for (const c of ['review', 'design', 'docs']) {
+    const added = addTask(s, { title: c, category: c });
+    assert.ok(pick(s, { load: 12, mem: 8000, slots: 9 }).picked.some(p => p.task === added.id), `${c} is given at a high load`);
+  }
 });

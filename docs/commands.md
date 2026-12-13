@@ -871,7 +871,7 @@ A task carries the model class it needs and whether it leads to a heavy job. Bot
 - `--category engine|studio|service|scripts|sassato|docs|review|diagnosis|research|design` and `--size small|medium|large` (T3033): what kind of work the task is and how big, for `stats tasks`. Both optional, one value each, `none` clears; an unknown value is refused with the list. Task JSON carries `category` and `size` (null when unset). They sit beside `--area` and `--type` (T2634) and the task's own `kind` (work or topic), which are unchanged.
 
 `sassato pick [--slots N] [--load X] [--mem MB] [--json]` is read-only: it starts no session and changes no
-task. It prints up to N lines (default 1), each `T1 NEEDS [EFFORT] [heavy] new worker|to ROLE: TITLE (why)`; the effort is printed only when the task names one, and `--json` carries `effort` (null when unset).
+task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heavy] new worker|to ROLE: TITLE (why)`; the effort is printed only when the task names one, and `--json` carries `effort` (null when unset).
 
 - Candidates: open work tasks, not blocked, with no pending question, not human-only, not spare, with every
   `after` dependency done, and not owned by or for a human role or a role outside `open_work_roles` (when it
@@ -882,7 +882,7 @@ task. It prints up to N lines (default 1), each `T1 NEEDS [EFFORT] [heavy] new w
 - Room: when available memory is under 3000 MB, one line says nothing is picked and why. When the one-minute
   load is at or above the core count, only a task whose category is research, review, design or docs and that is
   not heavy is given (T3220): a first line says the load limited the pick, and each line's why says so; with none
-  such, one line says nothing is picked and why. During an install hold nothing is given, whatever the load. `--load` and `--mem` override the readings, as `job run` does.
+  such eligible task, one line says nothing is picked and why. During an install hold nothing is given, whatever the load. `--load` and `--mem` override the readings, as `job run` does.
 
 Later (not in this cut):
 
