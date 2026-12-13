@@ -3,7 +3,7 @@ import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask,answerQuestion,askHuman,handoffTask,takeTask,noteTask } from '../dist/tasks.js';
 import { bindCheckout,registerCheckout } from '../dist/checkouts.js';
-import { acknowledgeStop,requestStop,stopStatus } from '../dist/control.js';
+import { acknowledgeStop,requestStop,resumeWork,stopStatus } from '../dist/control.js';
 import { getNotificationProgress,saveNotificationProgress } from '../dist/notification-progress.js';
 import { DIGEST_LIMIT } from '../dist/wait-digest.js';
 import { randomUUID } from 'node:crypto';
@@ -736,6 +736,23 @@ test('controller recovery skips an acknowledged STOP for another worker before a
   assert.deepEqual(f.s.get('SELECT * FROM managed_transitions WHERE id=?',secret.transition_id),transition);
   assert.equal(stopStatus(f.s,['other-worker'])[0].state,'acknowledged');
   assert.equal(child.signalCode,null);
+  const controllerPid=f.s.get('SELECT pid FROM managed_controllers').pid;
+  const resumed=()=>log.filter(row=>row.step==='recovery-resumed');
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(resumed(),[]);
+  asHuman(f,()=>{resumeWork(f.s,['other-worker']);requestStop(f.s,['reviewer']);});
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(resumed(),[]);
+  asHuman(f,()=>resumeWork(f.s,['reviewer']));
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(resumed().map(row=>row.role),['other-worker']);
+  const audit=f.s.get("SELECT detail FROM events WHERE entity='managed-controller' AND action='resumed-reconciled'");
+  assert.deepEqual(JSON.parse(audit.detail).workers.map(row=>[row.role,row.generation,row.refresh]),[['other-worker',1,true]]);
+  assert.equal(f.s.get('SELECT pid FROM managed_controllers').pid,controllerPid);
+  assert.equal(child.signalCode,null);
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(resumed().length,1);
+  assert.equal(units.started.length,1);
 });
 
 test('a STOP naming the starting worker or the controller still prevents a first start',async t=>{
