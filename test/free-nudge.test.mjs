@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { inbox } from '../dist/coordination.js';
+import { inbox, send } from '../dist/coordination.js';
 import { waitForWork } from '../dist/mail-wait.js';
 import { addTask, noteTask, takeTask } from '../dist/tasks.js';
 import { idleReason } from '../dist/wake.js';
@@ -105,7 +105,9 @@ test('a write of its own after a nudge starts the count again', async (t) => {
   const f = fixture(t);
   const held = f.holds(); f.as('b', () => markBusy(f.s, 'free'));
   assert.equal((await f.wait('b')).nudge.count, 1);
-  f.as('b', () => noteTask(f.s, held.id, 'on it'));
+  // A write on something else than the held task (T3243 treats one on the held task as work on it).
+  const other = f.as('lead', () => addTask(f.s, { title: 'Other' }));
+  f.as('b', () => noteTask(f.s, other.id, 'a word on another task'));
   const again = Date.now(), second = await f.wait('b');
   assert.equal(second.nudge.count, 1, 'answered: the count restarts');
   assert.equal(minutes(again), 10, 'a write holds it one repeat interval');
@@ -124,9 +126,11 @@ test('a reason with hours holds the free nudge for them across a later turn\'s b
   const f = fixture(t), given = Date.now();
   f.holds();
   f.as('b', () => { markBusy(f.s, 'busy'); idleReason(f.s, 'a heavy job waits in the gate queue', 2); markBusy(f.s, 'free'); });
-  // An hour later a turn writes a note and a checkpoint, then is free again: the reason's two hours still hold.
+  // An hour later a turn writes a note, then is free again: the reason's two hours still hold. The note is on another
+  // task, since one on the held task keeps the role from free for the quiet window (T3243, tested below).
+  const other = f.as('lead', () => addTask(f.s, { title: 'Other' }));
   mock.timers.tick(60 * 60_000);
-  f.as('b', () => { markBusy(f.s, 'busy'); noteTask(f.s, 'T1', 'still waiting'); markBusy(f.s, 'free'); });
+  f.as('b', () => { markBusy(f.s, 'busy'); noteTask(f.s, other.id, 'still waiting'); markBusy(f.s, 'free'); });
   assert.equal((await f.wait('b', 50 * 60)).reason, 'timeout', 'no free nudge inside the two hours, after a later turn');
   assert.equal(f.events('free').length, 0);
   // Once they run out the role, still free with work, is asked.
@@ -142,9 +146,48 @@ test('a plain reason written inside the turn that ends free holds until somethin
   assert.equal(g.events('free').length, 0);
 });
 
-test('with no busy mark before the free mark, a reason from before it does not hold the nudge (T2956)', async (t) => {
+test('a reason from before the role took the task it holds does not hold the nudge (T2956, T3243)', async (t) => {
+  const f = fixture(t);
+  f.as('b', () => idleReason(f.s, 'an old reason, given before the take'));
+  f.holds();
+  f.as('b', () => markBusy(f.s, 'free'));
+  assert.equal((await f.wait('b')).reason, 'nudge');
+});
+
+test('a plain reason given after the take holds across later turns that write notes and checkpoints on the task (T3243, w5)', async (t) => {
+  const f = fixture(t);
+  const held = f.holds();
+  f.as('b', () => { markBusy(f.s, 'busy'); idleReason(f.s, 'my app run waits for the load'); markBusy(f.s, 'free'); });
+  mock.timers.tick(20 * 60_000);
+  f.as('b', () => { markBusy(f.s, 'busy'); noteTask(f.s, held.id, 'the run passed'); f.s.event('checkpoint', 'b', 'saved', {}); markBusy(f.s, 'free'); });
+  assert.equal((await f.wait('b', 3 * 3600)).reason, 'timeout', 'no free nudge while nothing changes for it');
+  assert.equal(f.events('free').length, 0);
+});
+
+test('a reason given after the take holds across a later turn that writes nothing (T3243, T3183)', async (t) => {
   const f = fixture(t);
   f.holds();
-  f.as('b', () => { idleReason(f.s, 'an old reason, written before any busy mark'); markBusy(f.s, 'free'); });
-  assert.equal((await f.wait('b')).reason, 'nudge');
+  f.as('b', () => { markBusy(f.s, 'busy'); idleReason(f.s, 'tests wait for the load to drop'); markBusy(f.s, 'free'); });
+  mock.timers.tick(15 * 60_000);
+  f.as('b', () => { markBusy(f.s, 'busy'); markBusy(f.s, 'free'); });   // a wake that only re-arms
+  assert.equal((await f.wait('b', 3 * 3600)).reason, 'timeout');
+  assert.equal(f.events('free').length, 0);
+});
+
+test('a note, mail naming it or a checkpoint on the held task keeps the role from free for the quiet window; it is asked after (T3243)', async (t) => {
+  for (const [label, write] of [
+    ['note', (f, id) => noteTask(f.s, id, 'on it')],
+    ['mail', (f, id) => send(f.s, ['lead'], 'progress on it', { task: id })],
+    ['checkpoint', (f) => f.s.event('checkpoint', 'b', 'saved', {})],
+  ]) {
+    await t.test(label, async (tt) => {
+      const f = fixture(tt, { nudge_minutes: 30 });
+      const held = f.holds();
+      const at = Date.now();
+      f.as('b', () => { markBusy(f.s, 'busy'); write(f, held.id); markBusy(f.s, 'free'); });
+      const got = await f.wait('b', 3600);
+      assert.equal(got.reason, 'nudge', label);
+      assert.ok(minutes(at) >= 30, `${label}: asked only after the quiet window, at ${minutes(at)} minutes`);
+    });
+  }
 });
