@@ -67,7 +67,7 @@ test('heavy: at most one, none while a heavy job runs', t => {
 test('room: high load or low memory picks nothing and says why; the CLI prints it', t => {
   const f = fixture(t), s = f.store('human');
   addTask(s, { title: 'work' });
-  assert.match(pick(s, { load: 8, mem: 8000 }).reason, /load 8 is at or above 8 cores/);
+  assert.match(pick(s, { load: 8, mem: 8000 }).reason, /nothing picked: one-minute load 8 is at or above 8 cores, and no open task is research, review, design or docs/);
   const mem = pick(s, { load: 0, mem: 2999 }); assert.deepEqual(mem.picked, []); assert.match(mem.reason, /2999 MB available, under 3000/);
   const env = { ...process.env, SASSATO_DB: f.db, SASSATO_WORKSPACE: 'team', SASSATO_ROLE: 'human' };
   const out = spawnSync(process.execPath, [resolve('bin/sassato.js'), 'pick', '--load', '9', '--mem', '8000'], { env, encoding: 'utf8' });
@@ -109,4 +109,21 @@ test('affinity: two holders in one area get one candidate each; a third goes to 
   for (const role of ['a', 'b']) { const h = addTask(s, { title: `held ${role}`, area: 'studio' }); takeTask(f.store(role), h.id); }
   const one = addTask(s, { title: 'one', area: 'studio', priority: 60 }), two = addTask(s, { title: 'two', area: 'studio', priority: 55 }), three = addTask(s, { title: 'three', area: 'studio', priority: 50 });
   assert.deepEqual(pick(s, room).picked.map(p => [p.task, p.to]), [[one.id, 'to a'], [two.id, 'to b'], [three.id, 'new worker']]);
+});
+
+test('high load: a research, review, design or docs task that is not heavy is still given, and says why; engine and heavy work are refused (T3220)', t => {
+  const f = fixture(t), s = f.store('human');
+  addTask(s, { title: 'engine change', priority: 90, category: 'engine' });
+  addTask(s, { title: 'heavy research', priority: 80, category: 'research', heavy: true });
+  const research = addTask(s, { title: 'read the load notes', priority: 50, category: 'research' });
+  addTask(s, { title: 'uncategorised', priority: 95 });
+  const r = pick(s, { load: 12, mem: 8000, slots: 3 });
+  assert.deepEqual(r.picked.map(p => p.task), [research.id], 'only the light task');
+  assert.match(r.picked[0].why, /given at one-minute load 12 on 8 cores because it is research and not heavy/);
+  assert.match(r.reason, /load 12 is at or above 8 cores: only a task that is research, review, design or docs and not heavy is given/);
+  assert.match(renderPick(r), /^one-minute load 12 .*\nT\d+ opus new worker: read the load notes/);
+  // At a normal load the engine task leads as before, and nothing is said of the load.
+  const calm = pick(s, { load: 1, mem: 8000 });
+  assert.equal(calm.picked[0].title, 'uncategorised'); assert.equal(calm.reason, null); assert.doesNotMatch(calm.picked[0].why, /load/);
+  for (const c of ['review', 'design', 'docs']) assert.equal(pick(s, { load: 12, mem: 8000, slots: 9 }).picked.length, ['review', 'design', 'docs'].indexOf(c) + 1, addTask(s, { title: c, category: c }) && c);
 });

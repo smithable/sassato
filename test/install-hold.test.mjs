@@ -73,6 +73,9 @@ test('pick and a new heavy job are refused while it holds, with its reason, and 
   setHold(human, 'install', 'sassato 1.2.3');
   const refused = pick(human, { load: 99, mem: 8000 });
   assert.equal(refused.picked.length, 0); assert.match(refused.reason, /nothing picked: install hold \(sassato 1\.2\.3\), set by human/, 'the hold is named before the load');
+  // T3220: a light task too is refused during the hold, at any load.
+  addTask(human, { title: 'light read', category: 'research' });
+  for (const load of [0.5, 99]) assert.match(pick(human, { load, mem: 8000 }).reason, /nothing picked: install hold/);
   await assert.rejects(() => runJob(f.store('a'), { kind: 'test', wait: false, command: [process.execPath, '-e', ''] }), /Job not started: install hold \(sassato 1\.2\.3\)/);
   assert.equal(human.get('SELECT count(*) n FROM jobs').n, 0, 'nothing was queued');
   clearHold(human, 'install');

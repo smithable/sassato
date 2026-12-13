@@ -8,6 +8,8 @@ import type { Row, Store } from './storage.js';
 
 export const PICK_MIN_MB = 3000;
 const COORDINATORS = ['fable', 'hassist'];
+// T3220: what adds almost no load (a read, a document, research, a design note) is still given at a high load, if not heavy.
+export const LIGHT_CATEGORIES = ['research', 'review', 'design', 'docs'];
 export interface PickOptions { slots?: number; load?: number; mem?: number }
 export interface PickLine { task: string; title: string; needs: string; effort: string | null; heavy: boolean; to: string; why: string }
 export interface PickResult { picked: PickLine[]; reason: string | null; load: number; cores: number; mem_mb: number }
@@ -21,7 +23,7 @@ export function pick(s: Store, options: PickOptions = {}): PickResult {
   // T3102: no worker starts while a new build is installed; said first, whatever the load.
   const held = holdActive(s);
   if (held) return { ...base, picked: [], reason: `nothing picked: ${holdReason(held)}` };
-  if (load >= cores) return { ...base, picked: [], reason: `nothing picked: one-minute load ${load} is at or above ${cores} cores` };
+  const high = load >= cores, light = LIGHT_CATEGORIES.map(c => `'${c}'`).join(',');
   if (mem < PICK_MIN_MB) return { ...base, picked: [], reason: `nothing picked: ${mem} MB available, under ${PICK_MIN_MB} MB` };
   const open = workspaceSettings(s).open_work_roles;
   const humans = new Set(s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human'", s.ws).map(r => r.name as string));
@@ -32,7 +34,7 @@ export function pick(s: Store, options: PickOptions = {}): PickResult {
   const eligible = (role: string) => !barred.includes(role);
   const out = barred.map(() => '?').join(',') || "''";
   // Every exclusion is in SQL and there is no row cap, so skipped rows never hide eligible work.
-  const rows = s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=0 AND t.human_only=0${heavyRunning ? ' AND t.heavy=0' : ''}
+  const rows = s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=0 AND t.human_only=0${heavyRunning || high ? ' AND t.heavy=0' : ''}${high ? ` AND t.category IN (${light})` : ''}
     AND (t.owner IS NULL OR t.owner NOT IN (${out})) AND (t.for_role IS NULL OR t.for_role NOT IN (${out})) AND (t.owner IS NULL OR t.for_role IS NULL OR t.owner=t.for_role)
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
     AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
@@ -55,12 +57,14 @@ export function pick(s: Store, options: PickOptions = {}): PickResult {
     else if (target) why.push(`routed to ${target}`);
     else used++;
     if (heavy) heavyShown = true;
+    if (high) why.push(`given at one-minute load ${load} on ${cores} cores because it is ${row.category} and not heavy`);
     picked.push({ task: `T${row.id}`, title: row.title, needs: row.needs ?? 'opus', effort: row.effort ?? null, heavy, to: holder ? `to ${holder.owner}` : 'new worker', why: why.join('; ') });
   }
+  if (high) return { ...base, picked, reason: picked.length ? `one-minute load ${load} is at or above ${cores} cores: only a task that is research, review, design or docs and not heavy is given` : `nothing picked: one-minute load ${load} is at or above ${cores} cores, and no open task is research, review, design or docs and not heavy` };
   return { ...base, picked, reason: picked.length ? null : 'nothing picked: no open task fits' };
 }
 
 export function renderPick(r: PickResult): string {
   if (!r.picked.length) return r.reason ?? 'nothing picked';
-  return r.picked.map(p => `${p.task} ${p.needs}${p.effort ? ` ${p.effort}` : ''}${p.heavy ? ' heavy' : ''} ${p.to}: ${p.title} (${p.why})`).join('\n');
+  return (r.reason ? `${r.reason}\n` : '') + r.picked.map(p => `${p.task} ${p.needs}${p.effort ? ` ${p.effort}` : ''}${p.heavy ? ' heavy' : ''} ${p.to}: ${p.title} (${p.why})`).join('\n');
 }
