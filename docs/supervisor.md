@@ -56,10 +56,12 @@ lease and positive busy checks. This covers that job entry point only: external
 gates, merges, releases, detached tools and failure containment still need their
 own verified coverage before automatic replacement could be enabled.
 
-Existing provider sessions remain observe-only. The compatibility status field
-`management_enabled` remains false for unattended management; explicitly enrolled
-attended probes have their separate human-confirmed lifecycle.
-There is no CLI to configure fixture enrollment or enable unattended replacement.
+`supervise status` reports `management_enabled` when a role is in all four
+workspace lists (`supervised_roles`, `replace_roles`, `actuate_roles`, and
+`real_roles`). `management_roles` lists those roles. Management still depends on
+the supervisor policy and the checks for each action. Each supervised role's
+`last_start_outcome` shows its latest recorded start or refusal, including the
+reason when available. Attended probes have a separate human-confirmed lifecycle.
 Real adapter tool-start barriers, complete running/background tool inventory,
 effective configuration continuity, owned descendant containment and the required
 real Codex-then-Claude handoffs remain unproven. Cross-role transfer remains

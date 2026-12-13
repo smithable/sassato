@@ -24,10 +24,12 @@ IDs are returned by creation commands and are stable. Examples below use T1/H1/M
 ## Supervisor observations
 
 `supervise` (or `supervise status`) reads registered session state, responsiveness,
-checkpoint freshness, managed waiter identity, tasks and jobs separately. Output
-always reports `management_enabled: false`: production provider adapters remain
-observe-only; `supervised_roles` lists each supervised role (generation, process, last heartbeat, last action, blocked, log path). A missed ping, stale checkpoint or missing waiter never authorizes
-termination or replacement.
+checkpoint freshness, managed waiter identity, tasks and jobs separately.
+`management_enabled` indicates whether a role is in all four workspace lists
+(`supervised_roles`, `replace_roles`, `actuate_roles`, and `real_roles`).
+`management_roles` lists those roles. Each entry in `supervised_roles` includes
+`last_start_outcome` with the outcome, time and any refusal reason. A missed ping,
+stale checkpoint or missing waiter never authorizes termination or replacement.
 
 `supervise log [--since 2h|DATE] [--role ROLE] [--limit N] [--log PATH]` (T2425; read-only) prints what the service did: its log's lines (round, look, decision, replacement, action, stand-down, start, end, error) from the log file and its rotated copy, oldest first, the last 200 by default. `--since` is a date or a time back (`30m`, `2h`, `1d`), `--role` keeps one role's lines and the rounds that list it. It reads the file `supervise run --log` writes (default `~/.local/state/sassato/supervisor.log`); the events table already holds each change of decision and each stand-down.
 

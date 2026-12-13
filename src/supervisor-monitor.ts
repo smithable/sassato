@@ -80,7 +80,9 @@ export function disarmManagedWaiter(s:Store,lease:Row|null,cursor?:number):void 
 }
 export function supervisorStatus(s:Store,clock=Date.now()):Row {
   return s.snapshot(()=>{
-    const runtime=sessions(s);
+    const runtime=sessions(s), settings=workspaceSettings(s);
+    const management_roles=(settings.supervised_roles??[]).filter(role=>
+      settings.replace_roles?.includes(role) && settings.actuate_roles?.includes(role) && settings.real_roles?.includes(role)).sort();
     const workers=s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND viewer IS NOT 1 ORDER BY name LIMIT 100",s.ws).map(({name:role})=>{
       const worker=s.get("SELECT id,generation,state,controller_id,ping_epoch,json_extract(context,'$.evidence_kind') AS mode FROM managed_workers WHERE workspace_id=? AND role=?",s.ws,role);
       const prior=s.get('SELECT * FROM supervisor_pings WHERE workspace_id=? AND role=? AND generation=? ORDER BY rowid DESC LIMIT 1',s.ws,role,worker?.generation??0);
@@ -93,6 +95,9 @@ export function supervisorStatus(s:Store,clock=Date.now()):Row {
       const work=s.all("SELECT id,status,version FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id LIMIT 100",s.ws,role).map(row=>({...row,id:`T${row.id}`}));
       return {role,management:worker??{state:'observe-only'},session,responsiveness:{state:acting(worker)?response:'suspended',lifecycle_state:worker?.state??null,ping:ping??null,prior_ping:prior??null},checkpoint:checkpoint?{id:checkpoint.id,state:checkpoint.state,reasons:checkpoint.reasons}:null,waiter:{registered:Boolean(waiter),armed,observation:waiter??null},jobs,work};
     });
-    return {observed_at:new Date(clock).toISOString(),management_enabled:false,reason:'Unattended provider management remains disabled. Cooperative attended probes use separate human-confirmed enrollment and do not establish enforced tool barriers, containment, complete job exclusion or full configuration continuity.',workers};
+    const reason=management_roles.length
+      ? `Unattended provider management is configured for ${management_roles.join(', ')}.`
+      : 'Unattended provider management is disabled because no role is in all four management lists.';
+    return {observed_at:new Date(clock).toISOString(),management_enabled:management_roles.length>0,management_roles,reason,workers};
   });
 }
