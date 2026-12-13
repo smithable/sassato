@@ -1,6 +1,7 @@
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask,takeTask,noteTask } from '../dist/tasks.js';
+import { bindCheckout } from '../dist/checkouts.js';
 import { saveNotificationProgress } from '../dist/notification-progress.js';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -603,6 +604,38 @@ test('a start is refused to anyone but a human, and for a role that is not fully
   refused(ask(),/--real-roles/);
   asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:['builder']}));
   f.s.run("UPDATE tasks SET owner='reviewer' WHERE workspace_id=?",f.s.ws);
+  refused(ask(),/assigned to the role/);
+  assert.deepEqual(outcome(),[]);
+});
+
+test('a first start brings up the role on an open task it owns',async t=>{
+  const {f,fake,log,units,io,ask,outcome}=unstarted(t);
+  f.s.run("UPDATE tasks SET status='open',lease_until=NULL WHERE workspace_id=? AND id=?",f.s.ws,f.s.task(f.task.id).id);
+  json(ask());
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(outcome().map(row=>row.action),['requested','started'],JSON.stringify(log));
+  assert.equal(units.started.length,1);
+  assert.equal(f.s.task(f.task.id).status,'open');
+  await until(()=>existsSync(fake.seen),'the provider started');
+  json(await fake.ask(1,'supervise','assignment'));
+  const reconciled=json(await fake.ask(1,'supervise','reconcile','--session-id','open-task-conversation'));
+  assert.equal(reconciled.state,'running');
+  assert.equal(reconciled.task,f.task.id);
+  assert.equal(f.s.task(f.task.id).status,'open');
+  json(await fake.ask(1,'take',f.task.id));
+  assert.equal(f.s.task(f.task.id).status,'doing');
+});
+
+test('ordinary checkout binding refuses an open task owned by the caller',t=>{
+  const {f}=unstarted(t);
+  f.s.run("UPDATE tasks SET status='open',lease_until=NULL WHERE workspace_id=? AND id=?",f.s.ws,f.s.task(f.task.id).id);
+  f.s.actor='builder';
+  assert.throws(()=>bindCheckout(f.s,{checkout:f.checkout.checkout_id,directory:f.root,task:f.task.id,provider:'claude',session:'ordinary-conversation'}),/Only the current active task owner can bind its checkout/);
+});
+
+test('a first start refuses an open task owned by another role',t=>{
+  const {f,ask,outcome}=unstarted(t);
+  f.s.run("UPDATE tasks SET status='open',owner='reviewer',lease_until=NULL WHERE workspace_id=? AND id=?",f.s.ws,f.s.task(f.task.id).id);
   refused(ask(),/assigned to the role/);
   assert.deepEqual(outcome(),[]);
 });

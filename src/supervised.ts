@@ -79,7 +79,10 @@ export function reconcileSupervised(s: Store, externalId: string): Row {
       binding = currentBinding(s, snapshot.task_id);
       check(digest(binding) === digest(prior), 'Binding changed', 4);
       s.run('UPDATE checkout_bindings SET provider_session_id=?,session_row_id=? WHERE id=?', externalId, id(session.id, 'S'), binding.id);
-    } else binding = bindCheckout(s, { checkout: snapshot.checkout_id, directory: snapshot.working_dir, task: snapshot.task_id, provider: w.provider, session: externalId });
+    } else {
+      const first = w.generation === 1 && JSON.parse(t.payload).initial_launch === true;
+      binding = bindCheckout(s, { checkout: snapshot.checkout_id, directory: snapshot.working_dir, task: snapshot.task_id, provider: w.provider, session: externalId }, first ? 'first-supervised-reconcile' : undefined);
+    }
     s.run("UPDATE managed_workers SET state='running',binding_id=?,external_id=?,updated_at=? WHERE id=?", binding.id, externalId, now(), w.id);
     s.run("UPDATE managed_transitions SET state='complete',updated_at=? WHERE id=?", now(), t.id);
     s.event('managed-transition', t.id, 'supervised-reconciled', { generation: w.generation, external_id: externalId, handled_cursor: snapshot.notification_progress.cursor, context_cursor: initial.cursor, read_mail: mail.map((row: Row) => row.id), evidence_kind: SUPERVISED });

@@ -7,7 +7,7 @@ import type { Store,Row } from './storage.js';
 import { check,now,text } from './errors.js';
 import { activeStop } from './control.js';
 import { processIdentity,sessionState } from './coordination.js';
-import { registeredCheckout } from './checkouts.js';
+import { isOwnedUnblockedOpenTask, registeredCheckout } from './checkouts.js';
 import { workerTokenHash } from './managed-generation.js';
 import { getSupervisorPolicy,type SupervisorPolicy } from './supervisor-policy.js';
 import { requireSupervisorLease,type SupervisorLease } from './supervisor-locks.js';
@@ -154,12 +154,14 @@ export class FixtureController {
     this.authorize(maintenance);this.permitted(input.role,input.checkout);text(input.idempotency_key,'idempotency key',200);
     const kind=input.configuration.evidence_kind,permittedKind=()=>check(kind===FIXTURE || start && allowedKind(this.s,input.role,{evidence_kind:kind,configuration:input.configuration}),'Real providers have no enabled management adapter',4);
     permittedKind();
-    const task=this.s.task(input.task);check(task.owner===input.role && ['doing','review'].includes(task.status) && !task.human_only,'Launch must preserve an existing agent-owned assignment',3);
+    const task=this.s.task(input.task),open=start && kind===SUPERVISED && isOwnedUnblockedOpenTask(this.s,task,input.role);
+    check(open || task.owner===input.role && ['doing','review'].includes(task.status) && !task.human_only,'Launch must preserve an existing agent-owned assignment',3);
     const context:Row={...captureSupervisorSnapshot(this.s,input.role,input.checkout,input.directory,input.configuration),task_id:input.task,evidence_kind:kind};
     await this.assertIdle(input.role,maintenance);
     return this.s.tx(()=>{
       this.authorize(maintenance);this.permitted(input.role,input.checkout);permittedKind();
       assertSupervisorReservation(this.s,input.role,context);
+      if(open)check(isOwnedUnblockedOpenTask(this.s,this.s.task(input.task),input.role),'The open task is no longer available for first launch',4);
       const existing=this.s.get('SELECT * FROM managed_workers WHERE role=?',input.role);
       if(existing){
         const prior=this.s.get('SELECT * FROM managed_transitions WHERE worker_id=? AND idempotency_key=?',existing.id,input.idempotency_key);

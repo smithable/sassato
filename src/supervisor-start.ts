@@ -8,7 +8,7 @@ import { resolveExecutable } from './launch.js';
 import { checkSettings, settings } from './launch-watched.js';
 import { check, name } from './errors.js';
 import { sessionsGone } from './supervisor-sessions.js';
-import { registeredCheckout } from './checkouts.js';
+import { isOwnedUnblockedOpenTask, registeredCheckout } from './checkouts.js';
 import { attendedConfiguration } from './attended.js';
 import { checkCodexVersion, workspaceSettings } from './workspace-settings.js';
 import { SUPERVISED } from './supervisor-kind.js';
@@ -60,7 +60,8 @@ export function startable(s: Store, role: string, task: string, checkout: string
   const enrolled = s.get("SELECT id,action FROM events WHERE workspace_id=? AND entity='wake-enrollment' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
   check(enrolled?.action !== 'opened', `The role has an open waiter enrollment E${enrolled?.id}; once its launcher is gone a human closes it: sas watch-close ${role} --epoch ${enrolled?.id} --as HUMAN`, 4);
   const t = s.task(task);
-  check(t.owner === role && ['doing', 'review'].includes(t.status) && !t.human_only, 'The task must be assigned to the role, doing or in review', 4);
+  check(t.owner === role && ['open', 'doing', 'review'].includes(t.status) && !t.human_only, 'The task must be assigned to the role and open, doing or in review', 4);
+  if (t.status === 'open') check(isOwnedUnblockedOpenTask(s, t, role), 'The open task has an unresolved blocker', 4);
   registeredCheckout(s, checkout);
   check(sessionsGone(s, role), 'The role has a live or unknown session', 4);
 }

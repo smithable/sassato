@@ -5,6 +5,7 @@ import { type Store, type Row } from './storage.js';
 import { check, id, name, now, text } from './errors.js';
 import { assertWorkAllowed } from './control.js';
 import { sessionState } from './coordination.js';
+import { listBlockers, taskId } from './tasks.js';
 import type { CaptureBudget } from './capture-budget.js';
 import { probeRepositoryIdentity, repositoryFingerprint, checkoutFingerprint, insideCheckout, assertPhysicalIdentity, type RepositoryIdentity } from './repository-identity.js';
 
@@ -48,14 +49,19 @@ export function listCheckouts(s:Store):Row[] {
   return s.all('SELECT p.id AS project_id,c.id AS checkout_id,c.repository_id,c.root,c.git_dir,c.fingerprint,c.created_at FROM registry_checkouts c JOIN project_checkouts pc ON pc.checkout_id=c.id JOIN registry_projects p ON p.id=pc.project_id WHERE p.workspace_id=? ORDER BY c.root LIMIT 1000',s.ws);
 }
 export interface BindCheckoutInput {checkout:string;directory:string;task:string;provider:string;session:string;mode?:'coding'|'review'}
-export function bindCheckout(s:Store,input:BindCheckoutInput):Row {
+export function isOwnedUnblockedOpenTask(s:Store,task:Row,role:string):boolean {
+  return task.status==='open' && task.owner===role && !task.human_only && !listBlockers(s,{task:taskId(task),limit:1}).length;
+}
+/** The optional exception is for the verified first supervised reconciliation. */
+export function bindCheckout(s:Store,input:BindCheckoutInput,admission?:'first-supervised-reconcile'):Row {
   const actor=s.requireActor(),provider=name(input.provider),session=text(input.session,'provider session id',200),mode=input.mode??'coding';
   check(['coding','review'].includes(mode),'Binding mode must be coding or review');
   const identity=inspectCheckout(s,input.checkout,input.directory);
   return s.tx(()=>{
     assertWorkAllowed(s,actor);
     const task=s.task(input.task);
-    check(task.owner===actor && ['doing','review'].includes(task.status),'Only the current active task owner can bind its checkout',3);
+    check(task.owner===actor && ['doing','review'].includes(task.status) ||
+      admission==='first-supervised-reconcile' && isOwnedUnblockedOpenTask(s,task,actor),'Only the current active task owner can bind its checkout',3);
     check(!task.human_only || s.acts(actor),'Human-only work cannot be bound by an agent',3);
     const configured=s.role(actor).provider;
     check(configured===null || configured===provider,'Provider differs from the configured role',4);
