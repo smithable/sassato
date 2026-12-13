@@ -32,3 +32,16 @@ export function withEffort(provider: string, args: string[], effort: string | nu
   const value = `model_reasoning_effort=${JSON.stringify(effort)}`, at = args.findIndex((a, i) => i > 0 && /^model_reasoning_effort=/.test(a) && ['-c', '--config'].includes(args[i - 1]));
   return at >= 0 ? [...args.slice(0, at), value, ...args.slice(at + 1)] : [...args, '-c', value];
 }
+
+/** Kept for the generation it was decided for, so the bootstrap launches with what was logged before the intent or the signal. */
+export function recordEffort(s: Store, role: string, generation: { worker_id: string; generation: number }, decided: StartEffort): void {
+  s.tx(() => { s.event('supervisor-replace', role, 'effort', { worker_id: generation.worker_id, generation: generation.generation, effort: decided.effort, source: decided.source }); });
+}
+
+/** The effort kept for this generation; with none kept (a supervisor of an older build started it) it is decided now. */
+export function launchEffort(s: Store, role: string, generation: { worker_id: string; generation: number }, task: string | null | undefined): StartEffort {
+  const kept = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='effort' AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? ORDER BY id DESC LIMIT 1", s.ws, role, generation.worker_id, generation.generation);
+  if (!kept) { const now = startEffort(s, role, task); return { effort: now.effort, source: `${now.source}, decided at the bootstrap` }; }
+  const d = JSON.parse(kept.detail as string) as { effort: string | null; source: string };
+  return { effort: d.effort ?? null, source: d.source };
+}

@@ -10,7 +10,7 @@ import { activeStop } from './control.js';
 import { supervisedPrompt } from './supervised.js';
 import { allowedKind, SUPERVISED } from './supervisor-kind.js';
 import { settings, windowArgs } from './launch-watched.js';
-import { startEffort, withEffort } from './task-effort.js';
+import { launchEffort, withEffort } from './task-effort.js';
 import { runtimeDirectory } from './supervised-launch.js';
 import { compileCacheFolder } from './compile-cache.js';
 import { seedThread, startChildren, supervisorLog, type Children } from './supervised-codex.js';
@@ -45,8 +45,8 @@ async function main(): Promise<void> {
   const first = own(), configuration0 = (JSON.parse(first.payload).context as Row).configuration as Row;
   let children: Children | undefined, thread: string | undefined;
   const log = supervisorLog(), base = { event: 'codex-generation', role, generation: first.generation };
-  // T3133: the task this generation holds decides its effort; the role's when it has none or one below medium.
-  const effort = startEffort(s, role, (JSON.parse(first.payload).context as Row).task_id as string);
+  // T3133: the effort the supervisor decided and logged for this generation before its intent or signal, never read again.
+  const effort = launchEffort(s, role, { worker_id: first.worker_id as string, generation: first.generation as number }, (JSON.parse(first.payload).context as Row).task_id as string);
   log({ event: 'effort', role, generation: first.generation, effort: effort.effort, source: effort.source });
   if (configuration0.provider === 'codex') {
     const args = withEffort('codex', settings(s, role).args, effort.effort), directory = runtimeDirectory(s.path, first.worker_id, first.generation);

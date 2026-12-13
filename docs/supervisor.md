@@ -413,7 +413,8 @@ A first start reads the task it is asked for, a replacement the task the worker 
 an `effort` line to the service log before the launch intent or the signal (`effort`, and `source`: `task T…`, `role`, or
 why the task's was not used), and an effort the provider does not know refuses the start there, before anything is
 launched or ended. The bootstrap passes it in the provider's own form (Claude `--effort`, Codex `model_reasoning_effort`)
-in place of the role's; the recorded configuration keeps the role's, so a task effort never reads as a changed
+in place of the role's, read from what the supervisor kept for that generation (an `effort` event), so a task changed
+after the signal does not change it; the recorded configuration keeps the role's, so a task effort never reads as a changed
 configuration.
 
 A start may be clean (a new session that takes over from the checkpoint and the brief) or a resume. One function,

@@ -584,6 +584,7 @@ test('a human\'s start brings up a first supervised generation, once, which take
   assert.equal(worker(f).generation,1);assert.equal(units.started.length,1);
   // T3133: the start logs the effort it passes and where it came from.
   const efforts=log.filter(e=>e.event==='effort'&&e.role==='builder');assert.ok(efforts.length>=1,'the effort is logged');assert.deepEqual([efforts[0].task,typeof efforts[0].source],[f.task.id,'string']);
+  assert.ok(f.s.get("SELECT 1 FROM events WHERE entity='supervisor-replace' AND entity_id='builder' AND action='effort'"),'the effort is kept for the generation');
   const chosen=log.filter(e=>e.event==='start-mode');assert.equal(chosen.length,1,'the choice is logged once');assert.deepEqual([chosen[0].role,chosen[0].mode,chosen[0].conditions.task],['builder','clean',f.task.id]);assert.match(chosen[0].reason,/no earlier session/);
   await until(()=>existsSync(fake.seen),'the provider started');
   log.length=0;await successorRound(f.s,Date.now(),io);

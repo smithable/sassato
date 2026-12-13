@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
 import * as tasks from '../dist/tasks.js';
-import { startEffort, withEffort } from '../dist/task-effort.js';
+import { launchEffort, recordEffort, startEffort, withEffort } from '../dist/task-effort.js';
 
 function fixture(t, provider = 'claude', effort = 'medium') {
   const dir = mkdtempSync(join(tmpdir(), 'sassato-effort-'));
@@ -60,4 +60,13 @@ test('an effort the provider does not know is refused at the start with a plain 
   assert.throws(() => startEffort(s, 'w', id), new RegExp(`${id}'s effort high is not one this provider knows \\(none\\): nothing was started; set the task's effort again \\(sassato update ${id} --effort LEVEL\\)`));
   // Without a task effort nothing is checked: the role's own setting stands, as before.
   assert.deepEqual(startEffort(s, 'w', task(s)), { effort: 'medium', source: 'role' });
+});
+
+test('the bootstrap launches with the effort kept for its generation, not one the task was given after the signal', (t) => {
+  const s = fixture(t), id = task(s, 'high'), gen = { worker_id: 'w1', generation: 2 };
+  recordEffort(s, 'w', gen, startEffort(s, 'w', id));
+  s.run("UPDATE tasks SET effort='xhigh' WHERE id=?", Number(id.slice(1)));
+  assert.deepEqual(launchEffort(s, 'w', gen, id), { effort: 'high', source: `task ${id}` });
+  // Another generation has nothing kept: decided now, and the source says so.
+  assert.deepEqual(launchEffort(s, 'w', { worker_id: 'w1', generation: 3 }, id), { effort: 'xhigh', source: `task ${id}, decided at the bootstrap` });
 });

@@ -3,7 +3,7 @@
 // sassato events; process facts are read from /proc each time. One actuation per round. Anything unknown stops it,
 // and a replacement that stops half way blocks the role until a human clears it.
 import { holdActive, holdReason, settleHold } from './install-hold.js';
-import { startEffort } from './task-effort.js';
+import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
 import { providerHold } from './usage-readings.js';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -459,7 +459,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     blockRole(s, io, role, 'found half way', 'an earlier first start did not finish', { transition: cut.id }, { controller: () => controller, maintenance });
     return outcome('refused', { reason: 'it was cut off; the role is blocked', transition: cut.id });
   }
-  let secret: FixtureLaunchSecret;
+  let secret: FixtureLaunchSecret, effort: StartEffort;
   try {
     check(!tooOld(asked, now), TOO_OLD, 4);
     const settings = workspaceSettings(s);
@@ -483,13 +483,14 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     units.show(probe);
     const configuration = startConfiguration(s, role);
     // T3133: the effort this start passes, decided now so that one the provider does not know refuses before any intent.
-    const effort = startEffort(s, role, asked.task);
+    effort = startEffort(s, role, asked.task);
     io.log({ event: 'effort', role, task: asked.task, effort: effort.effort, source: effort.source });
     // Read again after the waits above, from what is launched: a restart starts only a Codex role still in restart_roles.
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role) && configuration.role_settings?.provider === 'codex', 'A restart is asked for a role no longer in restart_roles or no longer Codex', 4);
     secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}` }, maintenance, true);
   } catch (error) { return outcome('refused', { reason: String((error as Error).message ?? error).slice(0, 1500) }); }
   record(s, role, 'started', { worker_id: secret.worker_id, generation: secret.generation, transition: secret.transition_id });
+  recordEffort(s, role, secret, effort);
   // Read after the intent, outside the refusals above: a failure from here on is never "changes nothing".
   let unit: string;
   try {
@@ -556,6 +557,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     mustStillHold(s, role, now, io, context, old);
     const secret = await controller.startReplacement(drain.id, maintenance);
     phase = 'starting';
+    recordEffort(s, role, secret, effort);
     check(enrolled(s, role), SWITCHED_OFF, 4);
     const { unit, pid } = await bringUp(s, role, io, controller, maintenance, drain.id, secret, context, () => mustStillHold(s, role, now, io, context, old));
     phase = 'released';
