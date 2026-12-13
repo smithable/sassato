@@ -195,6 +195,17 @@ test('a checkpoint before the take, or a note from an earlier hold of the task, 
   }
 });
 
+test('holding two tasks, a note on one from before its latest take is not work on it, though the other was taken earlier (T3243)', async (t) => {
+  const f = fixture(t, { nudge_minutes: 30 });
+  const a = f.as('lead', () => addTask(f.s, { title: 'A' })), b = f.as('lead', () => addTask(f.s, { title: 'B' }));
+  f.as('b', () => { takeTask(f.s, a.id); takeTask(f.s, b.id); noteTask(f.s, b.id, 'first hold'); releaseTask(f.s, b.id, 'back for now'); });
+  mock.timers.tick(60_000);
+  f.as('b', () => { takeTask(f.s, b.id); markBusy(f.s, 'free'); });
+  const at = Date.now(), got = await f.wait('b', 3600);
+  assert.equal(got.reason, 'nudge');
+  assert.equal(minutes(at), 12, 'asked after the free nudge\'s 12 minutes');
+});
+
 test('a note, mail naming it or a checkpoint on the held task keeps the role from free for the quiet window; it is asked after (T3243)', async (t) => {
   for (const [label, write] of [
     ['note', (f, id) => noteTask(f.s, id, 'on it')],
