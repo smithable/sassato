@@ -3,6 +3,7 @@
 // sassato events; process facts are read from /proc each time. One actuation per round. Anything unknown stops it,
 // and a replacement that stops half way blocks the role until a human clears it.
 import { holdActive, holdReason, settleHold } from './install-hold.js';
+import { startEffort } from './task-effort.js';
 import { providerHold } from './usage-readings.js';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -481,6 +482,9 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     check(!units.members(units.cgroup(probe)).length, `The successor's control group is not empty: ${probe}`, 4);
     units.show(probe);
     const configuration = startConfiguration(s, role);
+    // T3133: the effort this start passes, decided now so that one the provider does not know refuses before any intent.
+    const effort = startEffort(s, role, asked.task);
+    io.log({ event: 'effort', role, task: asked.task, effort: effort.effort, source: effort.source });
     // Read again after the waits above, from what is launched: a restart starts only a Codex role still in restart_roles.
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role) && configuration.role_settings?.provider === 'codex', 'A restart is asked for a role no longer in restart_roles or no longer Codex', 4);
     secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}` }, maintenance, true);
@@ -514,6 +518,9 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   check(settings.busy_checks.length > 0, 'Protected-job checks must be configured', 4);
   check(process.env.XDG_RUNTIME_DIR, 'XDG_RUNTIME_DIR is not set: a successor could not be handed its environment', 4);
   const old = { id: w.id as string, generation: w.generation as number, pid: w.pid as number, process_start: w.process_start as string };
+  // T3133: the successor's effort, from the task the worker holds now; one the provider does not know refuses before the signal.
+  const effort = startEffort(s, role, context.task_id as string);
+  io.log({ event: 'effort', role, task: context.task_id, generation: old.generation + 1, effort: effort.effort, source: effort.source });
   // A runtime directory or interpreter that cannot be used is found now, not after the predecessor is gone.
   if (supervised) supervisedRuntime(s.path, old.id, old.generation + 1);
   const units = unitsOf(io), holder = holderOf(s, old), codex = codexHelpers(s, w, context), before = ownTree(scanTree(s, units, old, holder), w, codex);

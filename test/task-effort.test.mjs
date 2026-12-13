@@ -1,0 +1,63 @@
+// T3133: a supervised start uses the task's effort when it has one, else the role's, never below medium.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from '../dist/storage.js';
+import * as tasks from '../dist/tasks.js';
+import { startEffort, withEffort } from '../dist/task-effort.js';
+
+function fixture(t, provider = 'claude', effort = 'medium') {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-effort-'));
+  const s = new Store(join(dir, 'state.db'), undefined, { create: true });
+  s.run('INSERT INTO workspaces(name,created_at) VALUES(?,?)', 'work', new Date().toISOString());
+  s.run('INSERT INTO roles(workspace_id,name,kind,provider,reasoning_effort) VALUES(1,?,?,?,?)', 'w', 'agent', provider, effort);
+  s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(1,'human','human')");
+  s.use('work'); s.actor = 'w';
+  t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
+  return s;
+}
+const task = (s, effort) => tasks.addTask(s, { title: `Effort ${effort ?? 'unset'}`, ...(effort ? { effort } : {}) }).id;
+const claudeArgs = ['--model', 'opus', '--name', 'w', '--effort', 'medium', '--permission-mode', 'auto'];
+
+test('a task effort high on a role at medium passes high, from the task', (t) => {
+  const s = fixture(t), id = task(s, 'high'), e = startEffort(s, 'w', id);
+  assert.deepEqual(e, { effort: 'high', source: `task ${id}` });
+  assert.deepEqual(withEffort('claude', claudeArgs, e.effort), ['--model', 'opus', '--name', 'w', '--effort', 'high', '--permission-mode', 'auto']);
+});
+
+test('no task effort passes the role\'s medium, from the role', (t) => {
+  const s = fixture(t), e = startEffort(s, 'w', task(s));
+  assert.deepEqual(e, { effort: 'medium', source: 'role' });
+  assert.deepEqual(withEffort('claude', claudeArgs, e.effort), claudeArgs);
+});
+
+test('a task effort low passes the role\'s medium, and says why', (t) => {
+  const s = fixture(t), id = task(s, 'low');
+  assert.deepEqual(startEffort(s, 'w', id), { effort: 'medium', source: `role (${id}'s low is below medium)` });
+});
+
+test('no effort on either passes nothing, as before; a task effort high on a role with none passes high', (t) => {
+  const s = fixture(t, 'claude', null);
+  assert.deepEqual(startEffort(s, 'w', task(s)), { effort: null, source: 'none' });
+  assert.deepEqual(withEffort('claude', ['--model', 'opus'], null), ['--model', 'opus']);
+  const id = task(s, 'low');
+  assert.deepEqual(startEffort(s, 'w', id), { effort: null, source: `none (${id}'s low is below medium)` });
+  assert.deepEqual(withEffort('claude', ['--model', 'opus'], startEffort(s, 'w', task(s, 'xhigh')).effort), ['--model', 'opus', '--effort', 'xhigh']);
+});
+
+test('a Codex start puts the task\'s effort in its own config form, in place of the role\'s', (t) => {
+  const s = fixture(t, 'codex', 'medium'), id = task(s, 'max');
+  const args = ['-c', 'model="gpt"', '-c', 'model_reasoning_effort="medium"', '-c', 'approval_policy="never"'];
+  assert.deepEqual(withEffort('codex', args, startEffort(s, 'w', id).effort), ['-c', 'model="gpt"', '-c', 'model_reasoning_effort="max"', '-c', 'approval_policy="never"']);
+  assert.deepEqual(withEffort('codex', ['-c', 'model="gpt"'], 'high'), ['-c', 'model="gpt"', '-c', 'model_reasoning_effort="high"']);
+});
+
+test('an effort the provider does not know is refused at the start with a plain message, not passed on', (t) => {
+  // The tasks table holds only efforts both providers know, so it is a role with no known provider that meets it.
+  const s = fixture(t, null), id = task(s, 'high');
+  assert.throws(() => startEffort(s, 'w', id), new RegExp(`${id}'s effort high is not one this provider knows \\(none\\): nothing was started; set the task's effort again \\(sassato update ${id} --effort LEVEL\\)`));
+  // Without a task effort nothing is checked: the role's own setting stands, as before.
+  assert.deepEqual(startEffort(s, 'w', task(s)), { effort: 'medium', source: 'role' });
+});

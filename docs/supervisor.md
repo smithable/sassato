@@ -407,6 +407,15 @@ stands down; anything else blocks and tells); a TERM that did not end it, or any
 
 ### Clean or resume (T2425, F531)
 
+The effort a supervised generation runs at (T3133, `src/task-effort.ts`) is its task's effort when the task has one, otherwise
+its role's; a task effort below medium is not passed and the role's is used. No effort on either passes none, as before.
+A first start reads the task it is asked for, a replacement the task the worker holds at that moment. The supervisor writes
+an `effort` line to the service log before the launch intent or the signal (`effort`, and `source`: `task T…`, `role`, or
+why the task's was not used), and an effort the provider does not know refuses the start there, before anything is
+launched or ended. The bootstrap passes it in the provider's own form (Claude `--effort`, Codex `model_reasoning_effort`)
+in place of the role's; the recorded configuration keeps the role's, so a task effort never reads as a changed
+configuration.
+
 A start may be clean (a new session that takes over from the checkpoint and the brief) or a resume. One function,
 `decideStartMode` (`src/supervisor-startmode.ts`), chooses and writes a `start-mode` line to the service log with the
 mode, the reason and the value of each condition. It chooses clean only when the role's earlier task was accepted or
