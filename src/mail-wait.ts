@@ -569,19 +569,20 @@ function scanFree(s:Store,actor:string,wall:number):{next:number;nudge?:{minutes
   const held=latest?reasonUntil(latest.detail):undefined;
   if(held!==undefined&&wall<held)return {next:Math.min(Math.max(held,wall+1000),later)};
   // T3243: a reason given since the role took the task it holds in doing answers for that task across later turns too,
-  // until something changes for it (as the quiet nudge reads it); one from before it took the task does not.
+  // until something changes for it (as the quiet nudge reads it); one from before it took the task does not. With
+  // several held, the earliest of their latest takes bounds it: a write while holding any of them is about that work.
   const doing=work.reason==='own-work'?work.tasks:[],marks=doing.map(()=>'?').join(',')||"''";
-  const took=doing.length?Number(s.get(`SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=? AND entity='task' AND action='claimed' AND actor=? AND entity_id IN (${marks})`,s.ws,actor,...doing)?.n??0):0;
+  const took=doing.length?Number(s.get(`SELECT coalesce(min(n),0) n FROM (SELECT max(id) n FROM events WHERE workspace_id=? AND entity='task' AND action='claimed' AND actor=? AND entity_id IN (${marks}) GROUP BY entity_id)`,s.ws,actor,...doing)?.n??0):0;
   const reason=s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='idle' AND entity_id=? AND action='reason' AND id>? ORDER BY id DESC LIMIT 1",s.ws,actor,took?Math.min(turnStart,took):turnStart);
   const until=reason?reasonUntil(reason.detail):undefined;
   if(until!==undefined&&wall<until)return {next:Math.min(Math.max(until,wall+1000),later)};
   const change=reason&&until===undefined?changeFor(s,actor,Number(reason.id)):undefined;
   if(reason&&until===undefined&&!change)return {next:later};
   // T3243: a role that wrote on the task it holds in doing (a note or any change to it but its making and take, mail naming it, a checkpoint)
-  // inside the quiet nudge's window is at work on it, not free; the quiet nudge still asks after that window.
+  // since it took it and inside the quiet nudge's window is at work on it, not free; the quiet nudge still asks after that window.
   const quiet0=nudgePace(settings).minutes*60_000;
-  const onIt=doing.length?s.get(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND (entity='checkpoint' OR (entity='task' AND action NOT IN ('created','claimed') AND entity_id IN (${marks}))
-    OR (entity='message' AND action='sent' AND json_extract(detail,'$.task') IN (${marks}))) ORDER BY id DESC LIMIT 1`,s.ws,actor,...doing,...doing):undefined;
+  const onIt=doing.length?s.get(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND id>? AND (entity='checkpoint' OR (entity='task' AND action NOT IN ('created','claimed') AND entity_id IN (${marks}))
+    OR (entity='message' AND action='sent' AND json_extract(detail,'$.task') IN (${marks}))) ORDER BY id DESC LIMIT 1`,s.ws,actor,took,...doing,...doing):undefined;
   const busyUntil=onIt?Date.parse(onIt.created_at)+quiet0:0;
   if(wall<busyUntil)return {next:Math.min(Math.max(busyUntil,wall+1000),later)};
   const due=Math.max(count?Date.parse(nudges[count-1].created_at)+again:Math.max(free+first,wrote?Date.parse(wrote.created_at)+again:0),expect,quiet?Date.parse(quiet.created_at)+again:0,change?Date.parse(change.created_at)+again:0);

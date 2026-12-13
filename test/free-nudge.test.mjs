@@ -8,7 +8,7 @@ import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { inbox, send } from '../dist/coordination.js';
 import { waitForWork } from '../dist/mail-wait.js';
-import { addTask, noteTask, takeTask } from '../dist/tasks.js';
+import { addTask, noteTask, releaseTask, takeTask } from '../dist/tasks.js';
 import { idleReason } from '../dist/wake.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { markBusy } from '../dist/busy.js';
@@ -172,6 +172,27 @@ test('a reason given after the take holds across a later turn that writes nothin
   f.as('b', () => { markBusy(f.s, 'busy'); markBusy(f.s, 'free'); });   // a wake that only re-arms
   assert.equal((await f.wait('b', 3 * 3600)).reason, 'timeout');
   assert.equal(f.events('free').length, 0);
+});
+
+test('a checkpoint before the take, or a note from an earlier hold of the task, is not work on it (T3243)', async (t) => {
+  for (const [label, before] of [
+    ['checkpoint before the take', (f) => { f.s.event('checkpoint', 'b', 'saved', {}); }],
+    ['note from an earlier hold', (f) => {
+      const task = f.as('lead', () => addTask(f.s, { title: 'Held' }));
+      f.as('b', () => { takeTask(f.s, task.id); noteTask(f.s, task.id, 'first hold'); releaseTask(f.s, task.id, 'back for now'); });
+      return task;
+    }],
+  ]) {
+    await t.test(label, async (tt) => {
+      const f = fixture(tt, { nudge_minutes: 30 });
+      const earlier = f.as('b', () => before(f));
+      mock.timers.tick(60_000);
+      f.as('b', () => { if (earlier) takeTask(f.s, earlier.id); else f.holds(); markBusy(f.s, 'free'); });
+      const at = Date.now(), got = await f.wait('b', 3600);
+      assert.equal(got.reason, 'nudge', label);
+      assert.equal(minutes(at), 12, `${label}: asked after the free nudge's 12 minutes`);
+    });
+  }
 });
 
 test('a note, mail naming it or a checkpoint on the held task keeps the role from free for the quiet window; it is asked after (T3243)', async (t) => {
