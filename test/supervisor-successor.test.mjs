@@ -1,7 +1,8 @@
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask,takeTask,noteTask } from '../dist/tasks.js';
-import { bindCheckout } from '../dist/checkouts.js';
+import { bindCheckout,registerCheckout } from '../dist/checkouts.js';
+import { acknowledgeStop,requestStop,stopStatus } from '../dist/control.js';
 import { saveNotificationProgress } from '../dist/notification-progress.js';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -26,7 +27,7 @@ import { acquireSupervisorLock } from '../dist/supervisor-locks.js';
 import { getSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { heldLocks,lookAt } from '../dist/supervisor-service.js';
 import { positivelyGone } from '../dist/supervisor-monitor.js';
-import { supervisorDigest } from '../dist/supervisor-snapshot.js';
+import { captureFixtureConfiguration,supervisorDigest } from '../dist/supervisor-snapshot.js';
 import { providerConfigurationNow } from '../dist/provider-configuration.js';
 import { FixtureController } from '../dist/fixture-controller.js';
 
@@ -548,8 +549,8 @@ for(const [label,arrange,reason] of [
 });
 
 /** No generation yet: a supervised claude role that holds its task, switched on, with the test's own leases given up. */
-function unstarted(t){
-  const f=fixture(t),fake=supervise(t,f),{log,units,io}=service(t,f);fake.real();
+function unstarted(t,f=fixture(t)){
+  const fake=supervise(t,f),{log,units,io}=service(t,f);fake.real();
   const ask=(extra=[])=>{const r=spawnSync(process.execPath,[resolve('bin/sassato.js'),'supervise','start','builder','--task',f.task.id,'--checkout',f.checkout.checkout_id,'--as','human','--workspace','demo','--json',...extra],{env:{...process.env,SASSATO_DB:f.db},encoding:'utf8'});return {code:r.status,out:r.stdout,err:r.stderr};};
   const outcome=()=>f.s.all("SELECT action,detail FROM events WHERE entity='supervisor-start' ORDER BY id").map(row=>({action:row.action,...JSON.parse(row.detail)}));
   return {f,fake,log,units,io,ask,outcome};
@@ -624,6 +625,46 @@ test('a first start brings up the role on an open task it owns',async t=>{
   assert.equal(f.s.task(f.task.id).status,'open');
   json(await fake.ask(1,'take',f.task.id));
   assert.equal(f.s.task(f.task.id).status,'doing');
+});
+
+test('controller recovery skips an acknowledged STOP for another worker before a first start',async t=>{
+  const f=fixture(t,true),second=join(f.dir,'second');
+  execFileSync('git',['-C',f.root,'worktree','add','-q','-b','second',second],{stdio:'pipe'});
+  f.s.actor='other-worker';const checkout=registerCheckout(f.s,second);f.s.actor='reviewer';
+  const configuration=captureFixtureConfiguration(f.s,'other-worker',f.program);
+  const secret=await f.controller.beginLaunch({role:'other-worker',task:f.extraTask.id,checkout:checkout.checkout_id,directory:second,configuration,idempotency_key:'other-first'},f.maintenance);
+  const child=f.start(secret,{SASSATO_FIXTURE_ROLE:'other-worker'},second);
+  await until(()=>f.s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?',secret.transition_id).bootstrap_pid);
+  await f.controller.releaseBootstrap(secret.transition_id,f.maintenance);
+  await until(()=>child.messages.find(row=>row.acting||row.fatal));assert.equal(child.messages.find(row=>row.fatal),undefined);
+  f.s.actor='human';const [stop]=requestStop(f.s,['other-worker']);f.s.actor='reviewer';
+  const stopped=new Store(f.db,'other-worker',{managedCredentials:{generation:'1',token:secret.worker_token},managedWriteMode:'stop-ack'});
+  try {stopped.use('demo');assert.equal(acknowledgeStop(stopped,stop.id).state,'acknowledged');}finally{stopped.close();}
+  const before=f.s.get('SELECT * FROM managed_workers WHERE id=?',secret.worker_id);
+  const transition=f.s.get('SELECT * FROM managed_transitions WHERE id=?',secret.transition_id);
+  f.s.run("UPDATE tasks SET status='open',lease_until=NULL WHERE workspace_id=? AND id=?",f.s.ws,f.s.task(f.task.id).id);
+  f.s.run('UPDATE managed_controllers SET pid=?,process_start=?',2**22+1,'00000000-0000-0000-0000-000000000000:1');
+  const {log,units,io,ask,outcome}=unstarted(t,f);json(ask());
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(outcome().map(row=>row.action),['requested','started'],JSON.stringify(log));
+  assert.deepEqual(units.started.map(row=>row.unit),[unitName(worker(f).id,1)]);
+  assert.ok(log.some(row=>row.role==='other-worker' && row.step==='recovery-skipped' && /STOP/.test(row.reason)),JSON.stringify(log));
+  assert.deepEqual(f.s.get('SELECT * FROM managed_workers WHERE id=?',secret.worker_id),before);
+  assert.deepEqual(f.s.get('SELECT * FROM managed_transitions WHERE id=?',secret.transition_id),transition);
+  assert.equal(stopStatus(f.s,['other-worker'])[0].state,'acknowledged');
+  assert.equal(child.signalCode,null);
+});
+
+test('a STOP naming the starting worker or the controller still prevents a first start',async t=>{
+  for(const role of ['builder','reviewer'])await t.test(role,async t=>{
+    const {f,log,units,io,ask,outcome}=unstarted(t);json(ask());
+    asHuman(f,()=>requestStop(f.s,[role]));
+    await successorRound(f.s,Date.now(),io);
+    assert.deepEqual(outcome().map(row=>row.action),['requested']);
+    assert.equal(units.started.length,0);
+    assert.equal(worker(f),undefined);
+    assert.ok(log.some(row=>row.role===role && /STOP/.test(row.reason)),JSON.stringify(log));
+  });
 });
 
 test('ordinary checkout binding refuses an open task owned by the caller',t=>{
