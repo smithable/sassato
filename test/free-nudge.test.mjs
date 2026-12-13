@@ -206,6 +206,19 @@ test('holding two tasks, a note on one from before its latest take is not work o
   assert.equal(minutes(at), 12, 'asked after the free nudge\'s 12 minutes');
 });
 
+test('a held task with no recorded take (an import) does not bring back writes or reasons from before the other take (T3243)', async (t) => {
+  const f = fixture(t, { nudge_minutes: 30 });
+  const imported = f.as('lead', () => addTask(f.s, { title: 'Imported' }));
+  f.as('b', () => f.s.event('checkpoint', 'b', 'saved', {}));
+  mock.timers.tick(60_000);
+  f.holds();
+  f.s.run("UPDATE tasks SET status='doing', owner='b' WHERE workspace_id=? AND id=?", f.s.ws, Number(imported.id.slice(1)));
+  f.as('b', () => markBusy(f.s, 'free'));
+  const at = Date.now(), got = await f.wait('b', 3600);
+  assert.equal(got.reason, 'nudge');
+  assert.equal(minutes(at), 12, 'the checkpoint from before the take does not hold it');
+});
+
 test('a note, mail naming it or a checkpoint on the held task keeps the role from free for the quiet window; it is asked after (T3243)', async (t) => {
   for (const [label, write] of [
     ['note', (f, id) => noteTask(f.s, id, 'on it')],
