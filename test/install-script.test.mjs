@@ -221,6 +221,8 @@ test('install.sh skips the local tests only for a commit GitHub CI passed on mai
   assert.equal(side.tests, false); assert.equal(side.smoke, true);
   assert.match(side.r.stdout, /GitHub CI run 4242 of github.com\/smithable\/sassato passed for [0-9a-f]{40} on a push to main; the local npm test is skipped/);
   assert.equal(existsSync(join(f.dir, 'into-another branch, green', 'src', 'stray')), false, 'the export holds the commit, not the tree');
+  // T3225: a tracked file changed in the tree is installed as the commit has it, not as the tree does.
+  assert.equal(readFileSync(join(f.dir, 'into-another branch, green', 'src', 'package.json'), 'utf8').trim(), f.git(f.clone, 'show', `${f.onMain}:package.json`), 'package.json is the commit\'s blob');
   const red = run('another branch, no green run', []);
   assert.equal(red.tests, true); assert.equal(red.smoke, true); assert.match(red.r.stdout, /the tests run here: no CI run on a push to main for this commit/);
 });
