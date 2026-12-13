@@ -66,6 +66,7 @@ import { clearReplacementBlock } from './supervisor-successor.js';
 import { withdrawHandover } from './supervisor-handover.js';
 import { actWithStartAll } from './supervisor-startall.js';
 import { usageStatus } from './usage-readings.js';
+import { checkFirstStart, renderFirstStartCheck } from './supervisor-check.js';
 import { roleStatus } from './supervisor-rolestatus.js';
 import { retireGeneration } from './supervisor-retire.js';
 import { waitWithManagedObservation } from './managed-wait.js';
@@ -199,6 +200,7 @@ Supervisor: supervise [status] | supervise ping ROLE | supervise ack NONCE --gen
             supervise add-roles --roles ROLE,ROLE [--maximum N] [--log FILE] (a human adds worker roles to the policy, also after the first generation; the limit rises by the roles added, never falls)
             supervise policy [--file JSON] (shows the supervisor policy; with --file a human sets it, once, before the service acts)
             supervise retire ROLE --reason TEXT [--log PATH] (human; removes the record of a generation that is gone)
+            supervise check ROLE [--task T1] [--checkout ID] (read-only first-start checks)
             supervise start ROLE --task T1 --checkout ID (human; a role's first supervised generation)
             (supervise status only observes; real providers need the human setting real_roles, empty by default;
              a dead Codex generation is started again only for a role in restart_roles, also the human's, empty by default;
@@ -253,7 +255,7 @@ export const allowed: Record<string,string[]> = {
   'wip show':[],'wip set':['current','next','notes','expect'],sessions:[], 'session register':['provider','session-id','pid','replace'],'session heartbeat':['session-id'],'session end':['session-id'],usage:['until'],
   stop:['all','timeout','no-wait','force'],'stop-status':['quiet','stop-file'],stopped:[],'resume-work':['all'],'hold set':[],'hold clear':[],'hold show':[],
   context:['brief','since','limit','line-length'],status:['line-length'],'job run':['kind','wait','no-wait','job-version','load','mem'],'job list':[],'job settle':[],'job stats':[],pick:['slots','load','mem'],stats:['since','role','day'],'stats tasks':['since'],'stats import-tokens':[],search:['type','owner','status','since','limit','phrase','prefix','archived'],
-  'supervise add-roles':['roles','maximum','log'],'supervise withdraw':['reason'],'supervise attended':['attended','role'],'supervise enroll':['role','file'],'supervise attach':['role'],'supervise assignment':[],'supervise reconcile':['session-id'],'supervise ready':['file','expect'],'supervise status':['log'],'supervise unblock':['reason'],'supervise policy':['file'],'supervise retire':['reason','log'],'supervise start':['task','checkout'],'supervise run':['interval','log','locks','one-round'],'supervise log':['since','role','log','limit'],'supervise ping':[],'supervise ack':['generation'],
+  'supervise add-roles':['roles','maximum','log'],'supervise withdraw':['reason'],'supervise attended':['attended','role'],'supervise enroll':['role','file'],'supervise attach':['role'],'supervise assignment':[],'supervise reconcile':['session-id'],'supervise ready':['file','expect'],'supervise status':['log'],'supervise unblock':['reason'],'supervise policy':['file'],'supervise retire':['reason','log'],'supervise start':['task','checkout'],'supervise check':['task','checkout'],'supervise run':['interval','log','locks','one-round'],'supervise log':['since','role','log','limit'],'supervise ping':[],'supervise ack':['generation'],
   'checkout register':['dir'],'checkout list':[],'checkout show':[],'checkout bind':['dir','task','provider','session-id','mode'],'checkout resolve':['task'],'checkout release':[],'brief save':['file','expect'],'brief show':[],
   'checkpoint show':[], 'checkpoint save':['current','next','notes','expect','evidence'], 'progress show':[], 'progress save':['cursor','expect','scored-receipt','idle-receipt','stop-file'],
   import:['backlog','wip','actions','sessions','dry-run','confirm','repair'],export:[],launch:['fresh','resume','dry-run','no-prompt','terminal','distro','window','stop-file','all','new-window','watched','close-stale'],'launch-watch':['remote','session-id'],'watch-roles':[],'watch-status':[],'watch-close':['epoch'],'launch-unlock':[],migrate:[],doctor:[],backup:[],restore:['force'],machine:[]
@@ -289,6 +291,7 @@ function confirmationText(result: Row | undefined): string {
   return lines.map(line => `\n  ${line}`).join('');
 }
 function humanOutput(value: unknown, command?: string): string {
+  if(command==='supervise check')return renderFirstStartCheck(value as ReturnType<typeof checkFirstStart>);
   if(Array.isArray(value)&&command==='ack')return `Acknowledged ${value.map((row:Row)=>row.message_id).join(', ')}.`;
   if(Array.isArray(value)&&(command==='sent'||command==='outbox')) {
     return value.length?value.map((message:Row)=>`${message.id}: ${String(message.body).replace(/\s+/g,' ').slice(0,240)}\n  ${message.receipts.map((r:Row)=>`${r.recipient}: ${r.state==='done'?'acked':r.state}`).join(', ')}${confirmationText(message.confirmation)}`).join('\n'):'No sent messages.';
@@ -506,7 +509,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     const jsonLaunch=()=>check(!bool('json')||bool('dry-run')||str('terminal')==='windows-terminal'||bool('new-window')&&str('terminal')!=='native','Interactive native launch cannot use --json; use --dry-run --json to inspect');
     let result: unknown;
     // T2496: before any branch (init, restore, machine, migrate and index too), a viewer reads three things and nothing else.
-    check(!viewerCaller(db,workspace,actor?[actor]:[],process.env.SASSATO_ROLE||undefined,line=>process.stderr.write(line))||['supervise status','checkpoint show','tasks'].includes(command),'A viewer role may only run supervise status, checkpoint show and tasks',3);
+    check(!viewerCaller(db,workspace,actor?[actor]:[],process.env.SASSATO_ROLE||undefined,line=>process.stderr.write(line))||['supervise status','supervise check','checkpoint show','tasks'].includes(command),'A viewer role may only run supervise status, supervise check, checkpoint show and tasks',3);
     if(command.startsWith('index ')) {
       const index=await import('./index.js');
       const options={repo:str('repo'),cache:str('cache'),limit:num('limit'),tests:bool('tests')};
@@ -534,13 +537,13 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     else if(command==='restore') {const source=arg('backup');empty();check(str('db'),'Restore requires explicit --db NEW_FILE');result=await a.restoreDatabase(source,db,{force:bool('force'),actor});}
     else if(command==='machine') {empty();result=a.machine();}
     else {
-      const reads=['archive check','schedule list','schedule show','schedule preview','watch-status','supervise assignment','supervise status','supervise log','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','tasks','topics','topic suggest','show','blockers','humans','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
+      const reads=['archive check','schedule list','schedule show','schedule preview','watch-status','supervise assignment','supervise status','supervise check','supervise log','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','tasks','topics','topic suggest','show','blockers','humans','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
       const readonly=reads.includes(command)||command==='archive run'&&bool('dry-run')||command==='retitle'&&!bool('apply')||command==='inbox'&&bool('peek')||['launch','import'].includes(command)&&bool('dry-run');
       store=new Store(db,actor,{readonly,managedWriteMode:command==='supervise reconcile'?'reconcile':command==='supervise ack'?'normal':command==='stopped'?'stop-ack':'normal'});
       const s=store;
       if(command!=='migrate') s.use(workspace);
-      // T2496: a viewer role reads three things and nothing else; the store is already read-only for these commands.
-      if(command!=='migrate'&&actor&&s.get('SELECT 1 AS v FROM roles WHERE workspace_id=? AND name=? AND viewer=1',s.ws,actor)) check(readonly&&['supervise status','checkpoint show','tasks'].includes(command),'A viewer role may only run supervise status, checkpoint show and tasks',3);
+      // Viewer commands have a read-only store and a restricted command list.
+      if(command!=='migrate'&&actor&&s.get('SELECT 1 AS v FROM roles WHERE workspace_id=? AND name=? AND viewer=1',s.ws,actor)) check(readonly&&['supervise status','supervise check','checkpoint show','tasks'].includes(command),'A viewer role may only run supervise status, supervise check, checkpoint show and tasks',3);
       if(!readonly&&command!=='migrate') checkOwnRole(s,process.env.SASSATO_ROLE);
       // T3102: any writing command of the new build records the hold's end, so the old build stops holding too.
       if(!readonly&&!['migrate','hold set','hold clear'].includes(command)&&actor) settled(s);
@@ -790,6 +793,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         case 'supervise add-roles': {empty();const roles=str('roles');check(roles!==undefined,'--roles ROLE,ROLE is needed');result=addSupervisorRoles(s,roles!.split(',').map(r=>r.trim()).filter(Boolean),num('maximum'),supervisorService.openLog(supervisorService.logDestination(str('log'))));break;}
         case 'supervise policy': {empty();const file=str('file');if(file===undefined){result=getSupervisorPolicy(s);break;}const fd=openSync(file,'r');let body:string;try{check(fstatSync(fd).isFile(),'--file must be a regular file');const buffer=Buffer.alloc(65537),n=readSync(fd,buffer,0,65537,0);check(n<=65536,'--file is larger than 64 KiB');body=buffer.toString('utf8',0,n);}finally{closeSync(fd);}let policy:unknown;try{policy=JSON.parse(body);}catch{check(false,'--file must hold valid JSON');}result=setSupervisorPolicy(s,policy);break;}
         case 'supervise retire': {const role=arg('worker role');empty();result=retireGeneration(s,role,need('reason'),{log:supervisorService.openLog(supervisorService.logDestination(str('log')))});break;}
+        case 'supervise check': {const role=arg('worker role');empty();result=checkFirstStart(s,role,{task:str('task'),checkout:str('checkout')});break;}
         case 'supervise start': {const role=arg('worker role');empty();result=requestStart(s,role,need('task'),need('checkout'));break;}
         case 'supervise log': {empty();const skipped={count:0};result=supervisorService.readLog(supervisorService.logDestination(str('log')),{since:str('since'),role:str('role'),limit:str('limit')===undefined?undefined:integer(str('limit')!,'limit'),skipped});if(skipped.count)process.stderr.write(`sassato: ${skipped.count} log line(s) with no readable time or not JSON were left out\n`);break;}
         case 'supervise status': empty();result={...supervisor.supervisorStatus(s),supervised_roles:roleStatus(s,supervisorService.logDestination(str('log'))),usage:usageStatus(s)};break;
