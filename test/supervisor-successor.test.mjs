@@ -1,4 +1,4 @@
-import { reportSilentRestart } from '../dist/supervisor-silence.js';
+import { openStart } from '../dist/supervisor-start.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask,answerQuestion,askHuman,handoffTask,takeTask,noteTask } from '../dist/tasks.js';
@@ -22,7 +22,7 @@ import { fixture,until } from './fixtures/controller.mjs';
 import { setWorkspaceSettings,workspaceSettings } from '../dist/workspace-settings.js';
 import { runRound } from '../dist/supervisor-service.js';
 import { send,setRole } from '../dist/coordination.js';
-import { blockedRole,clearReplacementBlock,scanScope,successorRound } from '../dist/supervisor-successor.js';
+import { blockedRole,clearReplacementBlock,scanScope,startOutcome,successorRound } from '../dist/supervisor-successor.js';
 import { retireGeneration } from '../dist/supervisor-retire.js';
 import { assertOrdinaryLaunchAllowed } from '../dist/launch-admission.js';
 import { acquireSupervisorLock } from '../dist/supervisor-locks.js';
@@ -1226,9 +1226,11 @@ test('a silent Codex generation of a role in end_silent_roles is ended by TERM, 
   assert.ok(leader.age_seconds >= 0);
   assert.ok(leader.cpu_ticks_delta >= 0);
   assert.ok(Object.hasOwn(evidence,'last_write') && Object.hasOwn(evidence,'last_beat') && Object.hasOwn(evidence,'last_ping'));
-  const request = run.outcome().at(-1);
+  const request = openStart(f.s,'builder');
   assert.ok(Number.isInteger(request.silent_record));
-  reportSilentRestart(f.s,'builder',request);
+  startOutcome(f.s,'builder',io,request,'started',{worker_id:'replacement'});
+  assert.equal(run.outcome().at(-1).action,'started');
+  assert.equal(openStart(f.s,'builder'),undefined);
   const issue = f.s.get("SELECT id,status FROM tasks WHERE title LIKE 'Feedback (issue): builder generation%'");
   assert.equal(issue.status,'blocked');
   const note = f.s.get("SELECT detail FROM events WHERE entity='task' AND entity_id=? AND action='note'",'T'+issue.id);
@@ -1237,6 +1239,19 @@ test('a silent Codex generation of a role in end_silent_roles is ended by TERM, 
   // It ran two hours before it fell silent: its tries are back, and this is try 1.
   assert.deepEqual(restartEvents(f).map(e=>e.action),['ending-silent','ended-silent','tries-reset','asked']);
   assert.equal(worker(f),undefined);assert.equal(retired(f).map(r=>JSON.parse(r.detail))[0].worker_id,id);
+});
+
+test('a failed silent restart report leaves the started outcome and the captured evidence',t=>{
+  const {f,log,io,outcome}=unstarted(t),evidence={last_ping:'unanswered'};
+  const silent_record=f.s.event('supervisor-restart','builder','ending-silent',{generation:1,evidence});
+  const id=f.s.event('supervisor-start','builder','requested',{task:f.task.id,checkout:f.checkout.checkout_id,by:'restart',silent_record});
+  f.s.run("CREATE TRIGGER reject_report_note BEFORE INSERT ON events WHEN NEW.entity='task' AND NEW.action='note' BEGIN SELECT RAISE(ABORT,'report note refused'); END");
+  startOutcome(f.s,'builder',io,openStart(f.s,'builder'),'started',{worker_id:'replacement'});
+  assert.deepEqual(outcome().at(-1),{action:'started',request:id,worker_id:'replacement'});
+  assert.equal(openStart(f.s,'builder'),undefined);
+  assert.equal(f.s.get("SELECT id FROM tasks WHERE title LIKE 'Feedback (issue): builder generation%'"),undefined);
+  assert.deepEqual(restartEvents(f)[0].evidence,evidence);
+  assert.match(log.find(entry=>entry.step==='report-failed').reason,/report note refused/);
 });
 
 test('a silent generation is not ended outside end_silent_roles, nor while its ping is only pending, nor during a protected job',async t=>{

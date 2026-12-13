@@ -50,12 +50,14 @@ export async function silentEvidence(s: Store, w: Row, pids: number[], write: st
   return { last_write: write, last_beat: beat?.last_seen_at ?? null, last_ping: ping, processes, launcher: launcherTail(w) };
 }
 
-/** Called in the same transaction as the successful restart request's outcome. */
+/** Report only after the restart outcome commits. Keep the issue and its evidence note together. */
 export function reportSilentRestart(s: Store, role: string, request: Row): void {
   if (!request.silent_record) return;
-  const event = s.get("SELECT detail FROM events_all WHERE workspace_id=? AND id=? AND entity='supervisor-restart' AND entity_id=? AND action='ending-silent'", s.ws,request.silent_record,role);
-  if (!event) return;
-  const detail = JSON.parse(event.detail), to = escalateTo(workspaceSettings(s),role) ?? s.requireActor();
-  const issue = reportIssue(s, `${role} generation ${detail.generation} was restarted after an unanswered ping`, { to });
-  noteTask(s, String(issue.id), JSON.stringify(detail));
+  s.tx(() => {
+    const event = s.get("SELECT detail FROM events_all WHERE workspace_id=? AND id=? AND entity='supervisor-restart' AND entity_id=? AND action='ending-silent'", s.ws,request.silent_record,role);
+    if (!event) return;
+    const detail = JSON.parse(event.detail), to = escalateTo(workspaceSettings(s),role) ?? s.requireActor();
+    const issue = reportIssue(s, `${role} generation ${detail.generation} was restarted after an unanswered ping`, { to });
+    noteTask(s, String(issue.id), JSON.stringify(detail));
+  });
 }

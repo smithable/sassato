@@ -394,14 +394,20 @@ function startClear(s: Store, role: string, now: number, io: RoundIo, context?: 
 const intentOf = (s: Store, role: string, asked: Asked): Row | undefined =>
   s.get('SELECT t.id,t.worker_id,t.bootstrap_released_at FROM managed_transitions t JOIN managed_workers w ON w.id=t.worker_id WHERE w.workspace_id=? AND w.role=? AND t.idempotency_key=?', s.ws, role, `start-${asked.id}`);
 
-function startOutcome(s: Store, role: string, io: RoundIo, asked: Asked, action: 'started' | 'refused', detail: Record<string, unknown>): void {
-  s.tx(() => {
+export function startOutcome(s: Store, role: string, io: RoundIo, asked: Asked, action: 'started' | 'refused', detail: Record<string, unknown>): void {
+  const report = s.tx(() => {
     // Never after a newer open request: that one would no longer be read.
     const open = openStart(s, role);
-    if (open?.id === asked.id && action === 'started') reportSilentRestart(s, role, open);
     if (!open || open.id === asked.id) s.event(START, role, action, { request: asked.id, ...detail });
+    return action === 'started' && open?.id === asked.id ? open : undefined;
   });
   io.log({ event: 'actuation', role, step: `start-${action}`, ...detail });
+  if (report) {
+    try { reportSilentRestart(s, role, report); }
+    catch (error) {
+      io.log({ event: 'restart', role, step: 'report-failed', reason: String((error as Error).message ?? error).slice(0, 1000) });
+    }
+  }
   // A restart the round could not carry out leaves the role with no session: said, never left quiet (T2425 slice 3).
   if (action === 'refused' && (asked as Asked & { by?: string }).by === 'restart' && !blockedRole(s, role))
     blockRole(s, io, role, 'restart refused', `the new start after a dead generation was refused: ${String(detail.reason ?? 'no reason')}`);
