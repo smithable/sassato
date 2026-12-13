@@ -217,6 +217,8 @@ test('install.sh skips the local tests only for a commit GitHub CI passed on mai
   // T3217: a clone on another branch, with a change in its tree, installs the export of the commit: green, the tests are
   // skipped; without a green run they run here. Nothing of the tree is installed.
   f.git(f.clone, 'checkout', '-q', 'side'); writeFileSync(join(f.clone, 'package.json'), '{}\n'); writeFileSync(join(f.clone, 'stray'), 'x');
+  // The tracked package.json in the tree differs from the commit's, so the check below tells the two apart.
+  assert.notEqual(readFileSync(join(f.clone, 'package.json'), 'utf8').trim(), f.git(f.clone, 'show', `${f.onMain}:package.json`));
   const side = run('another branch, green', [ok]);
   assert.equal(side.tests, false); assert.equal(side.smoke, true);
   assert.match(side.r.stdout, /GitHub CI run 4242 of github.com\/smithable\/sassato passed for [0-9a-f]{40} on a push to main; the local npm test is skipped/);
