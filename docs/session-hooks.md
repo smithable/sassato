@@ -6,7 +6,8 @@ note says. **Hooks are settings: a human reads the exact lines and adds them. sa
 them, and a session does not add its own.**
 
 ```sh
-sassato report merge|push|gate      # the hook's JSON on stdin
+sassato report all                  # the hook's JSON on stdin: every push, merge and gate of the line
+sassato report merge|push|gate      # one kind only
 ```
 
 The role and workspace come from `SASSATO_ROLE` and `SASSATO_WORKSPACE` (or `--as`, `--workspace`), the
@@ -40,15 +41,15 @@ A step is a `git push`, a `gh pr merge` or a script named `merge*.sh`, and for a
 
 ## Claude Code
 
-**Add them only once the installed sassato has `report`** (`sassato --help | grep -q 'report merge'` succeeds; `--help` after any word
-exits 0, so it proves nothing): an older
-build refuses the command. The redirection and `|| true` keep the hook silent and successful even then,
-or when `sassato` or Node is not found, and then nothing is recorded.
+**Add them only once the installed sassato has `report all`** (`sassato --help | grep -q 'report merge|push|gate|all'`
+succeeds; `--help` after any word exits 0, so it proves nothing): an older build records nothing for `all`. The
+redirection and `|| true` keep the hook silent and successful even then, or when `sassato` or Node is not found.
 
 Proposed lines for the `hooks` key of a settings file
-([Claude Code's hooks](https://code.claude.com/docs/en/hooks)). `if` narrows what starts the command
-and is best effort; `sassato report` reads the command line again itself. `async` keeps the session from
-waiting. The two script lines are examples: match them to where your scripts are called from.
+([Claude Code's hooks](https://code.claude.com/docs/en/hooks)). One hook for each of the two events, with no
+`if`: `sassato report all` reads the command line itself and finds every push, merge and gate in it (T3218), so
+nothing is matched outside sassato, no step is lost to a matcher, and a Bash call starts one process, not five.
+`async` keeps the session from waiting.
 
 ```json
 {
@@ -59,36 +60,7 @@ waiting. The two script lines are examples: match them to where your scripts are
         "hooks": [
           {
             "type": "command",
-            "if": "Bash(git push *)",
-            "command": "sassato report push >/dev/null 2>&1 || true",
-            "async": true,
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "if": "Bash(git -C *)",
-            "command": "sassato report push >/dev/null 2>&1 || true",
-            "async": true,
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "if": "Bash(gh pr merge *)",
-            "command": "sassato report merge >/dev/null 2>&1 || true",
-            "async": true,
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "if": "Bash(scripts/merge-green.sh *)",
-            "command": "sassato report merge >/dev/null 2>&1 || true",
-            "async": true,
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "if": "Bash(scripts/gate.sh*)",
-            "command": "sassato report gate >/dev/null 2>&1 || true",
+            "command": "sassato report all >/dev/null 2>&1 || true",
             "async": true,
             "timeout": 30
           }
@@ -101,36 +73,7 @@ waiting. The two script lines are examples: match them to where your scripts are
         "hooks": [
           {
             "type": "command",
-            "if": "Bash(git push *)",
-            "command": "sassato report push >/dev/null 2>&1 || true",
-            "async": true,
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "if": "Bash(git -C *)",
-            "command": "sassato report push >/dev/null 2>&1 || true",
-            "async": true,
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "if": "Bash(gh pr merge *)",
-            "command": "sassato report merge >/dev/null 2>&1 || true",
-            "async": true,
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "if": "Bash(scripts/merge-green.sh *)",
-            "command": "sassato report merge >/dev/null 2>&1 || true",
-            "async": true,
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "if": "Bash(scripts/gate.sh*)",
-            "command": "sassato report gate >/dev/null 2>&1 || true",
+            "command": "sassato report all >/dev/null 2>&1 || true",
             "async": true,
             "timeout": 30
           }
@@ -140,6 +83,10 @@ waiting. The two script lines are examples: match them to where your scripts are
   }
 }
 ```
+
+These two blocks replace the five `report push|merge|gate` lines of each event, which matched with `if`
+(`git push *`, `git -C *`, `gh pr merge *`, `scripts/merge-green.sh *`, `scripts/gate.sh*`). The guard hooks
+before a call are another matter and stay as they are.
 
 Without `sassato` on the hook's `PATH`, give its full path. Turning the hooks off is removing the lines;
 turning the checks off (`workspace set --checks off`) also stops anything being recorded.

@@ -5,12 +5,14 @@ import { Store } from './storage.js';
 import { checksSince } from './checks.js';
 
 /**
- * 'sassato report merge|push|gate': what a harness hook saw of a shell step, from the hook's JSON on stdin
+ * 'sassato report merge|push|gate|all': what a harness hook saw of a shell step, from the hook's JSON on stdin
  * (docs/session-hooks.md). Only the fields in Report are kept, never the command or its output. It never refuses,
  * prints nothing and records nothing while the checks are off; the caller swallows whatever fails.
  */
 export type ReportKind = 'merge' | 'push' | 'gate';
 export const REPORT_KINDS: readonly string[] = ['merge', 'push', 'gate'];
+/** T3218: one command for all three kinds, so one hook (one process per Bash call) records every step of a line. */
+export const REPORT_ALL = 'all';
 
 /** 'started' is a command left running in the background: the hook saw it begin, not how it ended. */
 export interface Report { repo?: string; pr?: number; branch?: string; head?: string; pinned?: true; state: 'done' | 'failed' | 'started'; exit: number | null }
@@ -197,20 +199,21 @@ export const branchTask = (branch: string): number | undefined => {
   return found ? Number(found[1]) : undefined;
 };
 
-/** Records the steps of a hook's input for the role. Returns how many; nothing while the checks are off. */
-export function report(s: Store, kind: ReportKind, raw: string): number {
+/** Records the steps of a hook's input for the role, of one kind or of all three. Returns how many; nothing while the checks are off. */
+export function report(s: Store, kind: ReportKind | typeof REPORT_ALL, raw: string): number {
   const role = s.requireActor();
   if (!checksSince(s) || s.role(role).kind === 'human') return 0;
   const input = JSON.parse(raw);
   if (input?.tool_name !== 'Bash' || typeof input.tool_input?.command !== 'string') return 0;
   const cwd = typeof input.cwd === 'string' && isAbsolute(input.cwd) ? input.cwd : undefined;
   const end = ending(input);
-  const records = stepsOf(kind, input.tool_input.command, cwd).map((found) => completed(kind, found));
+  const kinds = (kind === REPORT_ALL ? REPORT_KINDS : [kind]) as ReportKind[], line = input.tool_input.command as string;
+  const records = kinds.flatMap((k) => stepsOf(k, line, cwd).map((found) => ({ k, record: completed(k, found) })));
   if (!records.length) return 0;
-  return s.tx(() => records.map((record) => {
+  return s.tx(() => records.map(({ k, record }) => {
     const number = record.branch === undefined ? undefined : branchTask(record.branch);
     const task = number === undefined ? undefined : s.get('SELECT id,owner FROM tasks WHERE workspace_id=? AND id=?', s.ws, number);
-    return s.event('report', role, kind, { ...record, ...end, ...(task ? { task: `T${task.id}`, held: task.owner === role } : {}) });
+    return s.event('report', role, k, { ...record, ...end, ...(task ? { task: `T${task.id}`, held: task.owner === role } : {}) });
   }).length);
 }
 
@@ -221,12 +224,12 @@ export async function runReport(argv: string[], database: (path?: string) => str
     const option = (name: string): string | undefined => { const at = argv.indexOf(`--${name}`); return at < 0 ? undefined : argv[at + 1]; };
     const kind = argv[0];
     const role = option('as') ?? process.env.SASSATO_ROLE, workspace = option('workspace') ?? process.env.SASSATO_WORKSPACE;
-    if (!REPORT_KINDS.includes(kind) || !role || input.isTTY) return;
+    if (!(REPORT_KINDS.includes(kind) || kind === REPORT_ALL) || !role || input.isTTY) return;
     let raw = '';
     for await (const part of input) { raw += part; if (raw.length > 8_000_000) return; }
     store = new Store(database(option('db')), role);
     store.use(workspace);
-    report(store, kind as ReportKind, raw);
+    report(store, kind as ReportKind | typeof REPORT_ALL, raw);
   } catch {
     // A hook must never disturb the step it reports.
   } finally {
