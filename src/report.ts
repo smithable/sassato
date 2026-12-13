@@ -118,8 +118,11 @@ function merged(args: string[]): Found | undefined {
 }
 
 /** The steps of one kind a shell line holds, each with the directory it ran in when the line or the hook says. */
-export function stepsOf(kind: ReportKind, line: string, cwd?: string): Found[] {
-  const steps: Found[] = [];
+export const stepsOf = (kind: ReportKind, line: string, cwd?: string): Found[] => stepsIn([kind], line, cwd).map(({ step }) => step);
+
+/** The steps of these kinds, in the order the line runs them (T3218: one pass, so report all keeps the line's order). */
+export function stepsIn(kinds: readonly ReportKind[], line: string, cwd?: string): { kind: ReportKind; step: Found }[] {
+  const steps: { kind: ReportKind; step: Found }[] = [];
   let at = cwd;
   for (const command of shellCommands(line)) {
     const words = [...command];
@@ -128,20 +131,22 @@ export function stepsOf(kind: ReportKind, line: string, cwd?: string): Found[] {
     if (name === undefined) continue;
     // A relative cd depends on where the shell was before, which the hook does not tell.
     if (name === 'cd') { at = directory(args[0]); continue; }
-    let found: Found[] = [], dir = at;
+    const found: { kind: ReportKind; step: Found }[] = [];
+    let dir = at;
     if (name === 'git') {
       let i = 0;
       for (; args[i]?.startsWith('-'); i++) {
         if (args[i] === '-C') dir = directory(args[++i], dir);
         else if (args[i] === '-c') i++;
       }
-      if (kind === 'push' && args[i] === 'push') found = pushed(args.slice(i + 1));
-    } else if (kind === 'merge') {
-      const merge = name === 'gh' && args[0] === 'pr' && args[1] === 'merge' ? merged(args.slice(2))
+      if (kinds.includes('push') && args[i] === 'push') found.push(...pushed(args.slice(i + 1)).map((step) => ({ kind: 'push' as const, step })));
+    } else {
+      const merge = !kinds.includes('merge') ? undefined : name === 'gh' && args[0] === 'pr' && args[1] === 'merge' ? merged(args.slice(2))
         : /^merge[\w-]*\.sh$/.test(program(name)) ? merged(args) : undefined;
-      if (merge) found = [merge];
-    } else if (kind === 'gate' && program(name) === 'gate.sh' && !args.some((arg) => arg.startsWith('--'))) found = [{}];
-    steps.push(...found.map((step) => ({ ...step, ...(dir === undefined ? {} : { dir }) })));
+      if (merge) found.push({ kind: 'merge', step: merge });
+      else if (kinds.includes('gate') && program(name) === 'gate.sh' && !args.some((arg) => arg.startsWith('--'))) found.push({ kind: 'gate', step: {} });
+    }
+    steps.push(...found.map(({ kind, step }) => ({ kind, step: { ...step, ...(dir === undefined ? {} : { dir }) } })));
   }
   // A bound on what one line can make the command read.
   return steps.slice(0, 20);
@@ -208,7 +213,7 @@ export function report(s: Store, kind: ReportKind | typeof REPORT_ALL, raw: stri
   const cwd = typeof input.cwd === 'string' && isAbsolute(input.cwd) ? input.cwd : undefined;
   const end = ending(input);
   const kinds = (kind === REPORT_ALL ? REPORT_KINDS : [kind]) as ReportKind[], line = input.tool_input.command as string;
-  const records = kinds.flatMap((k) => stepsOf(k, line, cwd).map((found) => ({ k, record: completed(k, found) })));
+  const records = stepsIn(kinds, line, cwd).map(({ kind: k, step }) => ({ k, record: completed(k, step) }));
   if (!records.length) return 0;
   return s.tx(() => records.map(({ k, record }) => {
     const number = record.branch === undefined ? undefined : branchTask(record.branch);

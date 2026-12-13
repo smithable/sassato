@@ -212,8 +212,12 @@ test('one report all records every push, merge and gate of a line, as the three 
   const work = checkout(f.dir, 'work', 'c/t999-thing');
   // A push, a merge and a gate on one line, from one call: three events of their own kinds.
   assert.equal(f.hook('b', 'all', `cd ${work.path} && git push -q origin c/t999-thing && gh pr merge 12 --squash && scripts/gate.sh`), 3);
-  assert.deepEqual(f.reports().map((r) => [r.kind, r.state]), [['merge', 'done'], ['push', 'done'], ['gate', 'done']]);
-  assert.equal(f.reports()[1].branch, 'c/t999-thing'); assert.equal(f.reports()[0].pr, 12);
+  assert.deepEqual(f.reports().map((r) => [r.kind, r.state]), [['push', 'done'], ['merge', 'done'], ['gate', 'done']], 'in the order the line runs them');
+  assert.equal(f.reports()[0].branch, 'c/t999-thing'); assert.equal(f.reports()[1].pr, 12);
+  // The ending is the whole line's, as with the single kinds (docs: 'The ending is the whole line's'): a line that fails
+  // records each of its steps as failed, which no check reads as the step's own result.
+  f.hook('b', 'all', `cd ${work.path} && scripts/gate.sh && git push origin c/t999-thing`, { hook_event_name: 'PostToolUseFailure', error: 'Exit code 2', tool_response: undefined });
+  assert.deepEqual(f.reports().slice(-2).map((r) => [r.kind, r.state, r.exit]), [['gate', 'failed', 2], ['push', 'failed', 2]]);
   // git -C DIR push, a failed one, and one left running.
   f.hook('b', 'all', `git -C ${work.path} push origin c/t999-thing`);
   assert.deepEqual(f.reports().at(-1), { role: 'b', kind: 'push', repo: 'owner/work', branch: 'c/t999-thing', head: work.head, state: 'done', exit: 0 });
