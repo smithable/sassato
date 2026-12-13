@@ -120,6 +120,20 @@ test('a reason written inside the turn that ends free holds the nudge, with or w
   assert.equal(f.events('free').length, 0);
 });
 
+test('a reason with hours holds the free nudge for them across a later turn\'s busy and free marks, and the nudge comes after (T3079)', async (t) => {
+  const f = fixture(t), given = Date.now();
+  f.holds();
+  f.as('b', () => { markBusy(f.s, 'busy'); idleReason(f.s, 'a heavy job waits in the gate queue', 2); markBusy(f.s, 'free'); });
+  // An hour later a turn writes a note and a checkpoint, then is free again: the reason's two hours still hold.
+  mock.timers.tick(60 * 60_000);
+  f.as('b', () => { markBusy(f.s, 'busy'); noteTask(f.s, 'T1', 'still waiting'); markBusy(f.s, 'free'); });
+  assert.equal((await f.wait('b', 50 * 60)).reason, 'timeout', 'no free nudge inside the two hours, after a later turn');
+  assert.equal(f.events('free').length, 0);
+  // Once they run out the role, still free with work, is asked.
+  assert.equal((await f.wait('b', 30 * 60)).reason, 'nudge');
+  assert.ok(minutes(given) >= 120, `the nudge came after the two hours, at ${minutes(given)} minutes`);
+});
+
 test('a plain reason written inside the turn that ends free holds until something changes (T2956)', async (t) => {
   const g = fixture(t);
   g.holds();
