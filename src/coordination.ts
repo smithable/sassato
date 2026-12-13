@@ -229,10 +229,17 @@ function heldAfterRefusedAsk(s: Store, actor: string): boolean {
   s.event('ask-guard', actor, 'send-held');
   return true;
 }
-export function send(s: Store, recipients: string[] | 'all', body: string, options: { task?: string; urgent?: boolean; needsReply?: boolean; now?: boolean; urgency?: string | number; /** Sent by a role's launcher in its name: not a write of the role's own. */ watcher?: boolean; reason?: string; /** Set by the command line: hold the mail on a fact's guard words. */ guard?: boolean; seenFacts?: string[]; /** T2582: the sender skipped the wait for a receipt; recorded on the mail's event. */ noConfirm?: boolean } = {}): Row {
-  const actor = s.requireActor(), content = text(body,'message');
-  const urgency=options.urgency===undefined?(options.urgent?5:options.needsReply?3:1):integer(options.urgency,'urgency',0,10);
-  check(!options.urgent||urgency===5,'--urgent conflicts with --urgency other than 5');
+/** T3154: the first line of every request to hand over, and only of those. */
+export const HANDOVER_LINE = 'Hand-over request (sassato send --handover).';
+export const HANDOVER_START = /^\s*hand-over request \(sassato send --handover\)/i;
+export function send(s: Store, recipients: string[] | 'all', body: string, options: { task?: string; urgent?: boolean; /** T3154: a request to hand over (implies urgent). */ handover?: boolean; needsReply?: boolean; now?: boolean; urgency?: string | number; /** Sent by a role's launcher in its name: not a write of the role's own. */ watcher?: boolean; reason?: string; /** Set by the command line: hold the mail on a fact's guard words. */ guard?: boolean; seenFacts?: string[]; /** T2582: the sender skipped the wait for a receipt; recorded on the mail's event. */ noConfirm?: boolean } = {}): Row {
+  // T3154: a request to hand over is marked, never read from words. The flag stores it and puts the fixed first line
+  // before the text; a text that itself starts with that line, after blanks or in any case, is refused, flag or not.
+  check(!HANDOVER_START.test(body), `A message may not start with '${HANDOVER_LINE}': a request to hand over is sent with --handover, which adds that line itself`, 2);
+  const urgentFlag = options.urgent || options.handover;
+  const actor = s.requireActor(), content = text(options.handover ? `${HANDOVER_LINE}\n${body}` : body,'message');
+  const urgency=options.urgency===undefined?(urgentFlag?5:options.needsReply?3:1):integer(options.urgency,'urgency',0,10);
+  check(!urgentFlag||urgency===5,'--urgent conflicts with --urgency other than 5');
   const reason=options.reason===undefined?null:text(options.reason,'urgency reason',240).trim();
   check(!reason||!/[\x00-\x1f\x7f]/.test(reason),'urgency reason must fit on one line');
   const sent = s.tx(() => {
@@ -255,11 +262,11 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
     const task = options.task ? s.task(options.task).id : null, at = now();
     // After every other check, so that a send refused for itself does not use it up. Returning, not throwing, keeps the note.
     if (options.guard && !options.now && !s.acts(actor) && heldAfterRefusedAsk(s, actor)) return undefined;
-    const n = s.run('INSERT INTO messages(workspace_id,sender,body,task_id,created_at,urgent,reply,urgency,urgency_reason,immediate) VALUES(?,?,?,?,?,?,?,?,?,?)',s.ws,actor,content,task,at,options.urgent||options.now?1:0,options.needsReply?1:0,urgency,reason,options.now?1:0).lastInsertRowid;
+    const n = s.run('INSERT INTO messages(workspace_id,sender,body,task_id,created_at,urgent,reply,urgency,urgency_reason,immediate,handover) VALUES(?,?,?,?,?,?,?,?,?,?,?)',s.ws,actor,content,task,at,urgentFlag||options.now?1:0,options.needsReply?1:0,urgency,reason,options.now?1:0,options.handover?1:0).lastInsertRowid;
     for (const recipient of targets) s.run('INSERT INTO receipts(workspace_id,message_id,recipient) VALUES(?,?,?)',s.ws,n,recipient);
     s.index('message',`M${n}`,`${actor} → ${targets.join(', ')}`,content,{role:actor,updated_at:at});
-    s.event('message',`M${n}`,'sent',{ recipients: targets, task: options.task ?? null, urgent:!!(options.urgent||options.now), reply:!!options.needsReply, now:!!options.now, urgency, reason, ...(options.watcher?{watcher:true}:{}), ...(options.noConfirm?{no_confirm:true}:{}) });
-    return { id:`M${n}`,sender:actor,recipients:targets,urgent:!!(options.urgent||options.now),reply:!!options.needsReply,now:!!options.now,urgency,urgency_reason:reason,body:content,task_id:options.task ?? null,created_at:at };
+    s.event('message',`M${n}`,'sent',{ recipients: targets, task: options.task ?? null, urgent:!!(urgentFlag||options.now), reply:!!options.needsReply, now:!!options.now, urgency, reason, ...(options.watcher?{watcher:true}:{}), ...(options.noConfirm?{no_confirm:true}:{}), ...(options.handover?{handover:true}:{}) });
+    return { id:`M${n}`,sender:actor,recipients:targets,urgent:!!(urgentFlag||options.now),reply:!!options.needsReply,now:!!options.now,urgency,urgency_reason:reason,body:content,task_id:options.task ?? null,created_at:at };
   });
   check(sent, 'Not sent: your last ask-human was refused, so it recorded no question and gave no H number. Check what this mail says; if it is still right, send it again.', 4);
   return sent!;

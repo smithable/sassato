@@ -62,12 +62,12 @@ const mailTo = (s, role) => s.all("SELECT m.body,m.urgent FROM messages m JOIN r
 
 test('a handover asked by one who may ask and not declared in the set time is said once, in one urgent mail to the chain', (t) => {
   const s = generation(t, 'running');
-  send(s, ['b'], 'Please hand over now.', { urgent: true }); // before this generation's launch: not its request
+  send(s, ['b'], 'Please write ready.', { handover: true }); // before this generation's launch: not its request
   s.event('managed-transition', 't4', 'attended-launch-intent', { generation: 3 });
-  s.actor = 'a'; send(s, ['b'], 'Hand over, please.', { urgent: true }); s.actor = 'human'; // a may not ask
-  send(s, ['b'], 'Please hand over when you can.'); // not urgent
+  s.actor = 'a'; send(s, ['b'], 'Please write ready.', { handover: true }); s.actor = 'human'; // a may not ask
+  send(s, ['b'], 'Please hand over now.', { urgent: true }); // urgent words, not marked: no request (T3154)
   assert.equal(lateHandover(s, 'b', later(), standsDown), undefined);
-  const asked = send(s, ['b'], 'Handing over: please write ready.', { urgent: true });
+  const asked = send(s, ['b'], 'Please write ready.', { handover: true });
   assert.equal(lateHandover(s, 'b', Date.now(), standsDown), undefined); // not late yet
   const late = lateHandover(s, 'b', later(), standsDown);
   assert.equal(late.key, `asked:3:${asked.id}`);
@@ -79,32 +79,35 @@ test('a handover asked by one who may ask and not declared in the set time is sa
   assert.match(told[0].body, /Handover half done: b: generation 3 was asked to hand over by human .* has not written ready/);
 });
 
-test('an earlier mail that only mentions a hand-over neither hides a later request nor is said after it', (t) => {
+test('an urgent mail that only mentions a hand-over is no request; only a marked one is said, the newest, once (T3154)', (t) => {
   const s = generation(t, 'running');
   s.event('managed-transition', 't4', 'attended-launch-intent', { generation: 3 });
-  const mention = send(s, ['b'], 'Note the hand-over of T1 to c is done.', { urgent: true });
+  // M12568 and M12803: 'no hand-over needed' in urgent mail from an asker was reported as a request.
+  send(s, ['b'], 'No hand-over needed; carry on with T1.', { urgent: true });
+  send(s, ['b'], 'Please hand over now.', { urgent: true });
   s.actor = 'c';
-  const first = lateHandover(s, 'b', later(), standsDown);
-  assert.equal(first.key, `asked:3:${mention.id}`); // alone, it is the one matching mail and is said
-  reportLateHandover(s, 'b', first);
+  assert.equal(lateHandover(s, 'b', later(), standsDown), undefined);
   s.actor = 'human';
-  const asked = send(s, ['b'], 'Please hand over now.', { urgent: true });
+  const first = send(s, ['b'], 'Please write ready.', { handover: true });
+  assert.equal(first.urgent, true);
+  assert.match(first.body, /^Hand-over request \(sassato send --handover\)\.\nPlease write ready\.$/);
+  assert.equal(s.get('SELECT handover FROM messages WHERE id=?', Number(first.id.slice(1))).handover, 1);
+  const real = send(s, ['b'], 'Please write ready, now.', { handover: true });
   s.actor = 'c';
-  const late = lateHandover(s, 'b', later(), standsDown);
-  assert.equal(late.key, `asked:3:${asked.id}`); // the later request is not hidden by the earlier, already said
-  reportLateHandover(s, 'b', late);
-  assert.equal(lateHandover(s, 'b', later(), standsDown), undefined); // and the earlier is not said again after it
-  // Two matching mails, neither said: only the newest is said, the older never after it.
-  const s2 = generation(t, 'running');
-  s2.event('managed-transition', 't4', 'attended-launch-intent', { generation: 3 });
-  send(s2, ['b'], 'The hand-over of T1 is done.', { urgent: true });
-  const real = send(s2, ['b'], 'Hand over, please.', { urgent: true });
-  s2.actor = 'c';
-  const only = lateHandover(s2, 'b', later(), standsDown);
-  assert.equal(only.key, `asked:3:${real.id}`);
-  reportLateHandover(s2, 'b', only);
-  assert.equal(lateHandover(s2, 'b', later(), standsDown), undefined);
-  assert.equal(mailTo(s2, 'lead').length, 1);
+  const only = lateHandover(s, 'b', later(), standsDown);
+  assert.equal(only.key, `asked:3:${real.id}`); // the newest request
+  reportLateHandover(s, 'b', only);
+  assert.equal(lateHandover(s, 'b', later(), standsDown), undefined); // the older is never said after it
+  assert.equal(mailTo(s, 'lead').length, 1);
+});
+
+test('the fixed first line cannot be typed: refused at the start of any text, after blanks or in another case, flag or not (T3154)', (t) => {
+  const s = generation(t, 'running');
+  for (const body of ['Hand-over request (sassato send --handover).\nGo.', '  \n hand-over REQUEST (sassato send --handover). Go.', 'HAND-OVER REQUEST (SASSATO SEND --HANDOVER)'])
+    for (const options of [{ urgent: true }, { handover: true }, {}])
+      assert.throws(() => send(s, ['b'], body, options), /may not start with 'Hand-over request \(sassato send --handover\)\.': a request to hand over is sent with --handover/, JSON.stringify([body, options]));
+  // Quoted later in a text it is no start: allowed, and still no request.
+  assert.ok(send(s, ['b'], 'Use the line Hand-over request (sassato send --handover). only through the flag.', { urgent: true }));
 });
 
 test('a generation that wrote ready and is still not replaced after the set time is said once, with the reasons', (t) => {
