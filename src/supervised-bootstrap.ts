@@ -44,7 +44,7 @@ async function main(): Promise<void> {
   // is a bootstrap that never registered. The supervisor waits for that registration longer for Codex than for Claude.
   const first = own(), configuration0 = (JSON.parse(first.payload).context as Row).configuration as Row;
   let children: Children | undefined, thread: string | undefined;
-  const log = supervisorLog(), base = { event: 'codex-generation', role, generation: first.generation };
+  const log = supervisorLog(), base = { event: 'codex-generation', role, worker_id: first.worker_id, generation: first.generation };
   // T3133: the effort the supervisor decided and logged for this generation before its intent or signal, never read again.
   const effort = launchEffort(s, role, { worker_id: first.worker_id as string, generation: first.generation as number }, (JSON.parse(first.payload).context as Row).task_id as string);
   log({ event: 'effort', role, generation: first.generation, effort: effort.effort, source: effort.source });

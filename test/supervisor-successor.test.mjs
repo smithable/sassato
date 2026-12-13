@@ -1,3 +1,4 @@
+import { reportSilentRestart } from '../dist/supervisor-silence.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask,takeTask,noteTask } from '../dist/tasks.js';
@@ -1137,6 +1138,19 @@ test('a silent Codex generation of a role in end_silent_roles is ended by TERM, 
   io.look=silentLook(f);
   await successorRound(f.s,Date.now(),io);
   assert.deepEqual(log.filter(e=>e.event==='restart').map(e=>e.step).filter(s=>s!=='tries-reset'),['signal','ended-silent','asked'],JSON.stringify(log));
+  const { evidence } = log.find(e=>e.step==='signal');
+  const leader = evidence.processes.find(p=>p.pid===pid);
+  assert.match(leader.state,/^[A-Z]$/);
+  assert.ok(leader.age_seconds >= 0);
+  assert.ok(leader.cpu_ticks_delta >= 0);
+  assert.ok(Object.hasOwn(evidence,'last_write') && Object.hasOwn(evidence,'last_beat') && Object.hasOwn(evidence,'last_ping'));
+  const request = run.outcome().at(-1);
+  assert.ok(Number.isInteger(request.silent_record));
+  reportSilentRestart(f.s,'builder',request);
+  const issue = f.s.get("SELECT id,status FROM tasks WHERE title LIKE 'Feedback (issue): builder generation%'");
+  assert.equal(issue.status,'blocked');
+  const note = f.s.get("SELECT detail FROM events WHERE entity='task' AND entity_id=? AND action='note'",'T'+issue.id);
+  assert.deepEqual(JSON.parse(JSON.parse(note.detail).note).evidence,evidence);
   assert.equal(positivelyGone(pid,process_start),true);
   // It ran two hours before it fell silent: its tries are back, and this is try 1.
   assert.deepEqual(restartEvents(f).map(e=>e.action),['ending-silent','ended-silent','tries-reset','asked']);
