@@ -80,19 +80,15 @@ echo "== npm ci"; SASSATO_DB="$into/none.db" npm ci
 echo "== build"; SASSATO_DB="$into/none.db" npm run build
 [ -f dist/cli.js ] || die "the build left no dist/cli.js; nothing was installed"
 # T3182 (Johan, 2026-12-12: "Can the sassato heavy test run GitHub instead as it's public repo?"): the local npm test
-# is skipped when, and only when, the checkout in --repo is clean, its HEAD is this exact commit, the commit is on
-# origin/main (checked above), and GitHub shows a completed, successful run of the CI workflow (npm test, lint,
-# typecheck, smoke) for this same commit on a push to main of the public repository. Anything else (no run, one still
-# going, a failed one, gh or GitHub not answering, a dirty tree, another HEAD) runs the tests here as before, and the
-# log says why. No flag turns these checks off. The proof on a copy of the live database and the smoke test always run
+# is skipped when, and only when, the commit is on origin/main (checked above) and GitHub shows a completed, successful
+# run of the CI workflow (npm test, lint, typecheck, smoke) for this same commit on a push to main of the public
+# repository. Anything else (no run, one still going, a failed one, gh or GitHub not answering) runs the tests here as
+# before, and the log says why. T3217: what is installed is the export of $sha, never the checkout's working tree, so
+# the checkout's branch, HEAD and changes play no part (~/repos/sassato sits on an old branch, and the skip never applied). No flag turns these checks off. The proof on a copy of the live database and the smoke test always run
 # here; nothing of the database goes anywhere.
 ci_repo=github.com/smithable/sassato   # the host named too: GH_HOST cannot point it at another server
 ci_green() {   # prints the passing run's id, or the reason there is none on stderr; status 0 only for a passing run
-  local head dirty answer
-  dirty=$(git -C "$repo" status --porcelain --untracked-files=all 2>/dev/null) || { echo "the checkout's state cannot be read" >&2; return 1; }
-  [ -z "$dirty" ] || { echo "the checkout in $repo has changes" >&2; return 1; }
-  head=$(git -C "$repo" rev-parse --verify HEAD 2>/dev/null) || { echo "the checkout has no HEAD" >&2; return 1; }
-  [ "$head" = "$sha" ] || { echo "the checkout's HEAD is $head, not $sha" >&2; return 1; }
+  local answer
   command -v gh >/dev/null 2>&1 || { echo "gh is not on PATH" >&2; return 1; }
   answer=$(timeout 60 gh run list -R "$ci_repo" --workflow ci.yml --commit "$sha" --event push --branch main --limit 20 \
     --json databaseId,status,conclusion,headSha,event,headBranch,createdAt 2>&1) || { echo "gh did not answer: ${answer:0:300}" >&2; return 1; }
