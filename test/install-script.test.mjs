@@ -178,8 +178,8 @@ test('the script works under umask 077 and makes its folder and the database cop
   assert.match(text, /chmod 600 "\$into\/before\.db"/);
 });
 
-// T3182: the local npm test is skipped only for a clean checkout at the exact commit, on origin/main, with a completed,
-// successful CI run of that commit on a push to main. Every other case runs the tests here. The smoke test always runs.
+// T3182: the local npm test is skipped only for a commit on origin/main with a completed, successful CI run of that
+// commit on a push to main (T3217: whatever the checkout's branch, HEAD or changes). Every other case runs the tests here. The smoke test always runs.
 test('install.sh skips the local tests only for a commit GitHub CI passed on main, and runs them in every other case (T3182)', (t) => {
   const f = fixture(t, { fake: true });
   f.git(f.clone, 'checkout', '-q', '--detach', f.onMain);
@@ -209,17 +209,18 @@ test('install.sh skips the local tests only for a commit GitHub CI passed on mai
     ['an older success, a later failure', [{ ...ok }, { ...ok, ...later, conclusion: 'failure' }], /no passing run: completed\/failure/],
     ['an older success, a later run going', [{ ...ok, ...later, status: 'in_progress', conclusion: '' }, { ...ok }], /no passing run: in_progress\/none/],
     ['a success and a failure at the same time', [{ ...ok }, { ...ok, databaseId: 4344, conclusion: 'failure' }], /two runs of this commit at the same time/],
-    ['untracked file', [ok], /the checkout in .* has changes/, () => { f.git(f.clone, 'config', 'status.showUntrackedFiles', 'no'); writeFileSync(join(f.clone, 'stray'), 'x'); }],
     ['unreachable', undefined, /gh did not answer: could not connect/],
-    ['dirty tree', [ok], /the checkout in .* has changes/, () => writeFileSync(join(f.clone, 'package.json'), '{}\n')],
   ]) {
     const x = run(label, runs, prepare);
     assert.equal(x.tests, true, label); assert.equal(x.smoke, true, label); assert.match(x.r.stdout, why, label);
-    if (label === 'dirty tree') f.git(f.clone, 'checkout', '-q', '--', 'package.json');
-    if (label === 'untracked file') rmSync(join(f.clone, 'stray'));
   }
-  // The checkout's HEAD is another commit than the one installed: the tests run here, whatever CI says of it.
-  f.git(f.clone, 'checkout', '-q', '--detach', f.offMain);
-  const wrong = run('wrong head', [ok]);
-  assert.equal(wrong.tests, true); assert.match(wrong.r.stdout, /the checkout's HEAD is [0-9a-f]{40}, not [0-9a-f]{40}/);
+  // T3217: a clone on another branch, with a change in its tree, installs the export of the commit: green, the tests are
+  // skipped; without a green run they run here. Nothing of the tree is installed.
+  f.git(f.clone, 'checkout', '-q', 'side'); writeFileSync(join(f.clone, 'package.json'), '{}\n'); writeFileSync(join(f.clone, 'stray'), 'x');
+  const side = run('another branch, green', [ok]);
+  assert.equal(side.tests, false); assert.equal(side.smoke, true);
+  assert.match(side.r.stdout, /GitHub CI run 4242 of github.com\/smithable\/sassato passed for [0-9a-f]{40} on a push to main; the local npm test is skipped/);
+  assert.equal(existsSync(join(f.dir, 'into-another branch, green', 'src', 'stray')), false, 'the export holds the commit, not the tree');
+  const red = run('another branch, no green run', []);
+  assert.equal(red.tests, true); assert.equal(red.smoke, true); assert.match(red.r.stdout, /the tests run here: no CI run on a push to main for this commit/);
 });
