@@ -2,6 +2,8 @@
 // names the role in actuate_roles. The service keeps no state of its own: what it did, and what blocks a role, are
 // sassato events; process facts are read from /proc each time. One actuation per round. Anything unknown stops it,
 // and a replacement that stops half way blocks the role until a human clears it.
+import { silentEvidence, reportSilentRestart } from './supervisor-silence.js';
+import { OWN_WRITE } from './mail-wait.js';
 import { holdActive, holdReason, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
 import { providerHold } from './usage-readings.js';
@@ -396,6 +398,7 @@ function startOutcome(s: Store, role: string, io: RoundIo, asked: Asked, action:
   s.tx(() => {
     // Never after a newer open request: that one would no longer be read.
     const open = openStart(s, role);
+    if (open?.id === asked.id && action === 'started') reportSilentRestart(s, role, open);
     if (!open || open.id === asked.id) s.event(START, role, action, { request: asked.id, ...detail });
   });
   io.log({ event: 'actuation', role, step: `start-${action}`, ...detail });
@@ -598,8 +601,11 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
     check(settings.busy_checks.length > 0, 'Protected-job checks must be configured', 4);
     const context = JSON.parse(w.context as string), old = { id: w.id as string, generation: w.generation as number, pid: w.pid as number, process_start: w.process_start as string };
     const units = unitsOf(io), holder = holderOf(s, old), codex = codexHelpers(s, w, context);
-    const scope = ownTree(scanTree(s, units, old, holder), w, codex);
+    const tree = scanTree(s, units, old, holder);
+    const scope = ownTree(tree, w, codex);
     check(scope.leader && !scope.others.length && !scope.unknown.length, `The generation's process tree is not known to be its own (others ${scope.others.join(',') || 'none'}, unreadable ${scope.unknown.join(',') || 'none'})`, 4);
+    const write = s.get(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`, s.ws, role);
+    const evidence = await silentEvidence(s, w, [old.pid, ...tree.others], write?.created_at ?? null, JSON.parse(ping)?.requested_at ?? null);
     // A protected job that began while the tree was read stands down too (the guard reads the busy checks, not these locks).
     const late = heldLocks(io.locks, '/proc/locks', true);
     if (late.length) return void io.log({ event: 'restart', ...base, step: 'stand-down', reason: `a protected job holds ${late.join(', ')}` });
@@ -610,12 +616,12 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
       if (Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=? AND actor=?', s.ws, role)!.n) !== mark || pingNow() !== ping) return undefined;
       if (s.run("UPDATE managed_workers SET state='retiring',updated_at=? WHERE id=? AND generation=? AND state='running' AND pid=? AND process_start=?", new Date().toISOString(), w.id, w.generation, old.pid, old.process_start).changes !== 1) return undefined;
       const taken = { task_versions: s.all("SELECT id,version,status,owner FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id", s.ws, role), notification_progress: getNotificationProgress(s, role) };
-      s.event(RESTART, role, 'ending-silent', { ...base, why: still.why });
+      s.event(RESTART, role, 'ending-silent', { ...base, why: still.why, evidence });
       return taken;
     });
     if (!frozen) return void io.log({ event: 'restart', ...base, step: 'stand-down', reason: 'the generation wrote, its ping changed, or its record moved while it was looked at' });
     const { task_versions, notification_progress } = frozen;
-    io.log({ event: 'restart', ...base, step: 'signal', signal: 'TERM', pid: old.pid, why: still.why });
+    io.log({ event: 'restart', ...base, step: 'signal', signal: 'TERM', pid: old.pid, why: still.why, evidence });
     const gone = processObservation({ ...w, signal_guards: {
       db: s.path, workspace: s.ws, roles: [role, policy.controller_role], stop_file: settings.stop_file, worker_id: w.id, generation: w.generation,
       task_versions, notification_progress, node: process.execPath,

@@ -93,7 +93,8 @@ export function restartDead(s: Store, w: Row, now: number, io: RestartIo): void 
   const ask = (): void => {
     check(!activeStop(s, [role, s.requireActor()]), 'A STOP came while the generation was looked at', 4);
     check(restartable(s, w), 'The role left restart_roles, or is no longer Codex, while the generation was looked at', 4);
-    s.event(START, role, 'requested', { task, checkout, by: 'restart', try: tries + 1 });
+    const ending = s.get("SELECT id,action FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action IN ('ending-silent','back-to-running') AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? ORDER BY id DESC LIMIT 1", s.ws, RESTART, role, w.id, generation);
+    s.event(START, role, 'requested', { task, checkout, by: 'restart', try: tries + 1, ...(ending?.action === 'ending-silent' ? { silent_record: ending.id } : {}) });
     s.event(RESTART, role, 'asked', { ...base, try: tries + 1, task, checkout, reason });
   };
   try { retireHeld(s, role, reason, io, 'restart', ask); }
