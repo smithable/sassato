@@ -7,11 +7,9 @@ import { check, text } from './errors.js';
 import { activeStop } from './control.js';
 import { nudgeChain, workspaceSettings } from './workspace-settings.js';
 import { launchAnchor, type Replacement } from './supervisor-replace.js';
-import { askerRoles } from './supervised.js';
+import { askerRoles, NOT_WITHDRAWN } from './supervised.js';
 
 export const HANDOVER_LATE_MS = 15 * 60_000;
-// T3259: a request withdrawn (supervise withdraw) is as if never sent.
-const NOT_WITHDRAWN = "NOT EXISTS (SELECT 1 FROM events x WHERE x.workspace_id=m.workspace_id AND x.entity='message' AND x.entity_id='M'||m.id AND x.action='handover-withdrawn')";
 
 export interface LateHandover { key: string; generation: number; since: string; text: string }
 
@@ -68,7 +66,8 @@ export function withdrawHandover(s: Store, role: string, reason: string): Row {
     }
     check(w.state === 'running', `Not withdrawn: ${role}'s generation ${w.generation} is ${w.state} (it wrote ready after ${names.join(', ')}): the request was acted on`, 4);
     for (const m of mine) s.event('message', `M${m.id}`, 'handover-withdrawn', { role, generation: w.generation, by: actor, reason: why });
-    const mail = send(s, [role], `Withdrawn by ${actor}: ${names.join(', ')}, the request to hand over, was not meant. Write no ready for it; carry on as before. Reason: ${why}`, { urgent: true });
+    // Worded so an older generation, which still reads urgent mail's words, finds no request in it; the reason stays in the event.
+    const mail = send(s, [role], `${names.join(', ')} from ${actor} is withdrawn: it was sent by mistake. Write no ready for it; carry on with your work.`, { urgent: true });
     return { role, generation: w.generation, withdrawn: names, mail: mail.id };
   });
 }

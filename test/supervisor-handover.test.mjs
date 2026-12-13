@@ -10,6 +10,7 @@ import { send, processIdentity } from '../dist/coordination.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { codexOwnProcesses, sameHeld } from '../dist/supervisor-replace.js';
 import { HANDOVER_LATE_MS, lateHandover, reportLateHandover, withdrawHandover } from '../dist/supervisor-handover.js';
+import { refuseWithdrawnReady } from '../dist/supervised.js';
 
 // T3136 (b): only the generation's own app server (as its launch recorded it) and that server's one code-mode host are left out.
 test('a Codex generation leaves out only its recorded app server and its code-mode host, never a command the worker ran', () => {
@@ -144,7 +145,10 @@ test('a request sent by mistake is withdrawn by its asker before ready: marked, 
   assert.equal(done.generation, 3);
   const told = mailTo(s, 'b').at(-1);
   assert.equal(told.urgent, 1);
-  assert.match(told.body, new RegExp(`^Withdrawn by human: ${asked.id}, the request to hand over, was not meant\\. Write no ready for it; carry on as before\\. Reason: only a task holder was to change$`));
+  assert.equal(told.body, `${asked.id} from human is withdrawn: it was sent by mistake. Write no ready for it; carry on with your work.`);
+  // No words an older generation reads as a request in urgent mail; the reason is kept in the event.
+  assert.doesNotMatch(told.body, /hand.?over/i);
+  assert.equal(JSON.parse(s.get("SELECT detail FROM events WHERE entity='message' AND entity_id=? AND action='handover-withdrawn'", asked.id).detail).reason, 'only a task holder was to change');
   assert.equal(s.all("SELECT 1 FROM events WHERE entity='message' AND entity_id=? AND action='handover-withdrawn'", asked.id).length, 1);
   s.actor = 'c';
   assert.equal(lateHandover(s, 'b', later(), standsDown), undefined, 'as never asked');
@@ -154,6 +158,19 @@ test('a request sent by mistake is withdrawn by its asker before ready: marked, 
   const again = send(s, ['b'], 'Now please write ready.', { handover: true });
   s.actor = 'c';
   assert.equal(lateHandover(s, 'b', later(), standsDown).key, `asked:3:${again.id}`);
+});
+
+test('a worker that read the request before it was withdrawn is refused ready; one asked again, or never asked, is not (T3259)', (t) => {
+  const s = generation(t, 'running');
+  s.event('managed-transition', 't4', 'attended-launch-intent', { generation: 3 });
+  const w = s.get("SELECT * FROM managed_workers WHERE role='b'");
+  refuseWithdrawnReady(s, w); // never asked: as before
+  const asked = send(s, ['b'], 'Please write ready.', { handover: true });
+  refuseWithdrawnReady(s, w); // asked: ready may follow
+  withdrawHandover(s, 'b', 'a mistake'); // committed before the worker, which read the request, writes ready
+  assert.throws(() => refuseWithdrawnReady(s, w), new RegExp(`Not ready: ${asked.id} was withdrawn \\(supervise withdraw\\), and nothing else asked this generation to hand over`));
+  send(s, ['b'], 'Now please write ready.', { handover: true });
+  refuseWithdrawnReady(s, w); // asked again: ready may follow
 });
 
 test('a request already acted on is not withdrawn: ready written, or sent to an earlier generation (T3259)', (t) => {
