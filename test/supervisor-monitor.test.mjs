@@ -12,6 +12,7 @@ import { requestSupervisorPing,acknowledgeSupervisorPing,supervisorStatus,armMan
 import { waitForWork } from '../dist/mail-wait.js';
 import { saveNotificationProgress } from '../dist/notification-progress.js';
 import { requestStop } from '../dist/control.js';
+import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 
 const token='fixture-monitor-worker-'.repeat(3);
 function fixture(t,managed=false) {
@@ -110,4 +111,27 @@ test('status lists a role\'s open jobs of its own workspace only (T2951)',t=>{
   job(controller,'mine');job(other,'theirs');
   const row=supervisorStatus(controller).workers.find(r=>r.role==='builder');
   assert.deepEqual(row.jobs.map(j=>j.kind),['mine']);
+});
+
+test('status names roles in all four management lists and shows the last start refusal',t=>{
+  const {controller,db}=fixture(t);
+  controller.actor='human';
+  setWorkspaceSettings(controller,{supervised_roles:['builder','reviewer'],replace_roles:['builder','reviewer'],actuate_roles:['builder','reviewer'],real_roles:['builder']});
+  controller.tx(()=>{
+    const request=controller.event('supervisor-start','builder','requested',{task:'T1',checkout:'demo'});
+    controller.event('supervisor-start','builder','refused',{request,reason:'A STOP is active or unknown'});
+    controller.event('supervisor-start','builder','requested',{task:'T1',checkout:'demo'});
+  });
+  const result=spawnSync(process.execPath,[resolve('bin/sassato.js'),'--db',db,'--workspace','demo','--as','reviewer','--json','supervise','status'],{encoding:'utf8',timeout:5000});
+  assert.equal(result.status,0,result.stderr);
+  const status=JSON.parse(result.stdout);
+  assert.equal(status.management_enabled,true);
+  assert.deepEqual(status.management_roles,['builder']);
+  assert.match(status.reason,/builder/);
+  const builder=status.supervised_roles.find(row=>row.role==='builder');
+  assert.equal(builder.start_asked,true);
+  assert.equal(builder.last_start_outcome.action,'refused');
+  assert.equal(builder.last_start_outcome.reason,'A STOP is active or unknown');
+  assert.ok(builder.last_start_outcome.at);
+  assert.equal(status.supervised_roles.find(row=>row.role==='reviewer').last_start_outcome,null);
 });
