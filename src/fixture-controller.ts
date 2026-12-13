@@ -5,7 +5,7 @@ import { realpathSync } from 'node:fs';
 import { basename,dirname,resolve } from 'node:path';
 import type { Store,Row } from './storage.js';
 import { check,now,text } from './errors.js';
-import { activeStop } from './control.js';
+import { activeStop,stopStatus } from './control.js';
 import { processIdentity,sessionState } from './coordination.js';
 import { isOwnedUnblockedOpenTask, registeredCheckout } from './checkouts.js';
 import { workerTokenHash } from './managed-generation.js';
@@ -71,11 +71,21 @@ export class FixtureController {
   }
   async reconcileController(maintenance:SupervisorLease):Promise<Row[]> {
     this.authorize(maintenance,true);
+    const actor=this.s.requireActor();
+    check(!activeStop(this.s,[actor]),`STOP covers the controller ${actor}`,4);
     const workers=this.s.all('SELECT * FROM managed_workers WHERE workspace_id=? AND controller_id=? ORDER BY role',this.s.ws,this.policy.controller_id);
     check(workers.length<=this.policy.maximum_workers,'Existing worker count exceeds human policy',4);
     const observations:Row[]=[];
+    const stopped=new Set<string>();
+    const skipStopped=(role:string):boolean=>{
+      if(!stopStatus(this.s,[role]).length)return false;
+      stopped.add(role);
+      return true;
+    };
     for(const worker of workers) {
       check(this.policy.worker_roles.includes(worker.role),'Existing role is outside human policy',4);
+      // Its role and checkout stay reserved. Recovery for other roles must leave this generation alone.
+      if(skipStopped(worker.role))continue;
       const transition=this.s.get('SELECT * FROM managed_transitions WHERE worker_id=? AND generation=? ORDER BY created_at DESC,rowid DESC LIMIT 1',worker.id,worker.generation);
       check(transition,'Generation has no durable transition; ownership is unproven',4);
       const payload=JSON.parse(transition.payload),effectiveState=payload.suspended_from??worker.state;
@@ -118,8 +128,12 @@ export class FixtureController {
     check((await observeBusyChecks(checks)).every(row=>row.state==='idle'),'Busy or unknown checks block controller recovery',4);
     return this.s.tx(()=>{
       this.authorize(maintenance,true);
+      check(!activeStop(this.s,[actor]),`STOP covers the controller ${actor}`,4);
+      const recovered:Row[]=[];
       for(const observation of observations) {
-        const current=this.worker(observation.worker_id);this.permitted(current.role,observation.context.checkout_id);
+        const current=this.worker(observation.worker_id);
+        if(skipStopped(current.role))continue;
+        this.permitted(current.role,observation.context.checkout_id);
         check(allowedKind(this.s,current.role,observation.context),'Real provider reattachment is disabled',4);
         check(current.generation===observation.generation && current.state===observation.state,'Generation changed during controller recovery',4);
         if(!observation.assignment_moved && !observation.configuration_changed)assertSupervisorReservation(this.s,current.role,observation.context);
@@ -129,10 +143,13 @@ export class FixtureController {
           const row=this.transition(observation.transition_id),payload=JSON.parse(row.payload);
           this.s.run('UPDATE managed_transitions SET payload=?,updated_at=? WHERE id=?',JSON.stringify({...payload,context:observation.context}),now(),row.id);
         }
+        const {context,...rest}=observation;
+        recovered.push(rest);
       }
       this.s.run('UPDATE managed_controllers SET pid=?,process_start=? WHERE id=?',process.pid,processIdentity(process.pid),this.policy.controller_id);
-      this.s.event('managed-controller',this.policy.controller_id,'fixture-reconciled',{workers:observations.map(({context,...rest})=>rest),evidence_kind:observations.every(o=>o.evidence_kind===FIXTURE)?FIXTURE:SUPERVISED});
-      this.recoveryPending=false;return observations.map(({context,...rest})=>rest);
+      const workers=[...recovered,...Array.from(stopped,role=>({role,stopped:true}))];
+      this.s.event('managed-controller',this.policy.controller_id,'fixture-reconciled',{workers,evidence_kind:recovered.every(o=>o.evidence_kind===FIXTURE)?FIXTURE:SUPERVISED});
+      this.recoveryPending=false;return workers;
     });
   }
   private worker(id:string):Row {

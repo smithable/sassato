@@ -707,10 +707,14 @@ function blockHung(s: Store, io: RoundIo, role: string, marker: string): void {
 }
 
 /** A restarted service takes over only through the controller's own recovery, which refuses anything uncertain. */
-async function takeController(s: Store, policy: SupervisorPolicy, lock: SupervisorLease, maintenance: SupervisorLease): Promise<FixtureController> {
+async function takeController(s: Store, policy: SupervisorPolicy, lock: SupervisorLease, maintenance: SupervisorLease, io: RoundIo): Promise<FixtureController> {
   const prior = s.get('SELECT pid,process_start FROM managed_controllers WHERE id=?', policy.controller_id);
   const controller = new FixtureController(s, lock);
-  if (prior && (prior.pid !== process.pid || prior.process_start !== processIdentity(process.pid))) await controller.reconcileController(maintenance);
+  if (prior && (prior.pid !== process.pid || prior.process_start !== processIdentity(process.pid))) {
+    for (const worker of await controller.reconcileController(maintenance)) {
+      if (worker.stopped) io.log({ event: 'actuation', role: worker.role, step: 'recovery-skipped', reason: 'a STOP is active' });
+    }
+  }
   return controller;
 }
 
@@ -731,7 +735,7 @@ const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void
   else if (found?.kind === 'silent') await endSilent(s, role, now, io, policy, found.marker);
   else if (found?.kind === 'ending cut') finishCutEnding(s, role, now, io, found.marker);
   else if (found) {
-    await replace(s, role, now, io, policy, await takeController(s, policy, lock, maintenance), maintenance);
+    await replace(s, role, now, io, policy, await takeController(s, policy, lock, maintenance, io), maintenance);
   }
 });
 
@@ -767,7 +771,7 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
           const asked = openStart(s, role);
           if (!asked) return;
           let controller: FixtureController;
-          try { controller = await takeController(s, policy, lock, maintenance); }
+          try { controller = await takeController(s, policy, lock, maintenance, io); }
           catch (error) { giveUpStart(s, role, now, io, asked, error); throw error; }
           await startFirst(s, role, now, io, controller, maintenance, asked);
         });
