@@ -9,8 +9,6 @@ import { launchAnchor, type Replacement } from './supervisor-replace.js';
 import { askerRoles } from './supervised.js';
 
 export const HANDOVER_LATE_MS = 15 * 60_000;
-/** The words of a request to hand over, in the mail the supervised prompt answers to. */
-const ASKS = /\bhand(?:ing)?[\s-]*over\b/i;
 
 export interface LateHandover { key: string; generation: number; since: string; text: string }
 
@@ -26,9 +24,9 @@ export function lateHandover(s: Store, role: string, now: number, answer: Replac
     const asked = s.all(`SELECT m.id,m.sender,m.body,e.created_at FROM messages m
       JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id AND r.recipient=?
       JOIN events e ON e.workspace_id=m.workspace_id AND e.entity='message' AND e.entity_id='M'||m.id AND e.action='sent'
-      WHERE m.workspace_id=? AND m.urgent=1 AND e.id>? ORDER BY m.id DESC`, role, s.ws, anchor)
-      // The newest matching request old enough: one that only mentions a hand-over neither hides a later real one nor is said after it.
-      .find((m: Row) => askers.includes(m.sender) && ASKS.test(m.body) && old(m.created_at));
+      WHERE m.workspace_id=? AND m.urgent=1 AND m.handover=1 AND e.id>? ORDER BY m.id DESC`, role, s.ws, anchor)
+      // T3154: only a marked request (send --handover) counts; a mail that only mentions a hand-over is none. The newest one old enough.
+      .find((m: Row) => askers.includes(m.sender) && old(m.created_at));
     if (!asked || said(`asked:${w.generation}:M${asked.id}`)) return undefined;
     return { key: `asked:${w.generation}:M${asked.id}`, generation: w.generation, since: asked.created_at,
       text: `${role}: generation ${w.generation} was asked to hand over by ${asked.sender} (M${asked.id}, ${asked.created_at}) and has not written ready. It is not ended without ready; look at its window.` };

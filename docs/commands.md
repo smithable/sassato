@@ -614,6 +614,7 @@ on the task or on a new one owned by and for the relaying role. `--relayed-by` i
 
 | Command | Behavior |
 | --- | --- |
+| `send ROLE --handover TEXT` | A request to a supervised generation to hand over (T3154): urgent, marked on the mail, with the fixed first line `Hand-over request (sassato send --handover).` Only such a mail is a request, for the generation and for the half-done report ([supervisor.md](supervisor.md)); any other text that starts with that line is refused |
 | `send ROLE[,ROLE]\|all TEXT [--re T1] [--urgent \| --now] [--needs-reply] [--no-confirm]` | Append message, snapshot recipients, optional task link; `all` is every agent role but the sender (a human role is reached only by name); `--needs-reply` asks each recipient for a reply or review. With `--re`, one line on stderr gives the sender the task's status and the first 200 characters of its last note, so a done or overtaken job shows |
 | `inbox [--peek] [--state unread\|read\|done] [--limit N]` | Unread first; marks only returned unread messages read unless --peek |
 | `sent [--limit N]` (alias `outbox`) | Sent messages with unread/read/acked status per recipient; JSON retains receipt timestamps |

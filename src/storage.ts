@@ -11,7 +11,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 35;
+export const SCHEMA_VERSION = 36;
 // Prepared statements kept per connection; bounded because some SQL embeds a variable number of placeholders.
 const STATEMENT_CACHE = 256;
 export function databasePath(value?: string): string {
@@ -159,7 +159,7 @@ export class Store {
       }, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11, MIGRATION_12, MIGRATION_13, MIGRATION_14,
       MIGRATION_15, MIGRATION_16, MIGRATION_17, MIGRATION_18, MIGRATION_19, MIGRATION_20, MIGRATION_21, MIGRATION_22, MIGRATION_23,
       MIGRATION_24, MIGRATION_25, MIGRATION_26, MIGRATION_27, MIGRATION_28, MIGRATION_29, MIGRATION_30,
-      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35];
+      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36];
       for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
     });
   }
@@ -540,6 +540,13 @@ PRAGMA user_version=33;
 // stays done with closing_since set, by closed_by, until a second session confirms it; every other way to done (a
 // human, a topic, an attended close, an import, every task done before this) leaves closing_since empty: confirmed.
 // confirmed_at is the confirm's time, which the closed-since list counts from (empty: the done time).
+// T3154: a request to hand over is a mark on the mail (send --handover), not words in it.
+const MIGRATION_36 = `
+ALTER TABLE messages ADD COLUMN handover INTEGER NOT NULL DEFAULT 0 CHECK(handover IN (0,1));
+ALTER TABLE archive_messages ADD COLUMN handover INTEGER NOT NULL DEFAULT 0;
+INSERT INTO schema_migrations VALUES(36,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=36;
+`;
 const MIGRATION_35 = `
 ALTER TABLE tasks ADD COLUMN closing_since TEXT;
 ALTER TABLE tasks ADD COLUMN closed_by TEXT;

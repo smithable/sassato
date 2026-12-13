@@ -57,7 +57,7 @@ async function readyGeneration(f,child,secret,key){
   await until(()=>child.messages.find(row=>row.acting||row.fatal),'reconciliation');
   assert.equal(child.messages.find(row=>row.fatal),undefined,JSON.stringify(child.messages));
   const drain=f.controller.requestDrain(secret.worker_id,secret.generation,key);
-  f.s.actor='reviewer';send(f.s,['builder'],'Drain: finish and hand over',{urgent:true});
+  f.s.actor='reviewer';send(f.s,['builder'],'Drain: finish and write ready',{handover:true});
   const waited=await child.request({type:'wait'});assert.equal(waited.error,undefined,JSON.stringify(waited));
   const ready=await child.request({type:'drain',transition:drain.id,nonce:JSON.parse(drain.payload).drain_nonce,report:report(f)});
   assert.equal(ready.error,undefined,JSON.stringify(ready));
