@@ -206,7 +206,7 @@ test('holding two tasks, a note on one from before its latest take is not work o
   assert.equal(minutes(at), 12, 'asked after the free nudge\'s 12 minutes');
 });
 
-test('a held task with no recorded take (an import) does not bring back writes or reasons from before the other take (T3243)', async (t) => {
+test('a held task with no recorded take (an import) does not bring back a checkpoint from before the other take (T3243)', async (t) => {
   const f = fixture(t, { nudge_minutes: 30 });
   const imported = f.as('lead', () => addTask(f.s, { title: 'Imported' }));
   f.as('b', () => f.s.event('checkpoint', 'b', 'saved', {}));
