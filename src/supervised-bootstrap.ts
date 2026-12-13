@@ -10,6 +10,7 @@ import { activeStop } from './control.js';
 import { supervisedPrompt } from './supervised.js';
 import { allowedKind, SUPERVISED } from './supervisor-kind.js';
 import { settings, windowArgs } from './launch-watched.js';
+import { launchEffort, withEffort } from './task-effort.js';
 import { runtimeDirectory } from './supervised-launch.js';
 import { compileCacheFolder } from './compile-cache.js';
 import { seedThread, startChildren, supervisorLog, type Children } from './supervised-codex.js';
@@ -44,8 +45,11 @@ async function main(): Promise<void> {
   const first = own(), configuration0 = (JSON.parse(first.payload).context as Row).configuration as Row;
   let children: Children | undefined, thread: string | undefined;
   const log = supervisorLog(), base = { event: 'codex-generation', role, generation: first.generation };
+  // T3133: the effort the supervisor decided and logged for this generation before its intent or signal, never read again.
+  const effort = launchEffort(s, role, { worker_id: first.worker_id as string, generation: first.generation as number }, (JSON.parse(first.payload).context as Row).task_id as string);
+  log({ event: 'effort', role, generation: first.generation, effort: effort.effort, source: effort.source });
   if (configuration0.provider === 'codex') {
-    const { args } = settings(s, role), directory = runtimeDirectory(s.path, first.worker_id, first.generation);
+    const args = withEffort('codex', settings(s, role).args, effort.effort), directory = runtimeDirectory(s.path, first.worker_id, first.generation);
     // Every Codex role shares one compile cache folder; a Claude start is left as it was (T2847).
     const cache = compileCacheFolder();
     if (cache) process.env.NODE_COMPILE_CACHE = cache;
@@ -86,7 +90,7 @@ async function main(): Promise<void> {
         process.execve(configuration.executable, [configuration.executable, ...windowArgs(children.endpoint, thread!)], environment);
       }
       s.close();
-      process.execve(configuration.executable, [configuration.executable, ...configuration.argv_template, prompt], environment);
+      process.execve(configuration.executable, [configuration.executable, ...withEffort('claude', configuration.argv_template, effort.effort), prompt], environment);
     }
     check(Date.now() < deadline, 'Bootstrap release deadline elapsed; no provider launched', 4);
     await new Promise((resolve) => setTimeout(resolve, 50));

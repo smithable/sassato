@@ -14,13 +14,18 @@ export function normalizeOption(value: string | null | undefined): string | null
   check(typeof value === 'string', 'Role options must be strings or null');
   return value;
 }
+/** The efforts each provider knows (T3133 reads them for a task's effort too). */
+export const PROVIDER_EFFORTS: Record<string, readonly string[]> = {
+  claude: ['low','medium','high','xhigh','max'],
+  codex: ['none','minimal','low','medium','high','xhigh','max','ultra'],
+};
 export function validateRoleOptions(provider: string | null, options: RoleOptions): void {
   const values = Object.fromEntries(ROLE_OPTION_KEYS.map(key => [key,normalizeOption(options[key])]));
   const allowed: Record<string, readonly string[]> = provider === 'claude' ? {
-    reasoning_effort:['low','medium','high','xhigh','max'],
+    reasoning_effort:PROVIDER_EFFORTS.claude,
     permission_mode:['manual','default','acceptEdits','auto','bypassPermissions','dontAsk','plan']
   } : provider === 'codex' ? {
-    reasoning_effort:['none','minimal','low','medium','high','xhigh','max','ultra'],
+    reasoning_effort:PROVIDER_EFFORTS.codex,
     sandbox_mode:['read-only','workspace-write','danger-full-access'],
     approval_policy:['on-request','never']
   } : {};
