@@ -18,7 +18,7 @@ import { check, name, text } from './errors.js';
 import { processIdentity, send } from './coordination.js';
 import { activeStop } from './control.js';
 import { processObservation } from './attended.js';
-import { FixtureController, type FixtureLaunchSecret } from './fixture-controller.js';
+import { FixtureController, pendingStoppedRecovery, type FixtureLaunchSecret } from './fixture-controller.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { acquireSupervisorLock, type SupervisorLease } from './supervisor-locks.js';
 import { getSupervisorPolicy, type SupervisorPolicy } from './supervisor-policy.js';
@@ -719,7 +719,7 @@ function blockHung(s: Store, io: RoundIo, role: string, marker: string): void {
 }
 
 /** A restarted service takes over only through the controller's own recovery, which refuses anything uncertain. */
-async function takeController(s: Store, policy: SupervisorPolicy, lock: SupervisorLease, maintenance: SupervisorLease, io: RoundIo): Promise<FixtureController> {
+async function takeController(s: Store, policy: SupervisorPolicy, lock: SupervisorLease, maintenance: SupervisorLease, io: RoundIo, target?: string): Promise<FixtureController> {
   const prior = s.get('SELECT pid,process_start FROM managed_controllers WHERE id=?', policy.controller_id);
   const controller = new FixtureController(s, lock);
   if (prior && (prior.pid !== process.pid || prior.process_start !== processIdentity(process.pid))) {
@@ -727,7 +727,31 @@ async function takeController(s: Store, policy: SupervisorPolicy, lock: Supervis
       if (worker.stopped) io.log({ event: 'actuation', role: worker.role, step: 'recovery-skipped', reason: 'a STOP is active' });
     }
   }
+  if (target) check(!pendingStoppedRecovery(s, policy.controller_id).includes(target), `Controller recovery is still pending for ${target}`, 4);
   return controller;
+}
+
+/** A lifted role stop permits recovery of that role only; it does not authorize an actuation. */
+async function recoverResumed(s: Store, io: RoundIo): Promise<Set<string>> {
+  const policy = getSupervisorPolicy(s);
+  if (!policy) return new Set();
+  const pending = () => pendingStoppedRecovery(s, policy.controller_id);
+  const roles = pending();
+  if (!roles.length || holdActive(s)) return new Set(roles);
+  for (const role of roles) {
+    try {
+      if (activeStop(s, [role, s.requireActor()])) continue;
+      await underLocks(s, async (lock, maintenance, current) => {
+        const controller = await takeController(s, current, lock, maintenance, io);
+        if (!pendingStoppedRecovery(s, current.controller_id).includes(role)) return;
+        const recovered = await controller.reconcileController(maintenance, role);
+        if (!recovered.some(worker => worker.stopped)) io.log({ event: 'actuation', role, step: 'recovery-resumed' });
+      });
+    } catch (error) {
+      io.log({ event: 'actuation', role, step: 'recovery-stand-down', reason: String((error as Error).message ?? error) });
+    }
+  }
+  return new Set(pending());
 }
 
 const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void> => underLocks(s, async (lock, maintenance, policy) => {
@@ -747,7 +771,7 @@ const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void
   else if (found?.kind === 'silent') await endSilent(s, role, now, io, policy, found.marker);
   else if (found?.kind === 'ending cut') finishCutEnding(s, role, now, io, found.marker);
   else if (found) {
-    await replace(s, role, now, io, policy, await takeController(s, policy, lock, maintenance, io), maintenance);
+    await replace(s, role, now, io, policy, await takeController(s, policy, lock, maintenance, io, role), maintenance);
   }
 });
 
@@ -763,6 +787,7 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
   // T3102: a hold that ended by itself is recorded here once, with the mail; one in force starts no worker below.
   try { const ended = settleHold(s); if (ended) io.log({ event: 'install-hold', cleared: ended.how }); }
   catch (error) { io.log({ event: 'install-hold', error: String((error as Error).message ?? error).slice(0, 500) }); }
+  const pendingRecovery = await recoverResumed(s, io);
   const settings = workspaceSettings(s), roles = new Set([...(settings.actuate_roles ?? []).filter((r) => settings.replace_roles?.includes(r)), ...unfinished(s), ...rolesAsked(s)]);
   if (!roles.size) return;
   const actor = s.requireActor();
@@ -770,6 +795,7 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
     try {
       if (activeStop(s, [role, actor])) { io.log({ event: 'actuation', role, step: 'none', reason: 'a STOP is active' }); continue; }
       if (openStart(s, role)) closeStale(s, role, now, io);
+      if (pendingRecovery.has(role)) continue;
       if (blockedRole(s, role)) {
         io.log({ event: 'actuation', role, step: 'none', reason: 'blocked until a human clears it' });
         try { if (unsuspended(s, role)) await underLocks(s, async (lock, maintenance) => { suspendBlocked(s, io, role, { controller: () => new FixtureController(s, lock), maintenance }); }); }
@@ -783,7 +809,7 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
           const asked = openStart(s, role);
           if (!asked) return;
           let controller: FixtureController;
-          try { controller = await takeController(s, policy, lock, maintenance, io); }
+          try { controller = await takeController(s, policy, lock, maintenance, io, role); }
           catch (error) { giveUpStart(s, role, now, io, asked, error); throw error; }
           await startFirst(s, role, now, io, controller, maintenance, asked);
         });

@@ -27,6 +27,18 @@ export interface FixtureLaunchSecret {worker_id:string;transition_id:string;gene
 // Supplied only by a deterministic fixture adapter. This is never real-provider
 // containment evidence and cannot enable a production adapter or signaling path.
 export interface FixtureScopeObservation {kind:'fixture-only'|'supervised';worker_id:string;generation:number;pid:number;process_start:string;descendants:'empty'|'running'|'unknown'}
+
+/** Workers left untouched by the most recent takeover, excluding completed follow-up checks. */
+export function pendingStoppedRecovery(s:Store,controller:string):string[] {
+  const last=s.get("SELECT id,detail FROM events_all WHERE workspace_id=? AND entity='managed-controller' AND entity_id=? AND action='fixture-reconciled' ORDER BY id DESC LIMIT 1",s.ws,controller);
+  if(!last)return [];
+  const workers=JSON.parse(last.detail).workers as Row[];
+  const pending=workers.filter(worker=>worker.stopped).map(worker=>worker.role as string);
+  if(!pending.length)return [];
+  const completed=new Set(s.all("SELECT json_extract(detail,'$.role') role FROM events_all WHERE workspace_id=? AND entity='managed-controller' AND entity_id=? AND action='resumed-reconciled' AND id>?",s.ws,controller,last.id).map(row=>row.role));
+  return pending.filter(role=>!completed.has(role) && s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND controller_id=? AND role=?',s.ws,controller,role));
+}
+
 export class FixtureController {
   private readonly policy:SupervisorPolicy;
   private recoveryPending=false;
@@ -71,11 +83,12 @@ export class FixtureController {
     check(!this.recoveryPending || recovery,'Controller recovery must reconcile existing generations before lifecycle work',4);
     if(maintenance) {requireSupervisorLease(maintenance,'exclusive');check(maintenance.path===canonicalLock(this.policy.maintenance_lock),'Maintenance lock differs from human policy',4);}
   }
-  async reconcileController(maintenance:SupervisorLease):Promise<Row[]> {
-    this.authorize(maintenance,true);
+  async reconcileController(maintenance:SupervisorLease,resumedRole?:string):Promise<Row[]> {
+    const takeover=resumedRole===undefined;
+    this.authorize(maintenance,takeover);
     const actor=this.s.requireActor();
     check(!activeStop(this.s,[actor]),`STOP covers the controller ${actor}`,4);
-    const workers=this.s.all('SELECT * FROM managed_workers WHERE workspace_id=? AND controller_id=? ORDER BY role',this.s.ws,this.policy.controller_id);
+    const workers=this.s.all('SELECT * FROM managed_workers WHERE workspace_id=? AND controller_id=? AND (? IS NULL OR role=?) ORDER BY role',this.s.ws,this.policy.controller_id,resumedRole??null,resumedRole??null);
     check(workers.length<=this.policy.maximum_workers,'Existing worker count exceeds human policy',4);
     const observations:Row[]=[];
     const stopped=new Set<string>();
@@ -129,7 +142,7 @@ export class FixtureController {
     check(!this.s.get("SELECT id FROM jobs WHERE status IN ('waiting','running') OR (orphans IS NOT NULL AND orphans!='[]') LIMIT 1"),'Running or unknown jobs block controller recovery',4);
     check((await observeBusyChecks(checks)).every(row=>row.state==='idle'),'Busy or unknown checks block controller recovery',4);
     return this.s.tx(()=>{
-      this.authorize(maintenance,true);
+      this.authorize(maintenance,takeover);
       check(!activeStop(this.s,[actor]),`STOP covers the controller ${actor}`,4);
       const recovered:Row[]=[];
       for(const observation of observations) {
@@ -148,10 +161,16 @@ export class FixtureController {
         const {context,...rest}=observation;
         recovered.push(rest);
       }
-      this.s.run('UPDATE managed_controllers SET pid=?,process_start=? WHERE id=?',process.pid,processIdentity(process.pid),this.policy.controller_id);
       const workers=[...recovered,...Array.from(stopped,role=>({role,stopped:true}))];
-      this.s.event('managed-controller',this.policy.controller_id,'fixture-reconciled',{workers,evidence_kind:recovered.every(o=>o.evidence_kind===FIXTURE)?FIXTURE:SUPERVISED});
-      this.recoveryPending=false;return workers;
+      const evidence_kind=recovered.every(o=>o.evidence_kind===FIXTURE)?FIXTURE:SUPERVISED;
+      if(takeover){
+        this.s.run('UPDATE managed_controllers SET pid=?,process_start=? WHERE id=?',process.pid,processIdentity(process.pid),this.policy.controller_id);
+        this.s.event('managed-controller',this.policy.controller_id,'fixture-reconciled',{workers,evidence_kind});
+        this.recoveryPending=false;
+      }else if(!stopped.has(resumedRole)){
+        this.s.event('managed-controller',this.policy.controller_id,'resumed-reconciled',{role:resumedRole,workers,evidence_kind});
+      }
+      return workers;
     });
   }
   private worker(id:string):Row {
