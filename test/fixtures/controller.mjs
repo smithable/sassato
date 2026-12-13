@@ -24,7 +24,7 @@ export async function until(predicate,label='condition'){
   while(Date.now()<deadline){const result=predicate();if(result)return result;await new Promise(r=>setTimeout(r,20));}
   throw new Error('Timed out: '+label);
 }
-export function fixture(t,extraWorker=false){
+export function fixture(t,extraWorker=false,{withProgress=true}={}){
   const dir=mkdtempSync(join(tmpdir(),'sassato-controller-')),root=join(dir,'checkout'),db=join(dir,'state.db');mkdirSync(root);
   const git=(...args)=>execFileSync('git',['-C',root,...args],{stdio:'pipe'});
   git('init','-b','main');writeFileSync(join(root,'file.txt'),'initial');git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','-m','Initial');
@@ -33,7 +33,7 @@ export function fixture(t,extraWorker=false){
   const s=new Store(db,'builder',{create:true});initWorkspace(s,'demo');
   const task=addTask(s,{title:'Preserve worker objective'});takeTask(s,task.id);
   const checkout=registerCheckout(s,root),cursor=s.get('SELECT max(id) n FROM events').n;
-  const progress=saveNotificationProgress(s,{cursor,expected_version:0}),configuration=captureFixtureConfiguration(s,'builder',program);
+  const progress=withProgress?saveNotificationProgress(s,{cursor,expected_version:0}):null,configuration=captureFixtureConfiguration(s,'builder',program);
   s.actor='human';setWorkspaceSettings(s,{busy_checks:[{name:'fixture-protected-jobs',type:'command',argv:[process.execPath,'-e','process.exit(1)'],cwd:dir,timeout_ms:10000}]}); // a node start passes 1 s on a loaded machine; the check's time is not what these tests read (T3109)
   let extraTask;
   if(extraWorker){

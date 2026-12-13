@@ -18,9 +18,11 @@ import { workspaceSettings } from './workspace-settings.js';
 import { observeBusyChecks } from './busy-checks.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { assertNoOrdinaryLauncher } from './launch-admission.js';
+import { getNotificationProgress,seedFirstLaunchProgress } from './notification-progress.js';
+import { openStart } from './supervisor-start.js';
 
 const canonicalLock=(path:string)=>resolve(realpathSync(dirname(path)),basename(path));
-export interface FixtureLaunch {role:string;task:string;checkout:string;directory:string;configuration:Row;idempotency_key:string}
+export interface FixtureLaunch {role:string;task:string;checkout:string;directory:string;configuration:Row;idempotency_key:string;start_request?:number}
 export interface FixtureLaunchSecret {worker_id:string;transition_id:string;generation:number;new_intent:boolean;worker_token?:string;launch_token?:string}
 // Supplied only by a deterministic fixture adapter. This is never real-provider
 // containment evidence and cannot enable a production adapter or signaling path.
@@ -173,18 +175,26 @@ export class FixtureController {
     permittedKind();
     const task=this.s.task(input.task),open=start && kind===SUPERVISED && isOwnedUnblockedOpenTask(this.s,task,input.role);
     check(open || task.owner===input.role && ['doing','review'].includes(task.status) && !task.human_only,'Launch must preserve an existing agent-owned assignment',3);
-    const context:Row={...captureSupervisorSnapshot(this.s,input.role,input.checkout,input.directory,input.configuration),task_id:input.task,evidence_kind:kind};
+    const humanStart=()=>{
+      if(!start || kind!==SUPERVISED || input.start_request===undefined)return false;
+      const request=openStart(this.s,input.role);
+      return request?.id===input.start_request && request.task===input.task && request.checkout===input.checkout &&
+        !!this.s.get("SELECT 1 FROM events e JOIN roles r ON r.workspace_id=e.workspace_id AND r.name=e.actor WHERE e.workspace_id=? AND e.id=? AND r.kind='human'",this.s.ws,request.id);
+    };
+    const capture=():Row=>({...captureSupervisorSnapshot(this.s,input.role,input.checkout,input.directory,input.configuration),task_id:input.task,evidence_kind:kind});
+    const needsSeed=humanStart() && !getNotificationProgress(this.s,input.role) && !this.s.get('SELECT 1 FROM sessions WHERE role=? LIMIT 1',input.role);
+    let context=needsSeed?null:capture();
     await this.assertIdle(input.role,maintenance);
     return this.s.tx(()=>{
       this.authorize(maintenance);this.permitted(input.role,input.checkout);permittedKind();
-      assertSupervisorReservation(this.s,input.role,context);
+      if(context)assertSupervisorReservation(this.s,input.role,context);
       if(open)check(isOwnedUnblockedOpenTask(this.s,this.s.task(input.task),input.role),'The open task is no longer available for first launch',4);
       const existing=this.s.get('SELECT * FROM managed_workers WHERE role=?',input.role);
       if(existing){
         const prior=this.s.get('SELECT * FROM managed_transitions WHERE worker_id=? AND idempotency_key=?',existing.id,input.idempotency_key);
         check(existing.workspace_id===this.s.ws && existing.controller_id===this.policy.controller_id && prior && prior.generation===existing.generation,'Role already has a durable generation; reconcile it instead of relaunching',4);
         const previous=JSON.parse(prior.payload);
-        check(previous.operation==='launch' && previous.context.task_id===input.task && previous.context.checkout_id===input.checkout && previous.context.working_dir===context.working_dir && previous.context.configuration_digest===context.configuration_digest,'Idempotency key belongs to a different operation',4);
+        check(context && previous.operation==='launch' && previous.context.task_id===input.task && previous.context.checkout_id===input.checkout && previous.context.working_dir===context.working_dir && previous.context.configuration_digest===context.configuration_digest,'Idempotency key belongs to a different operation',4);
         return this.existingIntent(prior);
       }
       check(!this.s.get('SELECT id FROM checkout_bindings WHERE released_at IS NULL AND (role=? OR checkout_id=?)',input.role,input.checkout),'Existing checkout/worker reservation blocks launch',4);
@@ -193,6 +203,14 @@ export class FixtureController {
       const sessions=this.s.all('SELECT * FROM sessions WHERE role=?',input.role);
       check(sessions.every(row=>row.pid && row.process_start && ['ended','stale'].includes(sessionState(row))),'Existing live or unknown terminals are observe-only',4);
       check(Number(this.s.get("SELECT count(*) n FROM managed_workers WHERE controller_id=? AND state NOT IN ('exited','stopped')",this.policy.controller_id)!.n)<this.policy.maximum_workers,'Human worker limit reached',4);
+      if(!context){
+        const fresh=this.s.task(input.task);
+        check(fresh.owner===input.role && fresh.status===task.status && !fresh.human_only,'Launch assignment changed during idle checks',4);
+        check(humanStart(),'Human first-start request changed during idle checks',4);
+        seedFirstLaunchProgress(this.s,input.role,input.start_request!);
+        context=capture();
+        assertSupervisorReservation(this.s,input.role,context);
+      }
       const secret={worker_id:randomUUID(),transition_id:randomUUID(),generation:1,new_intent:true,worker_token:randomBytes(32).toString('hex'),launch_token:randomBytes(32).toString('hex')},at=now();
       this.s.run('INSERT INTO managed_workers(id,workspace_id,role,controller_id,binding_id,generation,token_hash,state,provider,configuration_digest,updated_at,context,checkout_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',secret.worker_id,this.s.ws,input.role,this.policy.controller_id,null,1,workerTokenHash(secret.worker_token),'starting',input.configuration.provider,context.configuration_digest,at,JSON.stringify(context),input.checkout);
       this.s.run('INSERT INTO managed_transitions(id,worker_id,generation,idempotency_key,state,expected_task_versions,launch_token_hash,retry_count,created_at,updated_at,payload) VALUES(?,?,?,?,?,?,?,?,?,?,?)',secret.transition_id,secret.worker_id,1,input.idempotency_key,'starting',JSON.stringify(context.task_versions),workerTokenHash(secret.launch_token),0,at,at,JSON.stringify({operation:'launch',context,bootstrap_deadline:new Date(Date.now()+120000).toISOString(),initial_launch:true}));

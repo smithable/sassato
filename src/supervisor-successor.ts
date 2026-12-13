@@ -490,7 +490,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     io.log({ event: 'effort', role, task: asked.task, effort: effort.effort, source: effort.source });
     // Read again after the waits above, from what is launched: a restart starts only a Codex role still in restart_roles.
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role) && configuration.role_settings?.provider === 'codex', 'A restart is asked for a role no longer in restart_roles or no longer Codex', 4);
-    secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}` }, maintenance, true);
+    secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}`, start_request: asked.id }, maintenance, true);
   } catch (error) { return outcome('refused', { reason: String((error as Error).message ?? error).slice(0, 1500) }); }
   record(s, role, 'started', { worker_id: secret.worker_id, generation: secret.generation, transition: secret.transition_id });
   recordEffort(s, role, secret, effort);
