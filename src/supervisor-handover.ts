@@ -64,7 +64,10 @@ export function withdrawHandover(s: Store, role: string, reason: string): Row {
       check(!earlier, `Not withdrawn: M${earlier?.id} was sent to an earlier generation of ${role}, and generation ${w.generation} started after it: it was acted on`, 4);
       check(false, `Not withdrawn: no open request to hand over from ${human ? 'anyone' : actor} to ${role}'s generation ${w.generation}`, 4);
     }
-    check(w.state === 'running', `Not withdrawn: ${role}'s generation ${w.generation} is ${w.state} (it wrote ready after ${names.join(', ')}): the request was acted on`, 4);
+    // T3267: the words follow the state; only ready says the generation wrote ready.
+    check(w.state === 'running', w.state === 'ready'
+      ? `Not withdrawn: ${role}'s generation ${w.generation} is ready (it wrote ready after ${names.join(', ')}): the request was acted on`
+      : `Not withdrawn: ${role}'s generation ${w.generation} is ${w.state}, not running: ${names.join(', ')} cannot be withdrawn now`, 4);
     for (const m of mine) s.event('message', `M${m.id}`, 'handover-withdrawn', { role, generation: w.generation, by: actor, reason: why });
     // Worded so an older generation, which still reads urgent mail's words, finds no request in it; the reason stays in the event.
     const mail = send(s, [role], `${names.join(', ')} is withdrawn by ${actor}: it was sent by mistake. Write no ready for it; carry on with your work.`, { urgent: true });
