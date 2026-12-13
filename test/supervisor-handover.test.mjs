@@ -145,7 +145,7 @@ test('a request sent by mistake is withdrawn by its asker before ready: marked, 
   assert.equal(done.generation, 3);
   const told = mailTo(s, 'b').at(-1);
   assert.equal(told.urgent, 1);
-  assert.equal(told.body, `${asked.id} from human is withdrawn: it was sent by mistake. Write no ready for it; carry on with your work.`);
+  assert.equal(told.body, `${asked.id} is withdrawn by human: it was sent by mistake. Write no ready for it; carry on with your work.`);
   // No words an older generation reads as a request in urgent mail; the reason is kept in the event.
   assert.doesNotMatch(told.body, /hand.?over/i);
   assert.equal(JSON.parse(s.get("SELECT detail FROM events WHERE entity='message' AND entity_id=? AND action='handover-withdrawn'", asked.id).detail).reason, 'only a task holder was to change');
@@ -162,8 +162,10 @@ test('a request sent by mistake is withdrawn by its asker before ready: marked, 
 
 test('a worker that read the request before it was withdrawn is refused ready; one asked again, or never asked, is not (T3259)', (t) => {
   const s = generation(t, 'running');
-  s.event('managed-transition', 't4', 'attended-launch-intent', { generation: 3 });
   const w = s.get("SELECT * FROM managed_workers WHERE role='b'");
+  // No launch record to read: refused, not let through unchecked.
+  assert.throws(() => refuseWithdrawnReady(s, w), /Not ready: generation 3's launch record cannot be read/);
+  s.event('managed-transition', 't4', 'attended-launch-intent', { generation: 3 });
   refuseWithdrawnReady(s, w); // never asked: as before
   const asked = send(s, ['b'], 'Please write ready.', { handover: true });
   refuseWithdrawnReady(s, w); // asked: ready may follow

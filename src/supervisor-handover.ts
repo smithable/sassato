@@ -67,7 +67,7 @@ export function withdrawHandover(s: Store, role: string, reason: string): Row {
     check(w.state === 'running', `Not withdrawn: ${role}'s generation ${w.generation} is ${w.state} (it wrote ready after ${names.join(', ')}): the request was acted on`, 4);
     for (const m of mine) s.event('message', `M${m.id}`, 'handover-withdrawn', { role, generation: w.generation, by: actor, reason: why });
     // Worded so an older generation, which still reads urgent mail's words, finds no request in it; the reason stays in the event.
-    const mail = send(s, [role], `${names.join(', ')} from ${actor} is withdrawn: it was sent by mistake. Write no ready for it; carry on with your work.`, { urgent: true });
+    const mail = send(s, [role], `${names.join(', ')} is withdrawn by ${actor}: it was sent by mistake. Write no ready for it; carry on with your work.`, { urgent: true });
     return { role, generation: w.generation, withdrawn: names, mail: mail.id };
   });
 }

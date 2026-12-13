@@ -108,7 +108,8 @@ export const NOT_WITHDRAWN = "NOT EXISTS (SELECT 1 FROM events x WHERE x.workspa
  */
 export function refuseWithdrawnReady(s: Store, w: Row): void {
   let anchor: number;
-  try { anchor = launchAnchor(s, w.id, w.generation); } catch { return; }
+  try { anchor = launchAnchor(s, w.id, w.generation); } catch { anchor = -1; }
+  check(anchor >= 0, `Not ready: generation ${w.generation}'s launch record cannot be read, so whether its request to hand over was withdrawn cannot be either`, 4);
   const asked = s.all(`SELECT m.id,${NOT_WITHDRAWN} open FROM messages m
     JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id AND r.recipient=?
     JOIN events e ON e.workspace_id=m.workspace_id AND e.entity='message' AND e.entity_id='M'||m.id AND e.action='sent'
