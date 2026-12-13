@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { send, processIdentity } from '../dist/coordination.js';
@@ -16,7 +16,7 @@ function fixture(t) {
   const s = new Store(path, 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
   t.after(() => { if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
   const as = (role, fn) => { const before = s.actor; s.actor = role; try { return fn(); } finally { s.actor = before; } };
-  const cli = (a) => spawnSync(process.execPath, [bin, '--db', path, '--workspace', 'team', ...a], { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: '', SASSATO_URGENT_SETTLE: '0' } });
+  const cli = (a, options = {}) => spawnSync(process.execPath, [bin, '--db', path, '--workspace', 'team', ...a], { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: '', SASSATO_URGENT_SETTLE: '0' }, ...options });
   as('human', () => s.tx(() => s.event('workspace', 'team', 'noop', {})));
   const chain = cli(['workspace', 'set', '--nudge-escalate', 'lead,coordinator', '--as', 'human']); assert.equal(chain.status, 0, chain.stderr);
   const mail = (from, to) => as(from, () => send(s, [to], 'Merge is blocked, look first', { urgent: true }));
@@ -45,7 +45,7 @@ test('received by a wake delivery: a wake result naming the mail counts without 
   assert.equal(received(f.s, other.id, 'b'), true);
 });
 
-test('not received: an issue and one escalation to the next of the chain, exit 5 on the command line, no second escalation', async (t) => {
+test('not received: an issue and one escalation to the next of the chain', async (t) => {
   const f = fixture(t), m = f.mail('a', 'lead');
   f.s.actor = 'a';
   const got = await confirmUrgent(f.s, m, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => new Promise(r => setTimeout(r, 400)) });
@@ -57,26 +57,62 @@ test('not received: an issue and one escalation to the next of the chain, exit 5
   assert.equal(mails.length, 1); assert.equal(mails[0].urgent, 1); assert.match(mails[0].body, new RegExp(m.id));
   assert.equal(f.s.get("SELECT count(*) n FROM receipts WHERE recipient='coordinator' AND state='unread'").n, 1, 'only one escalation mail');
 
-  const cli = f.cli(['workspace', 'set', '--urgent-confirm-seconds', '1', '--as', 'human']); assert.equal(cli.status, 0, cli.stderr);
-  const sent = f.cli(['send', 'b', 'Look at this now', '--urgent', '--as', 'a']);
-  assert.equal(sent.status, 5, sent.stderr); assert.match(sent.stderr, /NOT received by b; issue T\d+ and M\d+ sent to lead/);
-  const told = /and (M\d+) sent to lead/.exec(sent.stderr)[1];
-  assert.match(f.s.get('SELECT body FROM messages WHERE id=?', Number(told.slice(1))).body, /was not received/, 'the line names the escalation mail, not the original');
-  assert.equal(f.cli(['inbox', '--peek', '--as', 'lead', '--json']).stdout.includes('not received'), true);
 });
 
-test('a send cut mid-wait (SIGTERM) says so and exits 5, with no issue and no escalation', async (t) => {
+async function waitForConfirmation(f, id) {
+  const deadline = Date.now() + 10_000;
+  do {
+    const event = f.s.get("SELECT detail FROM events WHERE entity='message' AND entity_id=? AND action='confirmation-finished'", id);
+    if (event) return JSON.parse(event.detail);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  } while (Date.now() < deadline);
+  assert.fail(`no confirmation recorded for ${id}`);
+}
+
+test('urgent send returns with the message unread, then the background check raises one issue and escalation (T3056)', async (t) => {
   const f = fixture(t);
-  assert.equal(f.cli(['workspace', 'set', '--urgent-confirm-seconds', '60', '--as', 'human']).status, 0);
-  const child = spawn(process.execPath, [bin, '--db', f.path, '--workspace', 'team', 'send', 'b', 'Look at this now', '--urgent', '--as', 'a'], { env: { ...process.env, SASSATO_ROLE: '', SASSATO_URGENT_SETTLE: '0' } });
-  let err = ''; child.stderr.on('data', (d) => { err += d; });
-  const ended = new Promise((done) => child.on('close', (code) => done(code)));
-  for (let i = 0; i < 100 && !f.s.get("SELECT 1 FROM messages WHERE sender='a' AND urgent=1"); i++) await new Promise((r) => setTimeout(r, 100));
-  assert.ok(f.s.get("SELECT 1 FROM messages WHERE sender='a' AND urgent=1"), 'the mail was written before the wait');
-  await new Promise((r) => setTimeout(r, 300)); child.kill('SIGTERM');
-  assert.equal(await ended, 5); assert.match(err, /confirmation cut after \d+ s: M\d+ not yet received by b; look with sassato sent/);
+  const settings = f.cli(['workspace', 'set', '--urgent-confirm-seconds', '5', '--as', 'human']);
+  assert.equal(settings.status, 0, settings.stderr);
+  const sent = f.cli(['send', 'b', 'Look at this now', '--urgent', '--as', 'a', '--json'], { timeout: 3000 });
+  assert.ifError(sent.error);
+  assert.equal(sent.status, 0, sent.stderr);
+  const { id } = JSON.parse(sent.stdout);
+  const receipt = () => f.s.get('SELECT state FROM receipts WHERE workspace_id=? AND message_id=? AND recipient=?', f.s.ws, Number(id.slice(1)), 'b').state;
+  assert.equal(receipt(), 'unread');
+  assert.equal(f.s.get("SELECT count(*) n FROM tasks WHERE title LIKE 'Feedback (issue)%'").n, 0, 'send returns before the escalation');
+  const result = await waitForConfirmation(f, id);
+  assert.deepEqual(result.waiting, ['b']);
+  assert.equal(result.escalated_to, 'lead');
+  assert.match(result.issue, /^T[1-9]\d*$/);
+  assert.equal(receipt(), 'unread');
+  const issues = f.s.all("SELECT title FROM tasks WHERE title LIKE 'Feedback (issue)%'");
+  assert.equal(issues.length, 1);
+  assert.ok(issues[0].title.includes(`urgent ${id} to b not received`));
+  const lead = f.cli(['inbox', '--peek', '--as', 'lead', '--json']);
+  assert.deepEqual(JSON.parse(lead.stdout).map(row => row.id), [result.escalation]);
+  const outbox = f.cli(['sent', '--as', 'a', '--json']);
+  const original = JSON.parse(outbox.stdout).find(row => row.id === id);
+  assert.equal(original.confirmation.issue, result.issue);
+});
+
+test('a later read resolves the background receipt check without an issue (T3056)', async (t) => {
+  const f = fixture(t);
+  assert.equal(f.cli(['workspace', 'set', '--urgent-confirm-seconds', '5', '--as', 'human']).status, 0);
+  const sent = f.cli(['send', 'b', 'Look at this now', '--urgent', '--as', 'a', '--json'], { timeout: 3000 });
+  assert.ifError(sent.error);
+  assert.equal(sent.status, 0, sent.stderr);
+  const { id } = JSON.parse(sent.stdout);
+  f.read(id, 'b');
+  assert.equal((await waitForConfirmation(f, id)).received, true);
   assert.equal(f.s.get("SELECT count(*) n FROM tasks WHERE title LIKE 'Feedback (issue)%'").n, 0);
-  assert.equal(f.s.get("SELECT count(*) n FROM messages WHERE sender='a'").n, 1, 'no escalation mail');
+});
+
+test('sent reports that an interrupted receipt check failed (T3056)', (t) => {
+  const f = fixture(t), m = f.mail('a', 'b');
+  f.as('a', () => f.s.event('message', m.id, 'confirmation-started', { pid: 2147483646, identity: 'gone', watcher: true }));
+  const outbox = f.cli(['sent', '--as', 'a', '--json']);
+  assert.equal(outbox.status, 0, outbox.stderr);
+  assert.deepEqual(JSON.parse(outbox.stdout)[0].confirmation, { failed: true });
 });
 
 test('a human recipient or sender is never waited on; --no-confirm skips the wait and is recorded', async (t) => {
