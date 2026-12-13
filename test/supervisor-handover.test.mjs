@@ -9,7 +9,8 @@ import { initWorkspace } from '../dist/admin.js';
 import { send, processIdentity } from '../dist/coordination.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { codexOwnProcesses, sameHeld } from '../dist/supervisor-replace.js';
-import { HANDOVER_LATE_MS, lateHandover, reportLateHandover } from '../dist/supervisor-handover.js';
+import { HANDOVER_LATE_MS, lateHandover, reportLateHandover, withdrawHandover } from '../dist/supervisor-handover.js';
+import { refuseWithdrawnReady } from '../dist/supervised.js';
 
 // T3136 (b): only the generation's own app server (as its launch recorded it) and that server's one code-mode host are left out.
 test('a Codex generation leaves out only its recorded app server and its code-mode host, never a command the worker ran', () => {
@@ -129,4 +130,71 @@ test('a generation that wrote ready and is still not replaced after the set time
   s.actor = 'c';
   assert.ok(reportLateHandover(s, 'b', late)); assert.equal(reportLateHandover(s, 'b', late), undefined);
   assert.equal(mailTo(s, 'lead').length, 1);
+});
+
+// T3259 (T3255, T3257): Fable's M12994 asked opus-2's session to hand over when only a task's holder was to change.
+test('a request sent by mistake is withdrawn by its asker before ready: marked, the worker told once, and never said late', (t) => {
+  const s = generation(t, 'running');
+  s.event('managed-transition', 't4', 'attended-launch-intent', { generation: 3 });
+  const asked = send(s, ['b'], 'Please write ready.', { handover: true });
+  s.actor = 'a';
+  assert.throws(() => withdrawHandover(s, 'b', 'not mine'), /no open request to hand over from a to b's generation 3/); // only the asker or a human
+  s.actor = 'human';
+  const done = withdrawHandover(s, 'b', 'only a task holder was to change');
+  assert.deepEqual(done.withdrawn, [asked.id]);
+  assert.equal(done.generation, 3);
+  const told = mailTo(s, 'b').at(-1);
+  assert.equal(told.urgent, 1);
+  assert.equal(told.body, `${asked.id} is withdrawn by human: it was sent by mistake. Write no ready for it; carry on with your work.`);
+  // No words an older generation reads as a request in urgent mail; the reason is kept in the event.
+  assert.doesNotMatch(told.body, /hand.?over/i);
+  assert.equal(JSON.parse(s.get("SELECT detail FROM events WHERE entity='message' AND entity_id=? AND action='handover-withdrawn'", asked.id).detail).reason, 'only a task holder was to change');
+  assert.equal(s.all("SELECT 1 FROM events WHERE entity='message' AND entity_id=? AND action='handover-withdrawn'", asked.id).length, 1);
+  s.actor = 'c';
+  assert.equal(lateHandover(s, 'b', later(), standsDown), undefined, 'as never asked');
+  s.actor = 'human';
+  assert.throws(() => withdrawHandover(s, 'b', 'again'), /no open request to hand over from anyone/);
+  // A later request of its own is one again.
+  const again = send(s, ['b'], 'Now please write ready.', { handover: true });
+  s.actor = 'c';
+  assert.equal(lateHandover(s, 'b', later(), standsDown).key, `asked:3:${again.id}`);
+});
+
+test('a worker that read the request before it was withdrawn is refused ready; one asked again, or never asked, is not (T3259)', (t) => {
+  const s = generation(t, 'running');
+  const w = s.get("SELECT * FROM managed_workers WHERE role='b'");
+  // No launch record to read: refused, not let through unchecked.
+  assert.throws(() => refuseWithdrawnReady(s, w), /Not ready: generation 3's launch record cannot be read/);
+  s.event('managed-transition', 't4', 'attended-launch-intent', { generation: 3 });
+  refuseWithdrawnReady(s, w); // never asked: as before
+  const asked = send(s, ['b'], 'Please write ready.', { handover: true });
+  refuseWithdrawnReady(s, w); // asked: ready may follow
+  withdrawHandover(s, 'b', 'a mistake'); // committed before the worker, which read the request, writes ready
+  assert.throws(() => refuseWithdrawnReady(s, w), new RegExp(`Not ready: ${asked.id} was withdrawn \\(supervise withdraw\\), and nothing else asked this generation to hand over`));
+  send(s, ['b'], 'Now please write ready.', { handover: true });
+  refuseWithdrawnReady(s, w); // asked again: ready may follow
+});
+
+test('a request already acted on is not withdrawn: ready written, or sent to an earlier generation (T3259)', (t) => {
+  const ready = generation(t, 'ready');
+  ready.event('managed-transition', 't4', 'attended-launch-intent', { generation: 3 });
+  const asked = send(ready, ['b'], 'Please write ready.', { handover: true });
+  assert.throws(() => withdrawHandover(ready, 'b', 'too late'), new RegExp(`generation 3 is ready \\(it wrote ready after ${asked.id}\\): the request was acted on`));
+  assert.equal(ready.all("SELECT 1 FROM events WHERE action='handover-withdrawn'").length, 0);
+  const running = generation(t, 'running');
+  const old = send(running, ['b'], 'Please write ready.', { handover: true });
+  running.event('managed-transition', 't4', 'attended-launch-intent', { generation: 3 });
+  assert.throws(() => withdrawHandover(running, 'b', 'too late'), new RegExp(`${old.id} was sent to an earlier generation of b, and generation 3 started after it: it was acted on`));
+  assert.throws(() => withdrawHandover(running, 'lead', 'none'), /lead has no supervised generation/);
+});
+
+test('--handover with a text naming a task hand-off or holder is refused unless --seen-session says the session is meant (T3259)', (t) => {
+  const s = generation(t, 'running');
+  const m12994 = 'T3249: drafts read. sassato refuses it while you hold it: sassato handoff T3249 fable "drafts delivered".';
+  for (const body of [m12994, 'Please make me the holder of T7.', 'Hand-off of T7 to lead, please.'])
+    assert.throws(() => send(s, ['b'], body, { handover: true }), /Not sent: this request to hand over names a task's hand-off or holder \(.+\)\. --handover asks the supervisor to replace b’s session, not to change who holds a task/, body);
+  assert.equal(send(s, ['b'], m12994, { handover: true, seenSession: true }).handover, true);
+  assert.equal(send(s, ['b'], 'Your context is full: please write ready.', { handover: true }).handover, true);
+  // Ordinary mail naming a hand-off is untouched.
+  assert.ok(send(s, ['b'], m12994, { urgent: true }));
 });

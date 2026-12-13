@@ -232,7 +232,9 @@ function heldAfterRefusedAsk(s: Store, actor: string): boolean {
 /** T3154: the first line of every request to hand over, and only of those. */
 export const HANDOVER_LINE = 'Hand-over request (sassato send --handover).';
 export const HANDOVER_START = /^\s*hand-over request \(sassato send --handover\)/i;
-export function send(s: Store, recipients: string[] | 'all', body: string, options: { task?: string; urgent?: boolean; /** T3154: a request to hand over (implies urgent). */ handover?: boolean; needsReply?: boolean; now?: boolean; urgency?: string | number; /** Sent by a role's launcher in its name: not a write of the role's own. */ watcher?: boolean; reason?: string; /** Set by the command line: hold the mail on a fact's guard words. */ guard?: boolean; seenFacts?: string[]; /** T2582: the sender skipped the wait for a receipt; recorded on the mail's event. */ noConfirm?: boolean } = {}): Row {
+/** T3259: words that name a task's hand-off or holder, not a session's replacement. */
+export const HANDOFF_WORDS = /\bhand-?off\b|\bholders?\b|\bholds?\s+T\d+/i;
+export function send(s: Store, recipients: string[] | 'all', body: string, options: { task?: string; urgent?: boolean; /** T3154: a request to hand over (implies urgent). */ handover?: boolean; needsReply?: boolean; now?: boolean; urgency?: string | number; /** Sent by a role's launcher in its name: not a write of the role's own. */ watcher?: boolean; reason?: string; /** Set by the command line: hold the mail on a fact's guard words. */ guard?: boolean; seenFacts?: string[]; /** T2582: the sender skipped the wait for a receipt; recorded on the mail's event. */ noConfirm?: boolean; /** T3259: a request to hand over whose text names a task's hand-off is meant as one. */ seenSession?: boolean } = {}): Row {
   // T3154: a request to hand over is marked, never read from words. The flag stores it and puts the fixed first line
   // before the text; a text that itself starts with that line, after blanks or in any case, is refused, flag or not.
   check(!HANDOVER_START.test(body), `A message may not start with '${HANDOVER_LINE}': a request to hand over is sent with --handover, which adds that line itself`, 2);
@@ -241,6 +243,9 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
   const raw = text(body,'message'), actor = s.requireActor(), content = options.handover ? text(`${HANDOVER_LINE}\n${raw}`,'message') : raw;
   // One request asks one generation: never all, never a list.
   check(!options.handover || (recipients !== 'all' && recipients.length === 1), 'A request to hand over names exactly one role (send ROLE --handover TEXT)', 2);
+  // T3259 (Fable's M12994): --handover sent where a task's holder was to change. A text naming the task hand-off or a holder
+  // is refused unless --seen-session says the session's replacement is meant.
+  check(!options.handover || options.seenSession || !HANDOFF_WORDS.test(raw), `Not sent: this request to hand over names a task's hand-off or holder (${raw.match(HANDOFF_WORDS)?.[0]}). --handover asks the supervisor to replace ${recipients === 'all' ? 'the' : recipients[0]+'\u2019s'} session, not to change who holds a task: for that, send ordinary mail (sassato handoff moves a task). If the session's replacement is meant, add --seen-session.`, 2);
   const urgency=options.urgency===undefined?(urgentFlag?5:options.needsReply?3:1):integer(options.urgency,'urgency',0,10);
   check(!urgentFlag||urgency===5,`--${options.handover ? 'handover' : 'urgent'} conflicts with --urgency other than 5`);
   const reason=options.reason===undefined?null:text(options.reason,'urgency reason',240).trim();

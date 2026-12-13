@@ -99,11 +99,30 @@ function waiterEnded(s: Store, w: Row): void {
     'This generation’s waiter has not been armed and ended by itself, or that cannot be read', 4);
 }
 
+// T3259: a request withdrawn (supervise withdraw) is as if never sent.
+export const NOT_WITHDRAWN = "NOT EXISTS (SELECT 1 FROM events x WHERE x.workspace_id=m.workspace_id AND x.entity='message' AND x.entity_id='M'||m.id AND x.action='handover-withdrawn')";
+
+/**
+ * T3259: ready is refused when this generation was asked only by requests since withdrawn: a worker that read a request
+ * before its withdrawal is stopped here, read again inside the write. A generation never asked is as before.
+ */
+export function refuseWithdrawnReady(s: Store, w: Row): void {
+  let anchor: number;
+  try { anchor = launchAnchor(s, w.id, w.generation); } catch { anchor = -1; }
+  check(anchor >= 0, `Not ready: generation ${w.generation}'s launch record cannot be read, so whether its request to hand over was withdrawn cannot be either`, 4);
+  const asked = s.all(`SELECT m.id,${NOT_WITHDRAWN} open FROM messages m
+    JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id AND r.recipient=?
+    JOIN events e ON e.workspace_id=m.workspace_id AND e.entity='message' AND e.entity_id='M'||m.id AND e.action='sent'
+    WHERE m.workspace_id=? AND m.handover=1 AND e.id>? ORDER BY m.id`, w.role, s.ws, anchor);
+  check(!asked.length || asked.some((m: Row) => m.open), `Not ready: ${asked.map((m: Row) => `M${m.id}`).join(', ')} was withdrawn (supervise withdraw), and nothing else asked this generation to hand over. Write no ready; carry on with your work`, 4);
+}
+
 export function readySupervised(s: Store, report: unknown, expected: number): Row {
   const w = worker(s, s.requireActor()), launched = JSON.parse(w.context) as Row, reported = validateBriefInput(report);
   ownCaller(s, w, worker);
   permitted(s, w);
   check(w.state === 'running', 'Worker must be running before handover', 4);
+  refuseWithdrawnReady(s, w);
   waiterEnded(s, w);
   const task = launched.task_id as string;
   const snapshot: Row = { ...captureSupervisorSnapshot(s, w.role, launched.checkout_id, launched.working_dir, launched.configuration), task_id: task, evidence_kind: SUPERVISED };
@@ -119,6 +138,7 @@ export function readySupervised(s: Store, report: unknown, expected: number): Ro
     permitted(s, w);
     assertSupervisorReservation(s, w.role, snapshot);
     sameWorker(s, w, worker);
+    refuseWithdrawnReady(s, w);
     waiterEnded(s, w);
     check(digest(currentBinding(s, task)) === digest(binding), 'Binding changed', 4);
     check(digest(s.get('SELECT * FROM sessions WHERE id=?', binding.session_row_id)) === digest(session), 'Bound session changed before readiness', 4);
