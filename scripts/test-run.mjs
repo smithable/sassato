@@ -4,6 +4,11 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
+/** The suite's files, as the shell's test/*.test.mjs gave them: no hidden file, in byte order. */
+export function testFiles(names) {
+  return names.filter((name) => name.endsWith('.test.mjs') && !name.startsWith('.')).sort().map((name) => `test/${name}`);
+}
+
 /** How many test files run at once. */
 export function concurrency(env = process.env) {
   const given = Number(env.SASSATO_TEST_CONCURRENCY);
@@ -12,7 +17,8 @@ export function concurrency(env = process.env) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const files = readdirSync('test').filter((name) => name.endsWith('.test.mjs')).sort().map((name) => `test/${name}`);
-  const run = spawnSync(process.execPath, ['--test', `--test-concurrency=${concurrency()}`, ...files], { stdio: 'inherit' });
+  const run = spawnSync(process.execPath, ['--test', `--test-concurrency=${concurrency()}`, ...testFiles(readdirSync('test'))], { stdio: 'inherit' });
+  // A test run ended by a signal ends this one the same way, as the shell's own run did.
+  if (run.signal) process.kill(process.pid, run.signal);
   process.exit(run.status ?? 1);
 }
