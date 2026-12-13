@@ -3,12 +3,15 @@
 // that is neither the role nor the supervisor. Nothing here ends or starts anything (H332: no forced end without ready).
 import type { Row, Store } from './storage.js';
 import { send } from './coordination.js';
+import { check, text } from './errors.js';
 import { activeStop } from './control.js';
 import { nudgeChain, workspaceSettings } from './workspace-settings.js';
 import { launchAnchor, type Replacement } from './supervisor-replace.js';
 import { askerRoles } from './supervised.js';
 
 export const HANDOVER_LATE_MS = 15 * 60_000;
+// T3259: a request withdrawn (supervise withdraw) is as if never sent.
+const NOT_WITHDRAWN = "NOT EXISTS (SELECT 1 FROM events x WHERE x.workspace_id=m.workspace_id AND x.entity='message' AND x.entity_id='M'||m.id AND x.action='handover-withdrawn')";
 
 export interface LateHandover { key: string; generation: number; since: string; text: string }
 
@@ -24,7 +27,7 @@ export function lateHandover(s: Store, role: string, now: number, answer: Replac
     const asked = s.all(`SELECT m.id,m.sender,m.body,e.created_at FROM messages m
       JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id AND r.recipient=?
       JOIN events e ON e.workspace_id=m.workspace_id AND e.entity='message' AND e.entity_id='M'||m.id AND e.action='sent'
-      WHERE m.workspace_id=? AND m.urgent=1 AND m.handover=1 AND e.id>? ORDER BY m.id DESC`, role, s.ws, anchor)
+      WHERE m.workspace_id=? AND m.urgent=1 AND m.handover=1 AND e.id>? AND ${NOT_WITHDRAWN} ORDER BY m.id DESC`, role, s.ws, anchor)
       // T3154: only a marked request (send --handover) counts; a mail that only mentions a hand-over is none. The newest one old enough.
       .find((m: Row) => askers.includes(m.sender) && old(m.created_at));
     if (!asked || said(`asked:${w.generation}:M${asked.id}`)) return undefined;
@@ -39,6 +42,35 @@ export function lateHandover(s: Store, role: string, now: number, answer: Replac
       text: `${role}: generation ${w.generation} wrote ready at ${ready.created_at} and is not replaced: ${answer.because.join('; ')}.` };
   }
   return undefined;
+}
+
+/**
+ * T3259: a request to hand over sent by mistake is withdrawn by its asker or a human: each open request from the actor (a
+ * human, any) to the role's current generation is marked withdrawn, one event each, and the worker gets one urgent mail
+ * to write no ready for it. The generation is then as never asked. A request already acted on is refused: the generation
+ * wrote ready, or it was sent to an earlier generation, which a replacement followed.
+ */
+export function withdrawHandover(s: Store, role: string, reason: string): Row {
+  const actor = s.requireActor(), why = text(reason, 'reason', 500).trim(), human = s.acts(actor);
+  return s.tx(() => {
+    const w = s.get('SELECT id,generation,state FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
+    check(w, `${role} has no supervised generation: there is no request to withdraw`, 4);
+    const anchor = launchAnchor(s, w.id, w.generation);
+    const open = s.all(`SELECT m.id,e.id event FROM messages m
+      JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id AND r.recipient=?
+      JOIN events e ON e.workspace_id=m.workspace_id AND e.entity='message' AND e.entity_id='M'||m.id AND e.action='sent'
+      WHERE m.workspace_id=? AND m.handover=1 AND (?=1 OR m.sender=?) AND ${NOT_WITHDRAWN} ORDER BY m.id`, role, s.ws, human ? 1 : 0, actor);
+    const mine = open.filter((m: Row) => m.event > anchor), names = mine.map((m: Row) => `M${m.id}`);
+    if (!mine.length) {
+      const earlier = open.at(-1);
+      check(!earlier, `Not withdrawn: M${earlier?.id} was sent to an earlier generation of ${role}, and generation ${w.generation} started after it: it was acted on`, 4);
+      check(false, `Not withdrawn: no open request to hand over from ${human ? 'anyone' : actor} to ${role}'s generation ${w.generation}`, 4);
+    }
+    check(w.state === 'running', `Not withdrawn: ${role}'s generation ${w.generation} is ${w.state} (it wrote ready after ${names.join(', ')}): the request was acted on`, 4);
+    for (const m of mine) s.event('message', `M${m.id}`, 'handover-withdrawn', { role, generation: w.generation, by: actor, reason: why });
+    const mail = send(s, [role], `Withdrawn by ${actor}: ${names.join(', ')}, the request to hand over, was not meant. Write no ready for it; carry on as before. Reason: ${why}`, { urgent: true });
+    return { role, generation: w.generation, withdrawn: names, mail: mail.id };
+  });
 }
 
 /** Said once per key: the event is written whether or not anyone could be told, so the log line is once too. */
