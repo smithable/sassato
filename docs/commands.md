@@ -31,6 +31,14 @@ checkpoint freshness, managed waiter identity, tasks and jobs separately.
 `last_start_outcome` with the outcome, time and any refusal reason. A missed ping,
 stale checkpoint or missing waiter never authorizes termination or replacement.
 
+`supervise check ROLE [--task T] [--checkout ID]` lists the conditions for a
+first start and gives a fix for each unmet condition. Any role can run it. It
+uses the role's single owned candidate task and its registered working directory
+when each can be identified. With `--json`, `ready` means the diagnostic found
+no unmet conditions. The service rechecks conditions when it acts. The command
+reads the service executable path, current locks and job records, and reports
+when a configured busy command needs a service-side check.
+
 `supervise log [--since 2h|DATE] [--role ROLE] [--limit N] [--log PATH]` (T2425; read-only) prints what the service did: its log's lines (round, look, decision, replacement, action, stand-down, start, end, error) from the log file and its rotated copy, oldest first, the last 200 by default. `--since` is a date or a time back (`30m`, `2h`, `1d`), `--role` keeps one role's lines and the rounds that list it. It reads the file `supervise run --log` writes (default `~/.local/state/sassato/supervisor.log`); the events table already holds each change of decision and each stand-down.
 
 `supervise add-roles --roles ROLE,ROLE [--maximum N] [--log FILE]` (T3016) lets a human add worker roles to the supervisor policy after the first generation exists, where the rest stays final: the roles must be existing agent roles not in the list, the limit rises by the number added (or to `--maximum`, never lower), no role is removed, an agent is refused, and the policy event and a `roles-added` log line name who. `supervise policy [--file JSON]` (T2491) shows the supervisor policy, or with `--file` a human sets it (refused while a generation is live or a start is asked or a job runs; once any managed worker record exists, only the identical policy is accepted, so it names every role that may ever be supervised); `supervise run` and a start need it, and its controller role must be the service's `--as`.

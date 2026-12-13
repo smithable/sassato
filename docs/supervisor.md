@@ -317,6 +317,17 @@ the protected locks, the role's jobs, the switches and the busy checks, again be
 manager or control group that cannot be read is one); a
 failure after it blocks the role and tells the chain.
 
+Run `supervise check ROLE [--task T] [--checkout ID]` before requesting a first
+start. Any role can read the checklist. It reports the workspace switches, role
+and provider settings, assignment, checkout, reservations, sessions, STOP and
+holds, job and lock checks, policy membership, handled notification cursor and
+running supervisor executable path. If the role has never had a session, a
+verified first start can seed a missing cursor at zero. The executable check
+compares the path of the running `sassato-supervisor.service` to the current CLI.
+The runtime directory check observes this CLI's environment. Configured busy
+commands and the Codex app-server settings probe run at start time. The checklist
+does not start a provider session, acquire locks, or write a request.
+
 **A supervised worker's own steps.** The generation's first words tell it to read `supervise assignment` and its saved
 state, then `supervise reconcile --session-id ID`; every other write is refused until then. It works as any worker
 does, and hands over only when urgent mail from a human, the supervisor policy's controller role or the first role of the

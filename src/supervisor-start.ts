@@ -43,27 +43,40 @@ export function openStart(s: Store, role: string): Asked | undefined {
 export const rolesAsked = (s: Store): string[] =>
   s.all("SELECT entity_id role FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity=? GROUP BY entity_id) AND action='requested' ORDER BY id", s.ws, START).map((r) => r.role as string);
 
-/** What has to be true for a first start, read when it is asked for and again when it is acted on. */
-export function startable(s: Store, role: string, task: string, checkout: string, codexChecked = false): void {
+type StartCheck = (condition: string, verify: () => void, fix: string) => void;
+
+/** A start still stops at the first refusal. The diagnostic can read the remaining predicates. */
+export function startable(s: Store, role: string, task: string | undefined, checkout: string | undefined, codexChecked = false,
+  verify: StartCheck = (_condition, run) => run()): void {
   const settings = workspaceSettings(s);
   for (const [list, flag] of [[settings.supervised_roles, 'supervised'], [settings.replace_roles, 'replace-roles'], [settings.actuate_roles, 'actuate-roles'], [settings.real_roles, 'real-roles']] as const)
-    check(list?.includes(role), `The role is not in --${flag}`, 4);
-  // The managed record and the sessions are read across workspaces on purpose: a role's name is reserved in all of them.
-  // A start that can only fail after its intent blocks the role for good, so what a Codex generation needs is read before it.
+    verify(flag, () => check(list?.includes(role), `The role is not in --${flag}`, 4), `Have a human add the role to workspace set --${flag}.`);
+  // The managed record and sessions are read across workspaces: the role name is reserved in all of them.
   const provider = s.role(role).provider;
-  check(provider === 'claude' || provider === 'codex', 'Only a claude or a codex role can be started supervised', 4);
-  if (provider === 'codex' && !codexChecked) codexCommand();
-  const held = providerHold(s, provider as string);
-  check(!held, `Held: ${held}. A first start refused now is not retried by itself: ask again after the reset`, 4);
-  check(!s.get('SELECT id FROM managed_workers WHERE role=?', role), 'The role has a managed generation already; a first start is the first only', 4);
-  // A wake enrollment left open by a hand-started watcher would refuse the generation's own sidecar after everything else was started (T2517).
-  const enrolled = s.get("SELECT id,action FROM events WHERE workspace_id=? AND entity='wake-enrollment' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
-  check(enrolled?.action !== 'opened', `The role has an open waiter enrollment E${enrolled?.id}; once its launcher is gone a human closes it: sas watch-close ${role} --epoch ${enrolled?.id} --as HUMAN`, 4);
-  const t = s.task(task);
-  check(t.owner === role && ['open', 'doing', 'review'].includes(t.status) && !t.human_only, 'The task must be assigned to the role and open, doing or in review', 4);
-  if (t.status === 'open') check(isOwnedUnblockedOpenTask(s, t, role), 'The open task has an unresolved blocker', 4);
-  registeredCheckout(s, checkout);
-  check(sessionsGone(s, role), 'The role has a live or unknown session', 4);
+  verify('provider', () => check(provider === 'claude' || provider === 'codex', 'Only a claude or a codex role can be started supervised', 4), 'Configure the role for Claude or Codex.');
+  if (provider === 'codex' && !codexChecked)
+    verify('codex-version', () => { codexCommand(); }, 'Check that Codex is on PATH and its version is accepted by sassato codex versions.');
+  if (provider === 'claude' || provider === 'codex')
+    verify('provider-hold', () => {
+      const held = providerHold(s, provider);
+      check(!held, `Held: ${held}. A first start refused now is not retried by itself: ask again after the reset`, 4);
+    }, 'Wait for the provider limit to reset before asking again.');
+  verify('managed-generation', () => check(!s.get('SELECT id FROM managed_workers WHERE role=?', role), 'The role has a managed generation already; a first start is the first only', 4), 'Have a human reconcile or retire the existing generation.');
+  verify('waiter-enrollment', () => {
+    const enrolled = s.get("SELECT id,action FROM events WHERE workspace_id=? AND entity='wake-enrollment' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
+    check(enrolled?.action !== 'opened', `The role has an open waiter enrollment E${enrolled?.id}; once its launcher is gone a human closes it: sas watch-close ${role} --epoch ${enrolled?.id} --as HUMAN`, 4);
+  }, 'Once the launcher is gone, have a human close the waiter enrollment with watch-close.');
+  verify('task', () => {
+    check(task, 'Choose a task with --task');
+    const t = s.task(task);
+    check(t.owner === role && ['open', 'doing', 'review'].includes(t.status) && !t.human_only, 'The task must be assigned to the role and open, doing or in review', 4);
+    if (t.status === 'open') check(isOwnedUnblockedOpenTask(s, t, role), 'The open task has an unresolved blocker', 4);
+  }, 'Assign the role an eligible task, resolve its blockers, and use --task to select it if needed.');
+  verify('registered-checkout', () => {
+    check(checkout, 'Choose a registered checkout with --checkout');
+    registeredCheckout(s, checkout);
+  }, 'Register a checkout in this workspace and use --checkout if needed.');
+  verify('sessions', () => check(sessionsGone(s, role), 'The role has a live or unknown session', 4), 'End the existing session and verify its recorded process identity.');
 }
 
 /** As the attended mode captures it, for the supervised kind: runs the provider's --version. */
