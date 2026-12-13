@@ -105,7 +105,7 @@ Setup:      init (interactive in a terminal) | init --workspace NAME
             said link N T1|H1|F1.. | said link N --nothing REASON (a human, or a recorded role); add,
               ask-human, answer and fact set take --said N[,N] and link what they record
             said remove N|H1|E1 --as HUMAN (a human only: replaces the text of entry N, of an answer or of a task note)
-            report merge|push|gate: for a harness hook; reads its JSON on stdin, prints nothing, always exits 0
+            report merge|push|gate|all: for a harness hook (all: every kind of the line, one process); reads its JSON on stdin, prints nothing, always exits 0
             codex versions | codex accept VERSION [--replace] --as HUMAN (the Codex CLI versions launch accepts)
             codex round [--force] [--model M] [--keep] --as HUMAN (a probe role tries the watched start once per Codex version)
             roles | role set NAME [--provider claude|codex] [--model MODEL] [--dir PATH]

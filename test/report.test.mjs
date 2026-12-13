@@ -11,7 +11,7 @@ import { send } from '../dist/coordination.js';
 import { addTask, takeTask, noteTask, submitTask, reviewTask } from '../dist/tasks.js';
 import { requestStop } from '../dist/control.js';
 import { askChecks, explain } from '../dist/checks.js';
-import { report, repositoryName, shellCommands, stepsOf } from '../dist/report.js';
+import { report, repositoryName, shellCommands, stepsIn, stepsOf } from '../dist/report.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { ownChangesSince } from '../dist/checkpoints.js';
 import { OWN_WRITE } from '../dist/mail-wait.js';
@@ -198,8 +198,42 @@ test('the command prints nothing and exits 0 whatever it is given', (t) => {
   run(['push'], input, { SASSATO_ROLE: 'nobody', SASSATO_WORKSPACE: 'team', SASSATO_DB: f.database });
   run(['push'], input, { SASSATO_ROLE: 'b', SASSATO_WORKSPACE: 'team', SASSATO_DB: join(f.dir, 'missing', 'no.db') });
   assert.equal(count(), 1, 'a flag it does not know is passed over');
+  // T3218: the command itself takes all, and is as silent.
+  run(['all'], input);
+  assert.equal(count(), 2, 'report all records the push');
   run(['push'], input);
-  assert.equal(count(), 2);
+  assert.equal(count(), 3);
   requestStop(f.s, ['b']);
   run(['push'], input);
+});
+
+test('one report all records every push, merge and gate of a line, as the three kinds did, from one hook (T3218)', (t) => {
+  const f = fixture(t);
+  const work = checkout(f.dir, 'work', 'c/t999-thing');
+  // A push, a merge and a gate on one line, from one call: three events of their own kinds.
+  assert.equal(f.hook('b', 'all', `cd ${work.path} && git push -q origin c/t999-thing && gh pr merge 12 --squash && scripts/gate.sh`), 3);
+  assert.deepEqual(f.reports().map((r) => [r.kind, r.state]), [['push', 'done'], ['merge', 'done'], ['gate', 'done']], 'in the order the line runs them');
+  assert.equal(f.reports()[0].branch, 'c/t999-thing'); assert.equal(f.reports()[1].pr, 12);
+  // Each kind keeps its own bound of 20: a gate after 21 pushes is still recorded.
+  assert.equal(stepsIn(['push', 'merge', 'gate'], `${Array.from({ length: 21 }, (_, i) => `git push origin b${i}`).join(' && ')} && scripts/gate.sh`, work.path).map(({ kind }) => kind).join(','), `${Array(20).fill('push').join(',')},gate`);
+  // The ending is the whole line's, as with the single kinds (docs: 'The ending is the whole line's'): a line that fails
+  // records each of its steps as failed, which no check reads as the step's own result.
+  f.hook('b', 'all', `cd ${work.path} && scripts/gate.sh && git push origin c/t999-thing`, { hook_event_name: 'PostToolUseFailure', error: 'Exit code 2', tool_response: undefined });
+  assert.deepEqual(f.reports().slice(-2).map((r) => [r.kind, r.state, r.exit]), [['gate', 'failed', 2], ['push', 'failed', 2]]);
+  // git -C DIR push, a failed one, and one left running.
+  f.hook('b', 'all', `git -C ${work.path} push origin c/t999-thing`);
+  assert.deepEqual(f.reports().at(-1), { role: 'b', kind: 'push', repo: 'owner/work', branch: 'c/t999-thing', head: work.head, state: 'done', exit: 0 });
+  f.hook('b', 'all', 'scripts/merge-green.sh 34', { hook_event_name: 'PostToolUseFailure', error: 'Exit code 3\nnot green', tool_response: undefined });
+  assert.deepEqual(['kind', 'pr', 'state', 'exit'].map((k) => f.reports().at(-1)[k]), ['merge', 34, 'failed', 3]);
+  f.hook('b', 'all', 'scripts/gate.sh', { tool_input: { command: 'scripts/gate.sh', run_in_background: true } });
+  assert.deepEqual(['kind', 'state', 'exit'].map((k) => f.reports().at(-1)[k]), ['gate', 'started', null]);
+  // A line with none of them records nothing; each single kind still reads only its own.
+  const before = f.reports().length;
+  assert.equal(f.hook('b', 'all', 'git status && npm test'), 0);
+  assert.equal(f.hook('b', 'push', `cd ${work.path} && gh pr merge 12 && scripts/gate.sh`), 0);
+  assert.equal(f.reports().length, before);
+  // The same records as the kinds one by one gave.
+  const one = f.hook('b', 'push', `cd ${work.path} && git push -q origin c/t999-thing`), all = f.reports().slice(-1)[0];
+  f.hook('b', 'all', `cd ${work.path} && git push -q origin c/t999-thing`);
+  assert.equal(one, 1); assert.deepEqual(f.reports().at(-1), all);
 });

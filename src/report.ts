@@ -5,12 +5,14 @@ import { Store } from './storage.js';
 import { checksSince } from './checks.js';
 
 /**
- * 'sassato report merge|push|gate': what a harness hook saw of a shell step, from the hook's JSON on stdin
+ * 'sassato report merge|push|gate|all': what a harness hook saw of a shell step, from the hook's JSON on stdin
  * (docs/session-hooks.md). Only the fields in Report are kept, never the command or its output. It never refuses,
  * prints nothing and records nothing while the checks are off; the caller swallows whatever fails.
  */
 export type ReportKind = 'merge' | 'push' | 'gate';
 export const REPORT_KINDS: readonly string[] = ['merge', 'push', 'gate'];
+/** T3218: one command for all three kinds, so one hook (one process per Bash call) records every step of a line. */
+export const REPORT_ALL = 'all';
 
 /** 'started' is a command left running in the background: the hook saw it begin, not how it ended. */
 export interface Report { repo?: string; pr?: number; branch?: string; head?: string; pinned?: true; state: 'done' | 'failed' | 'started'; exit: number | null }
@@ -116,8 +118,11 @@ function merged(args: string[]): Found | undefined {
 }
 
 /** The steps of one kind a shell line holds, each with the directory it ran in when the line or the hook says. */
-export function stepsOf(kind: ReportKind, line: string, cwd?: string): Found[] {
-  const steps: Found[] = [];
+export const stepsOf = (kind: ReportKind, line: string, cwd?: string): Found[] => stepsIn([kind], line, cwd).map(({ step }) => step);
+
+/** The steps of these kinds, in the order the line runs them (T3218: one pass, so report all keeps the line's order). */
+export function stepsIn(kinds: readonly ReportKind[], line: string, cwd?: string): { kind: ReportKind; step: Found }[] {
+  const steps: { kind: ReportKind; step: Found }[] = [];
   let at = cwd;
   for (const command of shellCommands(line)) {
     const words = [...command];
@@ -126,23 +131,27 @@ export function stepsOf(kind: ReportKind, line: string, cwd?: string): Found[] {
     if (name === undefined) continue;
     // A relative cd depends on where the shell was before, which the hook does not tell.
     if (name === 'cd') { at = directory(args[0]); continue; }
-    let found: Found[] = [], dir = at;
+    const found: { kind: ReportKind; step: Found }[] = [];
+    let dir = at;
     if (name === 'git') {
       let i = 0;
       for (; args[i]?.startsWith('-'); i++) {
         if (args[i] === '-C') dir = directory(args[++i], dir);
         else if (args[i] === '-c') i++;
       }
-      if (kind === 'push' && args[i] === 'push') found = pushed(args.slice(i + 1));
-    } else if (kind === 'merge') {
-      const merge = name === 'gh' && args[0] === 'pr' && args[1] === 'merge' ? merged(args.slice(2))
+      if (kinds.includes('push') && args[i] === 'push') found.push(...pushed(args.slice(i + 1)).map((step) => ({ kind: 'push' as const, step })));
+    } else {
+      const merge = !kinds.includes('merge') ? undefined : name === 'gh' && args[0] === 'pr' && args[1] === 'merge' ? merged(args.slice(2))
         : /^merge[\w-]*\.sh$/.test(program(name)) ? merged(args) : undefined;
-      if (merge) found = [merge];
-    } else if (kind === 'gate' && program(name) === 'gate.sh' && !args.some((arg) => arg.startsWith('--'))) found = [{}];
-    steps.push(...found.map((step) => ({ ...step, ...(dir === undefined ? {} : { dir }) })));
+      if (merge) found.push({ kind: 'merge', step: merge });
+      else if (kinds.includes('gate') && program(name) === 'gate.sh' && !args.some((arg) => arg.startsWith('--'))) found.push({ kind: 'gate', step: {} });
+    }
+    for (const { kind, step } of found) {
+      // A bound on what one line can make the command read: 20 steps of each kind, as each kind had on its own.
+      if (steps.filter((s) => s.kind === kind).length < 20) steps.push({ kind, step: { ...step, ...(dir === undefined ? {} : { dir }) } });
+    }
   }
-  // A bound on what one line can make the command read.
-  return steps.slice(0, 20);
+  return steps;
 }
 
 /** One read of a checkout; nothing on any failure. */
@@ -197,20 +206,21 @@ export const branchTask = (branch: string): number | undefined => {
   return found ? Number(found[1]) : undefined;
 };
 
-/** Records the steps of a hook's input for the role. Returns how many; nothing while the checks are off. */
-export function report(s: Store, kind: ReportKind, raw: string): number {
+/** Records the steps of a hook's input for the role, of one kind or of all three. Returns how many; nothing while the checks are off. */
+export function report(s: Store, kind: ReportKind | typeof REPORT_ALL, raw: string): number {
   const role = s.requireActor();
   if (!checksSince(s) || s.role(role).kind === 'human') return 0;
   const input = JSON.parse(raw);
   if (input?.tool_name !== 'Bash' || typeof input.tool_input?.command !== 'string') return 0;
   const cwd = typeof input.cwd === 'string' && isAbsolute(input.cwd) ? input.cwd : undefined;
   const end = ending(input);
-  const records = stepsOf(kind, input.tool_input.command, cwd).map((found) => completed(kind, found));
+  const kinds = (kind === REPORT_ALL ? REPORT_KINDS : [kind]) as ReportKind[], line = input.tool_input.command as string;
+  const records = stepsIn(kinds, line, cwd).map(({ kind: k, step }) => ({ k, record: completed(k, step) }));
   if (!records.length) return 0;
-  return s.tx(() => records.map((record) => {
+  return s.tx(() => records.map(({ k, record }) => {
     const number = record.branch === undefined ? undefined : branchTask(record.branch);
     const task = number === undefined ? undefined : s.get('SELECT id,owner FROM tasks WHERE workspace_id=? AND id=?', s.ws, number);
-    return s.event('report', role, kind, { ...record, ...end, ...(task ? { task: `T${task.id}`, held: task.owner === role } : {}) });
+    return s.event('report', role, k, { ...record, ...end, ...(task ? { task: `T${task.id}`, held: task.owner === role } : {}) });
   }).length);
 }
 
@@ -221,12 +231,12 @@ export async function runReport(argv: string[], database: (path?: string) => str
     const option = (name: string): string | undefined => { const at = argv.indexOf(`--${name}`); return at < 0 ? undefined : argv[at + 1]; };
     const kind = argv[0];
     const role = option('as') ?? process.env.SASSATO_ROLE, workspace = option('workspace') ?? process.env.SASSATO_WORKSPACE;
-    if (!REPORT_KINDS.includes(kind) || !role || input.isTTY) return;
+    if (!(REPORT_KINDS.includes(kind) || kind === REPORT_ALL) || !role || input.isTTY) return;
     let raw = '';
     for await (const part of input) { raw += part; if (raw.length > 8_000_000) return; }
     store = new Store(database(option('db')), role);
     store.use(workspace);
-    report(store, kind as ReportKind, raw);
+    report(store, kind as ReportKind | typeof REPORT_ALL, raw);
   } catch {
     // A hook must never disturb the step it reports.
   } finally {
