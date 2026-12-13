@@ -1,10 +1,11 @@
 import { reportSilentRestart } from '../dist/supervisor-silence.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { addTask,takeTask,noteTask } from '../dist/tasks.js';
+import { addTask,answerQuestion,askHuman,handoffTask,takeTask,noteTask } from '../dist/tasks.js';
 import { bindCheckout,registerCheckout } from '../dist/checkouts.js';
 import { acknowledgeStop,requestStop,stopStatus } from '../dist/control.js';
-import { saveNotificationProgress } from '../dist/notification-progress.js';
+import { getNotificationProgress,saveNotificationProgress } from '../dist/notification-progress.js';
+import { DIGEST_LIMIT } from '../dist/wait-digest.js';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { processIdentity } from '../dist/coordination.js';
@@ -624,8 +625,89 @@ test('a first start brings up the role on an open task it owns',async t=>{
   assert.equal(reconciled.state,'running');
   assert.equal(reconciled.task,f.task.id);
   assert.equal(f.s.task(f.task.id).status,'open');
+  assert.deepEqual(getNotificationProgress(f.s,'builder'),f.progress);
   json(await fake.ask(1,'take',f.task.id));
   assert.equal(f.s.task(f.task.id).status,'doing');
+});
+
+test('a human first start seeds zero and the first wake replays a bounded page of old work',async t=>{
+  const {f,fake,io,ask,outcome}=unstarted(t,fixture(t,false,{withProgress:false}));
+  f.s.actor='human';
+  setWorkspaceSettings(f.s,{wake_mode:'scored'});
+  const unrelated=addTask(f.s,{title:'Unrelated work',owner:'reviewer'});
+  handoffTask(f.s,f.task.id,'reviewer','Prepare the inherited task');
+  f.s.actor='reviewer';const question=askHuman(f.s,f.task.id,{question:'May this work proceed?'});
+  f.s.actor='human';answerQuestion(f.s,question.id,'Proceed');
+  handoffTask(f.s,f.task.id,'builder','Continue the inherited task');
+  f.s.tx(()=>{
+    for(let i=0;i<500;i++)f.s.event('task',unrelated.id,'updated',{});
+    for(let i=0;i<DIGEST_LIMIT+5;i++)send(f.s,['builder'],`Old mail ${i}`);
+  });
+  f.s.actor='reviewer';
+  assert.equal(getNotificationProgress(f.s,'builder'),null);
+  assert.equal(f.s.get('SELECT 1 FROM sessions WHERE role=?','builder'),undefined);
+  json(ask());await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(outcome().map(row=>row.action),['requested','started']);
+  const [seed]=f.s.all("SELECT actor,detail FROM events WHERE entity='notification-progress' AND entity_id='builder'");
+  assert.equal(seed.actor,'reviewer');
+  assert.equal(JSON.parse(seed.detail).cursor,0);
+  assert.match(JSON.parse(seed.detail).reason,/first supervised launch/);
+  assert.deepEqual(JSON.parse(worker(f).context).notification_progress,getNotificationProgress(f.s,'builder'));
+  await until(()=>existsSync(fake.seen),'the provider started');
+  assert.equal(json(await fake.ask(1,'supervise','assignment')).handled_cursor,0);
+  assert.equal(json(await fake.ask(1,'supervise','reconcile','--session-id','seeded-conversation')).handled_cursor,0);
+  assert.equal(f.s.task(f.task.id).status,'open');
+  const first=json(await fake.ask(1,'wait','--timeout','2'));
+  assert.equal(first.reason,'answer');
+  assert.equal(first.question,question.id);
+  assert.equal(first.digest.entries.length,DIGEST_LIMIT);
+  assert.equal(first.digest.has_more,true);
+  assert.ok(first.digest.entries.every(entry=>entry.task!==unrelated.id));
+});
+
+test('a failed first launch intent rolls back its notification seed',async t=>{
+  const {f,units,io,ask,outcome}=unstarted(t,fixture(t,false,{withProgress:false}));
+  f.s.run("CREATE TRIGGER reject_intent BEFORE INSERT ON managed_transitions BEGIN SELECT RAISE(ABORT,'fixture intent rejected'); END");
+  json(ask());await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(outcome().map(row=>row.action),['requested','refused']);
+  assert.match(outcome()[1].reason,/fixture intent rejected/);
+  assert.equal(getNotificationProgress(f.s,'builder'),null);
+  assert.equal(worker(f),undefined);
+  assert.equal(units.started.length,0);
+});
+
+test('other start paths and replacements do not seed missing notification progress',async t=>{
+  await t.test('automatic start',async t=>{
+    const {f,units,io,outcome}=unstarted(t,fixture(t,false,{withProgress:false}));
+    f.s.event('supervisor-start','builder','requested',{task:f.task.id,checkout:f.checkout.checkout_id,by:'service-start'});
+    await successorRound(f.s,Date.now(),io);
+    assert.deepEqual(outcome().map(row=>row.action),['requested','refused']);
+    assert.match(outcome()[1].reason,/retain its handled notification cursor/);
+    assert.equal(getNotificationProgress(f.s,'builder'),null);
+    assert.equal(units.started.length,0);
+  });
+  await t.test('human start with a previous session',async t=>{
+    const {f,units,io,ask,outcome}=unstarted(t,fixture(t,false,{withProgress:false}));
+    f.s.run("INSERT INTO sessions(workspace_id,role,provider,started_at,last_seen_at,ended_at) VALUES(?,'builder','claude',?,?,?)",
+      f.s.ws,'2000-01-01T00:00:00.000Z','2000-01-01T00:00:00.000Z','2000-01-01T00:00:00.000Z');
+    json(ask());await successorRound(f.s,Date.now(),io);
+    assert.deepEqual(outcome().map(row=>row.action),['requested','refused']);
+    assert.match(outcome()[1].reason,/retain its handled notification cursor/);
+    assert.equal(getNotificationProgress(f.s,'builder'),null);
+    assert.equal(units.started.length,0);
+  });
+  await t.test('replacement',async t=>{
+    const {f,child}=await drained(t),{log,units,io}=service(t,f);
+    f.s.run('DROP TRIGGER immutable_events_delete');
+    f.s.run("DELETE FROM events WHERE entity='notification-progress' AND entity_id='builder'");
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(getNotificationProgress(f.s,'builder'),null);
+    assert.equal(worker(f).generation,1);
+    assert.equal(worker(f).state,'ready');
+    assert.equal(units.started.length,0);
+    assert.equal(child.signalCode,null);
+    assert.ok(log.some(row=>row.role==='builder' && row.because?.some(reason=>/cursor/.test(reason))),JSON.stringify(log));
+  });
 });
 
 test('controller recovery skips an acknowledged STOP for another worker before a first start',async t=>{

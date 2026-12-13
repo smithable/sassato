@@ -100,6 +100,15 @@ export function getNotificationProgress(s: Store, target?: string): Notification
   });
 }
 
+/** Only called in the verified first launch's intent transaction. Zero leaves all prior events replayable. */
+export function seedFirstLaunchProgress(s: Store, role: string, request: number): void {
+  if (getNotificationProgress(s, role)) return;
+  check(!s.get('SELECT 1 FROM sessions WHERE role=? LIMIT 1', role),
+    'Worker must retain its handled notification cursor before managed launch or handoff',4);
+  s.event('notification-progress', role, 'saved', {format:1,cursor:0,version:1,
+    reason:'human requested first supervised launch of a role without a prior session',launch_request:request});
+}
+
 /** Role-owned, monotonic compare-and-set; identical retries never advance progress twice. */
 export function saveNotificationProgress(s: Store, input: NotificationProgressInput): NotificationProgress {
   const cursor=integer(input.cursor,'notification cursor'), expected=integer(input.expected_version,'expected progress version');
