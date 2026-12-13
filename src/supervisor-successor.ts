@@ -756,8 +756,7 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
   const actor = s.requireActor();
   for (const role of roles) {
     try {
-      if (activeStop(s, [actor])) { io.log({ event: 'actuation', role: actor, step: 'none', reason: 'a STOP covers the supervisor' }); return; }
-      if (activeStop(s, [role])) { io.log({ event: 'actuation', role, step: 'none', reason: 'a STOP is active' }); continue; }
+      if (activeStop(s, [role, actor])) { io.log({ event: 'actuation', role, step: 'none', reason: 'a STOP is active' }); continue; }
       if (openStart(s, role)) closeStale(s, role, now, io);
       if (blockedRole(s, role)) {
         io.log({ event: 'actuation', role, step: 'none', reason: 'blocked until a human clears it' });

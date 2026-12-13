@@ -663,7 +663,7 @@ test('a STOP naming the starting worker or the controller still prevents a first
     assert.deepEqual(outcome().map(row=>row.action),['requested']);
     assert.equal(units.started.length,0);
     assert.equal(worker(f),undefined);
-    assert.ok(log.some(row=>row.role===role && /STOP/.test(row.reason)),JSON.stringify(log));
+    assert.ok(log.some(row=>row.role==='builder' && row.reason==='a STOP is active'),JSON.stringify(log));
   });
 });
 
