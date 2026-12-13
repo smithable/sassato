@@ -478,11 +478,13 @@ const idleActivity=(s:Store,actor:string,since:number)=>s.get(`SELECT id,created
 // The nudge (T1253). A role that has written nothing for nudge_minutes is asked why, whether or not work is
 // ready; it answers with idle-reason or by taking a task. After an answer it is not nudged again until
 // something changes for it (urgent or needs-reply mail, or an event that would wake it: a task assigned or made
-// ready, a block resolved). Ordinary mail is no change (T1921). A reason given with hours holds that long whatever
+// ready, a block resolved), or one hour passes after a plain idle reason (T3054). Ordinary mail is no change
+// (T1921). A reason given with hours holds that long whatever
 // changes, and the count starts when it runs out. Unanswered, it is nudged once more after the same interval, then the escalation role gets one
 // ordinary mail, and the nudges stop until the role writes again.
 interface NudgeState {next:number;start:{id:number;at:number};checked:number;answer:number;change?:{id:number;at:number}}
 const NUDGE_RECHECK=60_000;
+const DEFAULT_IDLE_REASON_MS=60*60_000;
 function changeFor(s:Store,actor:string,after:number):Row|undefined {
   for(;;) {
     const events=s.all("SELECT id,entity,entity_id,actor,action,detail,created_at FROM events WHERE workspace_id=? AND id>? AND entity IN ('message','task','question') ORDER BY id LIMIT 500",s.ws,after);
@@ -509,13 +511,14 @@ function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeSt
   // A session that starts or resumes gets the full interval from its start, not from its last write.
   const start=sessionStart(s,actor,minutes);
   if(start&&start.id>base.id)base=start;
-  const reason=s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='idle' AND entity_id=? AND action='reason' ORDER BY id DESC LIMIT 1",s.ws,actor);
+  const reason=s.get("SELECT id,created_at,detail FROM events WHERE workspace_id=? AND entity='idle' AND entity_id=? AND action='reason' ORDER BY id DESC LIMIT 1",s.ws,actor);
   const lastNudge=s.get("SELECT id FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action='sent' ORDER BY id DESC LIMIT 1",s.ws,actor);
   const take=lastNudge?s.get("SELECT id FROM events WHERE workspace_id=? AND entity='task' AND action='claimed' AND actor=? AND id>? ORDER BY id LIMIT 1",s.ws,actor,lastNudge.id):undefined;
   const answer=Math.max(Number(reason?.id??0),Number(take?.id??0));
   // A reason with hours (T1921): quiet until it runs out, then the interval counts from there.
   // The window holds even when the role takes a task inside it.
   const until=reason?reasonUntil(reason.detail):undefined;
+  const plainUntil=reason&&Number(reason.id)===answer?Date.parse(reason.created_at)+DEFAULT_IDLE_REASON_MS:Infinity;
   if(until!==undefined&&wall<until){state.next=Math.min(until,wall+NUDGE_RECHECK);return undefined;}
   if(until!==undefined&&Number(reason!.id)===answer) {
     base={id:Math.max(base.id,answer),at:base.at};
@@ -523,17 +526,18 @@ function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeSt
     if(answer!==state.answer){state.answer=answer;state.checked=answer;state.change=undefined;}
     if(!state.change) {
       const change=changeFor(s,actor,state.checked);
-      if(!change){state.checked=maximum(s);state.next=wall+NUDGE_RECHECK;return undefined;}
-      state.change={id:Number(change.id),at:Date.parse(change.created_at)};
+      if(change)state.change={id:Number(change.id),at:Date.parse(change.created_at)};
+      else if(wall<plainUntil){state.checked=maximum(s);state.next=Math.min(plainUntil,wall+NUDGE_RECHECK);return undefined;}
     }
-    if(state.change.id>base.id)base=state.change;
+    if(state.change&&state.change.id>base.id)base=state.change;
   }
   // The interval never counts from inside a window, whichever way the count started.
   if(until!==undefined&&base.at<until)base={id:base.id,at:until};
   const nudges=s.all("SELECT action,created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND id>? ORDER BY id",s.ws,actor,base.id);
   if(nudges.some(n=>n.action==='escalated')){state.next=wall+NUDGE_RECHECK;return undefined;}
   const sent=nudges.filter(n=>n.action==='sent');
-  const due=(sent.length?Date.parse(sent[sent.length-1].created_at):base.at)+minutes*60_000;
+  const intervalDue=(sent.length?Date.parse(sent[sent.length-1].created_at):base.at)+minutes*60_000;
+  const due=until===undefined&&Number(reason?.id)===answer&&!state.change?Math.max(intervalDue,plainUntil):intervalDue;
   state.next=Math.min(Math.max(due,wall+1000),wall+NUDGE_RECHECK);
   if(wall<due)return undefined;
   state.next=wall+NUDGE_RECHECK;
@@ -543,7 +547,9 @@ function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeSt
 /**
  * T2829: a role whose last mark is free, holding a doing task or open tasks, is asked why after free_nudge_minutes (default 12), again every
  * free_nudge_repeat_minutes (10), and the third in a row is one mail to the escalation role. A busy mark ends it. A wait the role recorded with
- * --expect-minutes holds it for those minutes, at most 10; an idle reason given since the mark holds it as the quiet nudge does (T2903): for its hours, or until something changes for the role (urgent or needs-reply mail, a task assigned or made ready, a block resolved), and then a repeat interval after that change. A take or another write holds it one repeat interval. A role that never marks is left to the quiet nudge.
+ * --expect-minutes holds it for those minutes, at most 10; an idle reason holds it as the quiet nudge does (T2903):
+ * for its explicit hours, or until one hour or a change for the role. A take or another write holds it one repeat
+ * interval. A role that never marks is left to the quiet nudge.
  */
 function scanFree(s:Store,actor:string,wall:number):{next:number;nudge?:{minutes:number;count:number;tasks:string[];text:string}} {
   const settings=workspaceSettings(s),first=(settings.free_nudge_minutes??DEFAULT_FREE_NUDGE_MINUTES)*60_000,again=(settings.free_nudge_repeat_minutes??DEFAULT_FREE_NUDGE_REPEAT_MINUTES)*60_000,later=wall+NUDGE_RECHECK;
@@ -562,10 +568,10 @@ function scanFree(s:Store,actor:string,wall:number):{next:number;nudge?:{minutes
   const free=Date.parse(mark.created_at),count=nudges.length;
   // T2956: the reason is written inside the turn that ends in this free mark (busy, reason, free), so it comes after the busy mark before it, not after the free mark.
   const turnStart=Number(s.get("SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=? AND entity='session' AND entity_id=? AND action='busy' AND id<?",s.ws,actor,mark.id)?.n||mark.id);
-  // T2903: an idle reason answers as the quiet nudge's does (its message says so): no new nudge until its hours run out, or something changes for the role.
+  // An idle reason answers both kinds of nudge.
   // T3079: a reason with hours holds for them whatever turn it was given in: the busy and free marks of a later turn (a note,
   // a checkpoint) end the turn, not the hours. The quiet nudge reads it the same way.
-  const latest=s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='idle' AND entity_id=? AND action='reason' ORDER BY id DESC LIMIT 1",s.ws,actor);
+  const latest=s.get("SELECT id,created_at,detail FROM events WHERE workspace_id=? AND entity='idle' AND entity_id=? AND action='reason' ORDER BY id DESC LIMIT 1",s.ws,actor);
   const held=latest?reasonUntil(latest.detail):undefined;
   if(held!==undefined&&wall<held)return {next:Math.min(Math.max(held,wall+1000),later)};
   // T3243: a reason given since the role took the task it holds in doing answers for that task across later turns too,
@@ -576,11 +582,12 @@ function scanFree(s:Store,actor:string,wall:number):{next:number;nudge?:{minutes
   const takes=new Map<string,number>(doing.map(t=>[t,Number(s.get("SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='claimed' AND actor=?",s.ws,t,actor)?.n??0)]));
   // The earliest recorded take; a task with none (0) does not pull it back to the start.
   const took=Math.min(Infinity,...[...takes.values()].filter(n=>n>0)),from=Number.isFinite(took)?took:0;
-  const reason=s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='idle' AND entity_id=? AND action='reason' AND id>? ORDER BY id DESC LIMIT 1",s.ws,actor,from?Math.min(turnStart,from):turnStart);
-  const until=reason?reasonUntil(reason.detail):undefined;
-  if(until!==undefined&&wall<until)return {next:Math.min(Math.max(until,wall+1000),later)};
-  const change=reason&&until===undefined?changeFor(s,actor,Number(reason.id)):undefined;
-  if(reason&&until===undefined&&!change)return {next:later};
+  const reason=latest&&Number(latest.id)>(from?Math.min(turnStart,from):0)?latest:undefined;
+  const change=reason&&held===undefined?changeFor(s,actor,Number(reason.id)):undefined;
+  if(reason&&held===undefined&&!change) {
+    const until=Date.parse(reason.created_at)+DEFAULT_IDLE_REASON_MS;
+    if(wall<until)return {next:Math.min(until,later)};
+  }
   // T3243: a role that wrote on a task it holds in doing since its latest take of that task (a note or any change to it
   // but its making and take, mail naming it), or a checkpoint since the earliest of those takes, inside the quiet nudge's
   // window is at work on it, not free; the quiet nudge still asks after that window.
@@ -630,7 +637,7 @@ function nudgeText(s:Store,actor:string,minutes:number,count:number,tasks:string
   const settings=workspaceSettings(s);
   // At high pace a spare task is named too, unless the ready ones are spare already.
   const spare=settings.pace==='high'?idleSpareWork(s,actor).find(id=>!tasks.includes(id)):undefined;
-  return `No write from you for ${minutes} minutes (nudge ${count} of ${nudgePace(settings).nudges}). ${answer}; no new nudge then until something changes for you. ${ready}${spare?` Spare: ${spare}.`:''}`;
+  return `No write from you for ${minutes} minutes (nudge ${count} of ${nudgePace(settings).nudges}). ${answer}; a plain idle reason holds nudges for up to one hour or until something changes for you. ${ready}${spare?` Spare: ${spare}.`:''}`;
 }
 
 // Whether anything since the last idle wake makes the next one news (T1348). For own work, the holder's

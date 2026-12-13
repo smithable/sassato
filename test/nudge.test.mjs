@@ -65,16 +65,16 @@ test('a quiet agent is nudged twice, then the escalation role gets one mail and 
   assert.equal(f.nudges('b').length, 2);
 });
 
-test('an idle reason answers the nudge; only a change for the role starts the count again', async (t) => {
+test('new mail restarts the nudge inside the idle reason’s hour only when addressed and actionable', async (t) => {
   const f = fixture(t);
   assert.equal((await f.wait('b')).reason, 'nudge');
   const answer = f.as('b', () => idleReason(f.s, 'waiting for a review on T1'));
   assert.match(answer.event, /^E\d+$/);
-  assert.equal((await f.wait('b', 3000)).reason, 'timeout', 'answered: no nudge without a change');
+  assert.equal((await f.wait('b', 900)).reason, 'timeout', 'answered: no nudge without a change');
   f.as('a', () => send(f.s, ['c'], 'mail for someone else'));
-  assert.equal((await f.wait('b', 3000)).reason, 'timeout', 'mail to another role is no change for b');
+  assert.equal((await f.wait('b', 600)).reason, 'timeout', 'mail to another role is no change for b');
   f.as('a', () => send(f.s, ['b'], 'ordinary mail for b'));
-  assert.equal((await f.wait('b', 3000)).reason, 'timeout', 'ordinary mail is no change');
+  assert.equal((await f.wait('b', 600)).reason, 'timeout', 'ordinary mail is no change');
   f.as('a', () => send(f.s, ['b'], 'a question for b', { needsReply: true }));
   const asked = await f.wait('b');
   assert.equal(asked.reason, 'nudge', 'mail that asks for a reply is a change');
@@ -85,6 +85,24 @@ test('an idle reason answers the nudge; only a change for the role starts the co
   assert.equal(again.reason, 'nudge', 'urgent mail is a change, also once handled');
   assert.equal(again.nudge.count, 1, 'the count starts again after the change');
   assert.match(again.nudge.text, /Nothing is ready for you: ask whoever assigns work for work in one line/);
+});
+
+test('a plain idle reason holds a quiet nudge for one hour unless work becomes ready first (T3054)', async (t) => {
+  const f = fixture(t);
+  assert.equal((await f.wait('b')).reason, 'nudge');
+  f.as('b', () => idleReason(f.s, 'nothing ready'));
+  const given = Date.now();
+  assert.equal((await f.wait('b', 59 * 60)).reason, 'timeout');
+  assert.equal(f.nudges('b').length, 1);
+  assert.equal((await f.wait('b', 120)).reason, 'nudge');
+  assert.equal(Date.now() - given, 60 * 60_000);
+
+  f.as('b', () => idleReason(f.s, 'still nothing ready'));
+  const task = f.as('a', () => addTask(f.s, { title: 'Ready for b', forRole: 'b' }));
+  const next = await f.wait('b', 30 * 60);
+  assert.equal(next.reason, 'nudge');
+  assert.equal(next.nudge.count, 1);
+  assert.deepEqual(next.tasks, [task.id]);
 });
 
 test('a reason with hours holds through changes, then the interval counts from its end', async (t) => {
