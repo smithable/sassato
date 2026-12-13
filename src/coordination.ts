@@ -4,7 +4,7 @@ import { supersededBy } from './supersede.js';
 import { guardWords, guardedFacts, guardReason } from './fact-guards.js';
 import { HELD_WORDS, factSource, markWork, openTopicsOf } from './words.js';
 import { messageIsNow } from './wait-digest.js';
-import { contextDelta,contextLine,paceRow } from './context-brief.js';
+import { contextDelta,contextLine,paceRow,remainingContextEvents } from './context-brief.js';
 import { ruleBrief } from './rules.js';
 import { accessSync, constants, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -416,6 +416,7 @@ const clip = (value: unknown, max = 160): string => String(value ?? '').replace(
 export interface ContextData {
   workspace: string; role: string; permissions: string; cursor: number; snapshot_cursor: number; since: number; truncated: boolean; counts_are_lower_bounds: boolean;
   counts: Record<string,number>; sections: Record<string,Row[]>; brief?:boolean; delta?:boolean; line_length?:number; rules?:Row; closes?: string;
+  remaining_events?:number;
 }
 /** A consistent, bounded read snapshot. The cursor stops before omitted fact/answer events; repeat delivery is possible, lost delivery is not. It is never an acknowledgement. */
 export function context(s: Store, options: { since?: number; limit?: number; brief?:boolean; lineLength?:number } = {}): ContextData {
@@ -423,6 +424,9 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
   if(options.brief&&since0!==undefined)return s.snapshot(()=>{const data=contextDelta(s,{...options,since:since0}),rules=ruleBrief(s,data.role);withCloses(s,data);if(rules.set_version!==0&&rules.loaded!==rules.set_version)data.rules={set_version:rules.set_version,loaded:rules.loaded};return data;});
   const lineLength=integer(options.lineLength??200,'line length',80,500);
   const actor = s.requireActor(), since = integer(options.since ?? 0,'since cursor'), count = integer(options.limit ?? 3,'context limit',1,5);
+  const rowBudget = 33;
+  const paging = since0 !== undefined;
+  const changeLimit = paging && options.limit === undefined ? rowBudget : count;
   return s.snapshot(() => {
     const cursor = s.get('SELECT coalesce(max(id),0) AS n FROM events WHERE workspace_id=?',s.ws)!.n as number;
     check(since <= cursor,'Cursor is ahead of this workspace; check the workspace or reset --since');
@@ -435,14 +439,14 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
       sections.notification_progress=[{state:'invalid',instruction:'Inspect progress show and its audit record. Do not initialize or advance it; use an explicitly known earlier wait --since only for deliberate replay.'}];
     }
     const data: ContextData = {workspace:s.workspace,role:actor,permissions:s.role(actor).kind === 'human' ? 'Human role: manage items and answer decisions. Facts never grant permission.' : 'Agent role: edit own WIP/work; human-only actions stay with a human. Facts never grant permission.',cursor,snapshot_cursor:cursor,since,truncated:false,counts_are_lower_bounds:true,counts,sections,brief:options.brief,line_length:lineLength};
-    const section = (key: string, sql: string, params: (string|number)[], transform: (row:Row)=>Row) => {
-      const rows = s.all(`${sql} LIMIT ?`,...params,count+1);
-      counts[key] = rows.length > count ? count+1 : rows.length;
-      if (rows.length > count) {
+    const section = (key: string, sql: string, params: (string|number)[], transform: (row:Row)=>Row, limit = count) => {
+      const rows = s.all(`${sql} LIMIT ?`,...params,limit+1);
+      counts[key] = rows.length;
+      if (rows.length > limit) {
         data.truncated = true;
-        if (rows[count].event_id) data.cursor = Math.min(data.cursor,rows[count].event_id-1);
+        if (rows[limit].event_id) data.cursor = Math.min(data.cursor,rows[limit].event_id-1);
       }
-      sections[key] = rows.slice(0,count).map(transform);
+      sections[key] = rows.slice(0,limit).map(transform);
     };
     const hold = holdContext(s);
     if (hold) sections.hold = hold;
@@ -476,10 +480,10 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
     section('blockers',"SELECT b.id,b.task_id,b.waiting_on,substr(b.body,1,180) AS body FROM blockers b JOIN tasks t ON t.workspace_id=b.workspace_id AND t.id=b.task_id WHERE b.workspace_id=? AND b.status='open' AND t.status NOT IN ('done','dropped') AND (t.owner=? OR b.waiting_on=?) ORDER BY b.id",[s.ws,actor,actor],r=>({id:`B${r.id}`,task:`T${r.task_id}`,waits_on:r.waiting_on,text:clip(r.body,160)}));
     section('dependencies',"SELECT t.id,d.depends_on,p.title,p.owner,p.status FROM dependencies d JOIN tasks t ON t.workspace_id=d.workspace_id AND t.id=d.task_id JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=? AND (t.owner=? OR p.owner=?) AND t.status NOT IN ('done','dropped') AND p.status!='done' ORDER BY t.id,p.id",[s.ws,actor,actor],r=>({task:`T${r.id}`,waits_on:`T${r.depends_on}`,owner:r.owner,status:r.status,title:clip(r.title,100)}));
     section('questions',"SELECT q.id,q.task_id,b.waiting_on AS for_role,substr(q.question,1,160) AS question,q.created_at,max(q.created_at,t.updated_at) AS touched FROM questions q JOIN tasks t ON t.workspace_id=q.workspace_id AND t.id=q.task_id JOIN blockers b ON b.workspace_id=q.workspace_id AND b.id=q.blocker_id WHERE q.workspace_id=? AND q.status='pending' AND t.status NOT IN ('done','dropped') AND (q.asked_by=? OR t.owner=? OR ?='human') ORDER BY t.priority DESC,q.id",[s.ws,actor,actor,s.role(actor).kind],r=>{const {age_days,untouched}=aged({},r.created_at,r.touched);return {id:`H${r.id}`,task:`T${r.task_id}`,for_role:r.for_role,age_days,untouched,question:clip(r.question,140)};});
-    section('answers',"SELECT q.id,q.task_id,substr(q.answer,1,180) AS answer,e.id AS event_id FROM events e JOIN questions q ON q.workspace_id=e.workspace_id AND e.entity_id='H'||q.id JOIN tasks t ON t.workspace_id=q.workspace_id AND t.id=q.task_id WHERE e.workspace_id=? AND e.id>? AND e.entity='question' AND e.action='answered' AND (q.asked_by=? OR t.owner=?) ORDER BY e.id",[s.ws,since,actor,actor],r=>({id:`H${r.id}`,task:`T${r.task_id}`,answer:clip(r.answer,160),event_id:r.event_id}));
+    section('answers',"SELECT q.id,q.task_id,substr(q.answer,1,180) AS answer,e.id AS event_id FROM events e JOIN questions q ON q.workspace_id=e.workspace_id AND e.entity_id='H'||q.id JOIN tasks t ON t.workspace_id=q.workspace_id AND t.id=q.task_id WHERE e.workspace_id=? AND e.id>? AND e.entity='question' AND e.action='answered' AND (q.asked_by=? OR t.owner=?) ORDER BY e.id",[s.ws,since,actor,actor],r=>({id:`H${r.id}`,task:`T${r.task_id}`,answer:clip(r.answer,160),event_id:r.event_id}),changeLimit);
     // An agent sees only its own stale work; a human role keeps the whole workspace in view.
     section('stale',"SELECT id,title,status,owner,lease_until,priority,creator FROM tasks WHERE workspace_id=? AND lease_until<? AND status IN ('doing','blocked','review') AND (owner=? OR ?='human') ORDER BY lease_until,id",[s.ws,now(),actor,s.role(actor).kind],taskRow);
-    section('facts',"SELECT f.id,f.key,substr(f.body,1,160) AS body,substr(f.source,1,120) AS source,f.checked_at,f.version,f.expires_at,min(e.id) AS event_id FROM events e JOIN facts f ON f.workspace_id=e.workspace_id AND e.entity_id='F'||f.id WHERE e.workspace_id=? AND e.id>? AND e.entity='fact' AND (f.expires_at IS NULL OR f.expires_at>=?) GROUP BY f.id ORDER BY event_id",[s.ws,since,now()],r=>({id:`F${r.id}`,key:clip(r.key,80),text:clip(r.body,140),until:factUntil(r.expires_at),source:clip(r.source,90),checked_at:r.checked_at,version:r.version,event_id:r.event_id}));
+    section('facts',"SELECT f.id,f.key,substr(f.body,1,160) AS body,substr(f.source,1,120) AS source,f.checked_at,f.version,f.expires_at,min(e.id) AS event_id FROM events e JOIN facts f ON f.workspace_id=e.workspace_id AND e.entity_id='F'||f.id WHERE e.workspace_id=? AND e.id>? AND e.entity='fact' AND (f.expires_at IS NULL OR f.expires_at>=?) GROUP BY f.id ORDER BY event_id",[s.ws,since,now()],r=>({id:`F${r.id}`,key:clip(r.key,80),text:clip(r.body,140),until:factUntil(r.expires_at),source:clip(r.source,90),checked_at:r.checked_at,version:r.version,event_id:r.event_id}),changeLimit);
     const feedback = feedbackSummary(s,actor);
     if (feedback) sections.feedback = [feedback];
     const pace = paceRow(s);
@@ -487,20 +491,24 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
     const session = s.get('SELECT * FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL',s.ws,actor);
     const role = s.role(actor);
     sections.session = [{state:session ? sessionState(session) : 'unregistered',provider:session?.provider ?? role.provider,usage:clip(role.usage,120),usage_until:role.usage_until,last_seen_at:session?.last_seen_at ?? null}];
+    Object.assign(data.counts,topicCounts(s));
+    withCloses(s,data);
     // Bound JSON as well as terminal output, preserving counts and lookup IDs for omitted rows.
-    while (JSON.stringify(data).length > 5_800 || Object.values(sections).reduce((n,rows)=>n+rows.length,0) > 33) {
+    // Reserve room in the JSON budget for the remaining-events count.
+    while (JSON.stringify(data).length > 5_770 || Object.values(sections).reduce((n,rows)=>n+rows.length,0) > rowBudget) {
       // Keep delta notifications ahead of snapshots: a bounded snapshot must not prevent the
       // next cursor from making progress, nor hide a returned delta in terminal rendering.
       const delta = (key: string) => key === 'facts' || key === 'answers' || key === 'replies';
       const candidates = Object.entries(sections).filter(([key,rows])=>key !== 'session' && key !== 'stop' && key !== 'hold' && key !== 'wip' && key !== 'checkpoint' && key !== 'notification_progress' && rows.length > 0)// The feedback count goes first: it is never work (T1113).
-      .sort((a,b)=>Number(b[0]==='feedback')-Number(a[0]==='feedback') || Number(delta(a[0]))-Number(delta(b[0])) || JSON.stringify(b[1]).length-JSON.stringify(a[1]).length);
+      .sort((a,b)=>Number(b[0]==='feedback')-Number(a[0]==='feedback') || Number(delta(a[0]))-Number(delta(b[0]))
+        || (paging ? (b[1].at(-1)?.event_id??0)-(a[1].at(-1)?.event_id??0) : 0)
+        || JSON.stringify(b[1]).length-JSON.stringify(a[1]).length);
       if (!candidates.length) break;
       const omitted = candidates[0][1].pop()!;
       if (omitted.event_id) data.cursor = Math.min(data.cursor,omitted.event_id-1);
       data.truncated = true;
     }
-    Object.assign(data.counts,topicCounts(s));
-    withCloses(s,data);
+    if (paging || data.cursor<cursor) data.remaining_events=remainingContextEvents(s,data.cursor,cursor);
     // The rules are never cut short: a set read in part is no answer (T1276).
     if (options.brief) data.rules = ruleBrief(s,actor);
     return data;
@@ -536,7 +544,12 @@ export function renderContext(data: ContextData): string {
     const values = Object.entries(row).filter(([,value])=>value !== null && value !== '' && value !== false).map(([key,value])=>key === 'id' ? value : `${key}=${value}`).join(' · ');
     lines.push(`${section}: ${clip(values,300)}`);
   }
-  if (data.truncated) lines.push(data.delta?`More changes; continue: sas context --brief --since ${data.cursor} --workspace ${data.workspace} --as ${data.role}`:'More items exist; use tasks, inbox, blockers, humans or facts for details.');
+  if (data.remaining_events) lines.push(`${data.remaining_events} audit events remain; continue: sas context ${data.brief?'--brief ':''}--since ${data.cursor} --workspace ${data.workspace} --as ${data.role}`);
+  else {
+    const snapshotHint = data.truncated?'More items exist; use tasks, inbox, blockers, humans or facts for details.':'';
+    const end = [data.remaining_events===0?'0 audit events remain.':'',snapshotHint].filter(Boolean).join(' ');
+    if (end) lines.push(end);
+  }
   lines.push(data.brief?'Full records: sas show ID. Context does not mark mail read; ack finishes mail.':'Context does not mark mail read. Keep this cursor for --since; use inbox to read, ack to finish.');
   if(data.brief)return [...lines.map(line=>contextLine(line,data.line_length??200)),...(data.rules?renderRules(data):[])].join('\n');
   let result = lines.slice(0,39).join('\n');
