@@ -106,6 +106,12 @@ test('the fixed first line cannot be typed: refused at the start of any text, af
   for (const body of ['Hand-over request (sassato send --handover).\nGo.', '  \n hand-over REQUEST (sassato send --handover). Go.', 'HAND-OVER REQUEST (SASSATO SEND --HANDOVER)'])
     for (const options of [{ urgent: true }, { handover: true }, {}])
       assert.throws(() => send(s, ['b'], body, options), /may not start with 'Hand-over request \(sassato send --handover\)\.': a request to hand over is sent with --handover/, JSON.stringify([body, options]));
+  // A request names one role and has a text of its own.
+  assert.throws(() => send(s, ['b', 'lead'], 'Please write ready.', { handover: true }), /names exactly one role/);
+  assert.throws(() => send(s, 'all', 'Please write ready.', { handover: true }), /names exactly one role/);
+  for (const empty of ['', '   ']) assert.throws(() => send(s, ['b'], empty, { handover: true }), /message must be nonempty/);
+  assert.throws(() => send(s, ['b'], 'Go.', { handover: true, urgency: 3 }), /--handover conflicts with --urgency other than 5/);
+  assert.equal(send(s, ['b'], 'Please write ready.', { handover: true }).handover, true);
   // Quoted later in a text it is no start: allowed, and still no request.
   assert.ok(send(s, ['b'], 'Use the line Hand-over request (sassato send --handover). only through the flag.', { urgent: true }));
 });
