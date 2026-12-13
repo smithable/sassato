@@ -804,7 +804,10 @@ changes receipts. Save its `cursor` for the next `context --since`; `snapshot_cu
 is informational, not the continuation point. Waiter recovery uses its own returned
 cursor and durable progress, not context pagination. Truncation can cause repeat delivery when paging; use stable IDs
 for deduplication. Cursor tracks changed facts and answered questions; current work, pending
-mail and blockers remain visible regardless of --since. Its `questions` are the role's own
+mail and blockers remain visible regardless of --since. On a `--since` page, changed facts
+and answers share the available output budget. An explicit `--limit` still caps each section.
+The remaining audit-event count excludes other workspaces and includes events later pages
+may filter out. JSON exposes it as `remaining_events`. Its `questions` are the role's own
 open questions to humans (asked by it or on a task it owns), each with `age_days` and
 `untouched` as in `humans`. Non-inbox counts are lower bounds.
 Detailed commands show full records. JSON context is limited to roughly 5800 characters;

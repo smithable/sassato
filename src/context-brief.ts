@@ -45,6 +45,11 @@ function change(s:Store,actor:string,event:Row):{section:string;row:Row}|undefin
   }
   return undefined;
 }
+/** Count the workspace's audit events after a page, including events that a later page may filter out. */
+export function remainingContextEvents(s:Store,cursor:number,latest:number):number {
+  if(cursor===latest)return 0;
+  return Number(s.get('SELECT count(*) AS n FROM events WHERE workspace_id=? AND id>?',s.ws,cursor)!.n);
+}
 /** Event-ordered paging: never cross a notification omitted from this page. No receipts are consumed. */
 export function contextDelta(s:Store,options:{since:number;limit?:number;lineLength?:number}):ContextData {
   const actor=s.requireActor(),since=integer(options.since,'since cursor'),count=integer(options.limit??20,'context limit',1,100),lineLength=integer(options.lineLength??200,'line length',80,500);
@@ -68,7 +73,8 @@ export function contextDelta(s:Store,options:{since:number;limit?:number;lineLen
       }
       data.cursor=event.id;
     }
-    if(data.cursor<latest)data.truncated=true;
+    data.remaining_events=remainingContextEvents(s,data.cursor,latest);
+    if(data.remaining_events>0)data.truncated=true;
     const feedback=feedbackSummary(s,actor);
     if(feedback)data.sections.feedback=[feedback];
     const pace=paceRow(s);

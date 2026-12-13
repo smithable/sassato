@@ -232,6 +232,58 @@ test('context cursors never skip facts or answered questions omitted by limits o
   assert.throws(()=>c.context(s,{since:cursor+100}),/ahead of this workspace/);
 });
 
+test('startup context pages share the budget across facts and answers and print the remaining events (T3055)',t=>{
+  const {s}=setup(t);
+  const start=c.context(s).cursor;
+  const expected=new Set();
+  for(let i=0;i<80;i++) {
+    if(i%4===0) {
+      const task=addTask(s,{title:`Question task ${i}`});
+      const question=askHuman(s,task.id,{question:`Choose option ${i}`});
+      as(s,'human',()=>answerQuestion(s,question.id,`Answer ${i}`));
+      expected.add(question.id);
+    } else {
+      const fact=c.setFact(s,`paging-fact-${i}`,{body:'Context evidence. '.repeat(12),source:'record.md'});
+      expected.add(fact.id);
+    }
+    if(i===40) as(s,'human',()=>{
+      initWorkspace(s,'other',fixtureConfig);
+      s.use('other');
+      s.event('workspace','other','fixture',{});
+      s.use('team');
+    });
+  }
+  const before=JSON.stringify(s.all('SELECT * FROM receipts'));
+  const seen=new Set();
+  let cursor=start,pages=0;
+  do {
+    const view=c.context(s,{since:cursor});
+    const output=c.renderContext(view);
+    const remaining=s.all('SELECT id FROM events WHERE workspace_id=?',s.ws).filter(row=>row.id>view.cursor).length;
+    const changes=[...view.sections.facts,...view.sections.answers];
+    if(pages===0)assert.ok(changes.length>=15,'the startup page should hold substantially more than three rows per section');
+    assert.ok(JSON.stringify(view).length<=5800);
+    assert.ok(output.length<=6000);
+    assert.ok(output.split('\n').length<=40);
+    assert.equal(view.remaining_events,remaining);
+    assert.match(output,new RegExp(`\\n${remaining} audit events remain`));
+    if(remaining)assert.ok(output.includes(`--since ${view.cursor}`));
+    for(const row of changes) {
+      assert.ok(row.event_id>cursor && row.event_id<=view.cursor);
+      assert.match(output,new RegExp(`\\n(?:facts|answers): ${row.id} ·`));
+      assert.ok(!seen.has(row.id),`replayed ${row.id}`);
+      seen.add(row.id);
+    }
+    assert.ok(view.cursor>cursor);
+    cursor=view.cursor;
+    pages++;
+    assert.ok(pages<=6,`consumed ${pages} pages for 80 records`);
+    if(!remaining)break;
+  } while(true);
+  assert.deepEqual(seen,expected);
+  assert.equal(JSON.stringify(s.all('SELECT * FROM receipts')),before);
+});
+
 
 test('role reasoning and permission settings persist with human-only permission changes',t=>{
   const {s}=setup(t);
