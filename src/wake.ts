@@ -211,14 +211,14 @@ function openBlocks(s: Store, actor: string): string {
     .map((b) => `T${b.task_id} on ${b.waiting_on ?? b.kind}`).join(', ');
 }
 
-/** The answer to a nudge (T1253): why the role is not writing. Until something changes for it, or for the stated
- * hours (T1921), no new nudge. */
+/** The answer to a nudge (T1253): why the role is not writing. A plain answer holds for up to one hour (T3054).
+ * A reason with explicit hours holds for that time whatever changes (T1921). */
 export function idleReason(s: Store, reason: string, hours?: number): Row {
   const actor = s.requireActor(), why = text(reason, 'idle reason', 500);
   const until = hours === undefined ? undefined : new Date(Date.now() + integer(hours, 'hours', 1, 24) * 3_600_000).toISOString();
   return s.tx(() => ({ event: `E${s.event('idle', actor, 'reason', { reason: why, ...(until ? { until } : {}) })}`, role: actor, reason: why,
     next: until ? `No new nudge before ${until}, whatever changes for you.`
-      : 'No new nudge until something changes for you: urgent or needs-reply mail, a task assigned or made ready, a block resolved.' }));
+      : 'No new nudge until one hour passes or something changes for you: urgent or needs-reply mail, a task assigned or made ready, a block resolved.' }));
 }
 
 /** The asks of the session checks for this wake. A check that fails never costs the wake. */

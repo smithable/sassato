@@ -141,7 +141,7 @@ Mail:       send ROLE[,ROLE]|all TEXT [--re T1] [--urgency 0..10] [--reason TEXT
               (STOP, each entry's full text, mail to acknowledge), save the cursor, and end with the re-arm command
               [--waiting-for TEXT] [--expect-minutes N]: what the wait is for and how long it should take (else the open blocks)
             busy | free: the role says it is in a turn, or ready again (no text; an unread urgent mail to a busy role waits, no alarm; for hooks)
-            idle-reason TEXT [--hours N]: answer a nudge (why nothing is being written); no new nudge until something changes for you (ordinary mail is no change), or for N hours
+            idle-reason TEXT [--hours N]: answer a nudge; quiet for up to one hour unless something changes for you (--hours N holds for N hours regardless)
 Knowledge:  fact set KEY TEXT --source LOCATION [--expires DATE|none] [--expect VERSION] [--guard WORD,WORD|none]
             fact get KEY | fact history KEY | facts (an expired fact stays readable, marked, and leaves the context)
             prune [--days N] [--section NAME[,NAME]] (read-only: what may be closed, dropped or corrected, each with its rule)

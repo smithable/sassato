@@ -67,7 +67,7 @@ test('an idle reason holds the free nudge until something changes for the role, 
   f.holds(); f.as('b', () => markBusy(f.s, 'free'));
   assert.equal((await f.wait('b')).reason, 'nudge');
   f.as('b', () => idleReason(f.s, 'working on the held task'));
-  assert.equal((await f.wait('b', 3 * 3600)).reason, 'timeout', 'three hours later, no second nudge');
+  assert.equal((await f.wait('b', 30 * 60)).reason, 'timeout', 'no second nudge inside the hour');
   assert.equal(f.events('free').length, 1);
   f.as('lead', () => addTask(f.s, { title: 'New', forRole: 'b' }));
   const next = await f.wait('b', 1800);
@@ -138,12 +138,13 @@ test('a reason with hours holds the free nudge for them across a later turn\'s b
   assert.ok(minutes(given) >= 120, `the nudge came after the two hours, at ${minutes(given)} minutes`);
 });
 
-test('a plain reason written inside the turn that ends free holds until something changes (T2956)', async (t) => {
+test('a plain reason written inside the turn that ends free keeps its one-hour hold (T2956, T3054)', async (t) => {
   const g = fixture(t);
   g.holds();
   g.as('b', () => { markBusy(g.s, 'busy'); idleReason(g.s, 'waiting for a read'); markBusy(g.s, 'free'); });
-  assert.equal((await g.wait('b', 3 * 3600)).reason, 'timeout');
+  assert.equal((await g.wait('b', 59 * 60)).reason, 'timeout');
   assert.equal(g.events('free').length, 0);
+  assert.equal((await g.wait('b', 120)).reason, 'nudge');
 });
 
 test('a reason from before the role took the task it holds does not hold the nudge (T2956, T3243)', async (t) => {
@@ -160,7 +161,7 @@ test('a plain reason given after the take holds across later turns that write no
   f.as('b', () => { markBusy(f.s, 'busy'); idleReason(f.s, 'my app run waits for the load'); markBusy(f.s, 'free'); });
   mock.timers.tick(20 * 60_000);
   f.as('b', () => { markBusy(f.s, 'busy'); noteTask(f.s, held.id, 'the run passed'); f.s.event('checkpoint', 'b', 'saved', {}); markBusy(f.s, 'free'); });
-  assert.equal((await f.wait('b', 3 * 3600)).reason, 'timeout', 'no free nudge while nothing changes for it');
+  assert.equal((await f.wait('b', 39 * 60)).reason, 'timeout', 'no free nudge inside the hour');
   assert.equal(f.events('free').length, 0);
 });
 
@@ -170,8 +171,19 @@ test('a reason given after the take holds across a later turn that writes nothin
   f.as('b', () => { markBusy(f.s, 'busy'); idleReason(f.s, 'tests wait for the load to drop'); markBusy(f.s, 'free'); });
   mock.timers.tick(15 * 60_000);
   f.as('b', () => { markBusy(f.s, 'busy'); markBusy(f.s, 'free'); });   // a wake that only re-arms
-  assert.equal((await f.wait('b', 3 * 3600)).reason, 'timeout');
+  assert.equal((await f.wait('b', 44 * 60)).reason, 'timeout');
   assert.equal(f.events('free').length, 0);
+});
+
+test('a later free mark cannot reset the idle reason when the role has open work (T3054)', async (t) => {
+  const f = fixture(t);
+  f.as('lead', () => addTask(f.s, { title: 'For b', forRole: 'b' }));
+  f.as('b', () => { markBusy(f.s, 'busy'); idleReason(f.s, 'waiting for a decision'); markBusy(f.s, 'free'); });
+  mock.timers.tick(15 * 60_000);
+  f.as('b', () => { markBusy(f.s, 'busy'); markBusy(f.s, 'free'); });
+  assert.equal((await f.wait('b', 44 * 60)).reason, 'timeout');
+  assert.equal(f.events('free').length, 0);
+  assert.equal((await f.wait('b', 120)).reason, 'nudge');
 });
 
 test('a checkpoint before the take, or a note from an earlier hold of the task, is not work on it (T3243)', async (t) => {
