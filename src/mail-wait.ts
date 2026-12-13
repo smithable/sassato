@@ -568,11 +568,28 @@ function scanFree(s:Store,actor:string,wall:number):{next:number;nudge?:{minutes
   const latest=s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='idle' AND entity_id=? AND action='reason' ORDER BY id DESC LIMIT 1",s.ws,actor);
   const held=latest?reasonUntil(latest.detail):undefined;
   if(held!==undefined&&wall<held)return {next:Math.min(Math.max(held,wall+1000),later)};
-  const reason=s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='idle' AND entity_id=? AND action='reason' AND id>? ORDER BY id DESC LIMIT 1",s.ws,actor,turnStart);
+  // T3243: a reason given since the role took the task it holds in doing answers for that task across later turns too,
+  // until something changes for it (as the quiet nudge reads it); one from before it took the task does not. With
+  // several held, the earliest of their latest takes bounds it: a write while holding any of them is about that work.
+  const doing=work.reason==='own-work'?work.tasks:[];
+  // Each held task's latest take by the role (0 when none is recorded, as for an import).
+  const takes=new Map<string,number>(doing.map(t=>[t,Number(s.get("SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='claimed' AND actor=?",s.ws,t,actor)?.n??0)]));
+  // The earliest recorded take; a task with none (0) does not pull it back to the start.
+  const took=Math.min(Infinity,...[...takes.values()].filter(n=>n>0)),from=Number.isFinite(took)?took:0;
+  const reason=s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='idle' AND entity_id=? AND action='reason' AND id>? ORDER BY id DESC LIMIT 1",s.ws,actor,from?Math.min(turnStart,from):turnStart);
   const until=reason?reasonUntil(reason.detail):undefined;
   if(until!==undefined&&wall<until)return {next:Math.min(Math.max(until,wall+1000),later)};
   const change=reason&&until===undefined?changeFor(s,actor,Number(reason.id)):undefined;
   if(reason&&until===undefined&&!change)return {next:later};
+  // T3243: a role that wrote on a task it holds in doing since its latest take of that task (a note or any change to it
+  // but its making and take, mail naming it), or a checkpoint since the earliest of those takes, inside the quiet nudge's
+  // window is at work on it, not free; the quiet nudge still asks after that window.
+  const quiet0=nudgePace(settings).minutes*60_000;
+  const on=doing.map(()=>"(id>? AND ((entity='task' AND entity_id=? AND action NOT IN ('created','claimed')) OR (entity='message' AND action='sent' AND json_extract(detail,'$.task')=?)))");
+  const onIt=doing.length?s.get(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND ((entity='checkpoint' AND id>?) OR ${on.join(' OR ')}) ORDER BY id DESC LIMIT 1`,
+    s.ws,actor,from,...doing.flatMap(t=>[takes.get(t)??0,t,t])):undefined;
+  const busyUntil=onIt?Date.parse(onIt.created_at)+quiet0:0;
+  if(wall<busyUntil)return {next:Math.min(Math.max(busyUntil,wall+1000),later)};
   const due=Math.max(count?Date.parse(nudges[count-1].created_at)+again:Math.max(free+first,wrote?Date.parse(wrote.created_at)+again:0),expect,quiet?Date.parse(quiet.created_at)+again:0,change?Date.parse(change.created_at)+again:0);
   if(wall<due)return {next:Math.min(Math.max(due,wall+1000),later)};
   const tasks=work.tasks.slice(0,1),minutes=Math.round((wall-free)/60_000);
