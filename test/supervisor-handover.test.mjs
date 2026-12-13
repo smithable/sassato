@@ -181,6 +181,15 @@ test('a request already acted on is not withdrawn: ready written, or sent to an 
   const asked = send(ready, ['b'], 'Please write ready.', { handover: true });
   assert.throws(() => withdrawHandover(ready, 'b', 'too late'), new RegExp(`generation 3 is ready \\(it wrote ready after ${asked.id}\\): the request was acted on`));
   assert.equal(ready.all("SELECT 1 FROM events WHERE action='handover-withdrawn'").length, 0);
+  // Another state than ready says that state, not that it wrote ready (T3267).
+  const other = generation(t, 'reconciling');
+  other.event('managed-transition', 't4', 'attended-launch-intent', { generation: 3 });
+  const pending = send(other, ['b'], 'Please write ready.', { handover: true });
+  assert.throws(() => withdrawHandover(other, 'b', 'too late'), (error) => {
+    assert.match(error.message, new RegExp(`generation 3 is reconciling, not running: ${pending.id} cannot be withdrawn now`));
+    assert.doesNotMatch(error.message, /wrote ready/);
+    return true;
+  });
   const running = generation(t, 'running');
   const old = send(running, ['b'], 'Please write ready.', { handover: true });
   running.event('managed-transition', 't4', 'attended-launch-intent', { generation: 3 });
