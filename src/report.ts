@@ -146,10 +146,12 @@ export function stepsIn(kinds: readonly ReportKind[], line: string, cwd?: string
       if (merge) found.push({ kind: 'merge', step: merge });
       else if (kinds.includes('gate') && program(name) === 'gate.sh' && !args.some((arg) => arg.startsWith('--'))) found.push({ kind: 'gate', step: {} });
     }
-    steps.push(...found.map(({ kind, step }) => ({ kind, step: { ...step, ...(dir === undefined ? {} : { dir }) } })));
+    for (const { kind, step } of found) {
+      // A bound on what one line can make the command read: 20 steps of each kind, as each kind had on its own.
+      if (steps.filter((s) => s.kind === kind).length < 20) steps.push({ kind, step: { ...step, ...(dir === undefined ? {} : { dir }) } });
+    }
   }
-  // A bound on what one line can make the command read.
-  return steps.slice(0, 20);
+  return steps;
 }
 
 /** One read of a checkout; nothing on any failure. */

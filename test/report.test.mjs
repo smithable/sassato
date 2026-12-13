@@ -11,7 +11,7 @@ import { send } from '../dist/coordination.js';
 import { addTask, takeTask, noteTask, submitTask, reviewTask } from '../dist/tasks.js';
 import { requestStop } from '../dist/control.js';
 import { askChecks, explain } from '../dist/checks.js';
-import { report, repositoryName, shellCommands, stepsOf } from '../dist/report.js';
+import { report, repositoryName, shellCommands, stepsIn, stepsOf } from '../dist/report.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { ownChangesSince } from '../dist/checkpoints.js';
 import { OWN_WRITE } from '../dist/mail-wait.js';
@@ -214,6 +214,8 @@ test('one report all records every push, merge and gate of a line, as the three 
   assert.equal(f.hook('b', 'all', `cd ${work.path} && git push -q origin c/t999-thing && gh pr merge 12 --squash && scripts/gate.sh`), 3);
   assert.deepEqual(f.reports().map((r) => [r.kind, r.state]), [['push', 'done'], ['merge', 'done'], ['gate', 'done']], 'in the order the line runs them');
   assert.equal(f.reports()[0].branch, 'c/t999-thing'); assert.equal(f.reports()[1].pr, 12);
+  // Each kind keeps its own bound of 20: a gate after 21 pushes is still recorded.
+  assert.equal(stepsIn(['push', 'merge', 'gate'], `${Array.from({ length: 21 }, (_, i) => `git push origin b${i}`).join(' && ')} && scripts/gate.sh`, work.path).map(({ kind }) => kind).join(','), `${Array(20).fill('push').join(',')},gate`);
   // The ending is the whole line's, as with the single kinds (docs: 'The ending is the whole line's'): a line that fails
   // records each of its steps as failed, which no check reads as the step's own result.
   f.hook('b', 'all', `cd ${work.path} && scripts/gate.sh && git push origin c/t999-thing`, { hook_event_name: 'PostToolUseFailure', error: 'Exit code 2', tool_response: undefined });
