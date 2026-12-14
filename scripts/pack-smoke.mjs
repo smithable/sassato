@@ -41,9 +41,9 @@ try {
   const tasks=JSON.parse(run('npm',[...npx,'sas','tasks','--json'],clean,env));assert.equal(tasks.items[0].id,'T1');
   run('npm',[...npx,'sas','take','T1','--as','builder','--json'],clean,env);
   const submitted=JSON.parse(run('npm',[...npx,'sas','submit','T1','Packed submit','--reviewer','reviewer','--as','builder','--json'],clean,env));assert.equal(submitted.status,'review');
-  const stopped=JSON.parse(run('npm',[...npx,'sas','stop','--as','human','--no-wait','--json'],clean,env));
+  const stopped=JSON.parse(run('npm',[...npx,'sas','stop','--as','human','--no-wait','--json'],clean,{...env,SASSATO_ROLE:'human'}));
   assert.equal(stopped.complete,true);assert.ok(stopped.statuses.every(row=>row.state==='inactive'));
-  run('npm',[...npx,'sas','resume-work','--as','human','--json'],clean,env);
+  run('npm',[...npx,'sas','resume-work','--as','human','--json'],clean,{...env,SASSATO_ROLE:'human'});
   const progress=JSON.parse(run('npm',[...npx,'sas','progress','save','--cursor','0','--expect','0','--as','builder','--json'],clean,env));
   assert.equal(progress.cursor,0);assert.equal(progress.version,1);
   const checkpoint=JSON.parse(run('npm',[...npx,'sas','checkpoint','save','--current','Package verified','--next','Review next task','--notes','No jobs; CLI smoke passed','--evidence',join(pkg,'examples/recovery-evidence.example.json'),'--as','builder','--json'],clean,env));

@@ -21,6 +21,19 @@ Strings containing spaces must be quoted. A value beginning with `--` can use th
 `--option=VALUE` form; use `--` before positional text beginning with a dash.
 IDs are returned by creation commands and are stable. Examples below use T1/H1/M1.
 
+## Session identity and human writes
+
+For workspace writes, Sassato reads the session role from `SASSATO_ROLE` and
+uses the nearest readable parent process that names a role when it is absent.
+A human write with no session role requires a controlling terminal. Agent
+sessions still need a configured relay to act for a human. Reads keep their
+existing identity rules.
+
+This check catches mistakes in a session's role and simple changes to the
+child's environment. A process that detaches and creates its own terminal can
+still pass the terminal check. Enforcing a local authority boundary requires a
+separate operating system user.
+
 ## Supervisor observations
 
 `supervise` (or `supervise status`) reads registered session state, responsiveness,

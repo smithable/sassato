@@ -262,7 +262,7 @@ function startWatcher(operator: Store, codex: string) {
     const log = openSync(join(stateDir(operator), 'watcher.log'), 'a', 0o600);
     const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'sassato.js');
     const child = spawn(process.execPath, [bin, 'watch-roles', ...list, '--db', operator.path, '--workspace', operator.workspace, '--as', operator.actor!],
-      { detached: true, stdio: ['ignore', log, log], env: { ...launcherEnvironment(), PATH: `${dirname(codex)}:${process.env.PATH ?? ''}` } });
+      { detached: true, stdio: ['ignore', log, log], env: { ...launcherEnvironment(), SASSATO_ROLE: operator.actor!, PATH: `${dirname(codex)}:${process.env.PATH ?? ''}` } });
     child.on('error', () => {}); child.unref(); closeSync(log);
     return child.pid;
   };
