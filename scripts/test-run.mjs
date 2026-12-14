@@ -1,7 +1,7 @@
 // `npm test`: the whole suite, two test files at once on a machine of ours and three in CI (T3219):
 // three beside other heavy work filled the machine's cores. SASSATO_TEST_CONCURRENCY, given, wins.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,8 +33,15 @@ export function testEnvironment(bin, inherited = process.env) {
   return env;
 }
 
-function runSuite(command, env, separateAncestry) {
-  const quoted = command.map(arg => `'${arg.replaceAll("'", "'\"'\"'")}'`).join(' ');
+const shellQuote = arg => `'${arg.replaceAll("'", "'\"'\"'")}'`;
+
+function runSuite(command, env, separateAncestry, bin) {
+  const statusPath = join(bin, 'suite-status');
+  let quoted = command.map(shellQuote).join(' ');
+  if (separateAncestry) {
+    // The test process's status survives a transient launcher losing the service's exit status.
+    quoted += `; result=$?; printf '%s\\n' "$result" > ${shellQuote(statusPath)} && exit "$result"`;
+  }
   // Human CLI fixtures act from a terminal, including on the headless Linux CI runner.
   const argv = process.platform === 'linux' && (separateAncestry || !process.stdin.isTTY)
     ? ['script', '-qefc', quoted, '/dev/null']
@@ -45,11 +52,18 @@ function runSuite(command, env, separateAncestry) {
   // Carry only the test run's settings into the service, even if the manager has its own environment.
   const names = ['PATH', 'HOME', 'TERM', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'CI', 'SASSATO_TEST_CONCURRENCY'];
   const settings = Object.entries(env).filter(([name]) => names.includes(name));
-  return spawnSync('systemd-run', [
+  const run = spawnSync('systemd-run', [
     '--user', '--quiet', '--pipe', '--wait', '--collect', '--expand-environment=no',
     `--working-directory=${process.cwd()}`, '--', '/usr/bin/env', '-i',
     ...settings.map(([name, value]) => `${name}=${value}`), ...argv,
   ], { env, stdio: 'inherit' });
+  if (run.error || run.signal) return run;
+  if (!existsSync(statusPath)) {
+    console.error('npm test: the isolated test process did not record its exit status');
+    return { ...run, status: run.status || 1 };
+  }
+  const status = readFileSync(statusPath, 'utf8').trim();
+  return { ...run, status: /^[0-9]{1,3}$/.test(status) && Number(status) <= 255 ? Number(status) : 1 };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -67,7 +81,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const cli = fileURLToPath(new URL('../bin/sassato.js', import.meta.url));
     for (const name of ['sassato', 'sas']) symlinkSync(cli, join(bin, name));
-    run = runSuite(command, testEnvironment(bin), separateAncestry);
+    run = runSuite(command, testEnvironment(bin), separateAncestry, bin);
   } finally {
     rmSync(bin, { recursive: true, force: true });
   }

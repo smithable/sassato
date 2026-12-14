@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { delimiter } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join, resolve } from 'node:path';
 import test from 'node:test';
 import { concurrency, nodeArgs, testEnvironment, testFiles } from '../scripts/test-run.mjs';
 
@@ -30,4 +33,32 @@ test('fixture processes get the worktree CLI path and no caller identity', () =>
     PATH: `/test-bin${delimiter}/installed`, CI: 'true', SASSATO_TEST_CONCURRENCY: '1',
   });
   assert.equal(inherited.SASSATO_ROLE, 'sol-1');
+});
+
+test('a worker run reports the result written by the test process and requires that result', { skip: process.platform !== 'linux' }, t => {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-test-result-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'test'));
+  writeFileSync(join(dir, 'systemd-run'), `#!/bin/sh
+if [ "$SKIP_TEST_PAYLOAD" = 1 ]; then exit 0; fi
+while [ "$1" != -- ]; do shift; done
+shift
+"$@"
+exit 1
+`, { mode: 0o700 });
+  const run = (source, skip = '') => {
+    writeFileSync(join(dir, 'test', 'case.test.mjs'), source);
+    return spawnSync(process.execPath, [resolve('scripts/test-run.mjs')], {
+      cwd: dir, encoding: 'utf8', timeout: 20000,
+      env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}`, SASSATO_ROLE: 'fixture', SKIP_TEST_PAYLOAD: skip },
+    });
+  };
+  const passed = run('export {};');
+  assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+  const failed = run('throw new Error("fixture failed");');
+  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+  assert.match(failed.stdout + failed.stderr, /fixture failed/);
+  const absent = run('export {};', '1');
+  assert.equal(absent.status, 1);
+  assert.match(absent.stderr, /did not record its exit status/);
 });
