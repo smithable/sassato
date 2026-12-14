@@ -7,8 +7,9 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { send, processIdentity } from '../dist/coordination.js';
+import { send, processIdentity, setRole } from '../dist/coordination.js';
 import { confirmUrgent, received } from '../dist/urgent-confirm.js';
+import { timeTable, formatTimeTable } from '../dist/stats-time.js';
 
 const bin = resolve('bin/sassato.js');
 function fixture(t) {
@@ -45,14 +46,16 @@ test('received by a wake delivery: a wake result naming the mail counts without 
   assert.equal(received(f.s, other.id, 'b'), true);
 });
 
-test('not received: an issue and one escalation to the next of the chain', async (t) => {
+test('not received: a late event and one escalation to the next of the chain', async (t) => {
   const f = fixture(t), m = f.mail('a', 'lead');
   f.s.actor = 'a';
   const got = await confirmUrgent(f.s, m, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => new Promise(r => setTimeout(r, 400)) });
   assert.equal(got.received, false); assert.deepEqual(got.waiting, ['lead']);
   assert.equal(got.escalated_to, 'coordinator', 'the recipient lead is skipped, the next role of the chain told');
-  const issue = f.s.get('SELECT title,for_role,creator FROM tasks WHERE id=?', Number(String(got.issue).replace(/^T/, '')));
-  assert.match(issue.title, /^Feedback \(issue\): urgent M\d+ to lead not received in \d+ s$/); assert.equal(issue.creator, 'a');
+  assert.equal(got.issue, undefined);
+  const late = f.s.get("SELECT entity_id,detail FROM events WHERE entity='urgent-receipt' AND action='late'");
+  assert.equal(late.entity_id, 'lead'); assert.equal(JSON.parse(late.detail).message, m.id);
+  assert.equal(f.s.get('SELECT count(*) n FROM tasks').n, 0);
   const mails = f.s.all("SELECT body,urgent FROM messages WHERE sender='a' AND id>?", Number(m.id.slice(1)));
   assert.equal(mails.length, 1); assert.equal(mails[0].urgent, 1); assert.match(mails[0].body, new RegExp(m.id));
   assert.equal(f.s.get("SELECT count(*) n FROM receipts WHERE recipient='coordinator' AND state='unread'").n, 1, 'only one escalation mail');
@@ -69,7 +72,7 @@ async function waitForConfirmation(f, id) {
   assert.fail(`no confirmation recorded for ${id}`);
 }
 
-test('urgent send returns with the message unread, then the background check raises one issue and escalation (T3056)', async (t) => {
+test('urgent send returns with the message unread, then the background check records lateness and sends the escalation (T3056)', async (t) => {
   const f = fixture(t);
   const settings = f.cli(['workspace', 'set', '--urgent-confirm-seconds', '5', '--as', 'human']);
   assert.equal(settings.status, 0, settings.stderr);
@@ -83,16 +86,15 @@ test('urgent send returns with the message unread, then the background check rai
   const result = await waitForConfirmation(f, id);
   assert.deepEqual(result.waiting, ['b']);
   assert.equal(result.escalated_to, 'lead');
-  assert.match(result.issue, /^T[1-9]\d*$/);
+  assert.equal(result.issue, undefined);
   assert.equal(receipt(), 'unread');
-  const issues = f.s.all("SELECT title FROM tasks WHERE title LIKE 'Feedback (issue)%'");
-  assert.equal(issues.length, 1);
-  assert.ok(issues[0].title.includes(`urgent ${id} to b not received`));
+  assert.equal(f.s.get("SELECT count(*) n FROM tasks WHERE title LIKE 'Feedback (issue)%'").n, 0);
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='urgent-receipt' AND entity_id='b' AND action='late'").n, 1);
   const lead = f.cli(['inbox', '--peek', '--as', 'lead', '--json']);
   assert.deepEqual(JSON.parse(lead.stdout).map(row => row.id), [result.escalation]);
   const outbox = f.cli(['sent', '--as', 'a', '--json']);
   const original = JSON.parse(outbox.stdout).find(row => row.id === id);
-  assert.equal(original.confirmation.issue, result.issue);
+  assert.equal(original.confirmation.escalation, result.escalation);
 });
 
 test('a later read resolves the background receipt check without an issue (T3056)', async (t) => {
@@ -158,8 +160,60 @@ test('T2619: a recipient whose armed waiter is from another build gets no issue 
   assert.deepEqual((await confirmUrgent(f.s, none, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => new Promise(r => setTimeout(r, 400)) })).stale_build, ['lead'], 'an armed waiter that recorded no build is older');
   const dead = f.mail('a', 'b'); armed(f, 'b', 'old-build-id', false);
   const gone = await confirmUrgent(f.s, dead, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => new Promise(r => setTimeout(r, 400)) });
-  assert.deepEqual(gone.waiting, ['b'], 'an old-build waiter that is no longer running is a real alarm'); assert.ok(gone.issue);
+  assert.deepEqual(gone.waiting, ['b'], 'an old-build waiter that is no longer running is a real alarm'); assert.equal(gone.issue, undefined); assert.equal(lateCount(f, 'b'), 1);
   const cur = f.mail('a', 'coordinator'); armed(f, 'coordinator', mine);
   const real = await confirmUrgent(f.s, cur, { seconds: 1, settle: 0, everyMs: 10, sleep: async () => new Promise(r => setTimeout(r, 400)) });
-  assert.deepEqual(real.waiting, ['coordinator']); assert.ok(real.issue, 'a waiter on this build that did not deliver is a real alarm');
+  assert.deepEqual(real.waiting, ['coordinator']); assert.equal(lateCount(f, 'coordinator'), 1, 'a waiter on this build that did not deliver is a real alarm');
+});
+
+const lateCount = (f, role) => f.s.get("SELECT count(*) n FROM events WHERE entity='urgent-receipt' AND entity_id=? AND action='late'", role).n;
+
+test('late receipts are counted per recipient and raise one issue per local day after three in a rolling hour', async (t) => {
+  const f = fixture(t);
+  f.as('human', () => setRole(f.s, 'fable', { kind: 'agent' }));
+  const time = (day, hour, minute) => new Date(2026, 3, day, hour, minute).getTime();
+  t.mock.timers.enable({ apis: ['Date'], now: time(4, 22, 30) });
+  const confirm = async (message, seconds) => {
+    f.s.actor = 'a';
+    return confirmUrgent(f.s, message, {
+      seconds, settle: 0,
+      sleep: async () => { t.mock.timers.tick(seconds * 1000); },
+    });
+  };
+  const late = (role, seconds) => {
+    const message = f.mail('a', role);
+    return confirm(message, seconds).then(result => ({ message, result }));
+  };
+  assert.equal((await late('b', 1)).result.issue, undefined);
+  t.mock.timers.setTime(time(4, 23, 40));
+  const second = await late('b', 2);
+  assert.equal(second.result.issue, undefined);
+  const separate = await late('lead', 9);
+  assert.equal(separate.result.issue, undefined);
+  t.mock.timers.setTime(time(4, 23, 50));
+  const third = await late('b', 3);
+  assert.equal(third.result.issue, undefined, 'the first mail fell outside the rolling hour');
+  t.mock.timers.setTime(time(4, 23, 55));
+  const fourth = await late('b', 4);
+  assert.match(fourth.result.issue, /^T[1-9]\d*$/);
+  let issues = f.s.all("SELECT title,for_role FROM tasks WHERE title LIKE 'Feedback (issue)%'");
+  assert.equal(issues.length, 1);
+  assert.equal(issues[0].for_role, 'fable');
+  assert.ok(issues[0].title.includes([second.message.id, third.message.id, fourth.message.id].join(', ')));
+  t.mock.timers.setTime(time(4, 23, 58));
+  assert.equal((await late('b', 5)).result.issue, undefined);
+  assert.equal((await confirm(fourth.message, 4)).escalation, undefined, 'replaying the same mail does not record or escalate again');
+  assert.equal(lateCount(f, 'b'), 5);
+  assert.equal(lateCount(f, 'lead'), 1);
+
+  t.mock.timers.setTime(time(5, 0, 1));
+  assert.match((await late('b', 6)).result.issue, /^T[1-9]\d*$/);
+  const day = timeTable(f.s, { day: '2026-04-04' });
+  assert.deepEqual(day.roles.find(row => row.role === 'b').late_urgent_receipts, { count: 5, longest_wait_seconds: 5 });
+  assert.deepEqual(day.roles.find(row => row.role === 'lead').late_urgent_receipts, { count: 1, longest_wait_seconds: 9 });
+  assert.match(formatTimeTable(day), /late urgent receipts: 5 · longest wait 5 s/);
+  const nextDay = timeTable(f.s, { day: '2026-04-05', role: 'b', now: new Date(time(5, 0, 2)) });
+  assert.deepEqual(nextDay.roles[0].late_urgent_receipts, { count: 1, longest_wait_seconds: 6 });
+  issues = f.s.all("SELECT title FROM tasks WHERE title LIKE 'Feedback (issue)%'");
+  assert.equal(issues.length, 2, 'at most one issue per role per local day');
 });

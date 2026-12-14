@@ -1188,11 +1188,13 @@ recipients are exempt.
 
 Receipt means delivery in a saved wake or a read or acknowledged inbox receipt. See
 `sassato sent` for current receipts and later confirmation results. For an overdue
-receipt, one transaction files a feedback issue and, if the nudge chain has another
-eligible agent, mails that role. The escalation mail itself needs no confirmation.
-When there is no role to report to, the overdue receipt is still shown in `sent`.
+receipt, the background check records one event per late recipient and mails any
+eligible agent in the nudge chain. The escalation mail itself needs no confirmation.
+Three late receipts for the same role in a rolling hour create one feedback task for
+Fable when that role exists, otherwise the configured escalation role. At most one
+task is created per receiving role per day in the machine's time zone.
 A freshly busy recipient or a recipient whose running waiter is on another build
-does not raise an issue. The original command's exit status describes storing and
+is not counted as late. The original command's exit status describes storing and
 sending the mail.
 
 A digest groups entries under `needs-a-decision`, `review-requested`, `finished`
@@ -1643,7 +1645,7 @@ minute by minute, summing to the part of the day gone:
 - not running: the rest. This is not proof a session was down.
 
 Working wins over a waiter running in the background. Under each role: its nudges that day, sent, answered
-(an idle reason or a take before the next nudge), escalated, and the idle reasons given. `--day` and `--since`
+(an idle reason or a take before the next nudge), escalated, and the idle reasons given. It also reports late urgent receipts and the longest wait at the point the background check marked a receipt late. `--day` and `--since`
 do not go together. Waits are only known from builds that record waiter events.
 
 ### Inbox
