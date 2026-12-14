@@ -770,6 +770,13 @@ of its own through the same hook. Those that begin as a background-task notice, 
 from another agent or sassato's start prompt are left out; **anything else it submits, such as a scheduled or
 looping prompt, is kept as if it were typed**, since the hook's input does not say who wrote it.
 
+**Recorded approval for a relay.** A named `human_relays` role can use a recent hook entry from its own chat to run a workspace command as the human who approved it.
+
+    sassato role set builder --model MODEL --as alice --approved-by-human '#123'
+    sassato relay-actions --limit 20 --as alice
+
+The flag accepts the said entry number or a linked question or fact reference. The list shows actions in that human's name, newest first. It includes the relay, command, source words and exit code when recorded. A used entry cannot be used again, even if the command failed. To resume a human-ordered stop, the approval must name its exact `R` number. See the [relay trust limits](permissions.md).
+
 ## Sessions and context
 
 `checkpoint save --current TEXT --next TEXT --notes TEXT [--expect WIP_VERSION] [--evidence FILE]`

@@ -154,7 +154,10 @@ export function resumeWork(s: Store, selected: string[] = [], options: Selection
       .filter(request => request !== undefined);
     if (s.relay) {
       const protectedStops = requests.filter(request => !agentStop(s,request));
-      check(!protectedStops.length, `Only a human at their own terminal may clear these stop requests: ${protectedStops.map(request => `R${request.id} (${request.role}, requested by ${request.requested_by})`).join(', ')}`,3);
+      const approval = s.approvedRelay();
+      const named = new Set(approval?.words.match(/\bR[1-9][0-9]*\b/g) ?? []);
+      const needsApproval = protectedStops.filter(request => approval?.human !== request.requested_by || !named.has(`R${request.id}`));
+      check(!needsApproval.length, `Only a human at their own terminal or their relay with an approval naming the stop may clear these stop requests: ${needsApproval.map(request => `R${request.id} (${request.role}, requested by ${request.requested_by})`).join(', ')}`,3);
     }
     const at = now();
     return requests.map(request => {

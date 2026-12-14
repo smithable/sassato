@@ -15,7 +15,7 @@ const MAX_BYTES = 4_000_000;
 const BUSY_MS = 500;
 const DRAIN_MS = 2_000;
 
-interface Message { text: string; as: string; relay: string; workspace?: string; cwd: string; re?: string; at: string }
+interface Message { text: string; as: string; relay: string; workspace?: string; cwd: string; re?: string; at: string; fromHook?: boolean }
 
 const spoolDir = (db: string) => `${db}-said`;
 const logFile = (db: string) => `${db}-said.log`;
@@ -80,7 +80,7 @@ function store(db: string, file: string, key: string): void {
         if (message.re !== undefined) {
           try { task = Number(s.task(message.re).id); } catch { log(db, 'stored without a task: --re names none in this workspace'); }
         }
-        s.run('INSERT OR IGNORE INTO said(workspace_id,key,human,relayed_by,task_id,said_at,recorded_at,text) VALUES(?,?,?,?,?,?,?,?)', s.ws, key, message.as, message.relay, task, message.at, now(), message.text);
+        s.run('INSERT OR IGNORE INTO said(workspace_id,key,human,relayed_by,task_id,said_at,recorded_at,text,from_hook) VALUES(?,?,?,?,?,?,?,?,?)', s.ws, key, message.as, message.relay, task, message.at, now(), message.text, message.fromHook === true ? 1 : 0);
       });
     }
     rmSync(file, { force: true });
@@ -126,7 +126,8 @@ export async function runSaid(argv: string[], database: (path?: string) => strin
       parts.push(buffer);
     }
     let words = Buffer.concat(parts).toString('utf8');
-    if (argv.includes('--from-hook')) {
+    const fromHook = argv.includes('--from-hook');
+    if (fromHook) {
       const prompt = (JSON.parse(words) as { prompt?: unknown }).prompt;
       if (typeof prompt !== 'string') { log(db, 'not stored: the hook input holds no prompt'); return; }
       if (NOT_TYPED.test(prompt)) return;
@@ -138,7 +139,7 @@ export async function runSaid(argv: string[], database: (path?: string) => strin
     if (!as) { log(db, 'not stored: --as names the human'); return; }
     const given = option('at'), time = given === undefined ? Date.now() : Date.parse(given);
     if (Number.isNaN(time)) log(db, 'stored with the present time: --at is not a time');
-    const message: Message = { text: words, as, relay, workspace: option('workspace') ?? (process.env.SASSATO_WORKSPACE || undefined), cwd: process.cwd(), re: option('re'), at: new Date(Number.isNaN(time) ? Date.now() : time).toISOString() };
+    const message: Message = { text: words, as, relay, workspace: option('workspace') ?? (process.env.SASSATO_WORKSPACE || undefined), cwd: process.cwd(), re: option('re'), at: new Date(Number.isNaN(time) ? Date.now() : time).toISOString(), fromHook };
     // Asked before anything is written, so that another role's prompt does not reach the disk.
     let why: string | undefined;
     try {
@@ -158,10 +159,10 @@ export async function runSaid(argv: string[], database: (path?: string) => strin
   }
 }
 
-/** The human who may take a text out of the record. A relaying role may write as its human elsewhere; it may not here. */
+/** The human who may take a text out of the record or approve its removal. */
 export function remover(s: Store): string {
   const human = s.requireHuman(), session = process.env.SASSATO_ROLE;
-  check(!session || s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?', s.ws, session)?.kind === 'human', `This session is ${session} (SASSATO_ROLE); only a human removes what was said`, 3);
+  check(!session || s.approvedRelay() || s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?', s.ws, session)?.kind === 'human', `This session is ${session} (SASSATO_ROLE); only a human removes what was said`, 3);
   return human;
 }
 
