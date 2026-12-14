@@ -468,7 +468,7 @@ export function checkOwnRole(s: Store, own: string | undefined, terminal = hasCo
   }
 }
 
-export async function main(argv = process.argv.slice(2)): Promise<void> {
+export async function main(argv = process.argv.slice(2), origin = { parentRole, hasControllingTerminal }): Promise<void> {
   process.umask(0o077);
   // Ahead of every other step: a hook's report must never print or fail, whatever its arguments.
   // T2951: a viewer's hook is refused as quietly as any other failure, on every path that skips the ordinary check below.
@@ -554,9 +554,11 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       if(!readonly&&command!=='migrate') {
         // These observations use the existing writable-store path but do not act as the selected role.
         const observes=['doctor','hold show','issues'].includes(command)||command==='supervise policy'&&str('file')===undefined;
-        const explicit=process.env.SASSATO_ROLE||undefined,own=explicit||(observes?undefined:parentRole());
+        const explicit=process.env.SASSATO_ROLE||undefined,own=explicit||(observes?undefined:origin.parentRole());
         if(own&&own!==explicit) check(!s.get('SELECT 1 FROM roles WHERE workspace_id=? AND name=? AND viewer=1',s.ws,own),'A viewer role may only run supervise status, supervise check, checkpoint show and tasks',3);
-        checkOwnRole(s,own,observes?()=>true:hasControllingTerminal);
+        // Scheduled database copies still require the human role and apply session identity checks.
+        const needsTerminal=!observes&&command!=='backup';
+        checkOwnRole(s,own,needsTerminal?origin.hasControllingTerminal:()=>true);
       }
       // T3102: any writing command of the new build records the hold's end, so the old build stops holding too.
       if(!readonly&&!['migrate','hold set','hold clear'].includes(command)&&actor) settled(s);

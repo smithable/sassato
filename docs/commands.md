@@ -27,7 +27,9 @@ For workspace writes, Sassato reads the session role from `SASSATO_ROLE` and
 uses the nearest readable parent process that names a role when it is absent.
 A human write with no session role requires a controlling terminal. Agent
 sessions still need a configured relay to act for a human. Reads keep their
-existing identity rules.
+existing identity rules. Plain `backup` can copy the database without a
+controlling terminal. It still requires a human role and applies all session
+identity checks.
 
 This check catches mistakes in a session's role and simple changes to the
 child's environment. A process that detaches and creates its own terminal can

@@ -2,7 +2,7 @@ import { fixtureConfig } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Store } from '../dist/storage.js';
@@ -82,4 +82,34 @@ test('a child without a role inherits its parent role for writes and can still r
   assert.match(denied.stderr,/b \(SASSATO_ROLE\), which is not a relay for human/);
   const read=run('tasks');
   assert.equal(read.status,0,read.stderr);
+});
+
+
+test('plain backup can run headless as a human while retaining session and role checks', (t) => {
+  const dir=mkdtempSync(join(tmpdir(),'sassato-own-role-backup-')), db=join(dir,'state.db');
+  const s=new Store(db,'human',{create:true});initWorkspace(s,'team',fixtureConfig);
+  setWorkspaceSettings(s,{human_relays:{human:['b']}});s.close();
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const script=`
+    const {main}=await import('./dist/cli.js');
+    const [parent,...args]=process.argv.slice(1);
+    await main(args,{parentRole:()=>parent||undefined,hasControllingTerminal:()=>false});
+  `;
+  const run=(parent,as,...command)=>spawnSync(process.execPath,['--input-type=module','-e',script,'--',parent,'--db',db,'--workspace','team','--as',as,...command],
+    {encoding:'utf8',timeout:10_000,env:{...process.env,SASSATO_ROLE:'',SASSATO_WORKER_TOKEN:'',SASSATO_WORKER_GENERATION:''}});
+  const copy=join(dir,'copy.db');
+  const backup=run('','human','backup',copy,'--json');
+  assert.equal(backup.status,0,backup.stderr);
+  const stored=new Store(copy,undefined,{readonly:true});
+  try {stored.use('team');assert.equal(stored.role('human').kind,'human');} finally {stored.close();}
+  const unrelated=run('a','human','backup',join(dir,'unrelated.db'));
+  assert.equal(unrelated.status,4,unrelated.stderr);
+  assert.match(unrelated.stderr,/not a relay for human/);
+  const relay=run('b','human','backup',join(dir,'relay.db'));
+  assert.equal(relay.status,3,relay.stderr);
+  assert.match(relay.stderr,/the human's own and no relay does it/);
+  assert.equal(existsSync(join(dir,'relay.db')),false);
+  const write=run('','human','add','Terminal still required');
+  assert.equal(write.status,4,write.stderr);
+  assert.match(write.stderr,/A write as a human comes from the human's own terminal/);
 });
