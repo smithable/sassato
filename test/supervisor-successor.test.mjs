@@ -1139,8 +1139,18 @@ test('a dead Codex generation of a role in restart_roles is retired and started 
   // request ends refused and the role is blocked and told. (A real Codex start is a trial's, not this fixture's.)
   asCodex(f,false);log.length=0;
   await successorRound(f.s,Date.now(),io);
-  assert.equal(outcome().at(-1).action,'refused',JSON.stringify(log));assert.match(outcome().at(-1).reason,/no longer in restart_roles or no longer Codex/);
+  assert.equal(outcome().at(-1).action,'refused',JSON.stringify(log));assert.match(outcome().at(-1).reason,/no longer in restart_roles or whose provider changed/);
   assert.equal(worker(f),undefined);assert.equal(blockedRole(f.s,'builder'),true);
+});
+
+test('an enrolled dead Claude worker requests recovery with the same provider',async t=>{
+  const {f,io,outcome}=await deadGeneration(t);
+  asCodex(f,false);
+  await successorRound(f.s,Date.now(),io);
+  const request=outcome().at(-1);
+  assert.equal(request.by,'restart');
+  assert.equal(request.provider,'claude');
+  assert.equal(request.task,f.task.id);
 });
 
 test('a STOP that comes while a dead generation is looked at stands the restart down, unblocked, and nothing is retired',async t=>{

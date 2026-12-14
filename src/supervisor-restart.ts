@@ -20,14 +20,14 @@ export const RESTART_GAP_MS = 5 * 60_000;
 /** A generation that worked this long gives the role its tries back. */
 export const RESTART_RESET_MS = 60 * 60_000;
 
-/** Whether a request the round is about to carry out as a restart still may be: the switch and a Codex role, now. */
-export function restartStillAllowed(s: Store, role: string): boolean {
-  return !!workspaceSettings(s).restart_roles?.includes(role) && s.role(role).provider === 'codex';
+/** Whether a request the round is about to carry out as a restart still may be: the switch and the dead generation's provider, now. */
+export function restartStillAllowed(s: Store, role: string, provider: string): boolean {
+  return !!workspaceSettings(s).restart_roles?.includes(role) && ['codex', 'claude'].includes(provider) && s.role(role).provider === provider;
 }
 
-/** Whether a dead generation of this record is the restart's: the human's switch, a Codex role, a supervised record. */
+/** Whether a dead generation of this record is the restart's: the human's switch, a matching provider, a supervised record. */
 export function restartable(s: Store, w: Row): boolean {
-  return !!workspaceSettings(s).restart_roles?.includes(w.role as string) && w.provider === 'codex' && s.role(w.role as string).provider === 'codex'
+  return restartStillAllowed(s, w.role, w.provider)
     && JSON.parse(w.context as string).evidence_kind === SUPERVISED;
 }
 
@@ -92,9 +92,9 @@ export function restartDead(s: Store, w: Row, now: number, io: RestartIo): void 
   // The record goes, and the new request is made, in one transaction, after STOP and the switch are read again there.
   const ask = (): void => {
     check(!activeStop(s, [role, s.requireActor()]), 'A STOP came while the generation was looked at', 4);
-    check(restartable(s, w), 'The role left restart_roles, or is no longer Codex, while the generation was looked at', 4);
+    check(restartable(s, w), 'The role left restart_roles, or its provider changed, while the generation was looked at', 4);
     const ending = s.get("SELECT id,action FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action IN ('ending-silent','back-to-running') AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? ORDER BY id DESC LIMIT 1", s.ws, RESTART, role, w.id, generation);
-    s.event(START, role, 'requested', { task, checkout, by: 'restart', try: tries + 1, ...(ending?.action === 'ending-silent' ? { silent_record: ending.id } : {}) });
+    s.event(START, role, 'requested', { task, checkout, by: 'restart', provider: w.provider, try: tries + 1, ...(ending?.action === 'ending-silent' ? { silent_record: ending.id } : {}) });
     s.event(RESTART, role, 'asked', { ...base, try: tries + 1, task, checkout, reason });
   };
   try { retireHeld(s, role, reason, io, 'restart', ask); }
