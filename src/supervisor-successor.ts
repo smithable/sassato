@@ -153,7 +153,7 @@ export const blockedRole = (s: Store, role: string): boolean => latestBlock(s, r
 /** Only a human clears the supervisor's block. It resumes nothing: the generation's own record stays as it is. */
 export function clearReplacementBlock(s: Store, role: string, reason: string): Row {
   return s.tx(() => {
-    s.requireHuman();name(role);text(reason, 'reason', 2000);
+    s.requireHuman(true);name(role);text(reason, 'reason', 2000);
     check(blockedRole(s, role), 'The role has no replacement block', 4);
     s.event('supervisor-replace', role, 'cleared', { reason });
     return { role, cleared: true, next: `This starts nothing and resumes nothing: ${AFTER_UNBLOCK.split('ROLE').join(role)}. A role that is not dead needs no more.` };

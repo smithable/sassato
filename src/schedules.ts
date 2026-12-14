@@ -215,7 +215,6 @@ export function editSchedule(s: Store, schedule: string, o: EditOptions): Row {
 /** Any role may pause: stopping work is always safe. The reason is kept. */
 export function pauseSchedule(s: Store, schedule: string, o: { expect: string | number; reason: string }): Row {
   return s.tx(() => {
-    if (s.relay) s.requireHuman();
     const row = scheduleRow(s, schedule), actor = s.requireActor(), at = now();
     check(row.state === 'active', `C${row.id} is ${row.state}`, 4);
     expectRevision(row, o.expect); text(o.reason, 'reason', 1000);
