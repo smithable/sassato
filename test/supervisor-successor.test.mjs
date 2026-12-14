@@ -1033,7 +1033,7 @@ for(const [label,arrange,checkpoint,reason] of [
   ['the checkpoint is stale',()=>{},()=>({state:'stale',reasons:['Saved work changed']}),/checkpoint is stale: Saved work changed/],
   ['no checkpoint is saved',()=>{},()=>null,/no checkpoint/],
   ['two tasks are doing',f=>{f.s.run("INSERT INTO tasks(workspace_id,id,title,status,owner,creator,version,created_at,updated_at) SELECT workspace_id,id+100,'second',status,owner,creator,version,created_at,updated_at FROM tasks LIMIT 1");},()=>current,/2 tasks/],
-  ['the task is not the role\'s',f=>f.s.run("UPDATE tasks SET owner='reviewer'"),()=>current,/no task is doing/],
+  ['the task is not the role\'s',f=>f.s.run("UPDATE tasks SET owner='reviewer'"),()=>current,/no eligible owned task/],
   ['a STOP is active',f=>writeFileSync(workspaceSettings(f.s).stop_file,''),()=>current,/STOP/],
   ['the role is blocked',f=>f.s.event('supervisor-replace','builder','blocked',{phase:'t',reason:'t'}),()=>current,/blocked/],
 ])test(`start-all leaves a role alone and says why when ${label} (T2426)`,t=>{
@@ -1042,10 +1042,21 @@ for(const [label,arrange,checkpoint,reason] of [
   assert.equal(out[0].started,false,JSON.stringify(out));assert.match(out[0].reason,reason);
   assert.deepEqual(outcome(),[]);
 });
-test('start-all keeps to the providers it is given: Claude roles are left for later (T2426)',t=>{
+test('start-all respects a provider filter and discovers an owned open Claude task by default',t=>{
   const {f,io,outcome}=unstarted(t);
-  assert.deepEqual(startAll(f.s,io,undefined,()=>current),[]);assert.deepEqual(outcome(),[]);
+  assert.deepEqual(startAll(f.s,io,['codex'],()=>current),[]);assert.deepEqual(outcome(),[]);
+  f.s.run("UPDATE tasks SET status='open' WHERE workspace_id=? AND id=?",f.s.ws,Number(f.task.id.slice(1)));
+  assert.equal(startAll(f.s,io,undefined,()=>current)[0].started,true);
+  assert.equal(outcome()[0].task,f.task.id);
 });
+test('start-all resumes active work first and leaves ambiguous open assignments alone',t=>{
+  const {f,io}=unstarted(t);
+  f.s.run("INSERT INTO tasks(workspace_id,id,title,status,owner,creator,version,created_at,updated_at) SELECT workspace_id,id+100,'next','open',owner,creator,version,created_at,updated_at FROM tasks WHERE workspace_id=? AND id=?",f.s.ws,Number(f.task.id.slice(1)));
+  assert.equal(planStart(f.s,'builder',()=>current).task,f.task.id);
+  f.s.run("UPDATE tasks SET status='open' WHERE workspace_id=? AND owner='builder'",f.s.ws);
+  assert.match(startAll(f.s,io,undefined,()=>current)[0].reason,/2 tasks are eligible/);
+});
+
 test('the role status shows generation, process, heartbeat, last action, blocked and the log (T2426)',async t=>{
   const {f,io}=unstarted(t);
   assert.deepEqual(roleStatus(f.s,'/x/log').map(r=>[r.role,r.generation,r.blocked,r.log,r.last_action]),[['builder',null,false,'/x/log',null]]);
