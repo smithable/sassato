@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { delimiter } from 'node:path';
 import test from 'node:test';
-import { concurrency, nodeArgs, testFiles } from '../scripts/test-run.mjs';
+import { concurrency, nodeArgs, testEnvironment, testFiles } from '../scripts/test-run.mjs';
 
 test('the suite runs two files at once here, three in CI, and a given count wins', () => {
   assert.equal(concurrency({}), 2);
@@ -17,4 +18,16 @@ test('the suite is every test file in test/, no hidden one, in a fixed order', (
 
 test("the caller's arguments follow the suite, as npm test -- … passed them before", () => {
   assert.deepEqual(nodeArgs(['test/a.test.mjs'], ['test/extra.mjs'], 2), ['--test', '--test-concurrency=2', 'test/a.test.mjs', 'test/extra.mjs']);
+});
+
+test('fixture processes get the worktree CLI path and no caller identity', () => {
+  const inherited = {
+    PATH: '/installed', CI: 'true', SASSATO_TEST_CONCURRENCY: '1',
+    SASSATO_DB: '/worker/state.db', SASSATO_WORKSPACE: 'team', SASSATO_ROLE: 'sol-1',
+    SASSATO_WORKER_GENERATION: '1', SASSATO_WORKER_TOKEN: 'fixture-token',
+  };
+  assert.deepEqual(testEnvironment('/test-bin', inherited), {
+    PATH: `/test-bin${delimiter}/installed`, CI: 'true', SASSATO_TEST_CONCURRENCY: '1',
+  });
+  assert.equal(inherited.SASSATO_ROLE, 'sol-1');
 });
