@@ -111,7 +111,7 @@ export function settled(s:Store,role:string):void {
 /** `codex`: a supervised Codex generation's recorded app server, whose own two helpers the helper then proves and ends in order (T3159). */
 export function processObservation(w:Row,retire=false,codex?:{app_server:{pid:number;start:string}}):Row {
   check(w.pid && w.process_start,'Process identity is missing; do not signal or launch',4);
-  const result=spawnSync('python3',['-B',processHelper,retire?'retire':'observe',String(w.pid),w.process_start],{env:{...process.env,SASSATO_ATTENDED_SIGNAL_GUARDS:retire?JSON.stringify(w.signal_guards):'',SASSATO_ATTENDED_CODEX:codex?JSON.stringify(codex):''},encoding:'utf8',timeout:retire?50000:5000,maxBuffer:1_048_576,shell:false});
+  const result=spawnSync('python3',['-B',processHelper,retire?'retire':'observe',String(w.pid),w.process_start],{env:{...process.env,SASSATO_ATTENDED_SIGNAL_GUARDS:retire?JSON.stringify(w.signal_guards):'',SASSATO_ATTENDED_CODEX:codex?JSON.stringify({...codex,role:w.role,generation:w.generation}):''},encoding:'utf8',timeout:retire?50000:5000,maxBuffer:1_048_576,shell:false});
   check(!result.error && result.status===0,`Attended process observation failed: ${result.stdout.trim()||'unknown identity/membership'}`,4);
   return JSON.parse(result.stdout);
 }

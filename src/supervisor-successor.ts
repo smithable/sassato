@@ -135,14 +135,14 @@ function codexHelpers(s: Store, w: Row, context: Row): { app_server: { pid: numb
 }
 
 /**
- * The tree less what the process helper proves to be the Codex generation's own: its recorded app server, that server's one
- * code-mode host, and the leader's one clipboard reader (T953). Each is proven there, from /proc, never by a name here; what
+ * The tree less what the process helper proves to be the Codex generation's own: its recorded app server, the leader's one watcher,
+ * the server's one code-mode host, and the leader's one clipboard reader (T953). Each is proven there, from /proc, never by a name here; what
  * it does not prove stays in the tree and stands the replacement down, with its pid.
  */
 function ownTree(scope: Scope, w: Row, codex: ReturnType<typeof codexHelpers>): Scope {
   if (!codex || !scope.leader) return scope;
   const seen = processObservation(w, false, codex), own = (seen.codex_own ?? {}) as Row;
-  const proven = new Set<number>([own.app_server?.pid, own.host?.pid, ...((seen.helpers as Row[] | undefined) ?? []).map((h) => h.pid)].filter((pid): pid is number => Number.isSafeInteger(pid)));
+  const proven = new Set<number>([own.app_server?.pid, own.host?.pid, own.watcher?.pid, ...((seen.helpers as Row[] | undefined) ?? []).map((h) => h.pid)].filter((pid): pid is number => Number.isSafeInteger(pid)));
   return { ...scope, others: scope.others.filter((pid) => !proven.has(pid)) };
 }
 
