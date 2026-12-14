@@ -1,3 +1,4 @@
+import { withdrawHandover } from '../dist/supervisor-handover.js';
 import { openStart } from '../dist/supervisor-start.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
@@ -454,8 +455,8 @@ async function handingOver({f,fake},generation){
   return {assignment,ready,endWaiter};
 }
 
-test('a finished worker receives one idle request and retires only after declaring ready',async t=>{
-  const run=await successor(t),{f,io,fake,units}=run;
+async function idleHandover(t) {
+  const run=await successor(t),{f,io,fake}=run;
   const {endWaiter,ready}=await handingOver(run,2);
   await endWaiter();
   f.s.run("UPDATE receipts SET state='done' WHERE workspace_id=? AND recipient='builder'",f.s.ws);
@@ -463,15 +464,41 @@ test('a finished worker receives one idle request and retires only after declari
   await successorRound(f.s,Date.now(),io);
   const request=f.s.get("SELECT id FROM messages WHERE workspace_id=? AND handover=1 ORDER BY id DESC LIMIT 1",f.s.ws);
   assert.ok(request);
+  json(await fake.ask(2,'ack','M'+request.id));
+  return {...run,ready};
+}
+
+test('a finished worker receives one idle request and retires only after declaring ready',async t=>{
+  const {f,io,units,ready,log}=await idleHandover(t);
   await successorRound(f.s,Date.now(),io);
   assert.equal(worker(f).state,'running');
   assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='supervisor-idle' AND action='requested'").n,1);
-  json(await fake.ask(2,'ack','M'+request.id));
   const starts=units.started.length;
   assert.equal(json(await ready()).state,'ready');
   await successorRound(f.s,Date.now(),io);
-  assert.equal(worker(f),undefined,JSON.stringify(run.log));
+  assert.equal(worker(f),undefined,JSON.stringify(log));
   assert.equal(units.started.length,starts);
+});
+
+for (const arrival of ['work','mail']) test(`new ${arrival} after an idle request keeps the worker running`,async t=>{
+  const {f,io,ready}=await idleHandover(t);
+  if (arrival==='mail') send(f.s,['builder'],'Please check this update');
+  else addTask(f.s,{title:'Check the next assignment',forRole:'builder'});
+  refused(await ready(),/New work, mail or jobs prevent idle shutdown/);
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f).generation,2);
+  assert.equal(worker(f).state,'running');
+});
+
+test('withdrawing the idle request keeps the worker running without another request',async t=>{
+  const {f,io,fake,ready}=await idleHandover(t);
+  const withdrawn=withdrawHandover(f.s,'builder','Keep this worker available');
+  json(await fake.ask(2,'ack',withdrawn.mail));
+  refused(await ready(),/was withdrawn/);
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f).generation,2);
+  assert.equal(worker(f).state,'running');
+  assert.equal(f.s.get("SELECT count(*) n FROM messages WHERE workspace_id=? AND handover=1",f.s.ws).n,1);
 });
 
 test('a supervised generation takes over, declares itself ready once its waiter has ended, and is replaced in turn',async t=>{
