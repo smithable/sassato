@@ -1058,6 +1058,12 @@ and written just after), and `hold show` marks it provisional. Each step is an e
 | `stopped R123 --as ROLE` | Acknowledge this exact current request after tools stop and WIP is saved |
 | `resume-work [ROLE...] [--all] --as alice` | Clear requests, allowing new claims and launches; does not launch sessions |
 
+A named human relay can use `resume-work` when every active request in scope was
+ordered by an agent role. The clear events name the relay. The whole command
+is refused if it includes a human-ordered request, even with `--all`. Changing
+the requester's role later does not change who may clear that stop. A human
+at their own terminal can clear the protected requests.
+
 See [integration details](integrations.md#stop-and-resume-work) for cooperative agent
 setup, verification limits, and the separate legacy stop file. Stop and resume require
 a human role. Acknowledgment is limited to the role addressed by the request.
