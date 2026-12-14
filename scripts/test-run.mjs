@@ -31,7 +31,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error('npm test: no test/*.test.mjs file found.');
     process.exit(1);
   }
-  const run = spawnSync(process.execPath, nodeArgs(files, process.argv.slice(2), concurrency()), { stdio: 'inherit' });
+  const command = [process.execPath, ...nodeArgs(files, process.argv.slice(2), concurrency())];
+  // Human CLI fixtures act from a terminal, including on the headless Linux CI runner.
+  const quoted = command.map(arg => `'${arg.replaceAll("'", "'\"'\"'")}'`).join(' ');
+  const run = process.platform === 'linux' && !process.stdin.isTTY
+    ? spawnSync('script', ['-qefc', quoted, '/dev/null'], { stdio: 'inherit' })
+    : spawnSync(command[0], command.slice(1), { stdio: 'inherit' });
   // A test run ended by a signal ends this one the same way, as the shell's own run did.
   if (run.signal) process.kill(process.pid, run.signal);
   process.exit(run.status ?? 1);

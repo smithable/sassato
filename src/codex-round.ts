@@ -143,8 +143,7 @@ async function runRound(real: Store, codex: string, version: string, options: Ro
   try {
     initWorkspace(scratch, WORKSPACE, { roles: [{ name: 'human', kind: 'human' }, { name: PROBE, provider: 'codex', working_dir: cwd, model, sandbox_mode: 'workspace-write', approval_policy: 'never' }] });
     scratch.use(WORKSPACE);
-    Object.assign(process.env, { SASSATO_DB: db, SASSATO_WORKSPACE: WORKSPACE, PATH: `${tools}:${dirname(process.execPath)}:${saved.path ?? ''}` });
-    delete process.env.SASSATO_ROLE;
+    Object.assign(process.env, { SASSATO_DB: db, SASSATO_WORKSPACE: WORKSPACE, SASSATO_ROLE: PROBE, PATH: `${tools}:${dirname(process.execPath)}:${saved.path ?? ''}` });
 
     step = 'seed';
     const thread = await seed(codex, cwd, model, `${bootstrapPrompt(scratch, PROBE, 'codex', true)} This is a check of the tooling: reply ready and stop.`, join(dir, 'seed.log'), timing.seedMs);
@@ -268,8 +267,9 @@ export function startRound(real: Store): number | undefined {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const log = openSync(join(dir, 'codex-round.log'), 'a', 0o600);
   try {
-    const child = spawn(process.execPath, [bin, 'codex', 'round', '--db', real.path, '--workspace', real.workspace, '--as', name(real.actor!)],
-      { detached: true, stdio: ['ignore', log, log] });
+    const role = name(real.actor!);
+    const child = spawn(process.execPath, [bin, 'codex', 'round', '--db', real.path, '--workspace', real.workspace, '--as', role],
+      { detached: true, stdio: ['ignore', log, log], env: { ...launcherEnvironment(), SASSATO_ROLE: role } });
     child.on('error', () => {}); child.unref();
     return child.pid;
   } finally { closeSync(log); }

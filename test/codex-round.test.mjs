@@ -2,16 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { mkdtempSync,mkdirSync,rmSync,writeFileSync,readFileSync,existsSync } from 'node:fs';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
-import { codexRound,installedCodexVersion,roundHeldBack,roundPassed,roundProcesses } from '../dist/codex-round.js';
+import { codexRound,installedCodexVersion,roundHeldBack,roundPassed,roundProcesses,startRound } from '../dist/codex-round.js';
 
 // A fake codex: --version prints a version; exec prints a thread when FAKE_EXEC is ok and fails otherwise;
 // app-server --listen exits at once (or, with FAKE_SERVER=stay, runs without opening its socket), so the probe never starts. The run records each call.
 const fake=`#!/usr/bin/env node
-const fs=require('fs'),args=process.argv.slice(2);fs.appendFileSync(process.env.FAKE_LOG,args[0]+' '+(process.env.SASSATO_DB||'-')+'\\n');
+const fs=require('fs'),args=process.argv.slice(2);fs.appendFileSync(process.env.FAKE_LOG,args[0]+' '+(process.env.SASSATO_ROLE||'-')+' '+(process.env.SASSATO_DB||'-')+'\\n');
 if(args[0]==='--version'){console.log('codex-cli 0.171.0');process.exit(0);}
 if(args[0]==='exec'){if(process.env.FAKE_EXEC!=='ok')process.exit(1);console.log(JSON.stringify({type:'thread.started',thread_id:'b3f1c2d4-5b6e-4f70-8a9b-0c1d2e3f4a5b'}));process.exit(0);}
 if(process.env.FAKE_SERVER==='stay'){const c=require('child_process').spawn('sleep',['300'],{stdio:'ignore'});fs.writeFileSync(process.env.FAKE_LOG+'.child',String(c.pid));setInterval(()=>{},1000);}else process.exit(1);
@@ -34,18 +35,28 @@ const timing={seedMs:5_000,startMs:1_500,wakeMs:1_000,longMs:1_000,stopMs:1_000,
 
 test('a failed seed records the failure, mails the escalation role, and leaves the caller\'s environment as it was',async t=>{
   const f=fixture(t,'fail');setWorkspaceSettings(f.real,{nudge_escalate:'fable'});
-  const before={PATH:process.env.PATH,SASSATO_DB:process.env.SASSATO_DB,SASSATO_WORKSPACE:process.env.SASSATO_WORKSPACE};
+  const before={PATH:process.env.PATH,SASSATO_DB:process.env.SASSATO_DB,SASSATO_WORKSPACE:process.env.SASSATO_WORKSPACE,SASSATO_ROLE:process.env.SASSATO_ROLE};
   const result=await codexRound(f.real,{timing});
   assert.equal(result.status,'failed');assert.equal(result.step,'seed');assert.equal(result.version,'0.171.0');assert.equal(result.model,'gpt-test');
   assert.match(String(result.reason),/codex exec ended with 1 and no thread/);
-  assert.deepEqual({PATH:process.env.PATH,SASSATO_DB:process.env.SASSATO_DB,SASSATO_WORKSPACE:process.env.SASSATO_WORKSPACE},before);
+  assert.deepEqual({PATH:process.env.PATH,SASSATO_DB:process.env.SASSATO_DB,SASSATO_WORKSPACE:process.env.SASSATO_WORKSPACE,SASSATO_ROLE:process.env.SASSATO_ROLE},before);
   // The seed ran against the scratch database, never the real one.
   const calls=readFileSync(f.log,'utf8').trim().split('\n');
-  assert.ok(calls.some(line=>line.startsWith('exec ')&&line.endsWith('round.db')),calls.join('\n'));
+  assert.ok(calls.some(line=>line.startsWith('exec probe ')&&line.endsWith('round.db')),calls.join('\n'));
   assert.deepEqual(f.events().map(e=>e.action),['failed']);assert.equal(roundPassed(f.real,'0.171.0'),false);
   const mail=f.fable();assert.equal(mail.length,1);assert.equal(mail[0].urgency,5);
   assert.match(mail[0].body,/^Codex round failed on 0\.171\.0 at step "seed": .*Logs: .*codex-round\/0\.171\.0-/);
   assert.ok(existsSync(String(result.dir)),'the logs of a failed round are kept');
+});
+
+test('the detached round retains its operator and supplies the scratch role to the probe',async t=>{
+  const f=fixture(t,'fail');
+  const pid=startRound(f.real);
+  assert.ok(pid);
+  const deadline=Date.now()+10_000;
+  while(!f.events().length&&Date.now()<deadline)await delay(30);
+  assert.deepEqual(f.events().map(e=>e.action),['failed']);
+  assert.match(readFileSync(f.log,'utf8'),/^exec probe .*round\.db$/m);
 });
 
 test('a probe that cannot start fails at the start step, after the seed thread was registered in the scratch database',async t=>{

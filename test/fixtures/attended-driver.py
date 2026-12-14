@@ -9,6 +9,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import termios
 import time
 from pathlib import Path
 
@@ -24,8 +25,15 @@ mailed = False
 held_lock = None
 
 
+def claim_operator_terminal():
+    # Popen has started a new session and duplicated the slave to stdin. Give
+    # that session a controlling terminal as well as terminal-shaped streams.
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+
 def start():
-    child = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+    child = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave,
+                             start_new_session=True, preexec_fn=claim_operator_terminal)
     children.append(child)
     return child
 

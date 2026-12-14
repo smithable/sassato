@@ -66,6 +66,7 @@ import { clearReplacementBlock } from './supervisor-successor.js';
 import { withdrawHandover } from './supervisor-handover.js';
 import { actWithStartAll } from './supervisor-startall.js';
 import { usageStatus } from './usage-readings.js';
+import { hasControllingTerminal, parentRole } from './write-origin.js';
 import { checkFirstStart, renderFirstStartCheck } from './supervisor-check.js';
 import { roleStatus } from './supervisor-rolestatus.js';
 import { retireGeneration } from './supervisor-retire.js';
@@ -447,13 +448,19 @@ function expectSource(command: string): string {
   if (command.startsWith('schedule ')) return 'the schedule revision, from sassato schedule show C1.';
   return 'the item version, from sassato show ID.';
 }
-/** A session started as one agent role does not write as another (a mistyped --as); it writes as a human only as a named relay (T2950). */
-function checkOwnRole(s: Store, own: string | undefined): void {
-  if(!own||!s.actor||own===s.actor) return;
+/** Session writes stay with their own role or a relay the workspace names. */
+export function checkOwnRole(s: Store, own: string | undefined, terminal = hasControllingTerminal): void {
+  if(!s.actor||own===s.actor) return;
   const kind=(name:string)=>s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?',s.ws,name)?.kind;
-  check(kind(own)!=='agent'||kind(s.actor)!=='agent',`This session is ${own} (SASSATO_ROLE), so it does not write as ${s.actor}`,4);
-  // T2950: an agent session writes as a human only as a relay the workspace names for that human; the write records both.
-  if(kind(s.actor)==='human'&&kind(own)!=='human'){
+  const actorKind=kind(s.actor);
+  if(!own) {
+    check(actorKind!=='human'||terminal(),"A write as a human comes from the human's own terminal or from a relay session the workspace names.",4);
+    return;
+  }
+  const ownKind=kind(own);
+  check(ownKind!=='agent'||actorKind!=='agent',`This session is ${own} (SASSATO_ROLE), so it does not write as ${s.actor}`,4);
+  // T2950: an agent session writes as a human only as a named relay; the write records both.
+  if(actorKind==='human'&&ownKind!=='human'){
     check((workspaceSettings(s).human_relays[s.actor]??[]).includes(own),`This session is ${own} (SASSATO_ROLE), which is not a relay for ${s.actor}; the workspace names the relays (workspace set --human-relays)`,4);
     const row=s.get('SELECT kind,viewer FROM roles WHERE workspace_id=? AND name=?',s.ws,own);
     check(row?.kind==='agent'&&!row.viewer,`${own} is no current agent role (removed, or a viewer) and relays for no one`,4);
@@ -461,7 +468,7 @@ function checkOwnRole(s: Store, own: string | undefined): void {
   }
 }
 
-export async function main(argv = process.argv.slice(2)): Promise<void> {
+export async function main(argv = process.argv.slice(2), origin = { parentRole, hasControllingTerminal }): Promise<void> {
   process.umask(0o077);
   // Ahead of every other step: a hook's report must never print or fail, whatever its arguments.
   // T2951: a viewer's hook is refused as quietly as any other failure, on every path that skips the ordinary check below.
@@ -544,7 +551,15 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       if(command!=='migrate') s.use(workspace);
       // Viewer commands have a read-only store and a restricted command list.
       if(command!=='migrate'&&actor&&s.get('SELECT 1 AS v FROM roles WHERE workspace_id=? AND name=? AND viewer=1',s.ws,actor)) check(readonly&&['supervise status','supervise check','checkpoint show','tasks'].includes(command),'A viewer role may only run supervise status, supervise check, checkpoint show and tasks',3);
-      if(!readonly&&command!=='migrate') checkOwnRole(s,process.env.SASSATO_ROLE);
+      if(!readonly&&command!=='migrate') {
+        // These observations use the existing writable-store path but do not act as the selected role.
+        const observes=['doctor','hold show','issues'].includes(command)||command==='supervise policy'&&str('file')===undefined;
+        const explicit=process.env.SASSATO_ROLE||undefined,own=explicit||(observes?undefined:origin.parentRole());
+        if(own&&own!==explicit) check(!s.get('SELECT 1 FROM roles WHERE workspace_id=? AND name=? AND viewer=1',s.ws,own),'A viewer role may only run supervise status, supervise check, checkpoint show and tasks',3);
+        // Scheduled database copies still require the human role and apply session identity checks.
+        const needsTerminal=!observes&&command!=='backup';
+        checkOwnRole(s,own,needsTerminal?origin.hasControllingTerminal:()=>true);
+      }
       // T3102: any writing command of the new build records the hold's end, so the old build stops holding too.
       if(!readonly&&!['migrate','hold set','hold clear'].includes(command)&&actor) settled(s);
       // The waiters' own commands, and the stop's, are never reminded of a waiter.

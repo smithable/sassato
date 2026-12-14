@@ -18,6 +18,7 @@ const thread='a3f1c2d4-5b6e-4f70-8a9b-0c1d2e3f4a5b';
 const fake=`#!/usr/bin/env node
 const net=require('net'),args=process.argv.slice(2);
 const c=key=>{const i=args.findIndex((a,j)=>args[j-1]==='-c'&&a.startsWith(key+'='));return i<0?undefined:JSON.parse(args[i].slice(key.length+1));};
+if(args[0]==='--version'&&process.env.FAKE_WATCH_VERSION){console.log('unrecognised fixture version');process.exit(0);}
 const listen=args.indexOf('--listen');
 if(args[0]==='app-server'&&listen>0){net.createServer().listen(args[listen+1].slice(7));}
 else if(args[0]==='app-server'){
@@ -66,6 +67,19 @@ test('launch --watched checks the settings, starts the server hidden, opens the 
   assert.notEqual(again.server,r.server);assert.notEqual(again.window,r.window);
   await delay(100);
   assert.throws(()=>process.kill(r.server,0));
+});
+
+test('a detached watcher keeps the authorised operator identity through its CLI entry point',async t=>{
+  const f=fixture(t), prior=process.env.FAKE_WATCH_VERSION;
+  process.env.FAKE_WATCH_VERSION='1';
+  t.after(()=>{if(prior===undefined)delete process.env.FAKE_WATCH_VERSION;else process.env.FAKE_WATCH_VERSION=prior;});
+  const [r]=await launchWatched(f.operator,['b'],{openWindow:f.openWindow,waitMs:2500});
+  t.after(()=>stopServer(r));
+  assert.equal(r.status,'started');
+  assert.ok(r.watcher);
+  const log=readFileSync(join(f.dir,'db.launch','team','watched','watcher.log'),'utf8');
+  assert.match(log,/Not watching b: .*Codex.*version/i,log);
+  assert.doesNotMatch(log,/write as a human|not a relay for human/);
 });
 
 test('--close-stale closes a recorded window started before the update flag (T1193 review)',async t=>{
