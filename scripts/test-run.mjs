@@ -61,7 +61,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   const command = [process.execPath, ...nodeArgs(files, process.argv.slice(2), concurrency())];
   const { parentRole } = await import('../dist/write-origin.js');
-  const separateAncestry = process.platform === 'linux' && Boolean(parentRole());
+  const separateAncestry = process.platform === 'linux' && Boolean(process.env.SASSATO_ROLE || parentRole());
   const bin = mkdtempSync(join(tmpdir(), 'sassato-test-bin-'));
   let run;
   try {
