@@ -56,7 +56,11 @@ when a configured busy command needs a service-side check.
 
 `supervise log [--since 2h|DATE] [--role ROLE] [--limit N] [--log PATH]` (T2425; read-only) prints what the service did: its log's lines (round, look, decision, replacement, action, stand-down, start, end, error) from the log file and its rotated copy, oldest first, the last 200 by default. `--since` is a date or a time back (`30m`, `2h`, `1d`), `--role` keeps one role's lines and the rounds that list it. It reads the file `supervise run --log` writes (default `~/.local/state/sassato/supervisor.log`); the events table already holds each change of decision and each stand-down.
 
-`supervise add-roles --roles ROLE,ROLE [--maximum N] [--log FILE]` (T3016) lets a human add worker roles to the supervisor policy after the first generation exists, where the rest stays final: the roles must be existing agent roles not in the list, the limit rises by the number added (or to `--maximum`, never lower), no role is removed, an agent is refused, and the policy event and a `roles-added` log line name who. `supervise policy [--file JSON]` (T2491) shows the supervisor policy, or with `--file` a human sets it (refused while a generation is live or a start is asked or a job runs; once any managed worker record exists, only the identical policy is accepted, so it names every role that may ever be supervised); `supervise run` and a start need it, and its controller role must be the service's `--as`.
+`supervise add-roles --roles ROLE,ROLE [--maximum N] [--log FILE]` (T3016) lets a human add worker roles to the supervisor policy after the first generation exists, where the rest stays final: the roles must be existing agent roles not in the list, the limit rises by the number added (or to `--maximum`, never lower), no role is removed, and the policy event and a `roles-added` log line name the human actor. `supervise policy [--file JSON]` (T2491) shows the supervisor policy, or with `--file` a human sets it (refused while a generation is live or a start is asked or a job runs; once any managed worker record exists, only the identical policy is accepted, so it names every role that may ever be supervised); `supervise run` and a start need it, and its controller role must be the service's `--as`.
+
+A workspace's named human relay may run `supervise start`, `supervise retire`, `supervise unblock`,
+`supervise add-roles`, `watch-close`, ordinary `launch` and `launch-unlock` on that human's word.
+The audit event records the human actor and the session in `relayed_by`.
 
 `supervise run [--interval SECONDS] [--one-round] [--log FILE] [--locks FILE,FILE]` is the local service (T2228; unit file `deploy/sassato-supervisor.service`, installed by a human; it runs as a role of its own, `--as supervisor`, made by a human at install and in no chain, since a report skips its reporter). Each round it looks at every
 role in the workspace setting `supervised_roles` (`workspace set --supervised b,c`, `none` clears; human only, agent
@@ -90,7 +94,7 @@ Slice 3 (T2228): `workspace set --real-roles b` (human only, a subset of `actuat
 the further switch without which nothing of the supervisor acts on a real provider. With it, a supervised
 generation's successor runs under the terminal holder in its own unit, takes over with `supervise assignment` and
 `supervise reconcile --session-id ID`, and hands over with `supervise ready --file JSON --expect TASK_VERSION`.
-`supervise start b --task T1 --checkout CK` (human only) asks the service for the role's first supervised generation:
+`supervise start b --task T1 --checkout CK` (human or named relay) asks the service for the role's first supervised generation:
 once, refused after 15 minutes, and not for a role that has had a managed record. What is read and what it cannot do
 yet: [supervisor.md](supervisor.md), "A supervised generation" and after.
 
@@ -98,8 +102,8 @@ Step 2b-ii (T2228): `workspace set --actuate-roles b` (human only, a subset of `
 default, `none` clears; leaving `replace_roles` drops the role) is the switch for acting on `would replace`, for fixture
 providers (a real provider needs `real_roles` too). The role is then replaced by TERM to its recorded process and the start of a successor, at most one
 role per round; a change on the way blocks the role and tells `--replace-tells hassist,fable` (human only, the first
-urgently; `none` or unset: the nudge chain). `supervise unblock ROLE --reason TEXT` (human only) lifts the block and
-resumes nothing (its output says so and names the two commands that follow for a dead role; the service logs that once, then stays quiet about a dead role a human has cleared, T2688); `supervise retire ROLE --reason TEXT` (human only) removes the record of a generation that is
+urgently; `none` or unset: the nudge chain). `supervise unblock ROLE --reason TEXT` (human or named relay) lifts the block and
+resumes nothing (its output says so and names the two commands that follow for a dead role; the service logs that once, then stays quiet about a dead role a human has cleared, T2688); `supervise retire ROLE --reason TEXT` (human or named relay) removes the record of a generation that is
 positively gone, so that the role can be launched again. What it does, cannot yet do and cannot see: [supervisor.md](supervisor.md), "Unattended same-role
 replacement".
 Step 2b-i: the checkpoint and waiter reads belong to the generation by event id (above the id of its launch-intent
@@ -1787,7 +1791,7 @@ After interruption, reboot or an uncertain delivery, inspect:
 An open epoch is durable even if the launcher has gone. A pending event number
 identifies a digest the bound worker can consume. If its original session is
 unavailable, reconcile the inbox, work and saved progress first. Once the old
-launcher has exited, a human can close exactly that epoch (use its numeric ID):
+launcher has exited, a human or named relay can close exactly that epoch (use its numeric ID):
 
     sas watch-close ROLE --epoch N --workspace TEAM --as HUMAN
 

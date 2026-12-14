@@ -123,7 +123,7 @@ export function closeEnrollment(operator:Store,role:string,epoch:number) {
 }
 
 export function reconcileWatch(operator:Store,role:string,epoch:number) {
-  operator.requireHuman();name(role);
+  operator.requireHuman(true);name(role);
   const release=acquireLaunchLock(operator,role);
   try {closeEnrollment(operator,role,epoch);return {closed:epoch,progress:'preserved'};}
   finally {release();}

@@ -85,7 +85,7 @@ export const startConfiguration = (s: Store, role: string): Row =>
 
 export function requestStart(s: Store, role: string, task: string, checkout: string): Row {
   return s.tx(() => {
-    s.requireHuman();
+    s.requireHuman(true);
     name(role);
     check(!openStart(s, role), 'A start is asked for already and has no outcome yet', 4);
     startable(s, role, task, checkout);
