@@ -311,7 +311,7 @@ export function acquireLaunchLock(store:Store,role:string,options:{dispatch?:Sta
   });
 }
 export function unlockLaunch(store:Store,roles:string[]):{unlocked:string[]} {
-  store.requireHuman();check(roles.length>0,'Name a role to unlock');
+  store.requireHuman(true);check(roles.length>0,'Name a role to unlock');
   return store.tx(()=>{
     const unlocked:string[]=[];
     for(const role of roles) {
@@ -323,6 +323,7 @@ export function unlockLaunch(store:Store,roles:string[]):{unlocked:string[]} {
       check(Number.isInteger(lock.pid)&&!!lock.identity,`Unverifiable lock for ${role}; inspect ${path} manually`,4);
       check(processIdentity(lock.pid!)!==lock.identity,`Launcher for ${role} is still running`,4);
       unlinkSync(path);unlocked.push(role);
+      if(store.relay)store.event('launch-lock',role,'unlocked',{pid:lock.pid,identity:lock.identity});
     }
     return {unlocked};
   });
@@ -366,6 +367,7 @@ async function runNative(store:Store,plan:LaunchPlan,options:LaunchOptions,runti
       assertWorkAllowed(store,fresh.role);
       assertOrdinaryLaunchAllowed(store,fresh.role);
       if(runtime?.startup)checkStartup(runtime.startup);
+      if(store.relay)store.event('launch',fresh.role,'requested',{terminal:'native'});
       return spawn(fresh.executable,fresh.args,{cwd:fresh.cwd,stdio:'inherit',shell:false,env:environment!.env});
     });
     const exited=new Promise<{code:number|null;error?:Error}>(resolveExit=>{
@@ -431,7 +433,7 @@ export async function launch(store:Store,roles:string[],options:LaunchOptions={}
 async function launchInternal(store:Store,roles:string[],options:LaunchOptions,runtime?:LaunchRuntime):Promise<LaunchPlan[]> {
   const plans=planLaunch(store,roles,options);
   if(options.dryRun)return plans;
-  store.requireHuman();
+  store.requireHuman(true);
   for(const plan of plans) {
     if(plan.status==='already-running'){notifyStartup(runtime,startedResponse(store,plan.role,'already-running'));continue;}
     check(!plan.stopFile||!existsSync(plan.stopFile),`Stop signal exists at ${plan.stopFile}; the launcher never removes it`,4);
@@ -448,7 +450,13 @@ async function launchInternal(store:Store,roles:string[],options:LaunchOptions,r
         // wsl.exe --exec need not load a login shell and no path becomes shell source.
         const childRuntime:LaunchRuntime={provider:plan.provider,executable:plan.executable,path:process.env.PATH??'',startup};
         const args=windowsTerminalArgs(store,plan,options,childRuntime);
-        const child=store.tx(()=>{assertWorkAllowed(store,plan.role);assertOrdinaryLaunchAllowed(store,plan.role);checkStartup(startup);return spawn('wt.exe',args,{stdio:'ignore',shell:false});});
+        const child=store.tx(()=>{
+          assertWorkAllowed(store,plan.role);
+          assertOrdinaryLaunchAllowed(store,plan.role);
+          checkStartup(startup);
+          if(store.relay)store.event('launch',plan.role,'requested',{terminal:'windows-terminal'});
+          return spawn('wt.exe',args,{stdio:'ignore',shell:false});
+        });
         await new Promise<void>((res,rej)=>{child.once('spawn',()=>res());child.once('error',rej);});
         child.unref();
         const response=await awaitStartup(store,plan.role,startup,child);

@@ -59,8 +59,8 @@ when a configured busy command needs a service-side check.
 `supervise add-roles --roles ROLE,ROLE [--maximum N] [--log FILE]` (T3016) lets a human add worker roles to the supervisor policy after the first generation exists, where the rest stays final: the roles must be existing agent roles not in the list, the limit rises by the number added (or to `--maximum`, never lower), no role is removed, and the policy event and a `roles-added` log line name the human actor. `supervise policy [--file JSON]` (T2491) shows the supervisor policy, or with `--file` a human sets it (refused while a generation is live or a start is asked or a job runs; once any managed worker record exists, only the identical policy is accepted, so it names every role that may ever be supervised); `supervise run` and a start need it, and its controller role must be the service's `--as`.
 
 A workspace's named human relay may run `supervise start`, `supervise retire`, `supervise unblock`,
-`supervise add-roles` and `watch-close` on that human's word. The command's audit event records
-the human actor and the session in `relayed_by`.
+`supervise add-roles`, `watch-close`, ordinary `launch` and `launch-unlock` on that human's word.
+The audit event records the human actor and the session in `relayed_by`.
 
 `supervise run [--interval SECONDS] [--one-round] [--log FILE] [--locks FILE,FILE]` is the local service (T2228; unit file `deploy/sassato-supervisor.service`, installed by a human; it runs as a role of its own, `--as supervisor`, made by a human at install and in no chain, since a report skips its reporter). Each round it looks at every
 role in the workspace setting `supervised_roles` (`workspace set --supervised b,c`, `none` clears; human only, agent

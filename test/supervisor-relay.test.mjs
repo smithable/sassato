@@ -1,20 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fixture } from './fixtures/controller.mjs';
 import { setRole } from '../dist/coordination.js';
+import { launchLockPath } from '../dist/launch-admission.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 
-test('a named relay can run the five session commands and each command audits the relay', async (t) => {
+test('a named relay can run the seven session commands and each command audits the relay', async (t) => {
   const f = fixture(t);
   await f.launch();
   f.lock.close();
   f.maintenance.close();
   f.s.actor = 'human';
   setRole(f.s, 'relay', { kind: 'agent' });
-  setRole(f.s, 'extra', { kind: 'agent' });
+  setRole(f.s, 'extra', { kind: 'agent', provider: 'claude', working_dir: f.root });
   setRole(f.s, 'builder', { provider: 'claude' });
   setWorkspaceSettings(f.s, {
     human_relays: { human: ['relay'] },
@@ -29,6 +30,10 @@ case "$3" in
   --property=ControlGroup) printf '%s\\n' '/sassato-relay-test' ;;
   *) printf '%s\\n' 'ActiveState=inactive' 'MainPID=0' 'ControlGroup=' ;;
 esac
+`, { mode: 0o700 });
+  writeFileSync(join(f.dir, 'claude'), `#!/usr/bin/env node
+if (process.argv.includes('--version')) console.log('fixture 1');
+else setTimeout(() => {}, 400);
 `, { mode: 0o700 });
   const epoch = f.s.event('wake-enrollment', 'extra', 'opened', {});
   // Use the real CLI dispatcher with a controlled caller origin, independent of the test runner's session.
@@ -51,6 +56,15 @@ await main(process.argv.slice(1), { parentRole: () => undefined, hasControllingT
       prepare: () => f.s.event('supervisor-replace', 'builder', 'blocked', {}),
     },
     { args: ['supervise', 'start', 'builder', '--task', f.task.id, '--checkout', f.checkout.checkout_id], entity: 'supervisor-start', action: 'requested' },
+    {
+      args: ['launch-unlock', 'extra'], entity: 'launch-lock', action: 'unlocked',
+      prepare: () => {
+        const path = launchLockPath(f.s, 'extra');
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, JSON.stringify({ pid: 2147483647, identity: 'fixture:1' }));
+      },
+    },
+    { args: ['launch', 'extra', '--fresh', '--no-prompt'], entity: 'launch', action: 'requested' },
   ];
   for (const { args, entity, action, prepare } of cases) {
     await t.test(args.slice(0, args[0] === 'supervise' ? 2 : 1).join(' '), () => {
@@ -77,8 +91,7 @@ await main(process.argv.slice(1), { parentRole: () => undefined, hasControllingT
 
   for (const args of [
     ['resume-work', '--all'],
-    ['launch-unlock', 'builder'],
-    ['launch', 'builder', '--fresh'],
+    ['launch', 'extra', '--watched'],
     ['workspace', 'set', '--human-relays', 'none'],
   ]) {
     const denied = run('relay', args);
