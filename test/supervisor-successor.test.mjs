@@ -454,6 +454,26 @@ async function handingOver({f,fake},generation){
   return {assignment,ready,endWaiter};
 }
 
+test('a finished worker receives one idle request and retires only after declaring ready',async t=>{
+  const run=await successor(t),{f,io,fake,units}=run;
+  const {endWaiter,ready}=await handingOver(run,2);
+  await endWaiter();
+  f.s.run("UPDATE receipts SET state='done' WHERE workspace_id=? AND recipient='builder'",f.s.ws);
+  f.s.run("UPDATE tasks SET status='done' WHERE workspace_id=? AND id=?",f.s.ws,f.s.task(f.task.id).id);
+  await successorRound(f.s,Date.now(),io);
+  const request=f.s.get("SELECT id FROM messages WHERE workspace_id=? AND handover=1 ORDER BY id DESC LIMIT 1",f.s.ws);
+  assert.ok(request);
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f).state,'running');
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='supervisor-idle' AND action='requested'").n,1);
+  json(await fake.ask(2,'ack','M'+request.id));
+  const starts=units.started.length;
+  assert.equal(json(await ready()).state,'ready');
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f),undefined,JSON.stringify(run.log));
+  assert.equal(units.started.length,starts);
+});
+
 test('a supervised generation takes over, declares itself ready once its waiter has ended, and is replaced in turn',async t=>{
   const run=await successor(t),{f,secret,fake,log,units,io}=run;
   refused(await fake.ask(2,'progress','save','--cursor','1','--expect','1'),/frozen; no new writes/);

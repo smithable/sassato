@@ -381,6 +381,16 @@ its generations, releases its checkout binding, closes an open start request and
 supervisor's log. Task ownership is untouched. As with the other finders, a process that has left the unit and
 scrubbed its environment is not seen.
 
+### Cooperative idle shutdown
+
+For an enrolled, running worker whose launch task is done, the supervisor checks for unfinished
+owned or assigned tasks, unacknowledged mail and pending jobs. When these are clear it sends
+one marked handover request for that generation. The worker acknowledges it, finishes its tools
+and submits the usual ready brief. Withdrawing the request prevents an automatic repeat.
+The ready snapshot, process-tree checks, protected jobs and STOP guards apply through retirement.
+The final signal guard also checks for newly assigned work and mail. A verified idle exit is
+recorded as a retirement and releases the role without starting a successor.
+
 ### Restarting a dead generation (T2425 slice 3)
 
 `sassato workspace set --restart-roles ROLE --as HUMAN` (human only, a subset of `real_roles`, empty by default) is the

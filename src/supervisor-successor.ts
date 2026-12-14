@@ -4,6 +4,8 @@
 // and a replacement that stops half way blocks the role until a human clears it.
 import { silentEvidence, reportSilentRestart } from './supervisor-silence.js';
 import { OWN_WRITE } from './mail-wait.js';
+import { idleAlreadyAsked, idleRequest, idleWorkFinished, requestIdleShutdown } from './supervisor-idle.js';
+import { retireHeld } from './supervisor-retire.js';
 import { holdActive, holdReason, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
 import { providerHold } from './usage-readings.js';
@@ -293,7 +295,7 @@ function deadReported(s: Store, role: string, none: (reason: string) => undefine
   return none(`cleared by a human; the recorded process is gone and ${AFTER_UNBLOCK.split('ROLE').join(role)}`);
 }
 
-type Candidate = { kind: 'planned' | 'half way' } | { kind: 'dead' | 'hung' | 'silent' | 'ending cut'; marker: string };
+type Candidate = { kind: 'planned' | 'half way' } | { kind: 'ask idle' | 'dead' | 'hung' | 'silent' | 'ending cut'; marker: string };
 
 /** A live generation this long silent, past an unanswered ping, is ended for a role in end_silent_roles (T2425 slice 3 B). */
 export const SILENT_MS = 30 * 60_000;
@@ -330,6 +332,8 @@ function candidate(s: Store, role: string, now: number, io: RoundIo): Candidate 
   if (w.state === 'reconciling' && overdue(s, w, now))
     return reportedHung(s, w) ? none('the successor is still reconciling; reported before') : { kind: 'hung', marker: scopeMarker(w.id, w.generation) };
   if (w.state === 'running' && silence(s, w, now, io).silent) return { kind: 'silent', marker: scopeMarker(w.id, w.generation) };
+  if (w.state === 'running' && enrolled(s,role) && idleWorkFinished(s,w) && !idleAlreadyAsked(s,w))
+    return { kind: 'ask idle', marker: scopeMarker(w.id,w.generation) };
   const drain = readyDrain(s, w);
   if (drain && !allowedKind(s, role, JSON.parse(drain.payload).ready_context)) return none(REFUSED);
   const reads = readNow(s, role, now, io), answer = decideReplacement(reads);
@@ -530,10 +534,12 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   check(process.env.XDG_RUNTIME_DIR, 'XDG_RUNTIME_DIR is not set: a successor could not be handed its environment', 4);
   const old = { id: w.id as string, generation: w.generation as number, pid: w.pid as number, process_start: w.process_start as string };
   // T3133: the successor's effort, from the task the worker holds now; one the provider does not know refuses before the signal.
-  const effort = startEffort(s, role, context.task_id as string);
-  io.log({ event: 'effort', role, task: context.task_id, generation: old.generation + 1, effort: effort.effort, source: effort.source });
+  const idle = !!idleRequest(s,w);
+  if (idle) check(idleWorkFinished(s,w), 'Work arrived after the idle handover request', 4);
+  const effort = idle ? undefined : startEffort(s, role, context.task_id as string);
+  if (effort) io.log({ event: 'effort', role, task: context.task_id, generation: old.generation + 1, effort: effort.effort, source: effort.source });
   // A runtime directory or interpreter that cannot be used is found now, not after the predecessor is gone.
-  if (supervised) supervisedRuntime(s.path, old.id, old.generation + 1);
+  if (supervised && !idle) supervisedRuntime(s.path, old.id, old.generation + 1);
   const units = unitsOf(io), holder = holderOf(s, old), codex = codexHelpers(s, w, context), before = ownTree(scanTree(s, units, old, holder), w, codex);
   check(before.leader && !before.others.length && !before.unknown.length,
     `The generation's process tree is not known to be the recorded process alone (marked leader ${before.leader}, others ${before.others.join(',') || 'none'}, unreadable ${before.unknown.join(',') || 'none'})`, 4);
@@ -551,7 +557,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     io.log({ event: 'actuation', role, step: 'signal', pid: old.pid, signal: 'TERM', generation: old.generation });
     const gone = processObservation({ ...w, signal_guards: {
       db: s.path, workspace: s.ws, roles: [role, policy.controller_role], stop_file: settings.stop_file, worker_id: w.id, generation: w.generation,
-      task_versions: context.task_versions, notification_progress: context.notification_progress, node: process.execPath,
+      idle_shutdown: idle, task_versions: context.task_versions, notification_progress: context.notification_progress, node: process.execPath,
       busy_helper: fileURLToPath(new URL('./attended-checks.js', import.meta.url)), busy_checks: settings.busy_checks,
     } }, true, codex);
     if (gone.codex_steps) io.log({ event: 'actuation', role, step: 'helpers ended', generation: old.generation, ...gone.codex_steps });
@@ -564,6 +570,10 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     check(!after.leader && !after.others.length && !after.unknown.length, `Processes of the exited generation remain or cannot be read: ${[...after.others, ...after.unknown].join(',')}`, 4);
     await controller.recordFixtureExit(drain.id, { kind: context.evidence_kind, worker_id: w.id, generation: w.generation, pid: old.pid, process_start: old.process_start, descendants: 'empty' }, maintenance);
     phase = 'exited';
+    if (!effort) {
+      retireHeld(s, role, 'Worker declared ready after finishing its assignments', { log: io.log, units }, 'idle');
+      return;
+    }
     mustStillHold(s, role, now, io, context, old);
     const secret = await controller.startReplacement(drain.id, maintenance);
     phase = 'starting';
@@ -761,6 +771,12 @@ const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void
     // Only the transition that replacement named: whatever was started for the role since is not its own.
     const begun = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='started' ORDER BY id DESC LIMIT 1", s.ws, role)!;
     blockRole(s, io, role, 'found half way', 'an earlier replacement did not finish', { transition: JSON.parse(begun.detail).transition }, { controller: () => new FixtureController(s, lock), maintenance });
+  } else if (found?.kind === 'ask idle') {
+    s.tx(() => {
+      const w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?',s.ws,role);
+      if (w && scopeMarker(w.id,w.generation) === found.marker && enrolled(s,role) && allowedKind(s,role,JSON.parse(w.context))
+          && !activeStop(s,[role,s.requireActor()]) && !holdActive(s)) requestIdleShutdown(s,w);
+    });
   } else if (found?.kind === 'dead') {
     // T2425 slice 3: for a role in restart_roles the dead generation is retired and started again, at most three times.
     const w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
