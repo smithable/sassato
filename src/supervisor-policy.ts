@@ -35,9 +35,9 @@ export function setSupervisorPolicy(s:Store,input:unknown):SupervisorPolicy {
 
 /** T3016: a human adds worker roles to the policy once generations exist, where the rest of it stays final. The list only grows; the limit rises by the roles added unless one is given, and never falls. */
 export function addSupervisorRoles(s:Store,roles:unknown,maximum?:number,log?:(entry:Row)=>void):SupervisorPolicy {
-  s.requireHuman();
+  s.requireHuman(true);
   const done=s.tx(()=>{
-    s.requireHuman();
+    s.requireHuman(true);
     const previous=getSupervisorPolicy(s);check(previous,'A human must configure bounded supervisor policy first',3);
     check(Array.isArray(roles) && roles.length>0,'Name at least one role to add');
     const added=(roles as unknown[]).map(role=>name(role as string));

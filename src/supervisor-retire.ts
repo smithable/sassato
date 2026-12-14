@@ -73,7 +73,7 @@ function proveGone(worker: Row, transitions: Row[], units: UnitHost, read?: (pat
 export interface RetireIo { log: (entry: Row) => void; units?: UnitHost; read?: (path: string) => string }
 
 export function retireGeneration(s: Store, role: string, reason: string, io: RetireIo): Row {
-  s.requireHuman(); name(role); text(reason, 'reason', 2000);
+  s.requireHuman(true); name(role); text(reason, 'reason', 2000);
   const policy = getSupervisorPolicy(s);
   check(policy, 'The workspace has no supervisor policy', 4);
   // Never beside a round of the service or a person at the controller: a busy lock refuses at once.
