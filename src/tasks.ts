@@ -587,7 +587,12 @@ function guardAsk(s: Store, task: Row, options: AskOptions): { seen: string[]; s
   const unreadNotes = Boolean(reading?.newer) && !options.seenNotes;
   if (!unreadQuestions && !unreadPulls && !facts.length && !unreadNotes) return { seen, seenPulls: over.map(pullName) };
   const lines = matches.map(m => `H${m.id} on T${m.task_id} (${m.status === 'pending' ? `pending since ${m.created_at.slice(0, 10)}` : `answered ${m.answered_at.slice(0, 10)}`}): ${brief(m.question)}${m.answer ? `\n    answer: ${brief(m.answer)}` : ''}`);
-  const reasons: string[] = [], flags: string[] = [];
+  // kept: the same reasons as the refusals table keeps them, by their ids alone.
+  const reasons: string[] = [], flags: string[] = [], kept: string[] = [];
+  if (unreadQuestions) kept.push(`earlier questions look alike: ${matches.map(m => `H${m.id}`).join(', ')}`);
+  if (unreadNotes) kept.push(`a newer note or question on T${task.id}`);
+  if (unreadPulls) kept.push(`no longer open: ${over.map(pullName).join(', ')}`);
+  if (facts.length) kept.push(`facts that guard a word: ${facts.map(fact => fact.key).join(', ')}`);
   if (reading?.newer) {
     if (unreadNotes) reasons.push(`the task has a note or question newer than your last write on it. Check that yours is not answered there.\n${reading.lines.join('\n')}`);
     flags.push('--seen-notes');
@@ -603,7 +608,7 @@ function guardAsk(s: Store, task: Row, options: AskOptions): { seen: string[]; s
   if (facts.length) reasons.push(guardReason(facts));
   const named_facts = [...(options.seenFacts ?? []), ...facts.map(fact => fact.key)];
   if (named_facts.length) flags.push(`--seen-facts ${named_facts.join(',')}`);
-  check(false, `Not recorded: ${reasons.join('\nAlso, ')}\nIf yours is still needed, repeat it with ${flags.join(' ')}`, 4);
+  throw new AppError(`Not recorded: ${reasons.join('\nAlso, ')}\nIf yours is still needed, repeat it with ${flags.join(' ')}`, 4, kept.join('; '));
 }
 // askedBy: the role that asked, when a human records a question relayed for it (recordAnswered).
 // Every refusal that needs no lookup. The command line runs it before it looks pull requests
@@ -794,13 +799,16 @@ export function renderHumanBrief(data: { for_role: string | null; blocks_work: R
   ].join('\n');
 }
 
-/** A take, note or done that sassato refused writes nothing, so the refusal is kept apart for `stats` (T1387).
+/** A take, note, done, ask-human or add that sassato refused writes nothing, so the refusal is kept apart for `stats` (T1387).
  * Only a refusal (code 3, not allowed, or 4, not in a state for it) by a known role is kept, not a usage error;
- * when even that write is refused, the original refusal still stands. */
-export function recordRefusal(s: Store, verb: 'take' | 'note' | 'done', task: string, error: unknown): void {
+ * when even that write is refused, the original refusal still stands. A refused ask-human or add can quote a question, a
+ * note or a title, so its reason is the one the guard gave for keeping, or none (T3068). Neither has a task when it would
+ * have made one. */
+export function recordRefusal(s: Store, verb: 'take' | 'note' | 'done' | 'ask-human' | 'add', task: string | null, error: unknown): void {
   if (!(error instanceof AppError) || (error.code !== 3 && error.code !== 4) || !s.actor) return;
+  const reason = error.kept ?? (verb === 'ask-human' || verb === 'add' ? `another reason (exit ${error.code})` : error.message);
   try {
     s.role(s.actor);
-    s.tx(() => s.run('INSERT INTO refusals(workspace_id,role,verb,task,reason,code,created_at) VALUES(?,?,?,?,?,?,?)', s.ws, s.actor, verb, task.slice(0, 32), error.message.slice(0, 500), error.code, now()));
+    s.tx(() => s.run('INSERT INTO refusals(workspace_id,role,verb,task,reason,code,created_at) VALUES(?,?,?,?,?,?,?)', s.ws, s.actor, verb, task?.slice(0, 32) ?? null, reason.slice(0, 500), error.code, now()));
   } catch { /* the refusal itself is what the caller reports */ }
 }

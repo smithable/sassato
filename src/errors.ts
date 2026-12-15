@@ -1,5 +1,6 @@
 export class AppError extends Error {
-  constructor(message: string, public code = 2) { super(message); this.name = 'AppError'; }
+  /** kept: the reason as the refusals table keeps it when the message quotes questions, notes or titles: ids only (T3068). */
+  constructor(message: string, public code = 2, public kept?: string) { super(message); this.name = 'AppError'; }
 }
 export function fail(message: string, code = 2): never { throw new AppError(message, code); }
 export function check(condition: unknown, message: string, code = 2): asserts condition { if (!condition) fail(message, code); }

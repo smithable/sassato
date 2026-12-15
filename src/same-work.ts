@@ -1,7 +1,7 @@
 // T2317: handing work on while another session's open task names the same thing is refused once, so two
 // sessions are not set on one piece of work. A read-only match on text.
 import type { Row, Store } from './storage.js';
-import { check } from './errors.js';
+import { AppError, check } from './errors.js';
 import { lookupPulls, pullName, readReferences, type PullRef } from './pull-requests.js';
 import { workspaceSettings } from './workspace-settings.js';
 
@@ -61,5 +61,6 @@ export function guardSameWork(s: Store, handOn: HandOn): void {
   const lines = matches.slice(0, SHOWN).map(row => `T${row.task.id} (${row.holder}, ${row.task.status}) names ${row.names.slice(0, SHOWN).join(', ')}; ${row.note ? `last note (${row.note.actor}, ${String(row.note.created_at).slice(0, 10)}): ${clean(row.text).slice(0, 200)}` : `no notes: ${clean(String(row.task.title)).slice(0, 200)}`}`);
   if (matches.length > SHOWN) lines.push(`and ${matches.length - SHOWN} more, named in the flag below`);
   const all = [...matches.map(row => Number(row.task.id)), ...seen].sort((a, b) => a - b).map(id => `T${id}`);
-  check(false, `${handOn.refused}: another session's open task names the same thing.\n  ${lines.join('\n  ')}\nCheck that it is not already being done. If it is still needed, repeat it with --seen-tasks ${all.join(',')}`, 4);
+  throw new AppError(`${handOn.refused}: another session's open task names the same thing.\n  ${lines.join('\n  ')}\nCheck that it is not already being done. If it is still needed, repeat it with --seen-tasks ${all.join(',')}`, 4,
+    `another open task names the same thing: ${matches.map(row => `T${row.task.id}`).join(', ')}`);
 }
