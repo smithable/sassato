@@ -514,3 +514,28 @@ test('a hold a human placed is cleared by a human or the role it waits on, not b
   const own = as(s, 'a', () => tasks.blockTask(s, task.id, { kind: 'external', waitingOn: 'vendor', body: 'My own hold' }));
   assert.equal(as(s, 'a', () => tasks.resolveBlocker(s, own.id, 'done')).status, 'resolved', 'its holder clears a hold an agent placed');
 });
+
+test('the role that made a blocker resolves it after the task went on; other roles and editing stay refused (T3124)', t => {
+  const { s } = fixture(t);
+  for (const next of [null, 'b']) {
+    const task = as(s, 'human', () => tasks.addTask(s, { title: `Waits on a merge, then ${next ?? 'nobody'}` }));
+    as(s, 'a', () => tasks.takeTask(s, task.id));
+    const made = as(s, 'a', () => tasks.blockTask(s, task.id, { kind: 'external', waitingOn: 'a pull request', body: 'Until it is merged' }));
+    as(s, 'a', () => tasks.releaseTask(s, task.id, 'Others may go on'));
+    if (next) as(s, 'human', () => tasks.updateTask(s, task.id, { forRole: next, version: tasks.showTask(s, task.id).version }));
+    assert.equal(tasks.showTask(s, task.id).owner, null);
+    expectCode(() => as(s, 'c', () => tasks.resolveBlocker(s, made.id, 'not mine')), 3);
+    const version = tasks.showTask(s, task.id).version;
+    expectCode(() => as(s, 'a', () => tasks.updateTask(s, task.id, { title: 'Mine again', version })), 3);
+    expectCode(() => as(s, 'a', () => tasks.blockTask(s, task.id, { kind: 'external', waitingOn: 'x', body: 'Another' })), 3);
+    expectCode(() => as(s, 'a', () => tasks.resolveBlocker(s, made.id, ' ')), 2);
+    assert.equal(as(s, 'a', () => tasks.resolveBlocker(s, made.id, 'The pull request is merged')).status, 'resolved');
+    const after = tasks.showTask(s, task.id);
+    assert.equal(after.status, 'open'); assert.equal(after.owner, null);
+    expectCode(() => as(s, 'a', () => tasks.resolveBlocker(s, made.id, 'again')), 4);
+  }
+  // The asker made the blocker of its question too: only the answer clears that one.
+  const asked = as(s, 'a', () => tasks.addTask(s, { title: 'Asks' }));
+  const question = as(s, 'a', () => tasks.askHuman(s, asked.id, { question: 'Go on?' }));
+  expectCode(() => as(s, 'a', () => tasks.resolveBlocker(s, question.blocker_id, 'my own yes')), 4);
+});

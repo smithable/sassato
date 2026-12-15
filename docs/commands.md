@@ -1376,7 +1376,9 @@ M2 sent to lead · 3 points
 M2
 ```
 
-A blocker is lifted with `sas resolve B1 "reason"`; there is no `unblock`.
+A blocker is lifted with `sas resolve B1 "reason"`; there is no `unblock`. The task's editor, the role that made the
+blocker (also after the task went to another role or to nobody), the role it waits on and a human may lift it; a hold a
+human placed only the role it waits on and a human.
 
 **Taking the new id in a script.** Without `--json`, `add`, `ask-human` and `send` end with the new id alone on the
 last line. A refused write prints no id and exits non-zero, so read the exit status first:
