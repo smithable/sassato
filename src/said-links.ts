@@ -3,6 +3,7 @@
 import { Store, type Row } from './storage.js';
 import { check, integer, now, text } from './errors.js';
 import { saidReader } from './said.js';
+import { repliesTo } from './said-replies.js';
 import { lookupPulls, pullName, pullText, readReferences, taskText, type PullRef } from './pull-requests.js';
 import { workspaceSettings } from './workspace-settings.js';
 
@@ -92,12 +93,13 @@ export function showSaid(s: Store, value: string, budgetMs = 8000): Row {
   const row = s.get('SELECT id,human,relayed_by,task_id,said_at,text FROM said WHERE workspace_id=? AND id=?', s.ws, number)!;
   const found = trail(s, entryLinks(s, number), row.task_id === null ? [] : [`T${row.task_id}`]);
   const states = new Map(lookupPulls(found.pulls, budgetMs).states.map(pull => [pullName(pull), pullText(pull)]));
-  return { id: row.id, said_at: row.said_at, human: row.human, relayed_by: row.relayed_by, text: row.text, led_to: found.lines(name => states.get(name) ?? 'unknown') };
+  return { id: row.id, said_at: row.said_at, human: row.human, relayed_by: row.relayed_by, text: row.text, replies: repliesTo(s, number) as unknown as Row[string], led_to: found.lines(name => states.get(name) ?? 'unknown') };
 }
 
 export function renderTrail(result: Row): string {
-  const led = result.led_to as unknown as string[];
+  const led = result.led_to as unknown as string[], replies = result.replies as unknown as Row[];
   return [`#${result.id} ${result.said_at} ${result.human} to ${result.relayed_by}:`, String(result.text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cf}]/gu, '').replace(/^/gm, '  '),
+    ...replies.flatMap((reply) => [`Reply ${reply.at}:`, reply.state === 'kept' ? String(reply.text).replace(/^/gm, '  ') : reply.state === 'withheld' ? '  (not shown: it may hold a secret)' : '  (removed)']),
     ...(led.length ? ['Led to:', ...led.map(item => `  ${item}`)] : ['Nothing recorded from this yet.'])].join('\n');
 }
 

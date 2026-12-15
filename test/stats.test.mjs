@@ -1,7 +1,7 @@
 import {DatabaseSync} from 'node:sqlite';
 import {spawnSync} from 'node:child_process';
 import {AppError} from '../dist/errors.js';
-import { fixtureConfig } from './fixtures/team.mjs';
+import { fixtureConfig, stripRepliesSql } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,readFileSync,writeFileSync} from 'node:fs';
@@ -169,6 +169,7 @@ test('schema 39 keeps the refusals there were, with their numbers (T3068)',t=>{
   const dir=mkdtempSync(join(tmpdir(),'sassato-refusal-')),db=join(dir,'state.db');t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const s=new Store(db,'a',{create:true});initWorkspace(s,'team',fixtureConfig);s.use('team');
   // The table as schema 19 made it, with a gap in its numbers.
+  s.db.exec(stripRepliesSql);
   s.db.exec("DROP TABLE refusals; CREATE TABLE refusals(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), role TEXT NOT NULL, verb TEXT NOT NULL CHECK(verb IN ('take','note','done')), task TEXT NOT NULL, reason TEXT NOT NULL, code INTEGER NOT NULL, created_at TEXT NOT NULL); CREATE INDEX refusals_time ON refusals(workspace_id,created_at); INSERT INTO refusals VALUES(7,1,'b','take','T1','held',4,'2026-12-01T00:00:00.000Z'); DELETE FROM schema_migrations WHERE version=39; PRAGMA user_version=38;");
   s.close();
   const after=new Store(db,'a');t.after(()=>after.close());after.use('team');

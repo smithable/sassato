@@ -130,3 +130,47 @@ test("a failed CLI read shows a safe error and can be retried", async (t) => {
   assert.doesNotMatch(result.text, /private diagnostic/);
   assert.equal((await send(port, "/")).status, 200);
 });
+
+const said = (id, fields = {}) => ({ id, said_at: stamp, by: "human", to: "helper", state: "kept", text: `Words ${id}`, question: false, reply: "none", replies: [], unanswered: null, led_to: [], open: false, ...fields });
+
+test("what was said shows each reply, what waits and what is open, escaped, with long and pasted text folded", async (t) => {
+  const calls = [];
+  const long = Array.from({ length: 40 }, (_, n) => `line ${n}`).join("\n");
+  const port = await start(t, async (...argv) => {
+    calls.push(argv);
+    return { total: 120, page: 2, pages: 3, repeated: 4, items: [
+      said(9, { text: "Is <b>it</b> live?\n[Image #1]\n<pasted_content id=\"x\">secretive paste\nb</pasted_content>", question: true, reply: "kept", open: true, unanswered: "the <i>price</i>",
+        replies: [{ at: stamp, by: "helper", state: "kept", text: `<img src=x>\n${long}` }, { at: stamp, by: "helper", state: "withheld", text: null }],
+        led_to: [{ ref: "T5", title: "<u>Build</u>", withheld: false, state: "doing", open: true }, { ref: "H2", title: null, withheld: true, state: "answered", open: false }] }),
+      said(8), said(7, { reply: "unknown" }), said(6, { state: "withheld", text: null }), said(5, { state: "removed", text: null }),
+    ] };
+  });
+  const { status, text, headers } = await send(port, "/said?q=--as+x&questions=1&page=2");
+  assert.equal(status, 200);
+  assert.equal(headers["cache-control"], "no-store");
+  assert.equal(headers["cross-origin-resource-policy"], "same-origin");
+  assert.deepEqual(calls, [["said", "page", "--page", "2", "--search=--as x", "--questions"]]);
+  assert.doesNotMatch(text, /<b>|<img|<i>|<u>|<script/);
+  assert.match(text, /Is &lt;b&gt;it&lt;\/b&gt; live\?\n\(picture\)/);
+  assert.match(text, /<summary>Pasted text \(2 lines\)<\/summary>/);
+  assert.match(text, /line 12<\/div><details><summary>Show the rest \(27 more lines\)/);
+  assert.match(text, /Part not answered.*Still open: 1.*Question/);
+  assert.match(text, /Not answered yet:<\/strong> the &lt;i&gt;price/);
+  assert.match(text, /\/tasks\?q=T5">T5<\/a> &lt;u&gt;Build/);
+  assert.equal(text.match(/No reply yet/g).length, 2, "the plain one and the withheld one, not the older or the removed");
+  assert.equal(text.match(/may hold a password or key/g).length, 2);
+  assert.match(text, /from before replies were/);
+  assert.match(text, /\/said\?q=--as\+x&amp;questions=1&amp;page=3">Older/);
+  assert.match(text, /4 sent again and again/);
+});
+
+test("a page on another port can link here, not load from here", async (t) => {
+  const calls = [];
+  const port = await start(t, async (...argv) => { calls.push(argv); return { items: [], total: 0, page: 1, pages: 1, repeated: 0 }; });
+  const from = (site, mode, dest) => send(port, "/said", { headers: { Host: `127.0.0.1:${port}`, "Sec-Fetch-Site": site, "Sec-Fetch-Mode": mode, "Sec-Fetch-Dest": dest } });
+  for (const [site, mode, dest] of [["same-site", "no-cors", "script"], ["same-site", "cors", "empty"], ["cross-site", "navigate", "iframe"], ["cross-site", "no-cors", "image"]])
+    assert.equal((await from(site, mode, dest)).status, 403, `${site} ${dest}`);
+  assert.deepEqual(calls, []);
+  assert.equal((await from("same-site", "navigate", "document")).status, 200);
+  assert.equal((await from("none", "navigate", "document")).status, 200);
+});

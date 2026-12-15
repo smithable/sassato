@@ -10,12 +10,14 @@ import { join } from 'node:path';
 import { Store, type Row } from './storage.js';
 import { AppError, check, integer, name, now } from './errors.js';
 import { workspaceSettings } from './workspace-settings.js';
+import { answered, namedEntries, removeReplies, storeReply, type Reply } from './said-replies.js';
+import { mayHoldSecret } from './withhold.js';
 
 const MAX_BYTES = 4_000_000;
 const BUSY_MS = 500;
 const DRAIN_MS = 2_000;
 
-interface Message { text: string; as: string; relay: string; workspace?: string; cwd: string; re?: string; at: string; fromHook?: boolean }
+interface Message { text: string; as: string; relay: string; workspace?: string; cwd: string; re?: string; at: string; fromHook?: boolean; session?: string; prompt?: string }
 
 const spoolDir = (db: string) => `${db}-said`;
 const logFile = (db: string) => `${db}-said.log`;
@@ -41,13 +43,13 @@ export function isRelay(s: Store, role: string): boolean {
   return relaysSaid(s, role) || Object.values(workspaceSettings(s).human_relays).some(list => list.includes(role));
 }
 
-/** Why this message is not to be kept; undefined when it is. A database that cannot answer is thrown. */
-function refusal(s: Store, message: Message): string | undefined {
+/** Why this message or reply is not to be kept; undefined when it is. A database that cannot answer is thrown. */
+function refusal(s: Store, message: Message | Reply): string | undefined {
   try {
     name(message.relay);
     s.use(message.workspace, message.cwd);
     if (s.role(message.relay).kind === 'human' || !relaysSaid(s, message.relay)) return `${message.relay} is not a role whose chat is recorded`;
-    if (s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?', s.ws, message.as)?.kind !== 'human') return '--as does not name a human';
+    if (!('reply' in message) && s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?', s.ws, message.as)?.kind !== 'human') return '--as does not name a human';
   } catch (error) {
     if (!(error instanceof AppError)) throw error;
     return reason(error);
@@ -55,13 +57,28 @@ function refusal(s: Store, message: Message): string | undefined {
   return undefined;
 }
 
-/** Moves one spooled message into the database, or removes it when it is not to be kept. A file that cannot
+/** The messages not yet in the database. */
+export function spooledMessages(db: string): Message[] {
+  if (!existsSync(spoolDir(db))) return [];
+  return readdirSync(spoolDir(db)).filter((n) => n.endsWith('.json')).flatMap((file) => {
+    try { const found = JSON.parse(readFileSync(join(spoolDir(db), file), 'utf8')) as Message | Reply; return 'reply' in found ? [] : [found]; } catch { return []; }
+  });
+}
+
+function spool(db: string, message: Message | Reply): void {
+  const dir = spoolDir(db), file = `${String(Date.now()).padStart(15, '0')}-${randomUUID()}.json`;
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(dir, `${file}.tmp`), JSON.stringify(message), { mode: 0o600, flush: true });
+  renameSync(join(dir, `${file}.tmp`), join(dir, file));
+}
+
+/** Moves one spooled message or reply into the database, or removes it when it is not to be kept. A file that cannot
  * be read as a message is set aside as .refused; a busy or unreadable database leaves it to a later call. */
 function store(db: string, file: string, key: string): void {
   const raw = readFileSync(file, 'utf8');
-  let message: Message;
+  let message: Message | Reply;
   try {
-    message = JSON.parse(raw) as Message;
+    message = JSON.parse(raw) as Message | Reply;
     name(message.relay);
   } catch (error) {
     log(db, `set aside as .refused: ${reason(error)}`);
@@ -74,13 +91,14 @@ function store(db: string, file: string, key: string): void {
     s.db.exec('PRAGMA secure_delete=ON');
     const why = refusal(s, message);
     if (why) log(db, `not stored: ${why}`);
+    else if ('reply' in message) { if (!storeReply(s, db, message)) return; }
     else {
       s.tx(() => {
         let task: number | null = null;
         if (message.re !== undefined) {
           try { task = Number(s.task(message.re).id); } catch { log(db, 'stored without a task: --re names none in this workspace'); }
         }
-        s.run('INSERT OR IGNORE INTO said(workspace_id,key,human,relayed_by,task_id,said_at,recorded_at,text,from_hook) VALUES(?,?,?,?,?,?,?,?,?)', s.ws, key, message.as, message.relay, task, message.at, now(), message.text, message.fromHook === true ? 1 : 0);
+        s.run('INSERT OR IGNORE INTO said(workspace_id,key,human,relayed_by,task_id,said_at,recorded_at,text,from_hook,session,prompt) VALUES(?,?,?,?,?,?,?,?,?,?,?)', s.ws, key, message.as, message.relay, task, message.at, now(), message.text, message.fromHook === true ? 1 : 0, message.session ?? null, message.prompt ?? null);
       });
     }
     rmSync(file, { force: true });
@@ -102,33 +120,78 @@ function drain(db: string): void {
   }
 }
 
-export async function runSaid(argv: string[], database: (path?: string) => string, input: AsyncIterable<Buffer | string> & { isTTY?: boolean } = process.stdin): Promise<void> {
-  const option = (name: string): string | undefined => {
-    // The last one counts, as for every other command.
-    for (let at = argv.length - 1; at >= 0; at--) {
-      if (argv[at] === `--${name}`) return argv[at + 1];
-      if (argv[at].startsWith(`--${name}=`)) return argv[at].slice(name.length + 3);
-    }
-    return undefined;
-  };
+type Input = AsyncIterable<Buffer | string> & { isTTY?: boolean };
+
+const options = (argv: string[]) => (name: string): string | undefined => {
+  // The last one counts, as for every other command.
+  for (let at = argv.length - 1; at >= 0; at--) {
+    if (argv[at] === `--${name}`) return argv[at + 1];
+    if (argv[at].startsWith(`--${name}=`)) return argv[at].slice(name.length + 3);
+  }
+  return undefined;
+};
+
+async function readAll(input: Input): Promise<string | undefined> {
+  const parts: Buffer[] = [];
+  let bytes = 0;
+  for await (const part of input) {
+    const buffer = Buffer.from(part);
+    bytes += buffer.length;
+    if (bytes > MAX_BYTES) return undefined;
+    parts.push(buffer);
+  }
+  return Buffer.concat(parts).toString('utf8');
+}
+
+/** The session and the turn a hook's input names; both or neither. A message typed while a turn runs carries that turn's. */
+function turnOf(hook: { session_id?: unknown; prompt_id?: unknown }): { session: string; prompt: string } | undefined {
+  const id = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{8,100}$/.test(value);
+  return id(hook.session_id) && id(hook.prompt_id) ? { session: hook.session_id, prompt: hook.prompt_id } : undefined;
+}
+
+/** 'said reply --from-hook', a harness's turn-end hook: keeps the turn's last message as the reply to what the human wrote
+ * in that turn. As silent as 'said', and it runs at the end of every turn, so a turn that answers nothing leaves no line. */
+export async function runReply(argv: string[], database: (path?: string) => string, input: Input = process.stdin): Promise<void> {
+  const option = options(argv);
+  let db: string | undefined;
+  try {
+    db = database(option('db'));
+    const relay = process.env.SASSATO_ROLE;
+    if (!relay || input.isTTY) return;
+    const raw = await readAll(input);
+    if (raw === undefined) { log(db, 'a reply was not stored: it is too long'); return; }
+    const hook = JSON.parse(raw) as { last_assistant_message?: unknown; session_id?: unknown; prompt_id?: unknown }, turn = turnOf(hook), words = hook.last_assistant_message;
+    if (typeof words !== 'string' || !words.trim() || !turn) return;
+    // Judged before anything is written: a text that may hold a secret reaches neither the spool nor the log.
+    const reply: Reply = { reply: true, text: mayHoldSecret(words) ? null : words, relay, ...turn, named: namedEntries(words), workspace: option('workspace') ?? (process.env.SASSATO_WORKSPACE || undefined), cwd: process.cwd(), at: now() };
+    let keep = true;
+    try {
+      const s = new Store(db, undefined, { readonly: true, busyTimeout: BUSY_MS });
+      try { keep = !refusal(s, reply) && (answered(s, reply).length > 0 || spooledMessages(db).some((m) => m.session === turn.session && m.prompt === turn.prompt)); } finally { s.close(); }
+    } catch { /* it cannot tell now: the spool keeps the reply until it can */ }
+    if (!keep) return;
+    spool(db, reply);
+    drain(db);
+  } catch (error) {
+    if (db) log(db, `a reply failed: ${reason(error)}`);
+  }
+}
+
+export async function runSaid(argv: string[], database: (path?: string) => string, input: Input = process.stdin): Promise<void> {
+  const option = options(argv);
   let db: string | undefined;
   try {
     db = database(option('db'));
     // A session sassato did not start has no role, and nothing of it is kept.
     const session = process.env.SASSATO_ROLE;
     if (!session || input.isTTY) return;
-    const parts: Buffer[] = [];
-    let bytes = 0;
-    for await (const part of input) {
-      const buffer = Buffer.from(part);
-      bytes += buffer.length;
-      if (bytes > MAX_BYTES) { log(db, 'not stored: the message is too long'); return; }
-      parts.push(buffer);
-    }
-    let words = Buffer.concat(parts).toString('utf8');
+    const raw = await readAll(input);
+    if (raw === undefined) { log(db, 'not stored: the message is too long'); return; }
+    let words = raw, turn: ReturnType<typeof turnOf>;
     const fromHook = argv.includes('--from-hook');
     if (fromHook) {
-      const prompt = (JSON.parse(words) as { prompt?: unknown }).prompt;
+      const hook = JSON.parse(words) as { prompt?: unknown; session_id?: unknown; prompt_id?: unknown }, prompt = hook.prompt;
+      turn = turnOf(hook);
       if (typeof prompt !== 'string') { log(db, 'not stored: the hook input holds no prompt'); return; }
       if (NOT_TYPED.test(prompt)) return;
       words = prompt;
@@ -139,7 +202,7 @@ export async function runSaid(argv: string[], database: (path?: string) => strin
     if (!as) { log(db, 'not stored: --as names the human'); return; }
     const given = option('at'), time = given === undefined ? Date.now() : Date.parse(given);
     if (Number.isNaN(time)) log(db, 'stored with the present time: --at is not a time');
-    const message: Message = { text: words, as, relay, workspace: option('workspace') ?? (process.env.SASSATO_WORKSPACE || undefined), cwd: process.cwd(), re: option('re'), at: new Date(Number.isNaN(time) ? Date.now() : time).toISOString(), fromHook };
+    const message: Message = { text: words, as, relay, workspace: option('workspace') ?? (process.env.SASSATO_WORKSPACE || undefined), cwd: process.cwd(), re: option('re'), at: new Date(Number.isNaN(time) ? Date.now() : time).toISOString(), fromHook, ...turn };
     // Asked before anything is written, so that another role's prompt does not reach the disk.
     let why: string | undefined;
     try {
@@ -148,10 +211,7 @@ export async function runSaid(argv: string[], database: (path?: string) => strin
     } catch { /* it cannot tell now: the spool keeps the message until it can */ }
     // Still a call that empties the spool: what waits there unjudged is stored or removed.
     if (why) { log(db, `not stored: ${why}`); if (existsSync(spoolDir(db))) drain(db); return; }
-    const dir = spoolDir(db), file = `${String(Date.now()).padStart(15, '0')}-${randomUUID()}.json`;
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    writeFileSync(join(dir, `${file}.tmp`), JSON.stringify(message), { mode: 0o600, flush: true });
-    renameSync(join(dir, `${file}.tmp`), join(dir, file));
+    spool(db, message);
     drain(db);
   } catch (error) {
     // The message the hook carries must go through whatever happens here.
@@ -166,36 +226,42 @@ export function remover(s: Store): string {
   return human;
 }
 
-/** A human's removal of one text, for a pasted secret or another person's data. The row stays. */
+/** A human's removal of one text, for a pasted secret or another person's data, with the replies to it. The rows stay. */
 export function removeSaid(s: Store, entry: number): Row {
   const human = remover(s);
   integer(entry, 'the number of the entry', 1);
   // Overwrites what the update frees, instead of leaving it in the file.
   s.db.exec('PRAGMA secure_delete=ON');
   const at = now();
-  let text = `Removed by ${human} at ${at}`;
+  let text = `Removed by ${human} at ${at}`, replies = 0;
   s.tx(() => {
     const row = s.get('SELECT text,removed_at FROM said WHERE workspace_id=? AND id=?', s.ws, entry);
     check(row, `No entry ${entry} in this workspace's record`, 3);
     // Removing again changes nothing, and tries once more to empty the log below.
     if (row.removed_at !== null) text = String(row.text);
     else s.run('UPDATE said SET text=?,removed_by=?,removed_at=? WHERE workspace_id=? AND id=?', text, human, at, s.ws, entry);
+    replies = removeReplies(s, entry, human, at);
     // A reason why it needs nothing may quote the text. Removing again takes one stated since.
     s.run("UPDATE said_links SET ref='removed ' || id WHERE workspace_id=? AND said_id=? AND kind='nothing' AND ref<>'removed ' || id", s.ws, entry);
   });
   // The write-ahead log still holds the old pages until it is written back and emptied.
   const emptied = s.get('PRAGMA wal_checkpoint(TRUNCATE)')?.busy === 0;
-  return { id: entry, text, log_emptied: emptied };
+  return { id: entry, text, replies, log_emptied: emptied };
 }
 
 export function renderRemoved(result: Row): string {
-  return `Entry ${result.id}: ${result.text}.${result.log_emptied ? '' : ' Another process was reading, so the write-ahead log may still hold the old text: run the same command again.'}`;
+  return `Entry ${result.id}: ${result.text}.${Number(result.replies) ? ` The replies to it went too: ${result.replies}.` : ''}${result.log_emptied ? '' : ' Another process was reading, so the write-ahead log may still hold the old text: run the same command again.'}`;
+}
+
+/** The session's own role when it is no human's: what it passes to --as does not make it another reader. */
+export function ownRole(s: Store): string | undefined {
+  const session = process.env.SASSATO_ROLE;
+  return session && s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?', s.ws, session)?.kind !== 'human' ? session : undefined;
 }
 
 /** Who may read the record and say what an entry led to: a human, or a role whose own chat is recorded. */
 export function saidReader(s: Store): string {
-  const session = process.env.SASSATO_ROLE, own = session && s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?', s.ws, session)?.kind !== 'human' ? session : undefined;
-  const reader = own ?? s.requireActor();
+  const reader = ownRole(s) ?? s.requireActor();
   check(s.role(reader).kind === 'human' || relaysSaid(s, reader), 'The record of what was said is read by a human, or a role whose chat is recorded', 3);
   return reader;
 }

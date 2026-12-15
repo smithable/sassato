@@ -11,7 +11,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 39;
+export const SCHEMA_VERSION = 40;
 // Prepared statements kept per connection; bounded because some SQL embeds a variable number of placeholders.
 const STATEMENT_CACHE = 256;
 export function databasePath(value?: string): string {
@@ -165,7 +165,7 @@ export class Store {
       }, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11, MIGRATION_12, MIGRATION_13, MIGRATION_14,
       MIGRATION_15, MIGRATION_16, MIGRATION_17, MIGRATION_18, MIGRATION_19, MIGRATION_20, MIGRATION_21, MIGRATION_22, MIGRATION_23,
       MIGRATION_24, MIGRATION_25, MIGRATION_26, MIGRATION_27, MIGRATION_28, MIGRATION_29, MIGRATION_30,
-      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38, MIGRATION_39];
+      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38, MIGRATION_39, MIGRATION_40];
       for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
     });
   }
@@ -577,6 +577,38 @@ CREATE TRIGGER relay_actions_update BEFORE UPDATE ON relay_actions WHEN NOT (
 CREATE TRIGGER relay_actions_delete BEFORE DELETE ON relay_actions BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;
 INSERT INTO schema_migrations VALUES(37,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=37;
+`;
+// T3649: the replies to what a human said (said-replies.ts). An entry keeps the session and turn its hook named, which is
+// how a reply finds it; older entries have none. Append-only, but for a removal: with an entry's text go the replies to it.
+const MIGRATION_40 = `
+ALTER TABLE said ADD COLUMN session TEXT;
+ALTER TABLE said ADD COLUMN prompt TEXT;
+CREATE INDEX said_turn ON said(workspace_id,session,prompt) WHERE prompt IS NOT NULL;
+CREATE TRIGGER immutable_said_turn BEFORE UPDATE ON said WHEN NEW.session IS NOT OLD.session OR NEW.prompt IS NOT OLD.prompt
+BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;
+CREATE TABLE said_replies(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), role TEXT NOT NULL, session TEXT NOT NULL, prompt TEXT NOT NULL,
+  replied_at TEXT NOT NULL, recorded_at TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN ('hook','transcript')), state TEXT NOT NULL CHECK(state IN ('kept','withheld','removed')),
+  text TEXT, removed_by TEXT, removed_at TEXT, CHECK((state='kept')=(text IS NOT NULL)), CHECK((state='removed')=(removed_at IS NOT NULL AND removed_by IS NOT NULL)));
+CREATE INDEX said_replies_turn ON said_replies(workspace_id,role,session,prompt);
+CREATE TRIGGER immutable_said_replies_update BEFORE UPDATE ON said_replies WHEN NOT (
+  OLD.state<>'removed' AND NEW.state='removed' AND NEW.id IS OLD.id AND NEW.workspace_id IS OLD.workspace_id AND NEW.role IS OLD.role AND NEW.session IS OLD.session
+  AND NEW.prompt IS OLD.prompt AND NEW.replied_at IS OLD.replied_at AND NEW.recorded_at IS OLD.recorded_at AND NEW.source IS OLD.source
+) BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;
+CREATE TRIGGER immutable_said_replies_delete BEFORE DELETE ON said_replies BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;
+CREATE TABLE said_reply_links(said_id INTEGER NOT NULL REFERENCES said(id), reply_id INTEGER NOT NULL REFERENCES said_replies(id), workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+  linked_by TEXT NOT NULL, linked_at TEXT NOT NULL, PRIMARY KEY(said_id,reply_id));
+CREATE TRIGGER immutable_said_reply_links_update BEFORE UPDATE ON said_reply_links BEGIN SELECT RAISE(ABORT,'Links are append-only'); END;
+CREATE TRIGGER immutable_said_reply_links_delete BEFORE DELETE ON said_reply_links BEGIN SELECT RAISE(ABORT,'Links are append-only'); END;
+CREATE TABLE said_unanswered(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), said_id INTEGER NOT NULL REFERENCES said(id), part TEXT,
+  stated_by TEXT NOT NULL, stated_at TEXT NOT NULL);
+CREATE INDEX said_unanswered_entry ON said_unanswered(workspace_id,said_id);
+CREATE TRIGGER immutable_said_unanswered_update BEFORE UPDATE ON said_unanswered WHEN NOT (
+  OLD.part IS NOT NULL AND NEW.part='removed' AND NEW.id IS OLD.id AND NEW.workspace_id IS OLD.workspace_id AND NEW.said_id IS OLD.said_id
+  AND NEW.stated_by IS OLD.stated_by AND NEW.stated_at IS OLD.stated_at AND EXISTS (SELECT 1 FROM said WHERE id=OLD.said_id AND removed_at IS NOT NULL)
+) BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;
+CREATE TRIGGER immutable_said_unanswered_delete BEFORE DELETE ON said_unanswered BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;
+INSERT INTO schema_migrations VALUES(40,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=40;
 `;
 // T3448: the pull requests that were merged, each with its tasks, the models that wrote it and who read it (a merge
 // script records them; older ones are filled in), and on a bug's task the pull request that caused it. No backfill.
