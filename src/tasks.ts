@@ -484,8 +484,9 @@ export function resolveBlocker(s: Store, blockerId: string, note: string): Row {
     const blocker = s.get('SELECT * FROM blockers WHERE workspace_id=? AND id=?', s.ws, id(blockerId, 'B')); check(blocker, 'Blocker not found in this workspace', 3);
     const task = s.task(`T${blocker.task_id}`), actor = s.requireActor();
     // A hold a human placed is cleared by a human or the role it waits on, not by the task's holder (T2989).
+    // The role that made a blocker knows what it waited for, so it may clear it after the task went on to others (T3124).
     const heldByHuman = s.role(blocker.created_by).kind === 'human';
-    check(human(s) || blocker.waiting_on === actor || (!heldByHuman && (task.owner === actor || unownedEditor(task, actor))), heldByHuman ? 'A hold a human placed is resolved by a human or the role it waits on' : 'Only a task editor, waiting role or a human can resolve this blocker', 3);
+    check(human(s) || blocker.waiting_on === actor || blocker.created_by === actor || (!heldByHuman && (task.owner === actor || unownedEditor(task, actor))), heldByHuman ? 'A hold a human placed is resolved by a human or the role it waits on' : 'Only a task editor, the role that made the blocker, the waiting role or a human can resolve this blocker', 3);
     check(!s.get("SELECT 1 FROM questions WHERE workspace_id=? AND blocker_id=? AND status='pending'", s.ws, blocker.id), 'Answer the linked human question instead of resolving its blocker directly', 4);
     return resolve(s, blocker, note);
   });
