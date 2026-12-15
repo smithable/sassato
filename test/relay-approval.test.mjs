@@ -100,16 +100,30 @@ test('concurrent commands racing for an entry can execute only one', async t => 
 test('a failed attempt can retry the same action and every outcome remains in the audit', t => {
   const f = fixture(t), entry = f.said();
   const { id } = addSchedule(f.s, { title: 'Scheduled work', every: 1440, anchor: iso(100_000) });
-  const edit = ['schedule', 'edit', id, '--expect', '2', '--title', 'Approved change'];
-  assert.equal(f.approved(edit, entry).status, 4);
-  assert.equal(f.approved([...edit.slice(0, -1), 'Different change'], entry).status, 4);
+  const edit = version => ['schedule', 'edit', id, '--expect', version, '--title', 'Approved change'];
   const advance = f.run(['schedule', 'edit', id, '--expect', '1', '--title', 'Intermediate change'], { role: 'human' });
   assert.equal(advance.status, 0, advance.stderr);
-  const retry = f.approved(edit, `#${entry}`);
+  assert.equal(f.approved(edit('1'), entry).status, 4);
+  assert.equal(f.approved([...edit('2').slice(0, -1), 'Different change'], entry).status, 4);
+  const retry = f.approved(edit('2'), `#${entry}`);
   assert.equal(retry.status, 0, retry.stderr);
-  assert.equal(f.approved(edit, entry).status, 4);
+  assert.equal(f.approved(edit('3'), entry).status, 4);
   assert.deepEqual(f.audit().map(row => [row.entry, row.exit_code]), [[entry, 4], [entry, 0]]);
   assert.deepEqual(JSON.parse(f.run(['relay-actions'], { role: 'human' }).stdout).map(row => row.exit_code), [0, 4]);
+});
+
+test('named schedules can have different current versions', t => {
+  const f = fixture(t);
+  const add = title => addSchedule(f.s, { title, every: 1440, anchor: iso(100_000) }).id;
+  const first = add('First'), second = add('Second');
+  const changed = f.run(['schedule', 'edit', second, '--expect', '1', '--title', 'Earlier update'], { role: 'human' });
+  assert.equal(changed.status, 0, changed.stderr);
+  const entry = f.said({ words: `Update both ${first} and ${second}.` });
+  for (const [id, version] of [[first, '1'], [second, '2']]) {
+    const result = f.approved(['schedule', 'edit', id, '--expect', version, '--title', 'Approved change'], entry);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  assert.deepEqual(f.audit().map(row => row.target), [first, second]);
 });
 
 test('the same action can run once per target when all used targets appear as full names', t => {

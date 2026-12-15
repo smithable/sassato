@@ -775,7 +775,7 @@ looping prompt, is kept as if it were typed**, since the hook's input does not s
     sassato role set builder --model MODEL --as alice --approved-by-human '#123'
     sassato relay-actions --limit 20 --as alice
 
-The flag accepts the said entry number or a linked question or fact reference. The list shows attempts in that human's name, newest first. It includes the relay, command, source words and exit code when recorded. The same action can be retried after a recorded failure. The same role change, supervisor unblock, schedule change or stop clearance can cover multiple targets when the approval names each target in full. An unrecorded outcome prevents reuse. To resume a human-ordered stop, the approval must name its exact `R` number. See the [relay trust limits](permissions.md).
+The flag accepts the said entry number or a linked question or fact reference. The list shows attempts in that human's name, newest first. It includes the relay, command, source words and exit code when recorded. The same action can be retried after a recorded failure with a refreshed `--expect` version. The same role change, supervisor unblock, schedule change or stop clearance can cover multiple targets when the approval names each target in full. An unrecorded outcome prevents reuse. To resume a human-ordered stop, the approval must name its exact `R` number. See the [relay trust limits](permissions.md).
 
 ## Sessions and context
 

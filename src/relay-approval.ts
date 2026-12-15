@@ -60,7 +60,8 @@ export function beginRelayAction(s: Store, reference: string, command: Command, 
     const entry = entries[0];
     const { target, stop } = commandTarget(s, command);
     const flags = Object.keys(command.options).filter(key => !RELAY_FLAGS.has(key)).sort()
-      .map(key => [key, command.options[key]]);
+      // The current version can change while the approved mutation stays the same.
+      .map(key => [key, key === 'expect' ? true : command.options[key]]);
     const action = JSON.stringify([process.cwd(), command.name, target === null ? command.args : [], flags]);
     const words = String(entry.text);
     const named = new Set(words.match(/[\p{L}\p{M}\p{N}_-]+/gu) ?? []);
