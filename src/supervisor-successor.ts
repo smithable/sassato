@@ -54,6 +54,8 @@ export function workerEnvironment(db: string, secret: FixtureLaunchSecret, from:
 }
 
 const PAUSE = new Int32Array(new SharedArrayBuffer(4));
+/** How long a scan reads again. Beside a busy loop on every core each pass can meet another starting process: 435 ms was the longest of 931 scans (T3161). */
+const UNREADABLE_MS = 2000;
 export interface Scope { leader: boolean; others: number[]; unknown: number[] }
 /**
  * Every process carrying a generation's inherited marker, wherever it was reparented to. A process of our own user that
@@ -85,7 +87,7 @@ export function scanScope(marker: string, leader: { pid: number; process_start: 
     return out;
   };
   let found = pass();
-  for (const until = performance.now() + 200; found.unknown.length && performance.now() < until;) {
+  for (const until = performance.now() + UNREADABLE_MS; found.unknown.length && performance.now() < until;) {
     Atomics.wait(PAUSE, 0, 0, 20);
     found = pass();
   }
