@@ -131,17 +131,36 @@ export function acknowledgeStop(s: Store, requestId: string): StopRequest {
     return view(s,s.get('SELECT * FROM stop_requests WHERE workspace_id=? AND id=?',s.ws,requestNumber)!);
   });
 }
+/** Use the requester's role when the stop was ordered, even if the role later changed kind. */
+function agentStop(s: Store, request: Row): boolean {
+  const requestId = `R${request.id}`;
+  const order = s.get("SELECT id FROM events_all WHERE workspace_id=? AND entity='stop' AND entity_id=? AND action='requested' LIMIT 1",s.ws,requestId);
+  const boundary = order ? 'id>?' : 'created_at>=?';
+  const change = s.get(`SELECT created_at, json_extract(detail,'$.before.kind') AS previous_kind
+    FROM events_all WHERE workspace_id=? AND entity='role' AND entity_id=? AND action='updated' AND ${boundary}
+    AND json_extract(detail,'$.before.kind') IS NOT json_extract(detail,'$.after.kind') ORDER BY id LIMIT 1`,
+    s.ws,request.requested_by,order?.id ?? request.requested_at);
+  // A raw request with no audit event cannot be ordered against a role change in the same millisecond.
+  if (!order && change?.created_at === request.requested_at) return false;
+  return (change ? change.previous_kind : s.role(request.requested_by).kind) === 'agent';
+}
+
 /** Clear stop intent without starting a provider or changing its tasks. */
 export function resumeWork(s: Store, selected: string[] = [], options: SelectionOptions = {}): StopRequest[] {
   return s.tx(() => {
-    s.requireHuman();
-    const roles = selectedRoles(s,selected,options,false), at = now();
-    return roles.flatMap(role => {
-      const request = s.get('SELECT * FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL',s.ws,role);
-      if (!request) return [];
+    s.requireHuman(true);
+    const roles = selectedRoles(s,selected,options,false);
+    const requests = roles.map(role => s.get('SELECT * FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL',s.ws,role))
+      .filter(request => request !== undefined);
+    if (s.relay) {
+      const protectedStops = requests.filter(request => !agentStop(s,request));
+      check(!protectedStops.length, `Only a human at their own terminal may clear these stop requests: ${protectedStops.map(request => `R${request.id} (${request.role}, requested by ${request.requested_by})`).join(', ')}`,3);
+    }
+    const at = now();
+    return requests.map(request => {
       s.run('UPDATE stop_requests SET cleared_at=? WHERE workspace_id=? AND id=?',at,s.ws,request.id);
-      s.event('stop',`R${request.id}`,'cleared',{role});
-      return [view(s,{...request,cleared_at:at})];
+      s.event('stop',`R${request.id}`,'cleared',{role:request.role});
+      return view(s,{...request,cleared_at:at});
     });
   });
 }
