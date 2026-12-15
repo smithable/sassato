@@ -11,7 +11,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 38;
+export const SCHEMA_VERSION = 39;
 // Prepared statements kept per connection; bounded because some SQL embeds a variable number of placeholders.
 const STATEMENT_CACHE = 256;
 export function databasePath(value?: string): string {
@@ -165,7 +165,7 @@ export class Store {
       }, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11, MIGRATION_12, MIGRATION_13, MIGRATION_14,
       MIGRATION_15, MIGRATION_16, MIGRATION_17, MIGRATION_18, MIGRATION_19, MIGRATION_20, MIGRATION_21, MIGRATION_22, MIGRATION_23,
       MIGRATION_24, MIGRATION_25, MIGRATION_26, MIGRATION_27, MIGRATION_28, MIGRATION_29, MIGRATION_30,
-      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38];
+      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38, MIGRATION_39];
       for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
     });
   }
@@ -580,6 +580,17 @@ PRAGMA user_version=37;
 `;
 // T3448: the pull requests that were merged, each with its tasks, the models that wrote it and who read it (a merge
 // script records them; older ones are filled in), and on a bug's task the pull request that caused it. No backfill.
+// T3068: a refused ask-human or add is kept too, without a task when it would have made one. SQLite changes a CHECK only
+// by a new table; the rows and their numbers move over.
+const MIGRATION_39 = `
+CREATE TABLE refusals_39(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), role TEXT NOT NULL, verb TEXT NOT NULL CHECK(verb IN ('take','note','done','ask-human','add')), task TEXT, reason TEXT NOT NULL, code INTEGER NOT NULL, created_at TEXT NOT NULL);
+INSERT INTO refusals_39 SELECT id,workspace_id,role,verb,task,reason,code,created_at FROM refusals;
+DROP TABLE refusals;
+ALTER TABLE refusals_39 RENAME TO refusals;
+CREATE INDEX refusals_time ON refusals(workspace_id,created_at);
+INSERT INTO schema_migrations VALUES(39,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=39;
+`;
 const MIGRATION_38 = `
 CREATE TABLE merges(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), repository TEXT NOT NULL COLLATE NOCASE,
   number INTEGER NOT NULL CHECK(number>0), commit_sha TEXT, merged_at TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN ('recorded','filled')),

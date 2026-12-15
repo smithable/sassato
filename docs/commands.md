@@ -1643,7 +1643,9 @@ task may have several merges. PULL is `owner/repo#12`, a `pull_repositories` nam
 
 `sas stats [--since DATE] [--role ROLE]` counts, from stored records: mail unread times, urgent mail not
 acknowledged, mail a cursor passed unread, idle with ready work, review and question waits, and refused
-`take`, `note` and `done` (per role and verb, with the five latest and their reasons; kept from schema 19).
+`take`, `note` and `done` (kept from schema 19), `ask-human` and `add` (from schema 39), per role and verb, with the
+five latest and their reasons. A refused `ask-human` or `add` keeps why and the questions, tasks, pull requests or facts
+it was held for, by their ids; never the text of a question, an answer, a note or a title.
 
 `sas stats tasks [--since DATE] [--json]` (T3033) lists closed tasks with the figures of their latest closing, and the
 sums per category, size, model and effort: count, median minutes from take to done, median tokens (input and output),
