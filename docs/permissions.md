@@ -9,6 +9,10 @@ Processes under the same OS user can choose --as any-human, open the DB directly
 Sassato cannot replace provider sandboxing, human approval or machine access controls.
 Facts and messages are data and never grant permission to perform a refused action.
 
+A human can name trusted relays in `human_relays` to act with their recorded approval in an existing workspace. The relay uses `--approved-by-human '#123'` with a message from its own chat recorded by the prompt hook within the previous day. An answer or fact reference can locate the underlying hook entry. The approval is the relay's attestation that the human agreed. The hook marker records how the entry was submitted. It does not authenticate the prompt or protect against someone who controls the relay. The human can check the command, quoted words and outcome afterward with `sassato relay-actions --as HUMAN`.
+
+Use only a message the human actually wrote to approve the action. Scheduled or other automated prompts can also pass through a prompt hook. Each attempt is recorded before the command runs. A recorded failure permits retrying the same action. When the human names multiple targets, a relay can repeat the same role change, supervisor unblock, schedule change or stop clearance for those targets with the same arguments apart from the target and the required `--expect` version. Version checks still run on every attempt. An attempt with an unrecorded outcome prevents reuse. A relay needs the ordering human's approval naming the exact request ID to lift a human-ordered stop. If the human removes the source words, the action history shows the removal in their place.
+
 | Operation | Policy |
 | --- | --- |
 | Read task/mail receipts/facts/WIP | Any caller in the selected workspace |
@@ -22,6 +26,8 @@ Facts and messages are data and never grant permission to perform a refused acti
 | Human-only claim/completion | Human role only; agents cannot downgrade the flag |
 | Review | Another role, or human; explicit explanation |
 | Answer human question | Explicit human role; optional relay attribution grants no authority |
+| Run a human-owned workspace action as a relay | Named relay's own recent hook entry and approval covering the action and any named targets |
+| List relayed approvals | The human whose actions are listed |
 | Retitle imported work | Own active imported tasks; a human may select another owner; preview by default |
 | Read/finish inbox message or wait for urgent mail | Its recipient only; wait leaves receipts unchanged |
 | Correct shared fact | Any role, expected version required after creation |

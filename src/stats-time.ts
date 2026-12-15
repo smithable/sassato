@@ -49,8 +49,11 @@ export function timeTable(s: Store, options: TimeOptions): Row {
         }
         else minutes.not_running = (minutes.not_running ?? 0) + 1;
       }
+      const late = s.get(`SELECT count(*) AS count, max(json_extract(detail,'$.waited_seconds')) AS longest_wait_seconds
+        FROM events_all WHERE workspace_id=? AND entity='urgent-receipt' AND entity_id=? AND action='late' AND created_at>=? AND created_at<?`,
+        s.ws, r, iso(start), iso(end))!;
       return { role: r, working_minutes: minutes.working ?? 0, waiting_minutes: minutes.waiting ?? 0, not_running_minutes: minutes.not_running ?? 0,
-        working: sorted(working), waiting: sorted(waiting), waiting_by_cause: sorted(causes), nudges: nudges(s, r, iso(start), iso(end)) };
+        working: sorted(working), waiting: sorted(waiting), waiting_by_cause: sorted(causes), late_urgent_receipts: { count: late.count, longest_wait_seconds: late.longest_wait_seconds }, nudges: nudges(s, r, iso(start), iso(end)) };
     });
     return { day: options.day, from: iso(start), to: iso(end), roles: rows,
       working_means: `a write of the role's own in the ${WORKING_MINUTES} minutes before (not a checkpoint, a read, an idle reason or a waiter); time in a waiter running in the background while it writes counts as working`,
@@ -271,6 +274,8 @@ export function formatTimeTable(r: Row): string {
     if (x.working.length) lines.push(`  working: ${x.working.slice(0, 6).map((w: Row) => `${w.what} ${span(w.minutes)}`).join(', ')}`);
     if (x.waiting_by_cause.length) lines.push(`  waiting by cause: ${x.waiting_by_cause.map((w: Row) => `${w.what} ${span(w.minutes)}`).join(', ')}`);
     if (x.waiting.length) lines.push(`  waiting for: ${x.waiting.slice(0, 6).map((w: Row) => `${w.what} ${span(w.minutes)}`).join(', ')}`);
+    const late = x.late_urgent_receipts;
+    if (late.count) lines.push(`  late urgent receipts: ${late.count} · longest wait ${late.longest_wait_seconds} s`);
     const n = x.nudges;
     if (n.sent || n.escalated || n.reasons.length) lines.push(`  nudges: ${n.sent} sent, ${n.answered} answered, ${n.escalated} escalated${n.reasons.length ? `; reasons: ${n.reasons.map((t: string) => `"${t.slice(0, 80)}"`).join('; ')}` : ''}`);
   }

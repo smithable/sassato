@@ -539,7 +539,9 @@ on the task, an agent’s ask is refused with those lines; `--seen-notes` repeat
 
 `ask-human` first compares the new question and its task's title with the pending
 questions and those answered in the last 30 days (shared words, no model; an answered
-question on the same task is not counted). When some look like it (the same words, or
+question on the same task is not counted, nor is one that does not name a commit, pull
+request or other task the new one or its title names: the next build's install is a new
+question. A pending one, or the same words again, always counts). When some look like it (the same words, or
 enough rare ones), it prints up to three with
 their answers and records nothing (exit 4). Read them; if yours is still needed, repeat
 it with `--seen H1,H2`, naming every one shown. The list is kept on the question.
@@ -769,6 +771,13 @@ The hook may be installed for every session: only the recorded roles keep anythi
 of its own through the same hook. Those that begin as a background-task notice, a system reminder, a message
 from another agent or sassato's start prompt are left out; **anything else it submits, such as a scheduled or
 looping prompt, is kept as if it were typed**, since the hook's input does not say who wrote it.
+
+**Recorded approval for a relay.** A named `human_relays` role can use a recent hook entry from its own chat to run a workspace command as the human who approved it.
+
+    sassato role set builder --model MODEL --as alice --approved-by-human '#123'
+    sassato relay-actions --limit 20 --as alice
+
+The flag accepts the said entry number or a linked question or fact reference. The list shows attempts in that human's name, newest first. It includes the relay, command, source words and exit code when recorded. The same action can be retried after a recorded failure with a refreshed `--expect` version. The same role change, supervisor unblock, schedule change or stop clearance can cover multiple targets when the approval names each target in full. An unrecorded outcome prevents reuse. To resume a human-ordered stop, the approval must name its exact `R` number. See the [relay trust limits](permissions.md).
 
 ## Sessions and context
 
@@ -1058,6 +1067,12 @@ and written just after), and `hold show` marks it provisional. Each step is an e
 | `stopped R123 --as ROLE` | Acknowledge this exact current request after tools stop and WIP is saved |
 | `resume-work [ROLE...] [--all] --as alice` | Clear requests, allowing new claims and launches; does not launch sessions |
 
+A named human relay can use `resume-work` when every active request in scope was
+ordered by an agent role. The clear events name the relay. The whole command
+is refused if it includes a human-ordered request, even with `--all`. Changing
+the requester's role later does not change who may clear that stop. A human
+at their own terminal can clear the protected requests.
+
 See [integration details](integrations.md#stop-and-resume-work) for cooperative agent
 setup, verification limits, and the separate legacy stop file. Stop and resume require
 a human role. Acknowledgment is limited to the role addressed by the request.
@@ -1188,11 +1203,14 @@ recipients are exempt.
 
 Receipt means delivery in a saved wake or a read or acknowledged inbox receipt. See
 `sassato sent` for current receipts and later confirmation results. For an overdue
-receipt, one transaction files a feedback issue and, if the nudge chain has another
-eligible agent, mails that role. The escalation mail itself needs no confirmation.
-When there is no role to report to, the overdue receipt is still shown in `sent`.
+receipt, the background check records one event per late recipient and mails any
+eligible agent in the nudge chain. The escalation mail itself needs no confirmation.
+Three late receipts for the same role in a rolling hour create one feedback task for
+the role receiving the escalation mail. If no agent can receive that mail, the task
+goes to the first configured escalation role other than the sender, if any. At most
+one task is created per receiving role per day in the machine's time zone.
 A freshly busy recipient or a recipient whose running waiter is on another build
-does not raise an issue. The original command's exit status describes storing and
+is not counted as late. The original command's exit status describes storing and
 sending the mail.
 
 A digest groups entries under `needs-a-decision`, `review-requested`, `finished`
@@ -1361,7 +1379,9 @@ M2 sent to lead · 3 points
 M2
 ```
 
-A blocker is lifted with `sas resolve B1 "reason"`; there is no `unblock`.
+A blocker is lifted with `sas resolve B1 "reason"`; there is no `unblock`. The task's editor, the role that made the
+blocker (also after the task went to another role or to nobody), the role it waits on and a human may lift it; a hold a
+human placed only the role it waits on and a human.
 
 **Taking the new id in a script.** Without `--json`, `add`, `ask-human` and `send` end with the new id alone on the
 last line. A refused write prints no id and exits non-zero, so read the exit status first:
@@ -1603,11 +1623,34 @@ The default is none: every role gets its digest as before.
 waiter would have put in each digest over the last days, so a list can rest on numbers. Run it on a copy:
 it reads current task states, so it shows what still applies, not every past wake.
 
+### Merged pull requests
+
+Which pull request a task led to, which model wrote it and who read it (T3448). A pull request may name several tasks, and a
+task may have several merges. PULL is `owner/repo#12`, a `pull_repositories` name with `#12`, `#12` for the default, or the URL.
+
+- `merge record PULL --commit SHA [--task T1,T2] [--model MODEL,MODEL] [--effort LEVEL] [--reader NAME,NAME] [--merged-at TIME]`
+  is the one command a merge script calls after a merge. SHA is the whole merge commit; the time is now unless given. Run again
+  with the same, it changes nothing; tasks and readers given later are added. Without `--model`, the holder of each task named
+  for the first time wrote it, with the model and effort its role record names then. `--model` states the authors instead and
+  replaces what was there, in a record's spelling (`claude-opus-5-5`) or a commit trailer's (`"Claude Opus 5.5"`); `Claude` alone
+  names no model and is refused. Another commit for a recorded pull request is refused. It wakes nobody and changes no task's version.
+- `merge show PULL|COMMIT` (read-only; seven characters of the commit or more) prints the tasks, the authors, the readers and the
+  bugs that name it as their cause. `show T1` carries the same merges under `merges`.
+- `add` and `update --caused-by PULL` name the pull request that caused a bug, on the bug's task; `update --caused-by none` clears it.
+- `merge remove PULL REASON` takes back one recorded by mistake (its recorder or a human); the history keeps what it said.
+- `merge fill --repo NAME [--limit N] [--apply]` fills in older merged pull requests, read through `gh`; without `--apply` it only
+  shows what it would write. The task is the one the branch names (`role/t12-x`), else the title, else the text (its `Task: T12`
+  lines, or the only task it names); a number that is no task here, or one made after the merge, is left out. The author is the role
+  the branch begins with: the model that role closed this task with, else the family its name begins with (`opus`); what it closed
+  other tasks with is not used, since a worker's slot changes model. What cannot be told stays empty; a merge already kept is never changed. Commit trailers are not read.
+
 ### Stats (read-only)
 
 `sas stats [--since DATE] [--role ROLE]` counts, from stored records: mail unread times, urgent mail not
 acknowledged, mail a cursor passed unread, idle with ready work, review and question waits, and refused
-`take`, `note` and `done` (per role and verb, with the five latest and their reasons; kept from schema 19).
+`take`, `note` and `done` (kept from schema 19), `ask-human` and `add` (from schema 39), per role and verb, with the
+five latest and their reasons. A refused `ask-human` or `add` keeps why and the questions, tasks, pull requests or facts
+it was held for, by their ids; never the text of a question, an answer, a note or a title.
 
 `sas stats tasks [--since DATE] [--json]` (T3033) lists closed tasks with the figures of their latest closing, and the
 sums per category, size, model and effort: count, median minutes from take to done, median tokens (input and output),
@@ -1621,6 +1664,10 @@ kept when `stats tasks` runs, so `said remove` reaches every copy. Reopenings (e
 feedback tasks (a title that starts with Feedback and names the task as T123) are counted when `stats tasks` runs. A task
 reopened and not closed again is left out until its next `done`; tasks closed before schema 34 have no row. Nothing
 here leaves the machine.
+
+It also prints the merged pull requests per model (merged since the date) and the bugs whose task names one of them as its cause
+(dropped tasks are not counted). One that two models wrote counts for both; one with no known author is under `unknown`; bugs whose
+pull request is not recorded are counted apart. See [Merged pull requests](#merged-pull-requests).
 
 `sas stats import-tokens FILE` reads token figures a helper outside sassato writes: one line per session span,
 `role session-id from to input output cached`, tab or space separated, times in ISO form; an empty line or one that
@@ -1643,7 +1690,7 @@ minute by minute, summing to the part of the day gone:
 - not running: the rest. This is not proof a session was down.
 
 Working wins over a waiter running in the background. Under each role: its nudges that day, sent, answered
-(an idle reason or a take before the next nudge), escalated, and the idle reasons given. `--day` and `--since`
+(an idle reason or a take before the next nudge), escalated, and the idle reasons given. It also reports late urgent receipts and the longest wait at the point the background check marked a receipt late. `--day` and `--since`
 do not go together. Waits are only known from builds that record waiter events.
 
 ### Inbox

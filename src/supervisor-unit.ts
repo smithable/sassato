@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { check } from './errors.js';
+import { processIdentity } from './coordination.js';
 
 /** The name goes into a unit name and a control group path, so only a plain worker id makes one. */
 export function unitName(workerId: string, generation: number): string {
@@ -71,6 +72,21 @@ export const systemdUnits: UnitHost = {
   },
   cgroupOf: (pid) => readFileSync(`/proc/${pid}/cgroup`, 'utf8').split('\n').find((line) => line.startsWith('0::'))?.slice(3) ?? '',
 };
+
+/**
+ * Whether the user manager itself started this process: it is the main process of a running service, in that service's own
+ * control group. Such a one (gpg-agent, whose environment nobody may read) descends from no generation (T3513). Only the main
+ * process: a child of the service, a scope (what `systemd-run --scope` moves a descendant into), a generation's unit of ours,
+ * and whatever cannot be read or asked are not shown to be anything.
+ */
+export function mainOfService(units: Pick<UnitHost, 'cgroupOf' | 'show'>, pid: number, ticks: string, identity = processIdentity): boolean {
+  try {
+    const cgroup = units.cgroupOf(pid), unit = cgroup.split('/').at(-1)!;
+    if (!/^[A-Za-z0-9][\w.@:\\-]*\.service$/.test(unit) || unit.startsWith('sassato-gen-')) return false;
+    const state = units.show(unit);
+    return state.active === 'active' && state.mainPid === pid && state.cgroup === cgroup && !!identity(pid)?.endsWith(`:${ticks}`);
+  } catch { return false; }
+}
 
 export interface Launch { executable: string; argv: string[]; env: Record<string, string> }
 /**

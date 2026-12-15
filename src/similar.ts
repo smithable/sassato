@@ -39,6 +39,37 @@ export function matcher<T>(candidates: T[], textOf: (candidate: T) => string): (
     }).filter(m => m.shared.length >= SHARED && m.score >= floor).sort((a, b) => b.score - a.score);
   };
 }
+/** What a text names: tasks (T12), pull requests (PR 12, #12, owner/name#12, a pull link) and commits (7 to 40 hex digits). */
+interface Named { tasks: Set<string>; pulls: { repo: string; number: string }[]; commits: string[] }
+// "#12" alone is a pull request only with two to five digits (one digit is a rank, six a colour) and not after a
+// word that counts or colours, nor in its list: "option #12", "colours #333 and #444".
+// The repeats are capped: a text can be 100000 characters.
+const COUNTED = 'colou?rs?|background|shade|fill|hex|options?|choices?|alternatives?|variants?|answers?|questions?|steps?|points?|items?|parts?|phases?|rounds?|rows?|lines?|cases?|slots?|attempts?|tries|try|runs?|figures?|pages?|numbers?|no\\.?|nr\\.?|priority|versions?';
+const PULLS = [
+  /\b(?:PRs?|pull requests?) *#?([1-9]\d{0,6})(?!\w)/gi,
+  /github\.com\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d{0,6})(?!\w)/gi,
+  /(?<![\w./-])(?:[\w.-]+\/)?[\w.-]*[\w]#([1-9]\d{0,6})(?!\w)/g,
+  new RegExp(`(?<![\\w./#-])(?<!\\b(?:${COUNTED})(?: (?:is|to|of|as|in|and|or))?[\\s:=(]{0,3}(?:#\\w{1,8}(?:, ?| and | or |, and |, or )){0,8})#([1-9]\\d{1,4})(?!\\w)`, 'gi'),
+];
+// A hex word is a commit when it mixes digits and letters, or when the text says commit before it. After "#" it is a
+// colour, and between hyphens a part of a longer id.
+const COMMITS = [/(?<![\w#-])(?=[a-f]*\d)(?=\d*[a-f])([0-9a-f]{7,40})(?![\w-])/g, /\b(?:commit|sha|revision|head) +([0-9a-f]{7,40})(?![\w-])/g];
+function named(text: string): Named {
+  const repoOf = (whole: string) => (/github\.com\/([\w.-]+\/[\w.-]+)\/pull/i.exec(whole)?.[1] ?? /^([\w./-]+)#/.exec(whole)?.[1] ?? '').toLowerCase();
+  return {
+    tasks: new Set([...text.matchAll(/(?<![\w-])T([1-9]\d{0,6})(?![\w-])/g)].map(m => m[1])),
+    pulls: PULLS.flatMap(form => [...text.matchAll(form)].map(m => ({ repo: repoOf(m[0]), number: m[1] }))),
+    commits: COMMITS.flatMap(form => [...text.toLowerCase().matchAll(form)].map(m => m[1])),
+  };
+}
+/** Whether the new text names a task, pull request or commit the earlier one does not. Two ways to write the same one are the same. */
+function namesAnother(now: Named, earlier: Named): boolean {
+  const sameRepo = (a: string, b: string) => !a || !b || a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+  return [...now.tasks].some(id => !earlier.tasks.has(id))
+    || now.pulls.some(p => !earlier.pulls.some(e => e.number === p.number && sameRepo(e.repo, p.repo)))
+    || now.commits.some(c => !earlier.commits.some(e => e.startsWith(c) || c.startsWith(e)));
+}
+
 /** The candidates that share enough with the text, closest first. */
 function closest<T>(text: string, candidates: T[], textOf: (candidate: T) => string, floor: number): T[] {
   return matcher(candidates, textOf)(text, floor).slice(0, SHOWN).map(m => m.candidate);
@@ -47,7 +78,9 @@ function closest<T>(text: string, candidates: T[], textOf: (candidate: T) => str
 /**
  * Pending questions, and those answered in the last 30 days, that look like the one about to be
  * asked. An answered question on the same task is left out: its asker holds that task and is
- * following it up.
+ * following it up. So is one that does not name a commit, pull request or task the new one names:
+ * the next build's install is a new question (T3069). The asker's own task is no such name, and a
+ * pending question, or the same words again, always count.
  */
 export function similarQuestions(s: Store, task: { id: number; title: string }, question: string): Row[] {
   const since = new Date(Date.now() - DAYS * 86_400_000).toISOString();
@@ -55,7 +88,11 @@ export function similarQuestions(s: Store, task: { id: number; title: string }, 
   // The same question word for word counts however few words it has.
   const plain = (value: string) => value.toLowerCase().replace(/\s+/g, ' ').trim();
   const exact = rows.filter(r => plain(r.question) === plain(question));
-  return [...exact, ...closest(`${task.title} ${question}`, rows, r => `${r.title} ${r.question}`, ASKED).filter(r => !exact.includes(r))].slice(0, SHOWN);
+  const text = `${task.title} ${question}`, now = named(text);
+  now.tasks.delete(String(task.id));
+  const alike = matcher(rows, r => `${r.title} ${r.question}`)(text, ASKED).map(m => m.candidate)
+    .filter(r => !exact.includes(r) && (r.status === 'pending' || !namesAnother(now, named(`T${r.task_id} ${r.title} ${r.question}`))));
+  return [...exact, ...alike].slice(0, SHOWN);
 }
 
 /**

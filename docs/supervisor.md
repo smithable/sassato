@@ -262,6 +262,9 @@ left alone.
 named `sassato-gen-<worker>-<generation>.service`, so nothing about it is stored. A child cannot leave the unit's
 control group by starting a new session or clearing its environment, so an empty group (or none) says the tree has
 exited; the marker scan stays as a second finder, and the one that covers a first generation started outside a unit.
+A young process of the user whose environment cannot be read is unknown to that scan and blocks, unless the user
+manager names it as the main process of a running service (gpg-agent): the manager started that one, so it descends from
+no generation. A service's other processes, scopes and generations' units get no such allowance (T3513).
 The unit has `KillMode=process`: when the main process ends, systemd signals nothing else, and what is left stays
 in the group, is found, and blocks. A unit inherits no environment from the supervisor and its properties can be
 read, so the environment, tokens included, is written to a file of mode 600 under `XDG_RUNTIME_DIR`, read once and
@@ -374,8 +377,8 @@ again, ordinary or by a new `supervise start`. It first takes both supervisor lo
 controller holds one. Then, for every generation of the record: the recorded worker, bootstrap and terminal holder are
 positively gone; its unit is inactive or failed and its control group empty; no process carries its marker. The role
 also has no live or unknown session or waiter and no job waiting or running. Anything that cannot be read is a refusal,
-a process whose environment cannot be read and that could descend from the generation included; a restart of the
-machine settles that. A process that carries the marker is refused whatever the records say of when it began. In one transaction it then removes the worker, its transitions, and the waiters and pings of
+a process whose environment cannot be read and that could descend from the generation included (a service's own main
+process cannot, see the unit per generation above); a restart of the machine settles that. A process that carries the marker is refused whatever the records say of when it began. In one transaction it then removes the worker, its transitions, and the waiters and pings of
 its generations, releases its checkout binding, closes an open start request and the block, and records a
 `supervisor-replace` `retired` event with what was removed (no token or token hash). One line goes to the
 supervisor's log. Task ownership is untouched. As with the other finders, a process that has left the unit and
