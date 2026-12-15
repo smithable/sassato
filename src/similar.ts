@@ -39,15 +39,28 @@ export function matcher<T>(candidates: T[], textOf: (candidate: T) => string): (
     }).filter(m => m.shared.length >= SHARED && m.score >= floor).sort((a, b) => b.score - a.score);
   };
 }
-/** What a text names: tasks (T12), pull requests (#12, owner/name#12, PR 12, a pull link) and commits (7 to 40 hex digits). */
+/** What a text names: tasks (T12), pull requests (PR 12, #12, owner/name#12, a pull link) and commits (7 to 40 hex digits). */
 interface Named { tasks: Set<string>; pulls: { repo: string; number: string }[]; commits: string[] }
+// "#12" alone is a pull request only with two to five digits (one digit is a rank, six a colour) and not after a
+// word that counts or colours, nor in its list: "option #12", "colours #333 and #444".
+// The repeats are capped: a text can be 100000 characters.
+const COUNTED = 'colou?rs?|background|shade|fill|hex|options?|choices?|alternatives?|variants?|answers?|questions?|steps?|points?|items?|parts?|phases?|rounds?|rows?|lines?|cases?|slots?|attempts?|tries|try|runs?|figures?|pages?|numbers?|no\\.?|nr\\.?|priority|versions?';
+const PULLS = [
+  /\b(?:PRs?|pull requests?) *#?([1-9]\d{0,6})(?!\w)/gi,
+  /github\.com\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d{0,6})(?!\w)/gi,
+  /(?<![\w./-])(?:[\w.-]+\/)?[\w.-]*[\w]#([1-9]\d{0,6})(?!\w)/g,
+  new RegExp(`(?<![\\w./#-])(?<!\\b(?:${COUNTED})(?: (?:is|to|of|as|in|and|or))?[\\s:=(]{0,3}(?:#\\w{1,8}(?:, ?| and | or |, and |, or )){0,8})#([1-9]\\d{1,4})(?!\\w)`, 'gi'),
+];
+// A hex word is a commit when it mixes digits and letters, or when the text says commit before it. After "#" it is a
+// colour, and between hyphens a part of a longer id.
+const COMMITS = [/(?<![\w#-])(?=[a-f]*\d)(?=\d*[a-f])([0-9a-f]{7,40})(?![\w-])/g, /\b(?:commit|sha|revision|head) +([0-9a-f]{7,40})(?![\w-])/g];
 function named(text: string): Named {
-  const tasks = new Set([...text.matchAll(/(?<![\w-])T([1-9]\d{0,6})(?![\w-])/g)].map(m => m[1])), pulls = [];
-  for (const m of text.matchAll(/(?<![\w./-])((?:[\w.-]+\/)?[\w.-]+)?#([1-9]\d{0,6})(?!\w)|\b(?:PR|pull request) ([1-9]\d{0,6})(?!\w)|github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d{0,6})(?!\w)/gi))
-    pulls.push({ repo: (m[1] ?? m[4] ?? '').toLowerCase(), number: m[2] ?? m[3] ?? m[5] });
-  // A word of letters alone or a number is no commit, nor is a part of a longer id.
-  const commits = [...text.toLowerCase().matchAll(/(?<![\w-])(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}(?![\w-])/g)].map(m => m[0]);
-  return { tasks, pulls, commits };
+  const repoOf = (whole: string) => (/github\.com\/([\w.-]+\/[\w.-]+)\/pull/i.exec(whole)?.[1] ?? /^([\w./-]+)#/.exec(whole)?.[1] ?? '').toLowerCase();
+  return {
+    tasks: new Set([...text.matchAll(/(?<![\w-])T([1-9]\d{0,6})(?![\w-])/g)].map(m => m[1])),
+    pulls: PULLS.flatMap(form => [...text.matchAll(form)].map(m => ({ repo: repoOf(m[0]), number: m[1] }))),
+    commits: COMMITS.flatMap(form => [...text.toLowerCase().matchAll(form)].map(m => m[1])),
+  };
 }
 /** Whether the new text names a task, pull request or commit the earlier one does not. Two ways to write the same one are the same. */
 function namesAnother(now: Named, earlier: Named): boolean {

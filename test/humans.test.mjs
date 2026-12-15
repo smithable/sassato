@@ -419,8 +419,14 @@ test('an answered question gives way to one that names another build, pull reque
   // Its own task's number, a date, a plain number, a word of hex letters and a longer id are no other build.
   const own=add('Install the new sassato build');held(text(`(${own})`),own);
   held(text('of 2026-12-15T05:40, 20261215, defaced'));held(text('7b51a8bc-a079-406d-910a-ba0acfe56c87'));
+  // Colours and counted things are no pull request or commit.
+  for(const what of ['with colour #123456','with colour #ff000080','with colour: #333','with colours #333 and #444','with colours #333, #444 and #555','that pulls 3 cables','to pull 3 cables','with option #2','with option #12','in round #14','as our #1 wish','#123456'])held(text(what));
+  // A commit of digits or letters alone counts after the word commit, and its longer form is the same one.
+  answer(ask(text('of commit 3629842')));
+  held(text('of commit 3629842'));held(text('of commit 3629842f'));held(text('3629842f'));
+  answer(ask(text('of commit defaced')));held(text('of commit defaced'));
   // One new name is enough, beside old ones too; answered at once so that none is pending for the next.
-  for(const what of ['fee5c36','0a1ff46 and fee5c37','smithable/sassato#306','smithable/smithable#304','pull request 307','https://github.com/smithable/sassato/pull/308','for T902'])answer(ask(text(what)));
+  for(const what of ['fee5c36','0a1ff46 and fee5c37','smithable/sassato#306','smithable/smithable#304','pull request 307','pull requests #309 and #310','#311','https://github.com/smithable/sassato/pull/308','for T902'])answer(ask(text(what)));
   // Each of those is held now in its turn.
   held(text('fee5c36'));held(text('smithable/sassato#306'));held(text('for T902'));
 });
