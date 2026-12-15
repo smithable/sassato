@@ -191,7 +191,8 @@ function refuseReads(t,refused){
   fs.readFileSync=(path,...rest)=>{if(refused.some(pid=>path===`/proc/${pid}/environ`))throw Object.assign(new Error('refused'),{code:'EACCES'});return real(path,...rest);};syncBuiltinESMExports();
   t.after(()=>{fs.readFileSync=real;syncBuiltinESMExports();});
 }
-const SERVICE=[process.execPath,'-e',"const c=require('node:child_process').spawn('/usr/bin/sleep',['600']);setInterval(()=>{},1000)"];
+// Its child reads a pipe only the main process holds, so it ends with that one however the test ends; nothing outlives two minutes.
+const SERVICE=[process.execPath,'-e',"require('node:child_process').spawn('/usr/bin/cat',{stdio:['pipe','ignore','ignore']});setTimeout(()=>process.exit(),120_000)"];
 test('an unreadable main process of a service, like gpg-agent, does not stand in the way of a replacement; its child does (T3513)',async t=>{
   for(const [label,released] of [['the main process',true],['a child of the service',false]]){
     await t.test(label,async t=>{
@@ -199,6 +200,8 @@ test('an unreadable main process of a service, like gpg-agent, does not stand in
       await units.start('gpg-agent.service',f.dir,SERVICE);units.started.length=0;
       const group='/fake/gpg-agent.service',main=units.show('gpg-agent.service').mainPid;
       await until(()=>units.members(group).length===2,'the service and its child');
+      const child=units.members(group).find(pid=>pid!==main),start=processIdentity(child);
+      t.after(()=>until(()=>positivelyGone(child,start),'the child ended with its service'));
       refuseReads(t,units.members(group).filter(pid=>(pid===main)===released));
       await successorRound(f.s,Date.now(),io);
       assert.equal(log.some(e=>e.step==='released'),released,JSON.stringify(log));assert.equal(units.started.length,released?1:0);
@@ -965,7 +968,7 @@ test('retiring a record is refused while a process of the generation is live, an
   const hidden=path=>{if(path===`/proc/${stray.pid}/environ`)throw Object.assign(new Error('denied'),{code:'EACCES'});return ownOnly(path);};
   assert.throws(()=>retire(run,{read:hidden}),new RegExp(`cannot be read: .*\\b${stray.pid}\\b`));
   // The same refusal from a service's main process is no obstacle (T3513): only the marked one is named.
-  await units.start('gpg-agent.service',f.dir,['/usr/bin/sleep','600']);const agent=units.show('gpg-agent.service').mainPid;
+  await units.start('gpg-agent.service',f.dir,['/usr/bin/sleep','120']);const agent=units.show('gpg-agent.service').mainPid;
   const protects=path=>{if(path===`/proc/${agent}/environ`)throw Object.assign(new Error('denied'),{code:'EACCES'});return hidden(path);};
   assert.throws(()=>retire(run,{read:protects}),error=>error.message.includes(String(stray.pid))&&!error.message.includes(String(agent)));
   // Records that say all of it predates this boot do not hide a process that carries the marker.
