@@ -481,7 +481,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
   // The same for recording what was said; 'said list' and 'said remove' are ordinary commands.
   const words=argv.filter((a,i)=>!a.startsWith('-')&&!(argv[i-1]?.startsWith('--')&&strings.includes(argv[i-1].slice(2))));
   if (words[0]==='said' && !['list','browse','remove','show','link'].includes(words[1]) && !argv.includes('--help') && !argv.includes('-h')) return viewerHook()?undefined:runSaid(argv, databasePath);
-  const wantsJson=argv.includes('--json'); let store: Store | undefined; let mark: number | undefined; let relayEntry: number | undefined;
+  const wantsJson=argv.includes('--json'); let store: Store | undefined; let mark: number | undefined; let relayAttempt: number | undefined;
   try {
     const opts: Record<string,{type:'string'|'boolean';short?:string;multiple?:boolean}> = {};
     for (const name of strings) opts[name]={type:'string',multiple:true};
@@ -567,7 +567,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
       }
       if(approval!==undefined) {
         check(!readonly&&!(command==='supervise policy'&&str('file')===undefined), 'Recorded approval applies only to a workspace write', 3);
-        relayEntry=beginRelayAction(s,approval,argv,process.env.SASSATO_ROLE);
+        relayAttempt=beginRelayAction(s,approval,{argv,name:command,args:p,options:v},process.env.SASSATO_ROLE);
       }
       // T3102: any writing command of the new build records the hold's end, so the old build stops holding too.
       if(!readonly&&!['migrate','hold set','hold clear'].includes(command)&&actor) settled(s);
@@ -908,7 +908,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     const message=error instanceof Error?error.message:'Unexpected failure';
     console.error(wantsJson?JSON.stringify({error:message,code}):`sassato: ${message}`);process.exitCode=code;
   } finally {
-    if(store&&relayEntry!==undefined) try { endRelayAction(store,relayEntry,Number(process.exitCode??0)); }
+    if(store&&relayAttempt!==undefined) try { endRelayAction(store,relayAttempt,Number(process.exitCode??0)); }
     catch { console.error('sassato: the relay action outcome could not be recorded; its attempt is in relay-actions'); }
     store?.close();
   }

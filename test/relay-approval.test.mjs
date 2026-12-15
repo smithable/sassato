@@ -33,7 +33,7 @@ function fixture(t) {
   const said = ({ human = 'human', relay = 'relay', words = 'Approved in this chat.', ago = 0, hook = 1 } = {}) =>
     Number(s.run('INSERT INTO said(workspace_id,key,human,relayed_by,said_at,recorded_at,text,from_hook) VALUES(?,?,?,?,?,?,?,?)',
       s.ws, `approval-${++sequence}`, human, relay, iso(-ago), iso(0), words, hook).lastInsertRowid);
-  const audit = () => s.all('SELECT * FROM relay_actions ORDER BY entry');
+  const audit = () => s.all('SELECT * FROM relay_actions ORDER BY id');
   return { s, dir, db, run, said, approved, audit, commands, environment };
 }
 
@@ -95,6 +95,54 @@ test('concurrent commands racing for an entry can execute only one', async t => 
   const [action] = f.audit();
   assert.equal(f.audit().length, 1);
   assert.ok(JSON.parse(action.command).includes(f.s.role('worker').model));
+});
+
+test('a failed attempt can retry the same action and every outcome remains in the audit', t => {
+  const f = fixture(t), entry = f.said();
+  const { id } = addSchedule(f.s, { title: 'Scheduled work', every: 1440, anchor: iso(100_000) });
+  const edit = ['schedule', 'edit', id, '--expect', '2', '--title', 'Approved change'];
+  assert.equal(f.approved(edit, entry).status, 4);
+  assert.equal(f.approved([...edit.slice(0, -1), 'Different change'], entry).status, 4);
+  const advance = f.run(['schedule', 'edit', id, '--expect', '1', '--title', 'Intermediate change'], { role: 'human' });
+  assert.equal(advance.status, 0, advance.stderr);
+  const retry = f.approved(edit, `#${entry}`);
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.equal(f.approved(edit, entry).status, 4);
+  assert.deepEqual(f.audit().map(row => [row.entry, row.exit_code]), [[entry, 4], [entry, 0]]);
+  assert.deepEqual(JSON.parse(f.run(['relay-actions'], { role: 'human' }).stdout).map(row => row.exit_code), [0, 4]);
+});
+
+test('the same action can run once per target when all used targets appear as full names', t => {
+  const f = fixture(t), modelFor = role => ['role', 'set', role, '--model', 'fixture-model'];
+  const incomplete = f.said({ words: 'Approve the change on worker and other-worker.' });
+  assert.equal(f.approved(modelFor('worker'), incomplete).status, 0);
+  assert.equal(f.approved(modelFor('other-relay'), incomplete).status, 4);
+  const entry = f.said({ words: 'Apply the model change on worker and other-relay.' });
+  assert.equal(f.approved(modelFor('worker'), entry).status, 0);
+  assert.equal(f.approved([...modelFor('other-relay').slice(0, -1), 'different-model'], entry).status, 4);
+  assert.equal(f.approved(['supervise', 'unblock', 'other-relay', '--reason', 'Fixture'], entry).status, 4);
+  const second = f.approved(modelFor('other-relay'), entry);
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(f.approved(modelFor('relay'), entry).status, 4);
+  assert.equal(f.approved(modelFor('worker'), entry).status, 4);
+  assert.equal(f.approved(modelFor('other-relay'), entry).status, 4);
+  assert.deepEqual(f.audit().filter(row => row.entry === entry).map(row => [row.target, row.exit_code]),
+    [['worker', 0], ['other-relay', 0]]);
+  const prefixOnly = f.said({ words: 'Approve other-relay and worker-backup.' });
+  assert.equal(f.approved(modelFor('other-relay'), prefixOnly).status, 0);
+  assert.equal(f.approved(modelFor('worker'), prefixOnly).status, 4);
+});
+
+test('an outcome left unrecorded refuses retries and other targets', t => {
+  const f = fixture(t);
+  const initial = f.said();
+  assert.equal(f.approved(setModel, initial).status, 0);
+  const entry = f.said({ words: 'Approve the same change for worker and other-relay.' });
+  f.s.run(`INSERT INTO relay_actions(entry,workspace_id,human,relay,command,action,target,invoked_at)
+    SELECT ?,workspace_id,human,relay,command,action,target,invoked_at FROM relay_actions WHERE entry=?`, entry, initial);
+  assert.equal(f.approved(setModel, entry).status, 4);
+  assert.equal(f.approved(['role', 'set', 'other-relay', '--model', 'fixture-model'], entry).status, 4);
+  assert.deepEqual(f.audit().filter(row => row.entry === entry).map(row => row.exit_code), [null]);
 });
 
 test('a linked fact resolves to the same entry and cannot authorize a replay', t => {
@@ -162,4 +210,14 @@ test('a human-ordered stop needs its exact request ID in that human’s approval
   const accepted = f.approved(resume, f.said({ words: `I approve clearing ${stop.id}.` }));
   assert.equal(accepted.status, 0, accepted.stderr);
   assert.ok(f.s.get('SELECT cleared_at FROM stop_requests WHERE role=?', 'worker').cleared_at);
+});
+
+test('two separately cleared human stops must both be named by request ID', t => {
+  const f = fixture(t), stops = requestStop(f.s, ['worker', 'other-relay']);
+  const entry = f.said({ words: `Clear ${stops.map(stop => stop.id).join(' and ')}.` });
+  for (const stop of stops) {
+    const result = f.approved(['resume-work', stop.role], entry);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  assert.deepEqual(f.audit().map(row => row.target), stops.map(stop => stop.id));
 });

@@ -30,7 +30,7 @@ export class Store {
   /** T2950: the agent role whose session writes as a human actor (a named relay); null otherwise. */
   relay: string | null = null;
   /** One CLI invocation's reserved approval. It is not carried into other stores or identities. */
-  relayApproval: { workspace: number; human: string; relay: string; entry: number; words: string } | null = null;
+  relayApproval: { workspace: number; human: string; relay: string; entry: number; words: string; stop?: string } | null = null;
   /** Whether this role can exercise human authority in the current invocation. */
   acts(role: string): boolean { return this.role(role).kind === 'human' && (!this.relay || role !== this.actor || !!this.approvedRelay()); }
   approvedRelay(): typeof this.relayApproval {
@@ -563,14 +563,16 @@ CREATE TRIGGER immutable_said_update BEFORE UPDATE ON said WHEN NOT (
   AND NEW.relayed_by IS OLD.relayed_by AND NEW.task_id IS OLD.task_id AND NEW.said_at IS OLD.said_at
   AND NEW.recorded_at IS OLD.recorded_at AND NEW.from_hook IS OLD.from_hook
 ) BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;
-CREATE TABLE relay_actions(entry INTEGER PRIMARY KEY REFERENCES said(id), workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
-  human TEXT NOT NULL, relay TEXT NOT NULL, command TEXT NOT NULL, invoked_at TEXT NOT NULL,
+CREATE TABLE relay_actions(id INTEGER PRIMARY KEY, entry INTEGER NOT NULL REFERENCES said(id), workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+  human TEXT NOT NULL, relay TEXT NOT NULL, command TEXT NOT NULL, action TEXT NOT NULL, target TEXT, invoked_at TEXT NOT NULL,
   finished_at TEXT, exit_code INTEGER, CHECK((finished_at IS NULL)=(exit_code IS NULL)));
-CREATE INDEX relay_actions_workspace ON relay_actions(workspace_id,invoked_at DESC,entry DESC);
+CREATE INDEX relay_actions_entry ON relay_actions(entry);
+CREATE INDEX relay_actions_workspace ON relay_actions(workspace_id,invoked_at DESC,id DESC);
 CREATE TRIGGER relay_actions_update BEFORE UPDATE ON relay_actions WHEN NOT (
   OLD.finished_at IS NULL AND NEW.finished_at IS NOT NULL
-  AND NEW.entry IS OLD.entry AND NEW.workspace_id IS OLD.workspace_id AND NEW.human IS OLD.human
-  AND NEW.relay IS OLD.relay AND NEW.command IS OLD.command AND NEW.invoked_at IS OLD.invoked_at
+  AND NEW.id IS OLD.id AND NEW.entry IS OLD.entry AND NEW.workspace_id IS OLD.workspace_id AND NEW.human IS OLD.human
+  AND NEW.relay IS OLD.relay AND NEW.command IS OLD.command AND NEW.action IS OLD.action
+  AND NEW.target IS OLD.target AND NEW.invoked_at IS OLD.invoked_at
 ) BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;
 CREATE TRIGGER relay_actions_delete BEFORE DELETE ON relay_actions BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;
 INSERT INTO schema_migrations VALUES(37,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
