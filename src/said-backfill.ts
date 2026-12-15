@@ -70,8 +70,9 @@ function place(s: Store, role: string, turns: Turn[]): { id: number; turn?: Turn
   const fits = new Map(rows.filter((row) => row.prompt === null && row.removed_at === null).map((row) => [Number(row.id), older.filter(({ typed }) => typed.text.trim() === String(row.text).trim() && near(typed.at, row))]));
   const claims = new Map<object, number>();
   for (const found of fits.values()) for (const { typed } of found) claims.set(typed, (claims.get(typed) ?? 0) + 1);
-  // A removed text may be one of this turn's, and then the answer may quote it.
-  const quotesRemoved = (turn: Turn) => gone.some((row) => row.prompt === turn.prompt || row.prompt === null && turn.typed.some((typed) => near(typed.at, row) && !claims.has(typed)));
+  // A removed text may be one of this turn's, and then the answer may quote it. Its words are gone, so for a turn found by
+  // words its time alone decides, also when a live entry fits the same words.
+  const quotesRemoved = (turn: Turn) => gone.some((row) => row.prompt === null ? !byIds.has(turn.prompt) && turn.typed.some((typed) => near(typed.at, row)) : row.prompt === turn.prompt);
   return rows.filter((row) => row.removed_at === null && !row.replied).map((row) => {
     const id = Number(row.id), found = row.prompt !== null ? turns.filter((turn) => turn.session === row.session && turn.prompt === row.prompt).map((turn) => ({ turn, typed: turn as object }))
       : fits.get(id)!;

@@ -318,6 +318,25 @@ test('ids win over words and time, and a turn used or removed before is not used
   assert.deepEqual(item(beside).replies, []);
 });
 
+test('a live entry does not take the answer to a removed one with the same words from a partial transcript', (t) => {
+  const { dir, run, raw, say, page, direct, disk } = fixture(t);
+  for (const minute of [0, 1]) raw(['said', '--as', 'human', '--at', stamp(minute)], { role: 'b', input: 'Same words' });
+  const [first, second] = direct((d) => d.prepare('SELECT id FROM said ORDER BY said_at').all()).map((row) => row.id);
+  run(['said', 'remove', String(first), '--as', 'human']);
+  // Only the removed one's turn is in the file.
+  const fill = (rows, args = []) => { const file = transcript(dir, rows), out = run(['said', 'replies', '--from-transcript', file, '--role', 'b', '--as', 'human', ...args]); rmSync(file); return out; };
+  const rows = [typed('Same words', 1, 0), final('Answer with sensitivewords.', 0)];
+  for (const args of [['--dry-run'], []]) { const out = fill(rows, args); assert.deepEqual([out.matched, out.uncertain], [[], [second]]); }
+  assert.equal(direct((d) => d.prepare('SELECT count(*) n FROM said_replies').get().n), 0);
+  assert.ok(page().items.every((one) => !one.replies.length) && !disk().includes('sensitivewords'));
+  // An entry known by its turn's ids is not held back by a removed older one beside it.
+  say('With ids', turn(9));
+  const at = direct((d) => d.prepare('SELECT said_at FROM said WHERE prompt=?').get(turn(9)).said_at);
+  raw(['said', '--as', 'human', '--at', at], { role: 'b', input: 'Older, beside it' });
+  run(['said', 'remove', String(direct((d) => d.prepare('SELECT max(id) id FROM said').get().id)), '--as', 'human']);
+  assert.equal(fill([{ ...typed('With ids', 9, 0), timestamp: at }, final('Its own answer.', 0)]).matched.length, 1);
+});
+
 test('a reply that names an older entry waits for its own message, and what waits is judged again', (t) => {
   const { db, say, reply, item, disk } = fixture(t);
   say('Older', turn(1));
