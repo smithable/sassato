@@ -539,7 +539,9 @@ on the task, an agent’s ask is refused with those lines; `--seen-notes` repeat
 
 `ask-human` first compares the new question and its task's title with the pending
 questions and those answered in the last 30 days (shared words, no model; an answered
-question on the same task is not counted). When some look like it (the same words, or
+question on the same task is not counted, nor is one that does not name a commit, pull
+request or other task the new one or its title names: the next build's install is a new
+question. A pending one, or the same words again, always counts). When some look like it (the same words, or
 enough rare ones), it prints up to three with
 their answers and records nothing (exit 4). Read them; if yours is still needed, repeat
 it with `--seen H1,H2`, naming every one shown. The list is kept on the question.
