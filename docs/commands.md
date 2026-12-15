@@ -1634,8 +1634,8 @@ task may have several merges. PULL is `owner/repo#12`, a `pull_repositories` nam
 - `merge fill --repo NAME [--limit N] [--apply]` fills in older merged pull requests, read through `gh`; without `--apply` it only
   shows what it would write. The task is the one the branch names (`role/t12-x`), else the title, else the text (its `Task: T12`
   lines, or the only task it names); a number that is no task here, or one made after the merge, is left out. The author is the role
-  the branch begins with: the model that role closed the task with, else the one model all its closings name, else the family its
-  name begins with (`opus`). What cannot be told stays empty; a merge already kept is never changed. Commit trailers are not read.
+  the branch begins with: the model that role closed this task with, else the family its name begins with (`opus`); what it closed
+  other tasks with is not used, since a worker's slot changes model. What cannot be told stays empty; a merge already kept is never changed. Commit trailers are not read.
 
 ### Stats (read-only)
 

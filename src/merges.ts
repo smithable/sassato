@@ -160,8 +160,9 @@ export function namedTasks(pull: Pick<PullRecord, 'title' | 'headRefName' | 'bod
 
 /**
  * Who wrote an older pull request, as the records tell it: the role its branch begins with (role/… or role-t1-…). The
- * model is the one that role closed the task with, else the one model all its closings name, else the family word its
- * name begins with. A branch that names no role tells nobody: whoever closed the task need not have written it.
+ * model is the one that role closed this task with, else the family word its name begins with. Its closings of other tasks
+ * tell nothing: a worker's slot is used again and its model changes. A branch that names no role tells nobody: whoever
+ * closed the task need not have written it.
  */
 function olderAuthors(s: Store, branch: string, tasks: Row[], mergedAt: string): Author[] {
   const first = /^([a-z][a-z0-9_-]*?)(?:\/|-t\d)/i.exec(branch)?.[1].toLowerCase();
@@ -174,8 +175,7 @@ function olderAuthors(s: Store, branch: string, tasks: Row[], mergedAt: string):
     if (c && model) out.set(model, { model, effort: c.effort, role: role! });
   }
   if (out.size) return [...out.values()];
-  const used = new Set(closings.map(c => c.model)), family = /^(opus|sonnet|haiku|fable|astra|sol)(?=-|\d|$)/.exec(first)?.[1];
-  const model = (used.size === 1 ? recordedModel([...used][0]) : undefined) ?? family;
+  const model = /^(opus|sonnet|haiku|fable|astra|sol)(?=-|\d|$)/.exec(first)?.[1];
   return model ? [{ model, effort: null, role: role ?? null }] : [];
 }
 

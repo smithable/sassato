@@ -135,12 +135,12 @@ test('the fill previews first, keeps what it can tell, leaves the rest empty and
     1: [[one], 'branch', ['claude-opus-5-5']],
     2: [[two], 'branch', []], // The branch names no role: the closer need not be the author.
     3: [[three], 'branch', ['sonnet']], // Only the family is known.
-    4: [[], null, ['claude-opus-5-5']], // The one model this role ever closed with.
-    5: [[one], 'branch', ['gpt-6.2-sol']], // Closed by another role: its own closings tell.
+    4: [[], null, []], // No task, and the role's name is no family.
+    5: [[one], 'branch', []], // Closed by another role; what b closed elsewhere tells nothing.
     6: [[], null, []], // Merged before the task was made.
     7: [[], null, []], // No such task.
   });
-  assert.match(formatFill(preview), /8 merged pull requests read, 1 already kept, 7 to fill in; 4 with a task, 4 with a model\. Nothing is written yet/);
+  assert.match(formatFill(preview), /8 merged pull requests read, 1 already kept, 7 to fill in; 4 with a task, 2 with a model\. Nothing is written yet/);
   const applied = fillMerges(s, { repo: 'example/app', gh, apply: true });
   assert.equal(applied.count, 7); assert.deepEqual(showMerge(s, '#8'), kept);
   assert.deepEqual(showTask(s, one).merges.map(m => [m.pull, m.source]), [['example/app#1', 'filled'], ['example/app#5', 'filled']]);
@@ -148,6 +148,20 @@ test('the fill previews first, keeps what it can tell, leaves the rest empty and
   // A filled one that is recorded afterwards becomes a recorded one, with its commit.
   const real = recordMerge(s, '#4', { commit: sha('4'), tasks: [three] });
   assert.deepEqual([real.source, real.commit, real.tasks], ['recorded', sha('4'), [three]]);
+});
+
+test('a later closing of another task never gives an older pull request its model (T3448)', t => {
+  const { s } = fixture(t);
+  s.run("INSERT INTO roles(workspace_id,name,kind,provider,model) VALUES(?,'astra-2','agent','codex','gpt-6.3-astra')", s.ws);
+  const old = held(s, 'a', 'Old work'), other = held(s, 'astra-2', 'Later, unrelated');
+  const pulls = [['astra-2', 1], ['b', 2]].map(([role, number]) => ({ number, headRefName: `${role}/t${old.slice(1)}-x`, title: 'x', body: '', mergedAt: new Date(Date.now() + 1000).toISOString(), mergeCommit: { oid: sha(String(number)) } }));
+  const mine = held(s, 'b', 'Also unrelated');
+  close(s, 'astra-2', other); close(s, 'b', mine);
+  const gh = () => JSON.stringify(pulls), models = r => r.items.map(i => i.authors.map(a => a.model));
+  assert.deepEqual(models(fillMerges(s, { repo: 'app', gh })), [['astra'], []], 'the preview: the family its branch names, or nothing');
+  assert.deepEqual(models(fillMerges(s, { repo: 'app', gh, apply: true })), [['astra'], []]);
+  assert.deepEqual(['#1', '#2'].map(p => showMerge(s, p).authors.map(a => a.model)), [['astra'], []]);
+  assert.deepEqual(taskStats(s).merged.by_model.map(g => [g.model, g.merged]), [['astra', 1], ['unknown', 1]]);
 });
 
 test('the CLI records, shows, counts and refuses (T3448)', t => {
