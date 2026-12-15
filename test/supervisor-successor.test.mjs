@@ -11,9 +11,10 @@ import { execFileSync } from 'node:child_process';
 import { processIdentity } from '../dist/coordination.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync,copyFileSync,mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync,readdirSync,statSync,existsSync } from 'node:fs';
+import fs,{ chmodSync,mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync,readdirSync,statSync,existsSync } from 'node:fs';
 import { spawn,spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
 import { workerEnvironment } from '../dist/supervisor-successor.js';
 import { cgroupMembers,handOver,unitArguments,unitName } from '../dist/supervisor-unit.js';
 import { tmpdir } from 'node:os';
@@ -174,13 +175,13 @@ test('a re-read that changes stops the replacement at that step, blocks the role
 });
 
 test('a process that stays unreadable after the exit blocks the role, and no successor is started',async t=>{
-  // A program that may be run but not read is unreadable all its life. It starts with the signal, so only the look after the exit meets it.
-  const {f}=await drained(t),{log,units,io}=service(t,f),file=join(f.dir,'unreadable-sleep');let unreadable;
-  copyFileSync('/usr/bin/sleep',file);chmodSync(file,0o111);
-  io.log=entry=>{log.push(entry);if(entry.step==='signal')unreadable=spawn(file,['600'],{stdio:'ignore'});};
-  t.after(async()=>{if(unreadable&&unreadable.exitCode===null&&unreadable.signalCode===null){const exited=once(unreadable,'exit');unreadable.kill('SIGKILL');await exited;}});
+  // An ordinary process, refused only to this test's own reads: a really unreadable one would block a live role's replacement on the same machine.
+  const {f}=await drained(t),{log,units,io}=service(t,f),real=fs.readFileSync;let refused;
+  fs.readFileSync=(path,...rest)=>{if(refused&&path===`/proc/${refused.pid}/environ`)throw Object.assign(new Error('refused'),{code:'EACCES'});return real(path,...rest);};syncBuiltinESMExports();
+  io.log=entry=>{log.push(entry);if(entry.step==='signal')refused=spawn('/usr/bin/sleep',['60'],{stdio:'ignore'});};
+  t.after(()=>{fs.readFileSync=real;syncBuiltinESMExports();refused?.kill('SIGKILL');});
   await successorRound(f.s,Date.now(),io);
-  assert.match(log.find(e=>e.step==='blocked')?.reason??'',new RegExp(`remain or cannot be read: .*\\b${unreadable.pid}\\b`),JSON.stringify(log));
+  assert.match(log.find(e=>e.step==='blocked')?.reason??'',new RegExp(`remain or cannot be read: .*\\b${refused.pid}\\b`),JSON.stringify(log));
   assert.equal(units.started.length,0);assert.equal(worker(f).state,'blocked');assert.equal(worker(f).generation,1);
 });
 
