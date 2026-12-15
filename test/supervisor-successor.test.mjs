@@ -11,9 +11,10 @@ import { execFileSync } from 'node:child_process';
 import { processIdentity } from '../dist/coordination.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync,mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync,readdirSync,statSync,existsSync } from 'node:fs';
+import fs,{ chmodSync,mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync,readdirSync,statSync,existsSync } from 'node:fs';
 import { spawn,spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
 import { workerEnvironment } from '../dist/supervisor-successor.js';
 import { cgroupMembers,handOver,unitArguments,unitName } from '../dist/supervisor-unit.js';
 import { tmpdir } from 'node:os';
@@ -171,6 +172,17 @@ test('a re-read that changes stops the replacement at that step, blocks the role
       assert.equal(log.some(e=>['signal','spawned','released'].includes(e.step)),false,'clearing the block resumes nothing: '+JSON.stringify(log));
     });
   }
+});
+
+test('a process that stays unreadable after the exit blocks the role, and no successor is started',async t=>{
+  // An ordinary process, refused only to this test's own reads: a really unreadable one would block a live role's replacement on the same machine.
+  const {f}=await drained(t),{log,units,io}=service(t,f),real=fs.readFileSync;let refused;
+  fs.readFileSync=(path,...rest)=>{if(refused&&path===`/proc/${refused.pid}/environ`)throw Object.assign(new Error('refused'),{code:'EACCES'});return real(path,...rest);};syncBuiltinESMExports();
+  io.log=entry=>{log.push(entry);if(entry.step==='signal')refused=spawn('/usr/bin/sleep',['60'],{stdio:'ignore'});};
+  t.after(()=>{fs.readFileSync=real;syncBuiltinESMExports();refused?.kill('SIGKILL');});
+  await successorRound(f.s,Date.now(),io);
+  assert.match(log.find(e=>e.step==='blocked')?.reason??'',new RegExp(`remain or cannot be read: .*\\b${refused.pid}\\b`),JSON.stringify(log));
+  assert.equal(units.started.length,0);assert.equal(worker(f).state,'blocked');assert.equal(worker(f).generation,1);
 });
 
 test('a user manager that cannot be asked, or a process left in the unit of the old generation, means no signal',async t=>{
@@ -337,6 +349,9 @@ test('the marker scan: a refusal that passes in a moment is read again; one that
   };
   assert.deepEqual(scanScope('w:1',{pid:10,process_start:'boot:100'},proc,read),{leader:false,others:[],unknown:[21]});
   assert.ok(tries[20]>2&&tries[21]>2,JSON.stringify(tries));
+  // On a loaded machine pass after pass can meet a process on its way in: half a second of refusals is still a moment (T3161).
+  let first;const slow=path=>{if(path.endsWith('/environ')&&performance.now()<(first??=performance.now())+500)throw Object.assign(new Error('refused'),{code:'EACCES'});return readFileSync(path,'utf8');};
+  assert.deepEqual(scanScope('w:1',{pid:10,process_start:'boot:100'},proc,slow),{leader:false,others:[],unknown:[]});
   // The refused one ends and leaves a child: the next pass over the whole table finds it.
   const fork=path=>{if(path.endsWith('20/environ')&&!existsSync(join(proc,'22'))){mkdirSync(join(proc,'22'));writeFileSync(join(proc,'22','stat'),readFileSync(join(proc,'20','stat'),'utf8').replace('20','22'));writeFileSync(join(proc,'22','environ'),'SASSATO_SCOPE_MARKER=w:1\0');rmSync(join(proc,'20'),{recursive:true});rmSync(join(proc,'21'),{recursive:true});throw Object.assign(new Error('refused'),{code:'EACCES'});}return readFileSync(path,'utf8');};
   assert.deepEqual(scanScope('w:1',{pid:10,process_start:'boot:100'},proc,fork),{leader:false,others:[22],unknown:[]});

@@ -20,7 +20,8 @@ import { setRole } from '../../dist/coordination.js';
 import { workerEnvironment } from '../../dist/supervisor-successor.js';
 
 export async function until(predicate,label='condition'){
-  const deadline=Date.now()+5000;
+  // Only for what never comes: five seconds were too few beside a busy loop on every core (T3161).
+  const deadline=Date.now()+60_000;
   while(Date.now()<deadline){const result=predicate();if(result)return result;await new Promise(r=>setTimeout(r,20));}
   throw new Error('Timed out: '+label);
 }
