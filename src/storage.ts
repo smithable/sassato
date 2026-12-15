@@ -11,7 +11,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 37;
+export const SCHEMA_VERSION = 38;
 // Prepared statements kept per connection; bounded because some SQL embeds a variable number of placeholders.
 const STATEMENT_CACHE = 256;
 export function databasePath(value?: string): string {
@@ -165,7 +165,7 @@ export class Store {
       }, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11, MIGRATION_12, MIGRATION_13, MIGRATION_14,
       MIGRATION_15, MIGRATION_16, MIGRATION_17, MIGRATION_18, MIGRATION_19, MIGRATION_20, MIGRATION_21, MIGRATION_22, MIGRATION_23,
       MIGRATION_24, MIGRATION_25, MIGRATION_26, MIGRATION_27, MIGRATION_28, MIGRATION_29, MIGRATION_30,
-      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37];
+      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38];
       for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
     });
   }
@@ -577,6 +577,22 @@ CREATE TRIGGER relay_actions_update BEFORE UPDATE ON relay_actions WHEN NOT (
 CREATE TRIGGER relay_actions_delete BEFORE DELETE ON relay_actions BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;
 INSERT INTO schema_migrations VALUES(37,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=37;
+`;
+// T3448: the pull requests that were merged, each with its tasks, the models that wrote it and who read it (a merge
+// script records them; older ones are filled in), and on a bug's task the pull request that caused it. No backfill.
+const MIGRATION_38 = `
+CREATE TABLE merges(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), repository TEXT NOT NULL COLLATE NOCASE,
+  number INTEGER NOT NULL CHECK(number>0), commit_sha TEXT, merged_at TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN ('recorded','filled')),
+  recorded_by TEXT NOT NULL, recorded_at TEXT NOT NULL, UNIQUE(workspace_id,repository,number));
+CREATE INDEX merges_commit ON merges(workspace_id,commit_sha);
+CREATE TABLE merge_tasks(merge_id INTEGER NOT NULL REFERENCES merges(id), workspace_id INTEGER NOT NULL, task_id INTEGER NOT NULL,
+  PRIMARY KEY(merge_id,task_id), FOREIGN KEY(workspace_id,task_id) REFERENCES tasks(workspace_id,id));
+CREATE INDEX merge_tasks_task ON merge_tasks(workspace_id,task_id);
+CREATE TABLE merge_authors(merge_id INTEGER NOT NULL REFERENCES merges(id), model TEXT NOT NULL, effort TEXT, role TEXT, PRIMARY KEY(merge_id,model));
+CREATE TABLE merge_readers(merge_id INTEGER NOT NULL REFERENCES merges(id), reader TEXT NOT NULL, PRIMARY KEY(merge_id,reader));
+ALTER TABLE tasks ADD COLUMN caused_by TEXT;
+INSERT INTO schema_migrations VALUES(38,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=38;
 `;
 const MIGRATION_35 = `
 ALTER TABLE tasks ADD COLUMN closing_since TEXT;

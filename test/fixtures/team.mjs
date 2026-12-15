@@ -10,7 +10,9 @@ export const fixtureConfig=fileURLToPath(new URL('./team.json',import.meta.url))
 /** Takes migration 34 away (T3033): category, size, the closings and the token spans. */
 /** Takes migration 35 away (T3105): the closing columns of the two-session close. */
 /** Takes migration 36 away (T3154): the hand-over mark on mail. */
-export const stripRelayApprovalSql=`DROP TABLE relay_actions;
+/** Takes migration 38 away (T3448): the merges and the cause of a bug. */
+export const stripMergesSql="DROP TABLE merge_readers; DROP TABLE merge_authors; DROP TABLE merge_tasks; DROP TABLE merges; ALTER TABLE tasks DROP COLUMN caused_by; DELETE FROM schema_migrations WHERE version=38; ";
+export const stripRelayApprovalSql=stripMergesSql+`DROP TABLE relay_actions;
 DROP TRIGGER immutable_said_update;
 ALTER TABLE said DROP COLUMN from_hook;
 CREATE TRIGGER immutable_said_update BEFORE UPDATE ON said WHEN NOT (
