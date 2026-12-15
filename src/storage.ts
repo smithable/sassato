@@ -11,7 +11,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 36;
+export const SCHEMA_VERSION = 37;
 // Prepared statements kept per connection; bounded because some SQL embeds a variable number of placeholders.
 const STATEMENT_CACHE = 256;
 export function databasePath(value?: string): string {
@@ -29,9 +29,15 @@ export class Store {
   actor: string | null;
   /** T2950: the agent role whose session writes as a human actor (a named relay); null otherwise. */
   relay: string | null = null;
-  /** Who really writes: the relay when there is one, else the selected role. Managed-worker checks run on this. */
-  /** True when this role is a human and the session is no relay writing as it (T2950): every place that grants a human's power asks this. */
-  acts(role: string): boolean { return this.role(role).kind === 'human' && !(this.relay && role === this.actor); }
+  /** One CLI invocation's reserved approval. It is not carried into other stores or identities. */
+  relayApproval: { workspace: number; human: string; relay: string; entry: number; words: string; stop?: string } | null = null;
+  /** Whether this role can exercise human authority in the current invocation. */
+  acts(role: string): boolean { return this.role(role).kind === 'human' && (!this.relay || role !== this.actor || !!this.approvedRelay()); }
+  approvedRelay(): typeof this.relayApproval {
+    const approval = this.relayApproval;
+    return approval && approval.workspace === this.ws && approval.human === this.actor && approval.relay === this.relay ? approval : null;
+  }
+  /** Who really writes. Managed-worker checks run on the relay when there is one. */
   get caller(): string | null { return this.relay ?? this.actor; }
   path: string;
   private depth = 0;
@@ -122,7 +128,7 @@ export class Store {
   workRole(role: string): Row { const r = this.role(role); check(!r.viewer, `${role} is a viewer: it holds no work and reads no mail`, 3); return r; }
   requireActor(): string { check(this.actor, 'Specify --as <role> or SASSATO_ROLE', 3); this.role(this.actor); return this.actor; }
   /** A human's own action; with `relayed`, one a named relay may do on the human's word too (an answer, a stop, a rule decision). */
-  requireHuman(relayed = false): string { const a = this.requireActor(); check(this.role(a).kind === 'human', 'This action requires a human role', 3); check(relayed || !this.relay, `${this.relay} relays for ${a}; this action is the human's own and no relay does it`, 3); return a; }
+  requireHuman(relayed = false): string { const a = this.requireActor(); check(this.role(a).kind === 'human', 'This action requires a human role', 3); check(relayed || !this.relay || this.approvedRelay(), `${this.relay} relays for ${a}; this action is the human's own and no relay does it without recorded approval`, 3); return a; }
   task(taskId: string): Row {
     const row = this.get('SELECT * FROM tasks WHERE workspace_id=? AND id=?', this.ws, id(taskId, 'T'));
     check(row, `Task ${taskId} not found in this workspace`, 3); return row;
@@ -159,7 +165,7 @@ export class Store {
       }, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11, MIGRATION_12, MIGRATION_13, MIGRATION_14,
       MIGRATION_15, MIGRATION_16, MIGRATION_17, MIGRATION_18, MIGRATION_19, MIGRATION_20, MIGRATION_21, MIGRATION_22, MIGRATION_23,
       MIGRATION_24, MIGRATION_25, MIGRATION_26, MIGRATION_27, MIGRATION_28, MIGRATION_29, MIGRATION_30,
-      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36];
+      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37];
       for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
     });
   }
@@ -546,6 +552,31 @@ ALTER TABLE messages ADD COLUMN handover INTEGER NOT NULL DEFAULT 0 CHECK(handov
 ALTER TABLE archive_messages ADD COLUMN handover INTEGER NOT NULL DEFAULT 0;
 INSERT INTO schema_migrations VALUES(36,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=36;
+`;
+const MIGRATION_37 = `
+ALTER TABLE said ADD COLUMN from_hook INTEGER NOT NULL DEFAULT 0 CHECK(from_hook IN (0,1));
+DROP TRIGGER immutable_said_update;
+CREATE TRIGGER immutable_said_update BEFORE UPDATE ON said WHEN NOT (
+  OLD.removed_at IS NULL AND NEW.removed_at IS NOT NULL AND NEW.removed_by IS NOT NULL
+  AND NEW.text IS ('Removed by ' || NEW.removed_by || ' at ' || NEW.removed_at)
+  AND NEW.id IS OLD.id AND NEW.workspace_id IS OLD.workspace_id AND NEW.key IS OLD.key AND NEW.human IS OLD.human
+  AND NEW.relayed_by IS OLD.relayed_by AND NEW.task_id IS OLD.task_id AND NEW.said_at IS OLD.said_at
+  AND NEW.recorded_at IS OLD.recorded_at AND NEW.from_hook IS OLD.from_hook
+) BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;
+CREATE TABLE relay_actions(id INTEGER PRIMARY KEY, entry INTEGER NOT NULL REFERENCES said(id), workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+  human TEXT NOT NULL, relay TEXT NOT NULL, command TEXT NOT NULL, action TEXT NOT NULL, target TEXT, invoked_at TEXT NOT NULL,
+  finished_at TEXT, exit_code INTEGER, CHECK((finished_at IS NULL)=(exit_code IS NULL)));
+CREATE INDEX relay_actions_entry ON relay_actions(entry);
+CREATE INDEX relay_actions_workspace ON relay_actions(workspace_id,invoked_at DESC,id DESC);
+CREATE TRIGGER relay_actions_update BEFORE UPDATE ON relay_actions WHEN NOT (
+  OLD.finished_at IS NULL AND NEW.finished_at IS NOT NULL
+  AND NEW.id IS OLD.id AND NEW.entry IS OLD.entry AND NEW.workspace_id IS OLD.workspace_id AND NEW.human IS OLD.human
+  AND NEW.relay IS OLD.relay AND NEW.command IS OLD.command AND NEW.action IS OLD.action
+  AND NEW.target IS OLD.target AND NEW.invoked_at IS OLD.invoked_at
+) BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;
+CREATE TRIGGER relay_actions_delete BEFORE DELETE ON relay_actions BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;
+INSERT INTO schema_migrations VALUES(37,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=37;
 `;
 const MIGRATION_35 = `
 ALTER TABLE tasks ADD COLUMN closing_since TEXT;
