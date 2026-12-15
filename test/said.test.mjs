@@ -146,6 +146,19 @@ test('a busy database delays a message and does not lose it', (t) => {
   assert.deepEqual(spooled(), []);
 });
 
+test('a filtered hook still drains a message delayed by a writer (T3514)', (t) => {
+  const { db, say, texts, spooled } = fixture(t);
+  const writer = new DatabaseSync(db);
+  try {
+    writer.exec('BEGIN IMMEDIATE');
+    say('kept while locked');
+    assert.equal(spooled().length, 1);
+  } finally { writer.close(); }
+  say(JSON.stringify({ prompt: '<system-reminder>not typed' }), 'b', ['--from-hook']);
+  assert.deepEqual(spooled(), []);
+  assert.deepEqual(texts(), ['kept while locked']);
+});
+
 test('without a database nothing is created but the spool, and the caller is not failed', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'sassato-said-none-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
