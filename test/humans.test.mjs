@@ -402,6 +402,29 @@ test('an answered question on the same task does not refuse a follow-up, and ung
   assert.equal(tasks.askHuman(s,other,{question}).seen,null);
 });
 
+test('an answered question gives way to one that names another build, pull request or task; a pending one does not (T3069)',t=>{
+  const {s}=fixture(t),add=title=>tasks.addTask(s,{title}).id;
+  const ask=(question,task=add('Install the new sassato build'))=>{s.actor='builder';return tasks.askHuman(s,task,{question,guard:true});};
+  const held=(question,task)=>assert.throws(()=>ask(question,task),/earlier questions look like this one/,question);
+  const text=what=>`May the new sassato build ${what} be installed on the machine tonight?`;
+  const answer=q=>as(s,'alice',()=>tasks.answerQuestion(s,q.id,'Yes'));
+  const first=ask(text('0a1ff46 (smithable/sassato#304, T900)'));
+  // Pending: another build is still the same question waiting.
+  held(text('fee5c36 (smithable/sassato#305, T901)'));
+  answer(first);
+  // Answered: the same again is held, however the same commit, pull request and task are written.
+  held(text('0a1ff46 (smithable/sassato#304, T900)'));
+  held(text(''));held(text('0a1ff4691103db2f6bbad5d76d6bc1b3b6e4bc0b'));held(text('sassato#304'));held(text('#304'));held(text('PR 304'));
+  held(text('https://github.com/smithable/sassato/pull/304'));held(text('for T900'));
+  // Its own task's number, a date, a plain number, a word of hex letters and a longer id are no other build.
+  const own=add('Install the new sassato build');held(text(`(${own})`),own);
+  held(text('of 2026-12-15T05:40, 20261215, defaced'));held(text('7b51a8bc-a079-406d-910a-ba0acfe56c87'));
+  // One new name is enough, beside old ones too; answered at once so that none is pending for the next.
+  for(const what of ['fee5c36','0a1ff46 and fee5c37','smithable/sassato#306','smithable/smithable#304','pull request 307','https://github.com/smithable/sassato/pull/308','for T902'])answer(ask(text(what)));
+  // Each of those is held now in its turn.
+  held(text('fee5c36'));held(text('smithable/sassato#306'));held(text('for T902'));
+});
+
 test('the same question word for word is stopped however short it is',t=>{
   const {s,db}=fixture(t),ask=()=>raw(db,['--as','builder','ask-human',tasks.addTask(s,{title:'Release'}).id,'Deploy tonight?']);
   assert.equal(ask().status,0);
