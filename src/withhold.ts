@@ -11,15 +11,27 @@ const SHAPES = [
   /\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s/:@]{0,100}:[^\s/@]{1,200}@/i,
   /\b(?:bearer|basic)\s+[A-Za-z0-9._~+\/=-]{16,}/i,
 ];
-/** "password: x", "client_secret=x", "the token is x": x holds a digit, so plain words about a password stay. */
-const NAMED = /(?:pass(?:word|wd|phrase|code)|lösenord|\bpwd|\bpin(?:[ _-]?code)?|secret|token|api[ _-]?key|access[ _-]?key|private[ _-]?key|credential)s?["'`*]{0,4}(?:\s{0,3}[=:]\s{0,3}|\s{1,3}(?:is|är)\s{1,3})["'`*]{0,4}([^\s"'`*]{4,200})/gi;
+/** "password: x", "Password for the db = x", "| password | x |": whatever stands there is taken for one, a plain word too. */
+const ASSIGNED = /(?:pass(?:word|wd|phrase|code)s?|lösenord(?:et)?|pwd|\bpin(?:[ _-]?code)?|_pass|secrets?|token|(?:api|access|private|client|signing)[ _-]?keys?|credentials?)["'`*_]{0,4}(?:[ \t]{1,3}[^\s:=|][^\n:=|]{0,40}|[ \t]{0,3}\([^\n:=|]{0,40}\))?["'`*_]{0,4}\s{0,3}[:=|][=>]?["'`*_]{0,4}\s{0,3}["'`*_]{0,4}[^\s"'`*_|-]/i;
+/** "the password is x", unless x is a word such a sentence goes on with. */
+const STATED = /(?:pass(?:word|wd|phrase|code)|lösenord(?:et)?|\bpwd|\bpin(?:[ _-]?code)?|secret|token|(?:api|access|private|client|signing)[ _-]?key|credential)["'`*_]{0,4}\s{1,3}(?:is|was|är|var)\s{1,3}(?:(?:now|still|just|nu)\s{1,3})?["'`*_]{0,4}([^\s"'`*]{1,200})/gi;
+const GOES_ON = new Set(('a an the not no in on at for from to of with by as if it its that this what where when why how who only also already always never now still just too very so there here '
+  + 'kept stored saved set changed wrong right correct missing needed required expired invalid valid empty hidden shown asked read written sent given used unused gone lost safe old new same different ready '
+  + 'inte i på en ett den det fel rätt sparat satt borta kvar').split(' '));
 
 const mixed = (run: string): boolean => /[a-z]/.test(run) && /[A-Z]/.test(run) && /[0-9]/.test(run);
 
-export function mayHoldSecret(value: string): boolean {
+/** Without the marks that show nothing, which could also hide a key from the patterns. */
+export const plain = (value: string): string => value.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cf}]/gu, '');
+
+/** Judged as it is, as it is shown, and with letters of another width made plain. Every place that keeps or shows asks here. */
+export const mayHoldSecret = (value: string): boolean => [...new Set([value, plain(value), plain(value).normalize('NFKC')])].some(judged);
+
+function judged(value: string): boolean {
   try { safe(value); } catch (error) { if (error instanceof AppError) return true; throw error; }
   if (SHAPES.some((shape) => shape.test(value))) return true;
-  for (const found of value.matchAll(NAMED)) if (/[0-9]/.test(found[1])) return true;
+  if (ASSIGNED.test(value)) return true;
+  for (const found of value.matchAll(STATED)) if (!GOES_ON.has(found[1].toLowerCase().replace(/[.,;:!?)]+$/, ''))) return true;
   // A long run with small letters, capitals and digits is a key. A commit has no capitals, a path has more signs.
   for (const [run] of value.matchAll(/[A-Za-z0-9]{32,}/g)) if (mixed(run)) return true;
   for (const [run] of value.matchAll(/(?<![A-Za-z0-9/+_.-])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+_.-])/g)) if (mixed(run)) return true;

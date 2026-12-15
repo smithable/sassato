@@ -6,7 +6,7 @@ import { Store, type Row } from './storage.js';
 import { check, integer, now, text } from './errors.js';
 import { entryLinks } from './said-links.js';
 import { ownRole, relaysSaid, saidReader, spooledMessages } from './said.js';
-import { mayHoldSecret } from './withhold.js';
+import { mayHoldSecret, plain } from './withhold.js';
 import { workspaceSettings } from './workspace-settings.js';
 
 /** A turn's final answer on its way into the record. text is null when it was withheld. */
@@ -26,10 +26,15 @@ export function answered(s: Store, reply: Reply): number[] {
 const link = (s: Store, said: number, reply: number, by: string): void => { s.run('INSERT OR IGNORE INTO said_reply_links(said_id,reply_id,workspace_id,linked_by,linked_at) VALUES(?,?,?,?,?)', said, reply, s.ws, by, now()); };
 
 /** False when the reply's message still waits in the spool, so that the reply waits too. */
-export function storeReply(s: Store, db: string, reply: Reply): boolean {
+export function storeReply(s: Store, db: string, waiting: Reply): boolean {
+  // Judged again: an older build, with other patterns, may have put it in the spool.
+  const reply = waiting.text !== null && mayHoldSecret(waiting.text) ? { ...waiting, text: null } : waiting;
   return s.tx(() => {
+    // Asked first, also when it names older entries: a message of its own turn must be there to be linked.
+    if (spooledMessages(db).some((m) => m.session === reply.session && m.prompt === reply.prompt && m.relay === reply.relay)) return false;
     const entries = answered(s, reply);
-    if (!entries.length) return !spooledMessages(db).some((m) => m.session === reply.session && m.prompt === reply.prompt && m.relay === reply.relay);
+    // What a human removed from this turn, the reply may quote, also when it answers another message too.
+    if (!entries.length || s.get('SELECT 1 FROM said WHERE workspace_id=? AND relayed_by=? AND session=? AND prompt=? AND removed_at IS NOT NULL', s.ws, reply.relay, reply.session, reply.prompt)) return true;
     const before = s.all('SELECT id,state,text FROM said_replies WHERE workspace_id=? AND role=? AND session=? AND prompt=? ORDER BY id', s.ws, reply.relay, reply.session, reply.prompt);
     // A replay adds nothing, and brings nothing back that a human removed.
     if (before.some((row) => row.state === 'removed')) return true;
@@ -85,9 +90,8 @@ export const renderReplyStated = (result: Row): string => result.with !== undefi
 
 /** A text as it may leave the command: control and direction marks taken out, or withheld. */
 function shown(value: unknown): { text: string | null; withheld: boolean } {
-  const words = String(value ?? '').replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f​-‏‪-‮⁠-⁩﻿]/g, '');
-  // Both forms are judged, so that a mark inside a key does not hide it.
-  return mayHoldSecret(words) || mayHoldSecret(String(value ?? '')) ? { text: null, withheld: true } : { text: words, withheld: false };
+  const raw = String(value ?? '');
+  return mayHoldSecret(raw) ? { text: null, withheld: true } : { text: plain(raw), withheld: false };
 }
 
 export function repliesTo(s: Store, entry: number): Row[] {
@@ -128,7 +132,7 @@ function ledTo(s: Store, entry: number, own: unknown): Row[] {
 /** Who may read the page's records: those who read the record, and the viewer roles a human named for it. */
 function pageReader(s: Store): void {
   const reader = ownRole(s) ?? s.requireActor();
-  check(s.role(reader).kind === 'human' || relaysSaid(s, reader) || workspaceSettings(s).said_viewers.includes(reader), 'What was said is shown to a human, a role whose chat is recorded, or a viewer a human named with workspace set --said-viewers', 3);
+  check(s.role(reader).kind === 'human' || relaysSaid(s, reader) || (workspaceSettings(s).said_viewers ?? []).includes(reader), 'What was said is shown to a human, a role whose chat is recorded, or a viewer a human named with workspace set --said-viewers', 3);
 }
 
 /** A schedule submits its prompt through the same hook as a human, and nothing in the hook's input says so; but it sends

@@ -770,13 +770,15 @@ the human wrote in it. Like `said` it prints nothing and always exits 0, and onl
   13 too), `said reply 12 --unanswered "the price"` (what still waits for an answer; the last one stated counts) and
   `said reply 12 --answered`.
 - **Secrets.** A reply that looks as if it holds a key, token or password is not written, not to the spool or the log
-  either; only that there was one, which reads as withheld and not as missing. The patterns miss some, and hide some
-  harmless texts. What the human wrote is kept as before, and withheld when `said page` shows it.
+  either; only that there was one, which reads as withheld and not as missing. Whatever stands after a label such as
+  `password:` is taken for one, a plain word too, so some harmless texts are hidden; and the patterns miss some. What the human wrote is kept as before, and withheld when `said page` shows it.
 - **From before the hook.** `said replies --from-transcript FILE [--role ROLE] --dry-run`, then without `--dry-run`, run by
   hand once per chat: a Claude Code transcript is read, never changed, and an entry with no reply gets the final answer
-  of the turn it was typed in. It must match by its exact words within two minutes, one to one; what does not is counted
-  and left. The output has entry numbers, never words. A recorded role does it for its own chat, a human or their relay
-  for another's.
+  of the turn it was typed in. An entry with its turn's ids is matched by them alone; an older one must match by its exact
+  words within two minutes, one to one. What does not, what follows a line that cannot be read or a message without ids,
+  and a turn whose reply was stored or removed before, is counted and left. The output has entry numbers, never words.
+  It reads the whole file, so a human runs it, or a role a human named: `workspace set --said-importers ROLE --as HUMAN`
+  (none by default; being recorded or a relay is not enough).
 - **`said page [--search WORDS] [--questions] [--repeated] [--page N] [--limit N]`** (50 a page): what was said, newest first, with
   the replies, what is stated as unanswered, and each task, question and fact it led to with its state now. `reply`
   is `kept`, `none`, or `unknown` for an entry from before replies were kept. `--questions` takes those with a

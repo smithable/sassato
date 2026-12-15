@@ -237,14 +237,17 @@ test('replies from before the hook come from a transcript only where the match i
   ].map((row) => JSON.stringify(row))].join('\n'));
   chmodSync(file, 0o400);
   const before = readFileSync(file, 'utf8'), id = (text) => page(['--limit', '200']).items.filter((one) => one.text === text).map((one) => one.id);
-  const fill = (args, as = 'b', role = 'b') => raw(['said', 'replies', '--from-transcript', file, '--json', '--as', as, ...args], { role });
-  const dry = JSON.parse(fill(['--dry-run']).stdout);
-  assert.deepEqual(dry, { role: 'b', dry_run: true, matched: [...id('Asked alone'), ...id('First of two'), ...id('Typed meanwhile')], withheld: id('Which key?'), ambiguous: id('Twice the same').sort(), no_answer: id('Cut short'), not_found: 3 });
+  run(['workspace', 'set', '--said-importers', 'a', '--as', 'human']);
+  const fill = (args, as = 'a', role = 'a') => raw(['said', 'replies', '--from-transcript', file, '--json', '--as', as, ...args], { role });
+  const dry = JSON.parse(fill(['--role', 'b', '--dry-run']).stdout);
+  assert.deepEqual(dry, { role: 'b', dry_run: true, matched: [...id('Asked alone'), ...id('First of two'), ...id('Typed meanwhile')], withheld: id('Which key?'), uncertain: id('Twice the same').sort(), no_answer: id('Cut short'), not_found: 3 });
   assert.equal(direct((d) => d.prepare('SELECT count(*) n FROM said_replies').get().n), 0);
-  for (const [args, as, role] of [[['--role', 'b'], 'a', 'a'], [['--role', 'b'], 'human', 'a'], [['--role', 'a'], 'b', 'b'], [[], 'a', 'a']]) for (const dry of [[], ['--dry-run']]) assert.notEqual(fill([...args, ...dry], as, role).status, 0, `${as} ${role} ${dry}`);
-  const done = fill([]);
+  // Being recorded, or a relay for the human, is not enough; nor is a role whose chat is not recorded a chat to fill.
+  run(['workspace', 'set', '--human-relays', '{"human":["b"]}', '--as', 'human']);
+  for (const [args, as, role] of [[[], 'b', 'b'], [['--role', 'b'], 'human', 'b'], [['--role', 'a'], 'a', 'a']]) for (const dry of [[], ['--dry-run']]) assert.notEqual(fill([...args, ...dry], as, role).status, 0, `${as} ${role} ${dry}`);
+  const done = fill(['--role', 'b']);
   assert.equal(done.status, 0, done.stderr);
-  assert.ok(!/answered|sk-/.test(done.stdout + raw(['said', 'replies', '--from-transcript', file, '--dry-run', '--as', 'b'], { role: 'b' }).stdout));
+  assert.ok(!/answered|sk-/.test(done.stdout + raw(['said', 'replies', '--from-transcript', file, '--role', 'b', '--dry-run', '--as', 'a'], { role: 'a' }).stdout));
   const got = (text) => page(['--limit', '200']).items.find((one) => one.text === text).replies.map((r) => [r.state, r.text]);
   assert.deepEqual([got('Asked alone'), got('First of two'), got('Typed meanwhile'), got('Which key?'), got('Cut short')], [[['kept', 'Alone answered.']], [['kept', 'Both answered.']], [['kept', 'Both answered.']], [['withheld', null]], []]);
   // Again, by the human this time: nothing is added twice.
@@ -253,12 +256,95 @@ test('replies from before the hook come from a transcript only where the match i
   assert.equal(readFileSync(file, 'utf8'), before);
 });
 
+/** A transcript of turns: [entry words, turn number or null for none, minute, answer]. */
+function transcript(dir, rows) {
+  const file = join(dir, 'turns.jsonl');
+  writeFileSync(file, rows.map((row) => typeof row === 'string' ? row : JSON.stringify(row)).join('\n'));
+  return file;
+}
+const stamp = (minute, second = 0) => new Date(Date.UTC(2026, 0, 2, 10, minute, second)).toISOString();
+const typed = (content, n, minute, more = {}) => ({ type: 'user', sessionId: SESSION, ...(n === null ? {} : { promptId: turn(n) }), timestamp: stamp(minute, 1), message: { role: 'user', content }, ...more });
+const final = (text, minute, stop = 'end_turn') => ({ type: 'assistant', sessionId: SESSION, timestamp: stamp(minute, 30), message: { id: `m${minute}-${stop}`, stop_reason: stop, content: [{ type: 'text', text }] } });
+
+test('an uncertain line in a transcript ends what is known of a turn, and never gives a message another\'s answer', (t) => {
+  const { dir, run, raw, page } = fixture(t);
+  ['One', 'Two', 'Three', 'Four', 'Five', 'Six'].forEach((text, n) => raw(['said', '--as', 'human', '--at', stamp(n * 5)], { role: 'b', input: text }));
+  const spaced = (row) => JSON.stringify(row, null, 1).replace(/\n/g, '');
+  const file = transcript(dir, [
+    typed('One', 1, 0), final('Answer one.', 0),
+    // A message that names no turn, then its answer: neither is the first one's.
+    typed('Two', null, 5), final('Answer two.', 5),
+    // Valid JSON, written with other spacing.
+    spaced(typed('Three', 3, 10)), spaced(final('Answer three.', 10)),
+    // A line cut off may have been a message.
+    typed('Four', 4, 15), '{"type":"user","message":{"content":"Lost', final('Answer to what was lost.', 15),
+    // A tool's result without an id stays in its turn; the turn named again after a gap is the same turn.
+    typed('Five', 5, 20), final('Looking.', 20, 'tool_use'), typed([{ type: 'tool_result', content: 'x' }], null, 20), final('Answer five.', 20),
+    typed('Six', 6, 25), '[]', typed([{ type: 'tool_result', content: 'x' }], 6, 25), final('Answer six.', 25),
+  ]);
+  const result = run(['said', 'replies', '--from-transcript', file, '--role', 'b', '--as', 'human']);
+  const got = Object.fromEntries(page().items.map((one) => [one.text, one.replies.map((r) => r.text)]));
+  assert.deepEqual(got, { One: ['Answer one.'], Two: [], Three: ['Answer three.'], Four: [], Five: ['Answer five.'], Six: ['Answer six.'] });
+  assert.deepEqual([result.not_found, result.no_answer.length], [1, 1]);
+});
+
+test('ids win over words and time, and a turn used or removed before is not used again', (t) => {
+  const { dir, run, raw, say, page, direct, disk } = fixture(t);
+  const fill = (rows) => run(['said', 'replies', '--from-transcript', transcript(dir, rows), '--role', 'b', '--as', 'human']);
+  const item = (id) => page(['--limit', '200']).items.find((one) => one.id === id), newest = () => direct((d) => d.prepare('SELECT max(id) id FROM said').get().id);
+  // An entry with ids: the same words at the same time in another turn are not its turn.
+  say('Known by ids', turn(1)); const known = newest(), at = direct((d) => d.prepare('SELECT said_at FROM said WHERE id=?').get(known).said_at);
+  const here = (row) => ({ ...row, timestamp: at });
+  assert.equal(fill([here(typed('Known by ids', 2, 0)), here(final('Another turn.', 0))]).not_found, 1);
+  assert.deepEqual(item(known).replies, []);
+  fill([here(typed('changed by a tool', 1, 0)), here(final('Its own turn.', 0))]);
+  assert.deepEqual(item(known).replies.map((r) => r.text), ['Its own turn.']);
+  // Two older entries with the same words: the first is imported and removed; the second does not get that answer.
+  const older = (text, minute) => { raw(['said', '--as', 'human', '--at', stamp(minute)], { role: 'b', input: text }); return newest(); };
+  const rows = [typed('Same words', 5, 10), final('Answer with sensitivewords.', 10)];
+  const first = older('Same words', 10);
+  assert.deepEqual(fill(rows).matched, [first]);
+  const second = older('Same words', 11);
+  assert.deepEqual([fill(rows).matched, fill(rows).uncertain], [[], [second]], 'claimed by the first, which has its reply');
+  run(['said', 'remove', String(first), '--as', 'human']);
+  rmSync(join(dir, 'turns.jsonl'));
+  assert.ok(!disk().includes('sensitivewords'));
+  assert.deepEqual([fill(rows).matched, fill(rows).uncertain], [[], [second]], 'that turn was removed');
+  // Removed before any import: the turn may be the one whose text is gone.
+  const gone = older('Gone words', 30), beside = older('Typed beside it', 30);
+  run(['said', 'remove', String(gone), '--as', 'human']);
+  const queued = { type: 'attachment', sessionId: SESSION, timestamp: stamp(30, 9), attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'Typed beside it', timestamp: stamp(30, 8) } };
+  assert.deepEqual(fill([typed('Gone words', 7, 30), queued, final('You wrote Gone words.', 30)]).uncertain, [second, beside].filter((id) => id === beside));
+  assert.deepEqual(item(beside).replies, []);
+});
+
+test('a reply that names an older entry waits for its own message, and what waits is judged again', (t) => {
+  const { db, say, reply, item, disk } = fixture(t);
+  say('Older', turn(1));
+  const { id } = item('Older'), lock = new DatabaseSync(db);
+  lock.exec('BEGIN EXCLUSIVE');
+  say('Newer', turn(2));
+  reply(`Re: said ${id}\nBoth answered.`, turn(2));
+  lock.exec('COMMIT'); lock.close();
+  // The reply's file comes to its turn while the message is held back: put it first in the order.
+  const spool = `${db}-said`, files = readdirSync(spool).sort(), moved = join(spool, files[1].replace(/^\d+/, '000000000000001'));
+  writeFileSync(moved, readFileSync(join(spool, files[1]))); rmSync(join(spool, files[1]));
+  // And one an older build left there, unjudged.
+  say('Judged late', turn(3));
+  writeFileSync(join(spool, '000000000000002-old.json'), JSON.stringify({ reply: true, text: 'password: tulip', relay: 'b', session: SESSION, prompt: turn(3), named: [], workspace: 'team', cwd: '/', at: stamp(0) }));
+  say('Last', turn(4));
+  for (const words of ['Older', 'Newer']) assert.deepEqual(item(words).replies.map((r) => r.text), [`Re: said ${id}\nBoth answered.`], words);
+  assert.deepEqual(item('Judged late').replies.map((r) => [r.state, r.text]), [['withheld', null]]);
+  assert.deepEqual(readdirSync(spool), []);
+  assert.ok(!disk().includes('tulip'));
+});
+
 test('what looks like a secret, and what does not', () => {
   const j = (...parts) => parts.join('');
   for (const words of [KEY, j('gh', 'p_', 'a1B2'.repeat(9)), j('AI', 'za', 'Sy0'.repeat(12)), j('xo', 'xb-', '123456789012-abc'), j('AK', 'IA', 'ABCDEFGHIJKLMNOP'), 'postgres://me:pa55@db.example/x', j('ey', 'JhbGciOiJI.', 'eyJzdWIiOiIx.abc'),
-    'password: abc1', 'Lösenord: hemligt99', 'the token is abcd1234', '**API key**: `abc-123-def`', j('aB3'.repeat(11), ' alone'), j('wJalrXUtnFEMI/K7MDENG/', 'bPxRfiCYEXAMPLEKEY'), 'Authorization: Bearer abcdef.ghijkl.mnopqrstu', '-----BEGIN PRIVATE KEY-----'])
+    'password: abc1', 'Password: tulip', 'password = x', 'password for the beta: tulip', '**Password:** tulip', '| Password | tulip |', 'DB_PASS=tulip', 'pwd:tulip', 'PIN: 1234', 'client_secret=tulip', 'Token: tulip', 'the password is tulip', 'Lösenordet är tulpan', 'password:\n  tulip', 'pass\u200bword: tulip', 'pass\u00adword: tulip', '\uff50assword: tulip', `${KEY.slice(0, 20)}\u200b${KEY.slice(20)}`, 'Lösenord: hemligt99', 'the token is abcd1234', '**API key**: `abc-123-def`', j('aB3'.repeat(11), ' alone'), j('wJalrXUtnFEMI/K7MDENG/', 'bPxRfiCYEXAMPLEKEY'), 'Authorization: Bearer abcdef.ghijkl.mnopqrstu', '-----BEGIN PRIVATE KEY-----'])
     assert.equal(mayHoldSecret(words), true, words);
-  for (const words of ['Why does it ask for a password?', 'The token is kept in the vault.', 'merged as 12986c6e64f366af20329c527bc1eba381399be6', 'https://smithable.ai/apps?x=1', 'node 24.21.0 uses 272K tokens', 'aaaaaaaa-0000-4000-8000-000000000001',
+  for (const words of ['Why does it ask for a password?', 'The token is kept in the vault.', 'tokens: 5000 used', 'The password is still wrong.', 'The secret is the soil.', 'merged as 12986c6e64f366af20329c527bc1eba381399be6', 'https://smithable.ai/apps?x=1', 'node 24.21.0 uses 272K tokens', 'aaaaaaaa-0000-4000-8000-000000000001',
     '/mnt/c/Users/someone/Pictures/claude/ask-icon/2026-12-15-2329-live/ask-icon-1.html', 'http://127.0.0.1:8300/said?page=2'])
     assert.equal(mayHoldSecret(words), false, words);
   const started = performance.now();
