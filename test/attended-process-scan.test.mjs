@@ -1,6 +1,11 @@
-import { retirementObservation } from '../dist/attended.js';
+import { processObservation, retirementObservation } from '../dist/attended.js';
+import { processIdentity } from '../dist/coordination.js';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -236,4 +241,16 @@ print(json.dumps(out))
   assert.equal(seen.zombie.leader.state, 'Z');
   assert.equal(seen.reused.leader.start, '1');
   for (const name of ['gone', 'zombie', 'reused']) assert.equal(seen[name].outside, null, name);
+});
+
+test('a helper that a busy machine slows past five seconds is still heard (T3161)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-slow-')), path = process.env.PATH;
+  t.after(() => { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); });
+  writeFileSync(join(dir, 'python3'), '#!/bin/sh\nsleep 5.5\nexec /usr/bin/python3 "$@"\n', { mode: 0o755 });
+  const child = spawn('/usr/bin/sleep', ['60'], { stdio: 'ignore', detached: true });
+  t.after(() => child.kill('SIGKILL'));
+  await once(child, 'spawn');
+  process.env.PATH = `${dir}:${path}`;
+  const seen = processObservation({ pid: child.pid, process_start: processIdentity(child.pid) });
+  assert.equal(seen.leader.pid, child.pid);
 });
