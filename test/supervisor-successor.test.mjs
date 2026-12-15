@@ -1275,8 +1275,21 @@ test('a generation that worked an hour gives the role its tries back',async t=>{
 // T2425 slice 3 B: a live supervised Codex generation of a role in end_silent_roles, silent past an unanswered ping and half
 // an hour, is ended by TERM; the next round finds it dead and the restart asks for a new start. The look is the test's.
 const silentLook=(f,over={})=>(s,role,now,locks)=>({...lookAt(s,role,now,locks),session:'running',tasks:1,unread:0,jobs:0,ping:'overdue',nudged:true,stop:false,quiet:false,silent_enough:true,last_write:null,...over});
-async function runningGeneration(t,{silentEnd=true}={}){
-  const run=unstarted(t),{f,log,units,io,ask}=run;json(ask());
+async function runningGeneration(t,{silentEnd=true,withWatcher=false}={}){
+  const run=unstarted(t),{f,log,units,io,ask}=run;
+  if(withWatcher){
+    // Stand-ins started by the provider in its own session. The script lives outside this build.
+    const old=join(run.fake.bin,'older','dist'),provider=join(run.fake.bin,'claude');
+    mkdirSync(old,{recursive:true});
+    writeFileSync(join(old,'supervised-watch.js'),'setTimeout(()=>{},60000);');
+    writeFileSync(provider,readFileSync(provider,'utf8')+`
+const spawn=require('node:child_process').spawn;
+const server=spawn(process.execPath,['-e','setTimeout(()=>{},60000)'],{stdio:'ignore'});
+const watcher=spawn(process.execPath,[box+'/older/dist/supervised-watch.js'],{stdio:'ignore',env:{...process.env,SASSATO_CODEX_SERVER_PID:String(server.pid)}});
+fs.writeFileSync(box+'/helpers',JSON.stringify([server.pid,watcher.pid]));
+`);
+    f.s.event('supervisor-start','builder','requested',{task:f.task.id,checkout:f.checkout.checkout_id,by:'service-start'});
+  }else json(ask());
   await successorRound(f.s,Date.now(),io);
   await until(()=>existsSync(run.fake.seen),'the provider started');
   json(await run.fake.ask(1,'supervise','assignment'));json(await run.fake.ask(1,'supervise','reconcile','--session-id','conversation-1'));
@@ -1313,6 +1326,24 @@ test('a silent Codex generation of a role in end_silent_roles is ended by TERM, 
   // It ran two hours before it fell silent: its tries are back, and this is try 1.
   assert.deepEqual(restartEvents(f).map(e=>e.action),['ending-silent','ended-silent','tries-reset','asked']);
   assert.equal(worker(f),undefined);assert.equal(retired(f).map(r=>JSON.parse(r.detail))[0].worker_id,id);
+});
+
+test('a silent generation with a watcher from an older install retires and requests its replacement',async t=>{
+  const {fake,f,io,log,pid,process_start,outcome}=await runningGeneration(t,{withWatcher:true});
+  const [server,watcher]=JSON.parse(readFileSync(join(fake.bin,'helpers'),'utf8'));
+  const recorded={pid:server,start:processIdentity(server)},watchStart=processIdentity(watcher);
+  assert.ok(recorded.start&&watchStart);
+  f.s.run("UPDATE managed_transitions SET payload=json_set(payload,'$.codex_app_server',json(?)) WHERE worker_id=? AND generation=1 AND bootstrap_pid IS NOT NULL",JSON.stringify(recorded),worker(f).id);
+  io.look=silentLook(f);
+  await successorRound(f.s,Date.now(),io);
+  assert.ok(log.some(e=>e.step==='ended-silent'),JSON.stringify(log));
+  assert.ok(positivelyGone(pid,process_start)&&positivelyGone(server,recorded.start)&&positivelyGone(watcher,watchStart));
+  const request=openStart(f.s,'builder');
+  assert.ok(Number.isInteger(request.silent_record));
+  // As in the silent restart fixture above, stand in for the provider's successful start.
+  startOutcome(f.s,'builder',io,request,'started',{worker_id:'replacement'});
+  assert.equal(outcome().at(-1).action,'started');
+  assert.equal(openStart(f.s,'builder'),undefined);
 });
 
 test('a failed silent restart report leaves the started outcome and the captured evidence',t=>{
