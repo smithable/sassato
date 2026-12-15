@@ -1,9 +1,9 @@
 // `npm test`: the whole suite, two test files at once on a machine of ours and three in CI (T3219):
 // three beside other heavy work filled the machine's cores. SASSATO_TEST_CONCURRENCY, given, wins.
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { basename, delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** The suite's files, as the shell's test/*.test.mjs gave them: no hidden file, in UTF-8 byte order. */
@@ -30,15 +30,20 @@ export function testEnvironment(bin, inherited = process.env) {
   const env = Object.fromEntries(Object.entries(inherited).filter(([name]) =>
     !name.startsWith('SASSATO_') || name.startsWith('SASSATO_TEST_')));
   env.PATH = [bin, inherited.PATH].filter(Boolean).join(delimiter);
+  env.SASSATO_DB = join(bin, 'scratch.db');
   return env;
 }
 
 const shellQuote = arg => `'${arg.replaceAll("'", "'\"'\"'")}'`;
 
-function runSuite(command, env, separateAncestry, bin) {
+async function runSuite(command, env, separateAncestry, bin) {
   const statusPath = join(bin, 'suite-status');
+  const startPath = join(bin, 'suite-start');
   let quoted = command.map(shellQuote).join(' ');
   if (separateAncestry) {
+    // A unit still being registered at cancellation must not start the suite afterward.
+    writeFileSync(startPath, '', { flag: 'wx' });
+    quoted = `test -f ${shellQuote(startPath)} || exit 1; ${quoted}`;
     // The test process's status survives a transient launcher losing the service's exit status.
     quoted += `; result=$?; printf '%s\\n' "$result" > ${shellQuote(statusPath)} && exit "$result"`;
   }
@@ -50,15 +55,46 @@ function runSuite(command, env, separateAncestry, bin) {
 
   // On Linux the CLI also reads roles from process ancestry. The user manager starts a clean tree.
   // Carry only the test run's settings into the service, even if the manager has its own environment.
-  const names = ['PATH', 'HOME', 'TERM', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'CI', 'SASSATO_TEST_CONCURRENCY'];
+  const names = ['PATH', 'HOME', 'TERM', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'CI', 'SASSATO_DB', 'SASSATO_TEST_CONCURRENCY'];
   const settings = Object.entries(env).filter(([name]) => names.includes(name));
   // The installer's env -i drops the runtime directory used to find the Linux user manager.
   const launcherEnv = { ...env, XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR || `/run/user/${process.getuid()}` };
-  const run = spawnSync('systemd-run', [
-    '--user', '--quiet', '--pipe', '--wait', '--collect', '--expand-environment=no',
-    `--working-directory=${process.cwd()}`, '--', '/usr/bin/env', '-i',
-    ...settings.map(([name, value]) => `${name}=${value}`), ...argv,
-  ], { env: launcherEnv, stdio: 'inherit' });
+  const unit = `${basename(bin)}.service`;
+  let child;
+  let interrupted;
+  const stop = () => {
+    rmSync(startPath, { force: true });
+    // A foreground systemd-run can exit without stopping its service.
+    const stopped = spawnSync('systemctl', ['--user', '--no-ask-password', 'stop', unit], {
+      env: launcherEnv, stdio: 'inherit', timeout: 8000,
+    });
+    if (stopped.error) console.error(`npm test: could not stop ${unit}: ${stopped.error.message}`);
+    if (stopped.error || stopped.status !== 0) child?.kill();
+  };
+  const handlers = ['SIGTERM', 'SIGINT', 'SIGHUP'].map(signal => [signal, () => {
+    if (interrupted) return;
+    interrupted = signal;
+    stop();
+  }]);
+  for (const [signal, handler] of handlers) process.on(signal, handler);
+  let run;
+  try {
+    child = spawn('systemd-run', [
+      '--user', '--quiet', '--pipe', '--wait', '--collect', '--expand-environment=no',
+      `--unit=${unit}`, '--property=TimeoutStopSec=5s',
+      `--working-directory=${process.cwd()}`, '--', '/usr/bin/env', '-i',
+      ...settings.map(([name, value]) => `${name}=${value}`), ...argv,
+    ], { env: launcherEnv, stdio: 'inherit' });
+    run = await new Promise(resolve => {
+      child.once('error', error => resolve({ error }));
+      child.once('close', (status, signal) => resolve({ status, signal }));
+    });
+    // A group signal can reach systemd-run before the outer runner handles it.
+    if (run.signal && !interrupted) stop();
+  } finally {
+    for (const [signal, handler] of handlers) process.off(signal, handler);
+  }
+  if (interrupted) return { ...run, signal: interrupted };
   if (run.error || run.signal) return run;
   if (!existsSync(statusPath)) {
     console.error('npm test: the isolated test process did not record its exit status');
@@ -83,7 +119,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const cli = fileURLToPath(new URL('../bin/sassato.js', import.meta.url));
     for (const name of ['sassato', 'sas']) symlinkSync(cli, join(bin, name));
-    run = runSuite(command, testEnvironment(bin), separateAncestry, bin);
+    run = await runSuite(command, testEnvironment(bin), separateAncestry, bin);
   } finally {
     rmSync(bin, { recursive: true, force: true });
   }
