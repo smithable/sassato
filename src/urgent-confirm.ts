@@ -116,8 +116,7 @@ export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: nu
     const old = onOtherBuild(s, late, mine); stale.push(...old); old.forEach(r => handled.add(r));
     const names = late.filter(r => !old.includes(r)); if (!names.length) return;
     const next = nudgeChain(settings).find(r => r !== actor && !names.includes(r) && !(mail.recipients as string[]).includes(r) && s.role(r).kind === 'agent');
-    const fable = s.get("SELECT 1 FROM roles WHERE workspace_id=? AND name='fable' AND kind='agent' AND viewer IS NOT 1", s.ws);
-    const issueRole = fable ? 'fable' : next ?? escalateTo(settings, actor);
+    const issueRole = next ?? escalateTo(settings, actor);
     // Keep the immediate escalation mail. The issue is for the recurring pattern, and is only filed once per day.
     s.tx(() => {
       const recorded = names.map(r => recordLate(s, r, String(mail.id), began, at, issueRole)).filter(r => r !== undefined);

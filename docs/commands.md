@@ -1206,8 +1206,9 @@ Receipt means delivery in a saved wake or a read or acknowledged inbox receipt. 
 receipt, the background check records one event per late recipient and mails any
 eligible agent in the nudge chain. The escalation mail itself needs no confirmation.
 Three late receipts for the same role in a rolling hour create one feedback task for
-Fable when that role exists, otherwise the configured escalation role. At most one
-task is created per receiving role per day in the machine's time zone.
+the role receiving the escalation mail. If no agent can receive that mail, the task
+goes to the first configured escalation role other than the sender, if any. At most
+one task is created per receiving role per day in the machine's time zone.
 A freshly busy recipient or a recipient whose running waiter is on another build
 is not counted as late. The original command's exit status describes storing and
 sending the mail.
