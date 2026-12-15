@@ -60,7 +60,7 @@ test('find ranks real definitions ahead of uses and reports duplicates outside t
 
 test('cache eviction removes oldest recognized objects while preserving locks, unknown files and symlinks',t=>{
   const {root,cache}=setup(t);indexCacheRoot(cache);const dir=join(cache,'analysis');mkdirSync(dir,{mode:0o700});
-  for(let i=0;i<5;i++)writeFileSync(join(dir,i.toString(16).padStart(64,'0')+'.json'),'{}');
+  for(let i=0;i<5;i++)writeFileSync(join(dir,i.toString(16).padStart(64,'0')+'.json'),'{}',{mode:0o600});
   writeFileSync(join(dir,'keep.txt'),'keep');const target=join(root,'external');writeFileSync(target,'untouched');
   symlinkSync(target,join(dir,'e'.repeat(64)+'.json'));mkdirSync(join(cache,'publish.lock'));
   const pruned=pruneIndexCache(cache,100000,2);assert.equal(pruned.removed,3);assert.equal(pruned.objects,2);
