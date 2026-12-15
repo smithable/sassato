@@ -2,6 +2,8 @@
 
 ## 0.1.3 — unreleased
 
+- **Fixed:** `context` no longer slows down with the number of facts and answered questions multiplied by their events: it looks each one up by its id. With 1,000 facts of four versions each the query takes 2 ms instead of 230. `status` starts from the role's own mail instead of reading every message in the workspace.
+- **Changed:** `npm run bench` no longer runs `ANALYZE`, which sassato itself never does; the statistics hid the slow `context` query.
 - **Changed:** workspace writes use the inherited session role when the command has no explicit session environment. A human write outside a session requires a controlling terminal, with an exception for plain `backup`. Configured human relays and read commands retain their existing behavior.
 
 - **Changed:** the role that made a blocker may resolve it, also after the task was released or went to another role (T3124). Taking and editing the task keep their rules, and a hold a human placed is cleared as before.
