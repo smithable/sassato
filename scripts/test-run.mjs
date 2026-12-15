@@ -52,11 +52,13 @@ function runSuite(command, env, separateAncestry, bin) {
   // Carry only the test run's settings into the service, even if the manager has its own environment.
   const names = ['PATH', 'HOME', 'TERM', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'CI', 'SASSATO_TEST_CONCURRENCY'];
   const settings = Object.entries(env).filter(([name]) => names.includes(name));
+  // The installer's env -i drops the runtime directory used to find the Linux user manager.
+  const launcherEnv = { ...env, XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR || `/run/user/${process.getuid()}` };
   const run = spawnSync('systemd-run', [
     '--user', '--quiet', '--pipe', '--wait', '--collect', '--expand-environment=no',
     `--working-directory=${process.cwd()}`, '--', '/usr/bin/env', '-i',
     ...settings.map(([name, value]) => `${name}=${value}`), ...argv,
-  ], { env, stdio: 'inherit' });
+  ], { env: launcherEnv, stdio: 'inherit' });
   if (run.error || run.signal) return run;
   if (!existsSync(statusPath)) {
     console.error('npm test: the isolated test process did not record its exit status');

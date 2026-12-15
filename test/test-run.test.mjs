@@ -40,25 +40,35 @@ test('a worker run reports the result written by the test process and requires t
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, 'test'));
   writeFileSync(join(dir, 'systemd-run'), `#!/bin/sh
+if [ "$XDG_RUNTIME_DIR" != "$EXPECTED_RUNTIME_DIR" ]; then
+  echo "incorrect systemd-run runtime directory: $XDG_RUNTIME_DIR" >&2
+  exit 1
+fi
 if [ "$SKIP_TEST_PAYLOAD" = 1 ]; then exit 0; fi
 while [ "$1" != -- ]; do shift; done
 shift
 "$@"
 exit 1
 `, { mode: 0o700 });
-  const run = (source, skip = '') => {
+  const run = (source, { skip = '', runtime } = {}) => {
     writeFileSync(join(dir, 'test', 'case.test.mjs'), source);
-    return spawnSync(process.execPath, [resolve('scripts/test-run.mjs')], {
+    return spawnSync('/usr/bin/env', [
+      '-i', `HOME=${process.env.HOME}`, `PATH=${dir}${delimiter}${process.env.PATH}`, 'SASSATO_ROLE=fixture',
+      `EXPECTED_RUNTIME_DIR=${runtime ?? `/run/user/${process.getuid()}`}`, `SKIP_TEST_PAYLOAD=${skip}`,
+      ...(runtime ? [`XDG_RUNTIME_DIR=${runtime}`] : []), process.execPath, resolve('scripts/test-run.mjs'),
+    ], {
       cwd: dir, encoding: 'utf8', timeout: 20000,
-      env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}`, SASSATO_ROLE: 'fixture', SKIP_TEST_PAYLOAD: skip },
     });
   };
-  const passed = run('export {};');
+  const cleanRuntime = 'if (process.env.XDG_RUNTIME_DIR) throw new Error("launcher env leaked into the suite");';
+  const passed = run(cleanRuntime);
   assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+  const configured = run(cleanRuntime, { runtime: join(dir, 'runtime') });
+  assert.equal(configured.status, 0, configured.stdout + configured.stderr);
   const failed = run('throw new Error("fixture failed");');
   assert.equal(failed.status, 1, failed.stdout + failed.stderr);
   assert.match(failed.stdout + failed.stderr, /fixture failed/);
-  const absent = run('export {};', '1');
+  const absent = run('export {};', { skip: '1' });
   assert.equal(absent.status, 1);
   assert.match(absent.stderr, /did not record its exit status/);
 });
