@@ -11,6 +11,7 @@ import { workspaceSettings } from './workspace-settings.js';
 import { isRelay } from './said.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
 import { recordClosing } from './stats.js';
+import { mergesOf, pullRef } from './merges.js';
 
 export const STATUSES = ['open', 'doing', 'blocked', 'review', 'done', 'dropped'] as const;
 export type TaskStatus = typeof STATUSES[number];
@@ -123,7 +124,7 @@ export const NEEDS = ['sonnet', 'opus', 'core', 'review'];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const effortValue = (v: string) => { check(EFFORTS.includes(v), `--effort takes ${EFFORTS.join(', ')}, or none to clear it`, 2); return v; };
 const needsValue = (v: string) => { check(NEEDS.includes(v), `--needs takes ${NEEDS.join(', ')}`, 2); return v; };
-export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string }
+export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string; causedBy?: string }
 /** `from.watcher` marks a task a waiter's tick issued (T1805): the role did not write it. */
 export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean; creator?: string } = {}): Row {
   return s.tx(() => {
@@ -146,6 +147,7 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     if (options.heavy) s.run('UPDATE tasks SET heavy=1 WHERE workspace_id=? AND id=?', s.ws, n);
     if (options.category !== undefined) s.run('UPDATE tasks SET category=? WHERE workspace_id=? AND id=?', categoryValue(options.category), s.ws, n);
     if (options.size !== undefined) s.run('UPDATE tasks SET size=? WHERE workspace_id=? AND id=?', sizeValue(options.size), s.ws, n);
+    if (options.causedBy !== undefined) s.run('UPDATE tasks SET caused_by=? WHERE workspace_id=? AND id=?', pullName(pullRef(s, options.causedBy)), s.ws, n);
     const row = s.task(`T${n}`); s.event('task', `T${n}`, 'created', from.watcher ? { ...taskView(row), watcher: true } : taskView(row)); indexTask(s, row); return taskView(row);
   });
 }
@@ -204,7 +206,7 @@ export function showTask(s: Store, task: string, options: { historyLimit?: numbe
   return s.snapshot(() => {
     const row = s.task(task), limit = integer(options.historyLimit ?? 100, 'history limit', 1, 1000);
     const history = s.all('SELECT * FROM events_all WHERE workspace_id=? AND entity=? AND entity_id=? AND id<? ORDER BY id DESC LIMIT ?', s.ws, 'task', task, integer(options.beforeEvent ?? Number.MAX_SAFE_INTEGER, 'before event', 1), limit).map(r => ({ ...r, id: `E${r.id}`, detail: JSON.parse(r.detail) }));
-    return { ...taskView(row), blockers: blocking(s, row), dependencies: s.all('SELECT t.* FROM dependencies d JOIN tasks t ON t.workspace_id=d.workspace_id AND t.id=d.depends_on WHERE d.workspace_id=? AND d.task_id=? ORDER BY t.id', s.ws, row.id).map(taskView), questions: s.all('SELECT * FROM questions WHERE workspace_id=? AND task_id=? ORDER BY id', s.ws, row.id).map(questionView), history };
+    return { ...taskView(row), blockers: blocking(s, row), dependencies: s.all('SELECT t.* FROM dependencies d JOIN tasks t ON t.workspace_id=d.workspace_id AND t.id=d.depends_on WHERE d.workspace_id=? AND d.task_id=? ORDER BY t.id', s.ws, row.id).map(taskView), questions: s.all('SELECT * FROM questions WHERE workspace_id=? AND task_id=? ORDER BY id', s.ws, row.id).map(questionView), merges: mergesOf(s, Number(row.id)), history };
   });
 }
 export function takeTask(s: Store, task: string, options: { hours?: number } = {}): Row {
@@ -261,7 +263,7 @@ export function markFactAnswer(s: Store, task: string, fact: { id: string; key: 
     return change(s, row, {}, 'answered-in-fact', { fact: fact.id, key: fact.key });
   });
 }
-export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string | null; type?: string | null; needs?: string | null; effort?: string | null; heavy?: boolean; category?: string | null; size?: string | null }
+export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string | null; type?: string | null; needs?: string | null; effort?: string | null; heavy?: boolean; category?: string | null; size?: string | null; causedBy?: string | null }
 export function updateTask(s: Store, task: string, options: UpdateTaskOptions): Row {
   return s.tx(() => {
     const row = s.task(task); writable(s, row); active(row);
@@ -295,6 +297,7 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions): 
     if (options.heavy !== undefined && (options.heavy ? 1 : 0) !== row.heavy) patch.heavy = options.heavy ? 1 : 0;
     if (options.category !== undefined) patch.category = options.category === null ? null : categoryValue(options.category);
     if (options.size !== undefined) patch.size = options.size === null ? null : sizeValue(options.size);
+    if (options.causedBy !== undefined) patch.caused_by = options.causedBy === null ? null : pullName(pullRef(s, options.causedBy));
     const target = patch.for_role !== undefined ? patch.for_role : row.for_role;
     const onlyHuman = patch.human_only ?? row.human_only;
     check(!onlyHuman || !target || s.role(target).kind === 'human', 'Human-only items must be for a human', 3);

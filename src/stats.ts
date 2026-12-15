@@ -1,4 +1,5 @@
 import { type Row, type Store } from './storage.js';
+import { mergeStats } from './merges.js';
 import { check, name } from './errors.js';
 import { verifyOf } from './verify-line.js';
 
@@ -355,12 +356,14 @@ export function taskStats(s: Store, options: TaskStatsOptions = {}): Row {
     return {
       since: since || null, generated_at: now, count: tasks.length,
       by_category: group('category'), by_size: group('size'), by_model: group('model'), by_effort: group('effort'),
+      merged: mergeStats(s, since),
       tokens_unassigned: { input: Math.round(unassigned.input), output: Math.round(unassigned.output), cached: Math.round(unassigned.cached) },
       tasks,
       not_stored: [
         'tasks closed before schema 34: no row was written at their done',
         'reads given only in mail or notes (not sassato review verdicts) are not review rounds',
         'tokens of a session before its role took a task, or while it held none, are unassigned; tokens are what import-tokens was given',
+        'a pull request that two models wrote counts for both; one merged without sassato merge record, and not filled in, is in no count',
         'a task closes with its holder\'s tokens on it; tokens another role spent while it held the task are not in its figures',
       ],
     };
@@ -376,6 +379,9 @@ export function formatTaskStats(r: Row): string {
     for (const g of r[`by_${key}`]) lines.push(`  ${g[key]}: ${g.count} · ${g.median_minutes ?? '-'} · ${g.median_tokens ?? '-'} · ${g.review_rounds} · ${g.refusals} · ${g.reopenings} · ${g.feedback}`);
     if (!r[`by_${key}`].length) lines.push('  none');
   }
+  const m = r.merged;
+  lines.push('', `Merged pull requests per model (merged · bugs that name one as their cause): ${m.count} merged, ${m.bugs} bugs.`, ...m.by_model.map((g: Row) => `  ${g.model}: ${g.merged} · ${g.bugs}`));
+  if (m.bugs_of_unrecorded) lines.push(`  Bugs whose pull request is not recorded: ${m.bugs_of_unrecorded}`);
   const u = r.tokens_unassigned;
   lines.push('', `Tokens in no held task: input ${u.input}, output ${u.output}, cached ${u.cached}`, '', 'Not stored, so not counted:', ...r.not_stored.map((x: string) => `  ${x}`));
   return lines.join('\n');

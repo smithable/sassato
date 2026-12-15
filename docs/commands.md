@@ -1616,6 +1616,27 @@ The default is none: every role gets its digest as before.
 waiter would have put in each digest over the last days, so a list can rest on numbers. Run it on a copy:
 it reads current task states, so it shows what still applies, not every past wake.
 
+### Merged pull requests
+
+Which pull request a task led to, which model wrote it and who read it (T3448). A pull request may name several tasks, and a
+task may have several merges. PULL is `owner/repo#12`, a `pull_repositories` name with `#12`, `#12` for the default, or the URL.
+
+- `merge record PULL --commit SHA [--task T1,T2] [--model MODEL,MODEL] [--effort LEVEL] [--reader NAME,NAME] [--merged-at TIME]`
+  is the one command a merge script calls after a merge. SHA is the whole merge commit; the time is now unless given. Run again
+  with the same, it changes nothing; tasks and readers given later are added. Without `--model`, the holder of each task named
+  for the first time wrote it, with the model and effort its role record names then. `--model` states the authors instead and
+  replaces what was there, in a record's spelling (`claude-opus-5-5`) or a commit trailer's (`"Claude Opus 5.5"`); `Claude` alone
+  names no model and is refused. Another commit for a recorded pull request is refused. It wakes nobody and changes no task's version.
+- `merge show PULL|COMMIT` (read-only; seven characters of the commit or more) prints the tasks, the authors, the readers and the
+  bugs that name it as their cause. `show T1` carries the same merges under `merges`.
+- `add` and `update --caused-by PULL` name the pull request that caused a bug, on the bug's task; `update --caused-by none` clears it.
+- `merge remove PULL REASON` takes back one recorded by mistake (its recorder or a human); the history keeps what it said.
+- `merge fill --repo NAME [--limit N] [--apply]` fills in older merged pull requests, read through `gh`; without `--apply` it only
+  shows what it would write. The task is the one the branch names (`role/t12-x`), else the title, else the text (its `Task: T12`
+  lines, or the only task it names); a number that is no task here, or one made after the merge, is left out. The author is the role
+  the branch begins with: the model that role closed the task with, else the one model all its closings name, else the family its
+  name begins with (`opus`). What cannot be told stays empty; a merge already kept is never changed. Commit trailers are not read.
+
 ### Stats (read-only)
 
 `sas stats [--since DATE] [--role ROLE]` counts, from stored records: mail unread times, urgent mail not
@@ -1634,6 +1655,10 @@ kept when `stats tasks` runs, so `said remove` reaches every copy. Reopenings (e
 feedback tasks (a title that starts with Feedback and names the task as T123) are counted when `stats tasks` runs. A task
 reopened and not closed again is left out until its next `done`; tasks closed before schema 34 have no row. Nothing
 here leaves the machine.
+
+It also prints the merged pull requests per model (merged since the date) and the bugs whose task names one of them as its cause
+(dropped tasks are not counted). One that two models wrote counts for both; one with no known author is under `unknown`; bugs whose
+pull request is not recorded are counted apart. See [Merged pull requests](#merged-pull-requests).
 
 `sas stats import-tokens FILE` reads token figures a helper outside sassato writes: one line per session span,
 `role session-id from to input output cached`, tab or space separated, times in ISO form; an empty line or one that
