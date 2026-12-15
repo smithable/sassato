@@ -2,6 +2,8 @@
 
 ## 0.1.3 — unreleased
 
+- A silent supervised Codex generation can retire with its own watcher from an earlier install. An unrelated process still blocks retirement (T3330).
+
 - **Changed:** workspace writes use the inherited session role when the command has no explicit session environment. A human write outside a session requires a controlling terminal, with an exception for plain `backup`. Configured human relays and read commands retain their existing behavior.
 
 - **Changed:** the role that made a blocker may resolve it, also after the task was released or went to another role (T3124). Taking and editing the task keep their rules, and a hold a human placed is cleared as before.

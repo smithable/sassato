@@ -44,11 +44,16 @@ extra = [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"]
 open({pids!r} + ".server", "w").write(json.dumps({{"hosts": [h.pid for h in hosts], "extra": [e.pid for e in extra]}}))
 time.sleep(120)
 """
+    script = os.path.join(tmp, "supervised-watch.js")
+    pathlib.Path(script).write_text("setTimeout(()=>{},60000);")
+    node = ${JSON.stringify(process.execPath)}
     leader_script = f"""
-import subprocess, sys, time
+import os, subprocess, sys, time
 server = subprocess.Popen([{os.path.join(tmp, 'codex')!r}, "-c", {server_script!r}])
 reader = subprocess.Popen(["/init", {ps!r}, {ps!r}, "-NoProfile", "-NonInteractive", "-Command", {ap.CLIPBOARD_SCRIPT!r}], executable=sys.executable, stdin=subprocess.PIPE)
-open({pids!r}, "w").write(f"{{server.pid}} {{reader.pid}}")
+env = dict(SASSATO_ROLE={'other' if mode == 'wrong role' else 'builder'!r}, SASSATO_WORKER_GENERATION="1", SASSATO_CODEX_SERVER_PID=str(server.pid))
+watchers = [subprocess.Popen([{node!r}, {script!r}], env=env) for _ in range({2 if mode == 'two watchers' else int(mode in ('watcher','wrong role'))})]
+open({pids!r}, "w").write(" ".join(str(p.pid) for p in [server, reader, *watchers]))
 time.sleep(120)
 """
     leader = subprocess.Popen([sys.executable, "-c", leader_script], start_new_session=True)
@@ -57,18 +62,21 @@ time.sleep(120)
             break
         time.sleep(0.02)
     time.sleep(0.2)
-    server, reader = map(int, pathlib.Path(pids).read_text().split())
+    server, reader, *watchers = map(int, pathlib.Path(pids).read_text().split())
     inner = json.loads(pathlib.Path(pids + ".server").read_text())
-    every = [leader.pid, server, reader, *inner["hosts"], *inner["extra"]]
+    every = [leader.pid, server, reader, *watchers, *inner["hosts"], *inner["extra"]]
     recorded = f"{boot}:{'1' if mode == 'another start' else start(server)}"
-    os.environ["SASSATO_ATTENDED_CODEX"] = json.dumps({"app_server": {"pid": server, "start": recorded}})
+    os.environ["SASSATO_ATTENDED_CODEX"] = json.dumps({"role": "builder", "generation": 1, "app_server": {"pid": server, "start": recorded}})
+    if watchers:
+        row = ap.record(watchers[0])
+        assert not ap.is_watcher({**row, "parent": os.getpid()}, leader.pid, ap.codex_recorded())
     sys.argv = ["attended-process.py", "retire", str(leader.pid), f"{boot}:{start(leader.pid)}"]
     try:
         out = ap.main()
     except Exception as error:
         out = {"error": str(error)}
     leader.poll()
-    left = [name for name, pid in [("leader", leader.pid), ("app server", server), ("reader", reader)] + [("host", h) for h in inner["hosts"]] + [("extra", e) for e in inner["extra"]] if alive(pid)]
+    left = [name for name, pid in [("leader", leader.pid), ("app server", server), ("reader", reader)] + [("watcher", w) for w in watchers] + [("host", h) for h in inner["hosts"]] + [("extra", e) for e in inner["extra"]] if alive(pid)]
     for pid in every:
         try:
             os.kill(pid, signal.SIGKILL)
@@ -115,4 +123,16 @@ test('a code-mode host that ignores TERM blocks at its step, with its pid, insid
   assert.match(r.error,/TERM deadline elapsed at the code-mode host step: pid \d+ is left/);
   assert.deepEqual(r.left,['host']);
   assert.ok(Date.now()-started<30_000);
+});
+
+test('the recorded server and a single watcher in another build directory are retired together',()=>{
+  const r=result('watcher');
+  assert.equal(r.error,null);
+  assert.equal(r.steps.watcher,'TERM');
+  assert.deepEqual(r.left,[]);
+});
+for(const mode of ['wrong role','two watchers'])test(mode+' blocks retirement before any signal',()=>{
+  const r=result(mode);
+  assert.match(r.error,/Other live process-group members/);
+  assert.ok(r.left.includes('leader')&&r.left.includes('app server')&&r.left.includes('watcher'));
 });
