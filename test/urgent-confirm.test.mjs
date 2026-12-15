@@ -196,9 +196,10 @@ test('late receipts are counted per recipient and raise one issue per local day 
   t.mock.timers.setTime(time(4, 23, 55));
   const fourth = await late('b', 4);
   assert.match(fourth.result.issue, /^T[1-9]\d*$/);
+  assert.equal(fourth.result.escalated_to, 'lead');
   let issues = f.s.all("SELECT title,for_role FROM tasks WHERE title LIKE 'Feedback (issue)%'");
   assert.equal(issues.length, 1);
-  assert.equal(issues[0].for_role, 'fable');
+  assert.equal(issues[0].for_role, 'lead');
   assert.ok(issues[0].title.includes([second.message.id, third.message.id, fourth.message.id].join(', ')));
   t.mock.timers.setTime(time(4, 23, 58));
   assert.equal((await late('b', 5)).result.issue, undefined);
