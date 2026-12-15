@@ -1,0 +1,174 @@
+// The replies to what a human wrote in a recorded chat (T3649), and 'said page', what a page of both is made of.
+// A reply is bound to a message by the ids the harness gives both hooks (its session and its turn), or by a line in
+// the reply naming the entry ("Re: said 12"). Nothing is matched by time, order or likeness: a turn that fits no
+// message is not kept. A text that may hold a secret is never written anywhere, only that there was one.
+import { Store, type Row } from './storage.js';
+import { check, integer, now, text } from './errors.js';
+import { entryLinks } from './said-links.js';
+import { ownRole, relaysSaid, saidReader, spooledMessages } from './said.js';
+import { mayHoldSecret } from './withhold.js';
+import { workspaceSettings } from './workspace-settings.js';
+
+/** A turn's final answer on its way into the record. text is null when it was withheld. */
+export interface Reply { reply: true; text: string | null; relay: string; session: string; prompt: string; named: number[]; workspace?: string; cwd: string; at: string }
+
+const NAMED_ENTRY = /^[ \t>*_-]{0,8}Re: said ((?:#?[0-9]{1,9}[ \t]{0,3},?[ \t]{0,3}){1,20})/gim;
+
+/** The entries a reply says it answers: a line of its own that begins "Re: said 12" or "Re: said 12, 13". */
+export const namedEntries = (words: string): number[] => [...new Set([...words.matchAll(NAMED_ENTRY)].flatMap((m) => m[1].match(/[0-9]+/g)!.map(Number)))].filter((n) => n > 0);
+
+/** The entries of this role's chat that the reply answers: those of its turn, and those it names. A removed one takes no more. */
+export function answered(s: Store, reply: Reply): number[] {
+  return s.all(`SELECT id FROM said WHERE workspace_id=? AND relayed_by=? AND removed_at IS NULL
+    AND ((session=? AND prompt=?) OR id IN (SELECT value FROM json_each(?))) ORDER BY id`, s.ws, reply.relay, reply.session, reply.prompt, JSON.stringify(reply.named)).map((row) => Number(row.id));
+}
+
+const link = (s: Store, said: number, reply: number, by: string): void => { s.run('INSERT OR IGNORE INTO said_reply_links(said_id,reply_id,workspace_id,linked_by,linked_at) VALUES(?,?,?,?,?)', said, reply, s.ws, by, now()); };
+
+/** False when the reply's message still waits in the spool, so that the reply waits too. */
+export function storeReply(s: Store, db: string, reply: Reply): boolean {
+  return s.tx(() => {
+    const entries = answered(s, reply);
+    if (!entries.length) return !spooledMessages(db).some((m) => m.session === reply.session && m.prompt === reply.prompt && m.relay === reply.relay);
+    const before = s.all('SELECT id,state,text FROM said_replies WHERE workspace_id=? AND role=? AND session=? AND prompt=? ORDER BY id', s.ws, reply.relay, reply.session, reply.prompt);
+    // A replay adds nothing, and brings nothing back that a human removed.
+    if (before.some((row) => row.state === 'removed')) return true;
+    const same = before.find((row) => row.text === reply.text);
+    const id = same ? Number(same.id) : s.run('INSERT INTO said_replies(workspace_id,role,session,prompt,replied_at,recorded_at,source,state,text) VALUES(?,?,?,?,?,?,?,?,?)',
+      s.ws, reply.relay, reply.session, reply.prompt, reply.at, now(), 'hook', reply.text === null ? 'withheld' : 'kept', reply.text).lastInsertRowid;
+    for (const entry of entries) link(s, entry, id, reply.relay);
+    return true;
+  });
+}
+
+/** With the text of entry N go the replies to it, which may quote it, and what was said to be unanswered in it. */
+export function removeReplies(s: Store, entry: number, human: string, at: string): number {
+  s.run("UPDATE said_unanswered SET part='removed' WHERE workspace_id=? AND said_id=? AND part IS NOT NULL AND part<>'removed'", s.ws, entry);
+  return s.run("UPDATE said_replies SET state='removed',text=NULL,removed_by=?,removed_at=? WHERE workspace_id=? AND state<>'removed' AND id IN (SELECT reply_id FROM said_reply_links WHERE workspace_id=? AND said_id=?)", human, at, s.ws, s.ws, entry).changes;
+}
+
+const entryNumber = (value: string): number => { check(/^#?[0-9]{1,12}$/.test(value), 'An entry of what was said is named by its number'); return integer(Number(value.replace('#', '')), 'the number of the entry', 1); };
+
+/** 'said reply N': what a session states about the answer to an entry of its own chat. */
+export function stateReply(s: Store, value: string, options: { with?: string; unanswered?: string; answered?: boolean }): Row {
+  check([options.with, options.unanswered, options.answered || undefined].filter((x) => x !== undefined).length === 1, 'Say one of --with M (the reply to entry M answers this one too), --unanswered "which part", --answered');
+  return s.tx(() => {
+    const by = saidReader(s), number = entryNumber(value);
+    const own = (n: number): Row => {
+      const row = s.get('SELECT relayed_by,removed_at FROM said WHERE workspace_id=? AND id=?', s.ws, n);
+      check(row, `No entry ${n} in this workspace's record`, 3);
+      check(s.role(by).kind === 'human' || row.relayed_by === by, `Entry ${n} was said in another role's chat`, 3);
+      check(row.removed_at === null, `The text of entry ${n} was removed`, 3);
+      return row;
+    };
+    const row = own(number);
+    if (options.with !== undefined) {
+      const other = entryNumber(options.with);
+      check(own(other).relayed_by === row.relayed_by, 'The two entries were said in different chats');
+      const replies = s.all('SELECT reply_id FROM said_reply_links WHERE workspace_id=? AND said_id=? ORDER BY reply_id', s.ws, other);
+      check(replies.length, `No reply to entry ${other} is kept`, 3);
+      for (const reply of replies) link(s, number, Number(reply.reply_id), by);
+      return { entry: number, with: other };
+    }
+    let part: string | null = null;
+    if (options.unanswered !== undefined) {
+      part = text(options.unanswered, 'the part', 500);
+      check(!mayHoldSecret(part), 'Possible secret rejected; describe the part without it');
+    }
+    s.run('INSERT INTO said_unanswered(workspace_id,said_id,part,stated_by,stated_at) VALUES(?,?,?,?,?)', s.ws, number, part, by, now());
+    return { entry: number, unanswered: part };
+  });
+}
+
+export const renderReplyStated = (result: Row): string => result.with !== undefined ? `Entry ${result.entry} is answered by the reply to entry ${result.with}.`
+  : result.unanswered === null ? `Entry ${result.entry}: nothing in it waits for an answer.` : `Entry ${result.entry}: marked as not yet answered in part.`;
+
+/** A text as it may leave the command: control and direction marks taken out, or withheld. */
+function shown(value: unknown): { text: string | null; withheld: boolean } {
+  const words = String(value ?? '').replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f​-‏‪-‮⁠-⁩﻿]/g, '');
+  // Both forms are judged, so that a mark inside a key does not hide it.
+  return mayHoldSecret(words) || mayHoldSecret(String(value ?? '')) ? { text: null, withheld: true } : { text: words, withheld: false };
+}
+
+export function repliesTo(s: Store, entry: number): Row[] {
+  return s.all(`SELECT r.replied_at,r.role,r.state,r.text FROM said_replies r JOIN said_reply_links l ON l.reply_id=r.id AND l.workspace_id=r.workspace_id
+    WHERE r.workspace_id=? AND l.said_id=? ORDER BY r.replied_at,r.id`, s.ws, entry).map((row) => {
+    const { text: words, withheld } = row.state === 'kept' ? shown(row.text) : { text: null, withheld: false };
+    return { at: row.replied_at, by: row.role, state: withheld ? 'withheld' : row.state, text: words };
+  });
+}
+
+/** A question mark that ends something, outside code blocks, quoted lines and addresses. Some questions have none. */
+export const asks = (words: string): boolean => /[?？](?=[\s"'”’)\]*_]|$)/.test(words.replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/^[ \t]*[>$].*$/gm, ' ').replace(/https?:\/\/\S+/g, ' '));
+
+const DONE = new Set(['done', 'dropped']);
+
+/** What an entry led to, each with its state now. Titles are shown as any other text: withheld on a hit. */
+function ledTo(s: Store, entry: number, own: unknown): Row[] {
+  const out: Row[] = [], tasks = new Set<string>(own === null ? [] : [`T${own}`]);
+  const add = (ref: string, title: unknown, state: string, open: boolean) => { const t = shown(title); out.push({ ref, title: t.text, withheld: t.withheld, state, open }); };
+  for (const made of entryLinks(s, entry)) {
+    const id = Number(made.ref.slice(1));
+    if (made.kind === 'task') tasks.add(made.ref);
+    else if (made.kind === 'question') {
+      const row = s.get('SELECT status,task_id,question FROM questions WHERE workspace_id=? AND id=?', s.ws, id);
+      if (row) { add(made.ref, row.question, String(row.status), row.status === 'pending'); tasks.add(`T${row.task_id}`); }
+    } else if (made.kind === 'fact') {
+      const row = s.get('SELECT key FROM facts WHERE workspace_id=? AND id=?', s.ws, id);
+      if (row) add(made.ref, row.key, 'recorded', false);
+    }
+  }
+  for (const ref of tasks) {
+    const row = s.get('SELECT title,status FROM tasks WHERE workspace_id=? AND id=?', s.ws, Number(ref.slice(1)));
+    if (row) add(ref, row.title, String(row.status), !DONE.has(String(row.status)));
+  }
+  return out;
+}
+
+/** Who may read the page's records: those who read the record, and the viewer roles a human named for it. */
+function pageReader(s: Store): void {
+  const reader = ownRole(s) ?? s.requireActor();
+  check(s.role(reader).kind === 'human' || relaysSaid(s, reader) || workspaceSettings(s).said_viewers.includes(reader), 'What was said is shown to a human, a role whose chat is recorded, or a viewer a human named with workspace set --said-viewers', 3);
+}
+
+/** 'said page': the messages newest first, each with its replies and what it led to. No session, turn or transcript is
+ * named, and a search sees only what is shown, so it cannot be used to guess at a withheld text. */
+export function pageSaid(s: Store, options: { search?: string; questions?: boolean; page?: number; limit?: number } = {}): Row {
+  const limit = integer(options.limit ?? 50, 'limit', 1, 200), asked = integer(options.page ?? 1, 'page', 1);
+  const words = (options.search ?? '').slice(0, 200).toLowerCase().split(/\s+/).filter(Boolean);
+  return s.snapshot(() => {
+    pageReader(s);
+    const found: Row[] = [];
+    for (const row of s.all('SELECT id,human,relayed_by,task_id,said_at,removed_at,prompt,text FROM said WHERE workspace_id=? ORDER BY said_at DESC,id DESC', s.ws)) {
+      const said = row.removed_at === null ? shown(row.text) : { text: null, withheld: false }, question = said.text !== null && asks(said.text);
+      if (options.questions && !question) continue;
+      const replies = words.length ? repliesTo(s, Number(row.id)) : undefined;
+      if (words.length) { const hay = [`#${row.id}`, said.text, ...replies!.map((r) => r.text)].join('\n').toLowerCase(); if (!words.every((word) => hay.includes(word))) continue; }
+      found.push({ row, said, question, replies } as unknown as Row);
+    }
+    const pages = Math.max(1, Math.ceil(found.length / limit)), page = Math.min(pages, asked);
+    const items = found.slice((page - 1) * limit, page * limit).map((each) => {
+      const { row, said, question, replies } = each as unknown as { row: Row; said: ReturnType<typeof shown>; question: boolean; replies?: Row[] };
+      const id = Number(row.id), got = replies ?? repliesTo(s, id), led = ledTo(s, id, row.task_id);
+      const part = s.get('SELECT part FROM said_unanswered WHERE workspace_id=? AND said_id=? ORDER BY id DESC LIMIT 1', s.ws, id)?.part;
+      return {
+        id, said_at: row.said_at, by: row.human, to: row.relayed_by,
+        state: row.removed_at !== null ? 'removed' : said.withheld ? 'withheld' : 'kept', text: said.text, question,
+        // 'unknown': the entry is from before replies were kept, so that none is here says nothing.
+        reply: got.length ? 'kept' : row.prompt === null ? 'unknown' : 'none', replies: got,
+        unanswered: part == null ? null : shown(part).text ?? 'withheld', led_to: led, open: led.some((item) => item.open),
+      } as unknown as Row;
+    });
+    return { items, total: found.length, page, pages } as unknown as Row;
+  });
+}
+
+export function renderPage(result: Row): string {
+  const items = result.items as unknown as (Row & { replies: Row[]; led_to: Row[] })[], indent = (value: unknown) => String(value).replace(/^/gm, '  ');
+  const body = (state: unknown, words: unknown) => state === 'kept' ? indent(words) : state === 'withheld' ? '  (not shown: it may hold a secret)' : '  (removed)';
+  return [...items.map((item) => [`#${item.id} ${item.said_at} ${item.by} to ${item.to}${item.question ? ' · question' : ''}${item.open ? ' · open' : ''}:`, body(item.state, item.text),
+    ...item.replies.flatMap((reply) => [` ${reply.by} replied ${reply.at}:`, body(reply.state, reply.text)]),
+    ...(item.reply === 'none' ? [' No reply yet.'] : item.reply === 'unknown' ? [' No reply is kept from then.'] : []), ...(item.unanswered === null ? [] : [` Not answered: ${item.unanswered}`]),
+    ...item.led_to.map((led) => ` ${led.ref} ${led.state}: ${led.withheld ? '(not shown)' : String(led.title).replace(/\s+/g, ' ')}`)].join('\n')),
+  `${result.total} in all, page ${result.page} of ${result.pages}.`].join('\n');
+}

@@ -160,7 +160,7 @@ advances handled notification progress or permits work in the frozen generation.
 | `init [--workspace NAME] [--humans NAME,NAME \| --config FILE] [--dry-run] [--launch builder,reviewer --new-window --as alice]` | Bare terminal init asks for workspace and human names; parameters stay noninteractive. Optionally launch selected roles. Dry-run previews all steps without changing coordination data |
 | `workspace attach PATH --as alice` | Attach a canonical directory; refuse another workspace's existing exact attachment |
 | `roles` | Role configuration and usage |
-| `role set NAME --viewer --as HUMAN` | A viewer role (T2496): a human makes it, as a new role with no provider, model or directory, and it cannot be changed or made from an existing role. It runs `supervise status`, `checkpoint show ROLE` and `tasks`, with `--json`, and nothing else: every other command, init, restore, machine, migrate and index included, is refused for it before anything opens, and the three run on a read-only database. Work and mail cannot be given to a viewer: add and update `--for`/`--owner`, handoff and send refuse it, and `send all` leaves it out (T2502). Make one: `sassato role set viewer --viewer --as HUMAN --workspace NAME`; check it: `sassato tasks --json --as viewer --workspace NAME` answers, `sassato inbox --as viewer --workspace NAME` is refused ("A viewer role may only run supervise status, checkpoint show and tasks"). It needs a database made by this build (`sassato migrate`). |
+| `role set NAME --viewer --as HUMAN` | A viewer role (T2496): a human makes it, as a new role with no provider, model or directory, and it cannot be changed or made from an existing role. It runs `supervise status`, `checkpoint show ROLE` and `tasks`, with `--json`, `said page` when a human named it with `workspace set --said-viewers`, and nothing else: every other command, init, restore, machine, migrate and index included, is refused for it before anything opens, and the three run on a read-only database. Work and mail cannot be given to a viewer: add and update `--for`/`--owner`, handoff and send refuse it, and `send all` leaves it out (T2502). Make one: `sassato role set viewer --viewer --as HUMAN --workspace NAME`; check it: `sassato tasks --json --as viewer --workspace NAME` answers, `sassato inbox --as viewer --workspace NAME` is refused ("A viewer role may only run …"). It needs a database made by this build (`sassato migrate`). |
 | `role set NAME --as alice [--provider NAME] [--model NAME] [--dir PATH] [--kind agent\|human]` | Create/change role; also supports --effort, --permission-mode, --sandbox, --approval; human required for permission changes |
 | `status` | Task counts, pending questions, blockers, stale claims, event cursor |
 | `migrate` | Apply pending schema migrations to the selected database; no workspace required |
@@ -757,6 +757,38 @@ sassato said list --unlinked --since 2026-03-01 --as bob
   (`unknown` when it cannot be asked); whether a fact has changed since it was linked. A question's task is
   listed too.
 - `said list --unlinked` shows the entries with no task and no link.
+
+**The replies.** `said reply --from-hook`, as a turn-end hook, keeps the last message of a turn as the reply to what
+the human wrote in it. Like `said` it prints nothing and always exits 0, and only the recorded roles keep anything.
+
+- **What it is bound to.** Both hooks get the harness's session and turn ids. A reply belongs to the entries of its own
+  session and turn; a message typed while a turn runs has that turn's ids and shares its reply. Nothing is matched by
+  time or likeness. A turn the human did not start (a background job that ended, a scheduled prompt) is not kept,
+  unless its text has a line that begins `Re: said 12` or `Re: said 12, 13`: then it is a later reply to those
+  entries, when they were said in the same role's chat. A repeated hook call adds nothing.
+- **Stated afterwards**, by the role whose chat it is or a human: `said reply 13 --with 12` (the replies to 12 answer
+  13 too), `said reply 12 --unanswered "the price"` (what still waits for an answer; the last one stated counts) and
+  `said reply 12 --answered`.
+- **Secrets.** A reply that looks as if it holds a key, token or password is not written, not to the spool or the log
+  either; only that there was one, which reads as withheld and not as missing. The patterns miss some, and hide some
+  harmless texts. What the human wrote is kept as before, and withheld when `said page` shows it.
+- **`said page [--search WORDS] [--questions] [--page N] [--limit N]`** (50 a page): what was said, newest first, with
+  the replies, what is stated as unanswered, and each task, question and fact it led to with its state now. `reply`
+  is `kept`, `none`, or `unknown` for an entry from before replies were kept. `--questions` takes those with a
+  question mark outside code, quotes and addresses; some questions have none. Texts, titles and stated parts that may
+  hold a secret are withheld, and a search looks only at what is shown. No session, turn or file is named. It is read by
+  those who read the record, and by a viewer role a human named: `workspace set --said-viewers ROLE --as HUMAN`
+  (none by default; only a role made with `role set NAME --viewer`).
+- **Removal.** `said remove N` removes the replies to entry N too, which may quote it, also one shared with another
+  entry, and what was stated as unanswered. A repeated hook call does not bring them back.
+
+The turn-end hook in Claude Code's settings, beside the one below:
+
+```json
+{"hooks": {"Stop": [{"hooks": [
+  {"type": "command", "command": "sassato said reply --from-hook --workspace team >/dev/null 2>&1 || true", "timeout": 10}
+]}]}}
+```
 
 **As a harness hook.** With `--from-hook` the input is the JSON a prompt-submit hook receives, and its `prompt`
 is what is kept. In Claude Code's settings:
