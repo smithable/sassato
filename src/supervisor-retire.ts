@@ -13,7 +13,7 @@ import { getSupervisorPolicy } from './supervisor-policy.js';
 import { openStart, START } from './supervisor-start.js';
 import { blockedRole, scanScope, scopeMarker } from './supervisor-successor.js';
 import { FIXTURE, SUPERVISED } from './supervisor-kind.js';
-import { systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
+import { mainOfService, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
 
 /** Linux reports process start times to user space in hundredths of a second. */
 const TICKS = 100;
@@ -63,7 +63,7 @@ function proveGone(worker: Row, transitions: Row[], units: UnitHost, read?: (pat
     const own = transitions.filter((t) => t.generation === generation);
     const rows = own.some((t) => t.bootstrap_start) ? own : transitions.map((t): Row => ({ ...t, bootstrap_start: null })), start = born(rows);
     const pid = rows.find((t) => t.bootstrap_start === start)?.bootstrap_pid ?? 0;
-    const scope = scanScope(scopeMarker(worker.id, generation), { pid, process_start: start }, '/proc', read);
+    const scope = scanScope(scopeMarker(worker.id, generation), { pid, process_start: start }, '/proc', read, (other, ticks) => mainOfService(units, other, ticks));
     const marked = [...(scope.leader ? [pid] : []), ...scope.others];
     check(!marked.length, `Processes of generation ${generation} are still running: ${marked.join(', ')}`, 4);
     check(!scope.unknown.length, `Whether these processes belong to generation ${generation} cannot be read: ${scope.unknown.join(', ')}. After a restart of the machine nothing of it is left.`, 4);

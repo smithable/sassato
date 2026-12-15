@@ -16,7 +16,7 @@ import { spawn,spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { workerEnvironment } from '../dist/supervisor-successor.js';
-import { cgroupMembers,handOver,unitArguments,unitName } from '../dist/supervisor-unit.js';
+import { cgroupMembers,handOver,mainOfService,unitArguments,unitName } from '../dist/supervisor-unit.js';
 import { tmpdir } from 'node:os';
 import { join,dirname,resolve } from 'node:path';
 import { fixture,until } from './fixtures/controller.mjs';
@@ -183,6 +183,41 @@ test('a process that stays unreadable after the exit blocks the role, and no suc
   await successorRound(f.s,Date.now(),io);
   assert.match(log.find(e=>e.step==='blocked')?.reason??'',new RegExp(`remain or cannot be read: .*\\b${refused.pid}\\b`),JSON.stringify(log));
   assert.equal(units.started.length,0);assert.equal(worker(f).state,'blocked');assert.equal(worker(f).generation,1);
+});
+
+/** Refuses this test's own reads of some processes' environments, as a program that protects itself refuses everybody's. */
+function refuseReads(t,refused){
+  const real=fs.readFileSync;
+  fs.readFileSync=(path,...rest)=>{if(refused.some(pid=>path===`/proc/${pid}/environ`))throw Object.assign(new Error('refused'),{code:'EACCES'});return real(path,...rest);};syncBuiltinESMExports();
+  t.after(()=>{fs.readFileSync=real;syncBuiltinESMExports();});
+}
+const SERVICE=[process.execPath,'-e',"const c=require('node:child_process').spawn('/usr/bin/sleep',['600']);setInterval(()=>{},1000)"];
+test('an unreadable main process of a service, like gpg-agent, does not stand in the way of a replacement; its child does (T3513)',async t=>{
+  for(const [label,released] of [['the main process',true],['a child of the service',false]]){
+    await t.test(label,async t=>{
+      const {f}=await drained(t),{log,units,io}=service(t,f);
+      await units.start('gpg-agent.service',f.dir,SERVICE);units.started.length=0;
+      const group='/fake/gpg-agent.service',main=units.show('gpg-agent.service').mainPid;
+      await until(()=>units.members(group).length===2,'the service and its child');
+      refuseReads(t,units.members(group).filter(pid=>(pid===main)===released));
+      await successorRound(f.s,Date.now(),io);
+      assert.equal(log.some(e=>e.step==='released'),released,JSON.stringify(log));assert.equal(units.started.length,released?1:0);
+    });
+  }
+});
+test('only the running main process of a service of its own is shown to be started elsewhere (T3513)',()=>{
+  const group='/user.slice/app.slice/gpg-agent.service',state={active:'active',mainPid:7,cgroup:group},same=()=>'boot:150';
+  const shown=({at=group,show=()=>state,identity=same}={})=>mainOfService({cgroupOf:()=>at,show},7,'150',identity);
+  assert.equal(shown(),true);
+  assert.equal(shown({at:'/user.slice/app.slice/dbus-:1.2-org.x@0.service',show:()=>({...state,cgroup:'/user.slice/app.slice/dbus-:1.2-org.x@0.service'})}),true);
+  for(const [label,change] of Object.entries({
+    'not its main process':{show:()=>({...state,mainPid:8})},'not running':{show:()=>({...state,active:'inactive'})},
+    'the unit lives elsewhere':{show:()=>({...state,cgroup:'/other/gpg-agent.service'})},'the manager cannot be asked':{show:()=>{throw new Error('no bus');}},
+    'a scope':{at:'/user.slice/app.slice/run-1.scope',show:()=>({...state,cgroup:'/user.slice/app.slice/run-1.scope'})},
+    'below the service':{at:group+'/inner',show:()=>({...state,cgroup:group+'/inner'})},'no group':{at:''},
+    'a generation of ours':{at:'/user.slice/app.slice/sassato-gen-w-1.service',show:()=>({...state,cgroup:'/user.slice/app.slice/sassato-gen-w-1.service'})},
+    'another process by now':{identity:()=>'boot:151'},'gone by now':{identity:()=>null},
+  }))assert.equal(shown(change),false,label);
 });
 
 test('a user manager that cannot be asked, or a process left in the unit of the old generation, means no signal',async t=>{
@@ -929,6 +964,10 @@ test('retiring a record is refused while a process of the generation is live, an
   // A young process whose environment cannot be read could be one of the generation's.
   const hidden=path=>{if(path===`/proc/${stray.pid}/environ`)throw Object.assign(new Error('denied'),{code:'EACCES'});return ownOnly(path);};
   assert.throws(()=>retire(run,{read:hidden}),new RegExp(`cannot be read: .*\\b${stray.pid}\\b`));
+  // The same refusal from a service's main process is no obstacle (T3513): only the marked one is named.
+  await units.start('gpg-agent.service',f.dir,['/usr/bin/sleep','600']);const agent=units.show('gpg-agent.service').mainPid;
+  const protects=path=>{if(path===`/proc/${agent}/environ`)throw Object.assign(new Error('denied'),{code:'EACCES'});return hidden(path);};
+  assert.throws(()=>retire(run,{read:protects}),error=>error.message.includes(String(stray.pid))&&!error.message.includes(String(agent)));
   // Records that say all of it predates this boot do not hide a process that carries the marker.
   const kept=f.s.all('SELECT id,bootstrap_pid,bootstrap_start,created_at,updated_at FROM managed_transitions');
   f.s.run("UPDATE managed_transitions SET bootstrap_pid=NULL,bootstrap_start=NULL,created_at='2000-01-01T00:00:00.000Z',updated_at='2000-01-01T00:00:00.000Z'");

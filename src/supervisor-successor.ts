@@ -30,7 +30,7 @@ import { decideReplacement, readReplacement, recordMatches, type Reads } from '.
 import { allowedKind,SUPERVISED } from './supervisor-kind.js';
 import { supervisedLaunch,supervisedRuntime, parentOf } from './supervised-launch.js';
 import { decide, heldLocks, lookAt, type RoundIo } from './supervisor-service.js';
-import { handOver, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
+import { handOver, mainOfService, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
 import { nudgeChain, nudgePace, workspaceSettings } from './workspace-settings.js';
 
 const MARKER = 'SASSATO_SCOPE_MARKER';
@@ -61,27 +61,29 @@ export interface Scope { leader: boolean; others: number[]; unknown: number[] }
  * Every process carrying a generation's inherited marker, wherever it was reparented to. A process of our own user that
  * started no earlier than the leader and whose environment cannot be read is unknown; an older one cannot descend from
  * it. A process on its way in or out can refuse the read for a moment, so the whole table is then read again, within one
- * short wait: all of it, since a refused process may have left a child behind. A descendant that scrubs its environment is not seen: this is a cooperative boundary, not containment.
+ * short wait: all of it, since a refused process may have left a child behind. `elsewhere` may show that an unreadable one
+ * was started by something else; what it does not show stays unknown. A descendant that scrubs its environment is not seen: this is a cooperative boundary, not containment.
  */
-export function scanScope(marker: string, leader: { pid: number; process_start: string }, proc = '/proc', read: (path: string) => string = (path) => readFileSync(path, 'utf8')): Scope {
+export function scanScope(marker: string, leader: { pid: number; process_start: string }, proc = '/proc', read: (path: string) => string = (path) => readFileSync(path, 'utf8'), elsewhere: (pid: number, ticks: string) => boolean = () => false): Scope {
   const born = BigInt(leader.process_start.split(':').at(-1)!), wanted = `${MARKER}=${marker}`, uid = process.getuid!();
   const pass = (): Scope => {
     const out: Scope = { leader: false, others: [], unknown: [] };
     for (const entry of readdirSync(proc)) {
       if (!/^\d+$/.test(entry)) continue;
       const pid = Number(entry), dir = join(proc, entry);
-      let young = true;
+      let young = true, ticks: string | undefined;
       try {
         if (statSync(dir).uid !== uid) continue;
         const stat = read(join(dir, 'stat')), fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(' ');
         if (fields[0] === 'Z' || fields[0] === 'X') continue;
-        young = BigInt(fields[19]) >= born;
+        ticks = fields[19]!;
+        young = BigInt(ticks) >= born;
         if (!read(join(dir, 'environ')).split('\0').includes(wanted)) continue;
         if (pid === leader.pid && leader.process_start.endsWith(`:${fields[19]}`)) out.leader = true;
         else out.others.push(pid);
       } catch (error) {
         if (['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) continue; // it ended while being read
-        if (young) out.unknown.push(pid);
+        if (young && !(ticks && elsewhere(pid, ticks))) out.unknown.push(pid);
       }
     }
     return out;
@@ -109,7 +111,7 @@ function holderOf(s: Store, generation: { id: string; generation: number }, rele
  * recorded process, is not counted against it.
  */
 function scanTree(s: Store, units: UnitHost, old: { id: string; generation: number; pid: number; process_start: string }, excused?: Holder): Scope {
-  const scope = scanScope(scopeMarker(old.id, old.generation), old), unit = unitName(old.id, old.generation), group = units.cgroup(unit);
+  const scope = scanScope(scopeMarker(old.id, old.generation), old, undefined, undefined, (pid, ticks) => mainOfService(units, pid, ticks)), unit = unitName(old.id, old.generation), group = units.cgroup(unit);
   const members = units.members(group);
   // A live leader that we started in a unit, or that sits in one of this name, must be seen where we look, or "empty"
   // there would mean nothing.
