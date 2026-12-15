@@ -1,7 +1,7 @@
 import { fixtureConfig, stripRepliesSql } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -204,11 +204,53 @@ test('questions, open work, pages, the unanswered part and entries from before',
   run(['said', 'reply', String(id), '--answered', '--as', 'b'], { role: 'b' });
   assert.equal(first().unanswered, null);
   assert.equal(raw(['said', 'reply', String(id), '--as', 'b'], { role: 'b' }).status, 2);
+  // A schedule's prompt cannot be told from a typed one by the hook; it is the same each time.
+  const before = page().total;
+  for (let n = 10; n < 13; n++) { say('Look at the open work and answer the oldest question.', turn(n)); say('continue', turn(n + 10)); }
+  assert.deepEqual([page().total, page().repeated, page(['--repeated']).total], [before + 3, 3, before + 6]);
   // An older database: its entries say that no reply is known, not that none came.
   const old = new DatabaseSync(db); old.exec(`${stripRepliesSql}PRAGMA user_version=39;`); old.close();
   run(['migrate']);
   assert.deepEqual([...new Set(page().items.map((one) => one.reply))], ['unknown']);
   assert.equal(new DatabaseSync(db, { readOnly: true }).prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+});
+
+test('replies from before the hook come from a transcript only where the match is exact', (t) => {
+  const { dir, run, raw, page, direct } = fixture(t);
+  const at = (minute, second = 0) => new Date(Date.UTC(2026, 0, 2, 10, minute, second)).toISOString();
+  const old = (text, minute) => raw(['said', '--as', 'human', '--at', at(minute)], { role: 'b', input: text });
+  const words = ['Asked alone', 'First of two', 'Typed meanwhile', 'Cut short', 'Twice the same', 'Twice the same', 'Hours apart', 'Never there', 'Which key?', 'Scheduled words'];
+  words.forEach((text, n) => old(text, n === 2 ? 2 : n === 5 ? 5 : n === 4 ? 5 : n + 1));
+  const base = { sessionId: SESSION, isSidechain: false };
+  const user = (text, n, minute, more = {}) => ({ ...base, type: 'user', promptId: turn(n), timestamp: at(minute, 1), message: { role: 'user', content: text }, ...more });
+  const answer = (text, minute, stop = 'end_turn', more = {}) => ({ ...base, type: 'assistant', timestamp: at(minute, 30), message: { id: `m${minute}${stop}`, stop_reason: stop, content: [{ type: 'text', text }] }, ...more });
+  const file = join(dir, 'made-up.jsonl');
+  writeFileSync(file, ['not json', ...[
+    user('Asked alone', 1, 1), answer('Let me look.', 1, 'tool_use'), user([{ type: 'tool_result', content: 'tool words' }], 1, 1), answer('Side words', 1, 'end_turn', { isSidechain: true }), answer('Alone answered.', 1),
+    user('<task-notification>', 2, 1, { origin: { kind: 'task-notification' } }), answer('Background words.', 1),
+    user('First of two', 3, 2), { ...base, type: 'attachment', timestamp: at(2, 5), attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'Typed meanwhile', timestamp: at(2, 4) } }, answer('Both answered.', 2),
+    user('Cut short', 4, 4), answer('I begin', 4, 'tool_use'),
+    user('Twice the same', 5, 5), answer('One of them.', 5),
+    user('Hours apart', 6, 50), answer('Too late to be it.', 50),
+    user([{ type: 'text', text: 'Which key?' }], 7, 9), answer(`This: ${KEY}`, 9),
+    user('Scheduled words', 8, 10, { isMeta: true }), answer('On schedule.', 10),
+  ].map((row) => JSON.stringify(row))].join('\n'));
+  chmodSync(file, 0o400);
+  const before = readFileSync(file, 'utf8'), id = (text) => page(['--limit', '200']).items.filter((one) => one.text === text).map((one) => one.id);
+  const fill = (args, as = 'b', role = 'b') => raw(['said', 'replies', '--from-transcript', file, '--json', '--as', as, ...args], { role });
+  const dry = JSON.parse(fill(['--dry-run']).stdout);
+  assert.deepEqual(dry, { role: 'b', dry_run: true, matched: [...id('Asked alone'), ...id('First of two'), ...id('Typed meanwhile')], withheld: id('Which key?'), ambiguous: id('Twice the same').sort(), no_answer: id('Cut short'), not_found: 3 });
+  assert.equal(direct((d) => d.prepare('SELECT count(*) n FROM said_replies').get().n), 0);
+  for (const [args, as, role] of [[['--role', 'b'], 'a', 'a'], [['--role', 'b'], 'human', 'a'], [['--role', 'a'], 'b', 'b'], [[], 'a', 'a']]) for (const dry of [[], ['--dry-run']]) assert.notEqual(fill([...args, ...dry], as, role).status, 0, `${as} ${role} ${dry}`);
+  const done = fill([]);
+  assert.equal(done.status, 0, done.stderr);
+  assert.ok(!/answered|sk-/.test(done.stdout + raw(['said', 'replies', '--from-transcript', file, '--dry-run', '--as', 'b'], { role: 'b' }).stdout));
+  const got = (text) => page(['--limit', '200']).items.find((one) => one.text === text).replies.map((r) => [r.state, r.text]);
+  assert.deepEqual([got('Asked alone'), got('First of two'), got('Typed meanwhile'), got('Which key?'), got('Cut short')], [[['kept', 'Alone answered.']], [['kept', 'Both answered.']], [['kept', 'Both answered.']], [['withheld', null]], []]);
+  // Again, by the human this time: nothing is added twice.
+  assert.deepEqual(run(['said', 'replies', '--from-transcript', file, '--role', 'b', '--as', 'human']).matched, []);
+  assert.equal(direct((d) => d.prepare('SELECT count(*) n FROM said_replies').get().n), 3);
+  assert.equal(readFileSync(file, 'utf8'), before);
 });
 
 test('what looks like a secret, and what does not', () => {

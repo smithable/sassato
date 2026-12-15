@@ -131,19 +131,25 @@ function pageReader(s: Store): void {
   check(s.role(reader).kind === 'human' || relaysSaid(s, reader) || workspaceSettings(s).said_viewers.includes(reader), 'What was said is shown to a human, a role whose chat is recorded, or a viewer a human named with workspace set --said-viewers', 3);
 }
 
+/** A schedule submits its prompt through the same hook as a human, and nothing in the hook's input says so; but it sends
+ * the same words each time. This many times the same, longer than a word or two, is taken for one. */
+const REPEATS = 3, REPEATED_LENGTH = 40;
+
 /** 'said page': the messages newest first, each with its replies and what it led to. No session, turn or transcript is
  * named, and a search sees only what is shown, so it cannot be used to guess at a withheld text. */
-export function pageSaid(s: Store, options: { search?: string; questions?: boolean; page?: number; limit?: number } = {}): Row {
+export function pageSaid(s: Store, options: { search?: string; questions?: boolean; repeated?: boolean; page?: number; limit?: number } = {}): Row {
   const limit = integer(options.limit ?? 50, 'limit', 1, 200), asked = integer(options.page ?? 1, 'page', 1);
   const words = (options.search ?? '').slice(0, 200).toLowerCase().split(/\s+/).filter(Boolean);
   return s.snapshot(() => {
     pageReader(s);
-    const found: Row[] = [];
+    const found: Row[] = [], again = new Set(s.all('SELECT text FROM said WHERE workspace_id=? AND removed_at IS NULL AND length(text)>=? GROUP BY text HAVING count(*)>=?', s.ws, REPEATED_LENGTH, REPEATS).map((row) => row.text));
+    let repeated = 0;
     for (const row of s.all('SELECT id,human,relayed_by,task_id,said_at,removed_at,prompt,text FROM said WHERE workspace_id=? ORDER BY said_at DESC,id DESC', s.ws)) {
       const said = row.removed_at === null ? shown(row.text) : { text: null, withheld: false }, question = said.text !== null && asks(said.text);
       if (options.questions && !question) continue;
       const replies = words.length ? repliesTo(s, Number(row.id)) : undefined;
       if (words.length) { const hay = [`#${row.id}`, said.text, ...replies!.map((r) => r.text)].join('\n').toLowerCase(); if (!words.every((word) => hay.includes(word))) continue; }
+      if (again.has(row.text)) { repeated++; if (!options.repeated) continue; }
       found.push({ row, said, question, replies } as unknown as Row);
     }
     const pages = Math.max(1, Math.ceil(found.length / limit)), page = Math.min(pages, asked);
@@ -159,7 +165,7 @@ export function pageSaid(s: Store, options: { search?: string; questions?: boole
         unanswered: part == null ? null : shown(part).text ?? 'withheld', led_to: led, open: led.some((item) => item.open),
       } as unknown as Row;
     });
-    return { items, total: found.length, page, pages } as unknown as Row;
+    return { items, total: found.length, page, pages, repeated } as unknown as Row;
   });
 }
 
@@ -170,5 +176,5 @@ export function renderPage(result: Row): string {
     ...item.replies.flatMap((reply) => [` ${reply.by} replied ${reply.at}:`, body(reply.state, reply.text)]),
     ...(item.reply === 'none' ? [' No reply yet.'] : item.reply === 'unknown' ? [' No reply is kept from then.'] : []), ...(item.unanswered === null ? [] : [` Not answered: ${item.unanswered}`]),
     ...item.led_to.map((led) => ` ${led.ref} ${led.state}: ${led.withheld ? '(not shown)' : String(led.title).replace(/\s+/g, ' ')}`)].join('\n')),
-  `${result.total} in all, page ${result.page} of ${result.pages}.`].join('\n');
+  `${result.total} in all, page ${result.page} of ${result.pages}.${result.repeated ? ` ${result.repeated} sent again and again, as a schedule does: --repeated shows them.` : ''}`].join('\n');
 }

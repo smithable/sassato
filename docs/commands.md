@@ -772,10 +772,16 @@ the human wrote in it. Like `said` it prints nothing and always exits 0, and onl
 - **Secrets.** A reply that looks as if it holds a key, token or password is not written, not to the spool or the log
   either; only that there was one, which reads as withheld and not as missing. The patterns miss some, and hide some
   harmless texts. What the human wrote is kept as before, and withheld when `said page` shows it.
-- **`said page [--search WORDS] [--questions] [--page N] [--limit N]`** (50 a page): what was said, newest first, with
+- **From before the hook.** `said replies --from-transcript FILE [--role ROLE] --dry-run`, then without `--dry-run`, run by
+  hand once per chat: a Claude Code transcript is read, never changed, and an entry with no reply gets the final answer
+  of the turn it was typed in. It must match by its exact words within two minutes, one to one; what does not is counted
+  and left. The output has entry numbers, never words. A recorded role does it for its own chat, a human or their relay
+  for another's.
+- **`said page [--search WORDS] [--questions] [--repeated] [--page N] [--limit N]`** (50 a page): what was said, newest first, with
   the replies, what is stated as unanswered, and each task, question and fact it led to with its state now. `reply`
   is `kept`, `none`, or `unknown` for an entry from before replies were kept. `--questions` takes those with a
-  question mark outside code, quotes and addresses; some questions have none. Texts, titles and stated parts that may
+  question mark outside code, quotes and addresses; some questions have none. The same text of 40 letters or more three times is
+  taken for a scheduled prompt: it is counted in `repeated` and left out without `--repeated`. Texts, titles and stated parts that may
   hold a secret are withheld, and a search looks only at what is shown. No session, turn or file is named. It is read by
   those who read the record, and by a viewer role a human named: `workspace set --said-viewers ROLE --as HUMAN`
   (none by default; only a role made with `role set NAME --viewer`).
