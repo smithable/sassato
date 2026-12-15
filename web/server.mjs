@@ -1,13 +1,15 @@
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { cached, readSassato, readSessions, readTasks } from "./read.mjs";
-import { errorPage, sessionsPage, tasksPage } from "./render.mjs";
+import { cached, readSaid, readSassato, readSessions, readTasks } from "./read.mjs";
+import { errorPage, saidPage, sessionsPage, tasksPage } from "./render.mjs";
 
 const loopback = "127.0.0.1";
 const headers = {
   "Cache-Control": "no-store",
   "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   "Content-Type": "text/html; charset=utf-8",
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Cross-Origin-Resource-Policy": "same-origin",
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
 };
@@ -28,11 +30,19 @@ export function webView(read) {
     const origin = `http://${expected}`;
     const url = URL.parse(req.url, origin);
     if (!url || url.origin !== origin) return reply(400, "Invalid local request");
-    if (url.pathname !== "/" && url.pathname !== "/tasks") return reply(404, "Page not found");
+    // Another port of this machine is another origin but the same site: a page there may link here, not load from here.
+    const site = req.headers["sec-fetch-site"];
+    if (site && site !== "same-origin" && site !== "none" &&
+      !(req.headers["sec-fetch-mode"] === "navigate" && req.headers["sec-fetch-dest"] === "document")) {
+      return reply(403, "Only this page may read from here");
+    }
+    if (!["/", "/tasks", "/said"].includes(url.pathname)) return reply(404, "Page not found");
     try {
       const body = url.pathname === "/"
         ? sessionsPage(await sessions())
-        : tasksPage(await tasks(), url.searchParams);
+        : url.pathname === "/tasks"
+          ? tasksPage(await tasks(), url.searchParams)
+          : saidPage(await readSaid(read, url.searchParams), url.searchParams);
       reply(200, body);
     } catch {
       reply(503, errorPage(url.pathname));
