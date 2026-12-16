@@ -1,7 +1,8 @@
 # Sassato web view
 
 Open <http://127.0.0.1:8300/> for sessions, <http://127.0.0.1:8300/tasks> for recent tasks or
-<http://127.0.0.1:8300/said> for what was said to the recorded roles, with the replies.
+<http://127.0.0.1:8300/said> for what was said to the recorded roles, with the replies, and
+<http://127.0.0.1:8300/questions> for the questions that wait on one human, to read only.
 The web view listens on IPv4 loopback and accepts GET requests with the matching host.
 There are no browser scripts, external assets, or build dependencies.
 
@@ -17,7 +18,13 @@ and the other two work. Sassato withholds a text that may hold a secret, searche
 anything reaches the web view, which keeps none of it. Other pages on this machine, on another port
 too, can link here but not load or frame these pages.
 
-Session and task snapshots cache for ten seconds in memory. Loading a page triggers a
+The Questions page shows the pending questions of the human named by `SASSATO_WEB_HUMAN`. It needs
+`pending-questions`, which a human allows for this viewer and that person:
+`sassato workspace set --question-viewers '{"web-viewer":["HUMAN"]}' --as HUMAN`. Until then, or
+with no human set, it reads as unavailable and the others work. Only http and https addresses
+become links. Questions recorded as asked by the human themself, as an import records them, are folded.
+
+Session, question and task snapshots cache for ten seconds in memory. Loading a page triggers a
 refresh if needed. The task list shows titles, statuses, owners and update times, and
 searches titles and IDs. Session cards show checkpoint summaries and task IDs.
 Treat the page as local operational data. Keep it off reverse proxies and public bindings.

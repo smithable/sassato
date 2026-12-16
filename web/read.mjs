@@ -92,6 +92,12 @@ export async function readSaid(read, query) {
   return { at: Date.now(), value };
 }
 
+/** The questions that wait on one human. Sassato decides whether this viewer may read them, and withholds what may be secret. */
+export async function readQuestions(read, human) {
+  if (!roleName.test(human ?? "")) throw new Error("No human is set for the questions page");
+  return (await read("pending-questions", "--for", human)).questions;
+}
+
 export function cached(load, milliseconds = 10_000) {
   let snapshot;
   let pending;

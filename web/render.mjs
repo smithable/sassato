@@ -23,7 +23,7 @@ nav a[aria-current]{color:white;border-color:#95d8bc}
 main{padding-top:2rem;padding-bottom:3rem}
 h1,h2,p{margin:0}
 h1{font-size:2rem;letter-spacing:-.04em}
-h2{font-size:1.12rem}
+h2{font-size:1.12rem;overflow-wrap:anywhere}
 a{color:var(--green)}
 a:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #1844c0;outline-offset:3px}
 .subtle{color:var(--sub)}
@@ -60,16 +60,20 @@ td:nth-child(2){min-width:12rem;overflow-wrap:anywhere}
 .marks,.led{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.7rem}
 .led li{overflow-wrap:anywhere;flex-basis:100%}
 .led .badge{margin-left:.3rem}
+ol.options{margin:.7rem 0 0;padding-left:1.6rem;display:grid;gap:.35rem}
+.options li{overflow-wrap:anywhere}
+.recommended{font-weight:650}.recommended .badge{margin-left:.45rem}
+.lead{margin-bottom:1rem}.older{margin-top:1.6rem}.older .said{margin-top:.8rem}
 summary{cursor:pointer;color:var(--green);margin-top:.4rem}
 label.check{display:flex;align-items:center;gap:.45rem;min-height:2.6rem}
-@media(max-width:39rem){nav,main{padding-inline:1rem}.heading{align-items:flex-start;flex-direction:column;gap:.25rem}.filter{align-items:stretch}.filter label{flex:1 1 9rem}}
+@media(max-width:39rem){nav{flex-wrap:wrap;gap:0 .8rem}nav,main{padding-inline:1rem}.heading{align-items:flex-start;flex-direction:column;gap:.25rem}.filter{align-items:stretch}.filter label{flex:1 1 9rem}}
 `;
 
 function layout(active, heading, content, at) {
   const link = (href, label) => `<a href="${href}"${active === href ? ' aria-current="page"' : ""}>${label}</a>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escape(heading)} · Sassato</title><style>${styles}</style></head>
-<body><header><nav aria-label="Main"><strong>Sassato</strong>${link("/", "Sessions")}${link("/tasks", "Tasks")}${link("/said", "Said")}</nav></header>
+<body><header><nav aria-label="Main"><strong>Sassato</strong>${link("/", "Sessions")}${link("/tasks", "Tasks")}${link("/said", "Said")}${link("/questions", "Questions")}</nav></header>
 <main><div class="heading"><h1>${escape(heading)}</h1>${at ? `<p class="subtle">Read ${time(at)}</p>` : ""}</div>${content}</main></body></html>`;
 }
 
@@ -204,6 +208,40 @@ ${repeated ? '<input type="hidden" name="repeated" value="1">' : ""}<button type
   return layout("/said", "What you said", `${form}${items.length ? `<div class="said">${items.map(saidItem).join("\n")}</div>` : '<p class="subtle">Nothing found.</p>'}
 <p class="caption subtle">${total} in all · Page ${page} of ${pages}</p>${left}
 ${pages > 1 ? `<div class="pager">${page > 1 ? `<a href="${address({ page: page - 1 })}">Newer</a>` : ""}${page < pages ? `<a href="${address({ page: page + 1 })}">Older</a>` : ""}</div>` : ""}`, at);
+}
+
+/** Escaped text in which web addresses, and nothing else, are links. */
+function linked(text) {
+  return String(text).split(/(https?:\/\/[^\s<>"'`]+)/i).map((part, index) => {
+    if (index % 2 === 0) return escape(part);
+    // A sentence's own mark after an address is not part of it, nor a bracket that opened before it.
+    let address = part.replace(/[.,;:!?*]+$/, "");
+    while (address.endsWith(")") && address.split("(").length < address.split(")").length) address = address.slice(0, -1).replace(/[.,;:!?*]+$/, "");
+    const rest = escape(part.slice(address.length));
+    return URL.canParse(address) ? `<a href="${escape(address)}" rel="noopener noreferrer">${escape(address)}</a>${rest}` : escape(part);
+  }).join("");
+}
+
+function questionItem(item) {
+  // The recommendation is an option's number or its words, or words of its own.
+  const given = item.recommendation?.trim();
+  const index = !given ? -1 : item.options.some((option) => option.trim() === given)
+    ? item.options.findIndex((option) => option.trim() === given) : /^\d+$/.test(given) ? Number(given) - 1 : -1;
+  const options = item.options.map((option, at) => `<li${at === index ? ' class="recommended"' : ""}>${linked(option)}${at === index ? '<span class="badge good">Recommended</span>' : ""}</li>`).join("");
+  return `<article class="card" id="${escape(item.id)}"><h2>${escape(item.id)} · ${item.title === null ? "Title not shown: it may hold a password or key" : escape(item.title)}</h2>
+<p class="subtle"><a href="/tasks?q=${encodeURIComponent(item.task_id)}">${escape(item.task_id)}</a></p>
+${item.withheld ? withheld : `<div class="words">${linked(item.question)}</div>`}${options ? `<ol class="options">${options}</ol>` : ""}
+${given && !item.options[index] ? `<p class="words"><strong>Recommended:</strong> ${linked(given)}</p>` : ""}</article>`;
+}
+
+/** Sassato gives them highest task priority first. Those recorded as asked by the human themself came from an import: folded. */
+export function questionsPage({ at, value }) {
+  const older = value.filter((item) => item.asked_by_self);
+  const open = value.filter((item) => !item.asked_by_self);
+  const list = (items) => `<div class="said">${items.map(questionItem).join("\n")}</div>`;
+  return layout("/questions", "Questions for you", `<p class="lead subtle">${open.length} open. For now you answer in HA's chat, with the question's number.</p>
+${open.length ? list(open) : '<p class="caption">No question waits for you.</p>'}
+${older.length ? `<details class="older"><summary>Older questions, imported (${older.length})</summary>${list(older)}</details>` : ""}`, at);
 }
 
 export function errorPage(active) {

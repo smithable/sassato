@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { cached, readSaid, readSassato, readSessions, readTasks } from "./read.mjs";
-import { errorPage, saidPage, sessionsPage, tasksPage } from "./render.mjs";
+import { cached, readQuestions, readSaid, readSassato, readSessions, readTasks } from "./read.mjs";
+import { errorPage, questionsPage, saidPage, sessionsPage, tasksPage } from "./render.mjs";
 
 const loopback = "127.0.0.1";
 const headers = {
@@ -14,9 +14,10 @@ const headers = {
   "X-Content-Type-Options": "nosniff",
 };
 
-export function webView(read) {
+export function webView(read, human) {
   const sessions = cached(() => readSessions(read));
   const tasks = cached(() => readTasks(read));
+  const questions = cached(() => readQuestions(read, human));
   const server = createServer(async (req, res) => {
     const expected = `${loopback}:${server.address().port}`;
     const reply = (status, body, extra) => {
@@ -36,13 +37,15 @@ export function webView(read) {
       !(req.headers["sec-fetch-mode"] === "navigate" && req.headers["sec-fetch-dest"] === "document")) {
       return reply(403, "Only this page may read from here");
     }
-    if (!["/", "/tasks", "/said"].includes(url.pathname)) return reply(404, "Page not found");
+    if (!["/", "/questions", "/tasks", "/said"].includes(url.pathname)) return reply(404, "Page not found");
     try {
       const body = url.pathname === "/"
         ? sessionsPage(await sessions())
         : url.pathname === "/tasks"
           ? tasksPage(await tasks(), url.searchParams)
-          : saidPage(await readSaid(read, url.searchParams), url.searchParams);
+          : url.pathname === "/questions"
+            ? questionsPage(await questions())
+            : saidPage(await readSaid(read, url.searchParams), url.searchParams);
       reply(200, body);
     } catch {
       reply(503, errorPage(url.pathname));
@@ -54,7 +57,7 @@ export function webView(read) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const workspace = process.env.SASSATO_WEB_WORKSPACE;
   if (!workspace) throw new Error("Set SASSATO_WEB_WORKSPACE to the viewer's workspace.");
-  webView(readSassato(workspace)).listen(8300, loopback, () => {
+  webView(readSassato(workspace), process.env.SASSATO_WEB_HUMAN).listen(8300, loopback, () => {
     console.log("Sassato web view at http://127.0.0.1:8300/");
   });
 }
