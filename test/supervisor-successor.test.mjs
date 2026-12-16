@@ -1543,14 +1543,72 @@ test('a restart waits five minutes after the last try, and after three tries the
   assert.ok(worker(f));assert.equal(retired(f).length,0);assert.equal(mailTo(f,'first').length+mailTo(f,'second').length>0,true);
 });
 
-test('a dead generation whose task moved on, or of a role outside restart_roles, is blocked and not started again',async t=>{
-  await t.test('task moved on',async t=>{
-    const {f,log,io}=await deadGeneration(t);
-    f.s.run("UPDATE tasks SET status='done' WHERE id=?",Number(String(f.task.id).slice(1)));
+// T3785: after a reboot a worker goes on with the task it holds, not only with the one it was launched on.
+const give=(f,title,status,priority,more={})=>{const id=newTask(f,title,{owner:'builder',priority,...more});taskSet(f,id,'status',status);return id;};
+const done=f=>taskSet(f,f.task.id,'status','done');
+const toldOf=f=>mailTo(f,'first').length+mailTo(f,'second').length;
+
+test('a dead generation whose launch task is done starts again on the task its role holds, in the same checkout (T3785)',async t=>{
+  const {f,log,io,outcome,units}=await deadGeneration(t);asCodex(f,false);done(f);
+  const held=give(f,'Later work','review',5);
+  await successorRound(f.s,Date.now(),io);
+  const asked=outcome().at(-1);
+  assert.deepEqual([asked.action,asked.by,asked.task,asked.checkout],['requested','restart',held,f.checkout.checkout_id],JSON.stringify(log));
+  assert.match(log.find(e=>e.step==='asked').reason,new RegExp(`restart 1 of 3, on ${held}: its launch task ${f.task.id} moved on`));
+  const before=units.started.length;await successorRound(f.s,Date.now(),io);
+  assert.equal(outcome().at(-1).action,'started',JSON.stringify(outcome()));assert.equal(units.started.length,before+1);
+  assert.equal(JSON.parse(worker(f).context).task_id,held);assert.equal(blockedRole(f.s,'builder'),false);
+});
+
+test('of several held tasks a restart takes the launch task, then doing before review, priority, and an open one last (T3785)',async t=>{
+  for(const [name,arrange] of [
+    ['the launch task in progress',f=>{give(f,'More urgent','doing',9);return f.task.id;}],
+    ['doing before review',f=>{done(f);give(f,'In review','review',9);give(f,'Less urgent','doing',1);return give(f,'More urgent','doing',3);}],
+    ['an open one last',f=>{done(f);give(f,'Waiting','blocked',9);give(f,'For a person','doing',9);taskSet(f,'T'+f.s.get("SELECT id FROM tasks WHERE title='For a person'").id,'human_only',1);return give(f,'Next assigned','open',1);}],
+  ])await t.test(name,async t=>{
+    const {f,log,io,outcome}=await deadGeneration(t),want=arrange(f);
     await successorRound(f.s,Date.now(),io);
-    assert.match(log.find(e=>e.event==='restart')?.reason??'',/moved on/,JSON.stringify(log));
-    assert.equal(log.find(e=>e.step==='blocked')?.phase,'restart refused');assert.ok(worker(f));assert.equal(retired(f).length,0);
+    assert.equal(outcome().at(-1).action,'requested',JSON.stringify(log));assert.equal(outcome().at(-1).task,want);
   });
+});
+
+test('a dead generation of a role that holds nothing is retired with no start, block or mail, whatever its tries (T3785)',async t=>{
+  const {f,log,io,outcome,id}=await deadGeneration(t);done(f);give(f,'Waiting','blocked',9);
+  const mails=toldOf(f),asks=outcome().length;
+  for(const n of [1,2,3])f.s.event('supervisor-restart','builder','asked',{try:n});
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f),undefined,JSON.stringify(log));assert.equal(JSON.parse(retired(f)[0].detail).worker_id,id);
+  assert.equal(restartEvents(f).at(-1).action,'retired-idle');assert.equal(log.find(e=>e.event==='restart').step,'retired-idle');
+  assert.equal(outcome().length,asks);assert.equal(blockedRole(f.s,'builder'),false);assert.equal(toldOf(f),mails);
+  log.length=0;await successorRound(f.s,Date.now(),io);
+  assert.equal(log.some(e=>e.step==='blocked'),false,JSON.stringify(log));assert.equal(toldOf(f),mails);
+});
+
+test('a restart whose checkout cannot be read is refused and told, and the record stays (T3785)',async t=>{
+  const {f,log,io}=await deadGeneration(t);done(f);give(f,'Later work','doing',5);
+  f.s.run("UPDATE registry_checkouts SET fingerprint='replaced' WHERE id=?",f.checkout.checkout_id);
+  await successorRound(f.s,Date.now(),io);
+  assert.match(log.find(e=>e.event==='restart')?.reason??'',/its checkout cannot be read: Checkout identity changed/,JSON.stringify(log));
+  assert.equal(log.find(e=>e.step==='blocked')?.phase,'restart refused');assert.ok(worker(f));assert.equal(retired(f).length,0);
+});
+
+test('a task that changes while the dead generation is looked at leaves it for the next round (T3785)',async t=>{
+  for(const [name,arrange,alter,next] of [
+    ['work arrives',()=>{},f=>give(f,'Just arrived','doing',5),'asked'],
+    ['the held task closes',f=>give(f,'Later work','doing',5),(f,held)=>taskSet(f,held,'status','done'),'retired-idle'],
+  ])await t.test(name,async t=>{
+    const {f,log,io,units}=await deadGeneration(t);done(f);
+    const held=arrange(f),members=units.members;let altered=false;
+    units.members=group=>{if(!altered){altered=true;alter(f,held);}return members(group);};
+    await successorRound(f.s,Date.now(),io);units.members=members;
+    assert.equal(altered,true);assert.match(log.find(e=>e.event==='restart').reason,/tasks of the role changed/,JSON.stringify(log));
+    assert.ok(worker(f));assert.equal(retired(f).length,0);assert.equal(blockedRole(f.s,'builder'),false);assert.equal(restartEvents(f).length,0);
+    log.length=0;await successorRound(f.s,Date.now(),io);
+    assert.equal(log.find(e=>e.event==='restart').step,next,JSON.stringify(log));assert.equal(worker(f),undefined);
+  });
+});
+
+test('a dead generation of a role outside restart_roles is blocked and not started again',async t=>{
   await t.test('not in restart_roles',async t=>{
     const {f,log,io}=await deadGeneration(t,{restart:false});
     await successorRound(f.s,Date.now(),io);

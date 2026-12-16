@@ -759,6 +759,9 @@ sassato said list --unlinked --since 2026-03-01 --as bob
 
 - `--said` refuses the whole command when a number is not in the record, and links the new task, question
   or fact in the same transaction. Who may link: those who may read the record.
+- One message may answer several questions. Record the whole message, unchanged, on each question it clearly answers
+  (`answer H1 "…" --said 409`, then `answer H2 "…" --said 409`): the words are not cut into parts. A short
+  `-- meaning: …` may follow them where the link is not plain. A part that is not clear is asked again.
 - `said link` takes tasks, questions and facts that exist; links are not removed, and repeating one changes
   nothing. A task given with `said --re` counts as a link.
 - `said show N` prints the entry and each link's state at that moment: a question's status and answer; a
@@ -824,9 +827,30 @@ looping prompt, is kept as if it were typed**, since the hook's input does not s
 **Recorded approval for a relay.** A named `human_relays` role can use a recent hook entry from its own chat to run a workspace command as the human who approved it.
 
     sassato role set builder --model MODEL --as alice --approved-by-human '#123'
+    sassato role set builder --model MODEL --as alice --approved-by-human H1
     sassato relay-actions --limit 20 --as alice
 
-The flag accepts the said entry number or a linked question or fact reference. The list shows attempts in that human's name, newest first. It includes the relay, command, source words and exit code when recorded. The same action can be retried after a recorded failure with a refreshed `--expect` version. The same role change, supervisor unblock, schedule change or stop clearance can cover multiple targets when the approval names each target in full. An unrecorded outcome prevents reuse. To resume a human-ordered stop, the approval must name its exact `R` number. See the [relay trust limits](permissions.md).
+**By the entry (`'#123'`).** The message approves one action, as described below.
+
+**By a question it answered (`H1`, T3751).** One message that answers several questions can approve the commands of each.
+The relay says so for each question while it records the answer, with the whole message:
+
+    sassato ask-human T1 "Change the model?" --for alice --command "sassato role set builder --model MODEL" --as bob
+    sassato answer H1 "yes to both, thanks" --said 123 --approves "sassato role set builder --model MODEL" --as alice
+    sassato role set builder --model MODEL --as alice --approved-by-human H1
+
+- `--approves` takes only commands the question named with `--command`, several on lines of their own or after `&&`. A
+  command in the question's text does not count. Leave out those the human did not say yes to, and the flag itself when
+  the answer is no, has a condition or is unclear: ask again.
+- The question must have been asked before the message was written, and the answer must be the whole message, unchanged;
+  only `-- meaning: …` may follow it. The approval is written with the answer and cannot be added later: an answer without
+  it, or a message linked afterwards with `said link`, approves no more than the entry itself does.
+- Each command runs once. `--as`, `--json`, `--db`, `--workspace` and the version after `--expect` do not make it another
+  command. One that succeeded, or whose outcome is not recorded, is not run again on the same message or question. Any
+  other command is refused.
+- When several entries are linked to the question, add the number: `H1#123`.
+
+The flag accepts the said entry number or a linked question or fact reference. The list shows attempts in that human's name, newest first. It includes the relay, command, source words, the question when one approved it, and exit code when recorded. The same action can be retried after a recorded failure with a refreshed `--expect` version. The same role change, supervisor unblock, schedule change or stop clearance can cover multiple targets when the approval names each target in full. An unrecorded outcome prevents reuse. To resume a human-ordered stop, the approval must name its exact `R` number. See the [relay trust limits](permissions.md).
 
 ## Sessions and context
 
