@@ -143,3 +143,21 @@ test("both pages ask sassato at every request, and say when they are not allowed
   }
   assert.equal(calls.filter(([command]) => command === "changes-page").length, 2);
 });
+
+test("a session that only waited is hidden, counted, and shown on request; a wait without a reason says so", async (t) => {
+  const idle = { finished: 0, merged: 0, working_minutes: 0 };
+  const { get } = await start(t, () => stats({
+    sessions: [session("one", { waiting_minutes: { not_named: 12 } }), session("old", { ...idle, model: "model-old", waiting_minutes: { not_named: 600 } }), session("closer", { ...idle, finished: 3 })],
+    models: [stats().models[0], { ...stats().models[2], model: "model-old", finished: 0 }],
+  }));
+  const usual = (await get("/stats?days=7")).text;
+  assert.deepEqual(cells(usual, "Sessions").map((row) => row[0]), ["one", "closer"]);
+  assert.deepEqual(cells(usual, "Models").map((row) => row[0]), ["model-x"]);
+  assert.match(usual, /12 min, no reason given/);
+  assert.match(usual, /1 session that only waited is hidden\. <a href="\/stats\?days=7&amp;all=1">Show all/);
+  const all = (await get("/stats?days=7&all=1")).text;
+  assert.deepEqual(cells(all, "Sessions").map((row) => row[0]), ["one", "old", "closer"]);
+  assert.deepEqual(cells(all, "Models").map((row) => row[0]), ["model-x", "model-old"]);
+  assert.match(all, /href="\/stats\?days=30&amp;all=1"/, "another time keeps the choice");
+  assert.match(all, /<a href="\/stats\?days=7">Show only those that worked/);
+});
