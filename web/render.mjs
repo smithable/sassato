@@ -351,8 +351,8 @@ function table(label, columns, rows) {
 
 /** Every figure is sassato's own; one nobody measured says so and is never a zero. */
 export function statsPage({ at, value: { sessions: everySession, models: everyModel, coverage }, prices }, days, all = false) {
-  // A session that only waited, and a model that has nothing but such sessions, say nothing about the work: shown on request.
-  const sessions = everySession.filter((item) => all || item.working_minutes || item.finished || item.merged || item.tokens);
+  // A session that only waited or did not run, and a model that has nothing but such sessions, say nothing about the work: shown on request.
+  const sessions = everySession.filter((item) => all || item.working_minutes || item.finished || item.merged || item.bugs || item.tokens);
   const models = everyModel.filter((item) => all || item.finished || item.merged || item.bugs || item.tokens || sessions.some((session) => session.model === item.model));
   const hidden = everySession.length - sessions.length;
   const address = (range, every) => `/stats?days=${range}${every ? "&amp;all=1" : ""}`;
@@ -382,7 +382,7 @@ ${coverage.merged.bugs_of_unrecorded ? `<li>${coverage.merged.bugs_of_unrecorded
     session.tokens ? `${tokens(session, "input")} in, ${tokens(session, "cached_input")} of it cached, ${tokens(session, "output")} out${session.working_minutes_without_tokens ? `<small>${hours(session.working_minutes_without_tokens)} of its work not covered</small>` : ""}` : missing,
     session.finished, session.merged, session.bugs])) : '<p class="subtle">Nothing yet.</p>'}
 <p class="caption subtle">Working means it wrote something in the 15 minutes before. Long silent work counts as waiting or not running.${all ? ` <a href="${address(days, false)}">Show only those that worked</a>`
-    : hidden ? ` ${hidden} ${hidden === 1 ? "session" : "sessions"} that only waited ${hidden === 1 ? "is" : "are"} hidden. <a href="${address(days, true)}">Show all</a>` : ""}</p>`, at);
+    : hidden ? ` ${hidden} ${hidden === 1 ? "session" : "sessions"} without work in this time ${hidden === 1 ? "is" : "are"} hidden. <a href="${address(days, true)}">Show all</a>` : ""}</p>`, at);
 }
 
 /** `off`: the page was refused its data, as a human never allowed it; a reload does not help that. */
