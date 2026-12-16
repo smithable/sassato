@@ -1286,9 +1286,12 @@ fails with an input error instead of silently skipping events. STOP still takes 
 ## Settled notification digests
 
 Agent roles default to `--settle 120 --settle-max 600`. After the first eligible
-wake, only a **new relevant notification** restarts the quiet window. Pending
-urgent messages are deduplicated during that wait; unrelated role traffic does
-not extend it. Human roles default to `--settle 0`, which preserves the original
+wake, only a **new relevant notification** restarts the quiet window. At the default
+settings, the first urgent message in a digest also sets a deadline 120 seconds after the waiter first sees it.
+Later messages cannot extend that deadline. Earlier deadlines and immediate
+notifications still take precedence. Changing either duration disables this
+extra limit. Pending urgent messages are deduplicated during that wait.
+Unrelated role traffic does not extend it. Human roles default to `--settle 0`, which preserves the original
 first-event output. Any caller can choose immediate legacy behavior explicitly.
 The API uses the same role defaults. Seconds must be integers: settle 0–3600,
 maximum 1–3600; the maximum can be shorter than the quiet window.
@@ -1367,8 +1370,8 @@ an arrival's observation. JSON includes `digest.entries`, settings and flush rea
 For a reproducible estimate, `scripts/wait-replay.mjs TRACE.json [SETTLE] [MAX]`
 accepts a sanitized array (or `{ "events": [...] }`) of unique notification IDs
 with numeric monotonic/millisecond timestamps, `wake: false` for ordinary updates,
-and `immediate: true` for answers/now/STOP. It uses the runtime quiet/max policy and
-reports first-event versus batched wake counts and delay. It does not read databases
+`urgent: true` for urgent mail, and `immediate: true` for answers/now/STOP.
+It uses the runtime quiet/max policy and reports first-event versus batched wake counts and delay. It does not read databases
 or claim that event counts equal actual provider turns. Keep private traces outside
 the repository; document the historical audience projection and omitted event kinds.
 

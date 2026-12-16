@@ -21,3 +21,10 @@ test('timestamp replay rejects malformed settings and trace fields',()=>{
   assert.throws(()=>replayWaitTrace([{id:'E1',at:NaN}]));assert.throws(()=>replayWaitTrace([{id:'E1',at:0,immediate:'yes'}]));
   assert.throws(()=>replayWaitTrace([],{settle:-1}));assert.throws(()=>replayWaitTrace([],{settleMax:0}));
 });
+
+test('T3897 replay bounds urgent delay even as new entries restart the quiet window',()=>{
+  const events=[{id:'one',at:0},{id:'two',at:90000,urgent:true},{id:'three',at:160000,urgent:true},{id:'four',at:200000}];
+  assert.equal(replayWaitTrace(events).batches[0].at,210000);
+  assert.equal(replayWaitTrace(events,{settle:130}).batches[0].at,330000);
+  assert.throws(()=>replayWaitTrace([{id:'bad',at:0,urgent:1}]));
+});
