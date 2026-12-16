@@ -1,7 +1,7 @@
 import {DatabaseSync} from 'node:sqlite';
 import {spawnSync} from 'node:child_process';
 import {AppError} from '../dist/errors.js';
-import { fixtureConfig } from './fixtures/team.mjs';
+import { fixtureConfig, stripRepliesSql } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,readFileSync,writeFileSync} from 'node:fs';
@@ -111,7 +111,7 @@ test('a refused take, note or done is stored and counted by stats; a usage error
   assert.deepEqual(r.refused_writes.latest.map(x=>[x.verb,x.task,x.role]),[['done',task.id,'b'],['note','T999','b'],['take',task.id,'b']]);
   assert.ok(r.refused_writes.latest.every(x=>x.reason.length>0&&x.code>0));
   assert.equal(stats(s,{role:'a'}).refused_writes.count,0);
-  assert.match(formatStats(r),/Refused take, note and done: 3 \(b 3; done 1, note 1, take 1\)/);
+  assert.match(formatStats(r),/Refused take, note, done, ask-human and add: 3 \(b 3; done 1, note 1, take 1\)/);
 });
 
 test('the CLI stores a refused take and still exits with the refusal (T1387)',t=>{
@@ -127,6 +127,56 @@ test('the CLI stores a refused take and still exits with the refusal (T1387)',t=
   assert.equal(again.status,run.status);assert.equal(again.stderr,run.stderr,'a failed record keeps the refusal as it was');
   const after=new Store(db,'a');after.use('team');t.after(()=>after.close());
   assert.deepEqual(after.all('SELECT role,verb,task FROM refusals').map(r=>({...r})),[{role:'b',verb:'take',task:task.id}]);
+});
+
+test('a refused ask-human and a refused add are stored with what they named and never with a question, note or title (T3068)',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'sassato-refusal-')),db=join(dir,'state.db');t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const s=new Store(db,'a',{create:true});initWorkspace(s,'team',fixtureConfig);s.use('team');t.after(()=>s.close());
+  const run=(...argv)=>spawnSync(process.execPath,[cli,'--db',db,'--workspace','team',...argv],{env:{...process.env,SASSATO_ROLE:''},encoding:'utf8'});
+  const ok=(...argv)=>{const r=run(...argv);assert.equal(r.status,0,r.stderr);};
+  const first=addTask(s,{title:'Zebra hosting',forRole:'a'}).id,second=addTask(s,{title:'Zebra hosting once more',forRole:'a'}).id;
+  const question='Which zebra provider hosts the secret giraffe database for the beta?';
+  ok('ask-human',first,question,'--as','a');
+  // An earlier question looks alike: on a task, with a newer note, and with --new, which has no task.
+  ok('note',second,'A private walrus remark','--as','b');
+  assert.equal(run('ask-human',second,question,'--as','a').status,4);
+  assert.equal(run('ask-human','--new','Zebra again',question,'--as','a').status,4);
+  // Refused for another reason: the task does not exist. Neither a usage error nor a recorded question counts.
+  assert.equal(run('ask-human','T999',question,'--as','a').status,3);
+  assert.equal(run('ask-human',question,'--as','a').status,2);
+  ok('ask-human',second,question,'--seen','H1','--seen-notes','--as','a');
+  // add: another session's open task names the same thing.
+  const held=addTask(s,{title:'Fix the walrus in src/zoo/walrus.ts',forRole:'b'}).id;
+  const doubled=run('add','Fix the secret in src/zoo/walrus.ts','--for','c','--as','a');
+  assert.equal(doubled.status,4,doubled.stderr);assert.match(doubled.stderr,/walrus/);
+  ok('add','Fix the secret in src/zoo/walrus.ts','--for','c','--seen-tasks',held,'--as','a');
+  const kept=s.all('SELECT verb,task,reason,code FROM refusals ORDER BY id').map(r=>({...r}));
+  assert.deepEqual(kept,[
+    {verb:'ask-human',task:second,reason:`earlier questions look alike: H1; a newer note or question on ${second}`,code:4},
+    {verb:'ask-human',task:null,reason:'earlier questions look alike: H1',code:4},
+    {verb:'ask-human',task:'T999',reason:'another reason (exit 3)',code:3},
+    {verb:'add',task:null,reason:`another open task names the same thing: ${held}`,code:4},
+  ]);
+  const r=stats(s);
+  assert.deepEqual(r.refused_writes.by_verb,{'ask-human':3,add:1});
+  const text=formatStats(r);
+  assert.match(text,/Refused take, note, done, ask-human and add: 4 \(a 4; add 1, ask-human 3\)/);
+  assert.match(text,/ a add: another open task names/);
+  assert.doesNotMatch(text.slice(text.indexOf('Refused take')).split('\n\n')[0],/zebra|walrus|giraffe/i);
+});
+
+test('schema 39 keeps the refusals there were, with their numbers (T3068)',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'sassato-refusal-')),db=join(dir,'state.db');t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const s=new Store(db,'a',{create:true});initWorkspace(s,'team',fixtureConfig);s.use('team');
+  // The table as schema 19 made it, with a gap in its numbers.
+  s.db.exec(stripRepliesSql);
+  s.db.exec("DROP TABLE refusals; CREATE TABLE refusals(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id), role TEXT NOT NULL, verb TEXT NOT NULL CHECK(verb IN ('take','note','done')), task TEXT NOT NULL, reason TEXT NOT NULL, code INTEGER NOT NULL, created_at TEXT NOT NULL); CREATE INDEX refusals_time ON refusals(workspace_id,created_at); INSERT INTO refusals VALUES(7,1,'b','take','T1','held',4,'2026-12-01T00:00:00.000Z'); DELETE FROM schema_migrations WHERE version=39; PRAGMA user_version=38;");
+  s.close();
+  const after=new Store(db,'a');t.after(()=>after.close());after.use('team');
+  assert.deepEqual({...after.get('SELECT id,role,verb,task,reason,code FROM refusals')},{id:7,role:'b',verb:'take',task:'T1',reason:'held',code:4});
+  recordRefusal(after,'add',null,new AppError('quoted words',4,'another open task names the same thing: T2'));
+  assert.deepEqual({...after.get('SELECT id,task,reason FROM refusals ORDER BY id DESC')},{id:8,task:null,reason:'another open task names the same thing: T2'});
+  assert.ok(after.get("SELECT 1 FROM sqlite_master WHERE type='index' AND name='refusals_time'"));
 });
 
 test('idle with ready work names the tasks the wakes named, so a spell can be checked (T1534)',t=>{

@@ -1,4 +1,5 @@
 import { DIGEST_LIMIT, DigestWindow, digestText, digestGroup, messageSent, MESSAGE_NOW_SQL, type DigestEntry, type WaitDigest } from './wait-digest.js';
+import { holdActive } from './install-hold.js';
 import { existsSync } from 'node:fs';
 
 /** The digest window of an agent role settles this long after its first entry (T2619: an urgent confirmation counts it). */
@@ -11,7 +12,7 @@ import { AppError, check, integer } from './errors.js';
 import { send } from './coordination.js';
 import { stopFilesOf } from './control.js';
 import { DEFAULT_FREE_NUDGE_MINUTES, DEFAULT_FREE_NUDGE_REPEAT_MINUTES, escalateTo, nudgePace, roleWakePolicy, workspaceSettings, type WorkspaceSettings } from './workspace-settings.js';
-import { nextLook, tellStalls } from './stalls.js';
+import { lasted, quietAt, nextLook, tellStalls } from './stalls.js';
 import { tickIfDue } from './schedules.js';
 import { getNotificationProgress, IDLE_TASK_LIMIT, lastIdleDelivery, scoredDeliveryState, type IdleDelivery, type ScoredDelivery } from './notification-progress.js';
 import { effectiveWakePolicy, scoredWake, WORKFLOW_WAKE_POINTS, type ScoredItem, type WakeScore } from './wake-policy.js';
@@ -503,6 +504,31 @@ function changeFor(s:Store,actor:string,after:number):Row|undefined {
 export const OWN_WRITE=`entity NOT IN ('wip','checkpoint','session','notification-progress','wake-enrollment','wake-delivery','watch-dispatch','supervisor-ping','waiter','nudge','stall','check','report','escalation','supervisor','ask-guard')
     AND NOT (entity='message' AND action IN ('read','done')) AND NOT (entity='task' AND action='renewed')
     AND NOT ${WATCHERS}`;
+
+/** A live Codex session can acknowledge every ping without advancing its work.
+ * Share the same decision between the supervisor and the next ordinary wake. */
+export function stalledTask(s: Store, role: string, now: number): string | undefined {
+  const session = s.get('SELECT provider,started_at,ended_at FROM sessions WHERE workspace_id=? AND role=? ORDER BY id DESC LIMIT 1', s.ws, role);
+  const interval = 30 * 60_000;
+  if (session?.provider !== 'codex' || session.ended_at || now - Date.parse(session.started_at) < interval) return;
+  const task = s.get(`SELECT t.id FROM tasks t WHERE t.workspace_id=? AND t.owner=? AND t.status='doing' AND t.kind='work' AND t.human_only=0
+    AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
+    AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on
+      WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
+    ORDER BY t.priority DESC,t.id LIMIT 1`, s.ws, role);
+  if (!task || s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND (status IN ('waiting','running') OR (orphans IS NOT NULL AND orphans!='[]'))", s.ws, role)) return;
+  const progress = s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE}
+    AND NOT (entity='idle' AND action='reason') ORDER BY id DESC LIMIT 1`, s.ws, role);
+  const since = Math.max(Date.parse(session.started_at), progress ? Date.parse(progress.created_at) : 0);
+  const quiet = quietAt(workspaceSettings(s).quiet_hours);
+  if (quiet(now) || !lasted(since, now, interval, quiet) || holdActive(s, now)) return;
+  // Silence belongs to the existing liveness checks. Require evidence of a response.
+  if (!s.get(`SELECT 1 FROM events WHERE workspace_id=? AND actor=? AND id>? AND created_at>=?
+    AND ((entity='supervisor-ping' AND action='acknowledged') OR (entity='message' AND action='done')
+      OR entity='checkpoint' OR (entity='idle' AND action='reason')) LIMIT 1`, s.ws, role, progress?.id ?? 0, session.started_at)) return;
+  return `T${task.id}`;
+}
+
 function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeState):{count:number;tasks:string[];escalate?:true;text?:string}|undefined {
   // A write of the role's own, not a read, an acknowledgement or a lease renewal; with none, its first waiter or watch.
   const last=s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE}

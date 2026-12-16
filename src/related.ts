@@ -3,7 +3,7 @@
 // it narrows, a session confirms. Nothing is linked by itself.
 import { supersededBy, supersededIn } from './supersede.js';
 import type { Row, Store } from './storage.js';
-import { check, id, integer } from './errors.js';
+import { AppError, check, id, integer } from './errors.js';
 import { contextLine } from './context-brief.js';
 import { matcher } from './similar.js';
 import { addTask, type AddTaskOptions } from './tasks.js';
@@ -78,7 +78,7 @@ function related(s: Store, topic: string | undefined, write: () => Written): Row
 // Words a human said are placed when they are written, or later work is made from the old text.
 function requirePlace(s: Store, text: string, target: string, flag: string): void {
   const near = finder(s)(text, target);
-  check(false, `Not recorded: ${flag} says this carries a human's words, so say where it belongs: repeat it with --topic T…, or --topic none when no topic fits.${near.length ? `\nNear it:\n  ${near.map(l => l.replace(/ → .*/, '')).join('\n  ')}` : ''}`, 4);
+  throw new AppError(`Not recorded: ${flag} says this carries a human's words, so say where it belongs: repeat it with --topic T…, or --topic none when no topic fits.${near.length ? `\nNear it:\n  ${near.map(l => l.replace(/ → .*/, '')).join('\n  ')}` : ''}`, 4, 'it names no topic for the words it carries');
 }
 
 export function addRelated(s: Store, options: AddTaskOptions, place: { topic?: string; fromWords?: string } = {}): Row {

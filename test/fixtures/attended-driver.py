@@ -13,6 +13,8 @@ import termios
 import time
 from pathlib import Path
 
+from attended_cleanup import clean, identity
+
 node, cli, db, scenario = sys.argv[1:]
 master, slave = pty.openpty()
 command = [node, cli, 'supervise', '--attended', '--role', 'builder', '--db', db, '--workspace', 'demo', '--as', 'human']
@@ -29,6 +31,11 @@ def claim_operator_terminal():
     # Popen has started a new session and duplicated the slave to stdin. Give
     # that session a controlling terminal as well as terminal-shaped streams.
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+    pid = os.getpid()
+    record = Path(db).parent / f'fixture-controller-{pid}.pid'
+    staged = record.with_suffix('.tmp')
+    staged.write_text(f'{pid} {identity(pid)}\n')
+    staged.replace(record)
 
 
 def start():
@@ -58,13 +65,11 @@ def progress_mark():
         return None
 
 
-def valid(pid, identity):
-    try:
-        fields = Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()
-        return identity == Path('/proc/sys/kernel/random/boot_id').read_text().strip() + ':' + fields[19]
-    except (FileNotFoundError, ProcessLookupError):
-        return False
+def stop_driver(signum, _frame):
+    raise SystemExit(128 + signum)
 
+
+signal.signal(signal.SIGTERM, stop_driver)
 
 try:
     child = start()
@@ -135,6 +140,8 @@ try:
             approvals += 1
         if child.poll() is not None:
             break
+        if scenario == 'fail-after-holder' and any(Path(db).parent.glob('.sat-*/terminal.sock')):
+            raise RuntimeError('Fixture driver failure before bootstrap registration')
     else:
         raise RuntimeError(f'Controller deadline elapsed: no progress for {STALL_SECONDS} s, or {TOTAL_SECONDS} s in all')
     if child.poll() is None:
@@ -157,22 +164,10 @@ finally:
         if child.poll() is None:
             child.kill()
         child.wait()
-    # Test-only cleanup, restricted to freshly recorded fixture-owned identities.
-    for row in rows('SELECT pid,process_start FROM managed_workers'):
-        if row['pid'] and valid(row['pid'], row['process_start']):
-            try:
-                os.killpg(row['pid'], signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-    for row in rows('SELECT payload FROM managed_transitions'):
-        payload = json.loads(row['payload'])
-        if payload.get('holder_pid') and valid(payload['holder_pid'], payload['holder_start']):
-            # Holder normally reaps its child and exits; allow it time first.
-            for _ in range(30):
-                if not valid(payload['holder_pid'], payload['holder_start']):
-                    break
-                time.sleep(0.02)
-    if held_lock:
-        held_lock.close()
-    os.close(master)
-    os.close(slave)
+    try:
+        clean(db)
+    finally:
+        if held_lock:
+            held_lock.close()
+        os.close(master)
+        os.close(slave)

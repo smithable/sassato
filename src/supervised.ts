@@ -14,7 +14,7 @@ import { getSupervisorPolicy } from './supervisor-policy.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { assertSupervisorReservation, assertSupervisorSnapshot, captureSupervisorSnapshot, supervisorDigest as digest } from './supervisor-snapshot.js';
 import { allowedKind, SUPERVISED } from './supervisor-kind.js';
-import { generationWaiter, launchAnchor } from './supervisor-replace.js';
+import { generationWaiter, launchAnchor, unfitHeld } from './supervisor-replace.js';
 import { lookAt } from './supervisor-service.js';
 import { bootstrapPrompt } from './launch.js';
 
@@ -121,12 +121,19 @@ export function refuseWithdrawnReady(s: Store, w: Row): void {
   check(!asked.length || asked.some((m: Row) => m.open), `Not ready: ${asked.map((m: Row) => `M${m.id}`).join(', ')} was withdrawn (supervise withdraw), and nothing else asked this generation to hand over. Write no ready; carry on with your work`, 4);
 }
 
+/** T3664: refused here, while the worker can still act on it, instead of at the signal, where the role would be blocked. */
+function refuseUnfitHeld(s: Store, w: Row): void {
+  const unfit = unfitHeld(s, w.role);
+  check(!unfit.length, `Not ready: ${unfit.join('; ')}. A worker is replaced only when every task it holds is doing or in review and not human-only. Hand it over (sassato handoff) or settle it, then run ready again`, 4);
+}
+
 export function readySupervised(s: Store, report: unknown, expected: number): Row {
   const w = worker(s, s.requireActor()), launched = JSON.parse(w.context) as Row, reported = validateBriefInput(report);
   ownCaller(s, w, worker);
   permitted(s, w);
   check(w.state === 'running', 'Worker must be running before handover', 4);
   refuseWithdrawnReady(s, w);
+  refuseUnfitHeld(s, w);
   waiterEnded(s, w);
   const task = launched.task_id as string;
   const snapshot: Row = { ...captureSupervisorSnapshot(s, w.role, launched.checkout_id, launched.working_dir, launched.configuration), task_id: task, evidence_kind: SUPERVISED };
@@ -144,6 +151,7 @@ export function readySupervised(s: Store, report: unknown, expected: number): Ro
     sameWorker(s, w, worker);
     refuseWithdrawnReady(s, w);
     if (idleRequest(s,w)) check(idleWorkFinished(s,w), 'New work, mail or jobs prevent idle shutdown; continue working', 4);
+    refuseUnfitHeld(s, w);
     waiterEnded(s, w);
     check(digest(currentBinding(s, task)) === digest(binding), 'Binding changed', 4);
     check(digest(s.get('SELECT * FROM sessions WHERE id=?', binding.session_row_id)) === digest(session), 'Bound session changed before readiness', 4);

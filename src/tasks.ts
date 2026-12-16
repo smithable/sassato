@@ -11,6 +11,7 @@ import { workspaceSettings } from './workspace-settings.js';
 import { isRelay } from './said.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
 import { recordClosing } from './stats.js';
+import { mergesOf, pullRef } from './merges.js';
 
 export const STATUSES = ['open', 'doing', 'blocked', 'review', 'done', 'dropped'] as const;
 export type TaskStatus = typeof STATUSES[number];
@@ -123,7 +124,7 @@ export const NEEDS = ['sonnet', 'opus', 'core', 'review'];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const effortValue = (v: string) => { check(EFFORTS.includes(v), `--effort takes ${EFFORTS.join(', ')}, or none to clear it`, 2); return v; };
 const needsValue = (v: string) => { check(NEEDS.includes(v), `--needs takes ${NEEDS.join(', ')}`, 2); return v; };
-export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string }
+export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string; causedBy?: string }
 /** `from.watcher` marks a task a waiter's tick issued (T1805): the role did not write it. */
 export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean; creator?: string } = {}): Row {
   return s.tx(() => {
@@ -146,6 +147,7 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     if (options.heavy) s.run('UPDATE tasks SET heavy=1 WHERE workspace_id=? AND id=?', s.ws, n);
     if (options.category !== undefined) s.run('UPDATE tasks SET category=? WHERE workspace_id=? AND id=?', categoryValue(options.category), s.ws, n);
     if (options.size !== undefined) s.run('UPDATE tasks SET size=? WHERE workspace_id=? AND id=?', sizeValue(options.size), s.ws, n);
+    if (options.causedBy !== undefined) s.run('UPDATE tasks SET caused_by=? WHERE workspace_id=? AND id=?', pullName(pullRef(s, options.causedBy)), s.ws, n);
     const row = s.task(`T${n}`); s.event('task', `T${n}`, 'created', from.watcher ? { ...taskView(row), watcher: true } : taskView(row)); indexTask(s, row); return taskView(row);
   });
 }
@@ -204,7 +206,7 @@ export function showTask(s: Store, task: string, options: { historyLimit?: numbe
   return s.snapshot(() => {
     const row = s.task(task), limit = integer(options.historyLimit ?? 100, 'history limit', 1, 1000);
     const history = s.all('SELECT * FROM events_all WHERE workspace_id=? AND entity=? AND entity_id=? AND id<? ORDER BY id DESC LIMIT ?', s.ws, 'task', task, integer(options.beforeEvent ?? Number.MAX_SAFE_INTEGER, 'before event', 1), limit).map(r => ({ ...r, id: `E${r.id}`, detail: JSON.parse(r.detail) }));
-    return { ...taskView(row), blockers: blocking(s, row), dependencies: s.all('SELECT t.* FROM dependencies d JOIN tasks t ON t.workspace_id=d.workspace_id AND t.id=d.depends_on WHERE d.workspace_id=? AND d.task_id=? ORDER BY t.id', s.ws, row.id).map(taskView), questions: s.all('SELECT * FROM questions WHERE workspace_id=? AND task_id=? ORDER BY id', s.ws, row.id).map(questionView), history };
+    return { ...taskView(row), blockers: blocking(s, row), dependencies: s.all('SELECT t.* FROM dependencies d JOIN tasks t ON t.workspace_id=d.workspace_id AND t.id=d.depends_on WHERE d.workspace_id=? AND d.task_id=? ORDER BY t.id', s.ws, row.id).map(taskView), questions: s.all('SELECT * FROM questions WHERE workspace_id=? AND task_id=? ORDER BY id', s.ws, row.id).map(questionView), merges: mergesOf(s, Number(row.id)), history };
   });
 }
 export function takeTask(s: Store, task: string, options: { hours?: number } = {}): Row {
@@ -261,7 +263,7 @@ export function markFactAnswer(s: Store, task: string, fact: { id: string; key: 
     return change(s, row, {}, 'answered-in-fact', { fact: fact.id, key: fact.key });
   });
 }
-export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string | null; type?: string | null; needs?: string | null; effort?: string | null; heavy?: boolean; category?: string | null; size?: string | null }
+export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string | null; type?: string | null; needs?: string | null; effort?: string | null; heavy?: boolean; category?: string | null; size?: string | null; causedBy?: string | null }
 export function updateTask(s: Store, task: string, options: UpdateTaskOptions): Row {
   return s.tx(() => {
     const row = s.task(task); writable(s, row); active(row);
@@ -295,6 +297,7 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions): 
     if (options.heavy !== undefined && (options.heavy ? 1 : 0) !== row.heavy) patch.heavy = options.heavy ? 1 : 0;
     if (options.category !== undefined) patch.category = options.category === null ? null : categoryValue(options.category);
     if (options.size !== undefined) patch.size = options.size === null ? null : sizeValue(options.size);
+    if (options.causedBy !== undefined) patch.caused_by = options.causedBy === null ? null : pullName(pullRef(s, options.causedBy));
     const target = patch.for_role !== undefined ? patch.for_role : row.for_role;
     const onlyHuman = patch.human_only ?? row.human_only;
     check(!onlyHuman || !target || s.role(target).kind === 'human', 'Human-only items must be for a human', 3);
@@ -481,8 +484,9 @@ export function resolveBlocker(s: Store, blockerId: string, note: string): Row {
     const blocker = s.get('SELECT * FROM blockers WHERE workspace_id=? AND id=?', s.ws, id(blockerId, 'B')); check(blocker, 'Blocker not found in this workspace', 3);
     const task = s.task(`T${blocker.task_id}`), actor = s.requireActor();
     // A hold a human placed is cleared by a human or the role it waits on, not by the task's holder (T2989).
+    // The role that made a blocker knows what it waited for, so it may clear it after the task went on to others (T3124).
     const heldByHuman = s.role(blocker.created_by).kind === 'human';
-    check(human(s) || blocker.waiting_on === actor || (!heldByHuman && (task.owner === actor || unownedEditor(task, actor))), heldByHuman ? 'A hold a human placed is resolved by a human or the role it waits on' : 'Only a task editor, waiting role or a human can resolve this blocker', 3);
+    check(human(s) || blocker.waiting_on === actor || blocker.created_by === actor || (!heldByHuman && (task.owner === actor || unownedEditor(task, actor))), heldByHuman ? 'A hold a human placed is resolved by a human or the role it waits on' : 'Only a task editor, the role that made the blocker, the waiting role or a human can resolve this blocker', 3);
     check(!s.get("SELECT 1 FROM questions WHERE workspace_id=? AND blocker_id=? AND status='pending'", s.ws, blocker.id), 'Answer the linked human question instead of resolving its blocker directly', 4);
     return resolve(s, blocker, note);
   });
@@ -584,7 +588,12 @@ function guardAsk(s: Store, task: Row, options: AskOptions): { seen: string[]; s
   const unreadNotes = Boolean(reading?.newer) && !options.seenNotes;
   if (!unreadQuestions && !unreadPulls && !facts.length && !unreadNotes) return { seen, seenPulls: over.map(pullName) };
   const lines = matches.map(m => `H${m.id} on T${m.task_id} (${m.status === 'pending' ? `pending since ${m.created_at.slice(0, 10)}` : `answered ${m.answered_at.slice(0, 10)}`}): ${brief(m.question)}${m.answer ? `\n    answer: ${brief(m.answer)}` : ''}`);
-  const reasons: string[] = [], flags: string[] = [];
+  // kept: the same reasons as the refusals table keeps them, by their ids alone.
+  const reasons: string[] = [], flags: string[] = [], kept: string[] = [];
+  if (unreadQuestions) kept.push(`earlier questions look alike: ${matches.map(m => `H${m.id}`).join(', ')}`);
+  if (unreadNotes) kept.push(`a newer note or question on T${task.id}`);
+  if (unreadPulls) kept.push(`no longer open: ${over.map(pullName).join(', ')}`);
+  if (facts.length) kept.push(`facts that guard a word: ${facts.map(fact => fact.key).join(', ')}`);
   if (reading?.newer) {
     if (unreadNotes) reasons.push(`the task has a note or question newer than your last write on it. Check that yours is not answered there.\n${reading.lines.join('\n')}`);
     flags.push('--seen-notes');
@@ -600,7 +609,7 @@ function guardAsk(s: Store, task: Row, options: AskOptions): { seen: string[]; s
   if (facts.length) reasons.push(guardReason(facts));
   const named_facts = [...(options.seenFacts ?? []), ...facts.map(fact => fact.key)];
   if (named_facts.length) flags.push(`--seen-facts ${named_facts.join(',')}`);
-  check(false, `Not recorded: ${reasons.join('\nAlso, ')}\nIf yours is still needed, repeat it with ${flags.join(' ')}`, 4);
+  throw new AppError(`Not recorded: ${reasons.join('\nAlso, ')}\nIf yours is still needed, repeat it with ${flags.join(' ')}`, 4, kept.join('; '));
 }
 // askedBy: the role that asked, when a human records a question relayed for it (recordAnswered).
 // Every refusal that needs no lookup. The command line runs it before it looks pull requests
@@ -791,13 +800,16 @@ export function renderHumanBrief(data: { for_role: string | null; blocks_work: R
   ].join('\n');
 }
 
-/** A take, note or done that sassato refused writes nothing, so the refusal is kept apart for `stats` (T1387).
+/** A take, note, done, ask-human or add that sassato refused writes nothing, so the refusal is kept apart for `stats` (T1387).
  * Only a refusal (code 3, not allowed, or 4, not in a state for it) by a known role is kept, not a usage error;
- * when even that write is refused, the original refusal still stands. */
-export function recordRefusal(s: Store, verb: 'take' | 'note' | 'done', task: string, error: unknown): void {
+ * when even that write is refused, the original refusal still stands. A refused ask-human or add can quote a question, a
+ * note or a title, so its reason is the one the guard gave for keeping, or none (T3068). Neither has a task when it would
+ * have made one. */
+export function recordRefusal(s: Store, verb: 'take' | 'note' | 'done' | 'ask-human' | 'add', task: string | null, error: unknown): void {
   if (!(error instanceof AppError) || (error.code !== 3 && error.code !== 4) || !s.actor) return;
+  const reason = error.kept ?? (verb === 'ask-human' || verb === 'add' ? `another reason (exit ${error.code})` : error.message);
   try {
     s.role(s.actor);
-    s.tx(() => s.run('INSERT INTO refusals(workspace_id,role,verb,task,reason,code,created_at) VALUES(?,?,?,?,?,?,?)', s.ws, s.actor, verb, task.slice(0, 32), error.message.slice(0, 500), error.code, now()));
+    s.tx(() => s.run('INSERT INTO refusals(workspace_id,role,verb,task,reason,code,created_at) VALUES(?,?,?,?,?,?,?)', s.ws, s.actor, verb, task?.slice(0, 32) ?? null, reason.slice(0, 500), error.code, now()));
   } catch { /* the refusal itself is what the caller reports */ }
 }

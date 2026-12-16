@@ -53,6 +53,15 @@ td:first-child,td:last-child{white-space:nowrap}
 td:nth-child(2){min-width:12rem;overflow-wrap:anywhere}
 .caption,.pager{margin-top:.7rem}
 .pager{display:flex;gap:1rem}
+.said{display:grid;gap:1rem}
+.words{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:.6rem}
+.reply{border-left:3px solid #95d8bc;margin-top:.8rem;padding-left:.85rem}
+.reply.none{border-color:#e0b063}
+.marks,.led{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.7rem}
+.led li{overflow-wrap:anywhere;flex-basis:100%}
+.led .badge{margin-left:.3rem}
+summary{cursor:pointer;color:var(--green);margin-top:.4rem}
+label.check{display:flex;align-items:center;gap:.45rem;min-height:2.6rem}
 @media(max-width:39rem){nav,main{padding-inline:1rem}.heading{align-items:flex-start;flex-direction:column;gap:.25rem}.filter{align-items:stretch}.filter label{flex:1 1 9rem}}
 `;
 
@@ -60,7 +69,7 @@ function layout(active, heading, content, at) {
   const link = (href, label) => `<a href="${href}"${active === href ? ' aria-current="page"' : ""}>${label}</a>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escape(heading)} · Sassato</title><style>${styles}</style></head>
-<body><header><nav aria-label="Main"><strong>Sassato</strong>${link("/", "Sessions")}${link("/tasks", "Tasks")}</nav></header>
+<body><header><nav aria-label="Main"><strong>Sassato</strong>${link("/", "Sessions")}${link("/tasks", "Tasks")}${link("/said", "Said")}</nav></header>
 <main><div class="heading"><h1>${escape(heading)}</h1>${at ? `<p class="subtle">Read ${time(at)}</p>` : ""}</div>${content}</main></body></html>`;
 }
 
@@ -128,6 +137,73 @@ ${task.feedback ? '<br><span class="badge">Johan’s feedback</span>' : ""}</td>
 <p class="caption subtle">${filtered.length} matching · Page ${position} of ${pages}</p>
 ${pages > 1 ? `<div class="pager">${position > 1 ? pageLink(position - 1, "Previous") : ""}
 ${position < pages ? pageLink(position + 1, "Next") : ""}</div>` : ""}`, at);
+}
+
+const shownLines = 14;
+const shownLetters = 1400;
+
+/** A long text shows its beginning; the rest opens in place. */
+function words(text) {
+  const lines = text.trim().split("\n");
+  let end = 0;
+  for (let letters = 0; end < lines.length && end < shownLines && (end === 0 || letters + lines[end].length <= shownLetters); end++) {
+    letters += lines[end].length;
+  }
+  // A few lines more are not worth a press.
+  if (lines.length - end <= 3 && lines.slice(end).join("").length <= 300) end = lines.length;
+  const rest = lines.slice(end).join("\n");
+  return `<div class="words">${escape(lines.slice(0, end).join("\n"))}</div>${rest
+    ? `<details><summary>Show the rest (${lines.length - end} more ${lines.length - end === 1 ? "line" : "lines"})</summary><div class="words">${escape(rest)}</div></details>` : ""}`;
+}
+
+const withheld = '<p class="words subtle">Not shown: it may hold a password or key.</p>';
+const removed = '<p class="words subtle">This text was removed.</p>';
+const body = (item, render) => item.state === "kept" ? render(item.text) : item.state === "withheld" ? withheld : removed;
+
+/** What a human pasted is folded, and the lines a chat adds for a picture become one word. */
+function message(text) {
+  const parts = text.replace(/^[ \t]*\[Image[^\]\n]*\][ \t]*$/gm, "(picture)").split(/<pasted_content[^>]*>([\s\S]*?)<\/pasted_content[^>]*>/);
+  return parts.map((part, index) => !part.trim() ? "" : index % 2
+    ? `<details><summary>Pasted text (${part.trim().split("\n").length} lines)</summary><div class="words">${escape(part.trim())}</div></details>`
+    : words(part)).join("");
+}
+
+function saidItem(item) {
+  const open = item.led_to.filter((led) => led.open).length;
+  const marks = [
+    item.reply === "none" && item.state !== "removed" ? '<span class="badge stale">No reply yet</span>' : "",
+    item.unanswered ? `<span class="badge stale">Part not answered</span>` : "",
+    open ? `<span class="badge stale">Still open: ${open}</span>` : "",
+    item.question ? '<span class="badge">Question</span>' : "",
+  ].join("");
+  const led = item.led_to.map((one) => `<li>${/^T\d+$/.test(one.ref) ? `<a href="/tasks?q=${one.ref}">${one.ref}</a>` : escape(one.ref)} ${one.title === null
+    ? '<span class="subtle">(title not shown)</span>' : escape(one.title)} <span class="badge${one.open ? " stale" : " good"}">${escape(one.state)}</span></li>`).join("");
+  const replies = item.replies.map((reply) => `<div class="reply"><p class="subtle">${escape(reply.by)} replied ${time(reply.at)}</p>${body(reply, words)}</div>`).join("");
+  return `<article class="card" id="said-${Number(item.id)}"><p class="subtle">${time(item.said_at)} · to ${escape(item.to)} · <a href="/said?q=%23${Number(item.id)}">said ${Number(item.id)}</a></p>
+${body(item, message)}${marks ? `<div class="marks">${marks}</div>` : ""}
+${replies || (item.reply === "unknown" ? '<p class="reply none subtle">The reply was not kept: this is from before replies were.</p>' : "")}
+${item.unanswered ? `<p class="reply none"><strong>Not answered yet:</strong> ${escape(item.unanswered)}</p>` : ""}
+${led ? `<ul class="led">${led}</ul>` : ""}</article>`;
+}
+
+export function saidPage({ at, value }, query) {
+  const search = (query.get("q") ?? "").trim().slice(0, 200);
+  const questions = query.get("questions") === "1";
+  const repeated = query.get("repeated") === "1";
+  const address = (change) => {
+    const params = new URLSearchParams(Object.entries({ q: search, questions: questions ? "1" : "", repeated: repeated ? "1" : "", ...change }).filter(([, each]) => each));
+    return `/said?${escape(params.toString())}`;
+  };
+  const form = `<form class="filter" action="/said" method="get">
+<label class="search">Search<input name="q" value="${escape(search)}" placeholder="Words in a message or its reply" maxlength="200"></label>
+<label class="check"><input type="checkbox" name="questions" value="1"${questions ? " checked" : ""}>Questions only</label>
+${repeated ? '<input type="hidden" name="repeated" value="1">' : ""}<button type="submit">Show</button></form>`;
+  const { items, total, page, pages } = value;
+  const left = value.repeated
+    ? `<p class="caption subtle">${value.repeated} sent again and again, as a schedule does, ${repeated ? `are shown. <a href="${address({ repeated: "" })}">Leave them out</a>` : `are left out. <a href="${address({ repeated: "1" })}">Show them</a>`}</p>` : "";
+  return layout("/said", "What you said", `${form}${items.length ? `<div class="said">${items.map(saidItem).join("\n")}</div>` : '<p class="subtle">Nothing found.</p>'}
+<p class="caption subtle">${total} in all · Page ${page} of ${pages}</p>${left}
+${pages > 1 ? `<div class="pager">${page > 1 ? `<a href="${address({ page: page - 1 })}">Newer</a>` : ""}${page < pages ? `<a href="${address({ page: page + 1 })}">Older</a>` : ""}</div>` : ""}`, at);
 }
 
 export function errorPage(active) {

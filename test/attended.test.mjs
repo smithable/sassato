@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync,mkdirSync,copyFileSync,chmodSync,symlinkSync,readFileSync,writeFileSync,rmSync } from 'node:fs';
+import { mkdtempSync,mkdirSync,copyFileSync,chmodSync,symlinkSync,readFileSync,writeFileSync,readdirSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join,resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -13,22 +13,36 @@ import { saveNotificationProgress } from '../dist/notification-progress.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { randomUUID } from 'node:crypto';
 import { enrollAttended,enrollment } from '../dist/attended.js';
+import { attendedDriver,attendedPython,cleanAttended,recordedHolderRunning } from './fixtures/attended-processes.mjs';
 
 function fixture(t,provider='codex') {
   const dir=mkdtempSync(join(tmpdir(),'sassato-attended-')),db=join(dir,'state.db'),repo=join(dir,'repo'),bin=join(dir,'bin');mkdirSync(repo);mkdirSync(bin);
   const run=(cmd,args,options={})=>{const result=spawnSync(cmd,args,{encoding:'utf8',timeout:60000,...options});assert.equal(result.status,0,result.stdout+result.stderr);return result.stdout;};
   for(const args of [['init','-b','main'],['config','user.name','Fixture'],['config','user.email','fixture@example.invalid'],['-c','core.hooksPath=/dev/null','commit','--allow-empty','-m','seed']])run('git',args,{cwd:repo});
   copyFileSync(resolve('test/fixtures/attended-provider.py'),join(bin,provider));chmodSync(join(bin,provider),0o700);for(const name of ['sassato','sas'])symlinkSync(resolve('bin/sassato.js'),join(bin,name)); // the launcher's PATH starts at the build under test, as the runtime links now follow PATH (T2695)
+  const python=attendedPython(bin);
   const s=new Store(db,'human',{create:true});initWorkspace(s,'demo');
   setRole(s,'builder',{kind:'agent',provider,working_dir:repo});setRole(s,'controller',{kind:'agent'});
   setWorkspaceSettings(s,{busy_checks:[{name:'fixture-protected-work',type:'command',argv:['/usr/bin/false'],cwd:dir,timeout_ms:10000},{name:'late-fixture-guard',type:'command',argv:['python3','-c','import pathlib,sys;sys.exit(0 if pathlib.Path(sys.argv[1]).exists() else 1)',join(dir,'late-busy')],cwd:dir,timeout_ms:10000}],stop_file:join(dir,'STOP')});
   const task=addTask(s,{title:'Disposable attended fixture',forRole:'builder',owner:'builder'});s.actor='builder';takeTask(s,task.id);saveNotificationProgress(s,{cursor:0,expected_version:0});s.actor='human';
   const registered=registerCheckout(s,repo);const enrollment={checkout:registered.checkout_id,task:task.id,controller_role:'controller',controller_lock:join(dir,'controller.lock'),maintenance_lock:join(dir,'maintenance.lock')};enrollAttended(s,'builder',enrollment);
-  t.after(()=>{s.close();rmSync(dir,{recursive:true,force:true});});
+  t.after(()=>{s.close();cleanAttended(python,db);rmSync(dir,{recursive:true,force:true});});
   // The driver decides when the controller is stuck (no progress for 35 s, 300 s in all, T3109); this outer limit only catches the driver.
-  const drive=(scenario,extra={})=>JSON.parse(run('python3',['-B',resolve('test/fixtures/attended-driver.py'),process.execPath,resolve('bin/sassato.js'),db,scenario],{env:{...process.env,PATH:bin+':'+process.env.PATH,ATTENDED_FIXTURE_DB:db,...extra},timeout:330000}));
+  const drive=(scenario,extra={})=>JSON.parse(run(python,['-B',attendedDriver,process.execPath,resolve('bin/sassato.js'),db,scenario],{env:{...process.env,PATH:bin+':'+process.env.PATH,ATTENDED_FIXTURE_DB:db,ATTENDED_FIXTURE_REAL_PYTHON:python,...extra},timeout:330000}));
   return {s,dir,db,repo,bin,drive,task,run};
 }
+test('an early driver failure ends its PTY holder before bootstrap registration',t=>{
+  const f=fixture(t),stub=join(f.dir,'unregistered.mjs');
+  writeFileSync(stub,'setInterval(() => {}, 1000);\n');
+  assert.throws(()=>{
+    const result=f.drive('fail-after-holder',{ATTENDED_FIXTURE_BOOTSTRAP:stub});
+    assert.fail(result.output);
+  },/Fixture driver failure before bootstrap registration/);
+  const runtimes=readdirSync(f.dir).filter(name=>name.startsWith('.sat-'));
+  assert.equal(runtimes.length,1);
+  assert.equal(f.s.get('SELECT bootstrap_pid FROM managed_transitions').bootstrap_pid,null);
+  assert.equal(recordedHolderRunning(join(f.dir,runtimes[0],'fixture-holder.pid')),false);
+});
 test('attended controller completes two generations, keeps dirty bytes, replays mail and releases only after verified exit',t=>{
   const f=fixture(t),result=f.drive('complete');assert.equal(result.code,0,result.output);assert.equal(result.approvals,2);
   assert.equal(readFileSync(join(f.repo,'attended-probe.txt'),'utf8'),'line one\nline two\n');assert.equal(readFileSync(join(f.repo,'attended-sentinel.txt'),'utf8'),'keep these bytes\n');

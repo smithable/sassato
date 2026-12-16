@@ -13,11 +13,12 @@ import { execFileSync } from 'node:child_process';
 import { processIdentity } from '../dist/coordination.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync,mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync,readdirSync,statSync,existsSync } from 'node:fs';
+import fs,{ chmodSync,mkdirSync,mkdtempSync,rmSync,writeFileSync,readFileSync,readdirSync,statSync,existsSync } from 'node:fs';
 import { spawn,spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
 import { workerEnvironment } from '../dist/supervisor-successor.js';
-import { cgroupMembers,handOver,unitArguments,unitName } from '../dist/supervisor-unit.js';
+import { cgroupMembers,handOver,mainOfService,unitArguments,unitName } from '../dist/supervisor-unit.js';
 import { tmpdir } from 'node:os';
 import { join,dirname,resolve } from 'node:path';
 import { fixture,until } from './fixtures/controller.mjs';
@@ -173,6 +174,55 @@ test('a re-read that changes stops the replacement at that step, blocks the role
       assert.equal(log.some(e=>['signal','spawned','released'].includes(e.step)),false,'clearing the block resumes nothing: '+JSON.stringify(log));
     });
   }
+});
+
+test('a process that stays unreadable after the exit blocks the role, and no successor is started',async t=>{
+  // An ordinary process, refused only to this test's own reads: a really unreadable one would block a live role's replacement on the same machine.
+  const {f}=await drained(t),{log,units,io}=service(t,f),real=fs.readFileSync;let refused;
+  fs.readFileSync=(path,...rest)=>{if(refused&&path===`/proc/${refused.pid}/environ`)throw Object.assign(new Error('refused'),{code:'EACCES'});return real(path,...rest);};syncBuiltinESMExports();
+  io.log=entry=>{log.push(entry);if(entry.step==='signal')refused=spawn('/usr/bin/sleep',['60'],{stdio:'ignore'});};
+  t.after(()=>{fs.readFileSync=real;syncBuiltinESMExports();refused?.kill('SIGKILL');});
+  await successorRound(f.s,Date.now(),io);
+  assert.match(log.find(e=>e.step==='blocked')?.reason??'',new RegExp(`remain or cannot be read: .*\\b${refused.pid}\\b`),JSON.stringify(log));
+  assert.equal(units.started.length,0);assert.equal(worker(f).state,'blocked');assert.equal(worker(f).generation,1);
+});
+
+/** Refuses this test's own reads of some processes' environments, as a program that protects itself refuses everybody's. */
+function refuseReads(t,refused){
+  const real=fs.readFileSync;
+  fs.readFileSync=(path,...rest)=>{if(refused.some(pid=>path===`/proc/${pid}/environ`))throw Object.assign(new Error('refused'),{code:'EACCES'});return real(path,...rest);};syncBuiltinESMExports();
+  t.after(()=>{fs.readFileSync=real;syncBuiltinESMExports();});
+}
+// Its child reads a pipe only the main process holds, so it ends with that one however the test ends; nothing outlives two minutes.
+const SERVICE=[process.execPath,'-e',"require('node:child_process').spawn('/usr/bin/cat',{stdio:['pipe','ignore','ignore']});setTimeout(()=>process.exit(),120_000)"];
+test('an unreadable main process of a service, like gpg-agent, does not stand in the way of a replacement; its child does (T3513)',async t=>{
+  for(const [label,released] of [['the main process',true],['a child of the service',false]]){
+    await t.test(label,async t=>{
+      const {f}=await drained(t),{log,units,io}=service(t,f);
+      await units.start('gpg-agent.service',f.dir,SERVICE);units.started.length=0;
+      const group='/fake/gpg-agent.service',main=units.show('gpg-agent.service').mainPid;
+      await until(()=>units.members(group).length===2,'the service and its child');
+      const child=units.members(group).find(pid=>pid!==main),start=processIdentity(child);
+      t.after(()=>until(()=>positivelyGone(child,start),'the child ended with its service'));
+      refuseReads(t,units.members(group).filter(pid=>(pid===main)===released));
+      await successorRound(f.s,Date.now(),io);
+      assert.equal(log.some(e=>e.step==='released'),released,JSON.stringify(log));assert.equal(units.started.length,released?1:0);
+    });
+  }
+});
+test('only the running main process of a service of its own is shown to be started elsewhere (T3513)',()=>{
+  const group='/user.slice/app.slice/gpg-agent.service',state={active:'active',mainPid:7,cgroup:group},same=()=>'boot:150';
+  const shown=({at=group,show=()=>state,identity=same}={})=>mainOfService({cgroupOf:()=>at,show},7,'150',identity);
+  assert.equal(shown(),true);
+  assert.equal(shown({at:'/user.slice/app.slice/dbus-:1.2-org.x@0.service',show:()=>({...state,cgroup:'/user.slice/app.slice/dbus-:1.2-org.x@0.service'})}),true);
+  for(const [label,change] of Object.entries({
+    'not its main process':{show:()=>({...state,mainPid:8})},'not running':{show:()=>({...state,active:'inactive'})},
+    'the unit lives elsewhere':{show:()=>({...state,cgroup:'/other/gpg-agent.service'})},'the manager cannot be asked':{show:()=>{throw new Error('no bus');}},
+    'a scope':{at:'/user.slice/app.slice/run-1.scope',show:()=>({...state,cgroup:'/user.slice/app.slice/run-1.scope'})},
+    'below the service':{at:group+'/inner',show:()=>({...state,cgroup:group+'/inner'})},'no group':{at:''},
+    'a generation of ours':{at:'/user.slice/app.slice/sassato-gen-w-1.service',show:()=>({...state,cgroup:'/user.slice/app.slice/sassato-gen-w-1.service'})},
+    'another process by now':{identity:()=>'boot:151'},'gone by now':{identity:()=>null},
+  }))assert.equal(shown(change),false,label);
 });
 
 test('a user manager that cannot be asked, or a process left in the unit of the old generation, means no signal',async t=>{
@@ -339,6 +389,9 @@ test('the marker scan: a refusal that passes in a moment is read again; one that
   };
   assert.deepEqual(scanScope('w:1',{pid:10,process_start:'boot:100'},proc,read),{leader:false,others:[],unknown:[21]});
   assert.ok(tries[20]>2&&tries[21]>2,JSON.stringify(tries));
+  // On a loaded machine pass after pass can meet a process on its way in: half a second of refusals is still a moment (T3161).
+  let first;const slow=path=>{if(path.endsWith('/environ')&&performance.now()<(first??=performance.now())+500)throw Object.assign(new Error('refused'),{code:'EACCES'});return readFileSync(path,'utf8');};
+  assert.deepEqual(scanScope('w:1',{pid:10,process_start:'boot:100'},proc,slow),{leader:false,others:[],unknown:[]});
   // The refused one ends and leaves a child: the next pass over the whole table finds it.
   const fork=path=>{if(path.endsWith('20/environ')&&!existsSync(join(proc,'22'))){mkdirSync(join(proc,'22'));writeFileSync(join(proc,'22','stat'),readFileSync(join(proc,'20','stat'),'utf8').replace('20','22'));writeFileSync(join(proc,'22','environ'),'SASSATO_SCOPE_MARKER=w:1\0');rmSync(join(proc,'20'),{recursive:true});rmSync(join(proc,'21'),{recursive:true});throw Object.assign(new Error('refused'),{code:'EACCES'});}return readFileSync(path,'utf8');};
   assert.deepEqual(scanScope('w:1',{pid:10,process_start:'boot:100'},proc,fork),{leader:false,others:[22],unknown:[]});
@@ -695,6 +748,22 @@ test('pick_start_roles lists only roles in finish_roles (T3577)',t=>{
     setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:['builder'],finish_roles:['builder'],pick_start_roles:['builder']});
     assert.deepEqual(workspaceSettings(f.s).pick_start_roles,['builder']);
   });
+});
+
+test('ready names a held task that would stop the replacement, and the replacement read stands down on it (T3664)',async t=>{
+  const run=await successor(t),{f,log,io}=run,{ready,endWaiter}=await handingOver(run,2);await endWaiter();
+  const actor=f.s.actor;f.s.actor='human';const held=addTask(f.s,{title:'Waits on a person',owner:'builder'});f.s.actor=actor;
+  const set=(status,human=0)=>f.s.run('UPDATE tasks SET status=?,human_only=? WHERE id=?',status,human,Number(held.id.slice(1)));
+  for(const [status,human,said] of [['blocked',0,'is blocked'],['open',0,'is open'],['doing',1,'is doing, human-only']]){
+    set(status,human);refused(await ready(),new RegExp(`Not ready: ${held.id} ${said}\\. `));assert.equal(worker(f).state,'running');
+  }
+  set('review');json(await ready());assert.equal(worker(f).state,'ready');
+  // Changed after ready: no signal, no block, and the log names it.
+  set('review',1);log.length=0;await successorRound(f.s,Date.now(),io);
+  assert.match(JSON.stringify(log),new RegExp(`a held task would stop the replacement: ${held.id} is review, human-only`));
+  assert.equal(log.some(e=>['signal','blocked'].includes(e.step)),false,JSON.stringify(log));assert.equal(worker(f).state,'ready');
+  set('review');log.length=0;await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(log.filter(e=>e.event==='actuation').map(e=>e.step).filter(s=>s!=='re-read'),['signal','spawned','released'],JSON.stringify(log));
 });
 
 test('a supervised generation takes over, declares itself ready once its waiter has ended, and is replaced in turn',async t=>{
@@ -1157,6 +1226,10 @@ test('retiring a record is refused while a process of the generation is live, an
   // A young process whose environment cannot be read could be one of the generation's.
   const hidden=path=>{if(path===`/proc/${stray.pid}/environ`)throw Object.assign(new Error('denied'),{code:'EACCES'});return ownOnly(path);};
   assert.throws(()=>retire(run,{read:hidden}),new RegExp(`cannot be read: .*\\b${stray.pid}\\b`));
+  // The same refusal from a service's main process is no obstacle (T3513): only the marked one is named.
+  await units.start('gpg-agent.service',f.dir,['/usr/bin/sleep','120']);const agent=units.show('gpg-agent.service').mainPid;
+  const protects=path=>{if(path===`/proc/${agent}/environ`)throw Object.assign(new Error('denied'),{code:'EACCES'});return hidden(path);};
+  assert.throws(()=>retire(run,{read:protects}),error=>error.message.includes(String(stray.pid))&&!error.message.includes(String(agent)));
   // Records that say all of it predates this boot do not hide a process that carries the marker.
   const kept=f.s.all('SELECT id,bootstrap_pid,bootstrap_start,created_at,updated_at FROM managed_transitions');
   f.s.run("UPDATE managed_transitions SET bootstrap_pid=NULL,bootstrap_start=NULL,created_at='2000-01-01T00:00:00.000Z',updated_at='2000-01-01T00:00:00.000Z'");
@@ -1519,8 +1592,21 @@ test('a generation that worked an hour gives the role its tries back',async t=>{
 // T2425 slice 3 B: a live supervised Codex generation of a role in end_silent_roles, silent past an unanswered ping and half
 // an hour, is ended by TERM; the next round finds it dead and the restart asks for a new start. The look is the test's.
 const silentLook=(f,over={})=>(s,role,now,locks)=>({...lookAt(s,role,now,locks),session:'running',tasks:1,unread:0,jobs:0,ping:'overdue',nudged:true,stop:false,quiet:false,silent_enough:true,last_write:null,...over});
-async function runningGeneration(t,{silentEnd=true}={}){
-  const run=unstarted(t),{f,log,units,io,ask}=run;json(ask());
+async function runningGeneration(t,{silentEnd=true,withWatcher=false}={}){
+  const run=unstarted(t),{f,log,units,io,ask}=run;
+  if(withWatcher){
+    // Stand-ins started by the provider in its own session. The script lives outside this build.
+    const old=join(run.fake.bin,'older','dist'),provider=join(run.fake.bin,'claude');
+    mkdirSync(old,{recursive:true});
+    writeFileSync(join(old,'supervised-watch.js'),'setTimeout(()=>{},60000);');
+    writeFileSync(provider,readFileSync(provider,'utf8')+`
+const spawn=require('node:child_process').spawn;
+const server=spawn(process.execPath,['-e','setTimeout(()=>{},60000)'],{stdio:'ignore'});
+const watcher=spawn(process.execPath,[box+'/older/dist/supervised-watch.js'],{stdio:'ignore',env:{...process.env,SASSATO_CODEX_SERVER_PID:String(server.pid)}});
+fs.writeFileSync(box+'/helpers',JSON.stringify([server.pid,watcher.pid]));
+`);
+    f.s.event('supervisor-start','builder','requested',{task:f.task.id,checkout:f.checkout.checkout_id,by:'service-start'});
+  }else json(ask());
   await successorRound(f.s,Date.now(),io);
   await until(()=>existsSync(run.fake.seen),'the provider started');
   json(await run.fake.ask(1,'supervise','assignment'));json(await run.fake.ask(1,'supervise','reconcile','--session-id','conversation-1'));
@@ -1557,6 +1643,24 @@ test('a silent Codex generation of a role in end_silent_roles is ended by TERM, 
   // It ran two hours before it fell silent: its tries are back, and this is try 1.
   assert.deepEqual(restartEvents(f).map(e=>e.action),['ending-silent','ended-silent','tries-reset','asked']);
   assert.equal(worker(f),undefined);assert.equal(retired(f).map(r=>JSON.parse(r.detail))[0].worker_id,id);
+});
+
+test('a silent generation with a watcher from an older install retires and requests its replacement',async t=>{
+  const {fake,f,io,log,pid,process_start,outcome}=await runningGeneration(t,{withWatcher:true});
+  const [server,watcher]=JSON.parse(readFileSync(join(fake.bin,'helpers'),'utf8'));
+  const recorded={pid:server,start:processIdentity(server)},watchStart=processIdentity(watcher);
+  assert.ok(recorded.start&&watchStart);
+  f.s.run("UPDATE managed_transitions SET payload=json_set(payload,'$.codex_app_server',json(?)) WHERE worker_id=? AND generation=1 AND bootstrap_pid IS NOT NULL",JSON.stringify(recorded),worker(f).id);
+  io.look=silentLook(f);
+  await successorRound(f.s,Date.now(),io);
+  assert.ok(log.some(e=>e.step==='ended-silent'),JSON.stringify(log));
+  assert.ok(positivelyGone(pid,process_start)&&positivelyGone(server,recorded.start)&&positivelyGone(watcher,watchStart));
+  const request=openStart(f.s,'builder');
+  assert.ok(Number.isInteger(request.silent_record));
+  // As in the silent restart fixture above, stand in for the provider's successful start.
+  startOutcome(f.s,'builder',io,request,'started',{worker_id:'replacement'});
+  assert.equal(outcome().at(-1).action,'started');
+  assert.equal(openStart(f.s,'builder'),undefined);
 });
 
 test('a failed silent restart report leaves the started outcome and the captured evidence',t=>{

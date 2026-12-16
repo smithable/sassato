@@ -13,7 +13,7 @@ import { check, fail } from './errors.js';
 import { send, sessions, sessionState } from './coordination.js';
 import { getCheckpoint } from './checkpoints.js';
 import { activeStop } from './control.js';
-import { OWN_WRITE } from './mail-wait.js';
+import { OWN_WRITE, stalledTask } from './mail-wait.js';
 import { lasted, quietAt, reportStall } from './stalls.js';
 import { requestSupervisorPing } from './supervisor-monitor.js';
 import { nudgePace, roleNudged, workspaceSettings } from './workspace-settings.js';
@@ -31,11 +31,12 @@ export interface Look {
   session: 'running' | 'stale' | 'ended' | 'unknown' | 'none'; pid: number | null;
   waiter: 'armed' | 'ended' | 'none';
   last_write: string | null; checkpoint_minutes: number | null;
+  stalled_task?: string;
   tasks: number; unread: number; jobs: number;
   ping: 'none' | 'pending' | 'overdue' | 'acknowledged' | 'late';
   nudged: boolean; stop: boolean; quiet: boolean; silent_enough: boolean; locks: string[];
 }
-export type Verdict = 'stand-down' | 'ok' | 'busy' | 'pending' | 'nudge' | 'unanswered' | 'dead' | 'unverifiable';
+export type Verdict = 'stalled' | 'stand-down' | 'ok' | 'busy' | 'pending' | 'nudge' | 'unanswered' | 'dead' | 'unverifiable';
 export type Act = 'ping' | 'ask-checkpoint' | 'report';
 export interface Decision { verdict: Verdict; reason: string; acts: Act[] }
 
@@ -50,6 +51,8 @@ export function decide(look: Look, nudgeMinutes: number): Decision {
   if (look.session === 'stale')
     return { verdict: 'dead', reason: `the recorded process is gone (session ${look.session}) with ${ready} ready item(s)`, acts: ['report'] };
   if (look.quiet) return { verdict: 'ok', reason: 'quiet hours', acts: [] };
+  if (look.stalled_task && look.session === 'running' && !look.jobs && look.ping !== 'overdue')
+    return { verdict: 'stalled', reason: `responsive but no task progress for 30 minutes, next ${look.stalled_task}`, acts: look.ping === 'none' ? ['ping', 'report'] : ['report'] };
   if (!look.silent_enough) return { verdict: 'ok', reason: 'wrote within the nudge time', acts: [] };
   if (look.session === 'ended' || look.session === 'none')
     return { verdict: 'unverifiable', reason: look.session === 'none' ? 'no session is registered for the role' : 'the session ended with ready work waiting', acts: ['report'] };
@@ -91,6 +94,7 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
     waiter: waiter?.action === 'armed' ? 'armed' : waiter ? 'ended' : 'none',
     last_write: write?.created_at ?? null,
     checkpoint_minutes: checkpoint ? Math.floor((now - Date.parse(checkpoint.saved_at)) / MINUTE) : null,
+    stalled_task: stalledTask(s, role, now),
     tasks: count("SELECT count(*) n FROM tasks WHERE workspace_id=? AND human_only=0 AND ((owner=? AND status='doing') OR (owner IS NULL AND status='open' AND for_role=?))", s.ws, role, role),
     unread: count("SELECT count(*) n FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state='unread' AND m.body NOT LIKE 'Please save a checkpoint now%'", s.ws, role),
     jobs: count("SELECT count(*) n FROM jobs WHERE role=? AND (status IN ('waiting','running') OR (orphans IS NOT NULL AND orphans!='[]'))", role),
