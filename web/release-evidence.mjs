@@ -1,0 +1,87 @@
+// Run by a local timer: which commits are in the release that runs now. It asks the service's public health address,
+// with a request that names nobody, and the local clones' own history, and writes one small file for sassato changes-page.
+import { execFile } from "node:child_process";
+import { open, rename, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const exec = promisify(execFile);
+const HEALTH = "https://smithable.ai/health";
+// The answer is "ok STAMP CLOUD ENGINE"; these are the repositories its two commits are of, in that order.
+export const REPOSITORIES = ["smithable/smithable-cloud", "smithable/smithable"];
+const DAYS = 60, MAX_ANSWER = 200;
+
+/** The release's commits by repository, or an error: a page that only looks like an answer proves nothing. */
+export function parseHealth(text) {
+  const match = /^ok \d{14} ([0-9a-f]{7,40}) ([0-9a-f]{7,40})\n?$/.exec(text);
+  if (!match) throw new Error("The health address did not name a release");
+  return Object.fromEntries(REPOSITORIES.map((repository, index) => [repository, match[index + 1]]));
+}
+
+/** The whole answer. One longer than a release line is refused, not cut to fit. */
+export async function health(get = fetch) {
+  const answer = await get(HEALTH, { redirect: "error", signal: AbortSignal.timeout(10_000), headers: { "User-Agent": "release-check" } });
+  if (!answer.ok) throw new Error(`The health address answered ${answer.status}`);
+  const parts = [];
+  let size = 0;
+  for await (const part of answer.body ?? []) {
+    size += part.length;
+    if (size > MAX_ANSWER) throw new Error("The health address answered more than a release line");
+    parts.push(part);
+  }
+  return Buffer.concat(parts).toString("utf8");
+}
+
+/** Every ancestor of the released commit since a time, over all parents. No fetch: an unknown commit, or a clone without its whole history, is an error. */
+async function contained(clone, commit, since) {
+  const git = async (...args) => (await exec("git", ["-C", clone, ...args], {
+    timeout: 20_000, maxBuffer: 8 << 20, env: { PATH: process.env.PATH, HOME: process.env.HOME, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
+  })).stdout.trim();
+  if ((await git("rev-parse", "--is-shallow-repository")) !== "false") throw new Error("A clone does not have its whole history");
+  const full = await git("rev-parse", "--verify", "--end-of-options", `${commit}^{commit}`);
+  return (await git("rev-list", `--since-as-filter=${since}`, full, "--")).split("\n");
+}
+
+/** All of it or nothing: one repository that cannot be read leaves no proof at all, also not the proof from before. */
+export async function collect(clones, { read = health, at = new Date() } = {}) {
+  const checked_at = at.toISOString(), since = Math.floor(at.getTime() / 1000) - DAYS * 86_400;
+  try {
+    const commits = parseHealth(await read());
+    const entries = await Promise.all(Object.entries(commits).map(async ([repository, commit]) => {
+      if (!clones[repository]) throw new Error(`No clone is named for ${repository}`);
+      return [repository, await contained(clones[repository], commit, since)];
+    }));
+    return { version: 1, checked_at, proven: true, history_from: new Date(since * 1000).toISOString(), repositories: Object.fromEntries(entries) };
+  } catch (error) {
+    // The reason goes to the timer's own log, not into the file.
+    console.error(`No release is proven: ${String(error.message).split("\n")[0].slice(0, 200)}`);
+    return { version: 1, checked_at, proven: false };
+  }
+}
+
+/** A reader sees the old file or the new one, never a part. */
+export async function write(path, value) {
+  const part = join(dirname(path), `.release-evidence-${process.pid}`);
+  try {
+    const file = await open(part, "wx", 0o600);
+    try {
+      await file.writeFile(`${JSON.stringify(value)}\n`);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(part, path);
+  } catch (error) {
+    await rm(part, { force: true });
+    throw error;
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { RELEASE_EVIDENCE: path, RELEASE_CLOUD_CLONE: cloud, RELEASE_ENGINE_CLONE: engine } = process.env;
+  if (!path || !cloud || !engine) throw new Error("Set RELEASE_EVIDENCE, RELEASE_CLOUD_CLONE and RELEASE_ENGINE_CLONE");
+  const value = await collect({ [REPOSITORIES[0]]: cloud, [REPOSITORIES[1]]: engine });
+  await write(path, value);
+  if (!value.proven) process.exitCode = 1;
+}

@@ -3,6 +3,8 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 const roleName = /^[a-z][a-z0-9_-]*$/i;
+/** Sassato's exit code for a caller that may not do what it asked. */
+export const refused = (error) => error?.code === 3;
 const taskId = /^T[1-9]\d*$/;
 
 export function readSassato(workspace) {
@@ -14,13 +16,29 @@ export function readSassato(workspace) {
   };
 }
 
-export async function readSessions(read) {
+/**
+ * The sessions at work, or all of them. A role works when its process runs and it holds unfinished work. One that should
+ * work and does not comes first: it holds a task in work or review while its process is gone, or has not answered the
+ * supervisor in time. A heartbeat says nothing here: no session renews it while it works.
+ */
+export async function readSessions(read, all = false) {
   const snapshot = await read("supervise", "status");
-  const sessions = [];
-  for (const worker of snapshot.workers) {
-    if (!roleName.test(worker.role ?? "")) continue;
-    const session = worker.session;
-    const running = session?.state === "running" && !session.ended_at;
+  const roles = snapshot.workers.filter(({ role }) => roleName.test(role ?? "")).map((worker) => {
+    const work = worker.work.filter((item) => taskId.test(item.id));
+    const active = work.filter(({ status }) => status === "doing" || status === "review");
+    const running = worker.session?.state === "running" && !worker.session.ended_at;
+    const supervised = ["running", "draining"].includes(worker.management?.state);
+    const silent = supervised && worker.responsiveness?.state === "overdue";
+    return {
+      worker, work, active,
+      state: silent ? "Not answering" : running ? "Running" : "Stopped",
+      attention: silent || (!running && (supervised || active.length > 0)),
+      shown: running && work.length > 0,
+    };
+  });
+  const listed = roles.filter((role) => all || role.attention || role.shown)
+    .sort((a, b) => Number(b.attention) - Number(a.attention) || Number(b.shown) - Number(a.shown));
+  const sessions = await Promise.all(listed.map(async ({ worker, work, active, state, attention }) => {
     let checkpoint;
     if (worker.checkpoint?.id) {
       try {
@@ -29,14 +47,13 @@ export async function readSessions(read) {
         // A missing or unreadable checkpoint must not hide the rest of the session list.
       }
     }
-    const work = worker.work.filter((item) => taskId.test(item.id));
-    sessions.push({
+    const signs = [worker.session?.last_seen_at, worker.responsiveness?.ping?.acknowledged_at, checkpoint?.saved_at];
+    return {
       role: worker.role,
-      state: running ? (session.heartbeat_stale ? "Heartbeat stale" : "Running") : "Stopped",
-      heartbeat: session?.last_seen_at,
+      state, attention,
+      seen: signs.filter(Boolean).sort().at(-1),
       supervision: worker.management?.state,
-      tasks: work.filter(({ status }) => status === "doing" || status === "review")
-        .map(({ id, status }) => ({ id, status })),
+      tasks: active.map(({ id, status }) => ({ id, status })),
       blocked: work.filter(({ status }) => status === "blocked").length,
       checkpoint: worker.checkpoint?.id ? {
         id: worker.checkpoint.id,
@@ -45,9 +62,9 @@ export async function readSessions(read) {
         current: checkpoint?.current,
         next: checkpoint?.next,
       } : undefined,
-    });
-  }
-  return sessions;
+    };
+  }));
+  return { sessions, hidden: roles.length - listed.length };
 }
 
 export async function readTasks(read) {
@@ -66,6 +83,9 @@ export async function readTasks(read) {
         forRole: task.for_role,
         status: task.status,
         updated: task.updated_at,
+        finished: task.completed_at,
+        priority: task.priority ?? 0,
+        humanOnly: task.human_only === true,
         feedback: task.johan_feedback === true,
       });
     }
@@ -90,6 +110,14 @@ export async function readSaid(read, query) {
     ...(query.get("questions") === "1" ? ["--questions"] : []),
     ...(query.get("repeated") === "1" ? ["--repeated"] : []));
   return { at: Date.now(), value };
+}
+
+/** The questions that wait on one human. Sassato decides at every request whether this viewer may read them, so nothing is
+ * kept here: a permission taken back ends the page at once. */
+export async function readQuestions(read, human) {
+  if (!roleName.test(human ?? "")) throw new Error("No human is set for the questions page");
+  const { questions } = await read("pending-questions", "--for", human);
+  return { at: Date.now(), value: questions };
 }
 
 export function cached(load, milliseconds = 10_000) {
