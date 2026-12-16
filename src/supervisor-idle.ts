@@ -1,5 +1,6 @@
 // A cooperative idle shutdown applies only to the generation whose launched task finished.
 import type { Row, Store } from './storage.js';
+import { workspaceSettings } from './workspace-settings.js';
 import { send } from './coordination.js';
 
 export function idleRequest(s: Store, w: Row): Row | undefined {
@@ -12,6 +13,7 @@ export function idleRequest(s: Store, w: Row): Row | undefined {
 }
 
 export function idleWorkFinished(s: Store, w: Row): boolean {
+  if (!workspaceSettings(s).finish_roles?.includes(w.role)) return false;
   const context = JSON.parse(w.context);
   if (context.evidence_kind !== 'supervised' || s.task(context.task_id).status !== 'done') return false;
   return !s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND (owner=? OR (owner IS NULL AND for_role=?)) AND status NOT IN ('done','dropped') LIMIT 1", s.ws,w.role,w.role)
