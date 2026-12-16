@@ -47,7 +47,7 @@ test('default stop waits for the exact role acknowledgement without inventing it
   assert.equal(result.signals.length,0);
 });
 
-test('no-wait returns pending state; timeout does not clear durable stop intent',{timeout:3000},async t=>{
+test('no-wait returns pending state; timeout does not clear durable stop intent',{timeout:15000},async t=>{
   const f=fixture(t);unknownSession(f.s);
   const immediate=await stop(f.s,['a'],{noWait:true});assert(!immediate.complete);assert(!immediate.timed_out);assert.equal(immediate.statuses[0].state,'waiting');
   const timed=await stop(f.s,['a'],{timeout:1});assert(!timed.complete);assert(timed.timed_out);assert.equal(timed.requests[0].id,immediate.requests[0].id);

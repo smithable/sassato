@@ -1,10 +1,11 @@
 import { fixtureConfig } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { send, processIdentity } from '../dist/coordination.js';
@@ -15,7 +16,7 @@ import { beatAt, beatFile } from '../dist/waiter-beat.js';
 const root = new URL('..', import.meta.url).pathname;
 const until = async (ok, ms = 10000) => { const end = Date.now() + ms; while (Date.now() < end) { if (ok()) return true; await new Promise((r) => setTimeout(r, 50)); } return false; };
 
-test('a SIGSTOPped waiter shows as a stale beat, a running one does not, and only with urgent mail waiting (T2664)', async (t) => {
+test('a SIGSTOPped waiter shows as a stale beat, a running one does not, and only with urgent mail waiting (T2664)', { timeout: 15000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'sassato-beat-'));
   const db = join(dir, 'state.db');
   const s = new Store(db, 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
@@ -23,21 +24,38 @@ test('a SIGSTOPped waiter shows as a stale beat, a running one does not, and onl
     import { Store } from ${JSON.stringify(root + 'dist/storage.js')};
     import { waitForWork } from ${JSON.stringify(root + 'dist/mail-wait.js')};
     const s = new Store(${JSON.stringify(db)}, 'a'); s.use('team');
-    await waitForWork(s, { since: 0, idleMinutes: 50, nudge: true, timeout: 120 });
-  `], { stdio: 'ignore' });
-  t.after(() => { try { child.kill('SIGKILL'); } catch {} if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
-  const file = beatFile(s, 'a');
-  assert.ok(await until(() => existsSync(file)), 'the waiter beats at once');
+    // The waiter has left its database snapshot before it calls sleep. Hold it
+    // here so SIGSTOP cannot freeze a transaction while the parent is writing.
+    const clock = {
+      now: Date.now,
+      monotonic: () => performance.now(),
+      sleep: () => new Promise(resolve => {
+        process.once('message', resolve);
+        process.send('waiting outside the database');
+      }),
+    };
+    await waitForWork(s, { since: 0, idleMinutes: 50, nudge: true, timeout: 120, clock });
+  `], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  const exited = once(child, 'close');
+  t.after(async () => {
+    child.kill('SIGKILL');
+    await exited;
+    if (s.db.isOpen) s.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const [ready] = await once(child, 'message', { signal: t.signal });
+  assert.equal(ready, 'waiting outside the database');
+  assert.ok(beatAt(s, 'a'), 'the waiter beats before it sleeps');
   const armed = (pid) => s.tx(() => s.event('waiter', 'a', 'armed', { pid, identity: processIdentity(pid), beat: true }));
   armed(child.pid);
-  const urgent = s.tx(() => { s.actor = 'b'; try { return send(s, ['a'], 'urgent one', { urgent: true }); } finally { s.actor = 'human'; } });
+  s.tx(() => { s.actor = 'b'; try { send(s, ['a'], 'urgent one', { urgent: true }); } finally { s.actor = 'human'; } });
   const later = Date.now() + 11 * 60_000;
   // Running: its beat is fresh, and the mail has not waited past the settle either.
   assert.equal(frozenWaiter(s, 'a', Date.now()), undefined);
   // Frozen: no loop, no beat. 11 minutes on, the beat is stale and the urgent mail has waited.
-  child.kill('SIGSTOP');
   const stopped = beatAt(s, 'a');
-  await new Promise((r) => setTimeout(r, 1500));
+  assert.ok(child.kill('SIGSTOP'));
+  assert.ok(await until(() => /^State:\s+T/m.test(readFileSync(`/proc/${child.pid}/status`, 'utf8'))), 'the waiter stopped');
   assert.equal(beatAt(s, 'a'), stopped, 'a stopped process beats no more');
   const found = frozenWaiter(s, 'a', later);
   assert.equal(found?.pid, child.pid);

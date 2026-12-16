@@ -36,6 +36,10 @@ the systemd user manager to give fixtures their own process ancestry. This lets
 fixtures use their own test identities and exercise the real CLI permission
 checks. Interrupting the runner stops its test service.
 
+When running a fixture directly, check that its CLI resolves to the same
+checkout that produced the built modules imported by the fixture. A globally
+installed CLI or a stale build can use a different database schema.
+
 CI runs these checks on Node 24 and 26. Add meaningful regression tests for changes to
 persistence, permissions, routing or process lifecycle behavior. Use temporary databases
 and fixture providers; never run tests against your real workspace or launch real agents.

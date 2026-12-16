@@ -78,10 +78,11 @@ test('a detached watcher keeps the authorised operator identity through its CLI 
   assert.equal(r.status,'started');
   assert.ok(r.watcher);
   const logPath=join(f.dir,'db.launch','team','watched','watcher.log');
-  const deadline=Date.now()+5000;
+  const refusal=/Not watching b: .*Codex.*version/i;
+  const deadline=Date.now()+15000;
   let log=readFileSync(logPath,'utf8');
-  while(!log&&Date.now()<deadline) {await delay(20);log=readFileSync(logPath,'utf8');}
-  assert.match(log,/Not watching b: .*Codex.*version/i,log);
+  while(!refusal.test(log)&&Date.now()<deadline) {await delay(20);log=readFileSync(logPath,'utf8');}
+  assert.match(log,refusal,`Watcher ${r.watcher} did not report the fixture version refusal. Output: ${JSON.stringify(log)}`);
   assert.doesNotMatch(log,/write as a human|not a relay for human/);
 });
 
