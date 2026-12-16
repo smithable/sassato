@@ -1,4 +1,5 @@
 import { messageIsNow } from './wait-digest.js';
+import { questionNextSteps } from './humans.js';
 import { processIdentity } from './coordination.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { contextLine } from './context-brief.js';
@@ -210,7 +211,7 @@ export async function restoreDatabase(source: string, target: string, options: {
 export function machine(): Row { return {load:loadavg(),cpus:cpus().length,free_memory:freemem(),total_memory:totalmem(),uptime_seconds:uptime(),note:'System totals only. Per-job ownership is not tracked.'}; }
 
 /** Expand a search result by public ID, always within the selected workspace. */
-export function showRecord(s: Store, recordId: string): Row {
+export function showRecord(s: Store, recordId: string, options: { agentNextSteps?: boolean } = {}): Row {
   const tables: Record<string,string> = {M:'messages',F:'facts',K:'feedback',B:'blockers',H:'questions',E:'events',I:'imports'};
   const prefix = recordId[0], table = tables[prefix];
   check(table, 'Expected a task, message, fact, feedback, blocker, question, event or import ID');
@@ -221,6 +222,7 @@ export function showRecord(s: Store, recordId: string): Row {
   if (row.task_id) result.task_id=`T${row.task_id}`;
   if (row.blocker_id) result.blocker_id=`B${row.blocker_id}`;
   if (prefix==='H') { result.options=JSON.parse(row.options); result.seen=row.seen?JSON.parse(row.seen):null; result.for_role=s.get('SELECT waiting_on FROM blockers WHERE workspace_id=? AND id=?',s.ws,row.blocker_id)!.waiting_on; }
+  if (prefix==='H' && options.agentNextSteps) Object.assign(result, questionNextSteps(s, row.id));
   if (prefix==='E') result.detail=JSON.parse(row.detail);
   if (prefix==='M') {
     result.now=messageIsNow(s,recordId);

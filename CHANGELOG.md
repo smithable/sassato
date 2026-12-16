@@ -2,8 +2,9 @@
 
 ## 0.1.3 — unreleased
 
-<!-- New entries go in changes/, a file per task (CONTRIBUTING.md), not here. Seal: 13638f7c8103 -->
+<!-- New entries go in changes/, a file per task (CONTRIBUTING.md), not here. Seal: 57b369972d09 -->
 
+- **Fixed:** ending a silent Codex generation no longer fails with `changed before its signal` when its app server, code-mode host or watcher is already ending; it counts as ended when its own pidfd reports the exit (T3801). Before, the role was blocked.
 - **Added:** the web view has `/changes`, the merged pull requests by day with what can be seen on the beta and where (T3791), and `/stats`, time, tokens, tasks and merges per model and session (T3793). Each stays off until a human allows its read.
 - **Added:** `stats-page --days 1|7|30` for a viewer role a human names with `workspace set --stats-viewers` (none by default): minutes, tokens, finished tasks, merges and bugs per session and model, with what was not measured left unknown (T3799).
 - **Added:** `changes-page --since DATE` for a viewer role a human names with `workspace set --changes-viewers` (none by default), `disclose T1 safe|security REASON`, and `workspace set --release-evidence PATH` with the script and proposed timer that write that file (T3798). Work nobody reviewed as safe to show, and every security finding, gives its task number only until its release is proven.
