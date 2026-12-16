@@ -6,6 +6,7 @@ import { silentEvidence, reportSilentRestart } from './supervisor-silence.js';
 import { OWN_WRITE } from './mail-wait.js';
 import { idleAlreadyAsked, idleRequest, idleWorkFinished, requestIdleShutdown } from './supervisor-idle.js';
 import { retireHeld } from './supervisor-retire.js';
+import { byFinish, finishStillAllowed, offerSameFiles, reportLong, returnPicked, startNext } from './supervisor-next.js';
 import { holdActive, holdReason, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
 import { providerHold } from './usage-readings.js';
@@ -403,6 +404,7 @@ export function startOutcome(s: Store, role: string, io: RoundIo, asked: Asked, 
     // Never after a newer open request: that one would no longer be read.
     const open = openStart(s, role);
     if (!open || open.id === asked.id) s.event(START, role, action, { request: asked.id, ...detail });
+    if (action === 'refused' && !detail.transition) returnPicked(s, role, asked, String(detail.reason ?? 'no reason'));
     return action === 'started' && open?.id === asked.id ? open : undefined;
   });
   io.log({ event: 'actuation', role, step: `start-${action}`, ...detail });
@@ -435,6 +437,7 @@ function closeStale(s: Store, role: string, now: number, io: RoundIo): void {
     if (!reason) return;
     const detail = { reason, ...(made ? { transition: made.id } : {}) };
     s.event(START, role, 'refused', { request: asked.id, ...detail });
+    if (!made) returnPicked(s, role, asked, reason);
     return detail;
   });
   if (closed) io.log({ event: 'actuation', role, step: 'start-refused', ...closed });
@@ -483,6 +486,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     // Older restart requests were written only for Codex. Keep the provider bound across retirement.
     const restartProvider = asked.provider ?? 'codex';
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider), 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
+    check(finishStillAllowed(s, role, asked), 'A start after a finish is asked for a role no longer in pick_start_roles', 4);
     await codexReady(s, role);
     supervisedRuntime(s.path, randomUUID(), 1);
     startClear(s, role, now, io);
@@ -571,7 +575,10 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     await controller.recordFixtureExit(drain.id, { kind: context.evidence_kind, worker_id: w.id, generation: w.generation, pid: old.pid, process_start: old.process_start, descendants: 'empty' }, maintenance);
     phase = 'exited';
     if (!effort) {
-      retireHeld(s, role, 'Worker declared ready after finishing its assignments', { log: io.log, units }, 'idle');
+      // T3577: the next task and its start are asked for in the retirement's own transaction, so neither is lost between the two.
+      const next: { asked?: ReturnType<typeof startNext> } = {};
+      retireHeld(s, role, 'Worker declared ready after finishing its assignments', { log: io.log, units }, 'idle', () => { next.asked = startNext(s, role, w.checkout_id as string, io.room); });
+      if (next.asked) io.log({ event: 'actuation', role, step: next.asked.task ? 'next-start-asked' : 'no-next-start', ...next.asked });
       return;
     }
     mustStillHold(s, role, now, io, context, old);
@@ -775,7 +782,7 @@ const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void
     s.tx(() => {
       const w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?',s.ws,role);
       if (w && scopeMarker(w.id,w.generation) === found.marker && enrolled(s,role) && allowedKind(s,role,JSON.parse(w.context))
-          && !activeStop(s,[role,s.requireActor()]) && !holdActive(s)) requestIdleShutdown(s,w);
+          && !activeStop(s,[role,s.requireActor()]) && !holdActive(s) && idleWorkFinished(s,w) && !offerSameFiles(s,w,now,io.room)) requestIdleShutdown(s,w);
     });
   } else if (found?.kind === 'dead') {
     // T2425 slice 3: for a role in restart_roles the dead generation is retired and started again, at most three times.
@@ -812,6 +819,8 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
     try {
       if (activeStop(s, [role, actor])) { io.log({ event: 'actuation', role, step: 'none', reason: 'a STOP is active' }); continue; }
       if (openStart(s, role)) closeStale(s, role, now, io);
+      const long = reportLong(s, role, now);
+      if (long) io.log({ event: 'actuation', role, step: 'long-running', to: long });
       if (pendingRecovery.has(role)) continue;
       if (blockedRole(s, role)) {
         io.log({ event: 'actuation', role, step: 'none', reason: 'blocked until a human clears it' });
@@ -821,7 +830,13 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
       }
       const holding = holdActive(s);
       if (openStart(s, role) && holding) { io.log({ event: 'actuation', role, step: 'waiting', reason: holdReason(holding) }); continue; }
-      if (openStart(s, role)) {
+      // T3577: nobody is there to ask again for a start after a finish, so it waits for a lock or a job, 15 minutes at most.
+      const waiting = openStart(s, role);
+      if (waiting && byFinish(waiting) && !intentOf(s, role, waiting)) {
+        try { startClear(s, role, now, io); }
+        catch (error) { io.log({ event: 'actuation', role, step: 'waiting', reason: String((error as Error).message ?? error) }); continue; }
+      }
+      if (waiting) {
         await underLocks(s, async (lock, maintenance, policy) => {
           const asked = openStart(s, role);
           if (!asked) return;

@@ -87,6 +87,8 @@ as not launched by the supervisor. The reads are not atomic with an action (no s
 each step.
 A human can opt selected workers in to cooperative shutdown after completing their work with
 `workspace set --finish-roles b` (a subset of `real_roles`, empty by default). Leave persistent roles off this list.
+T3577: `workspace set --pick-start-roles b` (human only, a subset of `finish_roles`, empty by default) also starts the role
+afresh on the next task `pick` gives, once per finish (docs/supervisor.md, "The next start after a finish").
 
 T2425 slice 3: `workspace set --restart-roles b` (human only, a subset of `real_roles`, empty by default) lets the supervisor
 start a dead supervised Codex generation of that role again, at most three times, five minutes apart (docs/supervisor.md,

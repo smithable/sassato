@@ -2,6 +2,7 @@
 
 ## 0.1.3 — unreleased
 
+- **Added:** `workspace set --pick-start-roles` (human only, empty by default): a finished worker's role is started afresh on the next picked task, a worker younger than eight hours is first offered a task on the same files, and a worker that holds work a day after its start is reported once (T3577).
 - **Changed:** workspace writes use the inherited session role when the command has no explicit session environment. A human write outside a session requires a controlling terminal, with an exception for plain `backup`. Configured human relays and read commands retain their existing behavior.
 
 - **Added:** an install hold (T3102): `hold set install REASON` and `hold clear install` (a human or hassist), `hold show`. While it holds, `pick` picks nothing, `job run` refuses a new heavy job and the supervisor starts no worker; running work is left alone. Each live agent role (an armed waiter or a running session) of the workspace that set it, but not the one that sets or clears it by hand, is told once when it is set and once when it ends, and `context` shows it to every role meanwhile; a job already waiting keeps waiting. It ends by itself when a build built after it is first seen on the machine, or after 45 minutes, with a mail to hassist saying which; every step is in the audit log.

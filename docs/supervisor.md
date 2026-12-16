@@ -395,6 +395,28 @@ The ready snapshot, process-tree checks, protected jobs and STOP guards apply th
 The final signal guard also checks for newly assigned work and mail. A verified idle exit is
 recorded as a retirement and releases the role without starting a successor.
 
+### The next start after a finish (T3577)
+
+`sassato workspace set --pick-start-roles ROLE --as HUMAN` (human only, a subset of `finish_roles`, empty by default) lets
+the supervisor start a finished worker's role again on new work. Without it an idle retirement leaves the role free.
+
+- **The start.** The transaction that retires the finished generation also gives the role one task and writes its start
+  request (`by: finish`), or writes neither. The task is the first one `pick` has for a new worker that the role's model
+  does: `sonnet` tasks for a Sonnet role, `opus` and `core` for an Opus role, `review` for a Codex role. Work that reached
+  the role after the last guard goes before the pick. A STOP, an install hold, a provider limit or any other check of a
+  first start leaves the role free, with the reason in the log line `no-next-start`; it is not tried again by itself.
+- **Carrying it out.** The next round acts on the request under every check of a first start. It waits for a protected
+  lock or a job, at most 15 minutes. When it is refused before anything is launched, the picked task is free again, with a
+  note. One finish gives at most one start, so the number of workers never grows by itself.
+- **The same files.** A generation released less than eight hours ago is first offered, by one mail, a task that shares an
+  area with the one it closed last. It takes the task itself or acknowledges the mail; nothing is assigned. Each task is
+  offered once. An older generation gets no offer and ends at its task boundary.
+- **A day at work.** A generation of a role in `finish_roles` that was released 24 hours ago and holds a task in progress
+  or in review is reported once, to the first of `replace_tells` or else the nudge chain. Nothing is ended.
+
+Known limit: tasks already assigned to a worker keep it running past eight hours, since it is finished only when none is left.
+A blocked task it holds does too; nothing hands it over by itself.
+
 ### Restarting a dead generation (T2425 slice 3)
 
 `sassato workspace set --restart-roles ROLE --as HUMAN` (human only, a subset of `real_roles`, empty by default) is the
