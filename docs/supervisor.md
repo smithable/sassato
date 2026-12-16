@@ -436,22 +436,27 @@ For each dead generation, under both supervisor locks:
    or had its tries back. A generation that ran an hour from its release to the role's last write of its own gives the
    role its tries back (`tries-reset`). A fourth death blocks the role (`restart gave up`) and tells `replace_tells`,
    else the nudge chain, as any block does. Within the five minutes the round only logs `waiting`.
-2. **What the new start needs**, read before anything is removed: the record's task is still the role's, doing or in
-   review and not human-only; a checkpoint is saved; no start is asked for already. If not, the role is blocked
-   (`restart refused`) with the reason and the chain told.
+2. **The task** (T3785): the record's own while it is the role's, doing or in review; else the one the role holds now,
+   doing before review, then one assigned, open and unblocked, each by priority and never a human-only one. A role that
+   holds none of these is no fault: its record is retired by step 3 with no tries, block or mail (`retired-idle`), and
+   the role is free for its next task. Blocked tasks stay assigned to it.
+   **What the new start needs**, read before anything is removed: the checkout the dead generation reserved can be read
+   and is the one registered (a role has one checkout, whatever the task); a checkpoint is saved; no start is asked for
+   already. If not, the role is blocked (`restart refused`) with the reason and the chain told.
 3. **Retirement** with every check of `supervise retire` (below): every recorded process of every generation positively
    gone, its units inactive and control groups empty, no process with its marker, no session, waiter or job of the role,
    nothing unreadable. Anything else blocks the role (`restart refused`) and tells. The `retired` event says `by: restart`.
    On restart an open wake enrollment must match the dead Codex worker's checkout binding,
    session row and thread. Otherwise retirement is refused with the worker record intact.
    Closing that enrollment, retiring the record and requesting a start commit together.
-4. **The request**: the same `supervisor-start` request a human's `supervise start` writes, for the record's task and
-   checkout, marked `by: restart` with the try, and a `supervisor-restart` `asked` event. The next round acts on it
-   under every check of a first start (STOP, protected locks and jobs, the switch, Codex usable); clean or resume is
+4. **The request**: the same `supervisor-start` request a human's `supervise start` writes, for that task and the
+   record's checkout, marked `by: restart` with the try, and a `supervisor-restart` `asked` event. The next round acts on it
+   under every check of a first start (the task is chosen again in the transaction of step 3, and a change waits for the
+   next round; then STOP, protected locks and jobs, the switch, Codex usable); clean or resume is
    chosen and logged as for any start. A restart whose start is refused blocks the role and tells.
 
-Every step is a line in the service log (`event: restart`, with `step` asked, waiting, tries-reset, gave-up or
-stand-down, and the reason) and an event. A reboot that killed the generation is the same case.
+Every step is a line in the service log (`event: restart`, with `step` asked, retired-idle, waiting, tries-reset, gave-up
+or stand-down, and the reason) and an event. A reboot that killed the generation is the same case.
 
 **A silent live generation** (part B). `sassato workspace set --end-silent-roles ROLE --as HUMAN` (human only, a subset of
 `restart_roles`, empty by default; on only after Johan's answer to H433, since H332 forbids a forced end of a worker that
