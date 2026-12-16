@@ -66,12 +66,12 @@ test('--ledger-read sends a read of work from outside and says how it is recorde
 test('what is read as a request, and what is not', () => {
   for (const asks of [
     `T1 ready for your read: owner/app#12, head ${HEAD}`, `T1: please read owner/app#12 at ${HEAD}`, `T1: one more read, please, at head ${HEAD}`, `T1 #12 needs your final read`,
-    `Sensitive read please: cloud #12 (T1)`, `T1 is pushed at ${HEAD}. Please re-read.`, `please take the sensitive review of owner/app#12 now`, `T1: please read PR 12 (docs/design/a.md)`,
+    `Sensitive read please: cloud #12 (T1)`, `T1 is pushed at ${HEAD}. Please re-read.`, `please take the sensitive review of owner/app#12 now`, `T1: please read PR 12 (docs/design/a.md)`, `T1: draft cloud#12 at ${HEAD} for your read`, `T1 #12 new head ${HEAD}. Waiting for your read of this head, then I merge.`,
   ]) assert.ok(reviewRequest(asks), asks);
   for (const other of [
     'T1: please read the task and take it', `T1: please read my note on T1 about #12`, `#12 (T1) APPROVED at ${HEAD}. Please read the low in the note.`, `T1: please review docs/design/look.md at ${HEAD}`,
     `T1: the pull request opens soon. Please read #12 when its head comes`, `Please read the next build before I install it: main at ${HEAD}`, `#12 is merged after your read`, `#12: I merge it once it has had your read`,
-    `T1 decision on #12, for your read before I build it`, `Please read these now: 295, then 298, then 1866 and 1861 (T1, head ${HEAD})`, `T1 needs a pre-code design read: please review it at ${HEAD}`, `#12: updating it with main makes a new head that needs your read again. Shall I?`, `T1 ${HEAD} is read. Please submit it so I can record the review`,
+    `T1 decision on #12, for your read before I build it`, `Please read these now: 295, then 298, then 1866 and 1861 (T1, head ${HEAD})`, `T1 needs a pre-code design read: please review it at ${HEAD}`, `#12: updating it with main makes a new head that needs your read again. Shall I?`, `T1 draft in ~/scripts/t1 for your read, on top of ${HEAD}`, `T1 built: owner/app#12. Asked for your read and the other model's.`, `T1 ${HEAD} is read. Please submit it so I can record the review`,
   ]) assert.equal(reviewRequest(other), null, other);
   const text = `T7 is merged. T8 is ready for your read at ${HEAD}.`;
   assert.deepEqual(requestedTasks(text, reviewRequest(text), 'T9'), ['T8'], 'the task the sentence names comes before --re');

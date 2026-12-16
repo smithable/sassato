@@ -16,9 +16,9 @@ const ASKS = [
 const SUBJECT = /#\d+|\b(?:pull request|PR) #?\d+|\bhead\b|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/i;
 // A verdict is the answer to a review, and a mail that tells its holder to submit has named the step itself.
 const ANSWER = /\bAPPROVED?\b|\bREJECTED\b|\bchanges requested\b/, SUBMITS = /\bsubmit (?:it|this|T\d+)\b/i;
-// Not a review of a task: a design before its code, a build before an install, a note. Nor one asked for later.
-const OTHER = /\bpre-?(?:code|build)\b|\bdesign (?:note|read|review)\b|\bdecision\b|\bbefore I (?:build|install)\b|\binstalled build\b|\b(?:read|review) (?:my|the|its|your|this) (?:\w+ )?(?:plan|note|comment|mail|task)s?\b/i, DESIGN = /\bdocs\/design\b/i, PULL = /#\d+|\bPR \d+/;
-const LATER = /\b(?:when|once) (?:it|its|the|a)\b[^.;]*\b(?:comes?|is (?:up|open|pushed)|arrives?)\b/i, UNLESS = /\b(?:if|when|until|unless|before|after|not|never|without|makes|would)\b[^.;:]{0,60}$/i;
+// Not a review of a task: a design before its code, a draft with no pull request, a build before an install, a note. Nor one asked for later.
+const OTHER = /\bpre-?(?:code|build)\b|\bdesign (?:note|read|review)\b|\bdecision\b|\bbefore I (?:build|install)\b|\binstalled build\b|\b(?:read|review) (?:my|the|its|your|this) (?:\w+ )?(?:plan|note|comment|mail|task)s?\b/i, DRAFT = /\bdocs\/design\b|\bdraft\b/i, PULL = /#\d+|\bPR \d+/;
+const LATER = /\b(?:when|once) (?:it|its|the|a)\b[^.;]*\b(?:comes?|is (?:up|open|pushed)|arrives?)\b/i, UNLESS = /\b(?:if|when|until|unless|before|after|not|never|without|makes|would|asked)\b[^.;:]{0,60}$/i;
 
 // A list of pull requests to read is a round of reads, not the review of one task.
 const MANY = /(?:(?<![\w.])#?\d{3,5}\b.*){4}/;
@@ -28,7 +28,7 @@ export function reviewRequest(text: string): string | null {
   if (!SUBJECT.test(text) || ANSWER.test(text.slice(0, 300)) || SUBMITS.test(text)) return null;
   for (const sentence of text.split(/(?<=[.;!?])\s+|\n+/)) for (const ask of ASKS) {
     const m = ask.exec(sentence);
-    if (m && !UNLESS.test(sentence.slice(0, m.index)) && !OTHER.test(sentence) && !(DESIGN.test(sentence) && !PULL.test(sentence)) && !LATER.test(sentence) && !MANY.test(sentence)) return sentence.trim();
+    if (m && !UNLESS.test(sentence.slice(0, m.index)) && !OTHER.test(sentence) && !(DRAFT.test(sentence) && !PULL.test(sentence)) && !LATER.test(sentence) && !MANY.test(sentence)) return sentence.trim();
   }
   return null;
 }
