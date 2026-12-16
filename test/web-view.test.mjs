@@ -40,8 +40,8 @@ function fixture() {
   return { calls, read };
 }
 
-async function start(t, read) {
-  const server = webView(read);
+async function start(t, read, human) {
+  const server = webView(read, human);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => new Promise((resolve) => server.close(resolve)));
@@ -173,4 +173,72 @@ test("a page on another port can link here, not load from here", async (t) => {
   assert.deepEqual(calls, []);
   assert.equal((await from("same-site", "navigate", "document")).status, 200);
   assert.equal((await from("none", "navigate", "document")).status, 200);
+});
+
+const question = (id, fields = {}) => ({ id, task_id: `T${id.slice(1)}`, title: `Task of ${id}`, withheld: false, question: `Question ${id}?`, options: [], recommendation: null, asked_by_self: false, ...fields });
+
+test("questions keep sassato's order, mark the recommended option, link only web addresses and fold the imported ones", async (t) => {
+  const calls = [];
+  const long = Array.from({ length: 60 }, (_, n) => `line ${n}`).join("\n");
+  const port = await start(t, async (...argv) => {
+    calls.push(argv);
+    return { for: "alice", questions: [
+      question("H9", { title: "<u>Colour</u>", question: `Is <script>alert(1)</script> "blue" fine?\nSee http://localhost:8765/a?b=1&c=2, (https://example.org/x_(y)). javascript:alert(2) data:text/html,x\n${long}`, options: ["Yes <b>now</b>", "No"], recommendation: "1" }),
+      question("H2", { asked_by_self: true }),
+      question("H7", { options: ["3", "2", "Later"], recommendation: "2" }),
+      question("H8", { options: ["A"], recommendation: "Ask <i>again</i> at https://example.org/z" }),
+      question("H5", { title: null, withheld: true, question: null }),
+      question("H4", { question: 'https://example.org/"onmouseover="x' }),
+    ] };
+  }, "alice");
+  const { status, text, headers } = await send(port, "/questions");
+  assert.equal(status, 200);
+  assert.equal(headers["cache-control"], "no-store");
+  assert.deepEqual(calls, [["pending-questions", "--for", "alice"]]);
+  assert.deepEqual([...text.matchAll(/<article class="card" id="(H\d+)"/g)].map(([, id]) => id), ["H9", "H7", "H8", "H5", "H4", "H2"]);
+  assert.ok(text.indexOf('<details class="older"><summary>Older questions, imported (1)') < text.indexOf('id="H2"'));
+  assert.equal(text.match(/<details/g).length, 1, "a question is shown whole");
+  assert.match(text, /line 59/);
+  assert.doesNotMatch(text, /<script|<b>|<u>|<i>|<form|<button|<input|href="(?:javascript|data)/i);
+  assert.match(text, /&lt;script&gt;alert\(1\)/);
+  assert.deepEqual([...text.matchAll(/<a href="(http[^"]*)" rel="noopener noreferrer">/g)].map(([, href]) => href),
+    ["http://localhost:8765/a?b=1&amp;c=2", "https://example.org/x_(y)", "https://example.org/z", "https://example.org/"]);
+  assert.match(text, /<li class="recommended">Yes &lt;b&gt;now&lt;\/b&gt;<span class="badge good">Recommended/);
+  assert.match(text, /<li class="recommended">2<span/, "an option's own words come before its number");
+  assert.equal(text.match(/class="recommended"/g).length, 2);
+  assert.match(text, /<strong>Recommended:<\/strong> Ask &lt;i&gt;again/);
+  assert.equal(text.match(/may hold a password or key/g).length, 2);
+  assert.match(text, /5 open\. For now you answer in HA's chat/);
+  for (const path of ["/", "/tasks", "/said", "/questions"]) assert.match(text, new RegExp(`<a href="${path}"`));
+  assert.equal((await send(port, "/questions", { method: "POST" })).status, 405);
+});
+
+test("no questions, a refused read and no human set each have their page", async (t) => {
+  const none = await send(await start(t, async () => ({ for: "alice", questions: [] }), "alice"), "/questions");
+  assert.equal(none.status, 200);
+  assert.match(none.text, /No question waits for you/);
+  assert.doesNotMatch(none.text, /<details/);
+  const refused = await send(await start(t, async () => { throw new Error("private refusal"); }, "alice"), "/questions");
+  assert.equal(refused.status, 503);
+  assert.match(refused.text, /Sassato unavailable/);
+  assert.doesNotMatch(refused.text, /private refusal/);
+  const calls = [];
+  for (const human of [undefined, "", "--as"]) assert.equal((await send(await start(t, async (...argv) => { calls.push(argv); return { questions: [] }; }, human), "/questions")).status, 503);
+  assert.deepEqual(calls, []);
+});
+
+test("a permission taken back ends the questions page at the next request", async (t) => {
+  let allowed = true, reads = 0;
+  const port = await start(t, async () => {
+    reads++;
+    if (!allowed) throw new Error("refused");
+    return { for: "alice", questions: [question("H9")] };
+  }, "alice");
+  const first = await send(port, "/questions");
+  assert.deepEqual([first.status, first.text.includes("Question H9?")], [200, true]);
+  allowed = false;
+  const second = await send(port, "/questions");
+  assert.equal(second.status, 503);
+  assert.doesNotMatch(second.text, /H9/);
+  assert.equal(reads, 2);
 });
