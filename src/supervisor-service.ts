@@ -2,6 +2,7 @@
 // every round rebuilds its picture from sassato and process information, decides, acts through sassato's own writes
 // (a ping, a mail, a stall report that travels the nudge chain) and writes what it saw and did to a log that is output
 // only and never read back. It starts, ends and replaces no session; its protected-job locks are read, never taken.
+import type { Room } from './supervisor-next.js';
 import { usageRound } from './usage-readings.js';
 import { chmodSync, closeSync, constants, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -106,7 +107,7 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
 
 /** `look` replaces the live look, for tests that need a running process or a chosen ping state. */
 const readOr = <T>(fn: () => T): T | 'unreadable' => { try { return fn(); } catch { return 'unreadable'; } };
-export interface RoundIo { log(entry: Row): void; locks: string[]; look?: (s: Store, role: string, now: number, locks: string[]) => Look; units?: UnitHost }
+export interface RoundIo { log(entry: Row): void; locks: string[]; look?: (s: Store, role: string, now: number, locks: string[]) => Look; units?: UnitHost; room?: Room }
 
 /** One round: every enrolled role looked at, decided and acted on, inside the same STOP checks the writes make. */
 export function runRound(s: Store, now: number, io: RoundIo): { role: string; decision: Decision }[] {

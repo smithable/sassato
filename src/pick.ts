@@ -10,7 +10,8 @@ export const PICK_MIN_MB = 3000;
 const COORDINATORS = ['fable', 'hassist'];
 // T3220: what adds almost no load (a read, a document, research, a design note) is still given at a high load, if not heavy.
 export const LIGHT_CATEGORIES = ['research', 'review', 'design', 'docs'];
-export interface PickOptions { slots?: number; load?: number; mem?: number }
+/** `needs`: only tasks of these model classes (T3577); unset on a task reads opus. */
+export interface PickOptions { slots?: number; load?: number; mem?: number; needs?: string[] }
 export interface PickLine { task: string; title: string; needs: string; effort: string | null; heavy: boolean; to: string; why: string }
 export interface PickResult { picked: PickLine[]; reason: string | null; load: number; cores: number; mem_mb: number }
 
@@ -39,7 +40,7 @@ export function pick(s: Store, options: PickOptions = {}): PickResult {
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
     AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
     AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
-    ORDER BY t.priority DESC,t.id`, s.ws, ...barred, ...barred);
+    ORDER BY t.priority DESC,t.id`, s.ws, ...barred, ...barred).filter(r => !options.needs || options.needs.includes(r.needs ?? 'opus'));
   const picked: PickLine[] = [];
   let used = 0, heavyShown = false;
   const given = new Set<string>(); // one line per existing role: it takes one task at a time

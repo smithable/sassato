@@ -1,8 +1,9 @@
+import { reportLong,startNext } from '../dist/supervisor-next.js';
 import { withdrawHandover } from '../dist/supervisor-handover.js';
 import { openStart } from '../dist/supervisor-start.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { addTask,answerQuestion,askHuman,handoffTask,takeTask,noteTask } from '../dist/tasks.js';
+import { addTask,answerQuestion,askHuman,handoffTask,takeTask,noteTask,updateTask } from '../dist/tasks.js';
 import { bindCheckout,registerCheckout } from '../dist/checkouts.js';
 import { acknowledgeStop,requestStop,resumeWork,stopStatus } from '../dist/control.js';
 import { getNotificationProgress,saveNotificationProgress } from '../dist/notification-progress.js';
@@ -480,8 +481,10 @@ test('a supervised successor is the child of its terminal holder, and the provid
 const json=result=>{assert.equal(result.code,0,result.err+result.out);return JSON.parse(result.out);};
 const refused=(result,why)=>{assert.notEqual(result.code,0,result.out);assert.match(result.err+result.out,why);};
 /** A drained fixture generation replaced by a supervised one that has registered and been released. */
-async function successor(t){
-  const {f,secret,child}=await drained(t),fake=supervise(t,f),{log,units,io}=service(t,f);fake.real();
+async function successor(t,model){
+  const {f,secret,child}=await drained(t);
+  if(model){const actor=f.s.actor;f.s.actor='human';setRole(f.s,'builder',{model});f.s.actor=actor;}
+  const fake=supervise(t,f),{log,units,io}=service(t,f);fake.real();
   await successorRound(f.s,Date.now(),io);
   await until(()=>existsSync(fake.seen),'the provider started').catch(error=>{const dir=join(f.dir,readdirSync(f.dir).find(name=>name.startsWith('.sup-'))??'.');
     throw new Error(error.message+' | '+(existsSync(join(dir,'terminal.log'))?readFileSync(join(dir,'terminal.log'),'utf8').slice(-2000):readdirSync(dir).join())+' | '+JSON.stringify(log));});
@@ -510,8 +513,8 @@ async function handingOver({f,fake},generation){
 
 const idleRequests=f=>f.s.get("SELECT count(*) n FROM events WHERE workspace_id=? AND entity='supervisor-idle' AND entity_id='builder' AND action='requested'",f.s.ws).n;
 
-async function idleHandover(t,finish=true) {
-  const run=await successor(t),{f,io,fake}=run;
+async function idleHandover(t,{finish=true,model,before}={}) {
+  const run=await successor(t,model),{f,io,fake}=run;
   const {endWaiter,ready}=await handingOver(run,2);
   await endWaiter();
   f.s.run("UPDATE receipts SET state='done' WHERE workspace_id=? AND recipient='builder'",f.s.ws);
@@ -520,6 +523,7 @@ async function idleHandover(t,finish=true) {
   assert.equal(idleRequests(f),0,'an enrolled persistent role stays up by default');
   if(!finish)return run;
   asHuman(f,()=>setWorkspaceSettings(f.s,{finish_roles:['builder']}));
+  before?.(run);
   await successorRound(f.s,Date.now(),io);
   const request=f.s.get("SELECT id FROM messages WHERE workspace_id=? AND handover=1 ORDER BY id DESC LIMIT 1",f.s.ws);
   assert.ok(request);
@@ -528,7 +532,7 @@ async function idleHandover(t,finish=true) {
 }
 
 test('only a human may opt a persistent role into idle shutdown, independently of restart',async t=>{
-  const {f,io}=await idleHandover(t,false);
+  const {f,io}=await idleHandover(t,{finish:false});
   assert.throws(()=>setWorkspaceSettings(f.s,{finish_roles:['builder']}),/human/i);
   asHuman(f,()=>{
     assert.throws(()=>setWorkspaceSettings(f.s,{finish_roles:['first']}),/real_roles/);
@@ -594,6 +598,156 @@ test('withdrawing the idle request keeps the worker running without another requ
   assert.equal(worker(f).generation,2);
   assert.equal(worker(f).state,'running');
   assert.equal(idleRequests(f),1);
+});
+
+// T3577: what follows a finished worker.
+const ROOM={load:0,mem:9000};
+const newTask=(f,title,more={})=>{let id;asHuman(f,()=>{id=addTask(f.s,{title,...more}).id;});return id;};
+const pickStart=({f,io})=>{io.room=ROOM;asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:['builder'],pick_start_roles:['builder']}));};
+const starts=f=>f.s.all("SELECT action,detail FROM events WHERE entity='supervisor-start' AND entity_id='builder' ORDER BY id").map(e=>({action:e.action,...JSON.parse(e.detail)}));
+const opus={model:'claude-opus-5-5',before:pickStart};
+/** Finished, ready, and retired by the next round. */
+async function finished(t,arrange){
+  const run=await idleHandover(t,opus),{f,io,ready,log}=run;
+  const made=arrange?.(run);json(await ready());log.length=0;
+  return {...run,made,retire:()=>successorRound(f.s,Date.now(),io)};
+}
+
+test('a finished worker is retired and its role started afresh, once, on the next picked task its model does (T3577)',async t=>{
+  const {f,io,log,units,made,retire}=await finished(t,({f})=>({sonnet:newTask(f,'For another model',{needs:'sonnet',priority:9}),next:newTask(f,'Next work',{priority:5}),later:newTask(f,'Later work')}));
+  await retire();
+  assert.equal(worker(f),undefined,JSON.stringify(log));
+  const given=f.s.task(made.next);assert.equal(given.owner,'builder');assert.equal(given.status,'open');
+  assert.deepEqual(starts(f).map(e=>[e.action,e.task,e.by,e.picked]),[['requested',made.next,'finish',true]]);
+  assert.equal(log.find(e=>e.step==='next-start-asked').task,made.next);
+  const before=units.started.length;await successorRound(f.s,Date.now(),io);
+  assert.equal(starts(f).at(-1).action,'started',JSON.stringify(log));assert.equal(units.started.length,before+1);
+  assert.equal(worker(f).generation,1);assert.equal(JSON.parse(worker(f).context).task_id,made.next);
+  for(const id of [made.sonnet,made.later])assert.equal(f.s.task(id).owner,null);
+});
+
+test('a finished worker is retired with nothing started when the list, the pick or a STOP says so (T3577)',async t=>{
+  for(const [name,arrange,step] of [
+    ['not in pick_start_roles',({f})=>{newTask(f,'Next work');asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),pick_start_roles:[]}));},undefined],
+    ['nothing fits',({f})=>{newTask(f,'For another model',{needs:'sonnet'});},/no open task fits/],
+    ['too little memory',({f,io})=>{newTask(f,'Next work');io.room={load:0,mem:100};},/100 MB available/],
+  ])await t.test(name,async t=>{
+    const {f,log,retire}=await finished(t,arrange);await retire();
+    assert.equal(worker(f),undefined,JSON.stringify(log));assert.deepEqual(starts(f),[]);
+    assert.equal(f.s.get("SELECT count(*) n FROM tasks WHERE owner='builder' AND status!='done'").n,0);
+    const said=log.find(e=>e.step==='no-next-start');if(step)assert.match(said.reason,step);else assert.equal(said,undefined);
+  });
+});
+
+test('startNext gives nothing under a STOP, and work that came for the role goes before the pick (T3577)',async t=>{
+  const {f,retire}=await finished(t),checkout=worker(f).checkout_id;await retire();
+  assert.deepEqual(starts(f),[]);
+  const mine=newTask(f,'Came for the role',{forRole:'builder'}),other=newTask(f,'Next work',{priority:9}),stop=workspaceSettings(f.s).stop_file;
+  writeFileSync(stop,'');assert.match(f.s.tx(()=>startNext(f.s,'builder',checkout,ROOM)).reason,/STOP/);rmSync(stop);
+  assert.deepEqual(starts(f),[]);assert.equal(f.s.task(mine).owner,null);
+  assert.equal(f.s.tx(()=>startNext(f.s,'builder',checkout,ROOM)).task,mine);
+  assert.equal(starts(f).at(-1).picked,false);assert.equal(f.s.task(other).owner,null);
+});
+
+test('a start after a finish waits for a protected lock, and a refused one frees the picked task (T3577)',async t=>{
+  const {f,io,log,units,made,retire}=await finished(t,({f})=>newTask(f,'Next work'));await retire();
+  const before=units.started.length,look=io.look;
+  io.look=(...args)=>({...lookAt(...args),jobs:1});log.length=0;await successorRound(f.s,Date.now(),io);io.look=look;
+  assert.match(log.find(e=>e.step==='waiting').reason,/1 sassato job/);assert.equal(starts(f).at(-1).action,'requested');
+  await t.test('too old',async()=>{
+    await successorRound(f.s,Date.now()+16*60_000,io);
+    assert.equal(starts(f).at(-1).action,'refused');assert.equal(units.started.length,before);
+    const task=f.s.task(made);assert.equal(task.owner,null);assert.equal(task.for_role,null);assert.equal(task.status,'open');
+  });
+});
+
+test('a start after a finish is refused, and its task freed, once the role left pick_start_roles (T3577)',async t=>{
+  const {f,io,made,retire}=await finished(t,({f})=>newTask(f,'Next work'));await retire();
+  asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),pick_start_roles:[]}));
+  await successorRound(f.s,Date.now(),io);
+  assert.match(starts(f).at(-1).reason,/no longer in pick_start_roles/);assert.equal(f.s.task(made).owner,null);assert.equal(worker(f),undefined);
+});
+
+const taskSet=(f,id,column,value)=>f.s.run(`UPDATE tasks SET ${column}=?,version=version+1 WHERE id=?`,value,Number(id.slice(1)));
+const off=f=>asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),pick_start_roles:[]}));
+const sonnet=f=>f.s.run("UPDATE roles SET model='claude-sonnet-5-5' WHERE name='builder'");
+
+test('a picked start is refused, and its task freed, when the role or the task changed while it waited (T3577)',async t=>{
+  for(const [name,alter,reason] of [
+    ['the model',sonnet,/was picked for claude claude-opus-5-5, and builder is now claude claude-sonnet-5-5/],
+    ['the class',(f,id)=>taskSet(f,id,'needs','sonnet'),/now needs sonnet/],
+  ])await t.test(name,async t=>{
+    const {f,io,units,made,retire}=await finished(t,({f})=>newTask(f,'Next work'));await retire();
+    const before=units.started.length;alter(f,made);await successorRound(f.s,Date.now(),io);
+    assert.equal(starts(f).at(-1).action,'refused');assert.match(starts(f).at(-1).reason,reason);
+    assert.equal(f.s.task(made).owner,null);assert.equal(worker(f),undefined);assert.equal(units.started.length,before);
+  });
+});
+
+test('a change during the last idle checks stops the launch intent itself (T3577)',async t=>{
+  const real=FixtureController.prototype.assertIdle;t.after(()=>{FixtureController.prototype.assertIdle=real;});
+  for(const [name,alter,reason] of [
+    ['the list',off,/no longer in pick_start_roles/],
+    ['the model',sonnet,/was picked for claude claude-opus-5-5/],
+    ['the class',(f,id)=>taskSet(f,id,'needs','sonnet'),/now needs sonnet/],
+    ['a STOP',f=>writeFileSync(workspaceSettings(f.s).stop_file,''),/STOP/],
+  ])await t.test(name,async t=>{
+    const {f,io,units,made,retire}=await finished(t,({f})=>newTask(f,'Next work'));await retire();
+    const before=units.started.length;let altered=0;
+    FixtureController.prototype.assertIdle=async function(...args){await real.apply(this,args);if(!altered++)alter(f,made);};
+    await successorRound(f.s,Date.now(),io);FixtureController.prototype.assertIdle=real;
+    assert.equal(altered,1);assert.equal(starts(f).at(-1).action,'refused');assert.match(starts(f).at(-1).reason,reason);
+    assert.equal(starts(f).at(-1).transition,undefined);assert.equal(worker(f),undefined);assert.equal(units.started.length,before);
+    assert.equal(f.s.task(made).owner,null);
+  });
+});
+
+test('a refused start leaves a task that was handed to the role since, and frees one only edited (T3577)',async t=>{
+  for(const [name,act,owner] of [
+    ['handed away and back',(f,id)=>{handoffTask(f.s,id,'first','Look at this first');handoffTask(f.s,id,'builder','Keep this one for builder');},'builder'],
+    ['edited',(f,id)=>updateTask(f.s,id,{title:'A better title',version:f.s.task(id).version}),null],
+  ])await t.test(name,async t=>{
+    const {f,io,made,retire}=await finished(t,({f})=>newTask(f,'Next work'));await retire();
+    asHuman(f,()=>act(f,made));off(f);await successorRound(f.s,Date.now(),io);
+    assert.equal(starts(f).at(-1).action,'refused');assert.equal(f.s.task(made).owner,owner);
+  });
+});
+
+test('a finished worker under eight hours is offered a task on the same files once, an older one is asked to finish (T3577)',async t=>{
+  const offers=f=>f.s.all("SELECT detail FROM events WHERE entity='supervisor-idle' AND action='offered'").map(e=>JSON.parse(e.detail).task);
+  const asked=f=>f.s.get("SELECT count(*) n FROM messages WHERE handover=1 AND body LIKE '%assigned work is complete%'").n;
+  for(const [name,hours] of [['young',1],['old',9]])await t.test(name,async t=>{
+    let same,run;
+    const arrange=r=>{pickStart(r);run=r;f=r.f;f.s.run("UPDATE tasks SET area='studio' WHERE id=?",Number(f.task.id.slice(1)));newTask(f,'Elsewhere',{area:'docs',priority:9});same=newTask(f,'Same files',{area:'studio'});};
+    let f;
+    const started=await successor(t,'claude-opus-5-5');await (await handingOver(started,2)).endWaiter();f=started.f;
+    f.s.run("UPDATE receipts SET state='done' WHERE recipient='builder'");f.s.run("UPDATE tasks SET status='done' WHERE id=?",Number(f.task.id.slice(1)));arrange(started);
+    await successorRound(f.s,Date.now()+hours*3_600_000,run.io);
+    assert.deepEqual(offers(f),hours<8?[same]:[],JSON.stringify(run.log));assert.equal(asked(f),hours<8?0:1);
+    if(hours>8)return;
+    await successorRound(f.s,Date.now(),run.io);assert.equal(asked(f),0); // the mail is not handled yet
+    f.s.run("UPDATE receipts SET state='done' WHERE recipient='builder'");
+    await successorRound(f.s,Date.now(),run.io);assert.deepEqual(offers(f),[same]);assert.equal(asked(f),1);
+    assert.equal(f.s.task(same).owner,null);
+  });
+});
+
+test('a generation that holds work a day after its release is reported once, and only in finish_roles (T3577)',async t=>{
+  const run=await successor(t,'claude-opus-5-5'),{f,io}=run;await handingOver(run,2);const day=Date.now()+25*3_600_000;
+  const told=()=>f.s.all("SELECT m.body FROM messages m JOIN receipts r ON r.message_id=m.id WHERE r.recipient='first' AND m.body LIKE '%more than 24 hours%'").length;
+  assert.equal(reportLong(f.s,'builder',day),undefined);pickStart(run);
+  assert.equal(reportLong(f.s,'builder',Date.now()+23*3_600_000),undefined);assert.equal(told(),0);
+  assert.equal(reportLong(f.s,'builder',day),'first');assert.equal(reportLong(f.s,'builder',day),undefined);assert.equal(told(),1);
+  assert.equal(worker(f).state,'running');
+});
+
+test('pick_start_roles lists only roles in finish_roles (T3577)',t=>{
+  const f=fixture(t);service(t,f);
+  asHuman(f,()=>{
+    assert.throws(()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:['builder'],pick_start_roles:['builder']}),/pick_start_roles lists only roles in finish_roles/);
+    setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:['builder'],finish_roles:['builder'],pick_start_roles:['builder']});
+    assert.deepEqual(workspaceSettings(f.s).pick_start_roles,['builder']);
+  });
 });
 
 test('ready names a held task that would stop the replacement, and the replacement read stands down on it (T3664)',async t=>{
