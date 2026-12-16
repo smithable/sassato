@@ -675,3 +675,14 @@ test('an unreadable launcher lock is no watch for the stall warning, though the 
   f.later(0.8); f.as('c', () => tellStalls(f.s, Date.now())); f.as('c', () => tellStalls(f.s, Date.now()));
   assert.equal(f.mail('b', 'Your session (').length, 1, 'a corrupt lock is not a watch: warned');
 });
+
+test('T3767 no missing-session alarm for a previous boot, without ending it', t => {
+  const f=fixture(t);
+  setWorkspaceSettings(f.s,{nudge_chain:['lead','a']});
+  const now=new Date().toISOString();
+  f.s.run("INSERT INTO sessions(workspace_id,role,provider,pid,process_start,started_at,last_seen_at) VALUES(?,'b','codex',?,?,?,?)",
+    f.s.ws,process.pid,'00000000-0000-0000-0000-000000000000:100',now,now);
+  f.as('c',()=>tellStalls(f.s,Date.now()));
+  assert.equal(f.mail('b','Your session (').length,0);
+  assert.equal(f.s.get("SELECT ended_at FROM sessions WHERE role='b'").ended_at,null);
+});

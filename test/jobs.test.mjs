@@ -302,3 +302,18 @@ test('a scope that holds or may hold processes is never recorded as nothing', { 
   writeFileSync(join(root, 'hidden', 'cgroup.events'), 'populated 0\n');
   assert.deepEqual(settleOrphans(s).settled, [`J${hidden}`]);
 });
+
+test('T3767 --no-wait returns the admitted number before the command finishes, without inheriting its pipes', async t => {
+  const f = fixture(t), s = f.store('a');
+  f.env.SASSATO_JOB_SCOPE = '0';
+  const release = f.db + '.release';
+  const r = f.cli('a', ['job','run','--kind','gate','--no-wait','--',process.execPath,'-e',
+    'console.log("payload"); const timer=setInterval(()=>{if(require("fs").existsSync(process.argv[1]))process.exit(7)},20); setTimeout(()=>process.exit(8),3000)',release]);
+  const before = s.get('SELECT id,status FROM jobs');
+  writeFileSync(release, '');
+  for(let n=0;n<200 && s.get('SELECT status FROM jobs').status!=='done';n++) await new Promise(resolve=>setTimeout(resolve,30));
+  assert.equal(r.status,0,r.stderr);
+  assert.equal(before.status,'running');
+  assert.equal(r.stdout.trim(),'J'+before.id);
+  assert.equal(s.get('SELECT exit_code FROM jobs').exit_code,7);
+});

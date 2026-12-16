@@ -51,7 +51,7 @@ export interface WakeScore {
   threshold:number;
   speed:WakeSpeed;
   trigger?:string;
-  immediate_cause?:'supervisor-ping'|'answer'|'reminder'|'now';
+  immediate_cause?:'supervisor-ping'|'answer'|'reminder'|'job-finished'|'now';
   age_limit_seconds?:number;
 }
 export interface ScoredItem {

@@ -302,3 +302,22 @@ test('the first role in the chain that is not the quiet one gets the escalation,
   assert.equal(f.nudges('lead', 'escalated')[0].to, 'a');
   assert.equal(f.nudges('lead', 'escalated')[0].mail, Number(mail[0].id.slice(1)), 'the mail is named, so an unacknowledged one can go on');
 });
+
+test('T3767 an expired answer does not replay old notes at each nudge check', async t => {
+  const f=fixture(t);
+  f.as('b',()=>idleReason(f.s,'waiting'));
+  mock.timers.tick(61*60_000);
+  f.as('c',()=>{ for(let i=0;i<510;i++)f.s.event('task','T999','note',{note:'unrelated'}); });
+  f.as('b',()=>f.s.event('task','T998','note',{note:'working'}));
+  const all=f.s.all.bind(f.s), scans=[];
+  f.s.all=(sql,...params)=>{
+    const rows=all(sql,...params);
+    if(sql.includes('FROM events WHERE workspace_id=? AND id>?')&&sql.includes('ORDER BY id LIMIT 500'))
+      scans.push([params[1],rows.length]);
+    return rows;
+  };
+  assert.equal((await f.wait('b',125)).reason,'timeout');
+  assert.ok(scans.length>=2);
+  assert.ok(scans[1][0]>scans[0][0]);
+  assert.ok(scans.every(([,count])=>count===0));
+});

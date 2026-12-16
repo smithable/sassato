@@ -96,6 +96,8 @@ export function setUsage(s: Store, usage: string, until?: string): Row {
   });
 }
 
+/** A recorded start, `boot id:ticks`; its boot id, or null when it is not well formed. */
+export const bootOf = (start: unknown) => typeof start === 'string' ? /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}):\d+$/.exec(start)?.[1] ?? null : null;
 /** Linux process start time plus boot identity: PID reuse and reboots cannot impersonate an old process. */
 export function processIdentity(pid: number): string | null {
   if (process.platform !== 'linux' || !Number.isSafeInteger(pid) || pid < 1) return null;

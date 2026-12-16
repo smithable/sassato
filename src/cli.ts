@@ -963,7 +963,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           break;
         }
         case 'status': empty();result=a.status(s);break;
-        case 'job run': {check(!(bool('wait')&&bool('no-wait')),'Choose --wait or --no-wait');process.exitCode=await jobs.runJob(s,{kind:need('kind'),wait:!bool('no-wait'),command:p.splice(0),estimate:{version:str('job-version'),load:str('load') as jobs.Estimate['load'],mem:num('mem')}});return;}
+        case 'job run': {check(!(bool('wait')&&bool('no-wait')),'Choose --wait or --no-wait');process.exitCode=await (bool('no-wait')?jobs.startDetached:jobs.runJob)(s,{kind:need('kind'),wait:!bool('no-wait'),command:p.splice(0),estimate:{version:str('job-version'),load:str('load') as jobs.Estimate['load'],mem:num('mem')}});return;}
         case 'job list': empty();result=jobs.listJobs(s);break;
         case 'job settle': empty();s.requireActor();result=s.tx(()=>jobs.settleOrphans(s));break;
         case 'job stats': empty();result=jobs.jobStats(s);break;
