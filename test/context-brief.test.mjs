@@ -6,7 +6,7 @@ import {join,resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {Store} from '../dist/storage.js';
 import {initWorkspace,status,renderStatus} from '../dist/admin.js';
-import {context,renderContext,send,setFact,processIdentity} from '../dist/coordination.js';
+import {acknowledge,context,inbox,renderContext,send,setFact,processIdentity} from '../dist/coordination.js';
 import {addTask,takeTask,doneTask,askHuman,answerQuestion,handoffTask,blockTask,noteTask} from '../dist/tasks.js';
 import {saveNotificationProgress} from '../dist/notification-progress.js';
 import {requestStop} from '../dist/control.js';
@@ -60,6 +60,17 @@ test('role status shows own tasks, waits, replies, saved cursor and verified wai
 test('status remains one screen with overflowing queues and IDs for detailed lookups',t=>{
  const {s}=setup(t);for(let n=0;n<10;n++){addTask(s,{title:'😀'.repeat(150),owner:'a'});as(s,'b',()=>send(s,['a'],'Reply '+n,{needsReply:true}));const task=as(s,'b',()=>addTask(s,{title:'Other '+n,owner:'b'}));as(s,'b',()=>blockTask(s,task.id,{kind:'agent',waitingOn:'a',body:'Need '+n}));}
  const view=status(s),text=renderStatus(view);assert.deepEqual(view.more,{tasks:true,waits:true,replies:true});assert.ok(text.split('\n').length<=24);assert.match(text,/More items exist/);assert.equal(view.notification_progress.state,'absent');
+});
+test('status lists only its own unacknowledged mail that asks for a reply, read or not, oldest first',t=>{
+ const {s}=setup(t),ask=(to,text,needsReply=true)=>as(s,'b',()=>send(s,[to],text,{needsReply}).id);
+ const read=ask('a','Read');inbox(s);const unread=ask('a','Unread'),done=ask('a','Done');acknowledge(s,done);ask('a','No reply wanted',false);ask('c','Not mine');
+ assert.deepEqual(status(s).replies.map(r=>r.id),[read,unread]);
+});
+test('status and context look up joined mail, facts and questions by id, never by a walk of the whole table',t=>{
+ const {s}=setup(t),all=s.all.bind(s),seen=[];
+ s.all=(sql,...params)=>{if(/JOIN (messages m|facts f|questions q) /.test(sql))seen.push(...s.db.prepare('EXPLAIN QUERY PLAN '+sql).all(...params).map(r=>r.detail).filter(d=>/^(SCAN|SEARCH) [mfq] /.test(d)));return all(sql,...params);};
+ status(s);context(s);context(s,{brief:true});
+ assert.ok(seen.length>=4,seen.join('\n'));for(const step of seen)assert.match(step,/rowid=\?|[( ]id=\?/);
 });
 test('CLI brief delta and status accept line limits while JSON remains structured',t=>{
  const {s,path,cursor}=setup(t),since=cursor();as(s,'b',()=>send(s,['a'],'CLI mail'));
