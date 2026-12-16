@@ -399,6 +399,34 @@ The ready snapshot, process-tree checks, protected jobs and STOP guards apply th
 The final signal guard also checks for newly assigned work and mail. A verified idle exit is
 recorded as a retirement and releases the role without starting a successor.
 
+### When a provider changes before ready (T3932)
+
+If `supervise ready` reports **Effective configuration changed**, the worker is still running.
+The refusal (exit 4) leaves its generation, assignment, original configuration digest and saved
+checkpoint intact. It writes no ready transition or brief and requests no new work.
+
+1. **Worker.** Save a checkpoint, tell the human assistant (HA) which role and generation were
+   refused, and stay in the current session. Follow STOP if requested. Do not retry ready,
+   rewrite the digest, end the session yourself or start a replacement. The diagnostic goes to
+   the caller. HA gets no automatic notice of this refusal, and the supervisor asks for idle
+   shutdown only once per generation.
+2. **Authorized human.** Review the checkpoint, active work and provider change. When safe,
+   end the session and confirm it has ended. Only then run
+   `sassato supervise retire ROLE --reason TEXT --as HUMAN --workspace NAME`.
+   Retirement requires both supervisor locks and proof that the generation is gone (see
+   “Retiring a record”). Respect any refusal. This command starts nothing. A new start
+   requires separate authorization and the usual launch checks.
+
+The supervisor compares the recorded settings with the current settings, resolved executable
+path and reported version on disk. A version change alone cannot establish that an update
+was trusted or identify the running program. Replacing the bytes at the same path while
+reporting the same version can go undetected.
+
+The same check applies to a handover and to a finished worker. An idle request can be
+withdrawn, and a cooperative idle retirement can request another start in the very transaction
+that releases the role (below). Neither case authorizes accepting a changed configuration.
+The controller checks the snapshot again before retirement and when recording exit.
+
 ### The next start after a finish (T3577)
 
 `sassato workspace set --pick-start-roles ROLE --as HUMAN` (human only, a subset of `finish_roles`, empty by default) lets

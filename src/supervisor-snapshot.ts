@@ -53,14 +53,19 @@ export function configurationChangeNow(s:Store,role:string,configuration:Row):st
   return configurationDifference(configuration,now).join('; ')||'its digest';
 }
 export const configurationChanged=(role:string,difference:string)=>`Effective configuration changed for ${role} (${difference}); human reconciliation is required: once ${role}'s session has ended, a human runs 'sassato supervise retire ${role} --reason TEXT'`;
-export function captureSupervisorSnapshot(s:Store,role:string,checkout:string,directory:string,configuration:Row):Row {
+export function captureSupervisorSnapshot(s:Store,role:string,checkout:string,directory:string,configuration:Row,purpose?:'ready'):Row {
   const identity=inspectCheckout(s,checkout,directory),manifest=dirtyManifest(identity.checkout_root);
   const cwd=statSync(identity.working_dir,{bigint:true});
   const task_versions=s.all("SELECT id,version,status,owner FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id",s.ws,role);
   check(task_versions.length<=100,'Too many tasks for a bounded handoff');
   const progress=getNotificationProgress(s,role);check(progress,'Worker must retain its handled notification cursor before managed launch or handoff',4);
   const current=recaptureConfiguration(s,role,configuration);
-  if(supervisorDigest(configuration)!==supervisorDigest(current))check(false,configurationChanged(role,configurationDifference(configuration,current).join('; ')||'its digest'),4);
+  if(supervisorDigest(configuration)!==supervisorDigest(current)){
+    const difference=configurationDifference(configuration,current).join('; ')||'its digest';
+    check(false,purpose==='ready'
+      ? `Effective configuration changed for ${role} (${difference}). Idle shutdown and replacement both require human reconciliation. Save your checkpoint, tell the human assistant (HA) and stay in this session. Do not retry ready. An authorized human must end the session first, then run 'sassato supervise retire ${role} --reason TEXT'. Retire starts nothing.`
+      : configurationChanged(role,difference),4);
+  }
   const second=inspectCheckout(s,checkout,directory);
   const after=statSync(identity.working_dir,{bigint:true});
   check(cwd.dev===after.dev && cwd.ino===after.ino && supervisorDigest(identity)===supervisorDigest(second) && supervisorDigest(manifest)===supervisorDigest(dirtyManifest(identity.checkout_root)),'Files changed during supervisor snapshot capture',4);

@@ -137,7 +137,7 @@ export function readySupervised(s: Store, report: unknown, expected: number): Ro
   refuseUnfitHeld(s, w);
   waiterEnded(s, w);
   const task = launched.task_id as string;
-  const snapshot: Row = { ...captureSupervisorSnapshot(s, w.role, launched.checkout_id, launched.working_dir, launched.configuration), task_id: task, evidence_kind: SUPERVISED };
+  const snapshot: Row = { ...captureSupervisorSnapshot(s, w.role, launched.checkout_id, launched.working_dir, launched.configuration, 'ready'), task_id: task, evidence_kind: SUPERVISED };
   const binding = currentBinding(s, task);
   check(binding.id === w.binding_id && binding.provider_session_id === w.external_id && binding.provider === w.provider && binding.checkout_id === w.checkout_id, 'Worker binding identity changed', 4);
   const session = s.get('SELECT * FROM sessions WHERE id=?', binding.session_row_id);
