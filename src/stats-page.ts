@@ -12,6 +12,8 @@ const CAUSES: Record<string, string> = { 'merge lock': 'merge_lock', CI: 'ci', g
   'nothing named': 'not_named', 'unconfirmed: a blocker was open': 'unconfirmed' };
 type Tokens = { input: number; cached_input: number; output: number };
 type Span = { from: number; to: number };
+/** Whether a span says anything of the minute that begins at `at`. A span is half open; one without length is a sample of its own minute. */
+const covers = (x: Span, at: number) => x.to > x.from ? x.from < at + MINUTE && at < x.to : at <= x.from && x.from < at + MINUTE;
 const modelName = (model: unknown) => typeof model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/.test(model) ? model : 'unknown';
 const add = (into: Map<string, number>, key: string, n = 1) => into.set(key, (into.get(key) ?? 0) + n);
 
@@ -19,8 +21,8 @@ const add = (into: Map<string, number>, key: string, n = 1) => into.set(key, (in
  * with more cached input than input, cannot be summed: that role then has no figure. */
 function tokensByRole(s: Store, from: number, to: number) {
   const found = new Map<string, { tokens: Tokens | null; spans: Span[]; imported_at: string }>(), last = new Map<string, number>();
-  for (const r of s.all('SELECT role,session_id,from_at,to_at,input,output,cached,imported_at FROM token_spans WHERE workspace_id=? AND to_at>=? AND from_at<? ORDER BY from_at,to_at',
-    s.ws, new Date(from).toISOString(), new Date(to).toISOString())) {
+  for (const r of s.all('SELECT role,session_id,from_at,to_at,input,output,cached,imported_at FROM token_spans WHERE workspace_id=? AND (to_at>? OR (to_at=from_at AND to_at>=?)) AND from_at<? ORDER BY from_at,to_at',
+    s.ws, new Date(from).toISOString(), new Date(from).toISOString(), new Date(to).toISOString())) {
     const a = Date.parse(r.from_at), b = Date.parse(r.to_at), share = b > a ? (Math.min(b, to) - Math.max(a, from)) / (b - a) : 1, session = `${r.role} ${r.session_id}`;
     const role = found.get(r.role) ?? { tokens: { input: 0, cached_input: 0, output: 0 }, spans: [], imported_at: '' };
     if (a < (last.get(session) ?? -Infinity) || r.cached > r.input) role.tokens = null;
@@ -44,7 +46,7 @@ export function statsPage(s: Store, days: number, now = new Date()): Row {
     const first = s.get('SELECT created_at FROM events WHERE workspace_id=? ORDER BY id LIMIT 1', s.ws)?.created_at, timeFrom = Math.max(from, first ? Math.floor(Date.parse(first) / MINUTE) * MINUTE : to);
     const archived = Boolean(s.get('SELECT 1 FROM archive_events WHERE workspace_id=? AND id>=? AND created_at>=? LIMIT 1', s.ws, firstIdFrom(s, since), since));
     const tokens = tokensByRole(s, from, to), uncovered = new Map<string, number>();
-    const time = timeSums(s, roles.map(r => String(r.name)), timeFrom, to, (role, at) => { if (!tokens.get(role)?.spans.some(x => x.from < at + MINUTE && at <= x.to)) add(uncovered, role); });
+    const time = timeSums(s, roles.map(r => String(r.name)), timeFrom, to, (role, at) => { if (!tokens.get(role)?.spans.some(x => covers(x, at))) add(uncovered, role); });
     // The same closings stats tasks counts: the latest of a task that is closed now, from its confirming where there was one.
     const finished = new Map<string, number>(), finishedBy = new Map<string, number>();
     for (const c of s.all(`SELECT c.role,c.model FROM task_closings c JOIN tasks t ON t.workspace_id=c.workspace_id AND t.id=c.task_id AND t.status='done' AND t.closing_since IS NULL
@@ -57,13 +59,14 @@ export function statsPage(s: Store, days: number, now = new Date()): Row {
       for (const [cause, minutes] of t.waiting) { const key = CAUSES[cause] ?? 'other'; waiting[key] = (waiting[key] ?? 0) + minutes; }
       return { session: name, model: modelName(model), working_minutes: t.working, waiting_minutes: waiting, not_running_minutes: t.not_running,
         finished: finished.get(name) ?? 0, merged: merged.get(name)?.merged ?? 0, bugs: merged.get(name)?.bugs ?? 0,
-        tokens: rounded(own?.tokens ?? null), working_minutes_without_tokens: uncovered.get(name) ?? 0 };
+        // An import names no model: these go to the one the role has now, which may not be the one that used them.
+        tokens: rounded(own?.tokens ?? null), tokens_model: own?.tokens ? 'current_role' : null, working_minutes_without_tokens: uncovered.get(name) ?? 0 };
     }).filter(x => x.working_minutes || Object.keys(x.waiting_minutes).length || x.finished || x.merged || tokens.has(x.session));
     const models = [...new Set([...sessions.map(x => x.model), ...finishedBy.keys(), ...(byModel.by_model as Row[]).map(m => modelName(m.model))])].sort().map(model => {
       const own = sessions.filter(x => x.model === model), known = own.filter(x => x.tokens), merges = (byModel.by_model as Row[]).filter(m => modelName(m.model) === model);
       const sum = (key: keyof Tokens) => known.reduce((n, x) => n + x.tokens![key], 0);
       return { model, finished: finishedBy.get(model) ?? 0, merged: merges.reduce((n, m) => n + m.merged, 0), bugs: merges.reduce((n, m) => n + m.bugs, 0),
-        sessions: own.length, sessions_with_tokens: known.length, tokens: known.length ? { input: sum('input'), cached_input: sum('cached_input'), output: sum('output') } : null };
+        sessions: own.length, sessions_with_tokens: known.length, tokens: known.length ? { input: sum('input'), cached_input: sum('cached_input'), output: sum('output') } : null, tokens_model: known.length ? 'current_role' : null };
     });
     const firstClosing = s.get('SELECT min(closed_at) AS at FROM task_closings WHERE workspace_id=?', s.ws)?.at ?? null;
     const firstMerge = s.get("SELECT min(recorded_at) AS at FROM merges WHERE workspace_id=? AND source='recorded'", s.ws)?.at ?? null;

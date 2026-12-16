@@ -75,12 +75,14 @@ test('sums per session and model; what nobody measured is null and counted, neve
   assert.equal(before.models.reduce((n, m) => n + m.finished, 0), 1);
   assert.deepEqual([before.coverage.time.partial, before.coverage.finished.partial, before.coverage.merged.partial, before.coverage.tokens.partial, before.coverage.tokens.imported_at], [true, true, true, true, null]);
   assert.deepEqual(Object.keys(before).sort(), ['coverage', 'days', 'from', 'models', 'sessions', 'to']);
-  assert.deepEqual(Object.keys(own).sort(), ['bugs', 'finished', 'merged', 'model', 'not_running_minutes', 'session', 'tokens', 'waiting_minutes', 'working_minutes', 'working_minutes_without_tokens']);
+  assert.deepEqual(Object.keys(own).sort(), ['bugs', 'finished', 'merged', 'model', 'not_running_minutes', 'session', 'tokens', 'tokens_model', 'waiting_minutes', 'working_minutes', 'working_minutes_without_tokens']);
   // Half of the first span lies before the thirty days: half of it counts.
   const from = Date.parse(before.from), iso = (time) => new Date(time).toISOString();
   tokens(['b', 's1', iso(from - 60 * MINUTE), iso(from + 60 * MINUTE), 1000, 100, 800], ['b', 's2', ago(120), ago(60), 10, 2, 4]);
   assert.deepEqual(b().tokens, { input: 510, cached_input: 404, output: 52 });
+  assert.equal(b().tokens_model, 'current_role', 'the import names no model');
   const after = page('30');
+  assert.deepEqual(after.models.filter((m) => m.tokens).map((m) => m.tokens_model), ['current_role']);
   assert.equal(after.sessions.find((x) => x.session === 'a')?.tokens ?? null, null);
   assert.ok(after.coverage.tokens.imported_at && after.coverage.tokens.partial, 'the other session has none');
   assert.ok(!JSON.stringify(after).includes('"s1"'), 'no session numbers');
@@ -88,4 +90,30 @@ test('sums per session and model; what nobody measured is null and counted, neve
   tokens(['b', 's2', ago(100), ago(50), 10, 2, 4]);
   assert.equal(b().tokens, null);
   assert.deepEqual(run(['workspace', 'settings', '--as', 'human']).stats_viewers ?? null, ['eye']);
+});
+
+test('a span that ends as the range begins measures nothing in it; a span covers its minutes half open, a sample its own minute', (t) => {
+  const { page, allow, tokens, sql } = fixture(t);
+  allow();
+  // A quarter hour of b's work from midnight thirty days ago, after the first event that is kept.
+  const from = Date.parse(page('30').from), iso = (time) => new Date(time).toISOString(), b = () => page('30').sessions.find((x) => x.session === 'b');
+  for (const [id, at, entity] of [[-1, from - 60 * MINUTE, 'workspace'], [0, from, 'task']])
+    sql("INSERT INTO events(id,workspace_id,actor,entity,entity_id,action,detail,created_at) VALUES(?,1,'b',?,'T1','note','{}',?)", id, entity, iso(at));
+  assert.equal(b().working_minutes, 15);
+  tokens(['b', 's1', iso(from - 60 * MINUTE), iso(from), 1000, 100, 800]);
+  assert.deepEqual([b().tokens, b().tokens_model, b().working_minutes_without_tokens, page('30').coverage.tokens.imported_at], [null, null, 15, null]);
+  // Ends exactly as the third minute begins: two minutes are covered, not three.
+  tokens(['b', 's1', iso(from), iso(from + 2 * MINUTE), 10, 1, 8]);
+  assert.deepEqual([b().tokens, b().working_minutes_without_tokens], [{ input: 10, cached_input: 8, output: 1 }, 13]);
+  // Two samples: one on the first moment of a minute, one within another.
+  tokens(['b', 's2', iso(from + 5 * MINUTE), iso(from + 5 * MINUTE), 1, 1, 0], ['b', 's3', iso(from + 7 * MINUTE + 30_000), iso(from + 7 * MINUTE + 30_000), 1, 1, 0]);
+  assert.deepEqual([b().tokens.input, b().working_minutes_without_tokens], [12, 11]);
+});
+
+test('a sample on the first moment of the range counts', (t) => {
+  const { page, allow, tokens } = fixture(t);
+  allow();
+  const from = page('30').from;
+  tokens(['b', 's1', from, from, 5, 1, 0]);
+  assert.equal(page('30').sessions.find((x) => x.session === 'b').tokens.input, 5);
 });
