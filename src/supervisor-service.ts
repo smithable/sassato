@@ -37,20 +37,23 @@ export interface Look {
   ping: 'none' | 'pending' | 'overdue' | 'acknowledged' | 'late';
   nudged: boolean; stop: boolean; quiet: boolean; silent_enough: boolean; locks: string[];
 }
-export type Verdict = 'stalled' | 'stand-down' | 'ok' | 'busy' | 'pending' | 'nudge' | 'unanswered' | 'dead' | 'unverifiable' | 'waiter-gone';
+export type Verdict = 'stalled' | 'stand-down' | 'ok' | 'busy' | 'pending' | 'nudge' | 'unanswered' | 'dead' | 'unverifiable';
 export type Act = 'ping' | 'ask-checkpoint' | 'report' | 'report-waiter';
 export interface Decision { verdict: Verdict; reason: string; acts: Act[] }
 
 /** The decision from one look: pure, so that every verdict has a table row in the tests. Dead is proof (the recorded
  * process is gone); a live process that does not answer is unanswered, never dead; what cannot be read is unverifiable. */
 export function decide(look: Look, nudgeMinutes: number): Decision {
-  const ready = look.tasks + look.unread;
   if (look.stop) return { verdict: 'stand-down', reason: 'a STOP is active', acts: [] };
   if (!nudgeMinutes) return { verdict: 'stand-down', reason: 'nudging is off (nudge_minutes 0)', acts: [] };
   if (!look.nudged) return { verdict: 'stand-down', reason: 'nudging is off for this role (nudge_off)', acts: [] };
-  if (look.waiter === 'gone')
-    return look.quiet ? { verdict: 'ok', reason: 'quiet hours', acts: [] }
-      : { verdict: 'waiter-gone', reason: 'the recorded waiter process is gone', acts: ['report-waiter'] };
+  const decision = decideSession(look);
+  if (look.waiter === 'gone' && !look.quiet) decision.acts.push('report-waiter');
+  return decision;
+}
+
+function decideSession(look: Look): Decision {
+  const ready = look.tasks + look.unread;
   if (!ready) return { verdict: 'ok', reason: 'no ready work', acts: [] };
   if (look.session === 'stale')
     return { verdict: 'dead', reason: `the recorded process is gone (session ${look.session}) with ${ready} ready item(s)`, acts: ['report'] };

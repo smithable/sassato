@@ -1686,7 +1686,8 @@ takes none. The look reaches 72 hours back, so a quiet window must leave its ope
 The supervisor's look says `gone` when the last armed waiter's recorded process is confirmed gone without an end event
 (T3929). Outside quiet hours and subject to STOP and nudge settings, it reports the loss directly to HA once for that
 arm, even if the role has no ready work. A new arm is read on the next look. The look reports normal completion as
-`ended` and missing or unreadable process evidence as `unknown`.
+`ended` and missing or unreadable process evidence as `unknown`. The usual session verdict and its actions still
+apply when a waiter is gone.
 
 Each is named at most once in 24 hours. The first two count only the time the role waited or watched, so a
 role that is not running stands still for nobody; no count includes the quiet hours, and nothing is mailed

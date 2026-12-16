@@ -158,6 +158,38 @@ test('decide: every verdict has its row, and a live process that is silent is ne
   assert.equal(decide(look({ session: 'stale', stop: true }), 30).verdict, 'stand-down', 'a STOP wins over proof of death');
 });
 
+test('a gone waiter adds its report without changing session verdicts or normal actions (T3929)', () => {
+  const cases = [
+    [{ session: 'stale' }, 'dead', ['report', 'report-waiter']],
+    [{ ping: 'overdue' }, 'unanswered', ['report', 'report-waiter']],
+    [{ stalled_task: 'T12' }, 'stalled', ['ping', 'report', 'report-waiter']],
+    [{ checkpoint_minutes: null }, 'nudge', ['ping', 'ask-checkpoint', 'report-waiter']],
+    [{ tasks: 0, unread: 0 }, 'ok', ['report-waiter']],
+    [{ quiet: true, session: 'stale' }, 'dead', ['report']],
+    [{ stop: true }, 'stand-down', []],
+    [{ nudged: false }, 'stand-down', []],
+  ];
+  for (const [over, verdict, acts] of cases) {
+    const decision = decide(look({ ...over, waiter: 'gone' }), 30);
+    assert.equal(decision.verdict, verdict, JSON.stringify(over));
+    assert.deepEqual(decision.acts, acts, JSON.stringify(over));
+  }
+  assert.deepEqual(decide(look({ waiter: 'gone' }), 0).acts, []);
+});
+
+test('a gone waiter and a stale session are both reported in one round (T3929)', { skip: process.platform !== 'linux' }, (t) => {
+  const f = fixture(t);
+  setRole(f.s, 'hassist', { kind: 'agent', provider: 'claude' });
+  setWorkspaceSettings(f.s, { supervised_roles: ['b'], nudge_escalate: 'lead' });
+  const [boot, ticks] = processIdentity(process.pid).split(':');
+  f.as('b', () => f.s.event('waiter', 'b', 'armed', { pid: process.pid, identity: `${boot}:${BigInt(ticks) + 1n}`, beat: true }));
+  const round = () => f.round((s, role, now, locks) => ({ ...lookAt(s, role, now, locks), session: 'stale', tasks: 1 }));
+  assert.equal(round()[0].decision.verdict, 'dead');
+  round();
+  assert.equal(f.mail('hassist', 'waiter gone').length, 1);
+  assert.equal(f.mail('lead', 'recorded process is gone').length, 1);
+});
+
 test('enrollment is a human setting, by name, for agent roles only, and is absent when empty', (t) => {
   const f = fixture(t);
   assert.equal('supervised_roles' in workspaceSettings(f.s), false);

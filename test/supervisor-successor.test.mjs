@@ -1695,9 +1695,9 @@ fs.writeFileSync(box+'/helpers',JSON.stringify([server.pid,watcher.pid]));
   return {...run,id:worker(f).id,pid:worker(f).pid,process_start:worker(f).process_start};
 }
 
-test('a silent Codex generation of a role in end_silent_roles is ended by TERM, and the next round restarts it',async t=>{
+test('a silent Codex generation in end_silent_roles with a gone waiter is ended and restarted',async t=>{
   const run=await runningGeneration(t),{f,log,io,id,pid,process_start}=run;
-  io.look=silentLook(f);
+  io.look=silentLook(f,{waiter:'gone'});
   await successorRound(f.s,Date.now(),io);
   assert.deepEqual(log.filter(e=>e.event==='restart').map(e=>e.step).filter(s=>s!=='tries-reset'),['signal','ended-silent','asked'],JSON.stringify(log));
   const { evidence } = log.find(e=>e.step==='signal');
