@@ -507,6 +507,22 @@ async function handingOver({f,fake},generation){
   return {assignment,ready,endWaiter};
 }
 
+test('ready names a held task that would stop the replacement, and the replacement read stands down on it (T3664)',async t=>{
+  const run=await successor(t),{f,log,io}=run,{ready,endWaiter}=await handingOver(run,2);await endWaiter();
+  const actor=f.s.actor;f.s.actor='human';const held=addTask(f.s,{title:'Waits on a person',owner:'builder'});f.s.actor=actor;
+  const set=(status,human=0)=>f.s.run('UPDATE tasks SET status=?,human_only=? WHERE id=?',status,human,Number(held.id.slice(1)));
+  for(const [status,human,said] of [['blocked',0,'is blocked'],['open',0,'is open'],['doing',1,'is doing, human-only']]){
+    set(status,human);refused(await ready(),new RegExp(`Not ready: ${held.id} ${said}\\. `));assert.equal(worker(f).state,'running');
+  }
+  set('review');json(await ready());assert.equal(worker(f).state,'ready');
+  // Changed after ready: no signal, no block, and the log names it.
+  set('review',1);log.length=0;await successorRound(f.s,Date.now(),io);
+  assert.match(JSON.stringify(log),new RegExp(`a held task would stop the replacement: ${held.id} is review, human-only`));
+  assert.equal(log.some(e=>['signal','blocked'].includes(e.step)),false,JSON.stringify(log));assert.equal(worker(f).state,'ready');
+  set('review');log.length=0;await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(log.filter(e=>e.event==='actuation').map(e=>e.step).filter(s=>s!=='re-read'),['signal','spawned','released'],JSON.stringify(log));
+});
+
 test('a supervised generation takes over, declares itself ready once its waiter has ended, and is replaced in turn',async t=>{
   const run=await successor(t),{f,secret,fake,log,units,io}=run;
   refused(await fake.ask(2,'progress','save','--cursor','1','--expect','1'),/frozen; no new writes/);
