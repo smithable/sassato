@@ -13,6 +13,8 @@ import { waitForWork } from '../dist/mail-wait.js';
 import { saveNotificationProgress } from '../dist/notification-progress.js';
 import { requestStop } from '../dist/control.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
+import { processIdentity } from '../dist/coordination.js';
+import { lookAt } from '../dist/supervisor-service.js';
 
 const token='fixture-monitor-worker-'.repeat(3);
 function fixture(t,managed=false) {
@@ -77,6 +79,31 @@ test('managed waiter observations reserve one live PID and are distinct from che
   let state=supervisorStatus(controller).workers.find(w=>w.role==='builder');assert.equal(state.waiter.armed,true);assert.equal(state.checkpoint,null);
   disarmManagedWaiter(worker,lease,1);state=supervisorStatus(controller).workers.find(w=>w.role==='builder');assert.equal(state.waiter.armed,false);
   assert.equal(worker.get('SELECT cursor FROM supervisor_waiters WHERE id=?',lease.id).cursor,1);
+});
+test('managed waiter status filters generations and positively identifies only the recorded process', {skip: process.platform!=='linux'},t=>{
+  const {controller,worker}=fixture(t,true),lease=armManagedWaiter(worker,0);
+  const status=()=>supervisorStatus(controller).workers.find(w=>w.role==='builder').waiter;
+  assert.equal(status().armed,true);
+  controller.run('UPDATE supervisor_waiters SET generation=? WHERE id=?',0,lease.id);
+  assert.equal(status().armed,false);
+  const [boot,ticks]=lease.process_start.split(':');
+  controller.run('UPDATE supervisor_waiters SET generation=?,process_start=? WHERE id=?',1,`${boot}:${BigInt(ticks)+1n}`,lease.id);
+  assert.equal(status().armed,false);
+  assert.equal(status().registered,true);
+});
+test('a wake armed before the current managed launch does not establish a loss', {skip: process.platform!=='linux'},t=>{
+  const {controller,worker}=fixture(t,true);
+  const [boot,ticks]=processIdentity(process.pid).split(':');
+  const arm=()=>worker.event('waiter','builder','armed',{pid:process.pid,identity:`${boot}:${BigInt(ticks)+1n}`,beat:true});
+  arm();
+  const at=new Date().toISOString();
+  controller.run('INSERT INTO managed_transitions(id,worker_id,generation,idempotency_key,state,expected_task_versions,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)',
+    'launch','worker',1,'initial','complete','{}',at,at);
+  controller.event('managed-transition','launch','launch-intent',{generation:1});
+  const seen=()=>lookAt(controller,'builder',Date.now(),[]).waiter;
+  assert.equal(seen(),'unknown');
+  arm();
+  assert.equal(seen(),'gone');
 });
 test('CLI managed wait tracks timeout cursor without advancing progress; STOP remains prominent',t=>{
   const {controller,worker,db}=fixture(t,true),cli=resolve('bin/sassato.js');saveNotificationProgress(worker,{cursor:0,expected_version:0});

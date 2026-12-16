@@ -1686,10 +1686,17 @@ takes none. The look reaches 72 hours back, so a quiet window must leave its ope
 - the same idle reason in answer to three nudges running (the last within 24 h);
 - a task in review for 24 h;
 - a role silent with no waiter or launcher watch (T2225): its nudges ride its own wake, so with none running they
-  never come. Silent means no write of its own, and its last wake ended (or was armed longer ago than its
-  `--idle-minutes` and 15 minutes, as after a reboot), for as long as its nudges and the wait after them take (45 min
-  by default), quiet hours left out. Not reported: a role that is stopped, nudge-off, watched by a launcher, whose last
-  wake ended on a STOP, or with no waiter armed for a week. A waiter armed with no `--idle-minutes` counts as running.
+  never come. Silent means no write of its own and no live waiter for the time its nudges and the wait after them take
+  (45 min by default), quiet hours left out. A live waiter can outlast its idle limit. A modern observation with an
+  unreadable identity does not establish a loss. For pre-identity events, the old estimate still applies:
+  `--idle-minutes` plus 15 minutes, with no expiry when the option was absent. Not reported: a role that is stopped,
+  nudge-off, watched by a launcher, whose last wake ended on a STOP, or with no waiter armed for a week.
+
+The supervisor's look says `gone` when the last armed waiter's recorded process is confirmed gone without an end event
+(T3929). Outside quiet hours and subject to STOP and nudge settings, it reports the loss directly to HA once for that
+arm, even if the role has no ready work. A new arm is read on the next look. The look reports normal completion as
+`ended` and missing or unreadable process evidence as `unknown`. The usual session verdict and its actions still
+apply when a waiter is gone.
 
 Each is named at most once in 24 hours. The first two count only the time the role waited or watched, so a
 role that is not running stands still for nobody; no count includes the quiet hours, and nothing is mailed
