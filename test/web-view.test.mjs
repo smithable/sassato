@@ -269,6 +269,20 @@ test("sessions at work come by default, first those that should work and do not"
   assert.ok(calls.every((argv) => argv.join(" ") === "supervise status"));
 });
 
+test("a session sassato cannot tell about is not known; only an ended or lost one is stopped", async (t) => {
+  const worker = (role, state, status, management = "observe-only", responsiveness = "unconfirmed") => ({ role, session: { state, last_seen_at: stamp }, management: { state: management }, responsiveness: { state: responsiveness }, work: status ? [{ id: "T1", status }] : [] });
+  const left = worker("left", "unknown", "doing");
+  const port = await start(t, async () => ({ workers: [
+    worker("untold", "unknown", "doing"), worker("watched", "unknown", null, "running"), worker("mute", "unknown", "doing", "running", "overdue"),
+    worker("ended", "ended", "doing"), worker("stale", "stale", "doing"), worker("old", "unknown", "blocked"),
+    { ...left, session: { ...left.session, ended_at: stamp } },
+  ] }));
+  const cards = (text) => Object.fromEntries(text.split("<article").slice(1).map((card) => [/<h2>(\w+)/.exec(card)[1], [/<span class="badge[^>]*>([^<]+)/.exec(card)[1], card.includes("It should be working and is not")]]));
+  const { text } = await send(port, "/");
+  assert.deepEqual(cards(text), { mute: ["Not answering", true], ended: ["Stopped", true], stale: ["Stopped", true], left: ["Stopped", true], untold: ["Not known", false], watched: ["Not known", false] });
+  assert.deepEqual(cards((await send(port, "/?all=1")).text).old, ["Not known", false]);
+});
+
 test("ready filters: each with its address and count, opening on the work in progress", async (t) => {
   const now = new Date().toISOString(), before = new Date(Date.now() - 3 * 86_400_000).toISOString();
   const items = [
