@@ -121,8 +121,10 @@ Sassato includes the full page in the initial prompt when it launches a fresh
 Claude or Codex session, including a supervised generation. Resumed launches
 and `context` show only a role, version and read command. Subsequent hook
 prompts carry that same reference. A session started directly through its
-provider can read the page from that reference. Use `sassato schedule` for dated
-reminders.
+provider can read the page from that reference.
+
+Use [one-time reminders](commands.md#one-time-reminders) for a dated note to
+your own role and human-managed schedules for recurring work.
 
 ## Freshness and recovery
 

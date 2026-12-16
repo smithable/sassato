@@ -18,9 +18,10 @@ import { getNotificationProgress, IDLE_TASK_LIMIT, lastIdleDelivery, scoredDeliv
 import { effectiveWakePolicy, scoredWake, WORKFLOW_WAKE_POINTS, type ScoredItem, type WakeScore } from './wake-policy.js';
 
 export interface WaitResult {
-  reason:'digest'|'urgent'|'reply-needed'|'own-work'|'open-work'|'spare-work'|'stop'|'timeout'|'answer'|'blocker-resolved'|'blocker-assigned'|'dependency-dropped'|'task-assigned'|'task-ready'|'review-submitted'|'review-approved'|'review-rejected'|'supervisor-ping'|'nudge';
+  reason:'digest'|'urgent'|'reply-needed'|'own-work'|'open-work'|'spare-work'|'stop'|'timeout'|'answer'|'blocker-resolved'|'blocker-assigned'|'dependency-dropped'|'task-assigned'|'task-ready'|'review-submitted'|'review-approved'|'review-rejected'|'supervisor-ping'|'reminder'|'nudge';
   role:string; cursor:number; message?:Row; stop?:Row;
   question?:string; blocker?:string; task?:string; tasks?:string[];
+  reminder?:{id:string; due_at:string};
   /** Task version recorded by the workflow event, not a substitute for reading current work. */
   version?:number;
   nonce?:string;generation?:number;ping_deadline?:string;checkpoint_requested?:boolean;
@@ -43,10 +44,10 @@ export interface WaitOptions {
 const maximum=(s:Store):number=>Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?',s.ws)!.n);
 /**
  * The events that can wake a role or join its digest (workflow and extraDuringDigest read nothing else): tasks, questions,
- * this role's pings, and mail this role received. Every session's own marks (busy, said, heartbeats, wip) are passed over
+ * this role's pings and reminders, and mail this role received. Every session's own marks (busy, said, heartbeats, wip) are passed over
  * in SQL instead of being read and dropped one by one in each waiter (T3107). Takes the role twice.
  */
-export const RELEVANT_EVENTS=`(entity IN ('task','question') OR (entity='supervisor-ping' AND entity_id=?)
+export const RELEVANT_EVENTS=`(entity IN ('task','question') OR ((entity='supervisor-ping' OR (entity='reminder' AND action='due')) AND entity_id=?)
   OR (entity='message' AND action='sent' AND EXISTS (SELECT 1 FROM receipts r WHERE r.workspace_id=events.workspace_id
     AND r.recipient=? AND r.message_id=CAST(substr(events.entity_id,2) AS INTEGER))))`;
 /**
@@ -99,6 +100,10 @@ function ownTick(event:Row):boolean {
   try{return JSON.parse(event.detail).watcher===true;}catch{return false;}
 }
 function workflow(s:Store,actor:string,event:Row):WaitResult|undefined {
+  if(event.entity==='reminder'&&event.entity_id===actor&&event.action==='due') {
+    const {reminder,due_at}=JSON.parse(event.detail);
+    return {role:actor,cursor:event.id,reason:'reminder',reminder:{id:reminder,due_at}};
+  }
   if(event.entity==='supervisor-ping' && event.entity_id===actor && event.action==='requested') {
     let detail:Row;try{detail=JSON.parse(event.detail);}catch{return undefined;}
     const ping=s.get('SELECT * FROM supervisor_pings WHERE workspace_id=? AND role=? AND nonce=? AND acknowledged_at IS NULL',s.ws,actor,String(detail.nonce??''));
@@ -242,8 +247,9 @@ function priorityWorkflow(s:Store,actor:string,cursor:number):{wake:WaitResult;e
 function entryFor(s:Store,wake:WaitResult,event?:Row):DigestEntry {
   const source=wake.message?messageSent(s,wake.message.id):event;
   const kind=wake.message?.reply?'reply-needed':wake.reason;
-  const id=wake.nudge?'nudge':wake.message?.id??wake.question??wake.blocker??wake.task??String(event?.entity_id??'work');
+  const id=wake.nudge?'nudge':wake.message?.id??wake.question??wake.reminder?.id??wake.blocker??wake.task??String(event?.entity_id??'work');
   let summary=wake.message?.summary??wake.nudge?.text,task=wake.task;
+  if(wake.reminder)summary=`Due at ${wake.reminder.due_at}. Read sassato reminder show ${wake.reminder.id}.`;
   if(!summary&&wake.reason==='supervisor-ping')summary=`generation ${wake.generation}; nonce ${wake.nonce}; deadline ${wake.ping_deadline}${wake.checkpoint_requested?' · save a current checkpoint after reconciling work':''}`;
   if(!summary&&wake.question) {const row=s.get('SELECT question,answer,task_id FROM questions WHERE workspace_id=? AND id=?',s.ws,Number(wake.question.slice(1)));summary=row?`${row.question}: ${row.answer??''}`:wake.question;task??=row?`T${row.task_id}`:undefined;}
   if(!summary&&wake.task)summary=s.get('SELECT title FROM tasks WHERE workspace_id=? AND id=?',s.ws,Number(wake.task.slice(1)))?.title;
@@ -387,7 +393,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
         cursor=event.id;
         // A ping returns at once; an answer reads on to the end of the events already there, so answers
         // given together come in one digest (T1099).
-        if(wake?.reason==='supervisor-ping')return digest('immediate',priority??wake);
+        if(wake?.reason==='supervisor-ping'||wake?.reason==='reminder')return digest('immediate',priority??wake);
         if(wake?.reason==='answer')priority??=wake;
       }
       if(!more){cursor=Math.max(cursor,bound);scanned=bound;}
@@ -737,12 +743,12 @@ function scoredEntries(s:Store,actor:string,cursor:number,settings:WorkspaceSett
         SELECT 1 FROM receipts r WHERE r.workspace_id=events.workspace_id AND r.recipient=?
         AND r.state!='done' AND r.message_id=CAST(substr(events.entity_id,2) AS INTEGER)
       )) OR (entity='question' AND action='answered') OR
-      (entity='supervisor-ping' AND action='requested') OR (entity='task' AND action IN
+      (entity='supervisor-ping' AND action='requested') OR (entity='reminder' AND action='due' AND entity_id=?) OR (entity='task' AND action IN
         ('created','imported','updated','reopened','released','handed-off','dependency-removed','completed',
          'dropped','import-repaired','blocked','blocker-resolved','submitted','review-approved','review-rejected')))
-    ORDER BY id`,s.ws,cursor,actor);
+    ORDER BY id`,s.ws,cursor,actor,actor);
   for(const event of events) {
-    if(event.actor===actor&&event.entity!=='supervisor-ping'&&!ownTick(event))continue;
+    if(event.actor===actor&&event.entity!=='supervisor-ping'&&event.entity!=='reminder'&&!ownTick(event))continue;
     const at=Date.parse(event.created_at);
     if(event.entity==='message'){
       if(seen.has(event.id)||deliveredMail?.has(event.entity_id))continue;
@@ -788,7 +794,7 @@ function scoredEntries(s:Store,actor:string,cursor:number,settings:WorkspaceSett
     if(seen.has(event.id))continue;
     const entry=signal?entryFor(s,signal,event):extraDuringDigest(s,actor,event);
     if(!entry)continue;
-    const immediate=signal?.reason==='supervisor-ping'||signal?.reason==='answer'?signal.reason:undefined;
+    const immediate=signal?.reason==='supervisor-ping'||signal?.reason==='answer'||signal?.reason==='reminder'?signal.reason:undefined;
     if(!immediate&&skip.has(entry.kind))continue;
     found.push({at,event:event.id,entry,weight:WORKFLOW_WAKE_POINTS[entry.kind]??0,immediate,signal});
   }

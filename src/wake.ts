@@ -4,6 +4,7 @@
 // expected-version check, and ends with the exact command to re-arm. Saving at wake time means the role
 // attests that it has read the entries, not that it has finished them: unfinished work stays on its tasks
 // (a note, a block), and urgent mail keeps coming back until it is acknowledged.
+import { readReminder } from './reminders.js';
 import { lookupPulls, pullName, readReferences, taskText } from './pull-requests.js';
 import { activeStop } from './control.js';
 import { questionNextSteps } from './humans.js';
@@ -46,8 +47,14 @@ function notesSince(s: Store, task: string, since: number, until: number): Row[]
   return read(recent.length ? recent : s.all("SELECT actor,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' AND id<=? ORDER BY id DESC LIMIT 1", s.ws, task, until));
 }
 
+function reminderText(s: Store, id: string): string {
+  const row=readReminder(s,id);
+  return `Self-reminder ${row.id} due ${row.due_at}\n${wakeText(row.body,id)}`;
+}
+
 /** What an entry says in full: a message's body, a task's state, brief and latest note, an answer. */
 function detail(s: Store, entry: DigestEntry, since: number, until: number, merged?: Map<string, string>): string {
+  if (entry.kind==='reminder') return reminderText(s,entry.id);
   if (/^M\d+$/.test(entry.id)) {
     const message = s.get('SELECT body FROM messages WHERE workspace_id=? AND id=?', s.ws, Number(entry.id.slice(1)));
     return message ? wakeText(message.body, entry.id) : entry.summary;
@@ -268,6 +275,7 @@ function formatWake(s: Store, options: WakeOptions, since: number, result: WaitR
   if (!result.digest && result.question && result.reason === 'answer') {
     body.push(indent(detail(s, { id: result.question, from: actor, kind: 'answer', group: 'other', summary: result.question }, since, result.cursor)));
   }
+  if (!result.digest && result.reminder) body.push(indent(reminderText(s,result.reminder.id)));
   // A wake without a digest names its tasks only; say which of them have nothing left open.
   if(!options.pending && !result.digest && !unchanged) for(const task of result.tasks ?? []) {
     const over = merged?.get(task);

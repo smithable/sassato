@@ -868,6 +868,22 @@ The relay says so for each question while it records the answer, with the whole 
 
 The flag accepts the said entry number or a linked question or fact reference. The list shows attempts in that human's name, newest first. It includes the relay, command, source words, the question when one approved it, and exit code when recorded. The same action can be retried after a recorded failure with a refreshed `--expect` version. The same role change, supervisor unblock, schedule change or stop clearance can cover multiple targets when the approval names each target in full. An unrecorded outcome prevents reuse. To resume a human-ordered stop, the approval must name its exact `R` number. See the [relay trust limits](permissions.md).
 
+## One-time reminders
+
+Use `sassato reminder add TEXT --at INSTANT` to leave a dated reminder for your
+own role. Supply a future ISO instant with `Z` or an explicit offset, for
+example `2029-01-03T10:01:00+02:00`. The reminder survives a restart and is issued
+by your role's next wake loop at or after that time. A stopped role keeps its
+reminders pending until it resumes. After delivery, the saved wake cursor
+prevents an automatic repeat.
+
+Use `sassato reminder list` to see your pending reminders and
+`sassato reminder show N1` to read one, including an issued or cancelled reminder.
+Use `sassato reminder cancel N1` while it is still pending. Reminder text is a
+reference for your role. Recurring work, tasks for another role, and human
+approvals use their existing commands.
+
+
 ## Sessions and context
 
 `checkpoint save --current TEXT --next TEXT --notes TEXT [--expect WIP_VERSION] [--evidence FILE]`

@@ -52,7 +52,7 @@ export function parseScoredReceipt(json:string):ScoredDelivery {
   'Use the scored receipt from wait --json');
   const {trigger,immediate_cause,age_limit_seconds}=score;
   check(trigger===undefined||typeof trigger==='string'&&/^(?:[A-Z][0-9]+|[a-z][a-z0-9_-]{0,63})$/.test(trigger),'Invalid scored receipt trigger');
-  check(immediate_cause===undefined||['supervisor-ping','answer','now'].includes(immediate_cause),'Invalid immediate wake reason');
+  check(immediate_cause===undefined||['supervisor-ping','answer','reminder','now'].includes(immediate_cause),'Invalid immediate wake reason');
   const idle=value.idle===undefined?undefined:validateIdle(value.idle);
   return {
     event_ids:value.event_ids.map((id:unknown)=>integer(id,'delivered event',1)),
