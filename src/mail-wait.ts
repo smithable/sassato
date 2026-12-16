@@ -17,10 +17,13 @@ import { tickIfDue } from './schedules.js';
 import { getNotificationProgress, IDLE_TASK_LIMIT, lastIdleDelivery, scoredDeliveryState, type IdleDelivery, type ScoredDelivery } from './notification-progress.js';
 import { effectiveWakePolicy, scoredWake, WORKFLOW_WAKE_POINTS, type ScoredItem, type WakeScore } from './wake-policy.js';
 
+type JobResult={id:string;exit_code:number}|{id:string;released:true};
+export const jobSummary=(job:JobResult):string=>'released' in job?'released because the job runner disappeared':`exit ${job.exit_code}`;
 export interface WaitResult {
-  reason:'digest'|'urgent'|'reply-needed'|'own-work'|'open-work'|'spare-work'|'stop'|'timeout'|'answer'|'blocker-resolved'|'blocker-assigned'|'dependency-dropped'|'task-assigned'|'task-ready'|'review-submitted'|'review-approved'|'review-rejected'|'supervisor-ping'|'reminder'|'nudge';
+  reason:'upgrade'|'job-finished'|'digest'|'urgent'|'reply-needed'|'own-work'|'open-work'|'spare-work'|'stop'|'timeout'|'answer'|'blocker-resolved'|'blocker-assigned'|'dependency-dropped'|'task-assigned'|'task-ready'|'review-submitted'|'review-approved'|'review-rejected'|'supervisor-ping'|'reminder'|'nudge';
   role:string; cursor:number; message?:Row; stop?:Row;
   question?:string; blocker?:string; task?:string; tasks?:string[];
+  job?:JobResult;
   reminder?:{id:string; due_at:string};
   /** Task version recorded by the workflow event, not a substitute for reading current work. */
   version?:number;
@@ -40,6 +43,7 @@ export interface WaitOptions {
   defaultIdleMinutes?:number; clock?:WaitClock;
   /** Ask a quiet agent role why (T1253); wake sets it, since the nudge writes its own events. */
   nudge?:boolean;
+  onPoll?:()=>void;
 }
 const maximum=(s:Store):number=>Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?',s.ws)!.n);
 /**
@@ -47,7 +51,7 @@ const maximum=(s:Store):number=>Number(s.get('SELECT coalesce(max(id),0) n FROM 
  * this role's pings and reminders, and mail this role received. Every session's own marks (busy, said, heartbeats, wip) are passed over
  * in SQL instead of being read and dropped one by one in each waiter (T3107). Takes the role twice.
  */
-export const RELEVANT_EVENTS=`(entity IN ('task','question') OR ((entity='supervisor-ping' OR (entity='reminder' AND action='due')) AND entity_id=?)
+export const RELEVANT_EVENTS=`(entity IN ('task','question') OR ((entity='supervisor-ping' OR (entity='reminder' AND action='due') OR (entity='job' AND action='finished')) AND entity_id=?)
   OR (entity='message' AND action='sent' AND EXISTS (SELECT 1 FROM receipts r WHERE r.workspace_id=events.workspace_id
     AND r.recipient=? AND r.message_id=CAST(substr(events.entity_id,2) AS INTEGER))))`;
 /**
@@ -100,6 +104,10 @@ function ownTick(event:Row):boolean {
   try{return JSON.parse(event.detail).watcher===true;}catch{return false;}
 }
 function workflow(s:Store,actor:string,event:Row):WaitResult|undefined {
+  if(event.entity==='job'&&event.entity_id===actor&&event.action==='finished') {
+    const {id,exit_code,released}=JSON.parse(event.detail);
+    return {role:actor,cursor:event.id,reason:'job-finished',job:released?{id,released:true}:{id,exit_code}};
+  }
   if(event.entity==='reminder'&&event.entity_id===actor&&event.action==='due') {
     const {reminder,due_at}=JSON.parse(event.detail);
     return {role:actor,cursor:event.id,reason:'reminder',reminder:{id:reminder,due_at}};
@@ -247,8 +255,9 @@ function priorityWorkflow(s:Store,actor:string,cursor:number):{wake:WaitResult;e
 function entryFor(s:Store,wake:WaitResult,event?:Row):DigestEntry {
   const source=wake.message?messageSent(s,wake.message.id):event;
   const kind=wake.message?.reply?'reply-needed':wake.reason;
-  const id=wake.nudge?'nudge':wake.message?.id??wake.question??wake.reminder?.id??wake.blocker??wake.task??String(event?.entity_id??'work');
+  const id=wake.nudge?'nudge':wake.message?.id??wake.question??wake.job?.id??wake.reminder?.id??wake.blocker??wake.task??String(event?.entity_id??'work');
   let summary=wake.message?.summary??wake.nudge?.text,task=wake.task;
+  if(wake.job)summary=jobSummary(wake.job);
   if(wake.reminder)summary=`Due at ${wake.reminder.due_at}. Read sassato reminder show ${wake.reminder.id}.`;
   if(!summary&&wake.reason==='supervisor-ping')summary=`generation ${wake.generation}; nonce ${wake.nonce}; deadline ${wake.ping_deadline}${wake.checkpoint_requested?' · save a current checkpoint after reconciling work':''}`;
   if(!summary&&wake.question) {const row=s.get('SELECT question,answer,task_id FROM questions WHERE workspace_id=? AND id=?',s.ws,Number(wake.question.slice(1)));summary=row?`${row.question}: ${row.answer??''}`:wake.question;task??=row?`T${row.task_id}`:undefined;}
@@ -344,6 +353,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   let freeNext=nudgeMinutes?clock.now():Infinity;
   let nudged=false,beatNext=0,seenMark='',scanned:number|undefined;
   for(;;) {
+    options.onPoll?.();
     priority=undefined;
     // T2664: the waiters that look for stalls leave a mark that the loop still runs.
     if(options.nudge&&clock.monotonic()>=beatNext){touchBeat(s,actor);beatNext=clock.monotonic()+BEAT_EVERY;}
@@ -393,7 +403,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
         cursor=event.id;
         // A ping returns at once; an answer reads on to the end of the events already there, so answers
         // given together come in one digest (T1099).
-        if(wake?.reason==='supervisor-ping'||wake?.reason==='reminder')return digest('immediate',priority??wake);
+        if(wake?.reason==='supervisor-ping'||wake?.reason==='reminder'||wake?.reason==='job-finished')return digest('immediate',priority??wake);
         if(wake?.reason==='answer')priority??=wake;
       }
       if(!more){cursor=Math.max(cursor,bound);scanned=bound;}
@@ -492,9 +502,18 @@ const idleActivity=(s:Store,actor:string,since:number)=>s.get(`SELECT id,created
 interface NudgeState {next:number;start:{id:number;at:number};checked:number;answer:number;change?:{id:number;at:number}}
 const NUDGE_RECHECK=60_000;
 const DEFAULT_IDLE_REASON_MS=60*60_000;
+// changeFor and scoredEntries ask workflow about the same task transitions.
+// Avoid materializing historical notes, renewals and mail addressed to other roles.
+const WORKFLOW_TASK=`(entity='task' AND action IN
+        ('created','imported','updated','reopened','released','handed-off','dependency-removed','completed',
+         'dropped','import-repaired','blocked','blocker-resolved','submitted','review-approved','review-rejected'))`;
 function changeFor(s:Store,actor:string,after:number):Row|undefined {
   for(;;) {
-    const events=s.all("SELECT id,entity,entity_id,actor,action,detail,created_at FROM events WHERE workspace_id=? AND id>? AND entity IN ('message','task','question') ORDER BY id LIMIT 500",s.ws,after);
+    const events=s.all(`SELECT id,entity,entity_id,actor,action,detail,created_at FROM events WHERE workspace_id=? AND id>? AND
+      (${WORKFLOW_TASK} OR (entity='question' AND action='answered') OR
+        (entity='message' AND action='sent' AND EXISTS (SELECT 1 FROM receipts r WHERE r.workspace_id=events.workspace_id
+          AND r.recipient=? AND r.message_id=CAST(substr(events.entity_id,2) AS INTEGER))))
+      ORDER BY id LIMIT 500`,s.ws,after,actor);
     for(const event of events) {
       if(event.actor===actor&&!ownTick(event))continue;
       if(event.entity==='message'&&event.action==='sent'&&/^M\d+$/.test(event.entity_id)&&
@@ -559,7 +578,11 @@ function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeSt
     if(!state.change) {
       const change=changeFor(s,actor,state.checked);
       if(change)state.change={id:Number(change.id),at:Date.parse(change.created_at)};
-      else if(wall<plainUntil){state.checked=maximum(s);state.next=Math.min(plainUntil,wall+NUDGE_RECHECK);return undefined;}
+      else {
+        // Keep the high-water mark even after the reason expires. A new answer resets it above.
+        state.checked=maximum(s);
+        if(wall<plainUntil){state.next=Math.min(plainUntil,wall+NUDGE_RECHECK);return undefined;}
+      }
     }
     if(state.change&&state.change.id>base.id)base=state.change;
   }
@@ -743,12 +766,10 @@ function scoredEntries(s:Store,actor:string,cursor:number,settings:WorkspaceSett
         SELECT 1 FROM receipts r WHERE r.workspace_id=events.workspace_id AND r.recipient=?
         AND r.state!='done' AND r.message_id=CAST(substr(events.entity_id,2) AS INTEGER)
       )) OR (entity='question' AND action='answered') OR
-      (entity='supervisor-ping' AND action='requested') OR (entity='reminder' AND action='due' AND entity_id=?) OR (entity='task' AND action IN
-        ('created','imported','updated','reopened','released','handed-off','dependency-removed','completed',
-         'dropped','import-repaired','blocked','blocker-resolved','submitted','review-approved','review-rejected')))
+      (entity='supervisor-ping' AND action='requested') OR (((entity='reminder' AND action='due') OR (entity='job' AND action='finished')) AND entity_id=?) OR ${WORKFLOW_TASK})
     ORDER BY id`,s.ws,cursor,actor,actor);
   for(const event of events) {
-    if(event.actor===actor&&event.entity!=='supervisor-ping'&&event.entity!=='reminder'&&!ownTick(event))continue;
+    if(event.actor===actor&&event.entity!=='supervisor-ping'&&event.entity!=='reminder'&&event.entity!=='job'&&!ownTick(event))continue;
     const at=Date.parse(event.created_at);
     if(event.entity==='message'){
       if(seen.has(event.id)||deliveredMail?.has(event.entity_id))continue;
@@ -794,7 +815,7 @@ function scoredEntries(s:Store,actor:string,cursor:number,settings:WorkspaceSett
     if(seen.has(event.id))continue;
     const entry=signal?entryFor(s,signal,event):extraDuringDigest(s,actor,event);
     if(!entry)continue;
-    const immediate=signal?.reason==='supervisor-ping'||signal?.reason==='answer'||signal?.reason==='reminder'?signal.reason:undefined;
+    const immediate=signal?.reason==='supervisor-ping'||signal?.reason==='answer'||signal?.reason==='reminder'||signal?.reason==='job-finished'?signal.reason:undefined;
     if(!immediate&&skip.has(entry.kind))continue;
     found.push({at,event:event.id,entry,weight:WORKFLOW_WAKE_POINTS[entry.kind]??0,immediate,signal});
   }
@@ -819,6 +840,7 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
   };
   let beatNext=0;
   for(;;){
+    options.onPoll?.();
     const stop=s.snapshot(()=>stopResult(workspaceSettings(s)));
     if(stop)return stop;
     observer?.inspect();

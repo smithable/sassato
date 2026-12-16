@@ -30,7 +30,7 @@ export function messageIsNow(s:Store,messageId:string):boolean {
 export function digestGroup(kind:string):DigestGroup {
   if(['answer','reply-needed','blocker-assigned','dependency-dropped','nudge'].includes(kind))return 'needs-a-decision';
   if(kind==='review-submitted')return 'review-requested';
-  if(['task-finished','review-approved','blocker-resolved'].includes(kind))return 'finished';
+  if(['job-finished','task-finished','review-approved','blocker-resolved'].includes(kind))return 'finished';
   return 'other';
 }
 export function formatDigest(digest:WaitDigest,cursor:number):string {

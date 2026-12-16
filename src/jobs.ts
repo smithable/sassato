@@ -2,14 +2,14 @@
 // machine has no room for it, and its memory and CPU are measured, so the next run of its kind
 // asks for what it really used. Jobs are machine-wide: every workspace in this database counts.
 import { holdActive, holdReason } from './install-hold.js';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { fork, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { availableParallelism, constants } from 'node:os';
 import { basename,isAbsolute, join } from 'node:path';
 import type { Row, Store } from './storage.js';
 import { AppError,check, name, now, safe } from './errors.js';
 import { assertWorkAllowed } from './control.js';
-import { processIdentity } from './coordination.js';
+import { bootOf, processIdentity } from './coordination.js';
 import { acquireSupervisorLock,type SupervisorLease } from './supervisor-locks.js';
 
 const MB = 1024 * 1024;
@@ -84,14 +84,21 @@ function ownerAlive(row: Row): boolean {
 
 /** Jobs whose owner is gone are released, so a killed run never holds the machine. */
 export function releaseStale(s: Store): Row[] {
-  const gone = s.all("SELECT * FROM jobs WHERE status IN ('waiting','running')").filter(row => !ownerAlive(row));
-  for (const row of gone) {
-    const orphans = row.cgroup ? leftInScope(row.cgroup) : [];
-    s.run("UPDATE jobs SET status='released',reason=?,orphans=?,ended_at=? WHERE id=?",
-      'its sassato job run process is gone', orphans.length ? JSON.stringify(orphans) : null, now(), row.id);
-  }
-  settleOrphans(s);
-  return gone;
+  return s.tx(() => {
+    const gone = s.all("SELECT * FROM jobs WHERE status IN ('waiting','running')").filter(row => !ownerAlive(row));
+    for (const row of gone) {
+      const orphans = row.cgroup ? leftInScope(row.cgroup) : [];
+      s.run("UPDATE jobs SET status='released',reason=?,orphans=?,ended_at=? WHERE id=?",
+        'its sassato job run process is gone', orphans.length ? JSON.stringify(orphans) : null, now(), row.id);
+      // Admission is machine-wide. Store.event would route this to the admitting
+      // workspace. Use only the original job's identity and mark it as bookkeeping.
+      s.run(`INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at)
+        SELECT workspace_id,'job',role,role,'finished',?,ended_at FROM jobs WHERE id=?`,
+        JSON.stringify({id:'J'+row.id,released:true,watcher:true}),row.id);
+    }
+    settleOrphans(s);
+    return gone;
+  });
 }
 
 /** `pid` 0 with `unlisted` stands for what a job's scope holds, or may hold, and could not be listed. */
@@ -100,8 +107,6 @@ interface Orphan { pid: number; command: string; start?: string; ns?: string; un
 export function namespaces(): string | undefined {
   try { return `${readlinkSync('/proc/self/ns/pid')} ${readlinkSync('/proc/self/ns/cgroup')}`; } catch { return undefined; }
 }
-/** A recorded start, `boot id:ticks`; its boot id, or null when it is not well formed. */
-const bootOf = (start: unknown) => typeof start === 'string' ? /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}):\d+$/.exec(start)?.[1] ?? null : null;
 const bootId = () => { try { return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(); } catch { return null; } };
 /** No process has this pid. Any other answer (a zombie, another user's process) is not proof. */
 function absent(pid: number): boolean {
@@ -304,7 +309,28 @@ function sampleTree(pids: number[]): { mb: number; cpuS: number } {
   return { mb: Math.ceil(bytes / MB), cpuS: ticks / 100 };
 }
 
-export interface RunOptions { kind: string; wait: boolean; command: string[]; estimate?: Estimate; log?: (line: string) => void }
+export interface RunOptions { kind: string; wait: boolean; command: string[]; estimate?: Estimate; log?: (line: string) => void; admitted?: (id:number)=>void }
+
+/** The detached process owns the reservation, maintenance leases and measurements
+ * from the start. Only the admission result crosses back to the invoking CLI. */
+export async function startDetached(s:Store, options:RunOptions):Promise<number> {
+  check(!s.relay && s.path!==':memory:', 'Detached jobs require a direct role and a file-backed database');
+  const role=s.requireActor();
+  const child=fork(new URL('./job-runner.js',import.meta.url),[],{
+    detached:true,stdio:['ignore','ignore','ignore','ipc'],execArgv:[],
+  });
+  return new Promise((resolve,reject)=>{
+    child.once('error',reject);
+    child.once('exit',()=>reject(new AppError('Job runner exited before reporting admission',4)));
+    child.once('message',({id,code,error}:{id?:number;code:number;error?:string})=>{
+      if(child.connected)child.disconnect();
+      child.unref();
+      if(error)reject(new AppError(error,code));
+      else {console.log('J'+id);resolve(0);}
+    });
+    child.send({path:s.path,workspace:s.workspace,role,options});
+  });
+}
 
 /** Jobs are machine-wide, so honor every configured workspace maintenance lock. */
 function maintenanceVersion(s:Store):string {
@@ -375,6 +401,7 @@ async function runProtectedJob(s:Store,options:RunOptions,assertProtection:()=>v
     said = decision.reason;
     await new Promise(done => setTimeout(done, SAMPLE_MS));
   }
+  options.admitted?.(id);
   const started = Date.now();
   if (said) log(`J${id} starts`);
 
@@ -442,8 +469,11 @@ async function runProtectedJob(s:Store,options:RunOptions,assertProtection:()=>v
   const named = orphans.filter(o => !o.unlisted);
   if (named.length) log(`J${id} left ${named.length} process${named.length === 1 ? '' : 'es'} running: ${named.map(o => `${o.pid} (${o.command})`).join(', ')}`);
   if (named.length < orphans.length) log(`J${id}: its scope holds or may hold processes that could not be listed; it counts as running until proven empty`);
-  s.tx(() => s.run("UPDATE jobs SET status='done',exit_code=?,current_mb=0,peak_mb=?,cgroup_peak_mb=?,cpu_s=?,wall_s=?,orphans=?,ended_at=? WHERE id=?",
-    status, peak || null, cgroupPeak || null, Math.round(cpu * 10) / 10, Math.round((Date.now() - started) / 100) / 10, orphans.length ? JSON.stringify(orphans) : null, now(), id));
+  s.tx(() => {
+    const finished=s.run("UPDATE jobs SET status='done',exit_code=?,current_mb=0,peak_mb=?,cgroup_peak_mb=?,cpu_s=?,wall_s=?,orphans=?,ended_at=? WHERE id=? AND status='running'",
+      status, peak || null, cgroupPeak || null, Math.round(cpu * 10) / 10, Math.round((Date.now() - started) / 100) / 10, orphans.length ? JSON.stringify(orphans) : null, now(), id);
+    if(finished.changes)s.event('job',s.requireActor(),'finished',{id:'J'+id,exit_code:status});
+  });
   return status;
 }
 

@@ -350,3 +350,41 @@ test('an answer wake carries current next steps for its agent asker only', async
   assert.match(ownerWake.text, /A: Yes, proceed/);
   assert.doesNotMatch(ownerWake.text, /Measure the (final )?fixture/);
 });
+
+for(const race of [false,true]) test('T3767 schema upgrade keeps the cursor, concurrent reader '+race, async t => {
+  const f=fixture(t), before=getNotificationProgress(f.b);
+  const old=f.s.get('PRAGMA user_version').user_version;
+  let time=0;
+  const clock={now:Date.now,monotonic:()=>time,sleep:async ms=>{time+=ms;f.s.db.exec('PRAGMA user_version='+(old+1));
+    if(race)new Store(f.s.path,'b',{readonly:true}).close();}};
+  const out=await quick(f,{clock,timeout:1});
+  assert.equal(out.result.reason,'upgrade');
+  assert.equal(out.result.cursor,before.cursor);
+  assert.match(out.text,new RegExp('wake --since '+before.cursor));
+  assert.equal(out.saved,false);
+  assert.equal(getNotificationProgress(f.b).version,before.version);
+});
+
+for (const mode of ['legacy','scored']) test('T3767 one completion per job for its role only, '+mode, async t => {
+  const f=fixture(t);
+  setWorkspaceSettings(f.s,{wake_mode:mode});
+  const {runJob}=await import('../dist/jobs.js');
+  const meminfo=join(f.dir,'meminfo');
+  writeFileSync(meminfo,'MemTotal: 20000000 kB\nMemAvailable: 16000000 kB\n');
+  for(const [key,value] of Object.entries({SASSATO_JOB_SCOPE:'0',SASSATO_JOB_MEMINFO:meminfo,SASSATO_JOB_RESERVE_MB:'3072'})){
+    const old=process.env[key];
+    process.env[key]=value;
+    t.after(()=>{if(old===undefined)delete process.env[key];else process.env[key]=old;});
+  }
+  for(const [role,status] of [['a',1],['b',0]]) {
+    const store=new Store(f.s.path,role);store.use('team');
+    try {assert.equal(await runJob(store,{kind:'tiny',command:[process.execPath,'-e','process.exit('+status+')'],wait:false,estimate:{mem:1}}),status);}
+    finally {store.close();}
+  }
+  const opts={timeout:1,settle:undefined,settleMax:undefined};
+  const out=await quick(f,opts);
+  assert.match(out.text,/J2.*exit 0/s);
+  assert.doesNotMatch(out.text,/J1/);
+  assert.equal(out.saved,true);
+  assert.equal((await quick(f,opts)).result.reason,'timeout');
+});

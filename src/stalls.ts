@@ -1,5 +1,5 @@
 import type { Store } from './storage.js';
-import { processIdentity, send, sessions } from './coordination.js';
+import { bootOf, processIdentity, send, sessions } from './coordination.js';
 import { BEAT_STALE, beatAt } from './waiter-beat.js';
 import { pendingLauncher } from './control.js';
 import { waiterSpans } from './stats-time.js';
@@ -253,9 +253,13 @@ export function tellStaleSessions(s: Store, now: number): void {
     if (s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, actor)) return;
     const settings = workspaceSettings(s), chain = nudgeChain(settings), quiet = quietAt(settings.quiet_hours)(now);
     if (!chain.length) return;
+    const boot = bootOf(processIdentity(process.pid));
     for (const row of sessions(s)) {
       const role = String(row.role), id = String(row.id);
       if (row.ended_at) continue;
+      // Only a known boot mismatch suppresses the alarm. Leave the registry intact.
+      const prior = bootOf(row.process_start);
+      if (boot && prior && prior !== boot) continue;
       // A Codex session has a watch that beats; one that never has, a start ago, has none running (T2440). Claude sessions that never beat stay out.
       const beat = !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='session' AND entity_id=? AND action='heartbeat' LIMIT 1", s.ws, id);
       if (!beat && row.provider !== "codex") continue;

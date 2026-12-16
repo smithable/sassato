@@ -45,13 +45,14 @@ export const WORKFLOW_WAKE_POINTS:Readonly<Record<string,number>> = {
   'review-rejected':5,'blocker-assigned':5,'dependency-dropped':5,
 };
 export type EffectiveWakePolicy = ReturnType<typeof effectiveWakePolicy>;
+export const IMMEDIATE_CAUSES=['supervisor-ping','answer','reminder','job-finished','now'] as const;
 export interface WakeScore {
   reason:'immediate'|'age'|'threshold'|'continuation'|'idle';
   total:number;
   threshold:number;
   speed:WakeSpeed;
   trigger?:string;
-  immediate_cause?:'supervisor-ping'|'answer'|'reminder'|'now';
+  immediate_cause?:typeof IMMEDIATE_CAUSES[number];
   age_limit_seconds?:number;
 }
 export interface ScoredItem {

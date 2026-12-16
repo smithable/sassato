@@ -417,3 +417,20 @@ test('real mail in a scored idle digest keeps the normal work instructions',asyn
   assert.match(mixed.text,/one checkpoint/);
   assert.doesNotMatch(mixed.text,/nothing new: re-arm only/);
 });
+
+test('T3767 a scored job receipt from wait --json saves without replay',t=>{
+  const f=fixture(t);f.opt();
+  const before=getNotificationProgress(f.b);
+  f.b.event('job','b','finished',{id:'J42',exit_code:7});
+  const run=(...args)=>spawnSync(process.execPath,['bin/sassato.js',...args,'--db',f.b.path,'--workspace','team','--as','b','--json'],{encoding:'utf8'});
+  const first=run('wait','--timeout','1');
+  assert.equal(first.status,0,first.stderr);
+  const page=JSON.parse(first.stdout);
+  assert.equal(page.scored.score.immediate_cause,'job-finished');
+  assert.equal(page.digest.entries[0].id,'J42');
+  const saved=run('progress','save','--cursor',String(page.cursor),'--expect',String(before.version),'--scored-receipt',JSON.stringify(page.scored));
+  assert.equal(saved.status,0,saved.stderr);
+  const next=run('wait','--timeout','1');
+  assert.equal(next.status,5,next.stderr);
+  assert.equal(JSON.parse(next.stdout).reason,'timeout');
+});

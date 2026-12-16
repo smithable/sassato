@@ -967,7 +967,7 @@ The size warning starts at 7,000 characters and the limit is 8,000. See
 `job run --kind KIND [--wait | --no-wait] [--job-version TEXT] [--load more|same|less] [--mem MB] -- COMMAND [ARGS...]`
 asks before a heavy command starts (a full test run, a benchmark, anything with a browser
 and a server), waits while the machine has no room for it, runs it, measures it and records
-the run. Its exit status is the command's; a job that is not started exits 75 with the reason.
+the run. With the default `--wait` its exit status is the command's; a job that is not started exits 75 with the reason.
 Jobs count across every workspace in the database, since they share one machine.
 
 - **Need.** A kind asks for the highest peak memory of its last five runs that ended with
@@ -984,7 +984,11 @@ Jobs count across every workspace in the database, since they share one machine.
   still grow to (their need, or their present use plus a fifth once past it), minus 3 GB kept
   free, covers its need, and the cores of running jobs plus its own stay within the machine's.
   A need larger than the machine's memory less the reserve is refused at once. `--no-wait`
-  is refused instead of waiting.
+  is refused instead of waiting for capacity. Once admitted it prints the job number
+  and returns 0. A detached runner measures the job until it ends, with stdin, stdout
+  and stderr disconnected. Redirect output in the command itself if you need a log.
+  A completed job records one wake event for its role with the job number and exit code,
+  whether run with `--wait` or `--no-wait`.
 - **Measuring.** Each job runs in its own systemd user scope, when one can be made. Every two
   seconds its memory is read from the scope's cgroup less its page cache (`memory.current`
   minus the file pages in `memory.stat`, since the kernel reclaims cache and MemAvailable
@@ -996,7 +1000,8 @@ Jobs count across every workspace in the database, since they share one machine.
   its parent then (pid and program name, never arguments), since the sender itself cannot be read; the
   signal is passed on before the report, which never delays it. Processes a job
   leaves running after a normal end are named, never killed. A job whose `job run` process
-  is gone is released.
+  is gone is released on the next job admission check. The original workspace and role
+  get one release wake without an exit code, even when another workspace detects the loss.
   What a job's scope still holds is listed from the scope and everything below it. Where the scope
   says it holds something that cannot be listed, or cannot be read, the job keeps one entry saying
   so (`pid` 0, `unlisted`), and reads as running like any other orphan.
@@ -1840,6 +1845,10 @@ an entry for a role that stops being a Claude role is dropped. It is a flag per 
 a chat, which saves `advisorModel` in the user settings and so applies to every session on the machine.
 
 ### Consume a launcher wake
+
+If an install advances the database schema while a direct `wake` is waiting, the
+old waiter returns an `upgrade` wake with its starting cursor. Use the installed
+CLI to re-arm from that cursor. No pending events are consumed by the upgrade.
 
 An enrolled Codex thread runs `sas wake --pending --as ROLE --workspace WORKSPACE`
 to read the launcher's outstanding digest immediately; the queued turn also says that the launcher does the waiting

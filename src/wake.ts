@@ -9,12 +9,12 @@ import { lookupPulls, pullName, readReferences, taskText } from './pull-requests
 import { activeStop } from './control.js';
 import { questionNextSteps } from './humans.js';
 import { readPendingWake, workerStop } from './pending-wake.js';
-import type { Row, Store } from './storage.js';
+import { SCHEMA_VERSION, type Row, type Store } from './storage.js';
 import { waitWithManagedObservation } from './managed-wait.js';
 import { getNotificationProgress, saveNotificationProgress } from './notification-progress.js';
 import { acknowledgeMany, processIdentity } from './coordination.js';
 import { dropBeat, runningWaiter, touchBeat } from './waiter-beat.js';
-import { idleOpenWork, unchangedIdleText, type WaitOptions, type WaitResult } from './mail-wait.js';
+import { jobSummary, idleOpenWork, unchangedIdleText, type WaitOptions, type WaitResult } from './mail-wait.js';
 import { DIGEST_GROUPS, scoreExplanation, type DigestEntry } from './wait-digest.js';
 import { AppError, check, integer, text } from './errors.js';
 import { workspaceSettings } from './workspace-settings.js';
@@ -23,6 +23,8 @@ import { ownBuild } from './urgent-confirm.js';
 import { closesLine } from './close-confirm.js';
 
 export const WAKE_TEXT_LIMIT = 1500;
+const quote = (value: string) => /^[\w./~:@%+=,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+
 export interface WakeOptions extends WaitOptions {
   pending?: boolean; ack?: string[];
   /** What the wait is for and how long it should take (T1253); without it, the role's open blocks. */
@@ -161,6 +163,10 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
   }));
   // After the commit: a refused or failed arming leaves no beat. Until it is written the armed event itself refuses a second one.
   touchBeat(s, actor);
+  // An old waiter must leave the saved cursor for the installed CLI, even if a
+  // migration races a poll and a helper opening a new connection fails first.
+  const upgraded = () => Number(s.get('PRAGMA user_version')?.user_version) > SCHEMA_VERSION;
+  const onPoll = () => check(!upgraded(), 'Waiter database was upgraded', 3);
   let result;
   try {
     if (expect !== null && expect >= 10 && options.armNotice) {
@@ -168,10 +174,17 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
       if (ready.length) options.armNotice(`Waiting is not idle: ${ready.join(', ')} ${ready.length > 1 ? 'are' : 'is'} ready for you while this wait (about ${expect} minutes) runs.`);
     }
     const { waitingFor: _w, expectMinutes: _e, armNotice: _a, ...wait } = options;
-    result = await retryBusy(() => waitWithManagedObservation(s, { ...wait, since, nudge: true }));
+    result = await retryBusy(() => waitWithManagedObservation(s, { ...wait, since, nudge: true, onPoll }));
+    onPoll();
   } catch (error) {
     // A waiter that failed is not left looking armed.
     dropBeat(s, actor);
+    if (upgraded()) {
+      const flags = [options.idleMinutes !== undefined && `--idle-minutes ${options.idleMinutes}`,
+        options.stopFile && `--stop-file ${quote(options.stopFile)}`].filter(Boolean).join(' ');
+      return { result: {reason:'upgrade',role:actor,cursor:since}, acknowledged,
+        text: `Sassato upgraded. Cursor unchanged. Use the installed CLI to re-arm: sassato wake --since ${since} --as ${actor} --workspace ${s.workspace} ${flags}`.trim() };
+    }
     try { s.tx(() => s.event('waiter', actor, 'ended', { reason: 'error', cursor: null })); } catch { /* keep the original error */ }
     throw error;
   }
@@ -247,7 +260,6 @@ function askLines(s: Store, actor: string): string[] {
 function formatWake(s: Store, options: WakeOptions, since: number, result: WaitResult,
   acknowledged: string[], version?: number, merged?: Map<string, string>): WakeOutcome {
   const actor=s.requireActor();
-  const quote = (value: string) => /^[\w./~:@%+=,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
   const stopFlag = options.stopFile ? ` --stop-file ${quote(options.stopFile)}` : '';
   const idleFlag = options.idleMinutes!==undefined && workspaceSettings(s).wake_mode!=='scored' ? ` --idle-minutes ${options.idleMinutes}` : '';
   const rearm = (ack: string[]) => `sassato wake --since ${result.cursor}${idleFlag} --as ${actor} --workspace ${s.workspace}${stopFlag}${ack.length ? ` --ack ${ack.join(',')}` : ''}`;
@@ -275,6 +287,7 @@ function formatWake(s: Store, options: WakeOptions, since: number, result: WaitR
   if (!result.digest && result.question && result.reason === 'answer') {
     body.push(indent(detail(s, { id: result.question, from: actor, kind: 'answer', group: 'other', summary: result.question }, since, result.cursor)));
   }
+  if (!result.digest && result.job) body.push(result.job.id+' '+jobSummary(result.job));
   if (!result.digest && result.reminder) body.push(indent(reminderText(s,result.reminder.id)));
   // A wake without a digest names its tasks only; say which of them have nothing left open.
   if(!options.pending && !result.digest && !unchanged) for(const task of result.tasks ?? []) {
