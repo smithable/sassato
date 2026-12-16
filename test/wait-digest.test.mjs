@@ -199,3 +199,50 @@ test('a role far behind the answer scans on past full pages and gets the answer 
   assert.equal(first.reason,'answer');assert.equal(first.cursor,f.cursor());assert.equal(first.digest.has_more,false);
   assert.equal((await wait(f,first.cursor,{timeout:1})).reason,'timeout');   // delivered once
 });
+
+// T3897: virtual milliseconds from the start of this wait. The first entry
+// starts the overall maximum, the first urgent one starts its own limit.
+async function burst(t,arrivals,options={}) {
+  const f=fixture(t),since=f.cursor(),sent=[];
+  let ms=0;
+  const clock={now:()=>Date.now(),monotonic:()=>ms,sleep:async delay=>{
+    ms+=Math.max(1,delay);
+    const arrival=arrivals[ms/1000];
+    if(arrival==='stop')writeFileSync(f.stopFile,'stop');
+    else if(arrival)sent.push(mail(f,'update '+ms,arrival));
+  }};
+  sent.push(mail(f,'ordinary start'));
+  const result=await waitForWork(f.reader,{since,clock,stopFile:f.stopFile,timeout:700,...options});
+  return {f,result,sent,elapsed:ms/1000,clock};
+}
+
+test('T3897 later arrivals cannot postpone the first urgent, including one asking for a reply',async t=>{
+  const {f,result,sent,elapsed,clock}=await burst(t,{
+    100:{urgent:true,needsReply:true},140:{},180:{urgent:true},210:{},230:{},
+  });
+  assert.equal(elapsed,220);
+  assert.equal(result.digest.flush,'max');
+  assert.deepEqual(result.digest.entries.map(e=>e.id).sort(),sent.map(m=>m.id).sort());
+  assert.equal(result.cursor,f.cursor());
+  as(f.s,'b',()=>acknowledgeMany(f.s,sent.map(m=>m.id)));
+  const next=await waitForWork(f.reader,{since:result.cursor,clock,timeout:12});
+  assert.deepEqual(next.digest.entries.map(e=>e.id),[sent.at(-1).id]);
+  assert.equal(next.digest.total,1);
+});
+
+test('T3897 ordinary bursts, explicit custom policies and an earlier overall maximum',async t=>{
+  assert.equal((await burst(t,{100:{},180:{},210:{}})).elapsed,330);
+  const traffic={100:{urgent:true},180:{},210:{}};
+  assert.equal((await burst(t,traffic,{settle:150})).elapsed,360);
+  assert.equal((await burst(t,traffic,{settleMax:400})).elapsed,330);
+  assert.equal((await burst(t,{100:{},200:{},300:{},400:{},500:{urgent:true},590:{}})).elapsed,600);
+});
+
+test('T3897 immediate mail and STOP preempt the urgent deadline',async t=>{
+  const now=await burst(t,{20:{urgent:true},60:{now:true}});
+  assert.equal(now.elapsed,60);
+  assert.equal(now.result.digest.flush,'immediate');
+  const stop=await burst(t,{20:{urgent:true},60:'stop'});
+  assert.equal(stop.elapsed,60);
+  assert.equal(stop.result.reason,'stop');
+});

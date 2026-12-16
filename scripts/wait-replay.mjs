@@ -2,15 +2,16 @@
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
-import { DigestWindow,DIGEST_LIMIT } from '../dist/wait-digest.js';
+import { DigestWindow,DIGEST_LIMIT,DIGEST_SETTLE_SECONDS,DIGEST_MAX_SECONDS } from '../dist/wait-digest.js';
 
-export function replayWaitTrace(events,{settle=120,settleMax=600}={}) {
+export function replayWaitTrace(events,{settle=DIGEST_SETTLE_SECONDS,settleMax=DIGEST_MAX_SECONDS}={}) {
   assert.ok(Number.isSafeInteger(settle)&&settle>=0&&settle<=3600);
   assert.ok(Number.isSafeInteger(settleMax)&&settleMax>0&&settleMax<=3600);
   assert.ok(Array.isArray(events)&&events.length<=100_000);
   const ordered=events.map((event,i)=>{
     assert.ok(event&&typeof event.id==='string'&&Number.isFinite(event.at));
     assert.ok(event.wake===undefined||typeof event.wake==='boolean');
+    assert.ok(event.urgent===undefined||typeof event.urgent==='boolean');
     assert.ok(event.immediate===undefined||typeof event.immediate==='boolean');
     return {...event,sequence:i};
   }).sort((a,b)=>a.at-b.at||a.sequence-b.sequence);
@@ -19,7 +20,7 @@ export function replayWaitTrace(events,{settle=120,settleMax=600}={}) {
   for(const event of ordered) {
     if(pending.length&&event.at>window.deadline())flush(window.deadline(),window.reason(window.deadline()));
     if(!pending.length&&event.wake===false)continue;
-    pending.push(event);window.add(event.at);
+    pending.push(event);window.add(event.at,event.urgent);
     if(!settle||event.immediate)flush(event.at,event.immediate?'immediate':'single-event');
     else if(pending.length>=DIGEST_LIMIT)flush(event.at,'capacity');
     else if(window.reason(event.at)==='max')flush(event.at,'max');

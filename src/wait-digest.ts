@@ -2,6 +2,8 @@ import type { WakeScore } from './wake-policy.js';
 import type { Row, Store } from './storage.js';
 
 export const DIGEST_LIMIT=100;
+export const DIGEST_SETTLE_SECONDS=120;
+export const DIGEST_MAX_SECONDS=600;
 export const DIGEST_GROUPS=['needs-a-decision','review-requested','finished','other'] as const;
 export type DigestGroup=typeof DIGEST_GROUPS[number];
 export interface DigestEntry {id:string;event_id?:string;from:string;kind:string;task?:string;tasks?:string[];summary:string;group:DigestGroup;weight?:number;unchanged?:boolean;}
@@ -10,13 +12,21 @@ export const digestText=(value:unknown):string=>Array.from(String(value??'').rep
 /** Monotonic quiet/max policy shared by the runtime and timestamp replay. */
 export class DigestWindow {
   first:number|undefined;last:number|undefined;
+  private urgentLimit=Infinity;
   constructor(readonly settle:number,readonly maximum:number){}
-  add(at:number):void {this.first??=at;this.last=at;}
-  deadline():number {return this.first===undefined?Infinity:Math.min(this.last!+this.settle*1000,this.first+this.maximum*1000);}
+  add(at:number,urgent=false):void {
+    this.first??=at;
+    this.last=at;
+    // The first urgent entry bounds the default window even if later mail keeps it busy.
+    if(urgent && this.urgentLimit===Infinity && this.settle===DIGEST_SETTLE_SECONDS && this.maximum===DIGEST_MAX_SECONDS)
+      this.urgentLimit=at+DIGEST_SETTLE_SECONDS*1000;
+  }
+  deadline():number {return this.first===undefined?Infinity:Math.min(this.last!+this.settle*1000,this.first+this.maximum*1000,this.urgentLimit);}
   reason(at:number):'quiet'|'max'|undefined {
     if(this.first===undefined)return undefined;
     if(at>=this.first+this.maximum*1000)return 'max';
-    return at>=this.last!+this.settle*1000?'quiet':undefined;
+    if(at>=this.last!+this.settle*1000)return 'quiet';
+    return at>=this.urgentLimit?'max':undefined;
   }
 }
 /** New flags live beside recipients in the immutable canonical send audit event. */

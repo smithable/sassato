@@ -1,10 +1,10 @@
-import { DIGEST_LIMIT, DigestWindow, digestText, digestGroup, messageSent, MESSAGE_NOW_SQL, type DigestEntry, type WaitDigest } from './wait-digest.js';
+import { DIGEST_SETTLE_SECONDS, DIGEST_MAX_SECONDS, DIGEST_LIMIT, DigestWindow, digestText, digestGroup, messageSent, MESSAGE_NOW_SQL, type DigestEntry, type WaitDigest } from './wait-digest.js';
 import { releaseLostRunners } from './jobs.js';
 import { holdActive } from './install-hold.js';
 import { existsSync } from 'node:fs';
 
 /** The digest window of an agent role settles this long after its first entry (T2619: an urgent confirmation counts it). */
-export const DIGEST_SETTLE_SECONDS=120;
+export { DIGEST_SETTLE_SECONDS };
 import { resolve } from 'node:path';
 import { BEAT_EVERY, touchBeat } from './waiter-beat.js';
 import { performance } from 'node:perf_hooks';
@@ -305,7 +305,7 @@ export interface WaitObserver {
 export async function waitForWork(s:Store, options:WaitOptions={}, observer?:WaitObserver):Promise<WaitResult> {
   const actor=s.requireActor(),timeout=integer(options.timeout??0,'timeout seconds',0,2_147_483);
   const clock=options.clock??systemClock;
-  const settle=integer(options.settle??(s.role(actor).kind==='human'?0:DIGEST_SETTLE_SECONDS),'settle seconds',0,3600),settleMax=integer(options.settleMax??600,'settle maximum seconds',1,3600);
+  const settle=integer(options.settle??(s.role(actor).kind==='human'?0:DIGEST_SETTLE_SECONDS),'settle seconds',0,3600),settleMax=integer(options.settleMax??DIGEST_MAX_SECONDS,'settle maximum seconds',1,3600);
   const window=new DigestWindow(settle,settleMax),entries=new Map<string,DigestEntry>();
   const stopFiles=stopFilesOf(options.stopFile,workspaceSettings(s).stop_file),stopHit=()=>stopFiles.find(file=>existsSync(file));
   const initial=s.snapshot(()=>{
@@ -332,14 +332,14 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   const latest=initial.latest;
   let cursor=initial.cursor,omitted=false;let priority:WaitResult|undefined,idleReceipt:IdleDelivery|undefined;
   const skip=new Set(workspaceSettings(s).digest_skip?.[actor]??[]);
-  const add=(entry:DigestEntry):boolean=>{
+  const add=(entry:DigestEntry,urgent=false):boolean=>{
     if(observer?.deliveredMail.has(entry.id))return true;
     // Kinds this role never acts on (digest_skip, T977) are passed over: they neither wake it nor fill its digest.
     if(skip.has(entry.kind))return true;
     const key=entry.id.startsWith('M')?entry.id:entry.event_id??`${entry.id}:${entry.kind}`;
     if(entries.has(key))return true;
     if(entries.size>=DIGEST_LIMIT){omitted=true;return false;}
-    entries.set(key,entry);window.add(clock.monotonic());return true;
+    entries.set(key,entry);window.add(clock.monotonic(),urgent);return true;
   };
   const digest=(flush:WaitDigest['flush'],immediate?:WaitResult):WaitResult=>({...(immediate??{reason:'digest' as const,role:actor}),cursor,
     ...(idleReceipt&&immediate?.reason!=='stop'?{idle:idleReceipt}:{}),
@@ -394,7 +394,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
       for(const message of messages) {
         const wake:WaitResult={reason:'urgent',role:actor,cursor,...(message.task_id?{task:`T${message.task_id}`}:{}) ,message:{id:`M${message.id}`,sender:message.sender,summary:String(message.body).replace(/[\x00-\x1f\x7f]/g,' ').replace(/\s+/g,' ').trim(),truncated:!!message.truncated,reply:!!message.reply,now:!!message.wake_now,...(message.truncated?{inbox_command:`sassato inbox --peek --as ${actor} --workspace ${s.workspace}`}:{})}};
         if(!settle)return wake;
-        const included=add(entryFor(s,wake));
+        const included=add(entryFor(s,wake),true);
         if(message.wake_now)return digest('immediate',wake);
         if(!included)return priority?digest('immediate',priority):digest('capacity');
       }
