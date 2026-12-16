@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { linkCli } from './runtime-link.js';
 import { Store } from './storage.js';
+import { roleNotesStartup } from './role-notes.js';
 import { launcherEnvironment } from './launcher-env.js';
 import { relaysSaid } from './said.js';
 import { check, id, name, now, text } from './errors.js';
@@ -93,7 +94,11 @@ export function planLaunch(store:Store, selected:string[], options:LaunchOptions
     // Codex otherwise hands the session to its shared background server, which updates and fails on its own (a lost
     // socket stops every new window). A watched role has its own app server, reached with --remote, and none of these.
     if(provider==='codex'&&!options.watched) args.push('--no-daemon');
-    if(!options.noPrompt) args.push(bootstrapPrompt(store,role,provider,options.watched===true));
+    if(!options.noPrompt) {
+      const startup = bootstrapPrompt(store,role,provider,options.watched===true);
+      const notes = roleNotesStartup(store,role,!sessionId);
+      args.push(notes ? `${startup}\n${notes}` : startup);
+    }
     return {role,provider,cwd,executable:resolveExecutable(provider,false),args,mode:sessionId?'resume':'fresh',sessionId,status:state==='running'?'already-running':'ready',terminal,window:terminal==='windows-terminal'?(options.newWindow?'new':options.window??store.workspace):null,stopFile:stopPath(store,options),workspace:store.workspace};
   });
 }

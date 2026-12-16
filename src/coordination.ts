@@ -6,6 +6,7 @@ import { HELD_WORDS, factSource, markWork, openTopicsOf } from './words.js';
 import { messageIsNow } from './wait-digest.js';
 import { contextDelta,contextLine,paceRow,remainingContextEvents } from './context-brief.js';
 import { ruleBrief } from './rules.js';
+import { roleNotesPointer } from './role-notes.js';
 import { accessSync, constants, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Store, type Row } from './storage.js';
@@ -417,11 +418,12 @@ export interface ContextData {
   workspace: string; role: string; permissions: string; cursor: number; snapshot_cursor: number; since: number; truncated: boolean; counts_are_lower_bounds: boolean;
   counts: Record<string,number>; sections: Record<string,Row[]>; brief?:boolean; delta?:boolean; line_length?:number; rules?:Row; closes?: string;
   remaining_events?:number;
+  standing_notes?: ReturnType<typeof roleNotesPointer>;
 }
 /** A consistent, bounded read snapshot. The cursor stops before omitted fact/answer events; repeat delivery is possible, lost delivery is not. It is never an acknowledgement. */
 export function context(s: Store, options: { since?: number; limit?: number; brief?:boolean; lineLength?:number } = {}): ContextData {
   const since0=options.since;
-  if(options.brief&&since0!==undefined)return s.snapshot(()=>{const data=contextDelta(s,{...options,since:since0}),rules=ruleBrief(s,data.role);withCloses(s,data);if(rules.set_version!==0&&rules.loaded!==rules.set_version)data.rules={set_version:rules.set_version,loaded:rules.loaded};return data;});
+  if(options.brief&&since0!==undefined)return s.snapshot(()=>{const data=contextDelta(s,{...options,since:since0}),rules=ruleBrief(s,data.role);withCloses(s,data);data.standing_notes=roleNotesPointer(s,data.role);if(rules.set_version!==0&&rules.loaded!==rules.set_version)data.rules={set_version:rules.set_version,loaded:rules.loaded};return data;});
   const lineLength=integer(options.lineLength??200,'line length',80,500);
   const actor = s.requireActor(), since = integer(options.since ?? 0,'since cursor'), count = integer(options.limit ?? 3,'context limit',1,5);
   const rowBudget = 33;
@@ -494,6 +496,7 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
     sections.session = [{state:session ? sessionState(session) : 'unregistered',provider:session?.provider ?? role.provider,usage:clip(role.usage,120),usage_until:role.usage_until,last_seen_at:session?.last_seen_at ?? null}];
     Object.assign(data.counts,topicCounts(s));
     withCloses(s,data);
+    data.standing_notes = roleNotesPointer(s, actor);
     // Bound JSON as well as terminal output, preserving counts and lookup IDs for omitted rows.
     // Reserve room in the JSON budget for the remaining-events count.
     while (JSON.stringify(data).length > 5_770 || Object.values(sections).reduce((n,rows)=>n+rows.length,0) > rowBudget) {
@@ -540,6 +543,10 @@ export function renderContext(data: ContextData): string {
   if(data.delta)lines.push(`${data.counts.facts_unchanged??0} unchanged facts; sas facts to read them.`);
   else lines.push(`Inbox: ${data.counts.inbox_unread ?? 0} unread, ${data.counts.inbox_read ?? 0} read and pending.`);
   if (data.closes) lines.push(data.closes);
+  if(data.standing_notes) {
+    const {role,version,read}=data.standing_notes;
+    lines.push(`Standing notes for ${role} (version ${version}): ${read}`);
+  }
   if (data.counts.topics_open) lines.push(`Topics: ${data.counts.topics_open} open (${data.counts.topics_questions ?? 0} pending questions); sas topics to read them.`);
   for (const [section,rows] of Object.entries(data.sections)) if (section !== 'stop' && section !== 'hold') for (const row of rows) {
     const values = Object.entries(row).filter(([,value])=>value !== null && value !== '' && value !== false).map(([key,value])=>key === 'id' ? value : `${key}=${value}`).join(' · ');
