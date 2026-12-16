@@ -11,7 +11,7 @@ import { heldTasks } from './stats.js';
  * nudges of that day: sent, answered (an idle reason or a take before the next one), escalated, and the reasons.
  */
 export type TimeOptions = { day: string; role?: string; now?: Date };
-const MINUTE = 60_000, WORKING_MINUTES = 15, SKEW_MS = MINUTE;
+const MINUTE = 60_000, DAY_MS = 24 * 60 * MINUTE, WORKING_MINUTES = 15, SKEW_MS = MINUTE;
 
 type Span = { from: number; to: number; what: string; cause: string };
 
@@ -67,6 +67,49 @@ export function timeTable(s: Store, options: TimeOptions): Row {
   });
 }
 
+/** The same minutes as the day table's, for a longer time and without its words: per role working, waiting by cause and not running.
+ * The events are read once for all roles, from a day earlier, so that a wait carried on from before keeps its cause. `also` is told each minute a role worked. */
+export function timeSums(s: Store, roles: string[], start: number, end: number, also: (role: string, at: number) => void): Map<string, { working: number; waiting: Map<string, number>; not_running: number }> {
+  const iso = (t: number) => new Date(t).toISOString(), from = iso(start - DAY_MS), first = firstIdFrom(s, from), writes = new Map<string, Write[]>(roles.map(r => [r, []])), arms = new Map<string, Row[]>(roles.map(r => [r, []]));
+  for (const e of s.all(`SELECT id,actor,entity,entity_id,action,CASE WHEN entity='message' THEN detail END AS detail,created_at FROM events WHERE workspace_id=? AND id>=? AND ${OWN_WRITE} AND entity!='idle' AND created_at>=? AND created_at<? ORDER BY id`,
+    s.ws, first, from, iso(end))) writes.get(e.actor)?.push({ id: Number(e.id), at: Date.parse(e.created_at), task: writtenTask(e) });
+  for (const e of s.all("SELECT id,entity_id,detail,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND id>=? AND action='armed' AND created_at<? ORDER BY id", s.ws, first, iso(end))) arms.get(e.entity_id)?.push(e);
+  const humans = humansOf(s);
+  return new Map(roles.map(role => {
+    const own = writes.get(role)!, spans = waiterSpans(s, role, start, end, true, armCauses(humans, arms.get(role)!, own)), sums = { working: 0, waiting: new Map<string, number>(), not_running: 0 };
+    let w = 0, sp = 0, last = -Infinity;
+    for (let t = start; t + MINUTE <= end; t += MINUTE) {
+      while (w < own.length && own[w].at <= t) last = own[w++].at;
+      while (sp < spans.length && spans[sp].to <= t) sp++;
+      if (t - last < WORKING_MINUTES * MINUTE) { sums.working++; also(role, t); }
+      else if (sp < spans.length && spans[sp].from <= t) sums.waiting.set(spans[sp].cause, (sums.waiting.get(spans[sp].cause) ?? 0) + 1);
+      else sums.not_running++;
+    }
+    return [role, sums];
+  }));
+}
+
+type Write = { id: number; at: number; task: string | undefined };
+/** What each of a role's waits was for, from the oldest on: the rule of confirmedBlocks, which looks back from one wait, in one pass.
+ * An arm from before T1534 names no source and is left to waitingFor. */
+function armCauses(humans: string[], arms: Row[], writes: Write[]): Map<number, { what: string; cause: string }> {
+  const out = new Map<number, { what: string; cause: string }>();
+  let before: { at: number; confirmed: string[] } | undefined, w = 0;
+  for (const arm of arms) {
+    const id = Number(arm.id), at = Date.parse(arm.created_at);
+    while (w < writes.length && writes[w].id < id) w++;
+    const since = (time: number) => { const tasks = new Set<string | undefined>(); for (let i = w - 1; i >= 0 && writes[i].at >= time - SKEW_MS; i--) if (writes[i].at >= time) tasks.add(writes[i].task); return tasks; };
+    let d: Row;
+    try { d = JSON.parse(arm.detail ?? '{}'); } catch { d = {}; }
+    const said = typeof d.waiting_for === 'string' ? d.waiting_for : '', written = since(at - WORKING_MINUTES * 2 * MINUTE), between = before?.confirmed.length ? since(before.at) : undefined;
+    const confirmed = said.split(', ').filter(x => written.has(x.split(' ')[0]) || (between && before!.confirmed.includes(x) && ![...between].some(task => task !== undefined && task !== x.split(' ')[0])));
+    if (d.waiting_source === 'block') out.set(id, confirmed.length ? namedAs(humans, confirmed.join(', '), true) : UNCONFIRMED);
+    else if (d.waiting_source !== undefined) out.set(id, namedAs(humans, said, false));
+    before = { at, confirmed };
+  }
+  return out;
+}
+
 const sorted = (m: Record<string, number>) => Object.entries(m).sort(([, a], [, b]) => b - a).map(([what, minutes]) => ({ what, minutes }));
 
 /** The task a write is about: a task event's own, or the task a sent mail names (--re T, or a mirrored question's task). */
@@ -85,7 +128,7 @@ export const WATCH_EVENTS_SQL = `SELECT id,entity,action,detail,created_at FROM 
 
 /** Waiter spans: armed to ended; one never ended ends at the next arm, its session's end or replacement, or now. */
 /** `named: false` leaves out what each span waited for (a look that only counts time needs no cause, and finding it is most of the cost, T2579). */
-export function waiterSpans(s: Store, role: string, start: number, end: number, named = true): Span[] {
+export function waiterSpans(s: Store, role: string, start: number, end: number, named = true, causes?: Map<number, { what: string; cause: string }>): Span[] {
   const events = s.all(`SELECT id,action,detail,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND created_at<?
     AND id>=coalesce((SELECT max(id) FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action='armed' AND created_at<?),0) ORDER BY id`,
     s.ws, role, new Date(end).toISOString(), s.ws, role, new Date(start).toISOString());
@@ -98,7 +141,7 @@ export function waiterSpans(s: Store, role: string, start: number, end: number, 
     s.ws, role, Number(events.find(e => e.action === 'armed')?.id ?? 0))!.id);
   for (const e of events) {
     const at = Date.parse(e.created_at);
-    if (e.action === 'armed') { close(at); open = { id: Number(e.id), from: at, ...(named ? waitingFor(s, role, e, previousArm) : { what: "", cause: "" }) }; previousArm = Number(e.id); }
+    if (e.action === 'armed') { close(at); open = { id: Number(e.id), from: at, ...(named ? causes?.get(Number(e.id)) ?? waitingFor(s, role, e, previousArm) : { what: "", cause: "" }) }; previousArm = Number(e.id); }
     else if (e.action === 'ended') close(at);
   }
   close(end);
@@ -160,7 +203,7 @@ function waitingFor(s: Store, role: string, e: Row, previousArm: number): { what
  */
 function blockWait(s: Store, role: string, e: Row, text: string): { what: string; cause: string } {
   const confirmed = confirmedBlocks(s, role, e, text.split(', '), 0);
-  return confirmed.length ? named(s, confirmed.join(', '), true) : { what: 'a blocker was open', cause: 'unconfirmed: a blocker was open' };
+  return confirmed.length ? named(s, confirmed.join(', '), true) : UNCONFIRMED;
 }
 
 /**
@@ -220,11 +263,13 @@ function confirmedBlocksOf(s: Store, role: string, e: Row, blocks: string[], dep
   return blocks.filter(x => written.has(x.split(' ')[0]) || carried.includes(x));
 }
 
+const UNCONFIRMED = { what: 'a blocker was open', cause: 'unconfirmed: a blocker was open' };
+const humansOf = (s: Store): string[] => s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human'", s.ws).map(r => String(r.name).toLowerCase());
+const named = (s: Store, text: string, block: boolean) => namedAs(humansOf(s), text, block);
 /** A wait's text, short, and its cause. A block names whom it waits on ('on fable'); a human role is 'a human'. */
-function named(s: Store, text: string, block: boolean): { what: string; cause: string } {
+function namedAs(humans: string[], text: string, block: boolean): { what: string; cause: string } {
   if (!text) return { what: 'nothing named', cause: 'nothing named' };
   const on = block ? /^T\d+ on (\S+?)(?:,|$)/.exec(text)?.[1] : undefined;
-  const humans = s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human'", s.ws).map(r => String(r.name).toLowerCase());
   if (on) return { what: `on ${on}`, cause: humans.includes(on.toLowerCase()) || on === 'human' ? 'a human' : causeOf(text, humans) ?? 'another role' };
   return { what: text.slice(0, 80), cause: causeOf(text, humans) ?? 'other' };
 }
