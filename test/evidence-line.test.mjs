@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { evidenceOf, missingPaths } from '../dist/verify-line.js';
+import { closingNotes, evidenceOf, missingPaths } from '../dist/verify-line.js';
 
 // T2835: `done` by an agent asks for an Evidence or No evidence line in its own note on the task.
 const cli = resolve('bin/sassato.js');
@@ -78,4 +78,77 @@ test('a path in the Evidence line that is not on disk is a warning, not a refusa
   const b = f.task(); f.run('builder', ['note', b, 'Evidence: the picture /nonexistent/xyz/shot.png']);
   const warned = f.run('builder', ['done', b]); assert.equal(warned.status, 0);
   assert.match(warned.stderr, /warning: the Evidence line names \/nonexistent\/xyz\/shot.png, which is not on disk/);
+});
+
+// T3758: the closing note and the close in one command, and a refusal that names what is missing.
+const marked = (f) => { const r = f.run('alice', ['add', 'His report', '--for', 'builder', '--johan-feedback']); assert.equal(r.status, 0, r.stderr); const id = /T\d+/.exec(r.stdout)[0]; assert.equal(f.run('builder', ['take', id]).status, 0); return id; };
+const show = (f, id) => JSON.parse(f.run('builder', ['show', id, '--json']).stdout);
+const notes = (f, id) => { const s = new Store(join(f.dir, 'state.db'), undefined, {}); try { s.use('team'); return s.all("SELECT detail FROM events WHERE entity='task' AND entity_id=? AND action='note' ORDER BY id", id).map((e) => JSON.parse(e.detail).note); } finally { s.close(); } };
+
+test('done writes the closing note and closes in one step, with or without the label in the value', (t) => {
+  const f = fixture(t);
+  const a = marked(f), closed = f.run('builder', ['done', a, '--ref', '8cc4682d', '--result', 'Merged as #234', '--evidence', 'test/evidence-line.test.mjs passes', '--verify', 'Verify: nothing to see: a command']);
+  assert.equal(closed.status, 0, closed.stderr);
+  assert.equal(show(f, a).status, 'done');
+  assert.deepEqual(notes(f, a), ['Merged as #234\nEvidence: test/evidence-line.test.mjs passes\nVerify: nothing to see: a command']);
+  const b = f.task(); assert.equal(f.run('builder', ['done', b, '--no-evidence', 'a decision, nothing was built']).status, 0);
+  assert.deepEqual(notes(f, b), ['No evidence: a decision, nothing was built']);
+  // Only what is missing has to be given: the other line is in an earlier note.
+  const c = marked(f); f.run('builder', ['note', c, 'Evidence: sassato#234 merged as 8cc4682d']);
+  assert.equal(f.run('builder', ['done', c, '--verify', 'smithable.ai/apps, release 0.9.3 | pnpm test']).status, 0);
+  const warned = f.run('builder', ['done', f.task(), '--evidence', 'the picture /nonexistent/xyz/shot.png']);
+  assert.equal(warned.status, 0); assert.match(warned.stderr, /which is not on disk/);
+});
+
+test('a close that is refused writes no note', (t) => {
+  const f = fixture(t), id = marked(f), before = show(f, id).version;
+  const refused = (args, code, text) => { const r = f.run('builder', ['done', id, ...args]); assert.equal(r.status, code, r.stderr); assert.match(r.stderr, text); };
+  refused(['--evidence', 'sassato#234 merged as 8cc4682d'], 4, /the Verify line is missing/);
+  refused(['--evidence', 'short', '--verify', 'a | b'], 2, /--evidence takes one line of this form/);
+  refused(['--evidence', 'the first line of it\nand a second'], 2, /--evidence takes one line/);
+  refused(['--evidence', 'sassato#234 merged as 8cc4682d', '--verify', 'only a page'], 2, /--verify takes one line of this form/);
+  refused(['--evidence', 'sassato#234 merged as 8cc4682d', '--no-evidence', 'nothing was built here'], 2, /not both/);
+  assert.equal(f.run('builder', ['block', id, 'Waits for a key', '--kind', 'other', '--waits-on', 'alice']).status, 0);
+  refused(['--evidence', 'sassato#234 merged as 8cc4682d', '--verify', 'a | b'], 4, /Cannot complete/);
+  assert.deepEqual(notes(f, id), []);
+  assert.equal(show(f, id).version, before + 1, 'only the block changed the task');
+  const other = f.task();
+  f.run('builder', ['done', other, '--evidence', 'sassato#234 merged as 8cc4682d']);
+  assert.notEqual(f.run('builder', ['done', other, '--evidence', 'sassato#234 merged as 8cc4682d']).status, 0, 'a closed task is not closed again');
+  assert.equal(notes(f, other).length, 1);
+});
+
+test('the refusal names the missing line, why this task needs it and the way on', (t) => {
+  const f = fixture(t), refusal = (id, ...args) => { const r = f.run('builder', ['done', id, ...args]); assert.equal(r.status, 4, r.stderr); return r.stderr; };
+  const plain = f.task(), evidence = refusal(plain, '--ref', 'Evidence: sassato#234 merged as 8cc4682d');
+  assert.match(evidence, new RegExp(`${plain} is not closed: the Evidence line is missing\\. Add what is missing and repeat; the task is still yours and needs no hand-over`));
+  assert.match(evidence, new RegExp(`sassato done ${plain} --result "what came of it" --evidence "what shows it"\\n`));
+  assert.match(evidence, /in --ref, or in another role's note, it does not count/);
+  assert.doesNotMatch(evidence, /Verify/);
+  const id = marked(f), both = refusal(id);
+  assert.match(both, /the Evidence line and the Verify line are missing/); assert.match(both, /--evidence "what shows it" --verify "PAGE, release \| COMMAND"/);
+  f.run('builder', ['note', id, 'Evidence: sassato#234 merged as 8cc4682d']);
+  const verify = refusal(id);
+  assert.match(verify, /the Verify line is missing/); assert.match(verify, /because this task is marked Johan feedback/); assert.doesNotMatch(verify, /Evidence/);
+  const s = new Store(join(f.dir, 'state.db'), undefined, {});
+  try { assert.deepEqual(s.all('SELECT reason FROM refusals ORDER BY id').map((r) => r.reason), ['missing line: Evidence', 'missing line: Evidence, Verify', 'missing line: Verify']); } finally { s.close(); }
+});
+
+test("the closer's own submission counts, another role's does not, and the closing list shows its lines", (t) => {
+  const f = fixture(t), id = marked(f);
+  assert.equal(f.run('builder', ['submit', id, 'Ready.\nEvidence: the named test passes, 5 of 5\nVerify: nothing to see: a command', '--reviewer', 'alice']).status, 0);
+  assert.equal(f.run('builder', ['done', id]).status, 0);
+  const row = JSON.parse(f.run('alice', ['tasks', '--closed-since', '2000-01-01', '--json']).stdout).items.find((i) => i.id === id);
+  assert.equal(row.verify, 'nothing to see: a command');
+  // Handed over after the first holder's submission: the closer has no line of its own.
+  const moved = f.task();
+  assert.equal(f.run('builder', ['submit', moved, 'Evidence: the first holder wrote this one']).status, 0);
+  const handed = f.run('builder', ['handoff', moved, 'alice', 'yours now']); assert.equal(handed.status, 0, handed.stderr);
+  const s = new Store(join(f.dir, 'state.db'), undefined, {});
+  try {
+    s.use('team'); assert.equal(evidenceOf(closingNotes(s, moved, 'alice')), null); assert.match(evidenceOf(closingNotes(s, moved, 'builder')), /first holder/);
+  } finally { s.close(); }
+  // Nothing from before a reopen counts.
+  assert.equal(f.run('alice', ['reopen', id, 'not yet']).status, 0); assert.equal(f.run('builder', ['take', id]).status, 0);
+  assert.equal(f.run('builder', ['done', id]).status, 4);
 });

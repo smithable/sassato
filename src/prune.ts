@@ -44,18 +44,18 @@ export function closedSince(s: Store, options: { since: string; owner?: string; 
     const items = rows.slice(0, limit).map((r) => {
       const self = `T${r.id}`;
       // Only this closing counts: a note from before the last reopen is not its result.
-      const events = s.all("SELECT action,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('note','dropped','completed','reopened') AND json_extract(detail,'$.aside') IS NULL ORDER BY id DESC LIMIT 50", s.ws, self);
+      const events = s.all("SELECT action,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('note','submitted','dropped','completed','reopened') AND json_extract(detail,'$.aside') IS NULL ORDER BY id DESC LIMIT 50", s.ws, self);
       const cut = events.findIndex((e) => e.action === 'reopened');
       // The last note (or the drop reason) and the done reference are judged together: 'note · ref'.
       const closing = (cut < 0 ? events : events.slice(0, cut)).map((e) => ({ action: e.action, d: JSON.parse(e.detail) }));
-      const note = String(closing.find((e) => e.action !== 'completed')?.d.note ?? '').trim(), ref = String(closing.find((e) => e.action === 'completed')?.d.ref ?? '').trim();
+      const note = String(closing.find((e) => e.action === 'note' || e.action === 'dropped')?.d.note ?? '').trim(), ref = String(closing.find((e) => e.action === 'completed')?.d.ref ?? '').trim();
       // Shortened, the note gives way and the reference stays whole, so what was judged is what is shown.
       const result = [note, ref].filter(Boolean).join(' · '), shown = [clip(note, ref ? 280 : 400), clip(ref, 117)].filter(Boolean).join(' · ');
       // The Verify line of this closing (T2436), whole, for a script to read without a text search.
-      const verify = verifyOf(closing.filter((e) => e.action === 'note').map((e) => String(e.d.note ?? '')));
+      const said = closing.filter((e) => e.action === 'note' || e.action === 'submitted').map((e) => String(e.d.note ?? '')), verify = verifyOf(said);
       const row = { id: self, status: r.status, closed_at: r.completed_at, holder: r.owner ?? r.for_role ?? null, title: clip(r.title), result: shown, names_result: namesResult(result, self), johan_feedback: Boolean(r.johan_feedback), verify };
       // A close waiting for a second session shows its Evidence line too, so a batch is judged in one read.
-      return options.closing ? { ...row, status: 'closing', closed_by: r.closed_by, version: r.version, confirm: `${self}@${r.version}`, confirmer: confirmerOf(settings!, r) ?? null, evidence: evidenceOf(closing.filter((e) => e.action === 'note').map((e) => String(e.d.note ?? ''))) } : row;
+      return options.closing ? { ...row, status: 'closing', closed_by: r.closed_by, version: r.version, confirm: `${self}@${r.version}`, confirmer: confirmerOf(settings!, r) ?? null, evidence: evidenceOf(said) } : row;
     });
     return { since, items, has_more: rows.length > limit, ...(options.closing ? { closing: true } : {}) };
   });
