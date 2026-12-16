@@ -199,6 +199,58 @@ const model = (role, value = 'fixture-model') => ['role', 'set', role, '--model'
 const line = argv => `sassato ${argv.join(' ')} --as human`;
 const status = (f, h) => f.s.get('SELECT status FROM questions WHERE id=?', Number(h.slice(1))).status;
 
+test('a capture marked nonhuman retains audit text without supporting a decision or approval', t => {
+  const f = fixture(t), words = 'Yes, use the requested fixture model.', command = line(setModel);
+  const question = ask(f, 'Change the fixture model?', command);
+  const task = f.s.get('SELECT task_id FROM questions WHERE id=?', Number(question.slice(1))).task_id;
+
+  for (const [metadata, source] of [[{ origin: { kind: 'schedule' } }, 2], [{ isMeta: true }, 1]]) {
+    const recorded = f.run(['said', '--from-hook', '--re', `T${task}`], { input: JSON.stringify({ prompt: words, ...metadata }) });
+    assert.equal(recorded.status, 0, recorded.stderr);
+    const entry = f.s.get('SELECT id, text, from_hook, nonhuman_input, task_id FROM said ORDER BY id DESC LIMIT 1');
+    assert.deepEqual({ ...entry }, { id: entry.id, text: words, from_hook: 1, nonhuman_input: source, task_id: null });
+
+    assert.equal(f.run(['said', 'link', String(entry.id), question], relayRole).status, 3);
+    for (const approval of [undefined, command]) {
+      const result = answering(f, question, entry.id, words, approval);
+      assert.equal(result.status, 3, result.stderr);
+      assert.equal(status(f, question), 'pending');
+    }
+    assert.equal(f.approved(setModel, entry.id).status, 3);
+  }
+
+  assert.deepEqual(f.s.all('SELECT * FROM said_links'), []);
+  assert.deepEqual(f.audit(), []);
+  assert.equal(f.s.role('worker').model, null);
+});
+
+test('a possible schedule match adds no authority and leaves the existing relay checks in place', t => {
+  const f = fixture(t), words = 'Yes, use the fixture model.', command = line(setModel);
+  const question = ask(f, 'May the fixture model change?', command);
+  addSchedule(f.s, { title: 'Fixture reminder', body: words, every: 1440, anchor: iso(100_000), forRole: 'relay' });
+
+  assert.equal(f.run(['said'], { input: words }).status, 0);
+  const manual = f.s.get('SELECT id FROM said ORDER BY id DESC LIMIT 1').id;
+  assert.equal(answering(f, question, manual, words, command).status, 3);
+  assert.equal(f.approved(setModel, manual).status, 3);
+
+  assert.equal(f.run(['said', '--from-hook'], { input: JSON.stringify({ prompt: words }) }).status, 0);
+  const hook = f.s.get('SELECT id, nonhuman_input FROM said ORDER BY id DESC LIMIT 1');
+  assert.equal(hook.nonhuman_input, 0);
+  assert.equal(ok(f.run(['said', 'show', String(hook.id)], relayRole)).source_label, 'Possible schedule');
+
+  const otherRelay = { role: 'other-relay' };
+  assert.equal(answering(f, question, hook.id, words, command, otherRelay).status, 3);
+  assert.equal(f.approved(setModel, hook.id, otherRelay).status, 3);
+  assert.equal(status(f, question), 'pending');
+  assert.deepEqual(f.audit(), []);
+
+  assert.equal(ok(answering(f, question, hook.id, words, command)).answer, words);
+  ok(f.approved(setModel, question));
+  assert.equal(f.audit()[0].entry, hook.id);
+  assert.equal(f.s.role('worker').model, 'fixture-model');
+});
+
 test('one message that answers two questions approves the command of each, once, and nothing else (T3751)', t => {
   const f = fixture(t), words = 'H1 yes, and H2 yes too. Also, how is the weather?';
   const first = ask(f, 'Change the worker?', line(model('worker'))), second = ask(f, 'Change the other relay?', line(model('other-relay')));

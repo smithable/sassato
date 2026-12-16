@@ -1,5 +1,6 @@
 import { check, integer, now, safe } from './errors.js';
 import { type Row, type Store } from './storage.js';
+import { permitsSaidLink } from './said.js';
 import { workspaceSettings } from './workspace-settings.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -89,7 +90,7 @@ export function answerApproval(s: Store, question: string, words: string, said: 
   const asked = s.get('SELECT * FROM questions WHERE workspace_id=? AND id=?', s.ws, Number(question.slice(1)));
   check(asked, 'Question not found in this workspace', 3);
   const entry = s.get('SELECT * FROM said WHERE workspace_id=? AND id=?', s.ws, Number(said.trim().replace('#', '')));
-  check(entry && entry.human === human && entry.relayed_by === relay && entry.from_hook === 1 && entry.removed_at === null, '--approves needs an unremoved chat-hook entry of this human and this relay', 3);
+  check(entry && permitsSaidLink(entry) && entry.human === human && entry.relayed_by === relay && entry.from_hook === 1 && entry.removed_at === null, '--approves needs an unremoved chat-hook entry of this human and this relay', 3);
   check(Date.parse(asked.created_at) <= Date.parse(entry.said_at), `${question} was asked after entry #${entry.id} was written, so that message cannot approve its command`, 4);
   const whole = oneLine(entry.text), given = oneLine(words);
   check(whole && given.startsWith(whole) && /^( ?-- meaning:.*)?$/.test(given.slice(whole.length)), `With --approves the answer is the whole message #${entry.id}, unchanged; only "-- meaning: …" may follow it`, 4);
@@ -135,7 +136,7 @@ export function beginRelayAction(s: Store, reference: string, command: Command, 
       const age = invoked - Date.parse(date);
       return age >= 0 && age <= DAY;
     };
-    const entries = approvalRows(s, reference).filter(entry => entry.human === human && entry.relayed_by === relay
+    const entries = approvalRows(s, reference).filter(entry => permitsSaidLink(entry) && entry.human === human && entry.relayed_by === relay
       && entry.from_hook === 1 && entry.removed_at === null && fresh(entry.said_at) && fresh(entry.recorded_at));
     check(entries.length, 'Approval must be a recent, unremoved chat-hook entry for this human and relay', 3);
     check(entries.length === 1, 'The reference matches several approval entries; give the exact said entry number, with the question when it names the command (H509#377)', 3);

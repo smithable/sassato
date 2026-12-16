@@ -5,7 +5,7 @@
 import { Store, type Row } from './storage.js';
 import { check, integer, now, text } from './errors.js';
 import { entryLinks } from './said-links.js';
-import { ownRole, relaysSaid, saidReader, spooledMessages } from './said.js';
+import { ownRole, relaysSaid, saidReader, saidSource, spooledMessages } from './said.js';
 import { mayHoldSecret, plain } from './withhold.js';
 import { workspaceSettings } from './workspace-settings.js';
 
@@ -148,21 +148,23 @@ export function pageSaid(s: Store, options: { search?: string; questions?: boole
     pageReader(s);
     const found: Row[] = [], again = new Set(s.all('SELECT text FROM said WHERE workspace_id=? AND removed_at IS NULL AND length(text)>=? GROUP BY text HAVING count(*)>=?', s.ws, REPEATED_LENGTH, REPEATS).map((row) => row.text));
     let repeated = 0;
-    for (const row of s.all('SELECT id,human,relayed_by,task_id,said_at,removed_at,prompt,text FROM said WHERE workspace_id=? ORDER BY said_at DESC,id DESC', s.ws)) {
-      const said = row.removed_at === null ? shown(row.text) : { text: null, withheld: false }, question = said.text !== null && asks(said.text);
+    for (const row of s.all('SELECT id,human,relayed_by,task_id,said_at,removed_at,prompt,text,from_hook,nonhuman_input FROM said WHERE workspace_id=? ORDER BY said_at DESC,id DESC', s.ws)) {
+      const source_label = saidSource(s, row);
+      const said = row.removed_at === null ? shown(row.text) : { text: null, withheld: false };
+      const question = !source_label && said.text !== null && asks(said.text);
       if (options.questions && !question) continue;
       const replies = words.length ? repliesTo(s, Number(row.id)) : undefined;
       if (words.length) { const hay = [`#${row.id}`, said.text, ...replies!.map((r) => r.text)].join('\n').toLowerCase(); if (!words.every((word) => hay.includes(word))) continue; }
-      if (again.has(row.text)) { repeated++; if (!options.repeated) continue; }
-      found.push({ row, said, question, replies } as unknown as Row);
+      if (!source_label && again.has(row.text)) { repeated++; if (!options.repeated) continue; }
+      found.push({ row, said, question, replies, source_label } as unknown as Row);
     }
     const pages = Math.max(1, Math.ceil(found.length / limit)), page = Math.min(pages, asked);
     const items = found.slice((page - 1) * limit, page * limit).map((each) => {
-      const { row, said, question, replies } = each as unknown as { row: Row; said: ReturnType<typeof shown>; question: boolean; replies?: Row[] };
+      const { row, said, question, replies, source_label } = each as unknown as { row: Row; said: ReturnType<typeof shown>; question: boolean; replies?: Row[]; source_label: string | null };
       const id = Number(row.id), got = replies ?? repliesTo(s, id), led = ledTo(s, id, row.task_id);
       const part = s.get('SELECT part FROM said_unanswered WHERE workspace_id=? AND said_id=? ORDER BY id DESC LIMIT 1', s.ws, id)?.part;
       return {
-        id, said_at: row.said_at, by: row.human, to: row.relayed_by,
+        id, said_at: row.said_at, by: source_label ? null : row.human, to: row.relayed_by, source_label,
         state: row.removed_at !== null ? 'removed' : said.withheld ? 'withheld' : 'kept', text: said.text, question,
         // 'unknown': the entry is from before replies were kept, so that none is here says nothing.
         reply: got.length ? 'kept' : row.prompt === null ? 'unknown' : 'none', replies: got,
@@ -176,7 +178,7 @@ export function pageSaid(s: Store, options: { search?: string; questions?: boole
 export function renderPage(result: Row): string {
   const items = result.items as unknown as (Row & { replies: Row[]; led_to: Row[] })[], indent = (value: unknown) => String(value).replace(/^/gm, '  ');
   const body = (state: unknown, words: unknown) => state === 'kept' ? indent(words) : state === 'withheld' ? '  (not shown: it may hold a secret)' : '  (removed)';
-  return [...items.map((item) => [`#${item.id} ${item.said_at} ${item.by} to ${item.to}${item.question ? ' · question' : ''}${item.open ? ' · open' : ''}:`, body(item.state, item.text),
+  return [...items.map((item) => [`#${item.id} ${item.said_at} ${item.source_label ?? item.by} to ${item.to}${item.question ? ' · question' : ''}${item.open ? ' · open' : ''}:`, body(item.state, item.text),
     ...item.replies.flatMap((reply) => [` ${reply.by} replied ${reply.at}:`, body(reply.state, reply.text)]),
     ...(item.reply === 'none' ? [' No reply yet.'] : item.reply === 'unknown' ? [' No reply is kept from then.'] : []), ...(item.unanswered === null ? [] : [` Not answered: ${item.unanswered}`]),
     ...item.led_to.map((led) => ` ${led.ref} ${led.state}: ${led.withheld ? '(not shown)' : String(led.title).replace(/\s+/g, ' ')}`)].join('\n')),

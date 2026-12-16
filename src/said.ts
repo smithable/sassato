@@ -17,7 +17,7 @@ const MAX_BYTES = 4_000_000;
 const BUSY_MS = 500;
 const DRAIN_MS = 2_000;
 
-interface Message { text: string; as: string; relay: string; workspace?: string; cwd: string; re?: string; at: string; fromHook?: boolean; session?: string; prompt?: string }
+interface Message { text: string; as: string; relay: string; workspace?: string; cwd: string; re?: string; at: string; fromHook?: boolean; nonhuman?: 0 | 1 | 2; session?: string; prompt?: string }
 
 const spoolDir = (db: string) => `${db}-said`;
 const logFile = (db: string) => `${db}-said.log`;
@@ -32,6 +32,24 @@ const reason = (error: unknown): string => error instanceof SyntaxError ? 'bad J
 
 /** What a harness submits as a prompt without a human having typed it, and sassato's own start prompt. */
 const NOT_TYPED = /^\s*(<task-notification>|<system-reminder|<agent-message|<cross-session-message|\[SYSTEM NOTIFICATION|Another Claude session sent a message|This session is being continued from a previous conversation|The user hasn't heard from you|You are the \S+ worker role \S+\.)/;
+
+/** A captured input with explicit nonhuman metadata is never evidence for a new decision. */
+export const permitsSaidLink = (entry: Row): boolean => !entry.nonhuman_input;
+
+function capturedSource(meta: unknown, kind: unknown): 0 | 1 | 2 {
+  if (kind === 'schedule' || kind === 'scheduled') return 2;
+  return meta === true || typeof kind === 'string' && kind !== '' && kind !== 'human' ? 1 : 0;
+}
+
+/** Exact matches are a display hint for unattributed hook inputs only. They never affect permission. */
+export function saidSource(s: Store, row: Row): string | null {
+  if (row.nonhuman_input === 2) return 'Scheduled input';
+  if (row.nonhuman_input === 1) return 'Nonhuman input';
+  if (row.from_hook !== 1 || typeof row.text !== 'string' || row.text === '') return null;
+  const match = s.get(`SELECT 1 FROM schedules WHERE workspace_id=? AND human_only=0
+    AND (for_role IS NULL OR for_role=?) AND body=? LIMIT 1`, s.ws, row.relayed_by, row.text);
+  return match ? 'Possible schedule' : null;
+}
 
 export function relaysSaid(s: Store, role: string): boolean {
   const { guard_relays, said_relays } = workspaceSettings(s);
@@ -95,10 +113,10 @@ function store(db: string, file: string, key: string): void {
     else {
       s.tx(() => {
         let task: number | null = null;
-        if (message.re !== undefined) {
+        if (message.re !== undefined && !message.nonhuman) {
           try { task = Number(s.task(message.re).id); } catch { log(db, 'stored without a task: --re names none in this workspace'); }
         }
-        s.run('INSERT OR IGNORE INTO said(workspace_id,key,human,relayed_by,task_id,said_at,recorded_at,text,from_hook,session,prompt) VALUES(?,?,?,?,?,?,?,?,?,?,?)', s.ws, key, message.as, message.relay, task, message.at, now(), message.text, message.fromHook === true ? 1 : 0, message.session ?? null, message.prompt ?? null);
+        s.run('INSERT OR IGNORE INTO said(workspace_id,key,human,relayed_by,task_id,said_at,recorded_at,text,from_hook,session,prompt,nonhuman_input) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', s.ws, key, message.as, message.relay, task, message.at, now(), message.text, message.fromHook === true ? 1 : 0, message.session ?? null, message.prompt ?? null, message.nonhuman ?? 0);
       });
     }
     rmSync(file, { force: true });
@@ -189,13 +207,17 @@ export async function runSaid(argv: string[], database: (path?: string) => strin
     try {
       const raw = await readAll(input);
       if (raw === undefined) { log(db, 'not stored: the message is too long'); return; }
-      let words = raw, turn: ReturnType<typeof turnOf>;
+      let words = raw, turn: ReturnType<typeof turnOf>, nonhuman: 0 | 1 | 2 = 0;
       const fromHook = argv.includes('--from-hook');
       if (fromHook) {
-        const hook = JSON.parse(words) as { prompt?: unknown; session_id?: unknown; prompt_id?: unknown }, prompt = hook.prompt;
+        const hook = JSON.parse(words) as {
+          prompt?: unknown; session_id?: unknown; prompt_id?: unknown; isMeta?: unknown; origin?: { kind?: unknown };
+        }, prompt = hook.prompt;
         turn = turnOf(hook);
         if (typeof prompt !== 'string') { log(db, 'not stored: the hook input holds no prompt'); return; }
         if (NOT_TYPED.test(prompt)) return;
+        // Metadata may disqualify an input. An absent marker or one claiming human origin grants no authority.
+        nonhuman = capturedSource(hook.isMeta, hook.origin?.kind);
         words = prompt;
       }
       if (!words.trim()) return;
@@ -204,7 +226,7 @@ export async function runSaid(argv: string[], database: (path?: string) => strin
       if (!as) { log(db, 'not stored: --as names the human'); return; }
       const given = option('at'), time = given === undefined ? Date.now() : Date.parse(given);
       if (Number.isNaN(time)) log(db, 'stored with the present time: --at is not a time');
-      const message: Message = { text: words, as, relay, workspace: option('workspace') ?? (process.env.SASSATO_WORKSPACE || undefined), cwd: process.cwd(), re: option('re'), at: new Date(Number.isNaN(time) ? Date.now() : time).toISOString(), fromHook, ...turn };
+      const message: Message = { text: words, as, relay, workspace: option('workspace') ?? (process.env.SASSATO_WORKSPACE || undefined), cwd: process.cwd(), re: option('re'), at: new Date(Number.isNaN(time) ? Date.now() : time).toISOString(), fromHook, nonhuman, ...turn };
       // Asked before anything is written, so that another role's prompt does not reach the disk.
       let why: string | undefined;
       try {
@@ -301,13 +323,16 @@ export function listSaid(s: Store, options: { since?: string; search?: string; l
   // Matched here: SQLite folds the case of ASCII letters only.
   const matches = (row: Row) => words.every((word) => String(row.text).toLowerCase().includes(word));
   const newestFirst = (a: Row, b: Row) => String(b.said_at).localeCompare(String(a.said_at));
-  const found = s.all(`SELECT id,human,relayed_by,task_id,said_at,recorded_at,removed_at,text FROM said WHERE workspace_id=? AND said_at>=?${options.unlinked ? ' AND task_id IS NULL AND NOT EXISTS (SELECT 1 FROM said_links l WHERE l.workspace_id=said.workspace_id AND l.said_id=said.id)' : ''} ORDER BY said_at DESC,id DESC`, s.ws, since ?? '')
+  const found = s.all(`SELECT id,human,relayed_by,task_id,said_at,recorded_at,removed_at,text,from_hook,nonhuman_input FROM said WHERE workspace_id=? AND said_at>=?${options.unlinked ? ' AND task_id IS NULL AND NOT EXISTS (SELECT 1 FROM said_links l WHERE l.workspace_id=said.workspace_id AND l.said_id=said.id)' : ''} ORDER BY said_at DESC,id DESC`, s.ws, since ?? '')
     .filter(matches);
   const others = options.unlinked ? [] : otherInputs(s, since ?? '').filter(matches).sort(newestFirst);
   const dir = spoolDir(s.path);
   return {
     // The limit counts each kind by itself, so other inputs never push a numbered entry out.
-    items: [...found.slice(0, limit).map((row): Row => ({ ...row, task_id: row.task_id === null ? null : `T${row.task_id}` })), ...others.slice(0, limit)].sort(newestFirst).reverse(),
+    items: [...found.slice(0, limit).map(({ from_hook, nonhuman_input, ...row }): Row => {
+      const source_label = saidSource(s, { ...row, from_hook, nonhuman_input });
+      return { ...row, human: source_label ? null : row.human, source_label, task_id: row.task_id === null ? null : `T${row.task_id}` };
+    }), ...others.slice(0, limit)].sort(newestFirst).reverse(),
     has_more: found.length > limit || others.length > limit,
     // Written but not yet in the database; the log beside it says why.
     pending: existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith('.json')).length : 0,
@@ -319,7 +344,7 @@ export function renderSaid(result: Row): string {
   const items = result.items as unknown as Row[];
   const heading = (row: Row) => row.source === 'answer' ? `${row.ref} ${row.said_at} ${row.by} answered ${row.ref} (${row.task_id}), not through a chat`
     : row.source === 'note' ? `${row.ref} ${row.said_at} words noted by ${row.by} on ${row.task_id}`
-    : `#${row.id} ${row.said_at} ${row.human} to ${row.relayed_by}${row.task_id ? ` (${row.task_id})` : ''}`;
+    : `#${row.id} ${row.said_at} ${row.source_label ?? row.human} to ${row.relayed_by}${row.task_id ? ` (${row.task_id})` : ''}`;
   const lines = items.map((row) => `${heading(row)}:\n${String(row.text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').replace(/^/gm, '  ')}`);
   if (!items.length) lines.push('Nothing recorded.');
   if (result.has_more) lines.push('More was said than shown; narrow it with --since or --search, or raise --limit.');
