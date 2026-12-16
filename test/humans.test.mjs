@@ -13,6 +13,8 @@ import { previewImport, applyImport, exportMarkdown } from '../dist/migration.js
 import { stripQuestionNextSql } from './fixtures/team.mjs';
 import { updateQuestionNextSteps } from '../dist/humans.js';
 import { removeText } from '../dist/remove-text.js';
+import { pendingQuestions } from '../dist/pending-questions.js';
+import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 
 const cli = resolve('bin/sassato.js');
 function fixture(t, humans=['alice']) {
@@ -471,6 +473,14 @@ test('agent next steps are versioned separately, persist through restart and sta
   const ask=run(db,['ask-human',task.id,'Is the fixture estimate ready?','--then',secretPlan,...who('builder')]);
   assert.equal(ask.next_steps_version,1);
   assert.equal(ask.command,null);
+  as(s,'alice',()=>{
+    setRole(s,'web-viewer',{viewer:true});
+    setWorkspaceSettings(s,{question_viewers:{'web-viewer':['alice']}});
+  });
+  const webQuestion=as(s,'web-viewer',()=>pendingQuestions(s,'alice').questions.find(q=>q.id===ask.id));
+  assert.equal(webQuestion.question,'Is the fixture estimate ready?');
+  assert.equal(webQuestion.next_steps,undefined);
+  assert.equal(webQuestion.next_steps_version,undefined);
   const queued = run(db,['humans','--for','alice',...who('reviewer')]).find(q=>q.id===ask.id);
   assert.equal(queued.next_steps,secretPlan);
   assert.equal(show(ask.id,'reviewer').next_steps,secretPlan);
