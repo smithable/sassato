@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { cached, readQuestions, readSaid, readSassato, readSessions, readTasks, refused } from "./read.mjs";
-import { errorPage, questionsPage, saidPage, sessionsPage, tasksPage } from "./render.mjs";
+import { cached, readChanges, readQuestions, readSaid, readSassato, readSessions, readStats, readTasks, refused } from "./read.mjs";
+import { changesPage, errorPage, questionsPage, saidPage, sessionsPage, statsPage, tasksPage } from "./render.mjs";
 
 const loopback = "127.0.0.1";
 const headers = {
@@ -15,9 +15,11 @@ const headers = {
 };
 
 /** The settings by which a human allows a page its read; the other pages need none. */
-const allows = { "/said": "--said-viewers", "/questions": "--question-viewers" };
+const allows = { "/said": "--said-viewers", "/questions": "--question-viewers", "/changes": "--changes-viewers", "/stats": "--stats-viewers" };
+/** The address's ?days= when the page offers it, else the page's own choice. */
+const daysOf = (query, offered, usual) => offered.find((days) => String(days) === query.get("days")) ?? usual;
 
-export function webView(read, human) {
+export function webView(read, human, prices) {
   const sessions = cached(() => readSessions(read));
   const everySession = cached(() => readSessions(read, true));
   const tasks = cached(() => readTasks(read));
@@ -26,6 +28,14 @@ export function webView(read, human) {
     const [snapshot, questions] = await Promise.all([tasks(), readQuestions(read, human).catch((error) => ({ off: !human || refused(error) }))]);
     const asking = questions.value && new Set(questions.value.filter((item) => !item.asked_by_self).map((item) => item.task_id));
     return tasksPage(snapshot, query, { human, asking, off: questions.off });
+  }
+  async function changesView(query) {
+    const days = daysOf(query, [1, 7, 30], 7);
+    return changesPage(await readChanges(read, days), query, days);
+  }
+  async function statsView(query) {
+    const days = daysOf(query, [1, 7, 30], 1);
+    return statsPage(await readStats(read, days, prices), days);
   }
   // The open question that asks for a page's setting, when there is one and it may be read.
   async function asked(setting) {
@@ -54,7 +64,7 @@ export function webView(read, human) {
       !(req.headers["sec-fetch-mode"] === "navigate" && req.headers["sec-fetch-dest"] === "document")) {
       return reply(403, "Only this page may read from here");
     }
-    if (!["/", "/questions", "/tasks", "/said"].includes(url.pathname)) return reply(404, "Page not found");
+    if (!["/", "/questions", "/tasks", "/said", "/changes", "/stats"].includes(url.pathname)) return reply(404, "Page not found");
     try {
       const body = url.pathname === "/"
         ? sessionsPage(await (url.searchParams.get("all") === "1" ? everySession : sessions)(), url.searchParams)
@@ -62,7 +72,11 @@ export function webView(read, human) {
           ? await tasksView(url.searchParams)
           : url.pathname === "/questions"
             ? questionsPage(await readQuestions(read, human))
-            : saidPage(await readSaid(read, url.searchParams), url.searchParams);
+            : url.pathname === "/changes"
+              ? await changesView(url.searchParams)
+              : url.pathname === "/stats"
+                ? await statsView(url.searchParams)
+                : saidPage(await readSaid(read, url.searchParams), url.searchParams);
       reply(200, body);
     } catch (error) {
       const allow = refused(error) ? allows[url.pathname] : undefined;
@@ -75,7 +89,7 @@ export function webView(read, human) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const workspace = process.env.SASSATO_WEB_WORKSPACE;
   if (!workspace) throw new Error("Set SASSATO_WEB_WORKSPACE to the viewer's workspace.");
-  webView(readSassato(workspace), process.env.SASSATO_WEB_HUMAN).listen(8300, loopback, () => {
+  webView(readSassato(workspace), process.env.SASSATO_WEB_HUMAN, process.env.SASSATO_WEB_PRICES).listen(8300, loopback, () => {
     console.log("Sassato web view at http://127.0.0.1:8300/");
   });
 }
