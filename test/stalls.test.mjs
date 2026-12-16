@@ -358,6 +358,18 @@ test('a silent role is mailed once in 24 hours, and not when its wake ended on a
   assert.equal(f.keys().includes('silent:a'), false, 'no waiter for a week is retired');
 });
 
+test('a live long-running or unreadable modern waiter is not reported silent (T3696)', { skip: process.platform !== 'linux' }, (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_escalate: 'lead' });
+  const arm = (identity) => f.as('b', () => f.s.event('waiter', 'b', 'armed', { pid: process.pid, identity, beat: true, idle_minutes: 50 }));
+  arm(processIdentity(process.pid));
+  f.later(4);
+  assert.equal(f.keys().includes('silent:b'), false, 'the same process is still waiting');
+  arm(null);
+  f.later(4);
+  assert.equal(f.keys().includes('silent:b'), false, 'missing identity cannot prove death');
+});
+
 test('the chain setting reads as a list or as the one role older records hold, and the two stay one setting (T2227)', (t) => {
   const f = fixture(t);
   setWorkspaceSettings(f.s, { nudge_escalate: 'lead' });

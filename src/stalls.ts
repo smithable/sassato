@@ -7,6 +7,7 @@ import { DIGEST_SETTLE_SECONDS, idleOpenWork, OWN_WRITE } from './mail-wait.js';
 import { checksSince, leftToCheck, quietKey } from './checks.js';
 import { confirmerOf } from './close-confirm.js';
 import { escalateTo, nudgeChain, nudgePace, PACES, roleNudged, workspaceSettings, type QuietHours, type WorkspaceSettings } from './workspace-settings.js';
+import { observeWake } from './supervisor-monitor.js';
 
 /**
  * Work that stands still (T1800), told to the nudge's escalation role in one mail. There is no daemon: a waiter
@@ -22,7 +23,7 @@ const IDLE_HOURS = 2, REVIEW_HOURS = 24, CLOSING_HOURS = 12, SAME_REASONS = 3;
 /** How far back countable time is looked for (T2579: 72 h, the longest need is a day and a half of countable time; 30 days made the span walk the cost of every look). */
 const LOOKBACK = 72 * HOUR;
 
-/** Slack after a waiter's own idle time before it counts as gone: a live one has ended and been re-armed by then. */
+/** Slack for the legacy silence check when no verified waiter is available. */
 const WAITER_SLACK = 15 * MINUTE, RETIRED_DAYS = 7;
 
 export interface Stall { key: string; text: string }
@@ -35,11 +36,15 @@ export interface Stall { key: string; text: string }
 export function silentSince(s: Store, role: string, settings: WorkspaceSettings, now: number, quiet: (at: number) => boolean): { since: number; lastWrite: string } | undefined {
   if (!settings.nudge_minutes || !roleNudged(settings, role)) return;
   const own = (where: string) => s.get(`SELECT id,action,detail,created_at FROM events WHERE workspace_id=? AND entity_id=? AND ${where} ORDER BY id DESC LIMIT 1`, s.ws, role);
-  const waiter = own("entity='waiter' AND action IN ('armed','ended')");
-  if (!waiter || now - Date.parse(waiter.created_at) < 0) return;
+  const wake = observeWake(s, role);
+  if (wake.state === 'none' || now - Date.parse(wake.event.created_at) < 0) return;
   if (own("entity='wake-enrollment'")?.action === 'opened') return;
   if (s.get('SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL', s.ws, role)) return;
-  const detail = JSON.parse(waiter.detail ?? '{}');
+  if (wake.state === 'armed' || (wake.state === 'unknown' && !wake.legacy)) return;
+  // The supervisor reports this arm directly to HA; the periodic silence report should not repeat it.
+  if (wake.state === 'gone' && role !== 'hassist' && settings.supervised_roles?.includes(role) &&
+      s.get("SELECT 1 FROM roles WHERE workspace_id=? AND name='hassist' AND viewer IS NOT 1", s.ws)) return;
+  const { event: waiter, detail } = wake;
   if (waiter.action === 'ended' && detail.reason === 'stop') return;
   const armed = waiter.action === 'armed' ? waiter : own("entity='waiter' AND action='armed'");
   if (!armed) return;

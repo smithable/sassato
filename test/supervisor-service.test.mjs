@@ -4,11 +4,12 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { Store } from '../dist/storage.js';
 import { setHold, clearHold } from '../dist/install-hold.js';
 import { initWorkspace } from '../dist/admin.js';
-import { inbox, send } from '../dist/coordination.js';
+import { inbox, processIdentity, send, setRole } from '../dist/coordination.js';
 import { addTask, takeTask, noteTask } from '../dist/tasks.js';
 import { requestStop } from '../dist/control.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
@@ -32,6 +33,63 @@ function fixture(t) {
 }
 const base = { role: 'b', at: '2026-12-04T10:00:00.000Z', session: 'running', pid: 1, waiter: 'armed', last_write: null, checkpoint_minutes: 5, tasks: 1, unread: 0, jobs: 0, ping: 'none', nudged: true, stop: false, quiet: false, silent_enough: true, locks: [] };
 const look = (over) => ({ ...base, ...over });
+
+test('a lost waiter is reported to HA once for its arm and a new arm clears the look (T3929)', { skip: process.platform !== 'linux' }, async (t) => {
+  const f = fixture(t);
+  setRole(f.s, 'hassist', { kind: 'agent', provider: 'claude' });
+  setWorkspaceSettings(f.s, { supervised_roles: ['b'], nudge_escalate: 'lead' });
+  const arm = (pid, identity) => f.as('b', () => f.s.event('waiter', 'b', 'armed', { pid, identity, beat: true }));
+  const seen = () => lookAt(f.s, 'b', Date.now(), []).waiter;
+  const child = spawn(process.execPath, ['-e', 'console.log("ready"); setInterval(() => {}, 60000)'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const exited = once(child, 'exit');
+  t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill(); await exited; });
+  await once(child.stdout, 'data');
+  const identity = processIdentity(child.pid);
+  assert.ok(identity);
+  arm(child.pid, identity);
+  assert.equal(seen(), 'armed');
+  child.kill();
+  await exited;
+  assert.equal(seen(), 'gone');
+  f.round();
+  mock.timers.tick(25 * HOUR);
+  f.round();
+  assert.equal(f.mail('hassist', 'waiter gone').length, 1);
+  assert.equal(f.mail('lead', 'waiter gone').length, 0);
+  assert.equal(f.mail('b', 'Please save a checkpoint').length, 0);
+
+  const current = processIdentity(process.pid);
+  arm(process.pid, current);
+  assert.equal(seen(), 'armed');
+  f.round();
+  f.as('b', () => f.s.event('waiter', 'b', 'ended', { reason: 'timeout' }));
+  assert.equal(seen(), 'ended');
+  f.round();
+  assert.equal(f.mail('hassist', 'waiter gone').length, 1);
+
+  arm(process.pid, null);
+  assert.equal(seen(), 'unknown');
+  f.round();
+  assert.equal(f.mail('hassist', 'waiter gone').length, 1);
+
+  const [boot, ticks] = current.split(':');
+  arm(process.pid, `${boot}:${BigInt(ticks) + 1n}`);
+  assert.equal(seen(), 'gone', 'the PID belongs to another process');
+  f.round();
+  f.round();
+  assert.equal(f.mail('hassist', 'waiter gone').length, 2);
+
+  arm(process.pid, `${boot}:${BigInt(ticks) + 1n}`);
+  f.as('c', () => runRound(f.s, Date.now(), { locks: [], log: (entry) => {
+    if (entry.event === 'look' && entry.role === 'b') arm(process.pid, current);
+  } }));
+  assert.equal(f.mail('hassist', 'waiter gone').length, 2, 'a newer arm invalidates the loss before the write');
+  arm(process.pid, `${boot}:${BigInt(ticks) + 1n}`);
+  f.as('b', () => f.s.event('wake-enrollment', 'b', 'opened'));
+  f.round();
+  assert.equal(seen(), 'none', 'a newer launcher watch takes over notifications');
+  assert.equal(f.mail('hassist', 'waiter gone').length, 2);
+});
 
 test('responsive Codex work stalls after thirty minutes without task progress (T3666)', t => {
   const f = fixture(t), id = f.doing('b', 'Held');

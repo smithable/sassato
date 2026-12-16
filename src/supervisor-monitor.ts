@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { Store,Row } from './storage.js';
 import { check,integer,name,now,text } from './errors.js';
-import { processIdentity,sessions } from './coordination.js';
+import { bootOf,processIdentity,sessions } from './coordination.js';
 import { getCheckpoint } from './checkpoints.js';
 import { activeStop, assertWorkAllowed } from './control.js';
 import { roleWakePolicy, workspaceSettings } from './workspace-settings.js';
 import { effectiveWakePolicy } from './wake-policy.js';
+import { runningWaiter } from './waiter-beat.js';
 
 export const PING_INTERVAL_MS=60_000,PING_DEADLINE_MS=120_000;
 function generation(s:Store,role:string):number {
@@ -57,6 +58,33 @@ export function positivelyGone(pid:number,start:string):boolean {
   if(current)return current!==start;
   try {process.kill(pid,0);return false;}catch(error){return (error as NodeJS.ErrnoException).code==='ESRCH';}
 }
+type WaiterProcess = 'armed' | 'gone' | 'unknown';
+function waiterProcess(pid:unknown,start:unknown):WaiterProcess {
+  if(process.platform!=='linux' || typeof pid!=='number' || !Number.isSafeInteger(pid) || pid<1 || typeof start!=='string' || !bootOf(start))return 'unknown';
+  const current=processIdentity(pid);
+  if(current)return current===start?'armed':'gone';
+  return positivelyGone(pid,start)?'gone':'unknown';
+}
+
+type WakeObservation = { state:'none' } | { state:WaiterProcess|'ended'; event:Row; detail:Row; legacy:boolean };
+
+/** Ordinary wake events also cover observe-only roles that have no managed waiter row. */
+export function observeWake(s:Store,role:string):WakeObservation {
+  const event=s.get("SELECT id,action,detail,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action IN ('armed','ended') ORDER BY id DESC LIMIT 1",s.ws,role);
+  if(!event)return {state:'none'};
+  let detail:Row;
+  try {const value=JSON.parse(event.detail);detail=value && typeof value==='object' && !Array.isArray(value)?value:{};}
+  catch {return {state:event.action==='ended'?'ended':'unknown',event,detail:{},legacy:false};}
+  if(event.action==='ended')return {state:'ended',event,detail,legacy:false};
+  const state=waiterProcess(detail.pid,detail.identity);
+  if(state!=='armed') {
+    if(runningWaiter(s,role))return {state:'armed',event,detail,legacy:false};
+    // A launcher watch enrolled after this wake took over notifications for the role.
+    if(s.get("SELECT action FROM events WHERE workspace_id=? AND entity='wake-enrollment' AND entity_id=? AND id>? ORDER BY id DESC LIMIT 1",s.ws,role,event.id)?.action==='opened')return {state:'none'};
+  }
+  return {state,event,detail,legacy:detail.beat!==true && !Object.hasOwn(detail,'pid') && !Object.hasOwn(detail,'identity')};
+}
+
 export function armManagedWaiter(s:Store,cursor:number):Row|null {
   const actor=s.requireActor();if(!s.get('SELECT id FROM managed_workers WHERE workspace_id=? AND role=?',s.ws,actor))return null;
   integer(cursor,'wait cursor',0);const start=processIdentity(process.pid);check(start,'Waiter process identity is unavailable',4);
@@ -90,7 +118,7 @@ export function supervisorStatus(s:Store,clock=Date.now()):Row {
       const waiter=s.get('SELECT * FROM supervisor_waiters WHERE workspace_id=? AND role=? AND ended_at IS NULL',s.ws,role);
       const checkpoint=getCheckpoint(s,role),session=runtime.find(row=>row.role===role)??null;
       const response=!ping?'unconfirmed':ping.acknowledged_at?(Date.parse(ping.acknowledged_at)<=Date.parse(ping.deadline)?'acknowledged':'late'):clock>Date.parse(ping.deadline)?'overdue':'pending';
-      const armed=Boolean(waiter && waiter.generation===(worker?.generation??0) && processIdentity(waiter.pid)===waiter.process_start);
+      const armed=Boolean(waiter && waiter.generation===(worker?.generation??0) && waiterProcess(waiter.pid,waiter.process_start)==='armed');
       const jobs=s.all("SELECT id,status,kind FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running') ORDER BY id LIMIT 100",s.ws,role);
       const work=s.all("SELECT id,status,version FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id LIMIT 100",s.ws,role).map(row=>({...row,id:`T${row.id}`}));
       return {role,management:worker??{state:'observe-only'},session,responsiveness:{state:acting(worker)?response:'suspended',lifecycle_state:worker?.state??null,ping:ping??null,prior_ping:prior??null},checkpoint:checkpoint?{id:checkpoint.id,state:checkpoint.state,reasons:checkpoint.reasons}:null,waiter:{registered:Boolean(waiter),armed,observation:waiter??null},jobs,work};

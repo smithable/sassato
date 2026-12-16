@@ -15,9 +15,9 @@ import { getCheckpoint } from './checkpoints.js';
 import { activeStop } from './control.js';
 import { OWN_WRITE, stalledTask } from './mail-wait.js';
 import { lasted, quietAt, reportStall } from './stalls.js';
-import { requestSupervisorPing } from './supervisor-monitor.js';
+import { observeWake, requestSupervisorPing } from './supervisor-monitor.js';
 import { nudgePace, roleNudged, workspaceSettings } from './workspace-settings.js';
-import { decideReplacement, readReplacement } from './supervisor-replace.js';
+import { decideReplacement, launchAnchor, readReplacement } from './supervisor-replace.js';
 import { lateHandover, reportLateHandover, type LateHandover } from './supervisor-handover.js';
 import type { UnitHost } from './supervisor-unit.js';
 import { countBusyJobs, settleOrphans } from './jobs.js';
@@ -30,15 +30,15 @@ export const LOG_CAP_BYTES = 5 * 1024 * 1024;
 export interface Look {
   role: string; at: string;
   session: 'running' | 'stale' | 'ended' | 'unknown' | 'none'; pid: number | null;
-  waiter: 'armed' | 'ended' | 'none';
+  waiter: 'armed' | 'ended' | 'gone' | 'unknown' | 'none';
   last_write: string | null; checkpoint_minutes: number | null;
   stalled_task?: string;
   tasks: number; unread: number; jobs: number;
   ping: 'none' | 'pending' | 'overdue' | 'acknowledged' | 'late';
   nudged: boolean; stop: boolean; quiet: boolean; silent_enough: boolean; locks: string[];
 }
-export type Verdict = 'stalled' | 'stand-down' | 'ok' | 'busy' | 'pending' | 'nudge' | 'unanswered' | 'dead' | 'unverifiable';
-export type Act = 'ping' | 'ask-checkpoint' | 'report';
+export type Verdict = 'stalled' | 'stand-down' | 'ok' | 'busy' | 'pending' | 'nudge' | 'unanswered' | 'dead' | 'unverifiable' | 'waiter-gone';
+export type Act = 'ping' | 'ask-checkpoint' | 'report' | 'report-waiter';
 export interface Decision { verdict: Verdict; reason: string; acts: Act[] }
 
 /** The decision from one look: pure, so that every verdict has a table row in the tests. Dead is proof (the recorded
@@ -48,6 +48,9 @@ export function decide(look: Look, nudgeMinutes: number): Decision {
   if (look.stop) return { verdict: 'stand-down', reason: 'a STOP is active', acts: [] };
   if (!nudgeMinutes) return { verdict: 'stand-down', reason: 'nudging is off (nudge_minutes 0)', acts: [] };
   if (!look.nudged) return { verdict: 'stand-down', reason: 'nudging is off for this role (nudge_off)', acts: [] };
+  if (look.waiter === 'gone')
+    return look.quiet ? { verdict: 'ok', reason: 'quiet hours', acts: [] }
+      : { verdict: 'waiter-gone', reason: 'the recorded waiter process is gone', acts: ['report-waiter'] };
   if (!ready) return { verdict: 'ok', reason: 'no ready work', acts: [] };
   if (look.session === 'stale')
     return { verdict: 'dead', reason: `the recorded process is gone (session ${look.session}) with ${ready} ready item(s)`, acts: ['report'] };
@@ -80,8 +83,7 @@ export function heldLocks(paths: string[], procLocks = '/proc/locks', strict = f
 export function lookAt(s: Store, role: string, now: number, locks: string[]): Look {
   const settings = workspaceSettings(s), quiet = quietAt(settings.quiet_hours);
   const row = sessions(s).find((r) => r.role === role);
-  const own = (where: string) => s.get(`SELECT action,created_at FROM events WHERE workspace_id=? AND entity_id=? AND ${where} ORDER BY id DESC LIMIT 1`, s.ws, role);
-  const waiter = own("entity='waiter' AND action IN ('armed','ended')");
+  const waiter = currentWake(s, role);
   const write = s.get(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`, s.ws, role);
   const checkpoint = getCheckpoint(s, role), count = (sql: string, ...p: (string | number)[]) => Number(s.get(sql, ...p)!.n);
   const ping = s.get('SELECT * FROM supervisor_pings WHERE workspace_id=? AND role=? ORDER BY rowid DESC LIMIT 1', s.ws, role);
@@ -92,7 +94,7 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
   return {
     role, at: new Date(now).toISOString(),
     session: row ? sessionState(row) : 'none', pid: row?.pid ? Number(row.pid) : null,
-    waiter: waiter?.action === 'armed' ? 'armed' : waiter ? 'ended' : 'none',
+    waiter: waiter.state,
     last_write: write?.created_at ?? null,
     checkpoint_minutes: checkpoint ? Math.floor((now - Date.parse(checkpoint.saved_at)) / MINUTE) : null,
     stalled_task: stalledTask(s, role, now),
@@ -108,6 +110,17 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
 
 /** `look` replaces the live look, for tests that need a running process or a chosen ping state. */
 const readOr = <T>(fn: () => T): T | 'unreadable' => { try { return fn(); } catch { return 'unreadable'; } };
+
+function currentWake(s: Store, role: string): ReturnType<typeof observeWake> {
+  const wake = observeWake(s, role);
+  if (wake.state !== 'gone') return wake;
+  const worker = s.get('SELECT id,generation FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
+  if (!worker) return wake;
+  const anchor = readOr(() => launchAnchor(s, worker.id, worker.generation));
+  // An old arm does not establish a loss for the new generation.
+  return anchor === 'unreadable' || wake.event.id <= anchor ? { ...wake, state: 'unknown' } : wake;
+}
+
 export interface RoundIo { log(entry: Row): void; locks: string[]; look?: (s: Store, role: string, now: number, locks: string[]) => Look; units?: UnitHost; room?: Room }
 
 /** One round: every enrolled role looked at, decided and acted on, inside the same STOP checks the writes make. */
@@ -154,6 +167,19 @@ export function runRound(s: Store, now: number, io: RoundIo): { role: string; de
 }
 
 function perform(s: Store, now: number, role: string, act: Act, look: Look, decision: Decision): Row | string {
+  if (act === 'report-waiter') {
+    // Recheck under the write lock: the waiter may have ended or been re-armed since the look.
+    const waiter = currentWake(s, role);
+    if (waiter.state !== 'gone') return 'waiter changed since the look';
+    const to = 'hassist', arm = Number(waiter.event.id);
+    if (to === role || to === s.actor || !s.get('SELECT 1 FROM roles WHERE workspace_id=? AND name=? AND viewer IS NOT 1', s.ws, to) || activeStop(s, [to]))
+      return 'HA is unavailable';
+    if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor' AND entity_id=? AND action='waiter-gone' AND json_extract(detail,'$.arm')=? LIMIT 1", s.ws, role, arm))
+      return 'already told for this arm';
+    const mail = send(s, [to], `${role}: waiter gone (armed at ${waiter.event.created_at}). Its recorded process is gone without a normal end. Check the session directly.`, { urgent: true, watcher: true });
+    s.event('supervisor', role, 'waiter-gone', { arm, to, mail: mail.id });
+    return `told ${to} (${mail.id})`;
+  }
   if (act === 'ping') { const ping = requestSupervisorPing(s, role, now); return { ping_id: ping.id, deadline: ping.deadline }; }
   if (act === 'ask-checkpoint') {
     if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor' AND entity_id=? AND action='asked-checkpoint' AND created_at>?", s.ws, role, new Date(now - 60 * MINUTE).toISOString())) return 'asked within the hour';
