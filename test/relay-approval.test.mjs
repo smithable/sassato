@@ -7,6 +7,7 @@ import test from 'node:test';
 import { initWorkspace } from '../dist/admin.js';
 import { requestStop } from '../dist/control.js';
 import { addSchedule } from '../dist/schedules.js';
+import { shellCommands } from '../dist/relay-approval.js';
 import { Store } from '../dist/storage.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { stripRelayApprovalSql } from './fixtures/team.mjs';
@@ -183,6 +184,135 @@ test('a linked answer resolves to its hook source', t => {
   const result = f.approved(setModel, `H${key}`);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(f.audit()[0].entry, entry);
+});
+
+// T3751: one message, several questions, each with its own command.
+const relayRole = { role: 'relay', as: 'relay' };
+const ok = result => { assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
+/** Asks and returns the H number. */
+function ask(f, question, command, seen = []) {
+  const task = ok(f.run(['add', `Task for ${question}`], relayRole)).id;
+  return ok(f.run(['ask-human', task, question, '--for', 'human', ...(command ? ['--command', command] : []), ...seen], relayRole)).id;
+}
+const answering = (f, h, entry, words, approves, options) => f.run(['answer', h, words, '--said', String(entry), ...(approves ? ['--approves', approves] : [])], options);
+const model = (role, value = 'fixture-model') => ['role', 'set', role, '--model', value];
+const line = argv => `sassato ${argv.join(' ')} --as human`;
+const status = (f, h) => f.s.get('SELECT status FROM questions WHERE id=?', Number(h.slice(1))).status;
+
+test('one message that answers two questions approves the command of each, once, and nothing else (T3751)', t => {
+  const f = fixture(t), words = 'H1 yes, and H2 yes too. Also, how is the weather?';
+  const first = ask(f, 'Change the worker?', line(model('worker'))), second = ask(f, 'Change the other relay?', line(model('other-relay')));
+  const entry = f.said({ words });
+  assert.equal(ok(answering(f, first, entry, words, line(model('worker')))).answer, words);
+  assert.equal(ok(answering(f, second, entry, `${words} -- meaning: yes to H2`, `sas ${model('other-relay').join(' ')}`)).answer, `${words} -- meaning: yes to H2`);
+  assert.equal(f.approved(model('worker', 'unnamed'), first).status, 4);
+  ok(f.approved(model('worker'), first));
+  ok(f.approved(model('other-relay'), second));
+  const third = f.approved(model('relay'), second);
+  assert.equal(third.status, 4);
+  assert.match(third.stderr, /The answer to H2 approves another command: sassato role set other-relay --model fixture-model/);
+  for (const reference of [first, second, entry, `${first}#${entry}`]) assert.equal(f.approved(model('worker'), reference).status, 4, String(reference));
+  assert.match(f.approved(model('worker'), first).stderr, /already been run on his answer to H1/);
+  assert.equal(f.approved(model('relay'), entry).status, 4);
+  assert.equal(f.s.role('relay').model, null);
+  const list = JSON.parse(f.run(['relay-actions'], { role: 'human' }).stdout);
+  assert.deepEqual(list.map(row => [row.question, row.entry, row.exit_code]), [[second, entry, 0], [first, entry, 0]]);
+  const shown = spawnSync(process.execPath, [cli, '--db', f.db, '--workspace', 'team', '--as', 'human', 'relay-actions'], { encoding: 'utf8', env: f.environment('human') });
+  assert.match(shown.stdout, new RegExp(`#${entry} \\(${second}\\)`));
+});
+
+test('the same command is not run twice from another directory, through another question or after a plain approval (T3751)', t => {
+  const f = fixture(t), command = line(model('worker'));
+  const asked = [['Change the worker?', command], ['And the model?', command], ['One more?', line(model('relay'))]].map(([q, c]) => [ask(f, q, c), c]);
+  const entry = f.said({ words: 'yes to all' });
+  for (const [h, c] of asked) ok(answering(f, h, entry, 'yes to all', c));
+  const [first, second, third] = asked.map(([h]) => h);
+  ok(f.approved(model('worker'), first));
+  const elsewhere = spawnSync(process.execPath, [...f.commands([...model('worker'), '--approved-by-human', first], 'human')], { cwd: f.dir, encoding: 'utf8', env: f.environment('relay') });
+  assert.equal(elsewhere.status, 4, elsewhere.stderr);
+  assert.equal(f.approved(model('worker'), second).status, 4);
+  ok(f.approved(model('relay'), third));
+  const other = fixture(t), h = ask(other, 'Change the worker?', command), plain = other.said({ words: 'yes' });
+  ok(answering(other, h, plain, 'yes', command));
+  ok(other.approved(model('worker'), plain));
+  assert.equal(other.approved(model('worker'), h).status, 4);
+});
+
+test('an answer approves some of several commands, and a failed one may be tried again (T3751)', t => {
+  const f = fixture(t), add = title => addSchedule(f.s, { title, every: 1440, anchor: iso(100_000) }).id;
+  const ids = [add('First'), add('Second'), add('Third')], edit = (id, version) => ['schedule', 'edit', id, '--expect', version, '--title', 'Taken over'];
+  const all = ids.map(id => `sassato schedule edit ${id} --expect 1 --title 'Taken over'`);
+  const h = ask(f, 'Take over these?', all.join(' && ')), entry = f.said({ words: 'the first two' });
+  ok(answering(f, h, entry, 'the first two', all.slice(0, 2).join('\n')));
+  assert.equal(f.approved(edit(ids[0], '7'), h).status, 4);
+  ok(f.approved(edit(ids[0], '1'), h));
+  ok(f.approved(edit(ids[1], '1'), h));
+  assert.match(f.approved(edit(ids[2], '1'), h).stderr, /approves another command/);
+  assert.deepEqual(f.audit().map(row => row.exit_code), [4, 0, 0]);
+});
+
+test('an answer that says nothing of approval, or a message linked later, approves no more than the entry (T3751)', t => {
+  const f = fixture(t), roles = ['worker', 'other-relay', 'relay'];
+  const [no, silent, old] = roles.map(role => ask(f, `Change ${role}?`, line(model(role)))), entry = f.said({ words: 'no to the first, the second maybe' });
+  for (const h of [no, silent]) ok(answering(f, h, entry, 'no to the first, the second maybe'));
+  ok(f.approved(model('worker', 'own-limit'), entry));
+  assert.equal(f.approved(model('worker'), no).status, 4);
+  assert.equal(f.approved(model('other-relay'), silent).status, 4);
+  // Answered and approved through one message, the question gives nothing through another.
+  const then = f.said({ words: 'yes' });
+  ok(answering(f, old, then, 'yes', line(model('relay'))));
+  const newer = f.said({ words: 'ok' });
+  ok(f.run(['said', 'link', String(newer), old], relayRole));
+  ok(f.approved(model('worker', 'other'), newer));
+  assert.equal(f.approved(model('relay'), `${old}#${newer}`).status, 4);
+  ok(f.approved(model('relay'), `${old}#${then}`));
+});
+
+test('--approves is refused, and the question stays open, when anything about it is unclear (T3751)', t => {
+  const f = fixture(t), command = line(model('worker')), h = ask(f, 'Change the worker? Not `sassato role set relay --model x`.', command);
+  const prose = ask(f, `Permission for tonight, please:\n${line(model('relay'))}`, undefined, ['--seen', h]), entry = f.said({ words: 'yes to both' }), say = 'yes to both';
+  const late = ask(f, 'Asked after the message?', line(model('other-relay')), ['--seen', `${h},${prose}`]);
+  for (const [question, number, words, approves, options, reason] of [
+    [h, entry, 'yes', command, {}, /whole message/],
+    [h, entry, `${say} and more`, command, {}, /whole message/],
+    [h, entry, say, 'sassato role set relay --model x', {}, /only commands that H1 named/],
+    [h, entry, say, `${command} && sassato role set relay --model x`, {}, /only commands that H1 named/],
+    [h, entry, say, `${command} | cat`, {}, /only commands that H1 named/],
+    [prose, entry, say, command, {}, /asked without --command/],
+    [late, entry, say, command, {}, /asked after entry/],
+    [h, `${entry},${f.said()}`, say, command, {}, /the one message/],
+    [h, f.said({ words: say, relay: 'other-relay' }), say, command, {}, /this relay/],
+    [h, f.said({ words: say, hook: 0 }), say, command, {}, /this relay/],
+    [h, entry, say, command, { role: 'human' }, /Only a named relay/],
+  ]) {
+    const result = answering(f, question, number, words, approves, options);
+    assert.notEqual(result.status, 0, String(reason));
+    assert.match(result.stderr, reason);
+    assert.equal(status(f, question), 'pending');
+  }
+  assert.notEqual(f.run(['answer', h, say, '--approves', command]).status, 0);
+  assert.notEqual(f.run(['answer', '--asked', 'Change it?', '--new', 'Later', say, '--relayed-by', 'relay', '--said', String(entry), '--approves', command]).status, 0);
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE action='approves'").n, 0);
+});
+
+test('an approved answer gives nothing when its message is old, removed or another session\'s (T3751)', t => {
+  const f = fixture(t), command = line(model('worker')), words = 'yes';
+  const [first, second] = ['Change the worker?', 'And again?'].map(q => ask(f, q, command));
+  f.s.run('UPDATE questions SET created_at=?', iso(-200_000_000));
+  const old = f.said({ words, ago: 90_000_000 }), removed = f.said({ words });
+  ok(answering(f, first, old, words, command));
+  ok(answering(f, second, removed, words, command));
+  assert.equal(f.approved(model('worker'), first).status, 3);
+  assert.equal(f.approved(model('worker'), second, { role: 'other-relay' }).status, 3);
+  assert.equal(f.approved(model('worker'), second, { role: 'worker' }).status, 4);
+  ok(f.run(['said', 'remove', String(removed)], { role: 'human' }));
+  assert.equal(f.approved(model('worker'), second).status, 3);
+  assert.deepEqual(f.audit(), []);
+});
+
+test('commands are read from a text as a shell would, and one that needs more of a shell is left out (T3751)', () => {
+  assert.deepEqual(shellCommands(`sas a "b c" 'd' e\\ f && sassato g; h\nsas i \\\n j`), [['sas', 'a', 'b c', 'd', 'e f'], ['sassato', 'g'], ['h'], ['sas', 'i', 'j']]);
+  for (const text of ['sas a $(b)', 'sas a "$B"', 'sas a | b', 'sas a > b', 'sas a *', 'sas "a']) assert.deepEqual(shellCommands(text), [], text);
 });
 
 test('migration leaves earlier entries ineligible and their provenance cannot be edited', t => {

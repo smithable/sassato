@@ -1,7 +1,7 @@
 // The sidecar of a supervised Codex generation (T2425), started in its unit by the bootstrap. It queues the real prompt once the
 // window exists, waits until the worker has reconciled with the thread it was seeded with, and only then asks for the grant and
 // runs the watch as the worker itself. It holds nothing the generation does not have: the credentials are the unit's own.
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Store, type Row } from './storage.js';
@@ -73,12 +73,29 @@ export async function sidecar(s: Store, o: Parameters<typeof run>[1], log: (entr
   return code;
 }
 
+// Linux records the WAL writer's byte lock on the shared memory file. Never log
+// command lines or SQL. The owner can have gone away by the time we look.
+export function walWriter(db: string): number | undefined {
+  try {
+    const { dev, ino } = statSync(db + '-shm', { bigint: true });
+    for (const line of readFileSync('/proc/locks', 'utf8').split('\n')) {
+      const match = /^\d+: POSIX\s+ADVISORY\s+WRITE (\d+) ([\da-f]+):([\da-f]+):(\d+) (\d+) (\d+)$/i.exec(line);
+      if (!match || BigInt(match[4]) !== ino || Number(match[5]) > 120 || Number(match[6]) < 120) continue;
+      const major = BigInt('0x' + match[2]), minor = BigInt('0x' + match[3]);
+      if ((major << 8n | (minor & 255n) | (minor >> 8n) << 20n) === dev) return Number(match[1]);
+    }
+  } catch { /* Optional evidence only. */ }
+  return undefined;
+}
+
 async function main(): Promise<void> {
   const env = process.env, thread = env.SASSATO_CODEX_THREAD, endpoint = env.SASSATO_CODEX_ENDPOINT, codex = env.SASSATO_CODEX_EXECUTABLE;
   check(thread && endpoint && codex && env.SASSATO_WORKER_GENERATION && env.SASSATO_WORKER_TOKEN, 'The sidecar is started only by the bootstrap of a supervised Codex generation', 4);
-  const s = new Store(env.SASSATO_DB!, env.SASSATO_ROLE);
-  s.use(env.SASSATO_WORKSPACE);
   const log = supervisorLog();
+  const s = new Store(env.SASSATO_DB!, env.SASSATO_ROLE, {
+    onBusy: attempt => log({ event: 'codex-generation', role: env.SASSATO_ROLE, thread, step: 'waiting for database', attempt, writer_pid: walWriter(env.SASSATO_DB!) })
+  });
+  s.use(env.SASSATO_WORKSPACE);
   try { process.exitCode = await sidecar(s, { thread: thread!, endpoint: endpoint!, codex: codex!, server: Number(env.SASSATO_CODEX_SERVER_PID), window: process.ppid, cwd: process.cwd() }, log, { generation: env.SASSATO_WORKER_GENERATION!, token: env.SASSATO_WORKER_TOKEN! }); }
   catch (error) { log({ event: 'codex-generation', role: env.SASSATO_ROLE, thread, step: 'sidecar failed', reason: String((error as Error).message ?? error).slice(0, 500) }); process.exitCode = 4; }
   finally { s.close(); }

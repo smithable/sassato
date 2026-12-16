@@ -85,8 +85,13 @@ anything unreadable, held or different is `stands down` with the reasons; `would
 these lines shows how often it would have acted and why not. Today every session is human-started, so it stands down
 as not launched by the supervisor. The reads are not atomic with an action (no shared lock): 2b rereads them before
 each step.
+A human can opt selected workers in to cooperative shutdown after completing their work with
+`workspace set --finish-roles b` (a subset of `real_roles`, empty by default). Leave persistent roles off this list.
+T3577: `workspace set --pick-start-roles b` (human only, a subset of `finish_roles`, empty by default) also starts the role
+afresh on the next task `pick` gives, once per finish (docs/supervisor.md, "The next start after a finish").
+
 T2425 slice 3: `workspace set --restart-roles b` (human only, a subset of `real_roles`, empty by default) lets the supervisor
-start a dead supervised Codex generation of that role again, at most three times, five minutes apart (docs/supervisor.md,
+start a dead supervised Codex or Claude generation of that role again, at most three times, five minutes apart (docs/supervisor.md,
 "Restarting a dead generation"). `workspace set --end-silent-roles b` (human only, within `restart_roles`, empty by default, on only after H433)
 also ends a live generation that is silent past an unanswered ping and half an hour, so that the restart takes over.
 
@@ -160,7 +165,7 @@ advances handled notification progress or permits work in the frozen generation.
 | `init [--workspace NAME] [--humans NAME,NAME \| --config FILE] [--dry-run] [--launch builder,reviewer --new-window --as alice]` | Bare terminal init asks for workspace and human names; parameters stay noninteractive. Optionally launch selected roles. Dry-run previews all steps without changing coordination data |
 | `workspace attach PATH --as alice` | Attach a canonical directory; refuse another workspace's existing exact attachment |
 | `roles` | Role configuration and usage |
-| `role set NAME --viewer --as HUMAN` | A viewer role (T2496): a human makes it, as a new role with no provider, model or directory, and it cannot be changed or made from an existing role. It runs `supervise status`, `checkpoint show ROLE` and `tasks`, with `--json`, and nothing else: every other command, init, restore, machine, migrate and index included, is refused for it before anything opens, and the three run on a read-only database. Work and mail cannot be given to a viewer: add and update `--for`/`--owner`, handoff and send refuse it, and `send all` leaves it out (T2502). Make one: `sassato role set viewer --viewer --as HUMAN --workspace NAME`; check it: `sassato tasks --json --as viewer --workspace NAME` answers, `sassato inbox --as viewer --workspace NAME` is refused ("A viewer role may only run supervise status, checkpoint show and tasks"). It needs a database made by this build (`sassato migrate`). |
+| `role set NAME --viewer --as HUMAN` | A viewer role (T2496): a human makes it, as a new role with no provider, model or directory, and it cannot be changed or made from an existing role. It runs `supervise status`, `checkpoint show ROLE` and `tasks`, with `--json`, `said page` when a human named it with `workspace set --said-viewers`, and nothing else: every other command, init, restore, machine, migrate and index included, is refused for it before anything opens, and the three run on a read-only database. Work and mail cannot be given to a viewer: add and update `--for`/`--owner`, handoff and send refuse it, and `send all` leaves it out (T2502). Make one: `sassato role set viewer --viewer --as HUMAN --workspace NAME`; check it: `sassato tasks --json --as viewer --workspace NAME` answers, `sassato inbox --as viewer --workspace NAME` is refused ("A viewer role may only run …"). It needs a database made by this build (`sassato migrate`). |
 | `role set NAME --as alice [--provider NAME] [--model NAME] [--dir PATH] [--kind agent\|human]` | Create/change role; also supports --effort, --permission-mode, --sandbox, --approval; human required for permission changes |
 | `status` | Task counts, pending questions, blockers, stale claims, event cursor |
 | `migrate` | Apply pending schema migrations to the selected database; no workspace required |
@@ -750,6 +755,9 @@ sassato said list --unlinked --since 2026-03-01 --as bob
 
 - `--said` refuses the whole command when a number is not in the record, and links the new task, question
   or fact in the same transaction. Who may link: those who may read the record.
+- One message may answer several questions. Record the whole message, unchanged, on each question it clearly answers
+  (`answer H1 "…" --said 409`, then `answer H2 "…" --said 409`): the words are not cut into parts. A short
+  `-- meaning: …` may follow them where the link is not plain. A part that is not clear is asked again.
 - `said link` takes tasks, questions and facts that exist; links are not removed, and repeating one changes
   nothing. A task given with `said --re` counts as a link.
 - `said show N` prints the entry and each link's state at that moment: a question's status and answer; a
@@ -757,6 +765,46 @@ sassato said list --unlinked --since 2026-03-01 --as bob
   (`unknown` when it cannot be asked); whether a fact has changed since it was linked. A question's task is
   listed too.
 - `said list --unlinked` shows the entries with no task and no link.
+
+**The replies.** `said reply --from-hook`, as a turn-end hook, keeps the last message of a turn as the reply to what
+the human wrote in it. Like `said` it prints nothing and always exits 0, and only the recorded roles keep anything.
+
+- **What it is bound to.** Both hooks get the harness's session and turn ids. A reply belongs to the entries of its own
+  session and turn; a message typed while a turn runs has that turn's ids and shares its reply. Nothing is matched by
+  time or likeness. A turn the human did not start (a background job that ended, a scheduled prompt) is not kept,
+  unless its text has a line that begins `Re: said 12` or `Re: said 12, 13`: then it is a later reply to those
+  entries, when they were said in the same role's chat. A repeated hook call adds nothing.
+- **Stated afterwards**, by the role whose chat it is or a human: `said reply 13 --with 12` (the replies to 12 answer
+  13 too), `said reply 12 --unanswered "the price"` (what still waits for an answer; the last one stated counts) and
+  `said reply 12 --answered`.
+- **Secrets.** A reply that looks as if it holds a key, token or password is not written, not to the spool or the log
+  either; only that there was one, which reads as withheld and not as missing. Whatever stands after a label such as
+  `password:` is taken for one, a plain word too, so some harmless texts are hidden; and the patterns miss some. What the human wrote is kept as before, and withheld when `said page` shows it.
+- **From before the hook.** `said replies --from-transcript FILE [--role ROLE] --dry-run`, then without `--dry-run`, run by
+  hand once per chat: a Claude Code transcript is read, never changed, and an entry with no reply gets the final answer
+  of the turn it was typed in. An entry with its turn's ids is matched by them alone; an older one must match by its exact
+  words within two minutes, one to one. What does not, what follows a line that cannot be read or a message without ids,
+  and a turn whose reply was stored or removed before, is counted and left. The output has entry numbers, never words.
+  It reads the whole file, so a human runs it, or a role a human named: `workspace set --said-importers ROLE --as HUMAN`
+  (none by default; being recorded or a relay is not enough).
+- **`said page [--search WORDS] [--questions] [--repeated] [--page N] [--limit N]`** (50 a page): what was said, newest first, with
+  the replies, what is stated as unanswered, and each task, question and fact it led to with its state now. `reply`
+  is `kept`, `none`, or `unknown` for an entry from before replies were kept. `--questions` takes those with a
+  question mark outside code, quotes and addresses; some questions have none. The same text of 40 letters or more three times is
+  taken for a scheduled prompt: it is counted in `repeated` and left out without `--repeated`. Texts, titles and stated parts that may
+  hold a secret are withheld, and a search looks only at what is shown. No session, turn or file is named. It is read by
+  those who read the record, and by a viewer role a human named: `workspace set --said-viewers ROLE --as HUMAN`
+  (none by default; only a role made with `role set NAME --viewer`).
+- **Removal.** `said remove N` removes the replies to entry N too, which may quote it, also one shared with another
+  entry, and what was stated as unanswered. A repeated hook call does not bring them back.
+
+The turn-end hook in Claude Code's settings, beside the one below:
+
+```json
+{"hooks": {"Stop": [{"hooks": [
+  {"type": "command", "command": "sassato said reply --from-hook --workspace team >/dev/null 2>&1 || true", "timeout": 10}
+]}]}}
+```
 
 **As a harness hook.** With `--from-hook` the input is the JSON a prompt-submit hook receives, and its `prompt`
 is what is kept. In Claude Code's settings:
@@ -775,9 +823,30 @@ looping prompt, is kept as if it were typed**, since the hook's input does not s
 **Recorded approval for a relay.** A named `human_relays` role can use a recent hook entry from its own chat to run a workspace command as the human who approved it.
 
     sassato role set builder --model MODEL --as alice --approved-by-human '#123'
+    sassato role set builder --model MODEL --as alice --approved-by-human H1
     sassato relay-actions --limit 20 --as alice
 
-The flag accepts the said entry number or a linked question or fact reference. The list shows attempts in that human's name, newest first. It includes the relay, command, source words and exit code when recorded. The same action can be retried after a recorded failure with a refreshed `--expect` version. The same role change, supervisor unblock, schedule change or stop clearance can cover multiple targets when the approval names each target in full. An unrecorded outcome prevents reuse. To resume a human-ordered stop, the approval must name its exact `R` number. See the [relay trust limits](permissions.md).
+**By the entry (`'#123'`).** The message approves one action, as described below.
+
+**By a question it answered (`H1`, T3751).** One message that answers several questions can approve the commands of each.
+The relay says so for each question while it records the answer, with the whole message:
+
+    sassato ask-human T1 "Change the model?" --for alice --command "sassato role set builder --model MODEL" --as bob
+    sassato answer H1 "yes to both, thanks" --said 123 --approves "sassato role set builder --model MODEL" --as alice
+    sassato role set builder --model MODEL --as alice --approved-by-human H1
+
+- `--approves` takes only commands the question named with `--command`, several on lines of their own or after `&&`. A
+  command in the question's text does not count. Leave out those the human did not say yes to, and the flag itself when
+  the answer is no, has a condition or is unclear: ask again.
+- The question must have been asked before the message was written, and the answer must be the whole message, unchanged;
+  only `-- meaning: …` may follow it. The approval is written with the answer and cannot be added later: an answer without
+  it, or a message linked afterwards with `said link`, approves no more than the entry itself does.
+- Each command runs once. `--as`, `--json`, `--db`, `--workspace` and the version after `--expect` do not make it another
+  command. One that succeeded, or whose outcome is not recorded, is not run again on the same message or question. Any
+  other command is refused.
+- When several entries are linked to the question, add the number: `H1#123`.
+
+The flag accepts the said entry number or a linked question or fact reference. The list shows attempts in that human's name, newest first. It includes the relay, command, source words, the question when one approved it, and exit code when recorded. The same action can be retried after a recorded failure with a refreshed `--expect` version. The same role change, supervisor unblock, schedule change or stop clearance can cover multiple targets when the approval names each target in full. An unrecorded outcome prevents reuse. To resume a human-ordered stop, the approval must name its exact `R` number. See the [relay trust limits](permissions.md).
 
 ## Sessions and context
 

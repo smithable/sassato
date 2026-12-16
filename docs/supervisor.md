@@ -357,13 +357,14 @@ protected locks, and a stop file and busy checks configured:
 ready is refused until another has ended. A Codex role has no waiter of its own: its `supervise ready` write is the signal, and its launch-watch
 (started by the supervisor's start path with a grant, `watch-admission` events) ends clean on that generation's own ready record and nowhere else (T2425). After that nothing delivers mail into its conversation: ready is its last word.
 The replacement read takes that watch's own `ended` record (reason handover, this generation, after the launch, no enrollment opened since) where a Claude generation needs its ended waiter (T3136).
+Every task the worker holds must be doing or in review and not human-only (T3664). `supervise ready` refuses otherwise and names each task and its state, so the worker can hand it over and run ready again; the replacement read stands down on the same rule, and the guard just before the signal checks it once more.
 The owner read compares which tasks the worker holds and their status with the ready snapshot, not their versions: another role's note after ready does not hold a replacement, a task that left the worker, closed or changed state does (T3136).
 A request to hand over is marked, never read from words (T3154): `sassato send ROLE --handover TEXT` sends it urgent, stores the mark on the mail and starts it with the fixed line `Hand-over request (sassato send --handover).`; any other mail that starts with that line, after blanks or in any letter case, is refused. The supervised first words tell a generation to hand over only for urgent mail from one who may ask whose first line is exactly that line; a mail that only mentions a hand-over is none. A generation started by an older build still reads the words of an urgent mail: until it is replaced, a sender keeps the words 'hand over' out of urgent mail to it unless the mail is a request (nothing enforces this). Mail sent before the install carries no mark, so a request still outstanding then is sent again with `--handover`, or the half-done report never says it.
 
 A request sent by mistake is withdrawn (T3259): `sassato supervise withdraw ROLE --reason TEXT`, by its asker or a human, marks each open request from the actor (a human: from anyone) to the role's current generation withdrawn (a `handover-withdrawn` event on each mail) and sends the worker one urgent mail to write no ready for it. The generation is then as never asked: the half-done report leaves a withdrawn request out, a later request is one again, and `supervise ready` is refused while every request this generation got is withdrawn (read again inside its write), so a worker that read the request before the withdrawal cannot act on it. The mail names only the mail id, without the words an older generation reads as a request; the reason is kept in the event. The attended path's ready is not checked: attended sessions are run by a person. A request already acted on is refused with the reason: the generation is no longer running (it wrote ready), or the request went to an earlier generation, which a replacement followed. Since that mistake (Fable's M12994, meant only to change a task's holder), `send --handover` refuses a text that names a task's hand-off or holder (`handoff`, `hand-off`, `holder`, `holds T…`) unless `--seen-session` says the session's replacement is meant.
 A handover that is half done is said once, in one log line (`handover-late`) and one urgent mail to the first of the nudge chain that is neither the role nor the supervisor: a marked request to hand over (`send --handover`) from one who may ask, with no ready 15 minutes later, or a ready generation still not replaced 15 minutes later, with the reasons. Nothing is ended for it (H332).
 A start for a Codex role runs the same bootstrap as a Claude role, with three differences. Before the bootstrap registers, it seeds a conversation with one short model call (`codex exec`, a fixed one-line prompt that asks for no tool use), starts the app server on a socket in the generation's runtime directory, and starts a sidecar beside it; a seed that fails ends the generation before it registers. At release it becomes the Codex window attached to that conversation. The sidecar queues the real prompt once, and asks for the watch grant only when the generation registered that same conversation (`external_id`), so a grant is as strong as the generation's own token and no command line reaches it. Executable, version and settings are checked before any intent, so a refusal there blocks nothing; the seed, the sockets and the window have the bootstrap's 120 s deadline, which a worst-case seed (60 s) and socket wait (20 s) leave about 40 s of margin in. A Codex generation's sidecar that is killed outright (SIGKILL, low memory) is seen by nobody: the window stays up unwatched until the supervisor reads the unit itself (a later task). After a stop the watch returns `stopped` and the sidecar exits 0, leaving the window as it is. A process the worker leaves running, a helper of the provider's included,
-makes the supervisor stand down. The two exceptions are a Codex generation's own app server, by the pid and start its bootstrap recorded (`codex_app_server` on the transition), and the one code-mode host that app server starts (a direct child, `codex-code-mode-host` beside the app server's executable, with exactly its `--listen grpc+stdio://` arguments); a command the worker ran under either still counts (T3136). Retirement takes the same three helpers of a supervised Codex generation, and only of one whose bootstrap recorded its app server (T3159): the recorded app server (pid and start), its one code-mode host (a direct child, the executable beside the app server's, exactly its arguments) and the window's one clipboard reader (the T953 rule). The process helper proves each from /proc on its open pidfd, again just before its signal, and ends them in this order, each by TERM: the window, with every guard, and its clipboard reader with it; then the app server; then the host if it outlived the app server. A second host or reader, or any other process under the window, the app server or the host, stands the retirement down with its pid. A deadline that passes at a step blocks the role and names the step and the process left; nothing is ever KILLed. The guard just before the first TERM compares the held tasks by owner and status, each still doing or in review and not human-only, not by version, as the replacement read does. A dead generation is not restarted. `real_roles` cleared between the TERM and the
+makes the supervisor stand down. The two exceptions are a Codex generation's own app server, by the pid and start its bootstrap recorded (`codex_app_server` on the transition), and the one code-mode host that app server starts (a direct child, `codex-code-mode-host` beside the app server's executable, with exactly its `--listen grpc+stdio://` arguments); a command the worker ran under either still counts (T3136). Retirement also recognizes the window’s own watcher, even when the supervisor has since moved to another install (T3330). It must be a single direct child in the window’s group and session, running Node with only an absolute `supervised-watch.js` script argument. Its role, generation and app-server PID must match. A matching name outside that tree grants nothing. Retirement accepts helpers of a supervised Codex generation, and only of one whose bootstrap recorded its app server (T3159): the recorded app server (pid and start), its one code-mode host (a direct child, the executable beside the app server's, exactly its arguments) and the window's one clipboard reader (the T953 rule). The process helper proves each from /proc on its open pidfd, again just before its signal, and ends them in this order, each by TERM: the window, with every guard, and its clipboard reader with it; then the app server; then the host if it outlived the app server, then the watcher if still alive. A second watcher, host or reader, or any other process under the window, the app server or the host, stands the retirement down with its pid. A deadline that passes at a step blocks the role and names the step and the process left; nothing is ever KILLed. The guard just before the first TERM compares the held tasks by owner and status, each still doing or in review and not human-only, not by version, as the replacement read does. A dead generation is not restarted. `real_roles` cleared between the TERM and the
 successor's start leaves the role with no session, blocked and told. No command restarts a blocked or dead
 generation: `supervise unblock ROLE --reason TEXT` lifts only the block, and the managed record keeps the ordinary
 launcher refused for that role until the record is retired. A service stop between a successor's release and the
@@ -384,11 +385,49 @@ its generations, releases its checkout binding, closes an open start request and
 supervisor's log. Task ownership is untouched. As with the other finders, a process that has left the unit and
 scrubbed its environment is not seen.
 
+### Cooperative idle shutdown
+
+Only a human can enable idle shutdown with `workspace set --finish-roles ROLE[,ROLE]`.
+This subset of `real_roles` defaults to empty. Omit persistent roles such as the orchestrator.
+Use `--finish-roles none` to disable it independently of restart policy.
+
+For an opted-in, running worker whose launch task is done, the supervisor checks for unfinished
+owned or assigned tasks, unacknowledged mail and pending jobs. When these are clear it sends
+one marked handover request for that generation. The worker acknowledges it, finishes its tools
+and submits the usual ready brief. Withdrawing the request prevents an automatic repeat.
+The ready snapshot, process-tree checks, protected jobs and STOP guards apply through retirement.
+The final signal guard also checks for newly assigned work and mail. A verified idle exit is
+recorded as a retirement and releases the role without starting a successor.
+
+### The next start after a finish (T3577)
+
+`sassato workspace set --pick-start-roles ROLE --as HUMAN` (human only, a subset of `finish_roles`, empty by default) lets
+the supervisor start a finished worker's role again on new work. Without it an idle retirement leaves the role free.
+
+- **The start.** The transaction that retires the finished generation also gives the role one task and writes its start
+  request (`by: finish`), or writes neither. The task is the first one `pick` has for a new worker that the role's model
+  does: `sonnet` tasks for a Sonnet role, `opus` and `core` for an Opus role, `review` for a Codex role. Work that reached
+  the role after the last guard goes before the pick. A STOP, an install hold, a provider limit or any other check of a
+  first start leaves the role free, with the reason in the log line `no-next-start`; it is not tried again by itself.
+- **Carrying it out.** The next round acts on the request under every check of a first start. It waits for a protected
+  lock or a job, at most 15 minutes. The list, a STOP, an install hold, the role's provider and model and the class of a
+  picked task are read again in the transaction that writes the launch intent: a change during the wait refuses the start.
+  When it is refused before anything is launched, the picked task is free again, with a note, unless someone has handed or
+  directed it since. One finish gives at most one start, so the number of workers never grows by itself.
+- **The same files.** A generation released less than eight hours ago is first offered, by one mail, a task that shares an
+  area with the one it closed last. It takes the task itself or acknowledges the mail; nothing is assigned. Each task is
+  offered once. An older generation gets no offer and ends at its task boundary.
+- **A day at work.** A generation of a role in `finish_roles` that was released 24 hours ago and holds a task in progress
+  or in review is reported once, to the first of `replace_tells` or else the nudge chain. Nothing is ended.
+
+Known limit: tasks already assigned to a worker keep it running past eight hours, since it is finished only when none is left.
+A blocked task it holds does too; nothing hands it over by itself.
+
 ### Restarting a dead generation (T2425 slice 3)
 
 `sassato workspace set --restart-roles ROLE --as HUMAN` (human only, a subset of `real_roles`, empty by default) is the
-switch for a supervised **Codex** role whose generation the supervisor started: when the round finds it dead (the
-recorded process positively gone), the supervisor starts it again by itself. A Claude role, a fixture, an attended or a
+switch for a supervised **Codex or Claude** role whose generation the supervisor started: when the round finds it dead (the
+recorded process positively gone), the supervisor starts it again by itself. A fixture, an attended or a
 hand-started role is untouched, and a live generation is never ended here: ending a silent one is a separate switch,
 off until Johan's answer (H433).
 
@@ -397,19 +436,27 @@ For each dead generation, under both supervisor locks:
    or had its tries back. A generation that ran an hour from its release to the role's last write of its own gives the
    role its tries back (`tries-reset`). A fourth death blocks the role (`restart gave up`) and tells `replace_tells`,
    else the nudge chain, as any block does. Within the five minutes the round only logs `waiting`.
-2. **What the new start needs**, read before anything is removed: the record's task is still the role's, doing or in
-   review and not human-only; a checkpoint is saved; no start is asked for already. If not, the role is blocked
-   (`restart refused`) with the reason and the chain told.
+2. **The task** (T3785): the record's own while it is the role's, doing or in review; else the one the role holds now,
+   doing before review, then one assigned, open and unblocked, each by priority and never a human-only one. A role that
+   holds none of these is no fault: its record is retired by step 3 with no tries, block or mail (`retired-idle`), and
+   the role is free for its next task. Blocked tasks stay assigned to it.
+   **What the new start needs**, read before anything is removed: the checkout the dead generation reserved can be read
+   and is the one registered (a role has one checkout, whatever the task); a checkpoint is saved; no start is asked for
+   already. If not, the role is blocked (`restart refused`) with the reason and the chain told.
 3. **Retirement** with every check of `supervise retire` (below): every recorded process of every generation positively
    gone, its units inactive and control groups empty, no process with its marker, no session, waiter or job of the role,
    nothing unreadable. Anything else blocks the role (`restart refused`) and tells. The `retired` event says `by: restart`.
-4. **The request**: the same `supervisor-start` request a human's `supervise start` writes, for the record's task and
-   checkout, marked `by: restart` with the try, and a `supervisor-restart` `asked` event. The next round acts on it
-   under every check of a first start (STOP, protected locks and jobs, the switch, Codex usable); clean or resume is
+   On restart an open wake enrollment must match the dead Codex worker's checkout binding,
+   session row and thread. Otherwise retirement is refused with the worker record intact.
+   Closing that enrollment, retiring the record and requesting a start commit together.
+4. **The request**: the same `supervisor-start` request a human's `supervise start` writes, for that task and the
+   record's checkout, marked `by: restart` with the try, and a `supervisor-restart` `asked` event. The next round acts on it
+   under every check of a first start (the task is chosen again in the transaction of step 3, and a change waits for the
+   next round; then STOP, protected locks and jobs, the switch, Codex usable); clean or resume is
    chosen and logged as for any start. A restart whose start is refused blocks the role and tells.
 
-Every step is a line in the service log (`event: restart`, with `step` asked, waiting, tries-reset, gave-up or
-stand-down, and the reason) and an event. A reboot that killed the generation is the same case.
+Every step is a line in the service log (`event: restart`, with `step` asked, retired-idle, waiting, tries-reset, gave-up
+or stand-down, and the reason) and an event. A reboot that killed the generation is the same case.
 
 **A silent live generation** (part B). `sassato workspace set --end-silent-roles ROLE --as HUMAN` (human only, a subset of
 `restart_roles`, empty by default; on only after Johan's answer to H433, since H332 forbids a forced end of a worker that
@@ -445,7 +492,7 @@ resume when the same deliverable continues, when the earlier task is still the r
 
 ### Start at service start, and the runbook for hand-started Codex roles (T2426)
 
-When `supervise run` starts (boot, a WSL restart, its own restart) it asks, once, for every Codex role that is in all four of `--supervised`, `--replace-roles`, `--actuate-roles` and `--real-roles` and has no managed generation. It writes the same request a human's `supervise start` writes (marked `by: service-start`) and the round acts on it under every check of a first start (STOP, protected locks, jobs, the switch). The role is left alone, with the reason in the log line `start-all`, when: its checkpoint is missing or not current; it does not hold exactly one task that is doing or in review; no registered checkout matches its working directory; its record, a start, or a block is open; a session of it may still be alive; Codex or its settings are unusable. It never guesses a task, a checkout or a checkpoint. Claude roles are not started this way yet. Known limits: a request refused before its intent for a passing reason (a lock, a job, the controller not taken, older than 15 minutes because one role is acted on per round) is not asked again until the service restarts or a human asks; the controller role of the policy must be the supervisor's actor, or nothing is asked.
+When `supervise run` starts (boot, a WSL restart, its own restart) it asks, once, for every Claude or Codex role that is in all four of `--supervised`, `--replace-roles`, `--actuate-roles` and `--real-roles` and has no managed generation. It writes the same request a human's `supervise start` writes (marked `by: service-start`) and the round acts on it under every check of a first start (STOP, protected locks, jobs, the switch). The role is left alone, with the reason in the log line `start-all`, when: its checkpoint is missing or not current; it has multiple tasks doing or in review, or, with none active, it lacks a unique owned, unblocked open task; no registered checkout matches its working directory; its record, a start, or a block is open; a session of it may still be alive; Codex or its settings are unusable. It never guesses a task, a checkout or a checkpoint. Known limits: a request refused before its intent for a passing reason (a lock, a job, the controller not taken, older than 15 minutes because one role is acted on per round) is not asked again until the service restarts or a human asks; the controller role of the policy must be the supervisor's actor, or nothing is asked.
 
 `supervise status [--log PATH]` adds `supervised_roles`: per role the generation and its state, the process and its state, the last heartbeat, the last supervisor action, whether a start is asked or the role is blocked, and the log path.
 
