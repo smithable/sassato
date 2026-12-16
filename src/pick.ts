@@ -4,6 +4,7 @@ import { holdActive, holdReason } from './install-hold.js';
 import { loadavg } from 'node:os';
 import { machine } from './jobs.js';
 import { workspaceSettings } from './workspace-settings.js';
+import { more, type ExistingPull } from './existing-work.js';
 import type { Row, Store } from './storage.js';
 
 export const PICK_MIN_MB = 3000;
@@ -12,8 +13,8 @@ const COORDINATORS = ['fable', 'hassist'];
 export const LIGHT_CATEGORIES = ['research', 'review', 'design', 'docs'];
 /** `needs`: only tasks of these model classes (T3577); unset on a task reads opus. */
 export interface PickOptions { slots?: number; load?: number; mem?: number; needs?: string[] }
-export interface PickLine { task: string; title: string; needs: string; effort: string | null; heavy: boolean; to: string; why: string }
-export interface PickResult { picked: PickLine[]; reason: string | null; load: number; cores: number; mem_mb: number }
+export interface PickLine { task: string; title: string; needs: string; effort: string | null; heavy: boolean; to: string; why: string; open_pulls?: ExistingPull[]; open_pulls_omitted?: number }
+export interface PickResult { picked: PickLine[]; reason: string | null; load: number; cores: number; mem_mb: number; pulls_unchecked?: string[]; pulls_unchecked_omitted?: number }
 
 const areas = (row: Row) => String(row.area ?? '').split(',').filter(Boolean);
 
@@ -67,5 +68,6 @@ export function pick(s: Store, options: PickOptions = {}): PickResult {
 
 export function renderPick(r: PickResult): string {
   if (!r.picked.length) return r.reason ?? 'nothing picked';
-  return (r.reason ? `${r.reason}\n` : '') + r.picked.map(p => `${p.task} ${p.needs}${p.effort ? ` ${p.effort}` : ''}${p.heavy ? ' heavy' : ''} ${p.to}: ${p.title} (${p.why})`).join('\n');
+  return (r.reason ? `${r.reason}\n` : '') + r.picked.map(p => `${p.task} ${p.needs}${p.effort ? ` ${p.effort}` : ''}${p.heavy ? ' heavy' : ''} ${p.to}: ${p.title} (${p.why})${p.open_pulls?.length ? `; ALREADY OPEN: PR ${p.open_pulls.map(pull => `${pull.pull} (${pull.found})`).join(', ')}${more(p.open_pulls_omitted)}` : ''}`).join('\n')
+    + (r.pulls_unchecked?.length ? `\nOpen pull requests not checked in ${r.pulls_unchecked.join(', ')}${more(r.pulls_unchecked_omitted)}` : '');
 }
