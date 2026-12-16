@@ -1,4 +1,5 @@
 import { type Row, type Store } from './storage.js';
+import { mergeStats } from './merges.js';
 import { check, name } from './errors.js';
 import { verifyOf } from './verify-line.js';
 
@@ -116,7 +117,7 @@ export function stats(s: Store, options: StatsOptions = {}): Row {
       .map(q => ({ question: `H${q.id}`, task: `T${q.task_id}`, asked_by: q.asked_by, minutes: minutes(q.created_at, q.answered_at ?? now), open: q.status === 'pending' }))
       .sort((a, b) => b.minutes - a.minutes);
 
-    // Refused take, note and done, kept apart because a refusal writes nothing else (T1387).
+    // Refused take, note, done, ask-human and add, kept apart because a refusal writes nothing else (T1387).
     const refusals = s.all(`SELECT role, verb, task, reason, code, created_at FROM refusals WHERE workspace_id=? AND created_at>=? ${role ? 'AND role=?' : ''} ORDER BY id DESC`, ...[s.ws, since, ...(role ? [role] : [])])
       .map(r => ({ role: r.role, verb: r.verb, task: r.task, reason: r.reason, code: r.code, at: r.created_at }));
 
@@ -130,7 +131,7 @@ export function stats(s: Store, options: StatsOptions = {}): Row {
       human_questions: { ...summary(questions as Wait[]), longest: questions.slice(0, NAMED) },
       refused_writes: { count: refusals.length, by_role: countBy(refusals, 'role'), by_verb: countBy(refusals, 'verb'), latest: refusals.slice(0, NAMED) },
       not_stored: [
-        'refused writes before schema 19 (take, note, done): a refusal wrote nothing then',
+        'refused writes before schema 19 (take, note, done) and schema 39 (ask-human, add): a refusal wrote nothing then',
         'which mail a wake digest listed, before 0.1.3: older saved cursors do not name it, so those deliveries are listed as unknown',
         'how long a role was idle with work before its first own-work wake after a restart, and idle time with no wake at all (a waiter not armed)',
       ],
@@ -183,8 +184,8 @@ export function formatStats(r: Row): string {
   }
   const refused = r.refused_writes;
   const counts = (o: Record<string, number>) => Object.entries(o).map(([k, v]) => `${k} ${v}`).join(', ');
-  lines.push('', `Refused take, note and done: ${refused.count}${refused.count ? ` (${counts(refused.by_role)}; ${counts(refused.by_verb)})` : ''}`);
-  for (const x of refused.latest) lines.push(`  ${x.at} ${x.role} ${x.verb} ${x.task}: ${x.reason}`);
+  lines.push('', `Refused take, note, done, ask-human and add: ${refused.count}${refused.count ? ` (${counts(refused.by_role)}; ${counts(refused.by_verb)})` : ''}`);
+  for (const x of refused.latest) lines.push(`  ${x.at} ${x.role} ${x.verb}${x.task ? ` ${x.task}` : ''}: ${x.reason}`);
   lines.push('', 'Not stored, so not counted:', ...r.not_stored.map((x: string) => `  ${x}`));
   return lines.join('\n');
 }
@@ -230,7 +231,7 @@ export function recordClosing(s: Store, row: Row): void {
     else if (blockedSince === null && e.status === 'blocked') blockedSince = at;
   }
   const since = closing[0]?.created_at ?? closedAt;
-  const refused = Number(s.get('SELECT count(*) AS n FROM refusals WHERE workspace_id=? AND task=? AND created_at>=?', s.ws, task, since)?.n ?? 0);
+  const refused = Number(s.get("SELECT count(*) AS n FROM refusals WHERE workspace_id=? AND task=? AND verb IN ('take','note','done') AND created_at>=?", s.ws, task, since)?.n ?? 0);
   const rounds = closing.filter(e => e.action === 'review-approved' || e.action === 'review-rejected').length;
   const answered = s.all(`SELECT q.id FROM questions q JOIN roles r ON r.workspace_id=q.workspace_id AND r.name=q.answered_by AND r.kind='human'
     WHERE q.workspace_id=? AND q.task_id=? AND q.status='answered' ORDER BY q.id`, s.ws, row.id).map(q => `H${q.id}`);
@@ -355,12 +356,14 @@ export function taskStats(s: Store, options: TaskStatsOptions = {}): Row {
     return {
       since: since || null, generated_at: now, count: tasks.length,
       by_category: group('category'), by_size: group('size'), by_model: group('model'), by_effort: group('effort'),
+      merged: mergeStats(s, since),
       tokens_unassigned: { input: Math.round(unassigned.input), output: Math.round(unassigned.output), cached: Math.round(unassigned.cached) },
       tasks,
       not_stored: [
         'tasks closed before schema 34: no row was written at their done',
         'reads given only in mail or notes (not sassato review verdicts) are not review rounds',
         'tokens of a session before its role took a task, or while it held none, are unassigned; tokens are what import-tokens was given',
+        'a pull request that two models wrote counts for both; one merged without sassato merge record, and not filled in, is in no count',
         'a task closes with its holder\'s tokens on it; tokens another role spent while it held the task are not in its figures',
       ],
     };
@@ -376,6 +379,9 @@ export function formatTaskStats(r: Row): string {
     for (const g of r[`by_${key}`]) lines.push(`  ${g[key]}: ${g.count} · ${g.median_minutes ?? '-'} · ${g.median_tokens ?? '-'} · ${g.review_rounds} · ${g.refusals} · ${g.reopenings} · ${g.feedback}`);
     if (!r[`by_${key}`].length) lines.push('  none');
   }
+  const m = r.merged;
+  lines.push('', `Merged pull requests per model (merged · bugs that name one as their cause): ${m.count} merged, ${m.bugs} bugs.`, ...m.by_model.map((g: Row) => `  ${g.model}: ${g.merged} · ${g.bugs}`));
+  if (m.bugs_of_unrecorded) lines.push(`  Bugs whose pull request is not recorded: ${m.bugs_of_unrecorded}`);
   const u = r.tokens_unassigned;
   lines.push('', `Tokens in no held task: input ${u.input}, output ${u.output}, cached ${u.cached}`, '', 'Not stored, so not counted:', ...r.not_stored.map((x: string) => `  ${x}`));
   return lines.join('\n');

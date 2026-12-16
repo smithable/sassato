@@ -77,7 +77,7 @@ def clipboard_helper(row, leader):
             and argv[6].strip() == CLIPBOARD_SCRIPT)
 
 
-# A supervised Codex generation's own two long-lived helpers (T3159), known only by proof, never by a name alone:
+# A supervised Codex generation's own long-lived helpers (T3159), known only by proof, never by a name alone:
 # the app server its bootstrap started and recorded (pid and boot:start, passed in SASSATO_ATTENDED_CODEX), a direct
 # child of the leader in its group; and the one code-mode host that app server starts, a direct child of it whose
 # executable is codex-code-mode-host in the app server's own executable directory, with exactly these arguments.
@@ -90,8 +90,10 @@ def codex_recorded():
     raw = os.environ.get("SASSATO_ATTENDED_CODEX", "")
     if not raw:
         return None
-    server = json.loads(raw)["app_server"]
-    return {"pid": int(server["pid"]), "start": str(server["start"])}
+    request = json.loads(raw)
+    server = request["app_server"]
+    return {"pid": int(server["pid"]), "start": str(server["start"]),
+            "role": request.get("role"), "generation": request.get("generation")}
 
 
 def exe_of(pid):
@@ -124,14 +126,37 @@ def is_host(row, server_pid, path):
             and args_of(row["pid"])[1:] == CODE_MODE_HOST_ARGS)
 
 
+def is_watcher(row, leader, recorded):
+    # The bootstrap spawns node with the absolute script path before execing the window.
+    # An install can change that path. Bind the child to this launch and recorded server instead.
+    if row["parent"] != leader or row["group"] != leader or row["session"] != leader:
+        return False
+    pid = row["pid"]
+    args = args_of(pid)
+    if (len(args) != 2 or not os.path.isabs(args[1]) or os.path.basename(args[1]) != "supervised-watch.js"
+            or os.path.basename(exe_of(pid) or "") not in ("node", "nodejs")):
+        return False
+    if not recorded["role"] or not recorded["generation"]:
+        return False
+    try:
+        fields = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    except OSError:
+        return False
+    return all(f"{key}={value}".encode() in fields for key, value in (
+        ("SASSATO_ROLE", recorded["role"]), ("SASSATO_WORKER_GENERATION", recorded["generation"]),
+        ("SASSATO_CODEX_SERVER_PID", recorded["pid"])))
+
+
 def codex_own(leader, everyone, recorded):
-    """The proven app server and its one host among the live rows, or None for each; a second host is not one."""
+    """The proven app server, its one host and the leader’s one watcher. Duplicates stay foreign."""
     server = everyone.get(recorded["pid"])
     if not is_app_server(server, leader, recorded):
         return {"app_server": None, "host": None}
     path = host_path(server["pid"])
     hosts = [row for row in everyone.values() if is_host(row, server["pid"], path)]
-    return {"app_server": server, "host": hosts[0] if len(hosts) == 1 else None}
+    watchers = [row for row in everyone.values() if is_watcher(row, leader, recorded)]
+    return {"app_server": server, "host": hosts[0] if len(hosts) == 1 else None,
+            "watcher": watchers[0] if len(watchers) == 1 else None}
 
 
 def observe(pid, identity):
@@ -328,7 +353,9 @@ def main():
     try:
         # Pin first, then revalidate; never signal through a numeric PID/PGID.
         if own is not None:
-            helpers = [pinned_helper(own["app_server"], "app server")] + ([pinned_helper(own["host"], "code-mode host")] if own["host"] else [])
+            for key, what in (("app_server", "app server"), ("host", "code-mode host"), ("watcher", "watcher")):
+                if own[key]:
+                    helpers.append(pinned_helper(own[key], what))
         pinned = observe(pid, identity)
         if pinned["exited"]:
             return pinned
@@ -340,7 +367,7 @@ def main():
         if own is None:
             return await_exit(fd, pid, identity)
         deadline = time.monotonic() + CODEX_RETIRE_SECONDS
-        # The order (T3159): the leader with its clipboard reader, then the app server, then its host if it outlived it.
+        # The order (T3159): the leader with its clipboard reader, then the app server, then any surviving host and watcher.
         await_leader(fd, pid, identity, {h["row"]["pid"] for h in helpers}, deadline)
         steps = {h["what"]: end_helper(h, deadline) for h in helpers}
         # Look once more with the helpers gone: exited only when the whole generation is (T3159).

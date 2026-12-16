@@ -14,6 +14,7 @@ import { saveNotificationProgress } from '../dist/notification-progress.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { enrollAttended } from '../dist/attended.js';
 import { assertNoOrdinaryLauncher,launchLockPath } from '../dist/launch-admission.js';
+import { attendedDriver,attendedPython,cleanAttended,recordedHolderRunning } from './fixtures/attended-processes.mjs';
 
 const cli=resolve('bin/sassato.js');
 const delay=()=>new Promise(resolve=>setTimeout(resolve,10));
@@ -30,7 +31,7 @@ function fixture(t){
     const r=spawnSync('git',args,{cwd:repo,encoding:'utf8'});assert.equal(r.status,0,r.stderr);
   }
   for(const [source,target] of [['attended-provider.py','codex'],['admission-terminal.py','wt.exe']]){copyFileSync(resolve('test/fixtures',source),join(bin,target));chmodSync(join(bin,target),0o700);}
-  const realPython=spawnSync('python3',['-c','import sys;print(sys.executable)'],{encoding:'utf8'}).stdout.trim();
+  const realPython=attendedPython(bin);
   const s=new Store(db,'human',{create:true});initWorkspace(s,'demo');setRole(s,'builder',{kind:'agent',provider:'codex',working_dir:repo});setRole(s,'controller',{kind:'agent'});
   setWorkspaceSettings(s,{busy_checks:[{name:'fixture-idle',type:'command',argv:['/usr/bin/false'],cwd:dir,timeout_ms:10000}],stop_file:join(dir,'STOP')});
   const task=addTask(s,{title:'Disposable admission trial',forRole:'builder',owner:'builder'});s.actor='builder';takeTask(s,task.id);saveNotificationProgress(s,{cursor:0,expected_version:0});s.actor='human';
@@ -38,15 +39,42 @@ function fixture(t){
   const env={...process.env,PATH:bin+':'+process.env.PATH,WSL_DISTRO_NAME:'FixtureWSL',ATTENDED_FIXTURE_REAL_PYTHON:realPython};
   const marker=join(dir,'ordinary-spawned'),finish=join(dir,'ordinary-finish');
   const ordinary=(extra={},args=[],path=db,workspace='demo')=>started(process.execPath,[cli,'launch','builder','--fresh','--no-prompt','--db',path,'--workspace',workspace,'--as','human',...args],{...env,ATTENDED_FIXTURE_ORDINARY_MARKER:marker,ATTENDED_FIXTURE_ORDINARY_FINISH:finish,...extra});
-  const attended=(extra={})=>started(realPython,['-B',resolve('test/fixtures/attended-driver.py'),process.execPath,cli,db,'complete'],{...env,...extra});
+  const drivers=[];
+  const attended=(extra={})=>{
+    const driver=started(realPython,['-B',attendedDriver,process.execPath,cli,db,'complete'],{...env,...extra});
+    drivers.push(driver);return driver;
+  };
   function managed(state='starting'){
     const controller=randomUUID(),worker=randomUUID(),at=new Date().toISOString();
     s.run('INSERT INTO managed_controllers VALUES(?,?,?,?,?,?,?)',controller,s.ws,'controller',join(dir,'stub.lock'),null,null,at);
     s.run('INSERT INTO managed_workers(id,workspace_id,role,controller_id,generation,token_hash,state,provider,configuration_digest,updated_at,context) VALUES(?,?,?,?,?,?,?,?,?,?,?)',worker,s.ws,'builder',controller,1,'0'.repeat(64),state,'codex','0'.repeat(64),at,JSON.stringify({evidence_kind:'cooperative-attended'}));return worker;
   }
-  t.after(()=>{s.close();rmSync(dir,{recursive:true,force:true});});
-  return {dir,db,repo,bin,s,env,marker,finish,ordinary,attended,managed};
+  async function cleanDrivers(){
+    for(const {child} of drivers)if(child.exitCode===null && child.signalCode===null)child.kill('SIGKILL');
+    await Promise.allSettled(drivers.map(({done})=>done));
+    cleanAttended(realPython,db);
+  }
+  t.after(async()=>{s.close();await cleanDrivers();rmSync(dir,{recursive:true,force:true});});
+  return {dir,db,repo,bin,s,env,marker,finish,ordinary,attended,managed,cleanDrivers};
 }
+
+test('test cleanup ends an unregistered PTY holder when its driver was killed',async t=>{
+  const f=fixture(t),stub=join(f.dir,'unregistered.mjs');
+  writeFileSync(stub,'setInterval(() => {}, 1000);\n');
+  const driver=f.attended({ATTENDED_FIXTURE_BOOTSTRAP:stub});
+  let runtime;
+  await until(()=>{
+    runtime=readdirSync(f.dir).find(name=>name.startsWith('.sat-') && existsSync(join(f.dir,name,'terminal.sock')));
+    return runtime!==undefined;
+  },'fixture-owned terminal socket');
+  const record=join(f.dir,runtime,'fixture-holder.pid');
+  driver.child.kill('SIGKILL');
+  await driver.done;
+  assert.equal(f.s.get('SELECT bootstrap_pid FROM managed_transitions').bootstrap_pid,null);
+  assert.equal(recordedHolderRunning(record),true);
+  await f.cleanDrivers();
+  assert.equal(recordedHolderRunning(record),false);
+});
 
 test('managed reservations refuse actual ordinary native and terminal launch before any provider or transport spawn',async t=>{
   const f=fixture(t),w=f.managed();
@@ -84,7 +112,7 @@ test('terminal dispatch reserves before native startup; attended loses and paren
 });
 
 test('attended intent wins before registration and excludes both ordinary spawn paths',async t=>{
-  const f=fixture(t),gate=join(f.dir,'holder-release');copyFileSync(resolve('test/fixtures/admission-python.py'),join(f.bin,'python3'));chmodSync(join(f.bin,'python3'),0o700);
+  const f=fixture(t),gate=join(f.dir,'holder-release');
   const controller=f.attended({ATTENDED_FIXTURE_HOLDER_BARRIER:gate});
   try{
     await until(()=>existsSync(gate+'.ready'),'owned holder barrier');assert.equal(f.s.get('SELECT state FROM managed_workers').state,'starting');assert.equal(f.s.get('SELECT count(*) n FROM sessions').n,0);

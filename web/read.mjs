@@ -81,6 +81,17 @@ export async function readTasks(read) {
   );
 }
 
+/** One page of what was said, with the replies. Sassato itself withholds, searches and pages, so nothing is held here. */
+export async function readSaid(read, query) {
+  const search = (query.get("q") ?? "").trim().slice(0, 200);
+  const page = Number.parseInt(query.get("page"), 10);
+  const value = await read("said", "page", "--page", String(page > 0 && page < 1e6 ? page : 1),
+    ...(search ? [`--search=${search}`] : []),
+    ...(query.get("questions") === "1" ? ["--questions"] : []),
+    ...(query.get("repeated") === "1" ? ["--repeated"] : []));
+  return { at: Date.now(), value };
+}
+
 export function cached(load, milliseconds = 10_000) {
   let snapshot;
   let pending;
