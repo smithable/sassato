@@ -28,7 +28,7 @@ export async function readSessions(read, all = false) {
     const work = worker.work.filter((item) => taskId.test(item.id));
     const active = work.filter(({ status }) => status === "doing" || status === "review");
     const running = worker.session?.state === "running" && !worker.session.ended_at;
-    const unknown = worker.session?.state === "unknown";
+    const unknown = worker.session?.state === "unknown" && !worker.session.ended_at;
     const supervised = ["running", "draining"].includes(worker.management?.state);
     const silent = supervised && worker.responsiveness?.state === "overdue";
     const expected = supervised || active.length > 0;
