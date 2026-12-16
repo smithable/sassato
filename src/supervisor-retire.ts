@@ -105,6 +105,20 @@ export function retireHeld(s: Store, role: string, reason: string, io: RetireIo,
     check(sessionsGone(s, role), 'The role has a live or unknown session', 4);
     check(!s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running')", s.ws, role), 'The role has a job waiting or running', 4);
     for (const waiter of s.all('SELECT pid,process_start FROM supervisor_waiters WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, role)) goneProcess(waiter.pid, waiter.process_start, 'A waiter of the role');
+    if (by === 'restart') {
+      const wake = s.get("SELECT id,action,detail FROM events WHERE workspace_id=? AND entity='wake-enrollment' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
+      if (wake?.action === 'opened') {
+        const { session, thread } = JSON.parse(wake.detail);
+        // The generation's checkout binding links the exact session row and provider thread.
+        check(worker.provider === 'codex' && thread && thread === worker.external_id && Number.isSafeInteger(session) &&
+          s.get(`SELECT 1 FROM checkout_bindings b JOIN sessions x ON x.id=b.session_row_id
+            WHERE b.id=? AND b.workspace_id=? AND b.role=? AND b.provider='codex' AND b.provider_session_id=?
+              AND x.id=? AND x.workspace_id=b.workspace_id AND x.role=b.role AND x.provider='codex' AND x.external_id=?`,
+            worker.binding_id, s.ws, role, thread, session, thread),
+          'Open waiter enrollment cannot be attributed to the dead generation', 4);
+        s.event('wake-enrollment', role, 'closed', { epoch: wake.id, worker_id: worker.id, generation: worker.generation });
+      }
+    }
     // No token hash and no payload: they are not for the record of what happened.
     const record = {
       worker_id: worker.id, generation: worker.generation, state: worker.state, pid: worker.pid, process_start: worker.process_start,

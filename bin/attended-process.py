@@ -232,6 +232,15 @@ def signal_guards(fd):
         rows = [dict(zip(('id', 'status', 'owner', 'human_only'), row)) for row in connection.execute("SELECT id,status,owner,human_only FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id", (guards['workspace'], guards['roles'][0]))]
         if held(rows) != held(guards['task_versions']) or any(r['status'] not in ('doing', 'review') or r['human_only'] for r in rows):
             raise RuntimeError('Task ownership/status changed before signal')
+        if guards.get('idle_shutdown'):
+            role = guards['roles'][0]
+            settings = connection.execute("SELECT detail FROM events WHERE workspace_id=? AND entity='workspace' AND action IN ('created','settings-updated') ORDER BY id DESC LIMIT 1", (guards['workspace'],)).fetchone()
+            if not settings or role not in json.loads(settings[0]).get('settings', {}).get('finish_roles', []):
+                raise RuntimeError('Idle shutdown permission removed before signal')
+            targeted = connection.execute("SELECT 1 FROM tasks WHERE workspace_id=? AND owner IS NULL AND for_role=? AND status NOT IN ('done','dropped') LIMIT 1", (guards['workspace'], role)).fetchone()
+            mail = connection.execute("SELECT 1 FROM receipts WHERE workspace_id=? AND recipient=? AND state!='done' LIMIT 1", (guards['workspace'], role)).fetchone()
+            if rows or targeted or mail:
+                raise RuntimeError('Work arrived before idle shutdown')
         progress = connection.execute("SELECT id,detail FROM events WHERE workspace_id=? AND entity='notification-progress' AND entity_id=? AND action='saved' ORDER BY id DESC LIMIT 1", (guards['workspace'], guards['roles'][0])).fetchone()
         expected = guards['notification_progress']
         if not progress or 'E' + str(progress[0]) != expected['id']:
