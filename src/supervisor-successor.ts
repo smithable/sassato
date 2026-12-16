@@ -308,7 +308,7 @@ export const SILENT_MS = 30 * 60_000;
  */
 function silence(s: Store, w: Row, now: number, io: RoundIo): { silent: boolean; why: string } {
   const role = w.role as string;
-  if (w.state !== 'running' || !workspaceSettings(s).end_silent_roles?.includes(role) || !restartable(s, w)) return { silent: false, why: 'not a role whose silent generation is ended' };
+  if (w.provider !== 'codex' || w.state !== 'running' || !workspaceSettings(s).end_silent_roles?.includes(role) || !restartable(s, w)) return { silent: false, why: 'not a role whose silent generation is ended' };
   const released = s.get('SELECT max(bootstrap_released_at) at FROM managed_transitions WHERE worker_id=? AND generation=?', w.id, w.generation)?.at as string | null;
   if (!released || !Number.isFinite(Date.parse(released)) || now - Date.parse(released) < SILENT_MS) return { silent: false, why: 'released less than half an hour ago, or when is unreadable' };
   let decision;
@@ -480,8 +480,9 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     check(settings.busy_checks.length > 0, 'Protected-job checks must be configured', 4);
     check(process.env.XDG_RUNTIME_DIR, 'XDG_RUNTIME_DIR is not set: a successor could not be handed its environment', 4);
     startable(s, role, asked.task, asked.checkout);
-    // A restart is carried out only while the role is still Codex and in restart_roles: taken out, its request ends (T2425).
-    check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role), 'A restart is asked for a role no longer in restart_roles or no longer Codex', 4);
+    // Older restart requests were written only for Codex. Keep the provider bound across retirement.
+    const restartProvider = asked.provider ?? 'codex';
+    check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider), 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
     await codexReady(s, role);
     supervisedRuntime(s.path, randomUUID(), 1);
     startClear(s, role, now, io);
@@ -498,8 +499,8 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     // T3133: the effort this start passes, decided now so that one the provider does not know refuses before any intent.
     effort = startEffort(s, role, asked.task);
     io.log({ event: 'effort', role, task: asked.task, effort: effort.effort, source: effort.source });
-    // Read again after the waits above, from what is launched: a restart starts only a Codex role still in restart_roles.
-    check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role) && configuration.role_settings?.provider === 'codex', 'A restart is asked for a role no longer in restart_roles or no longer Codex', 4);
+    // Read again after the waits above, from what is launched: the provider must still match the request.
+    check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider) && configuration.role_settings?.provider === restartProvider, 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
     secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}`, start_request: asked.id }, maintenance, true);
   } catch (error) { return outcome('refused', { reason: String((error as Error).message ?? error).slice(0, 1500) }); }
   record(s, role, 'started', { worker_id: secret.worker_id, generation: secret.generation, transition: secret.transition_id });
