@@ -12,7 +12,8 @@ export const fixtureConfig=fileURLToPath(new URL('./team.json',import.meta.url))
 /** Takes migration 36 away (T3154): the hand-over mark on mail. */
 /** Takes migrations 39 and 38 away: the mark of 39 (its table is made again from itself, T3068), the merges and the cause of a bug (T3448). */
 /** Takes migration 40 away (T3649): the replies to what was said. */
-export const stripRepliesSql="DROP TABLE said_unanswered; DROP TABLE said_reply_links; DROP TABLE said_replies; DROP TRIGGER immutable_said_turn; DROP INDEX said_turn; ALTER TABLE said DROP COLUMN session; ALTER TABLE said DROP COLUMN prompt; DELETE FROM schema_migrations WHERE version=40; ";
+export const stripQuestionNextSql="DROP TABLE question_next_steps; DELETE FROM schema_migrations WHERE version=41; ";
+export const stripRepliesSql=stripQuestionNextSql+"DROP TABLE said_unanswered; DROP TABLE said_reply_links; DROP TABLE said_replies; DROP TRIGGER immutable_said_turn; DROP INDEX said_turn; ALTER TABLE said DROP COLUMN session; ALTER TABLE said DROP COLUMN prompt; DELETE FROM schema_migrations WHERE version=40; ";
 export const stripMergesSql=stripRepliesSql+"DROP TABLE merge_readers; DROP TABLE merge_authors; DROP TABLE merge_tasks; DROP TABLE merges; ALTER TABLE tasks DROP COLUMN caused_by; DELETE FROM schema_migrations WHERE version IN (38,39); ";
 export const stripRelayApprovalSql=stripMergesSql+`DROP TABLE relay_actions;
 DROP TRIGGER immutable_said_update;

@@ -10,6 +10,10 @@ import { setRole, inbox, context, renderContext } from '../dist/coordination.js'
 import * as tasks from '../dist/tasks.js';
 import { previewImport, applyImport, exportMarkdown } from '../dist/migration.js';
 
+import { stripQuestionNextSql } from './fixtures/team.mjs';
+import { updateQuestionNextSteps } from '../dist/humans.js';
+import { removeText } from '../dist/remove-text.js';
+
 const cli = resolve('bin/sassato.js');
 function fixture(t, humans=['alice']) {
   const dir=mkdtempSync(join(tmpdir(),'sassato-humans-'));
@@ -448,4 +452,56 @@ test('recording an answer names open human tasks that share its words',t=>{
   const warnings=JSON.parse(r.stdout).warnings;
   assert.equal(warnings.length,1);assert.match(warnings[0],new RegExp(`^${check} \\(alice\\) is an open human task`));
   assert.match(r.stderr,/sassato: warning: /);
+});
+
+test('agent next steps are versioned separately, persist through restart and stay out of human views', t => {
+  const {s,db,dir}=fixture(t);
+  const old=tasks.askHuman(s,tasks.addTask(s,{title:'Legacy queue item'}).id,{question:'Legacy question before upgrade?'});
+  s.db.exec(stripQuestionNextSql + 'PRAGMA user_version=40');
+  assert.equal(run(db,['migrate','--as','alice']).schema,SCHEMA_VERSION);
+  const who = role => ['--as', role];
+  const show = (ref,role) => run(db,['show',ref,...who(role)]);
+  assert.equal(show(old.id,'builder').next_steps_version,0);
+  assert.equal(show(old.id,'builder').next_steps,null);
+  assert.equal(show(old.id,'alice').next_steps,undefined);
+  assert.equal(run(db,['question-next',old.id,'--then','Legacy plan','--expect','0',...who('builder')]).next_steps_version,1);
+
+  const task=run(db,['add','Review fixture estimate',...who('builder')]);
+  const secretPlan='Prepare the fixture result after the answer';
+  const ask=run(db,['ask-human',task.id,'Is the fixture estimate ready?','--then',secretPlan,...who('builder')]);
+  assert.equal(ask.next_steps_version,1);
+  assert.equal(ask.command,null);
+  const queued = run(db,['humans','--for','alice',...who('reviewer')]).find(q=>q.id===ask.id);
+  assert.equal(queued.next_steps,secretPlan);
+  assert.equal(show(ask.id,'reviewer').next_steps,secretPlan);
+  assert.equal(showRecord(s,ask.id).next_steps,undefined,'the shared record API omits the plan by default');
+  assert.equal(tasks.humanQueue(s).find(q=>q.id===ask.id).next_steps,undefined,'the shared queue omits it by default');
+  for(const args of [
+    ['humans','--for','alice',...who('alice')],
+    ['humans','--for','alice','--brief',...who('builder')],
+    ['show',ask.id,...who('alice')], ['show',task.id,...who('builder')],
+    ['inbox','--peek',...who('alice')], ['search',secretPlan,...who('builder')],
+  ]) {
+    const result=raw(db,args);
+    assert.equal(result.status,0,result.stderr);
+    assert.ok(!result.stdout.includes(secretPlan), args.join(' '));
+  }
+  as(s,'alice',()=>exportMarkdown(s,join(dir,'human-view')));
+  assert.ok(!readFileSync(join(dir,'human-view','humans.md'),'utf8').includes(secretPlan));
+  const change=(role,version,value)=>raw(db,['question-next',ask.id,'--then',value,'--expect',String(version),...who(role)]);
+  assert.equal(change('reviewer',1,'Wrong actor').status,3);
+  as(s,'alice',()=>assert.throws(()=>updateQuestionNextSteps(s,ask.id,'Human actor',1),e=>e.code===3));
+  assert.equal(change('builder',0,'Stale write').status,4);
+  assert.equal(JSON.parse(change('builder',1,'Check the final fixture').stdout).next_steps_version,2);
+  assert.equal(show(ask.id,'builder').next_steps,'Check the final fixture');
+  const answer=as(s,'alice',()=>tasks.answerQuestion(s,ask.id,'The estimate is ready.'));
+  assert.equal(answer.answer,'The estimate is ready.');
+  assert.equal(answer.next_steps,undefined);
+  assert.equal(show(ask.id,'builder').next_steps_version,2);
+  as(s,'alice',()=>removeText(s,ask.id));
+  const corrected=show(ask.id,'builder');
+  assert.match(corrected.answer,/^Removed by alice/);
+  assert.equal(corrected.next_steps,'Check the final fixture');
+  assert.equal(JSON.parse(change('builder',2,'').stdout).next_steps_version,3);
+  assert.equal(show(ask.id,'builder').next_steps,null);
 });
