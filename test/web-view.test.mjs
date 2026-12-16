@@ -226,3 +226,19 @@ test("no questions, a refused read and no human set each have their page", async
   for (const human of [undefined, "", "--as"]) assert.equal((await send(await start(t, async (...argv) => { calls.push(argv); return { questions: [] }; }, human), "/questions")).status, 503);
   assert.deepEqual(calls, []);
 });
+
+test("a permission taken back ends the questions page at the next request", async (t) => {
+  let allowed = true, reads = 0;
+  const port = await start(t, async () => {
+    reads++;
+    if (!allowed) throw new Error("refused");
+    return { for: "alice", questions: [question("H9")] };
+  }, "alice");
+  const first = await send(port, "/questions");
+  assert.deepEqual([first.status, first.text.includes("Question H9?")], [200, true]);
+  allowed = false;
+  const second = await send(port, "/questions");
+  assert.equal(second.status, 503);
+  assert.doesNotMatch(second.text, /H9/);
+  assert.equal(reads, 2);
+});

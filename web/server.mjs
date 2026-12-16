@@ -17,7 +17,6 @@ const headers = {
 export function webView(read, human) {
   const sessions = cached(() => readSessions(read));
   const tasks = cached(() => readTasks(read));
-  const questions = cached(() => readQuestions(read, human));
   const server = createServer(async (req, res) => {
     const expected = `${loopback}:${server.address().port}`;
     const reply = (status, body, extra) => {
@@ -44,7 +43,7 @@ export function webView(read, human) {
         : url.pathname === "/tasks"
           ? tasksPage(await tasks(), url.searchParams)
           : url.pathname === "/questions"
-            ? questionsPage(await questions())
+            ? questionsPage(await readQuestions(read, human))
             : saidPage(await readSaid(read, url.searchParams), url.searchParams);
       reply(200, body);
     } catch {

@@ -24,7 +24,9 @@ The Questions page shows the pending questions of the human named by `SASSATO_WE
 with no human set, it reads as unavailable and the others work. Only http and https addresses
 become links. Questions recorded as asked by the human themself, as an import records them, are folded.
 
-Session, question and task snapshots cache for ten seconds in memory. Loading a page triggers a
+Nothing of it is kept between requests, so a permission taken back ends it at once.
+
+Session and task snapshots cache for ten seconds in memory. Loading a page triggers a
 refresh if needed. The task list shows titles, statuses, owners and update times, and
 searches titles and IDs. Session cards show checkpoint summaries and task IDs.
 Treat the page as local operational data. Keep it off reverse proxies and public bindings.
