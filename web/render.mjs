@@ -129,7 +129,7 @@ function readyViews({ human, asking, at }) {
 }
 
 /** Opens on the work in progress; a search or a filter of one's own looks at every task. */
-export function tasksPage({ at, value: tasks }, query, { human, asking = null } = {}) {
+export function tasksPage({ at, value: tasks }, query, { human, asking, off } = {}) {
   const views = readyViews({ human, asking, at });
   const own = ["q", "status", "owner", "feedback"].some((field) => query.has(field));
   const view = own ? undefined : views.find(({ id }) => id === query.get("view")) ?? views[0];
@@ -153,7 +153,7 @@ export function tasksPage({ at, value: tasks }, query, { human, asking = null } 
   ).join("");
   const form = `<nav class="views" aria-label="Ready filters">${views.map(({ id, label, keep }) =>
     `<a href="/tasks?view=${id}"${view?.id === id ? ' aria-current="page"' : ""}>${escape(label)} <span class="badge">${tasks.filter(keep).length}</span></a>`).join("")}</nav>
-${view?.id === "waiting" && !asking ? '<p class="caption lead subtle">Tasks with an open question are not counted: reading the questions is not switched on yet.</p>' : ""}
+${view?.id === "waiting" && !asking ? `<p class="caption lead subtle">Tasks with an open question are not counted: ${off ? "reading the questions is not switched on yet" : "the questions could not be read just now"}.</p>` : ""}
 <form class="filter" action="/tasks" method="get">
 <label class="search">Search<input name="q" value="${escape(search)}" placeholder="Task title or ID" maxlength="200"></label>
 <label>Status<select name="status">${options([["", "All statuses"], ...statuses.map((x) => [x, x])], status)}</select></label>

@@ -21,11 +21,11 @@ export function webView(read, human) {
   const sessions = cached(() => readSessions(read));
   const everySession = cached(() => readSessions(read, true));
   const tasks = cached(() => readTasks(read));
-  // The tasks, and which of them wait on the human for an answer; null while this viewer may not read the questions.
+  // The tasks, and which of them wait on the human for an answer; without those when the questions could not be read, and why.
   async function tasksView(query) {
-    const [snapshot, questions] = await Promise.all([tasks(), readQuestions(read, human).catch(() => null)]);
-    const asking = questions && new Set(questions.value.filter((item) => !item.asked_by_self).map((item) => item.task_id));
-    return tasksPage(snapshot, query, { human, asking });
+    const [snapshot, questions] = await Promise.all([tasks(), readQuestions(read, human).catch((error) => ({ off: !human || refused(error) }))]);
+    const asking = questions.value && new Set(questions.value.filter((item) => !item.asked_by_self).map((item) => item.task_id));
+    return tasksPage(snapshot, query, { human, asking, off: questions.off });
   }
   // The open question that asks for a page's setting, when there is one and it may be read.
   async function asked(setting) {

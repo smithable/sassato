@@ -276,10 +276,10 @@ test("ready filters: each with its address and count, opening on the work in pro
     row("T5", { status: "open", owner: null, for_role: "alice", priority: 90 }), row("T6", { status: "open", owner: null, human_only: true }), row("T7", { status: "blocked", johan_feedback: true, priority: 7 }),
     row("T8", { status: "done", completed_at: now, johan_feedback: true }), row("T9", { status: "done", completed_at: before }), row("T10", { status: "dropped", for_role: "alice" }), row("T11", { status: "blocked" }),
   ];
-  let allowed = true;
+  let allowed = true, code = 3;
   const port = await start(t, async (command) => {
     if (command === "tasks") return { items, has_more: false };
-    if (!allowed) throw Object.assign(new Error("refused"), { code: 3 });
+    if (!allowed) throw Object.assign(new Error("refused"), { code });
     return { questions: [question("H7"), question("H11", { asked_by_self: true })] };
   }, "alice");
   const ids = (text) => [...text.matchAll(/<tr><td>(T\d+)/g)].map(([, id]) => id);
@@ -297,7 +297,9 @@ test("ready filters: each with its address and count, opening on the work in pro
   allowed = false;
   const without = (await send(port, "/tasks?view=waiting")).text;
   assert.deepEqual(ids(without), ["T5", "T6"]);
-  assert.match(without, /Tasks with an open question are not counted/);
+  assert.match(without, /not counted: reading the questions is not switched on yet/);
+  code = 1;
+  assert.match((await send(port, "/tasks?view=waiting")).text, /not counted: the questions could not be read just now/);
 });
 
 test("a page a human never allowed says so, and which question asks for it", async (t) => {
