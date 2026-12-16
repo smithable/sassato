@@ -89,7 +89,7 @@ A human can opt selected workers in to cooperative shutdown after completing the
 `workspace set --finish-roles b` (a subset of `real_roles`, empty by default). Leave persistent roles off this list.
 
 T2425 slice 3: `workspace set --restart-roles b` (human only, a subset of `real_roles`, empty by default) lets the supervisor
-start a dead supervised Codex generation of that role again, at most three times, five minutes apart (docs/supervisor.md,
+start a dead supervised Codex or Claude generation of that role again, at most three times, five minutes apart (docs/supervisor.md,
 "Restarting a dead generation"). `workspace set --end-silent-roles b` (human only, within `restart_roles`, empty by default, on only after H433)
 also ends a live generation that is silent past an unanswered ping and half an hour, so that the restart takes over.
 
