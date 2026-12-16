@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { cached, readQuestions, readSaid, readSassato, readSessions, readTasks } from "./read.mjs";
+import { cached, readQuestions, readSaid, readSassato, readSessions, readTasks, refused } from "./read.mjs";
 import { errorPage, questionsPage, saidPage, sessionsPage, tasksPage } from "./render.mjs";
 
 const loopback = "127.0.0.1";
@@ -14,9 +14,27 @@ const headers = {
   "X-Content-Type-Options": "nosniff",
 };
 
+/** The settings by which a human allows a page its read; the other pages need none. */
+const allows = { "/said": "--said-viewers", "/questions": "--question-viewers" };
+
 export function webView(read, human) {
   const sessions = cached(() => readSessions(read));
+  const everySession = cached(() => readSessions(read, true));
   const tasks = cached(() => readTasks(read));
+  // The tasks, and which of them wait on the human for an answer; without those when the questions could not be read, and why.
+  async function tasksView(query) {
+    const [snapshot, questions] = await Promise.all([tasks(), readQuestions(read, human).catch((error) => ({ off: !human || refused(error) }))]);
+    const asking = questions.value && new Set(questions.value.filter((item) => !item.asked_by_self).map((item) => item.task_id));
+    return tasksPage(snapshot, query, { human, asking, off: questions.off });
+  }
+  // The open question that asks for a page's setting, when there is one and it may be read.
+  async function asked(setting) {
+    try {
+      return (await readQuestions(read, human)).value.find((item) => item.question?.includes(setting))?.id;
+    } catch {
+      return undefined;
+    }
+  }
   const server = createServer(async (req, res) => {
     const expected = `${loopback}:${server.address().port}`;
     const reply = (status, body, extra) => {
@@ -39,15 +57,16 @@ export function webView(read, human) {
     if (!["/", "/questions", "/tasks", "/said"].includes(url.pathname)) return reply(404, "Page not found");
     try {
       const body = url.pathname === "/"
-        ? sessionsPage(await sessions())
+        ? sessionsPage(await (url.searchParams.get("all") === "1" ? everySession : sessions)(), url.searchParams)
         : url.pathname === "/tasks"
-          ? tasksPage(await tasks(), url.searchParams)
+          ? await tasksView(url.searchParams)
           : url.pathname === "/questions"
             ? questionsPage(await readQuestions(read, human))
             : saidPage(await readSaid(read, url.searchParams), url.searchParams);
       reply(200, body);
-    } catch {
-      reply(503, errorPage(url.pathname));
+    } catch (error) {
+      const allow = refused(error) ? allows[url.pathname] : undefined;
+      reply(503, errorPage(url.pathname, allow && { question: await asked(allow) }));
     }
   });
   return server;
