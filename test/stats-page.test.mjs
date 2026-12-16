@@ -59,6 +59,7 @@ test('sums per session and model; what nobody measured is null and counted, neve
   act('a', 'add', 'Purple bug', '--caused-by', 'example/app#1');
   act('b', 'idle-reason', 'purple reason');
   // A wait whose words nobody has seen before, and a model that is no model's name.
+  sql("INSERT INTO events(id,workspace_id,actor,entity,entity_id,action,detail,created_at) VALUES(0,1,'human','workspace','team','old','{}',?)", ago(300));
   for (const [action, at, detail] of [['armed', 200, { waiting_for: 'purple delivery', waiting_source: 'text' }], ['ended', 140, {}]])
     sql("INSERT INTO events(workspace_id,actor,entity,entity_id,action,detail,created_at) VALUES(1,'a','waiter','a',?,?,?)", action, JSON.stringify(detail), ago(at));
   sql("UPDATE roles SET model='purple words here' WHERE workspace_id=1 AND name='a'");
