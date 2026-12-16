@@ -1,0 +1,1 @@
+- **Fixed:** Synchronize watcher, urgent-confirmation, and supervisor test fixtures with the events they observe under load (T3759).

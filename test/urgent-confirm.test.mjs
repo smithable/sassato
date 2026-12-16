@@ -1,10 +1,11 @@
 import { fixtureConfig } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { send, processIdentity, setRole } from '../dist/coordination.js';
@@ -17,12 +18,12 @@ function fixture(t) {
   const s = new Store(path, 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
   t.after(() => { if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
   const as = (role, fn) => { const before = s.actor; s.actor = role; try { return fn(); } finally { s.actor = before; } };
-  const cli = (a, options = {}) => spawnSync(process.execPath, [bin, '--db', path, '--workspace', 'team', ...a], { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: '', SASSATO_URGENT_SETTLE: '0' }, ...options });
+  const cli = (a, { env, ...options } = {}) => spawnSync(process.execPath, [bin, '--db', path, '--workspace', 'team', ...a], { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: '', SASSATO_URGENT_SETTLE: '0', ...env }, ...options });
   as('human', () => s.tx(() => s.event('workspace', 'team', 'noop', {})));
   const chain = cli(['workspace', 'set', '--nudge-escalate', 'lead,coordinator', '--as', 'human']); assert.equal(chain.status, 0, chain.stderr);
   const mail = (from, to) => as(from, () => send(s, [to], 'Merge is blocked, look first', { urgent: true }));
   const read = (id, role) => as(role, () => s.tx(() => s.run("UPDATE receipts SET state='read',read_at=? WHERE workspace_id=? AND message_id=? AND recipient=?", new Date().toISOString(), s.ws, Number(id.slice(1)), role)));
-  return { s, as, cli, mail, read, path };
+  return { s, as, cli, mail, read, path, dir };
 }
 const nosleep = async () => {};
 
@@ -72,22 +73,46 @@ async function waitForConfirmation(f, id) {
   assert.fail(`no confirmation recorded for ${id}`);
 }
 
+function sendBeforeConfirmation(f, afterSend) {
+  const release = join(f.dir, 'release-confirmation'), preload = join(f.dir, 'hold-confirmation.mjs');
+  // Only the detached confirmation process waits. The send command must return
+  // before the test releases it, even when either process starts slowly.
+  writeFileSync(preload, `
+import { existsSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+if (process.argv[1] === ${JSON.stringify(resolve('dist/urgent-confirm-worker.js'))}) {
+  const deadline = Date.now() + 30000;
+  while (!existsSync(${JSON.stringify(release)})) {
+    if (Date.now() >= deadline) throw new Error('test did not release confirmation');
+    await delay(20);
+  }
+}
+`);
+  try {
+    const sent = f.cli(['send', 'b', 'Look at this now', '--urgent', '--as', 'a', '--json'],
+      { timeout: 15000, env: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` } });
+    assert.ifError(sent.error);
+    assert.equal(sent.status, 0, sent.stderr);
+    const { id } = JSON.parse(sent.stdout);
+    assert.equal(f.s.get("SELECT id FROM events WHERE entity='message' AND entity_id=? AND action='confirmation-finished'", id), undefined);
+    afterSend(id);
+    return id;
+  } finally {
+    writeFileSync(release, '');
+  }
+}
+
 test('urgent send returns with the message unread, then the background check records lateness and sends the escalation (T3056)', async (t) => {
   const f = fixture(t);
   const settings = f.cli(['workspace', 'set', '--urgent-confirm-seconds', '5', '--as', 'human']);
   assert.equal(settings.status, 0, settings.stderr);
-  const sent = f.cli(['send', 'b', 'Look at this now', '--urgent', '--as', 'a', '--json'], { timeout: 3000 });
-  assert.ifError(sent.error);
-  assert.equal(sent.status, 0, sent.stderr);
-  const { id } = JSON.parse(sent.stdout);
-  const receipt = () => f.s.get('SELECT state FROM receipts WHERE workspace_id=? AND message_id=? AND recipient=?', f.s.ws, Number(id.slice(1)), 'b').state;
-  assert.equal(receipt(), 'unread');
-  assert.equal(f.s.get("SELECT count(*) n FROM tasks WHERE title LIKE 'Feedback (issue)%'").n, 0, 'send returns before the escalation');
+  const receipt = id => f.s.get('SELECT state FROM receipts WHERE workspace_id=? AND message_id=? AND recipient=?', f.s.ws, Number(id.slice(1)), 'b').state;
+  const id = sendBeforeConfirmation(f, id => assert.equal(receipt(id), 'unread'));
   const result = await waitForConfirmation(f, id);
   assert.deepEqual(result.waiting, ['b']);
   assert.equal(result.escalated_to, 'lead');
   assert.equal(result.issue, undefined);
-  assert.equal(receipt(), 'unread');
+  assert.equal(receipt(id), 'unread');
   assert.equal(f.s.get("SELECT count(*) n FROM tasks WHERE title LIKE 'Feedback (issue)%'").n, 0);
   assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='urgent-receipt' AND entity_id='b' AND action='late'").n, 1);
   const lead = f.cli(['inbox', '--peek', '--as', 'lead', '--json']);
@@ -100,11 +125,7 @@ test('urgent send returns with the message unread, then the background check rec
 test('a later read resolves the background receipt check without an issue (T3056)', async (t) => {
   const f = fixture(t);
   assert.equal(f.cli(['workspace', 'set', '--urgent-confirm-seconds', '5', '--as', 'human']).status, 0);
-  const sent = f.cli(['send', 'b', 'Look at this now', '--urgent', '--as', 'a', '--json'], { timeout: 3000 });
-  assert.ifError(sent.error);
-  assert.equal(sent.status, 0, sent.stderr);
-  const { id } = JSON.parse(sent.stdout);
-  f.read(id, 'b');
+  const id = sendBeforeConfirmation(f, id => f.read(id, 'b'));
   assert.equal((await waitForConfirmation(f, id)).received, true);
   assert.equal(f.s.get("SELECT count(*) n FROM tasks WHERE title LIKE 'Feedback (issue)%'").n, 0);
 });

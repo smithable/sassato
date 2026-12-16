@@ -1672,11 +1672,12 @@ async function runningGeneration(t,{silentEnd=true,withWatcher=false}={}){
   if(withWatcher){
     // Stand-ins started by the provider in its own session. The script lives outside this build.
     const old=join(run.fake.bin,'older','dist'),provider=join(run.fake.bin,'claude');
+    const readyProgram=name=>`require('node:fs').writeFileSync(${JSON.stringify(join(run.fake.bin,name))},'ready');setTimeout(()=>{},60000);`;
     mkdirSync(old,{recursive:true});
-    writeFileSync(join(old,'supervised-watch.js'),'setTimeout(()=>{},60000);');
+    writeFileSync(join(old,'supervised-watch.js'),readyProgram('watcher-ready'));
     writeFileSync(provider,readFileSync(provider,'utf8')+`
 const spawn=require('node:child_process').spawn;
-const server=spawn(process.execPath,['-e','setTimeout(()=>{},60000)'],{stdio:'ignore'});
+const server=spawn(process.execPath,['-e',${JSON.stringify(readyProgram('server-ready'))}],{stdio:'ignore'});
 const watcher=spawn(process.execPath,[box+'/older/dist/supervised-watch.js'],{stdio:'ignore',env:{...process.env,SASSATO_CODEX_SERVER_PID:String(server.pid)}});
 fs.writeFileSync(box+'/helpers',JSON.stringify([server.pid,watcher.pid]));
 `);
@@ -1722,6 +1723,7 @@ test('a silent Codex generation of a role in end_silent_roles is ended by TERM, 
 
 test('a silent generation with a watcher from an older install retires and requests its replacement',async t=>{
   const {fake,f,io,log,pid,process_start,outcome}=await runningGeneration(t,{withWatcher:true});
+  await until(()=>['server-ready','watcher-ready'].every(name=>existsSync(join(fake.bin,name))),'the server and older watcher finished starting');
   const [server,watcher]=JSON.parse(readFileSync(join(fake.bin,'helpers'),'utf8'));
   const recorded={pid:server,start:processIdentity(server)},watchStart=processIdentity(watcher);
   assert.ok(recorded.start&&watchStart);
