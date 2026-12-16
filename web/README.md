@@ -52,6 +52,18 @@ For a live foreground check after the viewer exists, run
 the process. Confirm a recent session and checkpoint timestamp match Sassato, and
 filter the tasks by status, owner, feedback label and a known task ID.
 
+## Changes and statistics
+
+`/changes` shows the pull requests merged today, or in the last 7 or 30 days, by day, with where to look on the beta.
+It reads `sassato changes-page`, which holds back what may not be described yet; those tasks are bare numbers.
+`/stats` shows minutes, tokens, finished tasks, merges and bugs per model and session from `sassato stats-page`. A
+figure nobody measured says so. Each needs its own permission (`--changes-viewers`, `--stats-viewers`), is off until a
+human gives it, and is read afresh at every request.
+
+The list prices beside the tokens come from a file on this computer, named by `SASSATO_WEB_PRICES`, and are not kept
+in this repository: `{"checked_at": "2026-01-02", "models": {"MODEL": {"input": 1, "cached_input": 0.1, "output": 5}}}`,
+in dollars for a million tokens. Without the file the page says that no price is known.
+
 ## Release evidence
 
 `release-evidence.mjs` is run by a timer of its own, never by the page: it asks `https://smithable.ai/health` which

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
@@ -118,6 +119,35 @@ export async function readQuestions(read, human) {
   if (!roleName.test(human ?? "")) throw new Error("No human is set for the questions page");
   const { questions } = await read("pending-questions", "--for", human);
   return { at: Date.now(), value: questions };
+}
+
+/** What was merged in the last days, today included. Sassato holds back what may not be shown, at every request: nothing is kept here. */
+export async function readChanges(read, days) {
+  const now = new Date();
+  const since = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days + 1).toISOString();
+  return { at: now.getTime(), value: await read("changes-page", "--since", since) };
+}
+
+/** The sums of today or of the last days, read afresh too, and the list prices kept on this computer, when there are any. */
+export async function readStats(read, days, prices) {
+  const [value, list] = await Promise.all([read("stats-page", "--days", String(days)), readPrices(prices)]);
+  return { at: Date.now(), value, prices: list };
+}
+
+/**
+ * {"checked_at": "2026-01-02", "models": {"NAME": {"input": 1, "cached_input": 0.1, "output": 5}}}, in dollars for a million
+ * tokens. They are no part of this repository. A file that is missing, or wrong anywhere, gives no price at all.
+ */
+export async function readPrices(path) {
+  if (!path) return undefined;
+  try {
+    const { checked_at, models } = JSON.parse(await readFile(path, "utf8"));
+    const kinds = ["input", "cached_input", "output"];
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(checked_at) || !Object.values(models).every((price) => kinds.every((kind) => Number.isFinite(price[kind]) && price[kind] >= 0))) return undefined;
+    return { checked_at, models: new Map(Object.entries(models)) };
+  } catch {
+    return undefined;
+  }
 }
 
 export function cached(load, milliseconds = 10_000) {
