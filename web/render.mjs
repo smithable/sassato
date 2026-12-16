@@ -331,7 +331,7 @@ ${more ? '<p class="caption subtle">There are more changes than fit on this page
 ${withheld.length ? `<details class="older"><summary>Not described yet (${withheld.length})</summary><p class="caption subtle">Until the beta has them, or someone has read them as safe to show: ${withheld.map(escape).join(", ")}</p></details>` : ""}`, at);
 }
 
-const waits = { merge_lock: "the merge lock", ci: "CI", gate: "a gate", review: "a review", human: "a person", another_role: "another session", not_named: "nothing named", unconfirmed: "perhaps a blocked task", other: "something else" };
+const waits = { merge_lock: " for the merge lock", ci: " for CI", gate: " for a gate", review: " for a review", human: " for a person", another_role: " for another session", not_named: ", no reason given", unconfirmed: ", perhaps for a blocked task", other: " for something else" };
 const missing = '<span class="subtle">not measured</span>';
 const count = new Intl.NumberFormat("en-GB");
 const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -350,7 +350,12 @@ function table(label, columns, rows) {
 }
 
 /** Every figure is sassato's own; one nobody measured says so and is never a zero. */
-export function statsPage({ at, value: { sessions, models, coverage }, prices }, days) {
+export function statsPage({ at, value: { sessions: everySession, models: everyModel, coverage }, prices }, days, all = false) {
+  // A session that only waited or did not run, and a model that has nothing but such sessions, say nothing about the work: shown on request.
+  const sessions = everySession.filter((item) => all || item.working_minutes || item.finished || item.merged || item.bugs || item.tokens);
+  const models = everyModel.filter((item) => all || item.finished || item.merged || item.bugs || item.tokens || sessions.some((session) => session.model === item.model));
+  const hidden = everySession.length - sessions.length;
+  const address = (range, every) => `/stats?days=${range}${every ? "&amp;all=1" : ""}`;
   const tokens = (item, kind) => item.tokens ? count.format(item.tokens[kind]) : missing;
   const waiting = (item) => Object.entries(item.waiting_minutes).sort(([, a], [, b]) => b - a);
   const price = (model) => {
@@ -360,7 +365,7 @@ export function statsPage({ at, value: { sessions, models, coverage }, prices },
   const since = (part, what) => coverage[part].partial
     ? `<li>${what}: only in part${coverage[part].from ? `, kept since ${time(coverage[part].from)}` : ""}.</li>` : "";
   const { tokens: covered } = coverage;
-  return layout("/stats", "Statistics", `<nav class="views" aria-label="Time">${[1, 7, 30].map((range) => `<a href="/stats?days=${range}"${range === days ? ' aria-current="page"' : ""}>${rangeName(range)}</a>`).join("")}</nav>
+  return layout("/stats", "Statistics", `<nav class="views" aria-label="Time">${[1, 7, 30].map((range) => `<a href="${address(range, all)}"${range === days ? ' aria-current="page"' : ""}>${rangeName(range)}</a>`).join("")}</nav>
 <div class="card"><h2>How complete this is</h2><ul>
 <li>Tokens: ${covered.sessions_with_tokens ? `measured for ${covered.sessions_with_tokens} of ${covered.sessions} sessions, last brought in ${time(covered.imported_at)}${covered.partial ? "; not all work is covered" : ""}` : "not measured for this time"}.</li>
 ${since("time", "Time")}${since("finished", "Finished tasks")}${since("merged", "Merged pull requests")}
@@ -372,11 +377,12 @@ ${coverage.merged.bugs_of_unrecorded ? `<li>${coverage.merged.bugs_of_unrecorded
 <p class="caption subtle">List price is what the tokens would cost at the makers’ public prices${prices ? `, checked ${escape(prices.checked_at)}` : "; none are kept on this computer"}. A subscription is not billed by it. Writing to the cache and long histories can cost more than is counted here. Tokens go to the model a session has now.</p>
 <h2 class="day">Sessions</h2>${sessions.length ? table("Sessions", ["Session", "Model", "Working", "Waiting", "Not running", "Tokens", "Tasks finished", "Merged", "Bugs caused"], sessions.map((session) => [
     escape(session.session), escape(session.model), hours(session.working_minutes),
-    `${hours(waiting(session).reduce((sum, [, minutes]) => sum + minutes, 0))}${waiting(session).map(([cause, minutes]) => `<small>${hours(minutes)} for ${waits[cause] ?? waits.other}</small>`).join("")}`,
+    `${hours(waiting(session).reduce((sum, [, minutes]) => sum + minutes, 0))}${waiting(session).map(([cause, minutes]) => `<small>${hours(minutes)}${waits[cause] ?? waits.other}</small>`).join("")}`,
     hours(session.not_running_minutes),
     session.tokens ? `${tokens(session, "input")} in, ${tokens(session, "cached_input")} of it cached, ${tokens(session, "output")} out${session.working_minutes_without_tokens ? `<small>${hours(session.working_minutes_without_tokens)} of its work not covered</small>` : ""}` : missing,
     session.finished, session.merged, session.bugs])) : '<p class="subtle">Nothing yet.</p>'}
-<p class="caption subtle">Working means it wrote something in the 15 minutes before. Long silent work counts as waiting or not running.</p>`, at);
+<p class="caption subtle">Working means it wrote something in the 15 minutes before. Long silent work counts as waiting or not running.${all ? ` <a href="${address(days, false)}">Show only those that worked</a>`
+    : hidden ? ` ${hidden} ${hidden === 1 ? "session" : "sessions"} without work in this time ${hidden === 1 ? "is" : "are"} hidden. <a href="${address(days, true)}">Show all</a>` : ""}</p>`, at);
 }
 
 /** `off`: the page was refused its data, as a human never allowed it; a reload does not help that. */

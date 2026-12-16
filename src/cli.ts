@@ -1,3 +1,4 @@
+import { guardReviewRequest } from './review-request.js';
 import { guardSameWork } from './same-work.js';
 import {guardWrongHead} from './head-guard.js';
 import { lookupPulls, pullName, readReferences, taskText, type PullState } from './pull-requests.js';
@@ -26,12 +27,14 @@ import { forgotten, renderForgotten, type ForgottenData } from './forgotten.js';
 import { explain, listChecks, renderChecks } from './checks.js';
 import { runReport } from './report.js';
 import { hookCaller, viewerCaller } from './viewer.js';
+import { updateQuestionNextSteps } from './humans.js';
 import { listSaid, removeSaid, renderRemoved, renderSaid, runReply, runSaid } from './said.js';
 import { backfillReplies, renderBackfill } from './said-backfill.js';
 import { pageSaid, renderPage, renderReplyStated, stateReply } from './said-replies.js';
 import { pendingQuestions, renderPendingQuestions } from './pending-questions.js';
 import { changesPage, disclose, renderChangesPage } from './changes-page.js';
 import { renderStatsPage, statsPage } from './stats-page.js';
+import { parseSessionRoleGrant, sessionRoles } from './session-roles.js';
 import { beginRelayAction, endRelayAction, relayActions, renderRelayActions, answerApproval } from './relay-approval.js';
 import { removeText, renderTextRemoved } from './remove-text.js';
 import { linkSaid, renderLinked, renderTrail, showSaid, withSaid } from './said-links.js';
@@ -60,6 +63,7 @@ import * as control from './control.js';
 import * as hold from './install-hold.js';
 import { stop } from './stop.js';
 import { getCheckpoint } from './checkpoints.js';
+import { readRoleNotes, ROLE_NOTES_LIMIT, saveRoleNotes } from './role-notes.js';
 import { addReminder, cancelReminder, listReminders, readReminder } from './reminders.js';
 import { getNotificationProgress, parseIdleReceipt, parseScoredReceipt, saveNotificationProgress } from './notification-progress.js';
 import { saveCheckpoint } from './recovery-write.js';
@@ -106,6 +110,7 @@ Setup:      init (interactive in a terminal) | init --workspace NAME
             workspace set --stats-viewers ROLE|none --as HUMAN (viewer roles that may run stats-page; none by default)
             disclose T1 safe|security REASON (whether the changes page may show the task before it is released)
             workspace set --said-importers ROLE|none --as HUMAN (agent roles that may run said replies; none by default)
+            workspace set --session-role-grant "ROLE DAY ZONE DAYS [session-files]"|none --as HUMAN (the one role and day session-roles answers for, for 1 to 7 days; none by default)
             workspace set --rule-relays ROLE,ROLE|none --as HUMAN (roles that relay a human's answer to a rule proposal)
             workspace set --human-relays '{"HUMAN":["ROLE"]}'|none --as HUMAN (the agent roles whose session may write as that human; none by default)
             workspace set --urgent-confirm-seconds N (0 off) | --nudge-minutes N (0 off) | --nudge-escalate ROLE|none --as HUMAN (ask a quiet role why)
@@ -146,16 +151,19 @@ Tasks:      add TITLE [--body TEXT] [--for ROLE] [--owner ROLE] [--human-only] [
             retitle [--owner ROLE] [--apply] (preview imported titles by default)
             handoff T1 ROLE SUMMARY | release T1 REASON
             submit T1 SUMMARY [--reviewer ROLE[,ROLE]] | review T1 --approve|--reject --expect VERSION --note TEXT
-            done T1 [--ref COMMIT] | drop T1 REASON | reopen T1 REASON
+            done T1 [--ref COMMIT] [--result TEXT] [--evidence TEXT | --no-evidence REASON] [--verify TEXT] (writes the closing note and closes, or does neither)
+            drop T1 REASON | reopen T1 REASON
             confirm T1@VERSION [T2@VERSION ...] | confirm --reject T1@VERSION REASON (a second session confirms an agent's close, or gives it back; see workspace set --close-confirmers)
             tasks --closing [--owner ROLE] [--for ROLE] (closes that wait for a second session, oldest first, with their Evidence lines)
             after T1 T2 | unafter T1 T2
 Blockers:   block T1 TEXT --kind agent|human|external|other --waits-on NAME
             blockers [--task T1 | --chain T1] | resolve B1 REASON
-Decisions:  ask-human T1 QUESTION (or ask-human --new TITLE QUESTION) [--for HUMAN] [--options 'one|two'] [--recommend TEXT] [--seen H1,H2] [--seen-pr N,N] [--seen-facts KEY,KEY] [--seen-notes]
+Decisions:  ask-human T1 QUESTION (or ask-human --new TITLE QUESTION) [--for HUMAN] [--options 'one|two'] [--recommend TEXT] [--then TEXT] [--seen H1,H2] [--seen-pr N,N] [--seen-facts KEY,KEY] [--seen-notes]
+            question-next H1 --then TEXT --expect VERSION (the agent asker only; empty TEXT clears it)
             [--command TEXT] | humans [--for HUMAN] [--untouched] [--brief] | answer H1 ANSWER (or answer T1 ANSWER, or answer --asked QUESTION --on T1|--new TITLE ANSWER) [--close] [--relayed-by ROLE]
             withdraw H1 REASON (the asker, the task's creator or a human)
 Mail:       send ROLE[,ROLE]|all TEXT [--re T1] [--urgency 0..10] [--reason TEXT] [--urgent | --now] [--no-confirm]
+            send … --ledger-read (a read of work from outside that no session here submits; else an urgent or --needs-reply mail that asks for the review of a task not in review is not sent)
             send ROLE --handover TEXT [--seen-session] (a request to hand over to a supervised generation: urgent, marked, with a fixed first line; a text naming a task's hand-off or holder needs --seen-session)
             wait [--since EVENT_CURSOR] [--timeout SECONDS] [--settle SECONDS] [--settle-max SECONDS]
             ack M1 [M2 ...] (up to 100; atomic)
@@ -171,6 +179,7 @@ Knowledge:  fact set KEY TEXT --source LOCATION [--expires DATE|none] [--expect 
             prune [--days N] [--section NAME[,NAME]] (read-only: what may be closed, dropped or corrected, each with its rule)
             forgotten [--days N] [--section NAME[,NAME]] [--limit N] (read-only: what nobody has looked at, oldest first)
 Stats:      stats [--since DATE] [--role ROLE] (read-only: mail unread times, urgent mail not acknowledged, mail a cursor passed unread, idle with work, review and question waits)
+            session-roles --day DATE (read-only: which session had which role on the one day a human allowed with --session-role-grant)
             stats --day DATE [--role ROLE] (read-only: each role's day as working per task, waiting per what for, not running; its nudges and idle reasons)
             stats tasks [--since DATE] [--json] (closed tasks with their figures, the sums per category, size, model and effort, and merged pull requests and their bugs per model)
             stats import-tokens FILE (token figures per session span from a helper: role, session id, from, to, input, output, cached per line)
@@ -209,6 +218,7 @@ Feedback:   feedback add workflow|tokens|untested|sampleusers|sassato TEXT [--re
             feedback close K1 --task T1 | --fact KEY | --dropped REASON (a human, or a role in --feedback-closers)
 WIP:        wip [show ROLE] | wip set --current TEXT --next TEXT --notes TEXT
             (updates require --expect VERSION)
+Standing:   role-notes show [ROLE] | role-notes set (TEXT | --file PATH) --expect VERSION
 Recovery:   checkpoint show [ROLE]
             checkpoint save --current TEXT --next TEXT --notes TEXT [--expect WIP_VERSION] [--evidence FILE]
             progress show [ROLE] | progress save --cursor N --expect VERSION [--scored-receipt JSON | --idle-receipt JSON]
@@ -267,18 +277,29 @@ select workspace when not explicit. Writes require --as; human actions require a
 Lists default to bounded results; --limit N. Context never consumes inbox receipts.
 Exit codes: 0 success/no matches; 1 storage/runtime; 2 input; 3 identity/access; 4 conflict; 5 mail-wait timeout.
 `;
-export const strings = ['approved-by-human','approves','commit','reader','merged-at','caused-by','category','size','slots','roles','maximum','needs','effort','older-than','backup','manifest','area','cost','to','checkout','said','nothing','by','topic','from-words','search','supervised','replace-roles','actuate-roles','real-roles','finish-roles','pick-start-roles','restart-roles','end-silent-roles','replace-tells','interval','log','locks','closed-since','once','weekly','at','tz','every','anchor','count','keeper','link','label','into','acknowledged','expires','section','days','reviewer','feedback-closers','close-confirmers','nudge-minutes','nudge-escalate','urgent-confirm-seconds','busy-cap-minutes','free-nudge-minutes','free-nudge-repeat-minutes','waiting-for','expect-minutes','author','fact','dropped','spare-work','spare-providers','new','asked','seen','remote','epoch','role','line-length','settle','settle-max','generation','seen-tasks','repo','cache','diff','brief-file','mode','file','job-version','open-work-roles','load','mem','db','workspace','as','config','default-human','import-timezone','humans','launch','provider','model','effort','permission-mode','sandbox','approval','dir','kind','body','title','for','owner','priority','status','limit','hours','expect','ref','note','waits-on','task','chain','options','recommend','command','re','state','source','checked-at','current','next','notes','session-id','pid','until','since','type','backlog','wip','actions','sessions','confirm','terminal','distro','window','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','timeout','before-event','after','evidence','cursor','relayed-by','on','answers','idle-minutes','digest-skip','ack','autocompact','advisor','wake-mode','speed','wake-roles','urgency','reason','scored-receipt','idle-receipt','day','rule-relays','scope','nudge','seen-pr','seen-facts','guard','guard-relays','said-relays','said-viewers','question-viewers','changes-viewers','stats-viewers','release-evidence','said-importers','from-transcript','with','unanswered','page','human-relays','pull-repositories','pace-setters','quiet-hours','checks'];
-export const booleans = ['answered','questions','repeated','closing','handover','seen-session','while-running','archived','uncategorised','no-confirm','viewer','johan-feedback','no-johan-feedback','unlinked','undo','words','seen-head','seen-closed','seen-notes','one-round','daily','due','watched','close-stale','spare','no-spare','pending','untouched','unread','attended','now','json','help','version','human-only','agent-allowed','review-required','no-review','available','heavy','no-heavy','approve','reject','peek','replace','brief','phrase','prefix','dry-run','fresh','resume','all','no-prompt','new-window','force','no-wait','wait','keep','urgent','needs-reply','close','repair','interactive','no-interactive','quiet','apply','tests'];
+export const strings = ['approved-by-human','result','no-evidence','verify','approves','commit','reader','merged-at','caused-by','category','size','slots','roles','maximum','needs','effort','older-than','backup','manifest','area','cost','to','checkout','said','nothing','by','topic','from-words','search','supervised','replace-roles','actuate-roles','real-roles','finish-roles','pick-start-roles','restart-roles','end-silent-roles','replace-tells','interval','log','locks','closed-since','once','weekly','at','tz','every','anchor','count','keeper','link','label','into','acknowledged','expires','section','days','reviewer','feedback-closers','close-confirmers','nudge-minutes','nudge-escalate','urgent-confirm-seconds','busy-cap-minutes','free-nudge-minutes','free-nudge-repeat-minutes','waiting-for','expect-minutes','author','fact','dropped','spare-work','spare-providers','new','asked','seen','remote','epoch','role','line-length','settle','settle-max','generation','seen-tasks','repo','cache','diff','brief-file','mode','file','job-version','open-work-roles','load','mem','db','workspace','as','config','default-human','import-timezone','humans','launch','provider','model','effort','permission-mode','sandbox','approval','dir','kind','body','title','for','owner','priority','status','limit','hours','expect','ref','note','waits-on','task','chain','options','recommend','command','re','state','source','checked-at','current','next','notes','session-id','pid','until','since','type','backlog','wip','actions','sessions','confirm','terminal','distro','window','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','timeout','before-event','after','evidence','cursor','relayed-by','on','answers','idle-minutes','digest-skip','ack','autocompact','advisor','wake-mode','speed','wake-roles','urgency','reason','scored-receipt','idle-receipt','day','rule-relays','scope','nudge','then','seen-pr','seen-facts','guard','guard-relays','said-relays','said-viewers','question-viewers','changes-viewers','stats-viewers','release-evidence','said-importers','session-role-grant','from-transcript','with','unanswered','page','human-relays','pull-repositories','pace-setters','quiet-hours','checks'];
+export const booleans = ['answered','questions','repeated','closing','handover','ledger-read','seen-session','while-running','archived','uncategorised','no-confirm','viewer','johan-feedback','no-johan-feedback','unlinked','undo','words','seen-head','seen-closed','seen-notes','one-round','daily','due','watched','close-stale','spare','no-spare','pending','untouched','unread','attended','now','json','help','version','human-only','agent-allowed','review-required','no-review','available','heavy','no-heavy','approve','reject','peek','replace','brief','phrase','prefix','dry-run','fresh','resume','all','no-prompt','new-window','force','no-wait','wait','keep','urgent','needs-reply','close','repair','interactive','no-interactive','quiet','apply','tests'];
 /** The options and words of a command line, as every command is read; throws on an option sassato does not have. */
 export function readArgv(argv: string[]): {v:Record<string,string|boolean|undefined>;positionals:string[]} {
   const opts: Record<string,{type:'string'|'boolean';short?:string;multiple?:boolean}> = {};
   for (const name of strings) opts[name]={type:'string',multiple:true};
   for (const name of booleans) opts[name]={type:'boolean'};
   opts.help.short='h';
-  const {values,positionals}=parseArgs({args:argv,options:opts,allowPositionals:true,strict:true});
-  // A repeated --ack adds to the list (T1545); any other option given twice keeps its last value, as before.
+  // --seen-closed stands alone or names tasks (T3756): T12,T13 right after it, or after an =, is its value and no word of the mail.
+  let closedIds:string[]|undefined;
+  const args:string[]=[],isIds=(x:string|undefined):x is string=>x!==undefined&&/^T\d+(,T\d+)*$/i.test(x);
+  for (let i=0;i<argv.length;i++) {
+    if (argv[i]==='--') {args.push(...argv.slice(i));break;}
+    const given=argv[i].startsWith('--seen-closed=')?argv[i].slice(14):argv[i]==='--seen-closed'&&isIds(argv[i+1])?argv[++i]:undefined;
+    if (given===undefined) {args.push(argv[i]);continue;}
+    check(isIds(given),'--seen-closed takes task numbers separated by commas, or nothing');
+    (closedIds??=[]).push(given);
+  }
+  const {values,positionals}=parseArgs({args,options:opts,allowPositionals:true,strict:true});
+  // A repeated --ack or --seen-pr adds to the list (T1545, T2591); any other option given twice keeps its last value, as before.
   const v:Record<string,string|boolean|undefined>={};
-  for (const [key,value] of Object.entries(values)) v[key]=!Array.isArray(value)?value:key==='ack'?value.join(','):value.at(-1);
+  for (const [key,value] of Object.entries(values)) v[key]=!Array.isArray(value)?value:key==='ack'||key==='seen-pr'?value.join(','):value.at(-1);
+  if (closedIds&&v['seen-closed']!==true) v['seen-closed']=closedIds.join(',');
   return {v,positionals};
 }
 export const globalFlags = ['db','workspace','as','json','help','approved-by-human'];
@@ -287,18 +308,19 @@ export const globalFlags = ['db','workspace','as','json','help','approved-by-hum
 const settled=(s:Store):void=>{try{hold.settleHold(s);}catch(error){process.stderr.write(`sassato: an install hold that ended could not be recorded: ${String((error as Error).message??error).slice(0,300)}\n`);}};
 /** All a viewer role may run; said page also needs a human to have named it in --said-viewers (T3649), pending-questions in --question-viewers (T3787), changes-page in --changes-viewers (T3798), stats-page in --stats-viewers (T3799). */
 const VIEWER_READS=['supervise status','supervise check','checkpoint show','tasks','said page','pending-questions','changes-page','stats-page'],VIEWER_REFUSED='A viewer role may only run supervise status, supervise check, checkpoint show, tasks and, when a human allows it, said page, pending-questions, changes-page and stats-page';
-export const commandGroups = ['workspace','role','remote','fact','rule','feedback','topic','schedule','reminder','session','job','hold','checkout','brief','index','codex','said','words','merge'];
+export const commandGroups = ['workspace','role','role-notes','remote','fact','rule','feedback','topic','schedule','reminder','session','job','hold','checkout','brief','index','codex','said','words','merge'];
 export const allowed: Record<string,string[]> = {
   'index build':['repo','cache'],'index update':['repo','cache','diff'],'index find':['repo','cache','limit','tests'],'index show':['repo','cache','limit','tests'],
-  'relay-actions':['limit'], init:['config','humans','interactive','no-interactive','launch','dry-run','fresh','resume','no-prompt','terminal','distro','window','stop-file','new-window'], 'workspace attach':[], 'workspace settings':[], 'workspace wake-audit':['limit'], 'workspace set':['default-human','import-timezone','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','open-work-roles','digest-skip','wake-mode','speed','wake-roles','spare-work','spare-providers','feedback-closers','close-confirmers','rule-relays','guard-relays','said-relays','said-viewers','question-viewers','changes-viewers','stats-viewers','release-evidence','said-importers','human-relays','pull-repositories','nudge-minutes','nudge-escalate','urgent-confirm-seconds','busy-cap-minutes','free-nudge-minutes','free-nudge-repeat-minutes','supervised','replace-roles','actuate-roles','real-roles','finish-roles','pick-start-roles','restart-roles','end-silent-roles','replace-tells','pace-setters','quiet-hours','checks'],'workspace pace':[],checks:['since','role'],explain:[],report:[],'said list':['since','search','limit','unlinked'], 'said remove':[], 'said browse':[],'said show':[], 'said link':['nothing'],'said reply':['with','unanswered','answered'],'said replies':['from-transcript','role','dry-run'],'said page':['search','questions','repeated','page','limit'],roles:[], 'role set':['provider','model','effort','permission-mode','sandbox','approval','dir','kind','viewer','autocompact','advisor','nudge'],
+  'relay-actions':['limit'], init:['config','humans','interactive','no-interactive','launch','dry-run','fresh','resume','no-prompt','terminal','distro','window','stop-file','new-window'], 'workspace attach':[], 'workspace settings':[], 'workspace wake-audit':['limit'], 'workspace set':['default-human','import-timezone','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','open-work-roles','digest-skip','wake-mode','speed','wake-roles','spare-work','spare-providers','feedback-closers','close-confirmers','rule-relays','guard-relays','said-relays','said-viewers','question-viewers','changes-viewers','stats-viewers','release-evidence','said-importers','session-role-grant','human-relays','pull-repositories','nudge-minutes','nudge-escalate','urgent-confirm-seconds','busy-cap-minutes','free-nudge-minutes','free-nudge-repeat-minutes','supervised','replace-roles','actuate-roles','real-roles','finish-roles','pick-start-roles','restart-roles','end-silent-roles','replace-tells','pace-setters','quiet-hours','checks'],'workspace pace':[],checks:['since','role'],explain:[],report:[],'said list':['since','search','limit','unlinked'], 'said remove':[], 'said browse':[],'said show':[], 'said link':['nothing'],'said reply':['with','unanswered','answered'],'said replies':['from-transcript','role','dry-run'],'said page':['search','questions','repeated','page','limit'],roles:[], 'role set':['provider','model','effort','permission-mode','sandbox','approval','dir','kind','viewer','autocompact','advisor','nudge'],
   add:['title','body','for','owner','priority','human-only','review-required','spare','johan-feedback','area','type','needs','effort','heavy','category','size','caused-by','topic','from-words','said','seen-tasks'],tasks:['status','owner','for','available','limit','after','spare','kind','area','type','uncategorised','closed-since','closing','line-length','johan-feedback'],confirm:['reject'],topics:['all'],'topic add':['body','keeper','link'],'topic from':[],'topic suggest':['limit'],'topic link':['label'],'topic unlink':[],'topic close':['into','reason','acknowledged'],'schedule add':['once','daily','weekly','at','tz','every','anchor','body','for','human-only'],'schedule list':['due','all'],'schedule show':['limit'],'schedule preview':['count'],'schedule edit':['expect','title','body','for','human-only','agent-allowed','once','daily','weekly','at','tz','every','anchor'],'schedule pause':['expect','reason'],'schedule resume':['expect'],'schedule archive':['expect','reason'],'schedule tick':[],show:['limit','before-event'],
-  take:['hours'],renew:['hours'],note:['words'],'words clear':['note'],supersede:['by','undo'],update:['expect','caused-by','title','body','priority','for','human-only','agent-allowed','review-required','no-review','spare','no-spare','johan-feedback','no-johan-feedback','area','type','needs','effort','heavy','no-heavy','category','size'],handoff:['brief-file','expect','seen-pr','seen-closed','seen-tasks'],release:[],submit:['reviewer'],review:['approve','reject','note','expect'],done:['ref'],drop:[],reopen:[],after:[],unafter:[],block:['kind','waits-on','on'],blockers:['task','chain','limit','all'],resolve:[],
+  take:['hours'],renew:['hours'],note:['words'],'words clear':['note'],supersede:['by','undo'],update:['expect','caused-by','title','body','priority','for','human-only','agent-allowed','review-required','no-review','spare','no-spare','johan-feedback','no-johan-feedback','area','type','needs','effort','heavy','no-heavy','category','size'],handoff:['brief-file','expect','seen-pr','seen-closed','seen-tasks'],release:[],submit:['reviewer'],review:['approve','reject','note','expect'],done:['ref','result','evidence','no-evidence','verify'],drop:[],reopen:[],after:[],unafter:[],block:['kind','waits-on','on'],blockers:['task','chain','limit','all'],resolve:[],
   'reminder add':['at'], 'reminder list':['limit'], 'reminder show':[], 'reminder cancel':[],
   'merge record':['commit','task','model','effort','reader','merged-at'],'merge show':[],'merge remove':[],'merge fill':['repo','limit','apply'],
   'remote export':['repo'],'remote import':['repo'],
-  'pending-questions':['for'],'changes-page':['since'],'stats-page':['days'],disclose:[],'ask-human':['for','options','recommend','command','new','seen','seen-pr','seen-facts','seen-notes','topic','said'],answer:['close','relayed-by','asked','on','new','said','approves'],withdraw:[],humans:['for','limit','untouched','brief','line-length'],send:['re','urgent','handover','seen-session','needs-reply','now','no-confirm','urgency','reason','seen-facts','seen-pr','seen-closed','seen-head','seen-tasks'],wait:['urgent','timeout','stop-file','since','idle-minutes','settle','settle-max'],inbox:['peek','state','limit','unread'],wake:['pending','since','ack','timeout','stop-file','idle-minutes','settle','settle-max','waiting-for','expect-minutes'],'idle-reason':['hours'],busy:[],free:[],outbox:['limit'],sent:['limit'],retitle:['owner','apply'],ack:[],
+  'pending-questions':['for'],'changes-page':['since'],'stats-page':['days'],'session-roles':['day'],disclose:[],'ask-human':['for','options','recommend','then','command','new','seen','seen-pr','seen-facts','seen-notes','topic','said'],'question-next':['then','expect'],answer:['close','relayed-by','asked','on','new','said','approves'],withdraw:[],humans:['for','limit','untouched','brief','line-length'],send:['re','ledger-read','urgent','handover','seen-session','needs-reply','now','no-confirm','urgency','reason','seen-facts','seen-pr','seen-closed','seen-head','seen-tasks'],wait:['urgent','timeout','stop-file','since','idle-minutes','settle','settle-max'],inbox:['peek','state','limit','unread'],wake:['pending','since','ack','timeout','stop-file','idle-minutes','settle','settle-max','waiting-for','expect-minutes'],'idle-reason':['hours'],busy:[],free:[],outbox:['limit'],sent:['limit'],retitle:['owner','apply'],ack:[],
   issue:['re','cost','to'],issues:['since'],'fact set':['source','checked-at','expect','answers','expires','guard','topic','words','said'],prune:['days','section','line-length'],forgotten:['days','section','limit','line-length'],'feedback add':['re'],'feedback list':['kind','author','all','limit','after'],'feedback close':['task','fact','dropped'],'fact get':[],'fact history':[],'codex accept':['replace'],'codex versions':[],'codex round':['force','model','keep'],facts:['limit'],'rule propose':['file','scope','kind','for'],'rule retire':['for'],'rule withdraw':[],'rule get':[],'rule list':['for','pending'],'rule diff':[],'rule export':['force'],'rule loaded':[],
   'archive run':['older-than','backup','manifest','dry-run','while-running'],'archive check':[],'archive vacuum':['while-running'],
+  'role-notes show':[], 'role-notes set':['file','expect'],
   'wip show':[],'wip set':['current','next','notes','expect'],sessions:[], 'session register':['provider','session-id','pid','replace'],'session heartbeat':['session-id'],'session end':['session-id'],usage:['until'],
   stop:['all','timeout','no-wait','force'],'stop-status':['quiet','stop-file'],stopped:[],'resume-work':['all'],'hold set':[],'hold clear':[],'hold show':[],
   context:['brief','since','limit','line-length'],status:['line-length'],'job run':['kind','wait','no-wait','job-version','load','mem'],'job list':[],'job settle':[],'job stats':[],pick:['slots','load','mem'],stats:['since','role','day'],'stats tasks':['since'],'stats import-tokens':[],search:['type','owner','status','since','limit','phrase','prefix','archived'],
@@ -448,17 +470,15 @@ function humanOutput(value: unknown, command?: string): string {
 }
 /** Warning lines on stderr and in the JSON result: a wait with no question (wip, checkpoint), a human task an answer may settle (answer). */
 /** For the sender of mail about a task: its status and last note, so a job already done or overtaken shows. */
-/** T2095: mail or a handoff that points a session at work that is over is held once (see guardHandOn). */
-/** T2179: when the mail's own text names an open pull request, a merged one named only in the task's text is background and holds nothing. */
-/** The pull requests a task's text and a mail name, with their states; those the mail names itself, when it names an open one, are the only ones judged. */
+/** The pull requests a task's text and a mail name, with their states; when the mail itself names an open one, only those it names: the task's merged ones are background (T2179). */
 function pullLookup(s: Store, task: Row, mail?: string): () => PullState[] {
   return () => {const repos=workspaceSettings(s).pull_repositories,key=(p:{repo:string;number:number})=>`${p.repo.toLowerCase()}#${p.number}`,mailRefs=mail===undefined?[]:readReferences(mail,repos,taskText(s,task)).refs,mailKeys=new Set(mailRefs.map(key)),all=new Map([...readReferences(taskText(s,task),repos).refs,...mailRefs].map(p=>[key(p),p])),states=lookupPulls([...all.values()],8000,p=>mailKeys.has(key(p))).states;const where=states.map(p=>({...p,via:mailKeys.has(key(p))?'mail' as const:'task' as const}));return where.some(p=>p.via==='mail'&&p.state==='OPEN')?where.filter(p=>p.via==='mail'):where;};
 }
-function guardHandOn(s: Store, taskId: string, targets: string[] | 'all', seen: {pr?: string; closed: boolean}, mail?: string): void {
+/** T2095: mail or a handoff about a task that is over is held once (see guardHandOn in tasks). --seen-pr is still taken, and needed no more. */
+function guardHandOn(s: Store, taskId: string, targets: string[] | 'all', seen: {pr?: string; closed?: t.SeenClosed}): void {
   if(s.acts(s.requireActor()))return;
-  const seenPulls=seen.pr?.split(',').map(value=>{check(/^#?[0-9]{1,7}$/.test(value.trim()),'--seen-pr takes pull request numbers separated by commas');return Number(value.trim().replace('#',''));});
-  const task=s.task(taskId);
-  t.guardHandOn(s,task,targets,pullLookup(s,task,mail),{pulls:seenPulls,closed:seen.closed});
+  for(const value of seen.pr?.split(',')??[])check(/^#?[0-9]{1,7}$/.test(value.trim()),'--seen-pr takes pull request numbers separated by commas');
+  t.guardHandOn(s,s.task(taskId),targets,{closed:seen.closed});
 }
 /** The brief's words, for the same-work guard; an unreadable file is refused by the handoff itself. */
 function briefText(path:string|undefined){try{return path===undefined?'':readFileSync(path,'utf8');}catch{return '';}}
@@ -466,7 +486,7 @@ function taskNow(s: Store, taskId: string): string {
   const task=s.task(taskId),id=`T${task.id}`;
   const last=s.get("SELECT actor,created_at,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1",s.ws,id);
   const note=last?Array.from(String(JSON.parse(last.detail).note??'').replace(/[\s\x00-\x1f\x7f]+/g,' ').trim()):[];
-  return `${id} is ${task.status}; ${last?`last note (${last.actor}, ${String(last.created_at).slice(0,10)}): ${note.slice(0,200).join('')}${note.length>200?'…':''}`:'no notes'}`;
+  return `${id} is ${t.closedAs(task)}; ${last?`last note (${last.actor}, ${String(last.created_at).slice(0,10)}): ${note.slice(0,200).join('')}${note.length>200?'…':''}`:'no notes'}`;
 }
 /** T2158: the state and last note of each task number a mail's text names (up to five, apart from its --re task), so work already done is seen before it is assigned. */
 function namedRows(s: Store, text: string, re: string|undefined): Row[] {
@@ -480,7 +500,7 @@ function namedTasks(s: Store, rows: Row[]): string[] {
   const lines: string[] = [];
   for (const task of rows.slice(0,5)) try {
     const id=`T${task.id}`,line=taskNow(s,id),status=String(task.status);
-    lines.push(status==='done'||status==='dropped'?`the mail names ${id}, which is ${status.toUpperCase()}: ${line}`:`the mail names ${line}`);
+    lines.push(status==='done'||status==='dropped'?`the mail names ${id}, which is ${t.closedAs(task).toUpperCase()}: ${line}`:`the mail names ${line}`);
   } catch {/* a failed look is no reason to fail the send */}
   return lines;
 }
@@ -488,9 +508,25 @@ function withWarnings(result: unknown, warnings: string[]): unknown {
   for (const line of warnings) console.error(`sassato: warning: ${line}`);
   return warnings.length && result && typeof result === 'object' ? { ...result, warnings } : result;
 }
+function readRoleNotesFile(file: string): string {
+  const fd=openSync(file,constants.O_RDONLY|constants.O_NONBLOCK);
+  try {
+    check(fstatSync(fd).isFile(),'Standing notes need a regular file');
+    const buffer=Buffer.alloc(ROLE_NOTES_LIMIT*4+1);
+    let size=0;
+    while(size<buffer.length) {
+      const read=readSync(fd,buffer,size,buffer.length-size,null);
+      if(!read)break;
+      size+=read;
+    }
+    check(size<buffer.length,`Standing notes may use at most ${ROLE_NOTES_LIMIT} characters`);
+    return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(buffer.subarray(0,size));
+  } finally { closeSync(fd); }
+}
 /** Where the version a command's --expect takes is shown. */
 function expectSource(command: string): string {
   if (command==='wip set'||command==='checkpoint save') return 'the WIP version, from sassato wip show (or version= on the wip line of context).';
+  if (command==='role-notes set') return 'the standing-notes version, from sassato role-notes show.';
   if (command==='progress save') return 'the progress version, from sassato progress show.';
   if (command==='fact set') return 'the fact version, from sassato fact get KEY.';
   if (command.startsWith('schedule ')) return 'the schedule revision, from sassato schedule show C1.';
@@ -533,6 +569,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     const str=(key:string):string|undefined=>typeof v[key]==='string'?v[key] as string:undefined;
     const num=(key:string):number|undefined=>str(key)===undefined?undefined:key==='expect'&&!/^-?[0-9]+$/.test(str(key)!)?(check(false,`--expect takes the current version as a number: ${expectSource(command)}`) as never):key==='priority'&&str(key)==='now'?t.NOW:key==='priority'&&str(key)==='normal'?0:integer(str(key),key);
     const bool=(key:string):boolean=>v[key]===true;
+    const seenClosed=():t.SeenClosed=>bool('seen-closed')||(str('seen-closed')?.split(',').map(id=>Number(id.slice(1)))??false);
     const expectNum=():number=>{need('expect');return num('expect')!;};
     const need=(key:string):string=>{const val=str(key);check(val!==undefined,`Missing --${key}`);return val;};
     const filled=(key:string):string=>{const val=need(key);check(val.trim()!=="",`--${key} is empty; write what applies, or "none" when there is nothing to add`);return val;};
@@ -554,6 +591,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     const empty=()=>check(p.length===0,`Unexpected argument: ${p[0]}`);
     const ruleOptions=()=>({once:str('once'),daily:bool('daily')||undefined,weekly:str('weekly'),at:str('at'),tz:str('tz'),every:str('every'),anchor:str('anchor')});
     const approval=str('approved-by-human');
+    check(approval===undefined||command!=='role-notes set','Standing notes can only be saved by their own role',3);
     check(approval===undefined||!command.startsWith('reminder '),'Reminders belong to the requesting role',3);
     check(approval===undefined||!command.startsWith('index ')&&!['init','restore','machine','migrate'].includes(command), 'Recorded approval applies only to commands in an existing workspace', 3);
     const db=databasePath(str('db')),workspace=str('workspace')??(process.env.SASSATO_WORKSPACE||undefined),actor=str('as')??(process.env.SASSATO_ROLE||undefined);
@@ -589,7 +627,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     else if(command==='restore') {const source=arg('backup');empty();check(str('db'),'Restore requires explicit --db NEW_FILE');result=await a.restoreDatabase(source,db,{force:bool('force'),actor});}
     else if(command==='machine') {empty();result=a.machine();}
     else {
-      const reads=['relay-actions','archive check','schedule list','schedule show','schedule preview','reminder list','reminder show','watch-status','supervise assignment','supervise status','supervise check','supervise log','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','merge show','tasks','topics','topic suggest','show','blockers','humans','pending-questions','changes-page','stats-page','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','said page','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
+      const reads=['relay-actions','archive check','schedule list','schedule show','schedule preview','reminder list','reminder show','watch-status','supervise assignment','supervise status','supervise check','supervise log','role-notes show','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','merge show','tasks','topics','topic suggest','show','blockers','humans','pending-questions','changes-page','stats-page','session-roles','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','said page','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
       const readonly=reads.includes(command)||['archive run','said replies'].includes(command)&&bool('dry-run')||['retitle','merge fill'].includes(command)&&!bool('apply')||command==='inbox'&&bool('peek')||['launch','import'].includes(command)&&bool('dry-run');
       store=new Store(db,actor,{readonly,managedWriteMode:command==='supervise reconcile'?'reconcile':command==='supervise ack'?'normal':command==='stopped'?'stop-ack':'normal'});
       const s=store;
@@ -627,6 +665,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           if(str('default-human')!==undefined)patch.default_human=str('default-human')==='none'?null:str('default-human')!;
           if(str('import-timezone')!==undefined)patch.import_timezone=str('import-timezone')!;
           if(str('stop-file')!==undefined)patch.stop_file=str('stop-file')==='none'?null:configPath(str('stop-file')!);
+          if(str('session-role-grant')!==undefined)patch.session_role_grant=parseSessionRoleGrant(str('session-role-grant')!);
           if(str('release-evidence')!==undefined)patch.release_evidence=str('release-evidence')==='none'?undefined:str('release-evidence');
           if(str('question-viewers')!==undefined)try{patch.question_viewers=str('question-viewers')==='none'?{}:JSON.parse(str('question-viewers')!);}catch{check(false,'--question-viewers must be valid JSON, such as {"web-viewer":["alice"]}, or none');}
           if(str('human-relays')!==undefined)try{patch.human_relays=str('human-relays')==='none'?{}:JSON.parse(str('human-relays')!);}catch{check(false,'--human-relays must be valid JSON, such as {"johan":["fable"]}, or none');}
@@ -696,15 +735,15 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'add': {const title=str('title')??rest('title');empty();try{const handed=str('owner')??str('for');if(handed!==undefined)guardSameWork(s,{refused:'Not added',text:`${title}\n${str('body')??''}`,recipients:[handed],seen:str('seen-tasks')});result=withSaid(s,str('said'),'T',()=>rel.addRelated(s,{title,body:str('body'),owner:str('owner'),forRole:str('for'),priority:num('priority'),humanOnly:bool('human-only'),reviewRequired:bool('review-required'),spare:bool('spare')||undefined,johanFeedback:bool('johan-feedback')||undefined,area:str('area'),type:str('type'),needs:str('needs'),effort:str('effort'),heavy:bool('heavy')||undefined,category:str('category'),size:str('size'),causedBy:str('caused-by')},{topic:str('topic'),fromWords:str('from-words')}));}catch(e){t.recordRefusal(s,'add',null,e);throw e;}break;}
         case 'confirm': {if(bool('reject')){const task=arg('task');result=rejectClose(s,task,rest('reason'));}else{const tasks=[arg('task'),...p.splice(0)];const rows=confirmCloses(s,tasks);result=tasks.length===1?rows[0]:rows;}break;}
         case 'tasks': empty();if(bool('closing')){check(!['status','available','after','spare','kind','area','type','uncategorised','closed-since','johan-feedback'].some((f)=>v[f]!==undefined),'--closing lists the closes that wait for a second session; it takes --owner, --for, --limit and --line-length only',2);result=closedSince(s,{since:'1970-01-01',owner:str('owner'),forRole:str('for'),limit:num('limit'),closing:true});break;}if(str('closed-since')!==undefined){check(!['status','available','after','spare','kind','area','type','uncategorised'].some((f)=>v[f]!==undefined),'--closed-since lists closed work; it takes --owner, --for, --limit and --line-length only',2);result=closedSince(s,{since:str('closed-since')!,owner:str('owner'),forRole:str('for'),limit:num('limit'),johanFeedback:bool('johan-feedback')||undefined});break;}result=t.listTaskPage(s,{status:str('status'),owner:str('owner'),forRole:str('for'),available:bool('available'),limit:num('limit'),after:str('after'),spare:bool('spare')||undefined,kind:str('kind'),area:str('area'),type:str('type'),uncategorised:bool('uncategorised')||undefined,johanFeedback:bool('johan-feedback')||undefined});break;
-        case 'show': {const task=arg('task');empty();result=task.startsWith('T')?t.showTask(s,task,{historyLimit:num('limit'),beforeEvent:num('before-event')}):a.showRecord(s,task);if((result as Row).kind==='topic'){const v=tp.showTopic(s,task);result={...(result as Row),links:v.links,pending_questions:v.pending_questions};}else if(task.startsWith('T'))result=rel.withTopicWork(s,result as Row,task);break;}
+        case 'show': {const task=arg('task');empty();result=task.startsWith('T')?t.showTask(s,task,{historyLimit:num('limit'),beforeEvent:num('before-event')}):a.showRecord(s,task,{agentNextSteps:true});if((result as Row).kind==='topic'){const v=tp.showTopic(s,task);result={...(result as Row),links:v.links,pending_questions:v.pending_questions};}else if(task.startsWith('T'))result=rel.withTopicWork(s,result as Row,task);break;}
         case 'retitle': empty();result=retitleImportedTasks(s,{owner:str('owner'),apply:bool('apply')});break;
         case 'take': case 'renew': {const task=arg('task'),hours=num('hours');empty();try{result=(command==='take'?t.takeTask:t.renewTask)(s,task,{hours});}catch(e){if(command==='take')t.recordRefusal(s,'take',task,e);throw e;}if(command==='take')result=rel.withTopicWork(s,result as Row,task);break;}
         case 'submit': {const task=arg('task'),note=rest('note');result=t.submitTask(s,task,note,str('reviewer')?.split(','));break;}
         case 'note': case 'release': case 'drop': case 'reopen': {const task=arg('task'),note=rest('note');try{result=command==='note'?t.noteTask(s,task,note,{words:bool('words')}):({release:t.releaseTask,drop:t.dropTask,reopen:t.reopenTask}[command]!)(s,task,note);}catch(e){if(command==='note')t.recordRefusal(s,'note',task,e);throw e;}break;}
         case 'update': {const task=arg('task');empty();check(!(bool('spare')&&bool('no-spare')),'Conflicting spare flags');check(!(bool('human-only')&&bool('agent-allowed')),'Conflicting human flags');check(!(bool('review-required')&&bool('no-review')),'Conflicting review flags');check(!(bool('johan-feedback')&&bool('no-johan-feedback')),'Conflicting Johan feedback flags');check(!(bool('heavy')&&bool('no-heavy')),'Conflicting heavy flags');result=t.updateTask(s,task,{version:integer(expectNum(),'expect',1),title:str('title'),body:str('body'),priority:num('priority'),forRole:str('for')==='none'?null:str('for'),humanOnly:bool('human-only')?true:bool('agent-allowed')?false:undefined,reviewRequired:bool('review-required')?true:bool('no-review')?false:undefined,spare:bool('spare')?true:bool('no-spare')?false:undefined,johanFeedback:bool('johan-feedback')?true:bool('no-johan-feedback')?false:undefined,area:str('area')==='none'?null:str('area'),type:str('type')==='none'?null:str('type'),needs:str('needs')==='none'?null:str('needs'),effort:str('effort')==='none'?null:str('effort'),heavy:bool('heavy')?true:bool('no-heavy')?false:undefined,category:str('category')==='none'?null:str('category'),size:str('size')==='none'?null:str('size'),causedBy:str('caused-by')==='none'?null:str('caused-by')});break;}
-        case 'handoff': {const task=arg('task'),to=arg('role'),summary=rest('summary');guardHandOn(s,task,[to],{pr:str('seen-pr'),closed:bool('seen-closed')});const moved=s.task(task);guardSameWork(s,{refused:'Not handed on',text:[moved.title,moved.body??'',summary,briefText(str('brief-file'))].join('\n'),recipients:[to],task:{...moved,owner:null},seen:str('seen-tasks')});check(str('brief-file')!==undefined || str('expect')===undefined,'--expect on handoff requires --brief-file');result=str('brief-file')===undefined?t.handoffTask(s,task,to,summary):briefs.pendingBoundHandoff(s,task,to,summary,checkpointEvidence(need('brief-file')),expectNum());break;}
+        case 'handoff': {const task=arg('task'),to=arg('role'),summary=rest('summary');guardHandOn(s,task,[to],{pr:str('seen-pr'),closed:seenClosed()});const moved=s.task(task);guardSameWork(s,{refused:'Not handed on',text:[moved.title,moved.body??'',summary,briefText(str('brief-file'))].join('\n'),recipients:[to],task:{...moved,owner:null},seen:str('seen-tasks')});check(str('brief-file')!==undefined || str('expect')===undefined,'--expect on handoff requires --brief-file');result=str('brief-file')===undefined?t.handoffTask(s,task,to,summary):briefs.pendingBoundHandoff(s,task,to,summary,checkpointEvidence(need('brief-file')),expectNum());break;}
         case 'review': {const task=arg('task');empty();check(bool('approve')!==bool('reject'),'Choose --approve or --reject');result=t.reviewTask(s,task,{approve:bool('approve'),note:need('note'),expected_version:integer(expectNum(),'expected version',1)});break;}
-        case 'done': {const task=arg('task');empty();try{result=t.doneTask(s,task,{ref:str('ref'),evidence:true});}catch(e){t.recordRefusal(s,'done',task,e);throw e;}result=withWarnings(result,t.evidenceWarnings(s,task));break;}
+        case 'done': {const task=arg('task');empty();try{result=t.doneTask(s,task,{ref:str('ref'),evidence:true,lines:{result:str('result'),evidence:str('evidence'),noEvidence:str('no-evidence'),verify:str('verify')}});}catch(e){t.recordRefusal(s,'done',task,e);throw e;}result=withWarnings(result,t.evidenceWarnings(s,task));break;}
         case 'after': case 'unafter': {const task=arg('task'),dep=arg('dependency');empty();result=(command==='after'?t.addDependency:t.removeDependency)(s,task,dep);break;}
         // block --on TASK waits on another task, such as the human-only task that holds a decision:
         // a dependency, so the task is ready and its owner woken when that task is done (T675).
@@ -717,7 +756,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           check(p.length<=(title===undefined?2:1),'ask-human takes one question text: quote it, and separate options with | inside --options (--options \'yes|no\')');
           const task=title===undefined?arg('task'):undefined,question=rest('question');
           const seenPulls=str('seen-pr')?.split(',').map(value=>{check(/^#?[0-9]{1,7}$/.test(value.trim()),'--seen-pr takes pull request numbers separated by commas');return Number(value.trim().replace('#',''));});
-          const ask={guard:true,seenNotes:bool('seen-notes'),seen:str('seen')?.split(','),seenPulls,seenFacts:str('seen-facts')?.split(',').map(v=>v.trim()),question,forRole:str('for'),options:str('options')?.split('|'),recommendation:str('recommend'),command:str('command')};
+          const ask={guard:true,seenNotes:bool('seen-notes'),seen:str('seen')?.split(','),seenPulls,seenFacts:str('seen-facts')?.split(',').map(v=>v.trim()),question,forRole:str('for'),options:str('options')?.split('|'),recommendation:str('recommend'),command:str('command'),nextSteps:str('then')};
           t.checkAsk(s,task,ask,title);
           // Looked up here, before the transaction that records the question.
           const text=[task===undefined?title:taskText(s,s.task(task)),question].join('\n');
@@ -732,14 +771,16 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           result=withWarnings(result,states.map(pull=>`${pullName(pull)} is ${pull.state}${pull.date?` ${pull.date}`:''}.`));
           break;
         } catch(e) {c.markRefusedAsk(s);t.recordRefusal(s,'ask-human',asksOn,e);throw e;}}
+        case 'question-next': {const question=arg('question');empty();result=updateQuestionNextSteps(s,question,need('then'),need('expect'));break;}
         case 'withdraw': {const question=arg('question');result=t.withdrawQuestion(s,question,rest('reason'));break;}
         case 'answer': {const asked=str('asked'),approves=str('approves');if(asked!==undefined){check(approves===undefined,'--approves needs a question asked before the message: it does not go with --asked');const relayedBy=str('relayed-by');check(relayedBy!==undefined,'--asked records a question nobody recorded: say who heard it with --relayed-by ROLE');const heard=rest('answer');result=withSaid(s,str('said'),'H',()=>t.recordAnswered(s,{question:asked,task:str('on'),title:str('new'),answer:heard,relayedBy,close:bool('close')}));result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}check(str('on')===undefined&&str('new')===undefined,'--on and --new go with --asked');const question=arg('question or task');const words=rest('answer');result=withSaid(s,str('said'),'H',()=>{const record=approves===undefined?undefined:answerApproval(s,question,words,str('said'),approves,readArgv),answered=t.answerQuestion(s,question,words,{close:bool('close'),relayedBy:str('relayed-by')});record?.();return answered;});result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}
         case 'changes-page': empty();result=changesPage(s,need('since'));break;
+        case 'session-roles': empty();result=sessionRoles(s,str('day')??'');break;
         case 'stats-page': empty();result=statsPage(s,num('days')??0);break;
         case 'disclose': {const task=arg('task'),value=arg('safe or security');result=disclose(s,task,value,rest('reason'));break;}
         case 'pending-questions': empty();result=pendingQuestions(s,need('for'));break;
-        case 'humans': empty();if(bool('brief')){check(str('limit')===undefined&&!bool('untouched'),'--brief shows the whole queue: leave out --limit and --untouched');result=t.humanBrief(s,{forRole:str('for')});break;}check(str('line-length')===undefined,'--line-length goes with --brief');result=t.humanQueue(s,{limit:num('limit'),forRole:str('for'),untouched:bool('untouched'),cut:hidden=>console.error(`sassato: ${hidden} more not shown; leave out --limit to see the whole queue`)});break;
-        case 'send': {const to=arg('recipient'),text=rest('message'),named=namedRows(s,text,str('re'));const reTask=str('re')===undefined?undefined:s.task(str('re')!),human=s.acts(s.requireActor()),own=!human&&reTask!==undefined&&t.ownsOrClosed(s,reTask);if(!human&&!own)t.guardNamedClosed(s,named,to==='all'?'all':to.split(','),{closed:bool('seen-closed')},str('re')===undefined?undefined:s.task(str('re')!));if(str('re')!==undefined&&!own)guardHandOn(s,str('re')!,to==='all'?'all':to.split(','),{pr:str('seen-pr'),closed:bool('seen-closed')},text);if(str('re')!==undefined)guardSameWork(s,{refused:'Not sent',text,recipients:to==='all'?[]:to.split(','),task:s.task(str('re')!),seen:str('seen-tasks')});if(!s.acts(s.requireActor())&&to!==s.requireActor())guardWrongHead(text,workspaceSettings(s).pull_repositories,{head:bool('seen-head')});result=c.send(s,to==='all'?'all':to.split(','),text,{task:str('re'),urgent:bool('urgent'),handover:bool('handover'),seenSession:bool('seen-session'),needsReply:bool('needs-reply'),now:bool('now'),urgency:str('urgency'),reason:str('reason'),guard:true,noConfirm:bool('no-confirm'),seenFacts:str('seen-facts')?.split(',').map(v=>v.trim())});const re=str('re');if(re!==undefined)try{console.error(`sassato: ${taskNow(s,re)}`);}catch{/* the mail is sent: a failed look must not read as a failed send */}for(const line of namedTasks(s,named))console.error(`sassato: ${line}`);if(own)for(const line of t.closedNotes(named,reTask!,(()=>{try{return pullLookup(s,reTask!,text)();}catch{return [];}})()))console.error(`sassato: ${line}`);if((result as Row).urgent&&!bool('no-confirm')) {
+        case 'humans': empty();if(bool('brief')){check(str('limit')===undefined&&!bool('untouched'),'--brief shows the whole queue: leave out --limit and --untouched');result=t.humanBrief(s,{forRole:str('for')});break;}check(str('line-length')===undefined,'--line-length goes with --brief');result=t.humanQueue(s,{limit:num('limit'),forRole:str('for'),untouched:bool('untouched'),agentNextSteps:true,cut:hidden=>console.error(`sassato: ${hidden} more not shown; leave out --limit to see the whole queue`)});break;
+        case 'send': {const to=arg('recipient'),said=rest('message'),text=bool('handover')?said:guardReviewRequest(s,{text:said,re:str('re'),recipients:to==='all'?'all':to.split(','),flagged:bool('urgent')||bool('needs-reply')||bool('now'),ledgerRead:bool('ledger-read')}),named=namedRows(s,text,str('re'));const reTask=str('re')===undefined?undefined:s.task(str('re')!),human=s.acts(s.requireActor()),own=!human&&reTask!==undefined&&t.ownsOrClosed(s,reTask);const recipients=to==='all'?'all' as const:to.split(',');if(str('re')!==undefined&&!own)guardHandOn(s,str('re')!,recipients,{pr:str('seen-pr'),closed:seenClosed()});if(!human&&!own)t.guardNamedClosed(s,text,named,recipients,{closed:seenClosed()});if(str('re')!==undefined)guardSameWork(s,{refused:'Not sent',text,recipients:to==='all'?[]:to.split(','),task:s.task(str('re')!),seen:str('seen-tasks')});if(!s.acts(s.requireActor())&&to!==s.requireActor())guardWrongHead(text,workspaceSettings(s).pull_repositories,{head:bool('seen-head')});result=c.send(s,to==='all'?'all':to.split(','),text,{task:str('re'),urgent:bool('urgent'),handover:bool('handover'),seenSession:bool('seen-session'),needsReply:bool('needs-reply'),now:bool('now'),urgency:str('urgency'),reason:str('reason'),guard:true,noConfirm:bool('no-confirm'),seenFacts:str('seen-facts')?.split(',').map(v=>v.trim())});const re=str('re');if(re!==undefined)try{console.error(`sassato: ${taskNow(s,re)}`);}catch{/* the mail is sent: a failed look must not read as a failed send */}for(const line of namedTasks(s,named))console.error(`sassato: ${line}`);if(!human)for(const line of t.closedNotes(named,reTask,(()=>{try{return reTask&&(own||t.reachesWorker(s,reTask,recipients))?pullLookup(s,reTask,text)():[];}catch{return [];}})()))console.error(`sassato: ${line}`);if((result as Row).urgent&&!bool('no-confirm')) {
           try { await startUrgentConfirmation(s,result as Row); }
           catch { console.error(`sassato: ${(result as Row).id} was sent; the receipt check could not start. Look with sassato sent.`); }
         }
@@ -829,6 +870,16 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'rule loaded': {const version=Number(arg('set version')),sum=arg('digest'),session=arg('session');empty();result=rules.recordRulesLoaded(s,version,sum,session);break;}
         case 'rule export': empty();result=s.tx(()=>{if(!bool('force'))return rules.exportRules(s);s.requireHuman();const done=rules.exportRules(s,{allowOlder:true});if(done)s.event('rule-set',s.workspace,'export-forced',{set_version:done.set_version});return done;});check(result,'A database in memory has no export');break;
         case 'facts': empty();result=c.facts(s,{limit:num('limit')});break;
+        case 'role-notes show': {const actor=s.requireActor(),role=p.shift()??actor;empty();result=readRoleNotes(s,role);break;}
+        case 'role-notes set': {
+          const expected=expectNum(),file=str('file');
+          check(file===undefined||!p.length,'Give standing notes as text or with --file');
+          const body=file===undefined?arg('standing notes text'):readRoleNotesFile(file);
+          empty();
+          const {warnings,...note}=saveRoleNotes(s,body,expected);
+          result=withWarnings(note,warnings);
+          break;
+        }
         case 'wip show': {const role=p.shift();empty();result=c.getWip(s,role);break;}
         case 'wip set': empty();{const warnings=humanWaits(s,{current:str('current'),next:str('next'),notes:str('notes')});result=withWarnings(c.setWip(s,{current:str('current'),next:str('next'),notes:str('notes'),expected_version:num('expect')}),warnings);}break;
         case 'sessions': empty();result=c.sessions(s);break;

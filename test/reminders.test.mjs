@@ -13,6 +13,7 @@ import { waitForWork } from '../dist/mail-wait.js';
 import { getNotificationProgress, parseScoredReceipt, saveNotificationProgress } from '../dist/notification-progress.js';
 import { enrollPendingWake, stagePendingWake } from '../dist/pending-wake.js';
 import { addReminder, cancelReminder, listReminders, readReminder } from '../dist/reminders.js';
+import { readRoleNotes, saveRoleNotes } from '../dist/role-notes.js';
 import { tickIfDue, tickSchedules } from '../dist/schedules.js';
 import { Store, SCHEMA_VERSION } from '../dist/storage.js';
 import { wake } from '../dist/wake.js';
@@ -176,13 +177,15 @@ test('a queued Codex wake stores a reference and reads the text only for its bou
   assert.equal(readReminder(a, stored.id).state, 'issued');
 });
 
-test('the reminder migration leaves existing roles and notification progress in place', t => {
+test('the reminder migration leaves existing standing notes and notification progress in place', t => {
   const { human, open } = fixture(t);
   const a = open('a');
   const progress = saveNotificationProgress(a, { cursor: 0, expected_version: 0 });
-  human.db.exec(stripRemindersSql + 'PRAGMA user_version=40');
+  saveRoleNotes(a, 'A saved fixture page', 0);
+  human.db.exec(stripRemindersSql + 'PRAGMA user_version=42');
   const migrated = open('a');
   assert.equal(migrated.get('PRAGMA user_version').user_version, SCHEMA_VERSION);
   assert.deepEqual(getNotificationProgress(migrated), progress);
+  assert.equal(readRoleNotes(migrated, 'a').body, 'A saved fixture page');
   assert.deepEqual(listReminders(migrated), []);
 });

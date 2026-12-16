@@ -35,7 +35,7 @@ export function webView(read, human, prices) {
   }
   async function statsView(query) {
     const days = daysOf(query, [1, 7, 30], 1);
-    return statsPage(await readStats(read, days, prices), days);
+    return statsPage(await readStats(read, days, prices), days, query.get("all") === "1");
   }
   // The open question that asks for a page's setting, when there is one and it may be read.
   async function asked(setting) {

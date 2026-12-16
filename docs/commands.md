@@ -169,6 +169,7 @@ advances handled notification progress or permits work in the frozen generation.
 | `pending-questions --for HUMAN` | The questions that wait on one human, highest task priority first, for a local page a viewer role reads (T3787). Off until a human names that viewer for that person: `workspace set --question-viewers '{"VIEWER":["HUMAN"]}' --as HUMAN`; the value replaces the whole map, and `none` takes every grant back. Each question has its number, task number and title, text, options, recommendation and whether the human is recorded as the one who asked (`asked_by_self`, as an import of old questions records it). No task list, answer, asker or command is in it, and a question whose text may hold a secret comes with `withheld` and no words. Anyone else, another person's name and any wider selector are refused; `humans` stays refused for a viewer. |
 | `changes-page --since DATE` | The pull requests merged since a date of the last 31 days, newest first, for a local page a viewer role reads (T3798). Off until a human names the viewer: `workspace set --changes-viewers ROLE --as HUMAN` (`none` takes it back). `changes` has a pull request only when every task it is for may be shown; each has its name, merge time, `release` (`released`, `waiting` when the release's history reaches back to the merge and does not hold it, `elsewhere` for a repository that is not part of the release, `unknown` without proof) and per task the number, title, Verify line, feedback mark and category. `withheld` has the bare numbers of all other tasks, and nothing that says which pull request, day or kind they belong to. A task may be shown when another role reviewed it as safe (`disclose`), or when it is closed and every one of its merges is proven to be in the running release. A task marked security, or with the area `security`, only by the second. Titles and lines that may hold a secret are withheld. Merges without a task are left out. |
 | `stats-page --days 1\|7\|30` | Sums for a local statistics page a viewer role reads (T3799): today, or the 7 or 30 days up to and with today. Off until a human names the viewer: `workspace set --stats-viewers ROLE --as HUMAN` (`none` takes it back). `sessions` has per agent role its model, minutes working, waiting by cause (`merge_lock`, `ci`, `gate`, `review`, `human`, `another_role`, `not_named`, `unconfirmed`, `other`) and not running, tasks finished, pull requests merged and bugs they caused, and tokens; `models` has the counts and tokens per model. The minutes are those of `stats --day`. A figure nobody measured is null, never zero: tokens are only what `stats import-tokens` was given, `working_minutes_without_tokens` says how much work they do not cover, and spans of one session that overlap give no figure. An import names no model, so tokens go to the model the role has now, marked `tokens_model: current_role`: a price worked out from them is an estimate where a role changed model; finished tasks and merges keep the model of their time. `coverage` says per part since when it is kept and whether it is partial. No title, note, answer, Verify line, reason or session number is returned. |
+| `session-roles --day DATE` | Which session had which role on one day (T3822), for a local count of tokens per role: session id, role, from and to, cut at the day's edges, and how many sessions have no id. Nothing else of them. Refused until a human allows one agent role one day in one time zone, for 1 to 7 days: `workspace set --session-role-grant "ROLE DAY ZONE DAYS" --as HUMAN` (`none` takes it back sooner). Another day, role or workspace, a viewer, a human, and the same role after the end are refused. With `session-files` as the last word the human also allows that role's local count to read that day's session files; sassato never reads them and only gives the answer on as `session_files`. |
 | `workspace set --release-evidence PATH\|none --as HUMAN` | The file a local timer writes with the commits of the running release (`web/release-evidence.mjs`). It proves something only while it is this user's own plain file, writable by no one else, whole, for exactly the two repositories a release is made of, and checked within the last 30 minutes. Missing, stale or failed evidence counts as not released. |
 | `disclose T1 safe\|security REASON` | Whether the changes page may show a task before its release. Any role marks a task `security`. `safe` is given by a human or by a role that neither holds the task nor wrote or recorded its merges, and covers the title, Verify line, feedback mark, category and pull requests as they are then: when one of them changes the task is held back again. A task that was ever marked `security` is made `safe` only by a human. |
 | `role set NAME --as alice [--provider NAME] [--model NAME] [--dir PATH] [--kind agent\|human]` | Create/change role; also supports --effort, --permission-mode, --sandbox, --approval; human required for permission changes |
@@ -336,7 +337,7 @@ words: none of it goes into a repository, CI, a pull request or a reviewer's inp
 | `release T1 REASON` | Remove ownership/lease, keep routing target; clear --for separately if needed |
 | `submit T1 SUMMARY [--reviewer ROLE[,ROLE]]` | Doing → review; summary should include refs/tests/handoff details. The waiters of the named reviewers wake; without `--reviewer`, the task's creator's waiter wakes when an agent other than the owner created it, else every eligible role's |
 | `review T1 --approve\|--reject --expect VERSION --note TEXT` | Review the inspected task version; stale approvals/rejections fail; rejection returns to doing and notifies owner. Work not yet submitted is refused with the `submit` command its owner runs first |
-| `done T1 [--ref TEXT]` | Complete owned doing/review task, with blockers/dependencies and required review checked. An agent's `done` is refused unless a note on the task by that role holds a line `Evidence: …` or `No evidence: <why>` of at least 10 characters after the label (T2835; the refusal gives the form and an example of each). Evidence is text (pull request and merge commit, the test that now passes, a line of output, figures) or the path of a file, a picture; a path that is not on disk draws a warning, not a refusal. A human is never refused, and `drop` is not touched. It sits beside the Johan-feedback Verify line, which is checked the same way. |
+| `done T1 [--ref TEXT] [--result TEXT] [--evidence TEXT \| --no-evidence REASON] [--verify TEXT]` | Complete owned doing/review task, with blockers/dependencies and required review checked. `--result`, `--evidence` or `--no-evidence`, and `--verify` write the closing note and close in one step (T3758): each line is one line, with or without its label, any may be left out when an earlier note holds it, and a close that is refused for any reason writes no note. A refusal for a missing line names every line that is missing, why this task needs it and the command that adds it; adding it and repeating is the way on, not a hand-over. An agent's `done` is refused unless a note or a submission for review on the task by that role holds a line `Evidence: …` or `No evidence: <why>` of at least 10 characters after the label (T2835; the refusal gives the form and an example of each). Evidence is text (pull request and merge commit, the test that now passes, a line of output, figures) or the path of a file, a picture; a path that is not on disk draws a warning, not a refusal. A human is never refused, and `drop` is not touched. It sits beside the Johan-feedback Verify line, which is checked the same way. |
 | `confirm T1@VERSION [T2@VERSION …]` | Confirm closes that wait for a second session (below), each at the version `tasks --closing` printed: a close proposed again since is refused. All or none: one refusal confirms nothing |
 | `confirm --reject T1@VERSION REASON` | Give a close back to the role that closed it: doing again, its done time and any approved review cleared, with urgent mail. The tasks after it, released at the close, stay released (their dependency on it is removed) and the mail names them |
 | `tasks --closing [--owner ROLE] [--for ROLE] [--limit N] [--line-length N]` | The closes that wait for a second session, oldest first, each as T1@VERSION with its result, Evidence and Verify lines, and a last line per confirmer that confirms all of theirs, so a batch is read and confirmed in one command. `tasks --status closing` lists them as tasks; `--status done` lists confirmed closes only |
@@ -530,7 +531,8 @@ sas blockers                         # explicit and derived open blockers
 sas blockers --task T1
 sas blockers --chain T1               # root causes across dependencies
 sas resolve B1 'Endpoint confirmed'
-sas ask-human T1 'Choose host' --for alice --options 'local|hosted' --recommend 2
+sas ask-human T1 'Choose host' --for alice --options 'local|hosted' --recommend 2 --then 'Check the deployment plan for the selected host'
+sas question-next H1 --then 'Check the rollout plan for the selected host' --expect 1
 sas ask-human T1 'Approve manual operation?' --for alice --command 'exact command text'
 sas humans --for alice               # omit --for for the shared human queue
 sas humans --for alice --brief       # what holds work back, then what can wait
@@ -546,6 +548,15 @@ opened; `other` and `external` wake nobody. So a task parked for later is blocke
 `ask-human` on a task prints its last three notes and its pending questions. When another role’s
 note, or a question another role asked or had answered, is newer than the asker’s own last write
 on the task, an agent’s ask is refused with those lines; `--seen-notes` repeats it.
+
+An agent asker can keep optional follow-up text with `ask-human … --then TEXT`.
+Agent CLI views of `humans` (without `--brief`) and `show H1` expose
+`next_steps` and `next_steps_version`. The asker's answer wake shows the current text.
+Only the asker can replace it with `question-next H1 --then TEXT --expect VERSION`.
+Use version 0 for a question without a plan and an empty string to clear a plan.
+Answering, removing answer text and restarting do not change the plan's version.
+Human and web views, mail, approval checks and exports omit this field. It is
+reminder text only and Sassato never runs it.
 
 `ask-human` first compares the new question and its task's title with the pending
 questions and those answered in the last 30 days (shared words, no model; an answered
@@ -576,12 +587,16 @@ the question is recorded and one line says what was not checked. A wake's open-w
 own-work entries say so when every pull request a task names is merged; with any state
 unknown they say nothing. A launcher's pending digest does not carry this line.
 
-`send ROLE TEXT --re T` and `handoff T ROLE` hand work on to another agent session, so they are held the same way
-(exit 4, nothing sent) when the task is closed or a pull request its title, body or notes name
-is merged or closed. The refusal prints the task's state, its last note and each such pull
-request. If the mail is still right, repeat it with `--seen-closed` (for a closed task) and
-`--seen-pr 12,13` (every number shown). Mail to a human or a relay, to yourself, or to the
-task's owner is not held, nor is a handoff to yourself. A `send --re T` by T's owner, or by the session that closed it (T2819), is not held either: it is delivered, and the receipt prints `Note: T… is closed (done)` and `Note: PR … is merged` for each closed task or merged or closed pull request it names. A send without `--re`, a send `--re` another's task, and every handoff are held as above.
+`send ROLE TEXT --re T` and `handoff T ROLE` hand work on to another agent session, so they are held once
+(exit 4, nothing sent) when T itself is closed, or closing (done and not yet confirmed, and called so). A `send` is also held when it says itself that a closed
+task is open, still open, unstarted or not started (a question, a condition, the past and a denial do not count, nor does another task in the sentence). The refusal prints the task's state and its last note; if the mail is
+still right, repeat it with `--seen-closed`, alone or with the numbers shown (`--seen-closed T12,T13`, each one
+needed). Mail to a human or a relay, to yourself, or to the task's owner is not held, nor is a `send --re T` by T's
+owner or by the session that closed it (T2819).
+
+Other closed tasks and merged or closed pull requests that the mail names, or the pull requests that T's own text names when the mail names no open
+one, hold nothing (T3756): the mail is sent, and the receipt prints `Note: T… is closed (done)`, `Note: T… is closing (done, not yet confirmed)` or `Note: PR … is
+merged` for each. `--seen-pr 12,13` is still taken, and needed only by `ask-human`; given more than once, every number counts.
 
 `add --for ROLE` (or `--owner`), `send --re T` and `handoff` from an agent session are also held once when they
 may set a second session on one piece of work: an open, doing or in-review task whose owner (or, unowned, the role it is for) is
@@ -657,7 +672,7 @@ on the task or on a new one owned by and for the relaying role. `--relayed-by` i
 | --- | --- |
 | `send ROLE --handover TEXT` | A request to a supervised generation to hand over (T3154): urgent, marked on the mail, with the fixed first line `Hand-over request (sassato send --handover).` Only such a mail is a request, for the generation and for the half-done report ([supervisor.md](supervisor.md)); any other text that starts with that line is refused. A text naming a task's hand-off or holder is refused unless `--seen-session` is given (T3259) |
 | `supervise withdraw ROLE --reason TEXT` | Withdraws a request to hand over sent by mistake (T3259): the asker's open requests to the role's current generation (a human's: anyone's) are marked withdrawn and the worker is told in one urgent mail; refused once the generation wrote ready or was replaced ([supervisor.md](supervisor.md)) |
-| `send ROLE[,ROLE]\|all TEXT [--re T1] [--urgent \| --now] [--needs-reply] [--no-confirm]` | Append message, snapshot recipients, optional task link; `all` is every agent role but the sender (a human role is reached only by name); `--needs-reply` asks each recipient for a reply or review. With `--re`, one line on stderr gives the sender the task's status and the first 200 characters of its last note, so a done or overtaken job shows |
+| `send ROLE[,ROLE]\|all TEXT [--re T1] [--urgent \| --now] [--needs-reply] [--no-confirm] [--ledger-read]` | Append message, snapshot recipients, optional task link; `all` is every agent role but the sender (a human role is reached only by name); `--needs-reply` asks each recipient for a reply or review. With `--re`, one line on stderr gives the sender the task's status and the first 200 characters of its last note, so a done or overtaken job shows. An agent's `--urgent`, `--now` or `--needs-reply` mail to another agent that asks for the review of a pull request or a head is not sent while its task is open, doing or blocked (T3803): the verdict would be refused after the read. The task is the one the asking sentence names, else `--re`, else the only one the mail opens with. The refusal names the step (`submit T1 "summary" --reviewer ROLE`, or take it first) and quotes the sentence. Mail without those flags, a verdict, a design read, a list of pull requests and a read before an install pass. `--ledger-read` is for work from outside that no session here submits (another computer, a person's own pull request): the mail ends with how to record that read, and it is refused for a task in review and for one a role here holds, blocked or not |
 | `inbox [--peek] [--state unread\|read\|done] [--limit N]` | Unread first; marks only returned unread messages read unless --peek |
 | `sent [--limit N]` (alias `outbox`) | Sent messages with unread/read/acked status per recipient; JSON retains receipt timestamps |
 | `ack M1 [M2 ...]` | Atomically mark up to 100 addressed messages done; validate the whole batch first; retries preserve timestamps |
@@ -938,6 +953,14 @@ open questions to humans (asked by it or on a task it owns), each with `age_days
 `untouched` as in `humans`. Non-inbox counts are lower bounds.
 Detailed commands show full records. JSON context is limited to roughly 5800 characters;
 terminal context to 40 lines/6000 characters.
+
+### Standing role notes
+
+`role-notes show [ROLE]` reads a role's standing notes or defaults to your own.
+`role-notes set (TEXT | --file PATH) --expect VERSION` replaces your own page.
+Use version 0 for an unsaved page and the current version for each later edit.
+The size warning starts at 7,000 characters and the limit is 8,000. See
+[standing notes](context-management.md#standing-notes) for startup behavior.
 
 ## Heavy jobs on a shared machine
 
@@ -1443,7 +1466,7 @@ sassato: Task is for lead. Ask lead to retarget it to you (sassato update T3 --f
 $ sas note T1 "Fixed the tokenizer; tests in test/parse.test.mjs" --as builder
 { "id": "T1", "title": "Fix the parser", "status": "doing", "version": 3, … }
 
-$ sas done T1 --as builder
+$ sas done T1 --result "Merged as #12" --evidence "test/parse.test.mjs passes" --as builder
 T1 done: Fix the parser
 
 $ sas done T2 --note "x" --as builder

@@ -20,7 +20,7 @@ export function readSassato(workspace) {
 /**
  * The sessions at work, or all of them. A role works when its process runs and it holds unfinished work. One that should
  * work and does not comes first: it holds a task in work or review while its process is gone, or has not answered the
- * supervisor in time. A heartbeat says nothing here: no session renews it while it works.
+ * supervisor in time. Where sassato cannot tell whether the process runs, the page says so and raises no alarm. A heartbeat says nothing here: no session renews it while it works.
  */
 export async function readSessions(read, all = false) {
   const snapshot = await read("supervise", "status");
@@ -28,13 +28,15 @@ export async function readSessions(read, all = false) {
     const work = worker.work.filter((item) => taskId.test(item.id));
     const active = work.filter(({ status }) => status === "doing" || status === "review");
     const running = worker.session?.state === "running" && !worker.session.ended_at;
+    const unknown = worker.session?.state === "unknown" && !worker.session.ended_at;
     const supervised = ["running", "draining"].includes(worker.management?.state);
     const silent = supervised && worker.responsiveness?.state === "overdue";
+    const expected = supervised || active.length > 0;
     return {
       worker, work, active,
-      state: silent ? "Not answering" : running ? "Running" : "Stopped",
-      attention: silent || (!running && (supervised || active.length > 0)),
-      shown: running && work.length > 0,
+      state: silent ? "Not answering" : running ? "Running" : unknown ? "Not known" : "Stopped",
+      attention: silent || (!running && !unknown && expected),
+      shown: running ? work.length > 0 : unknown && expected,
     };
   });
   const listed = roles.filter((role) => all || role.attention || role.shown)

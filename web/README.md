@@ -79,7 +79,8 @@ human has named it with `sassato workspace set --release-evidence PATH --as HUMA
 ## User service
 
 `sassato-web.service` is the proposed user unit. It assumes Node 24.21.0 and
-`sassato` are already available at the paths shown in the unit. Use the exact
+`sassato` are already available at the paths shown in the unit. Its PATH also needs the
+folder of the `claude` launcher (`~/.local/bin`): without it the page shows Claude sessions as "Not known". Use the exact
 reviewed commit SHA from the handoff for every file. For example, read each file
 from the Sassato repository with `git show <reviewed-sha>:web/server.mjs`, changing
 the filename as needed. Place `server.mjs`, `read.mjs`, and `render.mjs` in
