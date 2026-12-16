@@ -158,20 +158,21 @@ export async function runReply(argv: string[], database: (path?: string) => stri
     db = database(option('db'));
     const relay = process.env.SASSATO_ROLE;
     if (!relay || input.isTTY) return;
-    const raw = await readAll(input);
-    if (raw === undefined) { log(db, 'a reply was not stored: it is too long'); return; }
-    const hook = JSON.parse(raw) as { last_assistant_message?: unknown; session_id?: unknown; prompt_id?: unknown }, turn = turnOf(hook), words = hook.last_assistant_message;
-    if (typeof words !== 'string' || !words.trim() || !turn) return;
-    // Judged before anything is written: a text that may hold a secret reaches neither the spool nor the log.
-    const reply: Reply = { reply: true, text: mayHoldSecret(words) ? null : words, relay, ...turn, named: namedEntries(words), workspace: option('workspace') ?? (process.env.SASSATO_WORKSPACE || undefined), cwd: process.cwd(), at: now() };
-    let keep = true;
     try {
-      const s = new Store(db, undefined, { readonly: true, busyTimeout: BUSY_MS });
-      try { keep = !refusal(s, reply) && (answered(s, reply).length > 0 || spooledMessages(db).some((m) => m.session === turn.session && m.prompt === turn.prompt)); } finally { s.close(); }
-    } catch { /* it cannot tell now: the spool keeps the reply until it can */ }
-    if (!keep) return;
-    spool(db, reply);
-    drain(db);
+      const raw = await readAll(input);
+      if (raw === undefined) { log(db, 'a reply was not stored: it is too long'); return; }
+      const hook = JSON.parse(raw) as { last_assistant_message?: unknown; session_id?: unknown; prompt_id?: unknown }, turn = turnOf(hook), words = hook.last_assistant_message;
+      if (typeof words !== 'string' || !words.trim() || !turn) return;
+      // Judged before anything is written: a text that may hold a secret reaches neither the spool nor the log.
+      const reply: Reply = { reply: true, text: mayHoldSecret(words) ? null : words, relay, ...turn, named: namedEntries(words), workspace: option('workspace') ?? (process.env.SASSATO_WORKSPACE || undefined), cwd: process.cwd(), at: now() };
+      let keep = true;
+      try {
+        const s = new Store(db, undefined, { readonly: true, busyTimeout: BUSY_MS });
+        try { keep = !refusal(s, reply) && (answered(s, reply).length > 0 || spooledMessages(db).some((m) => m.session === turn.session && m.prompt === turn.prompt)); } finally { s.close(); }
+      } catch { /* it cannot tell now: the spool keeps the reply until it can */ }
+      if (!keep) return;
+      spool(db, reply);
+    } finally { if (existsSync(spoolDir(db))) drain(db); }
   } catch (error) {
     if (db) log(db, `a reply failed: ${reason(error)}`);
   }
@@ -185,34 +186,35 @@ export async function runSaid(argv: string[], database: (path?: string) => strin
     // A session sassato did not start has no role, and nothing of it is kept.
     const session = process.env.SASSATO_ROLE;
     if (!session || input.isTTY) return;
-    const raw = await readAll(input);
-    if (raw === undefined) { log(db, 'not stored: the message is too long'); return; }
-    let words = raw, turn: ReturnType<typeof turnOf>;
-    const fromHook = argv.includes('--from-hook');
-    if (fromHook) {
-      const hook = JSON.parse(words) as { prompt?: unknown; session_id?: unknown; prompt_id?: unknown }, prompt = hook.prompt;
-      turn = turnOf(hook);
-      if (typeof prompt !== 'string') { log(db, 'not stored: the hook input holds no prompt'); return; }
-      if (NOT_TYPED.test(prompt)) return;
-      words = prompt;
-    }
-    if (!words.trim()) return;
-    const relay = option('relayed-by') ?? session, as = option('as');
-    if (relay !== session) { log(db, `not stored: a session of ${session} does not record for ${relay}`); return; }
-    if (!as) { log(db, 'not stored: --as names the human'); return; }
-    const given = option('at'), time = given === undefined ? Date.now() : Date.parse(given);
-    if (Number.isNaN(time)) log(db, 'stored with the present time: --at is not a time');
-    const message: Message = { text: words, as, relay, workspace: option('workspace') ?? (process.env.SASSATO_WORKSPACE || undefined), cwd: process.cwd(), re: option('re'), at: new Date(Number.isNaN(time) ? Date.now() : time).toISOString(), fromHook, ...turn };
-    // Asked before anything is written, so that another role's prompt does not reach the disk.
-    let why: string | undefined;
     try {
-      const s = new Store(db, undefined, { readonly: true, busyTimeout: BUSY_MS });
-      try { why = refusal(s, message); } finally { s.close(); }
-    } catch { /* it cannot tell now: the spool keeps the message until it can */ }
-    // Still a call that empties the spool: what waits there unjudged is stored or removed.
-    if (why) { log(db, `not stored: ${why}`); if (existsSync(spoolDir(db))) drain(db); return; }
-    spool(db, message);
-    drain(db);
+      const raw = await readAll(input);
+      if (raw === undefined) { log(db, 'not stored: the message is too long'); return; }
+      let words = raw, turn: ReturnType<typeof turnOf>;
+      const fromHook = argv.includes('--from-hook');
+      if (fromHook) {
+        const hook = JSON.parse(words) as { prompt?: unknown; session_id?: unknown; prompt_id?: unknown }, prompt = hook.prompt;
+        turn = turnOf(hook);
+        if (typeof prompt !== 'string') { log(db, 'not stored: the hook input holds no prompt'); return; }
+        if (NOT_TYPED.test(prompt)) return;
+        words = prompt;
+      }
+      if (!words.trim()) return;
+      const relay = option('relayed-by') ?? session, as = option('as');
+      if (relay !== session) { log(db, `not stored: a session of ${session} does not record for ${relay}`); return; }
+      if (!as) { log(db, 'not stored: --as names the human'); return; }
+      const given = option('at'), time = given === undefined ? Date.now() : Date.parse(given);
+      if (Number.isNaN(time)) log(db, 'stored with the present time: --at is not a time');
+      const message: Message = { text: words, as, relay, workspace: option('workspace') ?? (process.env.SASSATO_WORKSPACE || undefined), cwd: process.cwd(), re: option('re'), at: new Date(Number.isNaN(time) ? Date.now() : time).toISOString(), fromHook, ...turn };
+      // Asked before anything is written, so that another role's prompt does not reach the disk.
+      let why: string | undefined;
+      try {
+        const s = new Store(db, undefined, { readonly: true, busyTimeout: BUSY_MS });
+        try { why = refusal(s, message); } finally { s.close(); }
+      } catch { /* it cannot tell now: the spool keeps the message until it can */ }
+      // Still a call that empties the spool: what waits there unjudged is stored or removed.
+      if (why) { log(db, `not stored: ${why}`); return; }
+      spool(db, message);
+    } finally { if (existsSync(spoolDir(db))) drain(db); }
   } catch (error) {
     // The message the hook carries must go through whatever happens here.
     if (db) log(db, `failed: ${reason(error)}`);

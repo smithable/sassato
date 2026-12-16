@@ -17,7 +17,7 @@ import { launchWatch,reconcileWatch,handedOver } from '../dist/launch-watch.js';
 import { windowArgs } from '../dist/launch-watched.js';
 import { launchLockPath,grantManagedWatch } from '../dist/launch-admission.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
-import { sidecar } from '../dist/supervised-watch.js';
+import { sidecar,walWriter } from '../dist/supervised-watch.js';
 import { acceptCodexVersion,workspaceSettings,setWorkspaceSettings,checkCodexVersion } from '../dist/workspace-settings.js';
 
 const thread='f837a924-bc2e-472b-9bca-07b93cc531ae';
@@ -445,6 +445,25 @@ test('a grant lets the worker itself start its watch, telling the default human;
   await assert.rejects(()=>launchWatch(w,'b',f.remote,thread,undefined,undefined,other),/ordinary launch cannot adopt or bypass it/,'a grant nobody made is refused');
   f.operator.run("UPDATE managed_workers SET state='draining'");
   await assert.rejects(()=>launchWatch(w,'b',f.remote,thread,undefined,undefined,grant),/not running or ready/,'a grant is checked again at the line');
+});
+
+test('a watch retries the writer lock without replaying work (T3514)',async t=>{
+  const f=await fixture(t),db=f.operator.path,attempts=[];
+  const watch=new Store(db,f.operator.actor,{busyTimeout:5,onBusy:attempt=>{
+    attempts.push(attempt);
+    f.operator.db.exec('ROLLBACK');
+  }});
+  t.after(()=>watch.close());
+  watch.use(f.operator.workspace);
+  f.operator.db.exec('BEGIN IMMEDIATE');
+  const writer=walWriter(db);
+  if(writer!==undefined)assert.equal(writer,process.pid);
+  let calls=0;
+  watch.tx(()=>calls++);
+  assert.deepEqual([attempts,calls],[[1],1]);
+  const error=Object.assign(new Error('database is locked'),{errcode:5});
+  assert.throws(()=>watch.tx(()=>{calls++;throw error;}),e=>e===error);
+  assert.deepEqual([attempts,calls],[[1],2]);
 });
 
 /** The sidecar of a supervised Codex generation (T2425): its window, its conversation and the one watch it may start. */

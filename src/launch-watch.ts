@@ -144,12 +144,12 @@ export async function launchWatch(operator:Store,role:string,remote:string,threa
     check(uuid.test(thread),'A registered Codex thread UUID is required');
     check(/^unix:\/\/\/[^\s\0]+$/.test(remote),'Use an explicit local unix:///absolute/path endpoint');
     // A ready generation is frozen for ordinary writes, and the lock's release is one: a granted watch takes and gives the lock in the stop-acknowledge mode.
-    if(grant){lockStore=new Store(operator.path,role,{managedCredentials:grantCredentials(grant),managedWriteMode:'stop-ack'});lockStore.use(operator.workspace);}
+    if(grant){lockStore=new Store(operator.path,role,{onBusy:operator.onBusy,managedCredentials:grantCredentials(grant),managedWriteMode:'stop-ack'});lockStore.use(operator.workspace);}
     release=acquireLaunchLock(lockStore??operator,role,{managed:grant});
   } catch(error) {lockStore?.close();throw refused(error);}
   try {
     let s:Store;
-    try {s=new Store(operator.path,role,grant?{managedCredentials:grantCredentials(grant)}:undefined);} catch(error) {throw refused(error);}
+    try {s=new Store(operator.path,role,grant?{onBusy:operator.onBusy,managedCredentials:grantCredentials(grant)}:undefined);} catch(error) {throw refused(error);}
     try {
       try {s.use(operator.workspace);} catch(error) {throw refused(error);}
       return await observe(s,human,remote,thread,clock,timing,refused,grant);
@@ -320,7 +320,7 @@ async function observe(s:Store,human:string,remote:string,thread:string,clock:()
       let h:Store|undefined;
       try {
         check(!!grant,'A watch without a grant cannot end a managed generation',4);
-        h=new Store(s.path,role,{managedCredentials:grantCredentials(grant!),managedWriteMode:'stop-ack'});h.use(s.workspace??undefined);
+        h=new Store(s.path,role,{onBusy:s.onBusy,managedCredentials:grantCredentials(grant!),managedWriteMode:'stop-ack'});h.use(s.workspace??undefined);
         const seen=handedOver(h,role,thread,epoch);check(!!seen,'The ready record is no longer readable',4);
         record(h,role,'handover-seen',{epoch,generation:seen!.generation,ready_event:seen!.event});
         closePendingWake(h,epoch);

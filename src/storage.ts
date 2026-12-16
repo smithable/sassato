@@ -44,8 +44,10 @@ export class Store {
   private statements = new Map<string, StatementSync>();
   private authorizedWriter:{workspace:number;actor:string|null}|null=null;
   private readonly credentials:ManagedCredentials;
+  readonly onBusy?: (attempt: number) => void;
   private readonly managedWriteMode:ManagedWriteMode;
-  constructor(path: string, actor?: string, options: { readonly?: boolean; create?: boolean; managedCredentials?:ManagedCredentials; managedWriteMode?:ManagedWriteMode; busyTimeout?: number } = {}) {
+  constructor(path: string, actor?: string, options: { readonly?: boolean; create?: boolean; managedCredentials?:ManagedCredentials; managedWriteMode?:ManagedWriteMode; busyTimeout?: number; onBusy?: (attempt: number) => void } = {}) {
+    this.onBusy = options.onBusy;
     this.credentials=options.managedCredentials??{generation:process.env.SASSATO_WORKER_GENERATION,token:process.env.SASSATO_WORKER_TOKEN};
     this.managedWriteMode=options.managedWriteMode??'normal';
     this.path = path === ':memory:' ? path : databasePath(path); path = this.path;
@@ -73,7 +75,7 @@ export class Store {
   authenticateManaged():void { assertManagedIdentity(this,this.credentials); }
   writableFork():Store {
     check(this.path!==':memory:','Runtime observation needs a file-backed coordination database',4);
-    const fork=new Store(this.path,this.actor??undefined,{managedCredentials:this.credentials,managedWriteMode:this.managedWriteMode});
+    const fork=new Store(this.path,this.actor??undefined,{managedCredentials:this.credentials,managedWriteMode:this.managedWriteMode,onBusy:this.onBusy});
     fork.use(this.workspace);fork.relay=this.relay;return fork;
   }
   private prepare(sql: string): StatementSync {
@@ -96,7 +98,17 @@ export class Store {
   }
   tx<T>(fn: () => T): T {
     if (this.depth) return fn();
-    this.db.exec('BEGIN IMMEDIATE'); this.depth++;
+    // A supervised watch can outlive a writer. Retry only lock acquisition, before any
+    // callback or delivery runs. Each attempt already waits for SQLite's busy timeout.
+    for (let attempt = 1; ; attempt++) {
+      try { this.db.exec('BEGIN IMMEDIATE'); break; }
+      catch (error) {
+        const code = (error as { errcode?: number }).errcode;
+        if (!this.onBusy || attempt >= 4 || code === undefined || (code & 255) !== 5) throw error;
+        this.onBusy(attempt);
+      }
+    }
+    this.depth++;
     try { assertManagedWrite(this,this.credentials,this.managedWriteMode);this.authorizedWriter={workspace:this.ws,actor:this.actor};const result = fn(); this.db.exec('COMMIT'); return result; }
     catch (error) { try { this.db.exec('ROLLBACK'); } catch { /* Preserve original error if SQLite already rolled back. */ } throw error; }
     finally { this.depth--;this.authorizedWriter=null; }
