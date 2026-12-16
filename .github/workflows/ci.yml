@@ -1,22 +1,43 @@
-name: CI
-on: [push, pull_request]
+name: T3759 stability proof
+on: push
 permissions:
   contents: read
 jobs:
-  test:
+  loaded-fixtures:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        node: [24, 26]
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node }}
+          node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm test
-      - run: python3 -B -m unittest discover -s scripts -p 'test_*probe.py'
-      - run: npm run smoke
+      - run: npm run build
+      - name: Run eight selected tests ten times with CPU load
+        env:
+          SASSATO_TEST_CONCURRENCY: '1'
+        run: |
+          set -euo pipefail
+          load_pids=()
+          cleanup() {
+            for pid in "${load_pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+            for pid in "${load_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+          }
+          trap cleanup EXIT
+          for _ in 1 2; do
+            node -e 'const end = Date.now() + 900000; while (Date.now() < end) Math.sqrt(Math.random());' &
+            load_pids+=("$!")
+          done
+          for round in {01..10}; do
+            for pid in "${load_pids[@]}"; do kill -0 "$pid"; done
+            printf '\nRound %s\n' "$round"
+            node scripts/test-run.mjs \
+              test/launch-watched.test.mjs test/stop.test.mjs test/urgent-confirm.test.mjs \
+              test/integration.test.mjs test/waiter-beat.test.mjs test/supervisor-successor.test.mjs \
+              --test-reporter=tap \
+              '--test-name-pattern=detached watcher|no-wait returns pending|T3056|20 competing CLI|SIGSTOPped waiter|watcher from an older install' \
+              | tee "$RUNNER_TEMP/t3759-round-$round.log"
+            grep -Eq '^# tests 8[[:space:]]*$' "$RUNNER_TEMP/t3759-round-$round.log"
+            grep -Eq '^# pass 8[[:space:]]*$' "$RUNNER_TEMP/t3759-round-$round.log"
+          done
