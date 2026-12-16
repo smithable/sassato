@@ -7,11 +7,12 @@ import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { send, inbox } from '../dist/coordination.js';
-import { addTask, noteTask } from '../dist/tasks.js';
+import { addTask, answerQuestion, askHuman, handoffTask, noteTask } from '../dist/tasks.js';
 import { requestStop } from '../dist/control.js';
 import { getNotificationProgress, saveNotificationProgress } from '../dist/notification-progress.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { wake, wakeText } from '../dist/wake.js';
+import { updateQuestionNextSteps } from '../dist/humans.js';
 import { beatFile } from '../dist/waiter-beat.js';
 import { fixtureConfig } from './fixtures/team.mjs';
 
@@ -327,4 +328,25 @@ test('a wake refused at its acknowledgement leaves no beat behind (T2684)', t =>
   const run = spawnSync(process.execPath, ['bin/sassato.js', 'wake', '--db', f.b.path, '--as', 'b', '--workspace', 'team', '--stop-file', f.stopFile, '--timeout', '1', '--ack', 'M999999'], { encoding: 'utf8' });
   assert.notEqual(run.status, 0, run.stdout);
   assert.equal(existsSync(beatFile(f.b, 'b')), false);
+});
+
+test('an answer wake carries current next steps for its agent asker only', async t => {
+  const f = fixture(t);
+  const task = as(f.s, 'b', () => addTask(f.s, { title: 'Review fixture timing', owner: 'b' }));
+  const question = as(f.s, 'b', () => askHuman(f.s, task.id, {
+    question: 'Does the fixture timing work?', nextSteps: 'Measure the fixture after the decision',
+  }));
+  as(f.s, 'b', () => handoffTask(f.s, task.id, 'a', 'Continue the fixture after the decision.'));
+  const owner = new Store(join(f.dir, 'state.db'), 'a'); owner.use('team');
+  t.after(() => owner.close());
+  saveNotificationProgress(owner, { cursor: f.latest(), expected_version: 0 });
+  answerQuestion(f.s, question.id, 'Yes, proceed.');
+  updateQuestionNextSteps(f.b, question.id, 'Measure the final fixture', 1);
+  const askerWake = await quick(f);
+  assert.match(askerWake.text, /A: Yes, proceed/);
+  assert.match(askerWake.text, /Asker's next steps: Measure the final fixture/);
+  assert.doesNotMatch(askerWake.text, /Measure the fixture after the decision/);
+  const ownerWake = await wake(owner, { stopFile: f.stopFile, timeout: 3, settle: 1, settleMax: 2 });
+  assert.match(ownerWake.text, /A: Yes, proceed/);
+  assert.doesNotMatch(ownerWake.text, /Measure the (final )?fixture/);
 });
