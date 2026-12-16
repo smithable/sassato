@@ -120,6 +120,8 @@ the descendants read is then unknown (a stand-down); a replacement in progress f
 waiter this generation armed. `look.jobs` counts a job that left orphans, in every workspace, as the
 attended probe does, so a nudge reads such a role as `busy`. Before counting, the supervisor
 applies the same proof as `job settle` to clear any orphan records it can verify.
+Controller recovery uses the same proof before checking for jobs across workspaces.
+Its refusal identifies the job when a running job or unresolved leftover blocks recovery.
 
 `supervise ping ROLE` records a generation-bound nonce, at most once per 60 seconds
 for that role and generation, with a 120-second acknowledgment deadline. The

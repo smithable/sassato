@@ -192,6 +192,11 @@ export function countBusyJobs(s: Store, role: string): number {
   return Number(s.get(`SELECT count(*) n FROM jobs WHERE role=? AND ${countedJobs}`, role)!.n);
 }
 
+export function firstBusyJob(s: Store): string | undefined {
+  const row = s.get(`SELECT id FROM jobs WHERE ${countedJobs} ORDER BY id LIMIT 1`);
+  return row && `J${row.id}`;
+}
+
 export type Decision = { start: true } | { start: false; reason: string; never?: boolean };
 
 /**
