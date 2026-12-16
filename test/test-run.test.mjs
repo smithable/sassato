@@ -3,10 +3,10 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
-import { concurrency, nodeArgs, testEnvironment, testFiles } from '../scripts/test-run.mjs';
+import { concurrency, nodeArgs, testEnvironment, testFiles, testSelection } from '../scripts/test-run.mjs';
 
 test('the suite runs two files at once here, three in CI, and a given count wins', () => {
   assert.equal(concurrency({}), 2);
@@ -21,8 +21,14 @@ test('the suite is every test file in test/, no hidden one, in a fixed order', (
   assert.deepEqual(testFiles(['\u{1F600}.test.mjs', '\uFF3A.test.mjs']), ['test/\uFF3A.test.mjs', 'test/\u{1F600}.test.mjs']);
 });
 
-test("the caller's arguments follow the suite, as npm test -- … passed them before", () => {
-  assert.deepEqual(nodeArgs(['test/a.test.mjs'], ['test/extra.mjs'], 2), ['--test', '--test-concurrency=2', 'test/a.test.mjs', 'test/extra.mjs']);
+test('explicit files replace the suite and the runner passes test options before files to Node', () => {
+  const all = ['test/a.test.mjs', 'test/b.test.mjs'];
+  assert.deepEqual(testSelection([], all), { files: all, options: [] });
+  assert.deepEqual(testSelection(['--test-name-pattern', 'test/b.test.mjs'], all),
+    { files: all, options: ['--test-name-pattern', 'test/b.test.mjs'] });
+  const { files, options } = testSelection(['test/b.test.mjs', 'test/c.test.mjs', '--test-name-pattern=fixture'], all);
+  assert.deepEqual(nodeArgs(files, options, 2),
+    ['--test', '--test-concurrency=2', '--test-name-pattern=fixture', '--', 'test/b.test.mjs', 'test/c.test.mjs']);
 });
 
 test('fixture processes get the worktree CLI path and no caller identity', () => {
@@ -32,7 +38,7 @@ test('fixture processes get the worktree CLI path and no caller identity', () =>
     SASSATO_WORKER_GENERATION: '1', SASSATO_WORKER_TOKEN: 'fixture-token',
   };
   assert.deepEqual(testEnvironment('/test-bin', inherited), {
-    PATH: `/test-bin${delimiter}/installed`, CI: 'true', SASSATO_TEST_CONCURRENCY: '1',
+    PATH: ['/test-bin', dirname(process.execPath), '/installed'].join(delimiter), CI: 'true', SASSATO_TEST_CONCURRENCY: '1',
     SASSATO_DB: join('/test-bin', 'scratch.db'),
   });
   assert.equal(inherited.SASSATO_ROLE, 'sol-1');
@@ -53,12 +59,12 @@ shift
 "$@"
 exit 1
 `, { mode: 0o700 });
-  const run = (source, { skip = '', runtime } = {}) => {
+  const run = (source, { skip = '', runtime, files = [] } = {}) => {
     writeFileSync(join(dir, 'test', 'case.test.mjs'), source);
     return spawnSync('/usr/bin/env', [
       '-i', `HOME=${process.env.HOME}`, `PATH=${dir}${delimiter}${process.env.PATH}`, 'SASSATO_ROLE=fixture',
       `EXPECTED_RUNTIME_DIR=${runtime ?? `/run/user/${process.getuid()}`}`, `SKIP_TEST_PAYLOAD=${skip}`,
-      ...(runtime ? [`XDG_RUNTIME_DIR=${runtime}`] : []), process.execPath, resolve('scripts/test-run.mjs'),
+      ...(runtime ? [`XDG_RUNTIME_DIR=${runtime}`] : []), process.execPath, resolve('scripts/test-run.mjs'), ...files,
     ], {
       cwd: dir, encoding: 'utf8', timeout: 20000,
     });
@@ -82,6 +88,28 @@ assert.equal(existsSync(process.env.SASSATO_DB), false);
   const absent = run('export {};', { skip: '1' });
   assert.equal(absent.status, 1);
   assert.match(absent.stderr, /did not record its exit status/);
+
+  writeFileSync(join(dir, 'test', 'unselected.test.mjs'), 'throw new Error("unselected file ran");');
+  const focused = run(cleanRuntime + `
+import { execFileSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import test from 'node:test';
+const bin = process.env.PATH.split(delimiter)[0];
+assert.equal(realpathSync(join(bin, 'sassato')), ${JSON.stringify(resolve('bin/sassato.js'))});
+assert.ok(execFileSync('sassato', ['--help'], { encoding: 'utf8' }).includes('sassato (sas)'));
+test('selected fixture', () => {});
+test('another fixture', () => { throw new Error('test filter was ignored'); });
+`, { files: ['test/case.test.mjs', '--test-name-pattern=^selected fixture$'] });
+  assert.equal(focused.status, 0, focused.stdout + focused.stderr);
+
+  const missing = run(cleanRuntime, { files: ['test/missing.test.mjs'] });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /expected a test file/);
+  assert.doesNotMatch(missing.stdout + missing.stderr, /unselected file ran/);
+
+  const misplaced = run(cleanRuntime, { files: ['test/case.test.mjs', '--test-name-pattern=fixture', 'test/unselected.test.mjs'] });
+  assert.equal(misplaced.status, 1);
+  assert.match(misplaced.stderr, /List test files before options/);
 });
 
 test('signals stop the named test service before the runner exits', { skip: process.platform !== 'linux', timeout: 15000 }, async t => {

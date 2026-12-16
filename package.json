@@ -46,8 +46,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "node scripts/lint.mjs",
     "changelog": "node scripts/changelog.mjs",
-    "pretest": "node scripts/test-guard.mjs",
-    "test": "npm run build && node scripts/test-run.mjs",
+    "test": "node scripts/test-run.mjs --build",
     "bench": "npm run build && node scripts/benchmark.mjs",
     "smoke": "npm run build && node scripts/pack-smoke.mjs",
     "prepack": "npm run build"
