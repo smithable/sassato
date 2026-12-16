@@ -1,10 +1,11 @@
-// `npm test`: the whole suite, two test files at once on a machine of ours and three in CI (T3219):
+// `npm test [-- FILE...]`: two test files at once on a machine of ours and three in CI (T3219):
 // three beside other heavy work filled the machine's cores. SASSATO_TEST_CONCURRENCY, given, wins.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, delimiter, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { busyReason } from './test-guard.mjs';
 
 /** The suite's files, as the shell's test/*.test.mjs gave them: no hidden file, in UTF-8 byte order. */
 export function testFiles(names) {
@@ -14,9 +15,15 @@ export function testFiles(names) {
     .map((name) => `test/${name}`);
 }
 
-/** node's arguments: the suite, then what the caller gave (`npm test -- …`), as the old script line passed it. */
-export function nodeArgs(files, given, count) {
-  return ['--test', `--test-concurrency=${count}`, ...files, ...given];
+/** Explicit files come first, followed by any Node test options. Options alone apply to the suite. */
+export function testSelection(given, allFiles) {
+  const firstOption = given.findIndex(arg => arg.startsWith('-'));
+  const fileCount = firstOption === -1 ? given.length : firstOption;
+  return { files: fileCount ? given.slice(0, fileCount) : allFiles, options: given.slice(fileCount) };
+}
+
+export function nodeArgs(files, options, count) {
+  return ['--test', `--test-concurrency=${count}`, ...options, '--', ...files];
 }
 
 /** How many test files run at once. */
@@ -29,7 +36,7 @@ export function concurrency(env = process.env) {
 export function testEnvironment(bin, inherited = process.env) {
   const env = Object.fromEntries(Object.entries(inherited).filter(([name]) =>
     !name.startsWith('SASSATO_') || name.startsWith('SASSATO_TEST_')));
-  env.PATH = [bin, inherited.PATH].filter(Boolean).join(delimiter);
+  env.PATH = [bin, dirname(process.execPath), inherited.PATH].filter(Boolean).join(delimiter);
   env.SASSATO_DB = join(bin, 'scratch.db');
   return env;
 }
@@ -105,13 +112,42 @@ async function runSuite(command, env, separateAncestry, bin) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const files = testFiles(readdirSync('test'));
+  const given = process.argv.slice(2);
+  const build = given[0] === '--build';
+  if (build) given.shift();
+  const allFiles = testFiles(readdirSync('test'));
+  const { files, options } = testSelection(given, allFiles);
+  if (files !== allFiles && options.some(arg => arg === '--' || !arg.startsWith('-'))) {
+    console.error('List test files before options and attach option values with =.');
+    process.exit(1);
+  }
   // No file would make node --test look for tests everywhere; the shell's glob failed instead.
   if (files.length === 0) {
     console.error('npm test: no test/*.test.mjs file found.');
     process.exit(1);
   }
-  const command = [process.execPath, ...nodeArgs(files, process.argv.slice(2), concurrency())];
+  const missing = files.find(file => !statSync(file, { throwIfNoEntry: false })?.isFile());
+  if (missing) {
+    console.error(`npm test: expected a test file at ${missing}`);
+    process.exit(1);
+  }
+  if (build) {
+    const why = (files === allFiles || files.length > 3) && busyReason();
+    if (why) {
+      console.error(`npm test does not start beside other heavy work (${why}). Run up to three files with npm test -- FILE... or wait for the other run to end.`);
+      process.exit(78);
+    }
+    const npm = process.env.npm_execpath;
+    if (!npm) {
+      console.error('Use npm test to build and run the tests.');
+      process.exit(1);
+    }
+    const result = spawnSync(process.execPath, [npm, 'run', 'build'], { stdio: 'inherit' });
+    if (result.error) console.error(`npm test: ${result.error.message}`);
+    if (result.signal) process.kill(process.pid, result.signal);
+    if (result.status !== 0) process.exit(result.status ?? 1);
+  }
+  const command = [process.execPath, ...nodeArgs(files, options, concurrency())];
   const { parentRole } = await import('../dist/write-origin.js');
   const separateAncestry = process.platform === 'linux' && Boolean(process.env.SASSATO_ROLE || parentRole());
   const bin = mkdtempSync(join(tmpdir(), 'sassato-test-bin-'));

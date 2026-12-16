@@ -1,8 +1,8 @@
-// Run before `npm test` (the pretest hook): the full suite does not start beside another heavy run
+// Checked before building for `npm test`: the full suite does not start beside another heavy run
 // on the machine, so two full suites never load it at once. Refused while a queue lock is held
 // (SASSATO_TEST_BUSY_LOCK, else the shared gate's lock when that file exists) or while another
 // process runs this suite (a node --test with more than three test files). A machine with no lock file (hosted CI, a contributor's) is never
-// refused; a few test files run directly with `node --test test/<name>.test.mjs` are not asked.
+// refused; focused runs of up to three files are not checked.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -44,7 +44,7 @@ export function busyReason({env=process.env,proc='/proc',self=process.pid}={}) {
 if(process.argv[1]&&import.meta.url===new URL(`file://${process.argv[1]}`).href) {
   const why=busyReason();
   if(why) {
-    console.error(`npm test does not start beside other heavy work (${why}). Never a second full suite: wait for it to end, or run a few files with node --test test/<name>.test.mjs.`);
+    console.error(`npm test does not start beside other heavy work (${why}). Wait for it to end, or run up to three files with npm test -- FILE...`);
     process.exit(78);
   }
 }
