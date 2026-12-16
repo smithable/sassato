@@ -235,8 +235,8 @@ export function recordClosing(s: Store, row: Row): void {
   const rounds = closing.filter(e => e.action === 'review-approved' || e.action === 'review-rejected').length;
   const answered = s.all(`SELECT q.id FROM questions q JOIN roles r ON r.workspace_id=q.workspace_id AND r.name=q.answered_by AND r.kind='human'
     WHERE q.workspace_id=? AND q.task_id=? AND q.status='answered' ORDER BY q.id`, s.ws, row.id).map(q => `H${q.id}`);
-  // The newest note of this closing whose text holds a Verify line in its form (the line done checked).
-  const verifyNote = row.johan_feedback ? s.all(`SELECT id,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note'
+  // The newest note or submission of this closing whose text holds a Verify line in its form (the line done checked).
+  const verifyNote = row.johan_feedback ? s.all(`SELECT id,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('note','submitted')
     AND id>? AND json_valid(detail) AND json_extract(detail,'$.aside') IS NULL ORDER BY id DESC`, s.ws, task, start ? Number(events[start - 1].id) : 0)
     .find(e => verifyOf([String(JSON.parse(e.detail).note ?? '')]))?.id ?? null : null;
   s.run(`INSERT INTO task_closings(workspace_id,task_id,closed_at,role,provider,model,effort,task_effort,category,size,taken_at,minutes,blocked_minutes,refusals,review_rounds,johan_feedback,verify_note,answered_questions)

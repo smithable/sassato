@@ -1,6 +1,6 @@
 import { similarQuestions } from './similar.js';
 import { markWork, openTopicsOf, requireWordsCleared } from './words.js';
-import { EVIDENCE_FORM, VERIFY_FORM, closingNotes, evidenceOf, missingPaths, verifyOf } from './verify-line.js';
+import { closingNote, closingNotes, evidenceOf, missingPaths, requireLines, verifyOf, type ClosingLines } from './verify-line.js';
 import { guardedFacts, guardReason } from './fact-guards.js';
 import { pullName, type PullState } from './pull-requests.js';
 import { type Store, type Row, type Param } from './storage.js';
@@ -357,10 +357,12 @@ function completeTask(s: Store, row: Row, options: { ref?: string; evidence?: bo
   unblocked(s, row);
   // A human may always close.
   if (!human(s)) requireWordsCleared(s, row);
-  // T2436: Johan's feedback is closed with a line that says where he can check it.
-  check(!row.johan_feedback || human(s) || verifyOf(closingNotes(s, taskId(row))), `This task is marked Johan feedback: before it is closed, a note on it needs a line:\n${VERIFY_FORM}`, 4);
-  // T2835: beside it, an agent's closing note by itself holds an Evidence or No evidence line (asked by the done command; a human is never refused).
-  check(!options.evidence || human(s) || evidenceOf(closingNotes(s, taskId(row), s.requireActor())), `Before this task is closed, a note by you on it needs a line:\n${EVIDENCE_FORM}`, 4);
+  // T2436: Johan's feedback is closed with a line that says where he can check it. T2835: beside it, an agent's own closing
+  // note holds an Evidence or No evidence line (asked by the done command). A human is never refused.
+  if (!human(s)) requireLines(taskId(row), {
+    evidence: Boolean(options.evidence) && !evidenceOf(closingNotes(s, taskId(row), s.requireActor())),
+    verify: Boolean(row.johan_feedback) && !verifyOf(closingNotes(s, taskId(row))),
+  });
   check(!row.review_required || row.reviewed_by, 'This task needs an approved review before completion', 4);
   if (options.ref !== undefined) text(options.ref, 'reference', 1000);
   // T3105: with close confirmers named, an agent's done is a proposal: the task is done (its role is free, the tasks
@@ -376,9 +378,12 @@ export function evidenceWarnings(s: Store, task: string): string[] {
   const line = evidenceOf(closingNotes(s, taskId(s.task(task)), s.requireActor()));
   return line ? missingPaths(line).map((p) => `the Evidence line names ${p}, which is not on disk`) : [];
 }
-export function doneTask(s: Store, task: string, options: { ref?: string; evidence?: boolean } = {}): Row {
+/** With lines, the closing note is written first in the same transaction (T3758): a refused close leaves no note. */
+export function doneTask(s: Store, task: string, options: { ref?: string; evidence?: boolean; lines?: ClosingLines } = {}): Row {
   return s.tx(() => {
-    const row = s.task(task), actor = s.requireActor(), isHuman = human(s); workOnly(row);
+    workOnly(s.task(task));
+    const note = closingNote(options.lines ?? {}); if (note) noteTask(s, task, note);
+    const row = s.task(task), actor = s.requireActor(), isHuman = human(s);
     // Imported status is historical: an authorized editor may reconcile finished work without
     // manufacturing a new claim. Ordinary open agent work still requires take.
     const imported = s.get("SELECT 1 FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='imported' LIMIT 1", s.ws, task);
