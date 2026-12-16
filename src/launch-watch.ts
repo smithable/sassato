@@ -9,7 +9,7 @@ import { check, name } from './errors.js';
 import { sessionState, send } from './coordination.js';
 import { acquireLaunchLock, resolveExecutable } from './launch.js';
 import { assertOrdinaryLaunchAllowed, assertManagedThreadOwn, grantCredentials, grantedHuman, type ManagedWatchGrant } from './launch-admission.js';
-import { waitForWork } from './mail-wait.js';
+import { stalledTask, waitForWork } from './mail-wait.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { enrollPendingWake, enrollment, closePendingWake, pendingStop, stagePendingWake } from './pending-wake.js';
 import { queueClient } from './queue-client.js';
@@ -237,8 +237,10 @@ async function observe(s:Store,human:string,remote:string,thread:string,clock:()
     identity();controller.signal.throwIfAborted();
     if(!stopping && pendingStop(s))return false;
     if(!stopping)enrollment(s,epoch);
+    const task=stopping?undefined:stalledTask(s,role,Date.now());
     const message=stopping?`Check Sassato STOP for ${role}. Run sas context --as ${role} --workspace ${s.workspace}; follow the stop instructions and do not re-arm.`:
-      `Run sas wake --pending --as ${role} --workspace ${s.workspace}. Your launcher does the waiting: arm no waiter.`;
+      `Run sas wake --pending --as ${role} --workspace ${s.workspace}. Your launcher does the waiting: arm no waiter.` +
+      (task ? ` After handling the wake, check ${task} and continue work in this turn. Finish a step or record the blocker before ending the turn.` : '');
     const args=['queue','--thread',thread,'--remote',bound.endpoint,'--message',message,'--resume'];
     // Staging is the durable intent for work. Record STOP intent too, before crossing processes.
     if(stopping)s.event('watch-dispatch',role,'stop-intent',{epoch});

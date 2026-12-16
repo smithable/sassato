@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { Store } from '../dist/storage.js';
+import { setHold, clearHold } from '../dist/install-hold.js';
 import { initWorkspace } from '../dist/admin.js';
 import { inbox, send } from '../dist/coordination.js';
 import { addTask, takeTask, noteTask } from '../dist/tasks.js';
@@ -31,6 +32,40 @@ function fixture(t) {
 }
 const base = { role: 'b', at: '2026-12-04T10:00:00.000Z', session: 'running', pid: 1, waiter: 'armed', last_write: null, checkpoint_minutes: 5, tasks: 1, unread: 0, jobs: 0, ping: 'none', nudged: true, stop: false, quiet: false, silent_enough: true, locks: [] };
 const look = (over) => ({ ...base, ...over });
+
+test('responsive Codex work stalls after thirty minutes without task progress (T3666)', t => {
+  const f = fixture(t), id = f.doing('b', 'Held');
+  const at = new Date().toISOString();
+  f.s.run('INSERT INTO sessions(workspace_id,role,provider,pid,process_start,started_at,last_seen_at) VALUES(?,?,?,?,?,?,?)', f.s.ws, 'b', 'codex', process.pid, 'x', at, at);
+  const read = () => lookAt(f.s, 'b', Date.now(), []).stalled_task;
+  mock.timers.tick(HOUR / 2 - 1);
+  f.as('b', () => {
+    f.s.event('supervisor-ping', 'b', 'acknowledged');
+    f.s.event('idle', 'b', 'reason');
+    f.s.event('checkpoint', 'b', 'saved');
+  });
+  assert.equal(read(), undefined);
+  mock.timers.tick(1);
+  assert.equal(read(), id);
+  const stalled = look({ stalled_task: id, ping: 'acknowledged', silent_enough: false });
+  assert.equal(decide(stalled, 15).verdict, 'stalled');
+  assert.equal(decide({ ...stalled, stop: true }, 15).verdict, 'stand-down');
+  assert.notEqual(decide({ ...stalled, jobs: 1 }, 15).verdict, 'stalled');
+  f.s.run("INSERT INTO blockers(workspace_id,task_id,kind,waiting_on,body,created_by,created_at) VALUES(?,?,'other','human','waiting','b',?)", f.s.ws, Number(id.slice(1)), at);
+  assert.equal(read(), undefined);
+  f.s.run("UPDATE blockers SET status='resolved'");
+  assert.equal(read(), id);
+  f.s.run("INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,created_at) VALUES(?, 'b','gate','[]','running',1,1,1,?,?)", f.s.ws, process.pid, at);
+  assert.equal(read(), undefined);
+  f.s.run("UPDATE jobs SET status='done'");
+  assert.equal(read(), id);
+  setHold(f.s, 'install', 'fixture build');
+  assert.equal(read(), undefined);
+  clearHold(f.s, 'install');
+  assert.equal(read(), id);
+  f.as('b', () => noteTask(f.s, id, 'Finished a step'));
+  assert.equal(read(), undefined);
+});
 
 test('decide: every verdict has its row, and a live process that is silent is never dead', () => {
   const cases = [

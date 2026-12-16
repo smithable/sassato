@@ -76,6 +76,26 @@ test('attached thread gets one fixed prompt per pending result, STOP preempts re
   assert.equal(existsSync(launchLockPath(f.operator,'b')),false);
   assert.equal(f.child.exitCode,null);
 });
+test('a stalled wake names only the task ID and asks for work in this turn, never on STOP (T3666)', async t => {
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-04T10:00:00Z') });
+  t.after(() => mock.timers.reset());
+  const f = await fixture(t);
+  const { addTask, takeTask } = await import('../dist/tasks.js');
+  const task = takeTask(f.worker, addTask(f.operator, { title: 'Private task', forRole: 'b' }).id);
+  mock.timers.tick(31 * 60_000);
+  f.worker.event('supervisor-ping', 'b', 'acknowledged');
+  send(f.operator, ['b'], 'Private message', { now: true });
+  const run = launchWatch(f.operator, 'b', f.remote, thread);
+  run.catch(() => {});
+  await until(() => f.calls().length === 1);
+  requestStop(f.operator, ['b']);
+  assert.equal((await run).reason, 'stopped');
+  const [wake, stop] = f.calls().map(args => args[args.indexOf('--message') + 1]);
+  assert.match(wake, new RegExp(task.id + ' and continue work in this turn'));
+  assert.doesNotMatch(wake, /Private/);
+  assert.match(stop, /Check Sassato STOP/);
+  assert.doesNotMatch(stop, /continue work/);
+});
 test('warning despite exit zero suspends, preserves pending work, explicit close allows replay',async t=>{
   const f=await fixture(t,'warning');
   send(f.operator,['b'],'Deliver once',{now:true});
