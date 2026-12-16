@@ -2,8 +2,6 @@
 
 ## 0.1.3 — unreleased
 
-- **Added:** an agent's urgent or `--needs-reply` mail that asks for the review of a task that is not up for review is not sent, and the refusal names the missing step (T3803). Before, the reader did the read and then `review` was refused. `send … --ledger-read` asks for a read of work from outside that no session here submits.
-- **Added:** `done T1 --result TEXT --evidence TEXT [--verify TEXT]` (or `--no-evidence REASON`) writes the closing note and closes in one step, or does neither. A refusal for a missing line names every missing line, why the task needs it and the command that adds it, and an Evidence or Verify line in a submission for review counts (T3758).
 - **Fixed:** ending a silent Codex generation no longer fails with `changed before its signal` when its app server, code-mode host or watcher is already ending; it counts as ended when its own pidfd reports the exit (T3801). Before, the role was blocked.
 - **Added:** the web view has `/changes`, the merged pull requests by day with what can be seen on the beta and where (T3791), and `/stats`, time, tokens, tasks and merges per model and session (T3793). Each stays off until a human allows its read.
 - **Added:** `stats-page --days 1|7|30` for a viewer role a human names with `workspace set --stats-viewers` (none by default): minutes, tokens, finished tasks, merges and bugs per session and model, with what was not measured left unknown (T3799).
