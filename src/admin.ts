@@ -95,7 +95,8 @@ export function status(s: Store): Row {
     const gone=openEpoch!==null&&!ended&&!pendingLauncher(s,actor);
     const watcher=openEpoch!==null?{state:ended?ended.action:'enrolled',epoch:`E${openEpoch}`,...(gone?{launcher_running:false}:{}),...(ended?{reason:reasonIn(ended)}:{}),...(refusedStart?{start_refused:reasonIn(refusedStart)}:{})}
       :refusedStart?{state:'refused',reason:reasonIn(refusedStart)}:null;
-    const replies=s.all("SELECT m.id,m.sender,substr(m.body,1,200) AS text FROM messages m JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id WHERE m.workspace_id=? AND r.recipient=? AND r.state!='done' AND m.reply=1 ORDER BY m.id LIMIT 7",s.ws,actor);
+    // CROSS JOIN keeps the role's receipts first; SQLite otherwise reads every message in the workspace.
+    const replies=s.all("SELECT m.id,m.sender,substr(m.body,1,200) AS text FROM receipts r CROSS JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state IN ('unread','read') AND m.reply=1 ORDER BY m.id LIMIT 7",s.ws,actor);
     return {...totals,role:actor,own_tasks:own.slice(0,6).map(row=>({...row,id:`T${row.id}`,title:contextLine(row.title)})),waiting_on_role:waiting.slice(0,6).map(row=>({...row,id:`B${row.id}`,task_id:`T${row.task_id}`})),replies:replies.slice(0,6).map(row=>({...row,id:`M${row.id}`})),more:{tasks:own.length>6,waits:waiting.length>6,replies:replies.length>6},notification_progress:progress?{cursor:progress.cursor,version:progress.version,state:progress.state??'saved'}:{state:'absent'},waiter:{registered:Boolean(waiter),armed:Boolean(worker&&waiter&&identity&&waiter.generation===worker.generation&&identity===waiter.process_start)},...(watcher?{watcher}:{})};
   });
 }

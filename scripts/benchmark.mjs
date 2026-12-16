@@ -50,7 +50,8 @@ if(process.argv[2]==='worker') {
       doc.run(s.ws,'fact',`F${id}`,key,body,'a',null,at);s.event('fact',`F${id}`,'created',{body});
     }
   });
-  s.db.exec('ANALYZE; PRAGMA wal_checkpoint(TRUNCATE)');
+  // No ANALYZE: sassato never runs it, and its statistics change the query plans.
+  s.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   const seedMs=performance.now()-seedStart;
   const searchTimes=[],statusTimes=[],writeTimes=[];
   for(let i=0;i<100;i++) {
