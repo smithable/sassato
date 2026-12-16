@@ -60,6 +60,30 @@ test('Said labels scheduled captures and exact prompt matches while preserving h
   assert.equal(listed.find(row => row.id === items[3].id).source_label, 'Possible schedule');
 });
 
+test('nonhuman captures keep their text without attaching the requested task', t => {
+  const { direct, raw, run, page } = fixture(t);
+  const task = run(['add', 'Fixture paint choice', '--as', 'a']);
+  for (const [words, metadata] of [
+    ['Scheduled reminder', { origin: { kind: 'schedule' } }],
+    ['Automated update', { isMeta: true }],
+  ]) {
+    const capture = raw(['said', '--as', 'human', '--from-hook', '--re', task.id], {
+      role: 'b', input: JSON.stringify({ prompt: words, ...metadata }),
+    });
+    assert.equal(capture.status, 0, capture.stderr);
+  }
+  const manual = raw(['said', '--as', 'human', '--re', task.id], { role: 'b', input: 'Human chose blue' });
+  assert.equal(manual.status, 0, manual.stderr);
+
+  const entries = direct(db => db.prepare('SELECT text,task_id FROM said ORDER BY id').all());
+  assert.deepEqual(entries.map(row => [row.text, row.task_id]), [
+    ['Scheduled reminder', null], ['Automated update', null], ['Human chose blue', Number(task.id.slice(1))],
+  ]);
+  assert.deepEqual(page().items.map(row => [row.text, row.led_to.map(link => link.ref)]), [
+    ['Human chose blue', [task.id]], ['Automated update', []], ['Scheduled reminder', []],
+  ]);
+});
+
 test('a reply finds its message by session and turn; one typed while the turn ran shares the reply', (t) => {
   const { say, reply, page, item } = fixture(t);
   say('Is the door blue?', turn(1));

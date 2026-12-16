@@ -113,7 +113,7 @@ function store(db: string, file: string, key: string): void {
     else {
       s.tx(() => {
         let task: number | null = null;
-        if (message.re !== undefined) {
+        if (message.re !== undefined && !message.nonhuman) {
           try { task = Number(s.task(message.re).id); } catch { log(db, 'stored without a task: --re names none in this workspace'); }
         }
         s.run('INSERT OR IGNORE INTO said(workspace_id,key,human,relayed_by,task_id,said_at,recorded_at,text,from_hook,session,prompt,nonhuman_input) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', s.ws, key, message.as, message.relay, task, message.at, now(), message.text, message.fromHook === true ? 1 : 0, message.session ?? null, message.prompt ?? null, message.nonhuman ?? 0);
