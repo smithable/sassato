@@ -2,6 +2,7 @@
 
 ## 0.1.3 — unreleased
 
+- **Added:** `changes-page --since DATE` for a viewer role a human names with `workspace set --changes-viewers` (none by default), `disclose T1 safe|security REASON`, and `workspace set --release-evidence PATH` with the script and proposed timer that write that file (T3798). Work nobody reviewed as safe to show, and every security finding, gives its task number only until its release is proven.
 - **Changed:** the web view opens on the sessions at work, with those that should work and do not first, and judges them by their process and the supervisor, not by a heartbeat (T3790). Tasks opens on the work in progress and has ready filters with counts and addresses of their own. A page that was never allowed its data says so.
 - **Added:** the web view's Questions page (T3742): the questions that wait on the human named by `SASSATO_WEB_HUMAN`, with their options and the recommended one, to read only. It uses `pending-questions` and reads as unavailable until a human allows that.
 - **Added:** `pending-questions --for HUMAN` (T3787): a viewer role reads the questions that wait on one human, and nothing else of theirs, once a human has named that viewer for that person with `workspace set --question-viewers` (none by default). `humans` stays refused for a viewer.
