@@ -530,7 +530,8 @@ sas blockers                         # explicit and derived open blockers
 sas blockers --task T1
 sas blockers --chain T1               # root causes across dependencies
 sas resolve B1 'Endpoint confirmed'
-sas ask-human T1 'Choose host' --for alice --options 'local|hosted' --recommend 2
+sas ask-human T1 'Choose host' --for alice --options 'local|hosted' --recommend 2 --then 'Check the deployment plan for the selected host'
+sas question-next H1 --then 'Check the rollout plan for the selected host' --expect 1
 sas ask-human T1 'Approve manual operation?' --for alice --command 'exact command text'
 sas humans --for alice               # omit --for for the shared human queue
 sas humans --for alice --brief       # what holds work back, then what can wait
@@ -546,6 +547,15 @@ opened; `other` and `external` wake nobody. So a task parked for later is blocke
 `ask-human` on a task prints its last three notes and its pending questions. When another role’s
 note, or a question another role asked or had answered, is newer than the asker’s own last write
 on the task, an agent’s ask is refused with those lines; `--seen-notes` repeats it.
+
+An agent asker can keep optional follow-up text with `ask-human … --then TEXT`.
+Agent CLI views of `humans` (without `--brief`) and `show H1` expose
+`next_steps` and `next_steps_version`. The asker's answer wake shows the current text.
+Only the asker can replace it with `question-next H1 --then TEXT --expect VERSION`.
+Use version 0 for a question without a plan and an empty string to clear a plan.
+Answering, removing answer text and restarting do not change the plan's version.
+Human and web views, mail, approval checks and exports omit this field. It is
+reminder text only and Sassato never runs it.
 
 `ask-human` first compares the new question and its task's title with the pending
 questions and those answered in the last 30 days (shared words, no model; an answered
