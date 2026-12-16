@@ -2,6 +2,9 @@
 
 ## 0.1.3 — unreleased
 
+- **Changed:** a `send --re T` or a `handoff` is held only when T itself is closed, and a `send` when a sentence calls a closed task still open or not started (T3756). A merged pull request, or another closed task, that the mail only mentions no longer holds it: it is sent, and the receipt names each with its state. In a week's 125 held mails, 104 had been sent again with the same words.
+- **Changed:** a task that waits for its second session is called closing, not closed or done, in a hold and in the lines after a send (T3425).
+- **Added:** `--seen-closed` takes task numbers (`--seen-closed T12,T13`), and a repeated `--seen-pr` adds to the list instead of keeping the last (T2591).
 - **Added:** `stats-page --days 1|7|30` for a viewer role a human names with `workspace set --stats-viewers` (none by default): minutes, tokens, finished tasks, merges and bugs per session and model, with what was not measured left unknown (T3799).
 - **Added:** `changes-page --since DATE` for a viewer role a human names with `workspace set --changes-viewers` (none by default), `disclose T1 safe|security REASON`, and `workspace set --release-evidence PATH` with the script and proposed timer that write that file (T3798). Work nobody reviewed as safe to show, and every security finding, gives its task number only until its release is proven.
 - **Changed:** the web view opens on the sessions at work, with those that should work and do not first, and judges them by their process and the supervisor, not by a heartbeat (T3790). Tasks opens on the work in progress and has ready filters with counts and addresses of their own. A page that was never allowed its data says so.

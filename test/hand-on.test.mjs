@@ -30,58 +30,53 @@ console.log(JSON.stringify({ state, mergedAt: state === 'MERGED' ? '2026-01-02T0
   return { s, run, sent: () => s.all('SELECT * FROM messages').length };
 }
 
-test('a mail about a closed task, or one whose pull request is merged, is held once; the repeat goes', t => {
+test('a mail about a closed task is held once, also with --needs-reply; a merged pull request alone holds nothing and is told after sending (T3756)', t => {
   const f = fixture(t, { 12: 'MERGED' });
   const task = tasks.addTask(f.s, { title: 'Move the app change', owner: 'builder' });
   tasks.noteTask(f.s, task.id, 'Opened app#12 for it');
   f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
-  let out = f.run(['send', 'worker', 'Please carry on with it', '--re', task.id]);
-  assert.equal(out.status, 4, out.stderr);
-  assert.match(out.stderr, /example\/app#12: MERGED 2026-01-02/);
-  assert.match(out.stderr, /last note \(builder/);
-  assert.match(out.stderr, /--seen-pr 12/);
-  assert.equal(f.sent(), 0);
-  out = f.run(['send', 'worker', 'Please carry on with it', '--re', task.id, '--seen-pr', '12']);
+  // A review notice that names the merged source of the work.
+  let out = f.run(['send', 'worker', 'Please review the follow-up of app#12', '--re', task.id, '--needs-reply']);
   assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stderr, /Note: PR example\/app#12 is merged\n/);
   assert.equal(f.sent(), 1);
   tasks.takeTask(f.s, task.id); tasks.doneTask(f.s, task.id);
-  out = f.run(['send', 'worker', 'And again', '--re', task.id, '--seen-pr', '12']);
-  assert.equal(out.status, 4, out.stderr);
-  assert.match(out.stderr, /the task is closed/);
-  assert.match(out.stderr, /--seen-closed/);
-  out = f.run(['send', 'worker', 'And again', '--re', task.id, '--seen-pr', '12', '--seen-closed']);
+  for (const extra of [[], ['--needs-reply'], ['--seen-pr', '12']]) {
+    out = f.run(['send', 'worker', 'And again', '--re', task.id, ...extra]);
+    assert.equal(out.status, 4, out.stderr);
+    assert.match(out.stderr, /the task is clos(ed|ing)/);
+    assert.match(out.stderr, /last note \(builder/);
+    assert.match(out.stderr, new RegExp(`--seen-closed ${task.id}`));
+  }
+  assert.equal(f.sent(), 1);
+  out = f.run(['send', 'worker', 'And again', '--re', task.id, '--seen-closed']);
   assert.equal(out.status, 0, out.stderr);
   assert.equal(f.sent(), 2);
 });
 
-test('a handoff is held the same way; mail to the owner, to a human or about open work is not', t => {
+test('a handoff over a merged pull request goes; mail to the owner, to a human or about open work is not held', t => {
   const f = fixture(t, { 12: 'MERGED', 13: 'OPEN' });
   f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
-  const merged = tasks.addTask(f.s, { title: 'Move app#12', owner: 'builder' });
+  const merged = tasks.addTask(f.s, { title: 'Main broke with app#12', owner: 'builder' });
   const open = tasks.addTask(f.s, { title: 'Move app#13', owner: 'builder' });
-  let out = f.run(['handoff', merged.id, 'worker', 'Yours now'], 'builder');
-  assert.equal(out.status, 4, out.stderr);
-  assert.match(out.stderr, /--seen-pr 12/);
-  out = f.run(['handoff', merged.id, 'worker', 'Yours now', '--seen-pr', '12'], 'builder');
+  const out = f.run(['handoff', merged.id, 'worker', 'Yours now'], 'builder');
   assert.equal(out.status, 0, out.stderr);
   assert.equal(f.run(['send', 'alice', 'Question about it', '--re', merged.id]).status, 0);
   assert.equal(f.run(['send', 'worker', 'Take a look', '--re', open.id]).status, 0);
   assert.equal(f.run(['send', 'builder', 'A note to myself', '--re', merged.id], 'builder').status, 0);
 });
 
-test('a human among the recipients does not excuse an agent beside it, nor does "all"; a closed task shows both flags at once', t => {
-  const f = fixture(t, { 12: 'MERGED' });
+test('a human among the recipients does not excuse an agent beside it, nor does "all"', t => {
+  const f = fixture(t, {});
   f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
-  const task = tasks.addTask(f.s, { title: 'Move app#12', owner: 'builder' });
-  let out = f.run(['send', 'alice,worker', 'Both of you', '--re', task.id]);
-  assert.equal(out.status, 4, out.stderr);
-  out = f.run(['send', 'all', 'Everyone', '--re', task.id]);
-  assert.equal(out.status, 4, out.stderr);
-  assert.equal(f.sent(), 0);
+  const task = tasks.addTask(f.s, { title: 'Move it', owner: 'builder' });
   tasks.takeTask(f.s, task.id); tasks.doneTask(f.s, task.id);
-  out = f.run(['send', 'worker', 'Late', '--re', task.id]);
-  assert.equal(out.status, 4, out.stderr);
-  assert.match(out.stderr, /--seen-closed --seen-pr 12/);
+  for (const to of ['alice,worker', 'all']) {
+    const out = f.run(['send', to, 'Late', '--re', task.id]);
+    assert.equal(out.status, 4, out.stderr);
+  }
+  assert.equal(f.sent(), 0);
+  assert.equal(f.run(['send', 'alice', 'Late', '--re', task.id]).status, 0);
 });
 
 test('a mail names the state and last note of each task number in its text, a finished one said plainly first (T2158)', t => {
@@ -93,16 +88,11 @@ test('a mail names the state and last note of each task number in its text, a fi
   tasks.takeTask(f.s, finished.id); tasks.doneTask(f.s, finished.id);
   const open = tasks.addTask(f.s, { title: 'Still open work' });
   const text = `Please see ${finished.id} and ${open.id}, and ${base.id} too, not T9999`;
-  const held = f.run(['send', 'worker', text, '--re', base.id]);
-  assert.equal(held.status, 4, held.stderr);
-  assert.match(held.stderr, new RegExp(`Not sent: the text names a task that is closed[^]*${finished.id} is done; last note \\(builder[^]*--seen-closed`));
-  assert.doesNotMatch(held.stderr, new RegExp(`${open.id} is open`));
-  assert.equal(f.sent(), 0);
   f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'helper', 'agent');
   const toOwner = f.run(['send', 'builder', text, '--re', base.id], 'helper');
   assert.equal(toOwner.status, 0, toOwner.stderr);
-  assert.equal(f.sent(), 1, 'a mail to the closed task\'s own owner is not held');
-  const out = f.run(['send', 'worker', text, '--re', base.id, '--seen-closed']);
+  assert.equal(f.sent(), 1);
+  const out = f.run(['send', 'worker', text, '--re', base.id]);
   assert.equal(out.status, 0, out.stderr);
   assert.match(out.stderr, new RegExp(`the mail names ${finished.id}, which is DONE: ${finished.id} is done; last note \\(builder`));
   assert.match(out.stderr, new RegExp(`the mail names ${open.id} is open; no notes`));
@@ -115,38 +105,69 @@ test('a mail names the state and last note of each task number in its text, a fi
   assert.equal(f.sent(), 3);
 });
 
-test('a closed task past the fifth named, or beside a closed --re task, is held with the rest (T2166)', t => {
+test('a closed task a mail only mentions holds nothing; one it calls open or not started is held (T2166, T3756)', t => {
   const f = fixture(t, {});
   f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
   const open = Array.from({ length: 5 }, (_, i) => tasks.addTask(f.s, { title: `Open ${i}`, owner: 'builder' }).id);
-  const shut = id => { tasks.takeTask(f.s, id); tasks.doneTask(f.s, id); };
-  const sixth = tasks.addTask(f.s, { title: 'Closed sixth', owner: 'builder' }); shut(sixth.id);
-  let out = f.run(['send', 'worker', `See ${open.join(' ')} ${sixth.id}`]);
-  assert.equal(out.status, 4, out.stderr);
-  assert.match(out.stderr, new RegExp(`${sixth.id} is done`));
-  const re = tasks.addTask(f.s, { title: 'Closed re', owner: 'builder' }); shut(re.id);
-  out = f.run(['send', 'worker', `See ${sixth.id}`, '--re', re.id]);
-  assert.equal(out.status, 4, out.stderr);
-  assert.match(out.stderr, new RegExp(`${re.id} is done[^]*${sixth.id} is done`), 'both closures shown before the repeat');
-  assert.equal(f.sent(), 0);
-  out = f.run(['send', 'worker', `See ${sixth.id}`, '--re', re.id, '--seen-closed']);
+  const shut = title => { const { id } = tasks.addTask(f.s, { title, owner: 'builder' }); tasks.takeTask(f.s, id); tasks.doneTask(f.s, id); return id; };
+  const sixth = shut('Closed sixth'), seventh = shut('Closed seventh');
+  let out = f.run(['send', 'worker', `See ${open.join(' ')} ${sixth}. ${open[0]} is still open.`]);
   assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stderr, new RegExp(`Note: ${sixth} is closed \\(done\\)`), 'told past the fifth named too');
+  for (const text of [`I see ${sixth} (B) still open, unstarted. Can it be a task today?`, `${sixth} and ${seventh} are not started`]) {
+    out = f.run(['send', 'worker', text]);
+    assert.equal(out.status, 4, out.stderr);
+    assert.match(out.stderr, new RegExp(`Not sent: the text calls (a task|tasks) open[^]*${sixth} is done[^]*--seen-closed ${sixth}`));
+  }
   assert.equal(f.sent(), 1);
+  // Several numbers at once, each one shown named (T3756).
+  out = f.run(['send', 'worker', `${sixth} and ${seventh} are not started`, '--seen-closed', sixth]);
+  assert.equal(out.status, 4, out.stderr);
+  assert.match(out.stderr, new RegExp(`--seen-closed ${seventh}\\n`));
+  for (const flag of [['--seen-closed', `${sixth},${seventh}`], [`--seen-closed=${sixth},${seventh}`], ['--seen-closed', sixth, '--seen-closed', seventh]]) {
+    out = f.run(['send', 'worker', ...flag, `${sixth} and ${seventh} are not started`]);
+    assert.equal(out.status, 0, out.stderr);
+    assert.equal(f.s.get('SELECT body FROM messages ORDER BY id DESC LIMIT 1').body, `${sixth} and ${seventh} are not started`, 'the numbers are no words of the mail');
+  }
 });
 
-test('a merged pull request named only by the task does not hold a mail that names an open one (T2179)', t => {
+test('a closing task is called closing, in a hold, a note and the line about a task (T3425, T3756)', t => {
+  const f = fixture(t, {});
+  f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
+  const { id } = tasks.addTask(f.s, { title: 'Waits for its second session', owner: 'builder' });
+  tasks.takeTask(f.s, id); tasks.doneTask(f.s, id);
+  f.s.run("UPDATE tasks SET closing_since='2026-01-02T03:04:05.000Z' WHERE workspace_id=? AND id=?", f.s.ws, Number(id.slice(1)));
+  const held = f.run(['send', 'worker', 'Please take it', '--re', id]);
+  assert.equal(held.status, 4, held.stderr);
+  assert.match(held.stderr, new RegExp(`the task is closing[^]*${id} is closing`));
+  const told = f.run(['send', 'worker', `After ${id} comes the next`]);
+  assert.equal(told.status, 0, told.stderr);
+  assert.match(told.stderr, new RegExp(`which is CLOSING: ${id} is closing`));
+  assert.match(told.stderr, new RegExp(`Note: ${id} is closing \\(done, not yet confirmed\\)`));
+  assert.doesNotMatch(held.stderr + told.stderr, /is closed|is done|is DONE/);
+});
+
+test('--seen-pr takes several numbers, in one list or given again (T2591)', t => {
+  const f = fixture(t, { 12: 'MERGED', 13: 'MERGED' });
+  f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
+  const task = tasks.addTask(f.s, { title: 'After app#12 and app#13', owner: 'builder' });
+  for (const flags of [['--seen-pr', '12,13'], ['--seen-pr', '12', '--seen-pr', '13']]) {
+    const out = f.run(['send', 'worker', 'Carry on', '--re', task.id, ...flags]);
+    assert.equal(out.status, 0, out.stderr);
+    const asked = f.run(['ask-human', task.id, `Which way, ${flags.length}?`, '--for', 'alice', ...flags], 'builder');
+    assert.equal(asked.status, 0, asked.stderr);
+  }
+  assert.equal(f.run(['send', 'worker', 'Carry on', '--re', task.id, '--seen-pr', '12,x']).status, 2);
+});
+
+test('a merged pull request named only by the task is not told beside an open one the mail names (T2179)', t => {
   const f = fixture(t, { 12: 'MERGED', 13: 'OPEN' });
   f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
   const task = tasks.addTask(f.s, { title: 'Fault caused by app#12', owner: 'builder' });
-  let out = f.run(['send', 'worker', 'Please look at app#13', '--re', task.id]);
-  assert.equal(out.status, 0, out.stderr);
-  out = f.run(['send', 'worker', 'Please look at it', '--re', task.id]);
-  assert.equal(out.status, 4, out.stderr);
-  assert.match(out.stderr, /--seen-pr 12/);
-  out = f.run(['send', 'worker', 'Please look at app#12 and app#13', '--re', task.id]);
-  assert.equal(out.status, 4, out.stderr);
-  assert.match(out.stderr, /--seen-pr 12/);
-  assert.equal(f.sent(), 1);
+  const said = text => { const out = f.run(['send', 'worker', text, '--re', task.id]); assert.equal(out.status, 0, out.stderr); return out.stderr; };
+  assert.doesNotMatch(said('Please look at app#13'), /Note: PR/);
+  assert.match(said('Please look at it'), new RegExp(`Note: PR example/app#12 is merged \\(named by ${task.id}'s text\\)`));
+  assert.match(said('Please look at app#12 and app#13'), /Note: PR example\/app#12 is merged\n/);
 });
 
 test('a bare number in a mail takes its repository from the task it is about, not the default (T2200)', t => {
@@ -159,9 +180,10 @@ test('a bare number in a mail takes its repository from the task it is about, no
   out = f.run(['send', 'worker', 'Please read #755', '--re', byUrl.id]);
   assert.equal(out.status, 0, out.stderr);
   const other = tasks.addTask(f.s, { title: 'Fix elsewhere', owner: 'builder' });
+  assert.doesNotMatch(out.stderr, /Note: PR/);
   out = f.run(['send', 'worker', 'Please read #755', '--re', other.id]);
-  assert.equal(out.status, 4, out.stderr);
-  assert.match(out.stderr, /example\/app#755: MERGED/);
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stderr, /Note: PR example\/app#755 is merged/);
 });
 
 test('the open pull request a mail names is looked up before nine higher-numbered merged ones from the task (T2223)', t => {
@@ -172,19 +194,6 @@ test('the open pull request a mail names is looked up before nine higher-numbere
   const out = f.run(['send', 'worker', 'Please look at app#5', '--re', task.id]);
   assert.equal(out.status, 0, out.stderr);
   assert.equal(f.sent(), 1);
-});
-
-test('a hold says where each pull request was named: by the mail, or by the task\'s own text (T2246)', t => {
-  const f = fixture(t, { 12: 'MERGED' });
-  const task = tasks.addTask(f.s, { title: 'Move the app change', owner: 'builder' });
-  tasks.noteTask(f.s, task.id, 'Opened app#12 for it');
-  f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
-  let out = f.run(['send', 'worker', 'A mail that names no pull request', '--re', task.id]);
-  assert.equal(out.status, 4, out.stderr);
-  assert.match(out.stderr, new RegExp(`MERGED 2026-01-02 \\(named by ${task.id}'s text\\)`));
-  out = f.run(['send', 'worker', 'See app#12', '--re', task.id]);
-  assert.equal(out.status, 4, out.stderr);
-  assert.match(out.stderr, /MERGED 2026-01-02 \(named by this mail\)/);
 });
 
 test("an outsider's aside note naming a merged pull request holds nothing (T2273)", t => {
@@ -198,34 +207,17 @@ test("an outsider's aside note naming a merged pull request holds nothing (T2273
   assert.equal(f.run(['ask-human', task.id, 'Go on?', '--for', 'alice', '--seen-notes'], 'builder').status, 0);
 });
 
-test('a send --re a task the sender owns or closed is delivered with a note line per closed task or merged pull request; another sender, a send without --re and a handoff are held as before (T2819)', t => {
+test('a send --re a task the sender owns or closed is delivered with a note line per closed task or merged pull request; another sender is held (T2819)', t => {
   const f = fixture(t, { 12: 'MERGED' });
   f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
-  const gone = tasks.addTask(f.s, { title: 'Old run', owner: 'builder' });
-  tasks.takeTask(f.s, gone.id); tasks.doneTask(f.s, gone.id);
-  const mine = tasks.addTask(f.s, { title: 'Move app#12', owner: 'builder' });
-  const text = `Result: ${gone.id} is done, app#12 is merged`;
-  // another sender: held as before, nothing sent
-  let out = f.run(['send', 'worker', text, '--re', mine.id]);
-  assert.equal(out.status, 4, out.stderr); assert.equal(f.sent(), 0);
-  // the owner: delivered, one note line each
-  out = f.run(['send', 'worker', text, '--re', mine.id], 'builder');
-  assert.equal(out.status, 0, out.stderr); assert.equal(f.sent(), 1);
-  assert.match(out.stderr, new RegExp(`Note: ${gone.id} is closed \\(done\\)`));
-  assert.match(out.stderr, /Note: PR example\/app#12 is merged/);
-  // no --re: still held
-  out = f.run(['send', 'worker', text], 'builder');
-  assert.equal(out.status, 4, out.stderr); assert.equal(f.sent(), 1);
-  // the one who closed it, not its owner any more: delivered
-  const handed = tasks.addTask(f.s, { title: 'Move app#12 again', owner: 'builder' });
+  const handed = tasks.addTask(f.s, { title: 'Move app#12', owner: 'builder' });
   tasks.takeTask(f.s, handed.id); tasks.doneTask(f.s, handed.id);
-  f.s.run('UPDATE tasks SET owner=? WHERE workspace_id=? AND id=?', 'worker', f.s.ws, Number(String(handed.id).replace(/^T/, '')));
-  out = f.run(['send', 'worker', 'Merged, done', '--re', handed.id], 'builder');
-  assert.equal(out.status, 0, out.stderr); assert.match(out.stderr, new RegExp(`Note: ${handed.id} is closed \\(done\\)`)); assert.equal(f.sent(), 2);
-  // a handoff of the owner's task is held as before
-  out = f.run(['handoff', mine.id, 'worker', 'Yours now'], 'builder');
-  assert.equal(out.status, 4, out.stderr); assert.match(out.stderr, /--seen-pr 12/);
-  // --seen-closed still accepted
-  out = f.run(['send', 'worker', text, '--seen-closed'], 'builder');
-  assert.equal(out.status, 0, out.stderr);
+  const told = () => { const out = f.run(['send', 'worker', 'Result: app#12 is merged', '--re', handed.id], 'builder'); assert.equal(out.status, 0, out.stderr); assert.match(out.stderr, new RegExp(`Note: ${handed.id} is closed \\(done\\)`)); assert.match(out.stderr, /Note: PR example\/app#12 is merged/); };
+  told();
+  // The one who closed it, not its owner any more.
+  f.s.run('UPDATE tasks SET owner=? WHERE workspace_id=? AND id=?', 'alice', f.s.ws, Number(String(handed.id).replace(/^T/, '')));
+  told();
+  const out = f.run(['send', 'worker', 'Result: app#12 is merged', '--re', handed.id]);
+  assert.equal(out.status, 4, out.stderr);
+  assert.equal(f.sent(), 2);
 });
