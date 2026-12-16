@@ -1,6 +1,9 @@
 import { type Store, type Row } from './storage.js';
 import { check, text, safe, id, now, integer } from './errors.js';
 import { addTask, human } from './tasks.js';
+import { strictInstant } from './instant.js';
+import { tickReminders } from './reminders.js';
+export { strictInstant } from './instant.js';
 
 // Recurring and scheduled tasks (T1423), the first step of docs/recurring-tasks.md. A schedule (C…)
 // is a task template and a time rule. A tick turns what has come due into one ordinary task per
@@ -18,7 +21,6 @@ export interface EditOptions extends RuleOptions { expect: string | number; titl
 
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const MIN = 60_000, DAY = 86_400_000, HISTORY = 50;
-const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/;
 const iso = (t: number): string => new Date(t).toISOString();
 
 // A zone's offset at an instant: its wall clock read as UTC, less the instant.
@@ -61,13 +63,6 @@ export function nextDue(rule: Rule, after: number): number | null {
 export function civil(rule: Rule, at: string): string {
   const tz = rule.kind === 'daily' || rule.kind === 'weekly' ? rule.tz : 'UTC', t = Date.parse(at);
   return `${new Date(t + offset(tz, t)).toISOString().slice(0, 16).replace('T', ' ')} ${tz}`;
-}
-
-export function strictInstant(value: string, label: string): string {
-  const [y, m, d] = value.slice(0, 10).split('-').map(Number), day = new Date(0); day.setUTCFullYear(y!, m! - 1, d!);
-  check(INSTANT.test(value) && Number.isFinite(Date.parse(value)) && day.getUTCMonth() === m! - 1 && day.getUTCDate() === d,
-    `${label} needs an ISO instant with Z or an offset, such as 2027-01-15T12:00:00Z`);
-  return iso(Date.parse(value));
 }
 
 export function parseRule(o: RuleOptions, at: number): Rule {
@@ -323,6 +318,7 @@ const RETRY = 60_000;
  * are marked as the watcher's, not the role's own work.
  */
 export function tickIfDue(s: Store, now: number): void {
+  tickReminders(s, now);
   const actor = s.requireActor();
   if (s.acts(actor)) return;
   const at = new Date(now).toISOString();

@@ -99,6 +99,9 @@ reports, unavailable repository observations or truncated task evidence. Missing
 reports do not mean tests passed or no jobs remain. A checkpoint can be current by
 its tracked durable inputs and still need these gaps reconciled before recovery.
 
+Use [one-time reminders](commands.md#one-time-reminders) for a dated note to
+your own role and human-managed schedules for recurring work.
+
 ## Freshness and recovery
 
 ```sh

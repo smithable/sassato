@@ -51,14 +51,14 @@ export interface WakeScore {
   threshold:number;
   speed:WakeSpeed;
   trigger?:string;
-  immediate_cause?:'supervisor-ping'|'answer'|'now';
+  immediate_cause?:'supervisor-ping'|'answer'|'reminder'|'now';
   age_limit_seconds?:number;
 }
 export interface ScoredItem {
   at:number;
   event:number;
   weight:number;
-  immediate?:'supervisor-ping' | 'answer' | 'now';
+  immediate?:WakeScore['immediate_cause'];
 }
 
 /** Shared arithmetic for live delivery and metadata replays. The boundary is wall-clock time. */
