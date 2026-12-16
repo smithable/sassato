@@ -2,7 +2,7 @@
 // command that records, or with 'said link'; nothing is guessed from time or words. No text is copied into a link.
 import { Store, type Row } from './storage.js';
 import { check, integer, now, text } from './errors.js';
-import { permitsSaidLink, saidReader } from './said.js';
+import { permitsSaidLink, saidReader, saidSource } from './said.js';
 import { repliesTo } from './said-replies.js';
 import { lookupPulls, pullName, pullText, readReferences, taskText, type PullRef } from './pull-requests.js';
 import { workspaceSettings } from './workspace-settings.js';
@@ -10,12 +10,12 @@ import { workspaceSettings } from './workspace-settings.js';
 type Target = { kind: 'task' | 'question' | 'fact'; ref: string; version: number | null };
 
 /** The entry's number, checked to be in this workspace's record. */
-function entry(s: Store, value: string): number {
+function entry(s: Store, value: string, linking = true): number {
   check(/^#?[0-9]{1,12}$/.test(value.trim()), 'An entry of what was said is named by its number');
   const number = integer(Number(value.trim().replace('#', '')), 'the number of the entry', 1);
   const source = s.get('SELECT nonhuman_input FROM said WHERE workspace_id=? AND id=?', s.ws, number);
   check(source, `No entry ${number} in this workspace's record`, 3);
-  check(permitsSaidLink(source), `Entry #${number} came from nonhuman input and cannot support a decision link`, 3);
+  check(!linking || permitsSaidLink(source), `Entry #${number} came from nonhuman input and cannot support a decision link`, 3);
   return number;
 }
 
@@ -91,16 +91,17 @@ export const entryLinks = (s: Store, said: number): Link[] => s.all('SELECT id,k
  * moment, outside any transaction; one that cannot be had reads unknown. */
 export function showSaid(s: Store, value: string, budgetMs = 8000): Row {
   saidReader(s);
-  const number = entry(s, value);
-  const row = s.get('SELECT id,human,relayed_by,task_id,said_at,text FROM said WHERE workspace_id=? AND id=?', s.ws, number)!;
+  const number = entry(s, value, false);
+  const row = s.get('SELECT id,human,relayed_by,task_id,said_at,text,from_hook,nonhuman_input FROM said WHERE workspace_id=? AND id=?', s.ws, number)!;
   const found = trail(s, entryLinks(s, number), row.task_id === null ? [] : [`T${row.task_id}`]);
   const states = new Map(lookupPulls(found.pulls, budgetMs).states.map(pull => [pullName(pull), pullText(pull)]));
-  return { id: row.id, said_at: row.said_at, human: row.human, relayed_by: row.relayed_by, text: row.text, replies: repliesTo(s, number) as unknown as Row[string], led_to: found.lines(name => states.get(name) ?? 'unknown') };
+  const source_label = saidSource(s, row);
+  return { id: row.id, said_at: row.said_at, human: source_label ? null : row.human, source_label, relayed_by: row.relayed_by, text: row.text, replies: repliesTo(s, number) as unknown as Row[string], led_to: found.lines(name => states.get(name) ?? 'unknown') };
 }
 
 export function renderTrail(result: Row): string {
   const led = result.led_to as unknown as string[], replies = result.replies as unknown as Row[];
-  return [`#${result.id} ${result.said_at} ${result.human} to ${result.relayed_by}:`, String(result.text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cf}]/gu, '').replace(/^/gm, '  '),
+  return [`#${result.id} ${result.said_at} ${result.source_label ?? result.human} to ${result.relayed_by}:`, String(result.text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cf}]/gu, '').replace(/^/gm, '  '),
     ...replies.flatMap((reply) => [`Reply ${reply.at}:`, reply.state === 'kept' ? String(reply.text).replace(/^/gm, '  ') : reply.state === 'withheld' ? '  (not shown: it may hold a secret)' : '  (removed)']),
     ...(led.length ? ['Led to:', ...led.map(item => `  ${item}`)] : ['Nothing recorded from this yet.'])].join('\n');
 }

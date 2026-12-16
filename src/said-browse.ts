@@ -24,7 +24,7 @@ export function browseItems(s: Store): Item[] {
     const at = String(row.said_at), words = String(row.text);
     if (row.source) return { ref: String(row.ref), at, who: String(row.by), text: words, summary: row.source === 'answer' ? `answer on ${row.task_id}` : `words on ${row.task_id}`, row };
     const l = links.get(Number(row.id)), count = Number(l?.led ?? 0) + (row.task_id && !Number(l?.own ?? 0) ? 1 : 0);
-    const summary = count ? `${count} link${count === 1 ? '' : 's'}` : Number(l?.spare ?? 0) ? 'needs nothing' : 'nothing yet';
+    const summary = row.source_label ? String(row.source_label) : count ? `${count} link${count === 1 ? '' : 's'}` : Number(l?.spare ?? 0) ? 'needs nothing' : 'nothing yet';
     return { ref: `#${row.id}`, at, who: String(row.relayed_by), text: words, summary, row };
   });
 }
@@ -34,7 +34,7 @@ export function detailOf(s: Store, item: Item): Detail {
   const found = row.source === 'answer' ? trail(s, [{ kind: 'question', ref: String(row.ref) }])
     : row.source === 'note' ? trail(s, [], [String(row.task_id)])
     : trail(s, entryLinks(s, Number(row.id)), row.task_id ? [String(row.task_id)] : []);
-  const where = row.source === 'answer' ? `answered ${row.ref}, not through a chat` : row.source === 'note' ? `noted as a human's words by ${item.who} on ${row.task_id}` : `said in ${item.who}'s chat`;
+  const where = row.source === 'answer' ? `answered ${row.ref}, not through a chat` : row.source === 'note' ? `noted as a human's words by ${item.who} on ${row.task_id}`  : row.source_label ? `${row.source_label} in ${item.who}'s chat` : `said in ${item.who}'s chat`;
   return { title: `${item.ref} · ${when} · ${where}`, text: item.text, pulls: found.pulls, led: found.lines };
 }
 

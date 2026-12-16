@@ -205,7 +205,7 @@ test('a capture marked nonhuman cannot write a decision link or authorize a comm
   const recorded = f.run(['said', '--from-hook'], { input: JSON.stringify({ prompt: words, origin: { kind: 'schedule' } }) });
   assert.equal(recorded.status, 0, recorded.stderr);
   const entry = f.s.get('SELECT id, text, from_hook, nonhuman_input FROM said');
-  assert.deepEqual({ ...entry }, { id: entry.id, text: words, from_hook: 1, nonhuman_input: 1 });
+  assert.deepEqual({ ...entry }, { id: entry.id, text: words, from_hook: 1, nonhuman_input: 2 });
 
   for (const approval of [undefined, command]) {
     const result = answering(f, question, entry.id, words, approval);

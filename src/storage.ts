@@ -667,7 +667,7 @@ PRAGMA user_version=43;
 
 // Source evidence is append-only, including on removal of the captured text.
 const MIGRATION_44 = `
-ALTER TABLE said ADD COLUMN nonhuman_input INTEGER NOT NULL DEFAULT 0 CHECK(nonhuman_input IN (0,1));
+ALTER TABLE said ADD COLUMN nonhuman_input INTEGER NOT NULL DEFAULT 0 CHECK(nonhuman_input IN (0,1,2));
 CREATE TRIGGER immutable_said_source BEFORE UPDATE OF nonhuman_input ON said
 WHEN NEW.nonhuman_input IS NOT OLD.nonhuman_input
 BEGIN SELECT RAISE(ABORT,'The record is append-only'); END;

@@ -36,6 +36,30 @@ function fixture(t) {
 }
 const turn = (n) => `bbbbbbbb-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
+test('Said labels scheduled captures and exact prompt matches while preserving human quotations', t => {
+  const { raw, run, say, page } = fixture(t);
+  const words = 'What colour should the test door be?';
+  run(['schedule', 'add', 'Fixture reminder', '--daily', '--at', '12:00', '--tz', 'UTC', '--body', words, '--for', 'b', '--as', 'human']);
+  say(words, turn(1));
+  say(`The reminder asked: "${words}" My answer is blue.`, turn(2));
+  assert.equal(raw(['said', '--as', 'human'], { role: 'b', input: words }).status, 0);
+  assert.equal(raw(['said', '--as', 'human', '--from-hook'], {
+    role: 'b', input: JSON.stringify({ prompt: words, origin: { kind: 'schedule' } }),
+  }).status, 0);
+
+  const items = page().items;
+  assert.deepEqual(items.map(row => [row.source_label, row.by]), [
+    ['Scheduled input', null], [null, 'human'], [null, 'human'], ['Possible schedule', null],
+  ]);
+  assert.equal(page(['--questions']).items.some(row => row.source_label), false);
+  const audited = run(['said', 'show', String(items[0].id), '--as', 'human']);
+  assert.equal(audited.source_label, 'Scheduled input');
+  assert.equal(audited.text, words);
+  const listed = run(['said', 'list', '--as', 'human']).items;
+  assert.equal(listed.find(row => row.id === items[0].id).human, null);
+  assert.equal(listed.find(row => row.id === items[3].id).source_label, 'Possible schedule');
+});
+
 test('a reply finds its message by session and turn; one typed while the turn ran shares the reply', (t) => {
   const { say, reply, page, item } = fixture(t);
   say('Is the door blue?', turn(1));

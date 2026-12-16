@@ -209,6 +209,7 @@ function message(text) {
 function saidItem(item) {
   const open = item.led_to.filter((led) => led.open).length;
   const marks = [
+    item.source_label ? `<span class="badge">${escape(item.source_label)}</span>` : "",
     item.reply === "none" && item.state !== "removed" ? '<span class="badge stale">No reply yet</span>' : "",
     item.unanswered ? `<span class="badge stale">Part not answered</span>` : "",
     open ? `<span class="badge stale">Still open: ${open}</span>` : "",

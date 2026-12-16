@@ -812,11 +812,20 @@ the human wrote in it. Like `said` it prints nothing and always exits 0, and onl
 - **`said page [--search WORDS] [--questions] [--repeated] [--page N] [--limit N]`** (50 a page): what was said, newest first, with
   the replies, what is stated as unanswered, and each task, question and fact it led to with its state now. `reply`
   is `kept`, `none`, or `unknown` for an entry from before replies were kept. `--questions` takes those with a
-  question mark outside code, quotes and addresses; some questions have none. The same text of 40 letters or more three times is
-  taken for a scheduled prompt: it is counted in `repeated` and left out without `--repeated`. Texts, titles and stated parts that may
+  question mark outside code, quotes and addresses; some questions have none. Captures carrying explicit scheduled or
+  other nonhuman metadata are labeled without a human author. An unclassified hook capture that exactly matches the body
+  of a registered Sassato schedule for that chat is shown as a possible schedule. This is a viewing hint only. The existing
+  repeated-text filter still counts other repetitions in `repeated` and leaves them out without `--repeated`.
+  Texts, titles and stated parts that may
   hold a secret are withheld, and a search looks only at what is shown. No session, turn or file is named. It is read by
   those who read the record, and by a viewer role a human named: `workspace set --said-viewers ROLE --as HUMAN`
   (none by default; only a role made with `role set NAME --viewer`).
+- **Decision links and approvals.** Explicitly nonhuman capture cannot support a new Said decision link or
+  record or reserve an approval. A prompt match, a code in the text, and missing source metadata supply no new
+  approval authority. Relays still verify the human sender in their chat before using the existing approval path.
+  Keep prior captures, links and approval attempts available for audit. If a link is wrong, a separately reviewed
+  correction should append the old reference, verified replacement when available, actor, time and reason. A correction
+  should supersede the link for future decisions without rewriting the original or reversing an action already taken.
 - **Removal.** `said remove N` removes the replies to entry N too, which may quote it, also one shared with another
   entry, and what was stated as unanswered. A repeated hook call does not bring them back.
 
