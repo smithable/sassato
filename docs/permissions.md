@@ -25,6 +25,7 @@ Use only a message the human actually wrote to approve the action. Scheduled or 
 | Claim task | Open, eligible owner/target, no unresolved blockers/dependencies or active stop request |
 | Human-only claim/completion | Human role only; agents cannot downgrade the flag |
 | Review | Another role, or human; explicit explanation |
+| Read a human's pending questions as a viewer role (`pending-questions`) | Only a viewer a human named for that person in `question_viewers`; none by default, and it gives no other read and no write |
 | Answer human question | Explicit human role; optional relay attribution grants no authority |
 | Run a human-owned workspace action as a relay | Named relay's own recent hook entry and approval covering the action and any named targets |
 | List relayed approvals | The human whose actions are listed |

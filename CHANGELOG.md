@@ -2,6 +2,7 @@
 
 ## 0.1.3 — unreleased
 
+- **Added:** `pending-questions --for HUMAN` (T3787): a viewer role reads the questions that wait on one human, and nothing else of theirs, once a human has named that viewer for that person with `workspace set --question-viewers` (none by default). `humans` stays refused for a viewer.
 - **Fixed:** `context` no longer slows down with the number of facts and answered questions multiplied by their events: it looks each one up by its id. With 1,000 facts of four versions each the query takes 2 ms instead of 230. `status` starts from the role's own mail instead of reading every message in the workspace.
 - **Changed:** `npm run bench` no longer runs `ANALYZE`, which sassato itself never does; the statistics hid the slow `context` query.
 - **Fixed:** a dead generation of a role in `restart_roles` whose launch task was done is started again on the task the role holds now, in the checkout it had; a role that holds no task has its dead record retired without a block or mail (T3785). Before, both were blocked as `restart refused` after a reboot.
