@@ -23,8 +23,20 @@ The Questions page shows the pending questions of the human named by `SASSATO_WE
 `sassato workspace set --question-viewers '{"web-viewer":["HUMAN"]}' --as HUMAN`. Until then, or
 with no human set, it reads as unavailable and the others work. Only http and https addresses
 become links. Questions recorded as asked by the human themself, as an import records them, are folded.
-
 Nothing of it is kept between requests, so a permission taken back ends it at once.
+
+Sessions opens on the roles whose process runs and that hold unfinished work; `/?all=1` shows every
+role. A role that should work and does not comes first, marked: its process is gone
+while it holds a task in work or review or the supervisor drives it, or it has not answered the
+supervisor in time. The age of a heartbeat is not used, as no session renews it while it works.
+
+Tasks opens on what is being worked on. The ready filters are addresses: `/tasks?view=working`,
+`waiting` (for the human named above), `feedback`, `next` and `finished` (today, in this machine's
+time zone). A search or a status, owner or label of one's own looks at every task. `waiting` counts
+tasks with an open question only while the questions may be read, and says so when not.
+
+A page whose permission a human never gave says that it is not switched on yet, with the number of
+the open question that names its setting when that can be read.
 
 Session and task snapshots cache for ten seconds in memory. Loading a page triggers a
 refresh if needed. The task list shows titles, statuses, owners and update times, and

@@ -69,8 +69,9 @@ test("sessions show checkpoint and work, escape text, and coalesce concurrent re
     assert.equal(status, 200);
     assert.equal(headers["cache-control"], "no-store");
     assert.match(headers["content-security-policy"], /frame-ancestors 'none'/);
-    assert.match(text, /Heartbeat stale/);
-    assert.match(text, /Stopped/);
+    assert.match(text, /<span class="badge good">Running/, "a heartbeat's age does not count");
+    assert.doesNotMatch(text, /offline|Heartbeat/);
+    assert.match(text, /1 session without work is hidden\. <a href="\/\?all=1">Show all/);
     assert.match(text, /Managed|managed/);
     assert.match(text, /\/tasks\?q=T5/);
     assert.match(text, /\/tasks\?q=T6/);
@@ -86,7 +87,7 @@ test("sessions show checkpoint and work, escape text, and coalesce concurrent re
 test("tasks combine CLI pages, sort recent first, and filter by ID, status, owner and label", async (t) => {
   const { read, calls } = fixture();
   const port = await start(t, read);
-  const { text } = await send(port, "/tasks");
+  const { text } = await send(port, "/tasks?q=");
   assert.ok(text.indexOf("Current work") < text.indexOf("Example T1"));
   assert.match(text, /&lt;b&gt;Current work/);
   assert.doesNotMatch(text, /private raw body|<b>Current work/);
@@ -241,4 +242,75 @@ test("a permission taken back ends the questions page at the next request", asyn
   assert.equal(second.status, 503);
   assert.doesNotMatch(second.text, /H9/);
   assert.equal(reads, 2);
+});
+
+test("sessions at work come by default, first those that should work and do not", async (t) => {
+  const answered = { state: "acknowledged", ping: { acknowledged_at: "2026-01-05T03:04:00.000Z" } };
+  const worker = (role, state, work, fields = {}) => ({ role, session: state && { state, last_seen_at: stamp, heartbeat_stale: true }, management: { state: "observe-only" }, responsiveness: { state: "unconfirmed" }, work: work.map((status, n) => ({ id: `T${n + 1}`, status })), ...fields });
+  const supervised = { management: { state: "running" }, responsiveness: answered };
+  const calls = [];
+  const port = await start(t, async (...argv) => {
+    calls.push(argv);
+    return { workers: [
+      worker("busy", "running", ["doing"]), worker("driven", "running", ["blocked"], supervised), worker("idle", "running", []), worker("past", "ended", []),
+      worker("parked", "ended", ["blocked"]), worker("never", null, []), worker("dead", "stale", ["doing"]),
+      worker("lost", "stale", [], supervised), worker("silent", "running", ["review"], { ...supervised, responsiveness: { state: "overdue" } }),
+    ] };
+  });
+  const cards = (text) => [...text.matchAll(/<h2>(\w+)<\/h2><span class="badge( \w+)?">([^<]+)/g)].map(([, role, look = "", state]) => [role, look.trim(), state]);
+  const { text } = await send(port, "/");
+  assert.deepEqual(cards(text), [["silent", "stale", "Not answering"], ["dead", "stale", "Stopped"], ["lost", "stale", "Stopped"], ["busy", "good", "Running"], ["driven", "good", "Running"]]);
+  assert.equal(text.match(/It should be working and is not/g).length, 3);
+  assert.match(text, /4 sessions without work are hidden/);
+  assert.match(text.slice(text.indexOf(">driven<")), /Last sign<\/dt><dd><time datetime="2026-01-05/);
+  const all = await send(port, "/?all=1");
+  assert.equal(cards(all.text).length, 9);
+  assert.match(all.text, /<a href="\/">Show only those at work/);
+  assert.ok(calls.every((argv) => argv.join(" ") === "supervise status"));
+});
+
+test("ready filters: each with its address and count, opening on the work in progress", async (t) => {
+  const now = new Date().toISOString(), before = new Date(Date.now() - 3 * 86_400_000).toISOString();
+  const items = [
+    row("T1"), row("T2", { status: "review" }), row("T3", { status: "open", owner: null, priority: 5 }), row("T4", { status: "open", owner: null, priority: 50 }),
+    row("T5", { status: "open", owner: null, for_role: "alice", priority: 90 }), row("T6", { status: "open", owner: null, human_only: true }), row("T7", { status: "blocked", johan_feedback: true, priority: 7 }),
+    row("T8", { status: "done", completed_at: now, johan_feedback: true }), row("T9", { status: "done", completed_at: before }), row("T10", { status: "dropped", for_role: "alice" }), row("T11", { status: "blocked" }),
+  ];
+  let allowed = true;
+  const port = await start(t, async (command) => {
+    if (command === "tasks") return { items, has_more: false };
+    if (!allowed) throw Object.assign(new Error("refused"), { code: 3 });
+    return { questions: [question("H7"), question("H11", { asked_by_self: true })] };
+  }, "alice");
+  const ids = (text) => [...text.matchAll(/<tr><td>(T\d+)/g)].map(([, id]) => id);
+  const counts = (text) => [...text.matchAll(/<a href="\/tasks\?view=(\w+)"( aria-current="page")?>[^<]+<span class="badge">(\d+)/g)].map(([, id, now, count]) => `${id}${now ? "*" : ""} ${count}`);
+  const first = (await send(port, "/tasks")).text;
+  assert.deepEqual(counts(first), ["working* 2", "waiting 3", "feedback 1", "next 2", "finished 1"]);
+  assert.match(first, /Waiting on Alice/);
+  for (const [view, expected] of [["working", ["T1", "T2"]], ["waiting", ["T5", "T7", "T6"]], ["feedback", ["T7"]], ["next", ["T4", "T3"]], ["finished", ["T8"]], ["<script>", ["T1", "T2"]]])
+    assert.deepEqual(ids((await send(port, `/tasks?view=${encodeURIComponent(view)}`)).text).sort(), [...expected].sort(), view);
+  assert.deepEqual(ids((await send(port, "/tasks?view=next")).text), ["T4", "T3"], "highest priority first");
+  // A search of one's own looks at every task, and is no ready filter.
+  const own = (await send(port, "/tasks?q=T10&status=")).text;
+  assert.deepEqual([ids(own), counts(own)[0]], [["T10"], "working 2"]);
+  assert.equal(ids((await send(port, "/tasks?status=&q=")).text).length, 11);
+  allowed = false;
+  const without = (await send(port, "/tasks?view=waiting")).text;
+  assert.deepEqual(ids(without), ["T5", "T6"]);
+  assert.match(without, /Tasks with an open question are not counted/);
+});
+
+test("a page a human never allowed says so, and which question asks for it", async (t) => {
+  const off = () => { throw Object.assign(new Error("private refusal"), { code: 3 }); };
+  const port = await start(t, async (command) => command === "pending-questions" ? { questions: [question("H4"), question("H9", { question: "May the page run `workspace set --said-viewers`?" })] } : off(), "alice");
+  const said = await send(port, "/said");
+  assert.equal(said.status, 503);
+  assert.match(said.text, /Not switched on yet/);
+  assert.match(said.text, /<a href="\/questions#H9">H9<\/a> asks for that/);
+  assert.doesNotMatch(said.text, /Reload the page|private refusal/);
+  assert.match((await send(port, "/tasks")).text, /Sassato unavailable/, "the tasks need no such permission");
+  const questions = await send(await start(t, async () => off(), "alice"), "/questions");
+  assert.match(questions.text, /Not switched on yet.*Reloading does not change that/s);
+  const broken = await send(await start(t, async () => { throw new Error("busy"); }, "alice"), "/said");
+  assert.match(broken.text, /Reload the page to try again/);
 });
