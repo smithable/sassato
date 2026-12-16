@@ -12,7 +12,7 @@ import { bindCheckout, currentBinding } from './checkouts.js';
 import { validateBriefInput } from './task-briefs.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { workspaceSettings } from './workspace-settings.js';
-import { assertSupervisorReservation, assertSupervisorSnapshot, captureSupervisorSnapshot, supervisorDigest as digest } from './supervisor-snapshot.js';
+import { assertSupervisorReservation, assertSupervisorSnapshot, captureHandoverSnapshot, supervisorDigest as digest } from './supervisor-snapshot.js';
 import { allowedKind, SUPERVISED } from './supervisor-kind.js';
 import { generationWaiter, launchAnchor, unfitHeld } from './supervisor-replace.js';
 import { lookAt } from './supervisor-service.js';
@@ -137,7 +137,8 @@ export function readySupervised(s: Store, report: unknown, expected: number): Ro
   refuseUnfitHeld(s, w);
   waiterEnded(s, w);
   const task = launched.task_id as string;
-  const snapshot: Row = { ...captureSupervisorSnapshot(s, w.role, launched.checkout_id, launched.working_dir, launched.configuration), task_id: task, evidence_kind: SUPERVISED };
+  const { snapshot: captured, update } = captureHandoverSnapshot(s, w.role, launched, 'ready');
+  const snapshot: Row = { ...captured, task_id: task, evidence_kind: SUPERVISED };
   const binding = currentBinding(s, task);
   check(binding.id === w.binding_id && binding.provider_session_id === w.external_id && binding.provider === w.provider && binding.checkout_id === w.checkout_id, 'Worker binding identity changed', 4);
   const session = s.get('SELECT * FROM sessions WHERE id=?', binding.session_row_id);
@@ -158,13 +159,13 @@ export function readySupervised(s: Store, report: unknown, expected: number): Ro
     check(digest(s.get('SELECT * FROM sessions WHERE id=?', binding.session_row_id)) === digest(session), 'Bound session changed before readiness', 4);
     const brief = randomUUID(), transition = randomUUID(), at = now();
     s.run('INSERT INTO task_briefs VALUES(?,?,?,?,?,?,?,?)', brief, s.ws, id(task, 'T'), w.role, binding.id, JSON.stringify(body), digest(body), at);
-    const payload = { operation: 'supervised-handoff', context: launched, ready_context: snapshot, ready_declaration: { worker_declared: true, at } };
+    const payload = { operation: 'supervised-handoff', ...(update && { provider_updates: { ready: update } }), context: launched, ready_context: snapshot, ready_declaration: { worker_declared: true, at } };
     s.run('INSERT INTO managed_transitions(id,worker_id,generation,idempotency_key,state,expected_task_versions,brief_id,created_at,updated_at,payload) VALUES(?,?,?,?,?,?,?,?,?,?)', transition, w.id, w.generation, `ready-${w.generation}`, 'ready', JSON.stringify(snapshot.task_versions), brief, at, at, JSON.stringify(payload));
     saveHandover(s, w.role, snapshot.working_dir, snapshot, reported, `Supervised generation ${w.generation} ready to be replaced. Brief ${brief} on ${task}. Tools, waiter and background work declared ended. Start nothing.`, at);
     s.run("UPDATE managed_workers SET state='ready',updated_at=? WHERE id=?", at, w.id);
-    s.event('managed-transition', transition, 'supervised-ready', { generation: w.generation, brief_id: brief, evidence_kind: SUPERVISED });
+    s.event('managed-transition', transition, 'supervised-ready', { generation: w.generation, brief_id: brief, provider_update: update, evidence_kind: SUPERVISED });
     ownCaller(s, worker(s, w.role), worker);
-    return { state: 'ready', generation: w.generation, brief_id: brief, instruction: 'Start no tool, waiter or background work. Remain silent until you are replaced.' };
+    return { state: 'ready', generation: w.generation, brief_id: brief, ...(update && { provider_update: update }), instruction: 'Start no tool, waiter or background work. Remain silent until you are replaced.' };
   });
 }
 

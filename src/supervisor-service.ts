@@ -20,6 +20,7 @@ import { nudgePace, roleNudged, workspaceSettings } from './workspace-settings.j
 import { decideReplacement, readReplacement } from './supervisor-replace.js';
 import { lateHandover, reportLateHandover, type LateHandover } from './supervisor-handover.js';
 import type { UnitHost } from './supervisor-unit.js';
+import { countBusyJobs, settleOrphans } from './jobs.js';
 
 const MINUTE = 60_000;
 /** A role with ready work is asked to save a checkpoint when its last one is older than this, once an hour. */
@@ -97,7 +98,7 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
     stalled_task: stalledTask(s, role, now),
     tasks: count("SELECT count(*) n FROM tasks WHERE workspace_id=? AND human_only=0 AND ((owner=? AND status='doing') OR (owner IS NULL AND status='open' AND for_role=?))", s.ws, role, role),
     unread: count("SELECT count(*) n FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state='unread' AND m.body NOT LIKE 'Please save a checkpoint now%'", s.ws, role),
-    jobs: count("SELECT count(*) n FROM jobs WHERE role=? AND (status IN ('waiting','running') OR (orphans IS NOT NULL AND orphans!='[]'))", role),
+    jobs: countBusyJobs(s, role),
     ping: !pinged ? 'none' : pinged.acknowledged_at ? (Date.parse(pinged.acknowledged_at) <= Date.parse(pinged.requested_at) + pace ? 'acknowledged' : 'late') : now > Date.parse(pinged.requested_at) + pace ? 'overdue' : 'pending',
     nudged: roleNudged(settings, role), stop: activeStop(s, [role]), quiet: quiet(now),
     silent_enough: pace > 0 && lasted(written, now, pace, quiet),
@@ -114,6 +115,10 @@ export function runRound(s: Store, now: number, io: RoundIo): { role: string; de
   const actor = s.requireActor(), settings = workspaceSettings(s), roles = settings.supervised_roles ?? [], out: { role: string; decision: Decision }[] = [];
   io.log({ event: 'round', actor, roles, nudge_minutes: settings.nudge_minutes });
   if (activeStop(s, [actor])) { io.log({ event: 'stand-down', reason: 'a STOP covers the supervisor itself', stop_sources: 'table and file' }); return out; }
+  if (roles.length) {
+    try { settleOrphans(s, { watcher: true }); }
+    catch (error) { io.log({ event: 'job-settle-error', error: String((error as Error).message ?? error) }); }
+  }
   for (const role of roles) {
     try {
       const look = s.snapshot(() => (io.look ?? lookAt)(s, role, now, heldLocks(io.locks)));

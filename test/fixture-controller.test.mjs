@@ -128,6 +128,22 @@ test('blocked startup releases maintenance and every resume reacquires and reche
   assert.equal((await f.controller.resumeFixtureTransition(secret.transition_id,resumed)).state,'starting');
   const retry=await f.controller.retryUnreleasedStartup(secret.transition_id,resumed);assert.equal(retry.generation,2);
 });
+test('controller recovery clears proven job leftovers across roles and names an unresolved blocker',{skip:process.platform!=='linux'},async t=>{
+  const f=fixture(t,true);
+  const addFinishedJob=orphans=>f.s.run(
+    "INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,orphans,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+    f.s.ws,'other-worker','gate','fixture','done',1,1,1,1,orphans,new Date().toISOString()
+  ).lastInsertRowid;
+  const gone=addFinishedJob(JSON.stringify([{pid:1,start:'00000000-0000-0000-0000-000000000000:1'}]));
+  const unresolved=JSON.stringify([{pid:1}]),unknown=addFinishedJob(unresolved);
+  const leftovers=id=>f.s.get('SELECT orphans FROM jobs WHERE id=?',id).orphans;
+  await assert.rejects(()=>f.controller.reconcileController(f.maintenance),new RegExp(`Running or unknown jobs block controller recovery \\(J${unknown}\\)`));
+  assert.equal(leftovers(gone),'[]');
+  assert.equal(leftovers(unknown),unresolved);
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='managed-controller' AND action='fixture-reconciled'").n,0);
+  f.s.run("UPDATE jobs SET orphans='[]' WHERE id=?",unknown);
+  assert.deepEqual(await f.controller.reconcileController(f.maintenance),[]);
+});
 test('controller recovery reconciles the registered child and refuses uncertain spawn or released failure',async t=>{
   const f=fixture(t),secret=await f.launch();
   // Write an actual exited controller fingerprint into the disposable database to

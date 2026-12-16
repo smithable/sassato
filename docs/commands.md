@@ -118,8 +118,10 @@ the worker's group and also those below it by parent that left the group (a `set
 a double fork is in neither list, and no read here proves it absent. Once the leader has exited a `setsid` child is reparented too, so
 the descendants read is then unknown (a stand-down); a replacement in progress finds them by the scope marker its generation was launched with. A waiter's end counts only after a
 waiter this generation armed. `look.jobs` counts a job that left orphans, in every workspace, as the
-attended probe does, so a nudge now reads such a role as `busy`. A job's recorded orphans count until
-they are settled (`job settle`, below), also after their processes have ended.
+attended probe does, so a nudge reads such a role as `busy`. Before counting, the supervisor
+applies the same proof as `job settle` to clear any orphan records it can verify.
+Controller recovery uses the same proof before checking for jobs across workspaces.
+Its refusal identifies the job when a running job or unresolved leftover blocks recovery.
 
 `supervise ping ROLE` records a generation-bound nonce, at most once per 60 seconds
 for that role and generation, with a 120-second acknowledgment deadline. The
@@ -1008,7 +1010,7 @@ Jobs count across every workspace in the database, since they share one machine.
   What a job's scope still holds is listed from the scope and everything below it. Where the scope
   says it holds something that cannot be listed, or cannot be read, the job keeps one entry saying
   so (`pid` 0, `unlisted`), and reads as running like any other orphan.
-- **Settling orphans.** The next `job run` on the machine, or `job settle`, clears a job's recorded
+- **Settling orphans.** A supervisor round, the next `job run`, or `job settle` clears a job's recorded
   orphans once every one is proven gone. A restart of the machine proves it. Short of that it takes a
   job that ran in a scope, read from the same pid and cgroup namespaces as it was recorded in: the
   scope, with everything below it, holds nothing or is gone, and each orphan's pid is free or now
@@ -1018,7 +1020,8 @@ Jobs count across every workspace in the database, since they share one machine.
   an `orphans-settled` event, in the workspace of whoever settled it. `job settle` lists what it
   settled and what it kept.
 
-`job settle` settles recorded orphans (above). `job list` shows running and waiting jobs and the room left. `job stats` shows per kind and
+`job settle` settles recorded orphans (above). `job list` shows running and waiting jobs,
+finished jobs with `leftover_processes: true`, and the room left. `job stats` shows per kind and
 version the runs, failures, median and highest peak, CPU and wall time, how the peaks compared
 with the needs asked for, the estimates given, and what the next run will ask for.
 
