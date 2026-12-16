@@ -7,7 +7,7 @@ import { holdActive, holdReason } from './install-hold.js';
 import { realpathSync } from 'node:fs';
 import type { Row, Store } from './storage.js';
 import { getCheckpoint } from './checkpoints.js';
-import { listCheckouts } from './checkouts.js';
+import { isOwnedUnblockedOpenTask, listCheckouts } from './checkouts.js';
 import { activeStop } from './control.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
@@ -15,8 +15,8 @@ import { blockedRole, successorRound } from './supervisor-successor.js';
 import { codexCommand, openStart, startable, START } from './supervisor-start.js';
 import type { RoundIo } from './supervisor-service.js';
 
-/** The providers started at service start. Claude roles are added here later. */
-export const START_ALL_PROVIDERS: readonly string[] = ['codex'];
+/** Providers supported by supervised first start. */
+export const START_ALL_PROVIDERS: readonly string[] = ['codex', 'claude'];
 
 /** One role's decision: the request it would write, or why not. */
 export function planStart(s: Store, role: string, checkpointOf: (s: Store, role: string) => Row | null = getCheckpoint, codexChecked = false): { task: string; checkout: string } | string {
@@ -27,8 +27,12 @@ export function planStart(s: Store, role: string, checkpointOf: (s: Store, role:
   const checkpoint = checkpointOf(s, role);
   if (!checkpoint) return 'no checkpoint is saved';
   if (checkpoint.state !== 'current') return `the checkpoint is ${checkpoint.state}: ${(checkpoint.reasons as string[] | undefined)?.[0] ?? 'save a new one'}`;
-  const tasks = s.all("SELECT id FROM tasks WHERE workspace_id=? AND owner=? AND status IN ('doing','review') AND human_only=0 ORDER BY id", s.ws, role);
-  if (tasks.length !== 1) return tasks.length ? `${tasks.length} tasks are doing or in review: not guessed` : 'no task is doing or in review';
+  let tasks = s.all("SELECT id FROM tasks WHERE workspace_id=? AND owner=? AND status IN ('doing','review') AND human_only=0 ORDER BY id", s.ws, role);
+  if (!tasks.length) {
+    tasks = s.all("SELECT id,status,owner,human_only FROM tasks WHERE workspace_id=? AND owner=? AND status='open' AND human_only=0 ORDER BY id", s.ws, role)
+      .filter(task => isOwnedUnblockedOpenTask(s, task, role));
+  }
+  if (tasks.length !== 1) return tasks.length ? `${tasks.length} tasks are eligible: not guessed` : 'no eligible owned task';
   const task = `T${tasks[0].id}`;
   let directory: string;
   try { directory = realpathSync(s.role(role).working_dir); } catch (error) { return `the working directory cannot be read: ${(error as Error).message}`; }
