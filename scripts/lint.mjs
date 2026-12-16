@@ -1,6 +1,7 @@
 import { readdirSync,readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import ts from 'typescript';
+import { checkChanges } from './changelog.mjs';
 let errors=0,files=0;
 function walk(dir) {
   for(const f of readdirSync(dir,{withFileTypes:true})) {
@@ -23,4 +24,5 @@ function walk(dir) {
   }
 }
 for(const dir of ['src','bin','scripts','test','examples'])walk(dir);
+for(const message of checkChanges('.')){console.error(message);errors++;}
 if(errors)process.exitCode=1;else console.log(`Lint passed (${files} source/script/test files).`);
