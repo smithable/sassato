@@ -33,7 +33,7 @@ export async function codexReady(s: Store, role: string): Promise<void> {
 }
 /** A request the service could not act on for this long is refused: it must not start a session long after it was made. */
 export const START_FRESH_MS = 15 * 60_000;
-export interface Asked { id: number; at: string; task: string; checkout: string }
+export interface Asked { by?: string; provider?: string; id: number; at: string; task: string; checkout: string }
 
 /** The role's request that has no outcome yet. */
 export function openStart(s: Store, role: string): Asked | undefined {

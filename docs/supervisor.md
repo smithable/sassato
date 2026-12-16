@@ -385,11 +385,25 @@ its generations, releases its checkout binding, closes an open start request and
 supervisor's log. Task ownership is untouched. As with the other finders, a process that has left the unit and
 scrubbed its environment is not seen.
 
+### Cooperative idle shutdown
+
+Only a human can enable idle shutdown with `workspace set --finish-roles ROLE[,ROLE]`.
+This subset of `real_roles` defaults to empty. Omit persistent roles such as the orchestrator.
+Use `--finish-roles none` to disable it independently of restart policy.
+
+For an opted-in, running worker whose launch task is done, the supervisor checks for unfinished
+owned or assigned tasks, unacknowledged mail and pending jobs. When these are clear it sends
+one marked handover request for that generation. The worker acknowledges it, finishes its tools
+and submits the usual ready brief. Withdrawing the request prevents an automatic repeat.
+The ready snapshot, process-tree checks, protected jobs and STOP guards apply through retirement.
+The final signal guard also checks for newly assigned work and mail. A verified idle exit is
+recorded as a retirement and releases the role without starting a successor.
+
 ### Restarting a dead generation (T2425 slice 3)
 
 `sassato workspace set --restart-roles ROLE --as HUMAN` (human only, a subset of `real_roles`, empty by default) is the
-switch for a supervised **Codex** role whose generation the supervisor started: when the round finds it dead (the
-recorded process positively gone), the supervisor starts it again by itself. A Claude role, a fixture, an attended or a
+switch for a supervised **Codex or Claude** role whose generation the supervisor started: when the round finds it dead (the
+recorded process positively gone), the supervisor starts it again by itself. A fixture, an attended or a
 hand-started role is untouched, and a live generation is never ended here: ending a silent one is a separate switch,
 off until Johan's answer (H433).
 
@@ -404,6 +418,9 @@ For each dead generation, under both supervisor locks:
 3. **Retirement** with every check of `supervise retire` (below): every recorded process of every generation positively
    gone, its units inactive and control groups empty, no process with its marker, no session, waiter or job of the role,
    nothing unreadable. Anything else blocks the role (`restart refused`) and tells. The `retired` event says `by: restart`.
+   On restart an open wake enrollment must match the dead Codex worker's checkout binding,
+   session row and thread. Otherwise retirement is refused with the worker record intact.
+   Closing that enrollment, retiring the record and requesting a start commit together.
 4. **The request**: the same `supervisor-start` request a human's `supervise start` writes, for the record's task and
    checkout, marked `by: restart` with the try, and a `supervisor-restart` `asked` event. The next round acts on it
    under every check of a first start (STOP, protected locks and jobs, the switch, Codex usable); clean or resume is
@@ -446,7 +463,7 @@ resume when the same deliverable continues, when the earlier task is still the r
 
 ### Start at service start, and the runbook for hand-started Codex roles (T2426)
 
-When `supervise run` starts (boot, a WSL restart, its own restart) it asks, once, for every Codex role that is in all four of `--supervised`, `--replace-roles`, `--actuate-roles` and `--real-roles` and has no managed generation. It writes the same request a human's `supervise start` writes (marked `by: service-start`) and the round acts on it under every check of a first start (STOP, protected locks, jobs, the switch). The role is left alone, with the reason in the log line `start-all`, when: its checkpoint is missing or not current; it does not hold exactly one task that is doing or in review; no registered checkout matches its working directory; its record, a start, or a block is open; a session of it may still be alive; Codex or its settings are unusable. It never guesses a task, a checkout or a checkpoint. Claude roles are not started this way yet. Known limits: a request refused before its intent for a passing reason (a lock, a job, the controller not taken, older than 15 minutes because one role is acted on per round) is not asked again until the service restarts or a human asks; the controller role of the policy must be the supervisor's actor, or nothing is asked.
+When `supervise run` starts (boot, a WSL restart, its own restart) it asks, once, for every Claude or Codex role that is in all four of `--supervised`, `--replace-roles`, `--actuate-roles` and `--real-roles` and has no managed generation. It writes the same request a human's `supervise start` writes (marked `by: service-start`) and the round acts on it under every check of a first start (STOP, protected locks, jobs, the switch). The role is left alone, with the reason in the log line `start-all`, when: its checkpoint is missing or not current; it has multiple tasks doing or in review, or, with none active, it lacks a unique owned, unblocked open task; no registered checkout matches its working directory; its record, a start, or a block is open; a session of it may still be alive; Codex or its settings are unusable. It never guesses a task, a checkout or a checkpoint. Known limits: a request refused before its intent for a passing reason (a lock, a job, the controller not taken, older than 15 minutes because one role is acted on per round) is not asked again until the service restarts or a human asks; the controller role of the policy must be the supervisor's actor, or nothing is asked.
 
 `supervise status [--log PATH]` adds `supervised_roles`: per role the generation and its state, the process and its state, the last heartbeat, the last supervisor action, whether a start is asked or the role is blocked, and the log path.
 

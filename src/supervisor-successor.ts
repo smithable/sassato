@@ -4,6 +4,8 @@
 // and a replacement that stops half way blocks the role until a human clears it.
 import { silentEvidence, reportSilentRestart } from './supervisor-silence.js';
 import { OWN_WRITE } from './mail-wait.js';
+import { idleAlreadyAsked, idleRequest, idleWorkFinished, requestIdleShutdown } from './supervisor-idle.js';
+import { retireHeld } from './supervisor-retire.js';
 import { holdActive, holdReason, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
 import { providerHold } from './usage-readings.js';
@@ -297,7 +299,7 @@ function deadReported(s: Store, role: string, none: (reason: string) => undefine
   return none(`cleared by a human; the recorded process is gone and ${AFTER_UNBLOCK.split('ROLE').join(role)}`);
 }
 
-type Candidate = { kind: 'planned' | 'half way' } | { kind: 'dead' | 'hung' | 'silent' | 'ending cut'; marker: string };
+type Candidate = { kind: 'planned' | 'half way' } | { kind: 'ask idle' | 'dead' | 'hung' | 'silent' | 'ending cut'; marker: string };
 
 /** A live generation this long silent, past an unanswered ping, is ended for a role in end_silent_roles (T2425 slice 3 B). */
 export const SILENT_MS = 30 * 60_000;
@@ -308,7 +310,7 @@ export const SILENT_MS = 30 * 60_000;
  */
 function silence(s: Store, w: Row, now: number, io: RoundIo): { silent: boolean; why: string } {
   const role = w.role as string;
-  if (w.state !== 'running' || !workspaceSettings(s).end_silent_roles?.includes(role) || !restartable(s, w)) return { silent: false, why: 'not a role whose silent generation is ended' };
+  if (w.provider !== 'codex' || w.state !== 'running' || !workspaceSettings(s).end_silent_roles?.includes(role) || !restartable(s, w)) return { silent: false, why: 'not a role whose silent generation is ended' };
   const released = s.get('SELECT max(bootstrap_released_at) at FROM managed_transitions WHERE worker_id=? AND generation=?', w.id, w.generation)?.at as string | null;
   if (!released || !Number.isFinite(Date.parse(released)) || now - Date.parse(released) < SILENT_MS) return { silent: false, why: 'released less than half an hour ago, or when is unreadable' };
   let decision;
@@ -334,6 +336,8 @@ function candidate(s: Store, role: string, now: number, io: RoundIo): Candidate 
   if (w.state === 'reconciling' && overdue(s, w, now))
     return reportedHung(s, w) ? none('the successor is still reconciling; reported before') : { kind: 'hung', marker: scopeMarker(w.id, w.generation) };
   if (w.state === 'running' && silence(s, w, now, io).silent) return { kind: 'silent', marker: scopeMarker(w.id, w.generation) };
+  if (w.state === 'running' && enrolled(s,role) && idleWorkFinished(s,w) && !idleAlreadyAsked(s,w))
+    return { kind: 'ask idle', marker: scopeMarker(w.id,w.generation) };
   const drain = readyDrain(s, w);
   if (drain && !allowedKind(s, role, JSON.parse(drain.payload).ready_context)) return none(REFUSED);
   const reads = readNow(s, role, now, io), answer = decideReplacement(reads);
@@ -480,8 +484,9 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     check(settings.busy_checks.length > 0, 'Protected-job checks must be configured', 4);
     check(process.env.XDG_RUNTIME_DIR, 'XDG_RUNTIME_DIR is not set: a successor could not be handed its environment', 4);
     startable(s, role, asked.task, asked.checkout);
-    // A restart is carried out only while the role is still Codex and in restart_roles: taken out, its request ends (T2425).
-    check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role), 'A restart is asked for a role no longer in restart_roles or no longer Codex', 4);
+    // Older restart requests were written only for Codex. Keep the provider bound across retirement.
+    const restartProvider = asked.provider ?? 'codex';
+    check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider), 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
     await codexReady(s, role);
     supervisedRuntime(s.path, randomUUID(), 1);
     startClear(s, role, now, io);
@@ -498,8 +503,8 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     // T3133: the effort this start passes, decided now so that one the provider does not know refuses before any intent.
     effort = startEffort(s, role, asked.task);
     io.log({ event: 'effort', role, task: asked.task, effort: effort.effort, source: effort.source });
-    // Read again after the waits above, from what is launched: a restart starts only a Codex role still in restart_roles.
-    check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role) && configuration.role_settings?.provider === 'codex', 'A restart is asked for a role no longer in restart_roles or no longer Codex', 4);
+    // Read again after the waits above, from what is launched: the provider must still match the request.
+    check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider) && configuration.role_settings?.provider === restartProvider, 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
     secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}`, start_request: asked.id }, maintenance, true);
   } catch (error) { return outcome('refused', { reason: String((error as Error).message ?? error).slice(0, 1500) }); }
   record(s, role, 'started', { worker_id: secret.worker_id, generation: secret.generation, transition: secret.transition_id });
@@ -533,10 +538,12 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   check(process.env.XDG_RUNTIME_DIR, 'XDG_RUNTIME_DIR is not set: a successor could not be handed its environment', 4);
   const old = { id: w.id as string, generation: w.generation as number, pid: w.pid as number, process_start: w.process_start as string };
   // T3133: the successor's effort, from the task the worker holds now; one the provider does not know refuses before the signal.
-  const effort = startEffort(s, role, context.task_id as string);
-  io.log({ event: 'effort', role, task: context.task_id, generation: old.generation + 1, effort: effort.effort, source: effort.source });
+  const idle = !!idleRequest(s,w);
+  if (idle) check(idleWorkFinished(s,w), 'Work arrived after the idle handover request', 4);
+  const effort = idle ? undefined : startEffort(s, role, context.task_id as string);
+  if (effort) io.log({ event: 'effort', role, task: context.task_id, generation: old.generation + 1, effort: effort.effort, source: effort.source });
   // A runtime directory or interpreter that cannot be used is found now, not after the predecessor is gone.
-  if (supervised) supervisedRuntime(s.path, old.id, old.generation + 1);
+  if (supervised && !idle) supervisedRuntime(s.path, old.id, old.generation + 1);
   const units = unitsOf(io), holder = holderOf(s, old), codex = codexHelpers(s, w, context), before = ownTree(scanTree(s, units, old, holder), w, codex);
   check(before.leader && !before.others.length && !before.unknown.length,
     `The generation's process tree is not known to be the recorded process alone (marked leader ${before.leader}, others ${before.others.join(',') || 'none'}, unreadable ${before.unknown.join(',') || 'none'})`, 4);
@@ -554,7 +561,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     io.log({ event: 'actuation', role, step: 'signal', pid: old.pid, signal: 'TERM', generation: old.generation });
     const gone = processObservation({ ...w, signal_guards: {
       db: s.path, workspace: s.ws, roles: [role, policy.controller_role], stop_file: settings.stop_file, worker_id: w.id, generation: w.generation,
-      task_versions: context.task_versions, notification_progress: context.notification_progress, node: process.execPath,
+      idle_shutdown: idle, task_versions: context.task_versions, notification_progress: context.notification_progress, node: process.execPath,
       busy_helper: fileURLToPath(new URL('./attended-checks.js', import.meta.url)), busy_checks: settings.busy_checks,
     } }, true, codex);
     if (gone.codex_steps) io.log({ event: 'actuation', role, step: 'helpers ended', generation: old.generation, ...gone.codex_steps });
@@ -567,6 +574,10 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     check(!after.leader && !after.others.length && !after.unknown.length, `Processes of the exited generation remain or cannot be read: ${[...after.others, ...after.unknown].join(',')}`, 4);
     await controller.recordFixtureExit(drain.id, { kind: context.evidence_kind, worker_id: w.id, generation: w.generation, pid: old.pid, process_start: old.process_start, descendants: 'empty' }, maintenance);
     phase = 'exited';
+    if (!effort) {
+      retireHeld(s, role, 'Worker declared ready after finishing its assignments', { log: io.log, units }, 'idle');
+      return;
+    }
     mustStillHold(s, role, now, io, context, old);
     const secret = await controller.startReplacement(drain.id, maintenance);
     phase = 'starting';
@@ -764,6 +775,12 @@ const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void
     // Only the transition that replacement named: whatever was started for the role since is not its own.
     const begun = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='started' ORDER BY id DESC LIMIT 1", s.ws, role)!;
     blockRole(s, io, role, 'found half way', 'an earlier replacement did not finish', { transition: JSON.parse(begun.detail).transition }, { controller: () => new FixtureController(s, lock), maintenance });
+  } else if (found?.kind === 'ask idle') {
+    s.tx(() => {
+      const w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?',s.ws,role);
+      if (w && scopeMarker(w.id,w.generation) === found.marker && enrolled(s,role) && allowedKind(s,role,JSON.parse(w.context))
+          && !activeStop(s,[role,s.requireActor()]) && !holdActive(s)) requestIdleShutdown(s,w);
+    });
   } else if (found?.kind === 'dead') {
     // T2425 slice 3: for a role in restart_roles the dead generation is retired and started again, at most three times.
     const w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
