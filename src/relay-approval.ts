@@ -64,23 +64,48 @@ function meaning(argv: string[], read: ReadArgv): string | null {
   } catch { return null; }
 }
 
-/**
- * The sassato commands a question names (T3751): its --command, or else those written out in its text, in backticks or
- * on a line of their own. A command for another database or workspace is not one of them.
- */
-function namedCommands(s: Store, question: Row, read: ReadArgv): Map<string, string> {
-  const text = String(question.question), here = s.get('SELECT name FROM workspaces WHERE id=?', s.ws)!.name;
-  const sources = question.command ? [String(question.command)]
-    : [...[...text.matchAll(/`([^`]+)`/g)].map(found => found[1]), ...text.split('\n').filter(line => /^\s*(sas|sassato)\s/.test(line))];
-  const named = new Map<string, string>();
-  for (const [program, ...argv] of sources.flatMap(shellCommands)) {
-    if (program !== 'sas' && program !== 'sassato') continue;
-    const does = meaning(argv, read);
-    if (does === null) continue;
-    const { v } = read(argv);
-    if (v.db === undefined && (v.workspace === undefined || v.workspace === here)) named.set(does, ['sassato', ...argv].join(' '));
+/** The sassato commands in a text, each with what it does. One for another database or workspace is not one of them. */
+function sassatoCommands(s: Store, source: string, read: ReadArgv): Map<string | null, string[]> {
+  const here = s.get('SELECT name FROM workspaces WHERE id=?', s.ws)!.name, found = new Map<string | null, string[]>();
+  for (const [program, ...argv] of shellCommands(source)) {
+    const does = program === 'sas' || program === 'sassato' ? meaning(argv, read) : null, v = does === null ? {} : read(argv).v;
+    found.set(v.db === undefined && (v.workspace === undefined || v.workspace === here) ? does : null, argv);
   }
-  return named;
+  return found;
+}
+
+const oneLine = (value: unknown): string => String(value).replace(/\s+/g, ' ').trim();
+
+/**
+ * What an answer approves (T3751): the relay states it with --approves while it records the answer, and it is kept as an
+ * event of the same transaction. Nothing is concluded from the words, from a question's text or from a link made later.
+ * Everything is checked here, before the answer is written; the function returned writes the event after it.
+ */
+export function answerApproval(s: Store, question: string, words: string, said: string | undefined, approves: string, read: ReadArgv): () => void {
+  const human = s.requireHuman(true), relay = s.relay;
+  check(relay, 'Only a named relay in its own session may record what an answer approves', 3);
+  check(/^H[1-9][0-9]{0,11}$/.test(question), '--approves goes with one question, by its H number');
+  check(said !== undefined && /^#?[1-9][0-9]{0,11}$/.test(said.trim()), '--approves needs --said N: the one message that answers the question');
+  const asked = s.get('SELECT * FROM questions WHERE workspace_id=? AND id=?', s.ws, Number(question.slice(1)));
+  check(asked, 'Question not found in this workspace', 3);
+  const entry = s.get('SELECT * FROM said WHERE workspace_id=? AND id=?', s.ws, Number(said.trim().replace('#', '')));
+  check(entry && entry.human === human && entry.relayed_by === relay && entry.from_hook === 1 && entry.removed_at === null, '--approves needs an unremoved chat-hook entry of this human and this relay', 3);
+  check(Date.parse(asked.created_at) <= Date.parse(entry.said_at), `${question} was asked after entry #${entry.id} was written, so that message cannot approve its command`, 4);
+  const whole = oneLine(entry.text), given = oneLine(words);
+  check(whole && given.startsWith(whole) && /^( ?-- meaning:.*)?$/.test(given.slice(whole.length)), `With --approves the answer is the whole message #${entry.id}, unchanged; only "-- meaning: …" may follow it`, 4);
+  check(asked.command, `${question} was asked without --command, so it approves no command of its own`, 4);
+  const named = sassatoCommands(s, asked.command, read), wanted = sassatoCommands(s, approves, read);
+  check(wanted.size && [...wanted.keys()].every(does => does !== null && named.has(does)), `--approves takes only commands that ${question} named with --command: ${oneLine(asked.command)}`, 4);
+  const commands = [...wanted.values()];
+  safe(commands);
+  return () => s.event('question', question, 'approves', { entry: Number(entry.id), human, relay, commands });
+}
+
+/** The commands an answer approves through this very entry; none when the answer did not say so as it was recorded. */
+function approvedCommands(s: Store, question: string, entry: Row, read: ReadArgv): Map<string | null, string[]> {
+  const row = s.get(`SELECT detail FROM events WHERE workspace_id=? AND entity='question' AND entity_id=? AND action='approves'
+    AND json_extract(detail,'$.entry')=? AND json_extract(detail,'$.human')=? AND json_extract(detail,'$.relay')=?`, s.ws, question, entry.id, entry.human, entry.relayed_by);
+  return new Map((row ? JSON.parse(row.detail).commands as string[][] : []).map(argv => [meaning(argv, read), argv]));
 }
 
 function approvalRows(s: Store, reference: string): Row[] {
@@ -121,17 +146,15 @@ export function beginRelayAction(s: Store, reference: string, command: Command, 
       .map(key => [key, key === 'expect' ? true : command.options[key]]);
     const action = JSON.stringify([process.cwd(), command.name, target === null ? command.args : [], flags]);
     const words = String(entry.text);
-    // T3751: a question he answered with this message approves each command it names, once, whatever else the message
-    // approved. Only one asked before he wrote and answered after: one recorded or linked later proves nothing he read.
-    const asked = /^H/.test(reference) ? s.get('SELECT * FROM questions WHERE workspace_id=? AND id=?', s.ws, Number(/^H(\d+)/.exec(reference)![1])) : undefined;
-    const wrote = Date.parse(entry.said_at), answersIt = !!asked && Date.parse(asked.created_at) <= wrote && Date.parse(asked.answered_at) >= wrote;
-    const covered = answersIt ? namedCommands(s, asked, read) : new Map<string, string>(), does = meaning(command.argv, read);
+    // T3751: an answer that says it approves commands approves each of them once, whatever else its message approved.
+    const question = /^H[0-9]+/.exec(reference)?.[0];
+    const covered = question ? approvedCommands(s, question, entry, read) : new Map<string | null, string[]>(), does = meaning(command.argv, read);
     if (covered.size) {
-      check(does !== null && covered.has(does), `H${asked!.id} names another command: ${[...covered.values()].join(' · ')}. Run it as written there; for anything else ask him with the command in the question (ask-human --command)`, 4);
-      const before = s.all("SELECT command,exit_code FROM relay_actions WHERE workspace_id=? AND (entry=? OR json_extract(action,'$[4]')=?)", s.ws, entry.id, `H${asked!.id}`);
+      check(does !== null && covered.has(does), `The answer to ${question} approves another command: ${[...covered.values()].map(argv => ['sassato', ...argv].join(' ')).join(' · ')}. Run it as written there; for anything else ask with the command in the question (ask-human --command)`, 4);
+      const before = s.all("SELECT command,exit_code FROM relay_actions WHERE workspace_id=? AND (entry=? OR json_extract(action,'$[4]')=?)", s.ws, entry.id, question!);
       // An earlier command that cannot be read, or whose outcome is not recorded, may have done the same.
       check(before.every(previous => { const did = meaning(JSON.parse(previous.command), read); return did !== null && (did !== does || previous.exit_code !== null && previous.exit_code !== 0); }),
-        `This command has already been run on his answer to H${asked!.id} or on the same message (#${entry.id})`, 4);
+        `This command has already been run on his answer to ${question} or on the same message (#${entry.id})`, 4);
     }
     const named = new Set(words.match(/[\p{L}\p{M}\p{N}_-]+/gu) ?? []);
     const attempts = s.all('SELECT action,target,exit_code FROM relay_actions WHERE entry=?', entry.id);
@@ -140,10 +163,10 @@ export function beginRelayAction(s: Store, reference: string, command: Command, 
       if (previous.target === target) return previous.exit_code !== 0;
       return target !== null && previous.target !== null && named.has(target) && named.has(previous.target);
     });
-    check(covered.size > 0 || reusable, `Said entry #${entry.id} has already been used for an action. A question he answered with it approves its own commands when it named them (ask-human --command): use its H number`, 4);
+    check(covered.size > 0 || reusable, `Said entry #${entry.id} has already been used for an action. A question it answered has its own approval when the answer was recorded with --approves: use its H number`, 4);
     safe(command.argv);
     const attempt = s.run(`INSERT INTO relay_actions(entry,workspace_id,human,relay,command,action,target,invoked_at)
-      VALUES(?,?,?,?,?,?,?,?)`, entry.id, s.ws, human, relay, JSON.stringify(command.argv), covered.size ? JSON.stringify([...JSON.parse(action), `H${asked!.id}`]) : action, target, at);
+      VALUES(?,?,?,?,?,?,?,?)`, entry.id, s.ws, human, relay, JSON.stringify(command.argv), covered.size ? JSON.stringify([...JSON.parse(action), question]) : action, target, at);
     return { id: Number(attempt.lastInsertRowid), workspace: s.ws, human, relay, entry: Number(entry.id), words, stop };
   });
   s.relayApproval = approval;

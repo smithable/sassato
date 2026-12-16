@@ -823,16 +823,23 @@ looping prompt, is kept as if it were typed**, since the hook's input does not s
 
 **By the entry (`'#123'`).** The message approves one action, as described below.
 
-**By a question it answered (`H1`, T3751).** The message approves every command that question names, each once, so one
-message that answers several questions approves the commands of them all. Name the command when asking:
-`ask-human T1 "…" --command "sassato role set builder --model MODEL"`; several go on lines of their own or after `&&`.
-Without `--command`, commands written in the question count when they stand in backticks or on a line of their own.
-- The command run must be the one named. `--as`, `--json`, `--db` and `--workspace` do not count, nor does the version
-  after `--expect`. Anything else is refused, with the commands the question names.
-- The question must have been asked before the message was written and answered after it. One recorded together with its
-  answer, or linked to the message later, approves no more than the entry itself does.
-- A command that succeeded, or whose outcome is not recorded, is not run again on the same message or question.
-- A question that names no command gives the entry's own limit. When several entries are linked, add the number: `H1#123`.
+**By a question it answered (`H1`, T3751).** One message that answers several questions can approve the commands of each.
+The relay says so for each question while it records the answer, with the whole message:
+
+    sassato ask-human T1 "Change the model?" --for alice --command "sassato role set builder --model MODEL" --as bob
+    sassato answer H1 "yes to both, thanks" --said 123 --approves "sassato role set builder --model MODEL" --as alice
+    sassato role set builder --model MODEL --as alice --approved-by-human H1
+
+- `--approves` takes only commands the question named with `--command`, several on lines of their own or after `&&`. A
+  command in the question's text does not count. Leave out those the human did not say yes to, and the flag itself when
+  the answer is no, has a condition or is unclear: ask again.
+- The question must have been asked before the message was written, and the answer must be the whole message, unchanged;
+  only `-- meaning: …` may follow it. The approval is written with the answer and cannot be added later: an answer without
+  it, or a message linked afterwards with `said link`, approves no more than the entry itself does.
+- Each command runs once. `--as`, `--json`, `--db`, `--workspace` and the version after `--expect` do not make it another
+  command. One that succeeded, or whose outcome is not recorded, is not run again on the same message or question. Any
+  other command is refused.
+- When several entries are linked to the question, add the number: `H1#123`.
 
 The flag accepts the said entry number or a linked question or fact reference. The list shows attempts in that human's name, newest first. It includes the relay, command, source words, the question when one approved it, and exit code when recorded. The same action can be retried after a recorded failure with a refreshed `--expect` version. The same role change, supervisor unblock, schedule change or stop clearance can cover multiple targets when the approval names each target in full. An unrecorded outcome prevents reuse. To resume a human-ordered stop, the approval must name its exact `R` number. See the [relay trust limits](permissions.md).
 
