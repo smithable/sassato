@@ -84,14 +84,21 @@ function ownerAlive(row: Row): boolean {
 
 /** Jobs whose owner is gone are released, so a killed run never holds the machine. */
 export function releaseStale(s: Store): Row[] {
-  const gone = s.all("SELECT * FROM jobs WHERE status IN ('waiting','running')").filter(row => !ownerAlive(row));
-  for (const row of gone) {
-    const orphans = row.cgroup ? leftInScope(row.cgroup) : [];
-    s.run("UPDATE jobs SET status='released',reason=?,orphans=?,ended_at=? WHERE id=?",
-      'its sassato job run process is gone', orphans.length ? JSON.stringify(orphans) : null, now(), row.id);
-  }
-  settleOrphans(s);
-  return gone;
+  return s.tx(() => {
+    const gone = s.all("SELECT * FROM jobs WHERE status IN ('waiting','running')").filter(row => !ownerAlive(row));
+    for (const row of gone) {
+      const orphans = row.cgroup ? leftInScope(row.cgroup) : [];
+      s.run("UPDATE jobs SET status='released',reason=?,orphans=?,ended_at=? WHERE id=?",
+        'its sassato job run process is gone', orphans.length ? JSON.stringify(orphans) : null, now(), row.id);
+      // Admission is machine-wide. Store.event would route this to the admitting
+      // workspace. Use only the original job's identity and mark it as bookkeeping.
+      s.run(`INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at)
+        SELECT workspace_id,'job',role,role,'finished',?,ended_at FROM jobs WHERE id=?`,
+        JSON.stringify({id:'J'+row.id,released:true,watcher:true}),row.id);
+    }
+    settleOrphans(s);
+    return gone;
+  });
 }
 
 /** `pid` 0 with `unlisted` stands for what a job's scope holds, or may hold, and could not be listed. */
@@ -463,9 +470,9 @@ async function runProtectedJob(s:Store,options:RunOptions,assertProtection:()=>v
   if (named.length) log(`J${id} left ${named.length} process${named.length === 1 ? '' : 'es'} running: ${named.map(o => `${o.pid} (${o.command})`).join(', ')}`);
   if (named.length < orphans.length) log(`J${id}: its scope holds or may hold processes that could not be listed; it counts as running until proven empty`);
   s.tx(() => {
-    s.run("UPDATE jobs SET status='done',exit_code=?,current_mb=0,peak_mb=?,cgroup_peak_mb=?,cpu_s=?,wall_s=?,orphans=?,ended_at=? WHERE id=?",
+    const finished=s.run("UPDATE jobs SET status='done',exit_code=?,current_mb=0,peak_mb=?,cgroup_peak_mb=?,cpu_s=?,wall_s=?,orphans=?,ended_at=? WHERE id=? AND status='running'",
       status, peak || null, cgroupPeak || null, Math.round(cpu * 10) / 10, Math.round((Date.now() - started) / 100) / 10, orphans.length ? JSON.stringify(orphans) : null, now(), id);
-    s.event('job',s.requireActor(),'finished',{id:'J'+id,exit_code:status});
+    if(finished.changes)s.event('job',s.requireActor(),'finished',{id:'J'+id,exit_code:status});
   });
   return status;
 }

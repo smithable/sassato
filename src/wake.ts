@@ -14,7 +14,7 @@ import { waitWithManagedObservation } from './managed-wait.js';
 import { getNotificationProgress, saveNotificationProgress } from './notification-progress.js';
 import { acknowledgeMany, processIdentity } from './coordination.js';
 import { dropBeat, runningWaiter, touchBeat } from './waiter-beat.js';
-import { idleOpenWork, unchangedIdleText, type WaitOptions, type WaitResult } from './mail-wait.js';
+import { jobSummary, idleOpenWork, unchangedIdleText, type WaitOptions, type WaitResult } from './mail-wait.js';
 import { DIGEST_GROUPS, scoreExplanation, type DigestEntry } from './wait-digest.js';
 import { AppError, check, integer, text } from './errors.js';
 import { workspaceSettings } from './workspace-settings.js';
@@ -287,7 +287,7 @@ function formatWake(s: Store, options: WakeOptions, since: number, result: WaitR
   if (!result.digest && result.question && result.reason === 'answer') {
     body.push(indent(detail(s, { id: result.question, from: actor, kind: 'answer', group: 'other', summary: result.question }, since, result.cursor)));
   }
-  if (!result.digest && result.job) body.push(result.job.id+" exit "+result.job.exit_code);
+  if (!result.digest && result.job) body.push(result.job.id+' '+jobSummary(result.job));
   if (!result.digest && result.reminder) body.push(indent(reminderText(s,result.reminder.id)));
   // A wake without a digest names its tasks only; say which of them have nothing left open.
   if(!options.pending && !result.digest && !unchanged) for(const task of result.tasks ?? []) {

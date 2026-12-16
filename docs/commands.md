@@ -1000,7 +1000,8 @@ Jobs count across every workspace in the database, since they share one machine.
   its parent then (pid and program name, never arguments), since the sender itself cannot be read; the
   signal is passed on before the report, which never delays it. Processes a job
   leaves running after a normal end are named, never killed. A job whose `job run` process
-  is gone is released.
+  is gone is released on the next job admission check. The original workspace and role
+  get one release wake without an exit code, even when another workspace detects the loss.
   What a job's scope still holds is listed from the scope and everything below it. Where the scope
   says it holds something that cannot be listed, or cannot be read, the job keeps one entry saying
   so (`pid` 0, `unlisted`), and reads as running like any other orphan.

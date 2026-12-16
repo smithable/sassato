@@ -17,11 +17,13 @@ import { tickIfDue } from './schedules.js';
 import { getNotificationProgress, IDLE_TASK_LIMIT, lastIdleDelivery, scoredDeliveryState, type IdleDelivery, type ScoredDelivery } from './notification-progress.js';
 import { effectiveWakePolicy, scoredWake, WORKFLOW_WAKE_POINTS, type ScoredItem, type WakeScore } from './wake-policy.js';
 
+type JobResult={id:string;exit_code:number}|{id:string;released:true};
+export const jobSummary=(job:JobResult):string=>'released' in job?'released because the job runner disappeared':`exit ${job.exit_code}`;
 export interface WaitResult {
   reason:'upgrade'|'job-finished'|'digest'|'urgent'|'reply-needed'|'own-work'|'open-work'|'spare-work'|'stop'|'timeout'|'answer'|'blocker-resolved'|'blocker-assigned'|'dependency-dropped'|'task-assigned'|'task-ready'|'review-submitted'|'review-approved'|'review-rejected'|'supervisor-ping'|'reminder'|'nudge';
   role:string; cursor:number; message?:Row; stop?:Row;
   question?:string; blocker?:string; task?:string; tasks?:string[];
-  job?:{id:string;exit_code:number};
+  job?:JobResult;
   reminder?:{id:string; due_at:string};
   /** Task version recorded by the workflow event, not a substitute for reading current work. */
   version?:number;
@@ -103,8 +105,8 @@ function ownTick(event:Row):boolean {
 }
 function workflow(s:Store,actor:string,event:Row):WaitResult|undefined {
   if(event.entity==='job'&&event.entity_id===actor&&event.action==='finished') {
-    const {id,exit_code}=JSON.parse(event.detail);
-    return {role:actor,cursor:event.id,reason:'job-finished',job:{id,exit_code}};
+    const {id,exit_code,released}=JSON.parse(event.detail);
+    return {role:actor,cursor:event.id,reason:'job-finished',job:released?{id,released:true}:{id,exit_code}};
   }
   if(event.entity==='reminder'&&event.entity_id===actor&&event.action==='due') {
     const {reminder,due_at}=JSON.parse(event.detail);
@@ -255,7 +257,7 @@ function entryFor(s:Store,wake:WaitResult,event?:Row):DigestEntry {
   const kind=wake.message?.reply?'reply-needed':wake.reason;
   const id=wake.nudge?'nudge':wake.message?.id??wake.question??wake.job?.id??wake.reminder?.id??wake.blocker??wake.task??String(event?.entity_id??'work');
   let summary=wake.message?.summary??wake.nudge?.text,task=wake.task;
-  if(wake.job)summary=`exit ${wake.job.exit_code}`;
+  if(wake.job)summary=jobSummary(wake.job);
   if(wake.reminder)summary=`Due at ${wake.reminder.due_at}. Read sassato reminder show ${wake.reminder.id}.`;
   if(!summary&&wake.reason==='supervisor-ping')summary=`generation ${wake.generation}; nonce ${wake.nonce}; deadline ${wake.ping_deadline}${wake.checkpoint_requested?' · save a current checkpoint after reconciling work':''}`;
   if(!summary&&wake.question) {const row=s.get('SELECT question,answer,task_id FROM questions WHERE workspace_id=? AND id=?',s.ws,Number(wake.question.slice(1)));summary=row?`${row.question}: ${row.answer??''}`:wake.question;task??=row?`T${row.task_id}`:undefined;}

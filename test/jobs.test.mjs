@@ -317,3 +317,30 @@ test('T3767 --no-wait returns the admitted number before the command finishes, w
   assert.equal(r.stdout.trim(),'J'+before.id);
   assert.equal(s.get('SELECT exit_code FROM jobs').exit_code,7);
 });
+
+test('T3767 a killed detached runner wakes only its original workspace and role once on release', async t => {
+  const f=fixture(t), owner=f.store('a'), other=f.store('human');
+  initWorkspace(other,'other',fixtureConfig);
+  const reaper=f.store('b'); reaper.use('other');
+  const since=owner.get('SELECT max(id) n FROM events WHERE workspace_id=?',owner.ws).n;
+  f.env.SASSATO_JOB_SCOPE='0';
+  // This fixture payload exits on reparenting, even if the runner dies during startup.
+  const r=f.cli('a',['job','run','--kind','other','--no-wait','--',process.execPath,'-e',
+    'const parent=process.ppid; setInterval(()=>{if(process.ppid!==parent||parent===1)process.exit()},25); setTimeout(()=>process.exit(),3000)']);
+  assert.equal(r.status,0,r.stderr);
+  const row=owner.get("SELECT * FROM jobs WHERE role='a' AND status='running'");
+  assert.equal(r.stdout.trim(),'J'+row.id);
+  assert.ok(row.process_start && processIdentity(row.pid)===row.process_start);
+  process.kill(row.pid,'SIGKILL');
+  for(let i=0;i<100 && processIdentity(row.pid);i++)await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(releaseStale(reaper).length,1);
+  assert.equal(releaseStale(reaper).length,0);
+  assert.equal(owner.get("SELECT count(*) n FROM events WHERE entity='job' AND action='finished'").n,1);
+  const result=f.cli('a',['wait','--since',String(since),'--timeout','1','--settle','1','--json']);
+  assert.equal(result.status,0,result.stderr);
+  const page=JSON.parse(result.stdout);
+  assert.deepEqual(page.job,{id:r.stdout.trim(),released:true});
+  assert.match(page.digest.entries[0].summary,/released/);
+  assert.doesNotMatch(page.digest.entries[0].summary,/exit \d/);
+  assert.equal(f.cli('a',['wait','--since',String(page.cursor),'--timeout','1','--json']).status,5);
+});
