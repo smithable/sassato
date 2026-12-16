@@ -316,6 +316,7 @@ export async function startDetached(s:Store, options:RunOptions):Promise<number>
     child.once('error',reject);
     child.once('exit',()=>reject(new AppError('Job runner exited before reporting admission',4)));
     child.once('message',({id,code,error}:{id?:number;code:number;error?:string})=>{
+      if(child.connected)child.disconnect();
       child.unref();
       if(error)reject(new AppError(error,code));
       else {console.log('J'+id);resolve(0);}
@@ -463,7 +464,7 @@ async function runProtectedJob(s:Store,options:RunOptions,assertProtection:()=>v
   if (named.length < orphans.length) log(`J${id}: its scope holds or may hold processes that could not be listed; it counts as running until proven empty`);
   s.tx(() => {
     s.run("UPDATE jobs SET status='done',exit_code=?,current_mb=0,peak_mb=?,cgroup_peak_mb=?,cpu_s=?,wall_s=?,orphans=?,ended_at=? WHERE id=?",
-    status, peak || null, cgroupPeak || null, Math.round(cpu * 10) / 10, Math.round((Date.now() - started) / 100) / 10, orphans.length ? JSON.stringify(orphans) : null, now(), id);
+      status, peak || null, cgroupPeak || null, Math.round(cpu * 10) / 10, Math.round((Date.now() - started) / 100) / 10, orphans.length ? JSON.stringify(orphans) : null, now(), id);
     s.event('job',s.requireActor(),'finished',{id:'J'+id,exit_code:status});
   });
   return status;
