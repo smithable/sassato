@@ -938,6 +938,14 @@ open questions to humans (asked by it or on a task it owns), each with `age_days
 Detailed commands show full records. JSON context is limited to roughly 5800 characters;
 terminal context to 40 lines/6000 characters.
 
+### Standing role notes
+
+`role-notes show [ROLE]` reads a role's standing notes or defaults to your own.
+`role-notes set (TEXT | --file PATH) --expect VERSION` replaces your own page.
+Use version 0 for an unsaved page and the current version for each later edit.
+The size warning starts at 7,000 characters and the limit is 8,000. See
+[standing notes](context-management.md#standing-notes) for startup behavior.
+
 ## Heavy jobs on a shared machine
 
 `job run --kind KIND [--wait | --no-wait] [--job-version TEXT] [--load more|same|less] [--mem MB] -- COMMAND [ARGS...]`

@@ -99,6 +99,31 @@ reports, unavailable repository observations or truncated task evidence. Missing
 reports do not mean tests passed or no jobs remain. A checkpoint can be current by
 its tracked durable inputs and still need these gaps reconciled before recovery.
 
+## Standing notes
+
+Use one page per role for recurring checks, scripts, and notes for the next new
+session. Save only your own page. Workspace roles can read another role's page
+by naming it. Standing notes are role-authored reference text. Use approved
+rules and recorded decisions for permissions, and keep work in the checkpoint.
+
+```sh
+sassato role-notes show
+sassato role-notes show reviewer
+sassato role-notes set --file routine.md --expect 0
+```
+
+Use the version returned by `show` for `--expect`. A page that has never been
+saved starts at version 0. An empty string clears the page and advances its
+version. Each save warns at 7,000 characters and refuses more than 8,000.
+Keep secrets and personal data out of the notes.
+
+Sassato includes the full page in the initial prompt when it launches a fresh
+Claude or Codex session, including a supervised generation. Resumed launches
+and `context` show only a role, version and read command. Subsequent hook
+prompts carry that same reference. A session started directly through its
+provider can read the page from that reference. Use `sassato schedule` for dated
+reminders.
+
 ## Freshness and recovery
 
 ```sh

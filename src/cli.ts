@@ -63,6 +63,7 @@ import * as control from './control.js';
 import * as hold from './install-hold.js';
 import { stop } from './stop.js';
 import { getCheckpoint } from './checkpoints.js';
+import { readRoleNotes, ROLE_NOTES_LIMIT, saveRoleNotes } from './role-notes.js';
 import { getNotificationProgress, parseIdleReceipt, parseScoredReceipt, saveNotificationProgress } from './notification-progress.js';
 import { saveCheckpoint } from './recovery-write.js';
 import * as jobs from './jobs.js';
@@ -215,6 +216,7 @@ Feedback:   feedback add workflow|tokens|untested|sampleusers|sassato TEXT [--re
             feedback close K1 --task T1 | --fact KEY | --dropped REASON (a human, or a role in --feedback-closers)
 WIP:        wip [show ROLE] | wip set --current TEXT --next TEXT --notes TEXT
             (updates require --expect VERSION)
+Standing:   role-notes show [ROLE] | role-notes set (TEXT | --file PATH) --expect VERSION
 Recovery:   checkpoint show [ROLE]
             checkpoint save --current TEXT --next TEXT --notes TEXT [--expect WIP_VERSION] [--evidence FILE]
             progress show [ROLE] | progress save --cursor N --expect VERSION [--scored-receipt JSON | --idle-receipt JSON]
@@ -304,7 +306,7 @@ export const globalFlags = ['db','workspace','as','json','help','approved-by-hum
 const settled=(s:Store):void=>{try{hold.settleHold(s);}catch(error){process.stderr.write(`sassato: an install hold that ended could not be recorded: ${String((error as Error).message??error).slice(0,300)}\n`);}};
 /** All a viewer role may run; said page also needs a human to have named it in --said-viewers (T3649), pending-questions in --question-viewers (T3787), changes-page in --changes-viewers (T3798), stats-page in --stats-viewers (T3799). */
 const VIEWER_READS=['supervise status','supervise check','checkpoint show','tasks','said page','pending-questions','changes-page','stats-page'],VIEWER_REFUSED='A viewer role may only run supervise status, supervise check, checkpoint show, tasks and, when a human allows it, said page, pending-questions, changes-page and stats-page';
-export const commandGroups = ['workspace','role','remote','fact','rule','feedback','topic','schedule','session','job','hold','checkout','brief','index','codex','said','words','merge'];
+export const commandGroups = ['workspace','role','role-notes','remote','fact','rule','feedback','topic','schedule','session','job','hold','checkout','brief','index','codex','said','words','merge'];
 export const allowed: Record<string,string[]> = {
   'index build':['repo','cache'],'index update':['repo','cache','diff'],'index find':['repo','cache','limit','tests'],'index show':['repo','cache','limit','tests'],
   'relay-actions':['limit'], init:['config','humans','interactive','no-interactive','launch','dry-run','fresh','resume','no-prompt','terminal','distro','window','stop-file','new-window'], 'workspace attach':[], 'workspace settings':[], 'workspace wake-audit':['limit'], 'workspace set':['default-human','import-timezone','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','open-work-roles','digest-skip','wake-mode','speed','wake-roles','spare-work','spare-providers','feedback-closers','close-confirmers','rule-relays','guard-relays','said-relays','said-viewers','question-viewers','changes-viewers','stats-viewers','release-evidence','said-importers','session-role-grant','human-relays','pull-repositories','nudge-minutes','nudge-escalate','urgent-confirm-seconds','busy-cap-minutes','free-nudge-minutes','free-nudge-repeat-minutes','supervised','replace-roles','actuate-roles','real-roles','finish-roles','pick-start-roles','restart-roles','end-silent-roles','replace-tells','pace-setters','quiet-hours','checks'],'workspace pace':[],checks:['since','role'],explain:[],report:[],'said list':['since','search','limit','unlinked'], 'said remove':[], 'said browse':[],'said show':[], 'said link':['nothing'],'said reply':['with','unanswered','answered'],'said replies':['from-transcript','role','dry-run'],'said page':['search','questions','repeated','page','limit'],roles:[], 'role set':['provider','model','effort','permission-mode','sandbox','approval','dir','kind','viewer','autocompact','advisor','nudge'],
@@ -315,6 +317,7 @@ export const allowed: Record<string,string[]> = {
   'pending-questions':['for'],'changes-page':['since'],'stats-page':['days'],'session-roles':['day'],disclose:[],'ask-human':['for','options','recommend','then','command','new','seen','seen-pr','seen-facts','seen-notes','topic','said'],'question-next':['then','expect'],answer:['close','relayed-by','asked','on','new','said','approves'],withdraw:[],humans:['for','limit','untouched','brief','line-length'],send:['re','ledger-read','urgent','handover','seen-session','needs-reply','now','no-confirm','urgency','reason','seen-facts','seen-pr','seen-closed','seen-head','seen-tasks'],wait:['urgent','timeout','stop-file','since','idle-minutes','settle','settle-max'],inbox:['peek','state','limit','unread'],wake:['pending','since','ack','timeout','stop-file','idle-minutes','settle','settle-max','waiting-for','expect-minutes'],'idle-reason':['hours'],busy:[],free:[],outbox:['limit'],sent:['limit'],retitle:['owner','apply'],ack:[],
   issue:['re','cost','to'],issues:['since'],'fact set':['source','checked-at','expect','answers','expires','guard','topic','words','said'],prune:['days','section','line-length'],forgotten:['days','section','limit','line-length'],'feedback add':['re'],'feedback list':['kind','author','all','limit','after'],'feedback close':['task','fact','dropped'],'fact get':[],'fact history':[],'codex accept':['replace'],'codex versions':[],'codex round':['force','model','keep'],facts:['limit'],'rule propose':['file','scope','kind','for'],'rule retire':['for'],'rule withdraw':[],'rule get':[],'rule list':['for','pending'],'rule diff':[],'rule export':['force'],'rule loaded':[],
   'archive run':['older-than','backup','manifest','dry-run','while-running'],'archive check':[],'archive vacuum':['while-running'],
+  'role-notes show':[], 'role-notes set':['file','expect'],
   'wip show':[],'wip set':['current','next','notes','expect'],sessions:[], 'session register':['provider','session-id','pid','replace'],'session heartbeat':['session-id'],'session end':['session-id'],usage:['until'],
   stop:['all','timeout','no-wait','force'],'stop-status':['quiet','stop-file'],stopped:[],'resume-work':['all'],'hold set':[],'hold clear':[],'hold show':[],
   context:['brief','since','limit','line-length'],status:['line-length'],'job run':['kind','wait','no-wait','job-version','load','mem'],'job list':[],'job settle':[],'job stats':[],pick:['slots','load','mem'],stats:['since','role','day'],'stats tasks':['since'],'stats import-tokens':[],search:['type','owner','status','since','limit','phrase','prefix','archived'],
@@ -502,9 +505,25 @@ function withWarnings(result: unknown, warnings: string[]): unknown {
   for (const line of warnings) console.error(`sassato: warning: ${line}`);
   return warnings.length && result && typeof result === 'object' ? { ...result, warnings } : result;
 }
+function readRoleNotesFile(file: string): string {
+  const fd=openSync(file,constants.O_RDONLY|constants.O_NONBLOCK);
+  try {
+    check(fstatSync(fd).isFile(),'Standing notes need a regular file');
+    const buffer=Buffer.alloc(ROLE_NOTES_LIMIT*4+1);
+    let size=0;
+    while(size<buffer.length) {
+      const read=readSync(fd,buffer,size,buffer.length-size,null);
+      if(!read)break;
+      size+=read;
+    }
+    check(size<buffer.length,`Standing notes may use at most ${ROLE_NOTES_LIMIT} characters`);
+    return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(buffer.subarray(0,size));
+  } finally { closeSync(fd); }
+}
 /** Where the version a command's --expect takes is shown. */
 function expectSource(command: string): string {
   if (command==='wip set'||command==='checkpoint save') return 'the WIP version, from sassato wip show (or version= on the wip line of context).';
+  if (command==='role-notes set') return 'the standing-notes version, from sassato role-notes show.';
   if (command==='progress save') return 'the progress version, from sassato progress show.';
   if (command==='fact set') return 'the fact version, from sassato fact get KEY.';
   if (command.startsWith('schedule ')) return 'the schedule revision, from sassato schedule show C1.';
@@ -569,6 +588,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     const empty=()=>check(p.length===0,`Unexpected argument: ${p[0]}`);
     const ruleOptions=()=>({once:str('once'),daily:bool('daily')||undefined,weekly:str('weekly'),at:str('at'),tz:str('tz'),every:str('every'),anchor:str('anchor')});
     const approval=str('approved-by-human');
+    check(approval===undefined||command!=='role-notes set','Standing notes can only be saved by their own role',3);
     check(approval===undefined||!command.startsWith('index ')&&!['init','restore','machine','migrate'].includes(command), 'Recorded approval applies only to commands in an existing workspace', 3);
     const db=databasePath(str('db')),workspace=str('workspace')??(process.env.SASSATO_WORKSPACE||undefined),actor=str('as')??(process.env.SASSATO_ROLE||undefined);
     const launchOptions: l.LaunchOptions={fresh:bool('fresh'),resume:bool('resume'),all:bool('all'),noPrompt:bool('no-prompt'),dryRun:bool('dry-run'),terminal:str('terminal') as l.LaunchOptions['terminal'],distro:str('distro'),window:str('window'),stopFile:str('stop-file'),newWindow:bool('new-window'),watched:bool('watched')};
@@ -603,7 +623,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     else if(command==='restore') {const source=arg('backup');empty();check(str('db'),'Restore requires explicit --db NEW_FILE');result=await a.restoreDatabase(source,db,{force:bool('force'),actor});}
     else if(command==='machine') {empty();result=a.machine();}
     else {
-      const reads=['relay-actions','archive check','schedule list','schedule show','schedule preview','watch-status','supervise assignment','supervise status','supervise check','supervise log','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','merge show','tasks','topics','topic suggest','show','blockers','humans','pending-questions','changes-page','stats-page','session-roles','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','said page','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
+      const reads=['relay-actions','archive check','schedule list','schedule show','schedule preview','watch-status','supervise assignment','supervise status','supervise check','supervise log','role-notes show','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','merge show','tasks','topics','topic suggest','show','blockers','humans','pending-questions','changes-page','stats-page','session-roles','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','said page','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
       const readonly=reads.includes(command)||['archive run','said replies'].includes(command)&&bool('dry-run')||['retitle','merge fill'].includes(command)&&!bool('apply')||command==='inbox'&&bool('peek')||['launch','import'].includes(command)&&bool('dry-run');
       store=new Store(db,actor,{readonly,managedWriteMode:command==='supervise reconcile'?'reconcile':command==='supervise ack'?'normal':command==='stopped'?'stop-ack':'normal'});
       const s=store;
@@ -842,6 +862,16 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'rule loaded': {const version=Number(arg('set version')),sum=arg('digest'),session=arg('session');empty();result=rules.recordRulesLoaded(s,version,sum,session);break;}
         case 'rule export': empty();result=s.tx(()=>{if(!bool('force'))return rules.exportRules(s);s.requireHuman();const done=rules.exportRules(s,{allowOlder:true});if(done)s.event('rule-set',s.workspace,'export-forced',{set_version:done.set_version});return done;});check(result,'A database in memory has no export');break;
         case 'facts': empty();result=c.facts(s,{limit:num('limit')});break;
+        case 'role-notes show': {const actor=s.requireActor(),role=p.shift()??actor;empty();result=readRoleNotes(s,role);break;}
+        case 'role-notes set': {
+          const expected=expectNum(),file=str('file');
+          check(file===undefined||!p.length,'Give standing notes as text or with --file');
+          const body=file===undefined?arg('standing notes text'):readRoleNotesFile(file);
+          empty();
+          const {warnings,...note}=saveRoleNotes(s,body,expected);
+          result=withWarnings(note,warnings);
+          break;
+        }
         case 'wip show': {const role=p.shift();empty();result=c.getWip(s,role);break;}
         case 'wip set': empty();{const warnings=humanWaits(s,{current:str('current'),next:str('next'),notes:str('notes')});result=withWarnings(c.setWip(s,{current:str('current'),next:str('next'),notes:str('notes'),expected_version:num('expect')}),warnings);}break;
         case 'sessions': empty();result=c.sessions(s);break;
