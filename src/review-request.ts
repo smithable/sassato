@@ -43,7 +43,8 @@ export function requestedTasks(text: string, sentence: string, re?: string): str
   return first.length === 1 && named(text).length === 1 ? first : [];
 }
 
-export interface ReviewMail { text: string; re?: string; recipients: string[]; flagged: boolean; ledgerRead: boolean }
+const ACTIVE = ['open', 'doing', 'blocked'];
+export interface ReviewMail { text: string; re?: string; recipients: string[] | 'all'; flagged: boolean; ledgerRead: boolean }
 /**
  * T3803: a mail that asks for the review of a task that is not up for review is not sent: the verdict would be refused after the
  * read was done. Asked only of urgent mail and mail that needs a reply, from an agent to another agent. Returns the text to send:
@@ -55,14 +56,18 @@ export function guardReviewRequest(s: Store, mail: ReviewMail): string {
   const tasks: Row[] = [];
   for (const id of wanted) try { const task = s.task(id); if (task.kind === 'work') tasks.push(task); } catch { /* a number that is no task here */ }
   if (mail.ledgerRead) {
-    const held = tasks.find((task) => task.status === 'doing' || task.status === 'review');
-    check(!held, `--ledger-read is for work from outside that no session here submits; T${held?.id} is ${held?.status}, held by ${held?.owner}. ${held?.status === 'review' ? 'It is up for review: send the mail without it.' : 'Its holder submits it.'}`, 4);
+    const held = tasks.find((task) => task.status === 'review' || (task.owner && ACTIVE.includes(String(task.status))));
+    check(!held, `--ledger-read is for work from outside that no session here submits; T${held?.id} is ${held?.status}, held by ${held?.owner}. ${held?.status === 'review' ? 'It is up for review: send the mail without it.' : held?.status === 'blocked' ? `Its holder submits it once its blocker is resolved (sassato blockers --task T${held.id}).` : 'Its holder submits it.'}`, 4);
     return `${mail.text}\n\nThis read is for the merge ledger only: record it with read-record.sh. ${tasks.length ? `${tasks.map((task) => `T${task.id}`).join(', ')} is not up for review here, so` : 'No task is up for review here, so'} there is no verdict to give with sassato review.`;
   }
   if (!mail.flagged || s.acts(sender) || tasks.some((task) => task.status === 'review')) return mail.text;
-  const task = tasks.find((row) => ['open', 'doing', 'blocked'].includes(String(row.status)));
-  if (!task || !mail.recipients.some((role) => role !== sender && role !== task.owner && s.role(role).kind !== 'human')) return mail.text;
-  const id = `T${task.id}`, submit = `sassato submit ${id} "summary" --reviewer ${mail.recipients.find((role) => role !== sender && role !== task.owner)}`;
+  const task = tasks.find((row) => ACTIVE.includes(String(row.status)));
+  if (!task) return mail.text;
+  // To all: every agent the mail would go to.
+  const readers = (mail.recipients === 'all' ? s.all("SELECT name FROM roles WHERE workspace_id=? AND kind<>'human' AND viewer=0", s.ws).map((row) => String(row.name)) : mail.recipients)
+    .filter((role) => role !== sender && role !== task.owner && s.role(role).kind !== 'human');
+  if (!readers.length) return mail.text;
+  const id = `T${task.id}`, submit = `sassato submit ${id} "summary" --reviewer ${mail.recipients === 'all' ? 'ROLE' : readers[0]}`;
   const holder = task.owner === sender ? 'you' : task.owner;
   const step = task.status === 'doing' ? (holder === 'you' ? `Submit it first: ${submit}` : `Its holder ${holder} submits it first: ${submit}`)
     : task.status === 'blocked' ? `First its blocker is resolved (sassato blockers --task ${id}); then ${holder === 'you' ? 'you take it and submit' : holder ? `its holder ${holder} takes it and submits` : 'the session that does the work takes it and submits'} it: sassato take ${id}, then ${submit}`
@@ -71,7 +76,7 @@ export function guardReviewRequest(s: Store, mail: ReviewMail): string {
     `Not sent: this asks for a review of ${id}, which is ${task.status}${holder ? `, held by ${holder}` : ''}, not up for review; the verdict would be refused after the read was done.`,
     `  ${step}`,
     '  The submission wakes the reviewer by itself.',
-    ...(task.status === 'doing' ? [] : ["For work from outside that no session here submits (another computer, a person's own pull request), repeat this with --ledger-read: the mail then tells the reader to record the read with read-record.sh only."]),
+    ...(task.owner ? [] : ["For work from outside that no session here submits (another computer, a person's own pull request), repeat this with --ledger-read: the mail then tells the reader to record the read with read-record.sh only."]),
     `Read as the request: "${sentence!.replace(/[\s\x00-\x1f\x7f]+/g, ' ').slice(0, 160)}". A mail that asks for no review is sent with that sentence in other words, or as ordinary mail.`,
   ].join('\n'), 4);
   return mail.text;

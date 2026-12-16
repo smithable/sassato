@@ -45,6 +45,15 @@ test('an open task nobody holds, one another session works on and a blocked one 
   stopped(f.run('builder', 'send', 'reader', ask(blocked), '--needs-reply'), new RegExp(`First its blocker is resolved \\(sassato blockers --task ${blocked}\\)`));
 });
 
+test('a request sent to all is checked as one sent to a reader', (t) => {
+  const f = fixture(t), id = f.task('builder');
+  for (const flag of [['--needs-reply'], ['--urgent', '--no-confirm']]) stopped(f.run('builder', 'send', 'all', ask(id), '--re', id, ...flag), new RegExp(`Not sent: this asks for a review of ${id}, which is doing`), /--reviewer ROLE/);
+  assert.doesNotMatch(f.run('reader', 'inbox').stdout, /ready for your read/);
+  f.ok('builder', 'send', 'all', ask(id), '--re', id);
+  f.ok('builder', 'submit', id, 'Ready', '--reviewer', 'reader');
+  f.ok('builder', 'send', 'all', ask(id), '--re', id, '--needs-reply');
+});
+
 test('ordinary mail, an answer to a review, a person and mail about other work pass', (t) => {
   const f = fixture(t), id = f.task('builder');
   f.ok('builder', 'send', 'reader', ask(id), '--re', id);
@@ -59,8 +68,16 @@ test('--ledger-read sends a read of work from outside and says how it is recorde
   const sent = f.ok('builder', 'send', 'reader', ask(outside), '--re', outside, '--needs-reply', '--ledger-read', '--json');
   assert.match(JSON.parse(sent.stdout).body, new RegExp(`record it with read-record\\.sh\\. ${outside} is not up for review here, so there is no verdict to give with sassato review\\.$`));
   stopped(f.run('builder', 'send', 'reader', ask(held), '--re', held, '--needs-reply', '--ledger-read'), new RegExp(`${held} is doing, held by builder`));
-  f.ok('builder', 'submit', held, 'Ready', '--reviewer', 'reader');
-  stopped(f.run('builder', 'send', 'reader', ask(held), '--re', held, '--needs-reply', '--ledger-read'), /send the mail without it/);
+  f.ok('builder', 'block', held, 'Waits for a key', '--kind', 'other', '--waits-on', 'alice');
+  stopped(f.run('builder', 'send', 'reader', ask(held), '--re', held, '--needs-reply', '--ledger-read'), new RegExp(`${held} is blocked, held by builder\\. Its holder submits it once its blocker is resolved`));
+  assert.doesNotMatch(f.run('builder', 'send', 'reader', ask(held), '--re', held, '--needs-reply').stderr, /--ledger-read/, 'not offered where it is refused');
+  f.ok('builder', 'send', 'reader', ask(held), '--re', held);
+  const waits = f.task();
+  f.ok('alice', 'block', waits, 'Waits for its pull request', '--kind', 'other', '--waits-on', 'alice');
+  f.ok('builder', 'send', 'reader', ask(waits), '--re', waits, '--needs-reply', '--ledger-read');
+  const ready = f.task('builder');
+  f.ok('builder', 'submit', ready, 'Ready', '--reviewer', 'reader');
+  stopped(f.run('builder', 'send', 'reader', ask(ready), '--re', ready, '--needs-reply', '--ledger-read'), /send the mail without it/);
 });
 
 test('what is read as a request, and what is not', () => {
