@@ -8,7 +8,7 @@ import { availableParallelism, constants } from 'node:os';
 import { basename,isAbsolute, join } from 'node:path';
 import type { Row, Store } from './storage.js';
 import { AppError,check, name, now, safe } from './errors.js';
-import { assertWorkAllowed } from './control.js';
+import { activeStop, assertWorkAllowed } from './control.js';
 import { bootOf, processIdentity } from './coordination.js';
 import { acquireSupervisorLock,type SupervisorLease } from './supervisor-locks.js';
 
@@ -164,19 +164,32 @@ function cgroupEmpty(cgroup: string): boolean {
  * Clear a job's recorded orphans once every one of them is proven gone and its scope, if it had
  * one, holds nothing; the list stays in the event. Anything unclear leaves the job as it was.
  */
-export function settleOrphans(s: Store): { settled: string[]; kept: Row[] } {
+const recordedOrphans = "orphans IS NOT NULL AND orphans!='[]'";
+const countedJobs = `(status IN ('waiting','running') OR (${recordedOrphans}))`;
+
+export function settleOrphans(s: Store, { watcher = false }: { watcher?: boolean } = {}): { settled: string[]; kept: Row[] } {
   const settled: string[] = [], kept: Row[] = [];
   if (process.platform !== 'linux') return { settled, kept };
-  for (const row of s.all("SELECT * FROM jobs WHERE status IN ('done','released') AND orphans IS NOT NULL AND orphans!='[]' ORDER BY id")) {
-    let orphans: Orphan[] | null = null;
-    try { const read = JSON.parse(row.orphans); if (Array.isArray(read)) orphans = read; } catch { /* unreadable: kept */ }
-    if (orphans?.every(o => provenGone(o, row)) && (!row.cgroup || cgroupEmpty(row.cgroup))) {
-      s.run("UPDATE jobs SET orphans='[]' WHERE id=?", row.id);
-      s.event('job', `J${row.id}`, 'orphans-settled', { role: row.role, workspace_id: row.workspace_id, orphans });
-      settled.push(`J${row.id}`);
-    } else kept.push({ id: `J${row.id}`, role: row.role, orphans: orphans ?? row.orphans });
-  }
-  return { settled, kept };
+  const candidates = `FROM jobs WHERE status IN ('done','released') AND (${recordedOrphans})`;
+  // The supervisor's ordinary idle round should not need a writer lock.
+  if (!s.get(`SELECT 1 ${candidates} LIMIT 1`)) return { settled, kept };
+  return s.tx(() => {
+    if (watcher && activeStop(s, [s.requireActor()])) return { settled, kept };
+    for (const row of s.all(`SELECT * ${candidates} ORDER BY id`)) {
+      let orphans: Orphan[] | null = null;
+      try { const read = JSON.parse(row.orphans); if (Array.isArray(read)) orphans = read; } catch { /* unreadable: kept */ }
+      if (orphans?.every(o => provenGone(o, row)) && (!row.cgroup || cgroupEmpty(row.cgroup))) {
+        s.run("UPDATE jobs SET orphans='[]' WHERE id=?", row.id);
+        s.event('job', `J${row.id}`, 'orphans-settled', { role: row.role, workspace_id: row.workspace_id, orphans, ...(watcher ? { watcher } : {}) });
+        settled.push(`J${row.id}`);
+      } else kept.push({ id: `J${row.id}`, role: row.role, orphans: orphans ?? row.orphans });
+    }
+    return { settled, kept };
+  });
+}
+
+export function countBusyJobs(s: Store, role: string): number {
+  return Number(s.get(`SELECT count(*) n FROM jobs WHERE role=? AND ${countedJobs}`, role)!.n);
 }
 
 export type Decision = { start: true } | { start: false; reason: string; never?: boolean };
@@ -501,12 +514,13 @@ const shown = (row: Row) => ({
   need_mb: row.need_mb, cpu_need: row.cpu_need, current_mb: row.current_mb, peak_mb: row.peak_mb,
   since: row.started_at ?? row.created_at, command: row.command,
 });
-/** Running and waiting jobs on this machine, and the room left for the next one. */
+/** Jobs that are still busy on this machine, and the room left for the next one. */
 export function listJobs(s: Store): Row {
   const m = machine();
-  const open = s.all("SELECT * FROM jobs WHERE status IN ('running','waiting') ORDER BY status DESC,id");
+  const open = s.all(`SELECT *, (${recordedOrphans}) AS has_orphans FROM jobs WHERE ${countedJobs} ORDER BY status DESC,id`);
   const growth = growthOf(open.filter(r => r.status === 'running'));
-  return { jobs: open.map(shown), available_mb: m.availableMb, room_mb: m.availableMb - growth - m.reserveMb, reserve_mb: m.reserveMb, cores: m.cores };
+  const jobs = open.map(row => ({ ...shown(row), ...(row.has_orphans ? { leftover_processes: true } : {}) }));
+  return { jobs, available_mb: m.availableMb, room_mb: m.availableMb - growth - m.reserveMb, reserve_mb: m.reserveMb, cores: m.cores };
 }
 
 const median = (values: number[]) => {
