@@ -1,4 +1,4 @@
-// Run by a local timer: which merge commits are in the release that runs now. It asks the service's public health address,
+// Run by a local timer: which commits are in the release that runs now. It asks the service's public health address,
 // with a request that names nobody, and the local clones' own history, and writes one small file for sassato changes-page.
 import { execFile } from "node:child_process";
 import { open, rename, rm } from "node:fs/promises";
@@ -9,41 +9,50 @@ import { promisify } from "node:util";
 const exec = promisify(execFile);
 const HEALTH = "https://smithable.ai/health";
 // The answer is "ok STAMP CLOUD ENGINE"; these are the repositories its two commits are of, in that order.
-const REPOSITORIES = ["smithable/smithable-cloud", "smithable/smithable"];
-const DAYS = 60;
+export const REPOSITORIES = ["smithable/smithable-cloud", "smithable/smithable"];
+const DAYS = 60, MAX_ANSWER = 200;
 
 /** The release's commits by repository, or an error: a page that only looks like an answer proves nothing. */
 export function parseHealth(text) {
-  const match = /^ok \d{14} ([0-9a-f]{7,40}) ([0-9a-f]{7,40})\s*$/.exec(text);
+  const match = /^ok \d{14} ([0-9a-f]{7,40}) ([0-9a-f]{7,40})\n?$/.exec(text);
   if (!match) throw new Error("The health address did not name a release");
   return Object.fromEntries(REPOSITORIES.map((repository, index) => [repository, match[index + 1]]));
 }
 
-async function health() {
-  const answer = await fetch(HEALTH, { redirect: "error", signal: AbortSignal.timeout(10_000), headers: { "User-Agent": "release-check" } });
+/** The whole answer. One longer than a release line is refused, not cut to fit. */
+export async function health(get = fetch) {
+  const answer = await get(HEALTH, { redirect: "error", signal: AbortSignal.timeout(10_000), headers: { "User-Agent": "release-check" } });
   if (!answer.ok) throw new Error(`The health address answered ${answer.status}`);
-  return (await answer.text()).slice(0, 200);
+  const parts = [];
+  let size = 0;
+  for await (const part of answer.body ?? []) {
+    size += part.length;
+    if (size > MAX_ANSWER) throw new Error("The health address answered more than a release line");
+    parts.push(part);
+  }
+  return Buffer.concat(parts).toString("utf8");
 }
 
-/** The merges of the last days on the released commit's main line; they are its ancestors. No fetch: an unknown commit is an error. */
-async function contained(clone, commit) {
+/** Every ancestor of the released commit since a time, over all parents. No fetch: an unknown commit, or a clone without its whole history, is an error. */
+async function contained(clone, commit, since) {
   const git = async (...args) => (await exec("git", ["-C", clone, ...args], {
     timeout: 20_000, maxBuffer: 8 << 20, env: { PATH: process.env.PATH, HOME: process.env.HOME, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
   })).stdout.trim();
+  if ((await git("rev-parse", "--is-shallow-repository")) !== "false") throw new Error("A clone does not have its whole history");
   const full = await git("rev-parse", "--verify", "--end-of-options", `${commit}^{commit}`);
-  return (await git("rev-list", "--first-parent", `--since=${DAYS}.days`, full, "--")).split("\n").filter(Boolean);
+  return (await git("rev-list", `--since-as-filter=${since}`, full, "--")).split("\n");
 }
 
 /** All of it or nothing: one repository that cannot be read leaves no proof at all, also not the proof from before. */
 export async function collect(clones, { read = health, at = new Date() } = {}) {
-  const checked_at = at.toISOString();
+  const checked_at = at.toISOString(), since = Math.floor(at.getTime() / 1000) - DAYS * 86_400;
   try {
     const commits = parseHealth(await read());
     const entries = await Promise.all(Object.entries(commits).map(async ([repository, commit]) => {
       if (!clones[repository]) throw new Error(`No clone is named for ${repository}`);
-      return [repository, await contained(clones[repository], commit)];
+      return [repository, await contained(clones[repository], commit, since)];
     }));
-    return { version: 1, checked_at, proven: true, repositories: Object.fromEntries(entries) };
+    return { version: 1, checked_at, proven: true, history_from: new Date(since * 1000).toISOString(), repositories: Object.fromEntries(entries) };
   } catch (error) {
     // The reason goes to the timer's own log, not into the file.
     console.error(`No release is proven: ${String(error.message).split("\n")[0].slice(0, 200)}`);

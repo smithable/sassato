@@ -28,7 +28,7 @@ Use only a message the human actually wrote to approve the action. Scheduled or 
 | Review | Another role, or human; explicit explanation |
 | Read a human's pending questions as a viewer role (`pending-questions`) | Only a viewer a human named for that person in `question_viewers`; none by default, and it gives no other read and no write |
 | Read the merged changes as a viewer role (`changes-page`) | Only a viewer a human named in `changes_viewers`; none by default. Work not reviewed as safe, and every security finding, gives its task number only until its release is proven |
-| Mark a task safe to show before its release (`disclose`) | A human, or a role that did not do the work; any role may mark it security |
+| Mark a task safe to show before its release (`disclose`) | A human, or a role that did not do the work; any role may mark it security, and then only a human |
 | Answer human question | Explicit human role; optional relay attribution grants no authority |
 | Run a human-owned workspace action as a relay | Named relay's own recent hook entry and approval covering the action and any named targets |
 | List relayed approvals | The human whose actions are listed |

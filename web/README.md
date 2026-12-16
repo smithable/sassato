@@ -55,8 +55,9 @@ filter the tasks by status, owner, feedback label and a known task ID.
 ## Release evidence
 
 `release-evidence.mjs` is run by a timer of its own, never by the page: it asks `https://smithable.ai/health` which
-two commits the service runs, with a request that names nobody, and the local clones' history which merges of the
-last 60 days those contain. It fetches nothing: a commit a clone does not have is no proof. It writes one file,
+two commits the service runs, with a request that names nobody, and the local clones' history which commits of the
+last 60 days those contain. It fetches nothing: a commit a clone does not have, or a clone without its whole
+history, is no proof. It writes one file,
 whole or not at all, and a failed look replaces the proof from before. `sassato changes-page` reads that file once a
 human has named it with `sassato workspace set --release-evidence PATH --as HUMAN`.
 
