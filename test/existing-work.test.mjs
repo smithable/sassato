@@ -109,3 +109,28 @@ test('with no repository set or named, nothing is asked', t => {
   assert.equal('open_pulls' in taken, false);
   assert.deepEqual(f.asked(), []);
 });
+
+test('many repositories named in the notes: the lists stay short, and say how many were left out', t => {
+  // One configured and 40 named over several notes: 16 are asked, the rest are not.
+  const names = Array.from({ length: 40 }, (_, n) => `other/r${n}`);
+  const setup = broken => {
+    const f = fixture(t, Object.fromEntries(['example/app', ...names].map(name => [name, name === 'example/app' ? Array.from({ length: 8 }, (_, n) => pull(n + 1, { title: 'T1' })) : []])), { broken });
+    const task = tasks.addTask(f.s, { title: 'Many' });
+    for (let n = 0; n < 40; n += 10) tasks.noteTask(f.s, task.id, names.slice(n, n + 10).map(name => `${name}#1`).join(', '));
+    return f;
+  };
+  for (const [broken, left] of [['', 25], ['process.exit(4);', 41]]) {
+    const f = setup(broken), json = JSON.parse(f.run(['pick', ...room, '--json']).stdout), plain = f.run(['pick', ...room]).stdout, taken = f.take('T1');
+    for (const each of [json, taken]) {
+      assert.equal(each.pulls_unchecked.length, 5);
+      assert.equal(each.pulls_unchecked_omitted, left - 5);
+    }
+    for (const said of [plain, taken.stderr]) {
+      assert.match(said, new RegExp(`not checked in (?:[^,\\n]+, ){4}[^,\\n]+ and ${left - 5} more$`, 'm'));
+      assert.ok(said.length < 2000);
+    }
+    const pulls = broken ? [0, undefined] : [5, 3];
+    for (const each of [json.picked[0], taken]) assert.deepEqual([each.open_pulls.length, each.open_pulls_omitted], pulls);
+    if (!broken) { assert.match(plain, /ALREADY OPEN: PR .* and 3 more$/m); assert.match(taken.stderr, /Note: and 3 more open pull requests for T1/); }
+  }
+});

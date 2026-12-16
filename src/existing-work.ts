@@ -35,7 +35,7 @@ function readOpen(given: string[]): Reading {
   // gh fails when one repository cannot be read, and prints the others all the same.
   let data: Row = {};
   try { data = (run.error ? undefined : JSON.parse(run.stdout)?.data) ?? {}; } catch { /* nothing was read */ }
-  const open: OpenPull[] = [], unchecked = all.slice(REPOS);
+  const open: OpenPull[] = [], unchecked: string[] = [];
   repos.forEach((repo, i) => {
     const page = data[`r${i}`]?.pullRequests;
     if (!Array.isArray(page?.nodes)) { unchecked.push(repo); return; }
@@ -43,8 +43,12 @@ function readOpen(given: string[]): Reading {
     for (const node of page.nodes as Row[])
       if (node && Number.isSafeInteger(node.number)) open.push({ repo, number: node.number, branch: clean(node.headRefName, 100), author: clean(node.author?.login, 40), tasks: node.isCrossRepository ? new Set() : tasksOf(node) });
   });
-  return { open, unchecked };
+  return { open, unchecked: [...unchecked, ...all.slice(REPOS)] };
 }
+
+/** The first few, and how many were left out: a task's notes can name any number of repositories. */
+const bounded = <T>(all: T[], name: string): Row => ({ [name]: all.slice(0, SHOWN), ...(all.length > SHOWN ? { [`${name}_omitted`]: all.length - SHOWN } : {}) });
+export const more = (omitted: unknown) => omitted ? ` and ${Number(omitted)} more` : '';
 
 const named = (s: Store, task: Row): PullRef[] => readReferences(taskText(s, task), workspaceSettings(s).pull_repositories).refs;
 const repositories = (s: Store, refs: PullRef[]) => [...Object.values(workspaceSettings(s).pull_repositories), ...refs.map(ref => ref.repo)];
@@ -52,7 +56,7 @@ const repositories = (s: Store, refs: PullRef[]) => [...Object.values(workspaceS
 function pullsFor(task: Row, refs: PullRef[], open: OpenPull[]): ExistingPull[] {
   const inText = new Set(refs.map(key));
   return open.filter(pull => pull.tasks.has(Number(task.id)) || inText.has(key(pull)))
-    .sort((a, b) => Number(b.tasks.has(Number(task.id))) - Number(a.tasks.has(Number(task.id))) || b.number - a.number).slice(0, SHOWN)
+    .sort((a, b) => Number(b.tasks.has(Number(task.id))) - Number(a.tasks.has(Number(task.id))) || b.number - a.number)
     .map(pull => ({ pull: pullName(pull), branch: pull.branch, author: pull.author, found: pull.tasks.has(Number(task.id)) ? 'carries the task' : 'named in its text' }));
 }
 
@@ -63,7 +67,7 @@ export function withExistingWork(s: Store, result: Row, given: string): Row {
     const notes = s.all("SELECT id,actor,created_at,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT ?", s.ws, `T${task.id}`, NOTES)
       .map(row => ({ event: `E${row.id}`, actor: row.actor, at: row.created_at, note: clean(JSON.parse(row.detail).note, NOTE_LENGTH) }));
     const pulls = repos.length ? readOpen(repos) : undefined;
-    return { ...result, ...(notes.length ? { recent_notes: notes } : {}), ...(pulls ? { open_pulls: pullsFor(task, refs, pulls.open), ...(pulls.unchecked.length ? { pulls_unchecked: pulls.unchecked } : {}) } : {}) };
+    return { ...result, ...(notes.length ? { recent_notes: notes } : {}), ...(pulls ? { ...bounded(pullsFor(task, refs, pulls.open), 'open_pulls'), ...(pulls.unchecked.length ? bounded(pulls.unchecked, 'pulls_unchecked') : {}) } : {}) };
   } catch { return result; }
 }
 
@@ -71,7 +75,8 @@ export function withExistingWork(s: Store, result: Row, given: string): Row {
 export function existingWorkNotes(result: Row): string[] {
   const pulls = (result.open_pulls ?? []) as ExistingPull[], unchecked = (result.pulls_unchecked ?? []) as string[];
   return [...pulls.map(pull => `Note: PR ${pull.pull} is open and ${pull.found === 'carries the task' ? `carries ${result.id}` : `${result.id}'s text names it`} (branch ${pull.branch}, by ${pull.author}): read it before you start`),
-    ...(unchecked.length ? [`Note: open pull requests not checked in ${unchecked.join(', ')}`] : [])];
+    ...(result.open_pulls_omitted ? [`Note:${more(result.open_pulls_omitted)} open pull requests for ${result.id}`] : []),
+    ...(unchecked.length ? [`Note: open pull requests not checked in ${unchecked.join(', ')}${more(result.pulls_unchecked_omitted)}`] : [])];
 }
 
 /** The picked tasks with the open pull requests there are for each. */
@@ -82,6 +87,6 @@ export function withOpenPulls(s: Store, result: PickResult): PickResult {
     const repos = repositories(s, lines.flatMap(each => each.refs));
     if (!repos.length) return result;
     const { open, unchecked } = readOpen(repos);
-    return { ...result, picked: lines.map(({ line, task, refs }) => ({ ...line, open_pulls: pullsFor(task, refs, open) })), ...(unchecked.length ? { pulls_unchecked: unchecked } : {}) };
+    return { ...result, picked: lines.map(({ line, task, refs }) => ({ ...line, ...bounded(pullsFor(task, refs, open), 'open_pulls') })), ...(unchecked.length ? bounded(unchecked, 'pulls_unchecked') : {}) };
   } catch { return result; }
 }

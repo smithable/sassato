@@ -1053,11 +1053,12 @@ task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heav
 
 - A pull request **carries the task** when a `Task: T1` line in its description or its latest 20 commits, its title or
   its branch has the number; one from a fork is not read for this. It is **named in its text** when the task's title,
-  body or notes name it. Merged and closed ones are left out. At most five are shown for a task.
+  body or notes name it. Merged and closed ones are left out. At most five are shown for a task, with the number left out in `open_pulls_omitted`.
 - The repositories are those in `pull_repositories` and those the task's text names, asked in one question to `gh` (six
   seconds at most), after the take is written. With none of them, nothing is asked and `open_pulls` is absent.
 - `open_pulls: []` means that they were read and there is none. What could not be read (`gh` missing, signed out or too
-  slow, no access, or more than 100 open ones) is in `pulls_unchecked`: a take or a pick never fails for it.
+  slow, no access, or more than 100 open ones) is in `pulls_unchecked`
+  (five at most, the rest counted in `pulls_unchecked_omitted`; at most 16 repositories are asked): a take or a pick never fails for it.
 - `take` says each on stderr, and `pick` ends the task's line with `ALREADY OPEN: PR owner/repo#12`. The supervisor's own
   pick does not ask.
 
