@@ -6,7 +6,7 @@ import { pullName, type PullState } from './pull-requests.js';
 import { type Store, type Row, type Param } from './storage.js';
 import { AppError, check, text, safe, integer, id, now } from './errors.js';
 import { assertWorkAllowed } from './control.js';
-import { humanRole } from './humans.js';
+import { checkQuestionNextSteps, humanRole, questionNextSteps } from './humans.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { isRelay } from './said.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
@@ -510,7 +510,7 @@ export function listBlockers(s: Store, options: { task?: string; chain?: string;
 // guard: refuse until every earlier question that looks like this one is named in seen, and every
 // merged or closed pull request the task names (pulls, looked up by the caller) in seenPulls (the
 // ask-human command; a rule proposal and an answer recorded after the fact are never refused).
-export interface AskOptions { question: string; options?: string[]; recommendation?: string; command?: string; forRole?: string; guard?: boolean; seen?: string[]; pulls?: PullState[]; seenPulls?: number[]; seenFacts?: string[]; seenNotes?: boolean }
+export interface AskOptions { question: string; options?: string[]; recommendation?: string; command?: string; nextSteps?: string; forRole?: string; guard?: boolean; seen?: string[]; pulls?: PullState[]; seenPulls?: number[]; seenFacts?: string[]; seenNotes?: boolean }
 // Printed to a terminal: no control or direction characters from anybody's text.
 const brief = (value: string) => { const line = value.replace(/\s+/g, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim(); return line.length > 300 ? `${line.slice(0, 300)}…` : line; };
 function seenQuestions(s: Store, values: string[] = []): string[] {
@@ -635,6 +635,7 @@ export function checkAsk(s: Store, task: string | undefined, options: AskOptions
   const choices = options.options ?? []; check(Array.isArray(choices) && choices.length <= 20, 'At most 20 options are allowed'); for (const choice of choices) text(choice, 'option', 2000);
   if (options.recommendation !== undefined) text(options.recommendation, 'recommendation', 5000);
   if (options.command !== undefined) text(options.command, 'command', 10_000);
+  if (options.nextSteps !== undefined) checkQuestionNextSteps(s, actor, options.nextSteps);
   const recipient = humanRole(s, options.forRole);
   seenQuestions(s, options.seen);
   return { row, actor, choices, recipient };
@@ -645,12 +646,16 @@ export function askHuman(s: Store, task: string, options: AskOptions, askedBy?: 
     const { seen, seenPulls } = guardAsk(s, row, options);
     const blocker = block(s, row, { kind: 'human', waitingOn: recipient, body: options.question }, actor);
     const at = now(), n = s.run('INSERT INTO questions(workspace_id,task_id,blocker_id,asked_by,question,options,recommendation,command,created_at,seen) VALUES(?,?,?,?,?,?,?,?,?,?)', s.ws, row.id, id(blocker.id, 'B'), askedBy ?? actor, options.question, JSON.stringify(choices), options.recommendation ?? null, options.command ?? null, at, seen.length ? JSON.stringify(seen) : null).lastInsertRowid;
+    if (options.nextSteps) {
+      check(askedBy === undefined || askedBy === actor, 'Only the question’s asker can set its next steps', 3);
+      s.run('INSERT INTO question_next_steps(question_id,next_steps,version) VALUES(?,?,1)', n, options.nextSteps);
+    }
     const question = s.get('SELECT * FROM questions WHERE workspace_id=? AND id=?', s.ws, n)!;
     s.index('question', `H${n}`, options.question, JSON.stringify({ options: choices, recommendation: options.recommendation, command: options.command }), { role: recipient, status: 'pending', updated_at: at });
     s.event('task', task, 'human-question', questionView(question));
     s.event('question', `H${n}`, 'asked', { task, question: options.question, ...(seenPulls.length ? { seen_pr: seenPulls } : {}) });
     notify(s, [recipient], `${task} / H${n}: ${options.question}`, row);
-    return { ...questionView(question), for_role: recipient };
+    return { ...questionView(question), for_role: recipient, ...(options.nextSteps ? questionNextSteps(s, n) : {}) };
   });
 }
 // A question with no task yet (T1085): one transaction makes the task, owned by and for the
@@ -747,7 +752,7 @@ export function aged(row: Row, askedAt: string, touchedAt: string, at = Date.now
 }
 // A human's queue is shown whole unless --limit asks for fewer, and a cut says how many it left out:
 // a silent default of 50 hid three of Johan's 53 questions (T1379).
-export function humanQueue(s: Store, options: { limit?: number; forRole?: string; untouched?: boolean; cut?: (hidden: number) => void } = {}): Row[] {
+export function humanQueue(s: Store, options: { limit?: number; forRole?: string; untouched?: boolean; agentNextSteps?: boolean; cut?: (hidden: number) => void } = {}): Row[] {
   const limit = options.limit === undefined ? null : integer(options.limit, 'limit', 1, 1000);
   return s.snapshot(() => {
     const recipient = options.forRole === undefined ? null : humanRole(s, options.forRole);
@@ -759,6 +764,9 @@ export function humanQueue(s: Store, options: { limit?: number; forRole?: string
     const shown = limit === null ? all : all.slice(0, limit);
     // A task a fact answers says so, so the human closes it instead of being asked again (T707).
     for (const row of shown) {
+      if (row.kind === 'question' && options.agentNextSteps) {
+        Object.assign(row, questionNextSteps(s, id(row.id, 'H')));
+      }
       if (row.kind !== 'task') continue;
       const mark = s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='answered-in-fact' ORDER BY id DESC LIMIT 1", s.ws, row.id);
       if (mark) { const d = JSON.parse(mark.detail); row.answered_in = `${d.fact} (${d.key}): close the task if it settles it`; }

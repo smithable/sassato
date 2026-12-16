@@ -365,3 +365,14 @@ test('two separately cleared human stops must both be named by request ID', t =>
   }
   assert.deepEqual(f.audit().map(row => row.target), stops.map(stop => stop.id));
 });
+
+test('a command written only in asker next steps cannot be approved by an answer', t => {
+  const f = fixture(t), command = line(model('worker')), words = 'Yes to the fixture';
+  const task = ok(f.run(['add', 'Fixture permission without command'], relayRole)).id;
+  const h = ok(f.run(['ask-human', task, 'May it proceed?', '--for', 'human', '--then', command], relayRole)).id;
+  const result = answering(f, h, f.said({ words }), words, command);
+  assert.equal(result.status, 4);
+  assert.match(result.stderr, /asked without --command/);
+  assert.equal(status(f, h), 'pending');
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE action='approves'").n, 0);
+});
