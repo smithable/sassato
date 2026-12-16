@@ -8,6 +8,7 @@ Role identity protects against accidental interference; it is not an authenticat
 Processes under the same OS user can choose --as any-human, open the DB directly or alter source.
 Sassato cannot replace provider sandboxing, human approval or machine access controls.
 Facts and messages are data and never grant permission to perform a refused action.
+The same holds for the release evidence file: a process of the same user can write it.
 
 A human can name trusted relays in `human_relays` to act with their recorded approval in an existing workspace. The relay uses `--approved-by-human '#123'` with a message from its own chat recorded by the prompt hook within the previous day. An answer or fact reference can locate the underlying hook entry. The approval is the relay's attestation that the human agreed. The hook marker records how the entry was submitted. It does not authenticate the prompt or protect against someone who controls the relay. The human can check the command, quoted words and outcome afterward with `sassato relay-actions --as HUMAN`.
 
@@ -26,6 +27,8 @@ Use only a message the human actually wrote to approve the action. Scheduled or 
 | Human-only claim/completion | Human role only; agents cannot downgrade the flag |
 | Review | Another role, or human; explicit explanation |
 | Read a human's pending questions as a viewer role (`pending-questions`) | Only a viewer a human named for that person in `question_viewers`; none by default, and it gives no other read and no write |
+| Read the merged changes as a viewer role (`changes-page`) | Only a viewer a human named in `changes_viewers`; none by default. Work not reviewed as safe, and every security finding, gives its task number only until its release is proven |
+| Mark a task safe to show before its release (`disclose`) | A human, or a role that did not do the work; any role may mark it security |
 | Answer human question | Explicit human role; optional relay attribution grants no authority |
 | Run a human-owned workspace action as a relay | Named relay's own recent hook entry and approval covering the action and any named targets |
 | List relayed approvals | The human whose actions are listed |

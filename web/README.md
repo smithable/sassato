@@ -52,6 +52,17 @@ For a live foreground check after the viewer exists, run
 the process. Confirm a recent session and checkpoint timestamp match Sassato, and
 filter the tasks by status, owner, feedback label and a known task ID.
 
+## Release evidence
+
+`release-evidence.mjs` is run by a timer of its own, never by the page: it asks `https://smithable.ai/health` which
+two commits the service runs, with a request that names nobody, and the local clones' history which merges of the
+last 60 days those contain. It fetches nothing: a commit a clone does not have is no proof. It writes one file,
+whole or not at all, and a failed look replaces the proof from before. `sassato changes-page` reads that file once a
+human has named it with `sassato workspace set --release-evidence PATH --as HUMAN`.
+
+`sassato-release.service` and `sassato-release.timer` are the proposed units: every ten minutes, into
+`~/.local/share/sassato-web/release.json`. Check the clones' paths in the service before an approved installation.
+
 ## User service
 
 `sassato-web.service` is the proposed user unit. It assumes Node 24.21.0 and
