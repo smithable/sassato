@@ -27,6 +27,7 @@ export interface Reads {
   locks: string[] | Unreadable; // protected lock files held now
   stop: boolean;
   matches: { owner: boolean; checkout: boolean; dirty: boolean; configuration: boolean; cursor: boolean } | Unreadable;
+  holding?: string[] | Unreadable; // held tasks the signal guard would refuse on, each with its state (T3664)
 }
 export interface Replacement { verdict: 'would replace' | 'stands down'; because: string[]; planned: boolean }
 
@@ -118,6 +119,17 @@ export function sameHeld(now: Row[], recorded: unknown): boolean {
   return Array.isArray(recorded) && digest(held(now)) === digest(held(recorded));
 }
 
+/**
+ * T3664: the held tasks the guard just before the signal refuses on (bin/attended-process.py), each with its state: every
+ * task the role holds must be doing or in review and not human-only. Read at ready and at the replacement read, so that a
+ * worker is told while it can still act, and the role is not blocked at the signal.
+ */
+export function unfitHeld(s: Store, role: string): string[] {
+  return s.all(`SELECT id,status,human_only FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped')
+    AND (status NOT IN ('doing','review') OR human_only!=0) ORDER BY id`, s.ws, role)
+    .map((t: Row) => `T${t.id} is ${t.status}${t.human_only ? ', human-only' : ''}`);
+}
+
 /** Owner, checkout, dirty state, configuration and cursor now, each against the generation's record. */
 export function recordMatches(s: Store, role: string, ctx: Row): Exclude<Reads['matches'], Unreadable> {
   const identity = inspectCheckout(s, ctx.checkout_id, ctx.working_dir);
@@ -182,7 +194,8 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
     return others;
   }) : 'unreadable';
   const matches: Reads['matches'] = !mine || !ctx || ctx === 'unreadable' ? 'unreadable' : readOr(() => recordMatches(s, role, ctx));
-  return { role, launched, checkpoint, waiter, boundary, descendants, jobs: look.jobs, locks: locks !== 'unreadable' && !lockFilesConfigured ? 'unreadable' : locks, stop: look.stop, matches };
+  const holding = readOr(() => unfitHeld(s, role));
+  return { role, launched, checkpoint, waiter, boundary, descendants, holding, jobs: look.jobs, locks: locks !== 'unreadable' && !lockFilesConfigured ? 'unreadable' : locks, stop: look.stop, matches };
 }
 
 /** Pure: the answer from the reads. Nothing unreadable, held or unknown passes. */
@@ -202,6 +215,8 @@ export function decideReplacement(r: Reads): Replacement {
   else if (r.locks.length) because.push(`protected lock(s) held: ${r.locks.join(', ')}`);
   if (!r.matches || r.matches === 'unreadable') because.push('owner, checkout, dirty state, configuration or cursor cannot be read');
   else for (const k of ['owner', 'checkout', 'dirty', 'configuration', 'cursor'] as const) if (r.matches[k] !== true) because.push(`${k} differs from the launch record or cannot be read`);
+  if (r.holding === 'unreadable') because.push('the held tasks cannot be read');
+  else if (r.holding?.length) because.push(`a held task would stop the replacement: ${r.holding.join('; ')}`);
   if (r.boundary !== 'acknowledged with a saved checkpoint' && r.boundary !== 'proven gone' && r.boundary !== 'not at a boundary' && r.boundary !== 'unreadable') because.push('the boundary read is not one of the known answers');
   const planned = r.boundary === 'acknowledged with a saved checkpoint';
   return because.length ? { verdict: 'stands down', because, planned } : { verdict: 'would replace', because, planned };
