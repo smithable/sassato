@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { AppError, check, text } from './errors.js';
 import type { Row, Store } from './storage.js';
 
 /**
@@ -36,14 +37,14 @@ export function verifyOf(notes: string[]): string | null {
   return null;
 }
 
-/** The notes of a task's current closing, newest first: nothing from before its last reopen counts. */
+/** The notes and submissions of a task's current closing (T3758), newest first: nothing from before its last reopen counts. */
 export function closingNotes(s: Store, task: string, actor?: string): string[] {
   const cut = (s.all("SELECT MAX(id) AS id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='reopened'", s.ws, task) as Row[])[0]?.id ?? 0;
-  return (s.all("SELECT detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' AND id>? AND json_extract(detail,'$.aside') IS NULL AND (? IS NULL OR actor=?) ORDER BY id DESC", s.ws, task, cut, actor ?? null, actor ?? null) as Row[]).map((e) => String(JSON.parse(e.detail).note ?? ''));
+  return (s.all("SELECT detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('note','submitted') AND id>? AND json_extract(detail,'$.aside') IS NULL AND (? IS NULL OR actor=?) ORDER BY id DESC", s.ws, task, cut, actor ?? null, actor ?? null) as Row[]).map((e) => String(JSON.parse(e.detail).note ?? ''));
 }
 
 /**
- * T2835: an agent closes a task with a note by itself holding 'Evidence: <what shows the result>' or 'No evidence: <why>', each of at least
+ * T2835: an agent closes a task with a note or submission by itself holding 'Evidence: <what shows the result>' or 'No evidence: <why>', each of at least
  * ten characters. Evidence is text (the pull request and merge commit, a test, a line of output, figures) or the path of a file, a picture.
  */
 export const EVIDENCE_FORM = "Evidence: <the pull request and merge commit, the test that now passes, a line of output, or the path of a picture>   (or: No evidence: <why there is none>)\n  e.g. Evidence: sassato#234 merged as 8cc4682d; test/free-nudge.test.mjs passes\n  e.g. No evidence: research read, nothing was changed, the findings are in the note above";
@@ -59,6 +60,39 @@ export function evidenceOf(notes: string[]): string | null {
     }
   }
   return null;
+}
+
+/** What `done` writes in the closing note itself (T3758). Any part may be left out: a line an earlier note holds still counts. */
+export interface ClosingLines { result?: string; evidence?: string; noEvidence?: string; verify?: string }
+/** The closing note of these lines, each checked as the line it becomes; null when none was given. */
+export function closingNote(lines: ClosingLines): string | null {
+  check(lines.evidence === undefined || lines.noEvidence === undefined, 'Give --evidence or --no-evidence, not both');
+  const out: string[] = [];
+  if (lines.result !== undefined) out.push(text(lines.result, 'result').trim());
+  const line = (flag: string, label: string, value: string | undefined, ok: (line: string) => unknown, form: string) => {
+    if (value === undefined) return;
+    // The label may be repeated in the value, as it is written in a note.
+    const said = value.trim(), whole = said.toLowerCase().startsWith(`${label.toLowerCase()}:`) ? said : `${label}: ${said}`;
+    check(!/[\r\n]/.test(said) && ok(whole), `${flag} takes one line of this form:\n${form}`);
+    out.push(whole);
+  };
+  line('--evidence', 'Evidence', lines.evidence, (l) => evidenceOf([l]), EVIDENCE_FORM);
+  line('--no-evidence', 'No evidence', lines.noEvidence, (l) => evidenceOf([l]), EVIDENCE_FORM);
+  line('--verify', 'Verify', lines.verify, (l) => verifyOf([l]), VERIFY_FORM);
+  return out.length ? out.join('\n') : null;
+}
+
+/** Refuses a close whose lines are missing: names each, why this task needs it, and the command that adds it and closes. */
+export function requireLines(task: string, missing: { evidence: boolean; verify: boolean }): void {
+  const names = [missing.evidence && 'Evidence', missing.verify && 'Verify'].filter(Boolean);
+  if (!names.length) return;
+  const command = `sassato done ${task}${missing.evidence ? ' --result "what came of it" --evidence "what shows it"' : ''}${missing.verify ? ' --verify "PAGE, release | COMMAND"' : ''}`;
+  throw new AppError([
+    `${task} is not closed: the ${names.join(' line and the ')} line ${names.length > 1 ? 'are' : 'is'} missing. Add what is missing and repeat; the task is still yours and needs no hand-over. In one step:`,
+    `  ${command}`,
+    ...(missing.evidence ? [`Evidence, because a session closes the task: a note or submission by you on it needs a line, with at least ten characters after the label (in --ref, or in another role's note, it does not count):\n${EVIDENCE_FORM}`] : []),
+    ...(missing.verify ? [`Verify, because this task is marked Johan feedback: a note or submission on it needs a line (in --ref it does not count):\n${VERIFY_FORM}`] : []),
+  ].join('\n'), 4, `missing line: ${names.join(', ')}`);
 }
 
 /**

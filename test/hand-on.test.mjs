@@ -35,8 +35,8 @@ test('a mail about a closed task is held once, also with --needs-reply; a merged
   const task = tasks.addTask(f.s, { title: 'Move the app change', owner: 'builder' });
   tasks.noteTask(f.s, task.id, 'Opened app#12 for it');
   f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
-  // A review notice that names the merged source of the work.
-  let out = f.run(['send', 'worker', 'Please review the follow-up of app#12', '--re', task.id, '--needs-reply']);
+  // A notice that names the merged source of the work (one that asks for a review of an open task is T3803's to stop).
+  let out = f.run(['send', 'worker', 'Is the follow-up of app#12 named right?', '--re', task.id, '--needs-reply']);
   assert.equal(out.status, 0, out.stderr);
   assert.match(out.stderr, /Note: PR example\/app#12 is merged\n/);
   assert.equal(f.sent(), 1);
