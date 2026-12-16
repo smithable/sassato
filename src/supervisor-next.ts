@@ -1,0 +1,135 @@
+// T3577: what follows a finished worker. For a role in pick_start_roles (a human's list, empty by default) the retirement
+// of a finished generation also asks for one fresh start, on the next task the pick gives; a generation younger than
+// eight hours is first offered a task on the same files. A generation at work for a day is reported once, never ended.
+import { pick, type PickLine, type PickOptions } from './pick.js';
+import { check } from './errors.js';
+import type { Row, Store } from './storage.js';
+import { activeStop } from './control.js';
+import { send } from './coordination.js';
+import { isOwnedUnblockedOpenTask } from './checkouts.js';
+import { holdActive, holdReason } from './install-hold.js';
+import { openStart, startable, START, type Asked } from './supervisor-start.js';
+import { change } from './tasks.js';
+import { nudgeChain, workspaceSettings } from './workspace-settings.js';
+
+/** A generation older than this is not offered the same files again: at its next task boundary it ends (astra-2, M15123). */
+export const SAME_FILES_MS = 8 * 3_600_000;
+export const LONG_MS = 24 * 3_600_000;
+const FINISH = 'finish';
+const IDLE = 'supervisor-idle';
+/** The machine's readings, given by a test; read from the machine otherwise. */
+export type Room = Pick<PickOptions, 'load' | 'mem'>;
+
+/** The model classes (tasks.needs) a role's own model does. A Codex worker merges nothing: only reviews are picked for it. */
+export function classesFor(provider: string | null, model: string | null): string[] {
+  if (provider === 'codex') return ['review'];
+  if (provider !== 'claude') return [];
+  return /sonnet/.test(model ?? '') ? ['sonnet'] : /opus/.test(model ?? '') ? ['opus', 'core'] : [];
+}
+
+const enabled = (s: Store, role: string): boolean => !!workspaceSettings(s).pick_start_roles?.includes(role);
+
+/** The pick's tasks for a new worker that this role's model does, in the pick's order, and the pick's reason for none. */
+function free(s: Store, role: string, room: Room): { lines: PickLine[]; reason: string } {
+  const r = s.role(role), got = pick(s, { ...room, slots: 1000, needs: classesFor(r.provider, r.model) });
+  return { lines: got.picked.filter((p) => p.to === 'new worker'), reason: got.reason ?? 'no open task fits' };
+}
+
+const releasedAt = (s: Store, w: Row): number =>
+  Date.parse(String(s.get('SELECT max(bootstrap_released_at) at FROM managed_transitions WHERE worker_id=? AND generation=?', w.id, w.generation)?.at));
+const said = (s: Store, w: Row, action: string, task?: string): boolean =>
+  !!s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action=? AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=?
+    AND (? IS NULL OR json_extract(detail,'$.task')=?) LIMIT 1`, s.ws, IDLE, w.role, action, w.id, w.generation, task ?? null, task ?? null);
+const areas = (row: Row | undefined): string[] => String(row?.area ?? '').split(',').filter(Boolean);
+
+/**
+ * A finished generation's next task on the same files, offered once by mail; the worker takes it or not, nothing is
+ * assigned. True when it was offered: the unhandled mail then keeps the worker from being asked to finish.
+ */
+export function offerSameFiles(s: Store, w: Row, now: number, room: Room = {}): boolean {
+  // An age that cannot be read gives no offer.
+  if (!enabled(s, w.role) || !(now - releasedAt(s, w) < SAME_FILES_MS)) return false;
+  const last = areas(s.get("SELECT area FROM tasks WHERE workspace_id=? AND owner=? AND status='done' ORDER BY updated_at DESC,id DESC LIMIT 1", s.ws, w.role));
+  if (!last.length) return false;
+  const next = free(s, w.role, room).lines.find((p) => areas(s.task(p.task)).some((a) => last.includes(a)) && !said(s, w, 'offered', p.task));
+  if (!next) return false;
+  const mail = send(s, [w.role], `Your task is done, and ${next.task} (${next.title}) is on the same files. If you go on with it, take it before you acknowledge this mail: sassato take ${next.task}. If not, acknowledge this mail; a fresh worker gets it.`, {});
+  s.event(IDLE, w.role, 'offered', { worker_id: w.id, generation: w.generation, task: next.task, message: mail.id });
+  return true;
+}
+
+/**
+ * For the retirement's transaction, after the record is gone: the next task given to the role and its start asked for.
+ * That transaction has no savepoint, so everything that can refuse is read before the first write, and a refusal is
+ * returned, never thrown: the retirement stands either way. Undefined: the role is not in the list.
+ */
+export function startNext(s: Store, role: string, checkout: string, room: Room = {}): { task?: string; reason: string } | undefined {
+  if (!enabled(s, role)) return undefined;
+  let row: Row, picked = true, reason: string;
+  try {
+    if (activeStop(s, [role, s.requireActor()])) return { reason: 'a STOP is active' };
+    const held = holdActive(s);
+    if (held) return { reason: holdReason(held) };
+    startable(s, role, undefined, checkout, true, (condition, verify) => { if (condition !== 'task') verify(); });
+    // Work that came for the role after the last guard goes first: there is no session left to see it.
+    const arrived = s.get("SELECT * FROM tasks WHERE workspace_id=? AND (owner=? OR (owner IS NULL AND for_role=?)) AND status NOT IN ('done','dropped') ORDER BY priority DESC,id LIMIT 1", s.ws, role, role);
+    if (arrived) {
+      if (!isOwnedUnblockedOpenTask(s, { ...arrived, owner: role }, role)) return { reason: `T${arrived.id} came for the role and cannot be started` };
+      row = arrived; picked = false; reason = 'came for the role';
+    } else {
+      const { lines, reason: none } = free(s, role, room);
+      if (!lines[0]) return { reason: none };
+      row = s.task(lines[0].task); reason = lines[0].why;
+    }
+  } catch (error) { return { reason: String((error as Error).message ?? error).slice(0, 1000) }; }
+  const task = `T${row.id}`;
+  if (row.owner !== role) change(s, row, { owner: role, for_role: role }, 'assigned', { note: `Given to ${role} by the supervisor for a fresh start: ${reason}` });
+  const { provider, model } = s.role(role);
+  s.event(START, role, 'requested', { task, checkout, by: FINISH, picked, provider, model });
+  return { task, reason };
+}
+
+type Finish = Asked & { picked?: boolean; model?: string | null };
+/** A start asked for by a finish: it may wait for a lock or a job. */
+export const byFinish = (asked: Asked): boolean => asked.by === FINISH;
+
+/**
+ * Refuses a start after a finish that would no longer be asked for. Read before the waits and again in the transaction
+ * that writes the launch intent, since the list, the role, the task, a STOP or a hold may change in between.
+ */
+export function assertFinishStart(s: Store, role: string, asked: Finish): void {
+  if (!byFinish(asked)) return;
+  check(enabled(s, role), 'A start after a finish is asked for a role no longer in pick_start_roles', 4);
+  check(!activeStop(s, [role, s.requireActor()]), 'A STOP is active', 4);
+  const held = holdActive(s);
+  check(!held, held ? holdReason(held) : '', 4);
+  if (!asked.picked) return;
+  const r = s.role(role), needs = s.task(asked.task).needs ?? 'opus';
+  check(r.provider === asked.provider && r.model === asked.model, `${asked.task} was picked for ${asked.provider} ${asked.model}, and ${role} is now ${r.provider} ${r.model}`, 4);
+  check(classesFor(r.provider, r.model).includes(needs), `${asked.task} now needs ${needs}, which ${role} (${r.model}) does not do`, 4);
+}
+
+/** In the transaction that refuses such a start before anything was launched: the picked task is free again. */
+export function returnPicked(s: Store, role: string, asked: Finish, reason: string): void {
+  if (!byFinish(asked) || !asked.picked || openStart(s, role)) return;
+  const row = s.task(asked.task);
+  if (row.owner !== role || row.status !== 'open') return;
+  // Handed or directed by anyone since, to this role too, it is their assignment and stays.
+  if (s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND id>?
+    AND (json_type(detail,'$.after.owner') IS NOT NULL OR json_type(detail,'$.after.for_role') IS NOT NULL) LIMIT 1`, s.ws, asked.task, asked.id)) return;
+  change(s, row, { owner: null, for_role: null }, 'released', { note: `The supervisor's start of ${role} was refused, so the task is free again: ${reason}` });
+}
+
+/** One mail when a generation that may be finished has been at work for a day. Nothing is ended. */
+export function reportLong(s: Store, role: string, now: number): string | undefined {
+  return s.tx(() => {
+    const w = s.get("SELECT * FROM managed_workers WHERE workspace_id=? AND role=? AND state='running'", s.ws, role), settings = workspaceSettings(s);
+    if (!w || !settings.finish_roles?.includes(role) || !(now - releasedAt(s, w) >= LONG_MS) || said(s, w, 'long')) return undefined;
+    const held = s.all("SELECT id FROM tasks WHERE workspace_id=? AND owner=? AND status IN ('doing','review') ORDER BY id", s.ws, role).map((t) => `T${t.id}`);
+    const to = (settings.replace_tells ?? nudgeChain(settings)).find((r) => r !== role && r !== s.actor);
+    if (!held.length || !to) return undefined;
+    send(s, [to], `Supervisor: ${role} (generation ${w.generation}) has worked for more than 24 hours and holds ${held.join(', ')}. Nothing is ended. To end it at its next task boundary, leave it no further task; to replace it now, send it a hand-over request.`, {});
+    s.event(IDLE, role, 'long', { worker_id: w.id, generation: w.generation, to, tasks: held });
+    return to;
+  });
+}
