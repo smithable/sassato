@@ -108,6 +108,7 @@ Setup:      init (interactive in a terminal) | init --workspace NAME
             explain E123 TEXT: answer a session check's ask
             relay-actions [--limit N] (a human reads actions relayed in their name)
             Workspace writes can carry --approved-by-human SAID_OR_LINK (a named human relay).
+            One message approves one action; with H1, each command that question named before it was answered (ask-human --command).
             said --as HUMAN [--relayed-by ROLE] [--re T1] [--at TIME] [--from-hook]: keeps the text on stdin word
               for word, from a session of a recorded role; prints nothing, always exits 0
             said list [--since DATE] [--search WORDS] [--limit N] [--unlinked] (a human, or a recorded role)
@@ -256,6 +257,18 @@ Exit codes: 0 success/no matches; 1 storage/runtime; 2 input; 3 identity/access;
 `;
 export const strings = ['approved-by-human','commit','reader','merged-at','caused-by','category','size','slots','roles','maximum','needs','effort','older-than','backup','manifest','area','cost','to','checkout','said','nothing','by','topic','from-words','search','supervised','replace-roles','actuate-roles','real-roles','restart-roles','end-silent-roles','replace-tells','interval','log','locks','closed-since','once','weekly','at','tz','every','anchor','count','keeper','link','label','into','acknowledged','expires','section','days','reviewer','feedback-closers','close-confirmers','nudge-minutes','nudge-escalate','urgent-confirm-seconds','busy-cap-minutes','free-nudge-minutes','free-nudge-repeat-minutes','waiting-for','expect-minutes','author','fact','dropped','spare-work','spare-providers','new','asked','seen','remote','epoch','role','line-length','settle','settle-max','generation','seen-tasks','repo','cache','diff','brief-file','mode','file','job-version','open-work-roles','load','mem','db','workspace','as','config','default-human','import-timezone','humans','launch','provider','model','effort','permission-mode','sandbox','approval','dir','kind','body','title','for','owner','priority','status','limit','hours','expect','ref','note','waits-on','task','chain','options','recommend','command','re','state','source','checked-at','current','next','notes','session-id','pid','until','since','type','backlog','wip','actions','sessions','confirm','terminal','distro','window','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','timeout','before-event','after','evidence','cursor','relayed-by','on','answers','idle-minutes','digest-skip','ack','autocompact','advisor','wake-mode','speed','wake-roles','urgency','reason','scored-receipt','idle-receipt','day','rule-relays','scope','nudge','seen-pr','seen-facts','guard','guard-relays','said-relays','said-viewers','said-importers','from-transcript','with','unanswered','page','human-relays','pull-repositories','pace-setters','quiet-hours','checks'];
 export const booleans = ['answered','questions','repeated','closing','handover','seen-session','while-running','archived','uncategorised','no-confirm','viewer','johan-feedback','no-johan-feedback','unlinked','undo','words','seen-head','seen-closed','seen-notes','one-round','daily','due','watched','close-stale','spare','no-spare','pending','untouched','unread','attended','now','json','help','version','human-only','agent-allowed','review-required','no-review','available','heavy','no-heavy','approve','reject','peek','replace','brief','phrase','prefix','dry-run','fresh','resume','all','no-prompt','new-window','force','no-wait','wait','keep','urgent','needs-reply','close','repair','interactive','no-interactive','quiet','apply','tests'];
+/** The options and words of a command line, as every command is read; throws on an option sassato does not have. */
+export function readArgv(argv: string[]): {v:Record<string,string|boolean|undefined>;positionals:string[]} {
+  const opts: Record<string,{type:'string'|'boolean';short?:string;multiple?:boolean}> = {};
+  for (const name of strings) opts[name]={type:'string',multiple:true};
+  for (const name of booleans) opts[name]={type:'boolean'};
+  opts.help.short='h';
+  const {values,positionals}=parseArgs({args:argv,options:opts,allowPositionals:true,strict:true});
+  // A repeated --ack adds to the list (T1545); any other option given twice keeps its last value, as before.
+  const v:Record<string,string|boolean|undefined>={};
+  for (const [key,value] of Object.entries(values)) v[key]=!Array.isArray(value)?value:key==='ack'?value.join(','):value.at(-1);
+  return {v,positionals};
+}
 export const globalFlags = ['db','workspace','as','json','help','approved-by-human'];
 /** Commands named by two words, the second read from the next positional. */
 /** T3102: records an install hold that ended by itself before a command that reads it; a refused write changes nothing. */
@@ -503,14 +516,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
   if (words[0]==='said' && !['list','browse','remove','show','link','reply','replies','page'].includes(words[1]) && !argv.includes('--help') && !argv.includes('-h')) return viewerHook()?undefined:runSaid(argv, databasePath);
   const wantsJson=argv.includes('--json'); let store: Store | undefined; let mark: number | undefined; let relayAttempt: number | undefined;
   try {
-    const opts: Record<string,{type:'string'|'boolean';short?:string;multiple?:boolean}> = {};
-    for (const name of strings) opts[name]={type:'string',multiple:true};
-    for (const name of booleans) opts[name]={type:'boolean'};
-    opts.help.short='h';
-    const {values,positionals}=parseArgs({args:argv,options:opts,allowPositionals:true,strict:true});
-    // A repeated --ack adds to the list (T1545); any other option given twice keeps its last value, as before.
-    const v:Record<string,string|boolean|undefined>={};
-    for (const [key,value] of Object.entries(values)) v[key]=!Array.isArray(value)?value:key==='ack'?value.join(','):value.at(-1);
+    const {v,positionals}=readArgv(argv);
     const str=(key:string):string|undefined=>typeof v[key]==='string'?v[key] as string:undefined;
     const num=(key:string):number|undefined=>str(key)===undefined?undefined:key==='expect'&&!/^-?[0-9]+$/.test(str(key)!)?(check(false,`--expect takes the current version as a number: ${expectSource(command)}`) as never):key==='priority'&&str(key)==='now'?t.NOW:key==='priority'&&str(key)==='normal'?0:integer(str(key),key);
     const bool=(key:string):boolean=>v[key]===true;
@@ -587,7 +593,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
       }
       if(approval!==undefined) {
         check(!readonly&&!(command==='supervise policy'&&str('file')===undefined), 'Recorded approval applies only to a workspace write', 3);
-        relayAttempt=beginRelayAction(s,approval,{argv,name:command,args:p,options:v},process.env.SASSATO_ROLE);
+        relayAttempt=beginRelayAction(s,approval,{argv,name:command,args:p,options:v},process.env.SASSATO_ROLE,readArgv);
       }
       // T3102: any writing command of the new build records the hold's end, so the old build stops holding too.
       if(!readonly&&!['migrate','hold set','hold clear'].includes(command)&&actor) settled(s);
