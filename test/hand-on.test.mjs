@@ -131,6 +131,16 @@ test('a closed task a mail only mentions holds nothing; one it calls open or not
   }
 });
 
+test('only a plain claim that a task is open counts, for the tasks it is about (T3756)', () => {
+  const said = { 'T1 is still open': [1], 'T1 is open.': [1], 'I see T1 (B) still open, unstarted.': [1], 'T1, T2 and T3 are not started': [1, 2, 3], 'T1 remains open': [1], 'Still open: T1, T2': [1, 2], 'T1 not yet started': [1],
+    // Mixed tasks in one sentence.
+    'T1 is done, T2 is still open': [2], 'T1 is merged and T2 and T3 are unstarted': [2, 3], 'T1 is still open after T2 closed': [1], 'After T1, T2 is open': [],
+    // Denied, asked, conditional, in the past, or no claim.
+    'T1 is not open': [], 'T1 is no longer open': [], 'T1 is not still open': [], 'Is T1 still open?': [], 'Check whether T1 is still open': [], 'If T1 is open, take it': [],
+    'T1 was still open yesterday': [], 'When T1 was not started, we waited': [], 'T1 opened the door for T2': [], 'T1 is openly discussed': [], 'See T1. Still open questions remain': [] };
+  for (const [text, ids] of Object.entries(said)) assert.deepEqual(tasks.calledOpen(text), ids, text);
+});
+
 test('a closing task is called closing, in a hold, a note and the line about a task (T3425, T3756)', t => {
   const f = fixture(t, {});
   f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,?)", f.s.ws, 'worker', 'agent');
@@ -140,6 +150,9 @@ test('a closing task is called closing, in a hold, a note and the line about a t
   const held = f.run(['send', 'worker', 'Please take it', '--re', id]);
   assert.equal(held.status, 4, held.stderr);
   assert.match(held.stderr, new RegExp(`the task is closing[^]*${id} is closing`));
+  const claimed = f.run(['send', 'worker', `${id} is still open`]);
+  assert.equal(claimed.status, 4, claimed.stderr);
+  assert.match(claimed.stderr, new RegExp(`${id} is closing`));
   const told = f.run(['send', 'worker', `After ${id} comes the next`]);
   assert.equal(told.status, 0, told.stderr);
   assert.match(told.stderr, new RegExp(`which is CLOSING: ${id} is closing`));

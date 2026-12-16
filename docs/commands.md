@@ -577,8 +577,8 @@ own-work entries say so when every pull request a task names is merged; with any
 unknown they say nothing. A launcher's pending digest does not carry this line.
 
 `send ROLE TEXT --re T` and `handoff T ROLE` hand work on to another agent session, so they are held once
-(exit 4, nothing sent) when T itself is closed, or closing (done and not yet confirmed, and called so). A `send` is also held when a sentence of it names a closed
-task and calls it still open, unstarted or not started. The refusal prints the task's state and its last note; if the mail is
+(exit 4, nothing sent) when T itself is closed, or closing (done and not yet confirmed, and called so). A `send` is also held when it says itself that a closed
+task is open, still open, unstarted or not started (a question, a condition, the past and a denial do not count, nor does another task in the sentence). The refusal prints the task's state and its last note; if the mail is
 still right, repeat it with `--seen-closed`, alone or with the numbers shown (`--seen-closed T12,T13`, each one
 needed). Mail to a human or a relay, to yourself, or to the task's owner is not held, nor is a `send --re T` by T's
 owner or by the session that closed it (T2819).

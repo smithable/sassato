@@ -569,11 +569,24 @@ export function closedNotes(named: Row[], re: Row | undefined, pulls: PullState[
   return [...(re && terminal(re) ? [re] : []), ...named.filter(terminal)].map(task => closing(task) ? `Note: T${task.id} is closing (done, not yet confirmed)` : `Note: T${task.id} is closed (${task.status})`)
     .concat(pulls.filter(pull => pull.state !== "OPEN").map(pull => `Note: PR ${pullName(pull)} is ${pull.state.toLowerCase()}${pull.via === "task" && re ? ` (named by T${re.id}'s text)` : ""}`));
 }
-const CALLED_OPEN = /\b(?:still open|unstarted|not (?:yet )?started)\b/i;
-/** T3756: of the closed tasks a mail names (T2166), one is held: the one a sentence calls open or not started, since the sender does not know that it is over. The rest are told after sending. */
+const TASK_LIST = String.raw`T\d+(?:\s*\([^)]{0,40}\))?(?:(?:\s*,\s*(?:and\s+)?|\s+(?:and|or)\s+|\s*&\s*)T\d+(?:\s*\([^)]{0,40}\))?)*`, NOT_STARTED = String.raw`(?:unstarted|not\s+(?:yet\s+)?started)`;
+const CALLED_OPEN = [
+  new RegExp(String.raw`\b(${TASK_LIST})\s+(?:(?:is|are|remains?|stays?)\s+(?:still\s+)?(?:open|${NOT_STARTED})|still\s+(?:open|${NOT_STARTED})|${NOT_STARTED})\b`, 'gi'),
+  new RegExp(String.raw`\b(?:still\s+open|${NOT_STARTED})\s*:\s*(${TASK_LIST})`, 'gi'),
+];
+/** The tasks a text itself says are open or not started: "T1 is still open", "T1 and T2 are not started", "still open: T1". Not a question or a condition ("is T1 still open", "if T1 is open"), the past ("T1 was still open") or a denial ("T1 is not open"); another task in the same sentence is not meant. */
+export function calledOpen(text: string): number[] {
+  const ids: number[] = [];
+  for (const form of CALLED_OPEN) for (const found of text.matchAll(form)) {
+    if (/\b(?:is|are|was|were|if|whether|when|while|until|once|unless|after|since)\s+$/i.test(text.slice(0, found.index))) continue;
+    for (const id of found[1].match(/\bT\d+/gi) ?? []) ids.push(Number(id.slice(1)));
+  }
+  return [...new Set(ids)];
+}
+/** T3756: of the closed tasks a mail names (T2166), one is held: the one the text calls open or not started, since the sender does not know that it is over. The rest are told after sending. */
 export function guardNamedClosed(s: Store, text: string, named: Row[], recipients: string[] | 'all', seen: { closed?: SeenClosed }): void {
-  const sentences = text.split(/(?<=[.;:?!])\s|\n/).filter(sentence => CALLED_OPEN.test(sentence));
-  const closed = named.filter(task => terminal(task) && !seenTask(seen.closed, task) && sentences.some(sentence => new RegExp(`\\bT${task.id}\\b`, 'i').test(sentence)) && reachesWorker(s, task, recipients));
+  const claimed = calledOpen(text);
+  const closed = named.filter(task => terminal(task) && !seenTask(seen.closed, task) && claimed.includes(Number(task.id)) && reachesWorker(s, task, recipients));
   if (closed.length) refuseClosed(s, `the text calls ${closed.length === 1 ? "a task" : "tasks"} open that ${closed.length === 1 ? "is" : "are"} closed`, closed);
 }
 function guardAsk(s: Store, task: Row, options: AskOptions): { seen: string[]; seenPulls: string[] } {
