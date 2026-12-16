@@ -69,15 +69,17 @@ ol.options{margin:.7rem 0 0;padding-left:1.6rem;display:grid;gap:.35rem}
 .recommended{font-weight:650}.recommended .badge{margin-left:.45rem}
 .lead{margin-bottom:1rem}.older{margin-top:1.6rem}.older .said{margin-top:.8rem}
 summary{cursor:pointer;color:var(--green);margin-top:.4rem}
+.change+.change{margin-top:1rem}.day{margin:1.6rem 0 .8rem}.change h3{font-size:1.02rem;margin:0;overflow-wrap:anywhere}.change .task+.task{margin-top:.8rem}
+.stats td,.stats td:last-child{white-space:normal}.stats td:nth-child(2){min-width:0}.stats small{display:block;color:var(--sub)}
 label.check{display:flex;align-items:center;gap:.45rem;min-height:2.6rem}
-@media(max-width:39rem){header nav{flex-wrap:wrap;gap:0 .8rem}header nav,main{padding-inline:1rem}.heading{align-items:flex-start;flex-direction:column;gap:.25rem}.filter{align-items:stretch}.filter label{flex:1 1 9rem}thead{display:none}table,tbody{display:block}tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:.2rem .8rem;padding:.75rem .85rem;border-top:1px solid var(--line)}tr:first-child,td{border-top:0}td{padding:0}td:nth-child(2){order:-1;flex:0 0 100%;min-width:0}}
+@media(max-width:39rem){header nav{flex-wrap:wrap;gap:0 .8rem}.stats td{flex:1 1 40%}.stats td:first-child{order:-2;flex-basis:100%;font-weight:650}.stats td:nth-child(2){order:0;flex:1 1 40%}.stats td::before{content:attr(data-label);display:block;color:var(--sub);font-size:.82rem;font-weight:400}.stats td:first-child::before{content:none}header nav,main{padding-inline:1rem}.heading{align-items:flex-start;flex-direction:column;gap:.25rem}.filter{align-items:stretch}.filter label{flex:1 1 9rem}thead{display:none}table,tbody{display:block}tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:.2rem .8rem;padding:.75rem .85rem;border-top:1px solid var(--line)}tr:first-child,td{border-top:0}td{padding:0}td:nth-child(2){order:-1;flex:0 0 100%;min-width:0}}
 `;
 
 function layout(active, heading, content, at) {
   const link = (href, label) => `<a href="${href}"${active === href ? ' aria-current="page"' : ""}>${label}</a>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escape(heading)} · Sassato</title><style>${styles}</style></head>
-<body><header><nav aria-label="Main"><strong>Sassato</strong>${link("/", "Sessions")}${link("/tasks", "Tasks")}${link("/said", "Said")}${link("/questions", "Questions")}</nav></header>
+<body><header><nav aria-label="Main"><strong>Sassato</strong>${link("/", "Sessions")}${link("/tasks", "Tasks")}${link("/said", "Said")}${link("/questions", "Questions")}${link("/changes", "Changes")}${link("/stats", "Statistics")}</nav></header>
 <main><div class="heading"><h1>${escape(heading)}</h1>${at ? `<p class="subtle">Read ${time(at)}</p>` : ""}</div>${content}</main></body></html>`;
 }
 
@@ -274,6 +276,107 @@ export function questionsPage({ at, value }) {
   return layout("/questions", "Questions for you", `<p class="lead subtle">${open.length} open. For now you answer in HA's chat, with the question's number.</p>
 ${open.length ? list(open) : '<p class="caption">No question waits for you.</p>'}
 ${older.length ? `<details class="older"><summary>Older questions, imported (${older.length})</summary>${list(older)}</details>` : ""}`, at);
+}
+
+const pullName = /^([\w.-]+\/[\w.-]+)#([1-9]\d*)$/;
+const dayName = new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long" });
+const rangeName = (days) => days === 1 ? "Today" : `Last ${days} days`;
+
+/** A Verify line is "where to look | how to check on this computer", or "nothing to see: why". */
+function verifyParts(line) {
+  if (!line) return {};
+  const nothing = /^nothing to see\b:?\s*(.*)$/i.exec(line);
+  if (nothing) return { nothing: nothing[1] || "a change on the inside" };
+  const [where, here] = line.split(/\s\|\s/, 2);
+  return { where, here: here && !/^none\b/i.test(here) ? here : undefined };
+}
+
+const marks = {
+  released: ["On the beta now", " good"],
+  waiting: ["In the next release", " stale"],
+  elsewhere: ["Not part of the beta", ""],
+  unknown: ["Not known if the beta has it", ""],
+};
+
+/** What can be looked at on the beta now: it is released, and its closing note says where. */
+const onBeta = (change) => change.release === "released" && change.tasks.some((task) => verifyParts(task.verify).where);
+
+function changeItem(change) {
+  const [, repository, number] = pullName.exec(change.pull) ?? [];
+  const pull = repository ? `<a href="https://github.com/${repository}/pull/${number}" rel="noopener noreferrer">${escape(change.pull)}</a>` : escape(change.pull);
+  const seen = change.tasks.map((task) => verifyParts(task.verify));
+  const [label, look] = marks[change.release] ?? marks.unknown;
+  const inside = change.release !== "elsewhere" && seen.every((part) => part.nothing);
+  return `<article class="card change">${change.tasks.map((task, index) => `<div class="task"><h3>${task.title === null ? "Title not shown: it may hold a password or key" : escape(task.title)}</h3>
+<p class="subtle"><a href="/tasks?q=${encodeURIComponent(task.id)}">${escape(task.id)}</a>${task.feedback ? ' <span class="badge">Johan’s feedback</span>' : ""}</p>
+${seen[index].where ? `<p class="words"><strong>Where to look:</strong> ${linked(seen[index].where)}</p>` : ""}${seen[index].here ? `<p class="words subtle">On this computer: ${escape(seen[index].here)}</p>` : ""}${seen[index].nothing ? `<p class="words subtle">Nothing to see: ${escape(seen[index].nothing)}</p>` : ""}</div>`).join("")}
+<div class="marks"><span class="badge${look}">${label}</span>${inside ? '<span class="badge">Nothing one sees there</span>' : ""}</div><p class="caption subtle">${pull} · ${time(change.merged_at)}</p></article>`;
+}
+
+/** Newest first, by day. Sassato has already held back what may not be described; those tasks are bare numbers here too, without a link. */
+export function changesPage({ at, value: { changes, withheld, evidence, more } }, query, days) {
+  const shows = [["", "All", () => true], ["beta", "To see on the beta", onBeta], ["feedback", "Johan’s feedback", (change) => change.tasks.some((task) => task.feedback)]];
+  const show = shows.find(([id]) => id === query.get("show")) ?? shows[0];
+  const address = (id, range) => `/changes?${escape(new URLSearchParams(Object.entries({ show: id, days: String(range) }).filter(([, each]) => each)).toString())}`;
+  const listed = changes.filter(show[2]);
+  const groups = Map.groupBy(listed, (change) => day(change.merged_at));
+  const proven = evidence.state === "current"
+    ? `What the beta runs was looked up ${time(evidence.checked_at)}.`
+    : `<strong>What the beta runs is not known just now</strong>${evidence.checked_at ? `: the last look was ${time(evidence.checked_at)}` : ""}. So nothing is marked as being there.`;
+  return layout("/changes", "What changed", `<nav class="views" aria-label="Time">${[1, 7, 30].map((range) => `<a href="${address(show[0], range)}"${range === days ? ' aria-current="page"' : ""}>${rangeName(range)}</a>`).join("")}</nav>
+<nav class="views" aria-label="Show">${shows.map(([id, label, keep]) => `<a href="${address(id, days)}"${id === show[0] ? ' aria-current="page"' : ""}>${label} <span class="badge">${changes.filter(keep).length}</span></a>`).join("")}</nav>
+<p class="lead subtle">${proven}</p>
+${[...groups.values()].map((items) => `<h2 class="day">${escape(dayName.format(new Date(items[0].merged_at)))}</h2>${items.map(changeItem).join("\n")}`).join("\n") || '<p class="caption">Nothing to show here.</p>'}
+${more ? '<p class="caption subtle">There are more changes than fit on this page: choose a shorter time.</p>' : ""}
+${withheld.length ? `<details class="older"><summary>Not described yet (${withheld.length})</summary><p class="caption subtle">Until the beta has them, or someone has read them as safe to show: ${withheld.map(escape).join(", ")}</p></details>` : ""}`, at);
+}
+
+const waits = { merge_lock: "the merge lock", ci: "CI", gate: "a gate", review: "a review", human: "a person", another_role: "another session", not_named: "nothing named", unconfirmed: "perhaps a blocked task", other: "something else" };
+const missing = '<span class="subtle">not measured</span>';
+const count = new Intl.NumberFormat("en-GB");
+const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const hours = (minutes) => minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")}`;
+
+/** The list price of a model's tokens. The cached part of the input has a price of its own. */
+function listPrice(model, tokens, prices) {
+  const price = prices?.models.get(model);
+  if (!tokens || !price) return undefined;
+  return ((tokens.input - tokens.cached_input) * price.input + tokens.cached_input * price.cached_input + tokens.output * price.output) / 1e6;
+}
+
+function table(label, columns, rows) {
+  return `<div class="table stats"><table aria-label="${label}"><thead><tr>${columns.map((name) => `<th scope="col">${name}</th>`).join("")}</tr></thead>
+<tbody>${rows.map((cells) => `<tr>${cells.map((cell, index) => `<td data-label="${columns[index]}">${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+
+/** Every figure is sassato's own; one nobody measured says so and is never a zero. */
+export function statsPage({ at, value: { sessions, models, coverage }, prices }, days) {
+  const tokens = (item, kind) => item.tokens ? count.format(item.tokens[kind]) : missing;
+  const waiting = (item) => Object.entries(item.waiting_minutes).sort(([, a], [, b]) => b - a);
+  const price = (model) => {
+    const figure = listPrice(model.model, model.tokens, prices);
+    return figure === undefined ? `<span class="subtle">${model.tokens ? "no price known" : "not measured"}</span>` : escape(dollars.format(figure));
+  };
+  const since = (part, what) => coverage[part].partial
+    ? `<li>${what}: only in part${coverage[part].from ? `, kept since ${time(coverage[part].from)}` : ""}.</li>` : "";
+  const { tokens: covered } = coverage;
+  return layout("/stats", "Statistics", `<nav class="views" aria-label="Time">${[1, 7, 30].map((range) => `<a href="/stats?days=${range}"${range === days ? ' aria-current="page"' : ""}>${rangeName(range)}</a>`).join("")}</nav>
+<div class="card"><h2>How complete this is</h2><ul>
+<li>Tokens: ${covered.sessions_with_tokens ? `measured for ${covered.sessions_with_tokens} of ${covered.sessions} sessions, last brought in ${time(covered.imported_at)}${covered.partial ? "; not all work is covered" : ""}` : "not measured for this time"}.</li>
+${since("time", "Time")}${since("finished", "Finished tasks")}${since("merged", "Merged pull requests")}
+${coverage.merged.bugs_of_unrecorded ? `<li>${coverage.merged.bugs_of_unrecorded} bugs come from pull requests that were not recorded.</li>` : ""}</ul></div>
+<h2 class="day">Models</h2>${models.length ? table("Models", ["Model", "Input", "of it cached", "Output", "List price", "Tasks finished", "Merged", "Bugs caused"], models.map((model) => [
+    escape(model.model), tokens(model, "input"), tokens(model, "cached_input"), tokens(model, "output"),
+    `${price(model)}${model.tokens && model.sessions_with_tokens < model.sessions ? `<small>${model.sessions_with_tokens} of ${model.sessions} sessions</small>` : ""}`,
+    model.finished, model.merged, model.bugs])) : '<p class="subtle">Nothing yet.</p>'}
+<p class="caption subtle">List price is what the tokens would cost at the makers’ public prices${prices ? `, checked ${escape(prices.checked_at)}` : "; none are kept on this computer"}. A subscription is not billed by it. Writing to the cache and long histories can cost more than is counted here. Tokens go to the model a session has now.</p>
+<h2 class="day">Sessions</h2>${sessions.length ? table("Sessions", ["Session", "Model", "Working", "Waiting", "Not running", "Tokens", "Tasks finished", "Merged", "Bugs caused"], sessions.map((session) => [
+    escape(session.session), escape(session.model), hours(session.working_minutes),
+    `${hours(waiting(session).reduce((sum, [, minutes]) => sum + minutes, 0))}${waiting(session).map(([cause, minutes]) => `<small>${hours(minutes)} for ${waits[cause] ?? waits.other}</small>`).join("")}`,
+    hours(session.not_running_minutes),
+    session.tokens ? `${tokens(session, "input")} in, ${tokens(session, "cached_input")} of it cached, ${tokens(session, "output")} out${session.working_minutes_without_tokens ? `<small>${hours(session.working_minutes_without_tokens)} of its work not covered</small>` : ""}` : missing,
+    session.finished, session.merged, session.bugs])) : '<p class="subtle">Nothing yet.</p>'}
+<p class="caption subtle">Working means it wrote something in the 15 minutes before. Long silent work counts as waiting or not running.</p>`, at);
 }
 
 /** `off`: the page was refused its data, as a human never allowed it; a reload does not help that. */
