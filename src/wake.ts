@@ -4,6 +4,7 @@
 // expected-version check, and ends with the exact command to re-arm. Saving at wake time means the role
 // attests that it has read the entries, not that it has finished them: unfinished work stays on its tasks
 // (a note, a block), and urgent mail keeps coming back until it is acknowledged.
+import { spawnSync } from 'node:child_process';
 import { readReminder } from './reminders.js';
 import { lookupPulls, pullName, readReferences, taskText } from './pull-requests.js';
 import { activeStop } from './control.js';
@@ -132,6 +133,21 @@ export async function retryBusy<T>(fn: () => T | Promise<T>, pause: (ms: number)
   }
 }
 
+/** The boot sweep can unlink a waiter's output file. As in gate.sh, only an
+ * explicit activating state delays arming. Never sleep with a database lock. */
+export async function waitForBootCleanup(stopped:()=>boolean,
+  probe=(timeout:number)=>spawnSync('systemctl',['is-active','systemd-tmpfiles-setup.service'],
+    {encoding:'utf8',timeout,killSignal:'SIGKILL',stdio:['ignore','pipe','ignore']}).stdout?.trim(),
+  clock={now:()=>performance.now(),sleep:(ms:number)=>new Promise<void>(done=>setTimeout(done,ms))}):Promise<void> {
+  const end=clock.now()+30*60_000;
+  while(!stopped()) {
+    const left=Math.floor(end-clock.now());
+    if(left<=0 || probe(Math.min(10_000,left))!=='activating')return;
+    if(stopped())return;
+    await clock.sleep(Math.max(0,Math.min(10_000,end-clock.now())));
+  }
+}
+
 export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOutcome> {
   const actor = s.requireActor();
   if (options.pending) {
@@ -145,6 +161,7 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
       return {...output,commit:()=>pending.commit(output.delivered??[])};
     });
   }
+  if(process.platform==='linux')await waitForBootCleanup(()=>activeStop(s,[actor],options.stopFile));
   const before = getNotificationProgress(s);
   check(before !== null, `No saved notification progress for ${actor}. Reconcile as the start text says (sassato context --as ${actor} --workspace ${s.workspace}), save it with sassato progress save --cursor N --expect 0, then wake.`, 4);
   const since = options.since ?? before.cursor;

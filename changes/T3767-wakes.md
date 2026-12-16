@@ -1,0 +1,1 @@
+- **Fixed:** a wake checks for lost job runners even when no new job starts. Direct wakes wait for boot cleanup to finish, up to 30 minutes. Plain `wait` labels job and reminder notifications correctly (T3767).

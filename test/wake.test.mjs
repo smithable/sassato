@@ -388,3 +388,60 @@ for (const mode of ['legacy','scored']) test('T3767 one completion per job for i
   assert.equal(out.saved,true);
   assert.equal((await quick(f,opts)).result.reason,'timeout');
 });
+
+test('T1815 boot cleanup delays arming only while activating, with STOP and a half-hour bound',async()=>{
+  const {waitForBootCleanup}=await import('../dist/wake.js');
+  let ms=0,probes=0;
+  const clock={now:()=>ms,sleep:async delay=>{ms+=delay;}};
+  await waitForBootCleanup(()=>false,()=>++probes===1?'activating':'active',clock);
+  assert.equal(ms,10000);
+  assert.equal(probes,2);
+  ms=0;
+  await waitForBootCleanup(()=>false,()=> 'activating',clock);
+  assert.equal(ms,1800000);
+  ms=0;
+  await waitForBootCleanup(()=>ms>=10000,()=> 'activating',clock);
+  assert.equal(ms,10000);
+  await waitForBootCleanup(()=>false,()=>undefined,clock);
+  assert.equal(ms,10000);
+});
+
+for(const mode of ['legacy','scored'])test('T3767 a waiting role learns of its lost runner without another admission, '+mode,async t=>{
+  const f=fixture(t);
+  setWorkspaceSettings(f.s,{wake_mode:mode});
+  const {enqueue}=await import('../dist/jobs.js');
+  const child=spawn(process.execPath,['-e','setTimeout(()=>{},30000)'],{stdio:'ignore'});
+  t.after(()=>{if(child.exitCode===null&&!child.signalCode)child.kill();});
+  const id=enqueue(f.b,'other',['true'],{availableMb:16000,totalMb:20000,cores:8,reserveMb:3072},child.pid);
+  f.s.run("UPDATE jobs SET status='running' WHERE id=?",id);
+  let ms=0;
+  const clock={now:()=>Date.now()+ms,monotonic:()=>ms,sleep:async delay=>{
+    if(!ms){
+      assert.equal(f.s.get('SELECT status FROM jobs').status,'running');
+      await new Promise(done=>{child.once('exit',done);child.kill();});
+    }
+    ms+=Math.max(1,delay);
+  }};
+  const opts={clock,timeout:10,settle:undefined,settleMax:undefined};
+  const out=await quick(f,opts);
+  assert.match(out.text,/J1.*released/s);
+  assert.equal(out.saved,true);
+  assert.equal((await quick(f,opts)).result.reason,'timeout');
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='job' AND action='finished'").n,1);
+});
+
+test('plain wait reports a job or reminder instead of a timeout',t=>{
+  const f=fixture(t);
+  for(const [entity,action,detail,expected] of [
+    ['job','finished',{id:'J9',exit_code:3},/JOB J9 exit 3/],
+    ['reminder','due',{reminder:'N7',due_at:'2026-01-01T00:00:00Z'},/REMINDER N7 due/],
+  ]){
+    const since=f.latest();
+    f.b.event(entity,'b',action,detail);
+    const r=spawnSync(process.execPath,['bin/sassato.js','wait','--db',f.b.path,'--workspace','team','--as','b',
+      '--since',String(since),'--timeout','1'],{encoding:'utf8',timeout:5000});
+    assert.equal(r.status,0,r.stderr);
+    assert.match(r.stdout,expected);
+    assert.doesNotMatch(r.stdout,/Timed out/);
+  }
+});

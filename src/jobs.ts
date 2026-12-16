@@ -82,19 +82,38 @@ function ownerAlive(row: Row): boolean {
   return !!row.process_start && processIdentity(Number(row.pid)) === row.process_start;
 }
 
+function releaseGone(s:Store,row:Row):void {
+  const orphans = row.cgroup ? leftInScope(row.cgroup) : [];
+  s.run("UPDATE jobs SET status='released',reason=?,orphans=?,ended_at=? WHERE id=?",
+    'its sassato job run process is gone', orphans.length ? JSON.stringify(orphans) : null, now(), row.id);
+  // Admission is machine-wide. Store.event would route this to the admitting
+  // workspace. Use only the original job's identity and mark it as bookkeeping.
+  s.run(`INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at)
+    SELECT workspace_id,'job',role,role,'finished',?,ended_at FROM jobs WHERE id=?`,
+    JSON.stringify({id:'J'+row.id,released:true,watcher:true}),row.id);
+}
+
+/** A wake checks only its own runners. Avoid a writer lock on the normal idle path.
+ * Recheck under the lock in case admission or completion got there first. */
+export function releaseLostRunners(s:Store):void {
+  const role=s.requireActor();
+  const candidates=()=>s.all("SELECT id,pid,process_start,cgroup FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running')",s.ws,role);
+  const missing=(row:Row)=>{
+    const current=processIdentity(row.pid);
+    return current ? !!row.process_start && current!==row.process_start : absent(row.pid);
+  };
+  if(!candidates().some(missing))return;
+  s.tx(()=>{
+    for(const row of candidates())if(missing(row))releaseGone(s,row);
+  });
+}
+
 /** Jobs whose owner is gone are released, so a killed run never holds the machine. */
 export function releaseStale(s: Store): Row[] {
   return s.tx(() => {
     const gone = s.all("SELECT * FROM jobs WHERE status IN ('waiting','running')").filter(row => !ownerAlive(row));
     for (const row of gone) {
-      const orphans = row.cgroup ? leftInScope(row.cgroup) : [];
-      s.run("UPDATE jobs SET status='released',reason=?,orphans=?,ended_at=? WHERE id=?",
-        'its sassato job run process is gone', orphans.length ? JSON.stringify(orphans) : null, now(), row.id);
-      // Admission is machine-wide. Store.event would route this to the admitting
-      // workspace. Use only the original job's identity and mark it as bookkeeping.
-      s.run(`INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at)
-        SELECT workspace_id,'job',role,role,'finished',?,ended_at FROM jobs WHERE id=?`,
-        JSON.stringify({id:'J'+row.id,released:true,watcher:true}),row.id);
+      releaseGone(s,row);
     }
     settleOrphans(s);
     return gone;
