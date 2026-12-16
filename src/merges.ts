@@ -121,8 +121,8 @@ export function showMerge(s: Store, value: string): Row {
   });
 }
 
-/** Merged pull requests per model, and the bugs whose task names one of them as its cause (update T1 --caused-by). */
-export function mergeStats(s: Store, since: string): Row {
+/** Merged pull requests per model (or per role that wrote them), and the bugs whose task names one of them as its cause (update T1 --caused-by). */
+export function mergeStats(s: Store, since: string, by: 'model' | 'role' = 'model'): Row {
   const rows = s.all('SELECT id,repository,number FROM merges WHERE workspace_id=? AND merged_at>=?', s.ws, since);
   const recorded = new Set(s.all('SELECT repository,number FROM merges WHERE workspace_id=?', s.ws).map(m => pullName({ repo: m.repository, number: m.number }).toLowerCase()));
   const bugs = new Map<string, number>(); let elsewhere = 0;
@@ -133,10 +133,10 @@ export function mergeStats(s: Store, since: string): Row {
   const models = new Map<string, { merged: number; bugs: number }>(); let caused = 0;
   for (const m of rows) {
     const n = bugs.get(pullName({ repo: m.repository, number: m.number }).toLowerCase()) ?? 0; caused += n;
-    const names = [...new Set(authorsOf(s, m.id).map(a => a.model))];
+    const names = [...new Set(authorsOf(s, m.id).map(a => a[by] ?? 'unknown'))];
     for (const name of names.length ? names : ['unknown']) { const g = models.get(name) ?? { merged: 0, bugs: 0 }; g.merged++; g.bugs += n; models.set(name, g); }
   }
-  return { count: rows.length, bugs: caused, bugs_of_unrecorded: elsewhere, by_model: [...models].sort(([a], [b]) => a.localeCompare(b)).map(([model, g]) => ({ model, ...g })) };
+  return { count: rows.length, bugs: caused, bugs_of_unrecorded: elsewhere, [`by_${by}`]: [...models].sort(([a], [b]) => a.localeCompare(b)).map(([name, g]) => ({ [by]: name, ...g })) };
 }
 
 interface PullRecord { number: number; title: string; headRefName: string; body: string; mergedAt: string; mergeCommit: { oid: string } | null }

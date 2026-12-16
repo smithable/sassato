@@ -89,7 +89,7 @@ export const renderReplyStated = (result: Row): string => result.with !== undefi
   : result.unanswered === null ? `Entry ${result.entry}: nothing in it waits for an answer.` : `Entry ${result.entry}: marked as not yet answered in part.`;
 
 /** A text as it may leave the command: control and direction marks taken out, or withheld. */
-function shown(value: unknown): { text: string | null; withheld: boolean } {
+export function shown(value: unknown): { text: string | null; withheld: boolean } {
   const raw = String(value ?? '');
   return mayHoldSecret(raw) ? { text: null, withheld: true } : { text: plain(raw), withheld: false };
 }

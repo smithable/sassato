@@ -165,7 +165,12 @@ advances handled notification progress or permits work in the frozen generation.
 | `init [--workspace NAME] [--humans NAME,NAME \| --config FILE] [--dry-run] [--launch builder,reviewer --new-window --as alice]` | Bare terminal init asks for workspace and human names; parameters stay noninteractive. Optionally launch selected roles. Dry-run previews all steps without changing coordination data |
 | `workspace attach PATH --as alice` | Attach a canonical directory; refuse another workspace's existing exact attachment |
 | `roles` | Role configuration and usage |
-| `role set NAME --viewer --as HUMAN` | A viewer role (T2496): a human makes it, as a new role with no provider, model or directory, and it cannot be changed or made from an existing role. It runs `supervise status`, `checkpoint show ROLE` and `tasks`, with `--json`, `said page` when a human named it with `workspace set --said-viewers`, and nothing else: every other command, init, restore, machine, migrate and index included, is refused for it before anything opens, and the three run on a read-only database. Work and mail cannot be given to a viewer: add and update `--for`/`--owner`, handoff and send refuse it, and `send all` leaves it out (T2502). Make one: `sassato role set viewer --viewer --as HUMAN --workspace NAME`; check it: `sassato tasks --json --as viewer --workspace NAME` answers, `sassato inbox --as viewer --workspace NAME` is refused ("A viewer role may only run …"). It needs a database made by this build (`sassato migrate`). |
+| `role set NAME --viewer --as HUMAN` | A viewer role (T2496): a human makes it, as a new role with no provider, model or directory, and it cannot be changed or made from an existing role. It runs `supervise status`, `checkpoint show ROLE` and `tasks`, with `--json`, `said page` when a human named it with `workspace set --said-viewers`, `pending-questions --for HUMAN` when a human named it for that person with `workspace set --question-viewers`, `changes-page` when a human named it with `workspace set --changes-viewers`, `stats-page` with `workspace set --stats-viewers`, and nothing else: every other command, init, restore, machine, migrate and index included, is refused for it before anything opens, and the three run on a read-only database. Work and mail cannot be given to a viewer: add and update `--for`/`--owner`, handoff and send refuse it, and `send all` leaves it out (T2502). Make one: `sassato role set viewer --viewer --as HUMAN --workspace NAME`; check it: `sassato tasks --json --as viewer --workspace NAME` answers, `sassato inbox --as viewer --workspace NAME` is refused ("A viewer role may only run …"). It needs a database made by this build (`sassato migrate`). |
+| `pending-questions --for HUMAN` | The questions that wait on one human, highest task priority first, for a local page a viewer role reads (T3787). Off until a human names that viewer for that person: `workspace set --question-viewers '{"VIEWER":["HUMAN"]}' --as HUMAN`; the value replaces the whole map, and `none` takes every grant back. Each question has its number, task number and title, text, options, recommendation and whether the human is recorded as the one who asked (`asked_by_self`, as an import of old questions records it). No task list, answer, asker or command is in it, and a question whose text may hold a secret comes with `withheld` and no words. Anyone else, another person's name and any wider selector are refused; `humans` stays refused for a viewer. |
+| `changes-page --since DATE` | The pull requests merged since a date of the last 31 days, newest first, for a local page a viewer role reads (T3798). Off until a human names the viewer: `workspace set --changes-viewers ROLE --as HUMAN` (`none` takes it back). `changes` has a pull request only when every task it is for may be shown; each has its name, merge time, `release` (`released`, `waiting` when the release's history reaches back to the merge and does not hold it, `elsewhere` for a repository that is not part of the release, `unknown` without proof) and per task the number, title, Verify line, feedback mark and category. `withheld` has the bare numbers of all other tasks, and nothing that says which pull request, day or kind they belong to. A task may be shown when another role reviewed it as safe (`disclose`), or when it is closed and every one of its merges is proven to be in the running release. A task marked security, or with the area `security`, only by the second. Titles and lines that may hold a secret are withheld. Merges without a task are left out. |
+| `stats-page --days 1\|7\|30` | Sums for a local statistics page a viewer role reads (T3799): today, or the 7 or 30 days up to and with today. Off until a human names the viewer: `workspace set --stats-viewers ROLE --as HUMAN` (`none` takes it back). `sessions` has per agent role its model, minutes working, waiting by cause (`merge_lock`, `ci`, `gate`, `review`, `human`, `another_role`, `not_named`, `unconfirmed`, `other`) and not running, tasks finished, pull requests merged and bugs they caused, and tokens; `models` has the counts and tokens per model. The minutes are those of `stats --day`. A figure nobody measured is null, never zero: tokens are only what `stats import-tokens` was given, `working_minutes_without_tokens` says how much work they do not cover, and spans of one session that overlap give no figure. An import names no model, so tokens go to the model the role has now, marked `tokens_model: current_role`: a price worked out from them is an estimate where a role changed model; finished tasks and merges keep the model of their time. `coverage` says per part since when it is kept and whether it is partial. No title, note, answer, Verify line, reason or session number is returned. |
+| `workspace set --release-evidence PATH\|none --as HUMAN` | The file a local timer writes with the commits of the running release (`web/release-evidence.mjs`). It proves something only while it is this user's own plain file, writable by no one else, whole, for exactly the two repositories a release is made of, and checked within the last 30 minutes. Missing, stale or failed evidence counts as not released. |
+| `disclose T1 safe\|security REASON` | Whether the changes page may show a task before its release. Any role marks a task `security`. `safe` is given by a human or by a role that neither holds the task nor wrote or recorded its merges, and covers the title, Verify line, feedback mark, category and pull requests as they are then: when one of them changes the task is held back again. A task that was ever marked `security` is made `safe` only by a human. |
 | `role set NAME --as alice [--provider NAME] [--model NAME] [--dir PATH] [--kind agent\|human]` | Create/change role; also supports --effort, --permission-mode, --sandbox, --approval; human required for permission changes |
 | `status` | Task counts, pending questions, blockers, stale claims, event cursor |
 | `migrate` | Apply pending schema migrations to the selected database; no workspace required |
@@ -525,7 +530,8 @@ sas blockers                         # explicit and derived open blockers
 sas blockers --task T1
 sas blockers --chain T1               # root causes across dependencies
 sas resolve B1 'Endpoint confirmed'
-sas ask-human T1 'Choose host' --for alice --options 'local|hosted' --recommend 2
+sas ask-human T1 'Choose host' --for alice --options 'local|hosted' --recommend 2 --then 'Check the deployment plan for the selected host'
+sas question-next H1 --then 'Check the rollout plan for the selected host' --expect 1
 sas ask-human T1 'Approve manual operation?' --for alice --command 'exact command text'
 sas humans --for alice               # omit --for for the shared human queue
 sas humans --for alice --brief       # what holds work back, then what can wait
@@ -541,6 +547,15 @@ opened; `other` and `external` wake nobody. So a task parked for later is blocke
 `ask-human` on a task prints its last three notes and its pending questions. When another role’s
 note, or a question another role asked or had answered, is newer than the asker’s own last write
 on the task, an agent’s ask is refused with those lines; `--seen-notes` repeats it.
+
+An agent asker can keep optional follow-up text with `ask-human … --then TEXT`.
+Agent CLI views of `humans` (without `--brief`) and `show H1` expose
+`next_steps` and `next_steps_version`. The asker's answer wake shows the current text.
+Only the asker can replace it with `question-next H1 --then TEXT --expect VERSION`.
+Use version 0 for a question without a plan and an empty string to clear a plan.
+Answering, removing answer text and restarting do not change the plan's version.
+Human and web views, mail, approval checks and exports omit this field. It is
+reminder text only and Sassato never runs it.
 
 `ask-human` first compares the new question and its task's title with the pending
 questions and those answered in the last 30 days (shared words, no model; an answered
@@ -571,12 +586,16 @@ the question is recorded and one line says what was not checked. A wake's open-w
 own-work entries say so when every pull request a task names is merged; with any state
 unknown they say nothing. A launcher's pending digest does not carry this line.
 
-`send ROLE TEXT --re T` and `handoff T ROLE` hand work on to another agent session, so they are held the same way
-(exit 4, nothing sent) when the task is closed or a pull request its title, body or notes name
-is merged or closed. The refusal prints the task's state, its last note and each such pull
-request. If the mail is still right, repeat it with `--seen-closed` (for a closed task) and
-`--seen-pr 12,13` (every number shown). Mail to a human or a relay, to yourself, or to the
-task's owner is not held, nor is a handoff to yourself. A `send --re T` by T's owner, or by the session that closed it (T2819), is not held either: it is delivered, and the receipt prints `Note: T… is closed (done)` and `Note: PR … is merged` for each closed task or merged or closed pull request it names. A send without `--re`, a send `--re` another's task, and every handoff are held as above.
+`send ROLE TEXT --re T` and `handoff T ROLE` hand work on to another agent session, so they are held once
+(exit 4, nothing sent) when T itself is closed, or closing (done and not yet confirmed, and called so). A `send` is also held when it says itself that a closed
+task is open, still open, unstarted or not started (a question, a condition, the past and a denial do not count, nor does another task in the sentence). The refusal prints the task's state and its last note; if the mail is
+still right, repeat it with `--seen-closed`, alone or with the numbers shown (`--seen-closed T12,T13`, each one
+needed). Mail to a human or a relay, to yourself, or to the task's owner is not held, nor is a `send --re T` by T's
+owner or by the session that closed it (T2819).
+
+Other closed tasks and merged or closed pull requests that the mail names, or the pull requests that T's own text names when the mail names no open
+one, hold nothing (T3756): the mail is sent, and the receipt prints `Note: T… is closed (done)`, `Note: T… is closing (done, not yet confirmed)` or `Note: PR … is
+merged` for each. `--seen-pr 12,13` is still taken, and needed only by `ask-human`; given more than once, every number counts.
 
 `add --for ROLE` (or `--owner`), `send --re T` and `handoff` from an agent session are also held once when they
 may set a second session on one piece of work: an open, doing or in-review task whose owner (or, unowned, the role it is for) is
@@ -1749,7 +1768,8 @@ pull request is not recorded are counted apart. See [Merged pull requests](#merg
 `sas stats import-tokens FILE` reads token figures a helper outside sassato writes: one line per session span,
 `role session-id from to input output cached`, tab or space separated, times in ISO form; an empty line or one that
 starts with # is skipped. A bad line refuses the whole file with its line number; the same span (role, session, from,
-to) imported again takes the newer figures. sassato opens no transcript: it reads only the file it is given.
+to) imported again takes the newer figures. Input is all input, the cached part included; cached is the part read
+from a cache. sassato opens no transcript: it reads only the file it is given.
 `stats tasks` spreads each span over the tasks its role held then (from its claim to the task's completion, drop,
 hand-over, release or submission): the span is cut where a hold begins or ends, each piece goes in equal parts to the
 tasks held through it, and a piece in which none was held is counted as tokens in no held task. A task's tokens are

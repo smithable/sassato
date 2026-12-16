@@ -45,6 +45,7 @@
     "build": "node scripts/clean-build.mjs && tsc && node scripts/index-parser.mjs && node scripts/build-info.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "node scripts/lint.mjs",
+    "changelog": "node scripts/changelog.mjs",
     "pretest": "node scripts/test-guard.mjs",
     "test": "npm run build && node scripts/test-run.mjs",
     "bench": "npm run build && node scripts/benchmark.mjs",

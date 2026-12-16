@@ -254,3 +254,44 @@ test('a helper that a busy machine slows past five seconds is still heard (T3161
   const seen = processObservation({ pid: child.pid, process_start: processIdentity(child.pid) });
   assert.equal(seen.leader.pid, child.pid);
 });
+
+// T3801: a helper that is already ending has lost its executable and arguments in /proc while its pidfd does not report the
+// exit yet. That is no other process: the same pidfd is asked again for a moment. One that runs on as something else still
+// refuses, and gets no signal. The child ends its main thread, or becomes another program, and is held there.
+const endHelper = (becomes) => spawnSync('python3', ['-c', `
+import importlib.util, json, signal, subprocess, sys, time
+spec = importlib.util.spec_from_file_location("ap", ${JSON.stringify(helper)})
+ap = importlib.util.module_from_spec(spec); spec.loader.exec_module(ap)
+script = """
+import ctypes, os, sys, threading, time
+print("up", flush=True); sys.stdin.readline()
+${becomes}
+"""
+child = subprocess.Popen([sys.executable, "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+child.stdout.readline()
+pinned = ap.pinned_helper(ap.record(child.pid), "app server")
+child.stdin.write(b"go\\n"); child.stdin.flush()
+limit = time.monotonic() + 10
+while ap.args_of(child.pid) == pinned["args"] and time.monotonic() < limit:
+    time.sleep(0.005)
+sent = []
+real = signal.pidfd_send_signal
+signal.pidfd_send_signal = lambda *a: (sent.append(a[1]), real(*a))
+held = not ap.gone(pinned["fd"])
+try:
+    said = ap.end_helper(pinned, time.monotonic() + 20)
+except Exception as error:
+    said = str(error).replace(str(child.pid), "N")
+print(json.dumps({"held": held, "said": said, "signals": len(sent), "alive": child.poll() is None}))
+child.kill(); child.wait()
+`], { encoding: 'utf8' });
+
+test('a helper that is already ending counts as ended once its pidfd says so (T3801)', () => {
+  const ending = 'threading.Thread(target=lambda: (time.sleep(0.5), os._exit(0))).start(); ctypes.CDLL(None).syscall(ctypes.c_long(93 if os.uname().machine == "aarch64" else 60), 0)';
+  assert.deepEqual(observed(endHelper(ending)), { held: true, said: 'ended by itself', signals: 0, alive: false });
+});
+
+test('a helper that runs on as another program is still refused, with no signal (T3801)', () => {
+  assert.deepEqual(observed(endHelper('os.execv(sys.executable, [sys.executable, "-c", "import time; time.sleep(60)"])')),
+    { held: true, said: 'The app server (pid N) changed before its signal', signals: 0, alive: true });
+});

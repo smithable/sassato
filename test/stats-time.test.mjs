@@ -10,7 +10,7 @@ import { initWorkspace } from '../dist/admin.js';
 import { addTask, takeTask, noteTask, blockTask } from '../dist/tasks.js';
 import { send } from '../dist/coordination.js';
 import { idleReason } from '../dist/wake.js';
-import { timeTable, formatTimeTable, causeOf, firstIdFrom } from '../dist/stats-time.js';
+import { timeTable, formatTimeTable, causeOf, firstIdFrom, timeSums } from '../dist/stats-time.js';
 
 process.env.TZ = 'UTC';
 const MIN = 60_000;
@@ -255,4 +255,28 @@ test('waiter spans without causes cover the same time as the named ones, and wor
   f.s.get = (sql, ...a) => { calls.push(String(sql)); return get(sql, ...a); };
   waiterSpans(f.s, 'b', start, end, false);
   assert.ok(!calls.some((q) => q.includes('id>=? ORDER BY id LIMIT 1')), 'no bisection per arm');
+});
+
+test('the sums for a longer time are the day table\'s, cause by cause, also for a block carried from wait to wait (T3799)', (t) => {
+  const f = fixture(t), ids = [0, 1, 2].map((n) => f.as('b', () => takeTask(f.s, f.as('a', () => addTask(f.s, { title: `Work ${n}`, forRole: 'b' })).id)).id);
+  const armed = (role, waiting_for, waiting_source) => f.event(role, 'waiter', role, 'armed', { waiting_for, ...(waiting_source ? { waiting_source } : {}) }), ended = (role) => f.event(role, 'waiter', role, 'ended', {});
+  const both = `${ids[0]} on human, ${ids[1]} on a`;
+  f.as('b', () => noteTask(f.s, ids[0], 'asked'));
+  f.at('10:10'); armed('b', both, 'block');
+  f.at('11:00'); ended('b'); f.at('11:01'); armed('b', both, 'block'); // carried on: nothing written in between
+  f.at('12:00'); ended('b'); f.as('b', () => noteTask(f.s, ids[2], 'other work'));
+  f.at('12:40'); armed('b', both, 'block'); // written to another task since: not confirmed
+  f.at('13:30'); ended('b'); armed('b', 'CI of the pull request', 'text');
+  f.at('14:00'); ended('b'); armed('b', null); f.at('14:05'); armed('a', 'a review', 'text');
+  f.at('15:00'); f.event('b', 'waiter', 'b', 'ended', {}); f.at('15:20'); armed('b', `${ids[1]} on a`);
+  f.at('16:00');
+  const now = new Date(), day = timeTable(f.s, { day: '2026-11-22', now }), start = Date.parse('2026-11-22T00:00:00Z'), worked = { a: 0, b: 0 };
+  const sums = timeSums(f.s, ['a', 'b'], start, now.getTime(), (role) => worked[role]++);
+  for (const role of ['a', 'b']) {
+    const table = day.roles.find((r) => r.role === role), got = sums.get(role);
+    assert.deepEqual([got.working, got.not_running], [table.working_minutes, table.not_running_minutes], role);
+    assert.deepEqual(Object.fromEntries(got.waiting), Object.fromEntries(table.waiting_by_cause.map((c) => [c.what, c.minutes])), role);
+    assert.equal(worked[role], table.working_minutes);
+  }
+  for (const cause of ['a human', 'unconfirmed: a blocker was open', 'CI', 'nothing named']) assert.ok(sums.get('b').waiting.get(cause) > 0, cause);
 });

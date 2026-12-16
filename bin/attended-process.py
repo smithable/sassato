@@ -297,6 +297,10 @@ def gone(fd):
     return any(mask & select.POLLIN for _, mask in poll.poll(0))
 
 
+# How long a helper that no longer reads as itself may take to be reported gone by its own pidfd (T3801).
+HELPER_EXIT_SECONDS = 2
+
+
 # One deadline for the whole Codex retirement, from the first TERM: well inside the 50 s the supervisor gives the helper,
 # so a step that does not end is reported with its step and pid instead of the helper being killed mid-wait (T3159).
 CODEX_RETIRE_SECONDS = 30
@@ -307,7 +311,17 @@ def end_helper(helper, deadline):
     fd, row, what = helper["fd"], helper["row"], helper["what"]
     if gone(fd):
         return "ended by itself"
-    check_helper(fd, row, what, helper["exe"], helper["args"])
+    try:
+        check_helper(fd, row, what, helper["exe"], helper["args"])
+    except Exception:
+        # An ending process loses its executable and arguments before its pidfd reports the exit (T3801). Only that same
+        # pidfd can say it ended; whatever else it is gets no signal and is refused.
+        settle = min(deadline, time.monotonic() + HELPER_EXIT_SECONDS)
+        while time.monotonic() < settle:
+            if gone(fd):
+                return "ended by itself"
+            time.sleep(0.01)
+        raise
     signal.pidfd_send_signal(fd, signal.SIGTERM)
     while time.monotonic() < deadline:
         if gone(fd):

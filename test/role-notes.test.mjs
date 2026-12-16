@@ -12,6 +12,7 @@ import { saveCheckpoint } from '../dist/recovery-write.js';
 import { readRoleNotes, saveRoleNotes } from '../dist/role-notes.js';
 import { Store, SCHEMA_VERSION } from '../dist/storage.js';
 import { supervisedPrompt } from '../dist/supervised.js';
+import { addTask, askHuman } from '../dist/tasks.js';
 import { fixtureConfig, stripRoleNotesSql } from './fixtures/team.mjs';
 
 const cli = new URL('../bin/sassato.js', import.meta.url);
@@ -122,14 +123,17 @@ test('a fresh ordinary or supervised launch has the complete reference once, res
   }
 });
 
-test('a version-40 database migrates with WIP intact, and later checkpoint saves leave standing notes intact', t => {
+test('migration preserves existing question next steps and WIP, and checkpoint saves leave standing notes intact', t => {
   const { s, open } = fixture(t);
   const before = open('a');
+  const task = addTask(before, { title: 'Migration fixture', owner: 'a' });
+  const question = askHuman(before, task.id, { question: 'Continue?', nextSteps: 'Read the follow-up' });
   saveCheckpoint(before, { current: 'before', next: 'next', notes: 'old WIP', expected_version: 0 });
-  s.db.exec(stripRoleNotesSql + 'PRAGMA user_version=40');
+  s.db.exec(stripRoleNotesSql + 'PRAGMA user_version=41');
   const after = open('a');
   assert.equal(after.get('PRAGMA user_version').user_version, SCHEMA_VERSION);
   assert.equal(getCheckpoint(after).notes, 'old WIP');
+  assert.equal(after.get('SELECT next_steps FROM question_next_steps WHERE question_id=?', Number(question.id.slice(1))).next_steps, 'Read the follow-up');
   assert.equal(readRoleNotes(after, 'a').version, 0);
   saveRoleNotes(after, 'Regular checks', 0);
   assert.equal(getCheckpoint(after).own_changes_since, 0);

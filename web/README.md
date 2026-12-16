@@ -1,7 +1,8 @@
 # Sassato web view
 
 Open <http://127.0.0.1:8300/> for sessions, <http://127.0.0.1:8300/tasks> for recent tasks or
-<http://127.0.0.1:8300/said> for what was said to the recorded roles, with the replies.
+<http://127.0.0.1:8300/said> for what was said to the recorded roles, with the replies, and
+<http://127.0.0.1:8300/questions> for the questions that wait on one human, to read only.
 The web view listens on IPv4 loopback and accepts GET requests with the matching host.
 There are no browser scripts, external assets, or build dependencies.
 
@@ -17,6 +18,26 @@ and the other two work. Sassato withholds a text that may hold a secret, searche
 anything reaches the web view, which keeps none of it. Other pages on this machine, on another port
 too, can link here but not load or frame these pages.
 
+The Questions page shows the pending questions of the human named by `SASSATO_WEB_HUMAN`. It needs
+`pending-questions`, which a human allows for this viewer and that person:
+`sassato workspace set --question-viewers '{"web-viewer":["HUMAN"]}' --as HUMAN`. Until then, or
+with no human set, it reads as unavailable and the others work. Only http and https addresses
+become links. Questions recorded as asked by the human themself, as an import records them, are folded.
+Nothing of it is kept between requests, so a permission taken back ends it at once.
+
+Sessions opens on the roles whose process runs and that hold unfinished work; `/?all=1` shows every
+role. A role that should work and does not comes first, marked: its process is gone
+while it holds a task in work or review or the supervisor drives it, or it has not answered the
+supervisor in time. The age of a heartbeat is not used, as no session renews it while it works.
+
+Tasks opens on what is being worked on. The ready filters are addresses: `/tasks?view=working`,
+`waiting` (for the human named above), `feedback`, `next` and `finished` (today, in this machine's
+time zone). A search or a status, owner or label of one's own looks at every task. `waiting` counts
+tasks with an open question only while the questions may be read, and says so when not.
+
+A page whose permission a human never gave says that it is not switched on yet, with the number of
+the open question that names its setting when that can be read.
+
 Session and task snapshots cache for ten seconds in memory. Loading a page triggers a
 refresh if needed. The task list shows titles, statuses, owners and update times, and
 searches titles and IDs. Session cards show checkpoint summaries and task IDs.
@@ -30,6 +51,30 @@ For a live foreground check after the viewer exists, run
 `SASSATO_WEB_WORKSPACE=smithable node web/server.mjs`, open the two pages, then stop
 the process. Confirm a recent session and checkpoint timestamp match Sassato, and
 filter the tasks by status, owner, feedback label and a known task ID.
+
+## Changes and statistics
+
+`/changes` shows the pull requests merged today, or in the last 7 or 30 days, by day, with where to look on the beta.
+It reads `sassato changes-page`, which holds back what may not be described yet; those tasks are bare numbers.
+`/stats` shows minutes, tokens, finished tasks, merges and bugs per model and session from `sassato stats-page`. A
+figure nobody measured says so. Each needs its own permission (`--changes-viewers`, `--stats-viewers`), is off until a
+human gives it, and is read afresh at every request.
+
+The list prices beside the tokens come from a file on this computer, named by `SASSATO_WEB_PRICES`, and are not kept
+in this repository: `{"checked_at": "2026-01-02", "models": {"MODEL": {"input": 1, "cached_input": 0.1, "output": 5}}}`,
+in dollars for a million tokens. Without the file the page says that no price is known.
+
+## Release evidence
+
+`release-evidence.mjs` is run by a timer of its own, never by the page: it asks `https://smithable.ai/health` which
+two commits the service runs, with a request that names nobody, and the local clones' history which commits of the
+last 60 days those contain. It fetches nothing: a commit a clone does not have, or a clone without its whole
+history, is no proof. It writes one file,
+whole or not at all, and a failed look replaces the proof from before. `sassato changes-page` reads that file once a
+human has named it with `sassato workspace set --release-evidence PATH --as HUMAN`.
+
+`sassato-release.service` and `sassato-release.timer` are the proposed units: every ten minutes, into
+`~/.local/share/sassato-web/release.json`. Check the clones' paths in the service before an approved installation.
 
 ## User service
 

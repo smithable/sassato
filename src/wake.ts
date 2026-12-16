@@ -6,6 +6,7 @@
 // (a note, a block), and urgent mail keeps coming back until it is acknowledged.
 import { lookupPulls, pullName, readReferences, taskText } from './pull-requests.js';
 import { activeStop } from './control.js';
+import { questionNextSteps } from './humans.js';
 import { readPendingWake, workerStop } from './pending-wake.js';
 import type { Row, Store } from './storage.js';
 import { waitWithManagedObservation } from './managed-wait.js';
@@ -52,8 +53,13 @@ function detail(s: Store, entry: DigestEntry, since: number, until: number, merg
     return message ? wakeText(message.body, entry.id) : entry.summary;
   }
   if (/^H\d+$/.test(entry.id)) {
-    const q = s.get('SELECT question,answer FROM questions WHERE workspace_id=? AND id=?', s.ws, Number(entry.id.slice(1)));
-    return q ? `Q: ${wakeText(q.question, entry.id, 600)}\nA: ${wakeText(q.answer, entry.id)}` : entry.summary;
+    const number = Number(entry.id.slice(1));
+    const q = s.get('SELECT question,answer,asked_by FROM questions WHERE workspace_id=? AND id=?', s.ws, number);
+    if (!q) return entry.summary;
+    const lines = [`Q: ${wakeText(q.question, entry.id, 600)}`, `A: ${wakeText(q.answer, entry.id)}`];
+    const steps = questionNextSteps(s, number, q.asked_by);
+    if (steps.next_steps) lines.push(`Asker's next steps: ${wakeText(steps.next_steps, entry.id)}`);
+    return lines.join('\n');
   }
   const taskId = entry.task ?? (/^T\d+$/.test(entry.id) ? entry.id : undefined);
   if (taskId) {
@@ -259,6 +265,9 @@ function formatWake(s: Store, options: WakeOptions, since: number, result: WaitR
     (result.reason===idle?.kind||result.reason==='digest');
   const body: string[] = [];
   if (!result.digest && result.reason !== 'timeout') body.push(unchanged??(result.nudge?`nudge: ${result.nudge.text}`:undefined)??`${result.reason==='own-work'?'reminder: ':''}${result.reason}${result.task ? ` ${result.task}` : ''}${result.message ? ` ${result.message.id} from ${result.message.sender}:\n${indent(wakeText(result.message.summary, result.message.id))}` : ''}`);
+  if (!result.digest && result.question && result.reason === 'answer') {
+    body.push(indent(detail(s, { id: result.question, from: actor, kind: 'answer', group: 'other', summary: result.question }, since, result.cursor)));
+  }
   // A wake without a digest names its tasks only; say which of them have nothing left open.
   if(!options.pending && !result.digest && !unchanged) for(const task of result.tasks ?? []) {
     const over = merged?.get(task);
