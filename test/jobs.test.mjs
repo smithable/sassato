@@ -273,6 +273,21 @@ test('recorded orphans are settled only once every one is proven gone', { skip: 
   assert.match(s.get("SELECT detail FROM events WHERE entity='job' AND entity_id=? AND action='orphans-settled'", running).detail, /sleep/);
 });
 
+test('job list identifies finished jobs with orphan records and keeps the normal queue entries', t => {
+  const f = fixture(t), s = f.store('a');
+  const waiting = enqueue(s, 'other', ['true'], f.m(16_000));
+  const leftover = enqueue(s, 'other', ['true'], f.m(16_000));
+  const settled = enqueue(s, 'other', ['true'], f.m(16_000));
+  set(s, leftover, { status: 'done', orphans: '[{"pid":5,"command":"sleep"}]' });
+  set(s, settled, { status: 'released', orphans: '[]' });
+  const result = f.cli('a', ['job', 'list', '--json']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).jobs.map(row => [row.id, row.status, row.leftover_processes]), [
+    [`J${waiting}`, 'waiting', undefined],
+    [`J${leftover}`, 'done', true],
+  ]);
+});
+
 test('a scope that holds or may hold processes is never recorded as nothing', { skip: process.platform !== 'linux' }, t => {
   const f = fixture(t), s = f.store('a'), root = mkdtempSync(join(tmpdir(), 'sassato-left-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

@@ -16,6 +16,7 @@ import { allowedKind,FIXTURE,SUPERVISED } from './supervisor-kind.js';
 import {parentOf} from './supervised-launch.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { observeBusyChecks } from './busy-checks.js';
+import { firstBusyJob,settleOrphans } from './jobs.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { assertNoOrdinaryLauncher } from './launch-admission.js';
 import { getNotificationProgress,seedFirstLaunchProgress } from './notification-progress.js';
@@ -139,11 +140,19 @@ export class FixtureController {
     // Recovery itself performs the same nonblocking maintenance and positive-idle
     // checks as an ordinary action. No recovered observation authorizes a spawn.
     const checks=workspaceSettings(this.s).busy_checks;check(checks.length>0,'Positive protected-job checks are required',4);
-    check(!this.s.get("SELECT id FROM jobs WHERE status IN ('waiting','running') OR (orphans IS NOT NULL AND orphans!='[]') LIMIT 1"),'Running or unknown jobs block controller recovery',4);
+    const blockingJob=this.s.tx(()=>{
+      this.authorize(maintenance,takeover);
+      check(!activeStop(this.s,[actor]),`STOP covers the controller ${actor}`,4);
+      settleOrphans(this.s,{watcher:true});
+      return firstBusyJob(this.s);
+    });
+    check(!blockingJob,`Running or unknown jobs block controller recovery (${blockingJob})`,4);
     check((await observeBusyChecks(checks)).every(row=>row.state==='idle'),'Busy or unknown checks block controller recovery',4);
     return this.s.tx(()=>{
       this.authorize(maintenance,takeover);
       check(!activeStop(this.s,[actor]),`STOP covers the controller ${actor}`,4);
+      const blockingJob=firstBusyJob(this.s);
+      check(!blockingJob,`Running or unknown jobs block controller recovery (${blockingJob})`,4);
       const recovered:Row[]=[];
       for(const observation of observations) {
         const current=this.worker(observation.worker_id);

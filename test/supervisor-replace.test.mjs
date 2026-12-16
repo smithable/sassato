@@ -211,14 +211,25 @@ test('a ready Codex generation is at its boundary once its watch ended on handov
 });
 
 // T2228 2b-i: look.jobs counts a finished job that left orphans, as attended.ts's settled() does; this also makes a nudge 'busy'.
-test('look.jobs counts a job with orphans like the attended probe does', async (t) => {
+test('the supervisor clears proven-gone job orphans before the look and still counts unknown ones', { skip: process.platform !== 'linux' }, async (t) => {
   const { lookAt } = await import('../dist/supervisor-service.js');
   const dir = mkdtempSync(join(tmpdir(), 'sassato-replace-'));
   const s = new Store(join(dir, 'state.db'), 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
   t.after(() => { if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
-  const at = new Date().toISOString(), job = (orphans) => s.run("INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,orphans,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", s.ws, 'b', 'gate', 'x', 'done', 1, 1, 1, 1, orphans, at);
+  const at = new Date().toISOString(), job = (orphans) => s.run("INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,orphans,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", s.ws, 'b', 'gate', 'x', 'done', 1, 1, 1, 1, orphans, at).lastInsertRowid;
+  setWorkspaceSettings(s, { supervised_roles: ['b'] });
   s.actor = 'c';
   assert.equal(lookAt(s, 'b', Date.now(), []).jobs, 0);
   job('[]'); assert.equal(lookAt(s, 'b', Date.now(), []).jobs, 0);
-  job('[{"pid":5}]'); assert.equal(lookAt(s, 'b', Date.now(), []).jobs, 1);
+  const unknown = job('[{"pid":5}]');
+  const gone = job('[{"pid":5,"start":"00000000-0000-0000-0000-000000000000:1"}]');
+  assert.equal(lookAt(s, 'b', Date.now(), []).jobs, 2);
+  const log = [];
+  runRound(s, Date.now(), { locks: [], log: entry => log.push(entry) });
+  assert.equal(log.find(entry => entry.event === 'look').jobs, 1);
+  assert.equal(s.get('SELECT orphans FROM jobs WHERE id=?', gone).orphans, '[]');
+  assert.equal(s.get('SELECT orphans FROM jobs WHERE id=?', unknown).orphans, '[{"pid":5}]');
+  runRound(s, Date.now(), { locks: [], log: () => {} });
+  const events = s.all("SELECT entity_id,detail FROM events WHERE entity='job' AND action='orphans-settled'");
+  assert.deepEqual(events.map(row => [row.entity_id, JSON.parse(row.detail).watcher]), [[`J${gone}`, true]]);
 });
