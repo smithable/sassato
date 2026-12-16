@@ -399,7 +399,28 @@ The ready snapshot, process-tree checks, protected jobs and STOP guards apply th
 The final signal guard also checks for newly assigned work and mail. A verified idle exit is
 recorded as a retirement and releases the role without starting a successor.
 
-### When a provider changes before ready (T3932)
+### Provider updates during supervised handover (T3932)
+
+When Claude or Codex reports a different numeric version, a supervised worker can finish
+or hand over its work at the same executable path. The resolved path can also move between
+matching version entries in the same installation. Claude uses `claude/versions/VERSION`.
+Codex uses `.codex/packages/standalone/releases/VERSION-PLATFORM/bin/codex` (or the same layout
+under `codex`). Both entries must match their reported versions. The installation root,
+provider, platform and executable name must stay the same. A path change alone still refuses.
+
+The ready result shows `provider_update` with `from` and `to` numbers. Each check compares
+against the original launch. The transition keeps `provider_updates` by phase (ready,
+retirement, exit and, for a replacement, generation advance). The corresponding events
+keep the numbers even after an idle retirement removes the transition. The running
+generation and its brief keep their original configuration and digest. Only a new
+generation receives the freshly checked path, version and digest.
+
+All other differences still block the operation, including changes to the role, model,
+effort, sandbox, approvals, permissions, working directory or recorded arguments. The
+usual task, STOP, job, waiter, process, lock and checkpoint checks still apply. First
+launch, bootstrap release and attended sessions keep their own checks. The version
+comes from the executable on disk. A matching path and version cannot establish that
+its bytes are unchanged or identify the running process.
 
 If `supervise ready` reports **Effective configuration changed**, the worker is still running.
 The refusal (exit 4) leaves its generation, assignment, original configuration digest and saved
@@ -416,16 +437,6 @@ checkpoint intact. It writes no ready transition or brief and requests no new wo
    Retirement requires both supervisor locks and proof that the generation is gone (see
    “Retiring a record”). Respect any refusal. This command starts nothing. A new start
    requires separate authorization and the usual launch checks.
-
-The supervisor compares the recorded settings with the current settings, resolved executable
-path and reported version on disk. A version change alone cannot establish that an update
-was trusted or identify the running program. Replacing the bytes at the same path while
-reporting the same version can go undetected.
-
-The same check applies to a handover and to a finished worker. An idle request can be
-withdrawn, and a cooperative idle retirement can request another start in the very transaction
-that releases the role (below). Neither case authorizes accepting a changed configuration.
-The controller checks the snapshot again before retirement and when recording exit.
 
 ### The next start after a finish (T3577)
 
