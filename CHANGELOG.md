@@ -3,6 +3,8 @@
 ## 0.1.3 — unreleased
 
 - **Fixed:** ending a silent Codex generation no longer fails with `changed before its signal` when its app server, code-mode host or watcher is already ending; it counts as ended when its own pidfd reports the exit (T3801). Before, the role was blocked.
+- **Fixed:** `context` no longer slows down with the number of facts and answered questions multiplied by their events: it looks each one up by its id. With 1,000 facts of four versions each the query takes 2 ms instead of 230. `status` starts from the role's own mail instead of reading every message in the workspace.
+- **Changed:** `npm run bench` no longer runs `ANALYZE`, which sassato itself never does; the statistics hid the slow `context` query.
 - **Fixed:** a dead generation of a role in `restart_roles` whose launch task was done is started again on the task the role holds now, in the checkout it had; a role that holds no task has its dead record retired without a block or mail (T3785). Before, both were blocked as `restart refused` after a reboot.
 - **Added:** one message from a human can approve the commands of several questions: `answer H1 "whole message" --said N --approves COMMAND` records it with the answer, for commands the question named with `--command`, and `--approved-by-human H1` then runs each once (T3751). The entry's own number still approves one action. The start prompt and docs say to record the whole message on each question, not a part of it.
 - **Added:** `workspace set --pick-start-roles` (human only, empty by default): a finished worker's role is started afresh on the next picked task, a worker younger than eight hours is first offered a task on the same files, and a worker that holds work a day after its start is reported once (T3577).
