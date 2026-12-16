@@ -27,6 +27,15 @@ existing workspace data and command compatibility where practical. Document inte
 changes to defaults. Keep generated packages, databases, logs and local configuration out
 of commits. Do not paste secrets into issues or test fixtures.
 
+## Changelog
+
+Put the entry for your change in a file of its own, `changes/T123.md` (its form: [changes/README.md](changes/README.md)),
+never in `CHANGELOG.md`, where two branches would clash. `npm run lint` checks this.
+
+At a release: run `npm run changelog`, which moves every entry into the unreleased section, each once, and removes the
+files; take "— unreleased" and the comment under it off that section's heading; add the next version's
+`## VERSION — unreleased` above it and run `node scripts/changelog.mjs --seal`.
+
 ## Contribution terms
 
 Contributions are made under the project's MIT license. No DCO sign-off or separate
