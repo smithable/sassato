@@ -275,10 +275,21 @@ export function readArgv(argv: string[]): {v:Record<string,string|boolean|undefi
   for (const name of strings) opts[name]={type:'string',multiple:true};
   for (const name of booleans) opts[name]={type:'boolean'};
   opts.help.short='h';
-  const {values,positionals}=parseArgs({args:argv,options:opts,allowPositionals:true,strict:true});
-  // A repeated --ack adds to the list (T1545); any other option given twice keeps its last value, as before.
+  // --seen-closed stands alone or names tasks (T3756): T12,T13 right after it, or after an =, is its value and no word of the mail.
+  let closedIds:string[]|undefined;
+  const args:string[]=[],isIds=(x:string|undefined):x is string=>x!==undefined&&/^T\d+(,T\d+)*$/i.test(x);
+  for (let i=0;i<argv.length;i++) {
+    if (argv[i]==='--') {args.push(...argv.slice(i));break;}
+    const given=argv[i].startsWith('--seen-closed=')?argv[i].slice(14):argv[i]==='--seen-closed'&&isIds(argv[i+1])?argv[++i]:undefined;
+    if (given===undefined) {args.push(argv[i]);continue;}
+    check(isIds(given),'--seen-closed takes task numbers separated by commas, or nothing');
+    (closedIds??=[]).push(given);
+  }
+  const {values,positionals}=parseArgs({args,options:opts,allowPositionals:true,strict:true});
+  // A repeated --ack or --seen-pr adds to the list (T1545, T2591); any other option given twice keeps its last value, as before.
   const v:Record<string,string|boolean|undefined>={};
-  for (const [key,value] of Object.entries(values)) v[key]=!Array.isArray(value)?value:key==='ack'?value.join(','):value.at(-1);
+  for (const [key,value] of Object.entries(values)) v[key]=!Array.isArray(value)?value:key==='ack'||key==='seen-pr'?value.join(','):value.at(-1);
+  if (closedIds&&v['seen-closed']!==true) v['seen-closed']=closedIds.join(',');
   return {v,positionals};
 }
 export const globalFlags = ['db','workspace','as','json','help','approved-by-human'];
@@ -447,17 +458,15 @@ function humanOutput(value: unknown, command?: string): string {
 }
 /** Warning lines on stderr and in the JSON result: a wait with no question (wip, checkpoint), a human task an answer may settle (answer). */
 /** For the sender of mail about a task: its status and last note, so a job already done or overtaken shows. */
-/** T2095: mail or a handoff that points a session at work that is over is held once (see guardHandOn). */
-/** T2179: when the mail's own text names an open pull request, a merged one named only in the task's text is background and holds nothing. */
-/** The pull requests a task's text and a mail name, with their states; those the mail names itself, when it names an open one, are the only ones judged. */
+/** The pull requests a task's text and a mail name, with their states; when the mail itself names an open one, only those it names: the task's merged ones are background (T2179). */
 function pullLookup(s: Store, task: Row, mail?: string): () => PullState[] {
   return () => {const repos=workspaceSettings(s).pull_repositories,key=(p:{repo:string;number:number})=>`${p.repo.toLowerCase()}#${p.number}`,mailRefs=mail===undefined?[]:readReferences(mail,repos,taskText(s,task)).refs,mailKeys=new Set(mailRefs.map(key)),all=new Map([...readReferences(taskText(s,task),repos).refs,...mailRefs].map(p=>[key(p),p])),states=lookupPulls([...all.values()],8000,p=>mailKeys.has(key(p))).states;const where=states.map(p=>({...p,via:mailKeys.has(key(p))?'mail' as const:'task' as const}));return where.some(p=>p.via==='mail'&&p.state==='OPEN')?where.filter(p=>p.via==='mail'):where;};
 }
-function guardHandOn(s: Store, taskId: string, targets: string[] | 'all', seen: {pr?: string; closed: boolean}, mail?: string): void {
+/** T2095: mail or a handoff about a task that is over is held once (see guardHandOn in tasks). --seen-pr is still taken, and needed no more. */
+function guardHandOn(s: Store, taskId: string, targets: string[] | 'all', seen: {pr?: string; closed?: t.SeenClosed}): void {
   if(s.acts(s.requireActor()))return;
-  const seenPulls=seen.pr?.split(',').map(value=>{check(/^#?[0-9]{1,7}$/.test(value.trim()),'--seen-pr takes pull request numbers separated by commas');return Number(value.trim().replace('#',''));});
-  const task=s.task(taskId);
-  t.guardHandOn(s,task,targets,pullLookup(s,task,mail),{pulls:seenPulls,closed:seen.closed});
+  for(const value of seen.pr?.split(',')??[])check(/^#?[0-9]{1,7}$/.test(value.trim()),'--seen-pr takes pull request numbers separated by commas');
+  t.guardHandOn(s,s.task(taskId),targets,{closed:seen.closed});
 }
 /** The brief's words, for the same-work guard; an unreadable file is refused by the handoff itself. */
 function briefText(path:string|undefined){try{return path===undefined?'':readFileSync(path,'utf8');}catch{return '';}}
@@ -465,7 +474,7 @@ function taskNow(s: Store, taskId: string): string {
   const task=s.task(taskId),id=`T${task.id}`;
   const last=s.get("SELECT actor,created_at,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1",s.ws,id);
   const note=last?Array.from(String(JSON.parse(last.detail).note??'').replace(/[\s\x00-\x1f\x7f]+/g,' ').trim()):[];
-  return `${id} is ${task.status}; ${last?`last note (${last.actor}, ${String(last.created_at).slice(0,10)}): ${note.slice(0,200).join('')}${note.length>200?'…':''}`:'no notes'}`;
+  return `${id} is ${t.closedAs(task)}; ${last?`last note (${last.actor}, ${String(last.created_at).slice(0,10)}): ${note.slice(0,200).join('')}${note.length>200?'…':''}`:'no notes'}`;
 }
 /** T2158: the state and last note of each task number a mail's text names (up to five, apart from its --re task), so work already done is seen before it is assigned. */
 function namedRows(s: Store, text: string, re: string|undefined): Row[] {
@@ -479,7 +488,7 @@ function namedTasks(s: Store, rows: Row[]): string[] {
   const lines: string[] = [];
   for (const task of rows.slice(0,5)) try {
     const id=`T${task.id}`,line=taskNow(s,id),status=String(task.status);
-    lines.push(status==='done'||status==='dropped'?`the mail names ${id}, which is ${status.toUpperCase()}: ${line}`:`the mail names ${line}`);
+    lines.push(status==='done'||status==='dropped'?`the mail names ${id}, which is ${t.closedAs(task).toUpperCase()}: ${line}`:`the mail names ${line}`);
   } catch {/* a failed look is no reason to fail the send */}
   return lines;
 }
@@ -532,6 +541,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     const str=(key:string):string|undefined=>typeof v[key]==='string'?v[key] as string:undefined;
     const num=(key:string):number|undefined=>str(key)===undefined?undefined:key==='expect'&&!/^-?[0-9]+$/.test(str(key)!)?(check(false,`--expect takes the current version as a number: ${expectSource(command)}`) as never):key==='priority'&&str(key)==='now'?t.NOW:key==='priority'&&str(key)==='normal'?0:integer(str(key),key);
     const bool=(key:string):boolean=>v[key]===true;
+    const seenClosed=():t.SeenClosed=>bool('seen-closed')||(str('seen-closed')?.split(',').map(id=>Number(id.slice(1)))??false);
     const expectNum=():number=>{need('expect');return num('expect')!;};
     const need=(key:string):string=>{const val=str(key);check(val!==undefined,`Missing --${key}`);return val;};
     const filled=(key:string):string=>{const val=need(key);check(val.trim()!=="",`--${key} is empty; write what applies, or "none" when there is nothing to add`);return val;};
@@ -700,7 +710,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'submit': {const task=arg('task'),note=rest('note');result=t.submitTask(s,task,note,str('reviewer')?.split(','));break;}
         case 'note': case 'release': case 'drop': case 'reopen': {const task=arg('task'),note=rest('note');try{result=command==='note'?t.noteTask(s,task,note,{words:bool('words')}):({release:t.releaseTask,drop:t.dropTask,reopen:t.reopenTask}[command]!)(s,task,note);}catch(e){if(command==='note')t.recordRefusal(s,'note',task,e);throw e;}break;}
         case 'update': {const task=arg('task');empty();check(!(bool('spare')&&bool('no-spare')),'Conflicting spare flags');check(!(bool('human-only')&&bool('agent-allowed')),'Conflicting human flags');check(!(bool('review-required')&&bool('no-review')),'Conflicting review flags');check(!(bool('johan-feedback')&&bool('no-johan-feedback')),'Conflicting Johan feedback flags');check(!(bool('heavy')&&bool('no-heavy')),'Conflicting heavy flags');result=t.updateTask(s,task,{version:integer(expectNum(),'expect',1),title:str('title'),body:str('body'),priority:num('priority'),forRole:str('for')==='none'?null:str('for'),humanOnly:bool('human-only')?true:bool('agent-allowed')?false:undefined,reviewRequired:bool('review-required')?true:bool('no-review')?false:undefined,spare:bool('spare')?true:bool('no-spare')?false:undefined,johanFeedback:bool('johan-feedback')?true:bool('no-johan-feedback')?false:undefined,area:str('area')==='none'?null:str('area'),type:str('type')==='none'?null:str('type'),needs:str('needs')==='none'?null:str('needs'),effort:str('effort')==='none'?null:str('effort'),heavy:bool('heavy')?true:bool('no-heavy')?false:undefined,category:str('category')==='none'?null:str('category'),size:str('size')==='none'?null:str('size'),causedBy:str('caused-by')==='none'?null:str('caused-by')});break;}
-        case 'handoff': {const task=arg('task'),to=arg('role'),summary=rest('summary');guardHandOn(s,task,[to],{pr:str('seen-pr'),closed:bool('seen-closed')});const moved=s.task(task);guardSameWork(s,{refused:'Not handed on',text:[moved.title,moved.body??'',summary,briefText(str('brief-file'))].join('\n'),recipients:[to],task:{...moved,owner:null},seen:str('seen-tasks')});check(str('brief-file')!==undefined || str('expect')===undefined,'--expect on handoff requires --brief-file');result=str('brief-file')===undefined?t.handoffTask(s,task,to,summary):briefs.pendingBoundHandoff(s,task,to,summary,checkpointEvidence(need('brief-file')),expectNum());break;}
+        case 'handoff': {const task=arg('task'),to=arg('role'),summary=rest('summary');guardHandOn(s,task,[to],{pr:str('seen-pr'),closed:seenClosed()});const moved=s.task(task);guardSameWork(s,{refused:'Not handed on',text:[moved.title,moved.body??'',summary,briefText(str('brief-file'))].join('\n'),recipients:[to],task:{...moved,owner:null},seen:str('seen-tasks')});check(str('brief-file')!==undefined || str('expect')===undefined,'--expect on handoff requires --brief-file');result=str('brief-file')===undefined?t.handoffTask(s,task,to,summary):briefs.pendingBoundHandoff(s,task,to,summary,checkpointEvidence(need('brief-file')),expectNum());break;}
         case 'review': {const task=arg('task');empty();check(bool('approve')!==bool('reject'),'Choose --approve or --reject');result=t.reviewTask(s,task,{approve:bool('approve'),note:need('note'),expected_version:integer(expectNum(),'expected version',1)});break;}
         case 'done': {const task=arg('task');empty();try{result=t.doneTask(s,task,{ref:str('ref'),evidence:true});}catch(e){t.recordRefusal(s,'done',task,e);throw e;}result=withWarnings(result,t.evidenceWarnings(s,task));break;}
         case 'after': case 'unafter': {const task=arg('task'),dep=arg('dependency');empty();result=(command==='after'?t.addDependency:t.removeDependency)(s,task,dep);break;}
@@ -738,7 +748,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'disclose': {const task=arg('task'),value=arg('safe or security');result=disclose(s,task,value,rest('reason'));break;}
         case 'pending-questions': empty();result=pendingQuestions(s,need('for'));break;
         case 'humans': empty();if(bool('brief')){check(str('limit')===undefined&&!bool('untouched'),'--brief shows the whole queue: leave out --limit and --untouched');result=t.humanBrief(s,{forRole:str('for')});break;}check(str('line-length')===undefined,'--line-length goes with --brief');result=t.humanQueue(s,{limit:num('limit'),forRole:str('for'),untouched:bool('untouched'),agentNextSteps:true,cut:hidden=>console.error(`sassato: ${hidden} more not shown; leave out --limit to see the whole queue`)});break;
-        case 'send': {const to=arg('recipient'),text=rest('message'),named=namedRows(s,text,str('re'));const reTask=str('re')===undefined?undefined:s.task(str('re')!),human=s.acts(s.requireActor()),own=!human&&reTask!==undefined&&t.ownsOrClosed(s,reTask);if(!human&&!own)t.guardNamedClosed(s,named,to==='all'?'all':to.split(','),{closed:bool('seen-closed')},str('re')===undefined?undefined:s.task(str('re')!));if(str('re')!==undefined&&!own)guardHandOn(s,str('re')!,to==='all'?'all':to.split(','),{pr:str('seen-pr'),closed:bool('seen-closed')},text);if(str('re')!==undefined)guardSameWork(s,{refused:'Not sent',text,recipients:to==='all'?[]:to.split(','),task:s.task(str('re')!),seen:str('seen-tasks')});if(!s.acts(s.requireActor())&&to!==s.requireActor())guardWrongHead(text,workspaceSettings(s).pull_repositories,{head:bool('seen-head')});result=c.send(s,to==='all'?'all':to.split(','),text,{task:str('re'),urgent:bool('urgent'),handover:bool('handover'),seenSession:bool('seen-session'),needsReply:bool('needs-reply'),now:bool('now'),urgency:str('urgency'),reason:str('reason'),guard:true,noConfirm:bool('no-confirm'),seenFacts:str('seen-facts')?.split(',').map(v=>v.trim())});const re=str('re');if(re!==undefined)try{console.error(`sassato: ${taskNow(s,re)}`);}catch{/* the mail is sent: a failed look must not read as a failed send */}for(const line of namedTasks(s,named))console.error(`sassato: ${line}`);if(own)for(const line of t.closedNotes(named,reTask!,(()=>{try{return pullLookup(s,reTask!,text)();}catch{return [];}})()))console.error(`sassato: ${line}`);if((result as Row).urgent&&!bool('no-confirm')) {
+        case 'send': {const to=arg('recipient'),text=rest('message'),named=namedRows(s,text,str('re'));const reTask=str('re')===undefined?undefined:s.task(str('re')!),human=s.acts(s.requireActor()),own=!human&&reTask!==undefined&&t.ownsOrClosed(s,reTask);const recipients=to==='all'?'all' as const:to.split(',');if(str('re')!==undefined&&!own)guardHandOn(s,str('re')!,recipients,{pr:str('seen-pr'),closed:seenClosed()});if(!human&&!own)t.guardNamedClosed(s,text,named,recipients,{closed:seenClosed()});if(str('re')!==undefined)guardSameWork(s,{refused:'Not sent',text,recipients:to==='all'?[]:to.split(','),task:s.task(str('re')!),seen:str('seen-tasks')});if(!s.acts(s.requireActor())&&to!==s.requireActor())guardWrongHead(text,workspaceSettings(s).pull_repositories,{head:bool('seen-head')});result=c.send(s,to==='all'?'all':to.split(','),text,{task:str('re'),urgent:bool('urgent'),handover:bool('handover'),seenSession:bool('seen-session'),needsReply:bool('needs-reply'),now:bool('now'),urgency:str('urgency'),reason:str('reason'),guard:true,noConfirm:bool('no-confirm'),seenFacts:str('seen-facts')?.split(',').map(v=>v.trim())});const re=str('re');if(re!==undefined)try{console.error(`sassato: ${taskNow(s,re)}`);}catch{/* the mail is sent: a failed look must not read as a failed send */}for(const line of namedTasks(s,named))console.error(`sassato: ${line}`);if(!human)for(const line of t.closedNotes(named,reTask,(()=>{try{return reTask&&(own||t.reachesWorker(s,reTask,recipients))?pullLookup(s,reTask,text)():[];}catch{return [];}})()))console.error(`sassato: ${line}`);if((result as Row).urgent&&!bool('no-confirm')) {
           try { await startUrgentConfirmation(s,result as Row); }
           catch { console.error(`sassato: ${(result as Row).id} was sent; the receipt check could not start. Look with sassato sent.`); }
         }

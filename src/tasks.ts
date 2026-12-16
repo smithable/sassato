@@ -536,45 +536,58 @@ export function taskReading(s: Store, task: Row): { lines: string[]; newer: bool
   const lines = [...notes.map(note => `note ${note.actor} ${String(note.created_at).slice(0, 16)}: ${brief(String(JSON.parse(note.detail).note ?? ''))}`), ...questions.map(question => `H${question.id} ${question.status === 'pending' ? 'open' : question.status} (${question.asked_by}): ${brief(question.question)}${question.answer ? ` | answer: ${brief(question.answer)}` : ''}`)];
   return { lines: lines.length ? [`${key}, read before asking:`, ...lines.map(line => `  ${line}`)] : [], newer };
 }
-/** The refusal of a mail or handoff that points a working session at work that may be over: the task is closed, or a pull request its text names is merged or closed. Repeat with --seen-closed and --seen-pr naming each one shown. Not asked: mail to a relay or a human, or to the sender or the task's own owner. */
-export function guardHandOn(s: Store, task: Row, recipients: string[] | 'all', lookup: () => PullState[], seen: { pulls?: number[]; closed?: boolean }): void {
+/** T3756: a closed task as it is called: closing while it waits for its second session. */
+export const closedAs = (task: Row): string => closing(task) ? 'closing' : String(task.status);
+/** What --seen-closed named: true for every task shown, or the numbers it was given. */
+export type SeenClosed = boolean | number[];
+const seenTask = (seen: SeenClosed | undefined, task: Row): boolean => seen === true || Array.isArray(seen) && seen.includes(Number(task.id));
+/** Whether a mail or handoff reaches a session that could start on the task: not for a relay or a human, the sender or the task's own owner. Each recipient is judged on its own: one human or relay among them does not excuse an agent session beside it. */
+export function reachesWorker(s: Store, task: Row, recipients: string[] | 'all'): boolean {
   const relays = workspaceSettings(s).guard_relays;
   const named = recipients === 'all' ? s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(row => String(row.name)) : recipients;
-  // Each recipient is judged on its own: one human or relay among them does not excuse an agent session beside it.
-  if (!named.some(role => role !== s.actor && role !== task.owner && !relays.includes(role) && s.role(role).kind !== "human")) return;
-  const closed = terminal(task) && !seen.closed;
-  const pulls = lookup();
-  const over = pulls.filter(pull => pull.state !== "OPEN" && !(seen.pulls ?? []).includes(pull.number));
-  if (!closed && !over.length) return;
+  return named.some(role => role !== s.actor && role !== task.owner && !relays.includes(role) && s.role(role).kind !== 'human');
+}
+function closedLine(s: Store, task: Row): string {
   const last = s.get("SELECT actor,created_at,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1", s.ws, `T${task.id}`);
   const note = last ? String(JSON.parse(last.detail).note ?? "").replace(/[\s\x00-\x1f\x7f]+/g, " ").trim().slice(0, 300) : "";
-  const lines = [`T${task.id} is ${task.status}${note ? `; last note (${last!.actor}, ${String(last!.created_at).slice(0, 10)}): ${note}` : ""}`, ...pulls.filter(pull => pull.state !== "OPEN").map(pull => `${pullName(pull)}: ${pull.state}${pull.date ? ` ${pull.date}` : ""}${pull.via ? ` (named by ${pull.via === "mail" ? "this mail" : `T${task.id}'s text`})` : ""}`)];
-  const flags = [terminal(task) ? "--seen-closed" : "", pulls.some(pull => pull.state !== "OPEN") ? `--seen-pr ${[...new Set(pulls.filter(pull => pull.state !== "OPEN").map(pull => pull.number))].join(",")}` : ""].filter(Boolean);
-  check(false, `Not sent: this hands work on to a session, and ${closed ? "the task is closed" : "a pull request named by this mail or by the task's own text is no longer open"}. Check that there is still something to do.\n  ${lines.join("\n  ")}\nIf it is still needed, repeat it with ${flags.join(" ")}`, 4);
+  return `T${task.id} is ${closedAs(task)}${note ? `; last note (${last!.actor}, ${String(last!.created_at).slice(0, 10)}): ${note}` : ""}`;
 }
-/** T2819: a send about a task the sender owns, or closed, reports on their own work: it is delivered, and the receipt carries a line for each closed task or merged pull request it names (closedNotes) instead of the hold. */
+const refuseClosed = (s: Store, why: string, closed: Row[]): never => check(false, `Not sent: ${why}. Check that there is still something to do.\n  ${closed.map(task => closedLine(s, task)).join("\n  ")}\nIf it is still needed, repeat it with --seen-closed ${closed.map(taskId).join(",")}`, 4) as never;
+/** The refusal of a mail or handoff about a task that is closed, sent to a session that could start on it. A merged pull request or another closed task it only mentions holds nothing (T3756): the sender reads their state after sending (closedNotes). */
+export function guardHandOn(s: Store, task: Row, recipients: string[] | 'all', seen: { closed?: SeenClosed }): void {
+  if (!terminal(task) || seenTask(seen.closed, task) || !reachesWorker(s, task, recipients)) return;
+  refuseClosed(s, `this hands work on to a session, and the task is ${closing(task) ? "closing" : "closed"}`, [task]);
+}
+/** T2819: a send about a task the sender owns, or closed, reports on their own work: it is delivered. */
 export function ownsOrClosed(s: Store, task: Row): boolean {
   if (task.owner === s.actor) return true;
   if (!terminal(task)) return false;
   return s.get("SELECT actor FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('completed','dropped') ORDER BY id DESC LIMIT 1", s.ws, `T${task.id}`)?.actor === s.actor;
 }
-export function closedNotes(named: Row[], re: Row, pulls: PullState[]): string[] {
-  return [...(terminal(re) ? [re] : []), ...named.filter(terminal)].map(task => `Note: T${task.id} is closed (${task.status})`)
-    .concat(pulls.filter(pull => pull.state !== "OPEN").map(pull => `Note: PR ${pullName(pull)} is ${pull.state.toLowerCase()}`));
+/** A line for each closed task and merged or closed pull request a sent mail names. */
+export function closedNotes(named: Row[], re: Row | undefined, pulls: PullState[]): string[] {
+  return [...(re && terminal(re) ? [re] : []), ...named.filter(terminal)].map(task => closing(task) ? `Note: T${task.id} is closing (done, not yet confirmed)` : `Note: T${task.id} is closed (${task.status})`)
+    .concat(pulls.filter(pull => pull.state !== "OPEN").map(pull => `Note: PR ${pullName(pull)} is ${pull.state.toLowerCase()}${pull.via === "task" && re ? ` (named by T${re.id}'s text)` : ""}`));
 }
-/** T2166: a mail whose text names a task that is done or dropped is held once, like the --re task by guardHandOn; --seen-closed repeats it. */
-export function guardNamedClosed(s: Store, named: Row[], recipients: string[] | 'all', seen: { closed?: boolean }, re?: Row): void {
-  if (seen.closed) return;
-  const relays = workspaceSettings(s).guard_relays;
-  const to = recipients === 'all' ? s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(row => String(row.name)) : recipients;
-  const closed = named.filter(task => terminal(task) && to.some(role => role !== s.actor && role !== task.owner && !relays.includes(role) && s.role(role).kind !== 'human'));
-  if (!closed.length) return;
-  const lines = (re && terminal(re) ? [re, ...closed] : closed).map(task => {
-    const last = s.get("SELECT actor,created_at,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1", s.ws, `T${task.id}`);
-    const note = last ? String(JSON.parse(last.detail).note ?? "").replace(/[\s\x00-\x1f\x7f]+/g, " ").trim().slice(0, 300) : "";
-    return `T${task.id} is ${task.status}${note ? `; last note (${last!.actor}, ${String(last!.created_at).slice(0, 10)}): ${note}` : ""}`;
-  });
-  check(false, `Not sent: the text names ${closed.length === 1 ? "a task that is" : "tasks that are"} closed. Check that there is still something to do.\n  ${lines.join("\n  ")}\nIf it is still needed, repeat it with --seen-closed`, 4);
+const TASK_LIST = String.raw`T\d+(?:\s*\([^)]{0,40}\))?(?:(?:\s*,\s*(?:and\s+)?|\s+(?:and|or)\s+|\s*&\s*)T\d+(?:\s*\([^)]{0,40}\))?)*`, NOT_STARTED = String.raw`(?:unstarted|not\s+(?:yet\s+)?started)`;
+const CALLED_OPEN = [
+  new RegExp(String.raw`\b(${TASK_LIST})\s+(?:(?:is|are|remains?|stays?)\s+(?:still\s+)?(?:open|${NOT_STARTED})|still\s+(?:open|${NOT_STARTED})|${NOT_STARTED})\b`, 'gi'),
+  new RegExp(String.raw`\b(?:still\s+open|${NOT_STARTED})\s*:\s*(${TASK_LIST})`, 'gi'),
+];
+/** The tasks a text itself says are open or not started: "T1 is still open", "T1 and T2 are not started", "still open: T1". Not a question or a condition ("is T1 still open", "if T1 is open"), the past ("T1 was still open") or a denial ("T1 is not open"); another task in the same sentence is not meant. */
+export function calledOpen(text: string): number[] {
+  const ids: number[] = [];
+  for (const form of CALLED_OPEN) for (const found of text.matchAll(form)) {
+    if (/\b(?:is|are|was|were|if|whether|when|while|until|once|unless|after|since)\s+$/i.test(text.slice(0, found.index))) continue;
+    for (const id of found[1].match(/\bT\d+/gi) ?? []) ids.push(Number(id.slice(1)));
+  }
+  return [...new Set(ids)];
+}
+/** T3756: of the closed tasks a mail names (T2166), one is held: the one the text calls open or not started, since the sender does not know that it is over. The rest are told after sending. */
+export function guardNamedClosed(s: Store, text: string, named: Row[], recipients: string[] | 'all', seen: { closed?: SeenClosed }): void {
+  const claimed = calledOpen(text);
+  const closed = named.filter(task => terminal(task) && !seenTask(seen.closed, task) && claimed.includes(Number(task.id)) && reachesWorker(s, task, recipients));
+  if (closed.length) refuseClosed(s, `the text calls ${closed.length === 1 ? "a task" : "tasks"} open that ${closed.length === 1 ? "is" : "are"} closed`, closed);
 }
 function guardAsk(s: Store, task: Row, options: AskOptions): { seen: string[]; seenPulls: string[] } {
   const seen = seenQuestions(s, options.seen);

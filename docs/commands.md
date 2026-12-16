@@ -586,12 +586,16 @@ the question is recorded and one line says what was not checked. A wake's open-w
 own-work entries say so when every pull request a task names is merged; with any state
 unknown they say nothing. A launcher's pending digest does not carry this line.
 
-`send ROLE TEXT --re T` and `handoff T ROLE` hand work on to another agent session, so they are held the same way
-(exit 4, nothing sent) when the task is closed or a pull request its title, body or notes name
-is merged or closed. The refusal prints the task's state, its last note and each such pull
-request. If the mail is still right, repeat it with `--seen-closed` (for a closed task) and
-`--seen-pr 12,13` (every number shown). Mail to a human or a relay, to yourself, or to the
-task's owner is not held, nor is a handoff to yourself. A `send --re T` by T's owner, or by the session that closed it (T2819), is not held either: it is delivered, and the receipt prints `Note: T… is closed (done)` and `Note: PR … is merged` for each closed task or merged or closed pull request it names. A send without `--re`, a send `--re` another's task, and every handoff are held as above.
+`send ROLE TEXT --re T` and `handoff T ROLE` hand work on to another agent session, so they are held once
+(exit 4, nothing sent) when T itself is closed, or closing (done and not yet confirmed, and called so). A `send` is also held when it says itself that a closed
+task is open, still open, unstarted or not started (a question, a condition, the past and a denial do not count, nor does another task in the sentence). The refusal prints the task's state and its last note; if the mail is
+still right, repeat it with `--seen-closed`, alone or with the numbers shown (`--seen-closed T12,T13`, each one
+needed). Mail to a human or a relay, to yourself, or to the task's owner is not held, nor is a `send --re T` by T's
+owner or by the session that closed it (T2819).
+
+Other closed tasks and merged or closed pull requests that the mail names, or the pull requests that T's own text names when the mail names no open
+one, hold nothing (T3756): the mail is sent, and the receipt prints `Note: T… is closed (done)`, `Note: T… is closing (done, not yet confirmed)` or `Note: PR … is
+merged` for each. `--seen-pr 12,13` is still taken, and needed only by `ask-human`; given more than once, every number counts.
 
 `add --for ROLE` (or `--owner`), `send --re T` and `handoff` from an agent session are also held once when they
 may set a second session on one piece of work: an open, doing or in-review task whose owner (or, unowned, the role it is for) is
