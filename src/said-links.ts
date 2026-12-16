@@ -2,7 +2,7 @@
 // command that records, or with 'said link'; nothing is guessed from time or words. No text is copied into a link.
 import { Store, type Row } from './storage.js';
 import { check, integer, now, text } from './errors.js';
-import { saidReader } from './said.js';
+import { permitsSaidLink, saidReader } from './said.js';
 import { repliesTo } from './said-replies.js';
 import { lookupPulls, pullName, pullText, readReferences, taskText, type PullRef } from './pull-requests.js';
 import { workspaceSettings } from './workspace-settings.js';
@@ -13,7 +13,9 @@ type Target = { kind: 'task' | 'question' | 'fact'; ref: string; version: number
 function entry(s: Store, value: string): number {
   check(/^#?[0-9]{1,12}$/.test(value.trim()), 'An entry of what was said is named by its number');
   const number = integer(Number(value.trim().replace('#', '')), 'the number of the entry', 1);
-  check(s.get('SELECT 1 FROM said WHERE workspace_id=? AND id=?', s.ws, number), `No entry ${number} in this workspace's record`, 3);
+  const source = s.get('SELECT nonhuman_input FROM said WHERE workspace_id=? AND id=?', s.ws, number);
+  check(source, `No entry ${number} in this workspace's record`, 3);
+  check(permitsSaidLink(source), `Entry #${number} came from nonhuman input and cannot support a decision link`, 3);
   return number;
 }
 

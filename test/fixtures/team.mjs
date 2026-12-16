@@ -11,7 +11,7 @@ export const fixtureConfig=fileURLToPath(new URL('./team.json',import.meta.url))
 /** Takes migration 35 away (T3105): the closing columns of the two-session close. */
 /** Takes migration 36 away (T3154): the hand-over mark on mail. */
 /** Takes migrations 39 and 38 away: the mark of 39 (its table is made again from itself, T3068), the merges and the cause of a bug (T3448). */
-export const stripRemindersSql="DROP TABLE reminders; DELETE FROM schema_migrations WHERE version=43; ";
+export const stripRemindersSql="DROP TRIGGER immutable_said_source; ALTER TABLE said DROP COLUMN nonhuman_input; DELETE FROM schema_migrations WHERE version=44; DROP TABLE reminders; DELETE FROM schema_migrations WHERE version=43; ";
 export const stripRoleNotesSql=stripRemindersSql+"DROP TABLE role_notes; DELETE FROM schema_migrations WHERE version=42; ";
 /** Takes migration 40 away (T3649): the replies to what was said. */
 export const stripQuestionNextSql=stripRoleNotesSql+"DROP TABLE question_next_steps; DELETE FROM schema_migrations WHERE version=41; ";

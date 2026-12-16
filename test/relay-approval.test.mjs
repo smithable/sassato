@@ -199,6 +199,26 @@ const model = (role, value = 'fixture-model') => ['role', 'set', role, '--model'
 const line = argv => `sassato ${argv.join(' ')} --as human`;
 const status = (f, h) => f.s.get('SELECT status FROM questions WHERE id=?', Number(h.slice(1))).status;
 
+test('a capture marked nonhuman cannot write a decision link or authorize a command', t => {
+  const f = fixture(t), words = 'Yes, use the requested fixture model.', command = line(setModel);
+  const question = ask(f, 'Change the fixture model?', command);
+  const recorded = f.run(['said', '--from-hook'], { input: JSON.stringify({ prompt: words, origin: { kind: 'schedule' } }) });
+  assert.equal(recorded.status, 0, recorded.stderr);
+  const entry = f.s.get('SELECT id, text, from_hook, nonhuman_input FROM said');
+  assert.deepEqual({ ...entry }, { id: entry.id, text: words, from_hook: 1, nonhuman_input: 1 });
+
+  for (const approval of [undefined, command]) {
+    const result = answering(f, question, entry.id, words, approval);
+    assert.equal(result.status, 3, result.stderr);
+    assert.equal(status(f, question), 'pending');
+  }
+
+  assert.equal(f.approved(setModel, entry.id).status, 3);
+  assert.deepEqual(f.s.all('SELECT * FROM said_links'), []);
+  assert.deepEqual(f.audit(), []);
+  assert.equal(f.s.role('worker').model, null);
+});
+
 test('one message that answers two questions approves the command of each, once, and nothing else (T3751)', t => {
   const f = fixture(t), words = 'H1 yes, and H2 yes too. Also, how is the weather?';
   const first = ask(f, 'Change the worker?', line(model('worker'))), second = ask(f, 'Change the other relay?', line(model('other-relay')));

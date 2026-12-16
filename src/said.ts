@@ -17,7 +17,7 @@ const MAX_BYTES = 4_000_000;
 const BUSY_MS = 500;
 const DRAIN_MS = 2_000;
 
-interface Message { text: string; as: string; relay: string; workspace?: string; cwd: string; re?: string; at: string; fromHook?: boolean; session?: string; prompt?: string }
+interface Message { text: string; as: string; relay: string; workspace?: string; cwd: string; re?: string; at: string; fromHook?: boolean; nonhuman?: boolean; session?: string; prompt?: string }
 
 const spoolDir = (db: string) => `${db}-said`;
 const logFile = (db: string) => `${db}-said.log`;
@@ -32,6 +32,9 @@ const reason = (error: unknown): string => error instanceof SyntaxError ? 'bad J
 
 /** What a harness submits as a prompt without a human having typed it, and sassato's own start prompt. */
 const NOT_TYPED = /^\s*(<task-notification>|<system-reminder|<agent-message|<cross-session-message|\[SYSTEM NOTIFICATION|Another Claude session sent a message|This session is being continued from a previous conversation|The user hasn't heard from you|You are the \S+ worker role \S+\.)/;
+
+/** A captured input with explicit nonhuman metadata is never evidence for a new decision. */
+export const permitsSaidLink = (entry: Row): boolean => entry.nonhuman_input !== 1;
 
 export function relaysSaid(s: Store, role: string): boolean {
   const { guard_relays, said_relays } = workspaceSettings(s);
@@ -98,7 +101,7 @@ function store(db: string, file: string, key: string): void {
         if (message.re !== undefined) {
           try { task = Number(s.task(message.re).id); } catch { log(db, 'stored without a task: --re names none in this workspace'); }
         }
-        s.run('INSERT OR IGNORE INTO said(workspace_id,key,human,relayed_by,task_id,said_at,recorded_at,text,from_hook,session,prompt) VALUES(?,?,?,?,?,?,?,?,?,?,?)', s.ws, key, message.as, message.relay, task, message.at, now(), message.text, message.fromHook === true ? 1 : 0, message.session ?? null, message.prompt ?? null);
+        s.run('INSERT OR IGNORE INTO said(workspace_id,key,human,relayed_by,task_id,said_at,recorded_at,text,from_hook,session,prompt,nonhuman_input) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', s.ws, key, message.as, message.relay, task, message.at, now(), message.text, message.fromHook === true ? 1 : 0, message.session ?? null, message.prompt ?? null, message.nonhuman === true ? 1 : 0);
       });
     }
     rmSync(file, { force: true });
@@ -189,13 +192,18 @@ export async function runSaid(argv: string[], database: (path?: string) => strin
     try {
       const raw = await readAll(input);
       if (raw === undefined) { log(db, 'not stored: the message is too long'); return; }
-      let words = raw, turn: ReturnType<typeof turnOf>;
+      let words = raw, turn: ReturnType<typeof turnOf>, nonhuman = false;
       const fromHook = argv.includes('--from-hook');
       if (fromHook) {
-        const hook = JSON.parse(words) as { prompt?: unknown; session_id?: unknown; prompt_id?: unknown }, prompt = hook.prompt;
+        const hook = JSON.parse(words) as {
+          prompt?: unknown; session_id?: unknown; prompt_id?: unknown; isMeta?: unknown; origin?: { kind?: unknown };
+        }, prompt = hook.prompt;
         turn = turnOf(hook);
         if (typeof prompt !== 'string') { log(db, 'not stored: the hook input holds no prompt'); return; }
         if (NOT_TYPED.test(prompt)) return;
+        // Metadata may disqualify an input. An absent marker or one claiming human origin grants no authority.
+        const kind = hook.origin?.kind;
+        nonhuman = hook.isMeta === true || typeof kind === 'string' && kind !== '' && kind !== 'human';
         words = prompt;
       }
       if (!words.trim()) return;
@@ -204,7 +212,7 @@ export async function runSaid(argv: string[], database: (path?: string) => strin
       if (!as) { log(db, 'not stored: --as names the human'); return; }
       const given = option('at'), time = given === undefined ? Date.now() : Date.parse(given);
       if (Number.isNaN(time)) log(db, 'stored with the present time: --at is not a time');
-      const message: Message = { text: words, as, relay, workspace: option('workspace') ?? (process.env.SASSATO_WORKSPACE || undefined), cwd: process.cwd(), re: option('re'), at: new Date(Number.isNaN(time) ? Date.now() : time).toISOString(), fromHook, ...turn };
+      const message: Message = { text: words, as, relay, workspace: option('workspace') ?? (process.env.SASSATO_WORKSPACE || undefined), cwd: process.cwd(), re: option('re'), at: new Date(Number.isNaN(time) ? Date.now() : time).toISOString(), fromHook, nonhuman, ...turn };
       // Asked before anything is written, so that another role's prompt does not reach the disk.
       let why: string | undefined;
       try {
