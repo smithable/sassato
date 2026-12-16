@@ -10,7 +10,7 @@ import { formatDigest } from './wait-digest.js';
 import { parseArgs } from 'node:util';
 import { existsSync, readFileSync, openSync, fstatSync, readSync, closeSync, constants } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { unchangedIdleText, type WaitResult } from './mail-wait.js';
+import { jobSummary, unchangedIdleText, type WaitResult } from './mail-wait.js';
 import { Store, databasePath, SCHEMA_VERSION, type Row } from './storage.js';
 import { humanWaits } from './humans.js';
 import { mootWarnings } from './similar.js';
@@ -406,6 +406,8 @@ function humanOutput(value: unknown, command?: string): string {
     const unchanged=unchangedIdleText(event.idle??event.scored?.idle);
     if(unchanged&&(event.reason==='own-work'||event.reason==='open-work'||event.reason==='spare-work'))summary=unchanged;
     else if(event.reason==='supervisor-ping') summary=`PING generation ${event.generation}, nonce ${event.nonce}: acknowledge through sassato supervise ack NONCE --generation GENERATION after reconciling current state`;
+    else if(event.reason==='job-finished') summary=`JOB ${event.job!.id} ${jobSummary(event.job!)}`;
+    else if(event.reason==='reminder') summary=`REMINDER ${event.reminder!.id} due ${event.reminder!.due_at}`;
     else if(event.reason==='urgent') summary=`URGENT ${event.message!.id} from ${event.message!.sender}: ${event.message!.summary}`;
     else if(event.reason==='reply-needed') summary=`REPLY ${event.message!.id} from ${event.message!.sender} asks for your reply: ${event.message!.summary}`;
     else if(event.reason==='open-work') summary=`OPEN WORK ${(event.tasks??[]).slice(0,8).join(', ')} for ${event.role}, none taken, with nothing written for a while: take one (sassato take ${(event.tasks??[])[0]}), or say why not.`;

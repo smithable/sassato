@@ -1,4 +1,5 @@
 import { DIGEST_LIMIT, DigestWindow, digestText, digestGroup, messageSent, MESSAGE_NOW_SQL, type DigestEntry, type WaitDigest } from './wait-digest.js';
+import { releaseLostRunners } from './jobs.js';
 import { holdActive } from './install-hold.js';
 import { existsSync } from 'node:fs';
 
@@ -38,6 +39,15 @@ export interface WaitResult {
 }
 export interface WaitClock { now():number; monotonic():number; sleep(ms:number):Promise<void> }
 const systemClock:WaitClock={now:Date.now,monotonic:()=>performance.now(),sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))};
+// The same writable wake loops that tick schedules also notice a lost runner.
+function runnerPoll(s:Store,clock:WaitClock) {
+  let next=0;
+  return ()=>{
+    if(clock.monotonic()<next)return;
+    releaseLostRunners(s);
+    next=clock.monotonic()+5000;
+  };
+}
 export interface WaitOptions {
   timeout?:number; stopFile?:string; since?:number; idleMinutes?:number; settle?:number; settleMax?:number;
   defaultIdleMinutes?:number; clock?:WaitClock;
@@ -349,6 +359,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   let stallsNext=options.nudge?nextLook(clock.now()):Infinity;
   // The waiters that look for stalls issue the due schedules too (T1805), from their first look on.
   const ticks=!!options.nudge;
+  const checkRunners=runnerPoll(s,clock);
   const nudgeState:NudgeState={next:nudgeMinutes?clock.now():Infinity,start:{id:latest,at:clock.now()},checked:0,answer:0};
   let freeNext=nudgeMinutes?clock.now():Infinity;
   let nudged=false,beatNext=0,seenMark='',scanned:number|undefined;
@@ -413,7 +424,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
     });
     // Before the return: a waiter that wakes at each mark would otherwise never look.
     if(clock.now()>=stallsNext) {const busy=tellStalls(s,Math.floor(clock.now()))==='busy';stallsNext=busy&&nextLook(clock.now())-clock.now()>20000?clock.now()+10000:nextLook(clock.now());}
-    if(ticks)tickIfDue(s,Math.floor(clock.now()));
+    if(ticks){checkRunners();tickIfDue(s,Math.floor(clock.now()));}
     if(result)return result;
     // A pass that ran to its end has read everything up to the mark; a full page has more to read at once.
     if(!unchanged)seenMark=more?'':mark;
@@ -832,6 +843,7 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
   let stallsNext=options.nudge?nextLook(clock.now()):Infinity;
   // The waiters that look for stalls issue the due schedules too (T1805), from their first look on.
   const ticks=!!options.nudge;
+  const checkRunners=runnerPoll(s,clock);
   const stopResult=(settings:WorkspaceSettings):WaitResult|undefined=>{
     const file=stopFilesOf(options.stopFile,settings.stop_file).find(path=>existsSync(path));
     if(file)return {reason:'stop',role:actor,cursor,stop:{file}};
@@ -846,7 +858,7 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
     observer?.inspect();
     if(ticks&&clock.monotonic()>=beatNext){touchBeat(s,actor);beatNext=clock.monotonic()+BEAT_EVERY;}
     if(clock.now()>=stallsNext) {const busy=tellStalls(s,Math.floor(clock.now()))==='busy';stallsNext=busy&&nextLook(clock.now())-clock.now()>20000?clock.now()+10000:nextLook(clock.now());}
-    if(ticks)tickIfDue(s,Math.floor(clock.now()));
+    if(ticks){checkRunners();tickIfDue(s,Math.floor(clock.now()));}
     const scan=s.snapshot(()=>{
       const settings=workspaceSettings(s);
       const stop=stopResult(settings);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync,rmSync } from 'node:fs';
+import { mkdtempSync,rmSync,writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join,resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -85,4 +85,26 @@ test('a relay writing as a human is held to its own generation, not the human\'s
   t.after(()=>relay.close());
   assert.throws(()=>noteTask(relay,task,'Stale session as the human'),/generation/);
   assert.equal(admin.get("SELECT count(*) n FROM events WHERE entity_id=? AND action='note'",task).n,0);
+});
+
+test('T3795 supervised --no-wait admission uses the worker identity throughout the run',async t=>{
+  const {db,dir,admin}=fixture(t), mem=join(dir,'meminfo');
+  writeFileSync(mem,'MemTotal: 20000000 kB\nMemAvailable: 16000000 kB\n');
+  const run=generation=>spawnSync(process.execPath,['bin/sassato.js','--db',db,'--workspace','demo','--as','builder',
+    'job','run','--kind','other','--no-wait','--',process.execPath,'-e','process.exit(7)'],{
+    encoding:'utf8',timeout:10000,env:{...process.env,SASSATO_JOB_SCOPE:'0',SASSATO_JOB_MEMINFO:mem,
+      SASSATO_JOB_RESERVE_MB:'3072',SASSATO_WORKER_TOKEN:token,SASSATO_WORKER_GENERATION:generation}});
+  assert.equal(run('2').status,4);
+  assert.equal(admin.get('SELECT count(*) n FROM jobs').n,0);
+  const started=run('1');
+  assert.equal(started.status,0,started.stderr);
+  assert.equal(started.stdout.trim(),'J1');
+  for(let i=0;i<200 && admin.get('SELECT status FROM jobs').status!=='done';i++)
+    await new Promise(done=>setTimeout(done,25));
+  const job=admin.get('SELECT * FROM jobs');
+  assert.equal(job.workspace_id,admin.ws);
+  assert.equal(job.role,'builder');
+  assert.equal(job.exit_code,7);
+  assert.equal(JSON.stringify(job).includes(token),false);
+  assert.equal(admin.get("SELECT count(*) n FROM events WHERE entity='job' AND entity_id='builder' AND action='finished'").n,1);
 });
