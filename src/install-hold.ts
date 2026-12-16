@@ -53,14 +53,14 @@ function recorded(s: Store): Hold | undefined {
 }
 
 /** Builds built after a time, each with when it was first seen on this machine (index: entity, then a few rows). */
-function builtAfter(s: Store, since: number): { build: string; seen: number }[] {
-  const out = new Map<string, number>();
+function builtAfter(s: Store, since: number): { build: string; seen: number; built: number }[] {
+  const out = new Map<string, { seen: number; built: number }>();
   for (const w of workspaces(s))
     for (const e of s.all("SELECT entity_id,detail,created_at FROM events WHERE workspace_id=? AND entity='build'", w)) {
       const built = Date.parse(JSON.parse(e.detail)?.built_at), seen = Date.parse(e.created_at);
-      if (built > since && (!out.has(e.entity_id) || seen < out.get(e.entity_id)!)) out.set(e.entity_id, seen);
+      if (built > since && (!out.has(e.entity_id) || seen < out.get(e.entity_id)!.seen)) out.set(e.entity_id, { seen, built });
     }
-  return [...out].map(([build, seen]) => ({ build, seen }));
+  return [...out].map(([build, times]) => ({ build, ...times }));
 }
 
 /** Says this build exists, once on the machine, and only when it was built after a hold that is set: with no hold, a command writes nothing (an event would read as news to every waiter). */
@@ -90,6 +90,22 @@ export function endedBy(s: Store, hold: Hold, at = Date.now()): string | undefin
 export function holdActive(s: Store, at = Date.now()): Hold | undefined {
   const hold = recorded(s);
   return hold && !endedBy(s, hold, at) ? hold : undefined;
+}
+
+/** A build can end a hold in another client or workspace before this supervisor records the clear.
+ * The clearing round waits, and a process still running the old code must leave launches to a fresh build.
+ * Scope the check to the last hold so a later manual clear (e.g. a rollback) still takes effect. */
+export function installTransition(s: Store, roundStart: number): boolean {
+  const last = newestHoldEvent(s);
+  if (!last) return false;
+  const clear = last.action === 'cleared' ? JSON.parse(last.detail) : undefined;
+  if (clear?.by === 'hand') return false;
+  const set = clear ? s.get("SELECT created_at FROM events WHERE id=? AND entity='hold' AND action='set'", Number(clear.set.slice(1))) : last;
+  if (!set) return false;
+  const at = Date.parse(set.created_at);
+  const loaded = LOADED ? Date.parse(LOADED.built_at) : -Infinity;
+  const clearing = clear && Date.parse(last.created_at) >= roundStart;
+  return builtAfter(s, at).some(b => b.seen < at + HOLD_MINUTES * 60_000 && (b.built > loaded || clearing || b.seen >= roundStart));
 }
 
 /** The line a refusal gives. */

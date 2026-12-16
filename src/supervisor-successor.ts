@@ -7,7 +7,7 @@ import { OWN_WRITE } from './mail-wait.js';
 import { idleAlreadyAsked, idleRequest, idleWorkFinished, requestIdleShutdown } from './supervisor-idle.js';
 import { retireHeld } from './supervisor-retire.js';
 import { byFinish, assertFinishStart, offerSameFiles, reportLong, returnPicked, startNext } from './supervisor-next.js';
-import { holdActive, holdReason, settleHold } from './install-hold.js';
+import { holdActive, holdReason, installTransition, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
 import { providerHold } from './usage-readings.js';
 import { randomUUID } from 'node:crypto';
@@ -260,6 +260,7 @@ function mustStillHold(s: Store, role: string, now: number, io: RoundIo, context
     jobs: look.jobs, locks: lockReads(io), stop: look.stop || !!activeStop(s, [role, s.requireActor()]), matches: unreadable(() => recordMatches(s, role, context)),
   };
   const held = holdActive(s);
+  check(!installTransition(s, now), 'A fresh supervisor round is required after install', 4);
   const answer = held ? { verdict: 'held', because: [holdReason(held)] } : decideReplacement(reads);
   io.log({ event: 'actuation', step: 're-read', ...reads, ...(scope === 'unreadable' ? {} : { marked: scope.others, unreadable_processes: scope.unknown }), ...answer });
   check(answer.verdict === 'would replace', answer.because.join('; '), 4);
@@ -349,7 +350,7 @@ function candidate(s: Store, role: string, now: number, io: RoundIo): Candidate 
 /** A generation whose launch intent is recorded: its unit, its registration, the reads again and its release. */
 /** A Codex bootstrap makes its conversation (one short model call) before it registers. */
 const CODEX_REGISTER_MS = 150_000;
-async function bringUp(s: Store, role: string, io: RoundIo, controller: FixtureController, maintenance: SupervisorLease, transition: string, secret: FixtureLaunchSecret, context: Row, reread: () => void): Promise<{ unit: string; pid: number }> {
+async function bringUp(s: Store, role: string, now: number, io: RoundIo, controller: FixtureController, maintenance: SupervisorLease, transition: string, secret: FixtureLaunchSecret, context: Row, reread: () => void): Promise<{ unit: string; pid: number }> {
   const units = unitsOf(io), supervised = context.evidence_kind === SUPERVISED;
   const unit = unitName(secret.worker_id, secret.generation), group = units.cgroup(unit);
   // A unit of this name, or anything left in its group, is not ours to start over.
@@ -367,6 +368,7 @@ async function bringUp(s: Store, role: string, io: RoundIo, controller: FixtureC
   };
   let pid: number;
   try {
+    check(!holdActive(s) && !installTransition(s, now), 'An install interrupted the launch', 4);
     await units.start(unit, context.working_dir, handed.command);
     io.log({ event: 'actuation', role, step: 'spawned', unit, generation: secret.generation });
     pid = await waitFor(() => {
@@ -390,6 +392,7 @@ function startClear(s: Store, role: string, now: number, io: RoundIo, context?: 
   check(!look.stop && !activeStop(s, [role, s.requireActor()]), 'A STOP is active or unknown', 4);
   const held = holdActive(s);
   check(!held, held ? holdReason(held) : '', 4);
+  check(!installTransition(s, now), 'A fresh supervisor round is required after install', 4);
   check(locks !== 'unreadable', 'The lock table cannot be read, or no lock file is named', 4);
   check(!locks.length, `Protected lock(s) held: ${locks.join(', ')}`, 4);
   check(look.jobs === 0, `${look.jobs} sassato job(s) waiting or running for the role`, 4);
@@ -517,7 +520,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
   let unit: string;
   try {
     const context = JSON.parse(s.get('SELECT context FROM managed_workers WHERE id=?', secret.worker_id)!.context as string) as Row;
-    const up = await bringUp(s, role, io, controller, maintenance, secret.transition_id, secret, context, () => startClear(s, role, now, io, context));
+    const up = await bringUp(s, role, now, io, controller, maintenance, secret.transition_id, secret, context, () => startClear(s, role, now, io, context));
     unit = up.unit;
     record(s, role, 'replaced', { worker_id: secret.worker_id, generation: secret.generation, pid: up.pid, unit, first: true });
     io.log({ event: 'actuation', role, step: 'released', generation: secret.generation, pid: up.pid });
@@ -530,6 +533,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
 }
 
 async function replace(s: Store, role: string, now: number, io: RoundIo, policy: SupervisorPolicy, controller: FixtureController, maintenance: SupervisorLease): Promise<void> {
+  if (holdActive(s) || installTransition(s, now)) return;
   const settings = workspaceSettings(s), w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)!;
   const drain = readyDrain(s, w);
   check(drain, 'No ready drain transition', 4);
@@ -590,7 +594,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     phase = 'starting';
     recordEffort(s, role, secret, effort);
     check(enrolled(s, role), SWITCHED_OFF, 4);
-    const { unit, pid } = await bringUp(s, role, io, controller, maintenance, drain.id, secret, context, () => mustStillHold(s, role, now, io, context, old));
+    const { unit, pid } = await bringUp(s, role, now, io, controller, maintenance, drain.id, secret, context, () => mustStillHold(s, role, now, io, context, old));
     phase = 'released';
     record(s, role, 'replaced', { worker_id: w.id, generation: secret.generation, pid, unit });
     io.log({ event: 'actuation', role, step: 'released', generation: secret.generation, pid });
@@ -777,6 +781,7 @@ async function recoverResumed(s: Store, io: RoundIo): Promise<Set<string>> {
 }
 
 const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void> => underLocks(s, async (lock, maintenance, policy) => {
+  if (installTransition(s, now)) return;
   const found = candidate(s, role, now, io);
   if (found?.kind === 'half way') {
     // Only the transition that replacement named: whatever was started for the role since is not its own.
@@ -815,6 +820,7 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
   // T3102: a hold that ended by itself is recorded here once, with the mail; one in force starts no worker below.
   try { const ended = settleHold(s); if (ended) io.log({ event: 'install-hold', cleared: ended.how }); }
   catch (error) { io.log({ event: 'install-hold', error: String((error as Error).message ?? error).slice(0, 500) }); }
+  if (installTransition(s, now)) return void io.log({ event: 'install-hold', waits: 'fresh supervisor round after install' });
   const pendingRecovery = await recoverResumed(s, io);
   const settings = workspaceSettings(s), roles = new Set([...(settings.actuate_roles ?? []).filter((r) => settings.replace_roles?.includes(r)), ...unfinished(s), ...rolesAsked(s)]);
   if (!roles.size) return;
@@ -843,7 +849,7 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
       if (waiting) {
         await underLocks(s, async (lock, maintenance, policy) => {
           const asked = openStart(s, role);
-          if (!asked) return;
+          if (!asked || installTransition(s, now)) return;
           let controller: FixtureController;
           try { controller = await takeController(s, policy, lock, maintenance, io, role); }
           catch (error) { giveUpStart(s, role, now, io, asked, error); throw error; }

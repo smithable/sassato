@@ -3,7 +3,7 @@
 // `supervise start` writes (the enrolment in --real-roles is the human's word); the successor round then acts on it
 // under every check a first start has (STOP, locks, jobs, the switch). A role it cannot read clearly is left alone and
 // the reason is logged: no guessing a task, a checkout or a checkpoint.
-import { holdActive, holdReason } from './install-hold.js';
+import { holdActive, holdReason, installTransition } from './install-hold.js';
 import { realpathSync } from 'node:fs';
 import type { Row, Store } from './storage.js';
 import { getCheckpoint } from './checkpoints.js';
@@ -82,7 +82,7 @@ export function actWithStartAll(providers?: readonly string[], checkpointOf?: (s
       const held = holdActive(s);
       if (activeStop(s, [s.requireActor()])) { if (!waiting) io.log({ event: 'start-all', waits: 'STOP', reason: 'a STOP is active: asked in the first round after it is lifted' }); waiting = true; }
       else if (held) { if (!waiting) io.log({ event: 'start-all', waits: 'install hold', reason: `${holdReason(held)}: asked in the first round after it ends` }); waiting = true; }
-      else { first = false; startAll(s, io, providers, checkpointOf); }
+      else if (!installTransition(s, now)) { first = false; startAll(s, io, providers, checkpointOf); }
     }
     await successorRound(s, now, io);
   };

@@ -1,3 +1,4 @@
+import { setHold, settleHold } from '../dist/install-hold.js';
 import { reportLong,startNext } from '../dist/supervisor-next.js';
 import { withdrawHandover } from '../dist/supervisor-handover.js';
 import { openStart } from '../dist/supervisor-start.js';
@@ -104,6 +105,22 @@ async function drained(t){
 }
 const worker=f=>f.s.get('SELECT * FROM managed_workers WHERE role=?','builder');
 const mailTo=(f,role)=>f.s.all("SELECT m.* FROM messages m JOIN receipts r ON r.message_id=m.id WHERE r.recipient=? ORDER BY m.id",role);
+
+test('a build seen by another client leaves a drained generation intact for a fresh supervisor (T3877)', async t => {
+  const {f,child}=await drained(t), {log,units,io}=service(t,f);
+  const human=new Store(f.db,'human'); human.use('demo'); t.after(()=>human.close());
+  const hold=setHold(human,'install','fixture upgrade');
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(units.started.length,0);
+  settleHold(human,undefined,{build:'next',built_at:new Date(Date.parse(hold.set_at)+1).toISOString()});
+  log.length=0;
+  await successorRound(f.s,Date.now()+1000,io);
+  assert.ok(log.some(e=>e.event==='install-hold' && e.waits),JSON.stringify(log));
+  assert.equal(child.signalCode,null);
+  assert.equal(worker(f).generation,1);
+  assert.equal(units.started.length,0);
+  assert.equal(blockedRole(f.s,'builder'),false);
+});
 
 test('a drained fixture generation is replaced: TERM, a successor under the same role, released once',async t=>{
   const {f,secret,child}=await drained(t),{log,units,io}=service(t,f);

@@ -1138,7 +1138,10 @@ bound, and no-match is never confused with a permission failure.
 
 While the hold is in force, `pick` picks nothing and says why, `job run` refuses a new
 heavy job (exit 4; nothing is queued), and the supervisor starts no worker: the start-all
-waits and an asked start stays open. Running jobs and processes are not stopped, and a job
+waits and an asked start stays open. When a new build ends the hold, the supervisor defers
+starts and replacements through the transition round, even if another client records the
+build. A supervisor still running older code leaves them for a fresh round on the new build.
+Running jobs and processes are not stopped, and a job
 already waiting keeps waiting and starts after the hold. Each live agent role (an armed
 waiter still running, or a running session), but not the one that sets or clears it by
 hand, gets one urgent line when the hold is set
