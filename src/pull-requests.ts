@@ -8,7 +8,7 @@ export interface PullRef { repo: string; number: number }
 export interface PullState extends PullRef { state: 'OPEN' | 'CLOSED' | 'MERGED'; date: string | null; via?: 'mail' | 'task' }
 
 const MAX_LOOKUPS = 8, ONE_LOOKUP_MS = 5000;
-const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
+export const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
 
 const PULL_URL = /https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d{1,7})(?![\w-])/g;
 
@@ -67,7 +67,7 @@ export function taskText(s: Store, task: Row): string {
 export const pullText = (pull: PullState) => `${pull.state}${pull.date ? ` ${pull.date}` : ''}`;
 
 const viewArgs = (pull: PullRef) => ['pr', 'view', String(pull.number), '-R', pull.repo, '--json', 'state,mergedAt,closedAt'];
-const ghEnv = () => ({ ...process.env, GH_PROMPT_DISABLED: '1' });
+export const ghEnv = () => ({ ...process.env, GH_PROMPT_DISABLED: '1' });
 
 function readState(pull: PullRef, stdout: string): PullState | undefined {
   try {

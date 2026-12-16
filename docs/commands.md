@@ -324,7 +324,7 @@ words: none of it goes into a repository, CI, a pull request or a reviewer's inp
 | `tasks [--status all\|open,doing,...] [--owner ROLE] [--for ROLE] [--available] [--spare] [--limit N] [--after T1]` | Default live tasks, 50 per page (maximum 1000); --after follows priority/ID order; JSON includes items/has_more/next_after. Spare tasks are listed apart (JSON `spare`, at most 50, first page only); `--spare` lists only them; `--available` never includes them |
 | `tasks --closed-since DATE\|TIME [--owner ROLE] [--for ROLE] [--limit N] [--line-length N] [--johan-feedback]` | Every work task closed (done or dropped) since then (a date is midnight UTC; a time needs Z or an offset), oldest first (up to 1000, maximum 5000), each with its result since it was last reopened: its last note or drop reason and its done reference, as `note · ref`. A line marked `!` has neither, or names no merged pull request (see `prune`'s `names-merged-pr`), no `#N`, no commit and no other task. JSON: `since`, `items` (`result`, `names_result`), `has_more` |
 | `show T1 [--limit N] [--before-event NUMBER]` | Body, blockers, dependencies, questions and latest 100 audit events by default |
-| `take T1 [--hours 4]` | Atomically claim eligible open work; lease 1–168 hours. On your own task whose lease has run out, renews it |
+| `take T1 [--hours 4]` | Atomically claim eligible open work; lease 1–168 hours. On your own task whose lease has run out, renews it. Also gives the task's last two notes (`recent_notes`) and the open pull requests there are for it (`open_pulls`, each on stderr too); see [What is already there](#what-is-already-there-for-a-task-t3835) |
 | `renew T1 [--hours 4]` | Renew owned lease, including stale lease |
 | `note T1 TEXT` | Append a note, shown with its author. Any role notes any task or topic, held by it or not; it changes no status, owner or text, but it moves the task's version, so a pending `--expect` must be read again. Open or closed. A note on work from a role that is not its holder, creator, target or a human is marked `aside`: it is shown, but never read as a closed task's result, as saying it merged, or as naming its pull request |
 | `note T1 TEXT --words` | The note carries a human's words: it marks the task, and the open work of its topics, as having newer words ([topics.md](topics.md#newer-words-mark-the-open-work-t2269-step-c)) |
@@ -1046,6 +1046,20 @@ task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heav
   load is at or above the core count, only a task whose category is research, review, design or docs and that is
   not heavy is given (T3220): a first line says the load limited the pick, and each line's why says so; with none
   such eligible task, one line says nothing is picked and why. During an install hold nothing is given, whatever the load. `--load` and `--mem` override the readings, as `job run` does.
+
+### What is already there for a task (T3835)
+
+`take` and `pick` name the open pull requests there are for a task, so that work already under way is not done twice.
+
+- A pull request **carries the task** when a `Task: T1` line in its description or its latest 20 commits, its title or
+  its branch has the number; one from a fork is not read for this. It is **named in its text** when the task's title,
+  body or notes name it. Merged and closed ones are left out. At most five are shown for a task.
+- The repositories are those in `pull_repositories` and those the task's text names, asked in one question to `gh` (six
+  seconds at most), after the take is written. With none of them, nothing is asked and `open_pulls` is absent.
+- `open_pulls: []` means that they were read and there is none. What could not be read (`gh` missing, signed out or too
+  slow, no access, or more than 100 open ones) is in `pulls_unchecked`: a take or a pick never fails for it.
+- `take` says each on stderr, and `pick` ends the task's line with `ALREADY OPEN: PR owner/repo#12`. The supervisor's own
+  pick does not ask.
 
 Later (not in this cut):
 
