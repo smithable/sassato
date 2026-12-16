@@ -2,6 +2,7 @@
 // of a finished generation also asks for one fresh start, on the next task the pick gives; a generation younger than
 // eight hours is first offered a task on the same files. A generation at work for a day is reported once, never ended.
 import { pick, type PickLine, type PickOptions } from './pick.js';
+import { check } from './errors.js';
 import type { Row, Store } from './storage.js';
 import { activeStop } from './control.js';
 import { send } from './coordination.js';
@@ -83,19 +84,39 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
   } catch (error) { return { reason: String((error as Error).message ?? error).slice(0, 1000) }; }
   const task = `T${row.id}`;
   if (row.owner !== role) change(s, row, { owner: role, for_role: role }, 'assigned', { note: `Given to ${role} by the supervisor for a fresh start: ${reason}` });
-  s.event(START, role, 'requested', { task, checkout, by: FINISH, picked });
+  const { provider, model } = s.role(role);
+  s.event(START, role, 'requested', { task, checkout, by: FINISH, picked, provider, model });
   return { task, reason };
 }
 
-/** A start asked for by a finish: it may wait for a lock or a job, and needs the list still to name the role. */
+type Finish = Asked & { picked?: boolean; model?: string | null };
+/** A start asked for by a finish: it may wait for a lock or a job. */
 export const byFinish = (asked: Asked): boolean => asked.by === FINISH;
-export const finishStillAllowed = (s: Store, role: string, asked: Asked): boolean => !byFinish(asked) || enabled(s, role);
+
+/**
+ * Refuses a start after a finish that would no longer be asked for. Read before the waits and again in the transaction
+ * that writes the launch intent, since the list, the role, the task, a STOP or a hold may change in between.
+ */
+export function assertFinishStart(s: Store, role: string, asked: Finish): void {
+  if (!byFinish(asked)) return;
+  check(enabled(s, role), 'A start after a finish is asked for a role no longer in pick_start_roles', 4);
+  check(!activeStop(s, [role, s.requireActor()]), 'A STOP is active', 4);
+  const held = holdActive(s);
+  check(!held, held ? holdReason(held) : '', 4);
+  if (!asked.picked) return;
+  const r = s.role(role), needs = s.task(asked.task).needs ?? 'opus';
+  check(r.provider === asked.provider && r.model === asked.model, `${asked.task} was picked for ${asked.provider} ${asked.model}, and ${role} is now ${r.provider} ${r.model}`, 4);
+  check(classesFor(r.provider, r.model).includes(needs), `${asked.task} now needs ${needs}, which ${role} (${r.model}) does not do`, 4);
+}
 
 /** In the transaction that refuses such a start before anything was launched: the picked task is free again. */
-export function returnPicked(s: Store, role: string, asked: Asked & { picked?: boolean }, reason: string): void {
+export function returnPicked(s: Store, role: string, asked: Finish, reason: string): void {
   if (!byFinish(asked) || !asked.picked || openStart(s, role)) return;
   const row = s.task(asked.task);
   if (row.owner !== role || row.status !== 'open') return;
+  // Handed or directed by anyone since, to this role too, it is their assignment and stays.
+  if (s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND id>?
+    AND (json_type(detail,'$.after.owner') IS NOT NULL OR json_type(detail,'$.after.for_role') IS NOT NULL) LIMIT 1`, s.ws, asked.task, asked.id)) return;
   change(s, row, { owner: null, for_role: null }, 'released', { note: `The supervisor's start of ${role} was refused, so the task is free again: ${reason}` });
 }
 

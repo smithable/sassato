@@ -406,8 +406,10 @@ the supervisor start a finished worker's role again on new work. Without it an i
   the role after the last guard goes before the pick. A STOP, an install hold, a provider limit or any other check of a
   first start leaves the role free, with the reason in the log line `no-next-start`; it is not tried again by itself.
 - **Carrying it out.** The next round acts on the request under every check of a first start. It waits for a protected
-  lock or a job, at most 15 minutes. When it is refused before anything is launched, the picked task is free again, with a
-  note. One finish gives at most one start, so the number of workers never grows by itself.
+  lock or a job, at most 15 minutes. The list, a STOP, an install hold, the role's provider and model and the class of a
+  picked task are read again in the transaction that writes the launch intent: a change during the wait refuses the start.
+  When it is refused before anything is launched, the picked task is free again, with a note, unless someone has handed or
+  directed it since. One finish gives at most one start, so the number of workers never grows by itself.
 - **The same files.** A generation released less than eight hours ago is first offered, by one mail, a task that shares an
   area with the one it closed last. It takes the task itself or acknowledges the mail; nothing is assigned. Each task is
   offered once. An older generation gets no offer and ends at its task boundary.

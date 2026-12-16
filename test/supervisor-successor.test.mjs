@@ -3,7 +3,7 @@ import { withdrawHandover } from '../dist/supervisor-handover.js';
 import { openStart } from '../dist/supervisor-start.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { addTask,answerQuestion,askHuman,handoffTask,takeTask,noteTask } from '../dist/tasks.js';
+import { addTask,answerQuestion,askHuman,handoffTask,takeTask,noteTask,updateTask } from '../dist/tasks.js';
 import { bindCheckout,registerCheckout } from '../dist/checkouts.js';
 import { acknowledgeStop,requestStop,resumeWork,stopStatus } from '../dist/control.js';
 import { getNotificationProgress,saveNotificationProgress } from '../dist/notification-progress.js';
@@ -613,6 +613,51 @@ test('a start after a finish is refused, and its task freed, once the role left 
   asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),pick_start_roles:[]}));
   await successorRound(f.s,Date.now(),io);
   assert.match(starts(f).at(-1).reason,/no longer in pick_start_roles/);assert.equal(f.s.task(made).owner,null);assert.equal(worker(f),undefined);
+});
+
+const taskSet=(f,id,column,value)=>f.s.run(`UPDATE tasks SET ${column}=?,version=version+1 WHERE id=?`,value,Number(id.slice(1)));
+const off=f=>asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),pick_start_roles:[]}));
+const sonnet=f=>f.s.run("UPDATE roles SET model='claude-sonnet-5-5' WHERE name='builder'");
+
+test('a picked start is refused, and its task freed, when the role or the task changed while it waited (T3577)',async t=>{
+  for(const [name,alter,reason] of [
+    ['the model',sonnet,/was picked for claude claude-opus-5-5, and builder is now claude claude-sonnet-5-5/],
+    ['the class',(f,id)=>taskSet(f,id,'needs','sonnet'),/now needs sonnet/],
+  ])await t.test(name,async t=>{
+    const {f,io,units,made,retire}=await finished(t,({f})=>newTask(f,'Next work'));await retire();
+    const before=units.started.length;alter(f,made);await successorRound(f.s,Date.now(),io);
+    assert.equal(starts(f).at(-1).action,'refused');assert.match(starts(f).at(-1).reason,reason);
+    assert.equal(f.s.task(made).owner,null);assert.equal(worker(f),undefined);assert.equal(units.started.length,before);
+  });
+});
+
+test('a change during the last idle checks stops the launch intent itself (T3577)',async t=>{
+  const real=FixtureController.prototype.assertIdle;t.after(()=>{FixtureController.prototype.assertIdle=real;});
+  for(const [name,alter,reason] of [
+    ['the list',off,/no longer in pick_start_roles/],
+    ['the model',sonnet,/was picked for claude claude-opus-5-5/],
+    ['the class',(f,id)=>taskSet(f,id,'needs','sonnet'),/now needs sonnet/],
+    ['a STOP',f=>writeFileSync(workspaceSettings(f.s).stop_file,''),/STOP/],
+  ])await t.test(name,async t=>{
+    const {f,io,units,made,retire}=await finished(t,({f})=>newTask(f,'Next work'));await retire();
+    const before=units.started.length;let altered=0;
+    FixtureController.prototype.assertIdle=async function(...args){await real.apply(this,args);if(!altered++)alter(f,made);};
+    await successorRound(f.s,Date.now(),io);FixtureController.prototype.assertIdle=real;
+    assert.equal(altered,1);assert.equal(starts(f).at(-1).action,'refused');assert.match(starts(f).at(-1).reason,reason);
+    assert.equal(starts(f).at(-1).transition,undefined);assert.equal(worker(f),undefined);assert.equal(units.started.length,before);
+    assert.equal(f.s.task(made).owner,null);
+  });
+});
+
+test('a refused start leaves a task that was handed to the role since, and frees one only edited (T3577)',async t=>{
+  for(const [name,act,owner] of [
+    ['handed away and back',(f,id)=>{handoffTask(f.s,id,'first','Look at this first');handoffTask(f.s,id,'builder','Keep this one for builder');},'builder'],
+    ['edited',(f,id)=>updateTask(f.s,id,{title:'A better title',version:f.s.task(id).version}),null],
+  ])await t.test(name,async t=>{
+    const {f,io,made,retire}=await finished(t,({f})=>newTask(f,'Next work'));await retire();
+    asHuman(f,()=>act(f,made));off(f);await successorRound(f.s,Date.now(),io);
+    assert.equal(starts(f).at(-1).action,'refused');assert.equal(f.s.task(made).owner,owner);
+  });
 });
 
 test('a finished worker under eight hours is offered a task on the same files once, an older one is asked to finish (T3577)',async t=>{

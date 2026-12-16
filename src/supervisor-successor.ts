@@ -6,7 +6,7 @@ import { silentEvidence, reportSilentRestart } from './supervisor-silence.js';
 import { OWN_WRITE } from './mail-wait.js';
 import { idleAlreadyAsked, idleRequest, idleWorkFinished, requestIdleShutdown } from './supervisor-idle.js';
 import { retireHeld } from './supervisor-retire.js';
-import { byFinish, finishStillAllowed, offerSameFiles, reportLong, returnPicked, startNext } from './supervisor-next.js';
+import { byFinish, assertFinishStart, offerSameFiles, reportLong, returnPicked, startNext } from './supervisor-next.js';
 import { holdActive, holdReason, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
 import { providerHold } from './usage-readings.js';
@@ -486,7 +486,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     // Older restart requests were written only for Codex. Keep the provider bound across retirement.
     const restartProvider = asked.provider ?? 'codex';
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider), 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
-    check(finishStillAllowed(s, role, asked), 'A start after a finish is asked for a role no longer in pick_start_roles', 4);
+    assertFinishStart(s, role, asked);
     await codexReady(s, role);
     supervisedRuntime(s.path, randomUUID(), 1);
     startClear(s, role, now, io);
@@ -505,7 +505,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     io.log({ event: 'effort', role, task: asked.task, effort: effort.effort, source: effort.source });
     // Read again after the waits above, from what is launched: the provider must still match the request.
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider) && configuration.role_settings?.provider === restartProvider, 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
-    secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}`, start_request: asked.id }, maintenance, true);
+    secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}`, start_request: asked.id }, maintenance, true, () => assertFinishStart(s, role, asked));
   } catch (error) { return outcome('refused', { reason: String((error as Error).message ?? error).slice(0, 1500) }); }
   record(s, role, 'started', { worker_id: secret.worker_id, generation: secret.generation, transition: secret.transition_id });
   recordEffort(s, role, secret, effort);

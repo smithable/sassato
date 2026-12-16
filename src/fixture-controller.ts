@@ -188,7 +188,8 @@ export class FixtureController {
     check(!activeStop(this.s,[role,this.s.requireActor()]),'STOP prevents fixture lifecycle work',4);
   }
   /** `start` is the human start command: without it only a fixture generation is ever launched first. */
-  async beginLaunch(input:FixtureLaunch,maintenance:SupervisorLease,start=false):Promise<FixtureLaunchSecret> {
+  /** `still`: the caller's own conditions, read in the transaction that writes the intent; it throws to refuse. */
+  async beginLaunch(input:FixtureLaunch,maintenance:SupervisorLease,start=false,still?:()=>void):Promise<FixtureLaunchSecret> {
     this.authorize(maintenance);this.permitted(input.role,input.checkout);text(input.idempotency_key,'idempotency key',200);
     const kind=input.configuration.evidence_kind,permittedKind=()=>check(kind===FIXTURE || start && allowedKind(this.s,input.role,{evidence_kind:kind,configuration:input.configuration}),'Real providers have no enabled management adapter',4);
     permittedKind();
@@ -205,7 +206,7 @@ export class FixtureController {
     let context=needsSeed?null:capture();
     await this.assertIdle(input.role,maintenance);
     return this.s.tx(()=>{
-      this.authorize(maintenance);this.permitted(input.role,input.checkout);permittedKind();
+      this.authorize(maintenance);this.permitted(input.role,input.checkout);permittedKind();still?.();
       if(context)assertSupervisorReservation(this.s,input.role,context);
       if(open)check(isOwnedUnblockedOpenTask(this.s,this.s.task(input.task),input.role),'The open task is no longer available for first launch',4);
       const existing=this.s.get('SELECT * FROM managed_workers WHERE role=?',input.role);
