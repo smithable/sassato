@@ -458,13 +458,19 @@ async function handingOver({f,fake},generation){
   return {assignment,ready,endWaiter};
 }
 
-async function idleHandover(t,{model,before}={}) {
+const idleRequests=f=>f.s.get("SELECT count(*) n FROM events WHERE workspace_id=? AND entity='supervisor-idle' AND entity_id='builder' AND action='requested'",f.s.ws).n;
+
+async function idleHandover(t,{finish=true,model,before}={}) {
   const run=await successor(t,model),{f,io,fake}=run;
   const {endWaiter,ready}=await handingOver(run,2);
   await endWaiter();
   f.s.run("UPDATE receipts SET state='done' WHERE workspace_id=? AND recipient='builder'",f.s.ws);
   f.s.run("UPDATE tasks SET status='done' WHERE workspace_id=? AND id=?",f.s.ws,f.s.task(f.task.id).id);
-  await before?.(run);
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(idleRequests(f),0,'an enrolled persistent role stays up by default');
+  if(!finish)return run;
+  asHuman(f,()=>setWorkspaceSettings(f.s,{finish_roles:['builder']}));
+  before?.(run);
   await successorRound(f.s,Date.now(),io);
   const request=f.s.get("SELECT id FROM messages WHERE workspace_id=? AND handover=1 ORDER BY id DESC LIMIT 1",f.s.ws);
   assert.ok(request);
@@ -472,11 +478,47 @@ async function idleHandover(t,{model,before}={}) {
   return {...run,ready};
 }
 
+test('only a human may opt a persistent role into idle shutdown, independently of restart',async t=>{
+  const {f,io}=await idleHandover(t,{finish:false});
+  assert.throws(()=>setWorkspaceSettings(f.s,{finish_roles:['builder']}),/human/i);
+  asHuman(f,()=>{
+    assert.throws(()=>setWorkspaceSettings(f.s,{finish_roles:['first']}),/real_roles/);
+    setWorkspaceSettings(f.s,{restart_roles:['builder']});
+  });
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f).state,'running');
+  assert.equal(idleRequests(f),0);
+});
+
+test('removing idle permission after the request prevents readiness',async t=>{
+  const {f,ready}=await idleHandover(t);
+  asHuman(f,()=>setWorkspaceSettings(f.s,{finish_roles:[]}));
+  refused(await ready(),/prevent idle shutdown/);
+  assert.equal(worker(f).state,'running');
+});
+
+test('removing idle permission at the last signal guard leaves the worker alive',async t=>{
+  const {f,io,ready}=await idleHandover(t);
+  json(await ready());
+  const pid=worker(f).pid,log=io.log;
+  let changed=false;
+  io.log=entry=>{
+    log(entry);
+    if(entry.step!=='signal')return;
+    asHuman(f,()=>setWorkspaceSettings(f.s,{finish_roles:[]}));
+    changed=true;
+  };
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(changed,true);
+  assert.equal(worker(f).pid,pid);
+  assert.doesNotThrow(()=>process.kill(pid,0));
+});
+
 test('a finished worker receives one idle request and retires only after declaring ready',async t=>{
   const {f,io,units,ready,log}=await idleHandover(t);
   await successorRound(f.s,Date.now(),io);
   assert.equal(worker(f).state,'running');
-  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='supervisor-idle' AND action='requested'").n,1);
+  assert.equal(idleRequests(f),1);
   const starts=units.started.length;
   assert.equal(json(await ready()).state,'ready');
   await successorRound(f.s,Date.now(),io);
@@ -502,7 +544,7 @@ test('withdrawing the idle request keeps the worker running without another requ
   await successorRound(f.s,Date.now(),io);
   assert.equal(worker(f).generation,2);
   assert.equal(worker(f).state,'running');
-  assert.equal(f.s.get("SELECT count(*) n FROM messages WHERE workspace_id=? AND handover=1",f.s.ws).n,1);
+  assert.equal(idleRequests(f),1);
 });
 
 // T3577: what follows a finished worker.
@@ -1279,10 +1321,20 @@ test('a start is refused, with the closing command, while the role has an open w
 // as the fixture's provider again for the new start, which the round carries out under every check of a first start.
 const restartEvents=f=>f.s.all("SELECT action,detail FROM events WHERE entity='supervisor-restart' ORDER BY id").map(row=>({action:row.action,...JSON.parse(row.detail)}));
 const asCodex=(f,on)=>{f.s.run('UPDATE roles SET provider=? WHERE name=?',on?'codex':'claude','builder');f.s.run('UPDATE managed_workers SET provider=? WHERE role=?',on?'codex':'claude','builder');};
-async function deadGeneration(t,{restart=true}={}){
+async function deadGeneration(t,{restart=true,enrollment}={}){
   const run=unstarted(t),{f,log,units,io,ask}=run;json(ask());
   await successorRound(f.s,Date.now(),io);
   await until(()=>existsSync(run.fake.seen),'the provider started');
+  if(enrollment){
+    json(await run.fake.ask(1,'supervise','reconcile','--session-id','conversation-1'));
+    const w=worker(f),{session_row_id:session}=f.s.get('SELECT session_row_id FROM checkout_bindings WHERE id=?',w.binding_id);
+    f.s.run("UPDATE checkout_bindings SET provider='codex' WHERE id=?",w.binding_id);
+    f.s.run("UPDATE sessions SET provider='codex' WHERE id=?",session);
+    run.epoch=f.s.event('wake-enrollment','builder','opened',{
+      session:enrollment==='other session'?session+1:session,
+      thread:enrollment==='other thread'?'unrelated':w.external_id,stopGeneration:0,
+    });
+  }
   const actor=f.s.actor;f.s.actor='human';
   if(restart)setWorkspaceSettings(f.s,{...workspaceSettings(f.s),restart_roles:['builder']});
   f.s.event('checkpoint','builder','saved',{format:2});f.s.actor=actor;
@@ -1292,6 +1344,27 @@ async function deadGeneration(t,{restart=true}={}){
   asCodex(f,true);log.length=0;
   return {...run,id};
 }
+
+const lastWake=f=>f.s.get("SELECT id,action,detail FROM events WHERE workspace_id=? AND entity='wake-enrollment' AND entity_id='builder' ORDER BY id DESC LIMIT 1",f.s.ws);
+
+test('restart closes the dead generation’s own waiter enrollment in the retirement transaction',async t=>{
+  const {f,io,epoch,outcome}=await deadGeneration(t,{enrollment:'own'});
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(lastWake(f).action,'closed');
+  assert.equal(JSON.parse(lastWake(f).detail).epoch,epoch);
+  assert.equal(worker(f),undefined);
+  assert.equal(outcome().at(-1).by,'restart');
+});
+
+for(const enrollment of ['other thread','other session'])test('restart preserves both worker and waiter for '+enrollment,async t=>{
+  const {f,io,epoch,id,log}=await deadGeneration(t,{enrollment});
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(lastWake(f).id,epoch);
+  assert.equal(worker(f).id,id);
+  assert.equal(retired(f).length,0);
+  assert.equal(restartEvents(f).length,0);
+  assert.match(log.find(e=>e.event==='restart').reason,/cannot be attributed/);
+});
 
 test('a dead Codex generation of a role in restart_roles is retired and started again, and each step is logged',async t=>{
   const run=await deadGeneration(t),{f,log,io,outcome,id}=run;
@@ -1310,23 +1383,29 @@ test('a dead Codex generation of a role in restart_roles is retired and started 
   assert.equal(worker(f),undefined);assert.equal(blockedRole(f.s,'builder'),true);
 });
 
-test('an enrolled dead Claude worker requests recovery with the same provider',async t=>{
-  const {f,io,outcome}=await deadGeneration(t);
+test('an enrolled dead Claude worker starts again with the same provider',async t=>{
+  const {f,io,outcome,units}=await deadGeneration(t);
   asCodex(f,false);
   await successorRound(f.s,Date.now(),io);
   const request=outcome().at(-1);
   assert.equal(request.by,'restart');
   assert.equal(request.provider,'claude');
   assert.equal(request.task,f.task.id);
+
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(outcome().at(-1).action,'started',JSON.stringify(outcome()));
+  assert.equal(worker(f).provider,'claude');
+  assert.equal(units.started.length,2);
 });
 
 test('a STOP that comes while a dead generation is looked at stands the restart down, unblocked, and nothing is retired',async t=>{
-  const {f,log,io,units}=await deadGeneration(t);
+  const {f,log,io,units,epoch}=await deadGeneration(t,{enrollment:'own'});
   // The STOP comes after the round's own check, while the retirement reads the units: only the check in its transaction sees it.
   const members=units.members;let stopped=false;
   units.members=group=>{if(!stopped){stopped=true;f.s.run("INSERT INTO stop_requests(workspace_id,role,requested_at,requested_by) VALUES(?,'builder',datetime('now'),'human')",f.s.ws);}return members(group);};
   t.after(()=>{units.members=members;});
   await successorRound(f.s,Date.now(),io);
+  assert.equal(lastWake(f).id,epoch,'the enrollment close rolled back');
   assert.equal(stopped,true,JSON.stringify(log));assert.match(log.find(e=>e.event==='restart')?.reason??'',/A STOP came/,JSON.stringify(log));
   assert.equal(restartEvents(f).length,0);
   assert.equal(log.some(e=>e.event==='restart'&&e.step==='asked'),false,JSON.stringify(log));

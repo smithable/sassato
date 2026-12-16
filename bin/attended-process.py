@@ -209,6 +209,9 @@ def signal_guards(fd):
             raise RuntimeError('Task ownership/status changed before signal')
         if guards.get('idle_shutdown'):
             role = guards['roles'][0]
+            settings = connection.execute("SELECT detail FROM events WHERE workspace_id=? AND entity='workspace' AND action IN ('created','settings-updated') ORDER BY id DESC LIMIT 1", (guards['workspace'],)).fetchone()
+            if not settings or role not in json.loads(settings[0]).get('settings', {}).get('finish_roles', []):
+                raise RuntimeError('Idle shutdown permission removed before signal')
             targeted = connection.execute("SELECT 1 FROM tasks WHERE workspace_id=? AND owner IS NULL AND for_role=? AND status NOT IN ('done','dropped') LIMIT 1", (guards['workspace'], role)).fetchone()
             mail = connection.execute("SELECT 1 FROM receipts WHERE workspace_id=? AND recipient=? AND state!='done' LIMIT 1", (guards['workspace'], role)).fetchone()
             if rows or targeted or mail:

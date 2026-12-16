@@ -91,7 +91,7 @@ T3577: `workspace set --pick-start-roles b` (human only, a subset of `finish_rol
 afresh on the next task `pick` gives, once per finish (docs/supervisor.md, "The next start after a finish").
 
 T2425 slice 3: `workspace set --restart-roles b` (human only, a subset of `real_roles`, empty by default) lets the supervisor
-start a dead supervised Codex generation of that role again, at most three times, five minutes apart (docs/supervisor.md,
+start a dead supervised Codex or Claude generation of that role again, at most three times, five minutes apart (docs/supervisor.md,
 "Restarting a dead generation"). `workspace set --end-silent-roles b` (human only, within `restart_roles`, empty by default, on only after H433)
 also ends a live generation that is silent past an unanswered ping and half an hour, so that the restart takes over.
 

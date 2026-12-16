@@ -420,8 +420,8 @@ A blocked task it holds does too; nothing hands it over by itself.
 ### Restarting a dead generation (T2425 slice 3)
 
 `sassato workspace set --restart-roles ROLE --as HUMAN` (human only, a subset of `real_roles`, empty by default) is the
-switch for a supervised **Codex** role whose generation the supervisor started: when the round finds it dead (the
-recorded process positively gone), the supervisor starts it again by itself. A Claude role, a fixture, an attended or a
+switch for a supervised **Codex or Claude** role whose generation the supervisor started: when the round finds it dead (the
+recorded process positively gone), the supervisor starts it again by itself. A fixture, an attended or a
 hand-started role is untouched, and a live generation is never ended here: ending a silent one is a separate switch,
 off until Johan's answer (H433).
 
@@ -436,6 +436,9 @@ For each dead generation, under both supervisor locks:
 3. **Retirement** with every check of `supervise retire` (below): every recorded process of every generation positively
    gone, its units inactive and control groups empty, no process with its marker, no session, waiter or job of the role,
    nothing unreadable. Anything else blocks the role (`restart refused`) and tells. The `retired` event says `by: restart`.
+   On restart an open wake enrollment must match the dead Codex worker's checkout binding,
+   session row and thread. Otherwise retirement is refused with the worker record intact.
+   Closing that enrollment, retiring the record and requesting a start commit together.
 4. **The request**: the same `supervisor-start` request a human's `supervise start` writes, for the record's task and
    checkout, marked `by: restart` with the try, and a `supervisor-restart` `asked` event. The next round acts on it
    under every check of a first start (STOP, protected locks and jobs, the switch, Codex usable); clean or resume is
