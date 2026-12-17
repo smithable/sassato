@@ -1,8 +1,8 @@
 # Sassato web view
 
-Open <http://127.0.0.1:8300/> for sessions, <http://127.0.0.1:8300/tasks> for recent tasks or
-<http://127.0.0.1:8300/said> for what was said to the recorded roles, with the replies, and
-<http://127.0.0.1:8300/questions> for the questions that wait on one human, to read only.
+Open <http://localhost:8300/> for sessions, <http://localhost:8300/tasks> for recent tasks or
+<http://localhost:8300/said> for what was said to the recorded roles, with the replies, and
+<http://localhost:8300/questions> for the questions that wait on one human, to read only.
 The web view listens on IPv4 loopback and accepts GET requests with the matching host.
 There are no browser scripts, external assets, or build dependencies.
 

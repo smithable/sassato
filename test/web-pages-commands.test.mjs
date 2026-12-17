@@ -36,7 +36,7 @@ test('the changes and statistics pages show what their commands return, and end 
 
   const server = webView(async (...argv) => run('eye', ...argv), 'human', prices); server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => new Promise((end) => server.close(end)));
-  const get = async (path) => { const r = await fetch(`http://127.0.0.1:${server.address().port}${path}`); return [r.status, await r.text()]; };
+  const get = async (path) => { const r = await fetch(`http://localhost:${server.address().port}${path}`); return [r.status, await r.text()]; };
   const [changed, changes] = await get('/changes'), [counted, stats] = await get('/stats?days=7');
   assert.deepEqual([changed, counted], [200, 200]);
   assert.match(changes, /A list by day[\s\S]*Where to look:<\/strong> <a href="https:\/\/example\.org\/list"[\s\S]*On the beta now/);

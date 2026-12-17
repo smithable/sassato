@@ -46,16 +46,18 @@ export function webView(read, human, prices) {
     }
   }
   const server = createServer(async (req, res) => {
-    const expected = `${loopback}:${server.address().port}`;
+    const port = server.address().port;
+    const canonical = `localhost:${port}`, oldHost = `${loopback}:${port}`;
+    const host = req.headers.host;
     const reply = (status, body, extra) => {
       res.writeHead(status, { ...headers, ...extra });
       res.end(body);
     };
-    if (req.headers.host !== expected || !req.url?.startsWith("/") || req.url.startsWith("//")) {
+    if ((host !== canonical && host !== oldHost) || !req.url?.startsWith("/") || req.url.startsWith("//")) {
       return reply(400, "Invalid local request");
     }
     if (req.method !== "GET") return reply(405, "Only GET is allowed", { Allow: "GET" });
-    const origin = `http://${expected}`;
+    const origin = `http://${canonical}`;
     const url = URL.parse(req.url, origin);
     if (!url || url.origin !== origin) return reply(400, "Invalid local request");
     // Another port of this machine is another origin but the same site: a page there may link here, not load from here.
@@ -64,6 +66,8 @@ export function webView(read, human, prices) {
       !(req.headers["sec-fetch-mode"] === "navigate" && req.headers["sec-fetch-dest"] === "document")) {
       return reply(403, "Only this page may read from here");
     }
+    // T3740: passkeys use localhost. Keep old GET links working on a single canonical origin.
+    if (host === oldHost) return reply(302, "", { Location: url.href });
     if (!["/", "/questions", "/tasks", "/said", "/changes", "/stats"].includes(url.pathname)) return reply(404, "Page not found");
     try {
       const body = url.pathname === "/"
@@ -90,6 +94,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const workspace = process.env.SASSATO_WEB_WORKSPACE;
   if (!workspace) throw new Error("Set SASSATO_WEB_WORKSPACE to the viewer's workspace.");
   webView(readSassato(workspace), process.env.SASSATO_WEB_HUMAN, process.env.SASSATO_WEB_PRICES).listen(8300, loopback, () => {
-    console.log("Sassato web view at http://127.0.0.1:8300/");
+    console.log("Sassato web view at http://localhost:8300/");
   });
 }
