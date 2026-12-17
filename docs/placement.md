@@ -11,14 +11,21 @@ approves each one.
 
 | Act | Commands | Role checked |
 | - | - | - |
-| `route` | `add --for/--owner`, `update` when the target or a signal changes, `handoff` | the target |
-| `take` | `take`, `renew`, and `pick` (which passes over a refused offer) | the taker |
+| `route` | `add --for/--owner`, `update` when the target or a signal changes, `handoff` | the target; owner and target both when they differ |
+| `take` | `take`, `renew`, and `pick` | the taker |
 | `read` | `submit --reviewer`, `review --approve/--reject` | each reader |
 
 Every check that existed before still runs first. For example, an owner cannot review its own
 submission.
 
 `placement check T1 ROLE [--act route|take|read]` prints the findings and writes nothing.
+
+In `pick`, the check comes before any slot or heavy place is counted, so a refused task never hides one that
+fits. A line to a role is checked for that role. A new-worker line is checked for the role asking (a waiter's
+offer), or else for each kind of worker the workspace has for the task's class (family and advisor). It is
+dropped only when none fits. `pick` offers nothing it did not offer before.
+
+Every write that goes ahead with findings says them on stderr, and adds them to its JSON as `warnings`.
 
 ## Levels
 
@@ -59,7 +66,8 @@ A human target, such as a human-only task, gets no placement findings.
   - So is a reader whose family or advisor family is among the authors' families.
   - A reader's families are its own now, plus those before and after every change of model it made
     to itself since the task's first contribution. A change made by a human or a launch replaces
-    the old model.
+    the old model, and so does the start of the reader's current session: self-changes before the last
+    such reset are not counted.
 - **Authors unknown** (warn): nobody with a known model wrote the task.
 - **Needs** (warn): the task's `needs` is not among the role's classes, as `pick` sees them.
 - **Role state** (warn only): no live session; stale (not seen for 30 minutes and no waiter);

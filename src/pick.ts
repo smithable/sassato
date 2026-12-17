@@ -6,7 +6,7 @@ import { machine } from './jobs.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { more, type ExistingPull } from './existing-work.js';
 import type { Row, Store } from './storage.js';
-import { placementCheck } from './placement.js';
+import { newWorkerKinds, placementCheck, type Finding } from './placement.js';
 
 export const PICK_MIN_MB = 3000;
 const coordinators = (role?: string | null) => role ? ['fable', 'hassist', role] : ['fable', 'hassist'];
@@ -15,7 +15,7 @@ export const WAKEABLE_TASK_SQL = "(t.owner IS NOT NULL OR t.title NOT LIKE 'Feed
 // T3220: what adds almost no load (a read, a document, research, a design note) is still given at a high load, if not heavy.
 export const LIGHT_CATEGORIES = ['research', 'review', 'design', 'docs'];
 /** `needs`: only tasks of these model classes (T3577); unset on a task reads opus. */
-export interface PickOptions { slots?: number; load?: number; mem?: number; needs?: string[] }
+export interface PickOptions { slots?: number; load?: number; mem?: number; needs?: string[]; /** T4154: the role a new-worker line would go to (offeredTask) */ candidate?: string }
 export interface PickLine { task: string; title: string; needs: string; effort: string | null; heavy: boolean; to: string; why: string; open_pulls?: ExistingPull[]; open_pulls_omitted?: number }
 export interface PickResult { picked: PickLine[]; reason: string | null; load: number; cores: number; mem_mb: number; pulls_unchecked?: string[]; pulls_unchecked_omitted?: number }
 
@@ -39,8 +39,8 @@ export function offeredTask(s: Store, role: string, room: Pick<PickOptions, 'loa
   let capacity: ReturnType<typeof machine>;
   try { capacity = machine(); } catch { return; }
   // T4154: an offer the placement check refuses for this role is passed over; the pick offers nothing new.
-  return pickWithCapacity(s, { ...room, needs, slots: 100 }, capacity).picked.find(p => (p.to === 'new worker' || p.to === `to ${role}`)
-    && !placementCheck(s, { act: 'take', role, task: s.task(p.task) }).some(f => f.level === 'refuse'))?.task;
+  // T4154: the placement check of this very role is applied in the pick, before any slot is counted.
+  return pickWithCapacity(s, { ...room, needs, candidate: role }, capacity).picked.find(p => p.to === 'new worker' || p.to === `to ${role}`)?.task;
 }
 
 export function pick(s: Store, options: PickOptions = {}): PickResult {
@@ -78,13 +78,16 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
     // A task owned by or for a role goes only to that role, never to a new worker.
     const target = (row.owner ?? row.for_role) as string | null;
     const heavy = row.heavy === 1;
-    if (heavy && heavyShown) continue;
     const mine = areas(row), near = mine.length ? doing.find(d => eligible(d.owner) && !given.has(d.owner) && (!target || d.owner === target) && areas(d).some(a => mine.includes(a))) : undefined;
     const holder = near ?? (target ? { owner: target, area: '' } : undefined);
-    if (holder ? given.has(holder.owner) : used >= slots) continue;
-    // T4154: a line to a role is dropped when the placement check refuses it; its warnings are said.
-    const findings = holder ? placementCheck(s, { act: 'take', role: holder.owner, task: row }) : [];
-    if (findings.some(f => f.level === 'refuse')) continue;
+    if (holder && given.has(holder.owner)) continue;
+    // T4154: placement first, so a refused task takes no slot and no heavy place: a line to a role is checked
+    // for that role; a new worker for the role asking (offeredTask), or else for every kind of worker of the
+    // task's class, and dropped only when none of them fits. Its warnings are said.
+    const findings = placedFor(s, row, holder?.owner ?? options.candidate);
+    if (!findings) continue;
+    if (heavy && heavyShown) continue;
+    if (!holder && used >= slots) continue;
     if (holder) given.add(holder.owner);
     const why = [`priority ${row.priority}`, `open since ${String(row.created_at).slice(0, 10)}`];
     if (near) why.push(`${near.owner} holds work in ${areas(near).filter(a => mine.includes(a)).join(',')}`);
@@ -97,6 +100,15 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
   }
   if (high) return { ...base, picked, reason: picked.length ? `one-minute load ${load} is at or above ${cores} cores: only a task that is research, review, design or docs and not heavy is given` : `nothing picked: one-minute load ${load} is at or above ${cores} cores, and no eligible task is research, review, design or docs and not heavy` };
   return { ...base, picked, reason: picked.length ? null : 'nothing picked: no open task fits' };
+}
+
+function placedFor(s: Store, row: Row, role: string | undefined): Finding[] | undefined {
+  const refused = (f: Finding[]) => f.some(x => x.level === 'refuse');
+  if (role) { const f = placementCheck(s, { act: 'take', role, task: row }); return refused(f) ? undefined : f; }
+  const kinds = newWorkerKinds(s, row.needs ?? 'opus');
+  if (!kinds.length) return [];
+  const fits = kinds.map(k => placementCheck(s, { act: 'take', role: 'new worker', task: row, subject: k })).filter(f => !refused(f));
+  return fits.length ? fits[0] : undefined;
 }
 
 export function renderPick(r: PickResult): string {

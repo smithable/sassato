@@ -136,6 +136,13 @@ function placed(s: Store, task: Row, role: string | null | undefined, act: Act, 
   const result = enforcePlacement(s, { act, role, task, ...extra }, reason);
   return result ? { placement: result } : {};
 }
+/** Both of a task's targets, its owner and the role it is for, each checked when they differ (all in the write's transaction). */
+function placedTargets(s: Store, task: Row, reason?: string): Row {
+  const roles = [...new Set([task.for_role, task.owner].filter((r): r is string => !!r))];
+  if (!roles.length) return placed(s, task, null, 'route', reason);
+  const results = roles.map(r => placed(s, task, r, 'route', reason).placement).filter(Boolean);
+  return results.length ? { placement: results.length === 1 ? results[0] : results } : {};
+}
 const withModel = (s: Store, detail: Row): Row => ({ ...detail, actor_model: snapshotOf(s, s.requireActor()) });
 export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string; causedBy?: string; ui?: string; scope?: string; critical?: boolean; placementReason?: string }
 /** `from.watcher` marks a task a waiter's tick issued (T1805): the role did not write it. */
@@ -165,7 +172,7 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     if (options.ui !== undefined) s.run('UPDATE tasks SET ui=? WHERE workspace_id=? AND id=?', uiValue(options.ui), s.ws, n);
     if (options.scope !== undefined) s.run('UPDATE tasks SET scope=? WHERE workspace_id=? AND id=?', scopeValue(options.scope), s.ws, n);
     if (options.critical) s.run('UPDATE tasks SET critical=1 WHERE workspace_id=? AND id=?', s.ws, n);
-    const row = s.task(`T${n}`), placement = from.unplaced ? {} : placed(s, row, row.for_role ?? row.owner, 'route', options.placementReason);
+    const row = s.task(`T${n}`), placement = from.unplaced ? {} : placedTargets(s, row, options.placementReason);
     s.event('task', `T${n}`, 'created', { ...taskView(row), ...(from.watcher ? { watcher: true } : {}), ...placement }); indexTask(s, row);
     if (!row.owner && target && /^Feedback/i.test(row.title))
       notify(s, [target], `T${n}: ${row.title}`, row, { daily_feedback: true });
@@ -329,7 +336,7 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions): 
     check(Object.keys(patch).length > 0, 'No task changes provided');
     // The check runs when the target or a signal it reads changes, on the values the update leaves.
     const final = { ...row, ...patch }, signals = ['for_role', 'human_only', 'category', 'work_type', 'needs', 'ui', 'scope', 'critical'].some(k => k in patch);
-    const placement = signals || options.placementReason !== undefined ? placed(s, final, final.for_role ?? final.owner, 'route', options.placementReason) : {};
+    const placement = signals || options.placementReason !== undefined ? placedTargets(s, final, options.placementReason) : {};
     return change(s, row, { ...patch, reviewed_by: null, review_note: null }, 'updated', placement);
   });
 }

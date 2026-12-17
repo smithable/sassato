@@ -675,6 +675,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
       if(!readonly&&!['migrate','hold set','hold clear'].includes(command)&&actor) settled(s);
       // The waiters' own commands, and the stop's, are never reminded of a waiter.
       if(!readonly&&!['migrate','wake','wait','supervise run','stop','stopped','supervise reconcile','supervise ack'].includes(command)) try { mark=lastEvent(s); } catch { /* only a reminder */ }
+      placement.drainReported();
       switch(command) {
         case 'migrate': empty();result={schema:SCHEMA_VERSION,database:s.path};break;
         case 'workspace attach': {const path=arg('path');empty();result=a.attachWorkspace(s,path);break;}
@@ -1038,6 +1039,8 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'archive vacuum': empty();result=ar.vacuumArchive(s,{whileRunning:bool('while-running')});break;
         case 'backup': {const path=arg('backup destination');empty();result=await a.backupDatabase(s,path);break;}
       }
+      // T4154: a write that went ahead on placement findings says them, on stderr and in the JSON's warnings.
+      {const found=placement.drainReported();if(found.length)result=withWarnings(result,found);}
     }
     console.log(bool('json')?JSON.stringify(result):command==='context'?c.renderContext(result as c.ContextData):command==='prune'?renderPrune(result as PruneData,num('line-length')):command==='forgotten'?renderForgotten(result as ForgottenData,{limit:num('limit'),lineLength:num('line-length')}):command==='tasks'&&(str('closed-since')!==undefined||bool('closing'))?renderClosed(result as ClosedData,num('line-length')):command==='topics'?tp.renderTopics(result as Row[]):command==='checks'?renderChecks(result as Row[]):command==='explain'?`Explained ${(result as Row).ask} (${(result as Row).event}).`:command==='relay-actions'?renderRelayActions(result as Row[]):command==='said list'?renderSaid(result as Row):command==='said remove'?('ref' in (result as Row)?renderTextRemoved(result as Row):renderRemoved(result as Row)):command==='said show'?renderTrail(result as Row):command==='said link'?renderLinked(result as Row):command==='said reply'?renderReplyStated(result as Row):command==='said replies'?renderBackfill(result as Row):command==='said page'?renderPage(result as Row):command==='pending-questions'?renderPendingQuestions(result as Row):command==='changes-page'?renderChangesPage(result as Row):command==='stats-page'?renderStatsPage(result as Row):command==='schedule list'?sc.renderSchedules(result as Row):command==='humans'&&bool('brief')?t.renderHumanBrief(result as Parameters<typeof t.renderHumanBrief>[0],num('line-length')):command==='status'?a.renderStatus(result as Row,num('line-length')):command==='pick'?renderPick(result as PickResult):humanOutput(result,command));
     // After the output, on stderr; a failure here never fails the command that was done.

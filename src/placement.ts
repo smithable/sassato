@@ -8,6 +8,7 @@ import { AppError, check } from './errors.js';
 import { modelKey } from './merges.js';
 import { type Row, type Store } from './storage.js';
 import { workspaceSettings } from './workspace-settings.js';
+import { CATEGORIES, NEEDS, TYPES } from './tasks.js';
 
 export const ACTS = ['route', 'take', 'read'] as const;
 export type Act = typeof ACTS[number];
@@ -47,8 +48,8 @@ export function snapshotOf(s: Store, role: string): Snapshot {
 const parse = (detail: string): Row => { try { return JSON.parse(detail); } catch { return {}; } };
 /**
  * A role's model and advisor at an instant, from events only: the last change at or before it, or,
- * when none, the value the first change after it replaced; with no change ever recorded, the value
- * has held all along. What no record says is unknown (null), never today's value.
+ * when none, the value the first change after it replaced. With no record either side, the value is
+ * unknown: never today's row or setting.
  */
 export function modelAt(s: Store, role: string, at: string): Who & { model: string | null; known: boolean } {
   const events = s.all("SELECT action,created_at,detail FROM events_all WHERE workspace_id=? AND entity='role' AND entity_id=? AND action IN ('created','updated') ORDER BY created_at,id", s.ws, role)
@@ -57,11 +58,12 @@ export function modelAt(s: Store, role: string, at: string): Who & { model: stri
   const before = events.filter(e => e.at <= at), after = events.filter(e => e.at > at);
   if (before.length) model = before.at(-1)!.detail.after?.model ?? null;
   else if (after.length) { const first = after[0]; if (first.action === 'created' || !first.detail.before) known = false; else model = first.detail.before.model ?? null; }
-  else { const row = s.get('SELECT model FROM roles WHERE workspace_id=? AND name=?', s.ws, role); if (row) model = row.model ?? null; else known = false; }
+  else known = false;
   const settings = s.all("SELECT created_at,detail FROM events_all WHERE workspace_id=? AND entity='workspace' AND entity_id=? AND action='settings-updated' ORDER BY created_at,id", s.ws, s.workspace)
     .map(e => ({ at: e.created_at as string, detail: parse(e.detail) }));
   const last = settings.filter(e => e.at <= at).at(-1), next = settings.find(e => e.at > at);
-  const advisor = last ? settingsAdvisor(last.detail.settings, role) : next ? settingsAdvisor(next.detail.before, role) : settingsAdvisor(workspaceSettings(s) as unknown as Row, role);
+  if (!last && !next) known = false;
+  const advisor = last ? settingsAdvisor(last.detail.settings, role) : next ? settingsAdvisor(next.detail.before, role) : null;
   if (!known) return { model: null, family: null, advisor_family: null, known: false };
   return { model: model ?? null, family: familyOf(model), advisor_family: familyOf(advisor), known: true };
 }
@@ -101,7 +103,11 @@ function recordedAt(s: Store, pull: string, role: string, at: string): Who & { s
  */
 export function readerFamilies(s: Store, role: string, since: string): Set<string> {
   const now = snapshotOf(s, role), out = new Set<string>([now.family, now.advisor_family].filter((f): f is string => !!f));
-  for (const e of s.all("SELECT actor,detail FROM events_all WHERE workspace_id=? AND entity='role' AND entity_id=? AND action='updated' AND actor=? AND created_at>=? ORDER BY id", s.ws, role, role, since)) {
+  // Only the changes since the last trusted reset count: a change made by another role (a human), or the start of the reader's current session.
+  const reset = s.get("SELECT max(created_at) AS at FROM events_all WHERE workspace_id=? AND entity='role' AND entity_id=? AND action IN ('created','updated') AND actor<>?", s.ws, role, role)?.at;
+  const started = s.get('SELECT started_at FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, role)?.started_at;
+  const from = [since, reset, started].filter((x): x is string => !!x).sort().at(-1)!;
+  for (const e of s.all("SELECT actor,detail FROM events_all WHERE workspace_id=? AND entity='role' AND entity_id=? AND action='updated' AND actor=? AND created_at>=? ORDER BY id", s.ws, role, role, from)) {
     const d = parse(e.detail);
     for (const f of [familyOf(d.before?.model), familyOf(d.after?.model)]) if (f) out.add(f);
   }
@@ -113,26 +119,39 @@ export interface Clause {
   match: Record<string, unknown>; allow?: Entry[]; deny?: Entry[]; supersedes?: string[]; source?: string; text?: string;
 }
 interface Entry { family?: string; advisor?: string; role?: string; when?: Record<string, unknown> }
-const MATCH_KEYS = ['build', 'critical', 'category', 'work_type', 'ui', 'scope', 'needs', 'author_family', 'author_mixed', 'author_unknown', 'role'];
+// Each key's type: true or false, or a list of words from a fixed set (null: any one word).
+const FLAG_KEYS = ['build', 'critical', 'author_mixed', 'author_unknown'];
+const WORD = /^[a-z][a-z0-9._-]{0,63}$/;
+const LIST_KEYS = (): Record<string, readonly string[] | null> => ({ category: CATEGORIES, work_type: TYPES, ui: UI_STAGES, scope: SCOPES, needs: NEEDS, author_family: null, role: null });
+const MATCH_KEYS = [...FLAG_KEYS, 'category', 'work_type', 'ui', 'scope', 'needs', 'author_family', 'role'];
+const word = (v: unknown, label: string): string => { check(typeof v === 'string' && WORD.test(v), `${label} is one lowercase word`, 2); return v as string; };
 const instant = (v: unknown, label: string): string => { check(typeof v === 'string' && !Number.isNaN(Date.parse(v)) && /Z$/.test(v), `${label} must be an exact UTC instant such as 2026-12-23T17:40:00Z`, 2); return new Date(v).toISOString(); };
 function entries(v: unknown, label: string): Entry[] | undefined {
   if (v === undefined) return undefined;
   check(Array.isArray(v) && v.length > 0 && v.length <= 20, `${label} must be a list of entries`, 2);
   return v.map(e => {
     const x = typeof e === 'string' ? { family: e } : e;
-    check(x && typeof x === 'object' && !Array.isArray(x) && Object.keys(x).every(k => ['family', 'advisor', 'role', 'when'].includes(k)) && (x.family || x.role), `${label} entries name a family or a role, with advisor and when optional`, 2);
-    if (x.when !== undefined) matchOf(x.when, `${label}.when`);
-    return x as Entry;
+    check(x && typeof x === 'object' && !Array.isArray(x) && Object.keys(x).every(k => ['family', 'advisor', 'role', 'when'].includes(k)) && (x.family !== undefined || x.role !== undefined), `${label} entries name a family or a role, with advisor and when optional`, 2);
+    const out: Entry = {};
+    if (x.family !== undefined) out.family = word(x.family, `${label}.family`);
+    if (x.advisor !== undefined) out.advisor = word(x.advisor, `${label}.advisor`);
+    if (x.role !== undefined) out.role = word(x.role, `${label}.role`);
+    if (x.when !== undefined) out.when = matchOf(x.when, `${label}.when`);
+    return out;
   });
 }
 function matchOf(v: unknown, label: string): Record<string, unknown> {
   check(v && typeof v === 'object' && !Array.isArray(v), `${label} must be an object`, 2);
+  const out: Record<string, unknown> = {}, lists = LIST_KEYS();
   for (const [k, x] of Object.entries(v as Row)) {
     const key = k.replace(/^not_/, '');
     check(MATCH_KEYS.includes(key), `${label}.${k} is not one of: ${MATCH_KEYS.join(', ')} (each also as not_…)`, 2);
-    check(typeof x === 'boolean' || (Array.isArray(x) && x.length > 0 && x.every(y => typeof y === 'string')), `${label}.${k} is true, false or a list of words`, 2);
+    if (FLAG_KEYS.includes(key)) { check(typeof x === 'boolean', `${label}.${k} is true or false`, 2); out[k] = x; continue; }
+    const allowed = lists[key];
+    check(Array.isArray(x) && x.length > 0 && x.length <= 50, `${label}.${k} is a list of words`, 2);
+    out[k] = (x as unknown[]).map(y => { const w = word(y, `${label}.${k}`); check(!allowed || allowed.includes(w), `${label}.${k}: ${w} is not one of ${allowed?.join(', ')}`, 2); return w; });
   }
-  return v as Record<string, unknown>;
+  return out;
 }
 /** A placement rule's text: a JSON clause, checked when it is proposed and when it is read. */
 export function parseClause(textValue: string): Clause {
@@ -207,28 +226,29 @@ function holds(m: Record<string, unknown>, f: Facts, role: string | null): boole
 const fits = (e: Entry, who: Who & { role: string }, f: Facts): boolean =>
   (!e.role || e.role === who.role) && (!e.family || e.family === who.family) && (!e.advisor || e.advisor === who.advisor_family) && (!e.when || holds(e.when, f, who.role));
 
-export interface CheckInput { act: Act; role: string; task: Row; pending?: string; renew?: boolean }
+/** subject stands for a worker not started yet (pick's new worker): its family and advisor, named by role in the text only. */
+export interface CheckInput { act: Act; role: string; task: Row; pending?: string; subject?: Who }
 /** The findings for a role and a task as the write would leave it. Reads only. */
 export function placementCheck(s: Store, input: CheckInput): Finding[] {
-  const { act, role, task } = input, r = s.role(role), out: Finding[] = [];
+  const { act, role, task } = input, r = input.subject ? { kind: 'agent', provider: null, model: null } as Row : s.role(role), out: Finding[] = [];
   if (r.kind === 'human') return out;
   const at = new Date().toISOString();
   const authors = act === 'read' ? authorsOf(s, task, input.pending) : [];
   const primary = new Set(authors.map(a => a.family).filter((x): x is string => !!x));
   const families = [...new Set(authors.flatMap(a => [a.family, a.advisor_family]).filter((x): x is string => !!x))];
   const f: Facts = { task, build: isBuild(task), critical: isCritical(task), authors, families, mixed: primary.size > 1, unknown: act === 'read' && (!authors.length || authors.some(a => !a.family)) };
-  const me = snapshotOf(s, role), who = { role, family: me.family, advisor_family: me.advisor_family };
+  const me = input.subject ? { ...input.subject, session: null, model: null, advisor: null } : snapshotOf(s, role), who = { role, family: me.family, advisor_family: me.advisor_family };
   // Built-in: own work. The same session that contributed, or a family (an advisor's too) it counts as its own.
   if (act === 'read' && authors.length) {
     const since = authors.map(a => a.at).sort()[0];
-    const mine = readerFamilies(s, role, since), shared = families.filter(x => mine.has(x));
+    const mine = input.subject ? new Set([me.family, me.advisor_family].filter((x): x is string => !!x)) : readerFamilies(s, role, since), shared = families.filter(x => mine.has(x));
     const sameSession = me.session && authors.some(a => a.session === me.session);
     if (sameSession) out.push({ level: 'refuse', rule: 'own-work', text: `${role} in ${me.session} contributed to T${task.id} and cannot read it` });
     else if (shared.length) out.push({ level: 'refuse', rule: 'own-work', text: `${role} counts ${shared.join(', ')} as its own, and T${task.id}'s authors include it: a model does not read its own work` });
   }
   if (act === 'read' && f.unknown) out.push({ level: 'warn', rule: 'authors-unknown', text: `who wrote T${task.id} is not fully known (no merge or submission with a known model); the read is not checked against its author` });
   if (act === 'read' && !me.family) out.push({ level: 'warn', rule: 'model-unknown', text: `${role}'s model ${r.model ?? '(unset)'} has no known family` });
-  if (act !== 'read') out.push(...roleState(s, role, r));
+  if (act !== 'read' && !input.subject) out.push(...roleState(s, role, r));
   const broken: Finding[] = [], rules = rulesInForce(s, broken); out.push(...broken);
   const live = rules.filter(x => x.clause.act.includes(act) && (!x.clause.from || x.clause.from <= at) && (!x.clause.until || at < x.clause.until) && holds(x.clause.match, f, role));
   if (rules.some(x => 'build' in x.clause.match || 'not_build' in x.clause.match) && f.build === null && act !== 'read')
@@ -246,14 +266,14 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
     const said = `${x.key} v${x.version}${x.clause.source ? ` (${x.clause.source})` : ''}: ${x.clause.text ?? `${role} (${me.family ?? 'unknown'}${me.advisor_family ? ` with ${me.advisor_family}` : ''}) does not fit`}`;
     out.push(x.clause.mode === 'report' ? { level: 'warn', rule: x.key, text: `would ${x.clause.level}: ${said}`, report: true } : { level: x.clause.level, rule: x.key, text: said });
   }
-  if (act !== 'read') {
+  if (act !== 'read' && !input.subject) {
     const classes = classesFor(r.provider, r.model), needs = task.needs ?? 'opus';
     if (classes.length && !classes.includes(needs)) out.push({ level: 'warn', rule: 'needs', text: `T${task.id} needs ${needs}; ${role} is ${classes.join('/')}` });
   }
   return out;
 }
 // The same split as pick.ts (kept here to avoid an import cycle).
-function classesFor(provider: string | null, model: string | null): string[] {
+export function classesFor(provider: string | null, model: string | null): string[] {
   if (provider === 'codex') return ['review'];
   if (provider !== 'claude') return [];
   return /sonnet/.test(model ?? '') ? ['sonnet'] : /opus/.test(model ?? '') ? ['opus', 'core'] : [];
@@ -283,6 +303,9 @@ function roleState(s: Store, role: string, r: Row): Finding[] {
  * (exit 3, nothing written, the reason changes nothing); otherwise the findings, and a reason
  * given for warnings, go into the write's event detail.
  */
+// The findings of the writes that went ahead in this process, for the command line to say (drained per command).
+let reported: string[] = [];
+export function drainReported(): string[] { const out = reported; reported = []; return out; }
 export function enforcePlacement(s: Store, input: CheckInput, reason?: string): Row | undefined {
   const findings = placementCheck(s, input), refusals = findings.filter(x => x.level === 'refuse');
   if (refusals.length && !s.acts(s.requireActor())) {
@@ -291,7 +314,19 @@ export function enforcePlacement(s: Store, input: CheckInput, reason?: string): 
   }
   if (reason !== undefined) check(typeof reason === 'string' && reason.trim().length >= 15 && reason.length <= 2000, '--placement-reason is at least 15 characters', 2);
   if (!findings.length) return reason ? { reason } : undefined;
+  for (const x of findings) reported.push(`placement ${input.act} T${input.task.id} for ${input.role}: ${refusals.includes(x) ? 'refuse (a human goes ahead)' : x.report ? 'report' : x.level}: ${x.text}`);
   return { act: input.act, role: input.role, findings: findings.map(x => ({ level: refusals.includes(x) ? 'refuse (human)' : x.level, rule: x.rule, text: x.text })), ...(reason ? { reason } : {}) };
+}
+
+/** The kinds of worker a new worker for a task could be: the family and advisor of each agent role of the task's class. */
+export function newWorkerKinds(s: Store, needs: string): Who[] {
+  const settings = workspaceSettings(s) as unknown as Row, seen = new Map<string, Who>();
+  for (const r of s.all("SELECT name,provider,model FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0", s.ws)) {
+    if (!classesFor(r.provider, r.model).includes(needs)) continue;
+    const who = { family: familyOf(r.model), advisor_family: familyOf(settingsAdvisor(settings, r.name)) };
+    seen.set(`${who.family}/${who.advisor_family}`, who);
+  }
+  return [...seen.values()];
 }
 
 /** `placement check T1 ROLE [--act]`: the findings for a role on a task as it is now (a read act counts the role's own work). Writes nothing. */

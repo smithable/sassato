@@ -11,7 +11,9 @@ import { setRole } from '../dist/coordination.js';
 import { setRoleAdvisor, setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { proposeRule } from '../dist/rules.js';
 import { recordMerge } from '../dist/merges.js';
-import { offeredTask } from '../dist/pick.js';
+import { offeredTask, pick } from '../dist/pick.js';
+import { spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
 import { familyOf, placementCheck, checkCommand, overrides } from '../dist/placement.js';
 
 // T4154: placement checks. Each test builds the records it reads; nothing is taken from a role's row as it is today.
@@ -245,4 +247,70 @@ test('a merge keeps its author role\'s advisor beside the trailer', t => {
   as(s, 'human', () => setRoleAdvisor(s, 'sop', 'off'));
   const findings = read(s, row, 'op'); assert.equal(verdict(findings), 'R', 'the advisor at the merge counts');
   assert.equal(verdict(read(s, row, 'sol')), 'A');
+});
+
+// Regressions from the first code read of #358.
+
+test('the command line says the findings of a write that went ahead, and keeps its JSON', t => {
+  const { s, path } = fixture(t); s.close();
+  const r = spawnSync(process.execPath, [resolve('bin/sassato.js'), '--db', path, '--workspace', 'team', '--as', 'human', '--json', 'add', 'routed work', '--for', 'op'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /warning: placement route T\d+ for op: warn: op has no live session/);
+  const out = JSON.parse(r.stdout); assert.ok(out.warnings.some(w => /not-running|no live session/.test(w))); assert.equal(out.for_role, 'op');
+});
+
+test('both targets are checked when owner and target differ, all or nothing', t => {
+  const { s } = fixture(t);
+  rule(s, 'placement.build-sol', { act: ['route', 'take'], level: 'refuse', match: { build: true }, allow: ['sol'] });
+  const before = s.get('SELECT count(*) AS n FROM tasks').n;
+  refused(() => as(s, 'lead', () => addTask(s, { title: 'x', category: 'engine', type: 'feature', owner: 'op', forRole: 'sol' })), /for op/);
+  assert.equal(s.get('SELECT count(*) AS n FROM tasks').n, before, 'nothing written');
+  let row = as(s, 'human', () => addTask(s, { title: 'held', forRole: 'sol' })); row = as(s, 'sol', () => takeTask(s, row.id));
+  refused(() => as(s, 'sol', () => updateTask(s, row.id, { version: row.version, forRole: 'op', category: 'engine', type: 'feature' })), /for op/);
+  assert.equal(s.task(row.id).category, null);
+});
+
+test('a clause is checked key by key at proposal, nested ones too', t => {
+  const { s } = fixture(t);
+  const bad = clause => assert.throws(() => as(s, 'lead', () => proposeRule(s, 'placement.bad', JSON.stringify(clause))), e => e.code === 2);
+  bad({ act: 'read', level: 'refuse', match: { author_family: true } });
+  bad({ act: 'read', level: 'refuse', match: { build: ['yes'] } });
+  bad({ act: 'read', level: 'refuse', match: { category: ['kitchen'] } });
+  bad({ act: 'read', level: 'refuse', match: {}, allow: [{ family: 'sol', when: { scope: true } }] });
+  bad({ act: 'read', level: 'refuse', match: {}, allow: [{ role: 7 }] });
+  bad({ act: 'read', level: 'refuse', match: {}, allow: [{ family: 'sol', advisor: ['opus'] }] });
+  bad({ act: 'read', level: 'refuse', match: { not_role: 'op' } });
+});
+
+test('pick: a refused task takes no slot; a new worker is offered only when some worker of the class fits', t => {
+  const { s } = fixture(t);
+  rule(s, 'placement.build-sonnet-opus', { act: ['route', 'take'], level: 'refuse', match: { build: true }, allow: [{ family: 'sonnet', advisor: 'opus' }] });
+  const head = as(s, 'human', () => addTask(s, { title: 'studio feature', category: 'studio', type: 'feature', needs: 'opus', priority: 80, heavy: true }));
+  const next = as(s, 'human', () => addTask(s, { title: 'heavy diagnosis', category: 'diagnosis', needs: 'opus', priority: 50, heavy: true }));
+  const room = { load: 0.5, mem: 8000 };
+  assert.deepEqual(pick(s, room).picked.map(p => p.task), [next.id], 'the refused head takes neither the slot nor the heavy place');
+  assert.equal(offeredTask(s, 'op', room), next.id);
+  const sonnet = as(s, 'human', () => addTask(s, { title: 'sonnet build', category: 'studio', type: 'feature', needs: 'sonnet', priority: 90 }));
+  assert.equal(pick(s, room).picked[0].task, sonnet.id, 'a Sonnet with the Opus advisor exists, so a new worker may fit');
+  assert.equal(offeredTask(s, 'son', room), undefined, 'but not the plain Sonnet that asks');
+  assert.equal(offeredTask(s, 'sop', room), sonnet.id);
+});
+
+test('history: what no record says is unknown, never today\'s row; a human reset or a new session ends counted self-edits', t => {
+  const { s } = fixture(t);
+  s.run("INSERT INTO roles(workspace_id,name,kind,provider,model) VALUES(?,?,?,?,?)", s.ws, 'ghost', 'agent', 'claude', 'claude-opus-5-5');
+  const task = as(s, 'human', () => addTask(s, { title: 'old work' }));
+  as(s, 'ghost', () => s.event('task', task.id, 'submitted', { note: 'from before snapshots' }));
+  const findings = read(s, task, 'op');
+  assert.equal(verdict(findings), 'A'); assert.ok(findings.some(f => f.rule === 'authors-unknown'), 'unknown, not borrowed from the row');
+  const work = authored(s, ['op']);
+  as(s, 'y', () => setRole(s, 'y', { model: 'gpt-6.3-sol' }));
+  assert.equal(verdict(read(s, work, 'y')), 'R');
+  as(s, 'human', () => setRole(s, 'y', { model: 'gpt-6.3-sol' }));
+  assert.equal(verdict(read(s, work, 'y')), 'A', 'a human reset ends the earlier self-edits');
+  const later = authored(s, ['op']);
+  as(s, 'y', () => setRole(s, 'y', { model: 'claude-opus-5-5' })); as(s, 'y', () => setRole(s, 'y', { model: 'gpt-6.3-sol' }));
+  assert.equal(verdict(read(s, later, 'y')), 'R');
+  session(s, 'y');
+  assert.equal(verdict(read(s, later, 'y')), 'A', 'a new session starts from its model now');
 });
