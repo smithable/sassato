@@ -77,7 +77,7 @@ export function authorsOf(s: Store, task: Row, pending?: string): Author[] {
   const out: Author[] = [];
   for (const m of s.all(`SELECT a.model,a.role,g.merged_at,g.repository,g.number FROM merge_tasks t JOIN merges g ON g.id=t.merge_id JOIN merge_authors a ON a.merge_id=g.id
     WHERE t.workspace_id=? AND t.task_id=? ORDER BY g.merged_at`, s.ws, task.id)) {
-    const role = m.role ? String(m.role) : null, then = role ? recordedAt(s, role, m.merged_at) : undefined;
+    const role = m.role ? String(m.role) : null, then = role ? recordedAt(s, `${m.repository}#${m.number}`, role, m.merged_at) : undefined;
     out.push({ role, family: familyOf(m.model), advisor_family: then?.advisor_family ?? null, session: then?.session ?? null, at: m.merged_at, source: `merge ${m.repository}#${m.number}` });
   }
   for (const e of s.all("SELECT actor,created_at,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id", s.ws, `T${task.id}`)) {
@@ -87,10 +87,10 @@ export function authorsOf(s: Store, task: Row, pending?: string): Author[] {
   if (pending) { const snap = snapshotOf(s, pending); out.push({ role: pending, family: snap.family, advisor_family: snap.advisor_family, session: snap.session, at: new Date().toISOString(), source: 'submitting' }); }
   return out;
 }
-// The snapshot a merge record kept for its merging role, else the rebuilt history.
-function recordedAt(s: Store, role: string, at: string): Who & { session: string | null } {
-  const e = s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='merge' AND actor=? AND created_at<=? ORDER BY created_at DESC,id DESC LIMIT 1", s.ws, role, at);
-  const snap = e ? parse(e.detail).actor_model : undefined;
+// The snapshot the merge's record kept for an author role, else the history rebuilt at the merge.
+function recordedAt(s: Store, pull: string, role: string, at: string): Who & { session: string | null } {
+  const e = s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='merge' AND entity_id=? AND action IN ('recorded','updated') ORDER BY id LIMIT 1", s.ws, pull);
+  const snap = e ? parse(e.detail).author_models?.[role] : undefined;
   return snap ? { family: snap.family ?? null, advisor_family: snap.advisor_family ?? null, session: snap.session ?? null } : { ...modelAt(s, role, at), session: null };
 }
 
@@ -292,4 +292,24 @@ export function enforcePlacement(s: Store, input: CheckInput, reason?: string): 
   if (reason !== undefined) check(typeof reason === 'string' && reason.trim().length >= 15 && reason.length <= 2000, '--placement-reason is at least 15 characters', 2);
   if (!findings.length) return reason ? { reason } : undefined;
   return { act: input.act, role: input.role, findings: findings.map(x => ({ level: refusals.includes(x) ? 'refuse (human)' : x.level, rule: x.rule, text: x.text })), ...(reason ? { reason } : {}) };
+}
+
+/** `placement check T1 ROLE [--act]`: the findings for a role on a task as it is now (a read act counts the role's own work). Writes nothing. */
+export function checkCommand(s: Store, task: string, role: string, act: string = 'route'): Row {
+  check((ACTS as readonly string[]).includes(act), `--act takes ${ACTS.join(', ')}`, 2);
+  return s.snapshot(() => {
+    const row = s.task(task); s.role(role);
+    const findings = placementCheck(s, { act: act as Act, role, task: row });
+    return { task, role, act, refused: findings.some(f => f.level === 'refuse'), findings };
+  });
+}
+/** `placement overrides [--since DATE]`: the writes that went ahead on warnings with a reason given, newest first. */
+export function overrides(s: Store, options: { since?: string; limit?: number } = {}): Row[] {
+  const since = options.since ?? '1970-01-01', limit = Math.min(Math.max(Number(options.limit ?? 50), 1), 500);
+  check(!Number.isNaN(Date.parse(since)), '--since takes a date or time', 2);
+  return s.all(`SELECT id,entity_id,actor,action,created_at,detail FROM events_all WHERE workspace_id=? AND entity='task' AND created_at>=? AND detail LIKE '%"reason"%' AND detail LIKE '%"placement"%' ORDER BY id DESC LIMIT ?`,
+    s.ws, new Date(since).toISOString(), limit * 4).flatMap(e => {
+    const p = parse(e.detail).placement, list = (Array.isArray(p) ? p : p ? [p] : []).filter((x: Row) => x?.reason);
+    return list.map((x: Row) => ({ event: `E${e.id}`, task: e.entity_id, action: e.action, actor: e.actor, at: e.created_at, role: x.role ?? null, reason: x.reason, findings: x.findings ?? [] }));
+  }).slice(0, limit);
 }

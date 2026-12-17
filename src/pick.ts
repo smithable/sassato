@@ -6,6 +6,7 @@ import { machine } from './jobs.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { more, type ExistingPull } from './existing-work.js';
 import type { Row, Store } from './storage.js';
+import { placementCheck } from './placement.js';
 
 export const PICK_MIN_MB = 3000;
 const coordinators = (role?: string | null) => role ? ['fable', 'hassist', role] : ['fable', 'hassist'];
@@ -37,7 +38,9 @@ export function offeredTask(s: Store, role: string, room: Pick<PickOptions, 'loa
   // A waiter must still deliver STOP and mail if machine capacity is unreadable.
   let capacity: ReturnType<typeof machine>;
   try { capacity = machine(); } catch { return; }
-  return pickWithCapacity(s, { ...room, needs }, capacity).picked.find(p => p.to === 'new worker' || p.to === `to ${role}`)?.task;
+  // T4154: an offer the placement check refuses for this role is passed over; the pick offers nothing new.
+  return pickWithCapacity(s, { ...room, needs, slots: 100 }, capacity).picked.find(p => (p.to === 'new worker' || p.to === `to ${role}`)
+    && !placementCheck(s, { act: 'take', role, task: s.task(p.task) }).some(f => f.level === 'refuse'))?.task;
 }
 
 export function pick(s: Store, options: PickOptions = {}): PickResult {
@@ -79,12 +82,16 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
     const mine = areas(row), near = mine.length ? doing.find(d => eligible(d.owner) && !given.has(d.owner) && (!target || d.owner === target) && areas(d).some(a => mine.includes(a))) : undefined;
     const holder = near ?? (target ? { owner: target, area: '' } : undefined);
     if (holder ? given.has(holder.owner) : used >= slots) continue;
+    // T4154: a line to a role is dropped when the placement check refuses it; its warnings are said.
+    const findings = holder ? placementCheck(s, { act: 'take', role: holder.owner, task: row }) : [];
+    if (findings.some(f => f.level === 'refuse')) continue;
     if (holder) given.add(holder.owner);
     const why = [`priority ${row.priority}`, `open since ${String(row.created_at).slice(0, 10)}`];
     if (near) why.push(`${near.owner} holds work in ${areas(near).filter(a => mine.includes(a)).join(',')}`);
     else if (target) why.push(`routed to ${target}`);
     else used++;
     if (heavy) heavyShown = true;
+    for (const f of findings) if (!['not-running', 'stale', 'busy', 'usage'].includes(f.rule)) why.push(`placement: ${f.text}`);
     if (high) why.push(`given at one-minute load ${load} on ${cores} cores because it is ${row.category} and not heavy`);
     picked.push({ task: `T${row.id}`, title: row.title, needs: row.needs ?? 'opus', effort: row.effort ?? null, heavy, to: holder ? `to ${holder.owner}` : 'new worker', why: why.join('; ') });
   }
