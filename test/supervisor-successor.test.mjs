@@ -530,12 +530,12 @@ async function handingOver({f,fake},generation){
 
 const idleRequests=f=>f.s.get("SELECT count(*) n FROM events WHERE workspace_id=? AND entity='supervisor-idle' AND entity_id='builder' AND action='requested'",f.s.ws).n;
 
-async function idleHandover(t,{finish=true,model,before}={}) {
+async function idleHandover(t,{finish=true,model,before,dropped=false}={}) {
   const run=await successor(t,model),{f,io,fake}=run;
   const {endWaiter,ready}=await handingOver(run,2);
   await endWaiter();
   f.s.run("UPDATE receipts SET state='done' WHERE workspace_id=? AND recipient='builder'",f.s.ws);
-  f.s.run("UPDATE tasks SET status='done' WHERE workspace_id=? AND id=?",f.s.ws,f.s.task(f.task.id).id);
+  f.s.run("UPDATE tasks SET status=? WHERE workspace_id=? AND id=?",dropped?'dropped':'done',f.s.ws,f.s.task(f.task.id).id);
   await successorRound(f.s,Date.now(),io);
   assert.equal(idleRequests(f),0,'an enrolled persistent role stays up by default');
   if(!finish)return run;
@@ -594,6 +594,14 @@ test('a finished worker receives one idle request and retires only after declari
   await successorRound(f.s,Date.now(),io);
   assert.equal(worker(f),undefined,JSON.stringify(log));
   assert.equal(units.started.length,starts);
+});
+
+test('work arriving after a dropped launch task prevents idle readiness',async t=>{
+  const {f,ready}=await idleHandover(t,{dropped:true});
+  assert.equal(idleRequests(f),1);
+  addTask(f.s,{title:'Another assignment before readiness',forRole:'builder'});
+  refused(await ready(),/New work, mail or jobs prevent idle shutdown/);
+  assert.equal(worker(f).state,'running');
 });
 
 for (const arrival of ['work','mail']) test(`new ${arrival} after an idle request keeps the worker running`,async t=>{
