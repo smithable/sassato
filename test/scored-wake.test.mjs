@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { Store } from '../dist/storage.js';
 import { initWorkspace, showRecord } from '../dist/admin.js';
 import { acknowledge, inbox, registerSession, send, wakeAudit } from '../dist/coordination.js';
-import { addTask, blockTask, handoffTask, takeTask, noteTask, updateTask } from '../dist/tasks.js';
+import { addTask, blockTask, resolveBlocker, doneTask, handoffTask, takeTask, noteTask, updateTask } from '../dist/tasks.js';
 import { waitForWork } from '../dist/mail-wait.js';
 import { wake } from '../dist/wake.js';
 import { enrollPendingWake, readPendingWake, stagePendingWake } from '../dist/pending-wake.js';
@@ -234,6 +234,9 @@ test('CLI parses decimal scores and human settings against the fixture DB', t=>{
   const sent=run('a','send','b','Test','--urgency','9','--reason','Time-sensitive decision');
   assert.equal(sent.status,0,sent.stderr);assert.equal(JSON.parse(sent.stdout).urgency,9);
   assert.equal(run('a','workspace','set','--wake-mode','scored').status,3);
+  assert.equal(run('a','workspace','set','--orchestrator','a').status,3);
+  assert.equal(JSON.parse(run('human','workspace','set','--orchestrator','b').stdout).orchestrator,'b');
+  assert.equal(JSON.parse(run('human','workspace','set','--orchestrator','none').stdout).orchestrator,undefined);
   const configured=run('human','workspace','set','--wake-mode','scored','--speed','fast','--wake-roles','{"b":{"threshold":14}}');
   assert.equal(configured.status,0,configured.stderr);
   assert.deepEqual(JSON.parse(configured.stdout).wake_roles,{b:{threshold:14}});
@@ -433,4 +436,30 @@ test('T3767 a scored job receipt from wait --json saves without replay',t=>{
   const next=run('wait','--timeout','1');
   assert.equal(next.status,5,next.stderr);
   assert.equal(JSON.parse(next.stdout).reason,'timeout');
+});
+
+test('the former blocker gets no task-ready or finished points for another role’s task',async t=>{
+  const f=fixture(t);
+  f.opt({wake_roles:{b:{threshold:1}}});
+  const item=addTask(f.b,{title:'For A',forRole:'a'});
+  const block=blockTask(f.b,item.id,{kind:'other',waitingOn:'b',body:'daily pass'});
+  resolveBlocker(f.operator,block.id,'done sorting');
+  const wait=()=>waitForWork(f.b,{timeout:1,clock:controlled(f.base),idleMinutes:0});
+  assert.equal((await wait()).reason,'timeout');
+  takeTask(f.a,item.id);
+  doneTask(f.a,item.id);
+  assert.equal((await wait()).reason,'timeout');
+});
+
+test('daily feedback and ordinary mail do not score for the orchestrator, a direct request does',async t=>{
+  const f=fixture(t);
+  f.opt({orchestrator:'b',wake_roles:{b:{threshold:1}}});
+  const item=addTask(f.a,{title:'Feedback (workflow): duplicate',forRole:'b'});
+  const mail=f.mail();
+  const wait=()=>waitForWork(f.b,{timeout:1,clock:controlled(f.base),idleMinutes:0});
+  assert.equal((await wait()).reason,'timeout');
+  blockTask(f.a,item.id,{kind:'other',waitingOn:'b',body:'daily pass'});
+  const request=f.mail({needsReply:true});
+  const result=await wait();
+  assert.deepEqual(result.digest.entries.map(e=>[e.id,e.weight]),[[request.id,3],[mail.id,0]]);
 });

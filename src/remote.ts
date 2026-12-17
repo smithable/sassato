@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import type { Store, Row } from './storage.js';
 import { check } from './errors.js';
 import { terminal, noteTask } from './tasks.js';
+import { workspaceSettings } from './workspace-settings.js';
 import { send } from './coordination.js';
 
 /** T3027: the PC queue is issues in one private GitHub repository; only a task's title and body leave the machine. */
@@ -28,8 +29,11 @@ const repoName = (repo: string | undefined): string => {
   check(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value) && !value.startsWith('-'), 'Repository must be OWNER/NAME', 2);
   return value;
 };
-/** Fable and a human only: the commands send text outside the machine. */
-function allowed(s: Store): void { check(s.acts(s.requireActor()) || s.requireActor() === 'fable', 'Remote export and import are for the role fable and for a human', 3); }
+/** Only one agent may send text off-machine. Preserve the old default until a human changes it. */
+function allowed(s: Store): void {
+  const role = workspaceSettings(s).orchestrator ?? 'fable', actor = s.requireActor();
+  check(s.acts(actor) || actor === role, `Remote export and import are for the role ${role} and for a human`, 3);
+}
 
 /** Text leaves only for a private repository (Fable's read of #257). */
 function requirePrivate(gh: Gh, repo: string): void {

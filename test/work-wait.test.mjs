@@ -5,11 +5,11 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Store} from '../dist/storage.js';
-import {initWorkspace} from '../dist/admin.js';
+import {initWorkspace,search} from '../dist/admin.js';
 import {send,inbox,acknowledge} from '../dist/coordination.js';
 import {requestStop,resumeWork,acknowledgeStop} from '../dist/control.js';
 import {addTask,askHuman,answerQuestion,blockTask,resolveBlocker,addDependency,removeDependency,takeTask,doneTask,dropTask,reopenTask,releaseTask,handoffTask,updateTask} from '../dist/tasks.js';
-import {waitForWork,idleOpenWork} from '../dist/mail-wait.js';
+import {waitForWork,idleOpenWork,nudgeWork} from '../dist/mail-wait.js';
 import {workspaceSettings,setWorkspaceSettings} from '../dist/workspace-settings.js';
 function fixture(t){
   const dir=mkdtempSync(join(tmpdir(),'sassato-workwait-')),path=join(dir,'state.db'),s=new Store(path,'human',{create:true});
@@ -219,4 +219,49 @@ test('open_work_roles: an unowned, unrouted task wakes only the listed roles; ow
   setWorkspaceSettings(f.s,{open_work_roles:null});since=f.cursor();const again=addTask(f.s,{title:'Unset again'});
   assert.equal((await wait(f,since)).task,again.id);
   assert.throws(()=>setWorkspaceSettings(f.s,{open_work_roles:['nobody']}));
+});
+
+test('daily feedback remains searchable and in the inbox without an assignment or idle wake', async t=>{
+  const f=fixture(t),since=f.cursor();
+  const item=addTask(f.s,{title:'Feedback (issue): slow labels',forRole:'a'});
+  assert.equal(inbox(f.reader,{peek:true})[0].task_id,item.id);
+  assert.deepEqual(search(f.reader,'slow labels',{type:'task'}).map(r=>r.id),[item.id]);
+  assert.deepEqual(idleOpenWork(f.reader,'a'),[]);
+  assert.equal(nudgeWork(f.reader,'a'),undefined);
+  assert.equal((await wait(f,since,{settle:1})).reason,'timeout');
+  const parked=blockTask(f.s,item.id,{kind:'other',waitingOn:'a',body:'daily read'});
+  assert.equal((await wait(f,since)).reason,'timeout');
+  resolveBlocker(f.s,parked.id,'sorting');
+  const direct=blockTask(f.s,item.id,{kind:'agent',waitingOn:'a',body:'Please investigate'});
+  const request=await wait(f,since);
+  assert.equal(request.reason,'blocker-assigned');
+  assert.equal(request.blocker,direct.id);
+  const owned=addTask(f.s,{title:'Feedback follow-up',owner:'a'});
+  assert.equal((await wait(f,request.cursor)).task,owned.id);
+});
+
+test('legacy orchestrator waits for a direct request and collects unread ordinary mail with it',async t=>{
+  const f=fixture(t);
+  setWorkspaceSettings(f.s,{orchestrator:'a'});
+  const since=f.cursor(),mail=send(f.s,['a'],'status');
+  const quiet=await wait(f,since,{settle:1});
+  assert.equal(quiet.reason,'timeout');
+  const direct=send(f.s,['a'],'please reply',{needsReply:true});
+  const result=await wait(f,quiet.cursor,{settle:1});
+  assert.deepEqual(result.digest.entries.map(e=>e.id),[direct.id,mail.id]);
+});
+
+test('resolving a pool blocker wakes other eligible workers and preserves direct assignment',async t=>{
+  const f=fixture(t),item=addTask(f.s,{title:'Pool task'});
+  const park=id=>blockTask(f.s,id,{kind:'other',waitingOn:'a',body:'parked'});
+  const first=park(item.id),since=f.cursor();
+  resolveBlocker(f.s,first.id,'returned to pool');
+  assert.equal((await wait(f,since)).reason,'timeout');
+  f.reader.actor='b';
+  assert.equal((await wait(f,since)).task,item.id);
+  f.reader.actor='a';
+  const direct=addTask(f.s,{title:'For A',forRole:'a'});
+  const second=park(direct.id),after=f.cursor();
+  resolveBlocker(f.s,second.id,'please proceed');
+  assert.equal((await wait(f,after)).task,direct.id);
 });

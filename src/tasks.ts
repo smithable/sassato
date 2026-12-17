@@ -148,7 +148,10 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     if (options.category !== undefined) s.run('UPDATE tasks SET category=? WHERE workspace_id=? AND id=?', categoryValue(options.category), s.ws, n);
     if (options.size !== undefined) s.run('UPDATE tasks SET size=? WHERE workspace_id=? AND id=?', sizeValue(options.size), s.ws, n);
     if (options.causedBy !== undefined) s.run('UPDATE tasks SET caused_by=? WHERE workspace_id=? AND id=?', pullName(pullRef(s, options.causedBy)), s.ws, n);
-    const row = s.task(`T${n}`); s.event('task', `T${n}`, 'created', from.watcher ? { ...taskView(row), watcher: true } : taskView(row)); indexTask(s, row); return taskView(row);
+    const row = s.task(`T${n}`); s.event('task', `T${n}`, 'created', from.watcher ? { ...taskView(row), watcher: true } : taskView(row)); indexTask(s, row);
+    if (!row.owner && target && /^Feedback/i.test(row.title))
+      notify(s, [target], `T${n}: ${row.title}`, row, { daily_feedback: true });
+    return taskView(row);
   });
 }
 // spare: true lists only spare tasks, false only the others; unset lists both (T1102).

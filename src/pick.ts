@@ -8,7 +8,9 @@ import { more, type ExistingPull } from './existing-work.js';
 import type { Row, Store } from './storage.js';
 
 export const PICK_MIN_MB = 3000;
-const COORDINATORS = ['fable', 'hassist'];
+const coordinators = (role?: string | null) => role ? ['fable', 'hassist', role] : ['fable', 'hassist'];
+// Daily feedback stays in task listings. Explicit ownership turns it into work.
+export const WAKEABLE_TASK_SQL = "(t.owner IS NOT NULL OR t.title NOT LIKE 'Feedback%')";
 // T3220: what adds almost no load (a read, a document, research, a design note) is still given at a high load, if not heavy.
 export const LIGHT_CATEGORIES = ['research', 'review', 'design', 'docs'];
 /** `needs`: only tasks of these model classes (T3577); unset on a task reads opus. */
@@ -28,8 +30,8 @@ export function classesFor(provider: string | null, model: string | null): strin
 /** An unassigned task must fit this worker and still be offered by the pick.
  * Direct assignments are checked separately, including for coordinators. */
 export function offeredTask(s: Store, role: string, room: Pick<PickOptions, 'load' | 'mem'> = {}): string | undefined {
-  const open = workspaceSettings(s).open_work_roles;
-  if (COORDINATORS.includes(role) || (open !== null && !open.includes(role))) return;
+  const { open_work_roles: open, orchestrator } = workspaceSettings(s);
+  if (coordinators(orchestrator).includes(role) || (open !== null && !open.includes(role))) return;
   const r = s.role(role), needs = classesFor(r.provider, r.model);
   if (!needs.length) return;
   // A waiter must still deliver STOP and mail if machine capacity is unreadable.
@@ -51,16 +53,16 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
   if (held) return { ...base, picked: [], reason: `nothing picked: ${holdReason(held)}` };
   const high = load >= cores, light = LIGHT_CATEGORIES.map(c => `'${c}'`).join(',');
   if (mem < PICK_MIN_MB) return { ...base, picked: [], reason: `nothing picked: ${mem} MB available, under ${PICK_MIN_MB} MB` };
-  const open = workspaceSettings(s).open_work_roles;
+  const { open_work_roles: open, orchestrator } = workspaceSettings(s);
   const humans = new Set(s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human'", s.ws).map(r => r.name as string));
   const doing = s.all("SELECT owner,area FROM tasks WHERE workspace_id=? AND status='doing' AND owner IS NOT NULL AND area!='' ORDER BY id", s.ws);
   const heavyRunning = !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1");
-  // Fable's decision on T2834: tasks for a human role, fable or hassist are left out.
-  const barred = [...humans, ...COORDINATORS, ...(open === null ? [] : s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(r => r.name as string).filter(n => !open.includes(n)))];
+  // Fable's decision on T2834: tasks for humans or coordinators are left out.
+  const barred = [...humans, ...coordinators(orchestrator), ...(open === null ? [] : s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(r => r.name as string).filter(n => !open.includes(n)))];
   const eligible = (role: string) => !barred.includes(role);
   const out = barred.map(() => '?').join(',') || "''";
   // Every exclusion is in SQL and there is no row cap, so skipped rows never hide eligible work.
-  const rows = s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=0 AND t.human_only=0${heavyRunning || high ? ' AND t.heavy=0' : ''}${high ? ` AND t.category IN (${light})` : ''}
+  const rows = s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=0 AND ${WAKEABLE_TASK_SQL} AND t.human_only=0${heavyRunning || high ? ' AND t.heavy=0' : ''}${high ? ` AND t.category IN (${light})` : ''}
     AND (t.owner IS NULL OR t.owner NOT IN (${out})) AND (t.for_role IS NULL OR t.for_role NOT IN (${out})) AND (t.owner IS NULL OR t.for_role IS NULL OR t.owner=t.for_role)
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
     AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
