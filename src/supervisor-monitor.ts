@@ -7,7 +7,7 @@ import { getCheckpoint } from './checkpoints.js';
 import { activeStop, assertWorkAllowed } from './control.js';
 import { roleWakePolicy, workspaceSettings } from './workspace-settings.js';
 import { effectiveWakePolicy } from './wake-policy.js';
-import { runningWaiter } from './waiter-beat.js';
+import { runningWaiter, waitingForBoot } from './waiter-beat.js';
 
 export const PING_INTERVAL_MS=60_000,PING_DEADLINE_MS=120_000;
 function generation(s:Store,role:string):number {
@@ -68,10 +68,11 @@ function waiterProcess(pid:unknown,start:unknown):WaiterProcess {
   return positivelyGone(pid,start)?'gone':'unknown';
 }
 
-type WakeObservation = { state:'none' } | { state:WaiterProcess|'ended'; event:Row; detail:Row; legacy:boolean };
+type WakeObservation = { state:'none' } | { state:'boot-cleanup' } | { state:WaiterProcess|'ended'; event:Row; detail:Row; legacy:boolean };
 
 /** Ordinary wake events also cover observe-only roles that have no managed waiter row. */
 export function observeWake(s:Store,role:string):WakeObservation {
+  if(waitingForBoot(s,role))return {state:'boot-cleanup'};
   const event=s.get("SELECT id,action,detail,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action IN ('armed','ended') ORDER BY id DESC LIMIT 1",s.ws,role);
   if(!event)return {state:'none'};
   let detail:Row;
@@ -123,7 +124,7 @@ export function supervisorStatus(s:Store,clock=Date.now()):Row {
       const armed=Boolean(waiter && waiter.generation===(worker?.generation??0) && waiterProcess(waiter.pid,waiter.process_start)==='armed');
       const jobs=s.all("SELECT id,status,kind FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running') ORDER BY id LIMIT 100",s.ws,role);
       const work=s.all("SELECT id,status,version FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id LIMIT 100",s.ws,role).map(row=>({...row,id:`T${row.id}`}));
-      return {role,management:worker??{state:'observe-only'},session,responsiveness:{state:acting(worker)?response:'suspended',lifecycle_state:worker?.state??null,ping:ping??null,prior_ping:prior??null},checkpoint:checkpoint?{id:checkpoint.id,state:checkpoint.state,reasons:checkpoint.reasons}:null,waiter:{registered:Boolean(waiter),armed,observation:waiter??null},jobs,work};
+      return {role,management:worker??{state:'observe-only'},session,responsiveness:{state:acting(worker)?response:'suspended',lifecycle_state:worker?.state??null,ping:ping??null,prior_ping:prior??null},checkpoint:checkpoint?{id:checkpoint.id,state:checkpoint.state,reasons:checkpoint.reasons}:null,waiter:{...(waitingForBoot(s,role)?{phase:'boot-cleanup'}:{}),registered:Boolean(waiter),armed,observation:waiter??null},jobs,work};
     });
     const reason=management_roles.length
       ? `Unattended provider management is configured for ${management_roles.join(', ')}.`

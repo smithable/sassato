@@ -1,3 +1,4 @@
+import { waitingForBoot } from './waiter-beat.js';
 import { messageIsNow } from './wait-digest.js';
 import { questionNextSteps } from './humans.js';
 import { processIdentity } from './coordination.js';
@@ -98,13 +99,13 @@ export function status(s: Store): Row {
       :refusedStart?{state:'refused',reason:reasonIn(refusedStart)}:null;
     // CROSS JOIN keeps the role's receipts first; SQLite otherwise reads every message in the workspace.
     const replies=s.all("SELECT m.id,m.sender,substr(m.body,1,200) AS text FROM receipts r CROSS JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state IN ('unread','read') AND m.reply=1 ORDER BY m.id LIMIT 7",s.ws,actor);
-    return {...totals,role:actor,own_tasks:own.slice(0,6).map(row=>({...row,id:`T${row.id}`,title:contextLine(row.title)})),waiting_on_role:waiting.slice(0,6).map(row=>({...row,id:`B${row.id}`,task_id:`T${row.task_id}`})),replies:replies.slice(0,6).map(row=>({...row,id:`M${row.id}`})),more:{tasks:own.length>6,waits:waiting.length>6,replies:replies.length>6},notification_progress:progress?{cursor:progress.cursor,version:progress.version,state:progress.state??'saved'}:{state:'absent'},waiter:{registered:Boolean(waiter),armed:Boolean(worker&&waiter&&identity&&waiter.generation===worker.generation&&identity===waiter.process_start)},...(watcher?{watcher}:{})};
+    return {...totals,role:actor,own_tasks:own.slice(0,6).map(row=>({...row,id:`T${row.id}`,title:contextLine(row.title)})),waiting_on_role:waiting.slice(0,6).map(row=>({...row,id:`B${row.id}`,task_id:`T${row.task_id}`})),replies:replies.slice(0,6).map(row=>({...row,id:`M${row.id}`})),more:{tasks:own.length>6,waits:waiting.length>6,replies:replies.length>6},notification_progress:progress?{cursor:progress.cursor,version:progress.version,state:progress.state??'saved'}:{state:'absent'},waiter:{...(waitingForBoot(s,actor)?{phase:'boot-cleanup'}:{}),registered:Boolean(waiter),armed:Boolean(worker&&waiter&&identity&&waiter.generation===worker.generation&&identity===waiter.process_start)},...(watcher?{watcher}:{})};
   });
 }
 export function renderStatus(data:Row,lineLength=200):string {
   integer(lineLength,'line length',80,500);
   if(!data.role)return JSON.stringify(data,null,2);
-  const lines=[`${data.workspace} / ${data.role} · cursor ${data.notification_progress.cursor??data.notification_progress.state} · latest ${data.cursor} · waiter ${data.waiter.armed?'armed':data.waiter.registered?'stale/unconfirmed':'unregistered'}${data.watcher?` · watcher ${data.watcher.state}${data.watcher.epoch?` ${data.watcher.epoch}`:''}${data.watcher.launcher_running===false?', launcher not running':''}${data.watcher.reason?` (${data.watcher.reason})`:''}${data.watcher.start_refused?`, a restart refused (${data.watcher.start_refused})`:''}`:''}`];
+  const lines=[`${data.workspace} / ${data.role} · cursor ${data.notification_progress.cursor??data.notification_progress.state} · latest ${data.cursor} · waiter ${data.waiter.phase==='boot-cleanup'?'waiting for boot cleanup':data.waiter.armed?'armed':data.waiter.registered?'stale/unconfirmed':'unregistered'}${data.watcher?` · watcher ${data.watcher.state}${data.watcher.epoch?` ${data.watcher.epoch}`:''}${data.watcher.launcher_running===false?', launcher not running':''}${data.watcher.reason?` (${data.watcher.reason})`:''}${data.watcher.start_refused?`, a restart refused (${data.watcher.start_refused})`:''}`:''}`];
   for(const stop of data.stop_requests.filter((row:Row)=>row.role===data.role))lines.push(`STOP ${stop.id}: finish safely and checkpoint; inspect sas stop-status.`);
   for(const row of data.own_tasks)lines.push(`${row.id} ${row.status} · ${row.title}`);
   if(!data.own_tasks.length)lines.push('No own active tasks.');

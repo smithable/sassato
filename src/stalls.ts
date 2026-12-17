@@ -37,7 +37,7 @@ export function silentSince(s: Store, role: string, settings: WorkspaceSettings,
   if (!settings.nudge_minutes || !roleNudged(settings, role)) return;
   const own = (where: string) => s.get(`SELECT id,action,detail,created_at FROM events WHERE workspace_id=? AND entity_id=? AND ${where} ORDER BY id DESC LIMIT 1`, s.ws, role);
   const wake = observeWake(s, role);
-  if (wake.state === 'none' || now - Date.parse(wake.event.created_at) < 0) return;
+  if (wake.state === 'none' || wake.state === 'boot-cleanup' || now - Date.parse(wake.event.created_at) < 0) return;
   if (own("entity='wake-enrollment'")?.action === 'opened') return;
   if (s.get('SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL', s.ws, role)) return;
   if (wake.state === 'armed' || (wake.state === 'unknown' && !wake.legacy)) return;

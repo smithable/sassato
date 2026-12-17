@@ -77,9 +77,13 @@ export function needOf(s: Store, kind: string, cores: number, estimate: Estimate
 const claimOf = (row: Row) => Math.max(row.need_mb, Math.ceil((row.current_mb ?? 0) * 1.2));
 const growthOf = (running: Row[]) => running.reduce((n, r) => n + Math.max(0, claimOf(r) - (r.current_mb ?? 0)), 0);
 
-/** Whether the job's owning `sassato job run` process is still the one that asked. */
-function ownerAlive(row: Row): boolean {
-  return !!row.process_start && processIdentity(Number(row.pid)) === row.process_start;
+/** A missing or reused PID proves nothing outside the runner's view of processes
+ * and scopes. Older bookings without a namespace need independent proof of reboot. */
+function runnerGone(row: Row): boolean {
+  if (earlierBoot(row.process_start)) return true;
+  if (!row.runner_ns || row.runner_ns !== namespaces() || !Number.isSafeInteger(row.pid) || row.pid < 1) return false;
+  const current = processIdentity(row.pid);
+  return current ? !!bootOf(row.process_start) && current !== row.process_start : absent(row.pid);
 }
 
 function releaseGone(s:Store,row:Row):void {
@@ -97,21 +101,17 @@ function releaseGone(s:Store,row:Row):void {
  * Recheck under the lock in case admission or completion got there first. */
 export function releaseLostRunners(s:Store):void {
   const role=s.requireActor();
-  const candidates=()=>s.all("SELECT id,pid,process_start,cgroup FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running')",s.ws,role);
-  const missing=(row:Row)=>{
-    const current=processIdentity(row.pid);
-    return current ? !!row.process_start && current!==row.process_start : absent(row.pid);
-  };
-  if(!candidates().some(missing))return;
+  const candidates=()=>s.all("SELECT id,pid,process_start,runner_ns,cgroup FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running')",s.ws,role);
+  if(!candidates().some(runnerGone))return;
   s.tx(()=>{
-    for(const row of candidates())if(missing(row))releaseGone(s,row);
+    for(const row of candidates())if(runnerGone(row))releaseGone(s,row);
   });
 }
 
 /** Jobs whose owner is gone are released, so a killed run never holds the machine. */
 export function releaseStale(s: Store): Row[] {
   return s.tx(() => {
-    const gone = s.all("SELECT * FROM jobs WHERE status IN ('waiting','running')").filter(row => !ownerAlive(row));
+    const gone = s.all("SELECT * FROM jobs WHERE status IN ('waiting','running')").filter(runnerGone);
     for (const row of gone) {
       releaseGone(s,row);
     }
@@ -249,8 +249,8 @@ export function enqueue(s: Store, kind: string, command: string[], m: Machine, o
     // T3102: a new heavy job is refused while a build is installed, in the transaction that would queue it; nothing is queued.
     const held = holdActive(s); check(!held, `Job not started: ${held ? holdReason(held) : ''}`, 4);
     return s.run(
-    "INSERT INTO jobs(workspace_id,role,kind,version,command,status,need_mb,cpu_need,margin,measured_mb,load_estimate,mem_estimate,pid,process_start,created_at) VALUES(?,?,?,?,?,'waiting',?,?,?,?,?,?,?,?,?)",
-    s.ws, role, kind, estimate.version ?? null, shown, need.mb, need.cpus, need.margin, need.measured, estimate.load ?? null, estimate.mem ?? null, owner, processIdentity(owner), now()).lastInsertRowid;
+    "INSERT INTO jobs(workspace_id,role,kind,version,command,status,need_mb,cpu_need,margin,measured_mb,load_estimate,mem_estimate,pid,process_start,runner_ns,created_at) VALUES(?,?,?,?,?,'waiting',?,?,?,?,?,?,?,?,?,?)",
+    s.ws, role, kind, estimate.version ?? null, shown, need.mb, need.cpus, need.margin, need.measured, estimate.load ?? null, estimate.mem ?? null, owner, processIdentity(owner), namespaces() ?? null, now()).lastInsertRowid;
   });
 }
 
@@ -515,7 +515,7 @@ async function runProtectedJob(s:Store,options:RunOptions,assertProtection:()=>v
 }
 
 const shown = (row: Row) => ({
-  id: `J${row.id}`, kind: row.kind, role: row.role, status: ownerAlive(row) ? row.status : `${row.status} (owner gone)`,
+  id: `J${row.id}`, kind: row.kind, role: row.role, status: runnerGone(row) ? `${row.status} (owner gone)` : row.status,
   need_mb: row.need_mb, cpu_need: row.cpu_need, current_mb: row.current_mb, peak_mb: row.peak_mb,
   since: row.started_at ?? row.created_at, command: row.command,
 });

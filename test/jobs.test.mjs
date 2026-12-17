@@ -1,4 +1,4 @@
-import { fixtureConfig } from './fixtures/team.mjs';
+import { fixtureConfig, stripRunnerNsSql } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { admit, enqueue, needOf, releaseStale, jobStats, maintenancePolicy, parentOfStat, REFUSED, settleOrphans, namespaces } from '../dist/jobs.js';
+import { admit, enqueue, needOf, releaseLostRunners, releaseStale, jobStats, maintenancePolicy, parentOfStat, REFUSED, settleOrphans, namespaces } from '../dist/jobs.js';
 import { processIdentity } from '../dist/coordination.js';
 
 test('maintenance uses current policies across workspaces, ignores obsolete corrupt rows and rejects malformed current locks',t=>{
@@ -111,6 +111,46 @@ test('a running job past its need claims its present use plus a fifth', t => {
   // 9000 available, the running job may grow by 1000 more (6000 - 5000), 3072 kept: 4928 of room.
   assert.deepEqual(admit(s, next, f.m(9_000)), { start: true });
   assert.match(admit(s, next, f.m(6_000)).reason, /running jobs may grow by 1000 MB/);
+});
+
+test('neither cleanup releases an invisible or reused PID in a foreign namespace', {skip: process.platform!=='linux'}, t=>{
+  const f=fixture(t),s=f.store('a'),same=namespaces();
+  assert.ok(same);
+  for(const [status,pid] of [['waiting',2**30],['running',process.pid]]) {
+    const id=ask(s,'other',f.m(16000));
+    assert.equal(s.get('SELECT runner_ns FROM jobs WHERE id=?',id).runner_ns,same);
+    set(s,id,{status,pid,process_start:processIdentity(process.pid).replace(/:\d+$/,':0'),runner_ns:'another namespace'});
+  }
+  releaseLostRunners(s);
+  assert.deepEqual(releaseStale(s),[]);
+  assert.deepEqual(s.all('SELECT status FROM jobs ORDER BY id').map(j=>j.status),['waiting','running']);
+  assert.equal(s.get("SELECT count(*) n FROM events WHERE entity='job' AND action='finished'").n,0);
+  s.run('UPDATE jobs SET runner_ns=?',same);
+  releaseLostRunners(s);
+  assert.equal(s.get("SELECT count(*) n FROM jobs WHERE status='released'").n,2);
+});
+
+test('both cleanups release a runner from an earlier boot even when namespaces changed', {skip:process.platform!=='linux'}, t=>{
+  const f=fixture(t),s=f.store('a');
+  for(const cleanup of [releaseLostRunners,releaseStale]) {
+    const id=ask(s,'other',f.m(16000));
+    set(s,id,{runner_ns:'another namespace',process_start:'00000000-0000-0000-0000-000000000000:1'});
+    cleanup(s);
+    assert.equal(s.get('SELECT status FROM jobs WHERE id=?',id).status,'released');
+  }
+});
+
+test('migration 45 leaves old runner namespaces unknown even when the PID is absent',t=>{
+  const f=fixture(t),old=f.store('a');
+  const id=ask(old,'other',f.m(16000));
+  set(old,id,{pid:2**30});
+  old.db.exec(stripRunnerNsSql+'PRAGMA user_version=44');
+  old.close();
+  const s=f.store('a');
+  assert.equal(s.get('SELECT runner_ns FROM jobs WHERE id=?',id).runner_ns,null);
+  releaseLostRunners(s);
+  assert.deepEqual(releaseStale(s),[]);
+  assert.equal(s.get('SELECT status FROM jobs WHERE id=?',id).status,'waiting');
 });
 
 test('a job whose owner is gone is released', t => {

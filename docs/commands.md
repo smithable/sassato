@@ -1021,7 +1021,13 @@ Jobs count across every workspace in the database, since they share one machine.
   signal is passed on before the report, which never delays it. Processes a job
   leaves running after a normal end are named, never killed. A job whose `job run` process
   is gone is released by its role's active wake loop (checked every five seconds) or
-  the next job admission check. The original workspace and role
+  the next job admission check. Both checks use the PID and cgroup namespaces recorded when
+  the job queued. A missing or reused PID proves the runner is gone only in those same namespaces.
+  A recorded start from an earlier kernel boot proves the runner is gone even if namespaces changed.
+  Install migration 45 with no waiting or running jobs. It leaves existing bookings without namespace
+  information. If such a runner dies, or restarting a WSL distribution changes its namespaces without
+  rebooting the kernel, the booking can remain until the next kernel boot.
+  The original workspace and role
   get one release wake without an exit code, even when another workspace detects the loss.
   If a supervised generation ends during a job, the runner loses permission to write.
   Its exit code can be lost and the job reported as released.
@@ -1925,6 +1931,9 @@ a chat, which saves `advisorModel` in the user settings and so applies to every 
 
 Before arming on Linux, a direct `wake` waits up to 30 minutes while
 `systemd-tmpfiles-setup.service` is activating, so boot cleanup can finish.
+During this delay, `status --as ROLE` shows `waiting for boot cleanup` and both status JSON
+and `supervise status` show `waiter.phase` as `boot-cleanup` while the process identity matches.
+This phase reserves the waiter slot without arming, acknowledging mail or moving the cursor.
 STOP interrupts this delay. Consuming a pending wake does not arm a waiter.
 
 If an install advances the database schema while a direct `wake` is waiting, the
