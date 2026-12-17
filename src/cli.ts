@@ -528,6 +528,19 @@ function readRoleNotesFile(file: string): string {
     return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(buffer.subarray(0,size));
   } finally { closeSync(fd); }
 }
+/** Only quote published syntax. A parser error can include the entire --name=value token. */
+function optionUsage(command: string): string {
+  if (Object.hasOwn(allowed,command)) {
+    for (const line of HELP.split('\n')) {
+      // Some help lines group commands. Keep alternatives such as [--urgent | --now] intact.
+      const forms=line.replace(/^[A-Z][a-zA-Z ]*:\s+/,'').trim().split(/ \| (?=[a-z])/);
+      const syntax=forms.find(form=>form===command||form.startsWith(command+' '));
+      if (syntax) return 'Usage: sassato '+syntax;
+    }
+  }
+  return 'Run sassato --help.';
+}
+
 /** Where the version a command's --expect takes is shown. */
 function expectSource(command: string): string {
   if (command==='wip set'||command==='checkpoint save') return 'the WIP version, from sassato wip show (or version= on the wip line of context).';
@@ -590,7 +603,9 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     // wip get is an alias of wip show, which prints the version that wip set --expect takes.
     if (command==='wip') command+=' '+(p[0]==='show'||p[0]==='set'?p.shift():p[0]==='get'?(p.shift(),'show'):'show');
     check(command in allowed,`Unknown command ${command}. Run sassato --help.`);
-    for (const key of Object.keys(v)) check(globalFlags.includes(key)||allowed[command].includes(key),`--${key} does not apply to ${command}`);
+    for (const key of Object.keys(v)) {
+      if (!globalFlags.includes(key)&&!allowed[command].includes(key)) throw new AppError(`--${key} does not apply to ${command}. ${optionUsage(command)}`);
+    }
     const arg=(label:string):string=>{const x=p.shift();check(x!==undefined,`Missing ${label}`);return x;};
     const rest=(label:string):string=>{const x=p.join(' ');p.length=0;check(x.length>0,`Missing ${label}`);return x;};
     const empty=()=>check(p.length===0,`Unexpected argument: ${p[0]}`);
@@ -1023,7 +1038,12 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     if(store&&mark!==undefined) try { const line=waiterGap(store,mark); if(line) { process.stderr.once('error',()=>{}); process.stderr.write(line+'\n'); } } catch { /* only a reminder */ }
   } catch(error) {
     const code=error instanceof AppError?error.code:typeof (error as NodeJS.ErrnoException)?.code==='string'&&(error as NodeJS.ErrnoException).code!.startsWith('ERR_PARSE_ARGS')?2:1;
-    const message=error instanceof Error?error.message:'Unexpected failure';
+    let message=error instanceof Error?error.message:'Unexpected failure';
+    if ((error as NodeJS.ErrnoException)?.code==='ERR_PARSE_ARGS_UNKNOWN_OPTION') {
+      const [first,second]=(words[0]==='task'?words.slice(1):words);
+      const pair=first+' '+second;
+      message='Unknown option. '+optionUsage(Object.hasOwn(allowed,pair)?pair:first);
+    }
     console.error(wantsJson?JSON.stringify({error:message,code}):`sassato: ${message}`);process.exitCode=code;
   } finally {
     if(store&&relayAttempt!==undefined) try { endRelayAction(store,relayAttempt,Number(process.exitCode??0)); }
