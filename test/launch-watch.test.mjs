@@ -538,3 +538,30 @@ test('a sidecar that cannot queue the prompt, or whose watch is refused, ends th
   await assert.rejects(b.run);
   assert.deepEqual(again,[g.child.pid]);assert.equal(b.log.at(-1).step,'window ended');
 });
+
+test('T3737 a watched Codex role with only unrelated work queues nothing until urgent mail or STOP',async t=>{
+  mock.timers.enable({apis:['Date'],now:Date.parse('2026-11-22T10:00:00Z')});
+  t.after(()=>mock.timers.reset());
+  const f=await fixture(t);
+  const {addTask}=await import('../dist/tasks.js');
+  addTask(f.operator,{title:'General Opus queue',needs:'opus'});
+  saveNotificationProgress(f.worker,{cursor:f.worker.get('SELECT max(id) id FROM events').id,expected_version:getNotificationProgress(f.worker).version});
+  const run=launchWatch(f.operator,'b',f.remote,thread);
+  run.catch(()=>{});
+  try {
+    await until(()=>!!f.worker.get("SELECT id FROM events WHERE entity='wake-enrollment' AND action='opened'"));
+    mock.timers.tick(16*60_000);
+    await until(()=>!!f.worker.get("SELECT id FROM events WHERE entity='nudge' AND action='no-work'"));
+    assert.deepEqual(f.calls(),[]);
+    send(f.operator,['b'],'Immediate work',{now:true});
+    await until(()=>f.calls().length===1);
+    const read=f.cli('wake','--pending');
+    assert.equal(read.status,0,read.stderr);
+    assert.match(read.stdout,/Immediate work/);
+    assert.doesNotMatch(read.stdout,/No write from you/);
+  } finally {
+    requestStop(f.operator,['b']);
+    assert.equal((await run).reason,'stopped');
+  }
+  assert.match(f.calls().at(-1).join(' '),/Check Sassato STOP/);
+});

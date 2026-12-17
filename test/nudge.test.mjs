@@ -6,11 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { send, inbox, processIdentity } from '../dist/coordination.js';
+import { send, inbox, processIdentity, setRole } from '../dist/coordination.js';
 import { waitForWork } from '../dist/mail-wait.js';
 import { addTask, takeTask, noteTask, blockTask } from '../dist/tasks.js';
 import { setWorkspaceSettings, setRoleNudge, workspaceSettings } from '../dist/workspace-settings.js';
-import { saveNotificationProgress } from '../dist/notification-progress.js';
+import { getNotificationProgress, saveNotificationProgress } from '../dist/notification-progress.js';
 import { idleReason, wake } from '../dist/wake.js';
 import { lastEvent, waiterGap } from '../dist/waiter-gap.js';
 import { spawnSync } from 'node:child_process';
@@ -67,6 +67,7 @@ test('a quiet agent is nudged twice, then the escalation role gets one mail and 
 
 test('new mail restarts the nudge inside the idle reason’s hour only when addressed and actionable', async (t) => {
   const f = fixture(t);
+  addTask(f.s, { title: 'Ready', forRole: 'b' });
   assert.equal((await f.wait('b')).reason, 'nudge');
   const answer = f.as('b', () => idleReason(f.s, 'waiting for a review on T1'));
   assert.match(answer.event, /^E\d+$/);
@@ -84,11 +85,12 @@ test('new mail restarts the nudge inside the idle reason’s hour only when addr
   const again = await f.wait('b');
   assert.equal(again.reason, 'nudge', 'urgent mail is a change, also once handled');
   assert.equal(again.nudge.count, 1, 'the count starts again after the change');
-  assert.match(again.nudge.text, /Nothing is ready for you: ask whoever assigns work for work in one line/);
+  assert.match(again.nudge.text, /Ready for you: T/);
 });
 
 test('a plain idle reason holds a quiet nudge for one hour unless work becomes ready first (T3054)', async (t) => {
   const f = fixture(t);
+  addTask(f.s, { title: 'Ready', forRole: 'b' });
   assert.equal((await f.wait('b')).reason, 'nudge');
   f.as('b', () => idleReason(f.s, 'nothing ready'));
   const given = Date.now();
@@ -102,11 +104,12 @@ test('a plain idle reason holds a quiet nudge for one hour unless work becomes r
   const next = await f.wait('b', 30 * 60);
   assert.equal(next.reason, 'nudge');
   assert.equal(next.nudge.count, 1);
-  assert.deepEqual(next.tasks, [task.id]);
+  assert.ok(next.tasks.includes(task.id));
 });
 
 test('a reason with hours holds through changes, then the interval counts from its end', async (t) => {
   const f = fixture(t);
+  addTask(f.s, { title: 'Ready', forRole: 'b' });
   assert.equal((await f.wait('b')).reason, 'nudge');
   const start = Date.now();
   f.as('b', () => idleReason(f.s, 'only passing work on', 2));
@@ -134,6 +137,7 @@ test('taking a task after a nudge answers it, and a task made for the role is a 
 
 test('no nudge when the setting is 0, for a human, or for a plain wait', async (t) => {
   const f = fixture(t);
+  addTask(f.s, { title: 'Ready', forRole: 'b' });
   assert.equal((await f.as('b', () => waitForWork(f.s, { settle: 0, timeout: 3000, since: f.latest(), clock: f.clock }))).reason, 'timeout', 'only wake asks for the nudge');
   assert.equal((await f.wait('human', 3000)).reason, 'timeout');
   setWorkspaceSettings(f.s, { nudge_minutes: 0 });
@@ -224,6 +228,7 @@ test('a waiter names what the role said, a job of its own, or a block that is no
 
 test('a role a human turns the nudge off for is never nudged; on again, it is (T1539)', async (t) => {
   const f = fixture(t);
+  addTask(f.s, { title: 'Ready', forRole: 'b' });
   assert.throws(() => f.as('a', () => setRoleNudge(f.s, 'b', 'off')), /human/, 'only a human sets it');
   assert.throws(() => setRoleNudge(f.s, 'b', 'maybe'), /on or off/);
   assert.throws(() => setRoleNudge(f.s, 'nobody', 'off'));
@@ -320,4 +325,99 @@ test('T3767 an expired answer does not replay old notes at each nudge check', as
   assert.ok(scans.length>=2);
   assert.ok(scans[1][0]>scans[0][0]);
   assert.ok(scans.every(([,count])=>count===0));
+});
+
+import { timeTable } from '../dist/stats-time.js';
+import { listIssues } from '../dist/issues.js';
+import { requestStop } from '../dist/control.js';
+import { markBusy } from '../dist/busy.js';
+import { silentSince } from '../dist/stalls.js';
+import { lookAt, decide } from '../dist/supervisor-service.js';
+import { offeredTask } from '../dist/pick.js';
+
+for (const provider of ['claude','codex']) {
+  test(`T3737 ${provider} records no work without waking, resumes on assignment, preserves urgent and STOP`, async t => {
+    const f=fixture(t), role=provider==='claude'?'fable':'worker';
+    setRole(f.s,role,{kind:'agent',provider,model:provider==='claude'?'claude-opus':'codex'});
+    setWorkspaceSettings(f.s,{nudge_escalate:'lead'});
+    addTask(f.s,{title:'General Opus queue',needs:'opus'});
+    const blocked=f.as(role,()=>takeTask(f.s,addTask(f.s,{title:'Blocked'}).id));
+    f.as(role,()=>blockTask(f.s,blocked.id,{kind:'agent',waitingOn:'a',body:'waiting'}));
+    f.as(role,()=>markBusy(f.s,'free'));
+    let inspections=0;
+    const watch=provider==='codex'?{inspect:()=>{inspections++;},deliveredMail:new Set()}:undefined;
+    if(watch) f.as(role,()=>f.s.event('wake-enrollment',role,'opened',{}));
+    const wait=(timeout)=>f.as(role,async()=>{
+      const opts={clock:f.clock,timeout,settle:0,since:f.latest(),nudge:true,idleMinutes:50,stopFile:join(f.dir,'stop')};
+      if(watch)return waitForWork(f.s,opts,watch);
+      // The assignment itself was already delivered. Exercise the subsequent quiet check.
+      const saved=getNotificationProgress(f.s);
+      if(!saved || (!f.s.get('SELECT 1 FROM stop_requests') && saved.cursor<opts.since))
+        saveNotificationProgress(f.s,{cursor:opts.since,expected_version:saved?.version??0});
+      return (await wake(f.s,{...opts,since:undefined})).result;
+    });
+    const before=lookAt(f.s,role,Date.now(),[]).last_write;
+    assert.equal((await wait(65*60)).reason,'timeout');
+    if(watch) assert.ok(inspections>1);
+    assert.equal(f.nudges(role,'no-work').length,1);
+    for(const action of ['sent','escalated','free','free-escalated']) assert.deepEqual(f.nudges(role,action),[]);
+    assert.equal(lookAt(f.s,role,Date.now(),[]).last_write,before);
+    const summary=timeTable(f.s,{day:'2026-11-22',role}).roles[0].nudges;
+    assert.equal(summary.sent,0);
+    assert.match(summary.reasons.join(),/No actionable task/);
+    assert.ok(listIssues(f.s,'2026-11-22').items.some(i=>i.source==='idle'&&i.role===role));
+    const mine=addTask(f.s,{title:'For this role',forRole:role});
+    const result=await wait(90);
+    assert.equal(result.reason,'nudge');
+    assert.deepEqual(result.tasks,[mine.id]);
+    send(f.s,[role],'urgent',{urgent:true});
+    assert.equal((await wait(10)).reason,'urgent');
+    requestStop(f.s,[role]);
+    assert.equal((await wait(10)).reason,'stop');
+  });
+}
+
+test('T3737 pick offers obey the model, coordinator, routing, load, memory and open-work gates',t=>{
+  const {s}=fixture(t), room={load:0,mem:5000};
+  for(const name of ['fable','hassist','builder'])setRole(s,name,{kind:'agent',provider:'claude',model:'claude-opus'});
+  setRole(s,'critic',{kind:'agent',provider:'codex',model:'codex'});
+  addTask(s,{title:'Someone else',forRole:'a',priority:100});
+  const task=addTask(s,{title:'General',needs:'opus'});
+  for(const role of ['fable','hassist','critic'])assert.equal(offeredTask(s,role,room),undefined);
+  assert.equal(offeredTask(s,'builder',room),task.id);
+  assert.equal(offeredTask(s,'builder',{load:1e6,mem:5000}),undefined);
+  assert.equal(offeredTask(s,'builder',{load:0,mem:1}),undefined);
+  const review=addTask(s,{title:'Read',needs:'review'});
+  assert.equal(offeredTask(s,'critic',room),review.id);
+  setWorkspaceSettings(s,{open_work_roles:[]});
+  assert.equal(offeredTask(s,'builder',room),undefined);
+});
+
+test('T3737 a no-work observation cannot disguise a lost waiter or silence',async t=>{
+  const f=fixture(t);
+  f.as('b',()=>f.s.event('waiter','b','armed',{idle_minutes:50}));
+  assert.equal((await f.wait('b',1000)).reason,'timeout');
+  assert.equal(f.nudges('b','no-work').length,1);
+  f.as('b',()=>f.s.event('waiter','b','ended',{reason:'timeout'}));
+  mock.timers.tick(60*60_000);
+  assert.ok(silentSince(f.s,'b',workspaceSettings(f.s),Date.now(),()=>false));
+  const look=lookAt(f.s,'b',Date.now(),[]);
+  assert.ok(decide({...look,waiter:'gone',quiet:false},15).acts.includes('report-waiter'));
+});
+
+test('T3737 work taken by someone else ends the unanswered run before escalation',async t=>{
+  const f=fixture(t);
+  setWorkspaceSettings(f.s,{nudge_escalate:'lead'});
+  const task=addTask(f.s,{title:'Assigned',forRole:'b'});
+  f.as('b',()=>f.s.event('waiter','b','armed',{}));
+  assert.equal((await f.wait('b')).nudge.count,1);
+  assert.equal((await f.wait('b')).nudge.count,2);
+  f.s.run("UPDATE tasks SET for_role='c' WHERE workspace_id=? AND id=?",f.s.ws,Number(task.id.slice(1)));
+  assert.equal((await f.wait('b',1000)).reason,'timeout');
+  assert.equal(f.nudges('b','escalated').length,0);
+  assert.equal(f.nudges('b','no-work').length,1);
+  const next=addTask(f.s,{title:'New assignment',forRole:'b'});
+  const fresh=await f.wait('b',90);
+  assert.deepEqual(fresh.tasks,[next.id]);
+  assert.equal(fresh.nudge.count,1);
 });

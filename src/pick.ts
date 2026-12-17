@@ -18,8 +18,32 @@ export interface PickResult { picked: PickLine[]; reason: string | null; load: n
 
 const areas = (row: Row) => String(row.area ?? '').split(',').filter(Boolean);
 
+/** The model classes (tasks.needs) a role's own model does. A Codex worker merges nothing: only reviews are picked for it. */
+export function classesFor(provider: string | null, model: string | null): string[] {
+  if (provider === 'codex') return ['review'];
+  if (provider !== 'claude') return [];
+  return /sonnet/.test(model ?? '') ? ['sonnet'] : /opus/.test(model ?? '') ? ['opus', 'core'] : [];
+}
+
+/** An unassigned task must fit this worker and still be offered by the pick.
+ * Direct assignments are checked separately, including for coordinators. */
+export function offeredTask(s: Store, role: string, room: Pick<PickOptions, 'load' | 'mem'> = {}): string | undefined {
+  const open = workspaceSettings(s).open_work_roles;
+  if (COORDINATORS.includes(role) || (open !== null && !open.includes(role))) return;
+  const r = s.role(role), needs = classesFor(r.provider, r.model);
+  if (!needs.length) return;
+  // A waiter must still deliver STOP and mail if machine capacity is unreadable.
+  let capacity: ReturnType<typeof machine>;
+  try { capacity = machine(); } catch { return; }
+  return pickWithCapacity(s, { ...room, needs }, capacity).picked.find(p => p.to === 'new worker' || p.to === `to ${role}`)?.task;
+}
+
 export function pick(s: Store, options: PickOptions = {}): PickResult {
-  const slots = options.slots ?? 1, m = machine();
+  return pickWithCapacity(s, options, machine());
+}
+
+function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof machine>): PickResult {
+  const slots = options.slots ?? 1;
   const load = options.load ?? loadavg()[0], cores = m.cores, mem = options.mem ?? m.availableMb;
   const base = { load, cores, mem_mb: mem };
   // T3102: no worker starts while a new build is installed; said first, whatever the load.

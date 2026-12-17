@@ -1,3 +1,4 @@
+import { offeredTask } from './pick.js';
 import { currentPing, noticeBody } from './supervisor-notices.js';
 import { DIGEST_SETTLE_SECONDS, DIGEST_MAX_SECONDS, DIGEST_LIMIT, DigestWindow, digestText, digestGroup, messageSent, MESSAGE_NOW_SQL, type DigestEntry, type WaitDigest } from './wait-digest.js';
 import { releaseLostRunners } from './jobs.js';
@@ -428,7 +429,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
     // A pass that ran to its end has read everything up to the mark; a full page has more to read at once.
     if(!unchanged)seenMark=more?'':mark;
     if(idle&&!idleReceipt&&clock.monotonic()>=idleState.next) {
-      const receipt=s.snapshot(()=>scanIdle(s,actor,clock,idle,idleState,skip));
+      const receipt=s.snapshot(()=>scanIdle(s,actor,clock,idle,idleState,skip,!!nudgeMinutes));
       if(receipt) {
         const wake=idleResult(actor,cursor,receipt);
         if(!settle)return wake;
@@ -502,8 +503,24 @@ const idleActivity=(s:Store,actor:string,since:number)=>s.get(`SELECT id,created
   AND NOT ${WATCHERS}
   ORDER BY id DESC LIMIT 1`,s.ws,since,actor);
 
-// The nudge (T1253). A role that has written nothing for nudge_minutes is asked why, whether or not work is
-// ready; it answers with idle-reason or by taking a task. After an answer it is not nudged again until
+// Only work the role can do warrants a nudge. An explicit assignment does not
+// need a free worker slot, and unrelated open tasks cannot crowd it out.
+function nudgeWork(s: Store, actor: string) {
+  const rows=s.all(`SELECT t.id,t.status FROM tasks t WHERE t.workspace_id=? AND t.kind='work' AND t.human_only=0
+    AND ((t.status='doing' AND t.owner=?) OR (t.status='open' AND t.spare=0
+      AND (t.owner=? OR (t.owner IS NULL AND t.for_role=?))))
+    AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
+    AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
+    AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on
+      WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
+    ORDER BY t.status='doing' DESC,t.priority DESC,t.id LIMIT ?`,s.ws,actor,actor,actor,IDLE_TASK_LIMIT);
+  if(rows.length) return {reason:rows[0].status==='doing'?'own-work' as const:'open-work' as const,
+    tasks:rows.filter(r=>r.status===rows[0].status).map(r=>`T${r.id}`)};
+  const task=offeredTask(s,actor);
+  return task ? {reason:'open-work' as const,tasks:[task]} : undefined;
+}
+
+// The nudge (T1253). A quiet role with actionable work is asked why; it answers with idle-reason or by taking a task. After an answer it is not nudged again until
 // something changes for it (urgent or needs-reply mail, or an event that would wake it: a task assigned or made
 // ready, a block resolved), or one hour passes after a plain idle reason (T3054). Ordinary mail is no change
 // (T1921). A reason given with hours holds that long whatever
@@ -564,6 +581,8 @@ export function stalledTask(s: Store, role: string, now: number): string | undef
   return `T${task.id}`;
 }
 
+const lastEmpty=(s:Store,actor:string)=>s.get("SELECT id,created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action='no-work' ORDER BY id DESC LIMIT 1",s.ws,actor);
+
 function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeState):{count:number;tasks:string[];escalate?:true;text?:string}|undefined {
   // A write of the role's own, not a read, an acknowledgement or a lease renewal; with none, its first waiter or watch.
   const last=s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE}
@@ -598,7 +617,10 @@ function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeSt
   }
   // The interval never counts from inside a window, whichever way the count started.
   if(until!==undefined&&base.at<until)base={id:base.id,at:until};
-  const nudges=s.all("SELECT action,created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND id>? ORDER BY id",s.ws,actor,base.id);
+  // The automatic reason is bookkeeping, never a worker response or a one-hour hold.
+  // An empty queue ends the previous run of unanswered nudges.
+  const empty=lastEmpty(s,actor);
+  const nudges=s.all("SELECT action,created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND id>? ORDER BY id",s.ws,actor,Math.max(base.id,empty?.id??0));
   if(nudges.some(n=>n.action==='escalated')){state.next=wall+NUDGE_RECHECK;return undefined;}
   const sent=nudges.filter(n=>n.action==='sent');
   const intervalDue=(sent.length?Date.parse(sent[sent.length-1].created_at):base.at)+minutes*60_000;
@@ -606,8 +628,15 @@ function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeSt
   state.next=Math.min(Math.max(due,wall+1000),wall+NUDGE_RECHECK);
   if(wall<due)return undefined;
   state.next=wall+NUDGE_RECHECK;
+  const work=nudgeWork(s,actor);
+  if(!work) {
+    if(!empty || nudges.some(n=>n.action==='sent'||n.action==='free') ||
+       new Date(empty.created_at).toDateString()!==new Date(wall).toDateString())
+      s.event('nudge',actor,'no-work',{reason:'No actionable task held, assigned or offered by the pick.'});
+    return undefined;
+  }
   if(sent.length>=nudgePace(workspaceSettings(s)).nudges)return {count:sent.length,tasks:[],escalate:true};
-  return {count:sent.length+1,tasks:idleWork(s,actor)?.tasks??[]};
+  return {count:sent.length+1,tasks:work.tasks};
 }
 /**
  * T2829: a role whose last mark is free, holding a doing task or open tasks, is asked why after free_nudge_minutes (default 12), again every
@@ -619,12 +648,13 @@ function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeSt
 function scanFree(s:Store,actor:string,wall:number):{next:number;nudge?:{minutes:number;count:number;tasks:string[];text:string}} {
   const settings=workspaceSettings(s),first=(settings.free_nudge_minutes??DEFAULT_FREE_NUDGE_MINUTES)*60_000,again=(settings.free_nudge_repeat_minutes??DEFAULT_FREE_NUDGE_REPEAT_MINUTES)*60_000,later=wall+NUDGE_RECHECK;
   const mark=s.get("SELECT id,action,created_at FROM events WHERE workspace_id=? AND entity='session' AND entity_id=? AND action IN ('busy','free') ORDER BY id DESC LIMIT 1",s.ws,actor);
-  const work=mark?.action==='free'&&first&&nudgePace(settings).minutes?idleWork(s,actor):undefined;
-  if(!mark||!work||work.reason==='spare-work')return {next:later};
+  const work=mark?.action==='free'&&first&&nudgePace(settings).minutes?nudgeWork(s,actor):undefined;
+  if(!mark||!work)return {next:later};
   // A write of its own (a take, an idle reason) is the answer: only the nudges after it count. The busy and free marks a nudged turn writes do not restart the count; once escalated, nothing more until a write.
   const wrote=s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`,s.ws,actor);
-  if(s.get("SELECT id FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action='free-escalated' AND id>?",s.ws,actor,wrote?.id??0))return {next:later};
-  const nudges=s.all("SELECT created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action='free' AND id>? ORDER BY id",s.ws,actor,wrote?.id??0);
+  const after=Math.max(wrote?.id??0,lastEmpty(s,actor)?.id??0);
+  if(s.get("SELECT id FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action='free-escalated' AND id>?",s.ws,actor,after))return {next:later};
+  const nudges=s.all("SELECT created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action='free' AND id>? ORDER BY id",s.ws,actor,after);
   // A quiet nudge since the mark counts as the last one, so the two never arrive back to back.
   const quiet=s.get("SELECT created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action IN ('sent','escalated') AND id>? ORDER BY id DESC LIMIT 1",s.ws,actor,mark.id);
   const armed=s.get("SELECT created_at,detail FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action='armed' ORDER BY id DESC LIMIT 1",s.ws,actor);
@@ -697,8 +727,7 @@ function sessionStart(s:Store,actor:string,minutes:number):{id:number;at:number}
 }
 function nudgeText(s:Store,actor:string,minutes:number,count:number,tasks:string[]):string {
   const answer=`Answer with sassato idle-reason "why" --as ${actor} --workspace ${s.workspace}, or take a task`;
-  const escalate=escalateTo(workspaceSettings(s),actor);
-  const ready=tasks.length?`Ready for you: ${tasks.join(', ')}.`:`Nothing is ready for you: ask ${escalate??'whoever assigns work'} for work in one line.`;
+  const ready=`Ready for you: ${tasks.join(', ')}.`;
   const settings=workspaceSettings(s);
   // At high pace a spare task is named too, unless the ready ones are spare already.
   const spare=settings.pace==='high'?idleSpareWork(s,actor).find(id=>!tasks.includes(id)):undefined;
@@ -718,7 +747,7 @@ function idleChange(s:Store,actor:string,observed:number,held:string[]):boolean 
       AND NOT (entity='task' AND entity_id IN (${marks})) LIMIT 1`,s.ws,observed,actor,...held));
 }
 
-function scanIdle(s:Store,actor:string,clock:WaitClock,interval:number,state:{next:number;from:number},skip:Set<string>):IdleDelivery|undefined {
+function scanIdle(s:Store,actor:string,clock:WaitClock,interval:number,state:{next:number;from:number},skip:Set<string>,nudging=false):IdleDelivery|undefined {
   const now=clock.monotonic(), wall=Math.floor(clock.now());
   const activity=idleActivity(s,actor,state.from);
   if(activity) {
@@ -728,8 +757,10 @@ function scanIdle(s:Store,actor:string,clock:WaitClock,interval:number,state:{ne
     if(state.next>now)return undefined;
   }
   state.next=now+interval;
-  const work=idleWork(s,actor);
-  if(!work||skip.has(work.reason))return undefined;
+  // An unrelated open task must not wake the same agent through its idle
+  // reminder instead. Keep the separately configured spare-work offer.
+  const work=nudging ? nudgeWork(s,actor) ?? {reason:'spare-work' as const,tasks:idleSpareWork(s,actor)} : idleWork(s,actor);
+  if(!work?.tasks.length||skip.has(work.reason))return undefined;
   const tasks=work.tasks.map(id=>({id,version:Number(s.get('SELECT version FROM tasks WHERE workspace_id=? AND id=?',s.ws,Number(id.slice(1)))!.version)}));
   let previous:IdleDelivery|undefined;
   try {previous=lastIdleDelivery(s,getNotificationProgress(s,actor));}
