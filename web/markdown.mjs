@@ -2,9 +2,11 @@ export const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (char) 
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 })[char]);
 
+const webAddress = /https?:\/\/[^\s<>"'`]+/i;
+
 /** Bare web addresses remain clickable in prose. */
 export function linked(text) {
-  return String(text).split(/(https?:\/\/[^\s<>"'`]+)/i).map((part, index) => {
+  return String(text).split(new RegExp(`(${webAddress.source})`, "i")).map((part, index) => {
     if (index % 2 === 0) return escape(part);
     let address = part.replace(/[.,;:!?*]+$/, "");
     while (address.endsWith(")") && address.split("(").length < address.split(")").length) {
@@ -32,12 +34,13 @@ function linkAddress(value) {
 /** All user text reaches an escape call. Only recognised syntax supplies tags or attributes. */
 function inline(line, allowLinks = true, depth = 0) {
   if (depth >= 12) return escape(line);
-  const pattern = /\\([\\`*_[\]()|!<>])|(`+)(.*?)\2|(!?)\[([^\[\]\n]+)\]\(((?:[^\s()]|\([^()\n]*\))+)\)|(\*\*\*|___|\*\*|__|\*|_)(?=\S)(.+?)(?<=\S)\7(?![*_])/g;
-  const plain = allowLinks ? linked : escape;
+  const formatting = /\\([\\`*_[\]()|!<>])|(`+)(.*?)\2|(!?)\[([^\[\]\n]+)\]\(((?:[^\s()]|\([^()\n]*\))+)\)|(\*\*\*|___|\*\*|__|\*|_)(?=\S)(.+?)(?<=\S)\7(?![*_])/;
+  // Match a URL from its start, before any emphasis inside its path can be considered.
+  const pattern = new RegExp(`${formatting.source}|(${webAddress.source})`, "gi");
   let html = "", at = 0;
   for (const match of line.matchAll(pattern)) {
-    const [token, literal, ticks, code, image, label, address, marker, emphasis] = match;
-    html += plain(line.slice(at, match.index));
+    const [token, literal, ticks, code, image, label, address, marker, emphasis, bare] = match;
+    html += escape(line.slice(at, match.index));
     at = match.index + token.length;
     if (literal) html += escape(literal);
     else if (ticks) html += `<code>${escape(code)}</code>`;
@@ -45,7 +48,8 @@ function inline(line, allowLinks = true, depth = 0) {
     else if (label) {
       const href = allowLinks && linkAddress(address);
       html += href ? anchor(href, inline(label, false, depth + 1)) : escape(token);
-    } else if (marker.startsWith("_") && /\w/.test(line[match.index - 1] ?? "") && /\w/.test(line[at] ?? "")) {
+    } else if (bare) html += allowLinks ? linked(bare) : escape(bare);
+    else if (marker.startsWith("_") && /\w/.test(line[match.index - 1] ?? "") && /\w/.test(line[at] ?? "")) {
       html += escape(token);
     } else {
       const content = inline(emphasis, allowLinks, depth + 1);
@@ -53,7 +57,7 @@ function inline(line, allowLinks = true, depth = 0) {
         : marker.length === 2 ? `<strong>${content}</strong>` : `<em>${content}</em>`;
     }
   }
-  return html + plain(line.slice(at));
+  return html + escape(line.slice(at));
 }
 
 const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)\s*$/;

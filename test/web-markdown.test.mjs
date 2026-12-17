@@ -58,6 +58,17 @@ test("untrusted markup stays text, unsafe destinations stay inert, and images on
   assert.equal((html.match(/<a href=/g) ?? []).length, 2);
 });
 
+test("bare web addresses keep underscores without swallowing nearby emphasis", () => {
+  const round = "http://localhost:8765/d/my_first_round/";
+  const single = "https://example.test/a_b";
+  const html = markdown(`See ${round} now.\nAlso (${single}), _then read_ \`${single}\` and [the page](${single}).`);
+  assert.ok(html.includes(`<a href="${round}" rel="noopener noreferrer">${round}</a> now.`));
+  assert.ok(html.includes(`(<a href="${single}" rel="noopener noreferrer">${single}</a>), <em>then read</em>`));
+  assert.ok(html.includes(`<code>${single}</code>`));
+  assert.ok(html.includes(`<a href="${single}" rel="noopener noreferrer">the page</a>.`));
+  assert.equal((html.match(/<a href=/g) ?? []).length, 3);
+});
+
 test("folding never splits a code block or table and a long paragraph keeps its original lines", () => {
   const code = foldedMarkdown(["intro", "", "```", "code", "```", "", "tail"], 4);
   assert.match(code.before, /<pre><code>code<\/code><\/pre>/);
