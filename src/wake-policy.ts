@@ -59,6 +59,7 @@ export interface ScoredItem {
   at:number;
   event:number;
   weight:number;
+  maxWaitSeconds?:number;
   immediate?:WakeScore['immediate_cause'];
 }
 
@@ -68,8 +69,9 @@ export function scoredWake<T extends ScoredItem>(items:readonly T[],policy:Effec
   const immediate=items.find(item=>item.immediate==='supervisor-ping')??items.find(item=>item.immediate);
   let due=Infinity,oldest:T|undefined;
   for(const item of items) {
-    if(item.weight<2)continue;
-    const deadline=item.at+(item.weight>=5?policy.urgent_seconds:policy.reply_seconds)*1000;
+    const seconds=item.maxWaitSeconds??(item.weight>=5?policy.urgent_seconds:item.weight>=2?policy.reply_seconds:undefined);
+    if(seconds===undefined)continue;
+    const deadline=item.at+seconds*1000;
     if(deadline<due){due=deadline;oldest=item;}
   }
   const trigger=immediate??(due<=now?oldest:undefined);

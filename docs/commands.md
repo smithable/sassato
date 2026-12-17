@@ -418,7 +418,7 @@ The PCs have `gh` and `git` and no sassato, so the queue is issues in one privat
 
 `workspace set --orchestrator ROLE --as HUMAN` selects a non-viewer agent in this workspace.
 This transfers remote export and import access from the previous agent, excludes the selected role from
-the pick, and collects its ordinary mail with the next wake. Use `--orchestrator none` to restore the
+the pick, and collects its ordinary mail on the next wake or after one hour. Use `--orchestrator none` to restore the
 defaults, including remote access for `fable`. The setting is independent of the nudge chain and
 `open_work_roles`. Changing either of those lists grants no remote access.
 
@@ -1392,9 +1392,12 @@ and `other`. Each entry has record/event IDs, sender, kind, optional task and a
 single-line summary of at most 160 Unicode characters. Show the full record by ID
 and read the current task before acting; the digest grants no authority. In legacy mode,
 ordinary mail can open a digest. For an explicitly configured orchestrator, unread ordinary mail
-fills space in the next digest instead. In scored mode its ordinary one-point mail adds zero points
-and travels with the next wake. Urgent and needs-reply requests retain their usual handling.
-Mail excluded with `digest_skip` stays in the inbox.
+travels with the next digest and adds zero points in scored mode. In either mode, the oldest
+unread ordinary message triggers a digest one hour after it was sent if nothing else wakes the role.
+Later mail and waiter restarts do not reset that deadline. Reading or acknowledging a message removes
+its timer. Daily feedback notices, workflow copies and explicit zero-point mail have no timer.
+Urgent and needs-reply requests retain their usual handling. Mail excluded with `digest_skip` stays
+in the inbox.
 
 The collector stops at 100 entries. If another relevant event would overflow it,
 the continuation cursor stays **before** that omitted event. Immediate answers and

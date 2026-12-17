@@ -463,3 +463,39 @@ test('daily feedback and ordinary mail do not score for the orchestrator, a dire
   const result=await wait();
   assert.deepEqual(result.digest.entries.map(e=>[e.id,e.weight]),[[request.id,3],[mail.id,0]]);
 });
+
+for(const mode of ['legacy','scored']) {
+  test(mode+' orchestrator delivers unread ordinary mail once at one hour, across a timeout',async t=>{
+    const f=fixture(t);
+    f.opt({wake_mode:mode,orchestrator:'b'});
+    const first=f.mail(),due=f.timestamp(first.id)+3600_000;
+    const early=await wake(f.b,{timeout:1,clock:controlled(due-1001)});
+    assert.equal(early.result.reason,'timeout');
+    early.commit?.();
+    const newer=f.mail();
+    const clock=controlled(due-1);
+    const out=await wake(f.b,{timeout:1,clock});
+    assert.equal(clock.monotonic(),1);
+    assert.deepEqual(out.result.digest.entries.map(e=>e.id),[first.id,newer.id]);
+    if(mode==='scored'){
+      assert.equal(out.result.digest.score.age_limit_seconds,3600);
+      assert.equal(out.result.digest.score.trigger,first.id);
+      assert.equal(out.result.digest.score.total,0);
+    }
+    assert.equal(out.commit().saved,true);
+    assert.equal((await wake(f.b,{timeout:1,clock:controlled(due+7200_000)})).result.reason,'timeout');
+  });
+
+  test(mode+' orchestrator rechecks receipts at the deadline and leaves quiet records alone',async t=>{
+    const f=fixture(t);
+    f.opt({wake_mode:mode,orchestrator:'b'});
+    addTask(f.a,{title:'Feedback (issue): daily read',forRole:'b'});
+    f.mail({urgency:0});
+    const message=f.mail(),due=f.timestamp(message.id)+3600_000;
+    const clock=controlled(due-100,{onSleep:n=>{if(n===1)acknowledge(f.b,message.id);}});
+    assert.equal((await waitForWork(f.b,{timeout:1,clock})).reason,'timeout');
+    f.mail();
+    f.opt({wake_mode:mode,digest_skip:{b:['mail']}});
+    assert.equal((await waitForWork(f.b,{timeout:1,clock:controlled(due+7200_000)})).reason,'timeout');
+  });
+}
