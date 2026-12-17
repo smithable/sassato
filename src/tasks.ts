@@ -12,6 +12,8 @@ import { isRelay } from './said.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
 import { recordClosing } from './stats.js';
 import { mergesOf, pullRef } from './merges.js';
+import { createHash, randomBytes } from 'node:crypto';
+import { verifyAnswerAssertion, type AnswerAssertion, type AnswerCredential } from './page-answer-proof.js';
 
 export const STATUSES = ['open', 'doing', 'blocked', 'review', 'done', 'dropped'] as const;
 export type TaskStatus = typeof STATUSES[number];
@@ -686,33 +688,130 @@ export function answerQuestion(s: Store, questionOrTask: string, answer: string,
     } else question = s.get('SELECT * FROM questions WHERE workspace_id=? AND id=?', s.ws, id(questionOrTask, 'H'));
     check(question, 'Question not found in this workspace', 3); check(question.status === 'pending', `Question is ${question.status}; ask a new question if needed`, 4);
     active(s.task(`T${question.task_id}`));
-    const at = now(), choices = JSON.parse(question.options) as string[];
+    const choices = JSON.parse(question.options) as string[];
     let recorded = answer;
     if (/^[1-9][0-9]*$/.test(answer) && choices.length) { const choice = integer(answer, 'option number', 1, choices.length); recorded = `${choice}: ${choices[choice - 1]}`; }
-    s.run('UPDATE questions SET status=?,answer=?,answered_by=?,answered_at=? WHERE workspace_id=? AND id=?', 'answered', recorded, actor, at, s.ws, question.id);
-    const blocker = s.get('SELECT * FROM blockers WHERE workspace_id=? AND id=?', s.ws, question.blocker_id)!;
-    resolve(s, blocker, `H${question.id}: ${recorded}`);
-    const row = s.task(`T${question.task_id}`);
-    // An answer is newer words for the open work of its topics.
-    markWork(s, [...(isTopic(row) && !terminal(row) ? [Number(row.id)] : openTopicsOf(s, `T${row.id}`)), ...openTopicsOf(s, `H${question.id}`)], `H${question.id}`);
-    s.index('question', `H${question.id}`, question.question, JSON.stringify({ options: choices, recommendation: question.recommendation, command: question.command, answer: recorded }), { role: blocker.waiting_on, status: 'answered', updated_at: at });
-    s.event('task', taskId(row), 'human-answered', { question: `H${question.id}`, answer: recorded, answered_by: actor, ...attribution });
-    s.event('question', `H${question.id}`, 'answered', { task: taskId(row), answer: recorded, answered_by: actor, ...attribution });
-    // A rule proposal's question puts the rule in force or not (T1276); a refused relay rolls back the answer.
-    const rule = decideRuleProposal(s, question.id, recorded, actor, options.relayedBy);
-    // Explicit human closure shares this transaction: any remaining blocker or review
-    // requirement rolls back the answer, blocker resolution, events and notification.
-    // A rule proposal's task is done once its question is answered.
-    if (options.close || rule) completeTask(s, row, { ref: `H${question.id}` }, true);
-    const outcome = rule === undefined ? '' : rule.status === 'approved' ? ` Rule ${rule.key}: ${rule.rule_status} at version ${rule.version} (set version ${rule.set_version}).` : ` Rule proposal ${rule.proposal} ${rule.status}${rule.status === 'refused' ? `: ${rule.decision}` : ''}.`;
-    // The role that relayed the answer already knows it (T1103); the waiter delivers the answer as its H entry,
-    // so this notice is marked for the inbox only (T1099).
-    notify(s, [row.owner, question.asked_by].filter((r): r is string => Boolean(r) && r !== options.relayedBy), `H${question.id} on ${taskId(row)} answered by ${actor}: ${recorded}${options.close || rule ? ' Task closed.' : ''}${outcome}`, row, { answer: `H${question.id}` });
-    // The export is written last, so nothing after it in this transaction can refuse the approval.
-    if (rule?.status === 'approved') rule.export = exportRules(s);
-    const result = { ...questionView({ ...question, status: 'answered', answer: recorded, answered_by: actor, answered_at: at, ...attribution }), ...(rule ? { rule } : {}) };
-    return options.close || rule ? { ...result, task_status: 'done' } : result;
+    return writeQuestionAnswer(s, question, recorded, actor, choices, options, attribution);
   });
+}
+
+function writeQuestionAnswer(s: Store, question: Row, recorded: string, actor: string, choices: string[],
+  options: { close?: boolean; relayedBy?: string; pageProof?: number }, attribution: Record<string, unknown>): Row {
+  const at = now();
+  s.run('UPDATE questions SET status=?,answer=?,answered_by=?,answered_at=? WHERE workspace_id=? AND id=?', 'answered', recorded, actor, at, s.ws, question.id);
+  const blocker = s.get('SELECT * FROM blockers WHERE workspace_id=? AND id=?', s.ws, question.blocker_id)!;
+  if (question.status === 'pending') resolve(s, blocker, `H${question.id}: ${recorded}`);
+  const row = s.task(`T${question.task_id}`);
+  // An answer is newer words for the open work of its topics.
+  markWork(s, [...(isTopic(row) && !terminal(row) ? [Number(row.id)] : openTopicsOf(s, `T${row.id}`)), ...openTopicsOf(s, `H${question.id}`)], `H${question.id}`);
+  s.index('question', `H${question.id}`, question.question, JSON.stringify({ options: choices, recommendation: question.recommendation, command: question.command, answer: recorded }), { role: blocker.waiting_on, status: 'answered', updated_at: at });
+  s.event('task', taskId(row), 'human-answered', { question: `H${question.id}`, answer: recorded, answered_by: actor, ...attribution });
+  s.event('question', `H${question.id}`, 'answered', { task: taskId(row), answer: recorded, answered_by: actor, ...attribution });
+  // A rule proposal's question puts the rule in force or not (T1276); a refused relay rolls back the answer.
+  const rule = options.pageProof === undefined ? decideRuleProposal(s, question.id, recorded, actor, options.relayedBy) : undefined;
+  // Explicit human closure shares this transaction: any remaining blocker or review
+  // requirement rolls back the answer, blocker resolution, events and notification.
+  // A rule proposal's task is done once its question is answered.
+  if (options.close || rule) completeTask(s, row, { ref: `H${question.id}` }, true);
+  const outcome = rule === undefined ? '' : rule.status === 'approved' ? ` Rule ${rule.key}: ${rule.rule_status} at version ${rule.version} (set version ${rule.set_version}).` : ` Rule proposal ${rule.proposal} ${rule.status}${rule.status === 'refused' ? `: ${rule.decision}` : ''}.`;
+  // The role that relayed the answer already knows it (T1103); the waiter delivers the answer as its H entry,
+  // so this notice is marked for the inbox only (T1099).
+  notify(s, [row.owner, question.asked_by].filter((r): r is string => Boolean(r) && r !== options.relayedBy), `H${question.id} on ${taskId(row)} answered by ${actor}: ${recorded}${options.close || rule ? ' Task closed.' : ''}${outcome}`, row, { answer: `H${question.id}` });
+  // The export is written last, so nothing after it in this transaction can refuse the approval.
+  if (rule?.status === 'approved') rule.export = exportRules(s);
+  const result = { ...questionView({ ...question, status: 'answered', answer: recorded, answered_by: actor, answered_at: at, ...attribution }), ...(rule ? { rule } : {}) };
+  return options.close || rule ? { ...result, task_status: 'done' } : result;
+}
+
+export interface PageAnswerInput {
+  question: string;
+  choice?: number;
+  notes?: string;
+  commandTick?: boolean;
+}
+
+/** Internal proof exercise. A file-backed store is ineligible, even if a credential is supplied. */
+export function syntheticPageAnswerBatch(s: Store, credential: AnswerCredential, clock = () => performance.timeOrigin + performance.now()) {
+  check(s.path === ':memory:' && !s.relay, 'Page answer proof requires an isolated in-memory store', 3);
+  const key = { ...credential };
+  const workspace = s.ws;
+  const workspaceName = s.workspace;
+  const pending = new Map<string, { expires: number; nonce: string; inputs: PageAnswerInput[] }>();
+
+  function snapshot(input: PageAnswerInput) {
+    const question = s.get('SELECT * FROM questions WHERE workspace_id=? AND id=?', workspace, id(input.question, 'H'));
+    check(question, 'Question not found in the bound workspace', 3);
+    const blocker = s.get('SELECT * FROM blockers WHERE workspace_id=? AND id=?', workspace, question.blocker_id);
+    check(blocker?.waiting_on === key.human, 'This question belongs to another human', 3);
+    const task = s.task(`T${question.task_id}`);
+    active(task);
+    check(!s.get('SELECT 1 FROM rule_proposals WHERE workspace_id=? AND question_id=?', workspace, question.id), 'Rule decisions stay in chat', 3);
+    const lastAnswer = s.get("SELECT id,actor,json_extract(detail,'$.source') AS source FROM events WHERE workspace_id=? AND entity='question' AND entity_id=? AND action='answered' ORDER BY id DESC LIMIT 1", workspace, input.question);
+    const previous = lastAnswer?.actor === key.human && lastAnswer.source === 'page-proof' ? lastAnswer.id : null;
+    check(question.status === 'pending' || (question.status === 'answered' && question.answered_by === key.human && previous), 'The question cannot be answered or corrected here', 4);
+    const version = s.get("SELECT MAX(id) AS revision FROM events WHERE workspace_id=? AND entity='question' AND entity_id=?", workspace, input.question)?.revision ?? null;
+    const commandRan = Boolean(s.get("SELECT 1 FROM relay_actions WHERE workspace_id=? AND json_extract(action,'$[4]')=? AND exit_code=0", workspace, input.question));
+    const choices = JSON.parse(question.options) as string[];
+    const choice = input.choice === undefined ? null : integer(input.choice, 'option number', 1, choices.length);
+    const notes = input.notes ?? '';
+    if (notes !== '') text(notes, 'notes');
+    const tick = input.commandTick ?? false;
+    check(typeof tick === 'boolean' && (!tick || (choice !== null && question.command && !commandRan)), 'Command tick is not available for this answer', 4);
+    check(choice !== null || notes !== '', 'Choose an option or write a note');
+    const option = choice === null ? null : choices[choice - 1];
+    const recorded = [choice === null ? '' : `${choice}: ${option}`, notes].filter(Boolean).join('\n');
+    const bound = [input.question, version, task.id, task.title, task.version, question.question, question.status, choices,
+      question.answer, question.answered_by, question.answered_at, question.recommendation, question.command,
+      previous, commandRan, choice, option, notes, tick];
+    return { question, choices, recorded, bound, tick, commandRan, previous };
+  }
+
+  function freeze(nonce: string, expires: number, inputs: PageAnswerInput[]) {
+    check(s.ws === workspace && s.workspace === workspaceName && !s.relay, 'The answer workspace or caller changed', 3);
+    humanRole(s, key.human);
+    const rows = inputs.map(snapshot);
+    const payload = JSON.stringify(['sassato-synthetic-page-answer-v1', nonce, expires, workspace, workspaceName, key.human, key.id, rows.map(row => row.bound)]);
+    const challenge = createHash('sha256').update(payload).digest('base64url');
+    return { rows, payload, challenge };
+  }
+
+  return {
+    begin(inputs: readonly PageAnswerInput[]) {
+      check(inputs.length > 0 && inputs.length <= 20, 'Submit one to twenty answers');
+      check(new Set(inputs.map(input => input.question)).size === inputs.length, 'A batch cannot list a question twice');
+      const current = clock();
+      for (const [challenge, record] of pending) if (record.expires <= current) pending.delete(challenge);
+      check(pending.size < 64, 'Too many outstanding answer batches', 4);
+      const nonce = randomBytes(32).toString('base64url');
+      const expires = current + 300_000;
+      const saved = inputs.map(({ question, choice, notes, commandTick }) => ({ question, choice, notes, commandTick }));
+      const { challenge } = s.snapshot(() => freeze(nonce, expires, saved));
+      pending.set(challenge, { expires, nonce, inputs: saved });
+      return { challenge, expires, credentialId: key.id };
+    },
+    save(challenge: string, assertion: AnswerAssertion) {
+      const record = pending.get(challenge);
+      pending.delete(challenge);
+      check(record && clock() < record.expires, 'Answer challenge is unknown, expired or already used', 4);
+      const caller = s.actor;
+      try {
+        return s.tx(() => {
+          check(clock() < record.expires, 'Answer challenge expired while waiting', 4);
+          const batch = freeze(record.nonce, record.expires, record.inputs);
+          check(batch.challenge === challenge, 'A question changed after the answer was prepared', 4);
+          verifyAnswerAssertion(assertion, key, challenge);
+          s.actor = key.human;
+          const proof = s.event('page-answer-proof', challenge, 'verified', {
+            payload: batch.payload, assertion, public_key: key.publicKey.export({ type: 'spki', format: 'der' }).toString('base64url'),
+          });
+          return batch.rows.map(row => writeQuestionAnswer(s, row.question, row.recorded, key.human, row.choices, { pageProof: proof }, {
+            source: 'page-proof', page_proof: proof, command_tick: row.tick,
+            supersedes: row.previous, command_already_ran: row.commandRan,
+          }));
+        });
+      } finally { s.actor = caller; }
+    },
+  };
 }
 // A question a human answered in a chat before anyone recorded it (T1085): the human records
 // the question, asked by the role that relays it, and its answer in one transaction, on a task
