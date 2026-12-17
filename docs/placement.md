@@ -70,7 +70,7 @@ A human target, such as a human-only task, gets no placement findings.
     such reset are not counted.
 - **Authors unknown** (warn): nobody with a known model wrote the task.
 - **Needs** (warn): the task's `needs` is not among the role's classes, as `pick` sees them.
-- **Role state** (warn only): no live session; stale (not seen for 30 minutes and no waiter);
+- **Role state** (warn only, at route: a taker is the one acting): no live session; stale (not seen for 30 minutes and no waiter);
   holding two or more tasks; at a usage limit.
 
   Sassato has no record that says a role is gone for good. A withdrawn hand-over or a retired

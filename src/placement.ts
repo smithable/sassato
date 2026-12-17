@@ -248,7 +248,8 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   }
   if (act === 'read' && f.unknown) out.push({ level: 'warn', rule: 'authors-unknown', text: `who wrote T${task.id} is not fully known (no merge or submission with a known model); the read is not checked against its author` });
   if (act === 'read' && !me.family) out.push({ level: 'warn', rule: 'model-unknown', text: `${role}'s model ${r.model ?? '(unset)'} has no known family` });
-  if (act !== 'read' && !input.subject) out.push(...roleState(s, role, r));
+  // Role state is about a role something is routed to: a taker is the one acting, so it is not asked about itself.
+  if (act === 'route' && !input.subject) out.push(...roleState(s, role, r));
   const broken: Finding[] = [], rules = rulesInForce(s, broken); out.push(...broken);
   const live = rules.filter(x => x.clause.act.includes(act) && (!x.clause.from || x.clause.from <= at) && (!x.clause.until || at < x.clause.until) && holds(x.clause.match, f, role));
   if (rules.some(x => 'build' in x.clause.match || 'not_build' in x.clause.match) && f.build === null && act !== 'read')
