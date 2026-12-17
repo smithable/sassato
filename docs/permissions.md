@@ -85,3 +85,22 @@ not automatic termination. Existing startup files and stop signals are not remov
 
 No application-level encryption, remote synchronization, strong same-user identity isolation,
 retention/deletion policy or secret-vault integration is included in this release.
+
+### Synthetic signed answers
+
+The internal signed-answer exercise runs only against an isolated in-memory store. A
+server-created challenge covers the ordered questions, current revisions and previous
+answers, their options and command text, and the selected options, notes and command
+ticks. Each challenge expires after five minutes, is consumed on first use, and is
+lost when the exercise is restarted. The proof and all answer updates share a SQLite
+transaction. Corrections of synthetic page answers retain the previous proof.
+
+The verifier implements a restricted ES256 profile of
+[WebAuthn assertion verification](https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion).
+It requires the exact `http://localhost:8300` origin, RP ID `localhost`, user presence,
+user verification, and a non-backup credential. The test harness provides its public
+key and associated human as trusted synthetic input. There is no enrollment, hardware
+attestation, endpoint, or change to chat approval. The signature does not establish a
+fresh PIN or a hardware identity in this exercise. A command tick is retained as proof
+of what was signed and grants no authority to run a command. No synthetic evidence is a
+source of authority for changes to a live coordination store.
