@@ -130,6 +130,16 @@ test('neither cleanup releases an invisible or reused PID in a foreign namespace
   assert.equal(s.get("SELECT count(*) n FROM jobs WHERE status='released'").n,2);
 });
 
+test('both cleanups release a runner from an earlier boot even when namespaces changed', {skip:process.platform!=='linux'}, t=>{
+  const f=fixture(t),s=f.store('a');
+  for(const cleanup of [releaseLostRunners,releaseStale]) {
+    const id=ask(s,'other',f.m(16000));
+    set(s,id,{runner_ns:'another namespace',process_start:'00000000-0000-0000-0000-000000000000:1'});
+    cleanup(s);
+    assert.equal(s.get('SELECT status FROM jobs WHERE id=?',id).status,'released');
+  }
+});
+
 test('migration 45 leaves old runner namespaces unknown even when the PID is absent',t=>{
   const f=fixture(t),old=f.store('a');
   const id=ask(old,'other',f.m(16000));

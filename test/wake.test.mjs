@@ -410,6 +410,25 @@ test('boot cleanup is visible before arming and its marker clears on stop or fai
   assert.equal(f.latest(),since);
 });
 
+test('boot cleanup retries a database lock but refuses a duplicate waiter without delay',async t=>{
+  const {waitForBootCleanup}=await import('../dist/wake.js');
+  const f=fixture(t),tx=f.b.tx.bind(f.b),pauses=[];
+  let attempts=0;
+  f.b.tx=fn=>{
+    if(++attempts===1)throw Error('database is locked');
+    return tx(fn);
+  };
+  const clock={now:()=>0,sleep:async ms=>{pauses.push(ms);}};
+  await waitForBootCleanup(()=>false,()=>attempts<2?'activating':'active',clock,f.b);
+  assert.deepEqual(pauses,[1000,10000]);
+  assert.equal(existsSync(beatFile(f.b,'b')),false);
+  if(process.platform!=='linux')return;
+  const {processIdentity}=await import('../dist/coordination.js');
+  f.b.event('waiter','b','armed',{pid:process.pid,identity:processIdentity(process.pid)});
+  await assert.rejects(waitForBootCleanup(()=>false,()=> 'activating',clock,f.b),/already running/);
+  assert.deepEqual(pauses,[1000,10000]);
+});
+
 test('T1815 boot cleanup delays arming only while activating, with STOP and a half-hour bound',async()=>{
   const {waitForBootCleanup}=await import('../dist/wake.js');
   let ms=0,probes=0;

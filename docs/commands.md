@@ -1023,8 +1023,10 @@ Jobs count across every workspace in the database, since they share one machine.
   is gone is released by its role's active wake loop (checked every five seconds) or
   the next job admission check. Both checks use the PID and cgroup namespaces recorded when
   the job queued. A missing or reused PID proves the runner is gone only in those same namespaces.
-  An unreadable namespace keeps the booking. Migration 45 leaves older bookings without a namespace,
-  so automatic cleanup of those bookings requires a recorded start from an earlier boot.
+  A recorded start from an earlier kernel boot proves the runner is gone even if namespaces changed.
+  Install migration 45 with no waiting or running jobs. It leaves existing bookings without namespace
+  information. If such a runner dies, or restarting a WSL distribution changes its namespaces without
+  rebooting the kernel, the booking can remain until the next kernel boot.
   The original workspace and role
   get one release wake without an exit code, even when another workspace detects the loss.
   If a supervised generation ends during a job, the runner loses permission to write.

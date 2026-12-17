@@ -80,8 +80,8 @@ const growthOf = (running: Row[]) => running.reduce((n, r) => n + Math.max(0, cl
 /** A missing or reused PID proves nothing outside the runner's view of processes
  * and scopes. Older bookings without a namespace need independent proof of reboot. */
 function runnerGone(row: Row): boolean {
-  if (!row.runner_ns) return earlierBoot(row.process_start);
-  if (row.runner_ns !== namespaces() || !Number.isSafeInteger(row.pid) || row.pid < 1) return false;
+  if (earlierBoot(row.process_start)) return true;
+  if (!row.runner_ns || row.runner_ns !== namespaces() || !Number.isSafeInteger(row.pid) || row.pid < 1) return false;
   const current = processIdentity(row.pid);
   return current ? !!bootOf(row.process_start) && current !== row.process_start : absent(row.pid);
 }

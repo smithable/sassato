@@ -150,11 +150,15 @@ export async function waitForBootCleanup(stopped:()=>boolean,
       if(store && !marked) {
         const actor=store.requireActor();
         // Serialize with arming. Never overwrite an existing waiter's beat.
-        store.tx(()=>{
-          refuseSecondWaiter(store,actor,getNotificationProgress(store)?.cursor??0);
-          touchBeat(store,actor,Date.now(),'boot-cleanup');
-          marked=true;
-        });
+        await retryBusy(()=>{
+          if(stopped() || clock.now()>=end)return;
+          store.tx(()=>{
+            refuseSecondWaiter(store,actor,getNotificationProgress(store)?.cursor??0);
+            touchBeat(store,actor,Date.now(),'boot-cleanup');
+            marked=true;
+          });
+        },ms=>clock.sleep(Math.max(0,Math.min(ms,end-clock.now()))));
+        if(!marked)return;
       }
       await clock.sleep(Math.max(0,Math.min(10_000,end-clock.now())));
     }
