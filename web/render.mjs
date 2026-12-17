@@ -1,6 +1,4 @@
-const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
-  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-})[char]);
+import { escape, foldedMarkdown, linked, markdown } from "./markdown.mjs";
 
 const date = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" });
 
@@ -73,6 +71,33 @@ summary{cursor:pointer;color:var(--green);margin-top:.4rem}
 .stats td,.stats td:last-child{white-space:normal}.stats td:nth-child(2){min-width:0}.stats small{display:block;color:var(--sub)}
 label.check{display:flex;align-items:center;gap:.45rem;min-height:2.6rem}
 @media(max-width:39rem){header nav{flex-wrap:wrap;gap:0 .8rem}.stats td{flex:1 1 40%}.stats td:first-child{order:-2;flex-basis:100%;font-weight:650}.stats td:nth-child(2){order:0;flex:1 1 40%}.stats td::before{content:attr(data-label);display:block;color:var(--sub);font-size:.82rem;font-weight:400}.stats td:first-child::before{content:none}header nav,main{padding-inline:1rem}.heading{align-items:flex-start;flex-direction:column;gap:.25rem}.filter{align-items:stretch}.filter label{flex:1 1 9rem}thead{display:none}table,tbody{display:block}tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:.2rem .8rem;padding:.75rem .85rem;border-top:1px solid var(--line)}tr:first-child,td{border-top:0}td{padding:0}td:nth-child(2){order:-1;flex:0 0 100%;min-width:0}}
+.markdown{white-space:normal}
+.markdown :is(p,ul,ol,pre,blockquote,.markdown-table)+:is(p,ul,ol,pre,blockquote,.markdown-table){margin-top:.65rem}
+.markdown :is(h1,h2,h3,h4,h5,h6){font-size:1.04rem;line-height:1.4;margin:.7rem 0 .3rem}
+.markdown :is(h1,h2){font-size:1.2rem;letter-spacing:normal}
+.markdown :is(ul,ol){padding-inline-start:1.55rem}
+.markdown ul{list-style:disc}
+.markdown ul ul{list-style:circle}
+.markdown li+li{margin-top:.15rem}
+.markdown blockquote{margin:.65rem 0 0;padding-inline-start:.85rem;border-inline-start:3px solid var(--line);color:var(--sub)}
+.markdown code{font:0.9em ui-monospace,monospace;background:var(--ground);border-radius:.2rem;padding:.1em .2em}
+.markdown pre{margin:.65rem 0 0;padding:.65rem .8rem;border:1px solid var(--line);border-radius:.4rem;background:var(--ground);overflow:auto}
+.markdown pre code{padding:0;background:none;white-space:pre;overflow-wrap:normal}
+.markdown-table{max-width:100%;overflow-x:auto;border:1px solid var(--line);border-radius:.35rem}
+.markdown table{display:table;width:max-content;min-width:100%}
+.markdown thead{display:table-header-group}
+.markdown tbody{display:table-row-group}
+.markdown tr{display:table-row;border:0}
+.markdown :is(th,td){display:table-cell;padding:.35rem .55rem;white-space:normal;min-width:0;max-width:27rem}
+.markdown td::before{content:none}
+@media(prefers-color-scheme:dark){
+  :root{color-scheme:dark;--text:#e5eee9;--sub:#b1c2b9;--green:#99d9c0;--line:#354940;--paper:#1d2b25;--ground:#131d19}
+  header{background:#183f34}.reply{border-left-color:#5e9d86}
+  :is(th,.badge){background:#2b4237;color:#e5eee9}
+  .good{background:#244538;color:#c1ecd9}.stale{background:#4b3b22;color:#ffe1a6}
+  .notice{color:#ffd591}input,select{background:var(--paper);color:var(--text)}
+  a:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible{outline-color:#a8c0ff}
+}
 `;
 
 function layout(active, heading, content, at) {
@@ -182,16 +207,16 @@ const shownLetters = 1400;
 
 /** A long text shows its beginning; the rest opens in place. */
 function words(text) {
-  const lines = text.trim().split("\n");
+  const lines = text.trim().split(/\r\n?|\n/);
   let end = 0;
   for (let letters = 0; end < lines.length && end < shownLines && (end === 0 || letters + lines[end].length <= shownLetters); end++) {
     letters += lines[end].length;
   }
   // A few lines more are not worth a press.
   if (lines.length - end <= 3 && lines.slice(end).join("").length <= 300) end = lines.length;
-  const rest = lines.slice(end).join("\n");
-  return `<div class="words">${escape(lines.slice(0, end).join("\n"))}</div>${rest
-    ? `<details><summary>Show the rest (${lines.length - end} more ${lines.length - end === 1 ? "line" : "lines"})</summary><div class="words">${escape(rest)}</div></details>` : ""}`;
+  const { before, after, end: shown } = foldedMarkdown(lines, end);
+  return `<div class="words markdown">${before}</div>${after
+    ? `<details><summary>Show the rest (${lines.length - shown} more ${lines.length - shown === 1 ? "line" : "lines"})</summary><div class="words markdown">${after}</div></details>` : ""}`;
 }
 
 const withheld = '<p class="words subtle">Not shown: it may hold a password or key.</p>';
@@ -245,18 +270,6 @@ ${repeated ? '<input type="hidden" name="repeated" value="1">' : ""}<button type
 ${pages > 1 ? `<div class="pager">${page > 1 ? `<a href="${address({ page: page - 1 })}">Newer</a>` : ""}${page < pages ? `<a href="${address({ page: page + 1 })}">Older</a>` : ""}</div>` : ""}`, at);
 }
 
-/** Escaped text in which web addresses, and nothing else, are links. */
-function linked(text) {
-  return String(text).split(/(https?:\/\/[^\s<>"'`]+)/i).map((part, index) => {
-    if (index % 2 === 0) return escape(part);
-    // A sentence's own mark after an address is not part of it, nor a bracket that opened before it.
-    let address = part.replace(/[.,;:!?*]+$/, "");
-    while (address.endsWith(")") && address.split("(").length < address.split(")").length) address = address.slice(0, -1).replace(/[.,;:!?*]+$/, "");
-    const rest = escape(part.slice(address.length));
-    return URL.canParse(address) ? `<a href="${escape(address)}" rel="noopener noreferrer">${escape(address)}</a>${rest}` : escape(part);
-  }).join("");
-}
-
 function questionItem(item) {
   // The recommendation is an option's number or its words, or words of its own.
   const given = item.recommendation?.trim();
@@ -265,7 +278,7 @@ function questionItem(item) {
   const options = item.options.map((option, at) => `<li${at === index ? ' class="recommended"' : ""}>${linked(option)}${at === index ? '<span class="badge good">Recommended</span>' : ""}</li>`).join("");
   return `<article class="card" id="${escape(item.id)}"><h2>${escape(item.id)} · ${item.title === null ? "Title not shown: it may hold a password or key" : escape(item.title)}</h2>
 <p class="subtle"><a href="/tasks?q=${encodeURIComponent(item.task_id)}">${escape(item.task_id)}</a></p>
-${item.withheld ? withheld : `<div class="words">${linked(item.question)}</div>`}${options ? `<ol class="options">${options}</ol>` : ""}
+${item.withheld ? withheld : `<div class="words markdown">${markdown(item.question)}</div>`}${options ? `<ol class="options">${options}</ol>` : ""}
 ${given && !item.options[index] ? `<p class="words"><strong>Recommended:</strong> ${linked(given)}</p>` : ""}</article>`;
 }
 

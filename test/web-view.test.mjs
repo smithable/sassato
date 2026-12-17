@@ -50,7 +50,7 @@ async function start(t, read, human) {
 
 function send(port, path, options = {}) {
   return new Promise((resolve, reject) => {
-    const req = request({ hostname: "127.0.0.1", port, path, ...options }, (res) => {
+    const req = request({ hostname: "127.0.0.1", port, path, ...options, headers: { Host: `localhost:${port}`, ...options.headers } }, (res) => {
       res.setEncoding("utf8");
       let text = "";
       res.on("data", (chunk) => { text += chunk; });
@@ -117,6 +117,22 @@ test("foreign hosts, targets and methods fail before invoking the CLI", async (t
   assert.deepEqual(calls, []);
 });
 
+test("localhost serves the page and old numeric GETs redirect on the same path and query", async (t) => {
+  const { read, calls } = fixture();
+  const port = await start(t, read);
+  const old = { Host: `127.0.0.1:${port}` };
+  const path = "/tasks?q=a%20b&status=doing";
+  const redirect = await send(port, path, { headers: old });
+  assert.equal(redirect.status, 302);
+  assert.equal(redirect.headers.location, `http://localhost:${port}${path}`);
+  assert.equal(redirect.headers["cache-control"], "no-store");
+  assert.equal((await send(port, "//example.invalid/", { headers: old })).status, 400);
+  assert.equal((await send(port, "/tasks", { headers: old, method: "POST" })).status, 405);
+  assert.equal((await send(port, "/tasks", { headers: { ...old, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors" } })).status, 403);
+  assert.deepEqual(calls, [], "redirects and refusals do not invoke the CLI");
+  assert.equal((await send(port, path)).status, 200);
+});
+
 test("a failed CLI read shows a safe error and can be retried", async (t) => {
   let failed = false;
   const port = await start(t, async () => {
@@ -152,9 +168,9 @@ test("what was said shows each reply, what waits and what is open, escaped, with
   assert.equal(headers["cross-origin-resource-policy"], "same-origin");
   assert.deepEqual(calls, [["said", "page", "--page", "2", "--search=--as x", "--questions"]]);
   assert.doesNotMatch(text, /<b>|<img|<i>|<u>|<script/);
-  assert.match(text, /Is &lt;b&gt;it&lt;\/b&gt; live\?\n\(picture\)/);
+  assert.match(text, /Is &lt;b&gt;it&lt;\/b&gt; live\?<br>\n\(picture\)/);
   assert.match(text, /<summary>Pasted text \(2 lines\)<\/summary>/);
-  assert.match(text, /line 12<\/div><details><summary>Show the rest \(27 more lines\)/);
+  assert.match(text, /line 12<\/p><\/div><details><summary>Show the rest \(27 more lines\)/);
   assert.match(text, /Part not answered.*Still open: 1.*Question/);
   assert.match(text, /Not answered yet:<\/strong> the &lt;i&gt;price/);
   assert.match(text, /\/tasks\?q=T5">T5<\/a> &lt;u&gt;Build/);
@@ -165,10 +181,23 @@ test("what was said shows each reply, what waits and what is open, escaped, with
   assert.match(text, /4 sent again and again/);
 });
 
+test("said renders markdown in messages and replies while preserving its CSP", async (t) => {
+  const port = await start(t, async () => ({ total: 1, page: 1, pages: 1, items: [
+    said(1, { text: "# Message\nFirst line\nSecond line", reply: "kept",
+      replies: [{ at: stamp, by: "helper", state: "kept", text: "- **Item**\n  - Nested\n\n| Choice |\n| --- |\n| [Said](/said) |" }] }),
+  ] }));
+  const { text, status, headers } = await send(port, "/said");
+  assert.equal(status, 200);
+  assert.match(text, /<h1>Message<\/h1><p>First line<br>\nSecond line<\/p>/);
+  assert.match(text, /<li><p><strong>Item<\/strong><\/p><ul><li><p>Nested<\/p>/);
+  assert.match(text, /<td><a href="\/said" rel="noopener noreferrer">Said<\/a><\/td>/);
+  assert.equal(headers["content-security-policy"], "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+});
+
 test("a page on another port can link here, not load from here", async (t) => {
   const calls = [];
   const port = await start(t, async (...argv) => { calls.push(argv); return { items: [], total: 0, page: 1, pages: 1, repeated: 0 }; });
-  const from = (site, mode, dest) => send(port, "/said", { headers: { Host: `127.0.0.1:${port}`, "Sec-Fetch-Site": site, "Sec-Fetch-Mode": mode, "Sec-Fetch-Dest": dest } });
+  const from = (site, mode, dest) => send(port, "/said", { headers: { Host: `localhost:${port}`, "Sec-Fetch-Site": site, "Sec-Fetch-Mode": mode, "Sec-Fetch-Dest": dest } });
   for (const [site, mode, dest] of [["same-site", "no-cors", "script"], ["same-site", "cors", "empty"], ["cross-site", "navigate", "iframe"], ["cross-site", "no-cors", "image"]])
     assert.equal((await from(site, mode, dest)).status, 403, `${site} ${dest}`);
   assert.deepEqual(calls, []);

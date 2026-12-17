@@ -13,7 +13,7 @@ async function start(t, answer, prices) {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  const get = async (path) => { const r = await fetch(`http://127.0.0.1:${server.address().port}${path}`); return { status: r.status, text: await r.text() }; };
+  const get = async (path) => { const r = await fetch(`http://localhost:${server.address().port}${path}`); return { status: r.status, text: await r.text() }; };
   return { calls, get };
 }
 const refusal = () => { throw Object.assign(new Error("refused"), { code: 3 }); };
