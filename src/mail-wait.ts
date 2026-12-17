@@ -57,6 +57,7 @@ export interface WaitOptions {
   nudge?:boolean;
   onPoll?:()=>void;
 }
+const ORDINARY_MAIL_SECONDS=60*60;
 const maximum=(s:Store):number=>Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?',s.ws)!.n);
 /**
  * The events that can wake a role or join its digest (workflow and extraDuringDigest read nothing else): tasks, questions,
@@ -347,19 +348,23 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
     if(entries.size>=DIGEST_LIMIT){omitted=true;return false;}
     entries.set(key,entry);window.add(clock.monotonic(),urgent);return true;
   };
+  // The legacy cursor can pass unread mail on timeout. Receipts survive that cursor
+  // and a committed wake marks the ordinary messages it delivered as read.
+  const deferredMail=(limit:number,timer=false)=>s.all(`SELECT e.id,e.entity,e.entity_id,e.actor,e.action,e.detail,e.created_at
+    FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id
+    JOIN events e ON e.workspace_id=m.workspace_id AND e.entity='message' AND e.entity_id='M'||m.id AND e.action='sent'
+    WHERE r.workspace_id=? AND r.recipient=? AND r.state='unread' AND m.sender!=?
+      AND m.urgent=0 AND m.reply=0 AND e.id<=? AND json_extract(e.detail,'$.daily_feedback') IS NOT 1
+      ${timer?"AND coalesce(m.urgency,1)>0 AND json_extract(e.detail,'$.workflow_mirror') IS NOT 1 AND json_extract(e.detail,'$.answer') IS NOT 1":""}
+      AND e.entity_id NOT IN (SELECT value FROM json_each(?))
+    ORDER BY e.created_at,e.id LIMIT ?`,s.ws,actor,actor,cursor,JSON.stringify([...(observer?.deliveredMail??[])]),limit);
+  let mailDue=collectMail&&settle?0:Infinity;
   const digest=(flush:WaitDigest['flush'],immediate?:WaitResult):WaitResult=>{
-    // Fill spare space only after the actual wake. Read receipts again so an acknowledgement
-    // during the wait removes the mail, and a timeout cannot lose it behind the cursor.
     if(collectMail && entries.size && entries.size<DIGEST_LIMIT && immediate?.reason!=='stop') {
-      const mail=s.all(`SELECT e.id,e.entity,e.entity_id,e.actor,e.action,e.detail FROM receipts r
-        JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id
-        JOIN events e ON e.workspace_id=m.workspace_id AND e.entity='message' AND e.entity_id='M'||m.id AND e.action='sent'
-        WHERE r.workspace_id=? AND r.recipient=? AND r.state='unread' AND m.sender!=?
-          AND m.urgent=0 AND m.reply=0 AND e.id<=? AND json_extract(e.detail,'$.daily_feedback') IS NOT 1
-        ORDER BY e.id LIMIT ?`,s.ws,actor,actor,cursor,DIGEST_LIMIT-entries.size);
+      const mail=deferredMail(DIGEST_LIMIT-entries.size);
       for(const event of mail) {
         const entry=extraDuringDigest(s,actor,event);
-        if(entry&&!observer?.deliveredMail.has(entry.id))entries.set(entry.id,entry);
+        if(entry)entries.set(entry.id,entry);
       }
     }
     return {...(immediate??{reason:'digest' as const,role:actor}),cursor,
@@ -428,7 +433,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
         // Ordinary mail opens a digest of its own (T1233): before, it joined one only while another entry was
         // open, and otherwise the cursor passed it unseen. Other extra kinds still only join an open digest.
         const entry=wake?entryFor(s,wake,event):entries.size||event.entity==='message'?extraDuringDigest(s,actor,event):undefined;
-        if(collectMail && entry?.kind==='mail'){cursor=event.id;continue;}
+        if(collectMail && entry?.kind==='mail'){mailDue=0;cursor=event.id;continue;}
         if(entry&&!add(entry)) {
           if(wake&&['answer','supervisor-ping'].includes(wake.reason))return digest('immediate',priority??wake);
           return priority?digest('immediate',priority):digest('capacity'); // Never cross an omitted relevant event.
@@ -499,6 +504,19 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
         nudged=true;
       }
     }
+    // Check the deadline even on a quiet database. A read or acknowledgement
+    // while asleep may have removed the oldest message.
+    if(mailDue<=clock.now()) {
+      const due=s.snapshot(()=>{
+        const oldest=deferredMail(1,true)[0];
+        mailDue=oldest?Date.parse(oldest.created_at)+ORDINARY_MAIL_SECONDS*1000:Infinity;
+        if(!oldest || mailDue>clock.now())return;
+        const entry=extraDuringDigest(s,actor,oldest);
+        if(entry)add(entry);
+        return digest('deadline');
+      });
+      if(due)return due;
+    }
     const at=clock.monotonic(),flush=window.reason(at);
     if(entries.size&&flush)return digest(flush);
     const remaining=deadline-at;
@@ -506,7 +524,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
     // A bounded snapshot permits writers and checkpoints between batches and sleeps.
     const idleDelay=idle&&!idleReceipt?idleState.next-at:Infinity;
     const nudgeDelay=nudgeMinutes&&!nudged?Math.max(0,Math.min(nudgeState.next,freeNext)-clock.now()):Infinity;
-    await clock.sleep(nextPause(more,remaining,Math.min(window.deadline()-at,idleDelay,nudgeDelay)));
+    await clock.sleep(nextPause(more,remaining,Math.min(window.deadline()-at,idleDelay,nudgeDelay,mailDue-clock.now())));
   }
 }
 function idleWork(s:Store,actor:string) {
@@ -836,7 +854,7 @@ function scoredEntries(s:Store,actor:string,cursor:number,settings:WorkspaceSett
     const at=Date.parse(event.created_at);
     if(event.entity==='message'){
       if(seen.has(event.id)||deliveredMail?.has(event.entity_id))continue;
-      const message=s.get(`SELECT m.id,m.sender,m.body,m.task_id,m.reply,m.urgent,m.urgency,
+      const message=s.get(`SELECT r.state,m.id,m.sender,m.body,m.task_id,m.reply,m.urgent,m.urgency,
         coalesce(m.immediate,${MESSAGE_NOW_SQL}) AS wake_now
         FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id
         WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND 'M'||m.id=?`,s.ws,actor,event.entity_id);
@@ -844,12 +862,14 @@ function scoredEntries(s:Store,actor:string,cursor:number,settings:WorkspaceSett
       let mirror=false;
       try {const audit=JSON.parse(event.detail);if(audit?.daily_feedback)continue;mirror=audit?.workflow_mirror===true||typeof audit?.task_id==='string'&&typeof audit?.body==='string';} catch { /* Read the stored message flags if older audit metadata is absent. */ }
       const points=message.urgency??(message.urgent?5:message.reply?3:1);
-      const weight=mirror || (settings.orchestrator===actor && !message.urgent && !message.reply && points<=1) ? 0 : points;
+      const deferred=settings.orchestrator===actor && !mirror && !message.urgent && !message.reply && points===1;
+      if(deferred && message.state!=='unread')continue;
+      const weight=mirror||deferred?0:points;
       const kind=message.reply?'reply-needed':message.urgent||weight>=5?'urgent':'mail';
       if(!message.wake_now&&weight<=1&&skip.has(kind))continue;
       const entry:DigestEntry={id:event.entity_id,event_id:`E${event.id}`,from:message.sender,kind,group:digestGroup(kind),summary:digestText(noticeBody(s,message.id,message.body)),
         ...(message.task_id?{task:`T${message.task_id}`}:{})};
-      found.push({at,event:event.id,weight,entry,...(message.wake_now?{immediate:'now' as const}:{})});
+      found.push({at,event:event.id,weight,entry,...(deferred?{maxWaitSeconds:ORDINARY_MAIL_SECONDS}:{}),...(message.wake_now?{immediate:'now' as const}:{})});
       continue;
     }
     let signal=workflow(s,actor,event);
@@ -943,7 +963,7 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
         reason:cause,total:scored.total,threshold:scored.threshold,speed:settings.speed,
         ...(scored.trigger?{trigger:scored.trigger.entry.id}:{}),
         ...(scored.trigger?.immediate?{immediate_cause:scored.trigger.immediate}:{}),
-        ...(cause==='age'&&scored.trigger?{age_limit_seconds:scored.trigger.weight>=5?policy.urgent_seconds:policy.reply_seconds}:{}),
+        ...(cause==='age'&&scored.trigger?{age_limit_seconds:scored.trigger.maxWaitSeconds??(scored.trigger.weight>=5?policy.urgent_seconds:policy.reply_seconds)}:{}),
       };
       const result:WaitResult={...(signal??{reason:'digest',role:actor}),mode:'scored',cursor:boundary,
         scored:{score,event_ids:page.filter(item=>item.event>boundary).map(item=>item.event),...(omitted.length?{through:latest}:{}),...(receipt?{idle:receipt}:{})},
