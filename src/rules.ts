@@ -101,7 +101,7 @@ function propose(s: Store, d: Draft): Row {
   const question = d.action === 'set'
     ? `Put rule ${d.key} in force${d.base ? ` in place of its version ${d.base}` : ''} (${d.kind}, for ${who}; digest ${short}), with exactly this text:\n\n${d.text}`
     : `Retire rule ${d.key} (its version ${d.base}, ${d.kind}, for ${who}; digest ${short})? Reason: ${d.reason}`;
-  const task = addTask(s, { title: `Rule ${d.key}: ${d.action === 'retire' ? 'retire' : d.base ? 'change' : 'new'}`, body: question, owner: actor, forRole: actor });
+  const task = addTask(s, { title: `Rule ${d.key}: ${d.action === 'retire' ? 'retire' : d.base ? 'change' : 'new'}`, body: question, owner: actor, forRole: actor }, { unplaced: true });
   const asked = askHuman(s, task.id, { question, forRole: d.forHuman, options: OPTIONS });
   const n = Number(s.run('INSERT INTO rule_proposals(workspace_id,key,action,text,reason,scope,kind,base_version,digest,proposed_by,task_id,question_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
     s.ws, d.key, d.action, d.text ?? null, d.reason ?? null, d.scope, d.kind, d.base, sum, actor, id(task.id, 'T'), id(asked.id, 'H'), now()).lastInsertRowid);

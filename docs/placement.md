@@ -1,0 +1,120 @@
+# Placement checks
+
+Before a task is routed to a role, taken, offered by `pick`, or read for a review, sassato checks
+whether the role fits the task. The check looks at the task as the write would leave it, and runs
+inside the same transaction.
+
+The examples below are made up. A workspace's own rules live in its database, where a human
+approves each one.
+
+## Where a check runs
+
+| Act | Commands | Role checked |
+| - | - | - |
+| `route` | `add --for/--owner`, `update` when the target or a signal changes, `handoff` | the target |
+| `take` | `take`, `renew`, and `pick` (which passes over a refused offer) | the taker |
+| `read` | `submit --reviewer`, `review --approve/--reject` | each reader |
+
+Every check that existed before still runs first. For example, an owner cannot review its own
+submission.
+
+`placement check T1 ROLE [--act route|take|read]` prints the findings and writes nothing.
+
+## Levels
+
+- **warn**: the write goes ahead, and the findings are kept in its event. `--placement-reason TEXT`
+  (at least 15 characters) records why; `placement overrides [--since DATE]` lists those writes.
+- **refuse**: refused for every agent, including an orchestrator, with exit 3. Nothing is written,
+  and no flag, setting or reason passes it.
+
+A human's write is never refused: the human gets the findings as warnings, and they are recorded.
+A human target, such as a human-only task, gets no placement findings.
+
+## What a check reads
+
+- **Signals on the task**, set by whoever places it:
+  - `category` and `--type`. Building means category engine, studio or service with a type that
+    is not research, design, review or decision. A build category with no type gets a warning
+    while any rule asks about building.
+  - `--ui draft|change|complex-change|final-look`.
+  - `--scope single-file`.
+  - `--critical` (only a human clears it). A task is critical when it carries this mark, has
+    category sassato, or needs core. A required review alone does not make it critical.
+- **Authors**, kept apart from holders and earlier readers:
+  1. The models in the commit trailers of the task's recorded merges. The merging role's advisor
+     at the merge is kept beside each one.
+  2. The roles that submitted the task, with their model and advisor at that moment.
+  3. The submitter of the write being checked, even before any `submitted` event exists.
+- **Snapshots.** `take`, `renew`, `handoff`, `submit`, `review` and `merge record` store the
+  actor's model, advisor, family and session in their event. Older history is rebuilt from events
+  only: role changes for the model, and workspace setting changes for the advisor. Today's role row
+  is never read as the past. What cannot be known gives a warning and never a refusal.
+- **Families.** A model's family comes from its name (`claude-opus-5-5` is `opus`, `gpt-6.3-alpha`
+  is `alpha`). There is no ranking between families.
+
+## Built-in checks
+
+- **Own work** (refuse, at read):
+  - A reader in the same session that contributed is refused, whatever it runs now.
+  - So is a reader whose family or advisor family is among the authors' families.
+  - A reader's families are its own now, plus those before and after every change of model it made
+    to itself since the task's first contribution. A change made by a human or a launch replaces
+    the old model.
+- **Authors unknown** (warn): nobody with a known model wrote the task.
+- **Needs** (warn): the task's `needs` is not among the role's classes, as `pick` sees them.
+- **Role state** (warn only): no live session; stale (not seen for 30 minutes and no waiter);
+  holding two or more tasks; at a usage limit.
+
+  Sassato has no record that says a role is gone for good. A withdrawn hand-over or a retired
+  generation does not say it either. Only a rule that names the role refuses it.
+
+## Rules
+
+A placement rule is a sassato rule whose key starts with `placement.`. It is a step rule for all
+roles, and its text is a JSON clause, checked when it is proposed. A human approves or rejects it
+like any rule. Retiring one, or changing its mode, is a new proposal that a human decides.
+
+```json
+{ "act": ["route", "take"], "level": "refuse", "mode": "enforce",
+  "match": { "build": true },
+  "allow": ["alpha", { "family": "beta", "advisor": "gamma" },
+            { "family": "delta", "when": { "work_type": ["bug"], "scope": ["single-file"] } }],
+  "from": "2030-01-01T00:00:00Z", "until": "2030-01-08T00:00:00Z", "held_before": "keep",
+  "source": "the decision this rule writes down", "text": "only alpha and beta with gamma build this week" }
+```
+
+**The keys:**
+- `act`: one or more of `route`, `take`, `read`.
+- `level`: `warn` or `refuse`.
+- `mode`:
+  - `enforce` is the default.
+  - With `report`, the rule's findings are warnings that say "would refuse". A report rule never
+    sets aside an enforced rule.
+- `match`: every key given must hold. Each key also works with a `not_` prefix.
+  - `build`, `critical`, `author_mixed` (the primary authors span more than one family) and
+    `author_unknown` take true or false.
+  - `category`, `work_type`, `ui`, `scope`, `needs`, `author_family` and `role` take a list of words.
+- `allow` or `deny`, not both: entries naming a `family` (with an optional `advisor` and `when`) or a
+  `role`. A bare word is a family. For a read, the subject is the reader; for the other acts it is
+  the role placed.
+- `from` and `until`: exact UTC instants. Outside them, the rule finds nothing.
+- `held_before: "keep"`: a role that held the task before `from` keeps it.
+- `supersedes`: keys of other placement rules that are not applied when this one matches. A cycle
+  is refused when proposed. If two approvals make one all the same, neither rule sets the other
+  aside.
+
+A matching rule refuses or warns when the subject is not in `allow`, or is in `deny`. A write must
+pass every rule that matches and is not set aside.
+
+### Example: review pairs
+
+```json
+{ "act": "read", "level": "refuse", "match": { "critical": false, "author_family": ["alpha"], "author_mixed": false }, "allow": ["beta"] }
+{ "act": "read", "level": "refuse", "match": { "critical": false, "author_mixed": true }, "allow": ["gamma"],
+  "supersedes": ["placement.alpha-read-by-beta"] }
+{ "act": "read", "level": "refuse", "match": { "critical": true }, "allow": ["gamma"],
+  "supersedes": ["placement.alpha-read-by-beta", "placement.mixed"] }
+```
+
+Keep rules that supersede the same rule disjoint, so that no two of them match the same task with
+lists that don't overlap.

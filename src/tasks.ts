@@ -139,7 +139,8 @@ function placed(s: Store, task: Row, role: string | null | undefined, act: Act, 
 const withModel = (s: Store, detail: Row): Row => ({ ...detail, actor_model: snapshotOf(s, s.requireActor()) });
 export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string; causedBy?: string; ui?: string; scope?: string; critical?: boolean; placementReason?: string }
 /** `from.watcher` marks a task a waiter's tick issued (T1805): the role did not write it. */
-export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean; creator?: string } = {}): Row {
+/** `from.unplaced` is for a task sassato makes for its own record, such as a rule proposal's for its proposer: no placement check applies. */
+export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean; creator?: string; unplaced?: boolean } = {}): Row {
   return s.tx(() => {
     const actor = s.requireActor(), at = now();
     text(options.title, 'title', 500); safe(options.body ?? '');
@@ -164,7 +165,7 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     if (options.ui !== undefined) s.run('UPDATE tasks SET ui=? WHERE workspace_id=? AND id=?', uiValue(options.ui), s.ws, n);
     if (options.scope !== undefined) s.run('UPDATE tasks SET scope=? WHERE workspace_id=? AND id=?', scopeValue(options.scope), s.ws, n);
     if (options.critical) s.run('UPDATE tasks SET critical=1 WHERE workspace_id=? AND id=?', s.ws, n);
-    const row = s.task(`T${n}`), placement = placed(s, row, row.for_role ?? row.owner, 'route', options.placementReason);
+    const row = s.task(`T${n}`), placement = from.unplaced ? {} : placed(s, row, row.for_role ?? row.owner, 'route', options.placementReason);
     s.event('task', `T${n}`, 'created', { ...taskView(row), ...(from.watcher ? { watcher: true } : {}), ...placement }); indexTask(s, row);
     if (!row.owner && target && /^Feedback/i.test(row.title))
       notify(s, [target], `T${n}: ${row.title}`, row, { daily_feedback: true });
