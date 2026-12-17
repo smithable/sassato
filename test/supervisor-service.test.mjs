@@ -31,7 +31,7 @@ function fixture(t) {
   const round = (look) => as('c', () => runRound(s, Date.now(), io(look)));
   return { s, dir, as, entries, io, doing, mail, round, dirOf: () => dir };
 }
-const base = { role: 'b', at: '2026-12-04T10:00:00.000Z', session: 'running', pid: 1, waiter: 'armed', last_write: null, checkpoint_minutes: 5, tasks: 1, unread: 0, jobs: 0, ping: 'none', nudged: true, stop: false, quiet: false, silent_enough: true, locks: [] };
+const base = { role: 'b', at: '2026-12-04T10:00:00.000Z', session: 'running', pid: 1, waiter: 'armed', last_write: null, checkpoint_minutes: 5, tasks: 1, ready: 1, unread: 0, jobs: 0, ping: 'none', nudged: true, stop: false, quiet: false, silent_enough: true, locks: [] };
 const look = (over) => ({ ...base, ...over });
 
 test('a lost waiter is reported to HA once for its arm and a new arm clears the look (T3929)', { skip: process.platform !== 'linux' }, async (t) => {
@@ -128,7 +128,7 @@ test('responsive Codex work stalls after thirty minutes without task progress (T
 test('decide: every verdict has its row, and a live process that is silent is never dead', () => {
   const cases = [
     [{ stop: true }, 'stand-down', []],
-    [{ tasks: 0, unread: 0 }, 'ok', []],
+    [{ tasks: 0, ready: 0, unread: 0 }, 'ok', []],
     [{ session: 'stale' }, 'dead', ['report']],
     [{ session: 'ended' }, 'unverifiable', ['report']],
     [{ session: 'ended', silent_enough: false }, 'ok', []],
@@ -164,7 +164,7 @@ test('a gone waiter adds its report without changing session verdicts or normal 
     [{ ping: 'overdue' }, 'unanswered', ['report', 'report-waiter']],
     [{ stalled_task: 'T12' }, 'stalled', ['ping', 'report', 'report-waiter']],
     [{ checkpoint_minutes: null }, 'nudge', ['ping', 'ask-checkpoint', 'report-waiter']],
-    [{ tasks: 0, unread: 0 }, 'ok', ['report-waiter']],
+    [{ tasks: 0, ready: 0, unread: 0 }, 'ok', ['report-waiter']],
     [{ quiet: true, session: 'stale' }, 'dead', ['report']],
     [{ stop: true }, 'stand-down', []],
     [{ nudged: false }, 'stand-down', []],
@@ -405,6 +405,31 @@ test('a ping belongs to the current session, and an answered one stops counting 
   f.s.run('UPDATE supervisor_pings SET acknowledged_at=? WHERE id=?', new Date(Date.now() + 30_000).toISOString(), 'p1');
   assert.equal(at(60_000).ping, 'acknowledged');
   assert.equal(at(32 * 60_000).ping, 'none', 'after the nudge time an answer no longer holds a role silent forever');
+});
+
+for (const [label, options, session, acts] of [
+  ['ordinary', {}, 'running', []],
+  ['needs a reply', { needsReply: true }, 'running', ['ping']],
+  ['urgent', { urgent: true }, 'running', ['ping']],
+  ['urgent and needs a reply', { urgent: true, needsReply: true }, 'running', ['ping']],
+  ['ordinary', {}, 'stale', ['report']],
+]) test(`one unread mail (${label}) with a ${session} process`, t => {
+  const f = fixture(t);
+  f.as('c', () => send(f.s, ['b'], 'An update', options));
+  const observed = lookAt(f.s, 'b', Date.now(), []);
+  assert.equal(observed.unread, 1);
+  assert.equal(observed.ready, acts.includes('ping') ? 1 : 0);
+  assert.deepEqual(decide({ ...observed, session, nudged: true, quiet: false, silent_enough: true, checkpoint_minutes: 5 }, 15).acts, acts);
+});
+
+test('a spare assignment alone cannot wake a live role but remains visible after process death', t => {
+  const f = fixture(t);
+  addTask(f.s, { title: 'Later', forRole: 'b', spare: true });
+  const observed = lookAt(f.s, 'b', Date.now(), []);
+  assert.equal(observed.tasks, 1);
+  assert.equal(observed.ready, 0);
+  addTask(f.s, { title: 'Now', forRole: 'b' });
+  assert.equal(lookAt(f.s, 'b', Date.now(), []).ready, 1);
 });
 
 test('the checkpoint request is not ready work, and a human-only task is not either', (t) => {

@@ -505,7 +505,7 @@ const idleActivity=(s:Store,actor:string,since:number)=>s.get(`SELECT id,created
 
 // Only work the role can do warrants a nudge. An explicit assignment does not
 // need a free worker slot, and unrelated open tasks cannot crowd it out.
-function nudgeWork(s: Store, actor: string) {
+export function nudgeWork(s: Store, actor: string) {
   const rows=s.all(`SELECT t.id,t.status FROM tasks t WHERE t.workspace_id=? AND t.kind='work' AND t.human_only=0
     AND ((t.status='doing' AND t.owner=?) OR (t.status='open' AND t.spare=0
       AND (t.owner=? OR (t.owner IS NULL AND t.for_role=?))))

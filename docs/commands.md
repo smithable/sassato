@@ -69,7 +69,9 @@ the nudge time, a mail asking it to checkpoint (once an hour, when its checkpoin
 through the nudge chain when the process is gone (proof of death), is silent for the nudge time after a ping (unanswered,
 never called dead), or cannot be read. It starts, ends and replaces no session (except a role in `actuate_roles`, below), stands down on any STOP and on any
 state it cannot read, and keeps no database or state file: the picture is rebuilt from sassato and process
-information each round. Every look, decision with its reason, action and outcome is a JSON line in one size-capped
+information each round. For a live role, ready work follows the waiter’s task and pick rules and includes unread
+urgent mail or mail requesting a reply. Ordinary mail waits for the next turn. A missing process is still reported
+for any unread mail or held or assigned work, even when the work cannot yet proceed. Every look, decision with its reason, action and outcome is a JSON line in one size-capped
 log (default `$XDG_STATE_HOME/sassato/supervisor.log`, one rotated copy `.1`; never read back), and a decision that
 changed is an event in sassato (`supervisor decision|stand-down|asked-checkpoint`). `--locks` names lock files (the
 gate's, `~/repos/.merge-lock`, the release's) whose held state is read from `/proc/locks` and logged, never taken: the
