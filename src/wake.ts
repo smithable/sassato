@@ -139,13 +139,27 @@ export async function retryBusy<T>(fn: () => T | Promise<T>, pause: (ms: number)
 export async function waitForBootCleanup(stopped:()=>boolean,
   probe=(timeout:number)=>spawnSync('systemctl',['is-active','systemd-tmpfiles-setup.service'],
     {encoding:'utf8',timeout,killSignal:'SIGKILL',stdio:['ignore','pipe','ignore']}).stdout?.trim(),
-  clock={now:()=>performance.now(),sleep:(ms:number)=>new Promise<void>(done=>setTimeout(done,ms))}):Promise<void> {
+  clock={now:()=>performance.now(),sleep:(ms:number)=>new Promise<void>(done=>setTimeout(done,ms))}, store?:Store):Promise<void> {
   const end=clock.now()+30*60_000;
-  while(!stopped()) {
-    const left=Math.floor(end-clock.now());
-    if(left<=0 || probe(Math.min(10_000,left))!=='activating')return;
-    if(stopped())return;
-    await clock.sleep(Math.max(0,Math.min(10_000,end-clock.now())));
+  let marked=false;
+  try {
+    while(!stopped()) {
+      const left=Math.floor(end-clock.now());
+      if(left<=0 || probe(Math.min(10_000,left))!=='activating')return;
+      if(stopped())return;
+      if(store && !marked) {
+        const actor=store.requireActor();
+        // Serialize with arming. Never overwrite an existing waiter's beat.
+        store.tx(()=>{
+          refuseSecondWaiter(store,actor,getNotificationProgress(store)?.cursor??0);
+          touchBeat(store,actor,Date.now(),'boot-cleanup');
+          marked=true;
+        });
+      }
+      await clock.sleep(Math.max(0,Math.min(10_000,end-clock.now())));
+    }
+  } finally {
+    if(store && marked)dropBeat(store,store.requireActor());
   }
 }
 
@@ -162,7 +176,7 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
       return {...output,commit:()=>pending.commit(output.delivered??[])};
     });
   }
-  if(process.platform==='linux')await waitForBootCleanup(()=>activeStop(s,[actor],options.stopFile));
+  if(process.platform==='linux')await waitForBootCleanup(()=>activeStop(s,[actor],options.stopFile),undefined,undefined,s);
   const before = getNotificationProgress(s);
   check(before !== null, `No saved notification progress for ${actor}. Reconcile as the start text says (sassato context --as ${actor} --workspace ${s.workspace}), save it with sassato progress save --cursor N --expect 0, then wake.`, 4);
   const since = options.since ?? before.cursor;

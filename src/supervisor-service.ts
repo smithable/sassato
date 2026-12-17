@@ -31,7 +31,7 @@ export const LOG_CAP_BYTES = 5 * 1024 * 1024;
 export interface Look {
   role: string; at: string;
   session: 'running' | 'stale' | 'ended' | 'unknown' | 'none'; pid: number | null;
-  waiter: 'armed' | 'ended' | 'gone' | 'unknown' | 'none';
+  waiter: 'boot-cleanup' | 'armed' | 'ended' | 'gone' | 'unknown' | 'none';
   last_write: string | null; checkpoint_minutes: number | null;
   stalled_task?: string;
   tasks: number; unread: number; ready: number; jobs: number;

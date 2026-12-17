@@ -5,7 +5,8 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
-import { initWorkspace } from '../dist/admin.js';
+import { observeWake, supervisorStatus } from '../dist/supervisor-monitor.js';
+import { initWorkspace, status, renderStatus } from '../dist/admin.js';
 import { send, inbox } from '../dist/coordination.js';
 import { addTask, answerQuestion, askHuman, handoffTask, noteTask } from '../dist/tasks.js';
 import { requestStop } from '../dist/control.js';
@@ -387,6 +388,26 @@ for (const mode of ['legacy','scored']) test('T3767 one completion per job for i
   assert.doesNotMatch(out.text,/J1/);
   assert.equal(out.saved,true);
   assert.equal((await quick(f,opts)).result.reason,'timeout');
+});
+
+test('boot cleanup is visible before arming and its marker clears on stop or failure', {skip:process.platform!=='linux'}, async t=>{
+  const {waitForBootCleanup}=await import('../dist/wake.js');
+  const f=fixture(t),since=f.latest(),progress=getNotificationProgress(f.b);
+  let stopped=false;
+  await waitForBootCleanup(()=>stopped,()=> 'activating',{now:()=>0,sleep:async()=>{
+    assert.match(renderStatus(status(f.b)),/waiting for boot cleanup/);
+    const waiter=supervisorStatus(f.s).workers.find(w=>w.role==='b').waiter;
+    assert.equal(waiter.phase,'boot-cleanup');
+    assert.equal(waiter.armed,false);
+    assert.equal(observeWake(f.s,'b').state,'boot-cleanup');
+    assert.equal(f.latest(),since);
+    stopped=true;
+  }},f.b);
+  assert.equal(status(f.b).waiter.phase,undefined);
+  await assert.rejects(waitForBootCleanup(()=>false,()=> 'activating',{now:()=>0,sleep:async()=>{throw Error('interrupted');}},f.b),/interrupted/);
+  assert.equal(existsSync(beatFile(f.b,'b')),false);
+  assert.deepEqual(getNotificationProgress(f.b),progress);
+  assert.equal(f.latest(),since);
 });
 
 test('T1815 boot cleanup delays arming only while activating, with STOP and a half-hour bound',async()=>{

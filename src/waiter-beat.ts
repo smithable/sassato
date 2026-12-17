@@ -21,26 +21,35 @@ export function beatFile(s: Store, role: string): string | undefined {
  * Touches the role's beat file. It holds the waiter's process (T2684): pid, the identity that tells the very process
  * from a reused pid, and when it started. A failure never costs the wait.
  */
-export function touchBeat(s: Store, role: string, at = Date.now()): void {
+export function touchBeat(s: Store, role: string, at = Date.now(), phase?: 'boot-cleanup'): void {
   const file = beatFile(s, role);
   if (!file) return;
   try {
     mkdirSync(dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}`;
-    writeFileSync(tmp, JSON.stringify({ at, pid: process.pid, identity: processIdentity(process.pid), started: new Date(at - process.uptime() * 1000).toISOString() }));
+    writeFileSync(tmp, JSON.stringify({ at, phase, pid: process.pid, identity: processIdentity(process.pid), started: new Date(at - process.uptime() * 1000).toISOString() }));
     renameSync(tmp, file); // a reader sees the whole file or the old one, never half
   } catch { /* the wait goes on */ }
 }
 
-/** The role's waiter that beats now: its beat names a process that is still the very one that wrote it, and not this one. */
-export function runningWaiter(s: Store, role: string): { pid: number; started: string } | undefined {
+function liveBeat(s: Store, role: string): { pid: number; started: string; phase?: string } | undefined {
   const file = beatFile(s, role);
   if (!file) return undefined;
   try {
     const beat = JSON.parse(readFileSync(file, 'utf8'));
-    if (typeof beat.identity !== 'string' || !Number.isSafeInteger(beat.pid) || beat.pid === process.pid || processIdentity(beat.pid) !== beat.identity) return undefined;
-    return { pid: beat.pid, started: String(beat.started ?? '') };
+    if (typeof beat.identity !== 'string' || !Number.isSafeInteger(beat.pid) || processIdentity(beat.pid) !== beat.identity) return undefined;
+    return { pid: beat.pid, started: String(beat.started ?? ''), phase: beat.phase };
   } catch { return undefined; }
+}
+
+export function waitingForBoot(s: Store, role: string): boolean {
+  return liveBeat(s, role)?.phase === 'boot-cleanup';
+}
+
+/** The live waiter in another process, including one still waiting for boot cleanup. */
+export function runningWaiter(s: Store, role: string): { pid: number; started: string } | undefined {
+  const beat = liveBeat(s, role);
+  if (beat && beat.pid !== process.pid) return { pid: beat.pid, started: beat.started };
 }
 
 /** A waiter that ends takes its own beat away, so the next one is never refused for it. Another process's beat stays. */
