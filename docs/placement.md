@@ -68,7 +68,8 @@ A human target, such as a human-only task, gets no placement findings.
     to itself since the task's first contribution. A change made by a human or a launch replaces
     the old model, and so does the start of the reader's current session: self-changes before the last
     such reset are not counted.
-- **Authors unknown** (warn): nobody with a known model wrote the task.
+- **Authors unknown** (warn): some author's model or advisor has no record. A model and an advisor are
+  known each on its own: what is known still counts for own work, and nothing is taken from today's values.
 - **Needs** (warn): the task's `needs` is not among the role's classes, as `pick` sees them.
 - **Role state** (warn only, at route: a taker is the one acting): no live session; stale (not seen for 30 minutes and no waiter);
   holding two or more tasks; at a usage limit.

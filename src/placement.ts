@@ -21,7 +21,8 @@ export const RULE_PREFIX = 'placement.';
 
 export interface Finding { level: 'warn' | 'refuse'; rule: string; text: string; report?: boolean }
 export interface Snapshot { model: string | null; advisor: string | null; family: string | null; advisor_family: string | null; session: string | null }
-interface Who { family: string | null; advisor_family: string | null }
+/** advisor_unknown: no record says whether there was an advisor (advisor_family is then null, and not "none"). */
+interface Who { family: string | null; advisor_family: string | null; advisor_unknown?: boolean }
 interface Author extends Who { role: string | null; session: string | null; at: string; source: string }
 
 /** A model's family: claude-opus-5-5 is opus, gpt-6.3-astra is astra, a bare family word is itself; anything else is unknown (null). */
@@ -49,29 +50,27 @@ const parse = (detail: string): Row => { try { return JSON.parse(detail); } catc
 /**
  * A role's model and advisor at an instant, from events only: the last change at or before it, or,
  * when none, the value the first change after it replaced. With no record either side, the value is
- * unknown: never today's row or setting.
+ * unknown: never today's row or setting. The model and the advisor are known or unknown each on its own,
+ * so what is known still counts when the other is not.
  */
-export function modelAt(s: Store, role: string, at: string): Who & { model: string | null; known: boolean } {
+export function modelAt(s: Store, role: string, at: string): Who & { model: string | null } {
   const events = s.all("SELECT action,created_at,detail FROM events_all WHERE workspace_id=? AND entity='role' AND entity_id=? AND action IN ('created','updated') ORDER BY created_at,id", s.ws, role)
     .map(e => ({ action: e.action as string, at: e.created_at as string, detail: parse(e.detail) }));
-  let model: string | null | undefined, known = true;
+  let model: string | null = null;
   const before = events.filter(e => e.at <= at), after = events.filter(e => e.at > at);
   if (before.length) model = before.at(-1)!.detail.after?.model ?? null;
-  else if (after.length) { const first = after[0]; if (first.action === 'created' || !first.detail.before) known = false; else model = first.detail.before.model ?? null; }
-  else known = false;
+  else if (after.length && after[0].action !== 'created' && after[0].detail.before) model = after[0].detail.before.model ?? null;
   const settings = s.all("SELECT created_at,detail FROM events_all WHERE workspace_id=? AND entity='workspace' AND entity_id=? AND action='settings-updated' ORDER BY created_at,id", s.ws, s.workspace)
     .map(e => ({ at: e.created_at as string, detail: parse(e.detail) }));
   const last = settings.filter(e => e.at <= at).at(-1), next = settings.find(e => e.at > at);
-  if (!last && !next) known = false;
   const advisor = last ? settingsAdvisor(last.detail.settings, role) : next ? settingsAdvisor(next.detail.before, role) : null;
-  if (!known) return { model: null, family: null, advisor_family: null, known: false };
-  return { model: model ?? null, family: familyOf(model), advisor_family: familyOf(advisor), known: true };
+  return { model, family: familyOf(model), advisor_family: familyOf(advisor), advisor_unknown: !last && !next };
 }
 
 const recorded = (detail: Row, role: string | null, at: string, s: Store): Who & { session: string | null } => {
   const snap = detail.actor_model as Snapshot | undefined;
   if (snap && typeof snap === 'object') return { family: snap.family ?? familyOf(snap.model), advisor_family: snap.advisor_family ?? familyOf(snap.advisor), session: snap.session ?? null };
-  return role ? { ...modelAt(s, role, at), session: null } : { family: null, advisor_family: null, session: null };
+  return role ? { ...modelAt(s, role, at), session: null } : { family: null, advisor_family: null, advisor_unknown: true, session: null };
 };
 
 /** Who wrote the task's work: the models in its merges' trailers (with the merging role's advisor then), then the roles that submitted it, then the pending submitter. */
@@ -80,7 +79,7 @@ export function authorsOf(s: Store, task: Row, pending?: string): Author[] {
   for (const m of s.all(`SELECT a.model,a.role,g.merged_at,g.repository,g.number FROM merge_tasks t JOIN merges g ON g.id=t.merge_id JOIN merge_authors a ON a.merge_id=g.id
     WHERE t.workspace_id=? AND t.task_id=? ORDER BY g.merged_at`, s.ws, task.id)) {
     const role = m.role ? String(m.role) : null, then = role ? recordedAt(s, `${m.repository}#${m.number}`, role, m.merged_at) : undefined;
-    out.push({ role, family: familyOf(m.model), advisor_family: then?.advisor_family ?? null, session: then?.session ?? null, at: m.merged_at, source: `merge ${m.repository}#${m.number}` });
+    out.push({ role, family: familyOf(m.model), advisor_family: then?.advisor_family ?? null, advisor_unknown: role ? then?.advisor_unknown : true, session: then?.session ?? null, at: m.merged_at, source: `merge ${m.repository}#${m.number}` });
   }
   for (const e of s.all("SELECT actor,created_at,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id", s.ws, `T${task.id}`)) {
     const who = recorded(parse(e.detail), e.actor, e.created_at, s);
@@ -236,7 +235,7 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   const authors = act === 'read' ? authorsOf(s, task, input.pending) : [];
   const primary = new Set(authors.map(a => a.family).filter((x): x is string => !!x));
   const families = [...new Set(authors.flatMap(a => [a.family, a.advisor_family]).filter((x): x is string => !!x))];
-  const f: Facts = { task, build: isBuild(task), critical: isCritical(task), authors, families, mixed: primary.size > 1, unknown: act === 'read' && (!authors.length || authors.some(a => !a.family)) };
+  const f: Facts = { task, build: isBuild(task), critical: isCritical(task), authors, families, mixed: primary.size > 1, unknown: act === 'read' && (!authors.length || authors.some(a => !a.family || a.advisor_unknown)) };
   const me = input.subject ? { ...input.subject, session: null, model: null, advisor: null } : snapshotOf(s, role), who = { role, family: me.family, advisor_family: me.advisor_family };
   // Built-in: own work. The same session that contributed, or a family (an advisor's too) it counts as its own.
   if (act === 'read' && authors.length) {
@@ -246,7 +245,7 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
     if (sameSession) out.push({ level: 'refuse', rule: 'own-work', text: `${role} in ${me.session} contributed to T${task.id} and cannot read it` });
     else if (shared.length) out.push({ level: 'refuse', rule: 'own-work', text: `${role} counts ${shared.join(', ')} as its own, and T${task.id}'s authors include it: a model does not read its own work` });
   }
-  if (act === 'read' && f.unknown) out.push({ level: 'warn', rule: 'authors-unknown', text: `who wrote T${task.id} is not fully known (no merge or submission with a known model); the read is not checked against its author` });
+  if (act === 'read' && f.unknown) out.push({ level: 'warn', rule: 'authors-unknown', text: `who wrote T${task.id} is not fully known (no merge or submission with a known model and advisor); the read is checked against what is known` });
   if (act === 'read' && !me.family) out.push({ level: 'warn', rule: 'model-unknown', text: `${role}'s model ${r.model ?? '(unset)'} has no known family` });
   // Role state is about a role something is routed to: a taker is the one acting, so it is not asked about itself.
   if (act === 'route' && !input.subject) out.push(...roleState(s, role, r));

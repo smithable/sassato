@@ -19,13 +19,13 @@ import { familyOf, placementCheck, checkCommand, overrides } from '../dist/place
 // T4154: placement checks. Each test builds the records it reads; nothing is taken from a role's row as it is today.
 const MODELS = { op: 'claude-opus-5-5', op2: 'claude-opus-5-5', y: 'claude-opus-5-5', son: 'claude-sonnet-5-5', sop: 'claude-sonnet-5-5', fab: 'claude-fable-5-2',
   sol: 'gpt-6.3-sol', ast: 'gpt-6.3-astra', ter: 'gpt-6.3-terra' };
-function fixture(t) {
+function fixture(t, { advisor = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'sassato-placement-')), path = join(dir, 'state.db'), meminfo = join(dir, 'meminfo');
   writeFileSync(meminfo, `MemTotal: ${20_000 * 1024} kB\nMemAvailable: ${16_000 * 1024} kB\n`);
   process.env.SASSATO_JOB_MEMINFO = meminfo; process.env.SASSATO_JOB_CORES = '8';
   const s = new Store(path, 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
   for (const [name, model] of Object.entries(MODELS)) setRole(s, name, { provider: /^claude/.test(model) ? 'claude' : 'codex', model });
-  setRoleAdvisor(s, 'sop', 'opus');
+  if (advisor) setRoleAdvisor(s, 'sop', 'opus');
   t.after(() => { if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
   return { s, path };
 }
@@ -313,4 +313,26 @@ test('history: what no record says is unknown, never today\'s row; a human reset
   assert.equal(verdict(read(s, later, 'y')), 'R');
   session(s, 'y');
   assert.equal(verdict(read(s, later, 'y')), 'A', 'a new session starts from its model now');
+});
+
+test('model and advisor history are known each on its own: what is known still refuses', t => {
+  // A legacy submission with no snapshot, in a workspace whose settings never changed: the model is known, the advisor is not.
+  { const { s } = fixture(t, { advisor: false });
+    assert.equal(s.get("SELECT count(*) AS n FROM events_all WHERE entity='workspace' AND action='settings-updated'").n, 0);
+    const task = as(s, 'human', () => addTask(s, { title: 'legacy work' }));
+    as(s, 'op', () => s.event('task', task.id, 'submitted', { note: 'no snapshot' }));
+    const findings = read(s, task, 'op2');
+    assert.equal(verdict(findings), 'R', 'the known Opus model refuses another Opus');
+    assert.ok(findings.some(f => f.rule === 'authors-unknown'), 'the unknown advisor still warns');
+    assert.equal(verdict(read(s, task, 'sol')), 'A'); }
+  // The converse: the advisor is on record, the model has no history.
+  { const { s } = fixture(t);
+    s.run("INSERT INTO roles(workspace_id,name,kind,provider,model) VALUES(?,?,?,?,?)", s.ws, 'ghost', 'agent', 'claude', 'claude-sonnet-5-5');
+    as(s, 'human', () => setRoleAdvisor(s, 'ghost', 'opus'));
+    const task = as(s, 'human', () => addTask(s, { title: 'advised work' }));
+    as(s, 'ghost', () => s.event('task', task.id, 'submitted', { note: 'no snapshot' }));
+    const findings = read(s, task, 'op');
+    assert.equal(verdict(findings), 'R', 'the known Opus advisor refuses an Opus reader');
+    assert.ok(findings.some(f => f.rule === 'authors-unknown'), 'the unknown model still warns');
+    assert.equal(verdict(read(s, task, 'son')), 'A', 'an unknown model is not borrowed from the row (sonnet today)'); }
 });
