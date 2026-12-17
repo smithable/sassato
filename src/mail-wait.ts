@@ -1,4 +1,4 @@
-import { offeredTask } from './pick.js';
+import { WAKEABLE_TASK_SQL, offeredTask } from './pick.js';
 import { currentPing, noticeBody } from './supervisor-notices.js';
 import { DIGEST_SETTLE_SECONDS, DIGEST_MAX_SECONDS, DIGEST_LIMIT, DigestWindow, digestText, digestGroup, messageSent, MESSAGE_NOW_SQL, type DigestEntry, type WaitDigest } from './wait-digest.js';
 import { releaseLostRunners } from './jobs.js';
@@ -76,7 +76,7 @@ export function changeMark(s:Store):string {
 }
 export function idleOpenWork(s:Store,actor:string,spare=false):string[] {
   const roles=workspaceSettings(s).open_work_roles,takesOpen=roles===null||roles.includes(actor)?1:0;
-  return s.all(`SELECT t.id FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=?
+  return s.all(`SELECT t.id FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND t.spare=?
     AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?)
     AND (t.owner IS NOT NULL OR t.for_role IS NOT NULL OR ?=1) AND (t.human_only=0 OR ?=1)
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
@@ -96,7 +96,7 @@ function available(s:Store,actor:string,condition:string,params:Param[],includeD
   // These are the same gates as tasks --available, applied to event candidates only, except that a
   // task neither owned nor routed wakes only the roles in open_work_roles (every role when unset).
   const roles=workspaceSettings(s).open_work_roles,takesOpen=roles===null||roles.includes(actor)?1:0;
-  return s.all(`SELECT t.id FROM tasks t WHERE t.workspace_id=? AND t.spare=0 AND t.kind='work' AND (t.status='open'${includeDoing?" OR (t.status='doing' AND t.owner=?)":''})
+  return s.all(`SELECT t.id FROM tasks t WHERE t.workspace_id=? AND t.spare=0 AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND (t.status='open'${includeDoing?" OR (t.status='doing' AND t.owner=?)":''})
     AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?)
     AND (t.human_only=0 OR ?=1) AND (t.owner IS NOT NULL OR t.for_role IS NOT NULL OR ?=1)
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
@@ -216,7 +216,9 @@ function workflow(s:Store,actor:string,event:Row):WaitResult|undefined {
     if(answer)return undefined;
     const own=s.get("SELECT id FROM tasks WHERE workspace_id=? AND id=? AND owner=? AND status NOT IN ('done','dropped')",s.ws,id,actor);
     if(own)return {...base,reason:'blocker-resolved',blocker:detail.blocker,task:event.entity_id};
-    const tasks=available(s,actor,'t.id=?',[id]);
+    // An unassigned task returning to the pool is not a request to its former blocker.
+    const tasks=available(s,actor,`t.id=? AND (t.for_role=? OR NOT EXISTS (
+      SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.id=? AND b.waiting_on=?))`,[id,actor,blocker,actor]);
     if(tasks.length)return {...base,reason:'task-ready',blocker:detail.blocker,task:tasks[0],tasks};
     return undefined;
   }
@@ -229,7 +231,7 @@ function workflow(s:Store,actor:string,event:Row):WaitResult|undefined {
     const repaired=event.action==='import-repaired'&&(detail.after?.task?.status??detail.after?.status)==='open';
     if(!updated&&!repaired&&!['created','imported','reopened','released','handed-off','dependency-removed'].includes(event.action))return undefined;
     if(['created','imported','handed-off','updated'].includes(event.action)) {
-      const assigned=s.get("SELECT id FROM tasks WHERE workspace_id=? AND id=? AND spare=0 AND kind='work' AND status NOT IN ('done','dropped') AND (owner IS NULL OR owner=?) AND (for_role IS NULL OR for_role=?) AND (owner=? OR for_role=?)",s.ws,id,actor,actor,actor,actor);
+      const assigned=s.get(`SELECT t.id FROM tasks t WHERE ${WAKEABLE_TASK_SQL} AND workspace_id=? AND id=? AND spare=0 AND kind='work' AND status NOT IN ('done','dropped') AND (owner IS NULL OR owner=?) AND (for_role IS NULL OR for_role=?) AND (owner=? OR for_role=?)`,s.ws,id,actor,actor,actor,actor);
       if(assigned)return {...base,reason:'task-assigned',task:event.entity_id,tasks:[event.entity_id]};
     }
     tasks=available(s,actor,'t.id=?',[id],event.action==='dependency-removed');
@@ -243,7 +245,7 @@ export function digestKindOf(s:Store,actor:string,event:Row):{kind:string;wakes:
   const wake=workflow(s,actor,event);
   if(wake)return {kind:wake.message?.reply?'reply-needed':wake.reason,wakes:true};
   const extra=extraDuringDigest(s,actor,event);
-  return extra?{kind:extra.kind,wakes:extra.kind==='mail'}:undefined;
+  return extra?{kind:extra.kind,wakes:extra.kind==='mail'&&workspaceSettings(s).orchestrator!==actor}:undefined;
 }
 /** Immediate workflow signals may be behind a full mail page. Deliver them without crossing skipped events. */
 function priorityWorkflow(s:Store,actor:string,cursor:number):{wake:WaitResult;event:Row}[] {
@@ -282,12 +284,15 @@ function extraDuringDigest(s:Store,actor:string,event:Row):DigestEntry|undefined
   if(event.entity==='message'&&event.action==='sent') {
     let detail:Row={};try{detail=JSON.parse(event.detail);}catch{/* no detail */}
     // An answer's notice: its H entry is the delivery (T1099). Notices written before the mark are known by their words.
-    if(detail.answer||detail.workflow_mirror&&/^H\d+ on T\d+ answered by /.test(String(detail.body??'')))return undefined;
+    if(detail.daily_feedback||detail.answer||detail.workflow_mirror&&/^H\d+ on T\d+ answered by /.test(String(detail.body??'')))return undefined;
     const row=s.get("SELECT m.id,m.sender,m.body,m.task_id FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND m.id=?",s.ws,actor,Number(String(event.entity_id).slice(1)));
     if(row)return {id:`M${row.id}`,event_id:`E${event.id}`,from:row.sender,kind:'mail',...(row.task_id?{task:`T${row.task_id}`}:{}) ,summary:digestText(noticeBody(s,row.id,row.body)),group:'other'};
   }
   if(event.entity==='task'&&event.action==='completed') {
-    const row=s.get('SELECT title FROM tasks WHERE workspace_id=? AND id=? AND (owner=? OR creator=?)',s.ws,Number(String(event.entity_id).slice(1)),actor,actor);
+    // A creator who previously held a blocker for another role has no outstanding request.
+    const row=s.get(`SELECT title FROM tasks t WHERE workspace_id=? AND id=? AND (owner=? OR
+      (creator=? AND (for_role=? OR NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id
+        AND b.task_id=t.id AND b.waiting_on=? AND b.status='resolved'))))`,s.ws,Number(String(event.entity_id).slice(1)),actor,actor,actor,actor);
     if(row)return {id:event.entity_id,event_id:`E${event.id}`,from:event.actor,kind:'task-finished',task:event.entity_id,summary:digestText(row.title),group:'finished'};
   }
   // A note, link or question on a topic rides along for its keeper only, never waking anyone (T1419).
@@ -331,7 +336,8 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   });
   const latest=initial.latest;
   let cursor=initial.cursor,omitted=false;let priority:WaitResult|undefined,idleReceipt:IdleDelivery|undefined;
-  const skip=new Set(workspaceSettings(s).digest_skip?.[actor]??[]);
+  const settings=workspaceSettings(s),skip=new Set(settings.digest_skip?.[actor]??[]);
+  const collectMail=settings.orchestrator===actor && !skip.has('mail');
   const add=(entry:DigestEntry,urgent=false):boolean=>{
     if(observer?.deliveredMail.has(entry.id))return true;
     // Kinds this role never acts on (digest_skip, T977) are passed over: they neither wake it nor fill its digest.
@@ -341,9 +347,25 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
     if(entries.size>=DIGEST_LIMIT){omitted=true;return false;}
     entries.set(key,entry);window.add(clock.monotonic(),urgent);return true;
   };
-  const digest=(flush:WaitDigest['flush'],immediate?:WaitResult):WaitResult=>({...(immediate??{reason:'digest' as const,role:actor}),cursor,
-    ...(idleReceipt&&immediate?.reason!=='stop'?{idle:idleReceipt}:{}),
-    ...(entries.size?{digest:{entries:[...entries.values()],total:entries.size,flush,settle,settle_max:settleMax,has_more:omitted||Boolean(priority&&priority.cursor>cursor)}}:{})});
+  const digest=(flush:WaitDigest['flush'],immediate?:WaitResult):WaitResult=>{
+    // Fill spare space only after the actual wake. Read receipts again so an acknowledgement
+    // during the wait removes the mail, and a timeout cannot lose it behind the cursor.
+    if(collectMail && entries.size && entries.size<DIGEST_LIMIT && immediate?.reason!=='stop') {
+      const mail=s.all(`SELECT e.id,e.entity,e.entity_id,e.actor,e.action,e.detail FROM receipts r
+        JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id
+        JOIN events e ON e.workspace_id=m.workspace_id AND e.entity='message' AND e.entity_id='M'||m.id AND e.action='sent'
+        WHERE r.workspace_id=? AND r.recipient=? AND r.state='unread' AND m.sender!=?
+          AND m.urgent=0 AND m.reply=0 AND e.id<=? AND json_extract(e.detail,'$.daily_feedback') IS NOT 1
+        ORDER BY e.id LIMIT ?`,s.ws,actor,actor,cursor,DIGEST_LIMIT-entries.size);
+      for(const event of mail) {
+        const entry=extraDuringDigest(s,actor,event);
+        if(entry&&!observer?.deliveredMail.has(entry.id))entries.set(entry.id,entry);
+      }
+    }
+    return {...(immediate??{reason:'digest' as const,role:actor}),cursor,
+      ...(idleReceipt&&immediate?.reason!=='stop'?{idle:idleReceipt}:{}),
+      ...(entries.size?{digest:{entries:[...entries.values()],total:entries.size,flush,settle,settle_max:settleMax,has_more:omitted||Boolean(priority&&priority.cursor>cursor)}}:{})};
+  };
   check(cursor<=latest,`Event cursor ${cursor} is ahead of this workspace's latest event ${latest}; use a cursor from this workspace`,4);
   if(initial.stopped)return {reason:'stop',role:actor,cursor,stop:initial.stopped};
   if(options.settle===undefined&&options.settleMax===undefined&&workspaceSettings(s).wake_mode==='scored')
@@ -354,7 +376,6 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   // that it can take now is woken with those, to take one (T763). Work writes restart the idle period.
   const idle=integer(options.idleMinutes??options.defaultIdleMinutes??0,'idle minutes',0,10_080)*60_000;
   const idleState={next:clock.monotonic()+idle,from:latest};
-  const settings=workspaceSettings(s);
   let nudgeMinutes=options.nudge&&s.role(actor).kind!=='human'&&!(settings.nudge_off??[]).includes(actor)?nudgePace(settings).minutes:0;
   let stallsNext=options.nudge?nextLook(clock.now()):Infinity;
   // The waiters that look for stalls issue the due schedules too (T1805), from their first look on.
@@ -407,6 +428,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
         // Ordinary mail opens a digest of its own (T1233): before, it joined one only while another entry was
         // open, and otherwise the cursor passed it unseen. Other extra kinds still only join an open digest.
         const entry=wake?entryFor(s,wake,event):entries.size||event.entity==='message'?extraDuringDigest(s,actor,event):undefined;
+        if(collectMail && entry?.kind==='mail'){cursor=event.id;continue;}
         if(entry&&!add(entry)) {
           if(wake&&['answer','supervisor-ping'].includes(wake.reason))return digest('immediate',priority??wake);
           return priority?digest('immediate',priority):digest('capacity'); // Never cross an omitted relevant event.
@@ -506,7 +528,7 @@ const idleActivity=(s:Store,actor:string,since:number)=>s.get(`SELECT id,created
 // Only work the role can do warrants a nudge. An explicit assignment does not
 // need a free worker slot, and unrelated open tasks cannot crowd it out.
 export function nudgeWork(s: Store, actor: string) {
-  const rows=s.all(`SELECT t.id,t.status FROM tasks t WHERE t.workspace_id=? AND t.kind='work' AND t.human_only=0
+  const rows=s.all(`SELECT t.id,t.status FROM tasks t WHERE t.workspace_id=? AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND t.human_only=0
     AND ((t.status='doing' AND t.owner=?) OR (t.status='open' AND t.spare=0
       AND (t.owner=? OR (t.owner IS NULL AND t.for_role=?))))
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
@@ -820,8 +842,9 @@ function scoredEntries(s:Store,actor:string,cursor:number,settings:WorkspaceSett
         WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND 'M'||m.id=?`,s.ws,actor,event.entity_id);
       if(!message)continue;
       let mirror=false;
-      try {const audit=JSON.parse(event.detail);mirror=audit?.workflow_mirror===true||typeof audit?.task_id==='string'&&typeof audit?.body==='string';} catch { /* Read the stored message flags if older audit metadata is absent. */ }
-      const weight=mirror?0:message.urgency??(message.urgent?5:message.reply?3:1);
+      try {const audit=JSON.parse(event.detail);if(audit?.daily_feedback)continue;mirror=audit?.workflow_mirror===true||typeof audit?.task_id==='string'&&typeof audit?.body==='string';} catch { /* Read the stored message flags if older audit metadata is absent. */ }
+      const points=message.urgency??(message.urgent?5:message.reply?3:1);
+      const weight=mirror || (settings.orchestrator===actor && !message.urgent && !message.reply && points<=1) ? 0 : points;
       const kind=message.reply?'reply-needed':message.urgent||weight>=5?'urgent':'mail';
       if(!message.wake_now&&weight<=1&&skip.has(kind))continue;
       const entry:DigestEntry={id:event.entity_id,event_id:`E${event.id}`,from:message.sender,kind,group:digestGroup(kind),summary:digestText(noticeBody(s,message.id,message.body)),

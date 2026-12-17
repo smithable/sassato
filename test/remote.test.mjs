@@ -1,3 +1,5 @@
+import { setRole } from '../dist/coordination.js';
+import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -141,4 +143,23 @@ test('an issue taken and untouched for 24 hours goes back to pc-ready with one c
   assert.deepEqual(after.issues[1].labels, ['pc-taken']);
   assert.deepEqual(remoteImport(fable, { nowMs }).put_back, []);
   assert.equal(state().issues[0].comments.length, 1);
+});
+
+test('only a human can move remote access to the orchestrator or reset it',t_=>{
+  const {human,as,state}=setup(t_),c=as('c'),fable=as('fable');
+  const item=addTask(c,{});
+  assert.throws(()=>setWorkspaceSettings(c,{orchestrator:'c'}),/human/i);
+  assert.throws(()=>setWorkspaceSettings(human,{orchestrator:'human'}),/agent/);
+  assert.throws(()=>setWorkspaceSettings(human,{orchestrator:'missing'}));
+  setRole(human,'reader',{viewer:true});
+  assert.throws(()=>setWorkspaceSettings(human,{orchestrator:'reader'}),/viewer/);
+  setWorkspaceSettings(human,{orchestrator:'c'});
+  assert.throws(()=>remoteImport(fable,{}),/role c /);
+  assert.throws(()=>remoteExport(fable,item.id,{}),/role c /);
+  assert.equal(state().calls.length,0);
+  remoteExport(c,item.id,{});
+  remoteImport(c,{});
+  setWorkspaceSettings(human,{orchestrator:null});
+  assert.throws(()=>remoteImport(c,{}),/role fable /);
+  remoteImport(fable,{});
 });

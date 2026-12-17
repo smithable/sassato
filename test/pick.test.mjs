@@ -1,3 +1,4 @@
+import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -129,4 +130,15 @@ test('high load: a research, review, design or docs task that is not heavy is st
     const added = addTask(s, { title: c, category: c });
     assert.ok(pick(s, { load: 12, mem: 8000, slots: 9 }).picked.some(p => p.task === added.id), `${c} is given at a high load`);
   }
+});
+
+test('pick excludes the configured orchestrator and unowned feedback, including affinity',t=>{
+  const f=fixture(t),s=f.store('human');
+  setWorkspaceSettings(s,{orchestrator:'a'});
+  const held=addTask(s,{title:'Held',owner:'a',area:'studio'});
+  takeTask(f.store('a'),held.id);
+  addTask(s,{title:'Only for A',forRole:'a'});
+  addTask(s,{title:'Feedback (tokens): waiting',forRole:'b'});
+  const near=addTask(s,{title:'Ready',area:'studio'});
+  assert.deepEqual(pick(s,room).picked.map(p=>[p.task,p.to]),[[near.id,'new worker']]);
 });

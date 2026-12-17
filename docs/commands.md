@@ -414,7 +414,13 @@ change is in the task's history (`show T1`) with who made it, before and after.
 
 ## Remote work for other PCs (T3027)
 
-The PCs have `gh` and `git` and no sassato, so the queue is issues in one private GitHub repository (default `smithable/smithable-private`, `--repo OWNER/NAME` to change). Both commands are for the role `fable` and for a human; `gh` is run without a shell.
+The PCs have `gh` and `git` and no sassato, so the queue is issues in one private GitHub repository (default `smithable/smithable-private`, `--repo OWNER/NAME` to change). Humans and one agent can use these commands. The agent defaults to `fable`. The commands run `gh` without a shell.
+
+`workspace set --orchestrator ROLE --as HUMAN` selects a non-viewer agent in this workspace.
+This transfers remote export and import access from the previous agent, excludes the selected role from
+the pick, and collects its ordinary mail with the next wake. Use `--orchestrator none` to restore the
+defaults, including remote access for `fable`. The setting is independent of the nudge chain and
+`open_work_roles`. Changing either of those lists grants no remote access.
 
 | Command | What it does |
 | - | - |
@@ -1054,7 +1060,7 @@ task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heav
 - Candidates: open work tasks, not blocked, with no pending question, not human-only, not spare, with every
   `after` dependency done, and not owned by or for a human role or a role outside `open_work_roles` (when it
   is set). Order: priority, then age.
-- Affinity: a task owned by or for a role is proposed only to that role (`to ROLE`), never to a new worker; tasks for a human role, fable or hassist are left out. Otherwise, when an eligible role holds a doing task sharing an area with the candidate, the line says `to ROLE`. Such lines use no slot, one per role, and
+- Affinity: a task owned by or for a role is proposed only to that role (`to ROLE`), never to a new worker; tasks for a human role, fable, hassist or the configured orchestrator are left out. Otherwise, when an eligible role holds a doing task sharing an area with the candidate, the line says `to ROLE`. Such lines use no slot, one per role, and
   every exclusion is in the query, with no row cap, so skipped rows never hide eligible work.
 - Heavy: none while a heavy job is running (the jobs table), and at most one per run.
 - Room: when available memory is under 3000 MB, one line says nothing is picked and why. When the one-minute
@@ -1370,12 +1376,25 @@ A freshly busy recipient or a recipient whose running waiter is on another build
 is not counted as late. The original command's exit status describes storing and
 sending the mail.
 
+An unowned task whose title starts with `Feedback` (case insensitive) is for the daily read.
+It keeps its T number, search entry, blockers and closing evidence. A named recipient gets a quiet
+inbox notice on creation. It stays out of assignment wakes, idle offers, nudges and the pick until
+it has an owner. An explicit handoff, review request or open agent blocker still reaches the role.
+Use `tasks --for ROLE` for the daily task list. The separate `feedback add` records are searchable
+K numbers with a short description and a decision. They have no task history or Verify line.
+
+Resolving a blocker on a pool task does not call back the role it waited on. Direct assignments and
+owners still receive updates. Completing another role’s task does not notify a former blocker just
+because they created the task. Completion still releases dependent work.
+
 A digest groups entries under `needs-a-decision`, `review-requested`, `finished`
 and `other`. Each entry has record/event IDs, sender, kind, optional task and a
 single-line summary of at most 160 Unicode characters. Show the full record by ID
-and read the current task before acting; the digest grants no authority. Once
-collection starts, relevant ordinary mail and completed tasks created/owned by
-the role can join the digest, although they do not start an idle waiter themselves.
+and read the current task before acting; the digest grants no authority. In legacy mode,
+ordinary mail can open a digest. For an explicitly configured orchestrator, unread ordinary mail
+fills space in the next digest instead. In scored mode its ordinary one-point mail adds zero points
+and travels with the next wake. Urgent and needs-reply requests retain their usual handling.
+Mail excluded with `digest_skip` stays in the inbox.
 
 The collector stops at 100 entries. If another relevant event would overflow it,
 the continuation cursor stays **before** that omitted event. Immediate answers and
