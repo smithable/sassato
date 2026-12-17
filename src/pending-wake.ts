@@ -1,5 +1,6 @@
 // Enrollment and delivery are separate generations. A fresh enrollment invalidates the old
 // observer without advancing the worker's notification cursor. Only the launcher owns enrollment.
+import { currentPing, noticeBody } from './supervisor-notices.js';
 import { activeStop, stopStatus } from './control.js';
 import { assertOrdinaryLaunchAllowed, assertManagedThreadOwn, type ManagedWatchGrant } from './launch-admission.js';
 import { check } from './errors.js';
@@ -103,6 +104,30 @@ export function stagePendingWake(s: Store, epoch: number, progress: Notification
   });
 }
 
+// A staged digest may outlive its request. Preserve its cursor and unrelated
+// entries, leaving any newer request for the next delivery.
+function refreshPing(s: Store, result: WaitResult): void {
+  const entries = result.digest?.entries.filter(entry => entry.kind === 'supervisor-ping') ?? [];
+  if (!entries.length && result.reason !== 'supervisor-ping') return;
+  const ping = currentPing(s, result.role);
+  const nonce = ping && !ping.acknowledged_at ? ping.nonce : undefined;
+  const summary = 'Overtaken: this ping no longer needs acknowledgement.';
+  for (const entry of entries) {
+    if (nonce && entry.event_id && s.get(`SELECT 1 FROM events WHERE workspace_id=? AND id=? AND entity='supervisor-ping'
+      AND entity_id=? AND action='requested' AND json_extract(detail,'$.nonce')=?`, s.ws, Number(entry.event_id.slice(1)), result.role, nonce)) continue;
+    entry.kind = 'overtaken';
+    entry.summary = summary;
+  }
+  if (result.reason !== 'supervisor-ping' || (nonce && nonce === result.nonce)) return;
+  delete result.nonce;
+  delete result.generation;
+  delete result.ping_deadline;
+  delete result.checkpoint_requested;
+  result.reason = 'digest';
+  result.digest ??= { entries: [{ id: result.role, from: 'supervisor', kind: 'overtaken', summary, group: 'other' }],
+    total: 1, settle: 0, settle_max: 0, has_more: false, flush: 'immediate' };
+}
+
 export function readPendingWake(s: Store, thread: string | undefined) {
   return s.snapshot(() => {
     const row=latest(s,'wake-delivery');
@@ -110,9 +135,11 @@ export function readPendingWake(s: Store, thread: string | undefined) {
     const pending: Pending=JSON.parse(row.detail);
     if (pending.result.message) {
       const message=pending.result.message;
-      message.summary=s.get('SELECT substr(body,1,2000) AS body FROM messages WHERE workspace_id=? AND id=?',
-        s.ws,Number(String(message.id).slice(1)))?.body ?? '';
+      const id=Number(String(message.id).slice(1));
+      message.summary=noticeBody(s,id,s.get('SELECT substr(body,1,2000) AS body FROM messages WHERE workspace_id=? AND id=?',
+        s.ws,id)?.body ?? '');
     }
+    refreshPing(s,pending.result);
     const checkBinding=()=>check(enrollment(s,pending.epoch).thread===thread,'Pending wake belongs to a different Codex thread',4);
     checkBinding();
     originalProgress(s,pending.progress);

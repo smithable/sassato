@@ -359,6 +359,12 @@ ready is refused until another has ended. A Codex role has no waiter of its own:
 The replacement read takes that watch's own `ended` record (reason handover, this generation, after the launch, no enrollment opened since) where a Claude generation needs its ended waiter (T3136).
 Every task the worker holds must be doing or in review and not human-only (T3664). `supervise ready` refuses otherwise and names each task and its state, so the worker can hand it over and run ready again; the replacement read stands down on the same rule, and the guard just before the signal checks it once more.
 The owner read compares which tasks the worker holds and their status with the ready snapshot, not their versions: another role's note after ready does not hold a replacement, a task that left the worker, closed or changed state does (T3136).
+The launch prompt, `send --handover` and the late-request monitor share one list of eligible senders.
+It includes humans, the configured controller and, by default, the first nudge role. A human can replace
+that last part with an explicit list using `sassato workspace set --handover-askers lead,orchestrator --as HUMAN`.
+Use `none` for humans and the controller alone. The target cannot ask itself. Naming an orchestrator
+in a fact grants no permission. Existing generations keep their original launch instructions.
+
 A request to hand over is marked, never read from words (T3154): `sassato send ROLE --handover TEXT` sends it urgent, stores the mark on the mail and starts it with the fixed line `Hand-over request (sassato send --handover).`; any other mail that starts with that line, after blanks or in any letter case, is refused. The supervised first words tell a generation to hand over only for urgent mail from one who may ask whose first line is exactly that line; a mail that only mentions a hand-over is none. A generation started by an older build still reads the words of an urgent mail: until it is replaced, a sender keeps the words 'hand over' out of urgent mail to it unless the mail is a request (nothing enforces this). Mail sent before the install carries no mark, so a request still outstanding then is sent again with `--handover`, or the half-done report never says it.
 
 A request sent by mistake is withdrawn (T3259): `sassato supervise withdraw ROLE --reason TEXT`, by its asker or a human, marks each open request from the actor (a human: from anyone) to the role's current generation withdrawn (a `handover-withdrawn` event on each mail) and sends the worker one urgent mail to write no ready for it. The generation is then as never asked: the half-done report leaves a withdrawn request out, a later request is one again, and `supervise ready` is refused while every request this generation got is withdrawn (read again inside its write), so a worker that read the request before the withdrawal cannot act on it. The mail names only the mail id, without the words an older generation reads as a request; the reason is kept in the event. The attended path's ready is not checked: attended sessions are run by a person. A request already acted on is refused with the reason: the generation is no longer running (it wrote ready), or the request went to an earlier generation, which a replacement followed. Since that mistake (Fable's M12994, meant only to change a task's holder), `send --handover` refuses a text that names a task's hand-off or holder (`handoff`, `hand-off`, `holder`, `holds T…`) unless `--seen-session` says the session's replacement is meant.
@@ -496,6 +502,14 @@ For each dead generation, under both supervisor locks:
 
 Every step is a line in the service log (`event: restart`, with `step` asked, retired-idle, waiting, tries-reset, gave-up
 or stand-down, and the reason) and an event. A reboot that killed the generation is the same case.
+
+**After sleep** (T4034). If the service runs at least two minutes later than its scheduled interval,
+it marks expired unanswered pings in the current generation and lifecycle epoch as overtaken.
+It checks the role's work and session again before deciding whether to send a new ping. A new request
+gets a full two minutes to respond, or longer if the nudge interval requires it. Normal rounds retain
+an unanswered ping so that sustained silence can still be detected. Pending wakes recheck the request
+before delivery. A replacement warning applies only to the block that prompted it, even if another
+block follows an unblock.
 
 **A silent live generation** (part B). `sassato workspace set --end-silent-roles ROLE --as HUMAN` (human only, a subset of
 `restart_roles`, empty by default; on only after Johan's answer to H433, since H332 forbids a forced end of a worker that

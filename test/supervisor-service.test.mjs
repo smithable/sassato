@@ -370,9 +370,12 @@ test('the command line parses --supervised and the run flags, and --one-round ru
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const run = (args, role = '') => spawnSync(process.execPath, [resolve('bin/sassato.js'), '--db', db, '--workspace', 'team', ...args], { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: role, SASSATO_WORKSPACE: '', XDG_STATE_HOME: dir } });
   assert.equal(run(['init', '--config', fixtureConfig]).status, 0);
-  const set = run(['workspace', 'set', '--supervised', 'b,a', '--as', 'human']);
+  const set = run(['workspace', 'set', '--supervised', 'b,a', '--handover-askers', 'a,c', '--as', 'human']);
   assert.equal(set.status, 0, set.stderr);
   assert.match(run(['workspace', 'settings', '--json']).stdout, /"supervised_roles":\s*\[\s*"b",\s*"a"/);
+  assert.deepEqual(JSON.parse(run(['workspace', 'settings', '--json']).stdout).handover_askers, ['a','c']);
+  assert.equal(run(['workspace', 'set', '--handover-askers', 'none', '--as', 'human']).status, 0);
+  assert.deepEqual(JSON.parse(run(['workspace', 'settings', '--json']).stdout).handover_askers, []);
   const once = run(['supervise', 'run', '--one-round', '--interval', '30', '--log', log, '--locks', join(dir, 'none')], 'c');
   assert.equal(once.status, 0, once.stderr);
   assert.match(readFileSync(log, 'utf8'), /"event":"end","reason":"once"/);
@@ -393,7 +396,7 @@ test('a ping belongs to the current session, and an answered one stops counting 
   f.s.run('INSERT INTO sessions(workspace_id,role,provider,pid,process_start,started_at,last_seen_at) VALUES(?,?,?,?,?,?,?)', f.s.ws, 'b', 'claude', process.pid, 'x', new Date(Date.now() + 5000).toISOString(), new Date().toISOString());
   const at = (ms) => ({ ...lookAt(f.s, 'b', Date.now() + ms, []) });
   assert.equal(at(0).ping, 'none');
-  f.as('c', () => f.s.run('INSERT INTO supervisor_pings(id,workspace_id,role,generation,nonce,requested_at,deadline,acknowledged_at,ping_epoch) VALUES(?,?,?,?,?,?,?,?,?)', 'p1', f.s.ws, 'b', 1, 'n', new Date(Date.now() + 1000).toISOString(), new Date(Date.now() + 121_000).toISOString(), null, 0));
+  f.as('c', () => f.s.run('INSERT INTO supervisor_pings(id,workspace_id,role,generation,nonce,requested_at,deadline,acknowledged_at,ping_epoch) VALUES(?,?,?,?,?,?,?,?,?)', 'p1', f.s.ws, 'b', 0, 'n', new Date(Date.now() + 1000).toISOString(), new Date(Date.now() + 121_000).toISOString(), null, 0));
   assert.equal(at(0).ping, 'none', 'a ping from before this session started is not this session’s');
   f.s.run('UPDATE sessions SET started_at=? WHERE role=?', new Date(Date.now() - 900_000).toISOString(), 'b');
   assert.equal(at(0).ping, 'pending');
@@ -457,4 +460,36 @@ test('readLog counts the lines it leaves out: broken JSON, null, no or bad ts; b
   const older = { count: 0 };
   readLog(path, { since: '1h', skipped: older }, now);
   assert.equal(older.count, 5, 'a line before --since is not a skipped one');
+});
+
+import { acknowledgeSupervisorPing, PING_DEADLINE_MS } from '../dist/supervisor-monitor.js';
+import { currentPing } from '../dist/supervisor-notices.js';
+
+test('two sleeps renew the response window twice, then genuine silence counts', t => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { supervised_roles: ['b'], nudge_escalate: 'lead' });
+  f.doing('b', 'Held');
+  const io = { ...f.io((...args) => ({ ...lookAt(...args), session: 'running', silent_enough: true,
+    quiet: false, checkpoint_minutes: 5, stalled_task: null })), clock: { previous: Date.now(), interval: 60000 } };
+  const round = () => f.as('c', () => runRound(f.s, Date.now(), io))[0].decision.verdict;
+  assert.equal(round(), 'nudge');
+  for (let i = 0; i < 2; i++) {
+    const old = currentPing(f.s, 'b');
+    mock.timers.tick(HOUR);
+    assert.equal(round(), 'nudge');
+    const fresh = currentPing(f.s, 'b');
+    assert.notEqual(fresh.nonce, old.nonce);
+    assert.equal(Date.parse(fresh.deadline), Date.now() + PING_DEADLINE_MS);
+    assert.throws(() => f.as('b', () => acknowledgeSupervisorPing(f.s, old.nonce, 0)), /superseded/);
+    mock.timers.tick(60000);
+    assert.equal(round(), 'pending');
+    assert.equal(currentPing(f.s, 'b').nonce, fresh.nonce);
+  }
+  for (let i = 0; i < 30; i++) { mock.timers.tick(60000); round(); }
+  assert.equal(round(), 'unanswered');
+  assert.equal(f.s.get('SELECT count(*) n FROM supervisor_pings').n, 3);
+  f.s.run("UPDATE tasks SET owner='a' WHERE owner='b'");
+  mock.timers.tick(HOUR);
+  assert.equal(round(), 'ok');
+  assert.equal(currentPing(f.s, 'b'), undefined);
 });

@@ -65,7 +65,7 @@ test('a handover asked by one who may ask and not declared in the set time is sa
   const s = generation(t, 'running');
   send(s, ['b'], 'Please write ready.', { handover: true }); // before this generation's launch: not its request
   s.event('managed-transition', 't4', 'attended-launch-intent', { generation: 3 });
-  s.actor = 'a'; send(s, ['b'], 'Please write ready.', { handover: true }); s.actor = 'human'; // a may not ask
+  s.actor = 'a'; assert.throws(() => send(s, ['b'], 'Please write ready.', { handover: true }), /Only these roles/); s.actor = 'human'; // a may not ask
   send(s, ['b'], 'Please hand over now.', { urgent: true }); // urgent words, not marked: no request (T3154)
   assert.equal(lateHandover(s, 'b', later(), standsDown), undefined);
   const asked = send(s, ['b'], 'Please write ready.', { handover: true });

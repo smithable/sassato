@@ -14,6 +14,8 @@ import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { currentPing } from './supervisor-notices.js';
+import { PING_DEADLINE_MS } from './supervisor-monitor.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import type { Row, Store } from './storage.js';
@@ -216,7 +218,8 @@ function blockRole(s: Store, io: RoundIo, role: string, phase: string, reason: s
 
 /** Tells of the standing block until the urgent mail has gone: a send that failed or was cut off is tried again. */
 function tell(s: Store, io: RoundIo, role: string): void {
-  const block = latestBlock(s, role)!;
+  const block = latestBlock(s, role);
+  if (block?.action !== 'blocked') return;
   if (since(s, role, 'told', block.id)) return;
   const { phase, reason } = JSON.parse(block.detail) as { phase: string; reason: string };
   const state = s.get('SELECT state FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)?.state ?? 'absent';
@@ -225,8 +228,11 @@ function tell(s: Store, io: RoundIo, role: string): void {
   if (!told.length) io.log({ event: 'actuation', role, step: 'tell', outcome: 'nobody to tell' });
   for (const [i, to] of told.entries()) {
     try {
-      send(s, [to], `Supervisor: replacing ${role} stopped (${phase}): ${reason}. The controller record reads ${state}. The role is blocked until a human runs sassato supervise unblock ${role}.`, { urgent: i === 0, watcher: true });
-      if (i === 0) record(s, role, 'told', { to });
+      s.tx(() => {
+        if (latestBlock(s, role)?.id !== block.id) return;
+        send(s, [to], `Supervisor: replacing ${role} stopped (${phase}): ${reason}. The controller record reads ${state}. The role is blocked until a human runs sassato supervise unblock ${role}.`, { urgent: i === 0, watcher: true, replacementBlock: { id: block.id, role } });
+        if (i === 0) record(s, role, 'told', { to });
+      });
     } catch (error) { io.log({ event: 'actuation', role, step: 'tell', to, outcome: String((error as Error).message) }); }
   }
 }
@@ -621,7 +627,7 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
   // What the silence is read from, taken before it is read: the role's last write and its last ping, compared again when
   // it is frozen, so a write or an answer at any moment from here on stands it down.
   const mark = Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=? AND actor=?', s.ws, role)!.n);
-  const pingNow = () => JSON.stringify(s.get('SELECT rowid,requested_at,acknowledged_at FROM supervisor_pings WHERE workspace_id=? AND role=? ORDER BY rowid DESC LIMIT 1', s.ws, role) ?? null);
+  const pingNow = () => JSON.stringify(currentPing(s, role) ?? null);
   const ping = pingNow();
   const still = silence(s, w, now, io);
   if (!still.silent) return void io.log({ event: 'restart', role, step: 'stand-down', reason: `no longer silent: ${still.why}` });
@@ -645,6 +651,7 @@ async function endSilent(s: Store, role: string, now: number, io: RoundIo, polic
     // wrote nothing and its ping did not change since the silence was read: a retiring generation makes no write of its
     // own, so the tasks it holds and its cursor, taken here, are what the guard compares just before the signal.
     const frozen = s.tx(() => {
+      if (io.clock && (Date.now() - now >= PING_DEADLINE_MS || !silence(s, w, now, io).silent)) return undefined;
       if (Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=? AND actor=?', s.ws, role)!.n) !== mark || pingNow() !== ping) return undefined;
       if (s.run("UPDATE managed_workers SET state='retiring',updated_at=? WHERE id=? AND generation=? AND state='running' AND pid=? AND process_start=?", new Date().toISOString(), w.id, w.generation, old.pid, old.process_start).changes !== 1) return undefined;
       const taken = { task_versions: s.all("SELECT id,version,status,owner FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id", s.ws, role), notification_progress: getNotificationProgress(s, role) };

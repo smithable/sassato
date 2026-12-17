@@ -1,3 +1,4 @@
+import { currentPing, noticeBody } from './supervisor-notices.js';
 import { DIGEST_SETTLE_SECONDS, DIGEST_MAX_SECONDS, DIGEST_LIMIT, DigestWindow, digestText, digestGroup, messageSent, MESSAGE_NOW_SQL, type DigestEntry, type WaitDigest } from './wait-digest.js';
 import { releaseLostRunners } from './jobs.js';
 import { holdActive } from './install-hold.js';
@@ -124,9 +125,8 @@ function workflow(s:Store,actor:string,event:Row):WaitResult|undefined {
   }
   if(event.entity==='supervisor-ping' && event.entity_id===actor && event.action==='requested') {
     let detail:Row;try{detail=JSON.parse(event.detail);}catch{return undefined;}
-    const ping=s.get('SELECT * FROM supervisor_pings WHERE workspace_id=? AND role=? AND nonce=? AND acknowledged_at IS NULL',s.ws,actor,String(detail.nonce??''));
-    const current=s.get('SELECT generation,state,ping_epoch FROM managed_workers WHERE workspace_id=? AND role=?',s.ws,actor);
-    if(ping && (!current || ['running','draining'].includes(current.state)) && ping.generation===(current?.generation??0) && ping.ping_epoch===(current?.ping_epoch??0))return {role:actor,cursor:event.id,reason:'supervisor-ping',nonce:ping.nonce,generation:ping.generation,ping_deadline:ping.deadline,...(detail.checkpoint_requested===true?{checkpoint_requested:true}:{})};
+    const ping=currentPing(s,actor);
+    if(ping && !ping.acknowledged_at && ping.nonce===detail.nonce)return {role:actor,cursor:event.id,reason:'supervisor-ping',nonce:ping.nonce,generation:ping.generation,ping_deadline:ping.deadline,...(detail.checkpoint_requested===true?{checkpoint_requested:true}:{})};
     return undefined;
   }
   // A role already observed its own successful action. Consume its event cursor
@@ -144,7 +144,7 @@ function workflow(s:Store,actor:string,event:Row):WaitResult|undefined {
     // Mail that asks for a reply wakes each recipient once (urgent mail wakes until acknowledged);
     // context lists it until it is acknowledged.
     const message=/^M\d+$/.test(event.entity_id)?s.get("SELECT m.id,m.sender,substr(m.body,1,2000) AS body,length(m.body)>2000 AS truncated FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.message_id=? AND r.recipient=? AND r.state!='done' AND m.reply=1",s.ws,Number(event.entity_id.slice(1)),actor):undefined;
-    if(message)return {...base,reason:'reply-needed',message:{id:`M${message.id}`,sender:message.sender,summary:String(message.body).replace(/[\x00-\x1f\x7f]/g,' ').replace(/\s+/g,' ').trim(),truncated:!!message.truncated,...(message.truncated?{inbox_command:`sassato inbox --peek --as ${actor} --workspace ${s.workspace}`}:{})}};
+    if(message)return {...base,reason:'reply-needed',message:{id:`M${message.id}`,sender:message.sender,summary:noticeBody(s,message.id,message.body).replace(/[\x00-\x1f\x7f]/g,' ').replace(/\s+/g,' ').trim(),truncated:!!message.truncated,...(message.truncated?{inbox_command:`sassato inbox --peek --as ${actor} --workspace ${s.workspace}`}:{})}};
     return undefined;
   }
   if(event.entity!=='task'||!/^T\d+$/.test(event.entity_id))return undefined;
@@ -250,11 +250,10 @@ function priorityWorkflow(s:Store,actor:string,cursor:number):{wake:WaitResult;e
     JOIN events e ON e.workspace_id=q.workspace_id AND e.entity='question' AND e.entity_id='H'||q.id AND e.action='answered'
     WHERE q.workspace_id=? AND q.status='answered' AND (q.asked_by=? OR t.owner=?) AND e.id>? AND e.actor!=? AND json_valid(e.detail)
       AND coalesce(json_extract(e.detail,'$.relayed_by'),'')!=? ORDER BY e.id LIMIT 1`,s.ws,actor,actor,cursor,actor,actor);
-  const ping=s.get(`SELECT e.* FROM supervisor_pings p LEFT JOIN managed_workers w ON w.workspace_id=p.workspace_id AND w.role=p.role
-    JOIN events e ON e.workspace_id=p.workspace_id AND e.entity='supervisor-ping' AND e.entity_id=p.role AND e.action='requested'
-      AND CASE WHEN json_valid(e.detail) THEN json_extract(e.detail,'$.nonce')=p.nonce ELSE 0 END
-    WHERE p.workspace_id=? AND p.role=? AND p.acknowledged_at IS NULL AND p.generation=coalesce(w.generation,0)
-      AND p.ping_epoch=coalesce(w.ping_epoch,0) AND (w.id IS NULL OR w.state IN ('running','draining')) AND e.id>? ORDER BY e.id LIMIT 1`,s.ws,actor,cursor);
+  const current=currentPing(s,actor);
+  const ping=current && !current.acknowledged_at ? s.get(`SELECT * FROM events WHERE workspace_id=? AND entity='supervisor-ping'
+    AND entity_id=? AND action='requested' AND id>? AND json_valid(detail) AND json_extract(detail,'$.nonce')=? LIMIT 1`,
+    s.ws,actor,cursor,current.nonce) : undefined;
   // Pings have explicit nonce ACKs; a replayed answer must never hide a later ping.
   const result:{wake:WaitResult;event:Row}[]=[];
   for(const event of [ping,answer].filter((event):event is Row=>Boolean(event))) {
@@ -284,7 +283,7 @@ function extraDuringDigest(s:Store,actor:string,event:Row):DigestEntry|undefined
     // An answer's notice: its H entry is the delivery (T1099). Notices written before the mark are known by their words.
     if(detail.answer||detail.workflow_mirror&&/^H\d+ on T\d+ answered by /.test(String(detail.body??'')))return undefined;
     const row=s.get("SELECT m.id,m.sender,m.body,m.task_id FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND m.id=?",s.ws,actor,Number(String(event.entity_id).slice(1)));
-    if(row)return {id:`M${row.id}`,event_id:`E${event.id}`,from:row.sender,kind:'mail',...(row.task_id?{task:`T${row.task_id}`}:{}) ,summary:digestText(row.body),group:'other'};
+    if(row)return {id:`M${row.id}`,event_id:`E${event.id}`,from:row.sender,kind:'mail',...(row.task_id?{task:`T${row.task_id}`}:{}) ,summary:digestText(noticeBody(s,row.id,row.body)),group:'other'};
   }
   if(event.entity==='task'&&event.action==='completed') {
     const row=s.get('SELECT title FROM tasks WHERE workspace_id=? AND id=? AND (owner=? OR creator=?)',s.ws,Number(String(event.entity_id).slice(1)),actor,actor);
@@ -392,7 +391,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
         ${observer?.deliveredMail.size?"AND m.id NOT IN (SELECT value FROM json_each(?))":""}
         ORDER BY wake_now DESC,m.id LIMIT ?`,s.ws,actor,actor,...(observer?.deliveredMail.size?[JSON.stringify(Array.from(observer.deliveredMail,id=>Number(id.slice(1))))]:[]),DIGEST_LIMIT+1);
       for(const message of messages) {
-        const wake:WaitResult={reason:'urgent',role:actor,cursor,...(message.task_id?{task:`T${message.task_id}`}:{}) ,message:{id:`M${message.id}`,sender:message.sender,summary:String(message.body).replace(/[\x00-\x1f\x7f]/g,' ').replace(/\s+/g,' ').trim(),truncated:!!message.truncated,reply:!!message.reply,now:!!message.wake_now,...(message.truncated?{inbox_command:`sassato inbox --peek --as ${actor} --workspace ${s.workspace}`}:{})}};
+        const wake:WaitResult={reason:'urgent',role:actor,cursor,...(message.task_id?{task:`T${message.task_id}`}:{}) ,message:{id:`M${message.id}`,sender:message.sender,summary:noticeBody(s,message.id,message.body).replace(/[\x00-\x1f\x7f]/g,' ').replace(/\s+/g,' ').trim(),truncated:!!message.truncated,reply:!!message.reply,now:!!message.wake_now,...(message.truncated?{inbox_command:`sassato inbox --peek --as ${actor} --workspace ${s.workspace}`}:{})}};
         if(!settle)return wake;
         const included=add(entryFor(s,wake),true);
         if(message.wake_now)return digest('immediate',wake);
@@ -794,7 +793,7 @@ function scoredEntries(s:Store,actor:string,cursor:number,settings:WorkspaceSett
       const weight=mirror?0:message.urgency??(message.urgent?5:message.reply?3:1);
       const kind=message.reply?'reply-needed':message.urgent||weight>=5?'urgent':'mail';
       if(!message.wake_now&&weight<=1&&skip.has(kind))continue;
-      const entry:DigestEntry={id:event.entity_id,event_id:`E${event.id}`,from:message.sender,kind,group:digestGroup(kind),summary:digestText(message.body),
+      const entry:DigestEntry={id:event.entity_id,event_id:`E${event.id}`,from:message.sender,kind,group:digestGroup(kind),summary:digestText(noticeBody(s,message.id,message.body)),
         ...(message.task_id?{task:`T${message.task_id}`}:{})};
       found.push({at,event:event.id,weight,entry,...(message.wake_now?{immediate:'now' as const}:{})});
       continue;
