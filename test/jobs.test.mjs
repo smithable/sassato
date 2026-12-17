@@ -387,7 +387,13 @@ test('T3767 a killed detached runner wakes only its original workspace and role 
   assert.equal(r.stdout.trim(),'J'+row.id);
   assert.ok(row.process_start && processIdentity(row.pid)===row.process_start);
   process.kill(row.pid,'SIGKILL');
-  for(let i=0;i<100 && processIdentity(row.pid);i++)await new Promise(resolve=>setTimeout(resolve,20));
+  let gone=false;
+  for(let i=0;i<100;i++){
+    try { process.kill(row.pid,0); }
+    catch(error) { if(error.code!=='ESRCH') throw error; gone=true; break; }
+    await new Promise(resolve=>setTimeout(resolve,20));
+  }
+  assert.ok(gone,`killed runner ${row.pid} was not reaped within 2 seconds`);
   assert.equal(releaseStale(reaper).length,1);
   assert.equal(releaseStale(reaper).length,0);
   assert.equal(owner.get("SELECT count(*) n FROM events WHERE entity='job' AND action='finished'").n,1);
