@@ -293,7 +293,11 @@ function nudges(s: Store, role: string, from: string, to: string): Row {
   let sent = 0, answered = 0, escalated = 0, waiting = false;
   const reasons: string[] = [];
   for (const e of events) {
-    if (e.entity === 'nudge' && e.action === 'sent') { sent++; waiting = true; }
+    if (e.entity === 'nudge' && e.action === 'no-work') {
+      reasons.push(JSON.parse(e.detail).reason);
+      waiting = false;
+    }
+    else if (e.entity === 'nudge' && e.action === 'sent') { sent++; waiting = true; }
     else if (e.entity === 'nudge' && e.action === 'escalated') { escalated++; waiting = false; }
     else if (e.entity === 'idle' || e.entity === 'task') {
       if (e.entity === 'idle') try { reasons.push(String(JSON.parse(e.detail).reason)); } catch { /* unreadable detail */ }

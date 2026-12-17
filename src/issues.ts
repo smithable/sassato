@@ -31,7 +31,7 @@ export function listIssues(s: Store, sinceDate: string): { since: string; items:
     add(`reported:${r.id}`, { source: 'reported', role: r.creator, task: tid(r.id), line: one(r.title), last: r.created_at });
   for (const r of s.all('SELECT role,verb,code,task,reason,created_at FROM refusals WHERE workspace_id=? AND created_at>=?', s.ws, from))
     add(`refused:${r.role}:${r.verb}:${r.code}:${one(r.reason, 60)}`, { source: 'refused', role: r.role, task: r.task, line: `${r.verb} refused (exit ${r.code}): ${one(r.reason, 100)}`, last: r.created_at });
-  for (const r of s.all("SELECT entity_id,detail,created_at FROM events WHERE workspace_id=? AND entity='idle' AND action='reason' AND created_at>=?", s.ws, from)) {
+  for (const r of s.all("SELECT entity_id,detail,created_at FROM events WHERE workspace_id=? AND ((entity='idle' AND action='reason') OR (entity='nudge' AND action='no-work')) AND created_at>=?", s.ws, from)) {
     let why = ''; try { why = one(JSON.parse(r.detail).reason, 100); } catch { /* an unreadable detail is still one idle */ }
     add(`idle:${r.entity_id}:${why}`, { source: 'idle', role: r.entity_id, task: null, line: `idle: ${why}`, last: r.created_at });
   }

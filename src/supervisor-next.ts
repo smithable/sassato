@@ -1,7 +1,7 @@
 // T3577: what follows a finished worker. For a role in pick_start_roles (a human's list, empty by default) the retirement
 // of a finished generation also asks for one fresh start, on the next task the pick gives; a generation younger than
 // eight hours is first offered a task on the same files. A generation at work for a day is reported once, never ended.
-import { pick, type PickLine, type PickOptions } from './pick.js';
+import { classesFor, pick, type PickLine, type PickOptions } from './pick.js';
 import { check } from './errors.js';
 import type { Row, Store } from './storage.js';
 import { activeStop } from './control.js';
@@ -19,13 +19,6 @@ const FINISH = 'finish';
 const IDLE = 'supervisor-idle';
 /** The machine's readings, given by a test; read from the machine otherwise. */
 export type Room = Pick<PickOptions, 'load' | 'mem'>;
-
-/** The model classes (tasks.needs) a role's own model does. A Codex worker merges nothing: only reviews are picked for it. */
-export function classesFor(provider: string | null, model: string | null): string[] {
-  if (provider === 'codex') return ['review'];
-  if (provider !== 'claude') return [];
-  return /sonnet/.test(model ?? '') ? ['sonnet'] : /opus/.test(model ?? '') ? ['opus', 'core'] : [];
-}
 
 const enabled = (s: Store, role: string): boolean => !!workspaceSettings(s).pick_start_roles?.includes(role);
 

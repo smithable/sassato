@@ -1345,7 +1345,7 @@ old messages without it are false. No schema migration is needed.
 
 `sas busy --as ROLE` and `sas free --as ROLE` write the role's state and the time, nothing else (no text). The same mark twice changes nothing: a turn keeps its start time, and a busy mark that has gone stale stays stale until a `free`. They are for hooks: a Claude Code session runs `busy` on UserPromptSubmit and when a task notification starts a turn, and `free` on Stop; a Codex session's watcher runs the same commands. The urgent confirm (below) reads the latest mark: while a busy mark is younger than `busy_cap_minutes` (default 45, `workspace set --busy-cap-minutes N`) an unread mail is not late: at the end of the ordinary window the background check records "ROLE is busy in a turn for N min, mail waits" in `sent`. A role that is free, has no mark or has a stale busy mark at that moment is alarmed as before; one that became free during the window gets its window counted from then, one extra window at most. A session that stays busy past the cap is a matter for the nudge and the stall look, not for the sender. The marks are session events: they are no work for the nudge or the stall look and are not searchable.
 
-**The free nudge** (T2829). A role whose latest mark is `free`, with a doing task or open tasks, gets the nudge after `free_nudge_minutes` (default 12; `workspace set --free-nudge-minutes N`, 0 turns it off) and again every `free_nudge_repeat_minutes` (default 10, `--free-nudge-repeat-minutes`). It names the task held, or else the first open task by priority, and asks for `idle-reason`. The third in a row is one ordinary mail to the escalation role naming the role and the task, and then nothing more until a `busy` mark. A wait the role recorded with `wake --waiting-for … --expect-minutes N` holds the nudge for N minutes, never more than 10; any write of its own holds it for one repeat interval (10 minutes) and the count starts again. A plain idle reason holds the nudge across later turns for up to one hour or until something changes for the role (T3054). When the role is holding a task, a reason from before it took that task does not hold a free nudge (T3243). A reason given with hours always holds that long, across later turns (T3079). A role that wrote on the task it holds in doing (a note or any change to it but its making and take, mail naming it, a checkpoint) is at work on it, not free, until the quiet nudge's `nudge_minutes` have passed since that write (T3243). A role that never marks is left to the quiet nudge above.
+**The free nudge** (T2829). A role whose latest mark is `free`, with work it can do under the same rules as the quiet nudge below, gets the nudge after `free_nudge_minutes` (default 12; `workspace set --free-nudge-minutes N`, 0 turns it off) and again every `free_nudge_repeat_minutes` (default 10, `--free-nudge-repeat-minutes`). It names the task held, or else the first open task by priority, and asks for `idle-reason`. The third in a row is one ordinary mail to the escalation role naming the role and the task, and then nothing more until a `busy` mark. A wait the role recorded with `wake --waiting-for … --expect-minutes N` holds the nudge for N minutes, never more than 10; any write of its own holds it for one repeat interval (10 minutes) and the count starts again. A plain idle reason holds the nudge across later turns for up to one hour or until something changes for the role (T3054). When the role is holding a task, a reason from before it took that task does not hold a free nudge (T3243). A reason given with hours always holds that long, across later turns (T3079). A role that wrote on the task it holds in doing (a note or any change to it but its making and take, mail naming it, a checkpoint) is at work on it, not free, until the quiet nudge's `nudge_minutes` have passed since that write (T3243). A role that never marks is left to the quiet nudge above.
 
 ### Urgent sends confirm receipt in the background (T2582, T3056)
 
@@ -1636,9 +1636,21 @@ never activity (they do not restart an idle period, count as changes since a che
 (`T12 on fable`), and `--expect-minutes N` how long it should take. With `--expect-minutes 10` or more and
 work ready for the role, `wake` says so at once on stderr (`Waiting is not idle: T15 is ready for you …`).
 
-The nudge asks a quiet agent why. When a role has written nothing for the workspace's `nudge_minutes`
-(15 by default; apart from `--idle-minutes`), its `wake` (or, for a watched role, its launcher) returns a `nudge` entry, whether or not work is
-ready, naming the ready tasks or saying nothing is ready. The role answers with
+After `nudge_minutes` without a work write (15 by default), the waiter or launcher checks for
+work the agent can do. It names actionable tasks the role holds first, then ready assignments,
+then a task the pick offers to that role or a new worker of its model class. The pick respects
+routing, machine capacity and the open-work list. Coordinators keep their direct assignments.
+Blockers, pending human questions and unfinished dependencies exclude a task. Spare work alone
+does not trigger a nudge.
+
+When nothing qualifies, the waiter records the reason in the daily time table and issues list
+without waking the model or escalating. The automatic reason counts as neither activity nor
+a reply. It puts no hold on the next check. A continuing empty queue is recorded once per day.
+The same eligibility applies to the free nudge and to ordinary idle reminders while nudging is
+enabled. Explicit spare-work offers, urgent mail, STOP, silence and lost-waiter reports keep
+their own rules.
+
+When work qualifies, `wake` returns a `nudge` entry naming it. The role answers with
 `sas idle-reason TEXT --as ROLE` (at most 500 characters), or by taking a task. A plain idle reason
 holds nudges for up to one hour. The hold ends early when something changes for the role: urgent or
 needs-reply mail, a task assigned or made ready, a block resolved, an answer or a review. Ordinary
