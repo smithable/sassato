@@ -1666,7 +1666,7 @@ test('a generation that worked an hour gives the role its tries back',async t=>{
 
 // T2425 slice 3 B: a live supervised Codex generation of a role in end_silent_roles, silent past an unanswered ping and half
 // an hour, is ended by TERM; the next round finds it dead and the restart asks for a new start. The look is the test's.
-const silentLook=(f,over={})=>(s,role,now,locks)=>({...lookAt(s,role,now,locks),session:'running',tasks:1,unread:0,jobs:0,ping:'overdue',nudged:true,stop:false,quiet:false,silent_enough:true,last_write:null,...over});
+const silentLook=(f,over={})=>(s,role,now,locks)=>({...lookAt(s,role,now,locks),session:'running',tasks:1,ready:1,unread:0,jobs:0,ping:'overdue',nudged:true,stop:false,quiet:false,silent_enough:true,last_write:null,...over});
 async function runningGeneration(t,{silentEnd=true,withWatcher=false}={}){
   const run=unstarted(t),{f,log,units,io,ask}=run;
   if(withWatcher){

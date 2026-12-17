@@ -14,7 +14,7 @@ import { check, fail } from './errors.js';
 import { send, sessions, sessionState } from './coordination.js';
 import { getCheckpoint } from './checkpoints.js';
 import { activeStop } from './control.js';
-import { OWN_WRITE, stalledTask } from './mail-wait.js';
+import { nudgeWork, OWN_WRITE, stalledTask } from './mail-wait.js';
 import { lasted, quietAt, reportStall } from './stalls.js';
 import { observeWake, requestSupervisorPing, PING_DEADLINE_MS } from './supervisor-monitor.js';
 import { nudgePace, roleNudged, workspaceSettings } from './workspace-settings.js';
@@ -34,7 +34,7 @@ export interface Look {
   waiter: 'armed' | 'ended' | 'gone' | 'unknown' | 'none';
   last_write: string | null; checkpoint_minutes: number | null;
   stalled_task?: string;
-  tasks: number; unread: number; jobs: number;
+  tasks: number; unread: number; ready: number; jobs: number;
   ping: 'none' | 'pending' | 'overdue' | 'acknowledged' | 'late';
   nudged: boolean; stop: boolean; quiet: boolean; silent_enough: boolean; locks: string[];
 }
@@ -54,16 +54,17 @@ export function decide(look: Look, nudgeMinutes: number): Decision {
 }
 
 function decideSession(look: Look): Decision {
-  const ready = look.tasks + look.unread;
+  // Unassigned picks and ordinary mail must not trigger the wrong kind of intervention.
+  const ready = look.session === 'running' ? look.ready : look.tasks + look.unread;
   if (!ready) return { verdict: 'ok', reason: 'no ready work', acts: [] };
   if (look.session === 'stale')
-    return { verdict: 'dead', reason: `the recorded process is gone (session ${look.session}) with ${ready} ready item(s)`, acts: ['report'] };
+    return { verdict: 'dead', reason: `the recorded process is gone (session ${look.session}) with ${ready} waiting item(s)`, acts: ['report'] };
   if (look.quiet) return { verdict: 'ok', reason: 'quiet hours', acts: [] };
   if (look.stalled_task && look.session === 'running' && !look.jobs && look.ping !== 'overdue')
     return { verdict: 'stalled', reason: `responsive but no task progress for 30 minutes, next ${look.stalled_task}`, acts: look.ping === 'none' ? ['ping', 'report'] : ['report'] };
   if (!look.silent_enough) return { verdict: 'ok', reason: 'wrote within the nudge time', acts: [] };
   if (look.session === 'ended' || look.session === 'none')
-    return { verdict: 'unverifiable', reason: look.session === 'none' ? 'no session is registered for the role' : 'the session ended with ready work waiting', acts: ['report'] };
+    return { verdict: 'unverifiable', reason: look.session === 'none' ? 'no session is registered for the role' : 'the session ended with work or mail waiting', acts: ['report'] };
   if (look.session === 'unknown') return { verdict: 'unverifiable', reason: 'the process identity cannot be read', acts: ['report'] };
   if (look.jobs) return { verdict: 'busy', reason: `holds ${look.jobs} running job(s)`, acts: [] };
   const stale = look.checkpoint_minutes === null || look.checkpoint_minutes >= CHECKPOINT_ASK_MINUTES;
@@ -91,6 +92,9 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
   const write = s.get(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`, s.ws, role);
   const checkpoint = getCheckpoint(s, role), count = (sql: string, ...p: (string | number)[]) => Number(s.get(sql, ...p)!.n);
   const ping = currentPing(s, role);
+  const mail = s.get(`SELECT count(*) total, count(*) FILTER (WHERE m.urgent=1 OR m.reply=1) actionable
+    FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id
+    WHERE r.workspace_id=? AND r.recipient=? AND r.state='unread' AND m.body NOT LIKE 'Please save a checkpoint now%'`, s.ws, role)!;
   const written = write ? Date.parse(write.created_at) : 0;
   const pace = nudgePace(settings).minutes * MINUTE, started = row ? Date.parse(row.started_at) : 0;
   const answered = ping?.acknowledged_at && now - Date.parse(ping.acknowledged_at) >= pace;
@@ -103,7 +107,8 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
     checkpoint_minutes: checkpoint ? Math.floor((now - Date.parse(checkpoint.saved_at)) / MINUTE) : null,
     stalled_task: stalledTask(s, role, now),
     tasks: count("SELECT count(*) n FROM tasks WHERE workspace_id=? AND human_only=0 AND ((owner=? AND status='doing') OR (owner IS NULL AND status='open' AND for_role=?))", s.ws, role, role),
-    unread: count("SELECT count(*) n FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state='unread' AND m.body NOT LIKE 'Please save a checkpoint now%'", s.ws, role),
+    unread: Number(mail.total),
+    ready: (nudgeWork(s, role)?.tasks.length ?? 0) + Number(mail.actionable),
     jobs: countBusyJobs(s, role),
     ping: !pinged ? 'none' : pinged.acknowledged_at ? (Date.parse(pinged.acknowledged_at) <= Date.parse(pinged.requested_at) + pace ? 'acknowledged' : 'late') : now > Math.max(Date.parse(pinged.deadline), Date.parse(pinged.requested_at) + pace) ? 'overdue' : 'pending',
     nudged: roleNudged(settings, role), stop: activeStop(s, [role]), quiet: quiet(now),
@@ -211,7 +216,7 @@ function perform(s: Store, now: number, role: string, act: Act, look: Look, deci
   if (act === 'ask-checkpoint') {
     if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor' AND entity_id=? AND action='asked-checkpoint' AND created_at>?", s.ws, role, new Date(now - 60 * MINUTE).toISOString())) return 'asked within the hour';
     const age = look.checkpoint_minutes === null ? 'none saved' : `${look.checkpoint_minutes} minutes old`;
-    const mail = send(s, [role], `Please save a checkpoint now (sassato checkpoint save): your last one is ${age}, and ${look.tasks + look.unread} item(s) wait on you.`, { watcher: true });
+    const mail = send(s, [role], `Please save a checkpoint now (sassato checkpoint save): your last one is ${age}, and ${look.ready} item(s) wait on you.`, { watcher: true });
     s.event('supervisor', role, 'asked-checkpoint', { mail: Number(mail.id.slice(1)) });
     return `mail ${mail.id}`;
   }
