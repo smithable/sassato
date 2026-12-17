@@ -1,7 +1,7 @@
 import { fixtureConfig } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -38,4 +38,38 @@ test('idle-reason says the reason was kept, not that a wait timed out (T1318)', 
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^Idle reason kept for a \(E\d+\): waiting for a review on T1\nNo new nudge until/);
   assert.doesNotMatch(r.stdout, /Timed out/);
+});
+
+test('misplaced and unknown options show syntax without echoing values or writing records', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-options-')), db = join(dir, 'state.db');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cli = (args) => spawnSync(process.execPath, [resolve('bin/sassato.js'), '--db', db, '--workspace', 'team', ...args],
+    { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: '', SASSATO_WORKSPACE: '', SASSATO_DB: '' } });
+  const run = (...args) => {
+    const r = cli(['--json', ...args]);
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  run('init', '--config', fixtureConfig);
+  const task = run('add', 'Option handling', '--as', 'a').id;
+  run('take', task, '--as', 'a');
+  const snapshot = () => readdirSync(dir).sort().map(name => [name, readFileSync(join(dir, name))]);
+  const before = snapshot();
+  for (const [args, flag, syntax] of [
+    [['send', 'b', 'POSITION_SENTINEL'], '--task', /Usage: sassato send ROLE.*TEXT .*--re T1/],
+    [['block', task, 'POSITION_SENTINEL', '--kind', 'agent', '--waits-on', 'b'], '--reason', /Usage: sassato block T1 TEXT --kind .* --waits-on NAME/],
+    [['done', task, '--result', 'RESULT_SENTINEL', '--evidence', 'EVIDENCE_SENTINEL'], '--note', /Usage: sassato done T1 .*--result TEXT.*--evidence TEXT.*--verify TEXT/],
+    [['task', 'take', task], '--bogus', /Usage: sassato take T1 \[--hours 4\]$/m],
+    [['send', 'b', 'POSITION_SENTINEL'], '--bogus', /Unknown option.*Usage: sassato send ROLE/],
+  ]) {
+    for (const option of [[flag, 'VALUE_SENTINEL'], [flag + '=VALUE_SENTINEL', '--json']]) {
+      const r = cli(['--as', 'a', ...args, ...option]);
+      assert.equal(r.status, 2, r.stderr);
+      assert.equal(r.stdout, '');
+      assert.match(option.includes('--json') ? JSON.parse(r.stderr).error : r.stderr, syntax);
+      assert.doesNotMatch(r.stderr, /SENTINEL/);
+      assert.ok(!r.stderr.includes(dir));
+      assert.deepEqual(snapshot(), before);
+    }
+  }
 });
