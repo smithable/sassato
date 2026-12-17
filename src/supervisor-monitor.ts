@@ -1,3 +1,4 @@
+import { currentPing } from './supervisor-notices.js';
 import { randomUUID } from 'node:crypto';
 import type { Store,Row } from './storage.js';
 import { check,integer,name,now,text } from './errors.js';
@@ -32,7 +33,7 @@ export function requestSupervisorPing(s:Store,target:string,clock=Date.now()):Ro
     const settings=workspaceSettings(s);
     const policy=settings.wake_mode==='scored'?effectiveWakePolicy(settings.speed,roleWakePolicy(settings,role)):null;
     const interval=policy?policy.ping_minutes*60_000:PING_INTERVAL_MS;
-    if(prior && (!prior.acknowledged_at || clock-Date.parse(prior.requested_at)<interval))return prior;
+    if(prior && currentPing(s,role)?.id===prior.id && (!prior.acknowledged_at || clock-Date.parse(prior.requested_at)<interval))return prior;
     const checkpoint_requested=policy?checkpointDue(s,role,clock,policy.checkpoint_minutes):false;
     const ping={id:randomUUID(),workspace_id:s.ws,role,generation:gen,ping_epoch:epoch,nonce:randomUUID(),requested_at:new Date(clock).toISOString(),deadline:new Date(clock+PING_DEADLINE_MS).toISOString(),acknowledged_at:null};
     s.run('INSERT INTO supervisor_pings(id,workspace_id,role,generation,nonce,requested_at,deadline,acknowledged_at,ping_epoch) VALUES(?,?,?,?,?,?,?,?,?)',ping.id,s.ws,role,gen,ping.nonce,ping.requested_at,ping.deadline,null,epoch);
@@ -48,6 +49,7 @@ export function acknowledgeSupervisorPing(s:Store,nonce:string,expectedGeneratio
     const worker=s.get('SELECT state,ping_epoch FROM managed_workers WHERE workspace_id=? AND role=?',s.ws,actor);
     check(acting(worker) && ping.generation===expectedGeneration && generation(s,actor)===expectedGeneration && ping.ping_epoch===(worker?.ping_epoch??0),'Ping belongs to a superseded generation or lifecycle epoch',4);
     if(ping.acknowledged_at)return ping;
+    check(currentPing(s,actor)?.id===ping.id,'Ping superseded by a later observation',4);
     const at=new Date(clock).toISOString();s.run('UPDATE supervisor_pings SET acknowledged_at=? WHERE id=? AND acknowledged_at IS NULL',at,ping.id);
     s.event('supervisor-ping',actor,'acknowledged',{id:ping.id,generation:expectedGeneration,late:clock>Date.parse(ping.deadline)});
     return {...ping,acknowledged_at:at};
@@ -114,7 +116,7 @@ export function supervisorStatus(s:Store,clock=Date.now()):Row {
     const workers=s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND viewer IS NOT 1 ORDER BY name LIMIT 100",s.ws).map(({name:role})=>{
       const worker=s.get("SELECT id,generation,state,controller_id,ping_epoch,json_extract(context,'$.evidence_kind') AS mode FROM managed_workers WHERE workspace_id=? AND role=?",s.ws,role);
       const prior=s.get('SELECT * FROM supervisor_pings WHERE workspace_id=? AND role=? AND generation=? ORDER BY rowid DESC LIMIT 1',s.ws,role,worker?.generation??0);
-      const ping=prior?.ping_epoch===(worker?.ping_epoch??0)?prior:undefined;
+      const ping=currentPing(s,role);
       const waiter=s.get('SELECT * FROM supervisor_waiters WHERE workspace_id=? AND role=? AND ended_at IS NULL',s.ws,role);
       const checkpoint=getCheckpoint(s,role),session=runtime.find(row=>row.role===role)??null;
       const response=!ping?'unconfirmed':ping.acknowledged_at?(Date.parse(ping.acknowledged_at)<=Date.parse(ping.deadline)?'acknowledged':'late'):clock>Date.parse(ping.deadline)?'overdue':'pending';

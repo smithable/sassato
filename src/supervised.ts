@@ -10,8 +10,7 @@ import { activeStop } from './control.js';
 import { context, inbox, registerSession, HANDOVER_LINE } from './coordination.js';
 import { bindCheckout, currentBinding } from './checkouts.js';
 import { validateBriefInput } from './task-briefs.js';
-import { getSupervisorPolicy } from './supervisor-policy.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { getSupervisorPolicy, askerRoles } from './supervisor-policy.js';
 import { assertSupervisorReservation, assertSupervisorSnapshot, captureHandoverSnapshot, supervisorDigest as digest } from './supervisor-snapshot.js';
 import { allowedKind, SUPERVISED } from './supervisor-kind.js';
 import { generationWaiter, launchAnchor, unfitHeld } from './supervisor-replace.js';
@@ -173,12 +172,6 @@ export function readySupervised(s: Store, report: unknown, expected: number): Ro
  * A supervised generation's first words: take over before anything else (every other write is refused until then), work
  * as any worker does, and hand over when asked. Only Claude Code arms a waiter, which ready needs.
  */
-/** Who may ask a generation to hand over: the humans, the policy's controller role and the first of the nudge chain. */
-export function askerRoles(s: Store, role: string): string[] {
-  const humans = s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human' ORDER BY name", s.ws).map((r: Row) => r.name as string);
-  const agents = [getSupervisorPolicy(s)?.controller_role, workspaceSettings(s).nudge_escalate].filter((r): r is string => !!r && r !== role);
-  return [...new Set([...humans, ...agents])];
-}
 const askers = (s: Store, role: string): string => askerRoles(s, role).join(', ');
 /** A Codex generation's conversation is made for it: `thread` is the one it reconciles with, not one it guesses. */
 export function supervisedPrompt(s: Store, role: string, task: string, generation: number, thread?: string): string {

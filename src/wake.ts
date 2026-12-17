@@ -1,3 +1,4 @@
+import { noticeBody } from './supervisor-notices.js';
 // sas wake (T977): one call per wake. It acknowledges the mail a role handled since the last wake, waits
 // like `wait`, then prints what the role needs to act without a second read (STOP, each digest entry with
 // its full text, mail still waiting for an acknowledgement), saves the notification cursor with the
@@ -60,7 +61,7 @@ function detail(s: Store, entry: DigestEntry, since: number, until: number, merg
   if (entry.kind==='reminder') return reminderText(s,entry.id);
   if (/^M\d+$/.test(entry.id)) {
     const message = s.get('SELECT body FROM messages WHERE workspace_id=? AND id=?', s.ws, Number(entry.id.slice(1)));
-    return message ? wakeText(message.body, entry.id) : entry.summary;
+    return message ? wakeText(noticeBody(s,Number(entry.id.slice(1)),message.body), entry.id) : entry.summary;
   }
   if (/^H\d+$/.test(entry.id)) {
     const number = Number(entry.id.slice(1));
@@ -335,7 +336,7 @@ function formatWake(s: Store, options: WakeOptions, since: number, result: WaitR
   }
   if (left.length) {
     body.push('still to acknowledge:');
-    for (const m of left) body.push(`  M${m.id} · from ${m.sender} · ${m.urgent ? 'urgent' : 'needs-reply'}\n${indent(wakeText(m.body, `M${m.id}`, 400))}`);
+    for (const m of left) body.push(`  M${m.id} · from ${m.sender} · ${m.urgent ? 'urgent' : 'needs-reply'}\n${indent(wakeText(noticeBody(s,m.id,m.body), `M${m.id}`, 400))}`);
     if (leftMore) body.push(`  … and ${leftMore} older; list them: sassato inbox --as ${actor} --workspace ${s.workspace}`);
   }
   if (result.digest?.has_more) body.push('More notifications remain: handle these, then re-arm at once for the rest.');

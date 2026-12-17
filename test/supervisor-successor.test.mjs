@@ -1824,3 +1824,27 @@ test('end_silent_roles lists only roles in restart_roles',t=>{
   setWorkspaceSettings(f.s,{...workspaceSettings(f.s),restart_roles:['builder'],end_silent_roles:['builder']});
   assert.deepEqual(workspaceSettings(f.s).end_silent_roles,['builder']);
 });
+
+test('two sleep gaps leave the same live generation in place with a fresh ping each time', async t => {
+  const { f, io, log, id, pid } = await runningGeneration(t);
+  let now = Date.now();
+  io.clock = {previous:now, interval:60000};
+  io.look = (...args) => silentLook(f, {ping:lookAt(...args).ping, checkpoint_minutes:5, stalled_task:null})(...args);
+  const seen = new Set();
+  for (let i=0; i<3; i++) {
+    const result = runRound(f.s,now,io).find(row=>row.role==='builder');
+    assert.equal(result.decision.verdict,'nudge');
+    const ping = f.s.get("SELECT * FROM supervisor_pings WHERE role='builder' ORDER BY rowid DESC LIMIT 1");
+    assert.equal(ping.generation,1);
+    assert.equal(Date.parse(ping.deadline),now+120000);
+    seen.add(ping.nonce);
+    await successorRound(f.s,now,io);
+    assert.equal(worker(f).id,id);
+    assert.equal(worker(f).pid,pid);
+    assert.equal(worker(f).state,'running');
+    assert.equal(openStart(f.s,'builder'),undefined);
+    now += 3600000;
+  }
+  assert.equal(seen.size,3);
+  assert.ok(!log.some(e=>e.step==='signal'));
+});

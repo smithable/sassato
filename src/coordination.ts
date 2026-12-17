@@ -1,3 +1,5 @@
+import { noticeBody } from './supervisor-notices.js';
+import { askerRoles } from './supervisor-policy.js';
 import { unhandledMail, UNHANDLED_HOURS } from './forgotten.js';
 import { holdContext } from './install-hold.js';
 import { supersededBy } from './supersede.js';
@@ -237,7 +239,7 @@ export const HANDOVER_LINE = 'Hand-over request (sassato send --handover).';
 export const HANDOVER_START = /^\s*hand-over request \(sassato send --handover\)/i;
 /** T3259: words that name a task's hand-off or holder, not a session's replacement. */
 export const HANDOFF_WORDS = /\bhand-?off\b|\bholders?\b|\bholds?\s+T\d+/i;
-export function send(s: Store, recipients: string[] | 'all', body: string, options: { task?: string; urgent?: boolean; /** T3154: a request to hand over (implies urgent). */ handover?: boolean; needsReply?: boolean; now?: boolean; urgency?: string | number; /** Sent by a role's launcher in its name: not a write of the role's own. */ watcher?: boolean; reason?: string; /** Set by the command line: hold the mail on a fact's guard words. */ guard?: boolean; seenFacts?: string[]; /** T2582: the sender skipped the wait for a receipt; recorded on the mail's event. */ noConfirm?: boolean; /** T3259: a request to hand over whose text names a task's hand-off is meant as one. */ seenSession?: boolean } = {}): Row {
+export function send(s: Store, recipients: string[] | 'all', body: string, options: { task?: string; urgent?: boolean; /** T3154: a request to hand over (implies urgent). */ handover?: boolean; needsReply?: boolean; now?: boolean; urgency?: string | number; /** Sent by a role's launcher in its name: not a write of the role's own. */ watcher?: boolean; replacementBlock?: {id:number;role:string}; reason?: string; /** Set by the command line: hold the mail on a fact's guard words. */ guard?: boolean; seenFacts?: string[]; /** T2582: the sender skipped the wait for a receipt; recorded on the mail's event. */ noConfirm?: boolean; /** T3259: a request to hand over whose text names a task's hand-off is meant as one. */ seenSession?: boolean } = {}): Row {
   // T3154: a request to hand over is marked, never read from words. The flag stores it and puts the fixed first line
   // before the text; a text that itself starts with that line, after blanks or in any case, is refused, flag or not.
   check(!HANDOVER_START.test(body), `A message may not start with '${HANDOVER_LINE}': a request to hand over is sent with --handover, which adds that line itself`, 2);
@@ -258,6 +260,10 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
     const targets = [...new Set(recipients === 'all' ? roles(s).filter(r => r.kind !== 'human' && !r.viewer && r.name !== actor).map(r => r.name as string) : recipients.map(name))];
     check(targets.length > 0 && targets.length <= 100,'Choose 1–100 message recipients');
     targets.forEach(role => s.workRole(role));
+    if(options.handover){
+      const allowed=askerRoles(s,targets[0]);
+      check(allowed.includes(actor),`Only these roles may ask ${targets[0]} to hand over: ${allowed.join(', ')}`,3);
+    }
     if (options.guard && !s.acts(actor)) {
       const relays = workspaceSettings(s).guard_relays;
       if (targets.some(role => relays.includes(role) || s.role(role).kind === 'human')) {
@@ -276,7 +282,7 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
     const n = s.run('INSERT INTO messages(workspace_id,sender,body,task_id,created_at,urgent,reply,urgency,urgency_reason,immediate,handover) VALUES(?,?,?,?,?,?,?,?,?,?,?)',s.ws,actor,content,task,at,urgentFlag||options.now?1:0,options.needsReply?1:0,urgency,reason,options.now?1:0,options.handover?1:0).lastInsertRowid;
     for (const recipient of targets) s.run('INSERT INTO receipts(workspace_id,message_id,recipient) VALUES(?,?,?)',s.ws,n,recipient);
     s.index('message',`M${n}`,`${actor} → ${targets.join(', ')}`,content,{role:actor,updated_at:at});
-    s.event('message',`M${n}`,'sent',{ recipients: targets, task: options.task ?? null, urgent:!!(urgentFlag||options.now), reply:!!options.needsReply, now:!!options.now, urgency, reason, ...(options.watcher?{watcher:true}:{}), ...(options.noConfirm?{no_confirm:true}:{}), ...(options.handover?{handover:true}:{}) });
+    s.event('message',`M${n}`,'sent',{ recipients: targets, task: options.task ?? null, urgent:!!(urgentFlag||options.now), reply:!!options.needsReply, now:!!options.now, urgency, reason, ...(options.watcher?{watcher:true}:{}), ...(options.noConfirm?{no_confirm:true}:{}), ...(options.handover?{handover:true}:{}), ...(options.replacementBlock?{replacement_block:options.replacementBlock}:{}) });
     return { id:`M${n}`,sender:actor,recipients:targets,urgent:!!(urgentFlag||options.now),reply:!!options.needsReply,now:!!options.now,urgency,urgency_reason:reason,body:content,task_id:options.task ?? null,created_at:at,...(options.handover?{handover:true}:{}) };
   });
   check(sent, 'Not sent: your last ask-human was refused, so it recorded no question and gave no H number. Check what this mail says; if it is still right, send it again.', 4);
@@ -308,7 +314,7 @@ export function inbox(s: Store, options: InboxOptions = {}): Row[] {
       s.run("UPDATE receipts SET state='read',read_at=? WHERE workspace_id=? AND message_id=? AND recipient=? AND state='unread'",row.read_at,s.ws,row.id,actor);
       s.event('message',`M${row.id}`,'read',{ recipient: actor });
     }
-    return rows.map(row=>publicMessage(row,messageIsNow(s,`M${row.id}`)));
+    return rows.map(row=>publicMessage({...row,body:noticeBody(s,row.id,row.body)},messageIsNow(s,`M${row.id}`)));
   };
   return options.peek ? read() : s.tx(read);
 }

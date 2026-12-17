@@ -7,7 +7,8 @@ import { check, text } from './errors.js';
 import { activeStop } from './control.js';
 import { nudgeChain, workspaceSettings } from './workspace-settings.js';
 import { launchAnchor, type Replacement } from './supervisor-replace.js';
-import { askerRoles, NOT_WITHDRAWN } from './supervised.js';
+import { askerRoles } from './supervisor-policy.js';
+import { NOT_WITHDRAWN } from './supervised.js';
 
 export const HANDOVER_LATE_MS = 15 * 60_000;
 

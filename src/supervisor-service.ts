@@ -1,3 +1,4 @@
+import { currentPing } from './supervisor-notices.js';
 // T2228 step 1: the local supervisor service, observation only. It keeps no database and no state file of its own:
 // every round rebuilds its picture from sassato and process information, decides, acts through sassato's own writes
 // (a ping, a mail, a stall report that travels the nudge chain) and writes what it saw and did to a log that is output
@@ -15,7 +16,7 @@ import { getCheckpoint } from './checkpoints.js';
 import { activeStop } from './control.js';
 import { OWN_WRITE, stalledTask } from './mail-wait.js';
 import { lasted, quietAt, reportStall } from './stalls.js';
-import { observeWake, requestSupervisorPing } from './supervisor-monitor.js';
+import { observeWake, requestSupervisorPing, PING_DEADLINE_MS } from './supervisor-monitor.js';
 import { nudgePace, roleNudged, workspaceSettings } from './workspace-settings.js';
 import { decideReplacement, launchAnchor, readReplacement } from './supervisor-replace.js';
 import { lateHandover, reportLateHandover, type LateHandover } from './supervisor-handover.js';
@@ -89,7 +90,7 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
   const waiter = currentWake(s, role);
   const write = s.get(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`, s.ws, role);
   const checkpoint = getCheckpoint(s, role), count = (sql: string, ...p: (string | number)[]) => Number(s.get(sql, ...p)!.n);
-  const ping = s.get('SELECT * FROM supervisor_pings WHERE workspace_id=? AND role=? ORDER BY rowid DESC LIMIT 1', s.ws, role);
+  const ping = currentPing(s, role);
   const written = write ? Date.parse(write.created_at) : 0;
   const pace = nudgePace(settings).minutes * MINUTE, started = row ? Date.parse(row.started_at) : 0;
   const answered = ping?.acknowledged_at && now - Date.parse(ping.acknowledged_at) >= pace;
@@ -104,7 +105,7 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
     tasks: count("SELECT count(*) n FROM tasks WHERE workspace_id=? AND human_only=0 AND ((owner=? AND status='doing') OR (owner IS NULL AND status='open' AND for_role=?))", s.ws, role, role),
     unread: count("SELECT count(*) n FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state='unread' AND m.body NOT LIKE 'Please save a checkpoint now%'", s.ws, role),
     jobs: countBusyJobs(s, role),
-    ping: !pinged ? 'none' : pinged.acknowledged_at ? (Date.parse(pinged.acknowledged_at) <= Date.parse(pinged.requested_at) + pace ? 'acknowledged' : 'late') : now > Date.parse(pinged.requested_at) + pace ? 'overdue' : 'pending',
+    ping: !pinged ? 'none' : pinged.acknowledged_at ? (Date.parse(pinged.acknowledged_at) <= Date.parse(pinged.requested_at) + pace ? 'acknowledged' : 'late') : now > Math.max(Date.parse(pinged.deadline), Date.parse(pinged.requested_at) + pace) ? 'overdue' : 'pending',
     nudged: roleNudged(settings, role), stop: activeStop(s, [role]), quiet: quiet(now),
     silent_enough: pace > 0 && lasted(written, now, pace, quiet),
     locks,
@@ -124,13 +125,32 @@ function currentWake(s: Store, role: string): ReturnType<typeof observeWake> {
   return anchor === 'unreadable' || wake.event.id <= anchor ? { ...wake, state: 'unknown' } : wake;
 }
 
-export interface RoundIo { log(entry: Row): void; locks: string[]; look?: (s: Store, role: string, now: number, locks: string[]) => Look; units?: UnitHost; room?: Room }
+export interface RoundIo { clock?: { previous: number; interval: number }; log(entry: Row): void; locks: string[]; look?: (s: Store, role: string, now: number, locks: string[]) => Look; units?: UnitHost; room?: Room }
 
 /** One round: every enrolled role looked at, decided and acted on, inside the same STOP checks the writes make. */
 export function runRound(s: Store, now: number, io: RoundIo): { role: string; decision: Decision }[] {
   const actor = s.requireActor(), settings = workspaceSettings(s), roles = settings.supervised_roles ?? [], out: { role: string; decision: Decision }[] = [];
   io.log({ event: 'round', actor, roles, nudge_minutes: settings.nudge_minutes });
   if (activeStop(s, [actor])) { io.log({ event: 'stand-down', reason: 'a STOP covers the supervisor itself', stop_sources: 'table and file' }); return out; }
+  // Measure the service's own schedule, never the age of a worker's last write.
+  // Expire only obligations observed before the gap. A regular look below decides
+  // whether the current owner still needs a ping, including after a second sleep.
+  const clock = io.clock;
+  if (clock && now - clock.previous >= clock.interval + PING_DEADLINE_MS) {
+    const overtaken = s.tx(() => {
+      const expired: string[] = [];
+      for (const role of workspaceSettings(s).supervised_roles ?? []) {
+        if (activeStop(s, [actor, role])) continue;
+        const ping = currentPing(s, role);
+        if (!ping || ping.acknowledged_at || Date.parse(ping.deadline) > now) continue;
+        s.event('supervisor-ping', ping.id, 'overtaken', { role, generation: ping.generation, previous: clock.previous, now });
+        expired.push(role);
+      }
+      return expired;
+    });
+    io.log({ event: 'clock-gap', previous: clock.previous, now, overtaken });
+  }
+  if (clock) clock.previous = now;
   if (roles.length) {
     try { settleOrphans(s, { watcher: true }); }
     catch (error) { io.log({ event: 'job-settle-error', error: String((error as Error).message ?? error) }); }
@@ -153,6 +173,10 @@ export function runRound(s: Store, now: number, io: RoundIo): { role: string; de
       const lines: Row[] = [];
       s.tx(() => {
         lines.length = 0;
+        if (clock && Date.now() - now >= PING_DEADLINE_MS) {
+          lines.push({ event: 'stand-down', role, reason: 'clock gap during observation' });
+          return;
+        }
         if (activeStop(s, [role, actor])) { lines.push({ event: 'stand-down', role, reason: 'a STOP is active for the role or the supervisor' }); return; }
         const last = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor' AND entity_id=? AND action IN ('decision','stand-down') ORDER BY id DESC LIMIT 1", s.ws, role);
         const before = last ? JSON.parse(last.detail) : undefined;
@@ -257,10 +281,14 @@ export async function runService(s: Store, opts: { intervalSeconds: number; once
   const log = openLog(opts.logPath ?? defaultLogPath()), stop = new AbortController();
   for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => stop.abort());
   log({ event: 'start', actor: s.actor, pid: process.pid, interval_seconds: opts.intervalSeconds, locks: opts.lockPaths, observation_only: !workspaceSettings(s).actuate_roles?.length });
+  const io = { log, locks: opts.lockPaths, clock: { previous: Date.now(), interval: opts.intervalSeconds * 1000 } };
   while (!stop.signal.aborted) {
-    const io = { log, locks: opts.lockPaths };
     try { usageRound(s, Date.now(), log); } catch (error) { log({ event: 'error', error: `usage reading: ${String((error as Error).message ?? error)}` }); }
-    try { runRound(s, Date.now(), io); await opts.act?.(s, Date.now(), io); } catch (error) { log({ event: 'error', error: String((error as Error).message ?? error) }); }
+    try {
+      const now = Date.now();
+      runRound(s, now, io);
+      if (Date.now() - now < PING_DEADLINE_MS) await opts.act?.(s, now, io);
+    } catch (error) { log({ event: 'error', error: String((error as Error).message ?? error) }); }
     if (opts.once) break;
     try { await delay(opts.intervalSeconds * 1000, undefined, { signal: stop.signal }); } catch { break; }
   }

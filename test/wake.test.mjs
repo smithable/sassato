@@ -445,3 +445,30 @@ test('plain wait reports a job or reminder instead of a timeout',t=>{
     assert.doesNotMatch(r.stdout,/Timed out/);
   }
 });
+
+import { requestSupervisorPing } from '../dist/supervisor-monitor.js';
+
+test('pending delivery rechecks both a ping and its accompanying replacement warning', async t => {
+  const f = fixture(t), thread = 'a5ae8567-d7ae-408a-9748-798fc3bac37a';
+  const session = registerSession(f.b, {provider:'codex',external_id:thread});
+  const epoch = enrollPendingWake(f.b,{session:Number(session.id.slice(1)),thread});
+  const progress = getNotificationProgress(f.b);
+  const block = f.s.event('supervisor-replace','a','blocked',{});
+  send(f.s,['b'],'Supervisor: replacing a stopped (test). Run supervise unblock a.', {
+    urgent:true,watcher:true,replacementBlock:{role:'a',id:block}});
+  const old = requestSupervisorPing(f.s,'b');
+  const result = await waitForWork(f.b,{since:progress.cursor, settle:1});
+  assert.ok(result.digest.entries.some(e => e.summary.includes(old.nonce)));
+  stagePendingWake(f.b,epoch,progress,result);
+  f.s.event('supervisor-ping',old.id,'overtaken',{});
+  const fresh = requestSupervisorPing(f.s,'b');
+  f.s.event('supervisor-replace','a','cleared',{});
+  f.s.event('supervisor-replace','a','blocked',{});
+  assert.match(inbox(f.b,{peek:true})[0].body,/Overtaken/);
+  const out = pendingCli({...f,thread});
+  assert.equal(out.status,0,out.stderr);
+  assert.doesNotMatch(out.stdout,new RegExp(old.nonce+'|supervise unblock'));
+  assert.match(out.stdout,/Overtaken: this ping/);
+  assert.match(out.stdout,/Overtaken: the replacement warning/);
+  assert.equal((await waitForWork(f.b,{since:result.cursor,settle:1})).nonce,fresh.nonce);
+});

@@ -1,3 +1,4 @@
+import { workspaceSettings } from './workspace-settings.js';
 import type { Store,Row } from './storage.js';
 import { check,name,safe,text } from './errors.js';
 import { isAbsolute } from 'node:path';
@@ -9,6 +10,14 @@ export interface SupervisorPolicy {
 export function getSupervisorPolicy(s:Store):SupervisorPolicy|null {
   const row=s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-policy' AND action='configured' ORDER BY id DESC LIMIT 1",s.ws);
   return row?JSON.parse(row.detail).policy:null;
+}
+/** The prompt, marked mail and late-request monitor must agree. Facts confer no authority. */
+export function askerRoles(s: Store, target: string): string[] {
+  const humans = s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human' ORDER BY name", s.ws).map(r => r.name as string);
+  const settings = workspaceSettings(s);
+  const agents = settings.handover_askers ?? [settings.nudge_escalate];
+  const roles = [...humans, getSupervisorPolicy(s)?.controller_role, ...agents];
+  return [...new Set(roles.filter((r): r is string => !!r && r !== target))];
 }
 export function setSupervisorPolicy(s:Store,input:unknown):SupervisorPolicy {
   s.requireHuman();check(input && typeof input==='object' && !Array.isArray(input),'Supervisor policy must be an object');safe(input);

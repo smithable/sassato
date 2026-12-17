@@ -19,3 +19,27 @@ test('a supervised generation is told who may ask it to hand over, and what to a
   setWorkspaceSettings(f.s,{nudge_chain:['builder']});
   assert.match(supervisedPrompt(f.s,'builder',f.task.id,2),/from one of: human, reviewer\. /);
 });
+
+test('only human configuration can add a handover asker, shared by prompt and send', async t=>{
+  const {send}=await import('../dist/coordination.js');
+  const f=fixture(t), s=f.s;
+  s.actor='human';
+  for(const role of ['first','second'])setRole(s,role,{kind:'agent',provider:'claude'});
+  setWorkspaceSettings(s,{nudge_chain:['first','second']});
+  const request=()=>send(s,['builder'],'Please write ready.',{handover:true});
+  s.actor='second';
+  assert.throws(request,/human, reviewer, first/);
+  assert.throws(()=>setWorkspaceSettings(s,{handover_askers:['second']}),/human role/);
+  assert.equal(s.get('SELECT count(*) n FROM messages WHERE handover=1').n,0);
+  s.actor='human';
+  assert.throws(()=>setWorkspaceSettings(s,{handover_askers:['unknown']}));
+  setWorkspaceSettings(s,{handover_askers:['second','builder']});
+  assert.match(supervisedPrompt(s,'builder',f.task.id,2),/from one of: human, reviewer, second\. /);
+  s.actor='first';
+  assert.throws(request,/human, reviewer, second/);
+  s.actor='second';
+  assert.equal(request().handover,true);
+  s.actor='human';
+  setWorkspaceSettings(s,{handover_askers:[]});
+  assert.match(supervisedPrompt(s,'builder',f.task.id,3),/from one of: human, reviewer\. /);
+});
