@@ -12,6 +12,7 @@ import { isRelay } from './said.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
 import { recordClosing } from './stats.js';
 import { mergesOf, pullRef } from './merges.js';
+import { enforcePlacement, snapshotOf, SCOPES, UI_STAGES, type Act } from './placement.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { verifyAnswerAssertion, type AnswerAssertion, type AnswerCredential } from './page-answer-proof.js';
 
@@ -126,7 +127,17 @@ export const NEEDS = ['sonnet', 'opus', 'core', 'review'];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const effortValue = (v: string) => { check(EFFORTS.includes(v), `--effort takes ${EFFORTS.join(', ')}, or none to clear it`, 2); return v; };
 const needsValue = (v: string) => { check(NEEDS.includes(v), `--needs takes ${NEEDS.join(', ')}`, 2); return v; };
-export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string; causedBy?: string }
+// T4154: the placement signals; unset is allowed and a check warns where it needs one.
+const uiValue = (v: string) => { check(UI_STAGES.includes(v), `--ui takes ${UI_STAGES.join(', ')}, or none to clear it`, 2); return v; };
+const scopeValue = (v: string) => { check(SCOPES.includes(v), `--scope takes ${SCOPES.join(', ')}, or none to clear it`, 2); return v; };
+/** A placement check on the task as the write leaves it; a refusal throws inside the write's transaction, so nothing is written. */
+function placed(s: Store, task: Row, role: string | null | undefined, act: Act, reason?: string, extra: { pending?: string } = {}): Row {
+  if (!role) { check(reason === undefined, '--placement-reason applies only when a role is checked', 2); return {}; }
+  const result = enforcePlacement(s, { act, role, task, ...extra }, reason);
+  return result ? { placement: result } : {};
+}
+const withModel = (s: Store, detail: Row): Row => ({ ...detail, actor_model: snapshotOf(s, s.requireActor()) });
+export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string; causedBy?: string; ui?: string; scope?: string; critical?: boolean; placementReason?: string }
 /** `from.watcher` marks a task a waiter's tick issued (T1805): the role did not write it. */
 export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean; creator?: string } = {}): Row {
   return s.tx(() => {
@@ -150,7 +161,11 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     if (options.category !== undefined) s.run('UPDATE tasks SET category=? WHERE workspace_id=? AND id=?', categoryValue(options.category), s.ws, n);
     if (options.size !== undefined) s.run('UPDATE tasks SET size=? WHERE workspace_id=? AND id=?', sizeValue(options.size), s.ws, n);
     if (options.causedBy !== undefined) s.run('UPDATE tasks SET caused_by=? WHERE workspace_id=? AND id=?', pullName(pullRef(s, options.causedBy)), s.ws, n);
-    const row = s.task(`T${n}`); s.event('task', `T${n}`, 'created', from.watcher ? { ...taskView(row), watcher: true } : taskView(row)); indexTask(s, row);
+    if (options.ui !== undefined) s.run('UPDATE tasks SET ui=? WHERE workspace_id=? AND id=?', uiValue(options.ui), s.ws, n);
+    if (options.scope !== undefined) s.run('UPDATE tasks SET scope=? WHERE workspace_id=? AND id=?', scopeValue(options.scope), s.ws, n);
+    if (options.critical) s.run('UPDATE tasks SET critical=1 WHERE workspace_id=? AND id=?', s.ws, n);
+    const row = s.task(`T${n}`), placement = placed(s, row, row.for_role ?? row.owner, 'route', options.placementReason);
+    s.event('task', `T${n}`, 'created', { ...taskView(row), ...(from.watcher ? { watcher: true } : {}), ...placement }); indexTask(s, row);
     if (!row.owner && target && /^Feedback/i.test(row.title))
       notify(s, [target], `T${n}: ${row.title}`, row, { daily_feedback: true });
     return taskView(row);
@@ -214,7 +229,7 @@ export function showTask(s: Store, task: string, options: { historyLimit?: numbe
     return { ...taskView(row), blockers: blocking(s, row), dependencies: s.all('SELECT t.* FROM dependencies d JOIN tasks t ON t.workspace_id=d.workspace_id AND t.id=d.depends_on WHERE d.workspace_id=? AND d.task_id=? ORDER BY t.id', s.ws, row.id).map(taskView), questions: s.all('SELECT * FROM questions WHERE workspace_id=? AND task_id=? ORDER BY id', s.ws, row.id).map(questionView), merges: mergesOf(s, Number(row.id)), history };
   });
 }
-export function takeTask(s: Store, task: string, options: { hours?: number } = {}): Row {
+export function takeTask(s: Store, task: string, options: { hours?: number; placementReason?: string } = {}): Row {
   return s.tx(() => {
     const row = s.task(task), actor = s.requireActor(); workOnly(row); assertWorkAllowed(s, actor); executable(s, row);
     // The owner whose lease ran out takes it again: the claim is renewed, not made anew (T1915).
@@ -222,18 +237,19 @@ export function takeTask(s: Store, task: string, options: { hours?: number } = {
     const expired = mine && taskView(row).stale;
     check(row.status === 'open' || expired, `Task is not open for claiming: ${notWorkable(s, row, 'take it')}${mine ? ', and you already hold it' : ''}`, 4);
     requireRulesLoaded(s, actor);
-    if (expired) return change(s, row, { lease_until: lease(options.hours) }, 'renewed');
+    if (expired) return change(s, row, { lease_until: lease(options.hours) }, 'renewed', withModel(s, placed(s, row, actor, 'take', options.placementReason)));
     check(!row.owner || row.owner === actor, 'Task is assigned to another role', 4);
     check(!row.for_role || row.for_role === actor, `Task is for ${row.for_role}. ${retarget(row, actor)}`, 3);
     unblocked(s, row);
-    return change(s, row, { owner: actor, status: 'doing', lease_until: lease(options.hours), reviewed_by: null, review_note: null }, 'claimed');
+    const patch = { owner: actor, status: 'doing', lease_until: lease(options.hours), reviewed_by: null, review_note: null };
+    return change(s, row, patch, 'claimed', withModel(s, placed(s, { ...row, ...patch }, actor, 'take', options.placementReason)));
   });
 }
-export function renewTask(s: Store, task: string, options: { hours?: number } = {}): Row {
+export function renewTask(s: Store, task: string, options: { hours?: number; placementReason?: string } = {}): Row {
   return s.tx(() => {
     const row = s.task(task); workOnly(row); writable(s, row); executable(s, row); active(row);
     check(row.owner && row.lease_until, 'Task has no claim to renew', 4);
-    return change(s, row, { lease_until: lease(options.hours) }, 'renewed');
+    return change(s, row, { lease_until: lease(options.hours) }, 'renewed', withModel(s, placed(s, row, row.owner, 'take', options.placementReason)));
   });
 }
 // A note is appended and attributed, never an edit, so any role may add one (T2251). One from a role
@@ -268,7 +284,7 @@ export function markFactAnswer(s: Store, task: string, fact: { id: string; key: 
     return change(s, row, {}, 'answered-in-fact', { fact: fact.id, key: fact.key });
   });
 }
-export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string | null; type?: string | null; needs?: string | null; effort?: string | null; heavy?: boolean; category?: string | null; size?: string | null; causedBy?: string | null }
+export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string | null; type?: string | null; needs?: string | null; effort?: string | null; heavy?: boolean; category?: string | null; size?: string | null; causedBy?: string | null; ui?: string | null; scope?: string | null; critical?: boolean; placementReason?: string }
 export function updateTask(s: Store, task: string, options: UpdateTaskOptions): Row {
   return s.tx(() => {
     const row = s.task(task); writable(s, row); active(row);
@@ -303,20 +319,27 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions): 
     if (options.category !== undefined) patch.category = options.category === null ? null : categoryValue(options.category);
     if (options.size !== undefined) patch.size = options.size === null ? null : sizeValue(options.size);
     if (options.causedBy !== undefined) patch.caused_by = options.causedBy === null ? null : pullName(pullRef(s, options.causedBy));
+    if (options.ui !== undefined) patch.ui = options.ui === null ? null : uiValue(options.ui);
+    if (options.scope !== undefined) patch.scope = options.scope === null ? null : scopeValue(options.scope);
+    if (options.critical !== undefined && (options.critical ? 1 : 0) !== row.critical) { check(options.critical || human(s), 'Only a human may clear the critical mark', 3); patch.critical = options.critical ? 1 : 0; }
     const target = patch.for_role !== undefined ? patch.for_role : row.for_role;
     const onlyHuman = patch.human_only ?? row.human_only;
     check(!onlyHuman || !target || s.role(target).kind === 'human', 'Human-only items must be for a human', 3);
     check(Object.keys(patch).length > 0, 'No task changes provided');
-    return change(s, row, { ...patch, reviewed_by: null, review_note: null }, 'updated');
+    // The check runs when the target or a signal it reads changes, on the values the update leaves.
+    const final = { ...row, ...patch }, signals = ['for_role', 'human_only', 'category', 'work_type', 'needs', 'ui', 'scope', 'critical'].some(k => k in patch);
+    const placement = signals || options.placementReason !== undefined ? placed(s, final, final.for_role ?? final.owner, 'route', options.placementReason) : {};
+    return change(s, row, { ...patch, reviewed_by: null, review_note: null }, 'updated', placement);
   });
 }
-export function handoffTask(s: Store, task: string, to: string, note: string): Row {
+export function handoffTask(s: Store, task: string, to: string, note: string, options: { placementReason?: string } = {}): Row {
   return s.tx(() => {
     const row = s.task(task); workOnly(row); writable(s, row); active(row); text(note, 'handoff summary');
     check(!pendingHandoff(s,row) && !s.get('SELECT id FROM checkout_bindings WHERE workspace_id=? AND task_id=? AND released_at IS NULL',s.ws,row.id),'Registered checkout handoff requires --brief-file FILE and --expect VERSION; ownership stays pending verified retirement',4);
     const target = s.workRole(to); check(!row.human_only || target.kind === 'human', 'Human-only work cannot be handed to an agent', 3);
     check(to !== row.owner, 'Task already belongs to this role', 4);
-    const result = change(s, row, { owner: to, for_role: to, lease_until: null, status: blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open', reviewed_by: null, review_note: null }, 'handed-off', { note });
+    const patch = { owner: to, for_role: to, lease_until: null, status: blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open', reviewed_by: null, review_note: null };
+    const result = change(s, row, patch, 'handed-off', withModel(s, { note, ...placed(s, { ...row, ...patch }, to, 'route', options.placementReason) }));
     notify(s, [to], `${task} handed to you: ${note}`, row); return result;
   });
 }
@@ -325,14 +348,18 @@ export function releaseTask(s: Store, task: string, note: string): Row {
 }
 /** Submits work for review. reviewers names the roles a review is asked of (their waiters wake);
  *  without it the task's creator is asked, or every role when the owner created it. */
-export function submitTask(s: Store, task: string, note: string, reviewers?: string[]): Row {
+export function submitTask(s: Store, task: string, note: string, reviewers?: string[], options: { placementReason?: string } = {}): Row {
   return s.tx(() => {
     const row = s.task(task); workOnly(row); writable(s, row); executable(s, row); text(note, 'submission summary');
     check(row.status === 'doing', 'Only doing work can be submitted for review', 4); unblocked(s, row);
     requireWordsCleared(s, row);
     const asked = [...new Set((reviewers ?? []).map(r => r.trim()).filter(Boolean))];
     for (const r of asked) { s.role(r); check(r !== row.owner || s.acts(r), `${r} owns ${task} and cannot review it`, 3); }
-    return change(s, row, { status: 'review', lease_until: null, reviewed_by: null, review_note: null }, 'submitted', { note, ...(asked.length ? { reviewers: asked } : {}) });
+    // Each reader asked is checked against the authors, the submitter of this very write among them.
+    check(options.placementReason === undefined || asked.length > 0, '--placement-reason applies only when a role is checked', 2);
+    const checks = asked.map(r => placed(s, row, r, 'read', options.placementReason, { pending: s.requireActor() }).placement).filter(Boolean);
+    const placement = checks.length ? { placement: checks } : {};
+    return change(s, row, { status: 'review', lease_until: null, reviewed_by: null, review_note: null }, 'submitted', withModel(s, { note, ...(asked.length ? { reviewers: asked } : {}), ...placement }));
   });
 }
 /** A refused review says what has to happen before the verdict can be recorded (and by whom). */
@@ -343,15 +370,16 @@ function notAwaitingReview(row: Row, actor: string): string {
   const reviewer = actor === row.owner ? 'ROLE' : actor;
   return `${said} ${first}: sassato submit ${id} "summary" --reviewer ${reviewer}. Then read the new version (sassato show ${id}) and review with --expect.`;
 }
-export function reviewTask(s: Store, task: string, options: { approve: boolean; note: string; expected_version: number }): Row {
+export function reviewTask(s: Store, task: string, options: { approve: boolean; note: string; expected_version: number; placementReason?: string }): Row {
   return s.tx(() => {
     const row = s.task(task), actor = s.requireActor(); workOnly(row); text(options.note, 'review explanation');
     const expected = integer(options.expected_version, 'expected version', 1);
     check(row.version === expected, 'Task changed; reload it and review the current version', 4);
     check(row.status === 'review', notAwaitingReview(row, actor), 4);
     check(human(s) || actor !== row.owner, 'The owner cannot approve or reject their own review', 3);
-    if (options.approve) { unblocked(s, row); return change(s, row, { reviewed_by: actor, review_note: options.note }, 'review-approved', { note: options.note }); }
-    const result = change(s, row, { status: 'doing', lease_until: row.owner ? lease() : null, reviewed_by: null, review_note: options.note }, 'review-rejected', { note: options.note });
+    const detail = withModel(s, { note: options.note, ...placed(s, row, actor, 'read', options.placementReason) });
+    if (options.approve) { unblocked(s, row); return change(s, row, { reviewed_by: actor, review_note: options.note }, 'review-approved', detail); }
+    const result = change(s, row, { status: 'doing', lease_until: row.owner ? lease() : null, reviewed_by: null, review_note: options.note }, 'review-rejected', detail);
     if (row.owner) notify(s, [row.owner], `${task} review rejected: ${options.note}`, row); return result;
   });
 }
