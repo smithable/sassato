@@ -397,7 +397,12 @@ Only a human can enable idle shutdown with `workspace set --finish-roles ROLE[,R
 This subset of `real_roles` defaults to empty. Omit persistent roles such as the orchestrator.
 Use `--finish-roles none` to disable it independently of restart policy.
 
-For an opted-in, running worker whose launch task is done, the supervisor checks for unfinished
+A supervised worker on this list can finish when its launch task is done, dropped, or has
+both its owner and assignment set to the same other role. A parked (blocked) task still
+belongs to the worker until transferred. A pending handoff, a release without a new owner
+or a change to the blocker alone does not qualify.
+
+Before asking a running worker to finish, the supervisor checks for unfinished
 owned or assigned tasks, unacknowledged mail and pending jobs. When these are clear it sends
 one marked handover request for that generation. The worker acknowledges it, finishes its tools
 and submits the usual ready brief. Withdrawing the request prevents an automatic repeat.
