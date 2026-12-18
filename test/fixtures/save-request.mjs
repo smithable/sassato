@@ -1,6 +1,7 @@
 // T4252. No transport or viewer wiring. The fixture supplies the trusted loopback
 // endpoint and authorized GET context. Only the POST envelope crosses this boundary.
 import { createHash, randomBytes } from 'node:crypto';
+import { InvisibleReviewText } from '../../dist/tasks.js';
 import { AppError } from '../../dist/errors.js';
 import { answerOrigin } from '../../dist/page-answer-proof.js';
 
@@ -16,6 +17,22 @@ const response = (status, state, extra = {}) => ({
 const invalid = () => response(400, 'invalid');
 const unknown = () => response(503, 'unknown');
 const split = () => response(413, 'split', { message: 'Split the answers into smaller groups.' });
+
+// Only these public codes cross the boundary. All other errors stay generic.
+function refusal(error, items) {
+  if (error instanceof InvisibleReviewText && /^H[1-9][0-9]{0,11}$/.test(error.questionId) &&
+      items?.some(item => item.question === error.questionId)) {
+    return response(409, 'refused', { reason: 'invisible', invisibleQuestion: error.questionId, fixed: error.fixed });
+  }
+  switch (error.message) {
+    case 'Review contains withheld text': return response(409, 'refused', { reason: 'withheld' });
+    case 'Pending limit': return response(409, 'refused', { reason: 'pending-limit' });
+    case 'Changed':
+    case 'Not correctable':
+    case 'Unavailable': return response(409, 'refused', { reason: 'changed' });
+    default: return response(409, 'refused');
+  }
+}
 
 function headers(raw) {
   if (!Array.isArray(raw) || raw.length % 2) return;
@@ -82,7 +99,7 @@ export function saveRequest(method, target, raw, chunks, service) {
   if (!h) return invalid();
   let batch;
   try {
-    batch = service.page(h.capability, target === root + '/check');
+    batch = service.page(h.capability, target);
     if (!batch) return response(403, 'unavailable');
     if (batch === 'limited') return response(429, 'limited');
   } catch { return unknown(); }
@@ -120,6 +137,7 @@ export function saveRequest(method, target, raw, chunks, service) {
     }
     if (!fields(data, ['handle', 'inputs', 'assertion']) || !inputs(data.inputs) || !signed(data.assertion)) {
       batch.refuse(handle);
+      return unknown();
     }
     batch.save(handle, data.inputs, data.assertion);
     return response(200, 'committed');
@@ -133,7 +151,7 @@ export function saveRequest(method, target, raw, chunks, service) {
         if (result !== 'closed') return unknown();
       } catch { return unknown(); }
     }
-    return response(409, 'refused');
+    return refusal(e, data.inputs);
   }
 }
 
@@ -145,23 +163,42 @@ export function fixtureService(db, admin, subject = 'alice', endpoint = { addres
     return endpoint.address === '127.0.0.1' && endpoint.port === 8300 &&
       s.workspace === 'fiction' && s.ws === workspace;
   }
-  s.db.exec(`CREATE TABLE IF NOT EXISTS fixture_pages(digest TEXT PRIMARY KEY,ws INTEGER,human TEXT);
+  s.db.exec(`CREATE TABLE IF NOT EXISTS fixture_pages(digest TEXT PRIMARY KEY,ws INTEGER,human TEXT,expires INTEGER);
     CREATE TABLE IF NOT EXISTS fixture_rate(ws INTEGER,human TEXT,checking INTEGER,start INTEGER,n INTEGER,
       PRIMARY KEY(ws,human,checking))`);
-  const pages = new Map();
+  // At most eight pages per workspace/subject. The final five minutes are
+  // reserved for Save and Check so a last-moment Begin gets its full lifetime.
+  const writer = db.connect(undefined, subject);
+  const scope = [workspace, subject];
+  function lookup(store, id) {
+    return store.get('SELECT expires FROM fixture_pages WHERE digest=? AND ws=? AND human=?', id, ...scope);
+  }
+  function prune(store, now) {
+    store.run('DELETE FROM fixture_pages WHERE ws=? AND human=? AND expires<=?', ...scope, now);
+  }
   return {
     authorizedGet() {
       if (!inScope()) return;
-      const token = randomBytes(32).toString('base64url');
-      s.run('INSERT INTO fixture_pages VALUES(?,?,?)', digest(token), s.ws, subject);
-      return token;
+      return s.tx(() => {
+        const now = db.observe(s);
+        prune(s, now);
+        if (s.get('SELECT count(*) n FROM fixture_pages WHERE ws=? AND human=?', ...scope).n >= 8) return;
+        const token = randomBytes(32).toString('base64url');
+        s.run('INSERT INTO fixture_pages VALUES(?,?,?,?)', digest(token), ...scope, now + 900000);
+        return token;
+      });
     },
-    page(token, checking) {
+    page(token, target) {
       if (!inScope()) return false;
       const id = digest(token);
+      if (!lookup(s, id)) return false;
+      const checking = target === root + '/check';
+      const valid = (store, now) => inScope() &&
+        lookup(store, id)?.expires > now + (target === root + '/begin' ? 300000 : 0);
       const allowed = s.tx(() => {
-        if (!s.get('SELECT 1 FROM fixture_pages WHERE digest=? AND ws=? AND human=?', id, s.ws, subject)) return false;
         const now = db.observe(s);
+        prune(s, now);
+        if (!valid(s, now)) return false;
         // Illustrative fixed window per human across tabs. Keep Check independent.
         const bucket = s.get('SELECT * FROM fixture_rate WHERE ws=? AND human=? AND checking=?', s.ws, subject, +checking);
         if (!bucket || now >= bucket.start + 60000) {
@@ -173,8 +210,12 @@ export function fixtureService(db, admin, subject = 'alice', endpoint = { addres
         return true;
       });
       if (allowed !== true) return allowed;
-      if (!pages.has(id)) pages.set(id, db.connect(token, subject));
-      return pages.get(id);
+      // Reading the bounded body may take time. Revalidate under the same
+      // writer lock as the actual operation, including after a concurrent revoke.
+      return writer.forPage(token, now => {
+        prune(writer.s, now);
+        return valid(writer.s, now);
+      });
     },
   };
 }

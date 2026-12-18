@@ -140,7 +140,16 @@ export function mountQuestions(root, rows, transaction) {
       selected[empty].notes.focus();
       return;
     }
-    function invisibleReason(result) {
+    function refusalReason(result) {
+      if (result?.state === 'refused') {
+        switch (result.reason) {
+          case 'withheld': return 'Review contains withheld text.';
+          case 'changed': return 'Question changed. Refresh before choosing again.';
+          case 'pending-limit': return 'Too many pending reviews. Wait for older reviews to expire.';
+          case 'invisible': break;
+          default: return;
+        }
+      }
       const id = result?.invisibleQuestion;
       if (typeof id !== 'string' || !/^H[1-9][0-9]*$/.test(id) || !inputs.some(i => i.question === id)) return;
       if (typeof result.fixed !== 'boolean') return;
@@ -156,9 +165,12 @@ export function mountQuestions(root, rows, transaction) {
     } catch {
       return finish('Review unavailable. Check your drafts and refresh changed questions. Nothing saved.');
     }
-    const reason = invisibleReason(attempt);
+    const reason = refusalReason(attempt);
     if (reason) return finish(reason + ' Nothing saved. Drafts kept.');
-    const { display, challenge, expires } = attempt;
+    const { display, challenge = attempt.handle, expires } = attempt;
+    if (!Array.isArray(display) || !Number.isFinite(expires)) {
+      return finish('Review unavailable. Nothing saved. Drafts kept.');
+    }
     if (display.length !== selected.length || !display.every((q, i) => matches(selected[i].row, q))) {
       return finish('Question changed. Refresh before choosing again. Nothing saved.');
     }
@@ -173,31 +185,45 @@ export function mountQuestions(root, rows, transaction) {
       deadline, ...display.map(reviewCard), save, back);
     status.textContent = '';
     heading.focus();
-    let pending = false;
+    let pending = false, ended = false, timer;
+    function stopChecking() {
+      if (ended) return;
+      ended = true;
+      clearTimeout(timer);
+      selected.forEach(draft => draft.resetTick());
+      review.replaceChildren();
+      // Keep submission disabled. A client deadline says nothing about commit.
+      announce('Save outcome unknown. Check the question list to see whether your answers were recorded. Drafts kept.');
+    }
     save.onclick = async () => {
       if (pending) return;
       pending = true;
       save.disabled = back.disabled = true;
+      timer = setTimeout(stopChecking, Math.max(0, Math.min(300000, expires - Date.now())));
       let result;
       try {
-        result = await transaction.save(challenge);
+        result = await transaction.save(challenge, inputs);
       } catch {
         // A missing response is not a refusal. Never resubmit an uncertain Save.
         result = 'unknown';
       }
-      if (result === 'saved') return complete();
-      const refusal = invisibleReason(result);
+      if (ended) return;
+      if (result === 'saved' || result?.state === 'committed') return complete();
+      const refusal = refusalReason(result);
       if (refusal) return recover(refusal);
-      if (result === 'refused') return recover('Save refused or expired.');
+      if (result === 'refused' || result?.state === 'refused') return recover('Save refused or expired.');
+      if (Date.now() >= expires) return stopChecking();
       save.textContent = 'Check saved answers';
       save.disabled = false;
       save.onclick = async () => {
-        if (save.disabled) return;
+        if (ended || save.disabled) return;
+        if (Date.now() >= expires) return stopChecking();
         save.disabled = true;
         let receipt;
         try {
           receipt = await transaction.check(challenge);
         } catch { /* An unreachable store cannot rule out a commit. */ }
+        if (ended) return;
         if (receipt?.challenge === challenge) {
           if (receipt.state === 'committed') return complete();
           // Only the server clock at the authoritative read can close the window.
@@ -205,16 +231,19 @@ export function mountQuestions(root, rows, transaction) {
             return recover('Review expired.');
           }
         }
+        if (Date.now() >= expires) return stopChecking();
         save.disabled = false;
         announce('Outcome unknown. Check again before retrying.');
       };
       announce('Outcome unknown. Check saved answers. No retry sent.');
     };
     function recover(reason) {
+      clearTimeout(timer);
       selected.forEach(draft => draft.resetTick());
       finish(reason + ' Nothing saved. Drafts kept. Review command approvals again.');
     }
     function complete() {
+      clearTimeout(timer);
       selected.forEach((draft, i) => draft.committed(display[i]));
       finish('Saved ' + display.length + (display.length === 1 ? ' answer.' : ' answers.') + ' Other drafts kept.');
     }

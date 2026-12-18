@@ -7,6 +7,7 @@ import { initWorkspace } from '../dist/admin.js';
 import { Store } from '../dist/storage.js';
 import { addTask, askHuman, answerQuestion, InvisibleReviewText, syntheticPageAnswerBatch } from '../dist/tasks.js';
 import { disposable } from './fixtures/durable-answers.mjs';
+import { fixtureService, saveRequest } from './fixtures/save-request.mjs';
 import { parseCommand } from './fixtures/command-status.mjs';
 import { assertion, credential } from './fixtures/page-proof.mjs';
 
@@ -14,6 +15,8 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright-c
 const source = name => readFileSync(new URL('../web/question-review.' + name, import.meta.url), 'utf8');
 const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
 try {
+  await adapterReview();
+  console.log('adapter review passed');
   await outcomes();
   console.log('command outcomes passed');
   for (const scenario of ['lost', 'uncommitted', 'late', 'stale', 'chat', 'expired', 'failed', 'invisible']) {
@@ -376,6 +379,97 @@ async function outcomes() {
     await page.getByText('Save with one simulated verification').click();
     await page.getByText(/Saved 3 answers/).waitFor();
     assert.deepEqual(s.all('SELECT exit_code FROM fixture_page_actions ORDER BY id').map(r => r.exit_code), [0, null]);
+  } finally {
+    cleanup?.();
+    await page.close();
+  }
+}
+
+// Pass actual adapter responses to the unmounted component, without a listener.
+async function adapterReview() {
+  const page = await browser.newPage({ offline: true });
+  let cleanup;
+  try {
+    page.setDefaultTimeout(5000);
+    const db = disposable({ after(fn) { cleanup = fn; } });
+    db.clock.now = Date.now();
+    await page.clock.install({ time: db.clock.now });
+    const admin = db.connect(), s = admin.s;
+    admin.upgrade();
+    admin.seedKey();
+    admin.enable();
+    const task = addTask(db.seed, { title: 'Choose a map' });
+    const question = askHuman(db.seed, task.id, { question: 'Map?', forRole: 'alice', options: ['First'] }).id;
+    const service = fixtureService(db, admin);
+    const cap = service.authorizedGet(), unrelated = service.authorizedGet();
+    const requests = [];
+    function post(path, data, token = cap) {
+      const body = Buffer.from(JSON.stringify(data));
+      const raw = ['Host', 'localhost:8300', 'Origin', 'http://localhost:8300', 'Sec-Fetch-Site', 'same-origin',
+        'Content-Type', 'application/json', 'Content-Length', String(body.length), 'X-Questions-Page', token];
+      requests.push(path);
+      return saveRequest('POST', '/questions/save' + path, raw, [body], service).body;
+    }
+    const items = [{ question, notes: 'Draft' }];
+    const cards = post('/begin', { inputs: items }).display;
+    await page.exposeFunction('beginReview', inputs => post('/begin', { inputs }));
+    await page.exposeFunction('saveReview', (handle, inputs) => {
+      const reply = post('', { handle, inputs, assertion: assertion(handle) });
+      return reply.state === 'committed' ? { state: 'unknown' } : reply; // lost reply
+    });
+    await page.exposeFunction('checkReview', challenge => ({
+      challenge, ...post('/check', { handle: challenge }, unrelated),
+    }));
+    await page.setContent('<!doctype html><main class="questions"></main>');
+    await page.addScriptTag({ type: 'module', content: source('mjs') + '\nwindow.mountQuestions = mountQuestions;' });
+    await page.waitForFunction(() => !!window.mountQuestions);
+    await page.evaluate(rows => window.mountQuestions(document.querySelector('main'), rows, {
+      begin: window.beginReview, save: window.saveReview, check: window.checkReview,
+    }), cards);
+    const notes = page.locator('textarea'), status = page.getByRole('status');
+    const begin = page.getByText('Review selected answers');
+    const save = page.getByText('Save with one simulated verification');
+    await page.locator('.include').check();
+    await notes.fill('draft\u200dhidden');
+    await begin.click();
+    await status.getByText(/Edit your notes for H1/).waitFor();
+    await notes.fill('token: hidden\u200d');
+    await begin.click();
+    await status.getByText(/withheld text/).waitFor();
+    assert.doesNotMatch(await status.textContent(), /hidden|H1|token/);
+    await notes.fill('Correction');
+    await begin.click();
+    await save.waitFor();
+    s.run('UPDATE questions SET recommendation=?', 'hidden\r\ntext');
+    await save.click();
+    await status.getByText(/ask the question again/).waitFor();
+    assert.doesNotMatch(await status.textContent(), /hidden/);
+    s.run('UPDATE questions SET recommendation=NULL');
+    await begin.click();
+    await save.waitFor();
+    s.run('UPDATE questions SET recommendation=?', 'Different');
+    await save.click();
+    await status.getByText(/Question changed/).waitFor();
+    s.run('UPDATE questions SET recommendation=NULL');
+    for (let i = 1; i < 64; i++) assert.equal(post('/begin', { inputs: items }).state, 'review');
+    await begin.click();
+    await status.getByText(/Too many pending reviews/).waitFor();
+    db.clock.now += 300000;
+    await page.clock.fastForward(300000);
+    await begin.click();
+    await save.click();
+    const check = page.getByText('Check saved answers', { exact: true });
+    await check.click();
+    await status.getByText(/Check again before retrying/).waitFor();
+    await page.clock.fastForward(300001);
+    await status.getByText(/Check the question list/).waitFor();
+    assert.doesNotMatch(await status.textContent(), /failed|nothing saved|retry/i);
+    assert.equal(await check.count(), 0);
+    assert.equal(await begin.isDisabled(), true);
+    assert.equal(await notes.inputValue(), 'Correction');
+    assert.equal(requests.filter(path => path === '').length, 3);
+    assert.equal(requests.filter(path => path === '/check').length, 1);
+    assert.equal(s.get('SELECT count(*) n FROM fixture_proofs').n, 1);
   } finally {
     cleanup?.();
     await page.close();

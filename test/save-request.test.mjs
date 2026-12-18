@@ -184,7 +184,7 @@ test('pending state survives infrastructure failure, writer contention and resta
 test('rate and pending limits span tabs without blocking Check', t => {
   const f = fixture(t), tab = f.service.authorizedGet(), r = f.preview();
   for (let i = 1; i < 64; i++) f.preview(i % 2 ? tab : f.cap);
-  assert.equal(f.post(begin, { inputs: f.inputs }, tab).status, 409);
+  assert.deepEqual(f.post(begin, { inputs: f.inputs }, tab).body, { state: 'refused', reason: 'pending-limit' });
   for (let i = 65; i < 96; i++) assert.equal(f.post(begin, {}).status, 400);
   assert.equal(f.post(begin, {}, tab).status, 429);
   assert.equal(f.post(check, { handle: r.handle }).body.state, 'pending');
@@ -227,5 +227,95 @@ test('clock observation persists across invalid requests, restart and clock reco
   assert.equal(f.post(check, { handle: r.handle }).body.state, 'uncommitted');
   f.db.clock.now += 10000;
   assert.equal(f.post(save, f.submission(r)).body.state, 'refused');
+  assert.equal(f.s.get('SELECT count(*) n FROM fixture_proofs').n, 0);
+});
+
+test('fixed refusal codes preserve withholding precedence and never echo rejected text', t => {
+  const f = fixture(t);
+  const items = structuredClone(f.inputs);
+  items[0].notes = 'hidden\u200dnote';
+  assert.deepEqual(f.post(begin, { inputs: items }).body,
+    { state: 'refused', reason: 'invisible', invisibleQuestion: 'H1', fixed: false });
+  items[1].notes = 'token: fictional';
+  assert.deepEqual(f.post(begin, { inputs: items }).body, { state: 'refused', reason: 'withheld' });
+  const a = f.preview(), b = f.preview();
+  f.s.run('UPDATE questions SET recommendation=? WHERE id=2', 'hidden\r\ntext');
+  assert.deepEqual(f.post(save, f.submission(a)).body,
+    { state: 'refused', reason: 'invisible', invisibleQuestion: 'H2', fixed: true });
+  f.s.run('UPDATE questions SET recommendation=? WHERE id=2', 'Different');
+  assert.deepEqual(f.post(save, f.submission(b)).body, { state: 'refused', reason: 'changed' });
+  assert.equal(f.s.get('SELECT count(*) n FROM fixture_proofs').n, 0);
+});
+
+test('page cap spans services per subject, last preview survives restart through its deadline', t => {
+  const f = fixture(t), start = f.db.clock.now;
+  const second = fixtureService(f.db, f.admin);
+  for (let i = 1; i < 8; i++) assert.ok(second.authorizedGet());
+  assert.equal(f.service.authorizedGet(), undefined);
+  const bob = fixtureService(f.db, f.admin, 'bob');
+  assert.ok(bob.authorizedGet());
+  f.db.clock.now = start + 599999;
+  const r = f.preview();
+  f.restart();
+  f.db.clock.now++;
+  assert.equal(f.post(begin, { inputs: f.inputs }).status, 403);
+  assert.equal(f.post(check, { handle: r.handle }).body.state, 'pending');
+  assert.equal(f.service.authorizedGet(), undefined);
+  f.db.clock.now = r.expires;
+  assert.equal(f.post(check, { handle: r.handle }).body.state, 'uncommitted');
+  f.db.clock.now++;
+  assert.equal(f.post(check, { handle: r.handle }).status, 403);
+  assert.ok(f.service.authorizedGet());
+  assert.equal(f.s.get("SELECT count(*) n FROM fixture_pages WHERE human='alice'").n, 1);
+  f.db.clock.now = start;
+  assert.equal(f.post(begin, { inputs: f.inputs }).status, 403);
+});
+
+test('unknown capability takes no writer lock and a revoked page loses the race before and after admission', t => {
+  const f = fixture(t), other = f.db.connect().s;
+  other.tx(() => {
+    assert.equal(f.post(begin, { inputs: f.inputs }, 'x'.repeat(43)).status, 403);
+    assert.equal(f.post(begin, { inputs: f.inputs }).status, 503);
+  });
+  const tx = f.s.tx.bind(f.s);
+  f.s.tx = fn => {
+    other.run('DELETE FROM fixture_pages');
+    return tx(fn);
+  };
+  assert.equal(f.post(begin, { inputs: f.inputs }).status, 403);
+  f.s.tx = tx;
+  const cap = f.service.authorizedGet(), r = f.preview(cap);
+  function* chunks() {
+    other.run('DELETE FROM fixture_pages');
+    yield Buffer.from(JSON.stringify(f.submission(r)));
+  }
+  assert.equal(saveRequest('POST', save, [...headers(cap), 'Transfer-Encoding', 'chunked'], chunks(), f.service).body.state, 'unknown');
+  assert.equal(f.s.get('SELECT count(*) n FROM fixture_proofs').n, 0);
+});
+
+test('malformed Save stops even when the refusal dependency returns normally', () => {
+  let refused = 0, saved = 0;
+  const service = { page: () => ({ refuse() { refused++; }, save() { saved++; } }) };
+  const raw = [...headers('x'.repeat(43)), 'Transfer-Encoding', 'chunked'];
+  const body = Buffer.from(JSON.stringify({ handle: 'a'.repeat(43) }));
+  assert.equal(saveRequest('POST', save, raw, [body], service).body.state, 'unknown');
+  assert.equal(refused, 1);
+  assert.equal(saved, 0);
+});
+
+test('expiry observed during a body read persists even if the clock then goes backwards', t => {
+  const f = fixture(t), start = f.db.clock.now;
+  f.db.clock.now += 599999;
+  const r = f.preview();
+  function* chunks() {
+    f.db.clock.now = start + 900000;
+    yield Buffer.from(JSON.stringify(f.submission(r)));
+  }
+  const raw = [...headers(f.cap), 'Transfer-Encoding', 'chunked'];
+  assert.equal(saveRequest('POST', save, raw, chunks(), f.service).body.state, 'unknown');
+  f.restart();
+  f.db.clock.now = r.expires - 1;
+  assert.equal(f.post(save, f.submission(r)).status, 403);
+  assert.equal(f.s.get('SELECT closed FROM fixture_batches').closed, 1);
   assert.equal(f.s.get('SELECT count(*) n FROM fixture_proofs').n, 0);
 });
