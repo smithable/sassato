@@ -10,10 +10,10 @@ import { activeStop } from './control.js';
 import { send } from './coordination.js';
 import { holdActive, holdReason } from './install-hold.js';
 import { placementCheck } from './placement.js';
-import { barredRoles, classesFor, LIGHT_CATEGORIES, pick, readyRows, type PickOptions } from './pick.js';
+import { barredRoles, classesFor, LIGHT_CATEGORIES, pick, PICK_MIN_MB, readyRows, type PickOptions } from './pick.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { positivelyGone } from './supervisor-monitor.js';
-import { openStart, START, startable } from './supervisor-start.js';
+import { openStart, rolesAsked, START, startable } from './supervisor-start.js';
 import { loadavg } from 'node:os';
 import { machine } from './jobs.js';
 import { change } from './tasks.js';
@@ -54,8 +54,10 @@ const queuedFor = (s: Store, role: string): Row | undefined =>
 /** Why a task cannot be taken up now on this machine, by the pick's own rules: heavy work beside a running job, or a
  * load at or above the cores for anything but light, not heavy work. Undefined when it can. */
 function noRoomNow(s: Store, row: Row, room: Room | undefined): string | undefined {
-  const heavyRunning = !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1"), high = (room?.load ?? loadavg()[0]) >= machine().cores;
-  if (row.heavy === 1 && heavyRunning) return 'it is heavy and a heavy job runs';
+  const m = machine(), heavyRunning = !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1"), high = (room?.load ?? loadavg()[0]) >= m.cores;
+  const mem = room?.mem ?? m.availableMb;
+  if (mem < PICK_MIN_MB) return `${mem} MB available, under ${PICK_MIN_MB} MB`;
+  if (row.heavy === 1 && (heavyRunning || high)) return high ? 'it is heavy and the load is high' : 'it is heavy and a heavy job runs';
   if (high && !LIGHT_CATEGORIES.includes(String(row.category))) return 'the load is high and it is not light work';
   return undefined;
 }
@@ -136,10 +138,12 @@ function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: st
 }
 
 /** Writes one plan, after every read that decided it is made again inside this transaction. */
-function apply(s: Store, row: Row, plan: Plan, again: () => Plan): Placed | undefined {
+function apply(s: Store, row: Row, plan: Plan, again: () => Plan, ready = true): Placed | undefined {
   return s.tx(() => {
     const current = s.task(`T${row.id}`);
     if (current.version !== row.version) return undefined;
+    // Still ready: a dependency reopened or a blocker added since the read changes no version of this task.
+    if (ready && !readyRows(s).rows.some((r) => r.id === row.id)) return undefined;
     const now = again();
     if (now.outcome !== plan.outcome || now.role !== plan.role || now.worker?.generation !== plan.worker?.generation || now.reason !== plan.reason) return undefined;
     if (activeStop(s, [s.requireActor(), ...(plan.role ? [plan.role] : [])]) || holdActive(s)) return undefined;
@@ -192,7 +196,8 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
     if (!policy.worker_roles.includes(role)) return `${role} is not in the policy's worker_roles`;
     if (s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)) return `${role} has a generation already`;
     if (openStart(s, role)) return `${role} has a start asked for already`;
-    const used = Number(s.get('SELECT count(*) n FROM managed_workers WHERE workspace_id=?', s.ws)!.n) + roles.concat(workspaceSettings(s).pick_start_roles ?? []).filter((r, i, all) => all.indexOf(r) === i && !!openStart(s, r)).length;
+    // Every start asked for and not answered counts, whoever asked for it.
+    const used = Number(s.get('SELECT count(*) n FROM managed_workers WHERE workspace_id=?', s.ws)!.n) + rolesAsked(s).length;
     if (used >= policy.maximum_workers) return `the policy's ${policy.maximum_workers} workers are all in use or asked for`;
     const checkout = lastCheckout(s, role);
     if (!checkout) return `no checkout is known for ${role}`;
@@ -222,7 +227,7 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
     if (liveWorker(s, row.owner)) continue;
     const plan: Plan = { outcome: 'waiting', reason: `${row.status} for ${row.owner}, which has no live generation; the supervisor starts none for it` };
     try {
-      const placed = apply(s, row, plan, () => liveWorker(s, row.owner) ? { outcome: 'assigned', reason: 'live again' } : plan);
+      const placed = apply(s, row, plan, () => liveWorker(s, row.owner) ? { outcome: 'assigned', reason: 'live again' } : plan, false);
       if (placed) { out.push(placed); io.log({ event: 'placement', ...placed }); }
     } catch (error) {
       io.log({ event: 'placement', task: `T${row.id}`, step: 'skipped', reason: String((error as Error).message ?? error).slice(0, 500) });

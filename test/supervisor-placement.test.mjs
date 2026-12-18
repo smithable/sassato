@@ -306,3 +306,40 @@ test('review fixes: a wait said for a version and reason is not said again after
   const said = f.events('waiting').filter((e) => e.task === id).map((e) => e.reason);
   assert.equal(said.length, 2, JSON.stringify(said));
 });
+
+test('review round 2: a legacy finish start is refused once its role is in placement_roles (T4227)', (t) => {
+  const f = fixture(t, { placement: ['b'] });
+  f.as('human', () => setWorkspaceSettings(f.s, { pick_start_roles: ['a'] }));
+  const id = f.as('human', () => addTask(f.s, { title: 'Picked', owner: 'a', needs: 'opus' })).id;
+  const { provider, model } = f.s.role('a');
+  f.as('lead', () => f.s.event('supervisor-start', 'a', 'requested', { task: id, checkout: f.checkout, by: 'finish', picked: false, provider, model }));
+  const asked = openStart(f.s, 'a');
+  assert.doesNotThrow(() => f.as('lead', () => assertFinishStart(f.s, 'a', asked)));
+  f.as('human', () => setWorkspaceSettings(f.s, { placement_roles: ['a', 'b'] }));
+  assert.throws(() => f.as('lead', () => assertFinishStart(f.s, 'a', asked)), /now in placement_roles/);
+});
+
+test('review round 2: a task no longer ready at the write is not placed, though its version did not change (T4227)', (t) => {
+  const f = fixture(t);
+  f.done('a', 'Before', 'studio'); f.live('a');
+  const dep = f.task('Dependency'); f.s.run("UPDATE tasks SET status='done' WHERE id=?", Number(dep.slice(1)));
+  const id = f.task('Dependent', { area: 'studio' });
+  f.s.run('INSERT INTO dependencies(workspace_id,task_id,depends_on) VALUES(?,?,?)', f.s.ws, Number(id.slice(1)), Number(dep.slice(1)));
+  const real = f.s.tx.bind(f.s);
+  let once = true;
+  f.s.tx = (fn) => { if (once) { once = false; f.s.run("UPDATE tasks SET status='open' WHERE id=?", Number(dep.slice(1))); } return real(fn); };
+  assert.deepEqual(f.round().filter((p) => p.task === id), []);
+  f.s.tx = real;
+  assert.equal(f.s.task(id).owner, null);
+});
+
+test('review round 2: every start asked for counts against maximum_workers, whoever asked (T4227)', (t) => {
+  const f = fixture(t, { start: ['a'], placement: ['a'], maximum: 1 });
+  f.retired('a');
+  // A start for c, outside placement, asked for by a human and not yet answered.
+  const other = f.as('human', () => addTask(f.s, { title: 'For c', owner: 'c', needs: 'sonnet' })).id;
+  f.as('lead', () => f.s.event('supervisor-start', 'c', 'requested', { task: other, checkout: f.checkout }));
+  f.task('Needs a slot', { area: 'docs' });
+  const [placed] = f.round();
+  assert.equal(placed.outcome, 'waiting'); assert.match(placed.reason, /workers are all in use or asked for/);
+});

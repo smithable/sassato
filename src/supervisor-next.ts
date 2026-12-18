@@ -100,7 +100,11 @@ export const byFinish = (asked: Asked): boolean => asked.by === FINISH || asked.
 export function assertFinishStart(s: Store, role: string, asked: Finish): void {
   if (!byFinish(asked)) return;
   if (asked.by === PLACEMENT_BY) check(!!workspaceSettings(s).placement_start_roles?.includes(role), 'A start the placement step asked for is for a role no longer in placement_start_roles', 4);
-  else check(enabled(s, role), 'A start after a finish is asked for a role no longer in pick_start_roles', 4);
+  else {
+    check(enabled(s, role), 'A start after a finish is asked for a role no longer in pick_start_roles', 4);
+    // T4227: a role that entered placement_roles since is started only under placement_start_roles.
+    check(!placementRole(s, role), 'A start after a finish is asked for a role now in placement_roles; only the placement step starts it', 4);
+  }
   check(!activeStop(s, [role, s.requireActor()]), 'A STOP is active', 4);
   const held = holdActive(s);
   check(!held, held ? holdReason(held) : '', 4);
