@@ -96,7 +96,7 @@ function draftCard(row) {
     for (const radio of choices) radio.checked = false;
     resetTick();
   }
-  return { card, read, notes, committed, row };
+  return { card, read, notes, committed, resetTick, row };
 }
 
 // Reject edits made against an older question, even when the selected index still exists.
@@ -139,7 +139,7 @@ export function mountQuestions(root, rows, transaction) {
     } catch {
       return finish('Review unavailable. Check your drafts and refresh changed questions. Nothing saved.');
     }
-    const { display, challenge } = attempt;
+    const { display, challenge, expires } = attempt;
     if (display.length !== selected.length || !display.every((q, i) => matches(selected[i].row, q))) {
       return finish('Question changed. Refresh before choosing again. Nothing saved.');
     }
@@ -147,8 +147,11 @@ export function mountQuestions(root, rows, transaction) {
     const save = element('button', 'Save with one simulated verification');
     const back = element('button', 'Back to drafts');
     back.onclick = () => finish('Review discarded. Drafts kept.');
-    review.replaceChildren(heading, element('p', 'Only these answers will be saved together. Later edits stay in Drafts. This review expires in five minutes.'),
-      ...display.map(reviewCard), save, back);
+    const expiry = new Date(expires);
+    const deadline = element('p', 'Review expires at ');
+    deadline.append(element('time', expiry.toLocaleString(), { datetime: expiry.toISOString() }));
+    review.replaceChildren(heading, element('p', 'Only these answers will be saved together. Later edits stay in Drafts.'),
+      deadline, ...display.map(reviewCard), save, back);
     status.textContent = '';
     heading.focus();
     let pending = false;
@@ -163,22 +166,33 @@ export function mountQuestions(root, rows, transaction) {
         // A missing response is not a refusal. Never resubmit an uncertain Save.
         result = 'unknown';
       }
-      if (result === 'unknown') {
-        save.textContent = 'Check saved answers';
+      if (result === 'saved') return complete();
+      if (result === 'refused') return recover('Save refused or expired.');
+      save.textContent = 'Check saved answers';
+      save.disabled = false;
+      save.onclick = async () => {
+        if (save.disabled) return;
+        save.disabled = true;
+        let receipt;
+        try {
+          receipt = await transaction.check(challenge);
+        } catch { /* An unreachable store cannot rule out a commit. */ }
+        if (receipt?.challenge === challenge) {
+          if (receipt.state === 'committed') return complete();
+          // Only the server clock at the authoritative read can close the window.
+          if (receipt.state === 'uncommitted' && Number.isFinite(receipt.checkedAt) && receipt.checkedAt >= expires) {
+            return recover('Review expired.');
+          }
+        }
         save.disabled = false;
-        save.onclick = async () => {
-          save.disabled = true;
-          try {
-            if (await transaction.committed(challenge)) return complete();
-          } catch { /* The outcome is still uncertain. */ }
-          save.disabled = false;
-          announce('Outcome unknown. Check again before retrying.');
-        };
-        return announce('Outcome unknown. Check saved answers. No retry sent.');
-      }
-      if (result !== 'saved') return finish('Save refused or expired. Nothing saved. Drafts kept.');
-      complete();
+        announce('Outcome unknown. Check again before retrying.');
+      };
+      announce('Outcome unknown. Check saved answers. No retry sent.');
     };
+    function recover(reason) {
+      selected.forEach(draft => draft.resetTick());
+      finish(reason + ' Nothing saved. Drafts kept. Review command approvals again.');
+    }
     function complete() {
       selected.forEach((draft, i) => draft.committed(display[i]));
       finish('Saved ' + display.length + (display.length === 1 ? ' answer.' : ' answers.') + ' Other drafts kept.');

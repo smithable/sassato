@@ -12,7 +12,7 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright')
 const source = name => readFileSync(new URL('../web/question-review.' + name, import.meta.url), 'utf8');
 const browser = await chromium.launch();
 try {
-  for (const scenario of ['lost', 'stale', 'chat', 'expired', 'failed']) {
+  for (const scenario of ['lost', 'uncommitted', 'late', 'stale', 'chat', 'expired', 'failed']) {
     const store = new Store(':memory:');
     const page = await browser.newPage({ offline: true, viewport: { width: 1280, height: 800 } });
     try {
@@ -45,7 +45,9 @@ async function exercise(store, page, scenario) {
   const trail = card('Trail', 'Which <sign> & route?', ['Fern', 'Pond', 'Moss & lichen'], 'garden-demo print "Trail"');
   const guide = card('Guide', 'Any notes?', []);
   const other = card('Hours', 'Opening time?', []);
-  let now = 100, saves = 0, checks = 0;
+  let now = Date.UTC(2031, 3, 10, 12, 34, 56), saves = 0;
+  const checks = [];
+  let checkFault, delayed;
   const batch = syntheticPageAnswerBatch(store, credential, () => now);
   const proof = challenge => store.get("SELECT id, detail FROM events WHERE workspace_id=? AND entity='page-answer-proof' AND entity_id=?", store.ws, challenge);
   let attempt;
@@ -55,6 +57,12 @@ async function exercise(store, page, scenario) {
   });
   await page.exposeFunction('saveReview', challenge => {
     saves++;
+    if (scenario === 'uncommitted' || scenario === 'late') {
+      // The one submission is either dropped or delivered later, before expiry.
+      const signed = assertion(challenge);
+      if (scenario === 'late') delayed = () => batch.save(challenge, signed);
+      throw Error('Simulated transport interruption');
+    }
     try {
       batch.save(challenge, assertion(challenge, scenario === 'failed' ? { flags: 1 } : {}));
     } catch (error) {
@@ -65,22 +73,29 @@ async function exercise(store, page, scenario) {
     return 'saved';
   });
   await page.exposeFunction('checkReview', challenge => {
-    checks++;
+    checks.push(challenge);
+    if (checkFault === 'offline') throw Error('Check unavailable');
+    if (checkFault === 'wrong') return { challenge: 'another attempt', state: 'committed' };
+    if (checkFault === 'unknown') return { challenge, state: 'unknown', checkedAt: now };
+    if (challenge !== attempt.challenge) return { challenge, state: 'unknown' };
+    // This synthetic store has one synchronous writer and a controlled clock.
+    const checkedAt = now;
     const receipt = proof(challenge);
-    if (!receipt) return false;
+    if (!receipt) return { challenge, state: 'uncommitted', checkedAt };
     const events = store.all(`SELECT entity_id,detail FROM events WHERE workspace_id=? AND entity='question'
       AND action='answered' AND json_extract(detail,'$.page_proof')=? ORDER BY id`, store.ws, receipt.id);
-    return challenge === attempt.challenge && events.length === attempt.display.length && events.every((event, i) => {
+    const matches = events.length === attempt.display.length && events.every((event, i) => {
       const row = attempt.display[i], detail = JSON.parse(event.detail);
       return event.entity_id === row.id && detail.answer === row.answer && detail.command_tick === row.commandTick;
     });
+    return { challenge, state: matches ? 'committed' : 'unknown', checkedAt };
   });
   await page.setContent('<!doctype html><html lang="en"><title>Offline questions</title><main class="questions"></main></html>');
   await page.addStyleTag({ content: source('css') });
   await page.addScriptTag({ type: 'module', content: source('mjs') + '\nwindow.mountQuestions = mountQuestions;' });
   await page.waitForFunction(() => !!window.mountQuestions);
   await page.evaluate(rows => window.mountQuestions(document.querySelector('main'), rows, {
-    begin: window.beginReview, save: window.saveReview, committed: window.checkReview,
+    begin: window.beginReview, save: window.saveReview, check: window.checkReview,
   }), [guide, trail, other, map, { id: 'H999', withheld: true, title: 'hidden fixture', question: 'hidden fixture' }]);
   const find = s => page.locator(s);
   const button = name => page.getByRole('button', { name, exact: true });
@@ -92,6 +107,7 @@ async function exercise(store, page, scenario) {
     await button('Review selected answers').click();
     await find('section h2').waitFor();
     await focus(find('section h2'));
+    assert.equal(await find('section time').getAttribute('datetime'), new Date(attempt.expires).toISOString());
     await fit();
   };
   const dom = () => find('article').evaluateAll(cards => cards.map(c => ({
@@ -147,7 +163,7 @@ async function exercise(store, page, scenario) {
     await draft(guide).locator('textarea').fill('Edit after review');
     assert.deepEqual(await dom(), frozen);
   }
-  if (scenario === 'expired') now += 300_000;
+  if (scenario === 'expired') now = attempt.expires;
   if (scenario === 'stale') store.run('UPDATE questions SET options=? WHERE id=?', JSON.stringify([...trail.options].reverse()), Number(trail.id.slice(1)));
   if (scenario === 'chat') {
     store.actor = 'alice';
@@ -158,7 +174,59 @@ async function exercise(store, page, scenario) {
   await save.focus();
   await page.keyboard.press('Enter');
   const challenge = attempt.challenge;
-  if (scenario === 'lost') {
+  if (scenario === 'uncommitted' || scenario === 'late') {
+    const check = button('Check saved answers');
+    await check.waitFor();
+    await draft(guide).locator('textarea').fill('Edited during uncertainty');
+    const approval = draft(trail).getByRole('checkbox', { name: /approve/ });
+    async function uncertain(fault) {
+      checkFault = fault;
+      await check.click();
+      await page.getByText(/Check again before retrying/).waitFor();
+      await page.waitForFunction(() => document.activeElement.getAttribute('role') === 'status');
+      assert.equal(await check.isEnabled(), true);
+      assert.equal(await button('Review selected answers').isDisabled(), true);
+      assert.equal(await button('Back to drafts').isDisabled(), true);
+      assert.equal(await approval.isChecked(), true);
+      assert.deepEqual(await dom(), frozen);
+      assert.equal(saves, 1);
+    }
+    now = attempt.expires - 1;
+    await uncertain(); // no proof yet, but the original request can still commit
+    if (delayed) delayed();
+    now = attempt.expires + 1;
+    await uncertain('offline');
+    await uncertain('wrong');
+    await uncertain('unknown');
+    checkFault = undefined;
+    await check.click();
+    await check.waitFor({ state: 'detached' });
+    await focus(status);
+    assert.deepEqual(checks, Array(5).fill(challenge));
+    assert.equal(saves, 1);
+    assert.equal(await draft(guide).locator('textarea').inputValue(), 'Edited during uncertainty');
+    if (scenario === 'late') {
+      assert.match(await status.textContent(), /Saved 3 answers/);
+      compare(challenge, frozen);
+      assert.equal(store.get("SELECT count(*) n FROM events WHERE entity='question' AND action='answered'").n, 3);
+    } else {
+      assert.match(await status.textContent(), /Nothing saved/);
+      assert.equal(proof(challenge), undefined);
+      assert.equal(store.get('SELECT count(*) n FROM questions WHERE answer IS NOT NULL').n, 0);
+      assert.equal(await find('.include:checked').count(), 3);
+      assert.equal(await draft(trail).locator('textarea').inputValue(), 'Two\nlines');
+      assert.equal(await draft(trail).getByRole('radio').nth(2).isChecked(), true);
+      assert.equal(await approval.isChecked(), false);
+      await review();
+      assert.notEqual(attempt.challenge, challenge);
+      assert.equal((await dom())[1].consent, 'No approval');
+      await button('Back to drafts').click();
+      await approval.check();
+      await review();
+      assert.equal((await dom())[1].consent, 'Approval ticked');
+      assert.equal(saves, 1);
+    }
+  } else if (scenario === 'lost') {
     await page.getByText(/Outcome unknown/).waitFor();
     await focus(status);
     assert.equal(await button('Review selected answers').isDisabled(), true);
@@ -166,7 +234,7 @@ async function exercise(store, page, scenario) {
     await page.getByText(/Saved 3 answers/).waitFor();
     await focus(status);
     assert.equal(saves, 1);
-    assert.equal(checks, 1);
+    assert.deepEqual(checks, [challenge]);
     compare(challenge, frozen);
     assert.equal(store.get("SELECT count(*) n FROM events WHERE entity='question' AND action='answered'").n, 3);
     assert.equal(await draft(guide).locator('textarea').inputValue(), 'Edit after review');
