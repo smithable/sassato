@@ -51,4 +51,33 @@ A finishing generation whose launch task it handed to a kind counts that task as
 slot has claimed it; a release alone does not count, nor a handoff it took back since. The supervisor's placement
 step (T4227) passes over work for a kind and counts no room for it, until it learns the kind route.
 
-Mail to a kind (`send 'astra-*'`) is refused until the second part of T4155.
+## Mail to a kind (T4245)
+
+`send 'opus-*' TEXT` (one kind, beside any named roles) reaches one eligible slot of the kind. Its pool is the
+kind's slots less the sender, the named recipients of the same mail, guard relays, human relays and humans; an
+empty pool is refused (exit 2), and a pool with no live slot is accepted with a warning. No slot holds a receipt
+until it claims the mail:
+
+- **Claim.** A session's own waiter (`wake`) claims what its slot may take, in a write of its own: one open claim
+  per message (an index), bound to the claiming generation (worker id and generation) or, for an unmanaged slot, to
+  its session. A slot that read the mail as free while another claimed it loses without writing. The claim writes
+  the slot's receipt and a `claimed` event, and the waiter reads that event as the mail's own.
+- **Codex slots.** The launcher is not the session: it only offers the mail in its digest. `wake --pending`
+  claims the offers inside its writer transaction, after its enrollment, thread, progress and STOP checks, and only
+  for the generation (or session) its enrollment was opened for. What another slot took first leaves the digest
+  without its text being read.
+- **Delivery.** A wake prints mail to a kind only under the caller's own claim, and confirms it delivered by the
+  exact claim id when it saves its progress; a confirmation for a claim that changed meanwhile changes nothing and
+  is recorded as `delivery-stale`. `ack` of claimed mail ends the claim as done; acknowledging a claim that was
+  given back is refused (exit 3) and names who holds the mail now.
+- **Given back.** An undelivered claim expires after ten minutes (urgent, now or needs-reply mail) or sixty
+  (ordinary); a claim whose generation ended (its record gone, another generation or worker id, exited; a process
+  positively gone counts in the supervisor's round only) or whose session ended goes back; so does an undelivered
+  claim whose slot is no longer eligible (`not eligible`), and `mail release M1 --reason TEXT` hands one back. Each
+  is a `released` and an `offered` event, and the claim's receipt leaves. A slot does not claim again a mail it
+  handed back, nor, for one expiry period, one it let expire or lost by eligibility.
+- **Unclaimed.** Mail no slot holds after its expiry period is told to its sender's waiter once (`unclaimed`).
+  `sent --claims` and `show M1` give each mail's claim history.
+- **Urgent.** The receipt check counts the kind as one recipient, received once a claim of it was delivered.
+
+Archive leaves mail to a kind live, with its claims (moving it is later work).

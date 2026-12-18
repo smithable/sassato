@@ -15,7 +15,7 @@ only when an exact copy of it (every column) is already in its archive table.
 - **Checkpoint and wip events** older than the cutoff, except each role's newest 20, each role's
   latest saved checkpoint, and any wip event that a kept checkpoint refers to (a checkpoint stores
   its text once, in its wip event; moving that event would leave the checkpoint incomplete).
-- **Mail** where every receipt is done before the cutoff, the task it is about is done or dropped
+- **Mail** (never mail to a kind, which stays live with its claims) where every receipt is done before the cutoff, the task it is about is done or dropped
   (or it has none), no message event is at or above the lowest saved cursor, no scored wake delivery
   uses it and no role's pending wake-delivery event names it. Its receipts move with it.
 
