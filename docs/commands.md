@@ -705,6 +705,17 @@ owner. Multiple blockers do not overwrite the original state.
 a human's decision in the audit event. It still requires a human actor; relay attribution
 does not grant permission or authenticate either identity.
 
+For human-only work, `--said N` links the answer to the message. Closing the task also
+requires authority to act for the human. If the same message explicitly approves closure,
+a named relay can use its own recent, unused chat-hook entry for both purposes, for example
+
+```sh
+sas answer H1 'Finished. Close the task.' --as alice --relayed-by assistant --said 123 --approved-by-human 123 --close
+```
+
+Use the actual words and entry number. If closure is refused, the answer and link roll
+back together. To record only the answer, omit both `--close` and `--approved-by-human`.
+
 A decision given in a chat before anyone recorded the question is recorded whole:
 `answer --asked QUESTION (--on T1 | --new TITLE) ANSWER --as alice --relayed-by assistant
 [--close]` records the question, asked by the relaying role, and its answer in one step,
