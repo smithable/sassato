@@ -553,3 +553,68 @@ test('a role stopped across sleep gets its own fresh window on resume (T4097)', 
   assert.equal(round().b, 'ok');
   assert.equal(currentPing(f.s, 'b'), undefined);
 });
+
+test('a simulated install: a waiter gone after a newer build armed is held one round and its re-arm sends no urgent mail (T4192)', { skip: process.platform !== 'linux' }, (t) => {
+  const f = fixture(t);
+  setRole(f.s, 'hassist', { kind: 'agent', provider: 'claude' });
+  setWorkspaceSettings(f.s, { supervised_roles: ['b'], nudge_escalate: 'lead' });
+  const current = processIdentity(process.pid), [boot, ticks] = current.split(':'), dead = `${boot}:${BigInt(ticks) + 1n}`;
+  const arm = (role, identity, build) => f.as(role, () => f.s.event('waiter', role, 'armed', { pid: process.pid, identity, beat: true, build }));
+  const urgent = () => f.as('hassist', () => inbox(f.s, { peek: true })).filter((m) => m.body.includes('waiter gone'));
+  // b's waiter of the old build ended with the install; another role has already armed on the new build.
+  arm('b', dead, 'old-build');
+  arm('a', current, 'new-build');
+  f.round();
+  assert.equal(urgent().length, 0, 'the first round only marks the loss');
+  assert.equal(f.s.all("SELECT 1 FROM events WHERE entity='supervisor' AND action='waiter-gone-held'").length, 1);
+  // b re-arms within the minute, on the new build: nothing to tell, ever.
+  arm('b', current, 'new-build');
+  f.round();
+  f.round();
+  assert.equal(urgent().length, 0);
+  // A waiter of the same build that is lost is told at once, as before.
+  arm('b', dead, 'new-build');
+  f.round();
+  assert.equal(urgent().length, 1);
+});
+
+test('a waiter of an old build still gone a round later is told once (T4192)', { skip: process.platform !== 'linux' }, (t) => {
+  const f = fixture(t);
+  setRole(f.s, 'hassist', { kind: 'agent', provider: 'claude' });
+  setWorkspaceSettings(f.s, { supervised_roles: ['b'], nudge_escalate: 'lead' });
+  const current = processIdentity(process.pid), [boot, ticks] = current.split(':');
+  f.as('b', () => f.s.event('waiter', 'b', 'armed', { pid: process.pid, identity: `${boot}:${BigInt(ticks) + 1n}`, beat: true, build: 'old-build' }));
+  f.as('a', () => f.s.event('waiter', 'a', 'armed', { pid: process.pid, identity: current, beat: true, build: 'new-build' }));
+  f.round();
+  assert.equal(f.mail('hassist', 'waiter gone').length, 0);
+  f.round();
+  f.round();
+  assert.equal(f.mail('hassist', 'waiter gone').length, 1);
+});
+
+test('a retired role raises no alarm for its dead session or its last waiter, until it starts again (T4192)', { skip: process.platform !== 'linux' }, (t) => {
+  const f = fixture(t);
+  setRole(f.s, 'hassist', { kind: 'agent', provider: 'claude' });
+  setWorkspaceSettings(f.s, { supervised_roles: ['b'], nudge_escalate: 'lead' });
+  const current = processIdentity(process.pid), [boot, ticks] = current.split(':');
+  f.as('b', () => f.s.event('waiter', 'b', 'armed', { pid: process.pid, identity: `${boot}:${BigInt(ticks) + 1n}`, beat: true }));
+  f.as('human', () => f.s.event('supervisor-replace', 'b', 'retired', { reason: 'ended on purpose' }));
+  const stale = (s, role, now, locks) => ({ ...lookAt(s, role, now, locks), session: 'stale', tasks: 1 });
+  assert.equal(lookAt(f.s, 'b', Date.now(), []).retired, true);
+  const [first] = f.round(stale);
+  assert.equal(first.decision.verdict, 'stand-down');
+  mock.timers.tick(25 * HOUR);
+  f.round(stale);
+  assert.equal(f.mail('hassist', 'waiter gone').length, 0);
+  assert.equal(f.mail('lead', 'recorded process is gone').length, 0);
+  // A new waiter of the role after the retirement is a new start: alarms count again.
+  f.as('b', () => f.s.event('waiter', 'b', 'armed', { pid: process.pid, identity: `${boot}:${BigInt(ticks) + 2n}`, beat: true }));
+  assert.equal(lookAt(f.s, 'b', Date.now(), []).retired, undefined);
+  f.round(stale);
+  assert.equal(f.mail('hassist', 'waiter gone').length, 1);
+  assert.equal(f.mail('lead', 'recorded process is gone').length, 1);
+});
+
+test('decide: a retired look stands down before any session verdict (T4192)', () => {
+  assert.deepEqual(decide(look({ retired: true, session: 'stale', waiter: 'gone' }), 15), { verdict: 'stand-down', reason: 'the role was retired and nothing of it has started since', acts: [] });
+});

@@ -280,3 +280,14 @@ test('the sums for a longer time are the day table\'s, cause by cause, also for 
   }
   for (const cause of ['a human', 'unconfirmed: a blocker was open', 'CI', 'nothing named']) assert.ok(sums.get('b').waiting.get(cause) > 0, cause);
 });
+
+test('a retirement of the role ends a waiter that never ended: a retired worker is not waiting (T4192)', (t) => {
+  const f = fixture(t);
+  f.event('c', 'waiter', 'c', 'armed', { waiting_for: 'CI on #70' });
+  f.at('10:30'); f.event('human', 'supervisor-replace', 'c', 'retired', { reason: 'ended on purpose' });
+  // Another role's retirement ends nothing of c's.
+  f.at('10:40'); f.event('human', 'supervisor-replace', 'd', 'retired', { reason: 'ended on purpose' });
+  const c = timeTable(f.s, { day: '2026-11-22', role: 'c', now: new Date('2026-11-22T11:00:00Z') }).roles[0];
+  assert.deepEqual(c.waiting, [{ what: 'CI on #70', minutes: 30 }]);
+  assert.equal(c.not_running_minutes, 11 * 60 - 30);
+});

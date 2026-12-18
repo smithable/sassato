@@ -70,16 +70,20 @@ function proveGone(worker: Row, transitions: Row[], units: UnitHost, read?: (pat
   }
 }
 
-export interface RetireIo { log: (entry: Row) => void; units?: UnitHost; read?: (path: string) => string }
+/** How long `supervise retire` waits for each supervisor lock before it refuses. */
+export const RETIRE_WAIT_SECONDS = 10;
+
+export interface RetireIo { log: (entry: Row) => void; units?: UnitHost; read?: (path: string) => string; lockWaitSeconds?: number }
 
 export function retireGeneration(s: Store, role: string, reason: string, io: RetireIo): Row {
   s.requireHuman(true); name(role); text(reason, 'reason', 2000);
   const policy = getSupervisorPolicy(s);
   check(policy, 'The workspace has no supervisor policy', 4);
-  // Never beside a round of the service or a person at the controller: a busy lock refuses at once.
-  const controller = acquireSupervisorLock(policy.controller_lock, 'exclusive');
+  // Never beside a round of the service or a person at the controller. A round holds the lock for a moment, so a
+  // person's command waits a few seconds for it (T4061, T4192); still busy then, the refusal names who has it open.
+  const controller = acquireSupervisorLock(policy.controller_lock, 'exclusive', io.lockWaitSeconds ?? RETIRE_WAIT_SECONDS);
   try {
-    const maintenance = acquireSupervisorLock(policy.maintenance_lock, 'exclusive');
+    const maintenance = acquireSupervisorLock(policy.maintenance_lock, 'exclusive', io.lockWaitSeconds ?? RETIRE_WAIT_SECONDS);
     try { return retireHeld(s, role, reason, io); } finally { maintenance.close(); }
   } finally { controller.close(); }
 }

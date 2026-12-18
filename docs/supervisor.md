@@ -380,15 +380,17 @@ recorded as started when only that record is missing, and otherwise its role is 
 
 **Retiring a record.** `sassato supervise retire ROLE --reason TEXT [--log PATH] --as HUMAN` removes the managed record
 of a supervised (or fixture) generation that is blocked, dead or was never finished, so that the role can be launched
-again, ordinary or by a new `supervise start`. It first takes both supervisor locks, and refuses while a round or a
-controller holds one. Then, for every generation of the record: the recorded worker, bootstrap and terminal holder are
+again, ordinary or by a new `supervise start`. It first takes both supervisor locks. A round holds one only for a moment, so it waits up to ten seconds for
+each, then refuses and names the processes that have the lock file open (T4192). Then, for every generation of the record: the recorded worker, bootstrap and terminal holder are
 positively gone; its unit is inactive or failed and its control group empty; no process carries its marker. The role
 also has no live or unknown session or waiter and no job waiting or running. Anything that cannot be read is a refusal,
 a process whose environment cannot be read and that could descend from the generation included (a service's own main
 process cannot, see the unit per generation above); a restart of the machine settles that. A process that carries the marker is refused whatever the records say of when it began. In one transaction it then removes the worker, its transitions, and the waiters and pings of
 its generations, releases its checkout binding, closes an open start request and the block, and records a
 `supervisor-replace` `retired` event with what was removed (no token or token hash). One line goes to the
-supervisor's log. Task ownership is untouched. As with the other finders, a process that has left the unit and
+supervisor's log. Task ownership is untouched. Until a session or waiter of the role starts again, the service's round
+stands the retired role down (no report of its dead session or of its last waiter), and the time table ends that
+waiter at the retirement (T4192). As with the other finders, a process that has left the unit and
 scrubbed its environment is not seen.
 
 ### Cooperative idle shutdown

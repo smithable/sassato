@@ -37,6 +37,8 @@ export interface Look {
   tasks: number; unread: number; ready: number; jobs: number;
   ping: 'none' | 'pending' | 'overdue' | 'acknowledged' | 'late';
   nudged: boolean; stop: boolean; quiet: boolean; silent_enough: boolean; locks: string[];
+  /** T4192: the role's record was retired on purpose and nothing of it has started since. Absent means not retired. */
+  retired?: boolean;
 }
 export type Verdict = 'stalled' | 'stand-down' | 'ok' | 'busy' | 'pending' | 'nudge' | 'unanswered' | 'dead' | 'unverifiable';
 export type Act = 'ping' | 'ask-checkpoint' | 'report' | 'report-waiter';
@@ -48,6 +50,8 @@ export function decide(look: Look, nudgeMinutes: number): Decision {
   if (look.stop) return { verdict: 'stand-down', reason: 'a STOP is active', acts: [] };
   if (!nudgeMinutes) return { verdict: 'stand-down', reason: 'nudging is off (nudge_minutes 0)', acts: [] };
   if (!look.nudged) return { verdict: 'stand-down', reason: 'nudging is off for this role (nudge_off)', acts: [] };
+  // A worker ended on purpose is no alarm: its dead session and its last waiter are what a retirement leaves (T4192).
+  if (look.retired) return { verdict: 'stand-down', reason: 'the role was retired and nothing of it has started since', acts: [] };
   const decision = decideSession(look);
   if (look.waiter === 'gone' && !look.quiet) decision.acts.push('report-waiter');
   return decision;
@@ -114,7 +118,21 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
     nudged: roleNudged(settings, role), stop: activeStop(s, [role]), quiet: quiet(now),
     silent_enough: pace > 0 && lasted(written, now, pace, quiet),
     locks,
+    ...(retiredRole(s, role) ? { retired: true } : {}),
   };
+}
+
+/**
+ * The role's latest lifecycle step is a retirement (supervise retire, or a restart that only retired), it has no
+ * managed record, and no session or waiter of it has started since. A restart's new start makes a record, so it is
+ * never taken for retired.
+ */
+export function retiredRole(s: Store, role: string): boolean {
+  const last = s.get("SELECT id,action FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
+  if (last?.action !== 'retired') return false;
+  if (s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)) return false;
+  return !s.get(`SELECT 1 FROM events WHERE workspace_id=? AND id>? AND ((entity='waiter' AND entity_id=? AND action='armed')
+    OR (entity='session' AND action IN ('registered','replaced') AND json_extract(detail,'$.role')=?)) LIMIT 1`, s.ws, Number(last.id), role, role);
 }
 
 /** `look` replaces the live look, for tests that need a running process or a chosen ping state. */
@@ -223,6 +241,15 @@ function perform(s: Store, now: number, role: string, act: Act, look: Look, deci
       return 'HA is unavailable';
     if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor' AND entity_id=? AND action='waiter-gone' AND json_extract(detail,'$.arm')=? LIMIT 1", s.ws, role, arm))
       return 'already told for this arm';
+    // T4192: an install ends every waiter at once and each re-arms within a minute. When a newer build has armed a
+    // waiter since this one, the first round that finds it gone only marks it; a later round that still finds the
+    // same arm gone tells HA.
+    const build = typeof waiter.detail?.build === 'string' ? waiter.detail.build : '';
+    if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='waiter' AND action='armed' AND id>? AND json_extract(detail,'$.build') IS NOT NULL AND json_extract(detail,'$.build')<>? LIMIT 1", s.ws, arm, build) &&
+        !s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor' AND entity_id=? AND action='waiter-gone-held' AND json_extract(detail,'$.arm')=? LIMIT 1", s.ws, role, arm)) {
+      s.event('supervisor', role, 'waiter-gone-held', { arm });
+      return 'held one round: a newer build has armed since';
+    }
     const mail = send(s, [to], `${role}: waiter gone (armed at ${waiter.event.created_at}). Its recorded process is gone without a normal end. Check the session directly.`, { urgent: true, watcher: true });
     s.event('supervisor', role, 'waiter-gone', { arm, to, mail: mail.id });
     return `told ${to} (${mail.id})`;
