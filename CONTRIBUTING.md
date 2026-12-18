@@ -67,10 +67,12 @@ Report security issues using [SECURITY.md](SECURITY.md).
 
 ### Offline Questions browser check
 
-After building, run `node test/question-review.browser.mjs` with an existing
-Playwright and Chromium. If Playwright is outside the checkout, set
-`PLAYWRIGHT_MODULE` to the absolute path of its `index.mjs`. This standalone
-check is separate from the default Node suite. Only this test mounts the draft
+CI runs `PLAYWRIGHT_CHANNEL=chrome node test/question-review.browser.mjs`
+after building, using the runner's Chrome and the pinned Playwright Core
+development dependency. Use the same command locally with Chrome, or omit
+the channel for an existing matching Chromium. Set `PLAYWRIGHT_MODULE` to
+the absolute path of an external Playwright `index.mjs` if needed. This
+check runs separately from the default Node suite. Only this test mounts the draft
 and review components. It uses fictional cards, an offline browser and an
 in-memory store. It starts no service and uses no real credentials.
 
