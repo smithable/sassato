@@ -1,5 +1,5 @@
 // A supervised worker under the real fixture controller and successor rounds, for a role of the test's choosing.
-// The same steps as the helpers in test/supervisor-successor.test.mjs (which keep the role builder); no model calls.
+// test/supervisor-successor.test.mjs uses them for the role builder; no model calls.
 import assert from 'node:assert/strict';
 import { existsSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
@@ -16,7 +16,7 @@ import { supervisorDigest } from '../../dist/supervisor-snapshot.js';
 
 const runtime=mkdtempSync(join(tmpdir(),'sassato-runtime-'));process.env.XDG_RUNTIME_DIR=runtime;
 process.on('exit',()=>rmSync(runtime,{recursive:true,force:true}));
-const parentOf=pid=>{try{const stat=readFileSync(`/proc/${pid}/stat`,'utf8');return Number(stat.slice(stat.lastIndexOf(')')+2).split(' ')[1]);}catch{return 0;}};
+export const parentOf=pid=>{try{const stat=readFileSync(`/proc/${pid}/stat`,'utf8');return Number(stat.slice(stat.lastIndexOf(')')+2).split(' ')[1]);}catch{return 0;}};
 const tree=root=>[root,...readdirSync('/proc').filter(name=>/^\d+$/.test(name)).map(Number).filter(pid=>parentOf(pid)===root).flatMap(tree)];
 /** Units without systemd: each is one child started with no environment at all, in a control group of its own. */
 export function fakeUnits(t){
@@ -57,11 +57,12 @@ export function successorKit(role){
     return {secret,child};
   }
   async function drained(t){const f=fixture(t,false,{role}),{secret,child}=await launched(f);await readyGeneration(f,child,secret,'handoff');return {f,secret,child};}
-  function service(t,f){
+  /** The service's side of a fixture: the test's own leases given up, the human switches set, a log to read. */
+  function service(t,f,{actuate=true,stopFile=true,keepLocks=false}={}){
     const protectedLock=join(f.dir,'protected.lock');writeFileSync(protectedLock,'');
     f.s.actor='human';setRole(f.s,'first',{kind:'agent',provider:'claude'});setRole(f.s,'second',{kind:'agent',provider:'claude'});
-    setWorkspaceSettings(f.s,{supervised_roles:[role],replace_roles:[role],actuate_roles:[role],nudge_chain:['first','second'],stop_file:join(f.dir,'stop')});f.s.actor='reviewer';
-    f.maintenance.close();f.lock.close();
+    setWorkspaceSettings(f.s,{supervised_roles:[role],replace_roles:[role],...(actuate?{actuate_roles:[role]}:{}),nudge_chain:['first','second'],...(stopFile?{stop_file:join(f.dir,'stop')}:{})});f.s.actor='reviewer';
+    if(!keepLocks){f.maintenance.close();f.lock.close();}
     const log=[],units=fakeUnits(t);return {log,units,io:{log:entry=>log.push(entry),locks:[protectedLock],units}};
   }
   function supervise(t,f){
@@ -95,7 +96,8 @@ setInterval(()=>{for(const name of fs.readdirSync(box)){const m=/^(\\d+-\\d+)\\.
     if(model)asHuman(f,()=>setRole(f.s,role,{model}));
     const fake=supervise(t,f),{log,units,io}=service(t,f);fake.real();
     await successorRound(f.s,Date.now(),io);
-    await until(()=>existsSync(fake.seen),'the provider started');
+    await until(()=>existsSync(fake.seen),'the provider started').catch(error=>{const dir=join(f.dir,readdirSync(f.dir).find(name=>name.startsWith('.sup-'))??'.');
+      throw new Error(error.message+' | '+(existsSync(join(dir,'terminal.log'))?readFileSync(join(dir,'terminal.log'),'utf8').slice(-2000):readdirSync(dir).join())+' | '+JSON.stringify(log));});
     return {f,secret,child,fake,log,units,io};
   }
   async function handingOver({f,fake},generation){
@@ -133,5 +135,5 @@ setInterval(()=>{for(const name of fs.readdirSync(box)){const m=/^(\\d+-\\d+)\\.
     json(await ready());run.log.length=0;
     return {...run,made,retire:()=>successorRound(f.s,Date.now(),io)};
   }
-  return {worker,launched,drained,service,supervise,successor,handingOver,finished};
+  return {worker,readyGeneration,launched,drained,service,supervise,successor,handingOver,finished};
 }
