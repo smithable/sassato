@@ -35,8 +35,10 @@ function fixture(t, { placement = ['a', 'b', 'c'], start = [], maximum = 3 } = {
   const controller = randomUUID();
   setSupervisorPolicy(s, { version: 1, controller_id: controller, controller_role: 'lead', worker_roles: roles, repository_ids: [], controller_lock: join(dir, 'c.lock'), maintenance_lock: join(dir, 'm.lock'), maximum_workers: maximum });
   s.run('INSERT INTO managed_controllers VALUES(?,?,?,?,?,?,?)', controller, s.ws, 'lead', join(dir, 'c.lock'), null, null, new Date().toISOString());
-  const live = (role, launch = 'T1') => s.run(`INSERT INTO managed_workers(id,workspace_id,role,controller_id,generation,token_hash,state,provider,pid,process_start,configuration_digest,updated_at,context)
-    VALUES(?,?,?,?,1,?,'running','claude',?,?,?,?,?)`, `w-${role}`, s.ws, role, controller, '0'.repeat(64), process.pid, processIdentity(process.pid), '0'.repeat(64), new Date().toISOString(), JSON.stringify({ evidence_kind: 'supervised', task_id: launch }));
+  const live = (role, launch = 'T1', born = new Date(Date.now() - 3_600_000).toISOString()) => s.run(`INSERT INTO managed_workers(id,workspace_id,role,controller_id,generation,token_hash,state,provider,pid,process_start,configuration_digest,updated_at,context)
+    VALUES(?,?,?,?,1,?,'running','claude',?,?,?,?,?)`, `w-${role}`, s.ws, role, controller, '0'.repeat(64), process.pid, processIdentity(process.pid), '0'.repeat(64), new Date().toISOString(), JSON.stringify({ evidence_kind: 'supervised', task_id: launch }))
+    && s.run(`INSERT INTO managed_transitions(id,worker_id,generation,idempotency_key,state,expected_task_versions,created_at,updated_at) VALUES(?,?,1,?,'complete','{}',?,?)`,
+      `tr-${role}`, `w-${role}`, `k-${role}`, born, born);
   // A role that worked before and was retired: its checkout is known for a fresh start.
   const retired = (role) => as('human', () => s.event('supervisor-replace', role, 'retired', { reason: 'finished', checkout_id: checkout }));
   const task = (title, more = {}) => as('human', () => addTask(s, { title, needs: 'opus', ...more })).id;
@@ -342,4 +344,21 @@ test('review round 2: every start asked for counts against maximum_workers, whoe
   f.task('Needs a slot', { area: 'docs' });
   const [placed] = f.round();
   assert.equal(placed.outcome, 'waiting'); assert.match(placed.reason, /workers are all in use or asked for/);
+});
+
+test('review round 3: a generation started after the context was written has no context; one heavy task a round (T4227)', (t) => {
+  const f = fixture(t);
+  f.done('a', 'Earlier generation', 'studio');
+  f.live('a', 'T1', new Date(Date.now() + 1000).toISOString());
+  f.task('In studio', { area: 'studio' });
+  const [placed] = f.round();
+  assert.equal(placed.outcome, 'waiting', 'what an earlier generation did is not this one\'s context');
+  const g = fixture(t);
+  g.done('a', 'A before', 'studio'); g.done('b', 'B before', 'docs');
+  g.live('a'); g.live('b');
+  const one = g.task('Heavy studio', { area: 'studio', heavy: true, priority: 60 }), two = g.task('Heavy docs', { area: 'docs', heavy: true, priority: 50 });
+  const out = g.round();
+  assert.equal(out.find((p) => p.task === one).outcome, 'assigned');
+  const second = out.find((p) => p.task === two);
+  assert.equal(second.outcome, 'waiting'); assert.match(second.reason, /heavy task was given already this round/);
 });

@@ -53,10 +53,12 @@ const queuedFor = (s: Store, role: string): Row | undefined =>
 
 /** Why a task cannot be taken up now on this machine, by the pick's own rules: heavy work beside a running job, or a
  * load at or above the cores for anything but light, not heavy work. Undefined when it can. */
-function noRoomNow(s: Store, row: Row, room: Room | undefined): string | undefined {
+function noRoomNow(s: Store, row: Row, room: Room | undefined, heavyGiven = false): string | undefined {
   const m = machine(), heavyRunning = !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1"), high = (room?.load ?? loadavg()[0]) >= m.cores;
   const mem = room?.mem ?? m.availableMb;
   if (mem < PICK_MIN_MB) return `${mem} MB available, under ${PICK_MIN_MB} MB`;
+  // One heavy task a round, as the pick shows one: none it gave this round runs yet.
+  if (row.heavy === 1 && heavyGiven) return 'a heavy task was given already this round';
   if (row.heavy === 1 && (heavyRunning || high)) return high ? 'it is heavy and the load is high' : 'it is heavy and a heavy job runs';
   if (high && !LIGHT_CATEGORIES.includes(String(row.category))) return 'the load is high and it is not light work';
   return undefined;
@@ -65,12 +67,16 @@ function noRoomNow(s: Store, row: Row, room: Room | undefined): string | undefin
 const areas = (row: Row | undefined): string[] => String(row?.area ?? '').split(',').filter(Boolean);
 
 /**
- * The role's recent context for a task: a task of its own, done, doing, in review or parked, that shares an area with this one or
- * that this one depends on, which the role wrote to within CONTEXT_MS. The newest such write is the evidence.
+ * The live generation's recent context for a task: a task of its role, done, doing, in review or parked, that shares an area
+ * with this one or that this one depends on, which the role wrote to within CONTEXT_MS and since this generation began.
+ * The newest such write is the evidence; with no readable start of the generation there is none.
  */
-export function contextOf(s: Store, role: string, row: Row, now: number): Row | undefined {
+export function contextOf(s: Store, role: string, row: Row, now: number, worker: Row): Row | undefined {
   const mine = areas(row), deps = new Set(s.all('SELECT depends_on FROM dependencies WHERE workspace_id=? AND task_id=?', s.ws, row.id).map((d) => Number(d.depends_on)));
-  const since = new Date(now - CONTEXT_MS).toISOString();
+  // Only what this generation itself saw: from its own first transition, which an earlier generation's writes precede.
+  const born = s.get('SELECT min(created_at) at FROM managed_transitions WHERE worker_id=? AND generation=?', worker.id, worker.generation)?.at;
+  if (!born) return undefined;
+  const since = new Date(Math.max(now - CONTEXT_MS, Date.parse(String(born)))).toISOString();
   const touched = s.all(`SELECT t.id,t.area,max(e.created_at) at FROM tasks t JOIN events e ON e.workspace_id=t.workspace_id AND e.entity='task' AND e.entity_id='T'||t.id
     WHERE t.workspace_id=? AND t.owner=? AND t.status IN ('done','doing','review','blocked') AND t.id!=? AND e.actor=? AND e.created_at>=?
     GROUP BY t.id ORDER BY at DESC,t.id DESC`, s.ws, role, row.id, role, since);
@@ -106,7 +112,8 @@ function lastCheckout(s: Store, role: string): string | undefined {
 interface Plan { outcome: Outcome; reason: string; role?: string; worker?: Row; evidence?: Row; checkout?: string }
 
 /** One task's plan, read only. */
-function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: string) => string | undefined, room?: Room): Plan {
+interface Round { room?: Room; heavyGiven: boolean }
+function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: string) => string | undefined, round: Round): Plan {
   // Read afresh each time: the transaction that writes the plan calls this again.
   const barred = barredRoles(s), roles = placementRoles(s), target = (row.owner ?? row.for_role) as string | null;
   // A named route is a person's or a session's choice, never moved: while its role lives it is that role's to take up, and
@@ -118,11 +125,11 @@ function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: st
   // Model first: the best-fitting class; within it, live context, newest first, then the role name.
   const best = Math.min(...fits.map((r) => fitRank(s, r, needs))), first = fits.filter((r) => fitRank(s, r, needs) === best).sort();
   const matched = first.map((role) => ({ role, worker: liveWorker(s, role) }))
-    .map((c) => ({ ...c, evidence: c.worker ? contextOf(s, c.role, row, now) : undefined }))
+    .map((c) => ({ ...c, evidence: c.worker ? contextOf(s, c.role, row, now, c.worker) : undefined }))
     .filter((c) => c.worker && c.evidence && !queuedFor(s, c.role))
     .sort((a, b) => String(b.evidence!.at).localeCompare(String(a.evidence!.at)) || a.role.localeCompare(b.role))[0];
   if (matched) {
-    const busy = busyWith(s, matched.role), full = busy ? undefined : noRoomNow(s, row, room);
+    const busy = busyWith(s, matched.role), full = busy ? undefined : noRoomNow(s, row, round.room, round.heavyGiven);
     if (full) return { outcome: 'waiting', reason: `${matched.role} has context in ${matched.evidence!.task} but cannot take it up now: ${full}` };
     return { outcome: busy ? 'queued-next' : 'assigned', reason: `context in ${matched.evidence!.task}`, role: matched.role, worker: matched.worker, evidence: matched.evidence };
   }
@@ -145,7 +152,8 @@ function apply(s: Store, row: Row, plan: Plan, again: () => Plan, ready = true):
     // Still ready: a dependency reopened or a blocker added since the read changes no version of this task.
     if (ready && !readyRows(s).rows.some((r) => r.id === row.id)) return undefined;
     const now = again();
-    if (now.outcome !== plan.outcome || now.role !== plan.role || now.worker?.generation !== plan.worker?.generation || now.reason !== plan.reason) return undefined;
+    if (now.outcome !== plan.outcome || now.role !== plan.role || now.worker?.id !== plan.worker?.id || now.worker?.generation !== plan.worker?.generation
+      || now.checkout !== plan.checkout || now.reason !== plan.reason) return undefined;
     if (activeStop(s, [s.requireActor(), ...(plan.role ? [plan.role] : [])]) || holdActive(s)) return undefined;
     const task = `T${row.id}`;
     const base: Placed = { task, version: row.version, outcome: plan.outcome, reason: plan.reason, ...(plan.role ? { role: plan.role } : {}), ...(plan.evidence ? { evidence: plan.evidence } : {}) };
@@ -190,8 +198,10 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
   const { rows } = readyRows(s);
   // Room for fresh starts, from the pick's own rules (load, memory, heavy work) and the policy's worker limit; the policy is
   // read at each call, so the transaction's second reading sees a change.
+  const round: Round = { room: io.room, heavyGiven: false };
   const fresh = (role: string, task: string): string | undefined => {
     const policy = getSupervisorPolicy(s);
+    if (round.heavyGiven && s.task(task).heavy === 1) return 'no room: a heavy task was given already this round';
     if (!policy) return 'there is no supervisor policy';
     if (!policy.worker_roles.includes(role)) return `${role} is not in the policy's worker_roles`;
     if (s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)) return `${role} has a generation already`;
@@ -215,9 +225,10 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
     // A task named for a role outside placement_roles stays on its existing path; one for a live role is that role's.
     if (target && (!roles.includes(target) || liveWorker(s, target))) continue;
     try {
-      const plan = planFor(s, row, now, fresh, io.room);
-      const placed = apply(s, row, plan, () => planFor(s, s.task(task), now, fresh, io.room));
+      const plan = planFor(s, row, now, fresh, round);
+      const placed = apply(s, row, plan, () => planFor(s, s.task(task), now, fresh, round));
       if (placed) { out.push(placed); io.log({ event: 'placement', ...placed }); }
+      if (placed && row.heavy === 1 && (placed.outcome === 'assigned' || placed.outcome === 'fresh-start')) round.heavyGiven = true;
     } catch (error) {
       io.log({ event: 'placement', task, step: 'skipped', reason: String((error as Error).message ?? error).slice(0, 500) });
     }
