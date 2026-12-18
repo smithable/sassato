@@ -130,7 +130,7 @@ function currentWake(s: Store, role: string): ReturnType<typeof observeWake> {
   return anchor === 'unreadable' || wake.event.id <= anchor ? { ...wake, state: 'unknown' } : wake;
 }
 
-export interface RoundIo { clock?: { previous: number; interval: number }; log(entry: Row): void; locks: string[]; look?: (s: Store, role: string, now: number, locks: string[]) => Look; units?: UnitHost; room?: Room }
+export interface RoundIo { clock?: { previous: number; interval: number; deferred?: Map<string, string> }; log(entry: Row): void; locks: string[]; look?: (s: Store, role: string, now: number, locks: string[]) => Look; units?: UnitHost; room?: Room }
 
 /** One round: every enrolled role looked at, decided and acted on, inside the same STOP checks the writes make. */
 export function runRound(s: Store, now: number, io: RoundIo): { role: string; decision: Decision }[] {
@@ -141,19 +141,28 @@ export function runRound(s: Store, now: number, io: RoundIo): { role: string; de
   // Expire only obligations observed before the gap. A regular look below decides
   // whether the current owner still needs a ping, including after a second sleep.
   const clock = io.clock;
-  if (clock && now - clock.previous >= clock.interval + PING_DEADLINE_MS) {
-    const overtaken = s.tx(() => {
-      const expired: string[] = [];
+  const gap = clock && now - clock.previous >= clock.interval + PING_DEADLINE_MS;
+  if (clock && (gap || clock.deferred?.size)) {
+    const { overtaken, deferred } = s.tx(() => {
+      const overtaken: string[] = [], deferred = new Map<string, string>();
       for (const role of workspaceSettings(s).supervised_roles ?? []) {
-        if (activeStop(s, [actor, role])) continue;
+        const prior = clock.deferred?.get(role);
+        if (!gap && !prior) continue;
         const ping = currentPing(s, role);
-        if (!ping || ping.acknowledged_at || Date.parse(ping.deadline) > now) continue;
+        if (!ping || ping.acknowledged_at || (!gap && ping.id !== prior)) continue;
+        // Remember the exact obligation in the service clock. A STOP permits no write for this role.
+        if (activeStop(s, [actor, role])) {
+          deferred.set(role, ping.id);
+          continue;
+        }
+        if (Date.parse(ping.deadline) > now) continue;
         s.event('supervisor-ping', ping.id, 'overtaken', { role, generation: ping.generation, previous: clock.previous, now });
-        expired.push(role);
+        overtaken.push(role);
       }
-      return expired;
+      return { overtaken, deferred };
     });
-    io.log({ event: 'clock-gap', previous: clock.previous, now, overtaken });
+    clock.deferred = deferred;
+    if (gap || overtaken.length) io.log({ event: gap ? 'clock-gap' : 'clock-resume', previous: clock.previous, now, overtaken });
   }
   if (clock) clock.previous = now;
   if (roles.length) {
@@ -162,6 +171,12 @@ export function runRound(s: Store, now: number, io: RoundIo): { role: string; de
   }
   for (const role of roles) {
     try {
+      if (clock?.deferred?.has(role)) {
+        const reason = 'waiting to recheck a stopped role after sleep';
+        io.log({ event: 'stand-down', role, reason });
+        out.push({ role, decision: { verdict: 'stand-down', reason, acts: [] } });
+        continue;
+      }
       const look = s.snapshot(() => (io.look ?? lookAt)(s, role, now, heldLocks(io.locks)));
       io.log({ event: 'look', ...look });
       const decision = decide(look, nudgePace(settings).minutes);

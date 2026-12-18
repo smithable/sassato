@@ -318,6 +318,8 @@ export const SILENT_MS = 30 * 60_000;
  */
 function silence(s: Store, w: Row, now: number, io: RoundIo): { silent: boolean; why: string } {
   const role = w.role as string;
+  // A role can resume between observation and actuation. Wait for its post-sleep observation.
+  if (io.clock?.deferred?.has(role)) return { silent: false, why: 'ping awaits a post-sleep check' };
   if (w.provider !== 'codex' || w.state !== 'running' || !workspaceSettings(s).end_silent_roles?.includes(role) || !restartable(s, w)) return { silent: false, why: 'not a role whose silent generation is ended' };
   const released = s.get('SELECT max(bootstrap_released_at) at FROM managed_transitions WHERE worker_id=? AND generation=?', w.id, w.generation)?.at as string | null;
   if (!released || !Number.isFinite(Date.parse(released)) || now - Date.parse(released) < SILENT_MS) return { silent: false, why: 'released less than half an hour ago, or when is unreadable' };

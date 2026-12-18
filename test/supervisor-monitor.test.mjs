@@ -11,10 +11,10 @@ import { workerTokenHash } from '../dist/managed-generation.js';
 import { requestSupervisorPing,acknowledgeSupervisorPing,supervisorStatus,armManagedWaiter,disarmManagedWaiter } from '../dist/supervisor-monitor.js';
 import { waitForWork } from '../dist/mail-wait.js';
 import { saveNotificationProgress } from '../dist/notification-progress.js';
-import { requestStop } from '../dist/control.js';
+import { requestStop, resumeWork } from '../dist/control.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { processIdentity } from '../dist/coordination.js';
-import { lookAt } from '../dist/supervisor-service.js';
+import { lookAt, runRound } from '../dist/supervisor-service.js';
 
 const token='fixture-monitor-worker-'.repeat(3);
 function fixture(t,managed=false) {
@@ -161,4 +161,20 @@ test('status names roles in all four management lists and shows the last start r
   assert.equal(builder.last_start_outcome.reason,'A STOP is active or unknown');
   assert.ok(builder.last_start_outcome.at);
   assert.equal(status.supervised_roles.find(row=>row.role==='reviewer').last_start_outcome,null);
+});
+
+test('a deferred sleep check leaves a later generation’s own overdue ping intact (T4097)', t => {
+  const {controller:s} = fixture(t,true), now = Date.now();
+  s.actor = 'human';
+  setWorkspaceSettings(s,{supervised_roles:['builder']});
+  const io = { clock:{previous:now,interval:300000}, locks:[], log(){} };
+  requestSupervisorPing(s,'builder',now);
+  requestStop(s,['builder']);
+  runRound(s,now+3600000,io);
+  resumeWork(s,['builder']);
+  s.run("UPDATE managed_workers SET generation=2 WHERE id='worker'");
+  const next = requestSupervisorPing(s,'builder',now+3600001);
+  runRound(s,now+3900000,io);
+  assert.equal(requestSupervisorPing(s,'builder',now+3900000).id,next.id);
+  assert.equal(s.get("SELECT count(*) n FROM events WHERE entity='supervisor-ping' AND action='overtaken'").n,0);
 });
