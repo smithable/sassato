@@ -847,9 +847,30 @@ export interface PageAnswerInput {
 
 /** A fixed diagnostic and a database-derived ID. Never carry the rejected text. */
 export class InvisibleReviewText extends AppError {
-  constructor(readonly questionId: string) {
+  constructor(readonly questionId: string, readonly fixed: boolean) {
     super('Review contains withheld text (invisible formatting)', 3);
   }
+}
+
+// Both offline proofs check every field for withholding before giving any
+// question-specific guidance. The combined answer includes the selection and notes,
+// so classify the original fields, never the derived answer.
+export function checkSyntheticReviewText(rows: readonly {
+  id: string; title: string; question: string; options: string[]; prior: string | null;
+  recommendation: string | null; command: string | null; notes: string; answer: string;
+}[]): void {
+  let issue: InvisibleReviewText | undefined;
+  for (const row of rows) {
+    const fixed = [row.title, row.question, ...row.options, row.prior, row.recommendation, row.command];
+    check([...fixed, row.notes, row.answer].every(value => value === null ||
+      (typeof value === 'string' && !mayHoldSecret(value))), 'Review contains withheld text', 3);
+    const cannotEdit = fixed.some(value => value !== null && plain(value) !== value);
+    if (cannotEdit || plain(row.notes) !== row.notes) {
+      issue ??= new InvisibleReviewText(row.id, cannotEdit);
+    }
+  }
+  if (issue) throw issue;
+  for (const row of rows) if (row.notes !== '') text(row.notes, 'notes');
 }
 
 /** Internal proof exercise. A file-backed store is ineligible, even if a credential is supplied. */
@@ -876,20 +897,12 @@ export function syntheticPageAnswerBatch(s: Store, credential: AnswerCredential,
     const choices = JSON.parse(question.options) as string[];
     const choice = input.choice === undefined ? null : integer(input.choice, 'option number', 1, choices.length);
     const notes = input.notes ?? '';
-    if (notes !== '') text(notes, 'notes');
+    check(typeof notes === 'string' && notes.length <= 100_000, 'Invalid notes');
     const tick = input.commandTick ?? false;
     check(typeof tick === 'boolean' && (!tick || (choice !== null && question.command && !commandRan)), 'Command tick is not available for this answer', 4);
     check(choice !== null || notes !== '', 'Choose an option or write a note');
     const option = choice === null ? null : choices[choice - 1];
     const recorded = [choice === null ? '' : `${choice}: ${option}`, notes].filter(Boolean).join('\n');
-    // A redacted or normalized review would no longer show exactly what was signed.
-    // Refuse the entire group instead, including unsafe earlier answers and commands.
-    const visible = [task.title, question.question, ...choices, question.answer, question.recommendation, question.command, notes, recorded];
-    check(visible.every(value => value === null || (typeof value === 'string' && !mayHoldSecret(value))),
-      'Review contains withheld text', 3);
-    if (visible.some(value => value !== null && plain(value) !== value)) {
-      throw new InvisibleReviewText('H' + question.id);
-    }
     const display = {
       id: input.question, revision: version, task: task.id, title: task.title, taskVersion: task.version,
       question: question.question, status: question.status, options: choices, prior: question.answer,
@@ -906,6 +919,7 @@ export function syntheticPageAnswerBatch(s: Store, credential: AnswerCredential,
     check(s.ws === workspace && s.workspace === workspaceName && !s.relay, 'The answer workspace or caller changed', 3);
     humanRole(s, key.human);
     const rows = inputs.map(snapshot);
+    checkSyntheticReviewText(rows.map(row => row.display));
     const payload = JSON.stringify(['sassato-synthetic-page-answer-v1', nonce, expires, workspace, workspaceName, key.human, key.id, rows.map(row => row.bound)]);
     const challenge = createHash('sha256').update(payload).digest('base64url');
     return { rows, payload, challenge };
