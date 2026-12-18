@@ -16,11 +16,15 @@ import { nudgeChain, workspaceSettings } from './workspace-settings.js';
 export const SAME_FILES_MS = 8 * 3_600_000;
 export const LONG_MS = 24 * 3_600_000;
 const FINISH = 'finish';
+/** T4227: a start the placement step asked for (supervisor-placement.ts). */
+const PLACEMENT_BY = 'placement';
 const IDLE = 'supervisor-idle';
 /** The machine's readings, given by a test; read from the machine otherwise. */
 export type Room = Pick<PickOptions, 'load' | 'mem'>;
 
 const enabled = (s: Store, role: string): boolean => !!workspaceSettings(s).pick_start_roles?.includes(role);
+/** T4227: a role in placement_roles gets its next work from the placement step, never also from the legacy offer or pick here. */
+const placementRole = (s: Store, role: string): boolean => !!workspaceSettings(s).placement_roles?.includes(role);
 
 /** The pick's tasks for a new worker that this role's model does, in the pick's order, and the pick's reason for none. */
 function free(s: Store, role: string, room: Room): { lines: PickLine[]; reason: string } {
@@ -41,7 +45,7 @@ const areas = (row: Row | undefined): string[] => String(row?.area ?? '').split(
  */
 export function offerSameFiles(s: Store, w: Row, now: number, room: Room = {}): boolean {
   // An age that cannot be read gives no offer.
-  if (!enabled(s, w.role) || !(now - releasedAt(s, w) < SAME_FILES_MS)) return false;
+  if (!enabled(s, w.role) || placementRole(s, w.role) || !(now - releasedAt(s, w) < SAME_FILES_MS)) return false;
   const last = areas(s.get("SELECT area FROM tasks WHERE workspace_id=? AND owner=? AND status='done' ORDER BY updated_at DESC,id DESC LIMIT 1", s.ws, w.role));
   if (!last.length) return false;
   const next = free(s, w.role, room).lines.find((p) => areas(s.task(p.task)).some((a) => last.includes(a)) && !said(s, w, 'offered', p.task));
@@ -61,6 +65,9 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
   let row: Row, picked = true, reason: string;
   try {
     if (activeStop(s, [role, s.requireActor()])) return { reason: 'a STOP is active' };
+    // T4227: a placement role is started only by the placement step, under placement_start_roles; never here, not even
+    // on work that came for it.
+    if (placementRole(s, role)) return { reason: 'the placement step gives this role its next work' };
     const held = holdActive(s);
     if (held) return { reason: holdReason(held) };
     startable(s, role, undefined, checkout, true, (condition, verify) => { if (condition !== 'task') verify(); });
@@ -84,7 +91,7 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
 
 type Finish = Asked & { picked?: boolean; model?: string | null };
 /** A start asked for by a finish: it may wait for a lock or a job. */
-export const byFinish = (asked: Asked): boolean => asked.by === FINISH;
+export const byFinish = (asked: Asked): boolean => asked.by === FINISH || asked.by === PLACEMENT_BY;
 
 /**
  * Refuses a start after a finish that would no longer be asked for. Read before the waits and again in the transaction
@@ -92,7 +99,12 @@ export const byFinish = (asked: Asked): boolean => asked.by === FINISH;
  */
 export function assertFinishStart(s: Store, role: string, asked: Finish): void {
   if (!byFinish(asked)) return;
-  check(enabled(s, role), 'A start after a finish is asked for a role no longer in pick_start_roles', 4);
+  if (asked.by === PLACEMENT_BY) check(!!workspaceSettings(s).placement_start_roles?.includes(role), 'A start the placement step asked for is for a role no longer in placement_start_roles', 4);
+  else {
+    check(enabled(s, role), 'A start after a finish is asked for a role no longer in pick_start_roles', 4);
+    // T4227: a role that entered placement_roles since is started only under placement_start_roles.
+    check(!placementRole(s, role), 'A start after a finish is asked for a role now in placement_roles; only the placement step starts it', 4);
+  }
   check(!activeStop(s, [role, s.requireActor()]), 'A STOP is active', 4);
   const held = holdActive(s);
   check(!held, held ? holdReason(held) : '', 4);

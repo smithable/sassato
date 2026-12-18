@@ -6,6 +6,7 @@ import { silentEvidence, reportSilentRestart } from './supervisor-silence.js';
 import { OWN_WRITE } from './mail-wait.js';
 import { idleAlreadyAsked, idleRequest, idleWorkFinished, requestIdleShutdown } from './supervisor-idle.js';
 import { retireHeld } from './supervisor-retire.js';
+import { placementRound } from './supervisor-placement.js';
 import { byFinish, assertFinishStart, offerSameFiles, reportLong, returnPicked, startNext } from './supervisor-next.js';
 import { holdActive, holdReason, installTransition, installWait, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
@@ -832,6 +833,9 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
   const waits = installWait(s, now);
   if (waits) return void io.log({ event: 'install-hold', waits });
   const pendingRecovery = await recoverResumed(s, io);
+  // T4227: ready work is placed before any role is looked at, so a worker given work this round is not asked to finish.
+  try { placementRound(s, { log: io.log, room: io.room, now }); }
+  catch (error) { io.log({ event: 'placement', step: 'stand-down', reason: String((error as Error).message ?? error).slice(0, 500) }); }
   const settings = workspaceSettings(s), roles = new Set([...(settings.actuate_roles ?? []).filter((r) => settings.replace_roles?.includes(r)), ...unfinished(s), ...rolesAsked(s)]);
   if (!roles.size) return;
   const actor = s.requireActor();
