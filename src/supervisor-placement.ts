@@ -51,14 +51,14 @@ const queuedFor = (s: Store, role: string): Row | undefined =>
 const areas = (row: Row | undefined): string[] => String(row?.area ?? '').split(',').filter(Boolean);
 
 /**
- * The role's recent context for a task: a task of its own, done, doing or in review, that shares an area with this one or
+ * The role's recent context for a task: a task of its own, done, doing, in review or parked, that shares an area with this one or
  * that this one depends on, which the role wrote to within CONTEXT_MS. The newest such write is the evidence.
  */
 export function contextOf(s: Store, role: string, row: Row, now: number): Row | undefined {
   const mine = areas(row), deps = new Set(s.all('SELECT depends_on FROM dependencies WHERE workspace_id=? AND task_id=?', s.ws, row.id).map((d) => Number(d.depends_on)));
   const since = new Date(now - CONTEXT_MS).toISOString();
   const touched = s.all(`SELECT t.id,t.area,max(e.created_at) at FROM tasks t JOIN events e ON e.workspace_id=t.workspace_id AND e.entity='task' AND e.entity_id='T'||t.id
-    WHERE t.workspace_id=? AND t.owner=? AND t.status IN ('done','doing','review') AND t.id!=? AND e.actor=? AND e.created_at>=?
+    WHERE t.workspace_id=? AND t.owner=? AND t.status IN ('done','doing','review','blocked') AND t.id!=? AND e.actor=? AND e.created_at>=?
     GROUP BY t.id ORDER BY at DESC,t.id DESC`, s.ws, role, row.id, role, since);
   const hit = touched.find((t) => deps.has(Number(t.id)) || areas(t).some((a) => mine.includes(a)));
   return hit ? { task: `T${hit.id}`, area: areas(hit).filter((a) => mine.includes(a)).join(',') || null, dependency: deps.has(Number(hit.id)), at: hit.at } : undefined;
