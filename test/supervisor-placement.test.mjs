@@ -262,3 +262,47 @@ test('a Codex worker fits only what placement gives Codex: a review, never an op
   const r = placed.find((p) => p.task === read);
   assert.equal(r.outcome, 'assigned'); assert.equal(r.role, 'c');
 });
+
+test('review fixes: startNext never starts a placement role, even on work that came for it and with pick_start_roles (T4227)', (t) => {
+  const f = fixture(t);
+  f.as('human', () => setWorkspaceSettings(f.s, { pick_start_roles: ['a'] }));
+  f.as('human', () => addTask(f.s, { title: 'Came for a', owner: 'a', needs: 'opus' }));
+  const next = f.as('lead', () => startNext(f.s, 'a', f.checkout));
+  assert.match(next.reason, /placement step/);
+  assert.equal(openStart(f.s, 'a'), undefined);
+});
+
+test('review fixes: a coordinator change between the plan and its write is seen in the write (T4227)', (t) => {
+  const f = fixture(t);
+  f.done('a', 'Before', 'studio'); f.live('a');
+  const id = f.task('Contested', { area: 'studio' });
+  const real = f.s.tx.bind(f.s);
+  let once = true;
+  f.s.tx = (fn) => { if (once) { once = false; f.as('human', () => setWorkspaceSettings(f.s, { orchestrator: 'a' })); } return real(fn); };
+  assert.deepEqual(f.round(), []);
+  f.s.tx = real;
+  assert.equal(f.s.task(id).owner, null);
+});
+
+test('review fixes: an idle match is not told to take heavy work while a heavy job runs (T4227)', (t) => {
+  const f = fixture(t);
+  f.done('a', 'Before', 'studio'); f.live('a');
+  f.s.run("INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,created_at) VALUES(?,'b','gate','true','running',1,1,1,?,?)", f.s.ws, process.pid, new Date().toISOString());
+  const heavy = f.task('Heavy', { area: 'studio', heavy: true });
+  const [w] = f.round();
+  assert.equal(w.task, heavy); assert.equal(w.outcome, 'waiting'); assert.match(w.reason, /heavy job runs/);
+  assert.equal(f.s.task(heavy).owner, null);
+});
+
+test('review fixes: a wait said for a version and reason is not said again after another reason came between (T4227)', (t) => {
+  const f = fixture(t, { start: ['a'], maximum: 1 });
+  f.retired('a');
+  const id = f.task('Flip', { area: 'docs' });
+  f.round({ load: 0, mem: 100 });
+  f.as('human', () => setWorkspaceSettings(f.s, { placement_start_roles: [] }));
+  f.round();
+  f.as('human', () => setWorkspaceSettings(f.s, { placement_start_roles: ['a'] }));
+  f.round({ load: 0, mem: 100 });
+  const said = f.events('waiting').filter((e) => e.task === id).map((e) => e.reason);
+  assert.equal(said.length, 2, JSON.stringify(said));
+});

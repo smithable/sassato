@@ -92,6 +92,14 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
   return { ...base, picked, reason: picked.length ? null : 'nothing picked: no open task fits' };
 }
 
+/** Humans, coordinators and roles outside open_work_roles: no task of theirs is picked, and none goes to them. */
+export function barredRoles(s: Store): string[] {
+  const { open_work_roles: open, orchestrator } = workspaceSettings(s);
+  const humans = s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human'", s.ws).map(r => r.name as string);
+  // Fable's decision on T2834: tasks for humans or coordinators are left out.
+  return [...new Set([...humans, ...coordinators(orchestrator), ...(open === null ? [] : s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(r => r.name as string).filter(n => !open.includes(n)))])];
+}
+
 /**
  * The ready rows in the pick's order, before room, area, slots or a role's own placement (T4227: shared by the pick and
  * the supervisor's placement step). `heavyRunning` leaves heavy tasks out; `high` (load at or above the cores) also keeps
@@ -99,10 +107,7 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
  */
 export function readyRows(s: Store, filters: { heavyRunning?: boolean; high?: boolean } = {}): { rows: Row[]; barred: string[] } {
   const { heavyRunning = false, high = false } = filters, light = LIGHT_CATEGORIES.map(c => `'${c}'`).join(',');
-  const { open_work_roles: open, orchestrator } = workspaceSettings(s);
-  const humans = new Set(s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human'", s.ws).map(r => r.name as string));
-  // Fable's decision on T2834: tasks for humans or coordinators are left out.
-  const barred = [...humans, ...coordinators(orchestrator), ...(open === null ? [] : s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(r => r.name as string).filter(n => !open.includes(n)))];
+  const barred = barredRoles(s);
   const out = barred.map(() => '?').join(',') || "''";
   // Every exclusion is in SQL and there is no row cap, so skipped rows never hide eligible work.
   const rows = s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=0 AND ${WAKEABLE_TASK_SQL} AND t.human_only=0${heavyRunning || high ? ' AND t.heavy=0' : ''}${high ? ` AND t.category IN (${light})` : ''}

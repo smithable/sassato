@@ -65,6 +65,9 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
   let row: Row, picked = true, reason: string;
   try {
     if (activeStop(s, [role, s.requireActor()])) return { reason: 'a STOP is active' };
+    // T4227: a placement role is started only by the placement step, under placement_start_roles; never here, not even
+    // on work that came for it.
+    if (placementRole(s, role)) return { reason: 'the placement step gives this role its next work' };
     const held = holdActive(s);
     if (held) return { reason: holdReason(held) };
     startable(s, role, undefined, checkout, true, (condition, verify) => { if (condition !== 'task') verify(); });
@@ -73,8 +76,6 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
     if (arrived) {
       if (!isOwnedUnblockedOpenTask(s, { ...arrived, owner: role }, role)) return { reason: `T${arrived.id} came for the role and cannot be started` };
       row = arrived; picked = false; reason = 'came for the role';
-    } else if (placementRole(s, role)) {
-      return { reason: 'the placement step gives this role its next work' };
     } else {
       const { lines, reason: none } = free(s, role, room);
       if (!lines[0]) return { reason: none };
