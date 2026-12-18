@@ -2,6 +2,7 @@
 // names the role in actuate_roles. The service keeps no state of its own: what it did, and what blocks a role, are
 // sassato events; process facts are read from /proc each time. One actuation per round. Anything unknown stops it,
 // and a replacement that stops half way blocks the role until a human clears it.
+import { sweepClaims } from './kind-mail.js';
 import { silentEvidence, reportSilentRestart } from './supervisor-silence.js';
 import { OWN_WRITE } from './mail-wait.js';
 import { idleAlreadyAsked, idleRequest, idleWorkFinished, requestIdleShutdown } from './supervisor-idle.js';
@@ -836,6 +837,10 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
   // T4155: holds whose start is over and whose generation is gone go back to their kind; a role in recovery keeps its own.
   try { for (const task of s.tx(() => endEndedHolds(s, (role) => !pendingRecovery.has(role)))) io.log({ event: 'actuation', step: 'hold-ended', task }); }
   catch (error) { io.log({ event: 'actuation', step: 'hold-ended', error: String((error as Error).message ?? error).slice(0, 500) }); }
+  // T4245: claims on mail to a kind whose generation (its process positively gone, too) or session ended go back to the
+  // kind; a role in recovery keeps its own.
+  try { for (const c of s.tx(() => sweepClaims(s, { supervisor: true, keep: pendingRecovery }))) io.log({ event: 'kind-mail', step: 'released', message: `M${c.message_id}`, role: c.role, reason: c.release_reason }); }
+  catch (error) { io.log({ event: 'kind-mail', step: 'released', error: String((error as Error).message ?? error).slice(0, 500) }); }
   // T4227: ready work is placed before any role is looked at, so a worker given work this round is not asked to finish.
   try { placementRound(s, { log: io.log, room: io.room, now }); }
   catch (error) { io.log({ event: 'placement', step: 'stand-down', reason: String((error as Error).message ?? error).slice(0, 500) }); }

@@ -22,7 +22,7 @@ import { topicCounts } from './topics.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { normalizeOption, ROLE_OPTION_KEYS, validateRoleOptions, type RoleOptions } from './role-options.js';
 import { closesLine } from './close-confirm.js';
-import { acknowledgeClaim, kindPool } from './kind-mail.js';
+import { acknowledgeClaim, claimsOf, kindOf, kindPool } from './kind-mail.js';
 import { isKind, kindValue } from './kinds.js';
 
 function optionalText(value: string | null | undefined, label: string, max = 2_000): string | null {
@@ -330,9 +330,12 @@ export function inbox(s: Store, options: InboxOptions = {}): Row[] {
   };
   return options.peek ? read() : s.tx(read);
 }
-export function outbox(s: Store, options: { limit?: number } = {}): Row[] {
+export function outbox(s: Store, options: { limit?: number; claims?: boolean } = {}): Row[] {
   const actor = s.requireActor();
-  return s.snapshot(() => s.all('SELECT * FROM messages WHERE workspace_id=? AND sender=? ORDER BY id DESC LIMIT ?',s.ws,actor,limit(options.limit)).map(row => {
+  // --claims: only mail to a kind, each with who claimed it, when, and why it came back (T4245).
+  const only = options.claims ? ' AND id IN (SELECT message_id FROM kind_mail WHERE workspace_id=messages.workspace_id)' : '';
+  return s.snapshot(() => s.all(`SELECT * FROM messages WHERE workspace_id=? AND sender=?${only} ORDER BY id DESC LIMIT ?`,s.ws,actor,limit(options.limit)).map(row => {
+    const kind = kindOf(s, Number(row.id));
     const id = `M${row.id}`;
     const event = row.urgent ? s.get(`SELECT action,detail FROM events WHERE workspace_id=? AND entity='message' AND entity_id=?
       AND action IN ('confirmation-started','confirmation-finished') ORDER BY id DESC LIMIT 1`, s.ws, id) : undefined;
@@ -346,6 +349,7 @@ export function outbox(s: Store, options: { limit?: number } = {}): Row[] {
     return {
       ...publicMessage(row, messageIsNow(s, id)),
       receipts: s.all('SELECT recipient,state,read_at,done_at FROM receipts WHERE workspace_id=? AND message_id=? ORDER BY recipient', s.ws, row.id),
+      ...(kind ? { kind, claims: claimsOf(s, Number(row.id)) } : {}),
       ...(confirmation ? { confirmation } : {}),
     };
   }));

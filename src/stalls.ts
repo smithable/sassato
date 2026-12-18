@@ -228,7 +228,8 @@ export function frozenWaiter(s: Store, role: string, now: number): { pid: number
   const own = !s.actor || s.actor === role ? undefined : beatAt(s, s.actor);
   if (own !== undefined && now - own >= BEAT_STALE) return;
   const mail = s.get(`SELECT m.id,m.sender FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id
-    WHERE r.workspace_id=? AND r.recipient=? AND r.state='unread' AND m.urgent=1 AND m.sender!=? AND m.created_at<=?
+    WHERE r.workspace_id=? AND r.recipient=? AND r.state='unread' AND m.urgent=1 AND m.sender!=?
+    AND coalesce((SELECT c.claimed_at FROM kind_claims c WHERE c.workspace_id=r.workspace_id AND c.message_id=r.message_id AND c.role=r.recipient AND c.released_at IS NULL),m.created_at)<=?
     AND NOT EXISTS (SELECT 1 FROM events e WHERE e.workspace_id=m.workspace_id AND e.entity='message' AND e.entity_id='M'||m.id AND e.action='sent' AND json_extract(e.detail,'$.watcher')=1) ORDER BY m.id LIMIT 1`,
     s.ws, role, role, new Date(now - (DIGEST_SETTLE_SECONDS + 180) * 1000).toISOString());
   return mail ? { pid: Number(armed.pid), since, mail: `M${mail.id}`, sender: String(mail.sender) } : undefined;

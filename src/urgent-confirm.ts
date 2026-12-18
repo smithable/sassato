@@ -31,6 +31,12 @@ export async function startUrgentConfirmation(s: Store, mail: Row): Promise<void
 /** `sentEvent`: the id of the mail's own sent event; a delivery of it comes after it, so the wake-delivery look is bounded by id (T2568's class: it ran over every delivery of the role). */
 export function received(s: Store, messageId: string, role: string, sentEvent = 0): boolean {
   const n = Number(messageId.replace(/^M/, ''));
+  // T4245: a kind has received its mail when a claim of it was delivered, or its current claimer received it.
+  if (role.endsWith('-*')) {
+    if (s.get('SELECT 1 FROM kind_claims WHERE workspace_id=? AND message_id=? AND (delivered_at IS NOT NULL OR done_at IS NOT NULL)', s.ws, n)) return true;
+    const holder = s.get('SELECT role FROM kind_claims WHERE workspace_id=? AND message_id=? AND released_at IS NULL', s.ws, n);
+    return !!holder && received(s, messageId, String(holder.role), sentEvent);
+  }
   const receipt = s.get('SELECT state FROM receipts WHERE workspace_id=? AND message_id=? AND recipient=?', s.ws, n, role);
   if (receipt && receipt.state !== 'unread' && receipt.state !== undefined) return true;
   if (s.get(`SELECT 1 FROM scored_wake_delivery d JOIN events e ON e.id=d.event_id WHERE d.workspace_id=? AND d.role=? AND e.entity='message' AND e.entity_id=? AND e.action='sent'`, s.ws, role, messageId)) return true;
@@ -96,7 +102,7 @@ export async function confirmUrgent(s: Store, mail: Row, options: { seconds?: nu
   const settle = options.settle ?? Number(process.env.SASSATO_URGENT_SETTLE ?? DIGEST_SETTLE_SECONDS), confirm = options.seconds ?? settings.urgent_confirm_seconds ?? DEFAULT_URGENT_CONFIRM_SECONDS, every = options.everyMs ?? EVERY_MS;
   // T2620: each recipient's window is the setting plus the settle its own waiter was armed with (the default when it recorded none).
   if (s.acts(actor) || confirm <= 0) return undefined;
-  let waiting = (mail.recipients as string[]).filter(r => s.role(r).kind !== 'human' && r !== actor);
+  let waiting = [...(mail.recipients as string[]).filter(r => s.role(r).kind !== 'human' && r !== actor), ...(mail.kind ? [String(mail.kind)] : [])];
   if (!waiting.length) return undefined;
   const windows = new Map(waiting.map(r => [r, confirm + (options.settle ?? armedSettle(s, r) ?? settle)] as const)), seconds = (r: string) => windows.get(r) ?? confirm + settle;   // read once: a waiter that ends during the wait must not stretch its window
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>(done => setTimeout(done, ms)));

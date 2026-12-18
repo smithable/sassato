@@ -1,10 +1,13 @@
-import { fixtureConfig } from './fixtures/team.mjs';
+import { fixtureConfig, stripKindMailSql } from './fixtures/team.mjs';
+import { spawnSync } from 'node:child_process';
+import { dryRunArchive } from '../dist/archive.js';
+import { received } from '../dist/urgent-confirm.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Store } from '../dist/storage.js';
+import { Store, SCHEMA_VERSION } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { setRole, send, acknowledgeMany } from '../dist/coordination.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
@@ -204,4 +207,57 @@ test('a pending wake claims only for its enrollment target; a stale enrollment c
   result = offer();
   assert.deepEqual(own(path, 'opus-2', g1, o => o.tx(() => claimOffers(o, epoch, result))), [m.id]);
   assert.equal(result.digest.entries[0].kind, 'mail');
+});
+
+test('migration 48: an older database gains the kind tables with its mail unchanged; only a released claim\'s receipt may leave receipts', t => {
+  const { s, path } = fixture(t);
+  const m = as(s, 'opus-1', () => send(s, ['opus-2'], 'named, before the migration'));
+  s.close();
+  const old = new Store(path, 'human'); old.db.exec(stripKindMailSql + 'PRAGMA user_version=47'); old.close();
+  const again = new Store(path, 'human'); again.use('team'); t.after(() => again.close());
+  assert.equal(Number(again.get('PRAGMA user_version').user_version), SCHEMA_VERSION);
+  assert.equal(again.get('SELECT body FROM messages WHERE id=?', Number(m.id.slice(1))).body, 'named, before the migration');
+  assert.throws(() => again.run('DELETE FROM receipts WHERE message_id=?', Number(m.id.slice(1))), /moved only by archive/);
+  live(again, 'opus-3');
+  const k = as(again, 'opus-1', () => send(again, ['opus-*'], 'kind mail'));
+  as(again, 'opus-3', () => again.tx(() => claimKindMail(again, 'opus-3')));
+  assert.throws(() => again.run('DELETE FROM receipts WHERE message_id=?', Number(k.id.slice(1))), /moved only by archive/, 'an active claim keeps its receipt');
+  assert.throws(() => again.run("INSERT INTO kind_mail(workspace_id,message_id,kind) VALUES(?,?,'opus')", again.ws, Number(m.id.slice(1))), /CHECK/);
+});
+
+test('archive leaves mail to a kind live with its claims; named mail of the same age moves', t => {
+  const { s } = fixture(t);
+  live(s, 'opus-2');
+  const named = as(s, 'opus-1', () => send(s, ['opus-3'], 'named'));
+  const kind = as(s, 'opus-1', () => send(s, ['opus-*'], 'kind'));
+  as(s, 'opus-2', () => s.tx(() => claimKindMail(s, 'opus-2')));
+  as(s, 'opus-3', () => acknowledgeMany(s, [named.id])); as(s, 'opus-2', () => acknowledgeMany(s, [kind.id]));
+  s.run('UPDATE receipts SET done_at=?', iso(Date.now() - 60 * 86_400_000));
+  dryRunArchive(s, 1);
+  const moving = s.all('SELECT id FROM temp.cand_messages').map(r => `M${r.id}`);
+  assert.ok(moving.includes(named.id)); assert.ok(!moving.includes(kind.id));
+});
+
+test('an urgent mail to a kind is received when its claim was delivered, not when it was only claimed', t => {
+  const { s } = fixture(t);
+  live(s, 'opus-2');
+  const m = as(s, 'opus-1', () => send(s, ['opus-*'], 'urgent', { urgent: true, noConfirm: true }));
+  assert.equal(received(s, m.id, 'opus-*'), false);
+  as(s, 'opus-2', () => s.tx(() => claimKindMail(s, 'opus-2')));
+  assert.equal(received(s, m.id, 'opus-*'), false);
+  as(s, 'opus-2', () => s.tx(() => confirmDelivered(s, 'opus-2', claimsFor(s, 'opus-2', [m.id]))));
+  assert.equal(received(s, m.id, 'opus-*'), true);
+});
+
+test('the CLI: mail release gives a claim back with its reason; sent --claims shows the history', t => {
+  const { s, path } = fixture(t);
+  live(s, 'opus-2');
+  const m = as(s, 'opus-1', () => send(s, ['opus-*'], 'for the cli'));
+  as(s, 'opus-2', () => s.tx(() => claimKindMail(s, 'opus-2')));
+  const run = (...args) => spawnSync(process.execPath, [join(process.cwd(), 'bin/sassato.js'), ...args, '--db', path, '--workspace', 'team'], { encoding: 'utf8' });
+  assert.equal(run('mail', 'release', m.id, '--as', 'opus-2').status, 2, 'a reason is required');
+  const back = run('mail', 'release', m.id, '--reason', 'not mine', '--as', 'opus-2');
+  assert.equal(back.status, 0, back.stderr);
+  const sent = run('sent', '--claims', '--as', 'opus-1');
+  assert.match(sent.stdout, /opus-\*: unclaimed; given back 1× \(opus-2: handed back\)/);
 });

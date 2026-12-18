@@ -101,13 +101,14 @@ function eligible(s: Store, role: string, kind: string): boolean {
  * Releases what is due among the active claims (on `kinds`, or every kind): not delivered by its expiry, its generation
  * or session ended, or (for `role`'s own undelivered claims) no longer eligible. Runs inside the caller's write.
  */
-export function sweepClaims(s: Store, options: { kinds?: string[]; role?: string; supervisor?: boolean; now?: number } = {}): Row[] {
+export function sweepClaims(s: Store, options: { kinds?: string[]; role?: string; supervisor?: boolean; keep?: ReadonlySet<string>; now?: number } = {}): Row[] {
   const now = options.now ?? Date.now(), out: Row[] = [];
   if (options.kinds && !options.kinds.length) return out;
   const claims = s.all(`SELECT c.*,k.kind FROM kind_claims c JOIN kind_mail k ON k.workspace_id=c.workspace_id AND k.message_id=c.message_id
     WHERE c.workspace_id=? AND c.released_at IS NULL AND c.done_at IS NULL${options.kinds ? ` AND k.kind IN (${options.kinds.map(() => '?').join(',')})` : ''} ORDER BY c.id`,
     s.ws, ...(options.kinds ?? []));
   for (const c of claims) {
+    if (options.keep?.has(String(c.role))) continue;
     const reason: Reason | undefined = !c.delivered_at && Date.parse(c.expires_at) <= now ? 'not delivered'
       : c.worker_id !== null ? (generationEnded(s, String(c.worker_id), Number(c.generation), options.supervisor) ? 'generation ended' : undefined)
       : sessionEnded(s, String(c.role), String(c.session_started)) ? 'session ended' : undefined;

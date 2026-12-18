@@ -12,7 +12,9 @@ export const fixtureConfig=fileURLToPath(new URL('./team.json',import.meta.url))
 /** Takes migration 36 away (T3154): the hand-over mark on mail. */
 /** Takes migrations 39 and 38 away: the mark of 39 (its table is made again from itself, T3068), the merges and the cause of a bug (T3448). */
 /** Takes migration 47 away (T4155): the kind a task is for. */
-export const stripKindSql="DROP TRIGGER tasks_kind_or_role_insert; DROP TRIGGER tasks_kind_or_role_update; ALTER TABLE tasks DROP COLUMN for_kind; DELETE FROM schema_migrations WHERE version=47; ";
+/** Takes migration 48 away (T4245): mail to a kind, and the receipts delete guard as migration 31 made it. */
+export const stripKindMailSql="DROP TABLE kind_claims; DROP TABLE kind_mail; DROP TRIGGER receipts_delete_needs_copy; CREATE TRIGGER receipts_delete_needs_copy BEFORE DELETE ON receipts WHEN NOT EXISTS (SELECT 1 FROM archive_receipts a WHERE a.workspace_id=OLD.workspace_id AND a.message_id=OLD.message_id AND a.recipient=OLD.recipient AND a.state IS OLD.state AND a.read_at IS OLD.read_at AND a.done_at IS OLD.done_at) BEGIN SELECT RAISE(ABORT,'Mail is moved only by archive'); END; DELETE FROM schema_migrations WHERE version=48; ";
+export const stripKindSql=stripKindMailSql+"DROP TRIGGER tasks_kind_or_role_insert; DROP TRIGGER tasks_kind_or_role_update; ALTER TABLE tasks DROP COLUMN for_kind; DELETE FROM schema_migrations WHERE version=47; ";
 /** Takes migrations 47 and 46 away (T4154): the placement signals on tasks. */
 export const stripPlacementSql=stripKindSql+"ALTER TABLE tasks DROP COLUMN ui; ALTER TABLE tasks DROP COLUMN scope; ALTER TABLE tasks DROP COLUMN critical; DELETE FROM schema_migrations WHERE version=46; ";
 export const stripRunnerNsSql=stripPlacementSql+"ALTER TABLE jobs DROP COLUMN runner_ns; DELETE FROM schema_migrations WHERE version=45; ";

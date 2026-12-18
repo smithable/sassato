@@ -170,9 +170,9 @@ test('a kind read is given once per submission: a second slot and the same slot 
   assert.throws(() => as(s, 'opus-1', () => submitTask(s, row.id, 'again', ['opus-*'])), /Placement refused|own/);
 });
 
-test('mail to a kind is refused until the second part, and a bare legacy name is a role', t => {
+test('mail to a kind is taken (T4245), and a bare legacy name is a role', t => {
   const { s } = fixture(t);
-  code(() => as(s, 'opus-1', () => send(s, ['astra-*'], 'Can one of you read this?')), 2, /comes with T4155's second part.*--for 'astra-\*'/s);
+  assert.equal(as(s, 'opus-1', () => send(s, ['astra-*'], 'Can one of you read this?')).kind, 'astra-*');
   assert.ok(as(s, 'opus-1', () => send(s, ['astra'], 'For the legacy role')).id);
 });
 
@@ -184,7 +184,7 @@ test('migration 47: an older database gains for_kind with its rows unchanged', t
   const again = new Store(path, 'human'); again.use('team');
   const back = again.task(row.id);
   assert.deepEqual([back.for_role, back.for_kind], ['opus-1', null]);
-  assert.equal(again.get('SELECT max(version) v FROM schema_migrations').v, 47);
+  assert.equal(again.get('SELECT max(version) v FROM schema_migrations').v, 48);
   again.close();
 });
 

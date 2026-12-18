@@ -67,13 +67,14 @@ function plan(s: Store, days: number, nowMs: number): ArchivePlan {
   db.prepare(`INSERT INTO temp.cand_events SELECT e.id,'wip' FROM events e WHERE e.workspace_id=? AND e.entity='wip' AND e.created_at<? AND e.id<?
     AND (SELECT count(*) FROM events n WHERE n.workspace_id=e.workspace_id AND n.entity='wip' AND n.entity_id=e.entity_id AND n.id>e.id)>=?
     AND e.id NOT IN (SELECT id FROM temp.kept_wip)`).run(w, cutoff, lowest, KEEP_NEWEST);
-  // 3. Mail: every receipt done before the cutoff, not on an open task, no message event at or above the lowest cursor,
+  // 3. Mail (never mail to a kind, which stays live with its claims: T4245): every receipt done before the cutoff, not on an open task, no message event at or above the lowest cursor,
   //    not named by a pending wake and not delivered in a scored wake.
   db.prepare(`INSERT INTO temp.cand_messages SELECT m.id FROM messages m WHERE m.workspace_id=?
     AND EXISTS (SELECT 1 FROM receipts r WHERE r.workspace_id=m.workspace_id AND r.message_id=m.id)
     AND NOT EXISTS (SELECT 1 FROM receipts r WHERE r.workspace_id=m.workspace_id AND r.message_id=m.id AND (r.state!='done' OR r.done_at IS NULL OR r.done_at>=?))
     AND (m.task_id IS NULL OR EXISTS (SELECT 1 FROM tasks t WHERE t.workspace_id=m.workspace_id AND t.id=m.task_id AND t.status IN ('done','dropped')))
     AND m.id NOT IN (SELECT id FROM temp.held_mail)
+    AND NOT EXISTS (SELECT 1 FROM kind_mail k WHERE k.workspace_id=m.workspace_id AND k.message_id=m.id)
     AND NOT EXISTS (SELECT 1 FROM events x WHERE x.workspace_id=m.workspace_id AND x.entity='message' AND x.entity_id='M'||m.id AND x.id>=?)
     AND NOT EXISTS (SELECT 1 FROM scored_wake_delivery d JOIN events x ON x.id=d.event_id WHERE x.workspace_id=m.workspace_id AND x.entity='message' AND x.entity_id='M'||m.id)`).run(w, cutoff, lowest);
   db.prepare('INSERT INTO temp.cand_receipts SELECT message_id,recipient FROM receipts WHERE workspace_id=? AND message_id IN (SELECT id FROM temp.cand_messages)').run(w);
