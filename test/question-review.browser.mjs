@@ -15,8 +15,10 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright-c
 const source = name => readFileSync(new URL('../web/question-review.' + name, import.meta.url), 'utf8');
 const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
 try {
-  await adapterReview();
-  console.log('adapter review passed');
+  for (const scenario of ['deadline', 'closed', 'lost', 'late-save', 'late-check']) {
+    await adapterReview(scenario);
+    console.log('adapter', scenario, 'passed');
+  }
   await outcomes();
   console.log('command outcomes passed');
   for (const scenario of ['lost', 'uncommitted', 'late', 'stale', 'chat', 'expired', 'failed', 'invisible']) {
@@ -32,6 +34,11 @@ try {
   }
 } finally {
   await browser.close();
+}
+
+// The older in-memory harness uses a separate store per page.
+function memoryScope(challenge) {
+  return createHash('sha256').update('memory.' + challenge).digest('base64url');
 }
 
 async function exercise(store, page, scenario) {
@@ -67,7 +74,7 @@ async function exercise(store, page, scenario) {
         row.commandStatus = !row.command ? null : row.commandRan ? 'completed' :
           parseCommand(row.command) ? 'available' : 'unsupported';
       }
-      return attempt;
+      return { ...attempt, handle: attempt.challenge, scope: memoryScope(attempt.challenge) };
     } catch (error) {
       if (error instanceof InvisibleReviewText) return { invisibleQuestion: error.questionId, fixed: error.fixed };
       throw Error('Review unavailable');
@@ -84,30 +91,28 @@ async function exercise(store, page, scenario) {
     try {
       batch.save(challenge, assertion(challenge, scenario === 'failed' ? { flags: 1 } : {}));
     } catch (error) {
-      if (error instanceof InvisibleReviewText) return { invisibleQuestion: error.questionId, fixed: error.fixed };
+      if (error instanceof InvisibleReviewText) return { state: 'refused', scope: memoryScope(challenge), reason: 'invisible', invisibleQuestion: error.questionId, fixed: error.fixed };
       assert.match(error.message, /changed|cannot be answered|expired|verification|withheld/);
-      return 'refused';
+      return { state: 'refused', scope: memoryScope(challenge) };
     }
     if (scenario === 'lost' && saves === 1) throw Error('Simulated lost response');
-    return 'saved';
+    return { state: 'committed', scope: memoryScope(challenge) };
   });
   await page.exposeFunction('checkReview', challenge => {
     checks.push(challenge);
     if (checkFault === 'offline') throw Error('Check unavailable');
-    if (checkFault === 'wrong') return { challenge: 'another attempt', state: 'committed' };
-    if (checkFault === 'unknown') return { challenge, state: 'unknown', checkedAt: now };
-    if (challenge !== attempt.challenge) return { challenge, state: 'unknown' };
-    // This synthetic store has one synchronous writer and a controlled clock.
-    const checkedAt = now;
+    if (checkFault === 'wrong') return { scope: memoryScope('wrong'), state: 'committed' };
+    if (checkFault === 'unknown' || challenge !== attempt.challenge) return { state: 'unknown' };
+    const scope = memoryScope(challenge);
     const receipt = proof(challenge);
-    if (!receipt) return { challenge, state: 'uncommitted', checkedAt };
+    if (!receipt) return { scope, state: now >= attempt.expires ? 'uncommitted' : 'pending' };
     const events = store.all(`SELECT entity_id,detail FROM events WHERE workspace_id=? AND entity='question'
       AND action='answered' AND json_extract(detail,'$.page_proof')=? ORDER BY id`, store.ws, receipt.id);
     const matches = events.length === attempt.display.length && events.every((event, i) => {
       const row = attempt.display[i], detail = JSON.parse(event.detail);
       return event.entity_id === row.id && detail.answer === row.answer && detail.command_tick === row.commandTick;
     });
-    return { challenge, state: matches ? 'committed' : 'unknown', checkedAt };
+    return { scope, state: matches ? 'committed' : 'unknown' };
   });
   await page.setContent('<!doctype html><html lang="en"><title>Offline questions</title><main class="questions"></main></html>');
   await page.addStyleTag({ content: source('css') });
@@ -351,11 +356,12 @@ async function outcomes() {
     let selected;
     await page.exposeFunction('beginReview', items => {
       selected = items;
-      return batch.begin(items);
+      const review = batch.begin(items);
+      return { ...review, handle: review.challenge, scope: memoryScope(review.challenge) };
     });
     await page.exposeFunction('saveReview', challenge => {
       batch.save(challenge, selected, assertion(challenge));
-      return 'saved';
+      return { state: 'committed', scope: memoryScope(challenge) };
     });
     await page.setContent('<!doctype html><main class="questions"></main>');
     await page.addStyleTag({ content: source('css') });
@@ -386,7 +392,7 @@ async function outcomes() {
 }
 
 // Pass actual adapter responses to the unmounted component, without a listener.
-async function adapterReview() {
+async function adapterReview(scenario) {
   const page = await browser.newPage({ offline: true });
   let cleanup;
   try {
@@ -411,15 +417,32 @@ async function adapterReview() {
       return saveRequest('POST', '/questions/save' + path, raw, [body], service).body;
     }
     const items = [{ question, notes: 'Draft' }];
-    const cards = post('/begin', { inputs: items }).display;
+    const first = post('/begin', { inputs: items });
+    const cards = first.display;
     await page.exposeFunction('beginReview', inputs => post('/begin', { inputs }));
+    const held = Promise.withResolvers(), arrived = Promise.withResolvers();
+    async function delay(reply) {
+      arrived.resolve();
+      await held.promise;
+      return reply;
+    }
     await page.exposeFunction('saveReview', (handle, inputs) => {
+      if (scenario === 'closed') throw Error('Dropped before delivery');
       const reply = post('', { handle, inputs, assertion: assertion(handle) });
-      return reply.state === 'committed' ? { state: 'unknown' } : reply; // lost reply
+      if (reply.state !== 'committed') return reply;
+      if (scenario === 'late-save') return delay(reply);
+      throw Error('Lost Save response');
     });
-    await page.exposeFunction('checkReview', challenge => ({
-      challenge, ...post('/check', { handle: challenge }, unrelated),
-    }));
+    await page.exposeFunction('checkReview', handle => {
+      if (scenario === 'deadline' && !requests.includes('/check')) {
+        // A genuine closed receipt for an earlier attempt on this page.
+        const stale = post('/check', { handle: first.handle });
+        assert.equal(stale.state, 'uncommitted');
+        return stale;
+      }
+      const reply = post('/check', { handle }, scenario === 'deadline' ? unrelated : cap);
+      return scenario === 'late-check' ? delay(reply) : reply;
+    });
     await page.setContent('<!doctype html><main class="questions"></main>');
     await page.addScriptTag({ type: 'module', content: source('mjs') + '\nwindow.mountQuestions = mountQuestions;' });
     await page.waitForFunction(() => !!window.mountQuestions);
@@ -430,6 +453,43 @@ async function adapterReview() {
     const begin = page.getByText('Review selected answers');
     const save = page.getByText('Save with one simulated verification');
     await page.locator('.include').check();
+    const check = page.getByText('Check saved answers', { exact: true });
+    if (scenario !== 'deadline') {
+      await notes.fill('Original');
+      await begin.click();
+      await save.click();
+      if (scenario === 'closed') {
+        await check.click();
+        await status.getByText(/Check again/).waitFor();
+        db.clock.now += 300000; // server closes before the client deadline
+        await check.click();
+        await status.getByText(/Nothing saved/).waitFor();
+        assert.equal(await begin.isEnabled(), true);
+        assert.equal(await notes.inputValue(), 'Original');
+        await begin.click();
+        await save.waitFor();
+        assert.equal(requests.filter(path => path === '').length, 0);
+        return;
+      }
+      if (scenario !== 'late-save') await check.click();
+      if (scenario.startsWith('late-')) {
+        await arrived.promise;
+        await page.clock.fastForward(300001);
+        await status.getByText(/Copy any notes/).waitFor();
+        assert.equal(await begin.isDisabled(), true);
+        await notes.fill('Later edit');
+        held.resolve();
+      }
+      await status.getByText(/Saved 1 answer/).waitFor();
+      await page.clock.fastForward(300001);
+      assert.match(await status.textContent(), /^Saved 1 answer/);
+      assert.equal(await notes.inputValue(), scenario === 'lost' ? '' : 'Later edit');
+      assert.equal(await begin.isEnabled(), true);
+      assert.equal(requests.filter(path => path === '').length, 1);
+      assert.equal(requests.filter(path => path === '/check').length, scenario === 'late-save' ? 0 : 1);
+      assert.equal(s.get('SELECT count(*) n FROM fixture_proofs').n, 1);
+      return;
+    }
     await notes.fill('draft\u200dhidden');
     await begin.click();
     await status.getByText(/Edit your notes for H1/).waitFor();
@@ -458,17 +518,19 @@ async function adapterReview() {
     await page.clock.fastForward(300000);
     await begin.click();
     await save.click();
-    const check = page.getByText('Check saved answers', { exact: true });
     await check.click();
     await status.getByText(/Check again before retrying/).waitFor();
+    await check.click();
+    await page.waitForFunction(() => !document.querySelector('section button').disabled);
     await page.clock.fastForward(300001);
     await status.getByText(/Check the question list/).waitFor();
+    assert.match(await status.textContent(), /Copy any notes.*reload/);
     assert.doesNotMatch(await status.textContent(), /failed|nothing saved|retry/i);
     assert.equal(await check.count(), 0);
     assert.equal(await begin.isDisabled(), true);
     assert.equal(await notes.inputValue(), 'Correction');
     assert.equal(requests.filter(path => path === '').length, 3);
-    assert.equal(requests.filter(path => path === '/check').length, 1);
+    assert.equal(requests.filter(path => path === '/check').length, 2);
     assert.equal(s.get('SELECT count(*) n FROM fixture_proofs').n, 1);
   } finally {
     cleanup?.();
