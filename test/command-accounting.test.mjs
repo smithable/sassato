@@ -13,39 +13,13 @@ import { verifyAnswerAssertion } from '../dist/page-answer-proof.js';
 import { answerApproval, beginRelayAction, endRelayAction } from '../dist/relay-approval.js';
 import { addTask, answerQuestion, askHuman } from '../dist/tasks.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
+import { commandStatus, createLedger, parseCommand } from './fixtures/command-status.mjs';
 import { disposable } from './fixtures/durable-answers.mjs';
 import { assertion, other } from './fixtures/page-proof.mjs';
 
 const day = 86400000;
 const domain = 'disposable-question-batch-v1';
 const command = (target = 'builder', model = 'fictional') => 'sas role set ' + target + ' --model ' + model;
-
-function parse(line) {
-  const match = /^sas role set (builder|reviewer) --model ([a-z]+)$/.exec(line);
-  check(match && line === match[0], 'Unsupported command');
-  const [, target, model] = match;
-  const argv = ['role', 'set', target, '--model', model];
-  return { argv, args: [target], name: 'role set', options: { model } };
-}
-
-// The question is part of the key. A legacy raw entry can instead be linked through
-// said_links. With no question attribution at all, conservatively block a matching command.
-function unused(s, human, question, argv) {
-  const key = JSON.stringify(argv);
-  const used = s.get(`SELECT 1 FROM fixture_page_actions WHERE ws=? AND human=? AND question=?
-    AND command=? AND (exit_code IS NULL OR exit_code=0)`, s.ws, human, question, key);
-  check(!used, 'Used or uncertain');
-  const attempts = s.all(`SELECT entry,command,json_extract(action,'$[4]') question FROM relay_actions
-    WHERE workspace_id=? AND human=? AND (exit_code IS NULL OR exit_code=0)`, s.ws, human);
-  for (const prior of attempts) {
-    const refs = prior.question ? [prior.question] : s.all(
-      "SELECT ref FROM said_links WHERE workspace_id=? AND said_id=? AND kind='question'", s.ws, prior.entry).map(r => r.ref);
-    if (refs.length && !refs.includes(question)) continue;
-    const { positionals, v } = readArgv(JSON.parse(prior.command));
-    // Same target and mutation even if global flags, option spelling or order differ.
-    check(JSON.stringify(positionals) !== JSON.stringify(argv.slice(0, 3)) || v.model !== argv[4], 'Used or uncertain');
-  }
-}
 
 function verifyPage(s, human, question, proof, q, current, now) {
   const answer = JSON.parse(current.detail);
@@ -67,7 +41,7 @@ function verifyPage(s, human, question, proof, q, current, now) {
     authenticator: 'synthetic-windows-hello', deviceBound: true }, row.challenge);
   const matches = data[9].filter(d => d.id === question);
   const d = matches[0];
-  check(matches.length === 1 && d.commandTick === true && !d.commandRan && d.command === q.command &&
+  check(matches.length === 1 && d.commandTick === true && d.commandStatus === 'available' && d.command === q.command &&
     d.question === q.question && d.task === q.task_id && d.answer === q.answer && d.answer === answer.answer &&
     d.supersedes === answer.supersedes && d.choice !== null, 'Wrong item');
 }
@@ -86,13 +60,7 @@ function fixture(t) {
   });
   const calls = [];
   let page = db.connect(), sequence = 0;
-  function ledger() {
-    // Belongs to the relay, available independently of the page service.
-    page.s.db.exec(`CREATE TABLE fixture_page_actions(id INTEGER PRIMARY KEY,ws INTEGER,human TEXT,
-      question TEXT,command TEXT,proof INTEGER REFERENCES events(id),relay TEXT,exit_code INTEGER);
-      CREATE UNIQUE INDEX one_live ON fixture_page_actions(ws,human,question,command)
-        WHERE exit_code IS NULL OR exit_code=0`);
-  }
+  const ledger = () => createLedger(page.s);
   function enable() {
     page.upgrade();
     page.seedKey();
@@ -128,7 +96,8 @@ function fixture(t) {
     });
   }
   function attempt(s, evidence, i = 0, { line = lines[i], session = 'reviewer', now = Date.now(), outcome = 0, inside } = {}) {
-    const question = inputs[i].question, cmd = parse(line);
+    const question = inputs[i].question, cmd = parseCommand(line);
+    check(cmd, 'Unsupported command');
     const isChat = Object.hasOwn(evidence, 'entry');
     const id = s.tx(() => {
       const human = s.requireHuman(true), role = s.role(s.relay);
@@ -141,7 +110,7 @@ function fixture(t) {
       const current = s.get(`SELECT * FROM events WHERE workspace_id=? AND entity='question' AND entity_id=?
         AND action='answered' ORDER BY id DESC LIMIT 1`, s.ws, question);
       check(current?.actor === human && Object.keys(evidence).length === 1, 'Wrong evidence');
-      unused(s, human, question, cmd.argv);
+      check(commandStatus(s, human, question, line) === 'available', 'Used or uncertain');
       let reserved;
       if (isChat) {
         check(s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity='question' AND entity_id=?
@@ -219,14 +188,18 @@ test('pre-ledger raw chat history covers linked questions, including reordered f
   const f = fixture(t);
   for (const [i, status] of [0, null, 1].entries()) {
     const { entry } = f.chat(i, { raw: true });
-    const s = f.relay(), cmd = parse(command(i === 1 ? 'reviewer' : 'builder', i === 2 ? 'second' : 'fictional'));
+    const s = f.relay(), cmd = parseCommand(command(i === 1 ? 'reviewer' : 'builder', i === 2 ? 'second' : 'fictional'));
     cmd.argv = ['--workspace', 'fiction', '--model=' + cmd.options.model, ...cmd.argv.slice(0, 3)];
     const id = beginRelayAction(s, String(entry), cmd, 'reviewer', readArgv);
     if (status !== null) endRelayAction(s, id, status);
   }
   f.ledger();
   f.enable();
-  const page = f.save();
+  assert.throws(() => f.page.begin(f.inputs), /Invalid answer/);
+  const items = f.inputs.map((item, i) => ({ ...item, commandTick: i === 2 }));
+  const { display } = f.page.begin(items);
+  assert.deepEqual(display.map(d => d.commandStatus), ['completed', 'unknown', 'available']);
+  const page = f.save(items);
   for (const i of [0, 1]) assert.throws(() => f.attempt(f.relay(), page, i), /Used or uncertain/);
   f.attempt(f.relay(), page, 2);
   assert.deepEqual(f.calls.map(c => c.question), ['H3']);
@@ -242,7 +215,8 @@ test('correction cancels unused evidence, preserves completed history and leaves
   f.attempt(f.relay(), original, 1);
   const corrected = f.save([{ question: 'H1', notes: 'No' }, { question: 'H2', notes: 'Change' }]);
   for (const evidence of [original, corrected, oldChat]) assert.throws(() => f.attempt(f.relay(), evidence), /No current/);
-  const fresh = f.save([f.inputs[0], f.inputs[1]]);
+  assert.throws(() => f.page.begin([f.inputs[1]]), /Invalid answer/);
+  const fresh = f.save([f.inputs[0]]);
   assert.throws(() => f.attempt(f.relay(), original), /No current/);
   f.attempt(f.relay(), fresh);
   assert.throws(() => f.attempt(f.relay(), fresh, 1), /Used or uncertain/);
@@ -311,4 +285,53 @@ test('same-channel retry after known failure, page history still protects RC dur
   const independent = f.chat();
   assert.throws(() => f.attempt(f.relay(), independent), /Used or uncertain/);
   assert.deepEqual(f.calls.map(c => c.outcome), [1, 0, 1, 0]);
+});
+
+for (const channel of ['page', 'chat']) {
+  for (const [outcome, status] of [[0, 'completed'], [null, 'unknown']]) {
+    test(channel + ' becomes ' + status + ' between preview and Save, blocks consent after restart', t => {
+      const f = fixture(t);
+      f.ledger();
+      f.enable();
+      const page = f.save(), chat = f.chat(1);
+      const group = f.inputs.map(({ question }) => ({ question, notes: 'Correction ' + question }));
+      const preview = f.page.begin(group);
+      const ticked = f.page.begin(f.inputs);
+      const history = () => f.page.s.all("SELECT id FROM events WHERE entity='fixture-proof' OR action='answered'");
+      const before = history();
+      f.attempt(f.relay(), channel === 'chat' ? chat : page, 1, { outcome });
+      f.restart();
+      assert.throws(() => f.page.save(ticked.challenge, f.inputs, assertion(ticked.challenge)), /Invalid answer/);
+      // Even an unticked correction must bind the change in status on the middle row.
+      assert.throws(() => f.page.save(preview.challenge, group, assertion(preview.challenge)), /Changed/);
+      assert.deepEqual(history(), before);
+      assert.throws(() => f.page.begin([f.inputs[1]]), /Invalid answer/);
+      const { challenge, display } = f.page.begin([group[1]]);
+      assert.equal(display[0].commandStatus, status);
+      const { proof } = f.page.save(challenge, [group[1]], assertion(challenge));
+      const evidence = JSON.parse(f.page.s.get('SELECT detail FROM events WHERE id=?', proof).detail);
+      assert.deepEqual(JSON.parse(evidence.payload).at(-1), display);
+      assert.equal(createHash('sha256').update(evidence.payload).digest('base64url'), challenge);
+      assert.equal(f.page.begin([group[1]]).display[0].commandStatus, status);
+      for (const e of [page, f.chat(1)]) assert.throws(() => f.attempt(f.relay(), e, 1), /Used or uncertain/);
+      f.attempt(f.relay(), page, 0);
+      assert.deepEqual(f.calls.map(c => c.question), ['H2', 'H1']);
+    });
+  }
+}
+
+test('unsupported commands accept only unticked answers, a known failure leaves a fresh tick available', t => {
+  const f = fixture(t);
+  f.ledger();
+  f.enable();
+  const page = f.save();
+  f.attempt(f.relay(), page, 0, { outcome: 1 });
+  f.page.s.run('UPDATE questions SET command=? WHERE id=2', command() + ' --extra');
+  assert.throws(() => f.page.begin(f.inputs), /Invalid answer/);
+  const items = [f.inputs[0], { question: 'H2', notes: 'Correction' }];
+  assert.deepEqual(f.page.begin(items).display.map(d => d.commandStatus), ['available', 'unsupported']);
+  const fresh = f.save(items);
+  assert.throws(() => f.attempt(f.relay(), page), /No current/);
+  f.attempt(f.relay(), fresh);
+  assert.deepEqual(f.calls.map(c => c.outcome), [1, 0]);
 });

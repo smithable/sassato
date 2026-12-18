@@ -6,12 +6,16 @@ import { readFileSync } from 'node:fs';
 import { initWorkspace } from '../dist/admin.js';
 import { Store } from '../dist/storage.js';
 import { addTask, askHuman, answerQuestion, InvisibleReviewText, syntheticPageAnswerBatch } from '../dist/tasks.js';
+import { disposable } from './fixtures/durable-answers.mjs';
+import { parseCommand } from './fixtures/command-status.mjs';
 import { assertion, credential } from './fixtures/page-proof.mjs';
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright-core');
 const source = name => readFileSync(new URL('../web/question-review.' + name, import.meta.url), 'utf8');
 const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
 try {
+  await outcomes();
+  console.log('command outcomes passed');
   for (const scenario of ['lost', 'uncommitted', 'late', 'stale', 'chat', 'expired', 'failed', 'invisible']) {
     const store = new Store(':memory:');
     const page = await browser.newPage({ offline: true, viewport: { width: 1280, height: 800 } });
@@ -39,10 +43,10 @@ async function exercise(store, page, scenario) {
     const recommendation = options[0] ?? null;
     const { id } = askHuman(store, task.id, { question, options, forRole: 'alice',
       command: command ?? undefined, recommendation: recommendation ?? undefined });
-    return { id, task: Number(task.id.slice(1)), title, question, options, command, recommendation, commandRan: false, prior: null };
+    return { id, task: Number(task.id.slice(1)), title, question, options, command, recommendation, commandStatus: command ? 'available' : null, prior: null };
   }
-  const map = card('Map', 'Which edition?', ['Spring', 'Summer'], 'garden-demo map');
-  const trail = card('Trail', 'Which <sign> & route?', ['Fern', 'Pond', 'Moss & lichen'], 'garden-demo print "Trail"');
+  const map = card('Map', 'Which edition?', ['Spring', 'Summer'], 'sas role set builder --model map');
+  const trail = card('Trail', 'Which <sign> & route?', ['Fern', 'Pond', 'Moss & lichen'], 'sas role set reviewer --model trail');
   const guide = card('Guide', 'Any notes?', []);
   const other = card('Hours', 'Opening time?', []);
   let now = Date.UTC(2031, 3, 10, 12, 34, 56), saves = 0;
@@ -54,6 +58,12 @@ async function exercise(store, page, scenario) {
   await page.exposeFunction('beginReview', inputs => {
     try {
       attempt = batch.begin(inputs);
+      // These older memory-only cases have no page attempts. Adapt their signed
+      // command and historical success flag to the explicit outcome field.
+      for (const row of attempt.display) {
+        row.commandStatus = !row.command ? null : row.commandRan ? 'completed' :
+          parseCommand(row.command) ? 'available' : 'unsupported';
+      }
       return attempt;
     } catch (error) {
       if (error instanceof InvisibleReviewText) return { invisibleQuestion: error.questionId };
@@ -297,4 +307,64 @@ async function exercise(store, page, scenario) {
   assert.equal(await draft(other).locator('textarea').inputValue(), 'Unrelated');
   assert.equal(store.get('SELECT COUNT(*) n FROM relay_actions').n, 0);
   assert.deepEqual(unexpected, []);
+}
+
+async function outcomes() {
+  const page = await browser.newPage({ offline: true, viewport: { width: 375, height: 812 } });
+  let cleanup;
+  try {
+    page.setDefaultTimeout(5000);
+    const db = disposable({ after(fn) { cleanup = fn; } });
+    const batch = db.connect(), s = batch.s;
+    batch.upgrade();
+    batch.seedKey();
+    batch.enable();
+    const lines = ['sas role set builder --model one', 'sas role set reviewer --model two', 'unsupported example'];
+    const inputs = lines.map((command, i) => {
+      const task = addTask(s, { title: 'Card ' + i });
+      const question = askHuman(s, task.id, { question: 'Choose ' + i, forRole: 'alice', options: ['First'], command }).id;
+      return { question, choice: 1, commandTick: i < 2 };
+    });
+    const initial = batch.begin(inputs);
+    const { proof } = batch.save(initial.challenge, inputs, assertion(initial.challenge));
+    for (const [i, code] of [0, null].entries()) {
+      s.run(`INSERT INTO fixture_page_actions(ws,human,question,command,proof,relay,exit_code)
+        VALUES(?,?,?,?,?,?,?)`, s.ws, 'alice', inputs[i].question, JSON.stringify(parseCommand(lines[i]).argv), proof, 'reviewer', code);
+    }
+    const rows = batch.begin(inputs.map(({ question }) => ({ question, notes: 'Draft' }))).display;
+    let selected;
+    await page.exposeFunction('beginReview', items => {
+      selected = items;
+      return batch.begin(items);
+    });
+    await page.exposeFunction('saveReview', challenge => {
+      batch.save(challenge, selected, assertion(challenge));
+      return 'saved';
+    });
+    await page.setContent('<!doctype html><main class="questions"></main>');
+    await page.addStyleTag({ content: source('css') });
+    await page.addScriptTag({ type: 'module', content: source('mjs') + '\nwindow.mountQuestions = mountQuestions;' });
+    await page.waitForFunction(() => !!window.mountQuestions);
+    await page.evaluate(cards => window.mountQuestions(document.querySelector('main'), cards, {
+      begin: window.beginReview, save: window.saveReview,
+    }), rows);
+    const labels = [/Already run/, /Outcome unknown/, /Command not supported/];
+    for (const [i, label] of labels.entries()) {
+      const card = page.locator('fieldset').nth(i);
+      await card.getByText(label).waitFor();
+      await card.getByRole('radio').check();
+      assert.equal(await card.getByRole('checkbox', { name: /approve/ }).count(), 0);
+      await card.locator('textarea').fill('Correction ' + i);
+      await card.locator('.include').check();
+    }
+    await page.getByText('Review selected answers').click();
+    for (const [i, label] of labels.entries()) await page.locator('article').nth(i).getByText(label).waitFor();
+    assert.deepEqual(selected.map(item => item.commandTick), [false, false, false]);
+    await page.getByText('Save with one simulated verification').click();
+    await page.getByText(/Saved 3 answers/).waitFor();
+    assert.deepEqual(s.all('SELECT exit_code FROM fixture_page_actions ORDER BY id').map(r => r.exit_code), [0, null]);
+  } finally {
+    cleanup?.();
+    await page.close();
+  }
 }
