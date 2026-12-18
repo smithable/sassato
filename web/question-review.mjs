@@ -132,6 +132,11 @@ export function mountQuestions(root, rows, transaction) {
       selected[empty].notes.focus();
       return;
     }
+    function invisibleReason(result) {
+      const id = result?.invisibleQuestion;
+      if (typeof id !== 'string' || !/^H[1-9][0-9]*$/.test(id) || !inputs.some(i => i.question === id)) return;
+      return id + ' contains invisible formatting. Check for a joiner or soft hyphen before reviewing again.';
+    }
     begin.disabled = true;
     let attempt;
     try {
@@ -139,6 +144,8 @@ export function mountQuestions(root, rows, transaction) {
     } catch {
       return finish('Review unavailable. Check your drafts and refresh changed questions. Nothing saved.');
     }
+    const reason = invisibleReason(attempt);
+    if (reason) return finish(reason + ' Nothing saved. Drafts kept.');
     const { display, challenge, expires } = attempt;
     if (display.length !== selected.length || !display.every((q, i) => matches(selected[i].row, q))) {
       return finish('Question changed. Refresh before choosing again. Nothing saved.');
@@ -167,6 +174,8 @@ export function mountQuestions(root, rows, transaction) {
         result = 'unknown';
       }
       if (result === 'saved') return complete();
+      const refusal = invisibleReason(result);
+      if (refusal) return recover(refusal);
       if (result === 'refused') return recover('Save refused or expired.');
       save.textContent = 'Check saved answers';
       save.disabled = false;

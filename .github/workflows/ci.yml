@@ -20,3 +20,18 @@ jobs:
       - run: npm test
       - run: python3 -B -m unittest discover -s scripts -p 'test_*probe.py'
       - run: npm run smoke
+  questions-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Run offline Questions scenarios with the runner's Chrome
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+        run: node test/question-review.browser.mjs

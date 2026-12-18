@@ -845,6 +845,13 @@ export interface PageAnswerInput {
   commandTick?: boolean;
 }
 
+/** A fixed diagnostic and a database-derived ID. Never carry the rejected text. */
+export class InvisibleReviewText extends AppError {
+  constructor(readonly questionId: string) {
+    super('Review contains withheld text (invisible formatting)', 3);
+  }
+}
+
 /** Internal proof exercise. A file-backed store is ineligible, even if a credential is supplied. */
 export function syntheticPageAnswerBatch(s: Store, credential: AnswerCredential, clock = () => performance.timeOrigin + performance.now()) {
   check(s.path === ':memory:' && !s.relay, 'Page answer proof requires an isolated in-memory store', 3);
@@ -878,8 +885,11 @@ export function syntheticPageAnswerBatch(s: Store, credential: AnswerCredential,
     // A redacted or normalized review would no longer show exactly what was signed.
     // Refuse the entire group instead, including unsafe earlier answers and commands.
     const visible = [task.title, question.question, ...choices, question.answer, question.recommendation, question.command, notes, recorded];
-    check(visible.every(value => value === null || (typeof value === 'string' && plain(value) === value && !mayHoldSecret(value))),
+    check(visible.every(value => value === null || (typeof value === 'string' && !mayHoldSecret(value))),
       'Review contains withheld text', 3);
+    if (visible.some(value => value !== null && plain(value) !== value)) {
+      throw new InvisibleReviewText('H' + question.id);
+    }
     const display = {
       id: input.question, revision: version, task: task.id, title: task.title, taskVersion: task.version,
       question: question.question, status: question.status, options: choices, prior: question.answer,

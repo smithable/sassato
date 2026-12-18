@@ -6,7 +6,7 @@ import { initWorkspace } from '../dist/admin.js';
 import { requestStop } from '../dist/control.js';
 import { assertion, credential, other } from './fixtures/page-proof.mjs';
 import { Store } from '../dist/storage.js';
-import { addTask, answerQuestion, askHuman, syntheticPageAnswerBatch, withdrawQuestion } from '../dist/tasks.js';
+import { addTask, answerQuestion, InvisibleReviewText, askHuman, syntheticPageAnswerBatch, withdrawQuestion } from '../dist/tasks.js';
 
 function fixture(t) {
   const store = new Store(':memory:');
@@ -362,4 +362,30 @@ test('T4230 a withheld field cannot be returned in a review, even on an unselect
   batch.save(initial.challenge, assertion(initial.challenge));
   store.run('UPDATE questions SET answer=?', hidden);
   assert.throws(() => batch.begin([input]), /withheld/);
+});
+
+test('T4233 invisible text identifies only the affected question, including at Save', t => {
+  const { store, question, values } = fixture(t);
+  const batch = syntheticPageAnswerBatch(store, credential);
+  const first = question('Guide'), middle = question('Trail'), last = question('Map');
+  const inputs = [first, middle, last].map(question => ({ question, choice: 1 }));
+  const diagnostic = error => {
+    assert.ok(error instanceof InvisibleReviewText);
+    assert.equal(error.questionId, middle);
+    assert.equal(error.message, 'Review contains withheld text (invisible formatting)');
+    assert.doesNotMatch(JSON.stringify(error), /fixture|Trail|\u200d|\u00ad/);
+    return true;
+  };
+  for (const mark of ['\u200d', '\u00ad']) {
+    inputs[1].notes = 'fixture' + mark + 'note';
+    assert.throws(() => batch.begin(inputs), diagnostic);
+  }
+  inputs[1].notes = 'token: fixture\u00ad';
+  assert.throws(() => batch.begin(inputs), e => !(e instanceof InvisibleReviewText) && e.message === 'Review contains withheld text');
+  delete inputs[1].notes;
+  const { challenge } = batch.begin(inputs);
+  store.run('UPDATE questions SET options=? WHERE id=?', JSON.stringify(['First', 'fixture\u00ad']), Number(middle.slice(1)));
+  assert.throws(() => batch.save(challenge, assertion(challenge)), diagnostic);
+  assert.deepEqual(values(), [null, null, null]);
+  assert.equal(store.get("SELECT count(*) n FROM events WHERE entity='page-answer-proof'").n, 0);
 });

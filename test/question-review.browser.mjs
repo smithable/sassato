@@ -5,14 +5,14 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { initWorkspace } from '../dist/admin.js';
 import { Store } from '../dist/storage.js';
-import { addTask, askHuman, answerQuestion, syntheticPageAnswerBatch } from '../dist/tasks.js';
+import { addTask, askHuman, answerQuestion, InvisibleReviewText, syntheticPageAnswerBatch } from '../dist/tasks.js';
 import { assertion, credential } from './fixtures/page-proof.mjs';
 
-const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright-core');
 const source = name => readFileSync(new URL('../web/question-review.' + name, import.meta.url), 'utf8');
-const browser = await chromium.launch();
+const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
 try {
-  for (const scenario of ['lost', 'uncommitted', 'late', 'stale', 'chat', 'expired', 'failed']) {
+  for (const scenario of ['lost', 'uncommitted', 'late', 'stale', 'chat', 'expired', 'failed', 'invisible']) {
     const store = new Store(':memory:');
     const page = await browser.newPage({ offline: true, viewport: { width: 1280, height: 800 } });
     try {
@@ -52,8 +52,13 @@ async function exercise(store, page, scenario) {
   const proof = challenge => store.get("SELECT id, detail FROM events WHERE workspace_id=? AND entity='page-answer-proof' AND entity_id=?", store.ws, challenge);
   let attempt;
   await page.exposeFunction('beginReview', inputs => {
-    attempt = batch.begin(inputs);
-    return attempt;
+    try {
+      attempt = batch.begin(inputs);
+      return attempt;
+    } catch (error) {
+      if (error instanceof InvisibleReviewText) return { invisibleQuestion: error.questionId };
+      throw Error('Review unavailable');
+    }
   });
   await page.exposeFunction('saveReview', challenge => {
     saves++;
@@ -66,6 +71,7 @@ async function exercise(store, page, scenario) {
     try {
       batch.save(challenge, assertion(challenge, scenario === 'failed' ? { flags: 1 } : {}));
     } catch (error) {
+      if (error instanceof InvisibleReviewText) return { invisibleQuestion: error.questionId };
       assert.match(error.message, /changed|cannot be answered|expired|verification/);
       return 'refused';
     }
@@ -108,6 +114,8 @@ async function exercise(store, page, scenario) {
     await find('section h2').waitFor();
     await focus(find('section h2'));
     assert.equal(await find('section time').getAttribute('datetime'), new Date(attempt.expires).toISOString());
+    const expected = await page.evaluate(expires => new Date(expires).toLocaleString(), attempt.expires);
+    assert.equal(await find('section time').evaluate(el => el.parentElement.textContent), 'Review expires at ' + expected);
     await fit();
   };
   const dom = () => find('article').evaluateAll(cards => cards.map(c => ({
@@ -143,6 +151,31 @@ async function exercise(store, page, scenario) {
   await draft(trail).getByRole('checkbox', { name: /approve/ }).check();
   assert.equal(await draft(map).getByRole('checkbox', { name: /approve/ }).isChecked(), false);
   for (const row of [map, trail, guide]) await draft(row).locator('.include').check();
+  if (scenario === 'invisible') {
+    for (const mark of ['\u200d', '\u00ad']) {
+      const note = 'fictional' + mark + 'note';
+      await draft(trail).locator('textarea').fill(note);
+      await button('Review selected answers').click();
+      await page.waitForFunction(() => document.activeElement.getAttribute('role') === 'status');
+      await page.getByText(/contains invisible formatting/).waitFor();
+      await focus(status);
+      assert.equal(await status.textContent(), trail.id + ' contains invisible formatting. Check for a joiner or soft hyphen before reviewing again. Nothing saved. Drafts kept.');
+      assert.equal(await draft(trail).locator('textarea').inputValue(), note);
+      assert.equal(await find('article').count(), 0);
+    }
+    await draft(trail).locator('textarea').fill('Two\nlines');
+    await review();
+    store.run('UPDATE questions SET recommendation=? WHERE id=?', 'hidden\u00adfixture', Number(trail.id.slice(1)));
+    await button('Save with one simulated verification').click();
+    await page.getByText(/contains invisible formatting/).waitFor();
+    await focus(status);
+    assert.ok((await status.textContent()).startsWith(trail.id + ' contains invisible formatting.'));
+    assert.doesNotMatch(await find('main').textContent(), /hidden|\u00ad|\u200d/);
+    assert.equal(proof(attempt.challenge), undefined);
+    assert.equal(saves, 1);
+    assert.deepEqual(unexpected, []);
+    return;
+  }
   await review();
   const frozen = await dom();
   assert.deepEqual(frozen.map(r => r.id), [guide.id, trail.id, map.id]);
