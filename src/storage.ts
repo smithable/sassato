@@ -706,6 +706,11 @@ CREATE TABLE kind_claims(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTE
   FOREIGN KEY(workspace_id,message_id) REFERENCES kind_mail(workspace_id,message_id), FOREIGN KEY(workspace_id,role) REFERENCES roles(workspace_id,name));
 CREATE UNIQUE INDEX kind_claim_open ON kind_claims(workspace_id,message_id) WHERE released_at IS NULL;
 CREATE INDEX kind_claim_role ON kind_claims(workspace_id,role,message_id);
+DROP TRIGGER receipts_delete_needs_copy;
+CREATE TRIGGER receipts_delete_needs_copy BEFORE DELETE ON receipts WHEN NOT EXISTS (SELECT 1 FROM archive_receipts a WHERE a.workspace_id=OLD.workspace_id AND a.message_id=OLD.message_id AND a.recipient=OLD.recipient AND a.state IS OLD.state AND a.read_at IS OLD.read_at AND a.done_at IS OLD.done_at)
+  AND NOT (EXISTS (SELECT 1 FROM kind_claims c WHERE c.workspace_id=OLD.workspace_id AND c.message_id=OLD.message_id AND c.role=OLD.recipient AND c.released_at IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM kind_claims c WHERE c.workspace_id=OLD.workspace_id AND c.message_id=OLD.message_id AND c.role=OLD.recipient AND c.released_at IS NULL))
+BEGIN SELECT RAISE(ABORT,'Mail is moved only by archive'); END;
 CREATE TRIGGER kind_claim_not_sender BEFORE INSERT ON kind_claims WHEN NEW.role=(SELECT sender FROM messages WHERE workspace_id=NEW.workspace_id AND id=NEW.message_id)
   BEGIN SELECT RAISE(ABORT,'A sender does not claim its own mail'); END;
 CREATE TRIGGER kind_claim_not_named BEFORE INSERT ON kind_claims WHEN EXISTS (SELECT 1 FROM receipts WHERE workspace_id=NEW.workspace_id AND message_id=NEW.message_id AND recipient=NEW.role)

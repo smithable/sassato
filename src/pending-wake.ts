@@ -1,5 +1,6 @@
 // Enrollment and delivery are separate generations. A fresh enrollment invalidates the old
 // observer without advancing the worker's notification cursor. Only the launcher owns enrollment.
+import { callerBinding, claimKindMail, type Binding as KindBinding } from './kind-mail.js';
 import { currentPing, noticeBody } from './supervisor-notices.js';
 import { activeStop, stopStatus } from './control.js';
 import { assertOrdinaryLaunchAllowed, assertManagedThreadOwn, type ManagedWatchGrant } from './launch-admission.js';
@@ -50,8 +51,42 @@ export function enrollPendingWake(s: Store, binding: Binding, grant?: ManagedWat
     check(!pendingStop(s),'STOP prevents waiter enrollment',4);
     const previous = latest(s,'wake-enrollment');
     check(!previous || previous.action === 'closed','Close the existing waiter enrollment before replacing it',4);
-    return s.event('wake-enrollment',s.requireActor(),'opened',{...binding,stopGeneration:lastStop(s)});
+    // T4245: the generation (or session) this enrollment wakes; offered kind mail is claimed only for that one.
+    return s.event('wake-enrollment',s.requireActor(),'opened',{...binding,stopGeneration:lastStop(s),target:enrollmentTarget(s,binding,grant)});
   });
+}
+
+function enrollmentTarget(s: Store, binding: Binding, grant?: ManagedWatchGrant): KindBinding | null {
+  const role = s.requireActor();
+  if (grant) {
+    const w = s.get('SELECT id FROM managed_workers WHERE workspace_id=? AND role=? AND generation=?', s.ws, role, grant.generation);
+    return w ? { worker_id: String(w.id), generation: grant.generation } : null;
+  }
+  if (s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)) return null;
+  const row = s.get('SELECT started_at FROM sessions WHERE workspace_id=? AND id=? AND role=?', s.ws, binding.session, role);
+  return row ? { session_started: String(row.started_at) } : null;
+}
+
+/**
+ * Claims the kind mail a staged wake offers, inside wake --pending's writer transaction, for the enrollment's own target
+ * only: the caller must prove that generation (or be that session). Offers claimed become ordinary mail entries; the rest
+ * leave the digest without their text being read.
+ */
+export function claimOffers(s: Store, epoch: number, result: WaitResult): string[] {
+  const entries = result.digest?.entries ?? [];
+  const offers = entries.filter(entry => entry.kind === 'kind-mail').map(entry => entry.id);
+  if (!offers.length) return [];
+  const role = s.requireActor();
+  const row = latest(s,'wake-enrollment');
+  check(row?.id === epoch && row.action === 'opened','Waiter enrollment changed',4);
+  const target: KindBinding | null = JSON.parse(row.detail).target ?? null;
+  const binding = callerBinding(s, role);
+  const same = !!target && !!binding && target.worker_id === binding.worker_id && target.generation === binding.generation && target.session_started === binding.session_started;
+  const claimed = new Set(same ? claimKindMail(s, role, { only: offers.map(id => Number(id.slice(1))), binding }).map(c => String(c.message)) : []);
+  result.digest!.entries = entries.filter(entry => entry.kind !== 'kind-mail' || claimed.has(entry.id))
+    .map(entry => entry.kind === 'kind-mail' ? { ...entry, kind: 'mail' } : entry);
+  result.digest!.total = result.digest!.entries.length;
+  return [...claimed];
 }
 
 function lastStop(s: Store): number {
@@ -143,12 +178,12 @@ export function readPendingWake(s: Store, thread: string | undefined) {
     const checkBinding=()=>check(enrollment(s,pending.epoch).thread===thread,'Pending wake belongs to a different Codex thread',4);
     checkBinding();
     originalProgress(s,pending.progress);
-    const commit=(delivered:string[])=>s.tx(()=>{
+    const commit=(delivered:string[],claims?:Record<string,number>)=>s.tx(()=>{
       checkBinding();
       check(latest(s,'wake-delivery')?.id===row.id,'Pending wake already consumed or replaced',4);
       originalProgress(s,pending.progress);
       if (workerStop(s,thread)) return {saved:false,line:'STOP requested during delivery; checkpoint and do not start work.'};
-      saveNotificationProgress(s,{cursor:pending.result.cursor,expected_version:pending.progress.version,scored:pending.result.scored,idle:pending.result.idle,delivered});
+      saveNotificationProgress(s,{cursor:pending.result.cursor,expected_version:pending.progress.version,scored:pending.result.scored,idle:pending.result.idle,delivered,claims});
       s.event('wake-delivery',s.requireActor(),'consumed',{epoch:pending.epoch,pending:row.id});
       return {saved:true,line:`Cursor ${pending.result.cursor} saved. Pending wake consumed.`};
     });

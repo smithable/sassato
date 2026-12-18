@@ -58,7 +58,7 @@ function bindingOf(s: Store, role: string): Binding | undefined {
  */
 export function callerBinding(s: Store, role: string): Binding | undefined {
   const b = bindingOf(s, role);
-  if (b?.worker_id) { try { s.authenticateManaged(); } catch { return undefined; } }
+  if (b?.worker_id) { if (s.caller !== role) return undefined; try { s.authenticateManaged(); } catch { return undefined; } }
   return b;
 }
 const sameBinding = (c: Row, b: Binding | undefined): boolean => !!b && (b.worker_id !== undefined
@@ -121,7 +121,7 @@ export function sweepClaims(s: Store, options: { kinds?: string[]; role?: string
 export function claimable(s: Store, role: string, now = Date.now(), limit = 20): Row[] {
   const kinds = kindsOf(s, role);
   if (!kinds.length || barred(s).has(role) || activeStop(s, [role])) return [];
-  return s.all(`SELECT k.message_id,k.kind,m.urgent,m.reply,m.immediate FROM kind_mail k JOIN messages m ON m.workspace_id=k.workspace_id AND m.id=k.message_id
+  return s.all(`SELECT k.message_id,k.kind,m.sender,m.urgent,m.reply,m.immediate FROM kind_mail k JOIN messages m ON m.workspace_id=k.workspace_id AND m.id=k.message_id
     WHERE k.workspace_id=? AND k.kind IN (${kinds.map(() => '?').join(',')}) AND m.sender!=?
       AND NOT EXISTS (SELECT 1 FROM kind_claims c WHERE c.workspace_id=k.workspace_id AND c.message_id=k.message_id AND c.released_at IS NULL)
       AND NOT EXISTS (SELECT 1 FROM receipts r WHERE r.workspace_id=k.workspace_id AND r.message_id=k.message_id AND r.recipient=?)
@@ -166,6 +166,40 @@ export function boundClaim(s: Store, role: string, message: number, binding = ca
   const c = s.get('SELECT * FROM kind_claims WHERE workspace_id=? AND message_id=? AND role=? AND released_at IS NULL AND done_at IS NULL', s.ws, message, role);
   return c && sameBinding(c, binding) ? c : undefined;
 }
+/**
+ * Before a wake prints mail: gives back the role's own claims that are due (its slot no longer eligible before the first
+ * delivery, among them), then answers whether a message may be shown to this caller: anything but kind mail, a named
+ * recipient's copy, or kind mail under its active claim bound to this generation or session.
+ */
+export function kindMailGate(s: Store, role: string): (id: string) => boolean {
+  // A role that lost its kind still has its claims swept: its kinds are read from the claims, not from the role.
+  const held = s.all(`SELECT DISTINCT k.kind FROM kind_claims c JOIN kind_mail k ON k.workspace_id=c.workspace_id AND k.message_id=c.message_id
+    WHERE c.workspace_id=? AND c.role=? AND c.released_at IS NULL AND c.done_at IS NULL`, s.ws, role).map(r => String(r.kind));
+  if (held.length) s.tx(() => sweepClaims(s, { kinds: held, role }));
+  const binding = callerBinding(s, role);
+  return (id: string) => {
+    if (!/^M[1-9][0-9]*$/.test(id)) return true;
+    const n = Number(id.slice(1));
+    if (!kindOf(s, n)) return true;
+    if (!s.get('SELECT 1 FROM kind_claims WHERE workspace_id=? AND message_id=? AND role=?', s.ws, n, role))
+      return !!s.get('SELECT 1 FROM receipts WHERE workspace_id=? AND message_id=? AND recipient=?', s.ws, n, role);
+    return !!boundClaim(s, role, n, binding) || !!s.get('SELECT 1 FROM kind_claims WHERE workspace_id=? AND message_id=? AND role=? AND done_at IS NOT NULL', s.ws, n, role);
+  };
+}
+
+/**
+ * A claimed event, read by a waiter as the mail's own sent event, so the mail wakes its claimer like named mail. Another
+ * role's claim, a claim given back and one already delivered are passed over (undefined).
+ */
+export function claimedAsSent(s: Store, role: string, event: Row): Row | undefined {
+  if (event.entity !== 'message' || event.action !== 'claimed') return event;
+  let detail: Row; try { detail = JSON.parse(event.detail); } catch { return undefined; }
+  if (detail.role !== role) return undefined;
+  const claim = s.get('SELECT 1 FROM kind_claims WHERE workspace_id=? AND id=? AND role=? AND released_at IS NULL AND done_at IS NULL AND delivered_at IS NULL', s.ws, detail.claim, role);
+  const sent = claim && s.get("SELECT id,entity,entity_id,actor,action,detail FROM events WHERE workspace_id=? AND entity='message' AND entity_id=? AND action='sent' ORDER BY id LIMIT 1", s.ws, event.entity_id);
+  return sent ? { ...sent, id: event.id } : undefined;
+}
+
 /** The role's active claim on a message, bound or not. */
 export function activeClaim(s: Store, role: string, message: number): Row | undefined {
   return s.get('SELECT * FROM kind_claims WHERE workspace_id=? AND message_id=? AND role=? AND released_at IS NULL AND done_at IS NULL', s.ws, message, role);

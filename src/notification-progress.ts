@@ -1,3 +1,4 @@
+import { confirmDelivered } from './kind-mail.js';
 import { type Store } from './storage.js';
 import { check, integer, name, now } from './errors.js';
 import { DIGEST_LIMIT } from './wait-digest.js';
@@ -16,7 +17,7 @@ export interface IdleDelivery {
 }
 export interface ScoredDelivery { event_ids:number[]; through?:number; score:WakeScore; idle?:IdleDelivery }
 /** delivered: the mail (M ids) the printed wake listed, kept so stats can tell listed-but-unread mail from mail never listed. */
-export interface NotificationProgressInput { cursor: number; expected_version: number; scored?:ScoredDelivery; idle?:IdleDelivery; delivered?:string[] }
+export interface NotificationProgressInput { cursor: number; expected_version: number; scored?:ScoredDelivery; idle?:IdleDelivery; delivered?:string[]; claims?:Record<string,number> }
 export const DELIVERED_LIMIT=200;
 export const IDLE_TASK_LIMIT=20;
 
@@ -141,6 +142,8 @@ export function saveNotificationProgress(s: Store, input: NotificationProgressIn
       ...(scored?{scored_score:scored.score}:{}),...(idle?{idle_delivery:idle}:{})});
     // Ordinary mail the printed wake listed has been read: its text was in the wake (T1534). Urgent, needs-reply
     // and now mail keep their state until acknowledged, so they stay in 'still to acknowledge'.
+    // T4245: kind mail the wake printed is confirmed delivered by its exact claim; a stale one changes nothing.
+    if(input.claims&&Object.keys(input.claims).length)confirmDelivered(s,role,input.claims);
     if(all.length)s.run(`UPDATE receipts SET state='read',read_at=? WHERE workspace_id=? AND recipient=? AND state='unread'
       AND message_id IN (${all.map(()=>'?').join(',')}) AND message_id IN (SELECT id FROM messages WHERE workspace_id=? AND urgent=0 AND reply=0 AND coalesce(immediate,0)=0)`,
       now(),s.ws,role,...all.map(id=>Number(id.slice(1))),s.ws);

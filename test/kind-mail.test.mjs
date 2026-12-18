@@ -1,0 +1,207 @@
+import { fixtureConfig } from './fixtures/team.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from '../dist/storage.js';
+import { initWorkspace } from '../dist/admin.js';
+import { setRole, send, acknowledgeMany } from '../dist/coordination.js';
+import { setWorkspaceSettings } from '../dist/workspace-settings.js';
+import { workerTokenHash } from '../dist/managed-generation.js';
+import { claimKindMail, sweepClaims, handBack, confirmDelivered, claimsFor, kindMailGate, kindDue, noticeUnclaimed, generationEnded, SHORT_MS, LONG_MS } from '../dist/kind-mail.js';
+import { claimOffers } from '../dist/pending-wake.js';
+import { waitForWork } from '../dist/mail-wait.js';
+import { saveNotificationProgress } from '../dist/notification-progress.js';
+
+// T4245 (T4155 slice 2): mail to a kind. Each test builds the records it reads; no live role is touched.
+const MODELS = { 'opus-1': 'claude-opus-5-5', 'opus-2': 'claude-opus-5-5', 'opus-3': 'claude-opus-5-5', 'astra-1': 'gpt-6.3-astra', 'astra-2': 'gpt-6.3-astra' };
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-kind-mail-')), path = join(dir, 'state.db');
+  const s = new Store(path, 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
+  for (const [name, model] of Object.entries(MODELS)) setRole(s, name, { provider: /^claude/.test(model) ? 'claude' : 'codex', model });
+  t.after(() => { if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
+  return { s, path };
+}
+const as = (s, role, fn) => { const before = s.actor; s.actor = role; try { return fn(); } finally { s.actor = before; } };
+const code = (fn, n, pattern) => assert.throws(fn, e => e.code === n && (!pattern || pattern.test(e.message)) || assert.fail(`${e.code}: ${e.message}`));
+const iso = ms => new Date(ms).toISOString();
+const live = (s, role, at = Date.now() - 60_000) => s.run('INSERT INTO sessions(workspace_id,role,provider,started_at,last_seen_at) VALUES(?,?,?,?,?)', s.ws, role, 'claude', iso(at), iso(Date.now()));
+const claims = (s, m) => s.all('SELECT * FROM kind_claims WHERE workspace_id=? AND message_id=? ORDER BY id', s.ws, Number(m.slice(1)));
+const receipt = (s, m, role) => s.get('SELECT state FROM receipts WHERE workspace_id=? AND message_id=? AND recipient=?', s.ws, Number(m.slice(1)), role);
+const events = (s, m, action) => s.all("SELECT detail FROM events WHERE workspace_id=? AND entity='message' AND entity_id=? AND action=? ORDER BY id", s.ws, m, action).map(e => JSON.parse(e.detail));
+function generation(s, role, { g = 1, id = `w-${role}-${g}`, pid = null, start = null } = {}) {
+  if (!s.get('SELECT 1 FROM managed_controllers WHERE id=?', 'c1')) s.run('INSERT INTO managed_controllers(id,workspace_id,role,lock_path,created_at) VALUES(?,?,?,?,?)', 'c1', s.ws, 'human', '/tmp/lock', iso(Date.now()));
+  const token = `token-${role}-${id}`.padEnd(40, 'x');
+  s.run('DELETE FROM managed_workers WHERE role=?', role);
+  s.run("INSERT INTO managed_workers(id,workspace_id,role,controller_id,generation,token_hash,state,provider,configuration_digest,updated_at,pid,process_start) VALUES(?,?,?,?,?,?,'running','claude','d',?,?,?)", id, s.ws, role, 'c1', g, workerTokenHash(token), iso(Date.now()), pid, start);
+  return { id, generation: g, token };
+}
+function own(path, role, made, fn) {
+  const o = new Store(path, role, { managedCredentials: { generation: String(made.generation), token: made.token } }); o.use('team');
+  try { return fn(o); } finally { o.close(); }
+}
+
+test('send: one kind beside named roles; the pool leaves out the sender, named recipients, relays and humans', t => {
+  const { s } = fixture(t);
+  live(s, 'opus-2');
+  const m = as(s, 'opus-1', () => send(s, ['astra-1', 'opus-*'], 'Can one of you read this?'));
+  assert.equal(m.kind, 'opus-*'); assert.deepEqual(m.recipients, ['astra-1']);
+  assert.deepEqual(m.eligible, ['opus-2', 'opus-3']); assert.deepEqual(m.live, ['opus-2']); assert.equal(m.warning, undefined);
+  assert.equal(s.get('SELECT kind FROM kind_mail WHERE workspace_id=? AND message_id=?', s.ws, Number(m.id.slice(1))).kind, 'opus-*');
+  assert.equal(events(s, m.id, 'sent')[0].kind, 'opus-*');
+  assert.ok(receipt(s, m.id, 'astra-1') && !receipt(s, m.id, 'opus-2'), 'only the named recipient has a receipt until a claim');
+  // A kind of the sender and a named recipient alone is refused; so is a kind with nothing left after relays.
+  code(() => as(s, 'opus-1', () => send(s, ['opus-2', 'opus-3', 'opus-*'], 'x')), 2, /No role can receive mail for opus-\*.*opus-1 \(the sender/);
+  as(s, 'human', () => setWorkspaceSettings(s, { guard_relays: ['astra-1'], human_relays: { human: ['astra-2'] } }));
+  code(() => as(s, 'opus-1', () => send(s, ['astra-*'], 'x')), 2, /astra-1 \(a guard relay.*astra-2 \(a guard relay/);
+  code(() => as(s, 'opus-1', () => send(s, ['astra-*', 'opus-*'], 'x')), 2, /One kind per mail/);
+  code(() => as(s, 'opus-1', () => send(s, ['opus-*'], 'x', { handover: true })), 2, /never a kind/);
+  // No live slot: accepted with a warning, exit 0.
+  const quiet = as(s, 'opus-2', () => send(s, ['opus-*'], 'Anyone?'));
+  assert.deepEqual(quiet.live, []); assert.match(quiet.warning, /No live opus-\* slot can take it now/);
+});
+
+test('a claim binds one slot: a second claim and a stale read lose without writes, and only the claimer acknowledges', t => {
+  const { s, path } = fixture(t);
+  for (const r of ['opus-2', 'opus-3']) live(s, r);
+  const m = as(s, 'opus-1', () => send(s, ['opus-3', 'opus-*'], 'Read M please', { urgent: true }));
+  const got = as(s, 'opus-2', () => s.tx(() => claimKindMail(s, 'opus-2')));
+  assert.deepEqual(got.map(c => c.message), [m.id]);
+  assert.equal(as(s, 'opus-3', () => s.tx(() => claimKindMail(s, 'opus-3'))).length, 0, 'a named recipient never claims the kind copy');
+  // A slot that read before the claim landed: its insert hits the open-claim index and writes nothing.
+  live(s, 'opus-1');
+  const other = new Store(path, 'opus-1'); other.use('team'); t.after(() => other.close());
+  const stale = [{ message_id: Number(m.id.slice(1)), kind: 'opus-*', sender: 'astra-1', urgent: 1, reply: 0, immediate: 0 }];
+  const real = other.all.bind(other);
+  other.all = (sql, ...p) => /FROM kind_mail k JOIN messages m/.test(sql) && /NOT EXISTS/.test(sql) ? stale : real(sql, ...p);
+  const before = s.get('SELECT max(id) n FROM events').n;
+  // opus-1 is the sender here, so a stale read is the only way it could even try: the trigger refuses it.
+  assert.throws(() => other.tx(() => claimKindMail(other, 'opus-1')), /does not claim its own mail/);
+  const m2 = as(s, 'astra-1', () => send(s, ['opus-*'], 'second'));
+  as(s, 'opus-2', () => s.tx(() => claimKindMail(s, 'opus-2')));
+  stale[0] = { ...stale[0], message_id: Number(m2.id.slice(1)) };
+  const lost = other.tx(() => claimKindMail(other, 'opus-1', { only: [Number(m2.id.slice(1))] }));
+  assert.deepEqual(lost, []);
+  assert.equal(claims(s, m2.id).length, 1); assert.equal(receipt(s, m2.id, 'opus-1'), undefined);
+  assert.equal(events(s, m2.id, 'claimed').length, 1);
+  assert.ok(s.get('SELECT max(id) n FROM events').n > before);
+  // Acknowledgement: the named recipient's own copy goes the ordinary way; the claimer's ends its claim as done.
+  as(s, 'opus-3', () => acknowledgeMany(s, [m.id]));
+  as(s, 'opus-2', () => acknowledgeMany(s, [m.id]));
+  const [c] = claims(s, m.id);
+  assert.ok(c.done_at && c.delivered_at && !c.released_at);
+  code(() => as(s, 'opus-1', () => acknowledgeMany(s, [m2.id])), 3);
+});
+
+test('an undelivered claim expires, its claimer cools down, another slot takes it, and nothing unrelated is written', t => {
+  const { s } = fixture(t);
+  for (const r of ['opus-2', 'opus-3']) live(s, r);
+  const now = Date.now();
+  const m = as(s, 'opus-1', () => send(s, ['opus-*'], 'needs a reader', { needsReply: true }));
+  as(s, 'opus-2', () => s.tx(() => claimKindMail(s, 'opus-2', { now })));
+  assert.equal(as(s, 'opus-2', () => kindDue(s, 'opus-2', now)), now + SHORT_MS);
+  const later = now + SHORT_MS + 1;
+  const released = as(s, 'opus-3', () => s.tx(() => sweepClaims(s, { now: later })));
+  assert.deepEqual(released.map(r => r.release_reason), ['not delivered']);
+  assert.equal(receipt(s, m.id, 'opus-2'), undefined);
+  assert.deepEqual(events(s, m.id, 'offered').map(e => e.kind), ['opus-*']);
+  // The claimer in its cooldown: no claim and no write at all.
+  const mark = s.get('SELECT max(id) n FROM events').n;
+  assert.deepEqual(as(s, 'opus-2', () => s.tx(() => claimKindMail(s, 'opus-2', { now: later }))), []);
+  assert.equal(s.get('SELECT max(id) n FROM events').n, mark, 'a cooldown look writes nothing');
+  assert.equal(as(s, 'opus-2', () => kindDue(s, 'opus-2', later)), Date.parse(claims(s, m.id)[0].released_at) + SHORT_MS);
+  assert.equal(as(s, 'opus-3', () => s.tx(() => claimKindMail(s, 'opus-3', { now: later }))).length, 1);
+  // Delivered by its exact claim: it no longer expires. A stale confirmation changes nothing and is recorded.
+  const c = claims(s, m.id).at(-1);
+  assert.deepEqual(as(s, 'opus-3', () => s.tx(() => confirmDelivered(s, 'opus-3', { [m.id]: c.id }, later))), []);
+  assert.deepEqual(as(s, 'opus-2', () => s.tx(() => confirmDelivered(s, 'opus-2', { [m.id]: c.id - 1 }, later))), [m.id]);
+  assert.equal(events(s, m.id, 'delivery-stale').length, 1);
+  assert.deepEqual(as(s, 'opus-1', () => s.tx(() => sweepClaims(s, { now: later + LONG_MS * 5 }))), []);
+});
+
+test('generations: a reused generation number with another worker id ends the claim; an unknown process does not, a gone one only for the supervisor', t => {
+  const { s, path } = fixture(t);
+  const g1 = generation(s, 'opus-2', { g: 1 });
+  const m = as(s, 'opus-1', () => send(s, ['opus-*'], 'for a managed slot'));
+  // Without its credentials the role cannot claim; with them it binds its worker id and generation.
+  assert.throws(() => as(s, 'opus-2', () => s.tx(() => claimKindMail(s, 'opus-2'))), /generation is missing or stale/);
+  own(path, 'opus-2', g1, o => o.tx(() => claimKindMail(o, 'opus-2')));
+  const [c] = claims(s, m.id);
+  assert.equal(c.worker_id, g1.id); assert.equal(c.generation, 1);
+  own(path, 'opus-2', g1, o => o.tx(() => confirmDelivered(o, 'opus-2', claimsFor(o, 'opus-2', [m.id]))));
+  // Unknown process identity (no pid): kept, also by the supervisor. A dead pid: kept for others, ended by the supervisor.
+  assert.equal(generationEnded(s, g1.id, 1, true), false);
+  s.run('UPDATE managed_workers SET pid=?,process_start=? WHERE id=?', 2_147_000_000, '1:1:boot', g1.id);
+  assert.equal(generationEnded(s, g1.id, 1, false), false);
+  assert.equal(generationEnded(s, g1.id, 1, true), true);
+  assert.deepEqual(as(s, 'opus-3', () => s.tx(() => sweepClaims(s))), []);
+  // The same generation number under another worker id is another generation.
+  generation(s, 'opus-2', { g: 1, id: 'w-opus-2-again' });
+  const out = as(s, 'opus-3', () => s.tx(() => sweepClaims(s)));
+  assert.deepEqual(out.map(r => r.release_reason), ['generation ended']);
+  assert.equal(receipt(s, m.id, 'opus-2'), undefined);
+});
+
+test('a session that ended gives its claim back; an unmanaged slot binds its session', t => {
+  const { s } = fixture(t);
+  live(s, 'opus-2');
+  const m = as(s, 'opus-1', () => send(s, ['opus-*'], 'x'));
+  as(s, 'opus-2', () => s.tx(() => claimKindMail(s, 'opus-2')));
+  assert.ok(claims(s, m.id)[0].session_started);
+  s.run('UPDATE sessions SET ended_at=? WHERE role=?', iso(Date.now()), 'opus-2');
+  assert.deepEqual(as(s, 'opus-3', () => s.tx(() => sweepClaims(s))).map(r => r.release_reason), ['session ended']);
+});
+
+test('a role change before the first delivery gives the claim back unread; a hand-back is never claimed again by its slot', t => {
+  const { s } = fixture(t);
+  for (const r of ['opus-2', 'opus-3']) live(s, r);
+  const m = as(s, 'opus-1', () => send(s, ['opus-*'], 'first'));
+  as(s, 'opus-2', () => s.tx(() => claimKindMail(s, 'opus-2')));
+  as(s, 'human', () => setWorkspaceSettings(s, { named_roles: ['opus-2'] }));
+  const may = as(s, 'opus-2', () => kindMailGate(s, 'opus-2'));
+  assert.equal(may(m.id), false);
+  assert.equal(claims(s, m.id)[0].release_reason, 'not eligible');
+  as(s, 'human', () => setWorkspaceSettings(s, { named_roles: [] }));
+  as(s, 'opus-3', () => s.tx(() => claimKindMail(s, 'opus-3')));
+  const back = as(s, 'opus-3', () => handBack(s, m.id, 'not my area'));
+  assert.equal(back.handed_back, true);
+  assert.deepEqual(events(s, m.id, 'released').map(e => e.reason), ['not eligible', 'handed back']);
+  assert.deepEqual(as(s, 'opus-3', () => s.tx(() => claimKindMail(s, 'opus-3', { now: Date.now() + LONG_MS * 2 }))), []);
+  code(() => as(s, 'opus-3', () => handBack(s, m.id, 'again')), 3, /no claim of yours/);
+  assert.equal(as(s, 'opus-2', () => s.tx(() => claimKindMail(s, 'opus-2', { now: Date.now() + LONG_MS * 2 }))).length, 1, 'after its cooldown the first slot may take it');
+});
+
+test('the waiter claims and wakes its session; the wake confirms delivery by claim; the sender hears of unclaimed mail once', async t => {
+  const { s } = fixture(t);
+  live(s, 'opus-2');
+  as(s, 'opus-2', () => saveNotificationProgress(s, { cursor: s.get('SELECT max(id) n FROM events').n, expected_version: 0 }));
+  const m = as(s, 'opus-1', () => send(s, ['opus-*'], 'please answer', { needsReply: true }));
+  const woke = await as(s, 'opus-2', () => waitForWork(s, { timeout: 2, settle: 0, kindMail: 'claim' }));
+  assert.equal(woke.reason, 'reply-needed'); assert.equal(woke.message.id, m.id);
+  const map = as(s, 'opus-2', () => claimsFor(s, 'opus-2', [m.id]));
+  as(s, 'opus-2', () => saveNotificationProgress(s, { cursor: woke.cursor, expected_version: 1, delivered: [m.id], claims: map }));
+  assert.ok(claims(s, m.id)[0].delivered_at);
+  // Without kindMail the waiter neither claims nor sees kind mail.
+  const n = as(s, 'opus-3', () => send(s, ['opus-*'], 'nobody live', { needsReply: true }));
+  const past = Date.now() + SHORT_MS + 1;
+  assert.deepEqual(as(s, 'opus-3', () => s.tx(() => noticeUnclaimed(s, 'opus-3', past))), [n.id]);
+  assert.deepEqual(as(s, 'opus-3', () => s.tx(() => noticeUnclaimed(s, 'opus-3', past))), [], 'said once');
+});
+
+test('a pending wake claims only for its enrollment target; a stale enrollment claims nothing and reads no text', t => {
+  const { s, path } = fixture(t);
+  const g1 = generation(s, 'opus-2', { g: 3 });
+  const m = as(s, 'opus-1', () => send(s, ['opus-*'], 'offered'));
+  const offer = () => ({ role: 'opus-2', reason: 'digest', cursor: 0, digest: { entries: [{ id: m.id, from: 'opus-1', kind: 'kind-mail', summary: '', group: 'other' }], total: 1, flush: 'immediate', settle: 0, settle_max: 0, has_more: false } });
+  const enroll = target => s.event('wake-enrollment', 'opus-2', 'opened', { session: 1, thread: 't', stopGeneration: 0, target });
+  // Enrolled for an earlier generation: nothing claimed, the entry leaves the digest.
+  let epoch = as(s, 'human', () => s.tx(() => enroll({ worker_id: g1.id, generation: 2 })));
+  let result = offer();
+  assert.deepEqual(own(path, 'opus-2', g1, o => o.tx(() => claimOffers(o, epoch, result))), []);
+  assert.equal(result.digest.entries.length, 0); assert.equal(claims(s, m.id).length, 0);
+  epoch = as(s, 'human', () => s.tx(() => enroll({ worker_id: g1.id, generation: 3 })));
+  result = offer();
+  assert.deepEqual(own(path, 'opus-2', g1, o => o.tx(() => claimOffers(o, epoch, result))), [m.id]);
+  assert.equal(result.digest.entries[0].kind, 'mail');
+});

@@ -1,3 +1,4 @@
+import { claimable, claimedAsSent, claimKindMail, kindDue, noticeUnclaimed } from './kind-mail.js';
 import { WAKEABLE_TASK_SQL, offeredTask } from './pick.js';
 import { kindRefusal, slotsOf } from './kinds.js';
 import { currentPing, noticeBody } from './supervisor-notices.js';
@@ -57,6 +58,11 @@ export interface WaitOptions {
   /** Ask a quiet agent role why (T1253); wake sets it, since the nudge writes its own events. */
   nudge?:boolean;
   onPoll?:()=>void;
+  /**
+   * Mail to a kind (T4245): a session's own waiter claims it ('claim'); the Codex launcher, which is not the session,
+   * only offers it in the digest ('offer') for the session's wake --pending to claim. Unset: kind mail is not looked for.
+   */
+  kindMail?:'claim'|'offer';
 }
 const ORDINARY_MAIL_SECONDS=60*60;
 const maximum=(s:Store):number=>Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?',s.ws)!.n);
@@ -66,7 +72,7 @@ const maximum=(s:Store):number=>Number(s.get('SELECT coalesce(max(id),0) n FROM 
  * in SQL instead of being read and dropped one by one in each waiter (T3107). Takes the role twice.
  */
 export const RELEVANT_EVENTS=`(entity IN ('task','question') OR ((entity='supervisor-ping' OR (entity='reminder' AND action='due') OR (entity='job' AND action='finished')) AND entity_id=?)
-  OR (entity='message' AND action='sent' AND EXISTS (SELECT 1 FROM receipts r WHERE r.workspace_id=events.workspace_id
+  OR (entity='message' AND action IN ('sent','claimed') AND EXISTS (SELECT 1 FROM receipts r WHERE r.workspace_id=events.workspace_id
     AND r.recipient=? AND r.message_id=CAST(substr(events.entity_id,2) AS INTEGER))))`;
 /**
  * What another connection has committed, and the newest event, as one cheap read (T3107): while both stay as they were, a
@@ -394,9 +400,28 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   const nudgeState:NudgeState={next:nudgeMinutes?clock.now():Infinity,start:{id:latest,at:clock.now()},checked:0,answer:0};
   let freeNext=nudgeMinutes?clock.now():Infinity;
   let nudged=false,beatNext=0,seenMark='',scanned:number|undefined;
+  // T4245: kind mail is looked at when the database changed or a clock of its own is due (an expiry, a cooldown's end,
+  // an unclaimed notice); a look that finds nothing to claim writes nothing.
+  const kindMode=options.kindMail;let kindNext=kindMode?0:Infinity;const offered=new Set<string>();
   for(;;) {
     options.onPoll?.();
     priority=undefined;
+    if(kindMode&&(changeMark(s)!==seenMark||clock.now()>=kindNext)) {
+      const at=clock.now(),look=s.snapshot(()=>({open:claimable(s,actor,at),due:kindDue(s,actor,at)}));
+      kindNext=look.due;
+      if(kindMode==='offer') {
+        for(const m of look.open) {
+          const id=`M${m.message_id}`;
+          if(offered.has(id)||observer?.deliveredMail.has(id))continue;
+          offered.add(id);
+          if(!add({id,from:String(m.sender),kind:'kind-mail',summary:`mail to ${m.kind}; this wake claims it for ${actor}`,group:'other'},Number(m.urgent)===1))return digest('capacity');
+        }
+      } else if(look.open.length||look.due<=at) {
+        const unclaimed=s.tx(()=>{claimKindMail(s,actor,{now:at});return noticeUnclaimed(s,actor,at);});
+        for(const id of unclaimed)if(!add({id,from:actor,kind:'unclaimed',summary:`your mail to a kind is still unclaimed: no slot took it in time. sassato sent --claims --as ${actor} --workspace ${s.workspace}`,group:'other'}))return digest('capacity');
+        kindNext=s.snapshot(()=>kindDue(s,actor,clock.now()));
+      }
+    }
     // T2664: the waiters that look for stalls leave a mark that the loop still runs.
     if(options.nudge&&clock.monotonic()>=beatNext){touchBeat(s,actor);beatNext=clock.monotonic()+BEAT_EVERY;}
     const hit=stopHit();
@@ -432,7 +457,10 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
       if(entries.size&&window.reason(clock.monotonic())==='max')return priority?digest('immediate',priority):digest('max');
       const events=s.all(`SELECT id,entity,entity_id,actor,action,detail FROM events WHERE workspace_id=? AND id>? AND id<=? AND ${RELEVANT_EVENTS} ORDER BY id LIMIT 200`,s.ws,cursor,bound,actor,actor);
       more=events.length===200;
-      for(const event of events) {
+      for(const raw of events) {
+        // A claim of this role's reads as the mail's sent event; another role's claim is passed over (T4245).
+        const event=claimedAsSent(s,actor,raw);
+        if(!event){cursor=raw.id;continue;}
         const wake=workflow(s,actor,event);
         if(!settle){cursor=event.id;if(wake&&!skip.has(wake.message?.reply?'reply-needed':wake.reason))return wake;continue;}
         // Ordinary mail opens a digest of its own (T1233): before, it joined one only while another entry was
@@ -529,7 +557,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
     // A bounded snapshot permits writers and checkpoints between batches and sleeps.
     const idleDelay=idle&&!idleReceipt?idleState.next-at:Infinity;
     const nudgeDelay=nudgeMinutes&&!nudged?Math.max(0,Math.min(nudgeState.next,freeNext)-clock.now()):Infinity;
-    await clock.sleep(nextPause(more,remaining,Math.min(window.deadline()-at,idleDelay,nudgeDelay,mailDue-clock.now())));
+    await clock.sleep(nextPause(more,remaining,Math.min(window.deadline()-at,idleDelay,nudgeDelay,mailDue-clock.now(),Math.max(0,kindNext-clock.now()))));
   }
 }
 function idleWork(s:Store,actor:string) {

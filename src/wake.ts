@@ -1,3 +1,5 @@
+import { claimsFor, kindMailGate } from './kind-mail.js';
+import { claimOffers } from './pending-wake.js';
 import { noticeBody } from './supervisor-notices.js';
 // sas wake (T977): one call per wake. It acknowledges the mail a role handled since the last wake, waits
 // like `wait`, then prints what the role needs to act without a second read (STOP, each digest entry with
@@ -34,7 +36,7 @@ export interface WakeOptions extends WaitOptions {
   /** Told at once, before the wait, when a long wait leaves ready work (waiting is not idle). */
   armNotice?: (line: string) => void;
 }
-export interface WakeOutcome { text: string; result: WaitResult; acknowledged: string[]; delivered?: string[]; commit?: () => { saved: boolean; line: string } }
+export interface WakeOutcome { text: string; result: WaitResult; acknowledged: string[]; delivered?: string[]; claims?: Record<string, number>; commit?: () => { saved: boolean; line: string } }
 
 /** Text as written, with control characters other than newlines removed and a marked cut. */
 export function wakeText(value: unknown, id: string, limit = WAKE_TEXT_LIMIT): string {
@@ -176,8 +178,11 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
       const stop = workerStop(s,process.env.CODEX_THREAD_ID);
       if (stop) return formatWake(s,options,0,stop,[]);
       const pending = readPendingWake(s,process.env.CODEX_THREAD_ID);
+      // T4245: offered kind mail is claimed here, in this writer transaction, after the enrollment, thread, progress and
+      // STOP checks above and before any text is read; what another slot took first leaves the digest unread.
+      claimOffers(s,pending.epoch,pending.result);
       const output = formatWake(s,options,pending.progress.cursor,pending.result,[]);
-      return {...output,commit:()=>pending.commit(output.delivered??[])};
+      return {...output,commit:()=>pending.commit(output.delivered??[],output.claims)};
     });
   }
   if(process.platform==='linux')await waitForBootCleanup(()=>activeStop(s,[actor],options.stopFile),undefined,undefined,s);
@@ -210,7 +215,7 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
       if (ready.length) options.armNotice(`Waiting is not idle: ${ready.join(', ')} ${ready.length > 1 ? 'are' : 'is'} ready for you while this wait (about ${expect} minutes) runs.`);
     }
     const { waitingFor: _w, expectMinutes: _e, armNotice: _a, ...wait } = options;
-    result = await retryBusy(() => waitWithManagedObservation(s, { ...wait, since, nudge: true, onPoll }));
+    result = await retryBusy(() => waitWithManagedObservation(s, { ...wait, since, nudge: true, onPoll, kindMail: 'claim' }));
     onPoll();
   } catch (error) {
     // A waiter that failed is not left looking armed.
@@ -309,10 +314,14 @@ function formatWake(s: Store, options: WakeOptions, since: number, result: WaitR
     return { text: lines.join('\n'), result, acknowledged };
   }
   // Everything is built first and the cursor saved last, so nothing is saved that was not ready to print.
-  const entries = result.digest?.entries ?? [];
+  // T4245: kind mail is printed only under this caller's own claim; one given back meanwhile is left out unread.
+  const may = kindMailGate(s, actor);
+  const entries = (result.digest?.entries ?? []).filter((entry) => may(entry.id));
   const shown = new Set([...entries.map((entry) => entry.id), ...(result.message ? [String(result.message.id)] : [])]);
-  const { rows: left, more: leftMore } = waiting(s, actor, shown);
+  const { rows: waitingRows, more: leftMore } = waiting(s, actor, shown);
+  const left = waitingRows.filter((m) => may(`M${m.id}`));
   const delivered = [...[...shown].map((id) => (/^\d+$/.test(id) ? `M${id}` : id)), ...left.map((m) => `M${m.id}`)].filter((id) => /^M\d+$/.test(id));
+  const claims = claimsFor(s, actor, delivered);
   const quiet = !entries.length && !left.length && result.reason === 'timeout';
   const idle=result.idle??result.scored?.idle;
   const unchanged=unchangedIdleText(idle);
@@ -367,7 +376,7 @@ function formatWake(s: Store, options: WakeOptions, since: number, result: WaitR
     try {
       const saved=s.tx(()=>{
         if(activeStop(s,[actor],options.stopFile))return false;
-        saveNotificationProgress(s,{cursor:result.cursor,expected_version:version,scored:result.scored,idle:result.idle,delivered});
+        saveNotificationProgress(s,{cursor:result.cursor,expected_version:version,scored:result.scored,idle:result.idle,delivered,claims});
         return true;
       });
       return saved?{saved,line:`Cursor ${result.cursor} saved.`}:
@@ -387,20 +396,20 @@ function formatWake(s: Store, options: WakeOptions, since: number, result: WaitR
   if (quiet && !asks.length) {
     if (closes) lines.push(closes);
     lines.push(`Nothing new for ${actor} · cursor ${result.cursor} · re-arm: ${rearm([])}`);
-    return { text: lines.join('\n'), result, acknowledged, delivered, commit };
+    return { text: lines.join('\n'), result, acknowledged, delivered, claims, commit };
   }
   if(idleOnly && !asks.length){
     if (closes) lines.push(closes);
     lines.push(`nothing new: re-arm only · ${unchanged} · ${options.pending?'The launcher owns the waiter.':rearm([])}`);
-    return {text:lines.join('\n'),result,acknowledged,delivered,commit};
+    return {text:lines.join('\n'),result,acknowledged,delivered,claims,commit};
   }
   lines.push(`Wake for ${actor}: ${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}${result.digest ? ` (${result.digest.flush})` : ''} · cursor ${result.cursor}`, ...body, ...(closes ? [closes] : []), ...asks);
   if (options.pending) {
     lines.push('Handle this digest and checkpoint. The launcher owns the waiter.');
     if (toAck.length) lines.push(`Acknowledge handled mail with sassato ack ${toAck.join(' ')} --as ${actor} --workspace ${s.workspace}.`);
-    return {text:lines.join('\n'),result,acknowledged,delivered};
+    return {text:lines.join('\n'),result,acknowledged,delivered,claims};
   }
   lines.push(`Then: handle these, put your writes and one checkpoint in one command, and re-arm in the same response: ${rearm(toAck)}`);
   if (toAck.length) lines.push(`(--ack ${toAck.join(',')} acknowledges that mail when the waiter starts; leave out any you have not handled.)`);
-  return { text: lines.join('\n'), result, acknowledged, delivered, commit };
+  return { text: lines.join('\n'), result, acknowledged, delivered, claims, commit };
 }
