@@ -313,3 +313,15 @@ test('an offer ends when its task is moved to another kind (T4240)', (t) => {
   const [o] = f.round().filter((p) => p.task === id);
   assert.equal(o.outcome, 'offered'); assert.equal(o.role, 'sonnet-1');
 });
+
+test('an offer ends when its slot is opted out and back in between rounds (T4240)', (t) => {
+  const f = fixture(t, { placement: ['opus-2', 'opus-3'] });
+  f.live('opus-2');
+  const id = f.kind('Opt out and in');
+  assert.equal(f.round()[0].outcome, 'offered');
+  f.as('human', () => setWorkspaceSettings(f.s, { placement_roles: ['opus-3'] }));
+  f.as('human', () => setWorkspaceSettings(f.s, { placement_roles: ['opus-2', 'opus-3'] }));
+  const after = f.round().filter((p) => p.task === id);
+  assert.ok(after.every((p) => !/offered to opus-2/.test(p.reason)), JSON.stringify(after));
+  assert.match(f.events('offer-lapsed', id)[0].reason, /opted out/);
+});

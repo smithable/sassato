@@ -179,6 +179,10 @@ function offerLapsed(s: Store, o: Row, now: number): string | undefined {
   // A STOP of the slot since the offer ends it, even when resumed before this round saw it.
   if (s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity='stop' AND action='requested' AND id>? AND json_extract(detail,'$.role')=? LIMIT 1`, s.ws, Number(o.event), o.role))
     return 'a STOP of the slot came after it';
+  // Opted out (or named apart) at any point since the offer ends it, even when opted in again before a round saw it.
+  const optedOut = s.all(`SELECT detail FROM events WHERE workspace_id=? AND entity='workspace' AND action='settings-updated' AND id>?`, s.ws, Number(o.event))
+    .some((e) => { const set = JSON.parse(String(e.detail)).settings ?? {}; return !(set.placement_roles ?? []).includes(o.role) || (set.named_roles ?? []).includes(o.role); });
+  if (optedOut) return 'the slot was opted out of placement since';
   const row = s.get('SELECT for_kind FROM tasks WHERE workspace_id=? AND id=?', s.ws, Number(String(o.task).slice(1)));
   if (row?.for_kind !== o.kind) return 'the task is no longer for this kind';
   const w = liveWorker(s, o.role);
