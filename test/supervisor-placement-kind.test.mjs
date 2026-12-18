@@ -225,15 +225,17 @@ test('a legacy hold (startNext) is left alone by the placement timeout (T4240)',
 });
 
 test('a slot is not started a third time after two holds it never took; an edit, a role change or a day resets that (T4240)', (t) => {
-  for (const reset of ['none', 'edit', 'role', 'day']) {
+  for (const reset of ['none', 'edit-before', 'edit', 'role', 'day']) {
     const f = fixture(t, { placement: ['opus-1', 'opus-2'], start: ['opus-1', 'opus-2'] });
     f.retired('opus-1'); f.retired('opus-2');
     const id = f.kind(`Retry ${reset}`);
+    // An edit before the failures resets nothing: the order of events decides, not the clock (the same millisecond is common).
+    if (reset === 'edit-before') f.as('human', () => f.s.event('task', id, 'noted', { note: 'before' }));
     for (let i = 0; i < 2; i += 1) f.as('lead', () => f.s.event('task', id, 'reservation-ended', { reservation: { request: i, kind: 'opus-*', slot: 'opus-1' } }));
     if (reset === 'edit') f.as('human', () => f.s.event('task', id, 'noted', { note: 'scope narrowed' }));
     if (reset === 'role') f.as('human', () => setRole(f.s, 'opus-1', OPUS));
     const [p] = f.round(reset === 'day' ? Date.now() + 86_400_000 + 1000 : Date.now());
-    assert.equal(p.role, reset === 'none' ? 'opus-2' : 'opus-1', reset);
+    assert.equal(p.role, ['none', 'edit-before'].includes(reset) ? 'opus-2' : 'opus-1', reset);
   }
 });
 
@@ -270,4 +272,32 @@ test('an unstartable kind task takes no worker from the next; ordinary work keep
   const ordinary = h.task('Ordinary', { needs: 'sonnet', priority: 10 });
   const [o] = h.round().filter((p) => p.task === ordinary);
   assert.equal(o.outcome, 'fresh-start'); assert.equal(o.role, 'sonnet-1');
+});
+
+test('an offer that lapsed stays lapsed after a resume or a return to placement (T4240)', (t) => {
+  const f = fixture(t, { placement: ['opus-2'] });
+  f.live('opus-2');
+  const id = f.kind('Revive?'), now = Date.now();
+  assert.equal(f.round(now)[0].outcome, 'offered');
+  f.as('human', () => requestStop(f.s, ['opus-2']));
+  f.round(now + 1000);
+  f.as('human', () => resumeWork(f.s, ['opus-2']));
+  const after = f.round(now + 2000).filter((p) => p.task === id);
+  assert.ok(after.every((p) => !/offered to opus-2/.test(p.reason)), JSON.stringify(after));
+  assert.equal(f.events('offered', id).length, 1);
+  assert.equal(f.events('offer-lapsed', id).length, 1);
+});
+
+test('a STOP for the supervisor between the scan and the write keeps an unclaimed hold (T4240)', (t) => {
+  const f = fixture(t, { placement: ['opus-1'], start: ['opus-1'] });
+  f.retired('opus-1');
+  const id = f.kind('Held');
+  const [p] = f.round();
+  f.live('opus-1', { key: `start-${p.request}`, released: new Date(0).toISOString() });
+  const real = f.s.tx.bind(f.s);
+  let once = true;
+  f.s.tx = (fn) => { if (once) { once = false; f.as('human', () => requestStop(f.s, ['lead'])); } return real(fn); };
+  assert.deepEqual(f.as('lead', () => endUnclaimedHolds(f.s, Date.now())), []);
+  f.s.tx = real;
+  assert.equal(f.s.task(id).owner, 'opus-1');
 });

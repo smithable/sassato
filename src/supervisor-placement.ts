@@ -157,10 +157,24 @@ const bound = (s: Store, row: Row): boolean => !!s.get('SELECT 1 FROM checkout_b
 
 /** T4240: the placement offers of a task, newest first. */
 const offersOf = (s: Store, task: string): Row[] =>
-  s.all(`SELECT detail FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='offered' ORDER BY id DESC`, s.ws, PLACEMENT, task).map((e) => JSON.parse(String(e.detail)));
+  s.all(`SELECT id,detail FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='offered' ORDER BY id DESC`, s.ws, PLACEMENT, task)
+    .map((e) => ({ ...JSON.parse(String(e.detail)), event: Number(e.id) }));
+
+/** Records, once, each of the task's offers that lapsed, with the reason: it stays lapsed whatever comes back later. */
+function settleOffers(s: Store, task: string, now: number): void {
+  for (const o of offersOf(s, task)) {
+    const why = offerLapsed(s, o, now);
+    if (why && !s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='offer-lapsed' AND json_extract(detail,'$.offer')=? LIMIT 1`, s.ws, PLACEMENT, task, o.event))
+      s.event(PLACEMENT, task, 'offer-lapsed', { offer: o.event, role: o.role, worker_id: o.worker_id, generation: o.generation, reason: why });
+  }
+}
 
 /** Why an offer no longer stands, or undefined while it does. An offer that lapsed holds nothing back. */
 function offerLapsed(s: Store, o: Row, now: number): string | undefined {
+  // Once lapsed, an offer stays lapsed: a resume or a return to placement_roles does not bring it back.
+  const said = s.get(`SELECT detail FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='offer-lapsed'
+    AND json_extract(detail,'$.offer')=? LIMIT 1`, s.ws, PLACEMENT, o.task, Number(o.event));
+  if (said) return String(JSON.parse(String(said.detail)).reason);
   if (now >= Number(o.until)) return 'its time ran out';
   const w = liveWorker(s, o.role);
   if (!w || w.id !== o.worker_id || Number(w.generation) !== Number(o.generation)) return 'the generation it was made to is gone';
@@ -177,9 +191,9 @@ const standingOfferOf = (s: Store, task: string, now: number): Row | undefined =
 /** B2: a fresh generation that holds a launch task, or has an offer standing for another task, gets no further offer. */
 function outstanding(s: Store, role: string, w: Row, task: string, now: number): boolean {
   if (s.all("SELECT * FROM tasks WHERE workspace_id=? AND owner=? AND status IN ('open','blocked')", s.ws, role).length) return true;
-  return s.all(`SELECT entity_id,detail FROM events WHERE workspace_id=? AND entity=? AND action='offered' AND entity_id<>?
+  return s.all(`SELECT id,entity_id,detail FROM events WHERE workspace_id=? AND entity=? AND action='offered' AND entity_id<>?
     AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=?`, s.ws, PLACEMENT, task, w.id, w.generation)
-    .some((e) => !offerLapsed(s, JSON.parse(String(e.detail)), now) && !s.task(String(e.entity_id)).owner);
+    .some((e) => !offerLapsed(s, { ...JSON.parse(String(e.detail)), event: Number(e.id) }, now) && !s.task(String(e.entity_id)).owner);
 }
 
 /**
@@ -187,11 +201,12 @@ function outstanding(s: Store, role: string, w: Row, task: string, now: number):
  * task by anyone but the supervisor, the last change of the slot's role, and a day ago.
  */
 function failedHolds(s: Store, task: string, role: string, now: number): number {
-  const marks = [new Date(now - 86_400_000).toISOString(),
-    s.get("SELECT max(created_at) at FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND actor<>?", s.ws, task, s.requireActor())?.at,
-    s.get("SELECT max(created_at) at FROM events WHERE workspace_id=? AND entity='role' AND entity_id=? AND action='updated'", s.ws, role)?.at].filter(Boolean).map(String).sort();
+  // A reset orders by event id (the same millisecond cannot hide it); the day is a time.
+  const after = Math.max(0,
+    Number(s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND actor<>?", s.ws, task, s.requireActor())?.id ?? 0),
+    Number(s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='role' AND entity_id=? AND action='updated'", s.ws, role)?.id ?? 0));
   return Number(s.get(`SELECT count(*) n FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='reservation-ended'
-    AND json_extract(detail,'$.reservation.slot')=? AND created_at>=?`, s.ws, task, role, marks[marks.length - 1])!.n);
+    AND json_extract(detail,'$.reservation.slot')=? AND id>? AND created_at>=?`, s.ws, task, role, after, new Date(now - 86_400_000).toISOString())!.n);
 }
 
 /** The retirement a fresh start of the role follows, as startNext names it in a hold. */
@@ -257,6 +272,8 @@ export function endUnclaimedHolds(s: Store, now: number, recovering: Set<string>
   for (const held of s.all("SELECT id FROM tasks WHERE workspace_id=? AND owner IS NOT NULL AND for_kind IS NOT NULL AND status IN ('open','blocked') ORDER BY id", s.ws)) {
     const task = `T${held.id}`;
     const ended = s.tx(() => {
+      // Read again in the transaction that writes: a STOP or an install hold since the scan keeps every hold.
+      if (activeStop(s, [s.requireActor()]) || holdActive(s)) return false;
       const r = holdOf(s, s.task(task));
       if (!r || recovering.has(r.slot) || activeStop(s, [r.slot])) return false;
       const asked = s.get("SELECT detail FROM events WHERE workspace_id=? AND id=? AND entity='supervisor-start' AND action='requested'", s.ws, r.request);
@@ -400,6 +417,7 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
       // T4240: owned kind work (a hold, or kept by its owner) is never moved; handed-off or bound work is not placed.
       if (row.owner || pendingHandoff(s, row) || bound(s, row)) continue;
       try {
+        s.tx(() => settleOffers(s, task, now));
         const plan = planKind(s, row, now, round, startKind);
         const placed = apply(s, row, plan, () => planKind(s, s.task(task), now, round, startKind));
         if (placed) { out.push(placed); io.log({ event: 'placement', ...placed }); }
