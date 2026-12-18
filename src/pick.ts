@@ -3,13 +3,12 @@
 import { holdActive, holdReason } from './install-hold.js';
 import { loadavg } from 'node:os';
 import { machine } from './jobs.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { coordinators, workspaceSettings } from './workspace-settings.js';
 import { more, type ExistingPull } from './existing-work.js';
 import type { Row, Store } from './storage.js';
 import { newWorkerKinds, placementCheck, type Finding } from './placement.js';
 
 export const PICK_MIN_MB = 3000;
-const coordinators = (role?: string | null) => role ? ['fable', 'hassist', role] : ['fable', 'hassist'];
 // Daily feedback stays in task listings. Explicit ownership turns it into work.
 export const WAKEABLE_TASK_SQL = "(t.owner IS NOT NULL OR t.title NOT LIKE 'Feedback%')";
 // T3220: what adds almost no load (a read, a document, research, a design note) is still given at a high load, if not heavy.

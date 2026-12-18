@@ -7,7 +7,7 @@ import { type Store, type Row, type Param } from './storage.js';
 import { AppError, check, text, safe, integer, id, now } from './errors.js';
 import { assertWorkAllowed } from './control.js';
 import { checkQuestionNextSteps, humanRole, questionNextSteps } from './humans.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { coordinators, workspaceSettings } from './workspace-settings.js';
 import { isRelay } from './said.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
 import { recordClosing } from './stats.js';
@@ -293,9 +293,15 @@ export function markFactAnswer(s: Store, task: string, fact: { id: string; key: 
   });
 }
 export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string | null; type?: string | null; needs?: string | null; effort?: string | null; heavy?: boolean; category?: string | null; size?: string | null; causedBy?: string | null; ui?: string | null; scope?: string | null; critical?: boolean; placementReason?: string }
+// T4181: the orchestrator and HA retarget any open, unowned task, also one a script made or one for a role that is gone, and nothing else of it; the update's event keeps who did it. A human-only task stays with its own editors.
+function retargetsOnly(s: Store, row: Row, options: UpdateTaskOptions): boolean {
+  const actor = s.requireActor();
+  return options.forRole !== undefined && !row.owner && row.status === 'open' && !row.human_only && coordinators(workspaceSettings(s).orchestrator).includes(actor)
+    && Object.entries(options).every(([key, value]) => value === undefined || ['version', 'forRole', 'placementReason'].includes(key));
+}
 export function updateTask(s: Store, task: string, options: UpdateTaskOptions): Row {
   return s.tx(() => {
-    const row = s.task(task); writable(s, row); active(row);
+    const row = s.task(task); if (!retargetsOnly(s, row, options)) writable(s, row); active(row);
     check(row.version === integer(options.version, 'version', 1), 'Task changed; reload it and retry with its current version', 4);
     const patch: Row = {};
     if (options.title !== undefined) patch.title = text(options.title, 'title', 500);
