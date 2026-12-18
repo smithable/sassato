@@ -11,8 +11,10 @@ export const fixtureConfig=fileURLToPath(new URL('./team.json',import.meta.url))
 /** Takes migration 35 away (T3105): the closing columns of the two-session close. */
 /** Takes migration 36 away (T3154): the hand-over mark on mail. */
 /** Takes migrations 39 and 38 away: the mark of 39 (its table is made again from itself, T3068), the merges and the cause of a bug (T3448). */
-/** Takes migration 46 away (T4154): the placement signals on tasks. */
-export const stripPlacementSql="ALTER TABLE tasks DROP COLUMN ui; ALTER TABLE tasks DROP COLUMN scope; ALTER TABLE tasks DROP COLUMN critical; DELETE FROM schema_migrations WHERE version=46; ";
+/** Takes migration 47 away (T4155): the kind a task is for. */
+export const stripKindSql="DROP TRIGGER tasks_kind_or_role_insert; DROP TRIGGER tasks_kind_or_role_update; ALTER TABLE tasks DROP COLUMN for_kind; DELETE FROM schema_migrations WHERE version=47; ";
+/** Takes migrations 47 and 46 away (T4154): the placement signals on tasks. */
+export const stripPlacementSql=stripKindSql+"ALTER TABLE tasks DROP COLUMN ui; ALTER TABLE tasks DROP COLUMN scope; ALTER TABLE tasks DROP COLUMN critical; DELETE FROM schema_migrations WHERE version=46; ";
 export const stripRunnerNsSql=stripPlacementSql+"ALTER TABLE jobs DROP COLUMN runner_ns; DELETE FROM schema_migrations WHERE version=45; ";
 export const stripRemindersSql=stripRunnerNsSql+"DROP TRIGGER immutable_said_source; ALTER TABLE said DROP COLUMN nonhuman_input; DELETE FROM schema_migrations WHERE version=44; DROP TABLE reminders; DELETE FROM schema_migrations WHERE version=43; ";
 export const stripRoleNotesSql=stripRemindersSql+"DROP TABLE role_notes; DELETE FROM schema_migrations WHERE version=42; ";

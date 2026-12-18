@@ -242,6 +242,9 @@ export const HANDOFF_WORDS = /\bhand-?off\b|\bholders?\b|\bholds?\s+T\d+/i;
 export function send(s: Store, recipients: string[] | 'all', body: string, options: { task?: string; urgent?: boolean; /** T3154: a request to hand over (implies urgent). */ handover?: boolean; needsReply?: boolean; now?: boolean; urgency?: string | number; /** Sent by a role's launcher in its name: not a write of the role's own. */ watcher?: boolean; replacementBlock?: {id:number;role:string}; reason?: string; /** Set by the command line: hold the mail on a fact's guard words. */ guard?: boolean; seenFacts?: string[]; /** T2582: the sender skipped the wait for a receipt; recorded on the mail's event. */ noConfirm?: boolean; /** T3259: a request to hand over whose text names a task's hand-off is meant as one. */ seenSession?: boolean } = {}): Row {
   // T3154: a request to hand over is marked, never read from words. The flag stores it and puts the fixed first line
   // before the text; a text that itself starts with that line, after blanks or in any case, is refused, flag or not.
+  // T4155: mail to a kind comes with the second part; until then it is refused with what to do instead.
+  const kind = recipients === 'all' ? undefined : recipients.find(r => r.trim().endsWith('-*'));
+  check(!kind, `Mail to a kind (${kind}) comes with T4155's second part. Until then, write a slot by name, or make a task for the kind: sassato add TITLE --for '${kind}'`, 2);
   check(!HANDOVER_START.test(body), `A message may not start with '${HANDOVER_LINE}': a request to hand over is sent with --handover, which adds that line itself`, 2);
   const urgentFlag = options.urgent || options.handover;
   // The text is checked before the line goes in front of it, so an empty request is refused as any empty mail is.

@@ -1,4 +1,5 @@
 import { WAKEABLE_TASK_SQL, offeredTask } from './pick.js';
+import { kindRefusal, slotsOf } from './kinds.js';
 import { currentPing, noticeBody } from './supervisor-notices.js';
 import { DIGEST_SETTLE_SECONDS, DIGEST_MAX_SECONDS, DIGEST_LIMIT, DigestWindow, digestText, digestGroup, messageSent, MESSAGE_NOW_SQL, type DigestEntry, type WaitDigest } from './wait-digest.js';
 import { releaseLostRunners } from './jobs.js';
@@ -97,17 +98,21 @@ function available(s:Store,actor:string,condition:string,params:Param[],includeD
   // These are the same gates as tasks --available, applied to event candidates only, except that a
   // task neither owned nor routed wakes only the roles in open_work_roles (every role when unset).
   const roles=workspaceSettings(s).open_work_roles,takesOpen=roles===null||roles.includes(actor)?1:0;
-  return s.all(`SELECT t.id FROM tasks t WHERE t.workspace_id=? AND t.spare=0 AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND (t.status='open'${includeDoing?" OR (t.status='doing' AND t.owner=?)":''})
+  return s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.spare=0 AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND (t.status='open'${includeDoing?" OR (t.status='doing' AND t.owner=?)":''})
     AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?)
-    AND (t.human_only=0 OR ?=1) AND (t.owner IS NOT NULL OR t.for_role IS NOT NULL OR ?=1)
+    AND (t.human_only=0 OR ?=1) AND (t.owner IS NOT NULL OR t.for_role IS NOT NULL OR t.for_kind IS NOT NULL OR ?=1)
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
     AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
-    AND (${condition}) ORDER BY t.id`,s.ws,...(includeDoing?[actor]:[]),actor,actor,s.role(actor).kind==='human'?1:0,takesOpen,...params).map(t=>`T${t.id}`);
+    AND (${condition}) ORDER BY t.id`,s.ws,...(includeDoing?[actor]:[]),actor,actor,s.role(actor).kind==='human'?1:0,takesOpen,...params)
+    // T4155: work for a kind wakes only a slot that could take it now.
+    .filter(t=>!t.for_kind||t.owner||!kindRefusal(s,t,actor)).map(t=>`T${t.id}`);
 }
 function asked(s:Store,id:number,task:Row):string[] {
   const submitted=s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1",s.ws,`T${id}`);
-  let named:unknown;try{named=submitted?JSON.parse(String(submitted.detail)).reviewers:undefined;}catch{named=undefined;}
-  if(Array.isArray(named)&&named.length)return named.map(String);
+  let d:Row={};try{d=submitted?JSON.parse(String(submitted.detail)):{};}catch{d={};}
+  // T4155: a kind asked to read wakes its slots; one of them gives the kind's verdict.
+  const named=Array.isArray(d.reviewers)?d.reviewers.map(String):[],slots=Array.isArray(d.reviewer_kinds)?d.reviewer_kinds.flatMap((k:unknown)=>{try{return slotsOf(s,String(k)).slots;}catch{return [];}}):[];
+  if(named.length||slots.length)return [...new Set([...named,...slots])];
   // A creator that is a person runs no waiter, so its tasks stay open to every eligible role.
   return task.creator&&task.creator!==task.owner&&s.role(String(task.creator)).kind!=="human"?[String(task.creator)]:[];
 }

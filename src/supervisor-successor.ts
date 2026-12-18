@@ -7,7 +7,7 @@ import { OWN_WRITE } from './mail-wait.js';
 import { idleAlreadyAsked, idleRequest, idleWorkFinished, requestIdleShutdown } from './supervisor-idle.js';
 import { retireHeld } from './supervisor-retire.js';
 import { placementRound } from './supervisor-placement.js';
-import { byFinish, assertFinishStart, offerSameFiles, reportLong, returnPicked, startNext } from './supervisor-next.js';
+import { byFinish, assertFinishStart, endEndedHolds, offerSameFiles, reportLong, returnPicked, startNext } from './supervisor-next.js';
 import { holdActive, holdReason, installTransition, installWait, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
 import { providerHold } from './usage-readings.js';
@@ -594,7 +594,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     if (!effort) {
       // T3577: the next task and its start are asked for in the retirement's own transaction, so neither is lost between the two.
       const next: { asked?: ReturnType<typeof startNext> } = {};
-      retireHeld(s, role, 'Worker declared ready after finishing its assignments', { log: io.log, units }, 'idle', () => { next.asked = startNext(s, role, w.checkout_id as string, io.room); });
+      retireHeld(s, role, 'Worker declared ready after finishing its assignments', { log: io.log, units }, 'idle', () => { next.asked = startNext(s, role, w.checkout_id as string, io.room, { worker_id: String(w.id), generation: Number(w.generation) }); });
       if (next.asked) io.log({ event: 'actuation', role, step: next.asked.task ? 'next-start-asked' : 'no-next-start', ...next.asked });
       return;
     }
@@ -833,6 +833,9 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
   const waits = installWait(s, now);
   if (waits) return void io.log({ event: 'install-hold', waits });
   const pendingRecovery = await recoverResumed(s, io);
+  // T4155: holds whose start is over and whose generation is gone go back to their kind; a role in recovery keeps its own.
+  try { for (const task of s.tx(() => endEndedHolds(s, (role) => !pendingRecovery.has(role)))) io.log({ event: 'actuation', step: 'hold-ended', task }); }
+  catch (error) { io.log({ event: 'actuation', step: 'hold-ended', error: String((error as Error).message ?? error).slice(0, 500) }); }
   // T4227: ready work is placed before any role is looked at, so a worker given work this round is not asked to finish.
   try { placementRound(s, { log: io.log, room: io.room, now }); }
   catch (error) { io.log({ event: 'placement', step: 'stand-down', reason: String((error as Error).message ?? error).slice(0, 500) }); }

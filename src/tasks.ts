@@ -14,6 +14,7 @@ import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRulePropo
 import { recordClosing } from './stats.js';
 import { mergesOf, pullRef } from './merges.js';
 import { enforcePlacement, snapshotOf, SCOPES, UI_STAGES, type Act } from './placement.js';
+import { currentReservation, holdOf, isKind, kindRefusal, kindSubject, kindValue, launchedBy, namedSlot, requireSlots, slotOf } from './kinds.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { verifyAnswerAssertion, type AnswerAssertion, type AnswerCredential } from './page-answer-proof.js';
 
@@ -148,8 +149,23 @@ function placedTargets(s: Store, task: Row, reason?: string): Row {
   const results = roles.map(r => placed(s, task, r, 'route', reason).placement).filter(Boolean);
   return results.length ? { placement: results.length === 1 ? results[0] : results } : {};
 }
+/** T4155: a kind is checked as the would-be worker it stands for (its family and advisor). */
+function placedKind(s: Store, task: Row, kind: string, act: Act, reason?: string, extra: { pending?: string } = {}): Row {
+  const result = enforcePlacement(s, { act, role: kind, task, subject: kindSubject(kind), ...extra }, reason);
+  return result ? { placement: result } : {};
+}
+/** T4155 D5: the slots of a kind named by role, each asked what context it brings; --context needs one of them. */
+function contextOf(s: Store, task: Row, roles: (string | null | undefined)[], context: string | undefined, act: string): Row {
+  const found = [...new Set(roles.filter((r): r is string => !!r))].map(r => namedSlot(s, task, r, context, act).context).filter(Boolean);
+  check(context === undefined || found.length > 0, '--context goes with a slot of a kind named by role (such as astra-3)', 2);
+  return found.length ? { context: found.length === 1 ? found[0] : found } : {};
+}
+/** T4155: a task for a kind is open work: never human-only, spare or a topic. */
+function kindWork(row: Row): void {
+  check(!row.for_kind || (!row.human_only && !row.spare && !isTopic(row)), `A task for a kind is open work for any fresh slot: not human-only, spare or a topic`, 2);
+}
 const withModel = (s: Store, detail: Row): Row => ({ ...detail, actor_model: snapshotOf(s, s.requireActor()) });
-export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string; causedBy?: string; ui?: string; scope?: string; critical?: boolean; placementReason?: string }
+export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string; causedBy?: string; ui?: string; scope?: string; critical?: boolean; placementReason?: string; /** T4155: what a named slot of a kind brings */ context?: string }
 /** `from.watcher` marks a task a waiter's tick issued (T1805): the role did not write it. */
 /** `from.unplaced` is for a task sassato makes for its own record, such as a rule proposal's for its proposer: no placement check applies. */
 export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean; creator?: string; unplaced?: boolean } = {}): Row {
@@ -159,12 +175,16 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     if (options.body !== undefined) check(typeof options.body === 'string' && options.body.length <= 100_000 && !options.body.includes('\0'), 'Body must be at most 100000 characters without NUL');
     if (options.owner) s.workRole(options.owner);
     check(priority(options.priority) < NOW || human(s), nowRule, 3);
-    const target = options.forRole ?? (options.humanOnly ? humanRole(s, options.owner) : null);
+    // T4155: --for 'astra-*' is for any fresh slot of the kind: no owner, no role.
+    const kind = isKind(options.forRole) ? kindValue(options.forRole) : null;
+    if (kind) { check(!options.owner, `A task for ${kind} has no owner: a slot of it takes it`, 2); kindWork({ human_only: options.humanOnly ? 1 : 0, spare: options.spare ? 1 : 0, for_kind: kind }); requireSlots(s, kind); }
+    const target = kind ? null : options.forRole ?? (options.humanOnly ? humanRole(s, options.owner) : null);
     if (target) s.workRole(target);
     check(!options.humanOnly || !options.owner || s.role(options.owner).kind === 'human', 'Human-only items can only be assigned to a human', 3);
     check(!options.humanOnly || !target || s.role(target).kind === 'human', 'Human-only items must be for a human', 3);
     const n = s.run('INSERT INTO tasks(workspace_id,title,body,owner,priority,human_only,for_role,creator,review_required,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', s.ws, options.title, options.body ?? '', options.owner ?? null, priority(options.priority), options.humanOnly ? 1 : 0, target, from.creator ?? actor, options.reviewRequired ? 1 : 0, at, at).lastInsertRowid;
     if (options.spare) s.run('UPDATE tasks SET spare=1 WHERE workspace_id=? AND id=?', s.ws, n);
+    if (kind) s.run('UPDATE tasks SET for_kind=? WHERE workspace_id=? AND id=?', kind, s.ws, n);
     if (options.johanFeedback) s.run('UPDATE tasks SET johan_feedback=1 WHERE workspace_id=? AND id=?', s.ws, n);
     if (options.area !== undefined) s.run('UPDATE tasks SET area=? WHERE workspace_id=? AND id=?', areaValue(options.area), s.ws, n);
     if (options.type !== undefined) s.run('UPDATE tasks SET work_type=? WHERE workspace_id=? AND id=?', typeValue(options.type), s.ws, n);
@@ -177,8 +197,9 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     if (options.ui !== undefined) s.run('UPDATE tasks SET ui=? WHERE workspace_id=? AND id=?', uiValue(options.ui), s.ws, n);
     if (options.scope !== undefined) s.run('UPDATE tasks SET scope=? WHERE workspace_id=? AND id=?', scopeValue(options.scope), s.ws, n);
     if (options.critical) s.run('UPDATE tasks SET critical=1 WHERE workspace_id=? AND id=?', s.ws, n);
-    const row = s.task(`T${n}`), placement = from.unplaced ? {} : placedTargets(s, row, options.placementReason);
-    s.event('task', `T${n}`, 'created', { ...taskView(row), ...(from.watcher ? { watcher: true } : {}), ...placement }); indexTask(s, row);
+    const row = s.task(`T${n}`), placement = from.unplaced ? {} : kind ? placedKind(s, row, kind, 'route', options.placementReason) : placedTargets(s, row, options.placementReason);
+    const named = contextOf(s, row, [row.owner, row.for_role], options.context, 'add');
+    s.event('task', `T${n}`, 'created', { ...taskView(row), ...(from.watcher ? { watcher: true } : {}), ...placement, ...named }); indexTask(s, row);
     if (!row.owner && target && /^Feedback/i.test(row.title))
       notify(s, [target], `T${n}: ${row.title}`, row, { daily_feedback: true });
     return taskView(row);
@@ -209,6 +230,9 @@ function queryTasks(s: Store, options: ListTaskOptions, fetchLimit: number): Row
   if (options.available) {
     const actor = s.requireActor();
     clauses.push("t.status='open'", '(t.owner IS NULL OR t.owner=?)', '(t.for_role IS NULL OR t.for_role=?)'); params.push(actor, actor);
+    // T4155: work for a kind is listed for a slot that could take it now; take checks again.
+    if (!human(s)) { const kinds = [...new Set((s.all("SELECT DISTINCT for_kind k FROM tasks WHERE workspace_id=? AND for_kind IS NOT NULL AND owner IS NULL AND status='open'", s.ws)).map(r => String(r.k)))], ids = kinds.length ? s.all(`SELECT id FROM tasks WHERE workspace_id=? AND owner IS NULL AND status='open' AND for_kind IN (${kinds.map(() => '?').join(',')})`, s.ws, ...kinds).filter(r => !kindRefusal(s, s.task(`T${r.id}`), actor)).map(r => Number(r.id)) : [];
+      clauses.push(`(t.for_kind IS NULL OR t.owner IS NOT NULL OR t.id IN (${ids.map(() => '?').join(',') || 'NULL'}))`); params.push(...ids); }
     if (!human(s)) clauses.push('t.human_only=0');
     clauses.push('t.spare=0');
     clauses.push("NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')", "NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')");
@@ -253,6 +277,15 @@ export function takeTask(s: Store, task: string, options: { hours?: number; plac
     if (expired) return change(s, row, { lease_until: lease(options.hours) }, 'renewed', withModel(s, placed(s, row, actor, 'take', options.placementReason)));
     check(!row.owner || row.owner === actor, 'Task is assigned to another role', 4);
     check(!row.for_role || row.for_role === actor, `Task is for ${row.for_role}. ${retarget(row, actor)}`, 3);
+    if (row.for_kind && !human(s)) {
+      if (row.owner === actor && holdOf(s, row)) {
+        // T4155: a start's reservation is claimed only by the generation that start launched, while it stands; a refusal writes nothing.
+        const r = currentReservation(s, row);
+        check(r, `${task} was held for a start of ${actor} that no longer stands; the supervisor gives it back to ${row.for_kind}`, 4);
+        check(launchedBy(s, actor, r!.request), `${task} is held for the session that the supervisor's start request ${r!.request} launches; this session of ${actor} is not it`, 4);
+        check(slotOf(s, actor, r!.kind), `${task} is for ${r!.kind}, and ${actor} is no longer a slot of it; the supervisor gives it back`, 4);
+      } else if (row.owner !== actor) { const why = kindRefusal(s, row, actor); check(!why, why ?? '', 3); }
+    }
     unblocked(s, row);
     const patch = { owner: actor, status: 'doing', lease_until: lease(options.hours), reviewed_by: null, review_note: null };
     return change(s, row, patch, 'claimed', withModel(s, placed(s, { ...row, ...patch }, actor, 'take', options.placementReason)));
@@ -297,12 +330,12 @@ export function markFactAnswer(s: Store, task: string, fact: { id: string; key: 
     return change(s, row, {}, 'answered-in-fact', { fact: fact.id, key: fact.key });
   });
 }
-export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string | null; type?: string | null; needs?: string | null; effort?: string | null; heavy?: boolean; category?: string | null; size?: string | null; causedBy?: string | null; ui?: string | null; scope?: string | null; critical?: boolean; placementReason?: string }
+export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string | null; type?: string | null; needs?: string | null; effort?: string | null; heavy?: boolean; category?: string | null; size?: string | null; causedBy?: string | null; ui?: string | null; scope?: string | null; critical?: boolean; placementReason?: string; /** T4155: what a named slot of a kind brings */ context?: string }
 // T4181: the orchestrator and HA retarget any open, unowned work task (a topic's keeper stays its own), also one a script made or one for a role that is gone, and nothing else of it; the update's event keeps who did it. A human-only task stays with its own editors.
 function retargetsOnly(s: Store, row: Row, options: UpdateTaskOptions): boolean {
   const actor = s.requireActor();
   return options.forRole !== undefined && !isTopic(row) && !row.owner && row.status === 'open' && !row.human_only && coordinators(workspaceSettings(s).orchestrator).includes(actor)
-    && Object.entries(options).every(([key, value]) => value === undefined || ['version', 'forRole', 'placementReason'].includes(key));
+    && Object.entries(options).every(([key, value]) => value === undefined || ['version', 'forRole', 'placementReason', 'context'].includes(key));
 }
 export function updateTask(s: Store, task: string, options: UpdateTaskOptions): Row {
   return s.tx(() => {
@@ -315,12 +348,17 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions): 
       patch.priority = priority(options.priority);
       check((patch.priority < NOW && row.priority < NOW) || patch.priority === row.priority || human(s), nowRule, 3);
     }
-    if (options.forRole !== undefined) { if (options.forRole !== null) s.workRole(options.forRole); patch.for_role = options.forRole; }
+    if (isKind(options.forRole)) {
+      // T4155: retargeted to a kind, only while nobody holds it; a role it was for is cleared.
+      const kind = kindValue(options.forRole);
+      check(!row.owner && row.status === 'open', `${task} is ${row.owner ? `held by ${row.owner}` : row.status}: only open, unowned work is retargeted to ${kind}; the holder hands it over (sassato handoff ${task} '${kind}' SUMMARY)`, 4);
+      requireSlots(s, kind); patch.for_kind = kind; patch.for_role = null;
+    } else if (options.forRole !== undefined) { if (options.forRole !== null) s.workRole(options.forRole); patch.for_role = options.forRole; if (row.for_kind) patch.for_kind = null; }
     if (options.humanOnly !== undefined) {
       check(options.humanOnly || !row.human_only || human(s), 'Only a human may remove human-only classification', 3);
       check(!options.humanOnly || row.status === 'open', 'Release work before making it human-only', 4);
       patch.human_only = options.humanOnly ? 1 : 0;
-      if (options.humanOnly) { patch.owner = null; patch.lease_until = null; patch.for_role = humanRole(s, options.forRole ?? (row.for_role && s.role(row.for_role).kind === 'human' ? row.for_role : undefined)); }
+      if (options.humanOnly) { patch.owner = null; patch.lease_until = null; if (row.for_kind) patch.for_kind = null; patch.for_role = humanRole(s, options.forRole ?? (row.for_role && s.role(row.for_role).kind === 'human' ? row.for_role : undefined)); }
     }
     if (options.reviewRequired !== undefined) { check(options.reviewRequired || !row.review_required || human(s), 'Only a human may remove a required review', 3); patch.review_required = options.reviewRequired ? 1 : 0; }
     // T2497: the mark is set by anyone who may write the task and cleared only by a human; the history keeps who and when.
@@ -346,19 +384,29 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions): 
     check(!onlyHuman || !target || s.role(target).kind === 'human', 'Human-only items must be for a human', 3);
     check(Object.keys(patch).length > 0, 'No task changes provided');
     // The check runs when the target or a signal it reads changes, on the values the update leaves.
-    const final = { ...row, ...patch }, signals = ['for_role', 'human_only', 'category', 'work_type', 'needs', 'ui', 'scope', 'critical'].some(k => k in patch);
-    const placement = signals || options.placementReason !== undefined ? placedTargets(s, final, options.placementReason) : {};
-    return change(s, row, { ...patch, reviewed_by: null, review_note: null }, 'updated', placement);
+    const final = { ...row, ...patch }, signals = ['for_role', 'for_kind', 'human_only', 'category', 'work_type', 'needs', 'ui', 'scope', 'critical'].some(k => k in patch);
+    kindWork(final);
+    const placement = signals || options.placementReason !== undefined ? (final.for_kind && !final.owner ? placedKind(s, final, final.for_kind, 'route', options.placementReason) : placedTargets(s, final, options.placementReason)) : {};
+    const named = contextOf(s, final, [isKind(options.forRole) ? null : options.forRole], options.context, 'update');
+    return change(s, row, { ...patch, reviewed_by: null, review_note: null }, 'updated', { ...placement, ...named });
   });
 }
-export function handoffTask(s: Store, task: string, to: string, note: string, options: { placementReason?: string } = {}): Row {
+export function handoffTask(s: Store, task: string, to: string, note: string, options: { placementReason?: string; context?: string } = {}): Row {
   return s.tx(() => {
     const row = s.task(task); workOnly(row); writable(s, row); active(row); text(note, 'handoff summary');
     check(!pendingHandoff(s,row) && !s.get('SELECT id FROM checkout_bindings WHERE workspace_id=? AND task_id=? AND released_at IS NULL',s.ws,row.id),'Registered checkout handoff requires --brief-file FILE and --expect VERSION; ownership stays pending verified retirement',4);
+    const status = blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open';
+    if (isKind(to)) {
+      // T4155: given back to a kind: nobody holds it, any fresh slot of the kind takes it.
+      const kind = kindValue(to); check(options.context === undefined, '--context goes with a slot named by role', 2);
+      const patch = { owner: null, for_role: null, for_kind: kind, lease_until: null, status, reviewed_by: null, review_note: null };
+      kindWork({ ...row, ...patch }); requireSlots(s, kind);
+      return change(s, row, patch, 'handed-off', withModel(s, { note, ...placedKind(s, { ...row, ...patch }, kind, 'route', options.placementReason) }));
+    }
     const target = s.workRole(to); check(!row.human_only || target.kind === 'human', 'Human-only work cannot be handed to an agent', 3);
     check(to !== row.owner, 'Task already belongs to this role', 4);
-    const patch = { owner: to, for_role: to, lease_until: null, status: blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open', reviewed_by: null, review_note: null };
-    const result = change(s, row, patch, 'handed-off', withModel(s, { note, ...placed(s, { ...row, ...patch }, to, 'route', options.placementReason) }));
+    const patch = { ...(row.for_kind ? { for_kind: null } : {}), owner: to, for_role: to, lease_until: null, status: blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open', reviewed_by: null, review_note: null };
+    const result = change(s, row, patch, 'handed-off', withModel(s, { note, ...placed(s, { ...row, ...patch }, to, 'route', options.placementReason), ...contextOf(s, { ...row, ...patch }, [to], options.context, 'handoff') }));
     notify(s, [to], `${task} handed to you: ${note}`, row); return result;
   });
 }
@@ -367,18 +415,20 @@ export function releaseTask(s: Store, task: string, note: string): Row {
 }
 /** Submits work for review. reviewers names the roles a review is asked of (their waiters wake);
  *  without it the task's creator is asked, or every role when the owner created it. */
-export function submitTask(s: Store, task: string, note: string, reviewers?: string[], options: { placementReason?: string } = {}): Row {
+export function submitTask(s: Store, task: string, note: string, reviewers?: string[], options: { placementReason?: string; context?: string } = {}): Row {
   return s.tx(() => {
     const row = s.task(task); workOnly(row); writable(s, row); executable(s, row); text(note, 'submission summary');
     check(row.status === 'doing', 'Only doing work can be submitted for review', 4); unblocked(s, row);
     requireWordsCleared(s, row);
-    const asked = [...new Set((reviewers ?? []).map(r => r.trim()).filter(Boolean))];
+    const all = [...new Set((reviewers ?? []).map(r => r.trim()).filter(Boolean))], kinds = all.filter(isKind).map(kindValue), asked = all.filter(r => !isKind(r));
+    // T4155: a kind's read is given by one slot of it per submission (reviewTask).
+    for (const k of kinds) requireSlots(s, k);
     for (const r of asked) { s.role(r); check(r !== row.owner || s.acts(r), `${r} owns ${task} and cannot review it`, 3); }
     // Each reader asked is checked against the authors, the submitter of this very write among them.
-    check(options.placementReason === undefined || asked.length > 0, '--placement-reason applies only when a role is checked', 2);
-    const checks = asked.map(r => placed(s, row, r, 'read', options.placementReason, { pending: s.requireActor() }).placement).filter(Boolean);
+    check(options.placementReason === undefined || all.length > 0, '--placement-reason applies only when a role is checked', 2);
+    const checks = [...asked.map(r => placed(s, row, r, 'read', options.placementReason, { pending: s.requireActor() }).placement), ...kinds.map(k => placedKind(s, row, k, 'read', options.placementReason, { pending: s.requireActor() }).placement)].filter(Boolean);
     const placement = checks.length ? { placement: checks } : {};
-    return change(s, row, { status: 'review', lease_until: null, reviewed_by: null, review_note: null }, 'submitted', withModel(s, { note, ...(asked.length ? { reviewers: asked } : {}), ...placement }));
+    return change(s, row, { status: 'review', lease_until: null, reviewed_by: null, review_note: null }, 'submitted', withModel(s, { note, ...(asked.length ? { reviewers: asked } : {}), ...(kinds.length ? { reviewer_kinds: kinds } : {}), ...placement, ...contextOf(s, row, asked, options.context, 'submit') }));
   });
 }
 /** A refused review says what has to happen before the verdict can be recorded (and by whom). */
@@ -396,11 +446,26 @@ export function reviewTask(s: Store, task: string, options: { approve: boolean; 
     check(row.version === expected, 'Task changed; reload it and review the current version', 4);
     check(row.status === 'review', notAwaitingReview(row, actor), 4);
     check(human(s) || actor !== row.owner, 'The owner cannot approve or reject their own review', 3);
-    const detail = withModel(s, { note: options.note, ...placed(s, row, actor, 'read', options.placementReason) });
+    const detail = withModel(s, { note: options.note, ...placed(s, row, actor, 'read', options.placementReason) }), claim = human(s) ? undefined : kindRead(s, row, actor);
+    if (claim) s.event('task', task, 'review-kind-claimed', claim);
     if (options.approve) { unblocked(s, row); return change(s, row, { reviewed_by: actor, review_note: options.note }, 'review-approved', detail); }
     const result = change(s, row, { status: 'doing', lease_until: row.owner ? lease() : null, reviewed_by: null, review_note: options.note }, 'review-rejected', detail);
     if (row.owner) notify(s, [row.owner], `${task} review rejected: ${options.note}`, row); return result;
   });
+}
+/**
+ * T4155 D6: the verdict of a slot of a kind asked on the latest submission, and not named on it, is the kind's read,
+ * given once per submission: a second one, the same slot's retry included, is refused. A new submission opens it again.
+ */
+function kindRead(s: Store, row: Row, actor: string): Row | undefined {
+  const sub = s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1", s.ws, taskId(row));
+  if (!sub) return undefined;
+  const d = JSON.parse(String(sub.detail)), named: string[] = Array.isArray(d.reviewers) ? d.reviewers : [];
+  const kind = (Array.isArray(d.reviewer_kinds) ? d.reviewer_kinds as string[] : []).find(k => slotOf(s, actor, k));
+  if (!kind || named.includes(actor)) return undefined;
+  const given = s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='review-kind-claimed' AND json_extract(detail,'$.submission')=? AND json_extract(detail,'$.kind')=? LIMIT 1", s.ws, taskId(row), Number(sub.id), kind);
+  check(!given, given ? `The ${kind} read of this submission was given by ${JSON.parse(String(given.detail)).slot} (E${given.id}); a new submission asks again` : '', 4);
+  return { submission: Number(sub.id), kind, slot: actor };
 }
 function completeTask(s: Store, row: Row, options: { ref?: string; evidence?: boolean }, allowOpen: boolean): Row {
   // Every way to finish work (done, answer --close) refuses a topic: it closes with topic close.

@@ -11,7 +11,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 46;
+export const SCHEMA_VERSION = 47;
 // Prepared statements kept per connection; bounded because some SQL embeds a variable number of placeholders.
 const STATEMENT_CACHE = 256;
 export function databasePath(value?: string): string {
@@ -177,7 +177,7 @@ export class Store {
       }, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11, MIGRATION_12, MIGRATION_13, MIGRATION_14,
       MIGRATION_15, MIGRATION_16, MIGRATION_17, MIGRATION_18, MIGRATION_19, MIGRATION_20, MIGRATION_21, MIGRATION_22, MIGRATION_23,
       MIGRATION_24, MIGRATION_25, MIGRATION_26, MIGRATION_27, MIGRATION_28, MIGRATION_29, MIGRATION_30,
-      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38, MIGRATION_39, MIGRATION_40, MIGRATION_41, MIGRATION_42, MIGRATION_43, MIGRATION_44, MIGRATION_45, MIGRATION_46];
+      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38, MIGRATION_39, MIGRATION_40, MIGRATION_41, MIGRATION_42, MIGRATION_43, MIGRATION_44, MIGRATION_45, MIGRATION_46, MIGRATION_47];
       for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
     });
   }
@@ -682,6 +682,14 @@ ALTER TABLE tasks ADD COLUMN scope TEXT CHECK(scope IN ('single-file'));
 ALTER TABLE tasks ADD COLUMN critical INTEGER NOT NULL DEFAULT 0 CHECK(critical IN (0,1));
 INSERT INTO schema_migrations VALUES(46,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=46;
+`;
+// T4155: work for a kind of worker (NAME-*), any fresh slot of it. A task is for a kind or for a role, never both.
+const MIGRATION_47 = `
+ALTER TABLE tasks ADD COLUMN for_kind TEXT CHECK(for_kind IS NULL OR for_kind GLOB '[a-z]*-[*]');
+CREATE TRIGGER tasks_kind_or_role_insert BEFORE INSERT ON tasks WHEN NEW.for_kind IS NOT NULL AND NEW.for_role IS NOT NULL BEGIN SELECT RAISE(ABORT,'A task is for a kind or for a role, not both'); END;
+CREATE TRIGGER tasks_kind_or_role_update BEFORE UPDATE OF for_kind,for_role ON tasks WHEN NEW.for_kind IS NOT NULL AND NEW.for_role IS NOT NULL BEGIN SELECT RAISE(ABORT,'A task is for a kind or for a role, not both'); END;
+INSERT INTO schema_migrations VALUES(47,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=47;
 `;
 
 // The migrating process cannot establish an older runner's namespaces.

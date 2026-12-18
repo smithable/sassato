@@ -221,13 +221,15 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
     if (!checkout) return `no checkout is known for ${role}`;
     try { startable(s, role, undefined, checkout, true, (condition, verify) => { if (condition !== 'task') verify(); }); }
     catch (error) { return `${role} cannot be started: ${String((error as Error).message ?? error).slice(0, 300)}`; }
-    const r = s.role(role), room = pick(s, { ...io.room, slots: policy.maximum_workers - used, needs: classesFor(r.provider, r.model) });
+    const r = s.role(role), room = pick(s, { ...io.room, slots: policy.maximum_workers - used, needs: classesFor(r.provider, r.model), noKinds: true });
     return room.picked.some((p) => p.task === task && p.to === 'new worker') ? undefined : `no room: ${room.reason ?? 'the pick does not give it to a new worker now'}`;
   };
   for (const row of rows) {
     const task = `T${row.id}`;
     // A start already on its way for this task is that start's to finish.
     if (startAskedFor(s, task)) continue;
+    // T4155: work for a kind (NAME-*) has no named role to give; its slots take it, until placement learns the kind route.
+    if (row.for_kind) continue;
     const target = (row.owner ?? row.for_role) as string | null;
     // A task named for a role outside placement_roles stays on its existing path; one for a live role is that role's.
     if (target && (!roles.includes(target) || liveWorker(s, target))) continue;

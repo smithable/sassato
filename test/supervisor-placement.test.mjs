@@ -394,3 +394,15 @@ test('review round 4: one heavy task a round across a fresh start and a live ass
     assert.equal(second.outcome, 'waiting'); assert.match(second.reason, /heavy task was given already this round/);
   }
 });
+
+test('work for a kind takes no room from the placement step, which passes it over (T4155)', (t) => {
+  const f = fixture(t, { start: ['b'], maximum: 1 });
+  f.retired('b');
+  // Higher-priority work for a kind (written directly: this fixture's roles are no kind's slots), then ordinary opus work.
+  const kind = f.task('For a kind', { priority: 70 });
+  f.s.run("UPDATE tasks SET for_kind='opus-*' WHERE id=?", Number(kind.slice(1)));
+  const id = f.task('Ordinary opus work', { priority: 10 });
+  const placed = f.round();
+  assert.deepEqual(placed.map((p) => [p.task, p.outcome, p.role]), [[id, 'fresh-start', 'b']], JSON.stringify(f.log));
+  assert.equal(f.s.task(kind).owner, null);
+});
