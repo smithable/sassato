@@ -1,8 +1,15 @@
 // A cooperative idle shutdown applies only to the generation that has finished or transferred its work.
+// T4227: for a role in placement_roles a generation that holds nothing is idle whatever its launch task is, and a request
+// it withdrew lets a new one go out an hour later. Every other guard stays, for every role.
 import type { Row, Store } from './storage.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { terminal } from './tasks.js';
 import { send } from './coordination.js';
+import { openStart } from './supervisor-start.js';
+
+/** After a request the worker withdrew, a new one waits this long (T4227). */
+export const IDLE_RETRY_MS = 3_600_000;
+const placed = (s: Store, role: string): boolean => !!workspaceSettings(s).placement_roles?.includes(role);
 
 export function idleRequest(s: Store, w: Row): Row | undefined {
   return s.get(`SELECT e.id FROM events e
@@ -13,17 +20,28 @@ export function idleRequest(s: Store, w: Row): Row | undefined {
     ORDER BY e.id DESC LIMIT 1`, s.ws,w.role,w.id,w.generation);
 }
 
-export function idleWorkFinished(s: Store, w: Row): boolean {
-  if (!workspaceSettings(s).finish_roles?.includes(w.role)) return false;
+/** Why the generation is not idle, or undefined when it is: the guards of a cooperative finish, in order. */
+export function idleBlocker(s: Store, w: Row): string | undefined {
+  if (!workspaceSettings(s).finish_roles?.includes(w.role)) return 'not in finish_roles';
   const context = JSON.parse(w.context);
-  if (context.evidence_kind !== 'supervised') return false;
-  const launch = s.task(context.task_id);
-  // A handoff moves both fields. A blocker, a pending handoff or a release alone does not.
-  const transferred = launch.owner && launch.owner !== w.role && launch.for_role === launch.owner;
-  if (!terminal(launch) && !transferred) return false;
-  return !s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND (owner=? OR (owner IS NULL AND for_role=?)) AND status NOT IN ('done','dropped') LIMIT 1", s.ws,w.role,w.role)
-    && !s.get("SELECT 1 FROM receipts WHERE workspace_id=? AND recipient=? AND state!='done' LIMIT 1", s.ws,w.role)
-    && !s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running') LIMIT 1", s.ws,w.role);
+  if (context.evidence_kind !== 'supervised') return 'not a supervised generation';
+  if (!placed(s, w.role)) {
+    const launch = s.task(context.task_id);
+    // A handoff moves both fields. A blocker, a pending handoff or a release alone does not.
+    const transferred = launch.owner && launch.owner !== w.role && launch.for_role === launch.owner;
+    if (!terminal(launch) && !transferred) return `its launch task ${context.task_id} is not finished`;
+  }
+  // T3779: parked work keeps the generation, as any other task of its own not done or dropped does.
+  const held = s.get("SELECT id,status FROM tasks WHERE workspace_id=? AND (owner=? OR (owner IS NULL AND for_role=?)) AND status NOT IN ('done','dropped') ORDER BY id LIMIT 1", s.ws,w.role,w.role);
+  if (held) return `holds T${held.id} (${held.status})`;
+  if (s.get("SELECT 1 FROM receipts WHERE workspace_id=? AND recipient=? AND state!='done' LIMIT 1", s.ws,w.role)) return 'has mail not done';
+  if (s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running') LIMIT 1", s.ws,w.role)) return 'has a job waiting or running';
+  if (placed(s, w.role) && openStart(s, w.role)) return 'has a start asked for';
+  return undefined;
+}
+
+export function idleWorkFinished(s: Store, w: Row): boolean {
+  return !idleBlocker(s, w);
 }
 
 export function requestIdleShutdown(s: Store, w: Row): void {
@@ -32,6 +50,10 @@ export function requestIdleShutdown(s: Store, w: Row): void {
   s.event('supervisor-idle',w.role,'requested',{worker_id:w.id,generation:w.generation,message:mail.id});
 }
 
-export function idleAlreadyAsked(s: Store, w: Row): boolean {
-  return !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor-idle' AND entity_id=? AND action='requested' AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=?", s.ws,w.role,w.id,w.generation);
+export function idleAlreadyAsked(s: Store, w: Row, now = Date.now()): boolean {
+  const asked = s.get("SELECT id,created_at,detail FROM events WHERE workspace_id=? AND entity='supervisor-idle' AND entity_id=? AND action='requested' AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? ORDER BY id DESC LIMIT 1", s.ws,w.role,w.id,w.generation);
+  if (!asked || !placed(s, w.role)) return !!asked;
+  // A placement role: the latest request counts until it is withdrawn, and for an hour after.
+  const withdrawn = s.get("SELECT created_at FROM events WHERE workspace_id=? AND entity='message' AND entity_id=? AND action='handover-withdrawn' ORDER BY id DESC LIMIT 1", s.ws, JSON.parse(asked.detail).message);
+  return !withdrawn || now - Date.parse(withdrawn.created_at) < IDLE_RETRY_MS;
 }

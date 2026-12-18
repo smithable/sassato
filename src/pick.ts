@@ -53,23 +53,13 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
   // T3102: no worker starts while a new build is installed; said first, whatever the load.
   const held = holdActive(s);
   if (held) return { ...base, picked: [], reason: `nothing picked: ${holdReason(held)}` };
-  const high = load >= cores, light = LIGHT_CATEGORIES.map(c => `'${c}'`).join(',');
+  const high = load >= cores;
   if (mem < PICK_MIN_MB) return { ...base, picked: [], reason: `nothing picked: ${mem} MB available, under ${PICK_MIN_MB} MB` };
-  const { open_work_roles: open, orchestrator } = workspaceSettings(s);
-  const humans = new Set(s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human'", s.ws).map(r => r.name as string));
   const doing = s.all("SELECT owner,area FROM tasks WHERE workspace_id=? AND status='doing' AND owner IS NOT NULL AND area!='' ORDER BY id", s.ws);
   const heavyRunning = !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1");
-  // Fable's decision on T2834: tasks for humans or coordinators are left out.
-  const barred = [...humans, ...coordinators(orchestrator), ...(open === null ? [] : s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(r => r.name as string).filter(n => !open.includes(n)))];
+  const { rows: all, barred } = readyRows(s, { heavyRunning, high });
   const eligible = (role: string) => !barred.includes(role);
-  const out = barred.map(() => '?').join(',') || "''";
-  // Every exclusion is in SQL and there is no row cap, so skipped rows never hide eligible work.
-  const rows = s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=0 AND ${WAKEABLE_TASK_SQL} AND t.human_only=0${heavyRunning || high ? ' AND t.heavy=0' : ''}${high ? ` AND t.category IN (${light})` : ''}
-    AND (t.owner IS NULL OR t.owner NOT IN (${out})) AND (t.for_role IS NULL OR t.for_role NOT IN (${out})) AND (t.owner IS NULL OR t.for_role IS NULL OR t.owner=t.for_role)
-    AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
-    AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
-    AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
-    ORDER BY t.priority DESC,t.id`, s.ws, ...barred, ...barred).filter(r => !options.needs || options.needs.includes(r.needs ?? 'opus'));
+  const rows = all.filter(r => !options.needs || options.needs.includes(r.needs ?? 'opus'));
   const picked: PickLine[] = [];
   let used = 0, heavyShown = false;
   const given = new Set<string>(); // one line per existing role: it takes one task at a time
@@ -100,6 +90,28 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
   }
   if (high) return { ...base, picked, reason: picked.length ? `one-minute load ${load} is at or above ${cores} cores: only a task that is research, review, design or docs and not heavy is given` : `nothing picked: one-minute load ${load} is at or above ${cores} cores, and no eligible task is research, review, design or docs and not heavy` };
   return { ...base, picked, reason: picked.length ? null : 'nothing picked: no open task fits' };
+}
+
+/**
+ * The ready rows in the pick's order, before room, area, slots or a role's own placement (T4227: shared by the pick and
+ * the supervisor's placement step). `heavyRunning` leaves heavy tasks out; `high` (load at or above the cores) also keeps
+ * only light categories. `barred`: humans, coordinators and roles outside open_work_roles, whose tasks are left out.
+ */
+export function readyRows(s: Store, filters: { heavyRunning?: boolean; high?: boolean } = {}): { rows: Row[]; barred: string[] } {
+  const { heavyRunning = false, high = false } = filters, light = LIGHT_CATEGORIES.map(c => `'${c}'`).join(',');
+  const { open_work_roles: open, orchestrator } = workspaceSettings(s);
+  const humans = new Set(s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human'", s.ws).map(r => r.name as string));
+  // Fable's decision on T2834: tasks for humans or coordinators are left out.
+  const barred = [...humans, ...coordinators(orchestrator), ...(open === null ? [] : s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(r => r.name as string).filter(n => !open.includes(n)))];
+  const out = barred.map(() => '?').join(',') || "''";
+  // Every exclusion is in SQL and there is no row cap, so skipped rows never hide eligible work.
+  const rows = s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=0 AND ${WAKEABLE_TASK_SQL} AND t.human_only=0${heavyRunning || high ? ' AND t.heavy=0' : ''}${high ? ` AND t.category IN (${light})` : ''}
+    AND (t.owner IS NULL OR t.owner NOT IN (${out})) AND (t.for_role IS NULL OR t.for_role NOT IN (${out})) AND (t.owner IS NULL OR t.for_role IS NULL OR t.owner=t.for_role)
+    AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
+    AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
+    AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
+    ORDER BY t.priority DESC,t.id`, s.ws, ...barred, ...barred);
+  return { rows, barred };
 }
 
 function placedFor(s: Store, row: Row, role: string | undefined): Finding[] | undefined {
