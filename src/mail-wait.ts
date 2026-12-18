@@ -15,7 +15,7 @@ import { AppError, check, integer } from './errors.js';
 import { send } from './coordination.js';
 import { stopFilesOf } from './control.js';
 import { DEFAULT_FREE_NUDGE_MINUTES, DEFAULT_FREE_NUDGE_REPEAT_MINUTES, escalateTo, nudgePace, roleWakePolicy, workspaceSettings, type WorkspaceSettings } from './workspace-settings.js';
-import { lasted, quietAt, nextLook, tellStalls } from './stalls.js';
+import { becameReady, lasted, quietAt, nextLook, tellStalls } from './stalls.js';
 import { tickIfDue } from './schedules.js';
 import { getNotificationProgress, IDLE_TASK_LIMIT, lastIdleDelivery, scoredDeliveryState, type IdleDelivery, type ScoredDelivery } from './notification-progress.js';
 import { effectiveWakePolicy, scoredWake, WORKFLOW_WAKE_POINTS, type ScoredItem, type WakeScore } from './wake-policy.js';
@@ -545,19 +545,31 @@ const idleActivity=(s:Store,actor:string,since:number)=>s.get(`SELECT id,created
 
 // Only work the role can do warrants a nudge. An explicit assignment does not
 // need a free worker slot, and unrelated open tasks cannot crowd it out.
-export function nudgeWork(s: Store, actor: string) {
-  const rows=s.all(`SELECT t.id,t.status FROM tasks t WHERE t.workspace_id=? AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND t.human_only=0
+function assignedWork(s: Store, actor: string, limit: number) {
+  return s.all(`SELECT t.id,t.status FROM tasks t WHERE t.workspace_id=? AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND t.human_only=0
     AND ((t.status='doing' AND t.owner=?) OR (t.status='open' AND t.spare=0
       AND (t.owner=? OR (t.owner IS NULL AND t.for_role=?))))
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
     AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
     AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on
       WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
-    ORDER BY t.status='doing' DESC,t.priority DESC,t.id LIMIT ?`,s.ws,actor,actor,actor,IDLE_TASK_LIMIT);
+    ORDER BY t.status='doing' DESC,t.priority DESC,t.id LIMIT ?`,s.ws,actor,actor,actor,limit);
+}
+
+export function nudgeWork(s: Store, actor: string) {
+  const rows=assignedWork(s,actor,IDLE_TASK_LIMIT);
   if(rows.length) return {reason:rows[0].status==='doing'?'own-work' as const:'open-work' as const,
     tasks:rows.filter(r=>r.status===rows[0].status).map(r=>`T${r.id}`)};
   const task=offeredTask(s,actor);
   return task ? {reason:'open-work' as const,tasks:[task]} : undefined;
+}
+
+// The first reminder needs a full interval with actionable work. An older assignment
+// may be hidden by the display limit or by a doing task taking precedence.
+function waitedEnough(s: Store, actor: string, work: NonNullable<ReturnType<typeof nudgeWork>>, cutoff: number): boolean {
+  if (work.tasks.some(id => becameReady(s, id) <= cutoff)) return true;
+  if (work.reason === 'open-work' && work.tasks.length < IDLE_TASK_LIMIT) return false;
+  return assignedWork(s, actor, -1).some(row => becameReady(s, 'T' + row.id) <= cutoff);
 }
 
 // The nudge (T1253). A quiet role with actionable work is asked why; it answers with idle-reason or by taking a task. After an answer it is not nudged again until
@@ -675,6 +687,7 @@ function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeSt
       s.event('nudge',actor,'no-work',{reason:'No actionable task held, assigned or offered by the pick.'});
     return undefined;
   }
+  if(!sent.length && !waitedEnough(s,actor,work,wall-minutes*60_000))return undefined;
   if(sent.length>=nudgePace(workspaceSettings(s)).nudges)return {count:sent.length,tasks:[],escalate:true};
   return {count:sent.length+1,tasks:work.tasks};
 }
@@ -734,6 +747,7 @@ function scanFree(s:Store,actor:string,wall:number):{next:number;nudge?:{minutes
   if(wall<busyUntil)return {next:Math.min(Math.max(busyUntil,wall+1000),later)};
   const due=Math.max(count?Date.parse(nudges[count-1].created_at)+again:Math.max(free+first,wrote?Date.parse(wrote.created_at)+again:0),expect,quiet?Date.parse(quiet.created_at)+again:0,change?Date.parse(change.created_at)+again:0);
   if(wall<due)return {next:Math.min(Math.max(due,wall+1000),later)};
+  if(!count && !waitedEnough(s,actor,work,wall-first))return {next:later};
   const tasks=work.tasks.slice(0,1),minutes=Math.round((wall-free)/60_000);
   if(count>=2) {
     const to=escalateTo(settings,actor);

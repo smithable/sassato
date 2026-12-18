@@ -189,7 +189,7 @@ export function quietTasks(s: Store): { id: string; owner: string; written: stri
 
 /** When a task that is ready now last became so: its creation, or the last thing that could have freed it or
  * given it to its role. An edit of its title or text is not one. */
-function becameReady(s: Store, id: string): number {
+export function becameReady(s: Store, id: string): number {
   const task = Number(id.slice(1));
   const at = s.get(`SELECT max(at) AS at FROM (
       SELECT created_at AS at FROM tasks WHERE workspace_id=? AND id=?
