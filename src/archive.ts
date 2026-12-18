@@ -16,6 +16,8 @@ export interface ArchivePlan {
   held_pending_wake: string[]; waiters_armed: string[];
   /** T2766: scored_wake_delivery rows that point at an event the run would move. Such a row (a role without a cursor can leave one) stops the run on the foreign key before anything moves; named here so the stop is explained. */
   scored_wake_rows: { count: number; events: string[] };
+  /** T4245: mail to a kind stays live until T4251 moves it; how much there is, by where its claim stands. */
+  kind_mail_kept: { unclaimed: number; active: number; done: number };
   counts: { events: number; messages: number; receipts: number };
   rules: Record<string, number>;
   bytes: { events: number; messages: number };
@@ -84,12 +86,17 @@ function plan(s: Store, days: number, nowMs: number): ArchivePlan {
   rules.mail = n('SELECT count(*) n FROM temp.cand_messages');
   return {
     days, cutoff, lowest_cursor: lowest, roles_without_cursor: none, held_pending_wake: held.map(x => `M${x}`).sort(), waiters_armed: armed(s),
-    scored_wake_rows: scoredWakeRows(s),
+    scored_wake_rows: scoredWakeRows(s), kind_mail_kept: kindMailKept(s),
     counts: { events: n('SELECT count(*) n FROM temp.cand_events'), messages: rules.mail, receipts: n('SELECT count(*) n FROM temp.cand_receipts') },
     rules, bytes: { events: n('SELECT coalesce(sum(length(detail)),0) n FROM events WHERE id IN (SELECT id FROM temp.cand_events)'), messages: n('SELECT coalesce(sum(length(body)),0) n FROM messages WHERE id IN (SELECT id FROM temp.cand_messages)') },
   };
 }
 
+function kindMailKept(s: Store): { unclaimed: number; active: number; done: number } {
+  const n = (state: string) => Number(s.get(`SELECT count(*) AS n FROM kind_mail k WHERE k.workspace_id=? AND ${state}`, s.ws)!.n);
+  const open = 'EXISTS (SELECT 1 FROM kind_claims c WHERE c.workspace_id=k.workspace_id AND c.message_id=k.message_id AND c.released_at IS NULL';
+  return { unclaimed: n(`NOT ${open})`), active: n(`${open} AND c.done_at IS NULL)`), done: n(`${open} AND c.done_at IS NOT NULL)`) };
+}
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 /** One line per candidate row: kind, key and a digest of its whole content; read by the code, never printed. */
 function members(s: Store, source: 'live' | 'archive'): { kind: string; key: string; digest: string }[] {

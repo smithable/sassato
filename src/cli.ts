@@ -836,7 +836,15 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         }
         break;}
         case 'wait': {empty();result=await waitWithManagedObservation(s,{timeout:num('timeout'),stopFile:str('stop-file'),since:num('since'),idleMinutes:num('idle-minutes'),settle:num('settle'),settleMax:num('settle-max')});if((result as WaitResult).reason==='timeout')process.exitCode=5;break;}
-        case 'inbox': empty();check(!(bool('unread')&&str('state')),'Give --unread or --state, not both');result=c.inbox(s,{peek:bool('peek'),state:(bool('unread')?'unread':str('state')) as 'unread'|'read'|'done'|undefined,limit:num('limit')});break;
+        case 'inbox': {
+          empty();check(!(bool('unread')&&str('state')),'Give --unread or --state, not both');
+          const out=c.inboxDelivery(s,{peek:bool('peek'),state:(bool('unread')?'unread':str('state')) as 'unread'|'read'|'done'|undefined,limit:num('limit')});
+          // T4245: mail to a kind counts as delivered only once this output was written.
+          const payload=bool('json')?JSON.stringify(out.rows):humanOutput(out.rows,'inbox');
+          await new Promise<void>((resolve,reject)=>process.stdout.write(payload+'\n',error=>error?reject(error):resolve()));
+          out.commit();
+          return;
+        }
         case 'wake': {
           empty();
           const pending=bool('pending');

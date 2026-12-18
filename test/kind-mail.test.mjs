@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, SCHEMA_VERSION } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { setRole, send, acknowledgeMany } from '../dist/coordination.js';
+import { setRole, send, acknowledgeMany, inbox, inboxDelivery, context } from '../dist/coordination.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
 import { claimKindMail, sweepClaims, handBack, confirmDelivered, claimsFor, kindMailGate, kindDue, noticeUnclaimed, generationEnded, SHORT_MS, LONG_MS } from '../dist/kind-mail.js';
@@ -233,7 +233,12 @@ test('archive leaves mail to a kind live with its claims; named mail of the same
   as(s, 'opus-2', () => s.tx(() => claimKindMail(s, 'opus-2')));
   as(s, 'opus-3', () => acknowledgeMany(s, [named.id])); as(s, 'opus-2', () => acknowledgeMany(s, [kind.id]));
   s.run('UPDATE receipts SET done_at=?', iso(Date.now() - 60 * 86_400_000));
-  dryRunArchive(s, 1);
+  live(s, 'opus-3');
+  const waiting = as(s, 'opus-1', () => send(s, ['opus-*'], 'unclaimed'));
+  const held = as(s, 'astra-1', () => send(s, ['opus-*'], 'active'));
+  as(s, 'opus-3', () => s.tx(() => claimKindMail(s, 'opus-3', { only: [Number(held.id.slice(1))] })));
+  assert.ok(waiting.id);
+  assert.deepEqual(dryRunArchive(s, 1).kind_mail_kept, { unclaimed: 1, active: 1, done: 1 });
   const moving = s.all('SELECT id FROM temp.cand_messages').map(r => `M${r.id}`);
   assert.ok(moving.includes(named.id)); assert.ok(!moving.includes(kind.id));
 });
@@ -260,4 +265,85 @@ test('the CLI: mail release gives a claim back with its reason; sent --claims sh
   assert.equal(back.status, 0, back.stderr);
   const sent = run('sent', '--claims', '--as', 'opus-1');
   assert.match(sent.stdout, /opus-\*: unclaimed; given back 1× \(opus-2: handed back\)/);
+});
+
+test('inbox claims as the waiter would, shows only its own bound claim, and confirms kind mail only after its output', t => {
+  const { s } = fixture(t);
+  live(s, 'opus-2', Date.now() - 120_000); live(s, 'opus-3');
+  const m = as(s, 'opus-1', () => send(s, ['opus-*'], 'read me in the inbox'));
+  const named = as(s, 'opus-1', () => send(s, ['opus-2'], 'named mail'));
+  // A filter that cannot show unread mail claims nothing.
+  assert.deepEqual(as(s, 'opus-2', () => inboxDelivery(s, { state: 'done' })).rows, []);
+  assert.equal(claims(s, m.id).length, 0);
+  // Output never written (no commit): the claim stays undelivered and the receipt unread; the named mail is read as before.
+  const first = as(s, 'opus-2', () => inboxDelivery(s));
+  assert.deepEqual(first.rows.map(r => r.id).sort(), [m.id, named.id].sort());
+  assert.equal(receipt(s, m.id, 'opus-2').state, 'unread'); assert.equal(receipt(s, named.id, 'opus-2').state, 'read');
+  assert.equal(claims(s, m.id)[0].delivered_at, null);
+  // The context preview leaves out a claim not yet delivered.
+  assert.ok(!as(s, 'opus-2', () => context(s)).sections.inbox.some(r => r.id === m.id));
+  // The session ended and another began: the old session's claim is neither shown nor kept, and the new one claims it.
+  s.run('UPDATE sessions SET ended_at=? WHERE role=?', iso(Date.now()), 'opus-2'); live(s, 'opus-2');
+  const again = as(s, 'opus-2', () => inboxDelivery(s));
+  assert.deepEqual(again.rows.map(r => r.id).sort(), [m.id, named.id].sort());
+  assert.deepEqual(claims(s, m.id).map(c => c.release_reason), ['session ended', null]);
+  // The late commit of the first read is stale: it confirms and marks nothing.
+  assert.deepEqual(as(s, 'opus-2', () => first.commit()), [m.id]);
+  assert.equal(receipt(s, m.id, 'opus-2').state, 'unread');
+  assert.deepEqual(as(s, 'opus-2', () => again.commit()), []);
+  assert.equal(receipt(s, m.id, 'opus-2').state, 'read'); assert.ok(claims(s, m.id)[1].delivered_at);
+  assert.ok(as(s, 'opus-2', () => context(s)).sections.inbox.some(r => r.id === m.id));
+  // A slot that holds no claim sees nothing of it, peek or not.
+  assert.ok(!as(s, 'opus-3', () => inbox(s, { peek: true })).some(r => r.id === m.id));
+  assert.ok(!as(s, 'opus-3', () => inbox(s)).some(r => r.id === m.id));
+});
+
+test('under STOP an inbox claims nothing; a relay writing as a human claims nothing', t => {
+  const { s } = fixture(t);
+  live(s, 'opus-2');
+  const m = as(s, 'opus-1', () => send(s, ['opus-*'], 'stopped'));
+  s.run('INSERT INTO stop_requests(workspace_id,role,requested_by,requested_at) VALUES(?,?,?,?)', s.ws, 'opus-2', 'human', iso(Date.now()));
+  assert.deepEqual(as(s, 'opus-2', () => inbox(s)), []);
+  assert.equal(claims(s, m.id).length, 0);
+  s.relay = 'opus-2';
+  try { assert.deepEqual(as(s, 'human', () => inbox(s)), []); } finally { s.relay = null; }
+  assert.equal(claims(s, m.id).length, 0);
+});
+
+test('a late progress save for a claim given back marks nothing read, the same role\'s new claim included', t => {
+  const { s } = fixture(t);
+  live(s, 'opus-2');
+  const now = Date.now();
+  as(s, 'opus-2', () => saveNotificationProgress(s, { cursor: s.get('SELECT max(id) n FROM events').n, expected_version: 0 }));
+  const m = as(s, 'opus-1', () => send(s, ['opus-*'], 'ordinary'));
+  as(s, 'opus-2', () => s.tx(() => claimKindMail(s, 'opus-2', { now })));
+  const a = as(s, 'opus-2', () => claimsFor(s, 'opus-2', [m.id]));
+  // Not delivered in time, then claimed again by the same role after its cooldown.
+  const later = now + LONG_MS * 2 + 2;
+  as(s, 'opus-2', () => s.tx(() => sweepClaims(s, { now: now + LONG_MS + 1 })));
+  as(s, 'opus-2', () => s.tx(() => claimKindMail(s, 'opus-2', { now: later })));
+  const saved = as(s, 'opus-2', () => saveNotificationProgress(s, { cursor: s.get('SELECT max(id) n FROM events').n, expected_version: 1, delivered: [m.id], claims: a }));
+  assert.equal(receipt(s, m.id, 'opus-2').state, 'unread');
+  const detail = JSON.parse(s.get('SELECT detail FROM events WHERE id=?', Number(saved.id.slice(1))).detail);
+  assert.deepEqual(detail.delivered, []);
+  assert.equal(claims(s, m.id).at(-1).delivered_at, null);
+});
+
+test('the unclaimed notice wakes its sender once, from its own waiter and from a launcher, and then nothing is written', async t => {
+  const { s } = fixture(t);
+  for (const [sender, mode] of [['opus-1', 'claim'], ['opus-3', 'offer']]) {
+    as(s, sender, () => saveNotificationProgress(s, { cursor: s.get('SELECT max(id) n FROM events').n, expected_version: 0 }));
+    const m = as(s, sender, () => send(s, ['opus-*'], 'nobody takes this', { needsReply: true, noConfirm: true }));
+    const late = Date.now() + SHORT_MS + 1_000;
+    const clock = { now: () => late, monotonic: () => performance.now(), sleep: ms => new Promise(r => setTimeout(r, Math.min(ms, 50))) };
+    const woke = await as(s, sender, () => waitForWork(s, { timeout: 1, settle: 0, kindMail: mode, clock }));
+    const entry = woke.digest?.entries.find(e => e.kind === 'unclaimed');
+    assert.equal(entry?.id, m.id, `${mode}: the notice is in the digest`);
+    assert.equal(as(s, sender, () => kindMailGate(s, sender, false))(m.id), false, 'the sender holds no receipt; wake keeps the notice by its kind');
+    const mark = s.get('SELECT max(id) n FROM events').n;
+    const quiet = await as(s, sender, () => waitForWork(s, { since: woke.cursor, timeout: 1, settle: 0, kindMail: mode, clock }));
+    assert.ok(!quiet.digest?.entries.some(e => e.kind === 'unclaimed'), `${mode}: told once`);
+    assert.equal(s.get('SELECT max(id) n FROM events').n, mark, `${mode}: nothing written after`);
+    assert.equal(s.get('SELECT count(*) n FROM kind_claims').n, 0, 'nobody claimed');
+  }
 });

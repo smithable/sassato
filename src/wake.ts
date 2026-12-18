@@ -316,7 +316,8 @@ function formatWake(s: Store, options: WakeOptions, since: number, result: WaitR
   // Everything is built first and the cursor saved last, so nothing is saved that was not ready to print.
   // T4245: kind mail is printed only under this caller's own claim; one given back meanwhile is left out unread.
   const may = kindMailGate(s, actor);
-  const entries = (result.digest?.entries ?? []).filter((entry) => may(entry.id));
+  // An unclaimed notice goes to the mail's sender, who holds no receipt of it.
+  const entries = (result.digest?.entries ?? []).filter((entry) => entry.kind === 'unclaimed' || may(entry.id));
   const shown = new Set([...entries.map((entry) => entry.id), ...(result.message ? [String(result.message.id)] : [])]);
   const { rows: waitingRows, more: leftMore } = waiting(s, actor, shown);
   const left = waitingRows.filter((m) => may(`M${m.id}`));

@@ -134,16 +134,18 @@ export function saveNotificationProgress(s: Store, input: NotificationProgressIn
     }
     s.run('DELETE FROM scored_wake_delivery WHERE workspace_id=? AND role=? AND event_id<=?',s.ws,role,cursor);
     // A list longer than the limit is stored cut and marked, so stats reads a missing id as unknown, not as never listed.
-    const all=[...new Set(input.delivered??[])];
-    check(all.every(id=>typeof id==='string'&&/^M[1-9][0-9]*$/.test(id)),'Invalid delivered mail list');
+    const listed=[...new Set(input.delivered??[])];
+    check(listed.every(id=>typeof id==='string'&&/^M[1-9][0-9]*$/.test(id)),'Invalid delivered mail list');
+    // T4245: kind mail the role ever claimed counts only through a claim confirmed now; a stale one (released, or claimed
+    // again since) neither marks the receipt read nor counts as delivered.
+    const stale=new Set(input.claims&&Object.keys(input.claims).length?confirmDelivered(s,role,input.claims):[]);
+    const all=listed.filter(id=>!stale.has(id)&&(input.claims?.[id]!==undefined||!s.get('SELECT 1 FROM kind_claims WHERE workspace_id=? AND message_id=? AND role=?',s.ws,Number(id.slice(1)),role)));
     const delivered=all.slice(0,DELIVERED_LIMIT);
     const version=(old?.version??0)+1;
     const event=s.event('notification-progress',role,'saved',{format:1,cursor,version,...(input.delivered?{delivered,...(all.length>delivered.length?{delivered_cut:true}:{})}:{}),...(through===undefined?{}:{scored_through:through}),
       ...(scored?{scored_score:scored.score}:{}),...(idle?{idle_delivery:idle}:{})});
     // Ordinary mail the printed wake listed has been read: its text was in the wake (T1534). Urgent, needs-reply
     // and now mail keep their state until acknowledged, so they stay in 'still to acknowledge'.
-    // T4245: kind mail the wake printed is confirmed delivered by its exact claim; a stale one changes nothing.
-    if(input.claims&&Object.keys(input.claims).length)confirmDelivered(s,role,input.claims);
     if(all.length)s.run(`UPDATE receipts SET state='read',read_at=? WHERE workspace_id=? AND recipient=? AND state='unread'
       AND message_id IN (${all.map(()=>'?').join(',')}) AND message_id IN (SELECT id FROM messages WHERE workspace_id=? AND urgent=0 AND reply=0 AND coalesce(immediate,0)=0)`,
       now(),s.ws,role,...all.map(id=>Number(id.slice(1))),s.ws);

@@ -80,4 +80,8 @@ until it claims the mail:
   `sent --claims` and `show M1` give each mail's claim history.
 - **Urgent.** The receipt check counts the kind as one recipient, received once a claim of it was delivered.
 
-Archive leaves mail to a kind live, with its claims (moving it is later work).
+- **Inbox and context.** A non-peek `inbox` claims as the waiter would and shows mail to a kind only under the
+  caller's own claim; that mail counts as delivered, and is marked read, only after the inbox's output was written.
+  A peek and the context's previews show it only once a wake delivered it to this caller.
+
+Archive leaves mail to a kind live, with its claims; its dry run counts it (`kind_mail_kept`). Moving it is T4251.

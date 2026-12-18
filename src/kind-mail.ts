@@ -172,11 +172,9 @@ export function boundClaim(s: Store, role: string, message: number, binding = ca
  * delivery, among them), then answers whether a message may be shown to this caller: anything but kind mail, a named
  * recipient's copy, or kind mail under its active claim bound to this generation or session.
  */
-export function kindMailGate(s: Store, role: string): (id: string) => boolean {
+export function kindMailGate(s: Store, role: string, sweep = true): (id: string) => boolean {
   // A role that lost its kind still has its claims swept: its kinds are read from the claims, not from the role.
-  const held = s.all(`SELECT DISTINCT k.kind FROM kind_claims c JOIN kind_mail k ON k.workspace_id=c.workspace_id AND k.message_id=c.message_id
-    WHERE c.workspace_id=? AND c.role=? AND c.released_at IS NULL AND c.done_at IS NULL`, s.ws, role).map(r => String(r.kind));
-  if (held.length) s.tx(() => sweepClaims(s, { kinds: held, role }));
+  if (sweep) sweepOwn(s, role);
   const binding = callerBinding(s, role);
   return (id: string) => {
     if (!/^M[1-9][0-9]*$/.test(id)) return true;
@@ -185,6 +183,26 @@ export function kindMailGate(s: Store, role: string): (id: string) => boolean {
     if (!s.get('SELECT 1 FROM kind_claims WHERE workspace_id=? AND message_id=? AND role=?', s.ws, n, role))
       return !!s.get('SELECT 1 FROM receipts WHERE workspace_id=? AND message_id=? AND recipient=?', s.ws, n, role);
     return !!boundClaim(s, role, n, binding) || !!s.get('SELECT 1 FROM kind_claims WHERE workspace_id=? AND message_id=? AND role=? AND done_at IS NOT NULL', s.ws, n, role);
+  };
+}
+
+/** Sweeps the kinds of the role's own active claims (a role that lost its kind included), in a write. */
+export function sweepOwn(s: Store, role: string): void {
+  const held = s.all(`SELECT DISTINCT k.kind FROM kind_claims c JOIN kind_mail k ON k.workspace_id=c.workspace_id AND k.message_id=c.message_id
+    WHERE c.workspace_id=? AND c.role=? AND c.released_at IS NULL AND c.done_at IS NULL`, s.ws, role).map(r => String(r.kind));
+  if (held.length) s.tx(() => sweepClaims(s, { kinds: held, role }));
+}
+
+/**
+ * SQL for receipts r that a reader may see: any but an active kind claim's, which only when bound to the caller (and,
+ * with `delivered`, only once a wake delivered it). Takes the returned params after the query's own.
+ */
+export function visibleReceipt(s: Store, role: string, delivered: boolean): { sql: string; params: (string | number | null)[] } {
+  const b = callerBinding(s, role);
+  return {
+    sql: ` AND NOT EXISTS (SELECT 1 FROM kind_claims c WHERE c.workspace_id=r.workspace_id AND c.message_id=r.message_id AND c.role=r.recipient
+      AND c.released_at IS NULL AND c.done_at IS NULL AND (${delivered ? 'c.delivered_at IS NULL OR ' : ''}NOT (c.worker_id IS ? AND c.generation IS ? AND c.session_started IS ?)))`,
+    params: [b?.worker_id ?? null, b?.generation ?? null, b?.session_started ?? null],
   };
 }
 

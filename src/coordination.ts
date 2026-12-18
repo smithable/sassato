@@ -22,7 +22,7 @@ import { topicCounts } from './topics.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { normalizeOption, ROLE_OPTION_KEYS, validateRoleOptions, type RoleOptions } from './role-options.js';
 import { closesLine } from './close-confirm.js';
-import { acknowledgeClaim, claimsOf, kindOf, kindPool } from './kind-mail.js';
+import { acknowledgeClaim, claimKindMail, claimsFor, claimsOf, confirmDelivered, kindOf, kindPool, sweepOwn, visibleReceipt } from './kind-mail.js';
 import { isKind, kindValue } from './kinds.js';
 
 function optionalText(value: string | null | undefined, label: string, max = 2_000): string | null {
@@ -314,21 +314,50 @@ export function wakeAudit(s:Store,count?:number):Row {
   }));
 }
 export interface InboxOptions { peek?: boolean; state?: 'unread' | 'read' | 'done' | 'pending' | 'all'; limit?: number }
+/** Inbox for a library caller: kind mail it shows counts as delivered at once. The CLI confirms only after its output. */
 export function inbox(s: Store, options: InboxOptions = {}): Row[] {
+  const out = inboxDelivery(s, options);
+  out.commit();
+  return out.rows;
+}
+/**
+ * T4245: a non-peek inbox first claims what the role may claim (as its waiter would) and gives back its own claims that
+ * are due, then shows mail to a kind only under the caller's own claim. Named mail is marked read in the read itself, as
+ * before; kind mail is confirmed delivered, and marked read, by `commit` after the text was written. A peek claims and
+ * marks nothing, and shows kind mail only once a wake delivered it to this caller.
+ */
+export function inboxDelivery(s: Store, options: InboxOptions = {}): { rows: Row[]; commit: () => string[] } {
   const actor = s.requireActor(), count = limit(options.limit), state = options.state ?? 'pending';
   check(['unread','read','done','pending','all'].includes(state),'Invalid inbox state');
+  let claims: Record<string, number> = {};
   const read = () => {
+    if (!options.peek) {
+      if (['pending','unread','all'].includes(state)) claimKindMail(s, actor);
+      sweepOwn(s, actor);
+    }
     const predicate = state === 'all' ? '1=1' : state === 'pending' ? "r.state IN ('unread','read')" : 'r.state=?';
-    const params = state === 'all' || state === 'pending' ? [s.ws,actor,count] : [s.ws,actor,state,count];
-    const rows = s.all(`SELECT m.*,r.state,r.read_at,r.done_at FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND ${predicate} ORDER BY CASE r.state WHEN 'unread' THEN 0 WHEN 'read' THEN 1 ELSE 2 END,m.urgent DESC,m.id DESC LIMIT ?`,...params);
-    if (!options.peek) for (const row of rows) if (row.state === 'unread') {
+    const seen = visibleReceipt(s, actor, !!options.peek);
+    const params = [...(state === 'all' || state === 'pending' ? [s.ws,actor] : [s.ws,actor,state]), ...seen.params, count];
+    const rows = s.all(`SELECT m.*,r.state,r.read_at,r.done_at FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND ${predicate}${seen.sql} ORDER BY CASE r.state WHEN 'unread' THEN 0 WHEN 'read' THEN 1 ELSE 2 END,m.urgent DESC,m.id DESC LIMIT ?`,...params);
+    if (!options.peek) claims = claimsFor(s, actor, rows.map(row => `M${row.id}`));
+    if (!options.peek) for (const row of rows) if (row.state === 'unread' && !claims[`M${row.id}`]) {
       row.read_at = now(); row.state = 'read';
       s.run("UPDATE receipts SET state='read',read_at=? WHERE workspace_id=? AND message_id=? AND recipient=? AND state='unread'",row.read_at,s.ws,row.id,actor);
       s.event('message',`M${row.id}`,'read',{ recipient: actor });
     }
     return rows.map(row=>publicMessage({...row,body:noticeBody(s,row.id,row.body)},messageIsNow(s,`M${row.id}`)));
   };
-  return options.peek ? read() : s.tx(read);
+  const rows = options.peek ? s.snapshot(read) : s.tx(read);
+  // After the output: kind mail by its exact claim; a claim that changed meanwhile is neither confirmed nor marked read.
+  const commit = () => !Object.keys(claims).length ? [] : s.tx(() => {
+    const stale = confirmDelivered(s, actor, claims);
+    for (const id of Object.keys(claims)) if (!stale.includes(id)) {
+      const changed = s.run("UPDATE receipts SET state='read',read_at=? WHERE workspace_id=? AND message_id=? AND recipient=? AND state='unread'",now(),s.ws,Number(id.slice(1)),actor).changes;
+      if (changed) s.event('message',id,'read',{ recipient: actor });
+    }
+    return stale;
+  });
+  return { rows, commit };
 }
 export function outbox(s: Store, options: { limit?: number; claims?: boolean } = {}): Row[] {
   const actor = s.requireActor();
@@ -467,7 +496,7 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
       sections.notification_progress=[{state:'invalid',instruction:'Inspect progress show and its audit record. Do not initialize or advance it; use an explicitly known earlier wait --since only for deliberate replay.'}];
     }
     const data: ContextData = {workspace:s.workspace,role:actor,permissions:s.role(actor).kind === 'human' ? 'Human role: manage items and answer decisions. Facts never grant permission.' : 'Agent role: edit own WIP/work; human-only actions stay with a human. Facts never grant permission.',cursor,snapshot_cursor:cursor,since,truncated:false,counts_are_lower_bounds:true,counts,sections,brief:options.brief,line_length:lineLength};
-    const section = (key: string, sql: string, params: (string|number)[], transform: (row:Row)=>Row, limit = count) => {
+    const section = (key: string, sql: string, params: (string|number|null)[], transform: (row:Row)=>Row, limit = count) => {
       const rows = s.all(`${sql} LIMIT ?`,...params,limit+1);
       counts[key] = rows.length;
       if (rows.length > limit) {
@@ -493,11 +522,13 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
     if (checkpoint) sections.checkpoint = [{id:checkpoint.id,state:checkpoint.state,stale:checkpoint.state!=='current',saved_at:checkpoint.saved_at,own_changes_since:checkpoint.own_changes_since||null,read:'sassato checkpoint show'}];
     section('available',`SELECT t.id,t.title,t.status,t.owner,t.lease_until,t.priority,t.creator FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=0 AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?) AND (t.human_only=0 OR ?='human') AND NOT EXISTS(SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open') AND NOT EXISTS(SELECT 1 FROM dependencies d JOIN tasks dep ON dep.workspace_id=d.workspace_id AND dep.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND dep.status!='done') ORDER BY t.priority DESC,t.id`,[s.ws,actor,actor,s.role(actor).kind],taskRow);
     section('reviews',"SELECT id,title,status,owner,lease_until,priority,creator FROM tasks WHERE workspace_id=? AND status='review' AND reviewed_by IS NULL AND (owner IS NULL OR owner!=? OR ?='human') ORDER BY priority DESC,id",[s.ws,actor,s.role(actor).kind],taskRow);
-    const inboxCounts = s.all('SELECT state,count(*) AS n FROM receipts WHERE workspace_id=? AND recipient=? GROUP BY state',s.ws,actor);
+    // T4245: a kind's mail is previewed only once a wake delivered it to this caller.
+    const seen = visibleReceipt(s, actor, true);
+    const inboxCounts = s.all(`SELECT state,count(*) AS n FROM receipts r WHERE workspace_id=? AND recipient=?${seen.sql} GROUP BY state`,s.ws,actor,...seen.params);
     for (const row of inboxCounts) counts[`inbox_${row.state}`] = row.n;
     // Mail that asks for a reply stays here, read or not, until it is acknowledged (T715).
-    section('replies',"SELECT m.id,m.sender,m.urgent,substr(m.body,1,180) AS body,m.task_id,r.state FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND m.reply=1 ORDER BY m.urgent DESC,m.id",[s.ws,actor],r=>({id:`M${r.id}`,from:r.sender,urgent:!!r.urgent,state:r.state,text:clip(r.body,160),task:r.task_id ? `T${r.task_id}` : null,ack:`sassato ack M${r.id}`}));
-    section('inbox',"SELECT m.id,m.sender,m.urgent,substr(m.body,1,180) AS body,m.task_id,r.state FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND m.reply=0 ORDER BY CASE r.state WHEN 'unread' THEN 0 ELSE 1 END,m.urgent DESC,m.id",[s.ws,actor],r=>({id:`M${r.id}`,from:r.sender,urgent:!!r.urgent,state:r.state,text:clip(r.body,160),task:r.task_id ? `T${r.task_id}` : null}));
+    section('replies',"SELECT m.id,m.sender,m.urgent,substr(m.body,1,180) AS body,m.task_id,r.state FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND m.reply=1"+seen.sql+" ORDER BY m.urgent DESC,m.id",[s.ws,actor,...seen.params],r=>({id:`M${r.id}`,from:r.sender,urgent:!!r.urgent,state:r.state,text:clip(r.body,160),task:r.task_id ? `T${r.task_id}` : null,ack:`sassato ack M${r.id}`}));
+    section('inbox',"SELECT m.id,m.sender,m.urgent,substr(m.body,1,180) AS body,m.task_id,r.state FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND m.reply=0"+seen.sql+" ORDER BY CASE r.state WHEN 'unread' THEN 0 ELSE 1 END,m.urgent DESC,m.id",[s.ws,actor,...seen.params],r=>({id:`M${r.id}`,from:r.sender,urgent:!!r.urgent,state:r.state,text:clip(r.body,160),task:r.task_id ? `T${r.task_id}` : null}));
     // Read and then left: ordinary mail wakes nobody and inbox marks it read, so the start says it again (T2283).
     const left = unhandledMail(s,actor);
     if (left.length) {

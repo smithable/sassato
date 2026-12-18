@@ -1,4 +1,5 @@
-import { claimable, claimedAsSent, claimKindMail, kindDue, noticeUnclaimed } from './kind-mail.js';
+import { claimable, claimedAsSent, claimKindMail, kindDue, noticeUnclaimed, sweepClaims } from './kind-mail.js';
+import { kindsOf } from './kinds.js';
 import { WAKEABLE_TASK_SQL, offeredTask } from './pick.js';
 import { kindRefusal, slotsOf } from './kinds.js';
 import { currentPing, noticeBody } from './supervisor-notices.js';
@@ -410,7 +411,10 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
       const at=clock.now(),look=s.snapshot(()=>({open:claimable(s,actor,at),due:kindDue(s,actor,at)}));
       kindNext=look.due;
       if(kindMode==='offer') {
-        for(const m of look.open) {
+        // The launcher never claims: at a due it only gives back claims that are over and tells its role's unclaimed mail.
+        if(look.due<=at)for(const id of s.tx(()=>{sweepClaims(s,{now:at,kinds:kindsOf(s,actor)});return noticeUnclaimed(s,actor,at);}))
+          if(!add({id,from:actor,kind:'unclaimed',summary:`your mail to a kind is still unclaimed: no slot took it in time. sassato sent --claims --as ${actor} --workspace ${s.workspace}`,group:'other'}))return digest('capacity');
+        for(const m of s.snapshot(()=>claimable(s,actor,at))) {
           const id=`M${m.message_id}`;
           if(offered.has(id)||observer?.deliveredMail.has(id))continue;
           offered.add(id);
@@ -419,8 +423,9 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
       } else if(look.open.length||look.due<=at) {
         const unclaimed=s.tx(()=>{claimKindMail(s,actor,{now:at});return noticeUnclaimed(s,actor,at);});
         for(const id of unclaimed)if(!add({id,from:actor,kind:'unclaimed',summary:`your mail to a kind is still unclaimed: no slot took it in time. sassato sent --claims --as ${actor} --workspace ${s.workspace}`,group:'other'}))return digest('capacity');
-        kindNext=s.snapshot(()=>kindDue(s,actor,clock.now()));
       }
+      // A due the look could not settle (a claim another waiter must sweep) is looked at again in a minute, never at once.
+      if(look.due<=at||look.open.length){const next=s.snapshot(()=>kindDue(s,actor,clock.now()));kindNext=next>clock.now()?next:at+60_000;}
     }
     // T2664: the waiters that look for stalls leave a mark that the loop still runs.
     if(options.nudge&&clock.monotonic()>=beatNext){touchBeat(s,actor);beatNext=clock.monotonic()+BEAT_EVERY;}
