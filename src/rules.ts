@@ -13,6 +13,7 @@ import { type Store, type Row } from './storage.js';
 import { AppError, check, id, integer, now, text } from './errors.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { addTask, askHuman, withdrawQuestion } from './tasks.js';
+import { checkNoCycle, parseClause, RULE_PREFIX } from './placement.js';
 
 export const RULE_KINDS = ['always', 'step'] as const;
 export type RuleKind = typeof RULE_KINDS[number];
@@ -100,7 +101,7 @@ function propose(s: Store, d: Draft): Row {
   const question = d.action === 'set'
     ? `Put rule ${d.key} in force${d.base ? ` in place of its version ${d.base}` : ''} (${d.kind}, for ${who}; digest ${short}), with exactly this text:\n\n${d.text}`
     : `Retire rule ${d.key} (its version ${d.base}, ${d.kind}, for ${who}; digest ${short})? Reason: ${d.reason}`;
-  const task = addTask(s, { title: `Rule ${d.key}: ${d.action === 'retire' ? 'retire' : d.base ? 'change' : 'new'}`, body: question, owner: actor, forRole: actor });
+  const task = addTask(s, { title: `Rule ${d.key}: ${d.action === 'retire' ? 'retire' : d.base ? 'change' : 'new'}`, body: question, owner: actor, forRole: actor }, { unplaced: true });
   const asked = askHuman(s, task.id, { question, forRole: d.forHuman, options: OPTIONS });
   const n = Number(s.run('INSERT INTO rule_proposals(workspace_id,key,action,text,reason,scope,kind,base_version,digest,proposed_by,task_id,question_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
     s.ws, d.key, d.action, d.text ?? null, d.reason ?? null, d.scope, d.kind, d.base, sum, actor, id(task.id, 'T'), id(asked.id, 'H'), now()).lastInsertRowid);
@@ -111,8 +112,13 @@ function propose(s: Store, d: Draft): Row {
 export interface ProposeOptions { scope?: string; kind?: string; forHuman?: string }
 export function proposeRule(s: Store, key: string, body: string, options: ProposeOptions = {}): Row {
   s.requireActor(); ruleKey(key);
-  const kind = kindOf(options.kind ?? 'always'), ruleText = text(body, 'rule text', RULE_MAX[kind]);
+  // T4154: a placement rule is a step rule for every role whose text is a checked JSON clause (docs/placement.md).
+  const placement = key.startsWith(RULE_PREFIX);
+  check(!placement || ((options.kind ?? 'step') === 'step' && (options.scope ?? 'all') === 'all'), 'A placement rule is a step rule for all roles', 2);
+  const kind = kindOf(options.kind ?? (placement ? 'step' : 'always')), ruleText = text(body, 'rule text', RULE_MAX[kind]);
+  const clause = placement ? parseClause(ruleText) : undefined;
   return s.tx(() => {
+    if (clause) checkNoCycle(s, key, clause);
     const scope = scopeOf(s, options.scope), base = latest(s, key)?.version ?? 0;
     if (kind === 'always') check(alwaysLength(s, key) + ruleText.length <= ALWAYS_SET_MAX, `The always rules together would pass ${ALWAYS_SET_MAX} characters; shorten one or make this a step rule`);
     return propose(s, { key, action: 'set', text: ruleText, scope, kind, base, forHuman: options.forHuman });

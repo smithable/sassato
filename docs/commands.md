@@ -528,6 +528,22 @@ the full text; the answer to that question decides it.
 - Each approval adds one version of the rule and one version of the whole set, and writes the export before
   it commits: a failed export leaves the approval unmade. Proposals and versions are never changed or deleted.
 - Answering a rule proposal's question closes its task.
+- A rule whose key starts with `placement.` is a placement rule: a step rule for all roles whose text is a JSON
+  clause, checked when it is proposed ([placement.md](placement.md)).
+
+## Placement checks (T4154)
+
+| Command | Meaning |
+| - | - |
+| `placement check T1 ROLE [--act route\|take\|read]` | The findings for a role on a task as it is now (default act route); writes nothing |
+| `placement overrides [--since DATE] [--limit N]` | Writes that went ahead on warnings with a `--placement-reason`, newest first |
+| `add`/`update` `--ui draft\|change\|complex-change\|final-look\|none`, `--scope single-file\|none`, `--critical` / `--no-critical` | The signals a placement check reads; only a human clears `--critical` |
+| `--placement-reason TEXT` on `add`, `update`, `handoff`, `take`, `renew`, `submit`, `review` | Why a write goes ahead on warnings (15 characters or more), kept in its event. It changes nothing about a refusal |
+
+`route` (`add --for/--owner`, `update` when the target or a signal changes, `handoff`), `take` (`take`, `renew`,
+the offers of `pick`) and `read` (`submit --reviewer`, `review`) are checked inside the write, on the task as the
+write leaves it. A refusal stops every agent with exit 3 and writes nothing; a human gets every finding as a warning.
+The checks, the snapshots they read and the clause's keys are in [placement.md](placement.md).
 
 ## Dependencies, blockers and decisions
 

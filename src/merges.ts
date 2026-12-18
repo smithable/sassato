@@ -5,6 +5,7 @@ import type { Row, Store } from './storage.js';
 import { check, integer, now, text } from './errors.js';
 import { pullName, readReferences, type PullRef } from './pull-requests.js';
 import { workspaceSettings } from './workspace-settings.js';
+import { snapshotOf } from './placement.js';
 
 export interface Author { model: string; effort: string | null; role: string | null }
 const SHA = /^[0-9a-f]{7,64}$/i, FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
@@ -80,7 +81,10 @@ export function recordMerge(s: Store, value: string, options: MergeOptions): Row
     for (const r of readers) s.run('INSERT OR IGNORE INTO merge_readers(merge_id,reader) VALUES(?,?)', id, r);
     const row = s.get('SELECT * FROM merges WHERE id=?', id)!, after = view(s, row), tasks = tasksOf(s, id).map(t => t.id);
     const changed = was !== JSON.stringify([after, tasks]);
-    if (changed) s.event('merge', String(after.pull), before ? 'updated' : 'recorded', { ...after, tasks, ...(was ? { before: JSON.parse(was) } : {}) });
+    // T4154: each author role's model and advisor as it is at the record, beside the trailer's model, for the placement check.
+    const roles = [...new Set((after.authors as Author[]).map(a => a.role).filter((r): r is string => !!r && !!s.get('SELECT 1 FROM roles WHERE workspace_id=? AND name=?', s.ws, r)))];
+    const authorModels = Object.fromEntries(roles.map(r => [r, snapshotOf(s, r)]));
+    if (changed) s.event('merge', String(after.pull), before ? 'updated' : 'recorded', { ...after, tasks, ...(was ? { before: JSON.parse(was) } : {}), ...(roles.length ? { author_models: authorModels } : {}) });
     return { ...after, tasks, changed };
   });
 }
