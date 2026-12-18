@@ -47,9 +47,10 @@ export function holders(path:string,proc='/proc'):string {
     let fds:string[];
     try {fds=readdirSync(`${proc}/${pid}/fd`);} catch {continue;}
     if(!fds.some((fd)=>{try {return readlinkSync(`${proc}/${pid}/fd/${fd}`)===path;} catch {return false;}}))continue;
-    let cmd='';
-    try {cmd=readFileSync(`${proc}/${pid}/cmdline`,'utf8').split('\0').filter(Boolean).join(' ').slice(0,120);} catch {/* gone meanwhile */}
-    found.push(`pid ${pid}${cmd?` (${cmd})`:''}`);
+    // The process name only, never its arguments (they may carry a secret), and nothing but plain characters.
+    let name='';
+    try {name=readFileSync(`${proc}/${pid}/comm`,'utf8').replace(/[^\w.+-]/g,'').slice(0,16);} catch {/* gone meanwhile */}
+    found.push(`pid ${pid}${name?` (${name})`:''}`);
     if(found.length>=3)break;
   }
   return found.length?`; open in ${found.join(', ')}`:'';

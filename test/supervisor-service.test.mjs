@@ -9,7 +9,7 @@ import { once } from 'node:events';
 import { Store } from '../dist/storage.js';
 import { setHold, clearHold } from '../dist/install-hold.js';
 import { initWorkspace } from '../dist/admin.js';
-import { inbox, processIdentity, send, setRole } from '../dist/coordination.js';
+import { inbox, processIdentity, registerSession, send, setRole } from '../dist/coordination.js';
 import { addTask, takeTask, noteTask } from '../dist/tasks.js';
 import { requestStop, resumeWork } from '../dist/control.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
@@ -612,6 +612,20 @@ test('a retired role raises no alarm for its dead session or its last waiter, un
   assert.equal(lookAt(f.s, 'b', Date.now(), []).retired, undefined);
   f.round(stale);
   assert.equal(f.mail('hassist', 'waiter gone').length, 1);
+  assert.equal(f.mail('lead', 'recorded process is gone').length, 1);
+});
+
+test('a session registered for a retired role ends its retirement: a later death is reported (T4192)', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { supervised_roles: ['b'], nudge_escalate: 'lead' });
+  f.as('human', () => f.s.event('supervisor-replace', 'b', 'retired', { reason: 'ended on purpose' }));
+  assert.equal(lookAt(f.s, 'b', Date.now(), []).retired, true);
+  // The real registration: coordination's session start writes 'registered' with the role in its detail.
+  f.as('b', () => registerSession(f.s, { provider: 'claude', external_id: 'conversation-after' }));
+  assert.ok(f.s.get("SELECT 1 FROM events WHERE entity='session' AND action='registered' AND json_extract(detail,'$.role')='b'"));
+  assert.equal(lookAt(f.s, 'b', Date.now(), []).retired, undefined);
+  const stale = (s, role, now, locks) => ({ ...lookAt(s, role, now, locks), session: 'stale', tasks: 1 });
+  assert.equal(f.round(stale)[0].decision.verdict, 'dead');
   assert.equal(f.mail('lead', 'recorded process is gone').length, 1);
 });
 
