@@ -41,7 +41,10 @@ is the slot, its `assigned` event names the request, and the request stays the s
 the generation launched for that request (its transition keyed `start-<request>`) may take the held task; any
 other session of the slot, or any other slot, is refused and writes nothing. A take ends the hold. Only the
 supervisor gives a hold back to the kind, and only while it stands: not after a take, a handoff or another
-assignment, not while a checkout is bound to it or a handoff is pending (then it says so once). A hold the
-generation never took goes back at the slot's next round.
+assignment, not while a checkout is bound to it or a handoff is pending (then it says so once). Each round, a
+hold whose start is over (refused, or overtaken by a later one) and whose launched generation is gone (exited or
+retired) without taking it goes back to the kind. A held start is refused when the retirement it followed is no
+longer the role's latest. Kind work a slot took and still owns, after a drop and a reopen or a blocker, is no hold:
+its owner takes it again as any role would.
 
 Mail to a kind (`send 'astra-*'`) is refused until the second part of T4155.
