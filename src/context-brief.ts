@@ -1,4 +1,5 @@
 import type { Store,Row } from './storage.js';
+import { visibleReceipt } from './kind-mail.js';
 import { holdContext } from './install-hold.js';
 import { feedbackSummary } from './feedback.js';
 import { changedTopics, topicCounts } from './topics.js';
@@ -32,7 +33,9 @@ function changedTask(s:Store,actor:string,event:Row):Row|undefined {
 function change(s:Store,actor:string,event:Row):{section:string;row:Row}|undefined {
   if(event.entity==='task') {const row=changedTask(s,actor,event);return row?{section:'tasks',row}:undefined;}
   if(event.entity==='message'&&event.action==='sent'&&/^M\d+$/.test(event.entity_id)) {
-    const row=s.get('SELECT m.sender,substr(m.body,1,200) AS text,m.task_id,r.state FROM messages m JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id WHERE m.workspace_id=? AND m.id=? AND r.recipient=?',s.ws,Number(event.entity_id.slice(1)),actor);
+    // T4245: a kind's mail only once a wake delivered it to this caller.
+    const seen=visibleReceipt(s,actor,true);
+    const row=s.get(`SELECT m.sender,substr(m.body,1,200) AS text,m.task_id,r.state FROM messages m JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id WHERE m.workspace_id=? AND m.id=? AND r.recipient=?${seen.sql}`,s.ws,Number(event.entity_id.slice(1)),actor,...seen.params);
     if(row)return {section:'mail',row:{id:event.entity_id,from:row.sender,task:row.task_id?`T${row.task_id}`:null,state:row.state,text:contextLine(row.text)}};
   }
   if(event.entity==='fact'&&/^F\d+$/.test(event.entity_id)) {

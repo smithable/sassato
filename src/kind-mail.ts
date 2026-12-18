@@ -119,6 +119,14 @@ export function sweepClaims(s: Store, options: { kinds?: string[]; role?: string
 }
 
 /** Kind mail the role may claim now, oldest first. */
+/**
+ * A kind message's claim cycle: how many claims it has had. A launcher offers a message once per cycle, so a slot that
+ * lost the race offers it again after the winner gives it back, and one whose offer nobody claimed does not spin.
+ */
+export function offerKey(s: Store, messageId: number): string {
+  return `M${messageId}@${Number(s.get('SELECT count(*) AS n FROM kind_claims WHERE workspace_id=? AND message_id=?', s.ws, messageId)!.n)}`;
+}
+
 export function claimable(s: Store, role: string, now = Date.now(), limit = 20): Row[] {
   const kinds = kindsOf(s, role);
   if (!kinds.length || barred(s).has(role) || activeStop(s, [role])) return [];

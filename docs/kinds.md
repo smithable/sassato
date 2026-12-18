@@ -65,7 +65,12 @@ until it claims the mail:
 - **Codex slots.** The launcher is not the session: it only offers the mail in its digest. `wake --pending`
   claims the offers inside its writer transaction, after its enrollment, thread, progress and STOP checks, and only
   for the generation (or session) its enrollment was opened for. What another slot took first leaves the digest
-  without its text being read.
+  without its text being read. A launcher offers a message once per claim cycle (how many claims it has had), so
+  after the slot that won gives it back, the launcher offers it again in the same enrollment.
+- **Both wake modes.** The settle waiter and the scored waiter run the same kind step: claims (or offers) when mail
+  or claims change, and at the next due time to give back what is over and tell the sender what nobody took. An
+  offer never moves the cursor. The sender's notice (`unclaimed`) is not the mail: the wake prints only the notice
+  and the `sent --claims` line, and counts nothing as delivered.
 - **Delivery.** A wake prints mail to a kind only under the caller's own claim, and confirms it delivered by the
   exact claim id when it saves its progress; a confirmation for a claim that changed meanwhile changes nothing and
   is recorded as `delivery-stale`. `ack` of claimed mail ends the claim as done; acknowledging a claim that was

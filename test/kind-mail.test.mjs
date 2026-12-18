@@ -16,6 +16,7 @@ import { claimKindMail, sweepClaims, handBack, confirmDelivered, claimsFor, kind
 import { claimOffers } from '../dist/pending-wake.js';
 import { waitForWork } from '../dist/mail-wait.js';
 import { saveNotificationProgress } from '../dist/notification-progress.js';
+import { wake } from '../dist/wake.js';
 
 // T4245 (T4155 slice 2): mail to a kind. Each test builds the records it reads; no live role is touched.
 const MODELS = { 'opus-1': 'claude-opus-5-5', 'opus-2': 'claude-opus-5-5', 'opus-3': 'claude-opus-5-5', 'astra-1': 'gpt-6.3-astra', 'astra-2': 'gpt-6.3-astra' };
@@ -346,4 +347,85 @@ test('the unclaimed notice wakes its sender once, from its own waiter and from a
     assert.equal(s.get('SELECT max(id) n FROM events').n, mark, `${mode}: nothing written after`);
     assert.equal(s.get('SELECT count(*) n FROM kind_claims').n, 0, 'nobody claimed');
   }
+});
+
+const lateClock = late => ({ now: () => late, monotonic: () => performance.now(), sleep: ms => new Promise(r => setTimeout(r, Math.min(ms, 50))) });
+const progress0 = (s, role) => as(s, role, () => saveNotificationProgress(s, { cursor: s.get('SELECT max(id) n FROM events').n, expected_version: 0 }));
+
+test('scored mode with no settle given: a slot claims, a launcher offers, and the sender is told when nobody took it', async t => {
+  const { s } = fixture(t);
+  setWorkspaceSettings(s, { wake_mode: 'scored', speed: 'fast' });
+  live(s, 'opus-2'); live(s, 'opus-3');
+  for (const role of ['opus-1', 'opus-2', 'opus-3']) progress0(s, role);
+  const m = as(s, 'opus-1', () => send(s, ['opus-*'], 'scored kind mail', { urgent: true, noConfirm: true }));
+  // The launcher (offer) claims nothing and offers it once per claim cycle.
+  const offered = await as(s, 'opus-3', () => waitForWork(s, { timeout: 2, kindMail: 'offer' }));
+  assert.equal(offered.mode, 'scored');
+  const offer = offered.digest?.entries.find(e => e.id === m.id);
+  assert.equal(offer?.kind, 'kind-mail'); assert.equal(offer?.offer, `${m.id}@0`);
+  assert.ok(!offered.scored.event_ids.includes(Number(offer.event_id?.slice(1))), 'an offer is not a delivered event');
+  assert.equal(claims(s, m.id).length, 0);
+  // The slot's own waiter claims it, and the claim wakes it as its mail.
+  const woke = await as(s, 'opus-2', () => waitForWork(s, { timeout: 2, kindMail: 'claim' }));
+  assert.equal(woke.mode, 'scored');
+  assert.equal(woke.digest?.entries.find(e => e.id === m.id)?.kind, 'urgent');
+  assert.equal(claims(s, m.id)[0].role, 'opus-2');
+  // Unclaimed past its deadline: the sender's scored waiter tells it once.
+  const n = as(s, 'opus-1', () => send(s, ['astra-*'], 'nobody of this kind is live', { needsReply: true, noConfirm: true }));
+  const clock = lateClock(Date.now() + LONG_MS + 1_000);
+  const told = await as(s, 'opus-1', () => waitForWork(s, { timeout: 2, kindMail: 'claim', clock }));
+  assert.equal(told.mode, 'scored');
+  assert.equal(told.digest?.entries.find(e => e.id === n.id)?.kind, 'unclaimed');
+  const mark = s.get('SELECT max(id) n FROM events').n;
+  const again = await as(s, 'opus-1', () => waitForWork(s, { since: told.cursor, timeout: 1, kindMail: 'claim', clock }));
+  assert.ok(!again.digest?.entries.some(e => e.kind === 'unclaimed'), 'told once');
+  assert.equal(s.get('SELECT max(id) n FROM events').n, mark, 'nothing written after');
+});
+
+test('a launcher that lost the race offers again after the winner hands the mail back, in the same enrollment', async t => {
+  const { s } = fixture(t);
+  live(s, 'opus-2'); live(s, 'opus-3');
+  progress0(s, 'opus-3');
+  const m = as(s, 'opus-1', () => send(s, ['opus-*'], 'raced', { urgent: true, noConfirm: true }));
+  const deliveredMail = new Set(), observer = { inspect() {}, deliveredMail };
+  const first = await as(s, 'opus-3', () => waitForWork(s, { timeout: 1, settle: 0, kindMail: 'offer' }, observer));
+  const offer = first.digest.entries.find(e => e.id === m.id);
+  assert.equal(offer.offer, `${m.id}@0`);
+  deliveredMail.add(offer.offer); // what launch-watch keeps after the staged wake was consumed
+  // opus-2 claims it first; opus-3's staged wake claimed nothing. Nothing is offered while opus-2 holds it.
+  as(s, 'opus-2', () => s.tx(() => claimKindMail(s, 'opus-2')));
+  const held = await as(s, 'opus-3', () => waitForWork(s, { since: first.cursor, timeout: 1, settle: 0, kindMail: 'offer' }, observer));
+  assert.ok(!held.digest?.entries.some(e => e.id === m.id));
+  // Handed back: opus-3 is the one candidate left and offers it again.
+  as(s, 'opus-2', () => s.tx(() => handBack(s, m.id, 'test')));
+  const again = await as(s, 'opus-3', () => waitForWork(s, { since: held.cursor, timeout: 1, settle: 0, kindMail: 'offer' }, observer));
+  assert.equal(again.digest?.entries.find(e => e.id === m.id)?.offer, `${m.id}@1`);
+});
+
+test('context --brief --since shows kind mail only once delivered to this caller', t => {
+  const { s } = fixture(t);
+  live(s, 'opus-2', Date.now() - 120_000);
+  const since = s.get('SELECT max(id) n FROM events').n;
+  const m = as(s, 'opus-1', () => send(s, ['opus-*'], 'brief view'));
+  as(s, 'opus-2', () => inboxDelivery(s)); // output failed: never committed
+  const brief = () => as(s, 'opus-2', () => context(s, { brief: true, since })).sections.mail ?? [];
+  assert.ok(!brief().some(r => r.id === m.id));
+  s.run('UPDATE sessions SET ended_at=? WHERE role=?', iso(Date.now()), 'opus-2'); live(s, 'opus-2');
+  assert.ok(!brief().some(r => r.id === m.id), 'the previous session\'s claim shows nothing');
+  const out = as(s, 'opus-2', () => inboxDelivery(s)); out.commit();
+  assert.ok(brief().some(r => r.id === m.id));
+});
+
+test('the sender\'s wake prints the unclaimed notice, not the mail, and does not count it as delivered', async t => {
+  const { s } = fixture(t);
+  progress0(s, 'opus-1');
+  const m = as(s, 'opus-1', () => send(s, ['astra-*'], 'SECRET BODY nobody takes', { noConfirm: true }));
+  s.actor = 'opus-1'; // wake reads its actor after its first await
+  const out = await wake(s, { timeout: 1, settle: 0, clock: lateClock(Date.now() + LONG_MS + 1_000) });
+  assert.match(out.text, /still unclaimed/);
+  assert.doesNotMatch(out.text, /SECRET BODY/);
+  assert.ok(!out.delivered.includes(m.id));
+  out.commit();
+  const saved = s.get("SELECT detail FROM events WHERE entity='notification-progress' ORDER BY id DESC LIMIT 1");
+  assert.ok(!JSON.parse(saved.detail).delivered?.includes(m.id));
 });

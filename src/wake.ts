@@ -61,6 +61,7 @@ function reminderText(s: Store, id: string): string {
 /** What an entry says in full: a message's body, a task's state, brief and latest note, an answer. */
 function detail(s: Store, entry: DigestEntry, since: number, until: number, merged?: Map<string, string>): string {
   if (entry.kind==='reminder') return reminderText(s,entry.id);
+  if (entry.kind==='unclaimed') return entry.summary;
   if (/^M\d+$/.test(entry.id)) {
     const message = s.get('SELECT body FROM messages WHERE workspace_id=? AND id=?', s.ws, Number(entry.id.slice(1)));
     return message ? wakeText(noticeBody(s,Number(entry.id.slice(1)),message.body), entry.id) : entry.summary;
@@ -318,7 +319,8 @@ function formatWake(s: Store, options: WakeOptions, since: number, result: WaitR
   const may = kindMailGate(s, actor);
   // An unclaimed notice goes to the mail's sender, who holds no receipt of it.
   const entries = (result.digest?.entries ?? []).filter((entry) => entry.kind === 'unclaimed' || may(entry.id));
-  const shown = new Set([...entries.map((entry) => entry.id), ...(result.message ? [String(result.message.id)] : [])]);
+  // A notice is not delivery of the mail it names: it is neither shown as that mail nor counted as delivered.
+  const shown = new Set([...entries.filter((entry) => entry.kind !== 'unclaimed').map((entry) => entry.id), ...(result.message ? [String(result.message.id)] : [])]);
   const { rows: waitingRows, more: leftMore } = waiting(s, actor, shown);
   const left = waitingRows.filter((m) => may(`M${m.id}`));
   const delivered = [...[...shown].map((id) => (/^\d+$/.test(id) ? `M${id}` : id)), ...left.map((m) => `M${m.id}`)].filter((id) => /^M\d+$/.test(id));

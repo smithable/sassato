@@ -314,7 +314,8 @@ async function observe(s:Store,human:string,remote:string,thread:string,clock:()
       if(result.message)ids.push(String(result.message.id));
       for(const id of ids){messages.set(id,{at:clock(),reported:false});deliveredMail.add(id);}
       // T4245: an offer is made once per enrollment; claimed, it is the session's mail, else it waits for another slot.
-      for(const entry of result.digest?.entries??[])if(entry.kind==='kind-mail')deliveredMail.add(entry.id);
+      // Kept by its claim cycle: once someone claims and gives it back, this enrollment offers it again.
+      for(const entry of result.digest?.entries??[])if(entry.kind==='kind-mail'&&entry.offer)deliveredMail.add(entry.offer);
     }
   } catch(error) {
     // The generation said it is done (its own ready record): close the enrollment, say so, and end clean. A failure
