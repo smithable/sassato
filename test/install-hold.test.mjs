@@ -1,3 +1,4 @@
+import { supervisorStatus } from '../dist/supervisor-monitor.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -235,15 +236,21 @@ test('before its workspace records the end, hold show marks the cause provisiona
 test('a different client clearing the hold cannot release starts from an older supervisor (T3877)', async t => {
   const f = fixture(t), human = f.store('human'), sup = f.store('supervisor');
   setWorkspaceSettings(human, { supervised_roles: ['a'], replace_roles: ['a'], actuate_roles: ['a'] });
+  assert.equal(supervisorStatus(sup).install_advice, undefined);
   const set = setHold(human, 'install', 'upgrade', old);
   sup.event(START, 'a', 'requested', { task: 'T1', checkout: 'C1' });
   settleHold(human, undefined, newer(set));
   assert.equal(holdActive(sup), undefined);
   const log = [], act = actWithStartAll(), io = { log: entry => log.push(entry), locks: [] };
   await act(sup, Date.now() + 1000, io);
-  assert.ok(log.some(e => e.event === 'install-hold' && e.waits), JSON.stringify(log));
+  await act(sup, Date.now() + 2000, io);
+  assert.equal(log.filter(e => e.event === 'install-hold' && /Restart the supervisor/.test(e.waits)).length, 2);
+  assert.match(supervisorStatus(sup).install_advice, /older build defers starts/);
   assert.equal(log.some(e => e.event === 'start-all' && e.summary), false);
   assert.equal(sup.get('SELECT action FROM events WHERE entity=? ORDER BY id DESC LIMIT 1', START).action, 'requested');
+  setHold(human, 'install', 'rollback', old);
+  clearHold(human, 'install', old);
+  assert.equal(supervisorStatus(sup).install_advice, undefined);
 });
 
 test('the round recording a new build defers start-all and the next fresh round runs it once (T3877)', async t => {
@@ -259,6 +266,7 @@ test('the round recording a new build defers start-all and the next fresh round 
   await act(sup, now, io);
   assert.equal(holdActive(sup), undefined);
   assert.ok(log.some(e => e.event === 'install-hold' && e.cleared));
+  assert.ok(log.some(e => e.waits === 'fresh supervisor round after install'));
   assert.equal(log.some(e => e.event === 'actuation'), false);
   assert.equal(log.some(e => e.event === 'start-all' && e.summary), false);
   await act(sup, Date.now() + 1000, io);

@@ -95,17 +95,27 @@ export function holdActive(s: Store, at = Date.now()): Hold | undefined {
 /** A build can end a hold in another client or workspace before this supervisor records the clear.
  * The clearing round waits, and a process still running the old code must leave launches to a fresh build.
  * Scope the check to the last hold so a later manual clear (e.g. a rollback) still takes effect. */
-export function installTransition(s: Store, roundStart: number): boolean {
+export function installWait(s: Store, roundStart?: number): string | undefined {
   const last = newestHoldEvent(s);
-  if (!last) return false;
+  if (!last) return;
   const clear = last.action === 'cleared' ? JSON.parse(last.detail) : undefined;
-  if (clear?.by === 'hand') return false;
+  if (clear?.by === 'hand') return;
   const set = clear ? s.get("SELECT created_at FROM events WHERE id=? AND entity='hold' AND action='set'", Number(clear.set.slice(1))) : last;
-  if (!set) return false;
+  if (!set) return;
   const at = Date.parse(set.created_at);
+  const builds = builtAfter(s, at).filter(b => b.seen < at + HOLD_MINUTES * 60_000);
+  if (!builds.length) return;
+  // A status reader cannot know which build the service loaded. Only the service can diagnose itself.
+  if (roundStart === undefined)
+    return 'A new build ended the last install hold. A supervisor still running an older build defers starts until restarted. Check the install-hold log entries.';
   const loaded = LOADED ? Date.parse(LOADED.built_at) : -Infinity;
-  const clearing = clear && Date.parse(last.created_at) >= roundStart;
-  return builtAfter(s, at).some(b => b.seen < at + HOLD_MINUTES * 60_000 && (b.built > loaded || clearing || b.seen >= roundStart));
+  if (builds.some(b => b.built > loaded)) return 'Restart the supervisor on the new build to resume starts';
+  if ((clear && Date.parse(last.created_at) >= roundStart) || builds.some(b => b.seen >= roundStart))
+    return 'fresh supervisor round after install';
+}
+
+export function installTransition(s: Store, roundStart: number): boolean {
+  return installWait(s, roundStart) !== undefined;
 }
 
 /** The line a refusal gives. */
