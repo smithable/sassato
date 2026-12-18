@@ -8,7 +8,7 @@ import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { send, inbox, processIdentity, setRole } from '../dist/coordination.js';
 import { waitForWork } from '../dist/mail-wait.js';
-import { addTask, takeTask, noteTask, blockTask } from '../dist/tasks.js';
+import { addTask, takeTask, noteTask, blockTask, resolveBlocker } from '../dist/tasks.js';
 import { setWorkspaceSettings, setRoleNudge, workspaceSettings } from '../dist/workspace-settings.js';
 import { getNotificationProgress, saveNotificationProgress } from '../dist/notification-progress.js';
 import { idleReason, wake } from '../dist/wake.js';
@@ -366,10 +366,15 @@ for (const provider of ['claude','codex']) {
     assert.equal(summary.sent,0);
     assert.match(summary.reasons.join(),/No actionable task/);
     assert.ok(listIssues(f.s,'2026-11-22').items.some(i=>i.source==='idle'&&i.role===role));
-    const mine=addTask(f.s,{title:'For this role',forRole:role});
-    const result=await wait(90);
+    addTask(f.s,{title:'For this role',forRole:role});
+    const ready=Date.now();
+    assert.equal((await wait(10*60)).reason,'timeout');
+    const newer=addTask(f.s,{title:'Later',forRole:role,priority:99});
+    const result=await wait(3*60);
+    assert.equal(Date.now()-ready,12*60_000);
+    assert.equal(f.nudges(role,'free').length,1);
     assert.equal(result.reason,'nudge');
-    assert.deepEqual(result.tasks,[mine.id]);
+    assert.deepEqual(result.tasks,[newer.id]);
     send(f.s,[role],'urgent',{urgent:true});
     assert.equal((await wait(10)).reason,'urgent');
     requestStop(f.s,[role]);
@@ -417,7 +422,46 @@ test('T3737 work taken by someone else ends the unanswered run before escalation
   assert.equal(f.nudges('b','escalated').length,0);
   assert.equal(f.nudges('b','no-work').length,1);
   const next=addTask(f.s,{title:'New assignment',forRole:'b'});
-  const fresh=await f.wait('b',90);
+  const ready=Date.now();
+  const fresh=await f.wait('b',16*60);
+  assert.equal(Date.now()-ready,15*60_000);
   assert.deepEqual(fresh.tasks,[next.id]);
   assert.equal(fresh.nudge.count,1);
+});
+
+for (const provider of ['claude','codex']) {
+  test(`T4109 ${provider} delivers assignments immediately but waits for the oldest ready task before nudging`, async t => {
+    const f=fixture(t), role=provider==='claude'?'fable':'worker';
+    setRole(f.s,role,{kind:'agent',provider,model:provider==='claude'?'claude-opus':'codex'});
+    setWorkspaceSettings(f.s,{nudge_escalate:'lead'});
+    const watch=provider==='codex'?{inspect:()=>{},deliveredMail:new Set()}:undefined;
+    f.as(role,()=>f.s.event(watch?'wake-enrollment':'waiter',role,watch?'opened':'armed',{}));
+    const wait=(timeout,since=f.latest())=>f.as(role,()=>waitForWork(f.s,{clock:f.clock,timeout,settle:0,since,nudge:true,stopFile:join(f.dir,'stop')},watch));
+    assert.equal((await wait(65*60)).reason,'timeout');
+    const cursor=f.latest(), ready=Date.now();
+    const first=addTask(f.s,{title:'First',forRole:role,priority:1});
+    const delivery=await wait(10,cursor);
+    assert.equal(delivery.reason,'task-assigned');
+    assert.equal(delivery.task,first.id);
+    assert.equal((await wait(10*60)).reason,'timeout');
+    for(let i=0;i<21;i++)addTask(f.s,{title:'Later '+i,forRole:role,priority:90});
+    const reminder=await wait(6*60);
+    assert.equal(reminder.reason,'nudge');
+    assert.equal(Date.now()-ready,15*60_000);
+    assert.equal(reminder.nudge.count,1);
+  });
+}
+
+test('T4109 an old task starts its nudge interval when its blocker clears', async t => {
+  const f=fixture(t);
+  setWorkspaceSettings(f.s,{nudge_escalate:'lead'});
+  const task=f.as('b',()=>takeTask(f.s,addTask(f.s,{title:'Waiting'}).id));
+  const blocker=blockTask(f.s,task.id,{kind:'agent',waitingOn:'a',body:'Waiting on a'});
+  assert.equal((await f.wait('b',65*60)).reason,'timeout');
+  const ready=Date.now();
+  resolveBlocker(f.s,blocker.id,'Ready again');
+  const reminder=await f.wait('b',16*60);
+  assert.equal(reminder.reason,'nudge');
+  assert.deepEqual(reminder.tasks,[task.id]);
+  assert.equal(Date.now()-ready,15*60_000);
 });

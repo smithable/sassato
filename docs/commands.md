@@ -1700,6 +1700,11 @@ The same eligibility applies to the free nudge and to ordinary idle reminders wh
 enabled. Explicit spare-work offers, urgent mail, STOP, silence and lost-waiter reports keep
 their own rules.
 
+Assignment delivery stays immediate. After an empty queue, the first quiet or free nudge
+also waits until a currently actionable task has been ready for that nudge's full interval.
+A later assignment cannot postpone the reminder for older ready work, even if higher priority
+tasks now fill the displayed list. The reminder still lists tasks in priority order.
+
 When work qualifies, `wake` returns a `nudge` entry naming it. The role answers with
 `sas idle-reason TEXT --as ROLE` (at most 500 characters), or by taking a task. A plain idle reason
 holds nudges for up to one hour. The hold ends early when something changes for the role: urgent or
