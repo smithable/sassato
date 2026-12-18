@@ -122,10 +122,12 @@ export function checkRegistration(r: Registration, challenge: string, human: str
   // A synced (backup-eligible or backed-up) key is refused: the key must stay on this device.
   if (flags & (BE | BS)) throw new EnrolmentRefused('A synced key is refused: the key must be bound to this device');
   if (!(flags & AT) || (flags & ED)) throw new EnrolmentRefused('Registration has no attested credential data, or has extensions');
+  // Nothing else: the reserved bits are refused, as the assertion profile refuses them.
+  if (flags !== (UP | UV | AT)) throw new EnrolmentRefused('Registration flags are not exactly user present, verified and attested');
   const aaguid = uuid(data.subarray(37, 53));
   if (aaguid === ZERO) throw new EnrolmentRefused('An authenticator that does not name itself (all-zero AAGUID) is refused');
   if (aaguid === ONE_PASSWORD) throw new EnrolmentRefused('1Password is refused: only a key held by Windows Hello is accepted');
-  if (!WINDOWS_HELLO_AAGUIDS.includes(aaguid)) throw new EnrolmentRefused(`Authenticator ${aaguid} is not Windows Hello`);
+  if (!WINDOWS_HELLO_AAGUIDS.includes(aaguid)) throw new EnrolmentRefused('The authenticator is not Windows Hello');
   const length = data.readUInt16BE(53), id = data.subarray(55, 55 + length);
   if (!length || id.length !== length || data.length <= 55 + length) throw new EnrolmentRefused('Registration credential data is incomplete');
   if (id.toString('base64url') !== r.credentialId) throw new EnrolmentRefused('Registration names another credential');
@@ -223,7 +225,7 @@ export class EnrolmentMachine {
       this.note(step, 'ok', { credential: fingerprint(s.candidate!.id) });
       return { trialChallenge: s.trialChallenge };
     }
-    if (human.askedAgainForPin !== true) this.refuse(step, 'The second confirmation did not ask again for the PIN: the key is not enrolled');
+    if (human?.askedAgainForPin !== true) this.refuse(step, 'The second confirmation did not ask again for the PIN: the key is not enrolled');
     s.state = 'confirmed'; s.trialChallenge = undefined;
     this.note(step, 'ok', { credential: fingerprint(s.candidate!.id), reason: 'would enrol; writes are off' });
     return { human: this.human, credential: s.candidate!, aaguid: s.aaguid!, stored: false, reason: 'Writes are off: nothing is stored until Johan decides enrolment and turns writes on' };

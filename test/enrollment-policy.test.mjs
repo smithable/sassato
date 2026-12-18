@@ -109,8 +109,8 @@ test('a second key needs the first key\'s confirmation, not another human\'s key
 
 test('only Windows Hello: zero, unknown and 1Password identifiers, synced keys, roaming keys and missing verification are refused (T4231)', () => {
   const cases = [
-    [{ aaguid: ZERO }, {}, /all-zero/], [{ aaguid: UNKNOWN }, {}, /is not Windows Hello/], [{ aaguid: ONE_PASSWORD }, {}, /1Password/],
-    [{}, { flags: 0x45 | 0x08 }, /synced key/], [{}, { flags: 0x45 | 0x18 }, /synced key/], [{}, { attachment: 'cross-platform' }, /platform attachment/],
+    [{ aaguid: ZERO }, {}, /all-zero/], [{ aaguid: UNKNOWN }, {}, /^The authenticator is not Windows Hello$/], [{ aaguid: ONE_PASSWORD }, {}, /1Password/],
+    [{}, { flags: 0x45 | 0x08 }, /synced key/], [{}, { flags: 0x45 | 0x18 }, /synced key/], [{}, { flags: 0x47 }, /not exactly/], [{}, { flags: 0x65 }, /not exactly/], [{}, { attachment: 'cross-platform' }, /platform attachment/],
     [{}, { flags: 0x41 }, /presence and verification/], [{}, { flags: 0x05 }, /attested credential data/], [{}, { flags: 0xc5 }, /extensions/],
     [{}, { origin: 'http://localhost:8301' }, /challenge and origin/], [{}, { type: 'webauthn.get' }, /challenge and origin/], [{}, { rp: 'example.test' }, /not for localhost/],
   ];
@@ -175,4 +175,18 @@ test('the audit holds fixed reasons only, whatever the caller sends (T4231)', ()
   const bad = a.assert(trialChallenge); bad.clientDataJSON = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge: hostile, origin: hostile })).toString('base64url');
   refused(() => m.trial(bad), /^The trial confirmation failed$/);
   assert.ok(!JSON.stringify(m.audit()).includes(hostile));
+});
+
+test('a malformed answer about the PIN discards the attempt, and its confirmation cannot be replayed (T4231)', () => {
+  for (const human of [null, 'yes', { askedAgainForPin: 'true' }]) {
+    const m = new EnrolmentMachine('alice', [], clock(), random), a = authenticator(), s = m.start(owner);
+    const { trialChallenge } = m.register(s.code, a.register(s.registrationChallenge));
+    const { trialChallenge: t2 } = m.trial(a.assert(trialChallenge));
+    refused(() => m.trial(a.assert(t2), human), /did not ask again for the PIN/);
+    assert.equal(m.state(), 'discarded');
+    refused(() => m.trial(a.assert(t2), { askedAgainForPin: true }), /enrolment is discarded/);
+  }
+  const m = new EnrolmentMachine('alice', [], clock(), random), s = m.start(owner);
+  refused(() => m.register(s.code, authenticator({ aaguid: 'deadbeef-0000-0000-0000-00000000c0de' }).register(s.registrationChallenge)), /not Windows Hello/);
+  assert.ok(!JSON.stringify(m.audit()).includes('deadbeef'));
 });
