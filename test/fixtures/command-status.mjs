@@ -5,7 +5,7 @@ import { readArgv } from '../../dist/cli.js';
 
 export function createLedger(s) {
   s.db.exec(`CREATE TABLE IF NOT EXISTS fixture_page_actions(id INTEGER PRIMARY KEY,ws INTEGER,human TEXT,
-    question TEXT,command TEXT,proof INTEGER REFERENCES events(id),relay TEXT,exit_code INTEGER);
+    question TEXT,command TEXT,proof INTEGER REFERENCES fixture_proofs(id),relay TEXT,exit_code INTEGER);
     CREATE UNIQUE INDEX IF NOT EXISTS fixture_one_live ON fixture_page_actions(ws,human,question,command)
       WHERE exit_code IS NULL OR exit_code=0`);
 }

@@ -31,13 +31,13 @@ const events = s => s.all("SELECT * FROM events WHERE entity='question' AND acti
 function empty(s) {
   assert.deepEqual(answers(s), [null, null, null]);
   assert.deepEqual(events(s), []);
-  assert.equal(s.get("SELECT count(*) n FROM events WHERE entity='fixture-proof'").n, 0);
+  assert.equal(s.get("SELECT count(*) n FROM fixture_proofs").n, 0);
   assert.equal(s.get("SELECT count(*) n FROM fixture_batches WHERE proof IS NOT NULL").n, 0);
 }
 function audit(s, challenge) {
   const row = s.get(`SELECT e.detail,k.pem,k.human,k.kid,b.ws FROM fixture_batches b
-    JOIN fixture_keys k USING(ws,kid,human) JOIN events e ON e.id=b.proof AND e.workspace_id=b.ws
-    WHERE b.challenge=? AND e.entity_id=b.challenge`, challenge);
+    JOIN fixture_keys k USING(ws,kid,human) JOIN fixture_proofs e ON e.id=b.proof AND e.ws=b.ws
+    WHERE b.challenge=? AND e.challenge=b.challenge`, challenge);
   const { payload, assertion: signed } = JSON.parse(row.detail);
   assert.equal(createHash('sha256').update(payload).digest('base64url'), challenge);
   const data = JSON.parse(payload);
@@ -91,6 +91,8 @@ test('restart before deadline, lost reply after commit, duplicate, correction an
   assert.throws(() => f.save(b), /No pending/);
   const display = audit(s, f.c);
   assert.deepEqual(answers(s), f.inputs.map(i => '1: First\n' + i.notes));
+  const reader = f.connect().s;
+  reader.actor = 'builder';
   let cursor = since;
   for (const [i, event] of events(s).entries()) {
     const detail = JSON.parse(event.detail);
@@ -98,13 +100,13 @@ test('restart before deadline, lost reply after commit, duplicate, correction an
     assert.equal(detail.answer, display[i].answer);
     assert.equal(detail.command_tick, i === 0);
     assert.equal(detail.source, 'disposable-question-batch-v1');
-    const wake = await waitForWork(s, { since: cursor, timeout: 1, settle: 0, stopFile: s.path + '.stop' });
+    const wake = await waitForWork(reader, { since: cursor, timeout: 1, settle: 0, stopFile: s.path + '.stop' });
     assert.equal(wake.reason, 'answer');
     assert.equal(wake.question, f.inputs[i].question);
     assert.equal(wake.cursor, event.id);
     cursor = wake.cursor;
   }
-  assert.equal((await waitForWork(s, { since: cursor, timeout: 1, settle: 0, stopFile: s.path + '.stop' })).reason, 'timeout');
+  assert.equal((await waitForWork(reader, { since: cursor, timeout: 1, settle: 0, stopFile: s.path + '.stop' })).reason, 'timeout');
   const correction = [{ question: 'H2', notes: 'New words' }];
   const next = b.begin(correction);
   assert.equal(next.display[0].prior, display[1].answer);
@@ -127,7 +129,7 @@ test('Save holds writer first, Check after deadline observes late success', t =>
 
 test('Check closes at deadline under writer lock, a late Save cannot reopen after restart', t => {
   const f = setup(t), b = f.connect();
-  assert.equal(b.check(f.c), 'unknown');
+  assert.equal(b.check(f.c), 'pending');
   f.clock.now = f.expires;
   assert.equal(b.check(f.c, () => {
     assert.equal(b.s.get('SELECT closed FROM fixture_batches').closed, 1);
@@ -142,10 +144,11 @@ test('Check closes at deadline under writer lock, a late Save cannot reopen afte
 
 test('observed regression after a refused Save survives reopening and clock recovery', t => {
   const f = setup(t);
+  const sibling = f.a.begin(f.inputs);
   f.clock.now += 1000;
   assert.throws(() => f.a.save(f.c, f.inputs, assertion(f.c, { privateKey: other.privateKey })));
   f.clock.now--;
-  assert.throws(() => f.save(f.restart()), /No pending/);
+  assert.equal(f.restart().check(sibling.challenge), 'closed');
   f.clock.now += 5000;
   const a = f.restart();
   assert.equal(a.check(f.c), 'closed');
@@ -158,13 +161,14 @@ test('different tab, unknown or missing Check, wrong assertion and stale middle 
   const second = b.begin(f.inputs);
   for (const c of [undefined, 'unknown', second.challenge]) assert.equal(f.a.check(c), 'unknown');
   assert.throws(() => f.save(b), /No pending/);
-  assert.throws(() => f.a.save(f.c, f.inputs, assertion(second.challenge)), /challenge/);
+  const fresh = () => f.a.begin(f.inputs).challenge;
+  assert.throws(() => f.a.save(fresh(), f.inputs, assertion(second.challenge)), /challenge/);
   assert.throws(() => f.a.begin([f.inputs[0], f.inputs[0]]), /Duplicate/);
   assert.throws(() => f.a.begin([{ question: 'H1', notes: 'soft\u00adhyphen' }]), /withheld/);
-  assert.throws(() => f.a.save(f.c, f.inputs.toReversed(), assertion(f.c)), /Changed/);
+  assert.throws(() => f.a.save(fresh(), f.inputs.toReversed(), assertion(f.c)), /Changed/);
   const edited = structuredClone(f.inputs);
   edited[0].commandTick = false;
-  assert.throws(() => f.a.save(f.c, edited, assertion(f.c)), /Changed/);
+  assert.throws(() => f.a.save(fresh(), edited, assertion(f.c)), /Changed/);
   empty(b.s);
   b.s.actor = 'alice';
   answerQuestion(b.s, 'H2', 'Chat');
@@ -189,7 +193,7 @@ test('middle write abort and connection loss before commit leave no answers, pro
   }), /closed|open/i);
   const b = f.restart();
   empty(b.s);
-  assert.equal(b.check(f.c), 'unknown');
+  assert.equal(b.check(f.c), 'pending');
   f.save(b);
   assert.equal(events(b.s).length, 3);
 });

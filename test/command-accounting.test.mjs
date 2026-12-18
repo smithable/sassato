@@ -26,9 +26,9 @@ function verifyPage(s, human, question, proof, q, current, now) {
   check(answer.source === domain && answer.page_proof === proof && answer.command_tick === true, 'No current tick');
   const row = s.get(`SELECT b.*, k.pem, e.detail, e.created_at FROM fixture_batches b
     JOIN fixture_keys k USING(ws,kid,human) JOIN fixture_enabled w USING(ws)
-    JOIN events e ON e.id=b.proof AND e.workspace_id=b.ws AND e.actor=b.human
+    JOIN fixture_proofs e ON e.id=b.proof AND e.ws=b.ws AND e.human=b.human
     WHERE b.ws=? AND b.human=? AND b.proof=? AND b.closed=1 AND k.active=1
-      AND e.entity='fixture-proof' AND e.entity_id=b.challenge AND e.action='verified'`, s.ws, human, proof);
+      AND e.challenge=b.challenge AND e.valid=1`, s.ws, human, proof);
   check(row, 'Page unavailable');
   const age = now - Date.parse(row.created_at);
   check(age >= 0 && age <= day, 'Expired proof');
@@ -264,7 +264,7 @@ test('future and expired evidence fail even after a known failure, age exactly o
   f.ledger();
   f.enable();
   const page = f.save();
-  const at = Date.parse(f.page.s.get('SELECT created_at FROM events WHERE id=?', page.proof).created_at);
+  const at = Date.parse(f.page.s.get('SELECT created_at FROM fixture_proofs WHERE id=?', page.proof).created_at);
   assert.throws(() => f.attempt(f.relay(), page, 0, { now: at - 1 }), /Expired/);
   f.attempt(f.relay(), page, 0, { now: at + day, outcome: 1 });
   assert.throws(() => f.attempt(f.relay(), page, 0, { now: at + day + 1 }), /Expired/);
@@ -297,7 +297,7 @@ for (const channel of ['page', 'chat']) {
       const group = f.inputs.map(({ question }) => ({ question, notes: 'Correction ' + question }));
       const preview = f.page.begin(group);
       const ticked = f.page.begin(f.inputs);
-      const history = () => f.page.s.all("SELECT id FROM events WHERE entity='fixture-proof' OR action='answered'");
+      const history = () => f.page.s.all("SELECT id FROM events WHERE action='answered' UNION ALL SELECT id FROM fixture_proofs");
       const before = history();
       f.attempt(f.relay(), channel === 'chat' ? chat : page, 1, { outcome });
       f.restart();
@@ -309,7 +309,7 @@ for (const channel of ['page', 'chat']) {
       const { challenge, display } = f.page.begin([group[1]]);
       assert.equal(display[0].commandStatus, status);
       const { proof } = f.page.save(challenge, [group[1]], assertion(challenge));
-      const evidence = JSON.parse(f.page.s.get('SELECT detail FROM events WHERE id=?', proof).detail);
+      const evidence = JSON.parse(f.page.s.get('SELECT detail FROM fixture_proofs WHERE id=?', proof).detail);
       assert.deepEqual(JSON.parse(evidence.payload).at(-1), display);
       assert.equal(createHash('sha256').update(evidence.payload).digest('base64url'), challenge);
       assert.equal(f.page.begin([group[1]]).display[0].commandStatus, status);
