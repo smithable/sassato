@@ -12,7 +12,7 @@ function questions(s) {
   return ['Colour', 'Shape', 'Texture'].map((subject, i) => {
     const task = addTask(s, { title: 'Choose ' + subject });
     const question = askHuman(s, task.id, { question: subject, forRole: 'alice',
-      options: ['First', 'Second'], command: 'fictional action' }).id;
+      options: ['First', 'Second'], command: 'sas role set builder --model fictional' }).id;
     return { question, choice: 1, notes: 'Exact line\n' + subject, commandTick: i === 0 };
   });
 }

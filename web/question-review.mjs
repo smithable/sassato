@@ -11,6 +11,14 @@ function field(parent, label, name, value) {
   parent.append(element('strong', label), element('div', value, { 'data-field': name }));
 }
 
+// Consent is available only when the reviewed snapshot explicitly permits it.
+function restriction(row) {
+  if (row.commandStatus === 'completed') return 'Already run. A correction cannot repeat or undo it.';
+  if (row.commandStatus === 'unknown') return 'Outcome unknown. This command may have run and cannot be approved again.';
+  if (row.commandStatus !== 'available') return 'Command not supported for approval here.';
+  return null;
+}
+
 export function reviewCard(row, index) {
   const card = element('article', null, { 'data-id': row.id });
   card.append(element('h3', (index + 1) + '. ' + row.id + ' · T' + row.task));
@@ -24,8 +32,8 @@ export function reviewCard(row, index) {
   field(card, 'Selection', 'selection', row.choice === null ? 'Notes only' : 'Option ' + row.choice);
   field(card, 'Exact answer', 'answer', row.answer);
   field(card, 'Command', 'command', row.command);
-  if (row.command) field(card, 'Decision', 'consent', row.commandRan ? 'Already run' :
-    row.commandTick ? 'Approval ticked' : 'No approval');
+  if (row.command) field(card, 'Decision', 'consent', restriction(row) ??
+    (row.commandTick ? 'Approval ticked' : 'No approval'));
   return card;
 }
 
@@ -53,7 +61,7 @@ function draftCard(row) {
   const include = element('input', null, { type: 'checkbox', class: 'include' });
   function resetTick() {
     tick.checked = false;
-    tick.disabled = !row.command || row.commandRan || !choices.some(radio => radio.checked);
+    tick.disabled = !row.command || !!restriction(row) || !choices.some(radio => radio.checked);
   }
   resetTick();
   for (const radio of choices) radio.onchange = resetTick;
@@ -69,7 +77,7 @@ function draftCard(row) {
   card.append(element('label', 'Notes for ' + row.id, { for: 'note-' + row.id }), notes);
   notes.id = 'note-' + row.id;
   field(card, 'Exact command', 'command', row.command);
-  if (row.commandRan) card.append(element('p', 'Already run. A correction cannot repeat or undo it.'));
+  if (row.command && restriction(row)) card.append(element('p', restriction(row), { 'data-field': 'consent' }));
   else if (row.command) {
     const command = card.querySelector('[data-field=command]');
     command.id = 'command-' + row.id;
@@ -82,7 +90,7 @@ function draftCard(row) {
     if (!include.checked) return null;
     const radio = choices.find(item => item.checked);
     return { question: row.id, choice: radio ? Number(radio.value) : undefined,
-      notes: notes.value, commandTick: tick.checked };
+      notes: notes.value, commandTick: !tick.disabled && tick.checked };
   }
   function committed(saved) {
     history.replaceChildren();
@@ -101,7 +109,7 @@ function draftCard(row) {
 
 // Reject edits made against an older question, even when the selected index still exists.
 function matches(draft, frozen) {
-  return ['id', 'title', 'task', 'question', 'recommendation', 'prior', 'command', 'commandRan']
+  return ['id', 'title', 'task', 'question', 'recommendation', 'prior', 'command', 'commandStatus']
     .every(key => draft[key] === frozen[key]) &&
     draft.options.length === frozen.options.length && draft.options.every((s, i) => s === frozen.options[i]);
 }

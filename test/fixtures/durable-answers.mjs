@@ -12,6 +12,7 @@ import { verifyAnswerAssertion } from '../../dist/page-answer-proof.js';
 import { Store } from '../../dist/storage.js';
 import { terminal } from '../../dist/tasks.js';
 import { mayHoldSecret, plain } from '../../dist/withhold.js';
+import { commandStatus, createLedger } from './command-status.mjs';
 import { credential } from './page-proof.mjs';
 
 // Exercise the real private writer without shipping an unsigned entry point. Only this
@@ -34,6 +35,7 @@ const random = () => randomBytes(32).toString('base64url');
 function upgrade(s) {
   s.tx(() => {
     s.db.exec('CREATE TABLE IF NOT EXISTS fixture_version(version INTEGER PRIMARY KEY)');
+    createLedger(s);
     const current = s.get('SELECT version FROM fixture_version');
     if (current) return check(current.version === 1, 'Unknown fixture version');
     s.db.exec(`
@@ -70,15 +72,15 @@ function snapshot(s, key, inputs) {
     const options = JSON.parse(q.options);
     if (choice !== null) integer(choice, 'choice', 1, options.length);
     if (notes !== '') text(notes, 'notes');
-    const ran = Boolean(s.get("SELECT 1 FROM relay_actions WHERE workspace_id=? AND json_extract(action,'$[4]')=? AND exit_code=0", s.ws, question));
+    const status = commandStatus(s, key.human, question, q.command);
     check((choice === null ? notes !== '' : Number.isInteger(choice)) && typeof commandTick === 'boolean' &&
-      (!commandTick || (choice !== null && q.command && !ran)), 'Invalid answer');
+      (!commandTick || (choice !== null && status === 'available')), 'Invalid answer');
     const answer = [choice === null ? '' : choice + ': ' + options[choice - 1], notes].filter(Boolean).join('\n');
     check([task.title, q.question, ...options, q.answer, q.recommendation, q.command, notes, answer]
       .every(v => v === null || (typeof v === 'string' && plain(v) === v && !mayHoldSecret(v))), 'Withheld');
     const display = { id: question, revision, task: task.id, title: task.title, taskVersion: task.version,
       question: q.question, status: q.status, options, prior: q.answer, answeredBy: q.answered_by, answeredAt: q.answered_at,
-      recommendation: q.recommendation, command: q.command, commandRan: ran, supersedes: previous?.id ?? null,
+      recommendation: q.recommendation, command: q.command, commandStatus: status, supersedes: previous?.id ?? null,
       choice, notes, commandTick, answer };
     return { q, display };
   });
@@ -184,7 +186,7 @@ export function disposable(t) {
           for (const { q, display: d } of batch.rows) {
             write(s, q, d.answer, k.human, d.options, { pageProof: proof }, {
               source: domain, page_proof: proof, command_tick: d.commandTick, supersedes: d.supersedes,
-              command_already_ran: d.commandRan,
+              command_already_ran: d.commandStatus === 'completed', command_status: d.commandStatus,
             });
           }
           check(s.run('UPDATE fixture_batches SET closed=1,proof=? WHERE challenge=? AND closed=0', proof, challenge).changes === 1, 'Closed');
