@@ -428,3 +428,27 @@ test('a command written only in asker next steps cannot be approved by an answer
   assert.equal(status(f, h), 'pending');
   assert.equal(f.s.get("SELECT count(*) n FROM events WHERE action='approves'").n, 0);
 });
+
+test('a named relay can answer and close human-only work with linked, explicit approval (T4193)', t => {
+  const f = fixture(t), words = 'Finished. Close the task.';
+  const task = ok(f.run(['add', 'Human follow-up', '--human-only', '--for', 'human'], relayRole)).id;
+  const h = ok(f.run(['ask-human', task, 'Finished?', '--for', 'human'], relayRole)).id;
+  const entry = f.said({ words });
+  const args = ['answer', h, words, '--relayed-by', 'relay', '--said', String(entry), '--close'];
+  const linked = f.run(args);
+  assert.equal(linked.status, 3);
+  assert.equal(f.approved(args, entry, { role: 'other-relay' }).status, 3);
+  assert.equal(status(f, h), 'pending');
+  assert.equal(f.s.task(task).status, 'blocked');
+  assert.equal(f.s.get('SELECT count(*) n FROM said_links').n, 0);
+  assert.deepEqual(f.audit(), []);
+
+  const result = ok(f.approved(args, entry));
+  assert.equal(result.task_status, 'done');
+  assert.equal(f.s.task(task).status, 'done');
+  assert.equal(f.s.task(task).closed_by, 'human');
+  assert.equal(status(f, h), 'answered');
+  assert.equal(f.s.get("SELECT said_id FROM said_links WHERE kind='question' AND ref=?", h).said_id, entry);
+  assert.deepEqual(f.audit().map(a => [a.entry, a.relay, a.exit_code]), [[entry, 'relay', 0]]);
+  assert.match(linked.stderr, /--said N.*--approved-by-human N/);
+});

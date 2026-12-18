@@ -802,7 +802,11 @@ export function answerQuestion(s: Store, questionOrTask: string, answer: string,
       check(questions.length === 1, questions.length ? 'This task has several pending questions; answer a specific H<number>' : 'No pending question for this task', 4); question = questions[0];
     } else question = s.get('SELECT * FROM questions WHERE workspace_id=? AND id=?', s.ws, id(questionOrTask, 'H'));
     check(question, 'Question not found in this workspace', 3); check(question.status === 'pending', `Question is ${question.status}; ask a new question if needed`, 4);
-    active(s.task(`T${question.task_id}`));
+    const task = s.task(`T${question.task_id}`);
+    active(task);
+    if (options.close && task.human_only && s.relay && !human(s)) {
+      throw new AppError(`--said N links the answer but cannot close human-only ${taskId(task)}. If ${actor} approved closure in that message, repeat answer with --said N --approved-by-human N --close using the same unused chat-hook entry from this relay within the last day. Otherwise omit --close to record only the answer.`, 3);
+    }
     const choices = JSON.parse(question.options) as string[];
     let recorded = answer;
     if (/^[1-9][0-9]*$/.test(answer) && choices.length) { const choice = integer(answer, 'option number', 1, choices.length); recorded = `${choice}: ${choices[choice - 1]}`; }
