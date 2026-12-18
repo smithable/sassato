@@ -16,7 +16,7 @@ import { setSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { registerCheckout } from '../dist/checkouts.js';
 import { placementRound, PLACEMENT } from '../dist/supervisor-placement.js';
 import { idleBlocker, idleAlreadyAsked, IDLE_RETRY_MS } from '../dist/supervisor-idle.js';
-import { offerSameFiles, startNext, assertFinishStart } from '../dist/supervisor-next.js';
+import { offerSameFiles, startNext, assertFinishStart, returnPicked } from '../dist/supervisor-next.js';
 import { openStart } from '../dist/supervisor-start.js';
 
 // T4227: the placement step, in synthetic rounds. Workers are managed records whose recorded process is this test's own,
@@ -406,4 +406,43 @@ test('work for a kind with no slot takes no room from the placement step (T4155,
   // T4240: the kind task has no slot here, so it waits and takes no room from the ordinary one.
   assert.deepEqual(placed.map((p) => [p.task, p.outcome, p.role]), [[kind, 'waiting', undefined], [id, 'fresh-start', 'b']], JSON.stringify(f.log));
   assert.equal(f.s.task(kind).owner, null);
+});
+
+test('a fresh start is not asked for a role whose checkout is bound (T4268)', (t) => {
+  const f = fixture(t, { start: ['b'] });
+  f.retired('b');
+  const id = f.task('Needs a fresh b');
+  f.s.db.exec('PRAGMA foreign_keys=OFF');
+  f.s.run("INSERT INTO checkout_bindings(id,workspace_id,task_id,role,checkout_id,working_dir,cwd_device,cwd_inode,session_row_id,provider,provider_session_id,mode,created_at) VALUES('b1',?,999,'a',?,'/x','1','1',1,'claude','p','coding',?)",
+    f.s.ws, f.checkout, new Date().toISOString());
+  f.s.db.exec('PRAGMA foreign_keys=ON');
+  const [w] = f.round();
+  assert.equal(w.task, id); assert.equal(w.outcome, 'waiting'); assert.match(w.reason, /checkout is bound or reserved/);
+  assert.equal(openStart(f.s, 'b'), undefined);
+  assert.deepEqual(f.round(), [], 'said once; no request, no churn');
+  assert.equal(f.s.task(id).version, 1);
+});
+
+test('no third fresh start of a role for a task after two the start refused, until the task changes (T4268)', (t) => {
+  const f = fixture(t, { start: ['b'] });
+  // The round runs as another actor than the controller ('lead') that frees the task.
+  f.s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,'placer','agent')", f.s.ws);
+  const round = () => f.as('placer', () => placementRound(f.s, { log: () => {}, room: { load: 0, mem: 64_000 } }));
+  f.retired('b');
+  const id = f.task('Refused twice');
+  const refuse = () => {
+    const [p] = round();
+    assert.equal(p.outcome, 'fresh-start');
+    const asked = openStart(f.s, 'b');
+    // The outcome is written by another supervisor actor than the round's: the policy's controller still does not reset.
+    f.as('lead', () => f.s.tx(() => f.s.event('supervisor-start', 'b', 'refused', { request: asked.id, reason: 'Existing checkout/worker reservation blocks launch' })));
+    f.as('lead', () => f.s.tx(() => returnPicked(f.s, 'b', asked, 'refused')));
+    assert.equal(f.s.task(id).owner, null);
+  };
+  refuse(); refuse();
+  const [w] = round();
+  assert.equal(w.outcome, 'waiting'); assert.match(w.reason, /fresh start of b for it was refused twice/);
+  assert.deepEqual(round(), []);
+  f.as('human', () => f.s.event('task', id, 'noted', { note: 'checkout freed' }));
+  assert.equal(round()[0].outcome, 'fresh-start');
 });

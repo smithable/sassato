@@ -145,6 +145,8 @@ function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: st
   const reasons = ['no live generation of a fitting role has context from the last 8 hours', 'no supported resume path'];
   for (const role of first) {
     if (!startRoles(s).includes(role)) { reasons.push(`a fresh start of ${role} is not allowed (placement_start_roles)`); continue; }
+    // T4268: no third request after two the start refused, until the task or the role changes or a day passes.
+    if (refusedStarts(s, `T${row.id}`, role, now) >= 2) { reasons.push(`a fresh start of ${role} for it was refused twice`); continue; }
     const no = fresh(role, `T${row.id}`);
     if (!no) return { outcome: 'fresh-start', reason: 'no live context; a fresh generation', role, checkout: lastCheckout(s, role) };
     reasons.push(no);
@@ -209,11 +211,22 @@ function outstanding(s: Store, role: string, w: Row, task: string, now: number):
  * D4: holds of this task for this slot that ended without a take, counted since the later of the last change of the
  * task by anyone but the supervisor, the last change of the slot's role, and a day ago.
  */
+/** The event after which failed starts of the role for the task count again: a change of the task by anyone but the
+ * supervisor, or of the role. A reset orders by event id (the same millisecond cannot hide it); the day is a time. */
+const resetMark = (s: Store, task: string, role: string): number => Math.max(0,
+  // Neither this round's actor nor the policy's controller (whose start outcomes free the task) counts as a change.
+  Number(s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND actor NOT IN (?,?)", s.ws, task, s.requireActor(), getSupervisorPolicy(s)?.controller_role ?? s.requireActor())?.id ?? 0),
+  Number(s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='role' AND entity_id=? AND action='updated'", s.ws, role)?.id ?? 0));
+
+/** T4268: placement's own start requests of the role for the task that the start refused, counted as failedHolds counts. */
+function refusedStarts(s: Store, task: string, role: string, now: number): number {
+  return Number(s.get(`SELECT count(*) n FROM events r JOIN events q ON q.id=json_extract(r.detail,'$.request') AND q.workspace_id=r.workspace_id
+    WHERE r.workspace_id=? AND r.entity=? AND r.entity_id=? AND r.action='refused' AND json_extract(q.detail,'$.by')=? AND json_extract(q.detail,'$.task')=?
+    AND r.id>? AND r.created_at>=?`, s.ws, START, role, PLACEMENT_BY, task, resetMark(s, task, role), new Date(now - 86_400_000).toISOString())!.n);
+}
+
 function failedHolds(s: Store, task: string, role: string, now: number): number {
-  // A reset orders by event id (the same millisecond cannot hide it); the day is a time.
-  const after = Math.max(0,
-    Number(s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND actor<>?", s.ws, task, s.requireActor())?.id ?? 0),
-    Number(s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='role' AND entity_id=? AND action='updated'", s.ws, role)?.id ?? 0));
+  const after = resetMark(s, task, role);
   return Number(s.get(`SELECT count(*) n FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='reservation-ended'
     AND json_extract(detail,'$.reservation.slot')=? AND id>? AND created_at>=?`, s.ws, task, role, after, new Date(now - 86_400_000).toISOString())!.n);
 }
@@ -262,6 +275,7 @@ function planKind(s: Store, row: Row, now: number, round: Round, start: (role: s
   }
   for (const role of fits.filter((r) => startRoles(s).includes(r)).sort((a, b) => slotNumber(a) - slotNumber(b))) {
     if (failedHolds(s, task, role, now) >= 2) { reasons.push(`${role} was started for it twice and did not take it`); continue; }
+    if (refusedStarts(s, task, role, now) >= 2) { reasons.push(`a fresh start of ${role} for it was refused twice`); continue; }
     const no = start(role, row);
     if (!no) return { outcome: 'fresh-start', reason: `a fresh ${kind} slot`, role, checkout: lastCheckout(s, role), kind };
     reasons.push(no);
@@ -395,6 +409,9 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
     if (used >= policy.maximum_workers) return `the policy's ${policy.maximum_workers} workers are all in use or asked for`;
     const checkout = lastCheckout(s, role);
     if (!checkout) return `no checkout is known for ${role}`;
+    // T4268: the launch's own reservation check (supervisor-check's checkout-reservation), which startable does not make.
+    if (s.get('SELECT 1 FROM checkout_bindings WHERE released_at IS NULL AND (role=? OR checkout_id=?)', role, checkout)
+      || s.get('SELECT 1 FROM managed_workers WHERE checkout_id=?', checkout)) return `${role}'s checkout is bound or reserved by a launch`;
     try { startable(s, role, undefined, checkout, true, (condition, verify) => { if (condition !== 'task') verify(); }); }
     catch (error) { return `${role} cannot be started: ${String((error as Error).message ?? error).slice(0, 300)}`; }
     return undefined;
