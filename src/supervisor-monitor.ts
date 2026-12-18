@@ -1,3 +1,4 @@
+import { installWait } from './install-hold.js';
 import { currentPing } from './supervisor-notices.js';
 import { randomUUID } from 'node:crypto';
 import type { Store,Row } from './storage.js';
@@ -129,6 +130,7 @@ export function supervisorStatus(s:Store,clock=Date.now()):Row {
     const reason=management_roles.length
       ? `Unattended provider management is configured for ${management_roles.join(', ')}.`
       : 'Unattended provider management is disabled because no role is in all four management lists.';
-    return {observed_at:new Date(clock).toISOString(),management_enabled:management_roles.length>0,management_roles,reason,workers};
+    const install_advice=installWait(s);
+    return {...(install_advice ? {install_advice} : {}),observed_at:new Date(clock).toISOString(),management_enabled:management_roles.length>0,management_roles,reason,workers};
   });
 }

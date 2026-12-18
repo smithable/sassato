@@ -1147,6 +1147,34 @@ test('a request on a role the round will not act on still ends when it is old',a
   assert.notEqual(outcome().at(-1).reason,'The request is older than 15 minutes; ask again');
 });
 
+test('an install after launch intent refuses before spawn and requires human recovery (T3884)',async t=>{
+  const run=unstarted(t),{f,units,io,ask,outcome}=run;
+  json(ask());
+  const human=new Store(f.db,'human');human.use('demo');t.after(()=>human.close());
+  const members=units.members;
+  units.members=group=>{
+    if(worker(f)){
+      units.members=members;
+      const hold=setHold(human,'install','fixture upgrade');
+      settleHold(human,undefined,{build:'next',built_at:new Date(Date.parse(hold.set_at)+1).toISOString()});
+    }
+    return members(group);
+  };
+  await successorRound(f.s,Date.now(),io);
+  assert.deepEqual(outcome().map(e=>e.action),['requested','refused']);
+  assert.match(outcome()[1].reason,/An install interrupted the launch/);
+  assert.equal(units.started.length,0);
+  assert.equal(blockedRole(f.s,'builder'),true);
+  assert.throws(()=>clearReplacementBlock(f.s,'builder','checked'),/human/i);
+  assert.equal(clearReplacementBlock(human,'builder','verified no process').cleared,true);
+  assert.equal(blockedRole(f.s,'builder'),false);
+  assert.equal(worker(f).state,'blocked');
+  assert.equal(openStart(f.s,'builder'),undefined);
+  retire(run);
+  assert.equal(worker(f),undefined);
+  assert.equal(units.started.length,0);
+});
+
 test('a first start that fails after its launch intent blocks the role and tells the chain, and is not tried again',async t=>{
   const {f,log,units,io,ask,outcome}=unstarted(t);json(ask());
   units.start=async()=>{throw new Error('no user manager');};

@@ -40,6 +40,8 @@ separate operating system user.
 
 `supervise` (or `supervise status`) reads registered session state, responsiveness,
 checkpoint freshness, managed waiter identity, tasks and jobs separately.
+When a new build ended the last install hold, `install_advice` explains possible start delays.
+See [Delayed starts after an install](supervisor.md#start-at-service-start-and-the-runbook-for-hand-started-codex-roles-t2426) for the service log and human recovery steps.
 `management_enabled` indicates whether a role is in all four workspace lists
 (`supervised_roles`, `replace_roles`, `actuate_roles`, and `real_roles`).
 `management_roles` lists those roles. Each entry in `supervised_roles` includes

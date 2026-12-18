@@ -554,6 +554,26 @@ When `supervise run` starts (boot, a WSL restart, its own restart) it asks, once
 
 `supervise status [--log PATH]` adds `supervised_roles`: per role the generation and its state, the process and its state, the last heartbeat, the last supervisor action, whether a start is asked or the role is blocked, and the log path.
 
+**Delayed starts after an install (T3884)**
+
+When a new build ended the latest install hold, `supervise status` includes `install_advice`. This describes
+the last install even after the service restarts. The status command cannot identify the build loaded by
+a separate process. Check `sassato supervise log --since 30m` without a role filter for the service's
+`install-hold` lines.
+
+- `fresh supervisor round after install` means the clearing round deferred starts. Let the next round run.
+- `Restart the supervisor on the new build to resume starts` means the running service cannot establish
+  that it has loaded the new build. An operator should restart the supervisor on the installed build.
+  A cleared hold alone does not update a running process.
+
+If the install intervenes after a first launch intent but before spawn, the start is refused with
+`An install interrupted the launch`. The role is blocked and the request is closed. Check the last start
+outcome, generation and process state before recovery. Only a human can run
+`sassato supervise unblock ROLE --reason TEXT`. This lifts the replacement block only. The managed
+generation stays blocked and the request is never replayed. Once the human verifies that no process
+remains, they can retire the failed generation with `sassato supervise retire ROLE --reason TEXT` and
+request a fresh start under the usual checks. Retirement also clears an outstanding replacement block.
+
 **Once, before the first role (a human):**
 
 1. A role of its own for the service: `sassato role set supervisor --as HUMAN --workspace NAME` (an agent role in no chain).

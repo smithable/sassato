@@ -7,7 +7,7 @@ import { OWN_WRITE } from './mail-wait.js';
 import { idleAlreadyAsked, idleRequest, idleWorkFinished, requestIdleShutdown } from './supervisor-idle.js';
 import { retireHeld } from './supervisor-retire.js';
 import { byFinish, assertFinishStart, offerSameFiles, reportLong, returnPicked, startNext } from './supervisor-next.js';
-import { holdActive, holdReason, installTransition, settleHold } from './install-hold.js';
+import { holdActive, holdReason, installTransition, installWait, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
 import { providerHold } from './usage-readings.js';
 import { randomUUID } from 'node:crypto';
@@ -827,7 +827,8 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
   // T3102: a hold that ended by itself is recorded here once, with the mail; one in force starts no worker below.
   try { const ended = settleHold(s); if (ended) io.log({ event: 'install-hold', cleared: ended.how }); }
   catch (error) { io.log({ event: 'install-hold', error: String((error as Error).message ?? error).slice(0, 500) }); }
-  if (installTransition(s, now)) return void io.log({ event: 'install-hold', waits: 'fresh supervisor round after install' });
+  const waits = installWait(s, now);
+  if (waits) return void io.log({ event: 'install-hold', waits });
   const pendingRecovery = await recoverResumed(s, io);
   const settings = workspaceSettings(s), roles = new Set([...(settings.actuate_roles ?? []).filter((r) => settings.replace_roles?.includes(r)), ...unfinished(s), ...rolesAsked(s)]);
   if (!roles.size) return;
