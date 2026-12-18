@@ -214,7 +214,8 @@ function outstanding(s: Store, role: string, w: Row, task: string, now: number):
 /** The event after which failed starts of the role for the task count again: a change of the task by anyone but the
  * supervisor, or of the role. A reset orders by event id (the same millisecond cannot hide it); the day is a time. */
 const resetMark = (s: Store, task: string, role: string): number => Math.max(0,
-  Number(s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND actor<>?", s.ws, task, s.requireActor())?.id ?? 0),
+  // Neither this round's actor nor the policy's controller (whose start outcomes free the task) counts as a change.
+  Number(s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND actor NOT IN (?,?)", s.ws, task, s.requireActor(), getSupervisorPolicy(s)?.controller_role ?? s.requireActor())?.id ?? 0),
   Number(s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='role' AND entity_id=? AND action='updated'", s.ws, role)?.id ?? 0));
 
 /** T4268: placement's own start requests of the role for the task that the start refused, counted as failedHolds counts. */
