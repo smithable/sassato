@@ -561,13 +561,33 @@ export function nudgeWork(s: Store, actor: string) {
   if(rows.length) return {reason:rows[0].status==='doing'?'own-work' as const:'open-work' as const,
     tasks:rows.filter(r=>r.status===rows[0].status).map(r=>`T${r.id}`)};
   const task=offeredTask(s,actor);
-  return task ? {reason:'open-work' as const,tasks:[task]} : undefined;
+  return task ? {reason:'open-work' as const,tasks:[task], offered:true} : undefined;
+}
+
+// Capacity changes have no task event. Persist transitions across waiter re-arms and
+// share them between the quiet and free scans. Read-only callers never observe here.
+function scanWork(s: Store, actor: string, wall: number) {
+  const work = nudgeWork(s, actor);
+  if (work && !work.offered) return work;
+  const last = s.get(`SELECT action,created_at FROM events WHERE workspace_id=? AND entity='nudge'
+    AND entity_id=? AND action IN ('no-work','pick-empty','pick-available') ORDER BY id DESC LIMIT 1`, s.ws, actor);
+  if (!work) {
+    if (!last || last.action === 'pick-available') s.event('nudge', actor, 'pick-empty');
+    return;
+  }
+  if (!last) return work;
+  if (last.action === 'pick-available') return { ...work, since: Date.parse(last.created_at) };
+  s.event('nudge', actor, 'pick-available', {}, new Date(wall).toISOString());
+  return { ...work, since: wall };
 }
 
 // The first reminder needs a full interval with actionable work. An older assignment
 // may be hidden by the display limit or by a doing task taking precedence.
-function waitedEnough(s: Store, actor: string, work: NonNullable<ReturnType<typeof nudgeWork>>, cutoff: number): boolean {
+function waitedEnough(s: Store, actor: string, work: NonNullable<ReturnType<typeof scanWork>>, cutoff: number): boolean {
+  if ('since' in work && work.since > cutoff) return false;
   if (work.tasks.some(id => becameReady(s, id) <= cutoff)) return true;
+  // A higher-priority offer can hide an older task that still fits this worker.
+  if (work.offered) return !!offeredTask(s, actor, {}, id => becameReady(s, id) <= cutoff);
   if (work.reason === 'open-work' && work.tasks.length < IDLE_TASK_LIMIT) return false;
   return assignedWork(s, actor, -1).some(row => becameReady(s, 'T' + row.id) <= cutoff);
 }
@@ -680,7 +700,7 @@ function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeSt
   state.next=Math.min(Math.max(due,wall+1000),wall+NUDGE_RECHECK);
   if(wall<due)return undefined;
   state.next=wall+NUDGE_RECHECK;
-  const work=nudgeWork(s,actor);
+  const work=scanWork(s,actor,wall);
   if(!work) {
     if(!empty || nudges.some(n=>n.action==='sent'||n.action==='free') ||
        new Date(empty.created_at).toDateString()!==new Date(wall).toDateString())
@@ -701,7 +721,7 @@ function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeSt
 function scanFree(s:Store,actor:string,wall:number):{next:number;nudge?:{minutes:number;count:number;tasks:string[];text:string}} {
   const settings=workspaceSettings(s),first=(settings.free_nudge_minutes??DEFAULT_FREE_NUDGE_MINUTES)*60_000,again=(settings.free_nudge_repeat_minutes??DEFAULT_FREE_NUDGE_REPEAT_MINUTES)*60_000,later=wall+NUDGE_RECHECK;
   const mark=s.get("SELECT id,action,created_at FROM events WHERE workspace_id=? AND entity='session' AND entity_id=? AND action IN ('busy','free') ORDER BY id DESC LIMIT 1",s.ws,actor);
-  const work=mark?.action==='free'&&first&&nudgePace(settings).minutes?nudgeWork(s,actor):undefined;
+  const work=mark?.action==='free'&&first&&nudgePace(settings).minutes?scanWork(s,actor,wall):undefined;
   if(!mark||!work)return {next:later};
   // A write of its own (a take, an idle reason) is the answer: only the nudges after it count. The busy and free marks a nudged turn writes do not restart the count; once escalated, nothing more until a write.
   const wrote=s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`,s.ws,actor);

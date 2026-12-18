@@ -29,7 +29,7 @@ export function classesFor(provider: string | null, model: string | null): strin
 
 /** An unassigned task must fit this worker and still be offered by the pick.
  * Direct assignments are checked separately, including for coordinators. */
-export function offeredTask(s: Store, role: string, room: Pick<PickOptions, 'load' | 'mem'> = {}): string | undefined {
+export function offeredTask(s: Store, role: string, room: Pick<PickOptions, 'load' | 'mem'> = {}, ready?: (task: string) => boolean): string | undefined {
   const { open_work_roles: open, orchestrator } = workspaceSettings(s);
   if (coordinators(orchestrator).includes(role) || (open !== null && !open.includes(role))) return;
   const r = s.role(role), needs = classesFor(r.provider, r.model);
@@ -39,14 +39,14 @@ export function offeredTask(s: Store, role: string, room: Pick<PickOptions, 'loa
   try { capacity = machine(); } catch { return; }
   // T4154: an offer the placement check refuses for this role is passed over; the pick offers nothing new.
   // T4154: the placement check of this very role is applied in the pick, before any slot is counted.
-  return pickWithCapacity(s, { ...room, needs, candidate: role }, capacity).picked.find(p => p.to === 'new worker' || p.to === `to ${role}`)?.task;
+  return pickWithCapacity(s, { ...room, needs, candidate: role }, capacity, ready).picked.find(p => p.to === 'new worker' || p.to === `to ${role}`)?.task;
 }
 
 export function pick(s: Store, options: PickOptions = {}): PickResult {
   return pickWithCapacity(s, options, machine());
 }
 
-function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof machine>): PickResult {
+function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof machine>, ready?: (task: string) => boolean): PickResult {
   const slots = options.slots ?? 1;
   const load = options.load ?? loadavg()[0], cores = m.cores, mem = options.mem ?? m.availableMb;
   const base = { load, cores, mem_mb: mem };
@@ -74,6 +74,7 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
   let used = 0, heavyShown = false;
   const given = new Set<string>(); // one line per existing role: it takes one task at a time
   for (const row of rows) {
+    if (ready && !ready(`T${row.id}`)) continue;
     // A task owned by or for a role goes only to that role, never to a new worker.
     const target = (row.owner ?? row.for_role) as string | null;
     const heavy = row.heavy === 1;

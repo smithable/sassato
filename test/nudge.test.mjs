@@ -1,14 +1,14 @@
 import { fixtureConfig } from './fixtures/team.mjs';
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { send, inbox, processIdentity, setRole } from '../dist/coordination.js';
 import { waitForWork } from '../dist/mail-wait.js';
-import { addTask, takeTask, noteTask, blockTask, resolveBlocker } from '../dist/tasks.js';
+import { addTask, takeTask, noteTask, blockTask, resolveBlocker, askHuman, answerQuestion } from '../dist/tasks.js';
 import { setWorkspaceSettings, setRoleNudge, workspaceSettings } from '../dist/workspace-settings.js';
 import { getNotificationProgress, saveNotificationProgress } from '../dist/notification-progress.js';
 import { idleReason, wake } from '../dist/wake.js';
@@ -460,6 +460,56 @@ test('T4109 an old task starts its nudge interval when its blocker clears', asyn
   assert.equal((await f.wait('b',65*60)).reason,'timeout');
   const ready=Date.now();
   resolveBlocker(f.s,blocker.id,'Ready again');
+  const reminder=await f.wait('b',16*60);
+  assert.equal(reminder.reason,'nudge');
+  assert.deepEqual(reminder.tasks,[task.id]);
+  assert.equal(Date.now()-ready,15*60_000);
+});
+
+for (const provider of ['claude','codex']) {
+  for (const free of [false,true]) {
+    test(`T4220 ${provider} gives a capacity-only offer a full ${free?'free':'quiet'} interval across scans`,async t=>{
+      const f=fixture(t), role='builder', needs=provider==='claude'?'opus':'review';
+      const memory=join(f.dir,'meminfo');
+      for(const [key,value] of Object.entries({SASSATO_JOB_MEMINFO:memory,SASSATO_JOB_CORES:'1000000'})){
+        const before=process.env[key];
+        t.after(()=>{if(before===undefined)delete process.env[key];else process.env[key]=before;});
+        process.env[key]=value;
+      }
+      const capacity=kb=>writeFileSync(memory,`MemTotal: 16384000 kB\nMemAvailable: ${kb} kB\n`);
+      capacity(1024);
+      setRole(f.s,role,{kind:'agent',provider,model:provider==='claude'?'claude-opus':'codex'});
+      setWorkspaceSettings(f.s,{nudge_escalate:'lead',nudge_minutes:free?120:15});
+      const watch=provider==='codex'?{inspect:()=>{},deliveredMail:new Set()}:undefined;
+      f.as(role,()=>f.s.event(watch?'wake-enrollment':'waiter',role,watch?'opened':'armed',{}));
+      if(free)f.as(role,()=>markBusy(f.s,'free'));
+      const wait=timeout=>f.as(role,()=>waitForWork(f.s,{clock:f.clock,timeout,settle:0,since:f.latest(),nudge:true,stopFile:join(f.dir,'stop')},watch));
+      const first=addTask(f.s,{title:'Old work',needs,priority:1});
+      mock.timers.tick(65*60_000);
+      assert.equal((await wait(60)).reason,'timeout');
+      const available=Date.now();
+      capacity(8192000);
+      assert.equal(offeredTask(f.s,role),first.id);
+      assert.equal((await wait(10*60)).reason,'timeout');
+      const newer=addTask(f.s,{title:'New priority',needs,priority:90});
+      const reminder=await wait(6*60);
+      assert.equal(reminder.reason,'nudge');
+      assert.deepEqual(reminder.tasks,[newer.id]);
+      assert.equal(Date.now()-available,(free?12:15)*60_000);
+      assert.equal(f.nudges(role,'pick-available').length,1);
+    });
+  }
+}
+
+test('T4220 answering the final human question starts a full interval after long idle',async t=>{
+  const f=fixture(t);
+  setWorkspaceSettings(f.s,{nudge_escalate:'lead'});
+  const task=f.as('b',()=>takeTask(f.s,addTask(f.s,{title:'Waiting'}).id));
+  const question=f.as('b',()=>askHuman(f.s,task.id,{question:'Proceed?'}));
+  mock.timers.tick(65*60_000);
+  assert.equal((await f.wait('b',60)).reason,'timeout');
+  const ready=Date.now();
+  answerQuestion(f.s,question.id,'Yes');
   const reminder=await f.wait('b',16*60);
   assert.equal(reminder.reason,'nudge');
   assert.deepEqual(reminder.tasks,[task.id]);

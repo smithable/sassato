@@ -306,7 +306,7 @@ function nudges(s: Store, role: string, from: string, to: string): Row {
   }
   // A nudge still open at the day's end counts as answered if the next thing after it is an answer (not another nudge).
   if (waiting) {
-    const next = s.get(`SELECT entity FROM events WHERE workspace_id=? AND created_at>=? AND ((entity='nudge' AND entity_id=?)
+    const next = s.get(`SELECT entity FROM events WHERE workspace_id=? AND created_at>=? AND ((entity='nudge' AND entity_id=? AND action NOT IN ('pick-empty','pick-available'))
       OR (actor=? AND entity='idle' AND action='reason') OR (actor=? AND entity='task' AND action='claimed')) ORDER BY id LIMIT 1`, s.ws, to, role, role, role);
     if (next && next.entity !== 'nudge') answered++;
   }
