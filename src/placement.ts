@@ -307,6 +307,8 @@ function roleState(s: Store, role: string, r: Row): Finding[] {
 // The findings of the writes that went ahead in this process, for the command line to say (drained per command).
 let reported: string[] = [];
 export function drainReported(): string[] { const out = reported; reported = []; return out; }
+/** A line for the command line to say beside the placement findings (T4155: a named slot without context). */
+export function reportLine(line: string): void { reported.push(line); }
 export function enforcePlacement(s: Store, input: CheckInput, reason?: string): Row | undefined {
   const findings = placementCheck(s, input), refusals = findings.filter(x => x.level === 'refuse');
   if (refusals.length && !s.acts(s.requireActor())) {
