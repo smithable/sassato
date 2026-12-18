@@ -1,3 +1,5 @@
+import { claimable, claimedAsSent, claimKindMail, kindDue, noticeUnclaimed, offerKey, sweepClaims, unclaimedNotice } from './kind-mail.js';
+import { kindsOf } from './kinds.js';
 import { WAKEABLE_TASK_SQL, offeredTask } from './pick.js';
 import { kindRefusal, slotsOf } from './kinds.js';
 import { currentPing, noticeBody } from './supervisor-notices.js';
@@ -57,6 +59,11 @@ export interface WaitOptions {
   /** Ask a quiet agent role why (T1253); wake sets it, since the nudge writes its own events. */
   nudge?:boolean;
   onPoll?:()=>void;
+  /**
+   * Mail to a kind (T4245): a session's own waiter claims it ('claim'); the Codex launcher, which is not the session,
+   * only offers it in the digest ('offer') for the session's wake --pending to claim. Unset: kind mail is not looked for.
+   */
+  kindMail?:'claim'|'offer';
 }
 const ORDINARY_MAIL_SECONDS=60*60;
 const maximum=(s:Store):number=>Number(s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?',s.ws)!.n);
@@ -66,7 +73,7 @@ const maximum=(s:Store):number=>Number(s.get('SELECT coalesce(max(id),0) n FROM 
  * in SQL instead of being read and dropped one by one in each waiter (T3107). Takes the role twice.
  */
 export const RELEVANT_EVENTS=`(entity IN ('task','question') OR ((entity='supervisor-ping' OR (entity='reminder' AND action='due') OR (entity='job' AND action='finished')) AND entity_id=?)
-  OR (entity='message' AND action='sent' AND EXISTS (SELECT 1 FROM receipts r WHERE r.workspace_id=events.workspace_id
+  OR (entity='message' AND action IN ('sent','claimed') AND EXISTS (SELECT 1 FROM receipts r WHERE r.workspace_id=events.workspace_id
     AND r.recipient=? AND r.message_id=CAST(substr(events.entity_id,2) AS INTEGER))))`;
 /**
  * What another connection has committed, and the newest event, as one cheap read (T3107): while both stay as they were, a
@@ -394,9 +401,32 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   const nudgeState:NudgeState={next:nudgeMinutes?clock.now():Infinity,start:{id:latest,at:clock.now()},checked:0,answer:0};
   let freeNext=nudgeMinutes?clock.now():Infinity;
   let nudged=false,beatNext=0,seenMark='',scanned:number|undefined;
+  // T4245: kind mail is looked at when the database changed or a clock of its own is due (an expiry, a cooldown's end,
+  // an unclaimed notice); a look that finds nothing to claim writes nothing.
+  const kindMode=options.kindMail;let kindNext=kindMode?0:Infinity;const offered=new Set<string>();
   for(;;) {
     options.onPoll?.();
     priority=undefined;
+    if(kindMode&&(changeMark(s)!==seenMark||clock.now()>=kindNext)) {
+      const at=clock.now(),look=s.snapshot(()=>({open:claimable(s,actor,at),due:kindDue(s,actor,at)}));
+      kindNext=look.due;
+      if(kindMode==='offer') {
+        // The launcher never claims: at a due it only gives back claims that are over and tells its role's unclaimed mail.
+        if(look.due<=at)for(const id of s.tx(()=>{sweepClaims(s,{now:at,kinds:kindsOf(s,actor)});return noticeUnclaimed(s,actor,at);}))
+          if(!add({id,from:actor,kind:'unclaimed',summary:unclaimedNotice(actor,s.workspace),group:'other'}))return digest('capacity');
+        for(const {m,offer} of s.snapshot(()=>claimable(s,actor,at).map(m=>({m,offer:offerKey(s,Number(m.message_id))})))) {
+          const id=`M${m.message_id}`;
+          if(offered.has(offer)||observer?.deliveredMail.has(offer))continue;
+          offered.add(offer);
+          if(!add({id,from:String(m.sender),kind:'kind-mail',summary:`mail to ${m.kind}; this wake claims it for ${actor}`,group:'other',offer},Number(m.urgent)===1))return digest('capacity');
+        }
+      } else if(look.open.length||look.due<=at) {
+        const unclaimed=s.tx(()=>{claimKindMail(s,actor,{now:at});return noticeUnclaimed(s,actor,at);});
+        for(const id of unclaimed)if(!add({id,from:actor,kind:'unclaimed',summary:unclaimedNotice(actor,s.workspace),group:'other'}))return digest('capacity');
+      }
+      // A due the look could not settle (a claim another waiter must sweep) is looked at again in a minute, never at once.
+      if(look.due<=at||look.open.length){const next=s.snapshot(()=>kindDue(s,actor,clock.now()));kindNext=next>clock.now()?next:at+60_000;}
+    }
     // T2664: the waiters that look for stalls leave a mark that the loop still runs.
     if(options.nudge&&clock.monotonic()>=beatNext){touchBeat(s,actor);beatNext=clock.monotonic()+BEAT_EVERY;}
     const hit=stopHit();
@@ -432,7 +462,10 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
       if(entries.size&&window.reason(clock.monotonic())==='max')return priority?digest('immediate',priority):digest('max');
       const events=s.all(`SELECT id,entity,entity_id,actor,action,detail FROM events WHERE workspace_id=? AND id>? AND id<=? AND ${RELEVANT_EVENTS} ORDER BY id LIMIT 200`,s.ws,cursor,bound,actor,actor);
       more=events.length===200;
-      for(const event of events) {
+      for(const raw of events) {
+        // A claim of this role's reads as the mail's sent event; another role's claim is passed over (T4245).
+        const event=claimedAsSent(s,actor,raw);
+        if(!event){cursor=raw.id;continue;}
         const wake=workflow(s,actor,event);
         if(!settle){cursor=event.id;if(wake&&!skip.has(wake.message?.reply?'reply-needed':wake.reason))return wake;continue;}
         // Ordinary mail opens a digest of its own (T1233): before, it joined one only while another entry was
@@ -529,7 +562,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
     // A bounded snapshot permits writers and checkpoints between batches and sleeps.
     const idleDelay=idle&&!idleReceipt?idleState.next-at:Infinity;
     const nudgeDelay=nudgeMinutes&&!nudged?Math.max(0,Math.min(nudgeState.next,freeNext)-clock.now()):Infinity;
-    await clock.sleep(nextPause(more,remaining,Math.min(window.deadline()-at,idleDelay,nudgeDelay,mailDue-clock.now())));
+    await clock.sleep(nextPause(more,remaining,Math.min(window.deadline()-at,idleDelay,nudgeDelay,mailDue-clock.now(),Math.max(0,kindNext-clock.now()))));
   }
 }
 function idleWork(s:Store,actor:string) {
@@ -876,6 +909,21 @@ interface ScoredEntry extends ScoredItem {
 }
 
 /** Read every eligible obligation in one snapshot, including quiet mail that has no timer. */
+/** A message's scored item: its points (or urgency), the orchestrator's deferral, and its age from its sent event. */
+function scoredMail(s:Store,actor:string,settings:WorkspaceSettings,skip:Set<string>,event:Row,message:Row,summary?:string):ScoredEntry|undefined {
+  let mirror=false;
+  try {const audit=JSON.parse(event.detail);if(audit?.daily_feedback)return undefined;mirror=audit?.workflow_mirror===true||typeof audit?.task_id==='string'&&typeof audit?.body==='string';} catch { /* Read the stored message flags if older audit metadata is absent. */ }
+  const points=message.urgency??(message.urgent?5:message.reply?3:1);
+  const deferred=settings.orchestrator===actor && !mirror && !message.urgent && !message.reply && points===1;
+  if(deferred && message.state!=='unread')return undefined;
+  const weight=mirror||deferred?0:points;
+  const kind=message.reply?'reply-needed':message.urgent||weight>=5?'urgent':'mail';
+  if(!message.wake_now&&weight<=1&&skip.has(kind))return undefined;
+  // An offer passes its own summary: its body is never read (T4245).
+  const entry:DigestEntry={id:event.entity_id,event_id:`E${event.id}`,from:message.sender,kind,group:digestGroup(kind),summary:summary??digestText(noticeBody(s,message.id,message.body)),
+    ...(message.task_id?{task:`T${message.task_id}`}:{})};
+  return {at:Date.parse(event.created_at),event:event.id,weight,entry,...(deferred?{maxWaitSeconds:ORDINARY_MAIL_SECONDS}:{}),...(message.wake_now?{immediate:'now' as const}:{})};
+}
 function scoredEntries(s:Store,actor:string,cursor:number,settings:WorkspaceSettings,seen:Set<number>,deliveredMail?:ReadonlySet<string>):ScoredEntry[] {
   const skip=new Set(settings.digest_skip?.[actor]??[]);
   const found:ScoredEntry[]=[];
@@ -886,9 +934,20 @@ function scoredEntries(s:Store,actor:string,cursor:number,settings:WorkspaceSett
         SELECT 1 FROM receipts r WHERE r.workspace_id=events.workspace_id AND r.recipient=?
         AND r.state!='done' AND r.message_id=CAST(substr(events.entity_id,2) AS INTEGER)
       )) OR (entity='question' AND action='answered') OR
-      (entity='supervisor-ping' AND action='requested') OR (((entity='reminder' AND action='due') OR (entity='job' AND action='finished')) AND entity_id=?) OR ${WORKFLOW_TASK})
-    ORDER BY id`,s.ws,cursor,actor,actor);
-  for(const event of events) {
+      (entity='supervisor-ping' AND action='requested') OR (((entity='reminder' AND action='due') OR (entity='job' AND action='finished')) AND entity_id=?) OR ${WORKFLOW_TASK}
+      OR (entity='message' AND action='claimed' AND json_valid(detail) AND json_extract(detail,'$.role')=?)
+      OR (entity='message' AND action='unclaimed' AND json_valid(detail) AND json_extract(detail,'$.sender')=?))
+    ORDER BY id`,s.ws,cursor,actor,actor,actor,actor);
+  for(const raw of events) {
+    // T4245: a slot's own claim is read as the mail's sent event; one given back or already delivered is passed over.
+    const event=raw.action==='claimed'?claimedAsSent(s,actor,raw):raw;
+    if(!event)continue;
+    if(event.action==='unclaimed') {
+      if(seen.has(event.id))continue;
+      found.push({at:Date.parse(event.created_at),event:event.id,weight:3,entry:{id:event.entity_id,event_id:`E${event.id}`,from:actor,kind:'unclaimed',group:'other',
+        summary:unclaimedNotice(actor,s.workspace)}});
+      continue;
+    }
     if(event.actor===actor&&event.entity!=='supervisor-ping'&&event.entity!=='reminder'&&event.entity!=='job'&&!ownTick(event))continue;
     const at=Date.parse(event.created_at);
     if(event.entity==='message'){
@@ -898,17 +957,10 @@ function scoredEntries(s:Store,actor:string,cursor:number,settings:WorkspaceSett
         FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id
         WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND 'M'||m.id=?`,s.ws,actor,event.entity_id);
       if(!message)continue;
-      let mirror=false;
-      try {const audit=JSON.parse(event.detail);if(audit?.daily_feedback)continue;mirror=audit?.workflow_mirror===true||typeof audit?.task_id==='string'&&typeof audit?.body==='string';} catch { /* Read the stored message flags if older audit metadata is absent. */ }
-      const points=message.urgency??(message.urgent?5:message.reply?3:1);
-      const deferred=settings.orchestrator===actor && !mirror && !message.urgent && !message.reply && points===1;
-      if(deferred && message.state!=='unread')continue;
-      const weight=mirror||deferred?0:points;
-      const kind=message.reply?'reply-needed':message.urgent||weight>=5?'urgent':'mail';
-      if(!message.wake_now&&weight<=1&&skip.has(kind))continue;
-      const entry:DigestEntry={id:event.entity_id,event_id:`E${event.id}`,from:message.sender,kind,group:digestGroup(kind),summary:digestText(noticeBody(s,message.id,message.body)),
-        ...(message.task_id?{task:`T${message.task_id}`}:{})};
-      found.push({at,event:event.id,weight,entry,...(deferred?{maxWaitSeconds:ORDINARY_MAIL_SECONDS}:{}),...(message.wake_now?{immediate:'now' as const}:{})});
+      // T4245: a kind's mail counts once for its claimer, by the claim; the sent event counts for named recipients only.
+      if(raw.action==='sent'&&s.get('SELECT 1 FROM kind_claims WHERE workspace_id=? AND message_id=? AND role=?',s.ws,message.id,actor))continue;
+      const item=scoredMail(s,actor,settings,skip,event,message);
+      if(item)found.push(item);
       continue;
     }
     let signal=workflow(s,actor,event);
@@ -963,11 +1015,38 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
     if(request)return {reason:'stop',role:actor,cursor,stop:{id:`R${request.id}`,acknowledged:!!request.acknowledged_at}};
   };
   let beatNext=0;
+  // T4245: the same kind step as the settle waiter. A slot's waiter claims (its claims come back as claimed events); a
+  // launcher only offers; both give back claims that are over and tell their role's unclaimed mail (unclaimed events).
+  const kindMode=options.kindMail;let kindNext=kindMode?0:Infinity,kindMark='',offers:ScoredEntry[]=[];
+  const kindStep=()=>{
+    const mark=s.snapshot(()=>changeMark(s));
+    if(!kindMode||mark===kindMark&&clock.now()<kindNext)return;
+    kindMark=mark;
+    const at=clock.now(),look=s.snapshot(()=>({open:claimable(s,actor,at),due:kindDue(s,actor,at)}));
+    if(kindMode==='offer') {
+      if(look.due<=at)s.tx(()=>{sweepClaims(s,{now:at,kinds:kindsOf(s,actor)});noticeUnclaimed(s,actor,at);});
+      // Scored as the same mail named to this role would be (points, urgency, deferral, age from its sending).
+      offers=s.snapshot(()=>{
+        const settings=workspaceSettings(s),skip=new Set(settings.digest_skip?.[actor]??[]);
+        return claimable(s,actor,at).flatMap(m=>{
+          const sent=s.get("SELECT id,entity,entity_id,actor,action,detail,created_at FROM events WHERE workspace_id=? AND entity='message' AND entity_id=? AND action='sent' ORDER BY id LIMIT 1",s.ws,`M${m.message_id}`);
+          // Metadata only: an offer never reads the mail's text.
+          const message=sent&&s.get(`SELECT 'unread' AS state,m.id,m.sender,m.task_id,m.reply,m.urgent,m.urgency,coalesce(m.immediate,${MESSAGE_NOW_SQL}) AS wake_now
+            FROM messages m WHERE m.workspace_id=? AND m.id=?`,s.ws,m.message_id);
+          const item=message&&scoredMail(s,actor,settings,skip,sent,message,`mail to ${m.kind}; this wake claims it for ${actor}`);
+          return item?[{...item,entry:{...item.entry,kind:'kind-mail',offer:offerKey(s,Number(m.message_id))}}]:[];
+        });
+      });
+    } else if(look.open.length||look.due<=at)s.tx(()=>{claimKindMail(s,actor,{now:at});noticeUnclaimed(s,actor,at);});
+    if(look.due<=at||look.open.length){const next=s.snapshot(()=>kindDue(s,actor,clock.now()));kindNext=next>clock.now()?next:at+60_000;}
+    else kindNext=look.due;
+  };
   for(;;){
     options.onPoll?.();
     const stop=s.snapshot(()=>stopResult(workspaceSettings(s)));
     if(stop)return stop;
     observer?.inspect();
+    kindStep();
     if(ticks&&clock.monotonic()>=beatNext){touchBeat(s,actor);beatNext=clock.monotonic()+BEAT_EVERY;}
     if(clock.now()>=stallsNext) {const busy=tellStalls(s,Math.floor(clock.now()))==='busy';stallsNext=busy&&nextLook(clock.now())-clock.now()>20000?clock.now()+10000:nextLook(clock.now());}
     if(ticks){checkRunners();tickIfDue(s,Math.floor(clock.now()));}
@@ -979,6 +1058,9 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
       const latest=maximum(s);
       const {seen,through}=scoredDeliveryState(s,actor,cursor);
       const pending=scoredEntries(s,actor,cursor,settings,seen,observer?.deliveredMail);
+      // An offer stands for its message, not an event: it never moves the cursor and is not recorded as delivered.
+      const offered=offers.filter(item=>!observer?.deliveredMail.has(item.entry.offer!)).map(item=>({...item,event:latest}));
+      pending.push(...offered);
       const policy=effectiveWakePolicy(settings.speed,roleWakePolicy(settings,actor));
       const scored=scoredWake(pending,policy,clock.now());
       const idle=(idleOverride??(s.role(actor).kind==='agent'?policy.idle_minutes:0))*60_000;
@@ -989,7 +1071,7 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
       const receipt=idle&&clock.monotonic()>=idleState.next?scanIdle(s,actor,clock,idle,idleState,new Set(settings.digest_skip?.[actor])):undefined;
       const work=receipt?idleResult(actor,cursor,receipt):undefined;
       const cause=scored.reason??(through!==undefined&&pending.some(item=>item.event<=through)?'continuation':work?'idle':undefined);
-      if(!cause)return {sleep:Math.min(scored.due-clock.now(),idle?idleState.next-clock.monotonic():Infinity)};
+      if(!cause)return {sleep:Math.min(scored.due-clock.now(),idle?idleState.next-clock.monotonic():Infinity,Math.max(0,kindNext-clock.now()))};
       const order=(item:ScoredEntry)=>item.immediate==='supervisor-ping'?0:item.immediate?1:item===scored.trigger?2:3;
       pending.sort((a,b)=>order(a)-order(b)||b.weight-a.weight||a.at-b.at||a.event-b.event);
       const room=work?DIGEST_LIMIT-1:DIGEST_LIMIT;
@@ -1005,7 +1087,7 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
         ...(cause==='age'&&scored.trigger?{age_limit_seconds:scored.trigger.maxWaitSeconds??(scored.trigger.weight>=5?policy.urgent_seconds:policy.reply_seconds)}:{}),
       };
       const result:WaitResult={...(signal??{reason:'digest',role:actor}),mode:'scored',cursor:boundary,
-        scored:{score,event_ids:page.filter(item=>item.event>boundary).map(item=>item.event),...(omitted.length?{through:latest}:{}),...(receipt?{idle:receipt}:{})},
+        scored:{score,event_ids:page.filter(item=>item.event>boundary&&!item.entry.offer).map(item=>item.event),...(omitted.length?{through:latest}:{}),...(receipt?{idle:receipt}:{})},
         digest:{
           entries,total:entries.length,flush:cause==='immediate'?'immediate':'scored',settle:0,settle_max:0,has_more:!!omitted.length,
           score,

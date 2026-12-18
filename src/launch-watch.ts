@@ -282,11 +282,13 @@ async function observe(s:Store,human:string,remote:string,thread:string,clock:()
       if(pendingStop(s))return await stop();
       inspect();
       const progress=getNotificationProgress(s)!;
-      const result=await waitForWork(s,{since:progress.cursor,defaultIdleMinutes:50,nudge:true},{inspect,deliveredMail});
+      const result=await waitForWork(s,{since:progress.cursor,defaultIdleMinutes:50,nudge:true,kindMail:'offer'},{inspect,deliveredMail});
       if(result.reason==='stop' || pendingStop(s))return await stop();
       inspect();
       const pending=stagePendingWake(s,epoch,progress,result);
       if(pendingStop(s))return await stop();
+      // Only offers another slot took meanwhile: nothing was staged; wait again (they are no longer claimable).
+      if(!pending)continue;
       inspect();
       if(!await queue(false,pending))return await stop();
       // A queued line reaches the window only when its current turn ends, which can take far longer than five
@@ -313,6 +315,9 @@ async function observe(s:Store,human:string,remote:string,thread:string,clock:()
         ['urgent','reply-needed'].includes(entry.kind)).map(entry=>entry.id);
       if(result.message)ids.push(String(result.message.id));
       for(const id of ids){messages.set(id,{at:clock(),reported:false});deliveredMail.add(id);}
+      // T4245: an offer is made once per enrollment; claimed, it is the session's mail, else it waits for another slot.
+      // Kept by its claim cycle: once someone claims and gives it back, this enrollment offers it again.
+      for(const entry of result.digest?.entries??[])if(entry.kind==='kind-mail'&&entry.offer)deliveredMail.add(entry.offer);
     }
   } catch(error) {
     // The generation said it is done (its own ready record): close the enrollment, say so, and end clean. A failure

@@ -1,3 +1,4 @@
+import { confirmDelivered } from './kind-mail.js';
 import { type Store } from './storage.js';
 import { check, integer, name, now } from './errors.js';
 import { DIGEST_LIMIT } from './wait-digest.js';
@@ -16,7 +17,7 @@ export interface IdleDelivery {
 }
 export interface ScoredDelivery { event_ids:number[]; through?:number; score:WakeScore; idle?:IdleDelivery }
 /** delivered: the mail (M ids) the printed wake listed, kept so stats can tell listed-but-unread mail from mail never listed. */
-export interface NotificationProgressInput { cursor: number; expected_version: number; scored?:ScoredDelivery; idle?:IdleDelivery; delivered?:string[] }
+export interface NotificationProgressInput { cursor: number; expected_version: number; scored?:ScoredDelivery; idle?:IdleDelivery; delivered?:string[]; claims?:Record<string,number> }
 export const DELIVERED_LIMIT=200;
 export const IDLE_TASK_LIMIT=20;
 
@@ -133,8 +134,12 @@ export function saveNotificationProgress(s: Store, input: NotificationProgressIn
     }
     s.run('DELETE FROM scored_wake_delivery WHERE workspace_id=? AND role=? AND event_id<=?',s.ws,role,cursor);
     // A list longer than the limit is stored cut and marked, so stats reads a missing id as unknown, not as never listed.
-    const all=[...new Set(input.delivered??[])];
-    check(all.every(id=>typeof id==='string'&&/^M[1-9][0-9]*$/.test(id)),'Invalid delivered mail list');
+    const listed=[...new Set(input.delivered??[])];
+    check(listed.every(id=>typeof id==='string'&&/^M[1-9][0-9]*$/.test(id)),'Invalid delivered mail list');
+    // T4245: kind mail the role ever claimed counts only through a claim confirmed now; a stale one (released, or claimed
+    // again since) neither marks the receipt read nor counts as delivered.
+    const stale=new Set(input.claims&&Object.keys(input.claims).length?confirmDelivered(s,role,input.claims):[]);
+    const all=listed.filter(id=>!stale.has(id)&&(input.claims?.[id]!==undefined||!s.get('SELECT 1 FROM kind_claims WHERE workspace_id=? AND message_id=? AND role=?',s.ws,Number(id.slice(1)),role)));
     const delivered=all.slice(0,DELIVERED_LIMIT);
     const version=(old?.version??0)+1;
     const event=s.event('notification-progress',role,'saved',{format:1,cursor,version,...(input.delivered?{delivered,...(all.length>delivered.length?{delivered_cut:true}:{})}:{}),...(through===undefined?{}:{scored_through:through}),

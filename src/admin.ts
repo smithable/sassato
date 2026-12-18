@@ -229,6 +229,7 @@ export function showRecord(s: Store, recordId: string, options: { agentNextSteps
     result.now=messageIsNow(s,recordId);
     result.urgency=row.urgency??(row.urgent?5:row.reply?3:1);
   }
+  if (prefix==='M' && live) { const kind=s.get('SELECT kind FROM kind_mail WHERE workspace_id=? AND message_id=?',s.ws,row.id)?.kind; if (kind) { result.kind=kind; result.claims=s.all('SELECT role,claimed_at,delivered_at,done_at,released_at,release_reason,release_note FROM kind_claims WHERE workspace_id=? AND message_id=? ORDER BY id',s.ws,row.id); } }
   if (prefix==='M') result.receipts=s.all('SELECT recipient,state,read_at,done_at FROM receipts WHERE workspace_id=? AND message_id=? UNION ALL SELECT recipient,state,read_at,done_at FROM archive_receipts WHERE workspace_id=? AND message_id=? ORDER BY recipient',s.ws,row.id,s.ws,row.id);
   return result;
 }

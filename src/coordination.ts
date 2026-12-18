@@ -22,6 +22,8 @@ import { topicCounts } from './topics.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { normalizeOption, ROLE_OPTION_KEYS, validateRoleOptions, type RoleOptions } from './role-options.js';
 import { closesLine } from './close-confirm.js';
+import { acknowledgeClaim, claimKindMail, claimsFor, claimsOf, confirmDelivered, kindOf, kindPool, sweepOwn, visibleReceipt } from './kind-mail.js';
+import { isKind, kindValue } from './kinds.js';
 
 function optionalText(value: string | null | undefined, label: string, max = 2_000): string | null {
   if (value === undefined || value === null || value === '') return null;
@@ -242,9 +244,11 @@ export const HANDOFF_WORDS = /\bhand-?off\b|\bholders?\b|\bholds?\s+T\d+/i;
 export function send(s: Store, recipients: string[] | 'all', body: string, options: { task?: string; urgent?: boolean; /** T3154: a request to hand over (implies urgent). */ handover?: boolean; needsReply?: boolean; now?: boolean; urgency?: string | number; /** Sent by a role's launcher in its name: not a write of the role's own. */ watcher?: boolean; replacementBlock?: {id:number;role:string}; reason?: string; /** Set by the command line: hold the mail on a fact's guard words. */ guard?: boolean; seenFacts?: string[]; /** T2582: the sender skipped the wait for a receipt; recorded on the mail's event. */ noConfirm?: boolean; /** T3259: a request to hand over whose text names a task's hand-off is meant as one. */ seenSession?: boolean } = {}): Row {
   // T3154: a request to hand over is marked, never read from words. The flag stores it and puts the fixed first line
   // before the text; a text that itself starts with that line, after blanks or in any case, is refused, flag or not.
-  // T4155: mail to a kind comes with the second part; until then it is refused with what to do instead.
-  const kind = recipients === 'all' ? undefined : recipients.find(r => r.trim().endsWith('-*'));
-  check(!kind, `Mail to a kind (${kind}) comes with T4155's second part. Until then, write a slot by name, or make a task for the kind: sassato add TITLE --for '${kind}'`, 2);
+  // T4245 (T4155 slice 2): one kind (NAME-*) beside named roles; one eligible slot of it claims the mail later.
+  const kinds = recipients === 'all' ? [] : [...new Set(recipients.map(r => r.trim()).filter(isKind))];
+  check(kinds.length <= 1, `One kind per mail: ${kinds.join(', ')}. Send one mail to each.`, 2);
+  const kind = kinds[0] === undefined ? undefined : kindValue(kinds[0]);
+  check(!kind || !options.handover, 'A request to hand over names exactly one role, never a kind (send ROLE --handover TEXT)', 2);
   check(!HANDOVER_START.test(body), `A message may not start with '${HANDOVER_LINE}': a request to hand over is sent with --handover, which adds that line itself`, 2);
   const urgentFlag = options.urgent || options.handover;
   // The text is checked before the line goes in front of it, so an empty request is refused as any empty mail is.
@@ -260,8 +264,11 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
   check(!reason||!/[\x00-\x1f\x7f]/.test(reason),'urgency reason must fit on one line');
   const sent = s.tx(() => {
     check(urgency<6||reason||s.acts(actor),'Agents must give --reason for urgency 6–10');
-    const targets = [...new Set(recipients === 'all' ? roles(s).filter(r => r.kind !== 'human' && !r.viewer && r.name !== actor).map(r => r.name as string) : recipients.map(name))];
-    check(targets.length > 0 && targets.length <= 100,'Choose 1–100 message recipients');
+    const targets = [...new Set(recipients === 'all' ? roles(s).filter(r => r.kind !== 'human' && !r.viewer && r.name !== actor).map(r => r.name as string) : recipients.filter(r => !isKind(r.trim())).map(name))];
+    check(targets.length + (kind ? 1 : 0) > 0 && targets.length <= 100,'Choose 1–100 message recipients');
+    // Who may take the kind's copy: its slots but the sender, the named recipients, relays and humans (T4245).
+    const pool = kind ? kindPool(s, kind, [actor, ...targets]) : undefined;
+    check(!pool || pool.eligible.length > 0, `No role can receive mail for ${kind}: ${pool?.left.map(l => `${l.role} (${l.why})`).join('; ') || 'it has no slot'}`, 2);
     targets.forEach(role => s.workRole(role));
     if(options.handover){
       const allowed=askerRoles(s,targets[0]);
@@ -284,9 +291,11 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
     if (options.guard && !options.now && !s.acts(actor) && heldAfterRefusedAsk(s, actor)) return undefined;
     const n = s.run('INSERT INTO messages(workspace_id,sender,body,task_id,created_at,urgent,reply,urgency,urgency_reason,immediate,handover) VALUES(?,?,?,?,?,?,?,?,?,?,?)',s.ws,actor,content,task,at,urgentFlag||options.now?1:0,options.needsReply?1:0,urgency,reason,options.now?1:0,options.handover?1:0).lastInsertRowid;
     for (const recipient of targets) s.run('INSERT INTO receipts(workspace_id,message_id,recipient) VALUES(?,?,?)',s.ws,n,recipient);
-    s.index('message',`M${n}`,`${actor} → ${targets.join(', ')}`,content,{role:actor,updated_at:at});
-    s.event('message',`M${n}`,'sent',{ recipients: targets, task: options.task ?? null, urgent:!!(urgentFlag||options.now), reply:!!options.needsReply, now:!!options.now, urgency, reason, ...(options.watcher?{watcher:true}:{}), ...(options.noConfirm?{no_confirm:true}:{}), ...(options.handover?{handover:true}:{}), ...(options.replacementBlock?{replacement_block:options.replacementBlock}:{}) });
-    return { id:`M${n}`,sender:actor,recipients:targets,urgent:!!(urgentFlag||options.now),reply:!!options.needsReply,now:!!options.now,urgency,urgency_reason:reason,body:content,task_id:options.task ?? null,created_at:at,...(options.handover?{handover:true}:{}) };
+    if (kind) s.run('INSERT INTO kind_mail(workspace_id,message_id,kind) VALUES(?,?,?)', s.ws, n, kind);
+    s.index('message',`M${n}`,`${actor} → ${[...targets, ...(kind ? [kind] : [])].join(', ')}`,content,{role:actor,updated_at:at});
+    s.event('message',`M${n}`,'sent',{ recipients: targets, ...(kind ? { kind } : {}), task: options.task ?? null, urgent:!!(urgentFlag||options.now), reply:!!options.needsReply, now:!!options.now, urgency, reason, ...(options.watcher?{watcher:true}:{}), ...(options.noConfirm?{no_confirm:true}:{}), ...(options.handover?{handover:true}:{}), ...(options.replacementBlock?{replacement_block:options.replacementBlock}:{}) });
+    const waits = kind && !pool!.live.length ? `No live ${kind} slot can take it now: ${`M${n}`} waits for the next one; its sender and coordinators see it after ${options.needsReply||urgentFlag||options.now?10:60} minutes unclaimed` : undefined;
+    return { id:`M${n}`,sender:actor,recipients:targets,...(kind ? { kind, eligible: pool!.eligible, live: pool!.live, ...(waits ? { warning: waits } : {}) } : {}),urgent:!!(urgentFlag||options.now),reply:!!options.needsReply,now:!!options.now,urgency,urgency_reason:reason,body:content,task_id:options.task ?? null,created_at:at,...(options.handover?{handover:true}:{}) };
   });
   check(sent, 'Not sent: your last ask-human was refused, so it recorded no question and gave no H number. Check what this mail says; if it is still right, send it again.', 4);
   return sent!;
@@ -305,25 +314,57 @@ export function wakeAudit(s:Store,count?:number):Row {
   }));
 }
 export interface InboxOptions { peek?: boolean; state?: 'unread' | 'read' | 'done' | 'pending' | 'all'; limit?: number }
+/** Inbox for a library caller: kind mail it shows counts as delivered at once. The CLI confirms only after its output. */
 export function inbox(s: Store, options: InboxOptions = {}): Row[] {
+  const out = inboxDelivery(s, options);
+  out.commit();
+  return out.rows;
+}
+/**
+ * T4245: a non-peek inbox first claims what the role may claim (as its waiter would) and gives back its own claims that
+ * are due, then shows mail to a kind only under the caller's own claim. Named mail is marked read in the read itself, as
+ * before; kind mail is confirmed delivered, and marked read, by `commit` after the text was written. A peek claims and
+ * marks nothing, and shows kind mail only once a wake delivered it to this caller.
+ */
+export function inboxDelivery(s: Store, options: InboxOptions = {}): { rows: Row[]; commit: () => string[] } {
   const actor = s.requireActor(), count = limit(options.limit), state = options.state ?? 'pending';
   check(['unread','read','done','pending','all'].includes(state),'Invalid inbox state');
+  let claims: Record<string, number> = {};
   const read = () => {
+    if (!options.peek) {
+      if (['pending','unread','all'].includes(state)) claimKindMail(s, actor);
+      sweepOwn(s, actor);
+    }
     const predicate = state === 'all' ? '1=1' : state === 'pending' ? "r.state IN ('unread','read')" : 'r.state=?';
-    const params = state === 'all' || state === 'pending' ? [s.ws,actor,count] : [s.ws,actor,state,count];
-    const rows = s.all(`SELECT m.*,r.state,r.read_at,r.done_at FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND ${predicate} ORDER BY CASE r.state WHEN 'unread' THEN 0 WHEN 'read' THEN 1 ELSE 2 END,m.urgent DESC,m.id DESC LIMIT ?`,...params);
-    if (!options.peek) for (const row of rows) if (row.state === 'unread') {
+    const seen = visibleReceipt(s, actor, !!options.peek);
+    const params = [...(state === 'all' || state === 'pending' ? [s.ws,actor] : [s.ws,actor,state]), ...seen.params, count];
+    const rows = s.all(`SELECT m.*,r.state,r.read_at,r.done_at FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND ${predicate}${seen.sql} ORDER BY CASE r.state WHEN 'unread' THEN 0 WHEN 'read' THEN 1 ELSE 2 END,m.urgent DESC,m.id DESC LIMIT ?`,...params);
+    if (!options.peek) claims = claimsFor(s, actor, rows.map(row => `M${row.id}`));
+    if (!options.peek) for (const row of rows) if (row.state === 'unread' && !claims[`M${row.id}`]) {
       row.read_at = now(); row.state = 'read';
       s.run("UPDATE receipts SET state='read',read_at=? WHERE workspace_id=? AND message_id=? AND recipient=? AND state='unread'",row.read_at,s.ws,row.id,actor);
       s.event('message',`M${row.id}`,'read',{ recipient: actor });
     }
     return rows.map(row=>publicMessage({...row,body:noticeBody(s,row.id,row.body)},messageIsNow(s,`M${row.id}`)));
   };
-  return options.peek ? read() : s.tx(read);
+  const rows = options.peek ? s.snapshot(read) : s.tx(read);
+  // After the output: kind mail by its exact claim; a claim that changed meanwhile is neither confirmed nor marked read.
+  const commit = () => !Object.keys(claims).length ? [] : s.tx(() => {
+    const stale = confirmDelivered(s, actor, claims);
+    for (const id of Object.keys(claims)) if (!stale.includes(id)) {
+      const changed = s.run("UPDATE receipts SET state='read',read_at=? WHERE workspace_id=? AND message_id=? AND recipient=? AND state='unread'",now(),s.ws,Number(id.slice(1)),actor).changes;
+      if (changed) s.event('message',id,'read',{ recipient: actor });
+    }
+    return stale;
+  });
+  return { rows, commit };
 }
-export function outbox(s: Store, options: { limit?: number } = {}): Row[] {
+export function outbox(s: Store, options: { limit?: number; claims?: boolean } = {}): Row[] {
   const actor = s.requireActor();
-  return s.snapshot(() => s.all('SELECT * FROM messages WHERE workspace_id=? AND sender=? ORDER BY id DESC LIMIT ?',s.ws,actor,limit(options.limit)).map(row => {
+  // --claims: only mail to a kind, each with who claimed it, when, and why it came back (T4245).
+  const only = options.claims ? ' AND id IN (SELECT message_id FROM kind_mail WHERE workspace_id=messages.workspace_id)' : '';
+  return s.snapshot(() => s.all(`SELECT * FROM messages WHERE workspace_id=? AND sender=?${only} ORDER BY id DESC LIMIT ?`,s.ws,actor,limit(options.limit)).map(row => {
+    const kind = kindOf(s, Number(row.id));
     const id = `M${row.id}`;
     const event = row.urgent ? s.get(`SELECT action,detail FROM events WHERE workspace_id=? AND entity='message' AND entity_id=?
       AND action IN ('confirmation-started','confirmation-finished') ORDER BY id DESC LIMIT 1`, s.ws, id) : undefined;
@@ -337,6 +378,7 @@ export function outbox(s: Store, options: { limit?: number } = {}): Row[] {
     return {
       ...publicMessage(row, messageIsNow(s, id)),
       receipts: s.all('SELECT recipient,state,read_at,done_at FROM receipts WHERE workspace_id=? AND message_id=? ORDER BY recipient', s.ws, row.id),
+      ...(kind ? { kind, claims: claimsOf(s, Number(row.id)) } : {}),
       ...(confirmation ? { confirmation } : {}),
     };
   }));
@@ -347,6 +389,8 @@ export function acknowledgeMany(s:Store,messageIds:string[]):Row[] {
   const messages=[...new Set(messageIds)].map(messageId=>({messageId,n:id(messageId,'M')}));
   return s.tx(()=>{
     const rows:Row[]=messages.map(({messageId,n})=>{
+      // T4245: kind mail the role claimed is acknowledged only through its claim, bound to this generation or session.
+      acknowledgeClaim(s,actor,n,now());
       const row=s.get('SELECT * FROM receipts WHERE workspace_id=? AND message_id=? AND recipient=?',s.ws,n,actor);
       check(row,`Message ${messageId} is not addressed to this role`,3);return {...row,message_id:messageId,n};
     });
@@ -452,7 +496,7 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
       sections.notification_progress=[{state:'invalid',instruction:'Inspect progress show and its audit record. Do not initialize or advance it; use an explicitly known earlier wait --since only for deliberate replay.'}];
     }
     const data: ContextData = {workspace:s.workspace,role:actor,permissions:s.role(actor).kind === 'human' ? 'Human role: manage items and answer decisions. Facts never grant permission.' : 'Agent role: edit own WIP/work; human-only actions stay with a human. Facts never grant permission.',cursor,snapshot_cursor:cursor,since,truncated:false,counts_are_lower_bounds:true,counts,sections,brief:options.brief,line_length:lineLength};
-    const section = (key: string, sql: string, params: (string|number)[], transform: (row:Row)=>Row, limit = count) => {
+    const section = (key: string, sql: string, params: (string|number|null)[], transform: (row:Row)=>Row, limit = count) => {
       const rows = s.all(`${sql} LIMIT ?`,...params,limit+1);
       counts[key] = rows.length;
       if (rows.length > limit) {
@@ -478,11 +522,13 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
     if (checkpoint) sections.checkpoint = [{id:checkpoint.id,state:checkpoint.state,stale:checkpoint.state!=='current',saved_at:checkpoint.saved_at,own_changes_since:checkpoint.own_changes_since||null,read:'sassato checkpoint show'}];
     section('available',`SELECT t.id,t.title,t.status,t.owner,t.lease_until,t.priority,t.creator FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=0 AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?) AND (t.human_only=0 OR ?='human') AND NOT EXISTS(SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open') AND NOT EXISTS(SELECT 1 FROM dependencies d JOIN tasks dep ON dep.workspace_id=d.workspace_id AND dep.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND dep.status!='done') ORDER BY t.priority DESC,t.id`,[s.ws,actor,actor,s.role(actor).kind],taskRow);
     section('reviews',"SELECT id,title,status,owner,lease_until,priority,creator FROM tasks WHERE workspace_id=? AND status='review' AND reviewed_by IS NULL AND (owner IS NULL OR owner!=? OR ?='human') ORDER BY priority DESC,id",[s.ws,actor,s.role(actor).kind],taskRow);
-    const inboxCounts = s.all('SELECT state,count(*) AS n FROM receipts WHERE workspace_id=? AND recipient=? GROUP BY state',s.ws,actor);
+    // T4245: a kind's mail is previewed only once a wake delivered it to this caller.
+    const seen = visibleReceipt(s, actor, true);
+    const inboxCounts = s.all(`SELECT state,count(*) AS n FROM receipts r WHERE workspace_id=? AND recipient=?${seen.sql} GROUP BY state`,s.ws,actor,...seen.params);
     for (const row of inboxCounts) counts[`inbox_${row.state}`] = row.n;
     // Mail that asks for a reply stays here, read or not, until it is acknowledged (T715).
-    section('replies',"SELECT m.id,m.sender,m.urgent,substr(m.body,1,180) AS body,m.task_id,r.state FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND m.reply=1 ORDER BY m.urgent DESC,m.id",[s.ws,actor],r=>({id:`M${r.id}`,from:r.sender,urgent:!!r.urgent,state:r.state,text:clip(r.body,160),task:r.task_id ? `T${r.task_id}` : null,ack:`sassato ack M${r.id}`}));
-    section('inbox',"SELECT m.id,m.sender,m.urgent,substr(m.body,1,180) AS body,m.task_id,r.state FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND m.reply=0 ORDER BY CASE r.state WHEN 'unread' THEN 0 ELSE 1 END,m.urgent DESC,m.id",[s.ws,actor],r=>({id:`M${r.id}`,from:r.sender,urgent:!!r.urgent,state:r.state,text:clip(r.body,160),task:r.task_id ? `T${r.task_id}` : null}));
+    section('replies',"SELECT m.id,m.sender,m.urgent,substr(m.body,1,180) AS body,m.task_id,r.state FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND m.reply=1"+seen.sql+" ORDER BY m.urgent DESC,m.id",[s.ws,actor,...seen.params],r=>({id:`M${r.id}`,from:r.sender,urgent:!!r.urgent,state:r.state,text:clip(r.body,160),task:r.task_id ? `T${r.task_id}` : null,ack:`sassato ack M${r.id}`}));
+    section('inbox',"SELECT m.id,m.sender,m.urgent,substr(m.body,1,180) AS body,m.task_id,r.state FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND m.reply=0"+seen.sql+" ORDER BY CASE r.state WHEN 'unread' THEN 0 ELSE 1 END,m.urgent DESC,m.id",[s.ws,actor,...seen.params],r=>({id:`M${r.id}`,from:r.sender,urgent:!!r.urgent,state:r.state,text:clip(r.body,160),task:r.task_id ? `T${r.task_id}` : null}));
     // Read and then left: ordinary mail wakes nobody and inbox marks it read, so the start says it again (T2283).
     const left = unhandledMail(s,actor);
     if (left.length) {

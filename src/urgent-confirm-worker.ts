@@ -24,10 +24,12 @@ async function main(path: string, workspace: string, actor: string, relay: strin
       return true;
     });
     if (!claimed) return;
-    const recipients = s.all('SELECT recipient FROM receipts WHERE workspace_id=? AND message_id=? ORDER BY recipient', s.ws, n)
-      .map(row => String(row.recipient));
+    // T4245: the named recipients, and the kind as one entry; a claimer's receipt is the kind's, never a name of its own.
+    const recipients = s.all(`SELECT recipient FROM receipts r WHERE workspace_id=? AND message_id=? AND NOT EXISTS (SELECT 1 FROM kind_claims c
+      WHERE c.workspace_id=r.workspace_id AND c.message_id=r.message_id AND c.role=r.recipient) ORDER BY recipient`, s.ws, n).map(row => String(row.recipient));
+    const kind = s.get('SELECT kind FROM kind_mail WHERE workspace_id=? AND message_id=?', s.ws, n)?.kind;
     try {
-      const confirmation = await confirmUrgent(s, { ...mail, id: messageId, recipients });
+      const confirmation = await confirmUrgent(s, { ...mail, id: messageId, recipients, ...(kind ? { kind } : {}) });
       s.event('message', messageId, 'confirmation-finished', { ...(confirmation ?? { skipped: true }), watcher: true });
     } catch (error) {
       // The send has already succeeded. Record a failed check when the originating role can still write.
