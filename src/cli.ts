@@ -515,7 +515,9 @@ function namedTasks(s: Store, rows: Row[]): string[] {
 }
 function withWarnings(result: unknown, warnings: string[]): unknown {
   for (const line of warnings) console.error(`sassato: warning: ${line}`);
-  return warnings.length && result && typeof result === 'object' ? { ...result, warnings } : result;
+  // Added to any warnings the result already carries, never in their place.
+  const before = result && typeof result === 'object' && Array.isArray((result as Row).warnings) ? (result as Row).warnings as string[] : [];
+  return warnings.length && result && typeof result === 'object' ? { ...result, warnings: [...before, ...warnings] } : result;
 }
 function readRoleNotesFile(file: string): string {
   const fd=openSync(file,constants.O_RDONLY|constants.O_NONBLOCK);

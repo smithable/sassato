@@ -303,15 +303,18 @@ test('history: what no record says is unknown, never today\'s row; a human reset
   as(s, 'ghost', () => s.event('task', task.id, 'submitted', { note: 'from before snapshots' }));
   const findings = read(s, task, 'op');
   assert.equal(verdict(findings), 'A'); assert.ok(findings.some(f => f.rule === 'authors-unknown'), 'unknown, not borrowed from the row');
+  // From here every write has the same millisecond: order is the events' own, never their times.
+  const frozen = Date.now() + 1000; t.mock.timers.enable({ apis: ['Date'], now: frozen });
   const work = authored(s, ['op']);
   as(s, 'y', () => setRole(s, 'y', { model: 'gpt-6.3-sol' }));
+  assert.equal(new Set(s.all("SELECT created_at FROM events_all WHERE entity='role' AND entity_id='y' AND created_at>=?", iso(frozen)).map(e => e.created_at)).size, 1, 'the clock stood still');
   assert.equal(verdict(read(s, work, 'y')), 'R');
   as(s, 'human', () => setRole(s, 'y', { model: 'gpt-6.3-sol' }));
   assert.equal(verdict(read(s, work, 'y')), 'A', 'a human reset ends the earlier self-edits');
   const later = authored(s, ['op']);
   as(s, 'y', () => setRole(s, 'y', { model: 'claude-opus-5-5' })); as(s, 'y', () => setRole(s, 'y', { model: 'gpt-6.3-sol' }));
   assert.equal(verdict(read(s, later, 'y')), 'R');
-  session(s, 'y');
+  s.run("INSERT INTO sessions(workspace_id,role,provider,started_at,last_seen_at) VALUES(?,?,?,?,?)", s.ws, 'y', 'claude', iso(frozen + 1), iso(frozen + 1));
   assert.equal(verdict(read(s, later, 'y')), 'A', 'a new session starts from its model now');
 });
 

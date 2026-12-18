@@ -103,10 +103,11 @@ function recordedAt(s: Store, pull: string, role: string, at: string): Who & { s
 export function readerFamilies(s: Store, role: string, since: string): Set<string> {
   const now = snapshotOf(s, role), out = new Set<string>([now.family, now.advisor_family].filter((f): f is string => !!f));
   // Only the changes since the last trusted reset count: a change made by another role (a human), or the start of the reader's current session.
-  const reset = s.get("SELECT max(created_at) AS at FROM events_all WHERE workspace_id=? AND entity='role' AND entity_id=? AND action IN ('created','updated') AND actor<>?", s.ws, role, role)?.at;
+  // A reset is ordered by the event's id, not its time: two changes in the same millisecond keep their order.
+  const reset = s.get("SELECT max(id) AS id FROM events_all WHERE workspace_id=? AND entity='role' AND entity_id=? AND action IN ('created','updated') AND actor<>?", s.ws, role, role)?.id ?? 0;
   const started = s.get('SELECT started_at FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, role)?.started_at;
-  const from = [since, reset, started].filter((x): x is string => !!x).sort().at(-1)!;
-  for (const e of s.all("SELECT actor,detail FROM events_all WHERE workspace_id=? AND entity='role' AND entity_id=? AND action='updated' AND actor=? AND created_at>=? ORDER BY id", s.ws, role, role, from)) {
+  const from = [since, started].filter((x): x is string => !!x).sort().at(-1)!;
+  for (const e of s.all("SELECT actor,detail FROM events_all WHERE workspace_id=? AND entity='role' AND entity_id=? AND action='updated' AND actor=? AND id>? AND created_at>=? ORDER BY id", s.ws, role, role, reset, from)) {
     const d = parse(e.detail);
     for (const f of [familyOf(d.before?.model), familyOf(d.after?.model)]) if (f) out.add(f);
   }
