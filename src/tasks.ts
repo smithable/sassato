@@ -7,7 +7,7 @@ import { type Store, type Row, type Param } from './storage.js';
 import { AppError, check, text, safe, integer, id, now } from './errors.js';
 import { assertWorkAllowed } from './control.js';
 import { checkQuestionNextSteps, humanRole, questionNextSteps } from './humans.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { coordinators, workspaceSettings } from './workspace-settings.js';
 import { isRelay } from './said.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
 import { recordClosing } from './stats.js';
@@ -52,7 +52,11 @@ function retarget(row: Row, actor: string): string {
 const unownedEditor = (row: Row, actor: string, asking = false): boolean => !row.owner && (row.creator === actor ? asking || !row.human_only : !row.human_only && row.for_role === actor);
 export function writable(s: Store, row: Row, asking = false): string {
   const actor = s.requireActor();
-  check(human(s) || row.owner === actor || unownedEditor(row, actor, asking), `Only the owner, an unowned task's creator or target, or a human role may modify this task. ${retarget(row, actor)}`, 3);
+  // A human's own line run in a relay's session (a ! line in HA's chat) is the relay's: the human's rights need recorded approval (T4181).
+  const relayed = s.relay && s.role(actor).kind === 'human' && !s.acts(actor);
+  check(human(s) || row.owner === actor || unownedEditor(row, actor, asking), relayed
+    ? `${s.relay} relays for ${actor}: this line runs in ${s.relay}'s session, so it counts as the relay's and ${actor}'s rights to change this task need recorded approval. Add --approved-by-human with the said entry number (sassato said list --limit 5 ${actor}), or have ${actor} run it from their own session.`
+    : `Only the owner, an unowned task's creator or target, or a human role may modify this task. ${retarget(row, actor)}`, 3);
   return actor;
 }
 export function pendingHandoff(s:Store,row:Row):boolean {
@@ -293,9 +297,15 @@ export function markFactAnswer(s: Store, task: string, fact: { id: string; key: 
   });
 }
 export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string | null; type?: string | null; needs?: string | null; effort?: string | null; heavy?: boolean; category?: string | null; size?: string | null; causedBy?: string | null; ui?: string | null; scope?: string | null; critical?: boolean; placementReason?: string }
+// T4181: the orchestrator and HA retarget any open, unowned work task (a topic's keeper stays its own), also one a script made or one for a role that is gone, and nothing else of it; the update's event keeps who did it. A human-only task stays with its own editors.
+function retargetsOnly(s: Store, row: Row, options: UpdateTaskOptions): boolean {
+  const actor = s.requireActor();
+  return options.forRole !== undefined && !isTopic(row) && !row.owner && row.status === 'open' && !row.human_only && coordinators(workspaceSettings(s).orchestrator).includes(actor)
+    && Object.entries(options).every(([key, value]) => value === undefined || ['version', 'forRole', 'placementReason'].includes(key));
+}
 export function updateTask(s: Store, task: string, options: UpdateTaskOptions): Row {
   return s.tx(() => {
-    const row = s.task(task); writable(s, row); active(row);
+    const row = s.task(task); if (!retargetsOnly(s, row, options)) writable(s, row); active(row);
     check(row.version === integer(options.version, 'version', 1), 'Task changed; reload it and retry with its current version', 4);
     const patch: Row = {};
     if (options.title !== undefined) patch.title = text(options.title, 'title', 500);

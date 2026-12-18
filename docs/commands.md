@@ -1543,8 +1543,10 @@ Cursor 8 saved.
 ```
 
 **Taking and finishing a task.** `take` prints the task (above); a task meant for another role is refused,
-and the refusal is a stop (ask its creator or Fable for a hand-over). `done` has no `--note`: write
-the note first.
+and the refusal is a stop (ask its creator or Fable for a hand-over). The workspace's orchestrator, Fable and
+HA may retarget any open, unowned work task that is not human-only with `update --for` (and change nothing else
+of it), also one a script made or one for a role that is gone; the task's history keeps who did it. `done`
+has no `--note`: write the note first.
 
 ```text
 $ sas take T3 --as builder
