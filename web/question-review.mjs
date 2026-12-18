@@ -1,0 +1,187 @@
+// Unmounted components. Only the offline harness supplies the synthetic transaction.
+function element(tag, text, attributes = {}) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  return node;
+}
+
+function field(parent, label, name, value) {
+  if (value == null) return;
+  parent.append(element('strong', label), element('div', value, { 'data-field': name }));
+}
+
+export function reviewCard(row, index) {
+  const card = element('article', null, { 'data-id': row.id });
+  card.append(element('h3', (index + 1) + '. ' + row.id + ' · T' + row.task));
+  field(card, 'Task', 'title', row.title);
+  field(card, 'Question', 'question', row.question);
+  const options = element('ol');
+  for (const option of row.options) options.append(element('li', option));
+  if (row.options.length) card.append(options);
+  field(card, 'Recommendation', 'recommendation', row.recommendation);
+  field(card, 'Previous answer', 'prior', row.prior);
+  field(card, 'Selection', 'selection', row.choice === null ? 'Notes only' : 'Option ' + row.choice);
+  field(card, 'Exact answer', 'answer', row.answer);
+  field(card, 'Command', 'command', row.command);
+  if (row.command) field(card, 'Decision', 'consent', row.commandRan ? 'Already run' :
+    row.commandTick ? 'Approval ticked' : 'No approval');
+  return card;
+}
+
+function draftCard(row) {
+  const card = element('fieldset', null, { 'data-id': row.id });
+  if (row.withheld) {
+    card.append(element('legend', row.id), element('p', 'Question withheld'));
+    return { card, read: () => null };
+  }
+  card.append(element('legend', row.id + ' · ' + row.title), element('p', row.question));
+  field(card, 'Recommendation', 'recommendation', row.recommendation);
+  const history = element('div');
+  field(history, 'Previous answer', 'prior', row.prior);
+  card.append(history);
+  function control(label, input) {
+    const wrap = element('label');
+    wrap.append(input, document.createTextNode(label));
+    card.append(wrap);
+    return input;
+  }
+  const choices = row.options.map((option, i) => control(option,
+    element('input', null, { type: 'radio', name: row.id, value: i + 1 })));
+  const notes = element('textarea', null, { 'aria-label': 'Notes for ' + row.id });
+  const tick = element('input', null, { type: 'checkbox', 'aria-label': 'Also approve running this for ' + row.id });
+  const include = element('input', null, { type: 'checkbox', class: 'include' });
+  function resetTick() {
+    tick.checked = false;
+    tick.disabled = !row.command || row.commandRan || !choices.some(radio => radio.checked);
+  }
+  resetTick();
+  for (const radio of choices) radio.onchange = resetTick;
+  if (choices.length) {
+    const clear = element('button', 'Clear choice', { type: 'button' });
+    clear.onclick = () => {
+      for (const radio of choices) radio.checked = false;
+      resetTick();
+      notes.focus();
+    };
+    card.append(clear);
+  }
+  card.append(element('label', 'Notes for ' + row.id, { for: 'note-' + row.id }), notes);
+  notes.id = 'note-' + row.id;
+  field(card, 'Exact command', 'command', row.command);
+  if (row.commandRan) card.append(element('p', 'Already run. A correction cannot repeat or undo it.'));
+  else if (row.command) {
+    const command = card.querySelector('[data-field=command]');
+    command.id = 'command-' + row.id;
+    tick.setAttribute('aria-describedby', command.id);
+    control('Also approve running this', tick);
+  }
+  control('Include ' + row.id + ' in this Save', include);
+  include.onchange = () => { if (!include.checked) resetTick(); };
+  function read() {
+    if (!include.checked) return null;
+    const radio = choices.find(item => item.checked);
+    return { question: row.id, choice: radio ? Number(radio.value) : undefined,
+      notes: notes.value, commandTick: tick.checked };
+  }
+  function committed(saved) {
+    history.replaceChildren();
+    field(history, 'Previous answer', 'prior', saved.answer);
+    row.prior = saved.answer;
+    const current = read();
+    if (!current || (current.choice ?? null) !== saved.choice || current.notes !== saved.notes ||
+        current.commandTick !== saved.commandTick) return;
+    include.checked = false;
+    notes.value = '';
+    for (const radio of choices) radio.checked = false;
+    resetTick();
+  }
+  return { card, read, notes, committed, row };
+}
+
+// Reject edits made against an older question, even when the selected index still exists.
+function matches(draft, frozen) {
+  return ['id', 'title', 'task', 'question', 'recommendation', 'prior', 'command', 'commandRan']
+    .every(key => draft[key] === frozen[key]) &&
+    draft.options.length === frozen.options.length && draft.options.every((s, i) => s === frozen.options[i]);
+}
+
+export function mountQuestions(root, rows, transaction) {
+  const status = element('p', '', { role: 'status', tabindex: -1, 'aria-live': 'polite' });
+  const review = element('section', null, { 'aria-label': 'Frozen review' });
+  const drafts = structuredClone(rows).map(draftCard);
+  const begin = element('button', 'Review selected answers');
+  const summary = element('h2', 'Drafts');
+  root.replaceChildren(element('h1', 'Questions'), status, review, summary, ...drafts.map(d => d.card), begin);
+  function announce(text) {
+    status.textContent = text;
+    status.focus();
+  }
+  function finish(text) {
+    review.replaceChildren();
+    begin.disabled = false;
+    announce(text);
+  }
+  begin.onclick = async () => {
+    const selected = drafts.filter(d => d.read());
+    if (!selected.length) return announce('Include at least one answer.');
+    const inputs = selected.map(d => d.read());
+    const empty = inputs.findIndex(i => !i.choice && !i.notes.trim());
+    if (empty >= 0) {
+      announce('Choose an option or write a note for ' + inputs[empty].question + '.');
+      selected[empty].notes.focus();
+      return;
+    }
+    begin.disabled = true;
+    let attempt;
+    try {
+      attempt = await transaction.begin(inputs);
+    } catch {
+      return finish('Review unavailable. Check your drafts and refresh changed questions. Nothing saved.');
+    }
+    const { display, challenge } = attempt;
+    if (display.length !== selected.length || !display.every((q, i) => matches(selected[i].row, q))) {
+      return finish('Question changed. Refresh before choosing again. Nothing saved.');
+    }
+    const heading = element('h2', display.length === 1 ? 'Review 1 answer' : 'Review ' + display.length + ' answers', { tabindex: -1 });
+    const save = element('button', 'Save with one simulated verification');
+    const back = element('button', 'Back to drafts');
+    back.onclick = () => finish('Review discarded. Drafts kept.');
+    review.replaceChildren(heading, element('p', 'Only these answers will be saved together. Later edits stay in Drafts. This review expires in five minutes.'),
+      ...display.map(reviewCard), save, back);
+    status.textContent = '';
+    heading.focus();
+    let pending = false;
+    save.onclick = async () => {
+      if (pending) return;
+      pending = true;
+      save.disabled = back.disabled = true;
+      let result;
+      try {
+        result = await transaction.save(challenge);
+      } catch {
+        // A missing response is not a refusal. Never resubmit an uncertain Save.
+        result = 'unknown';
+      }
+      if (result === 'unknown') {
+        save.textContent = 'Check saved answers';
+        save.disabled = false;
+        save.onclick = async () => {
+          save.disabled = true;
+          try {
+            if (await transaction.committed(challenge)) return complete();
+          } catch { /* The outcome is still uncertain. */ }
+          save.disabled = false;
+          announce('Outcome unknown. Check again before retrying.');
+        };
+        return announce('Outcome unknown. Check saved answers. No retry sent.');
+      }
+      if (result !== 'saved') return finish('Save refused or expired. Nothing saved. Drafts kept.');
+      complete();
+    };
+    function complete() {
+      selected.forEach((draft, i) => draft.committed(display[i]));
+      finish('Saved ' + display.length + (display.length === 1 ? ' answer.' : ' answers.') + ' Other drafts kept.');
+    }
+  };
+}
