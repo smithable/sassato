@@ -143,7 +143,11 @@ export function mountQuestions(root, rows, transaction) {
     function invisibleReason(result) {
       const id = result?.invisibleQuestion;
       if (typeof id !== 'string' || !/^H[1-9][0-9]*$/.test(id) || !inputs.some(i => i.question === id)) return;
-      return id + ' contains invisible formatting. Check for a joiner or soft hyphen before reviewing again.';
+      if (typeof result.fixed !== 'boolean') return;
+      const examples = 'Check for invisible or control characters, including Windows carriage returns, soft hyphens and joiners in emoji.';
+      return result.fixed
+        ? id + ' contains text you cannot edit here. Ask the sender to correct it and ask the question again. ' + examples
+        : 'Edit your notes for ' + id + ' before reviewing again. ' + examples;
     }
     begin.disabled = true;
     let attempt;

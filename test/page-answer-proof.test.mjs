@@ -389,3 +389,56 @@ test('T4233 invisible text identifies only the affected question, including at S
   assert.deepEqual(values(), [null, null, null]);
   assert.equal(store.get("SELECT count(*) n FROM events WHERE entity='page-answer-proof'").n, 0);
 });
+
+test('T4242 only notes can be edited, including when both the selected option and notes need repair', t => {
+  const { store, question, values } = fixture(t);
+  const batch = syntheticPageAnswerBatch(store, credential);
+  const id = question('Guide');
+  const input = { question: id, choice: 1 };
+  const expected = fixed => error => {
+    assert.ok(error instanceof InvisibleReviewText);
+    assert.equal(error.fixed, fixed);
+    assert.equal(error.questionId, id);
+    assert.doesNotMatch(JSON.stringify(error), /private fixture|Guide|🔬/);
+    return true;
+  };
+  for (const mark of ['\r\n', '\r', '\u0007', '\u007f', '\u0085', '👩\u200d🔬', '\ufeff', '\u202e']) {
+    const notes = 'private fixture' + mark + 'text';
+    assert.throws(() => batch.begin([{ ...input, notes }]), expected(false));
+    const { challenge } = batch.begin([input]);
+    store.run('UPDATE questions SET options=?', JSON.stringify([notes, 'Second']));
+    assert.throws(() => batch.begin([{ ...input, notes }]), expected(true));
+    assert.throws(() => batch.save(challenge, assertion(challenge)), expected(true));
+    store.run('UPDATE questions SET options=?', JSON.stringify(['First', 'Second']));
+  }
+  for (const [table, column] of [['tasks', 'title'], ['questions', 'question'], ['questions', 'recommendation'],
+    ['questions', 'command'], ['questions', 'answer']]) {
+    const original = store.get('SELECT * FROM ' + table)[column];
+    store.run('UPDATE ' + table + ' SET ' + column + '=?', 'private fixture\r\ntext');
+    assert.throws(() => batch.begin([input]), expected(true));
+    store.run('UPDATE ' + table + ' SET ' + column + '=?', original);
+  }
+  assert.deepEqual(values(), [null]);
+});
+
+test('T4242 withheld text anywhere in the group wins over specific hints at preview and Save', t => {
+  const { store, question, values } = fixture(t);
+  const batch = syntheticPageAnswerBatch(store, credential);
+  const inputs = [question('Guide'), question('Trail')].map(question => ({ question, choice: 1 }));
+  const generic = error => {
+    assert.equal(error.message, 'Review contains withheld text');
+    assert.equal(error.questionId, undefined);
+    assert.equal(error.fixed, undefined);
+    assert.doesNotMatch(JSON.stringify(error), /fictional|Guide|Trail/);
+    return true;
+  };
+  const { challenge } = batch.begin(inputs);
+  assert.throws(() => batch.begin([{ ...inputs[0], notes: 'note\u00ad' },
+    { ...inputs[1], notes: 'token: fictional' }]), generic);
+  store.run('UPDATE questions SET command=? WHERE id=1', 'hidden\u200dtext');
+  store.run('UPDATE questions SET recommendation=? WHERE id=2', 'token: fictional\r\n');
+  assert.throws(() => batch.begin(inputs), generic);
+  assert.throws(() => batch.begin(inputs.toReversed()), generic);
+  assert.throws(() => batch.save(challenge, assertion(challenge)), generic);
+  assert.deepEqual(values(), [null, null]);
+});

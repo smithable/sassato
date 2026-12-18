@@ -6,12 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { backup } from 'node:sqlite';
 import { initWorkspace } from '../../dist/admin.js';
-import { check, id, integer, text } from '../../dist/errors.js';
+import { check, id, integer } from '../../dist/errors.js';
 import { humanRole } from '../../dist/humans.js';
 import { verifyAnswerAssertion } from '../../dist/page-answer-proof.js';
 import { Store } from '../../dist/storage.js';
-import { terminal } from '../../dist/tasks.js';
-import { mayHoldSecret, plain } from '../../dist/withhold.js';
+import { checkSyntheticReviewText, terminal } from '../../dist/tasks.js';
 import { commandStatus, createLedger } from './command-status.mjs';
 import { credential } from './page-proof.mjs';
 
@@ -71,13 +70,11 @@ function snapshot(s, key, inputs) {
     const revision = s.get("SELECT max(id) n FROM events WHERE workspace_id=? AND entity='question' AND entity_id=?", s.ws, question).n;
     const options = JSON.parse(q.options);
     if (choice !== null) integer(choice, 'choice', 1, options.length);
-    if (notes !== '') text(notes, 'notes');
+    check(typeof notes === 'string' && notes.length <= 100_000, 'Invalid notes');
     const status = commandStatus(s, key.human, question, q.command);
     check((choice === null ? notes !== '' : Number.isInteger(choice)) && typeof commandTick === 'boolean' &&
       (!commandTick || (choice !== null && status === 'available')), 'Invalid answer');
     const answer = [choice === null ? '' : choice + ': ' + options[choice - 1], notes].filter(Boolean).join('\n');
-    check([task.title, q.question, ...options, q.answer, q.recommendation, q.command, notes, answer]
-      .every(v => v === null || (typeof v === 'string' && plain(v) === v && !mayHoldSecret(v))), 'Withheld');
     const display = { id: question, revision, task: task.id, title: task.title, taskVersion: task.version,
       question: q.question, status: q.status, options, prior: q.answer, answeredBy: q.answered_by, answeredAt: q.answered_at,
       recommendation: q.recommendation, command: q.command, commandStatus: status, supersedes: previous?.id ?? null,
@@ -89,6 +86,7 @@ function snapshot(s, key, inputs) {
 function freeze(s, key, batch, inputs) {
   const rows = snapshot(s, key, inputs);
   const display = rows.map(row => row.display);
+  checkSyntheticReviewText(display);
   const payload = JSON.stringify([domain, s.ws, s.workspace, key.human, key.kid, batch.session,
     batch.nonce, batch.issued, batch.expires, display]);
   return { rows, display, payload, challenge: digest(payload) };
