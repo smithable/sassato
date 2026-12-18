@@ -17,8 +17,9 @@ export interface ArchivePlan {
   /** T2766: scored_wake_delivery rows that point at an event the run would move. Such a row (a role without a cursor can leave one) stops the run on the foreign key before anything moves; named here so the stop is explained. */
   scored_wake_rows: { count: number; events: string[] };
   /** T4245: mail to a kind stays live until T4251 moves it; how much there is, by where its claim stands. */
+  /** T4251: mail to a kind the run leaves live, by where its claim stands (done: claimed and acknowledged, not yet old enough). */
   kind_mail_kept: { unclaimed: number; active: number; done: number };
-  counts: { events: number; messages: number; receipts: number };
+  counts: { events: number; messages: number; receipts: number; kind_mail: number; kind_claims: number };
   rules: Record<string, number>;
   bytes: { events: number; messages: number };
 }
@@ -47,13 +48,15 @@ function pendingMail(s: Store): string[] {
   return [...held];
 }
 
-/** Builds the temp tables cand_events, cand_messages and cand_receipts inside the open transaction and counts them. */
+const TEMP = ['cand_events', 'cand_messages', 'cand_receipts', 'cand_kind_mail', 'cand_kind_claims', 'held_mail', 'kept_wip'];
+const dropTemp = (s: Store) => s.db.exec(TEMP.map(t => `DROP TABLE IF EXISTS temp.${t};`).join(' '));
+/** Builds the temp candidate tables inside the open transaction and counts them. */
 function plan(s: Store, days: number, nowMs: number): ArchivePlan {
   check(Number.isInteger(days) && days >= 1 && days <= 3650, '--older-than takes whole days, 1 to 3650', 2);
   const cutoff = new Date(nowMs - days * DAY).toISOString(), { lowest, none } = cursors(s), held = pendingMail(s);
   const db = s.db, w = s.ws;
-  db.exec('DROP TABLE IF EXISTS temp.cand_events; DROP TABLE IF EXISTS temp.cand_messages; DROP TABLE IF EXISTS temp.cand_receipts; DROP TABLE IF EXISTS temp.held_mail; DROP TABLE IF EXISTS temp.kept_wip');
-  db.exec('CREATE TEMP TABLE cand_events(id INTEGER PRIMARY KEY, rule TEXT NOT NULL); CREATE TEMP TABLE cand_messages(id INTEGER PRIMARY KEY); CREATE TEMP TABLE cand_receipts(message_id INTEGER, recipient TEXT, PRIMARY KEY(message_id,recipient)); CREATE TEMP TABLE held_mail(id INTEGER PRIMARY KEY); CREATE TEMP TABLE kept_wip(id INTEGER PRIMARY KEY)');
+  dropTemp(s);
+  db.exec('CREATE TEMP TABLE cand_events(id INTEGER PRIMARY KEY, rule TEXT NOT NULL); CREATE TEMP TABLE cand_messages(id INTEGER PRIMARY KEY); CREATE TEMP TABLE cand_receipts(message_id INTEGER, recipient TEXT, PRIMARY KEY(message_id,recipient)); CREATE TEMP TABLE cand_kind_mail(message_id INTEGER PRIMARY KEY); CREATE TEMP TABLE cand_kind_claims(id INTEGER PRIMARY KEY); CREATE TEMP TABLE held_mail(id INTEGER PRIMARY KEY); CREATE TEMP TABLE kept_wip(id INTEGER PRIMARY KEY)');
   for (const id of held) db.prepare('INSERT OR IGNORE INTO temp.held_mail VALUES(?)').run(Number(id));
   // 1. Events of a task done or dropped more than DAYS ago, with no event of that task after the cutoff.
   db.prepare(`INSERT INTO temp.cand_events SELECT e.id,'task' FROM events e JOIN tasks t ON t.workspace_id=e.workspace_id AND e.entity_id='T'||t.id
@@ -69,17 +72,22 @@ function plan(s: Store, days: number, nowMs: number): ArchivePlan {
   db.prepare(`INSERT INTO temp.cand_events SELECT e.id,'wip' FROM events e WHERE e.workspace_id=? AND e.entity='wip' AND e.created_at<? AND e.id<?
     AND (SELECT count(*) FROM events n WHERE n.workspace_id=e.workspace_id AND n.entity='wip' AND n.entity_id=e.entity_id AND n.id>e.id)>=?
     AND e.id NOT IN (SELECT id FROM temp.kept_wip)`).run(w, cutoff, lowest, KEEP_NEWEST);
-  // 3. Mail (never mail to a kind, which stays live with its claims: T4245): every receipt done before the cutoff, not on an open task, no message event at or above the lowest cursor,
-  //    not named by a pending wake and not delivered in a scored wake.
+  // 3. Mail: every receipt done before the cutoff, not on an open task, no message event at or above the lowest cursor,
+  //    not named by a pending wake and not delivered in a scored wake. Mail to a kind (T4251) also needs a claim done
+  //    before the cutoff and no active claim: unclaimed, released-only and active kind mail stays, its named part too.
   db.prepare(`INSERT INTO temp.cand_messages SELECT m.id FROM messages m WHERE m.workspace_id=?
     AND EXISTS (SELECT 1 FROM receipts r WHERE r.workspace_id=m.workspace_id AND r.message_id=m.id)
     AND NOT EXISTS (SELECT 1 FROM receipts r WHERE r.workspace_id=m.workspace_id AND r.message_id=m.id AND (r.state!='done' OR r.done_at IS NULL OR r.done_at>=?))
     AND (m.task_id IS NULL OR EXISTS (SELECT 1 FROM tasks t WHERE t.workspace_id=m.workspace_id AND t.id=m.task_id AND t.status IN ('done','dropped')))
     AND m.id NOT IN (SELECT id FROM temp.held_mail)
-    AND NOT EXISTS (SELECT 1 FROM kind_mail k WHERE k.workspace_id=m.workspace_id AND k.message_id=m.id)
+    AND (NOT EXISTS (SELECT 1 FROM kind_mail k WHERE k.workspace_id=m.workspace_id AND k.message_id=m.id) OR (
+      EXISTS (SELECT 1 FROM kind_claims c WHERE c.workspace_id=m.workspace_id AND c.message_id=m.id AND c.done_at IS NOT NULL AND c.done_at<?)
+      AND NOT EXISTS (SELECT 1 FROM kind_claims c WHERE c.workspace_id=m.workspace_id AND c.message_id=m.id AND c.released_at IS NULL AND c.done_at IS NULL)))
     AND NOT EXISTS (SELECT 1 FROM events x WHERE x.workspace_id=m.workspace_id AND x.entity='message' AND x.entity_id='M'||m.id AND x.id>=?)
-    AND NOT EXISTS (SELECT 1 FROM scored_wake_delivery d JOIN events x ON x.id=d.event_id WHERE x.workspace_id=m.workspace_id AND x.entity='message' AND x.entity_id='M'||m.id)`).run(w, cutoff, lowest);
+    AND NOT EXISTS (SELECT 1 FROM scored_wake_delivery d JOIN events x ON x.id=d.event_id WHERE x.workspace_id=m.workspace_id AND x.entity='message' AND x.entity_id='M'||m.id)`).run(w, cutoff, cutoff, lowest);
   db.prepare('INSERT INTO temp.cand_receipts SELECT message_id,recipient FROM receipts WHERE workspace_id=? AND message_id IN (SELECT id FROM temp.cand_messages)').run(w);
+  db.prepare('INSERT INTO temp.cand_kind_mail SELECT message_id FROM kind_mail WHERE workspace_id=? AND message_id IN (SELECT id FROM temp.cand_messages)').run(w);
+  db.prepare('INSERT INTO temp.cand_kind_claims SELECT id FROM kind_claims WHERE workspace_id=? AND message_id IN (SELECT message_id FROM temp.cand_kind_mail)').run(w);
   const n = (sql: string) => Number(db.prepare(sql).get()!.n);
   const rules: Record<string, number> = {};
   for (const r of db.prepare('SELECT rule,count(*) n FROM temp.cand_events GROUP BY rule').all() as Row[]) rules[r.rule] = Number(r.n);
@@ -87,13 +95,14 @@ function plan(s: Store, days: number, nowMs: number): ArchivePlan {
   return {
     days, cutoff, lowest_cursor: lowest, roles_without_cursor: none, held_pending_wake: held.map(x => `M${x}`).sort(), waiters_armed: armed(s),
     scored_wake_rows: scoredWakeRows(s), kind_mail_kept: kindMailKept(s),
-    counts: { events: n('SELECT count(*) n FROM temp.cand_events'), messages: rules.mail, receipts: n('SELECT count(*) n FROM temp.cand_receipts') },
+    counts: { events: n('SELECT count(*) n FROM temp.cand_events'), messages: rules.mail, receipts: n('SELECT count(*) n FROM temp.cand_receipts'),
+      kind_mail: n('SELECT count(*) n FROM temp.cand_kind_mail'), kind_claims: n('SELECT count(*) n FROM temp.cand_kind_claims') },
     rules, bytes: { events: n('SELECT coalesce(sum(length(detail)),0) n FROM events WHERE id IN (SELECT id FROM temp.cand_events)'), messages: n('SELECT coalesce(sum(length(body)),0) n FROM messages WHERE id IN (SELECT id FROM temp.cand_messages)') },
   };
 }
 
 function kindMailKept(s: Store): { unclaimed: number; active: number; done: number } {
-  const n = (state: string) => Number(s.get(`SELECT count(*) AS n FROM kind_mail k WHERE k.workspace_id=? AND ${state}`, s.ws)!.n);
+  const n = (state: string) => Number(s.get(`SELECT count(*) AS n FROM kind_mail k WHERE k.workspace_id=? AND k.message_id NOT IN (SELECT message_id FROM temp.cand_kind_mail) AND ${state}`, s.ws)!.n);
   const open = 'EXISTS (SELECT 1 FROM kind_claims c WHERE c.workspace_id=k.workspace_id AND c.message_id=k.message_id AND c.released_at IS NULL';
   return { unclaimed: n(`NOT ${open})`), active: n(`${open} AND c.done_at IS NULL)`), done: n(`${open} AND c.done_at IS NOT NULL)`) };
 }
@@ -101,11 +110,13 @@ const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 /** One line per candidate row: kind, key and a digest of its whole content; read by the code, never printed. */
 function members(s: Store, source: 'live' | 'archive'): { kind: string; key: string; digest: string }[] {
   const out: { kind: string; key: string; digest: string }[] = [];
-  const from = (name: string) => source === 'live' ? name : table(name).archive;
+  const from = (name: string) => source === 'live' ? name : name.startsWith('kind_') ? `archive_${name}` : table(name).archive;
   const row = (kind: string, key: string, r: Row) => out.push({ kind, key, digest: sha(JSON.stringify(Object.values(r))) });
   for (const r of s.db.prepare(`SELECT * FROM ${from('events')} WHERE id IN (SELECT id FROM temp.cand_events) ORDER BY id`).all() as Row[]) row('event', String(r.id), r);
   for (const r of s.db.prepare(`SELECT * FROM ${from('messages')} WHERE id IN (SELECT id FROM temp.cand_messages) ORDER BY id`).all() as Row[]) row('message', String(r.id), r);
   for (const r of s.db.prepare(`SELECT r.* FROM ${from('receipts')} r JOIN temp.cand_receipts c ON c.message_id=r.message_id AND c.recipient=r.recipient WHERE r.workspace_id=? ORDER BY r.message_id,r.recipient`).all(s.ws) as Row[]) row('receipt', `${r.message_id}:${r.recipient}`, r);
+  for (const r of s.db.prepare(`SELECT * FROM ${from('kind_mail')} WHERE workspace_id=? AND message_id IN (SELECT message_id FROM temp.cand_kind_mail) ORDER BY message_id`).all(s.ws) as Row[]) row('kind_mail', String(r.message_id), r);
+  for (const r of s.db.prepare(`SELECT * FROM ${from('kind_claims')} WHERE workspace_id=? AND id IN (SELECT id FROM temp.cand_kind_claims) ORDER BY id`).all(s.ws) as Row[]) row('kind_claim', String(r.id), r);
   return out;
 }
 const digestOf = (list: { kind: string; key: string; digest: string }[]) => sha(list.map(x => `${x.kind}:${x.key}:${x.digest}`).join('\n'));
@@ -138,7 +149,8 @@ function checkBackup(s: Store, file: string): void {
 function backupHasRows(s: Store, file: string): void {
   const copy = new DatabaseSync(file, { readOnly: true });
   try {
-    for (const [name, sql, ids] of [['events', 'SELECT count(*) AS n FROM events WHERE id IN', s.all('SELECT id FROM temp.cand_events') as Row[]], ['messages', 'SELECT count(*) AS n FROM messages WHERE id IN', s.all('SELECT id FROM temp.cand_messages') as Row[]]] as const)
+    for (const [name, sql, ids] of [['events', 'SELECT count(*) AS n FROM events WHERE id IN', s.all('SELECT id FROM temp.cand_events') as Row[]], ['messages', 'SELECT count(*) AS n FROM messages WHERE id IN', s.all('SELECT id FROM temp.cand_messages') as Row[]],
+      ['kind_claims', 'SELECT count(*) AS n FROM kind_claims WHERE id IN', s.all('SELECT id FROM temp.cand_kind_claims') as Row[]]] as const)
       for (let i = 0; i < ids.length; i += 500) {
         const part = ids.slice(i, i + 500).map(r => Number(r.id));
         check(Number((copy.prepare(`${sql} (${part.map(() => '?').join(',')})`).get(...part) as Row).n) === part.length, `The backup does not hold every ${name} row to move; make a new one`, 2);
@@ -166,18 +178,27 @@ export function runArchive(s: Store, options: { days?: number; backup?: string; 
     backupHasRows(s, options.backup!);
     const live = members(s, 'live'), digest = digestOf(live);
     const count = (kind: string) => live.filter(x => x.kind === kind).length;
-    check(count('event') === p.counts.events && count('message') === p.counts.messages && count('receipt') === p.counts.receipts, 'The rows read differ from the rows planned; nothing moved', 1);
+    check(count('event') === p.counts.events && count('message') === p.counts.messages && count('receipt') === p.counts.receipts
+      && count('kind_mail') === p.counts.kind_mail && count('kind_claim') === p.counts.kind_claims, 'The rows read differ from the rows planned; nothing moved', 1);
     const copied = (sql: string) => Number(s.db.prepare(sql).run().changes);
-    const ev = columns(s, 'events'), mg = columns(s, 'messages'), rc = columns(s, 'receipts');
+    const ev = columns(s, 'events'), mg = columns(s, 'messages'), rc = columns(s, 'receipts'), km = columns(s, 'kind_mail'), kc = columns(s, 'kind_claims');
     const copy = [
       copied(`INSERT INTO archive_events(${ev}) SELECT ${ev} FROM events WHERE id IN (SELECT id FROM temp.cand_events)`),
       copied(`INSERT INTO archive_messages(${mg}) SELECT ${mg} FROM messages WHERE id IN (SELECT id FROM temp.cand_messages)`),
       copied(`INSERT INTO archive_receipts(${rc}) SELECT ${rc} FROM receipts r WHERE EXISTS (SELECT 1 FROM temp.cand_receipts c WHERE c.message_id=r.message_id AND c.recipient=r.recipient)`),
+      copied(`INSERT INTO archive_kind_mail(${km}) SELECT ${km} FROM kind_mail WHERE workspace_id=${Number(s.ws)} AND message_id IN (SELECT message_id FROM temp.cand_kind_mail)`),
+      copied(`INSERT INTO archive_kind_claims(${kc}) SELECT ${kc} FROM kind_claims WHERE id IN (SELECT id FROM temp.cand_kind_claims)`),
     ];
-    check(copy[0] === p.counts.events && copy[1] === p.counts.messages && copy[2] === p.counts.receipts, 'Copied rows differ from planned; nothing moved', 1);
+    check(copy[0] === p.counts.events && copy[1] === p.counts.messages && copy[2] === p.counts.receipts && copy[3] === p.counts.kind_mail && copy[4] === p.counts.kind_claims, 'Copied rows differ from planned; nothing moved', 1);
     const archived = members(s, 'archive');
     check(digestOf(archived) === digest, 'The archive copy differs from the rows read; nothing moved', 1);
-    // Receipts before messages (the foreign key), then events; the triggers refuse a row without its exact copy.
+    // Claims before their kind row, kind rows and receipts before messages (the foreign keys), then events; the
+    // triggers refuse a row without its exact copy.
+    const kindGone = [
+      copied('DELETE FROM kind_claims WHERE id IN (SELECT id FROM temp.cand_kind_claims)'),
+      copied(`DELETE FROM kind_mail WHERE workspace_id=${Number(s.ws)} AND message_id IN (SELECT message_id FROM temp.cand_kind_mail)`),
+    ];
+    check(kindGone[0] === copy[4] && kindGone[1] === copy[3], 'Deleted kind rows differ from copied; nothing moved', 1);
     const gone = [
       copied('DELETE FROM receipts WHERE EXISTS (SELECT 1 FROM temp.cand_receipts c WHERE c.message_id=receipts.message_id AND c.recipient=receipts.recipient)'),
       copied('DELETE FROM messages WHERE id IN (SELECT id FROM temp.cand_messages)'),
@@ -185,12 +206,12 @@ export function runArchive(s: Store, options: { days?: number; backup?: string; 
     ];
     check(gone[0] === copy[2] && gone[1] === copy[1] && gone[2] === copy[0], 'Deleted rows differ from copied; nothing moved', 1);
     s.db.prepare("DELETE FROM documents WHERE workspace_id=? AND ((type='event' AND entity_id IN (SELECT 'E'||id FROM temp.cand_events)) OR (type='message' AND entity_id IN (SELECT 'M'||id FROM temp.cand_messages)))").run(s.ws);
-    const run = Number(s.db.prepare('INSERT INTO archive_runs(workspace_id,actor,days,events,messages,receipts,digest,created_at) VALUES(?,?,?,?,?,?,?,?)').run(s.ws, actor, days, copy[0], copy[1], copy[2], digest, clock()).lastInsertRowid);
+    const run = Number(s.db.prepare('INSERT INTO archive_runs(workspace_id,actor,days,events,messages,receipts,kind_mail,kind_claims,digest,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run(s.ws, actor, days, copy[0], copy[1], copy[2], copy[3], copy[4], digest, clock()).lastInsertRowid);
     const add = s.db.prepare('INSERT INTO archive_members(run_id,kind,key) VALUES(?,?,?)');
     for (const m of live) add.run(run, m.kind, m.key);
     return { run, plan: p, digest, live };
   });
-  s.db.exec('DROP TABLE IF EXISTS temp.cand_events; DROP TABLE IF EXISTS temp.cand_messages; DROP TABLE IF EXISTS temp.cand_receipts; DROP TABLE IF EXISTS temp.held_mail; DROP TABLE IF EXISTS temp.kept_wip');
+  dropTemp(s);
   let manifest: string | undefined;
   if (options.manifest) {
     check(!existsSync(options.manifest), `${options.manifest} exists; the manifest is written once`, 2);
@@ -208,7 +229,7 @@ export function checkArchive(s: Store, run: number): Row {
     const out: { kind: string; key: string; digest: string }[] = [];
     const list = (kind: string) => (s.all('SELECT key FROM archive_members WHERE run_id=? AND kind=? ORDER BY key', run, kind) as Row[]).map(x => x.key);
     const digestRow = (r: Row) => sha(JSON.stringify(Object.values(r)));
-    const missing = { event: 0, message: 0, receipt: 0 }, live = { event: 0, message: 0, receipt: 0 };
+    const missing = { event: 0, message: 0, receipt: 0, kind_mail: 0, kind_claim: 0 }, live = { event: 0, message: 0, receipt: 0, kind_mail: 0, kind_claim: 0 };
     for (const key of list('event').sort((a, b) => Number(a) - Number(b))) {
       const r = s.get('SELECT * FROM archive_events WHERE id=?', Number(key)); if (!r) missing.event++; else out.push({ kind: 'event', key, digest: digestRow(r) });
       if (s.get('SELECT 1 AS x FROM events WHERE id=?', Number(key))) live.event++;
@@ -222,8 +243,16 @@ export function checkArchive(s: Store, run: number): Row {
       const r = s.get('SELECT * FROM archive_receipts WHERE workspace_id=? AND message_id=? AND recipient=?', s.ws, m, who); if (!r) missing.receipt++; else out.push({ kind: 'receipt', key, digest: digestRow(r) });
       if (s.get('SELECT 1 AS x FROM receipts WHERE workspace_id=? AND message_id=? AND recipient=?', s.ws, m, who)) live.receipt++;
     }
-    const ok = !missing.event && !missing.message && !missing.receipt && !live.event && !live.message && !live.receipt && digestOf(out) === row.digest;
-    return { run, ok, planned: { events: row.events, messages: row.messages, receipts: row.receipts }, missing_in_archive: missing, still_live: live, digest_matches: digestOf(out) === row.digest };
+    for (const key of list('kind_mail').sort((a, b) => Number(a) - Number(b))) {
+      const r = s.get('SELECT * FROM archive_kind_mail WHERE workspace_id=? AND message_id=?', s.ws, Number(key)); if (!r) missing.kind_mail++; else out.push({ kind: 'kind_mail', key, digest: digestRow(r) });
+      if (s.get('SELECT 1 AS x FROM kind_mail WHERE workspace_id=? AND message_id=?', s.ws, Number(key))) live.kind_mail++;
+    }
+    for (const key of list('kind_claim').sort((a, b) => Number(a) - Number(b))) {
+      const r = s.get('SELECT * FROM archive_kind_claims WHERE workspace_id=? AND id=?', s.ws, Number(key)); if (!r) missing.kind_claim++; else out.push({ kind: 'kind_claim', key, digest: digestRow(r) });
+      if (s.get('SELECT 1 AS x FROM kind_claims WHERE id=?', Number(key))) live.kind_claim++;
+    }
+    const ok = Object.values(missing).every(n => !n) && Object.values(live).every(n => !n) && digestOf(out) === row.digest;
+    return { run, ok, planned: { events: row.events, messages: row.messages, receipts: row.receipts, kind_mail: row.kind_mail, kind_claims: row.kind_claims }, missing_in_archive: missing, still_live: live, digest_matches: digestOf(out) === row.digest };
   });
 }
 

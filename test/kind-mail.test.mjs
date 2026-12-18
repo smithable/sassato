@@ -226,7 +226,7 @@ test('migration 48: an older database gains the kind tables with its mail unchan
   assert.throws(() => again.run("INSERT INTO kind_mail(workspace_id,message_id,kind) VALUES(?,?,'opus')", again.ws, Number(m.id.slice(1))), /CHECK/);
 });
 
-test('archive leaves mail to a kind live with its claims; named mail of the same age moves', t => {
+test('archive keeps mail to a kind whose claim is missing, active or done lately; named mail of the same age moves', t => {
   const { s } = fixture(t);
   live(s, 'opus-2');
   const named = as(s, 'opus-1', () => send(s, ['opus-3'], 'named'));

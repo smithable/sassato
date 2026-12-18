@@ -61,7 +61,7 @@ function build(test) {
   s.db.prepare('UPDATE messages SET created_at=? WHERE id<>?').run(OLD, ids.fresh);
   return { s, dir, db, ids };
 }
-async function backup(s, dir) { const file = join(dir, 'before.db'); as(s, 'human', () => backupDatabase(s, file)); await new Promise(r => setTimeout(r, 50)); return file; }
+async function backup(s, dir) { const file = join(dir, 'before.db'); await as(s, 'human', () => backupDatabase(s, file)); return file; }
 
 test('the dry run counts what would move and holds back what must stay', t => {
   const { s, ids } = build(t);
@@ -100,7 +100,7 @@ test('archive moves a copy, keeps the rest, and the check proves it', async t =>
   assert.equal(found.archived, true); assert.equal(found.results[0].id, `M${ids.plain}`);
   assert.equal(Number(s.get("SELECT count(*) AS n FROM documents WHERE type='message' AND entity_id=?", `M${ids.plain}`).n), 0);
   const check = checkArchive(s, result.run);
-  assert.equal(check.ok, true); assert.deepEqual(check.still_live, { event: 0, message: 0, receipt: 0 });
+  assert.equal(check.ok, true); assert.deepEqual(check.still_live, { event: 0, message: 0, receipt: 0, kind_mail: 0, kind_claim: 0 });
   // The archive is append-only, and a live row is not deleted without its copy.
   assert.throws(() => s.db.exec('DELETE FROM archive_messages'), /append-only/);
   assert.throws(() => s.db.exec('UPDATE archive_events SET detail=detail'), /append-only/);

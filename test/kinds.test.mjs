@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Store } from '../dist/storage.js';
+import { SCHEMA_VERSION, Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask, updateTask, takeTask, releaseTask, submitTask, reviewTask, handoffTask, listTaskPage, dropTask, reopenTask, blockTask, resolveBlocker } from '../dist/tasks.js';
 import { idleWorkFinished } from '../dist/supervisor-idle.js';
@@ -184,7 +184,7 @@ test('migration 47: an older database gains for_kind with its rows unchanged', t
   const again = new Store(path, 'human'); again.use('team');
   const back = again.task(row.id);
   assert.deepEqual([back.for_role, back.for_kind], ['opus-1', null]);
-  assert.equal(again.get('SELECT max(version) v FROM schema_migrations').v, 48);
+  assert.equal(again.get('SELECT max(version) v FROM schema_migrations').v, SCHEMA_VERSION);
   again.close();
 });
 

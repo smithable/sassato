@@ -88,4 +88,4 @@ until it claims the mail:
   caller's own claim; that mail counts as delivered, and is marked read, only after the inbox's output was written.
   A peek and the context's previews show it only once a wake delivered it to this caller.
 
-Archive leaves mail to a kind live, with its claims; its dry run counts it (`kind_mail_kept`). Moving it is T4251.
+Archive moves mail to a kind once a claim on it was done before the cutoff and none is active, with its kind row and every claim (T4251, [archive.md](archive.md)); the rest stays live and the dry run counts it (`kind_mail_kept`).
