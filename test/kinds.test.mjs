@@ -14,6 +14,8 @@ import { slotsOf, kindsOf, fresh, currentReservation, launchedBy } from '../dist
 import { startNext, assertFinishStart, returnPicked, endReservation } from '../dist/supervisor-next.js';
 import { openStart, rolesAsked } from '../dist/supervisor-start.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
+import { registerCheckout } from '../dist/checkouts.js';
+import { execFileSync } from 'node:child_process';
 
 // T4155: work for a kind of worker. Each test builds the records it reads; no live role is touched.
 const MODELS = { 'opus-1': 'claude-opus-5-5', 'opus-2': 'claude-opus-5-5', 'opus-3': 'claude-opus-5-5', 'astra-1': 'gpt-6.3-astra', 'astra-2': 'gpt-6.3-astra', 'astra-3': 'gpt-6.3-astra',
@@ -279,4 +281,46 @@ test('assertFinishStart refuses a held start once the slot left the kind, placem
   as(s, 'human', () => updateTask(s, row.id, { version: s.task(row.id).version, forRole: 'opus-2', context: 'opus-2 is the better place for this' }));
   code(() => as(s, 'human', () => assertFinishStart(s, 'opus-1', asked())), 4, /no longer held for this start/);
   assert.equal(r, asked().id);
+});
+
+test('the retirement round itself: startNext holds the picked kind work, the launch it asks for claims it, and a later round gives back a hold its start never took', t => {
+  const { s, path } = fixture(t);
+  const root = mkdtempSync(join(tmpdir(), 'sassato-kinds-checkout-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'ignore' });
+  git('init', '-b', 'main'); writeFileSync(join(root, 'file.txt'), 'initial'); git('add', '.');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-m', 'Initial');
+  const checkout = registerCheckout(s, root).checkout_id;
+  as(s, 'human', () => setWorkspaceSettings(s, finishing(['opus-1', 'opus-2'])));
+  const row = kindTask(s), room = { load: 0, mem: 9000 };
+  const asked = s.tx(() => startNext(s, 'opus-1', checkout, room, { worker_id: 'w-old', generation: 3 }));
+  assert.equal(asked.task, row.id, JSON.stringify(asked));
+  const start = openStart(s, 'opus-1');
+  assert.deepEqual(start.reserved, { kind: 'opus-*', retired: { worker_id: 'w-old', generation: 3 } });
+  assert.ok(rolesAsked(s).includes('opus-1'));
+  const held = s.task(row.id);
+  assert.deepEqual([held.owner, held.for_role, held.for_kind, held.status], ['opus-1', null, 'opus-*', 'open']);
+  assert.equal(currentReservation(s, held).request, start.id);
+  const last = s.get("SELECT action FROM events WHERE entity='supervisor-start' AND entity_id='opus-1' ORDER BY id DESC LIMIT 1");
+  assert.equal(last.action, 'requested', 'the request stays the last START event');
+  as(s, 'human', () => assertFinishStart(s, 'opus-1', start));
+  // Another slot's round does not take what is held.
+  assert.notEqual(s.tx(() => startNext(s, 'opus-2', checkout, room))?.task, row.id);
+  // The launch it asked for, keyed as the supervisor keys it, claims the hold.
+  const made = generation(s, 'opus-1', { key: `start-${start.id}`, generation: 4 });
+  const taken = byGeneration(path, 'opus-1', made, own => takeTask(own, row.id));
+  assert.deepEqual([taken.owner, taken.status], ['opus-1', 'doing']);
+  assert.equal(currentReservation(s, s.task(row.id)), undefined);
+  // A hold whose start was refused before its generation took it goes back at the role's next round.
+  s.run("DELETE FROM managed_transitions WHERE worker_id IN (SELECT id FROM managed_workers WHERE role='opus-1')"); s.run("DELETE FROM managed_workers WHERE role='opus-1'");
+  s.run("UPDATE tasks SET status='done' WHERE id=?", Number(row.id.slice(1)));
+  const next = kindTask(s);
+  assert.equal(s.tx(() => startNext(s, 'opus-1', checkout, room)).task, next.id);
+  const first = openStart(s, 'opus-1').id;
+  s.tx(() => as(s, 'human', () => s.event('supervisor-start', 'opus-1', 'refused', { reason: 'test' })));
+  assert.equal(s.tx(() => startNext(s, 'opus-1', checkout, room)).task, next.id);
+  const second = openStart(s, 'opus-1').id;
+  assert.ok(second > first);
+  assert.equal(s.get("SELECT count(*) n FROM events WHERE entity='task' AND entity_id=? AND action='reservation-ended'", next.id).n, 1);
+  assert.equal(currentReservation(s, s.task(next.id)).request, second);
 });

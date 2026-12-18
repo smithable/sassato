@@ -547,6 +547,19 @@ the offers of `pick`) and `read` (`submit --reviewer`, `review`) are checked ins
 write leaves it. A refusal stops every agent with exit 3 and writes nothing; a human gets every finding as a warning.
 The checks, the snapshots they read and the clause's keys are in [placement.md](placement.md).
 
+## Work for a kind (T4155)
+
+| Command | Meaning |
+| - | - |
+| `add TITLE --for 'NAME-*'` | Work any fresh slot of the kind may take; no owner, not human-only or spare |
+| `kinds 'NAME-*'` | The kind's slots, the roles left out and why, and the fresh slots; writes nothing |
+| `handoff T1 'NAME-*' REASON` | Gives the work back to the kind: no owner, open or blocked |
+| `submit T1 SUMMARY --reviewer 'NAME-*'` | One read by any slot of the kind, counted once per submission |
+| `--context TEXT` on `add`, `update`, `handoff`, `submit` | Why a named slot and not its kind (15 characters or more), kept in the event |
+| `workspace set --named-roles ROLE,ROLE\|none` / `--slot-context warn\|refuse` | Roles kept out of every kind; whether naming a slot without `--context` warns or refuses an agent |
+
+Who the slots are, freshness, holds for the supervisor's next start and reads by a kind: [kinds.md](kinds.md).
+
 ## Dependencies, blockers and decisions
 
 ```sh
