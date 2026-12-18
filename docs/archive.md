@@ -15,9 +15,15 @@ only when an exact copy of it (every column) is already in its archive table.
 - **Checkpoint and wip events** older than the cutoff, except each role's newest 20, each role's
   latest saved checkpoint, and any wip event that a kept checkpoint refers to (a checkpoint stores
   its text once, in its wip event; moving that event would leave the checkpoint incomplete).
-- **Mail** (never mail to a kind, which stays live with its claims until T4251; the plan counts it as `kind_mail_kept`) where every receipt is done before the cutoff, the task it is about is done or dropped
+- **Mail** where every receipt is done before the cutoff, the task it is about is done or dropped
   (or it has none), no message event is at or above the lowest saved cursor, no scored wake delivery
   uses it and no role's pending wake-delivery event names it. Its receipts move with it.
+- **Mail to a kind** (T4251) moves under the same rules, and only when a claim on it was done before
+  the cutoff and no claim is active. Its kind row and every claim, released ones included, move with
+  it to `archive_kind_mail` and `archive_kind_claims`. Kind mail that is unclaimed, released only,
+  claimed and not done, or done after the cutoff stays live with its named part; the plan counts it
+  as `kind_mail_kept`. Its sent, claimed and unclaimed events stay in the live history, all below
+  every saved cursor, so no waiter reads them again.
 
 A role with no saved notification cursor holds nothing back and is named in the dry run
 (`roles_without_cursor`). When no role has a cursor, the limit is the newest event.
@@ -49,7 +55,8 @@ sassato search TEXT --archived                          search the archive (mark
 
 The view `events_all` is the live events followed by the archived ones. Readers of history (task
 detail, related work, prune, stats, `show`) read it, so an archived task still shows its whole
-history. Search covers only live rows unless `--archived` is given.
+history. Search covers only live rows unless `--archived` is given. `show M` of archived mail to a
+kind gives its kind and claim history from the archive.
 
 Known limits: `said remove` edits events by id and does not reach an archived event; the message
 joins in `stats` read the live tables only.
@@ -61,5 +68,6 @@ mirror the live `events_by_entity`, `events_entity_id` and `event_cursor`.
 
 ## Undo
 
-A backup made before the run holds everything. The archive tables are append-only, so a row can be
+A backup made before the run holds everything, the kind mail and its claims included; `sassato restore`
+brings it back as it was, and a done claim keeps holding its message, so nothing is offered again. The archive tables are append-only, so a row can be
 copied back with a dated, reviewed script; there is no command for it.

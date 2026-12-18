@@ -11,7 +11,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 48;
+export const SCHEMA_VERSION = 49;
 // Prepared statements kept per connection; bounded because some SQL embeds a variable number of placeholders.
 const STATEMENT_CACHE = 256;
 export function databasePath(value?: string): string {
@@ -177,7 +177,7 @@ export class Store {
       }, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11, MIGRATION_12, MIGRATION_13, MIGRATION_14,
       MIGRATION_15, MIGRATION_16, MIGRATION_17, MIGRATION_18, MIGRATION_19, MIGRATION_20, MIGRATION_21, MIGRATION_22, MIGRATION_23,
       MIGRATION_24, MIGRATION_25, MIGRATION_26, MIGRATION_27, MIGRATION_28, MIGRATION_29, MIGRATION_30,
-      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38, MIGRATION_39, MIGRATION_40, MIGRATION_41, MIGRATION_42, MIGRATION_43, MIGRATION_44, MIGRATION_45, MIGRATION_46, MIGRATION_47, MIGRATION_48];
+      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38, MIGRATION_39, MIGRATION_40, MIGRATION_41, MIGRATION_42, MIGRATION_43, MIGRATION_44, MIGRATION_45, MIGRATION_46, MIGRATION_47, MIGRATION_48, MIGRATION_49];
       for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
     });
   }
@@ -782,6 +782,39 @@ ALTER TABLE tasks ADD COLUMN needs TEXT CHECK(needs IN ('sonnet','opus','core','
 ALTER TABLE tasks ADD COLUMN heavy INTEGER NOT NULL DEFAULT 0 CHECK(heavy IN (0,1));
 INSERT INTO schema_migrations VALUES(32,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=32;
+`;
+
+// T4251: finished mail to a kind moves with its claims. Archive copies of kind_mail and kind_claims (same columns, same
+// order, append-only); the live rows are deleted only with an exact copy; archive_members learns the two kinds (the
+// table is rebuilt for its CHECK, every member of earlier runs kept); archive_runs counts them.
+const MIGRATION_49 = `
+CREATE TABLE archive_kind_mail(workspace_id INTEGER NOT NULL, message_id INTEGER NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(workspace_id,message_id));
+CREATE TABLE archive_kind_claims(id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL, message_id INTEGER NOT NULL, role TEXT NOT NULL,
+  worker_id TEXT, generation INTEGER, session_started TEXT, claimed_at TEXT NOT NULL, expires_at TEXT NOT NULL, delivered_at TEXT, done_at TEXT,
+  released_at TEXT, release_reason TEXT, release_note TEXT, released_by TEXT);
+CREATE INDEX archive_kind_claim_message ON archive_kind_claims(workspace_id,message_id);
+CREATE TRIGGER archive_kind_mail_update BEFORE UPDATE ON archive_kind_mail BEGIN SELECT RAISE(ABORT,'The archive is append-only'); END;
+CREATE TRIGGER archive_kind_mail_delete BEFORE DELETE ON archive_kind_mail BEGIN SELECT RAISE(ABORT,'The archive is append-only'); END;
+CREATE TRIGGER archive_kind_claims_update BEFORE UPDATE ON archive_kind_claims BEGIN SELECT RAISE(ABORT,'The archive is append-only'); END;
+CREATE TRIGGER archive_kind_claims_delete BEFORE DELETE ON archive_kind_claims BEGIN SELECT RAISE(ABORT,'The archive is append-only'); END;
+CREATE TRIGGER kind_mail_delete_needs_copy BEFORE DELETE ON kind_mail WHEN NOT EXISTS (SELECT 1 FROM archive_kind_mail a
+  WHERE a.workspace_id=OLD.workspace_id AND a.message_id=OLD.message_id AND a.kind IS OLD.kind)
+BEGIN SELECT RAISE(ABORT,'Mail is moved only by archive'); END;
+CREATE TRIGGER kind_claims_delete_needs_copy BEFORE DELETE ON kind_claims WHEN NOT EXISTS (SELECT 1 FROM archive_kind_claims a
+  WHERE a.id=OLD.id AND a.workspace_id IS OLD.workspace_id AND a.message_id IS OLD.message_id AND a.role IS OLD.role AND a.worker_id IS OLD.worker_id AND a.generation IS OLD.generation AND a.session_started IS OLD.session_started AND a.claimed_at IS OLD.claimed_at AND a.expires_at IS OLD.expires_at AND a.delivered_at IS OLD.delivered_at AND a.done_at IS OLD.done_at AND a.released_at IS OLD.released_at AND a.release_reason IS OLD.release_reason AND a.release_note IS OLD.release_note AND a.released_by IS OLD.released_by)
+BEGIN SELECT RAISE(ABORT,'Mail is moved only by archive'); END;
+DROP TRIGGER archive_members_update;
+DROP TRIGGER archive_members_delete;
+CREATE TABLE archive_members_49(run_id INTEGER NOT NULL REFERENCES archive_runs(id), kind TEXT NOT NULL CHECK(kind IN ('event','message','receipt','kind_mail','kind_claim')), key TEXT NOT NULL, PRIMARY KEY(run_id,kind,key)) WITHOUT ROWID;
+INSERT INTO archive_members_49(run_id,kind,key) SELECT run_id,kind,key FROM archive_members;
+DROP TABLE archive_members;
+ALTER TABLE archive_members_49 RENAME TO archive_members;
+CREATE TRIGGER archive_members_update BEFORE UPDATE ON archive_members BEGIN SELECT RAISE(ABORT,'The archive is append-only'); END;
+CREATE TRIGGER archive_members_delete BEFORE DELETE ON archive_members BEGIN SELECT RAISE(ABORT,'The archive is append-only'); END;
+ALTER TABLE archive_runs ADD COLUMN kind_mail INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE archive_runs ADD COLUMN kind_claims INTEGER NOT NULL DEFAULT 0;
+INSERT INTO schema_migrations VALUES(49,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=49;
 `;
 
 /**
