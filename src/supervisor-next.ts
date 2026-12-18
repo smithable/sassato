@@ -10,7 +10,7 @@ import { isOwnedUnblockedOpenTask } from './checkouts.js';
 import { holdActive, holdReason } from './install-hold.js';
 import { openStart, startable, START, type Asked } from './supervisor-start.js';
 import { change, pendingHandoff } from './tasks.js';
-import { currentReservation, slotOf } from './kinds.js';
+import { currentReservation, holdOf, liveFor, slotOf } from './kinds.js';
 import { placementCheck } from './placement.js';
 import { nudgeChain, workspaceSettings } from './workspace-settings.js';
 
@@ -62,10 +62,7 @@ export function offerSameFiles(s: Store, w: Row, now: number, room: Room = {}): 
  */
 export function startNext(s: Store, role: string, checkout: string, room: Room = {}, retiring?: { worker_id: string; generation: number }): { task?: string; reason: string } | undefined {
   // T4155: a hold for an earlier start of the role that its generation never took goes back to its kind.
-  for (const held of s.all("SELECT id FROM tasks WHERE workspace_id=? AND owner=? AND for_kind IS NOT NULL AND status='open'", s.ws, role)) {
-    const r = currentReservation(s, s.task(`T${held.id}`));
-    if (r && openStart(s, role)?.id !== r.request) endReservation(s, `T${held.id}`, r.request, 'the generation it was held for ended without taking it');
-  }
+  endEndedHolds(s, (r) => r === role);
   if (!enabled(s, role)) return undefined;
   let row: Row, picked = true, reason: string;
   try {
@@ -96,7 +93,7 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
   return { task, reason };
 }
 
-type Finish = Asked & { picked?: boolean; model?: string | null; reserved?: { kind: string } };
+type Finish = Asked & { picked?: boolean; model?: string | null; reserved?: { kind: string; retired?: { worker_id: string; generation: number } | null } };
 /** A start asked for by a finish: it may wait for a lock or a job. */
 export const byFinish = (asked: Asked): boolean => asked.by === FINISH;
 
@@ -114,6 +111,15 @@ export function assertFinishStart(s: Store, role: string, asked: Finish): void {
     // T4155: the hold still stands, and the role is still a slot of the kind that its placement takes.
     const row = s.task(asked.task);
     check(currentReservation(s, row)?.request === asked.id, `${asked.task} is no longer held for this start: its owner, role or kind changed since`, 4);
+    // The retirement the hold followed is the role's latest, and its record is gone.
+    const retired = asked.reserved.retired;
+    if (retired) {
+      const last = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='retired' ORDER BY id DESC LIMIT 1", s.ws, role);
+      const named = last ? JSON.parse(String(last.detail)) : undefined;
+      check(named?.worker_id === retired.worker_id && Number(named?.generation) === retired.generation
+        && !s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND id=?', s.ws, retired.worker_id),
+        `${asked.task} was held after ${role}'s generation ${retired.generation} retired, and that is no longer the role's latest retirement`, 4);
+    }
     check(slotOf(s, role, asked.reserved.kind), `${role} is no longer a slot of ${asked.reserved.kind}`, 4);
     const refusal = placementCheck(s, { act: 'take', role, task: row }).find((f) => f.level === 'refuse');
     check(!refusal, `Placement refuses ${role} for ${asked.task}: ${refusal?.text}`, 4);
@@ -142,7 +148,7 @@ export function returnPicked(s: Store, role: string, asked: Finish, reason: stri
  * nothing to the task and says once why the hold was kept. A claim, a later assignment or edit ends the hold first.
  */
 export function endReservation(s: Store, task: string, request: number, reason: string): boolean {
-  const row = s.task(task), r = currentReservation(s, row);
+  const row = s.task(task), r = holdOf(s, row);
   if (r?.request !== request) return false;
   const bound = !!s.get('SELECT id FROM checkout_bindings WHERE workspace_id=? AND task_id=? AND released_at IS NULL', s.ws, row.id);
   if (bound || pendingHandoff(s, row)) {
@@ -152,6 +158,23 @@ export function endReservation(s: Store, task: string, request: number, reason: 
   }
   change(s, row, { owner: null, lease_until: null }, 'reservation-ended', { note: `Back to ${r.kind}: ${reason}`, reservation: { request, kind: r.kind, slot: r.slot } });
   return true;
+}
+
+/**
+ * T4155: each round, a hold whose start is over and whose generation is not live goes back to its kind: the start was
+ * refused or overtaken by a later one, or the generation it launched exited or was retired without taking the task.
+ * A start still waiting for its outcome, or a live generation launched for it, keeps the hold. endReservation keeps
+ * the bound and the handed-off ones. Returns the tasks given back.
+ */
+export function endEndedHolds(s: Store, which: (role: string) => boolean = () => true): string[] {
+  const back: string[] = [];
+  for (const held of s.all("SELECT id,owner FROM tasks WHERE workspace_id=? AND owner IS NOT NULL AND for_kind IS NOT NULL AND status IN ('open','blocked') ORDER BY id", s.ws)) {
+    if (!which(String(held.owner))) continue;
+    const task = `T${held.id}`, r = holdOf(s, s.task(task));
+    if (!r || openStart(s, r.slot)?.id === r.request || liveFor(s, r.request)) continue;
+    if (endReservation(s, task, r.request, 'the start it was held for is over and its generation did not take it')) back.push(task);
+  }
+  return back;
 }
 
 /** One mail when a generation that may be finished has been at work for a day. Nothing is ended. */

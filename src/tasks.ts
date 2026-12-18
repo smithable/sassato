@@ -13,7 +13,7 @@ import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRulePropo
 import { recordClosing } from './stats.js';
 import { mergesOf, pullRef } from './merges.js';
 import { enforcePlacement, snapshotOf, SCOPES, UI_STAGES, type Act } from './placement.js';
-import { currentReservation, isKind, kindRefusal, kindSubject, kindValue, launchedBy, namedSlot, requireSlots, slotOf } from './kinds.js';
+import { currentReservation, holdOf, isKind, kindRefusal, kindSubject, kindValue, launchedBy, namedSlot, requireSlots, slotOf } from './kinds.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { verifyAnswerAssertion, type AnswerAssertion, type AnswerCredential } from './page-answer-proof.js';
 
@@ -277,13 +277,13 @@ export function takeTask(s: Store, task: string, options: { hours?: number; plac
     check(!row.owner || row.owner === actor, 'Task is assigned to another role', 4);
     check(!row.for_role || row.for_role === actor, `Task is for ${row.for_role}. ${retarget(row, actor)}`, 3);
     if (row.for_kind && !human(s)) {
-      if (row.owner === actor) {
+      if (row.owner === actor && holdOf(s, row)) {
         // T4155: a start's reservation is claimed only by the generation that start launched, while it stands; a refusal writes nothing.
         const r = currentReservation(s, row);
         check(r, `${task} was held for a start of ${actor} that no longer stands; the supervisor gives it back to ${row.for_kind}`, 4);
         check(launchedBy(s, actor, r!.request), `${task} is held for the session that the supervisor's start request ${r!.request} launches; this session of ${actor} is not it`, 4);
         check(slotOf(s, actor, r!.kind), `${task} is for ${r!.kind}, and ${actor} is no longer a slot of it; the supervisor gives it back`, 4);
-      } else { const why = kindRefusal(s, row, actor); check(!why, why ?? '', 3); }
+      } else if (row.owner !== actor) { const why = kindRefusal(s, row, actor); check(!why, why ?? '', 3); }
     }
     unblocked(s, row);
     const patch = { owner: actor, status: 'doing', lease_until: lease(options.hours), reviewed_by: null, review_note: null };

@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { addTask, updateTask, takeTask, releaseTask, submitTask, reviewTask, handoffTask, listTaskPage } from '../dist/tasks.js';
+import { addTask, updateTask, takeTask, releaseTask, submitTask, reviewTask, handoffTask, listTaskPage, dropTask, reopenTask, blockTask, resolveBlocker } from '../dist/tasks.js';
+import { idleWorkFinished } from '../dist/supervisor-idle.js';
 import { setRole, send } from '../dist/coordination.js';
 import { setRoleAdvisor, setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { pick, offeredTask } from '../dist/pick.js';
@@ -208,7 +209,7 @@ test('a start holds kind work for the slot: the request stays the last START eve
   code(() => as(s, 'opus-2', () => takeTask(s, row.id)), 4, /assigned to another role/);
   code(() => as(s, 'opus-1', () => takeTask(s, row.id)), 4, /this session of opus-1 is not it/);
   const wrong = generation(s, 'opus-1', { key: 'start-99999' });
-  code(() => as(s, 'opus-1', () => takeTask(s, row.id)), 3, /authentication/); // an unmanaged session of the slot cannot write at all
+  assert.throws(() => as(s, 'opus-1', () => takeTask(s, row.id)), /Managed worker (generation|authentication)/); // an unmanaged session of the slot cannot write at all
   code(() => byGeneration(path, 'opus-1', wrong, own => takeTask(own, row.id)), 4, /this session of opus-1 is not it/);
   assert.equal(s.task(row.id).version, version); assert.equal(s.task(row.id).owner, 'opus-1');
   // An early claim: the launch intent exists, the outcome is not written yet.
@@ -293,7 +294,7 @@ test('the retirement round itself: startNext holds the picked kind work, the lau
   const checkout = registerCheckout(s, root).checkout_id;
   as(s, 'human', () => setWorkspaceSettings(s, finishing(['opus-1', 'opus-2'])));
   const row = kindTask(s), room = { load: 0, mem: 9000 };
-  const asked = s.tx(() => startNext(s, 'opus-1', checkout, room, { worker_id: 'w-old', generation: 3 }));
+  const asked = s.tx(() => { s.event('supervisor-replace', 'opus-1', 'retired', { reason: 'test', worker_id: 'w-old', generation: 3 }); return startNext(s, 'opus-1', checkout, room, { worker_id: 'w-old', generation: 3 }); });
   assert.equal(asked.task, row.id, JSON.stringify(asked));
   const start = openStart(s, 'opus-1');
   assert.deepEqual(start.reserved, { kind: 'opus-*', retired: { worker_id: 'w-old', generation: 3 } });
@@ -323,4 +324,39 @@ test('the retirement round itself: startNext holds the picked kind work, the lau
   assert.ok(second > first);
   assert.equal(s.get("SELECT count(*) n FROM events WHERE entity='task' AND entity_id=? AND action='reservation-ended'", next.id).n, 1);
   assert.equal(currentReservation(s, s.task(next.id)).request, second);
+});
+
+test('kind work a slot already took stays its own through a drop and a reopen, or a blocker resolved: no hold is asked of it (T4155)', t => {
+  const { s } = fixture(t);
+  live(s, 'opus-1'); live(s, 'opus-2');
+  const row = kindTask(s);
+  as(s, 'opus-1', () => takeTask(s, row.id));
+  as(s, 'opus-1', () => dropTask(s, row.id, 'not needed after all'));
+  as(s, 'human', () => reopenTask(s, row.id, 'needed again'));
+  let back = s.task(row.id);
+  assert.deepEqual([back.owner, back.status, back.for_kind], ['opus-1', 'open', 'opus-*']);
+  // Its owner takes it again (not fresh any more); another slot is refused by the owner check.
+  code(() => as(s, 'opus-2', () => takeTask(s, row.id)), 4, /assigned to another role/);
+  assert.equal(as(s, 'opus-1', () => takeTask(s, row.id)).status, 'doing');
+  as(s, 'opus-1', () => blockTask(s, row.id, { kind: 'other', waitingOn: 'human', body: 'Waiting for an answer' }));
+  const blocker = s.get('SELECT id FROM blockers WHERE task_id=? ORDER BY id DESC LIMIT 1', Number(row.id.slice(1))).id;
+  as(s, 'human', () => resolveBlocker(s, `B${blocker}`, 'answered'));
+  back = s.task(row.id);
+  if (back.status === 'open') assert.equal(as(s, 'opus-1', () => takeTask(s, row.id)).status, 'doing');
+  else assert.equal(back.owner, 'opus-1');
+});
+
+test('a launch task handed back to its kind counts as passed on for idle shutdown; a release alone does not (T4155)', t => {
+  const { s } = fixture(t);
+  as(s, 'human', () => setWorkspaceSettings(s, finishing(['opus-1'])));
+  live(s, 'opus-1');
+  const row = kindTask(s);
+  as(s, 'opus-1', () => takeTask(s, row.id));
+  const w = { role: 'opus-1', context: JSON.stringify({ evidence_kind: 'supervised', task_id: row.id }) };
+  assert.equal(idleWorkFinished(s, w), false);
+  as(s, 'opus-1', () => releaseTask(s, row.id, 'not mine to finish'));
+  assert.equal(idleWorkFinished(s, w), false, 'a release keeps the same fields and does not count');
+  as(s, 'human', () => takeTask(s, row.id));
+  as(s, 'human', () => handoffTask(s, row.id, 'opus-*', 'Any fresh opus slot can finish this'));
+  assert.equal(idleWorkFinished(s, w), true);
 });

@@ -112,22 +112,39 @@ export function reservationOf(s: Store, task: string, request: number): Reservat
   const r = JSON.parse(String(e.detail)).reservation;
   return { event: Number(e.id), request, kind: r.kind, slot: r.slot };
 }
-/** The reservation the task is held under now, if any: the latest change of its targets, and no claim since. */
-export function currentReservation(s: Store, row: Row): Reservation | undefined {
+/**
+ * The start hold the task is under, standing or not: its latest change of targets is a start's assignment to the
+ * slot, and nothing moved it since. Ownership that came any other way (a claim kept through a drop and a reopen, a
+ * lapsed lease, a blocker resolved) is ordinary ownership, not a hold.
+ */
+export function holdOf(s: Store, row: Row): Reservation | undefined {
   const id = `T${row.id}`, last = lastTarget(s, id);
   if (!last || last.action !== 'assigned') return undefined;
   const request = Number(JSON.parse(String(last.detail)).reservation?.request);
   if (!Number.isSafeInteger(request)) return undefined;
   const r = reservationOf(s, id, request);
   if (!r || r.event !== Number(last.id) || row.owner !== r.slot || row.for_role !== null || row.for_kind !== r.kind) return undefined;
+  return r;
+}
+/** The hold the task is under now: its START request is still the slot's latest. */
+export function currentReservation(s: Store, row: Row): Reservation | undefined {
+  const r = holdOf(s, row);
+  if (!r) return undefined;
   // The slot's latest START request is this one.
   const latest = s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='supervisor-start' AND entity_id=? AND action='requested'", s.ws, r.slot)?.id;
-  return Number(latest) === request ? r : undefined;
+  return Number(latest) === r.request ? r : undefined;
 }
 /** The actor's running generation is the one the request launched: its launch intent carries the request's key. */
 export function launchedBy(s: Store, role: string, request: number): boolean {
   const w = s.get("SELECT id,generation FROM managed_workers WHERE workspace_id=? AND role=? AND state='running'", s.ws, role);
   return !!w && !!s.get('SELECT 1 FROM managed_transitions WHERE worker_id=? AND generation=? AND idempotency_key=?', w.id, w.generation, `start-${request}`);
+}
+
+/** The generation launched for a START request, while its record is there and it has not exited. */
+export function liveFor(s: Store, request: number): { worker_id: string; generation: number } | undefined {
+  const w = s.get(`SELECT w.id,w.generation FROM managed_transitions t JOIN managed_workers w ON w.id=t.worker_id AND w.generation=t.generation
+    WHERE w.workspace_id=? AND t.idempotency_key=? AND w.state!='exited'`, s.ws, `start-${request}`);
+  return w ? { worker_id: String(w.id), generation: Number(w.generation) } : undefined;
 }
 
 /** The would-be worker a kind stands for in a placement check: its family and its advisor's. */
