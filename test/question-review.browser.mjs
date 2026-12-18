@@ -66,7 +66,7 @@ async function exercise(store, page, scenario) {
       }
       return attempt;
     } catch (error) {
-      if (error instanceof InvisibleReviewText) return { invisibleQuestion: error.questionId };
+      if (error instanceof InvisibleReviewText) return { invisibleQuestion: error.questionId, fixed: error.fixed };
       throw Error('Review unavailable');
     }
   });
@@ -81,8 +81,8 @@ async function exercise(store, page, scenario) {
     try {
       batch.save(challenge, assertion(challenge, scenario === 'failed' ? { flags: 1 } : {}));
     } catch (error) {
-      if (error instanceof InvisibleReviewText) return { invisibleQuestion: error.questionId };
-      assert.match(error.message, /changed|cannot be answered|expired|verification/);
+      if (error instanceof InvisibleReviewText) return { invisibleQuestion: error.questionId, fixed: error.fixed };
+      assert.match(error.message, /changed|cannot be answered|expired|verification|withheld/);
       return 'refused';
     }
     if (scenario === 'lost' && saves === 1) throw Error('Simulated lost response');
@@ -162,24 +162,37 @@ async function exercise(store, page, scenario) {
   assert.equal(await draft(map).getByRole('checkbox', { name: /approve/ }).isChecked(), false);
   for (const row of [map, trail, guide]) await draft(row).locator('.include').check();
   if (scenario === 'invisible') {
-    for (const mark of ['\u200d', '\u00ad']) {
+    for (const mark of ['👩\u200d🔬', '\u00ad', '\u0007']) {
       const note = 'fictional' + mark + 'note';
       await draft(trail).locator('textarea').fill(note);
       await button('Review selected answers').click();
       await page.waitForFunction(() => document.activeElement.getAttribute('role') === 'status');
-      await page.getByText(/contains invisible formatting/).waitFor();
+      await page.getByText(/Edit your notes for/).waitFor();
       await focus(status);
-      assert.equal(await status.textContent(), trail.id + ' contains invisible formatting. Check for a joiner or soft hyphen before reviewing again. Nothing saved. Drafts kept.');
+      const message = await status.textContent();
+      assert.ok(message.startsWith('Edit your notes for ' + trail.id));
+      assert.match(message, /control characters.*Windows carriage returns.*soft hyphens.*joiners in emoji/);
+      assert.doesNotMatch(message, /fictional|ask the question again/);
       assert.equal(await draft(trail).locator('textarea').inputValue(), note);
       assert.equal(await find('article').count(), 0);
     }
     await draft(trail).locator('textarea').fill('Two\nlines');
+    const change = value => store.run('UPDATE questions SET recommendation=? WHERE id=?', value, Number(trail.id.slice(1)));
+    change('hidden\r\nfixture');
+    await button('Review selected answers').click();
+    await page.getByText(/ask the question again/).waitFor();
+    assert.doesNotMatch(await status.textContent(), /hidden|fixture|Edit your notes/);
+    change('token: hidden\u00adfixture');
+    await button('Review selected answers').click();
+    await page.getByText(/Review unavailable/).waitFor();
+    assert.doesNotMatch(await status.textContent(), /hidden|fixture|H\d|control characters/);
+    change(trail.recommendation);
     await review();
-    store.run('UPDATE questions SET recommendation=? WHERE id=?', 'hidden\u00adfixture', Number(trail.id.slice(1)));
+    change('hidden\u00adfixture');
     await button('Save with one simulated verification').click();
-    await page.getByText(/contains invisible formatting/).waitFor();
+    await page.getByText(/ask the question again/).waitFor();
     await focus(status);
-    assert.ok((await status.textContent()).startsWith(trail.id + ' contains invisible formatting.'));
+    assert.ok((await status.textContent()).startsWith(trail.id + ' contains text you cannot edit here.'));
     assert.doesNotMatch(await find('main').textContent(), /hidden|\u00ad|\u200d/);
     assert.equal(proof(attempt.challenge), undefined);
     assert.equal(saves, 1);

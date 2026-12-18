@@ -160,7 +160,7 @@ test('different tab, unknown or missing Check, wrong assertion and stale middle 
   assert.throws(() => f.save(b), /No pending/);
   assert.throws(() => f.a.save(f.c, f.inputs, assertion(second.challenge)), /challenge/);
   assert.throws(() => f.a.begin([f.inputs[0], f.inputs[0]]), /Duplicate/);
-  assert.throws(() => f.a.begin([{ question: 'H1', notes: 'soft\u00adhyphen' }]), /Withheld/);
+  assert.throws(() => f.a.begin([{ question: 'H1', notes: 'soft\u00adhyphen' }]), /withheld/);
   assert.throws(() => f.a.save(f.c, f.inputs.toReversed(), assertion(f.c)), /Changed/);
   const edited = structuredClone(f.inputs);
   edited[0].commandTick = false;
