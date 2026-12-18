@@ -128,6 +128,11 @@ export function disposable(t) {
     const s = open();
     s.use('fiction');
     s.actor = subject;
+    return bind(s, tab, subject);
+  }
+  // Share one dedicated connection across page instances. Do not retain tokens
+  // or open a database connection per GET.
+  function bind(s, tab, subject, guard) {
     const session = digest(tab), workspace = s.ws;
     function transaction(fn, saving) {
       // Observe after BEGIN IMMEDIATE. Even rejected requests persist the clock
@@ -136,6 +141,11 @@ export function disposable(t) {
       const result = s.tx(() => {
         check(s.ws === workspace && s.workspace === 'fiction' && !s.relay, 'Changed scope');
         const now = observe(s);
+        if (guard && !guard(now)) {
+          // Commit expiry even when the page expired while reading the body.
+          error = Error('Page unavailable');
+          return;
+        }
         s.db.exec('SAVEPOINT attempt');
         try { return fn(now); }
         catch (e) {
@@ -163,6 +173,7 @@ export function disposable(t) {
     }
     return {
       s,
+      forPage: (token, validate) => bind(s, token, subject, validate),
       upgrade: () => upgrade(s),
       seedKey() {
         s.run('INSERT INTO fixture_keys VALUES(?,?,?,?,1)', s.ws, credential.id, credential.human,
