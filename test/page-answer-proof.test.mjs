@@ -1,33 +1,12 @@
 import { isDeepStrictEqual } from 'node:util';
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { initWorkspace } from '../dist/admin.js';
 import { requestStop } from '../dist/control.js';
-import { answerOrigin } from '../dist/page-answer-proof.js';
+import { assertion, credential, other } from './fixtures/page-proof.mjs';
 import { Store } from '../dist/storage.js';
 import { addTask, answerQuestion, askHuman, syntheticPageAnswerBatch, withdrawQuestion } from '../dist/tasks.js';
-
-const keys = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-const other = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-const credential = { id: 'synthetic-credential', human: 'alice', publicKey: keys.publicKey,
-  authenticator: 'synthetic-windows-hello', deviceBound: true };
-
-function assertion(challenge, overrides = {}) {
-  const { origin = answerOrigin, rp = 'localhost', flags = 0x05, privateKey = keys.privateKey,
-    credentialId = credential.id, crossOrigin = false } = overrides;
-  const client = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge, origin, crossOrigin }));
-  const data = Buffer.alloc(37);
-  createHash('sha256').update(rp).digest().copy(data);
-  data[32] = flags;
-  const signed = Buffer.concat([data, createHash('sha256').update(client).digest()]);
-  return {
-    credentialId,
-    clientDataJSON: client.toString('base64url'),
-    authenticatorData: data.toString('base64url'),
-    signature: sign('sha256', signed, privateKey).toString('base64url'),
-  };
-}
 
 function fixture(t) {
   const store = new Store(':memory:');
@@ -343,4 +322,44 @@ test('T4226 notes alone cannot tick a command and a changed prior answer invalid
   assert.equal(f.proofs().length, 1);
   assert.equal(f.drafts.size, 4);
   assert.equal(f.store.get('SELECT COUNT(*) AS n FROM relay_actions').n, 0);
+});
+
+test('T4230 display is detached and uses the same snapshot as the signed answer', t => {
+  const { store, question, values } = fixture(t);
+  const batch = syntheticPageAnswerBatch(store, credential);
+  const input = { question: question('A <literal> question'), choice: 2, notes: 'Original' };
+  const { challenge, display } = batch.begin([input]);
+  assert.equal(display[0].answer, '2: Second\nOriginal');
+  assert.equal(display[0].commandTick, false);
+  assert.deepEqual(display[0].options, ['First', 'Second']);
+  input.notes = 'Edited';
+  display[0].options.reverse();
+  display[0].notes = 'Other';
+  display[0].commandTick = true;
+  const [saved] = batch.save(challenge, assertion(challenge));
+  assert.deepEqual(values(), ['2: Second\nOriginal']);
+  assert.equal(saved.command_tick, false);
+  assert.equal(store.get('SELECT COUNT(*) AS n FROM relay_actions').n, 0);
+});
+
+test('T4230 a withheld field cannot be returned in a review, even on an unselected option', t => {
+  const { store, question } = fixture(t);
+  const batch = syntheticPageAnswerBatch(store, credential);
+  const input = { question: question('Choose'), choice: 1 };
+  const hidden = 'token: fictional';
+  for (const [table, column, value] of [
+    ['tasks', 'title', hidden], ['questions', 'question', hidden],
+    ['questions', 'options', JSON.stringify(['First', hidden])], ['questions', 'recommendation', hidden],
+    ['questions', 'command', hidden], ['questions', 'question', 'Invisible\u202econtrol'],
+  ]) {
+    const before = store.get('SELECT * FROM ' + table)[column];
+    store.run('UPDATE ' + table + ' SET ' + column + '=?', value);
+    assert.throws(() => batch.begin([input]), /withheld/);
+    store.run('UPDATE ' + table + ' SET ' + column + '=?', before);
+  }
+  assert.throws(() => batch.begin([{ ...input, notes: hidden }]), /withheld/);
+  const initial = batch.begin([input]);
+  batch.save(initial.challenge, assertion(initial.challenge));
+  store.run('UPDATE questions SET answer=?', hidden);
+  assert.throws(() => batch.begin([input]), /withheld/);
 });

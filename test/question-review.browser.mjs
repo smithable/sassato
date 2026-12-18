@@ -1,0 +1,199 @@
+// Standalone, after npm run build. Point PLAYWRIGHT_MODULE at an existing Playwright
+// index.mjs. No install, listener, viewer, live database or browser credentials.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { initWorkspace } from '../dist/admin.js';
+import { Store } from '../dist/storage.js';
+import { addTask, askHuman, answerQuestion, syntheticPageAnswerBatch } from '../dist/tasks.js';
+import { assertion, credential } from './fixtures/page-proof.mjs';
+
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
+const source = name => readFileSync(new URL('../web/question-review.' + name, import.meta.url), 'utf8');
+const browser = await chromium.launch();
+try {
+  for (const scenario of ['lost', 'stale', 'chat', 'expired', 'failed']) {
+    const store = new Store(':memory:');
+    const page = await browser.newPage({ offline: true, viewport: { width: 1280, height: 800 } });
+    try {
+      await exercise(store, page, scenario);
+      console.log(scenario, 'passed');
+    } finally {
+      store.close();
+      await page.close();
+    }
+  }
+} finally {
+  await browser.close();
+}
+
+async function exercise(store, page, scenario) {
+  const unexpected = [];
+  page.on('request', req => unexpected.push(req.url()));
+  page.on('pageerror', err => unexpected.push(err.message));
+  page.setDefaultTimeout(5000);
+  initWorkspace(store, 'synthetic', undefined, ['alice']);
+  store.actor = 'builder';
+  function card(title, question, options, command = null) {
+    const task = addTask(store, { title });
+    const recommendation = options[0] ?? null;
+    const { id } = askHuman(store, task.id, { question, options, forRole: 'alice',
+      command: command ?? undefined, recommendation: recommendation ?? undefined });
+    return { id, task: Number(task.id.slice(1)), title, question, options, command, recommendation, commandRan: false, prior: null };
+  }
+  const map = card('Map', 'Which edition?', ['Spring', 'Summer'], 'garden-demo map');
+  const trail = card('Trail', 'Which <sign> & route?', ['Fern', 'Pond', 'Moss & lichen'], 'garden-demo print "Trail"');
+  const guide = card('Guide', 'Any notes?', []);
+  const other = card('Hours', 'Opening time?', []);
+  let now = 100, saves = 0, checks = 0;
+  const batch = syntheticPageAnswerBatch(store, credential, () => now);
+  const proof = challenge => store.get("SELECT id, detail FROM events WHERE workspace_id=? AND entity='page-answer-proof' AND entity_id=?", store.ws, challenge);
+  let attempt;
+  await page.exposeFunction('beginReview', inputs => {
+    attempt = batch.begin(inputs);
+    return attempt;
+  });
+  await page.exposeFunction('saveReview', challenge => {
+    saves++;
+    try {
+      batch.save(challenge, assertion(challenge, scenario === 'failed' ? { flags: 1 } : {}));
+    } catch (error) {
+      assert.match(error.message, /changed|cannot be answered|expired|verification/);
+      return 'refused';
+    }
+    if (scenario === 'lost' && saves === 1) throw Error('Simulated lost response');
+    return 'saved';
+  });
+  await page.exposeFunction('checkReview', challenge => {
+    checks++;
+    const receipt = proof(challenge);
+    if (!receipt) return false;
+    const events = store.all(`SELECT entity_id,detail FROM events WHERE workspace_id=? AND entity='question'
+      AND action='answered' AND json_extract(detail,'$.page_proof')=? ORDER BY id`, store.ws, receipt.id);
+    return challenge === attempt.challenge && events.length === attempt.display.length && events.every((event, i) => {
+      const row = attempt.display[i], detail = JSON.parse(event.detail);
+      return event.entity_id === row.id && detail.answer === row.answer && detail.command_tick === row.commandTick;
+    });
+  });
+  await page.setContent('<!doctype html><html lang="en"><title>Offline questions</title><main class="questions"></main></html>');
+  await page.addStyleTag({ content: source('css') });
+  await page.addScriptTag({ type: 'module', content: source('mjs') + '\nwindow.mountQuestions = mountQuestions;' });
+  await page.waitForFunction(() => !!window.mountQuestions);
+  await page.evaluate(rows => window.mountQuestions(document.querySelector('main'), rows, {
+    begin: window.beginReview, save: window.saveReview, committed: window.checkReview,
+  }), [guide, trail, other, map, { id: 'H999', withheld: true, title: 'hidden fixture', question: 'hidden fixture' }]);
+  const find = s => page.locator(s);
+  const button = name => page.getByRole('button', { name, exact: true });
+  const draft = row => find('fieldset[data-id="' + row.id + '"]');
+  const status = page.getByRole('status');
+  const focus = async locator => assert.equal(await locator.evaluate(el => el === document.activeElement), true);
+  const fit = async () => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  const review = async () => {
+    await button('Review selected answers').click();
+    await find('section h2').waitFor();
+    await focus(find('section h2'));
+    await fit();
+  };
+  const dom = () => find('article').evaluateAll(cards => cards.map(c => ({
+    id: c.dataset.id, heading: c.querySelector('h3').textContent,
+    options: [...c.querySelectorAll('li')].map(li => li.textContent),
+    ...Object.fromEntries([...c.querySelectorAll('[data-field]')].map(f => [f.dataset.field, f.textContent])),
+  })));
+  function compare(challenge, rendered) {
+    const { payload } = JSON.parse(proof(challenge).detail);
+    assert.equal(createHash('sha256').update(payload).digest('base64url'), challenge);
+    const bound = JSON.parse(payload).at(-1);
+    assert.deepEqual(rendered, bound.map(([id,, task, title,, question,, options, prior,,, recommendation, command,, ran, choice, option, notes, tick], i) => ({
+      id, heading: (i + 1) + '. ' + id + ' · T' + task, title, question, options,
+      ...(prior === null ? {} : { prior }), ...(recommendation === null ? {} : { recommendation }),
+      selection: choice === null ? 'Notes only' : 'Option ' + choice,
+      answer: [choice === null ? '' : choice + ': ' + option, notes].filter(Boolean).join('\n'),
+      ...(command === null ? {} : { command, consent: ran ? 'Already run' : tick ? 'Approval ticked' : 'No approval' }),
+    })));
+  }
+  assert.equal(await find(':checked').count(), 0);
+  assert.equal(await page.getByText('hidden fixture').count(), 0);
+  await page.keyboard.press('Tab');
+  await focus(draft(guide).locator('textarea'));
+  const long = '<b>Quiet</b>\n' + 'wildflower'.repeat(60);
+  await page.keyboard.insertText(long);
+  await draft(other).locator('textarea').fill('Unrelated');
+  await draft(map).getByRole('radio').first().check();
+  await draft(trail).getByRole('radio').first().focus();
+  await page.keyboard.press('Space');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await draft(trail).locator('textarea').fill('Two\nlines');
+  await draft(trail).getByRole('checkbox', { name: /approve/ }).check();
+  assert.equal(await draft(map).getByRole('checkbox', { name: /approve/ }).isChecked(), false);
+  for (const row of [map, trail, guide]) await draft(row).locator('.include').check();
+  await review();
+  const frozen = await dom();
+  assert.deepEqual(frozen.map(r => r.id), [guide.id, trail.id, map.id]);
+  assert.equal(frozen[0].answer, long);
+  assert.equal(frozen[1].answer, '3: Moss & lichen\nTwo\nlines');
+  assert.equal(await find('article sign,article b').count(), 0);
+  if (scenario === 'lost') {
+    for (const [width, height] of [[320, 640], [640, 320], [360, 780]]) {
+      await page.setViewportSize({ width, height });
+      await fit();
+    }
+    await page.evaluate(() => document.body.style.zoom = '200%');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.body).zoom), '2');
+    await fit();
+    await page.evaluate(() => document.body.style.zoom = '');
+    await page.keyboard.press('Tab');
+    await focus(button('Save with one simulated verification'));
+    await draft(guide).locator('textarea').fill('Edit after review');
+    assert.deepEqual(await dom(), frozen);
+  }
+  if (scenario === 'expired') now += 300_000;
+  if (scenario === 'stale') store.run('UPDATE questions SET options=? WHERE id=?', JSON.stringify([...trail.options].reverse()), Number(trail.id.slice(1)));
+  if (scenario === 'chat') {
+    store.actor = 'alice';
+    answerQuestion(store, trail.id, 'From chat', { relayedBy: 'builder' });
+    store.actor = 'builder';
+  }
+  const save = button('Save with one simulated verification');
+  await save.focus();
+  await page.keyboard.press('Enter');
+  const challenge = attempt.challenge;
+  if (scenario === 'lost') {
+    await page.getByText(/Outcome unknown/).waitFor();
+    await focus(status);
+    assert.equal(await button('Review selected answers').isDisabled(), true);
+    await button('Check saved answers').click();
+    await page.getByText(/Saved 3 answers/).waitFor();
+    await focus(status);
+    assert.equal(saves, 1);
+    assert.equal(checks, 1);
+    compare(challenge, frozen);
+    assert.equal(store.get("SELECT count(*) n FROM events WHERE entity='question' AND action='answered'").n, 3);
+    assert.equal(await draft(guide).locator('textarea').inputValue(), 'Edit after review');
+    await review();
+    const corrected = await dom();
+    assert.equal(corrected[0].prior, long);
+    assert.equal(corrected.length, 1);
+    await save.click();
+    await page.getByText(/Saved 1 answer/).waitFor();
+    compare(attempt.challenge, corrected);
+    assert.equal(saves, 2);
+  } else {
+    await page.getByText(/Save refused/).waitFor();
+    await focus(status);
+    assert.equal(proof(challenge), undefined);
+    assert.deepEqual(store.all('SELECT answer FROM questions ORDER BY id').map(q => q.answer),
+      [null, scenario === 'chat' ? 'From chat' : null, null, null]);
+    assert.equal(await draft(guide).locator('textarea').inputValue(), long);
+    assert.equal(await find('.include:checked').count(), 3);
+    if (scenario === 'stale') {
+      await button('Review selected answers').click();
+      await page.getByText(/Question changed/).waitFor();
+      assert.equal(await save.count(), 0);
+    }
+  }
+  assert.equal(await status.getAttribute('aria-live'), 'polite');
+  assert.equal(await draft(other).locator('textarea').inputValue(), 'Unrelated');
+  assert.equal(store.get('SELECT COUNT(*) n FROM relay_actions').n, 0);
+  assert.deepEqual(unexpected, []);
+}
