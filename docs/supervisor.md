@@ -511,6 +511,49 @@ default) also lets it start one of them from no generation. Neither is inferred 
   that came for the role itself still goes first. A task with a start asked for is left to that start.
 A blocked task it holds does too; nothing hands it over by itself.
 
+#### Work for a kind (T4240)
+
+Unowned work for a kind (`NAME-*`) goes only to that kind's slots that are in `placement_roles`; the others are opted
+out and keep the kind's own race. The first rule that applies wins:
+
+1. **Assigned.** An idle live slot whose live generation has context for the task (as above) is named for it, as
+   `--for SLOT --context` names one: the kind is cleared and kept as `from_kind`, with the evidence as the context. A
+   slot with placement work already given or queued gets no more.
+2. **Queued next.** A busy live slot has the task queued after its current one only on strong evidence: the task
+   depends on the slot's work, or shares an area with the slot's own doing or review task. Done work alone does not
+   queue.
+3. **Offered.** A fresh live slot (one that has taken nothing since it started) is mailed one offer, which assigns
+   nothing, for 30 minutes (`OFFER_MS`). The offer lapses early when:
+   - the slot takes other work;
+   - it stops;
+   - it is opted out;
+   - its process is gone;
+   - it acknowledges the mail without taking the task.
+
+   A generation is offered a task once, and none is offered while it holds a launch task or another offer.
+4. **Fresh start.** The lowest-numbered slot in `placement_start_roles` with no generation is started with the same
+   request-bound hold the finish path writes (`reserved: {kind, retired}`): only the generation launched for that
+   request may take it, and `assertFinishStart` checks the hold, the kind and `placement_start_roles` again.
+   - The round counts the start against `maximum_workers` itself, as a start request.
+   - A kind task that cannot be started takes no worker from the rest, and ordinary work keeps pick's room.
+   - A slot is not started a third time for a task after two holds it never took. That count restarts after:
+     - another change of the task by anyone but the supervisor;
+     - a change of the slot's role;
+     - a day.
+5. **Waiting**, with the reason.
+
+**What placement leaves alone.** It never moves kind work that has an owner (a hold, or work kept by its owner). It
+passes over handed-off or bound work, and over work with a start asked for. Each write checks all of that again in its
+own transaction, with the plan.
+
+**Unclaimed holds.** A placement hold whose launched generation has not taken the task an hour after its launch was
+released (`HOLD_TAKE_MS`) goes back to the kind. It is never ended:
+- before the launch is released;
+- during a STOP or an install hold;
+- for a role in recovery.
+
+Holds the finish path wrote are left to the round's existing check.
+
 ### Restarting a dead generation (T2425 slice 3)
 
 `sassato workspace set --restart-roles ROLE --as HUMAN` (human only, a subset of `real_roles`, empty by default) is the

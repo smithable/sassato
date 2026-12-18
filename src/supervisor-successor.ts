@@ -837,7 +837,7 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
   try { for (const task of s.tx(() => endEndedHolds(s, (role) => !pendingRecovery.has(role)))) io.log({ event: 'actuation', step: 'hold-ended', task }); }
   catch (error) { io.log({ event: 'actuation', step: 'hold-ended', error: String((error as Error).message ?? error).slice(0, 500) }); }
   // T4227: ready work is placed before any role is looked at, so a worker given work this round is not asked to finish.
-  try { placementRound(s, { log: io.log, room: io.room, now }); }
+  try { placementRound(s, { log: io.log, room: io.room, now, recovering: pendingRecovery }); }
   catch (error) { io.log({ event: 'placement', step: 'stand-down', reason: String((error as Error).message ?? error).slice(0, 500) }); }
   const settings = workspaceSettings(s), roles = new Set([...(settings.actuate_roles ?? []).filter((r) => settings.replace_roles?.includes(r)), ...unfinished(s), ...rolesAsked(s)]);
   if (!roles.size) return;
