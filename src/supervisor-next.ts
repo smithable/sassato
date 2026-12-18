@@ -9,7 +9,9 @@ import { send } from './coordination.js';
 import { isOwnedUnblockedOpenTask } from './checkouts.js';
 import { holdActive, holdReason } from './install-hold.js';
 import { openStart, startable, START, type Asked } from './supervisor-start.js';
-import { change } from './tasks.js';
+import { change, pendingHandoff } from './tasks.js';
+import { currentReservation, slotOf } from './kinds.js';
+import { placementCheck } from './placement.js';
 import { nudgeChain, workspaceSettings } from './workspace-settings.js';
 
 /** A generation older than this is not offered the same files again: at its next task boundary it ends (astra-2, M15123). */
@@ -25,7 +27,9 @@ const enabled = (s: Store, role: string): boolean => !!workspaceSettings(s).pick
 /** The pick's tasks for a new worker that this role's model does, in the pick's order, and the pick's reason for none. */
 function free(s: Store, role: string, room: Room): { lines: PickLine[]; reason: string } {
   const r = s.role(role), got = pick(s, { ...room, slots: 1000, needs: classesFor(r.provider, r.model) });
-  return { lines: got.picked.filter((p) => p.to === 'new worker'), reason: got.reason ?? 'no open task fits' };
+  // T4155: work for a kind only for a slot of it that its placement takes.
+  const fits = (p: PickLine) => !p.kind || (slotOf(s, role, p.kind) && !placementCheck(s, { act: 'take', role, task: s.task(p.task) }).some((f) => f.level === 'refuse'));
+  return { lines: got.picked.filter((p) => p.to === 'new worker' && fits(p)), reason: got.reason ?? 'no open task fits' };
 }
 
 const releasedAt = (s: Store, w: Row): number =>
@@ -47,7 +51,7 @@ export function offerSameFiles(s: Store, w: Row, now: number, room: Room = {}): 
   const next = free(s, w.role, room).lines.find((p) => areas(s.task(p.task)).some((a) => last.includes(a)) && !said(s, w, 'offered', p.task));
   if (!next) return false;
   const mail = send(s, [w.role], `Your task is done, and ${next.task} (${next.title}) is on the same files. If you go on with it, take it before you acknowledge this mail: sassato take ${next.task}. If not, acknowledge this mail; a fresh worker gets it.`, {});
-  s.event(IDLE, w.role, 'offered', { worker_id: w.id, generation: w.generation, task: next.task, message: mail.id });
+  s.event(IDLE, w.role, 'offered', { worker_id: w.id, generation: w.generation, task: next.task, message: mail.id, for_kind: s.task(next.task).for_kind ?? null });
   return true;
 }
 
@@ -56,7 +60,12 @@ export function offerSameFiles(s: Store, w: Row, now: number, room: Room = {}): 
  * That transaction has no savepoint, so everything that can refuse is read before the first write, and a refusal is
  * returned, never thrown: the retirement stands either way. Undefined: the role is not in the list.
  */
-export function startNext(s: Store, role: string, checkout: string, room: Room = {}): { task?: string; reason: string } | undefined {
+export function startNext(s: Store, role: string, checkout: string, room: Room = {}, retiring?: { worker_id: string; generation: number }): { task?: string; reason: string } | undefined {
+  // T4155: a hold for an earlier start of the role that its generation never took goes back to its kind.
+  for (const held of s.all("SELECT id FROM tasks WHERE workspace_id=? AND owner=? AND for_kind IS NOT NULL AND status='open'", s.ws, role)) {
+    const r = currentReservation(s, s.task(`T${held.id}`));
+    if (r && openStart(s, role)?.id !== r.request) endReservation(s, `T${held.id}`, r.request, 'the generation it was held for ended without taking it');
+  }
   if (!enabled(s, role)) return undefined;
   let row: Row, picked = true, reason: string;
   try {
@@ -75,14 +84,19 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
       row = s.task(lines[0].task); reason = lines[0].why;
     }
   } catch (error) { return { reason: String((error as Error).message ?? error).slice(0, 1000) }; }
-  const task = `T${row.id}`;
+  const task = `T${row.id}`, { provider, model } = s.role(role);
+  if (row.for_kind && !row.owner) {
+    // T4155: work for a kind is held for this start, its request written first and kept the role's last START event.
+    const request = s.event(START, role, 'requested', { task, checkout, by: FINISH, picked, provider, model, reserved: { kind: row.for_kind, retired: retiring ?? null } });
+    change(s, row, { owner: role }, 'assigned', { note: `Held for ${role}'s fresh start by the supervisor: ${reason}`, reservation: { request, kind: row.for_kind, slot: role } });
+    return { task, reason };
+  }
   if (row.owner !== role) change(s, row, { owner: role, for_role: role }, 'assigned', { note: `Given to ${role} by the supervisor for a fresh start: ${reason}` });
-  const { provider, model } = s.role(role);
   s.event(START, role, 'requested', { task, checkout, by: FINISH, picked, provider, model });
   return { task, reason };
 }
 
-type Finish = Asked & { picked?: boolean; model?: string | null };
+type Finish = Asked & { picked?: boolean; model?: string | null; reserved?: { kind: string } };
 /** A start asked for by a finish: it may wait for a lock or a job. */
 export const byFinish = (asked: Asked): boolean => asked.by === FINISH;
 
@@ -96,6 +110,14 @@ export function assertFinishStart(s: Store, role: string, asked: Finish): void {
   check(!activeStop(s, [role, s.requireActor()]), 'A STOP is active', 4);
   const held = holdActive(s);
   check(!held, held ? holdReason(held) : '', 4);
+  if (asked.reserved) {
+    // T4155: the hold still stands, and the role is still a slot of the kind that its placement takes.
+    const row = s.task(asked.task);
+    check(currentReservation(s, row)?.request === asked.id, `${asked.task} is no longer held for this start: its owner, role or kind changed since`, 4);
+    check(slotOf(s, role, asked.reserved.kind), `${role} is no longer a slot of ${asked.reserved.kind}`, 4);
+    const refusal = placementCheck(s, { act: 'take', role, task: row }).find((f) => f.level === 'refuse');
+    check(!refusal, `Placement refuses ${role} for ${asked.task}: ${refusal?.text}`, 4);
+  }
   if (!asked.picked) return;
   const r = s.role(role), needs = s.task(asked.task).needs ?? 'opus';
   check(r.provider === asked.provider && r.model === asked.model, `${asked.task} was picked for ${asked.provider} ${asked.model}, and ${role} is now ${r.provider} ${r.model}`, 4);
@@ -105,12 +127,31 @@ export function assertFinishStart(s: Store, role: string, asked: Finish): void {
 /** In the transaction that refuses such a start before anything was launched: the picked task is free again. */
 export function returnPicked(s: Store, role: string, asked: Finish, reason: string): void {
   if (!byFinish(asked) || !asked.picked || openStart(s, role)) return;
+  if (asked.reserved) { endReservation(s, asked.task, asked.id, `the supervisor's start of ${role} was refused: ${reason}`); return; }
   const row = s.task(asked.task);
   if (row.owner !== role || row.status !== 'open') return;
   // Handed or directed by anyone since, to this role too, it is their assignment and stays.
   if (s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND id>?
     AND (json_type(detail,'$.after.owner') IS NOT NULL OR json_type(detail,'$.after.for_role') IS NOT NULL) LIMIT 1`, s.ws, asked.task, asked.id)) return;
   change(s, row, { owner: null, for_role: null }, 'released', { note: `The supervisor's start of ${role} was refused, so the task is free again: ${reason}` });
+}
+
+/**
+ * T4155: the supervisor gives a task held for a start back to its kind (owner cleared, the kind kept), only while that
+ * very hold stands and nothing else holds the task: no checkout binding, no pending handoff. Otherwise it writes
+ * nothing to the task and says once why the hold was kept. A claim, a later assignment or edit ends the hold first.
+ */
+export function endReservation(s: Store, task: string, request: number, reason: string): boolean {
+  const row = s.task(task), r = currentReservation(s, row);
+  if (r?.request !== request) return false;
+  const bound = !!s.get('SELECT id FROM checkout_bindings WHERE workspace_id=? AND task_id=? AND released_at IS NULL', s.ws, row.id);
+  if (bound || pendingHandoff(s, row)) {
+    if (!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='task-reservation' AND entity_id=? AND action='kept' AND json_extract(detail,'$.request')=?", s.ws, task, request))
+      s.event('task-reservation', task, 'kept', { request, slot: r.slot, reason: bound ? 'a checkout is bound to it' : 'a handoff is pending' });
+    return false;
+  }
+  change(s, row, { owner: null, lease_until: null }, 'reservation-ended', { note: `Back to ${r.kind}: ${reason}`, reservation: { request, kind: r.kind, slot: r.slot } });
+  return true;
 }
 
 /** One mail when a generation that may be finished has been at work for a day. Nothing is ended. */

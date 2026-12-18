@@ -593,7 +593,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     if (!effort) {
       // T3577: the next task and its start are asked for in the retirement's own transaction, so neither is lost between the two.
       const next: { asked?: ReturnType<typeof startNext> } = {};
-      retireHeld(s, role, 'Worker declared ready after finishing its assignments', { log: io.log, units }, 'idle', () => { next.asked = startNext(s, role, w.checkout_id as string, io.room); });
+      retireHeld(s, role, 'Worker declared ready after finishing its assignments', { log: io.log, units }, 'idle', () => { next.asked = startNext(s, role, w.checkout_id as string, io.room, { worker_id: String(w.id), generation: Number(w.generation) }); });
       if (next.asked) io.log({ event: 'actuation', role, step: next.asked.task ? 'next-start-asked' : 'no-next-start', ...next.asked });
       return;
     }
