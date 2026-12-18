@@ -1,6 +1,6 @@
 // Enrollment and delivery are separate generations. A fresh enrollment invalidates the old
 // observer without advancing the worker's notification cursor. Only the launcher owns enrollment.
-import { callerBinding, claimKindMail, type Binding as KindBinding } from './kind-mail.js';
+import { callerBinding, claimKindMail, offersStanding, type Binding as KindBinding } from './kind-mail.js';
 import { currentPing, noticeBody } from './supervisor-notices.js';
 import { activeStop, stopStatus } from './control.js';
 import { assertOrdinaryLaunchAllowed, assertManagedThreadOwn, type ManagedWatchGrant } from './launch-admission.js';
@@ -117,6 +117,7 @@ function originalProgress(s: Store, progress: NotificationProgress): void {
     'Pending wake progress changed; reconcile from saved progress',4);
 }
 
+/** Stages a wake; 0 when its only content was offers another slot took meanwhile (nothing is staged then). */
 export function stagePendingWake(s: Store, epoch: number, progress: NotificationProgress, result: WaitResult): number {
   return s.tx(() => {
     enrollment(s,epoch);
@@ -127,15 +128,25 @@ export function stagePendingWake(s: Store, epoch: number, progress: Notification
       result.cursor<=Number(s.get('SELECT max(id) AS id FROM events WHERE workspace_id=?',s.ws)?.id),'Invalid pending wake',4);
     const previous=latest(s,'wake-delivery');
     check(previous?.action!=='pending' || JSON.parse(previous.detail).epoch!==epoch,'A wake is already pending',4);
+    // T4245: offers are checked again under this write; one another slot took meanwhile leaves, and a wake left with
+    // nothing at all is not staged (the launcher waits again). Unrelated entries stay.
+    let current=result;
+    const offers=result.digest?.entries.filter(entry=>entry.kind==='kind-mail')??[];
+    if(offers.length) {
+      const standing=offersStanding(s,s.requireActor(),offers);
+      const entries=result.digest!.entries.filter(entry=>entry.kind!=='kind-mail'||standing.has(entry.id));
+      if(!entries.length&&!result.message&&result.reason==='digest'&&!result.idle&&!result.scored?.idle)return 0;
+      current={...result,digest:{...result.digest!,entries,total:entries.length}};
+    }
     // Message text stays in the messages table. Store just the routing and ordering metadata.
-    const stored={...result};
-    if (result.message) {
-      const {summary: _text,...message}=result.message;
+    const stored={...current};
+    if (current.message) {
+      const {summary: _text,...message}=current.message;
       stored.message=message;
     }
-    if (result.digest) stored.digest={...result.digest,entries:result.digest.entries.map(entry=>
+    if (current.digest) stored.digest={...current.digest,entries:current.digest.entries.map(entry=>
       entry.id.startsWith('M') ? {...entry,summary:''} : entry)};
-    return s.event('wake-delivery',result.role,'pending',{epoch,progress,result:stored});
+    return s.event('wake-delivery',current.role,'pending',{epoch,progress,result:stored});
   });
 }
 

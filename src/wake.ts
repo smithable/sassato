@@ -1,4 +1,4 @@
-import { claimsFor, kindMailGate } from './kind-mail.js';
+import { claimsFor, unclaimedNotice, kindMailGate } from './kind-mail.js';
 import { claimOffers } from './pending-wake.js';
 import { noticeBody } from './supervisor-notices.js';
 // sas wake (T977): one call per wake. It acknowledges the mail a role handled since the last wake, waits
@@ -318,7 +318,9 @@ function formatWake(s: Store, options: WakeOptions, since: number, result: WaitR
   // T4245: kind mail is printed only under this caller's own claim; one given back meanwhile is left out unread.
   const may = kindMailGate(s, actor);
   // An unclaimed notice goes to the mail's sender, who holds no receipt of it.
-  const entries = (result.digest?.entries ?? []).filter((entry) => entry.kind === 'unclaimed' || may(entry.id));
+  // The notice's text is rebuilt here: a staged wake keeps no M entry's summary.
+  const entries = (result.digest?.entries ?? []).filter((entry) => entry.kind === 'unclaimed' || may(entry.id))
+    .map((entry) => entry.kind === 'unclaimed' ? { ...entry, summary: unclaimedNotice(actor, s.workspace) } : entry);
   // A notice is not delivery of the mail it names: it is neither shown as that mail nor counted as delivered.
   const shown = new Set([...entries.filter((entry) => entry.kind !== 'unclaimed').map((entry) => entry.id), ...(result.message ? [String(result.message.id)] : [])]);
   const { rows: waitingRows, more: leftMore } = waiting(s, actor, shown);

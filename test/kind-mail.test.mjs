@@ -9,13 +9,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, SCHEMA_VERSION } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { setRole, send, acknowledgeMany, inbox, inboxDelivery, context } from '../dist/coordination.js';
+import { setRole, send, acknowledgeMany, inbox, inboxDelivery, context, registerSession } from '../dist/coordination.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
 import { claimKindMail, sweepClaims, handBack, confirmDelivered, claimsFor, kindMailGate, kindDue, noticeUnclaimed, generationEnded, SHORT_MS, LONG_MS } from '../dist/kind-mail.js';
-import { claimOffers } from '../dist/pending-wake.js';
+import { claimOffers, enrollPendingWake, stagePendingWake } from '../dist/pending-wake.js';
 import { waitForWork } from '../dist/mail-wait.js';
-import { saveNotificationProgress } from '../dist/notification-progress.js';
+import { saveNotificationProgress, getNotificationProgress } from '../dist/notification-progress.js';
 import { wake } from '../dist/wake.js';
 
 // T4245 (T4155 slice 2): mail to a kind. Each test builds the records it reads; no live role is touched.
@@ -460,4 +460,87 @@ test('scored at normal speed: an offer carries the mail\'s own urgency, and a cl
   const late = await as(fresh, 'opus-2', () => waitForWork(fresh, { since: after, timeout: 1, kindMail: 'claim' }));
   assert.deepEqual(late.digest.entries.map(e => e.id), [k.id]);
   assert.equal(late.digest.score.total, 10);
+});
+
+// Counts rows the store returns that carry a given text, to prove a path never reads a body.
+function bodyReads(s, text) {
+  let n = 0; const { get, all } = s;
+  const seen = row => row && Object.values(row).some(v => typeof v === 'string' && v.includes(text));
+  s.get = (...a) => { const r = get.apply(s, a); if (seen(r)) n++; return r; };
+  s.all = (...a) => { const r = all.apply(s, a); n += r.filter(seen).length; return r; };
+  return { count: () => n, restore: () => { s.get = get; s.all = all; } };
+}
+
+test('a launcher scores and offers kind mail without reading its text, in both wake modes', async t => {
+  for (const mode of ['legacy', 'scored']) {
+    const { s } = fixture(t);
+    if (mode === 'scored') setWorkspaceSettings(s, { wake_mode: 'scored' });
+    live(s, 'opus-3'); progress0(s, 'opus-3');
+    const m = as(s, 'opus-1', () => send(s, ['opus-*'], 'BODY-NEVER-READ', { urgency: 10, reason: 'test', noConfirm: true }));
+    const reads = bodyReads(s, 'BODY-NEVER-READ');
+    try {
+      const offered = await as(s, 'opus-3', () => waitForWork(s, { timeout: 1, kindMail: 'offer', ...(mode === 'legacy' ? { settle: 0 } : {}) }));
+      assert.equal(offered.digest?.entries.find(e => e.id === m.id)?.kind, 'kind-mail', mode);
+      if (mode === 'scored') assert.equal(offered.digest.score.total, 10);
+      assert.equal(reads.count(), 0, `${mode}: no body read`);
+    } finally { reads.restore(); }
+  }
+});
+
+async function launcher(t, mode) {
+  const { s } = fixture(t);
+  if (mode === 'scored') setWorkspaceSettings(s, { wake_mode: 'scored' });
+  const thread = `thread-${mode}-0000-0000-000000000000`;
+  const session = as(s, 'opus-3', () => registerSession(s, { provider: 'codex', external_id: thread }));
+  const binding = { session: Number(session.id.slice(1)), thread };
+  progress0(s, 'opus-3');
+  const epoch = as(s, 'opus-3', () => enrollPendingWake(s, binding));
+  const progress = as(s, 'opus-3', () => getNotificationProgress(s));
+  const wait = (o = {}) => as(s, 'opus-3', () => waitForWork(s, { timeout: 1, kindMail: 'offer', ...(mode === 'legacy' ? { settle: 0 } : {}), ...o }));
+  return { s, thread, epoch, progress, wait };
+}
+
+test('staging checks offers again: one another slot took is dropped, unrelated work stays, and nothing left stages nothing', async t => {
+  for (const mode of ['legacy', 'scored']) {
+    const f = await launcher(t, mode), { s } = f;
+    live(s, 'opus-2');
+    const m = as(s, 'opus-1', () => send(s, ['opus-*'], 'raced at stage', { urgency: 10, reason: 'test', noConfirm: true }));
+    const result = await f.wait();
+    assert.ok(result.digest.entries.some(e => e.id === m.id && e.kind === "kind-mail"), `${mode}: ${JSON.stringify(result)}`);
+    as(s, 'opus-2', () => s.tx(() => claimKindMail(s, 'opus-2'))); // the race: another slot claims before the stage
+    assert.equal(as(s, 'opus-3', () => stagePendingWake(s, f.epoch, f.progress, result)), 0, `${mode}: nothing staged`);
+    assert.notEqual(s.get("SELECT action FROM events WHERE entity='wake-delivery' ORDER BY id DESC LIMIT 1")?.action, 'pending');
+    // With unrelated named mail beside it, the named mail is staged and the lost offer is not.
+    const other = as(s, 'opus-1', () => send(s, ['opus-*'], 'second', { urgency: 10, reason: 'test', noConfirm: true }));
+    const named = as(s, 'astra-1', () => send(s, ['opus-3'], 'named to opus-3', { urgency: 10, reason: 'test', noConfirm: true }));
+    // The digest a settled wait would bring: the new offer beside the named mail (a settle-0 wait returns on the first).
+    const offer = (await f.wait()).digest.entries.find(e => e.id === other.id);
+    assert.ok(offer, mode);
+    const mixed = { reason: 'digest', role: 'opus-3', cursor: s.get('SELECT max(id) n FROM events').n,
+      digest: { entries: [offer, { id: named.id, from: 'astra-1', kind: 'urgent', summary: 'named', group: 'other' }], total: 2, flush: 'quiet', settle: 0, settle_max: 0, has_more: false } };
+    as(s, 'opus-2', () => s.tx(() => claimKindMail(s, 'opus-2')));
+    const id = as(s, 'opus-3', () => stagePendingWake(s, f.epoch, f.progress, mixed));
+    assert.ok(id > 0);
+    const staged = JSON.parse(s.get('SELECT detail FROM events WHERE id=?', id).detail).result.digest.entries.map(e => e.id);
+    assert.ok(staged.includes(named.id) && !staged.includes(other.id), `${mode}: ${staged}`);
+  }
+});
+
+test('a staged unclaimed notice is printed in full when the pending wake is read, in both wake modes', async t => {
+  for (const mode of ['legacy', 'scored']) {
+    const f = await launcher(t, mode), { s } = f;
+    const m = as(s, 'opus-3', () => send(s, ['astra-*'], 'NOBODY-TAKES-THIS', { needsReply: true, noConfirm: true }));
+    const result = await f.wait({ clock: lateClock(Date.now() + LONG_MS + 1_000) });
+    assert.equal(result.digest?.entries.find(e => e.id === m.id)?.kind, 'unclaimed', mode);
+    const id = as(s, 'opus-3', () => stagePendingWake(s, f.epoch, f.progress, result));
+    assert.ok(id > 0);
+    const before = process.env.CODEX_THREAD_ID; process.env.CODEX_THREAD_ID = f.thread; s.actor = 'opus-3';
+    try {
+      const out = await wake(s, { pending: true });
+      assert.match(out.text, /still unclaimed: no slot took it in time\. sassato sent --claims --as opus-3/, mode);
+      assert.doesNotMatch(out.text, /NOBODY-TAKES-THIS/);
+      assert.ok(!out.delivered.includes(m.id));
+      out.commit();
+    } finally { s.actor = 'human'; if (before === undefined) delete process.env.CODEX_THREAD_ID; else process.env.CODEX_THREAD_ID = before; }
+  }
 });

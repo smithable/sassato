@@ -123,6 +123,17 @@ export function sweepClaims(s: Store, options: { kinds?: string[]; role?: string
  * A kind message's claim cycle: how many claims it has had. A launcher offers a message once per cycle, so a slot that
  * lost the race offers it again after the winner gives it back, and one whose offer nobody claimed does not spin.
  */
+/** The sender's notice for its unclaimed kind mail: fixed text, never the mail's own. */
+export function unclaimedNotice(role: string, workspace: string): string {
+  return `your mail to a kind is still unclaimed: no slot took it in time. sassato sent --claims --as ${role} --workspace ${workspace}`;
+}
+
+/** Offers a staged wake still may make: the message is still claimable by the role, in the same claim cycle. */
+export function offersStanding(s: Store, role: string, offers: { id: string; offer?: string }[]): Set<string> {
+  const open = new Set(claimable(s, role, Date.now(), 1000).map(m => `M${m.message_id}`));
+  return new Set(offers.filter(o => open.has(o.id) && o.offer === offerKey(s, Number(o.id.slice(1)))).map(o => o.id));
+}
+
 export function offerKey(s: Store, messageId: number): string {
   return `M${messageId}@${Number(s.get('SELECT count(*) AS n FROM kind_claims WHERE workspace_id=? AND message_id=?', s.ws, messageId)!.n)}`;
 }

@@ -287,6 +287,8 @@ async function observe(s:Store,human:string,remote:string,thread:string,clock:()
       inspect();
       const pending=stagePendingWake(s,epoch,progress,result);
       if(pendingStop(s))return await stop();
+      // Only offers another slot took meanwhile: nothing was staged; wait again (they are no longer claimable).
+      if(!pending)continue;
       inspect();
       if(!await queue(false,pending))return await stop();
       // A queued line reaches the window only when its current turn ends, which can take far longer than five

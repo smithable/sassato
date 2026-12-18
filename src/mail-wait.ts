@@ -1,4 +1,4 @@
-import { claimable, claimedAsSent, claimKindMail, kindDue, noticeUnclaimed, offerKey, sweepClaims } from './kind-mail.js';
+import { claimable, claimedAsSent, claimKindMail, kindDue, noticeUnclaimed, offerKey, sweepClaims, unclaimedNotice } from './kind-mail.js';
 import { kindsOf } from './kinds.js';
 import { WAKEABLE_TASK_SQL, offeredTask } from './pick.js';
 import { kindRefusal, slotsOf } from './kinds.js';
@@ -413,7 +413,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
       if(kindMode==='offer') {
         // The launcher never claims: at a due it only gives back claims that are over and tells its role's unclaimed mail.
         if(look.due<=at)for(const id of s.tx(()=>{sweepClaims(s,{now:at,kinds:kindsOf(s,actor)});return noticeUnclaimed(s,actor,at);}))
-          if(!add({id,from:actor,kind:'unclaimed',summary:`your mail to a kind is still unclaimed: no slot took it in time. sassato sent --claims --as ${actor} --workspace ${s.workspace}`,group:'other'}))return digest('capacity');
+          if(!add({id,from:actor,kind:'unclaimed',summary:unclaimedNotice(actor,s.workspace),group:'other'}))return digest('capacity');
         for(const {m,offer} of s.snapshot(()=>claimable(s,actor,at).map(m=>({m,offer:offerKey(s,Number(m.message_id))})))) {
           const id=`M${m.message_id}`;
           if(offered.has(offer)||observer?.deliveredMail.has(offer))continue;
@@ -422,7 +422,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
         }
       } else if(look.open.length||look.due<=at) {
         const unclaimed=s.tx(()=>{claimKindMail(s,actor,{now:at});return noticeUnclaimed(s,actor,at);});
-        for(const id of unclaimed)if(!add({id,from:actor,kind:'unclaimed',summary:`your mail to a kind is still unclaimed: no slot took it in time. sassato sent --claims --as ${actor} --workspace ${s.workspace}`,group:'other'}))return digest('capacity');
+        for(const id of unclaimed)if(!add({id,from:actor,kind:'unclaimed',summary:unclaimedNotice(actor,s.workspace),group:'other'}))return digest('capacity');
       }
       // A due the look could not settle (a claim another waiter must sweep) is looked at again in a minute, never at once.
       if(look.due<=at||look.open.length){const next=s.snapshot(()=>kindDue(s,actor,clock.now()));kindNext=next>clock.now()?next:at+60_000;}
@@ -910,7 +910,7 @@ interface ScoredEntry extends ScoredItem {
 
 /** Read every eligible obligation in one snapshot, including quiet mail that has no timer. */
 /** A message's scored item: its points (or urgency), the orchestrator's deferral, and its age from its sent event. */
-function scoredMail(s:Store,actor:string,settings:WorkspaceSettings,skip:Set<string>,event:Row,message:Row):ScoredEntry|undefined {
+function scoredMail(s:Store,actor:string,settings:WorkspaceSettings,skip:Set<string>,event:Row,message:Row,summary?:string):ScoredEntry|undefined {
   let mirror=false;
   try {const audit=JSON.parse(event.detail);if(audit?.daily_feedback)return undefined;mirror=audit?.workflow_mirror===true||typeof audit?.task_id==='string'&&typeof audit?.body==='string';} catch { /* Read the stored message flags if older audit metadata is absent. */ }
   const points=message.urgency??(message.urgent?5:message.reply?3:1);
@@ -919,7 +919,8 @@ function scoredMail(s:Store,actor:string,settings:WorkspaceSettings,skip:Set<str
   const weight=mirror||deferred?0:points;
   const kind=message.reply?'reply-needed':message.urgent||weight>=5?'urgent':'mail';
   if(!message.wake_now&&weight<=1&&skip.has(kind))return undefined;
-  const entry:DigestEntry={id:event.entity_id,event_id:`E${event.id}`,from:message.sender,kind,group:digestGroup(kind),summary:digestText(noticeBody(s,message.id,message.body)),
+  // An offer passes its own summary: its body is never read (T4245).
+  const entry:DigestEntry={id:event.entity_id,event_id:`E${event.id}`,from:message.sender,kind,group:digestGroup(kind),summary:summary??digestText(noticeBody(s,message.id,message.body)),
     ...(message.task_id?{task:`T${message.task_id}`}:{})};
   return {at:Date.parse(event.created_at),event:event.id,weight,entry,...(deferred?{maxWaitSeconds:ORDINARY_MAIL_SECONDS}:{}),...(message.wake_now?{immediate:'now' as const}:{})};
 }
@@ -944,7 +945,7 @@ function scoredEntries(s:Store,actor:string,cursor:number,settings:WorkspaceSett
     if(event.action==='unclaimed') {
       if(seen.has(event.id))continue;
       found.push({at:Date.parse(event.created_at),event:event.id,weight:3,entry:{id:event.entity_id,event_id:`E${event.id}`,from:actor,kind:'unclaimed',group:'other',
-        summary:`your mail to a kind is still unclaimed: no slot took it in time. sassato sent --claims --as ${actor} --workspace ${s.workspace}`}});
+        summary:unclaimedNotice(actor,s.workspace)}});
       continue;
     }
     if(event.actor===actor&&event.entity!=='supervisor-ping'&&event.entity!=='reminder'&&event.entity!=='job'&&!ownTick(event))continue;
@@ -1029,10 +1030,11 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
         const settings=workspaceSettings(s),skip=new Set(settings.digest_skip?.[actor]??[]);
         return claimable(s,actor,at).flatMap(m=>{
           const sent=s.get("SELECT id,entity,entity_id,actor,action,detail,created_at FROM events WHERE workspace_id=? AND entity='message' AND entity_id=? AND action='sent' ORDER BY id LIMIT 1",s.ws,`M${m.message_id}`);
-          const message=sent&&s.get(`SELECT 'unread' AS state,m.id,m.sender,m.body,m.task_id,m.reply,m.urgent,m.urgency,coalesce(m.immediate,${MESSAGE_NOW_SQL}) AS wake_now
+          // Metadata only: an offer never reads the mail's text.
+          const message=sent&&s.get(`SELECT 'unread' AS state,m.id,m.sender,m.task_id,m.reply,m.urgent,m.urgency,coalesce(m.immediate,${MESSAGE_NOW_SQL}) AS wake_now
             FROM messages m WHERE m.workspace_id=? AND m.id=?`,s.ws,m.message_id);
-          const item=message&&scoredMail(s,actor,settings,skip,sent,message);
-          return item?[{...item,entry:{...item.entry,kind:'kind-mail',offer:offerKey(s,Number(m.message_id)),summary:`mail to ${m.kind}; this wake claims it for ${actor}`}}]:[];
+          const item=message&&scoredMail(s,actor,settings,skip,sent,message,`mail to ${m.kind}; this wake claims it for ${actor}`);
+          return item?[{...item,entry:{...item.entry,kind:'kind-mail',offer:offerKey(s,Number(m.message_id))}}]:[];
         });
       });
     } else if(look.open.length||look.due<=at)s.tx(()=>{claimKindMail(s,actor,{now:at});noticeUnclaimed(s,actor,at);});
