@@ -176,6 +176,11 @@ function offerLapsed(s: Store, o: Row, now: number): string | undefined {
     AND json_extract(detail,'$.offer')=? LIMIT 1`, s.ws, PLACEMENT, o.task, Number(o.event));
   if (said) return String(JSON.parse(String(said.detail)).reason);
   if (now >= Number(o.until)) return 'its time ran out';
+  // A STOP of the slot since the offer ends it, even when resumed before this round saw it.
+  if (s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity='stop' AND action='requested' AND id>? AND json_extract(detail,'$.role')=? LIMIT 1`, s.ws, Number(o.event), o.role))
+    return 'a STOP of the slot came after it';
+  const row = s.get('SELECT for_kind FROM tasks WHERE workspace_id=? AND id=?', s.ws, Number(String(o.task).slice(1)));
+  if (row?.for_kind !== o.kind) return 'the task is no longer for this kind';
   const w = liveWorker(s, o.role);
   if (!w || w.id !== o.worker_id || Number(w.generation) !== Number(o.generation)) return 'the generation it was made to is gone';
   if (activeStop(s, [o.role])) return 'a STOP is active for the slot';

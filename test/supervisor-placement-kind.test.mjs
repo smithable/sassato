@@ -181,8 +181,9 @@ test('a claim between the plan and its write leaves placement writing nothing (T
   f.live('opus-2');
   const id = f.kind('Raced');
   const mine = f.slot('opus-2'), real = f.s.tx.bind(f.s);
-  let once = true;
-  f.s.tx = (fn) => { if (once) { once = false; takeTask(mine, id); } return real(fn); };
+  // The round's first transaction settles offers; the second is the write: the claim lands between plan and write.
+  let n = 0;
+  f.s.tx = (fn) => { if (++n === 2) takeTask(mine, id); return real(fn); };
   const placed = f.round();
   f.s.tx = real;
   assert.deepEqual(placed.filter((p) => p.task === id), []);
@@ -279,8 +280,8 @@ test('an offer that lapsed stays lapsed after a resume or a return to placement 
   f.live('opus-2');
   const id = f.kind('Revive?'), now = Date.now();
   assert.equal(f.round(now)[0].outcome, 'offered');
+  // Stopped and resumed between two rounds: no round saw the STOP, and the offer still ends.
   f.as('human', () => requestStop(f.s, ['opus-2']));
-  f.round(now + 1000);
   f.as('human', () => resumeWork(f.s, ['opus-2']));
   const after = f.round(now + 2000).filter((p) => p.task === id);
   assert.ok(after.every((p) => !/offered to opus-2/.test(p.reason)), JSON.stringify(after));
@@ -300,4 +301,15 @@ test('a STOP for the supervisor between the scan and the write keeps an unclaime
   assert.deepEqual(f.as('lead', () => endUnclaimedHolds(f.s, Date.now())), []);
   f.s.tx = real;
   assert.equal(f.s.task(id).owner, 'opus-1');
+});
+
+test('an offer ends when its task is moved to another kind (T4240)', (t) => {
+  const f = fixture(t, { placement: ['opus-2', 'sonnet-1'] });
+  f.live('opus-2'); f.live('sonnet-1');
+  const id = f.kind('Moved');
+  const first = f.round();
+  assert.equal(first[0]?.role, 'opus-2', JSON.stringify(first));
+  f.s.run("UPDATE tasks SET for_kind='sonnet-*', needs='sonnet', version=version+1 WHERE id=?", Number(id.slice(1)));
+  const [o] = f.round().filter((p) => p.task === id);
+  assert.equal(o.outcome, 'offered'); assert.equal(o.role, 'sonnet-1');
 });
