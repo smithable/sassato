@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask, takeTask, updateTask } from '../dist/tasks.js';
+import { addTopic } from '../dist/topics.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { fixtureConfig } from './fixtures/team.mjs';
 
@@ -40,4 +41,16 @@ test('the orchestrator changes nothing else of another role\'s task, nor a held 
   assert.throws(() => updateTask(lead, held.id, { version: 2, forRole: 'b' }), /It is held by a/);
   const only = addTask(as('human'), { title: 'Human only', humanOnly: true, forRole: 'human' });
   assert.throws(() => updateTask(lead, only.id, { version: only.version, forRole: 'b' }), refused);
+});
+
+test('a topic\'s keeper is not retargeted by the orchestrator; a human\'s line run through a relay says it needs recorded approval', t => {
+  const as = fixture(t);
+  const lead = as('lead');
+  const topic = addTopic(as('a'), { title: 'A\'s topic', keeper: 'a' });
+  const before = as('a').task(topic.id);
+  assert.throws(() => updateTask(lead, topic.id, { version: before.version, forRole: 'b' }), /Only the owner, an unowned task's creator or target, or a human role may modify this task/);
+  assert.equal(as('a').task(topic.id).for_role, before.for_role);
+  const task = addTask(as('c'), { title: 'Made by c for a', forRole: 'a' });
+  const relayed = as('human'); relayed.relay = 'lead';
+  assert.throws(() => updateTask(relayed, task.id, { version: task.version, forRole: 'b' }), /lead relays for human: this line runs in lead's session.*Add --approved-by-human with the said entry number/);
 });
