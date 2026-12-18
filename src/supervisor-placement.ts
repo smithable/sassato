@@ -75,8 +75,9 @@ export function contextOf(s: Store, role: string, row: Row, now: number, worker:
   const mine = areas(row), deps = new Set(s.all('SELECT depends_on FROM dependencies WHERE workspace_id=? AND task_id=?', s.ws, row.id).map((d) => Number(d.depends_on)));
   // Only what this generation itself saw: from its own first transition, which an earlier generation's writes precede.
   const born = s.get('SELECT min(created_at) at FROM managed_transitions WHERE worker_id=? AND generation=?', worker.id, worker.generation)?.at;
-  if (!born) return undefined;
-  const since = new Date(Math.max(now - CONTEXT_MS, Date.parse(String(born)))).toISOString();
+  const start = born ? Date.parse(String(born)) : NaN;
+  if (!Number.isFinite(start)) return undefined;
+  const since = new Date(Math.max(now - CONTEXT_MS, start)).toISOString();
   const touched = s.all(`SELECT t.id,t.area,max(e.created_at) at FROM tasks t JOIN events e ON e.workspace_id=t.workspace_id AND e.entity='task' AND e.entity_id='T'||t.id
     WHERE t.workspace_id=? AND t.owner=? AND t.status IN ('done','doing','review','blocked') AND t.id!=? AND e.actor=? AND e.created_at>=?
     GROUP BY t.id ORDER BY at DESC,t.id DESC`, s.ws, role, row.id, role, since);
@@ -144,11 +145,18 @@ function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: st
   return { outcome: 'waiting', reason: reasons.join('; ') };
 }
 
+/** A start request with no outcome yet names the task. */
+const startAskedFor = (s: Store, task: string): boolean =>
+  !!s.get(`SELECT 1 FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity=? GROUP BY entity_id)
+    AND action='requested' AND json_extract(detail,'$.task')=? LIMIT 1`, s.ws, START, task);
+
 /** Writes one plan, after every read that decided it is made again inside this transaction. */
 function apply(s: Store, row: Row, plan: Plan, again: () => Plan, ready = true): Placed | undefined {
   return s.tx(() => {
     const current = s.task(`T${row.id}`);
     if (current.version !== row.version) return undefined;
+    // A start asked for this task since the read is that start's to finish.
+    if (startAskedFor(s, `T${row.id}`)) return undefined;
     // Still ready: a dependency reopened or a blocker added since the read changes no version of this task.
     if (ready && !readyRows(s).rows.some((r) => r.id === row.id)) return undefined;
     const now = again();
@@ -218,9 +226,8 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
   };
   for (const row of rows) {
     const task = `T${row.id}`;
-    // A start or an offer already on its way for this task is the other path's to finish.
-    if (s.get(`SELECT 1 FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity=? GROUP BY entity_id)
-      AND action='requested' AND json_extract(detail,'$.task')=? LIMIT 1`, s.ws, START, task)) continue;
+    // A start already on its way for this task is that start's to finish.
+    if (startAskedFor(s, task)) continue;
     const target = (row.owner ?? row.for_role) as string | null;
     // A task named for a role outside placement_roles stays on its existing path; one for a live role is that role's.
     if (target && (!roles.includes(target) || liveWorker(s, target))) continue;

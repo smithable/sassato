@@ -362,3 +362,35 @@ test('review round 3: a generation started after the context was written has no 
   const second = out.find((p) => p.task === two);
   assert.equal(second.outcome, 'waiting'); assert.match(second.reason, /heavy task was given already this round/);
 });
+
+test('review round 4: an unreadable generation start is no context; a start asked between read and write wins (T4227)', (t) => {
+  const f = fixture(t);
+  f.done('a', 'Before', 'studio');
+  f.live('a', 'T1', 'not a time');
+  const id = f.task('In studio', { area: 'studio' });
+  const [placed] = f.round();
+  assert.equal(placed.task, id); assert.equal(placed.outcome, 'waiting');
+  const g = fixture(t);
+  g.done('a', 'Before', 'studio'); g.live('a');
+  const other = g.task('Raced', { area: 'studio' });
+  const real = g.s.tx.bind(g.s);
+  let once = true;
+  g.s.tx = (fn) => { if (once) { once = false; g.as('lead', () => g.s.event('supervisor-start', 'b', 'requested', { task: other, checkout: g.checkout })); } return real(fn); };
+  assert.deepEqual(g.round().filter((p) => p.task === other), []);
+  g.s.tx = real;
+  assert.equal(g.s.task(other).owner, null);
+});
+
+test('review round 4: one heavy task a round across a fresh start and a live assignment, in both orders (T4227)', (t) => {
+  for (const freshFirst of [true, false]) {
+    const f = fixture(t, { start: ['b'] });
+    f.done('a', 'Before', 'studio'); f.live('a');
+    f.retired('b');
+    const live = f.task('Heavy for a', { area: 'studio', heavy: true, priority: freshFirst ? 50 : 60 });
+    const fresh = f.task('Heavy for a fresh one', { area: 'docs', heavy: true, priority: freshFirst ? 60 : 50 });
+    const out = f.round();
+    const first = out.find((p) => p.task === (freshFirst ? fresh : live)), second = out.find((p) => p.task === (freshFirst ? live : fresh));
+    assert.equal(first.outcome, freshFirst ? 'fresh-start' : 'assigned', JSON.stringify(out));
+    assert.equal(second.outcome, 'waiting'); assert.match(second.reason, /heavy task was given already this round/);
+  }
+});
