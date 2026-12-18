@@ -516,6 +516,12 @@ an unanswered ping so that sustained silence can still be detected. Pending wake
 before delivery. A replacement warning applies only to the block that prompted it, even if another
 block follows an unblock.
 
+If a role is stopped during the gap, the running service remembers its outstanding ping without
+writing to the stopped role. Other roles continue on their own schedules. After resume the service
+checks that the same ping is still current and unanswered before retiring it if expired. It checks
+the work again before asking for a response. A different generation keeps its own deadline.
+A resume between observation and action cannot trigger a silent restart on the deferred ping (T4097).
+
 **A silent live generation** (part B). `sassato workspace set --end-silent-roles ROLE --as HUMAN` (human only, a subset of
 `restart_roles`, empty by default; on only after Johan's answer to H433, since H332 forbids a forced end of a worker that
 has not declared ready) lets the round end a live generation that is silent: running, released half an hour or more ago,

@@ -1856,3 +1856,24 @@ test('two sleep gaps leave the same live generation in place with a fresh ping e
   assert.equal(seen.size,3);
   assert.ok(!log.some(e=>e.step==='signal'));
 });
+
+test('resume between sleep observation and actuation cannot end a stopped generation (T4097)', async t => {
+  const { f, io, log, id, pid } = await runningGeneration(t);
+  let now = Date.now();
+  io.clock = {previous:now, interval:60000};
+  io.look = (...args) => silentLook(f, {ping:lookAt(...args).ping, checkpoint_minutes:5, stalled_task:null})(...args);
+  const round = () => runRound(f.s,now,io).find(row=>row.role==='builder')?.decision.verdict;
+  assert.equal(round(),'nudge');
+  asHuman(f,()=>requestStop(f.s,['builder']));
+  now += 3600000;
+  round();
+  asHuman(f,()=>resumeWork(f.s,['builder']));
+  await successorRound(f.s,now,io);
+  now += 60000;
+  assert.equal(round(),'nudge');
+  await successorRound(f.s,now,io);
+  assert.equal(worker(f).id,id);
+  assert.equal(worker(f).pid,pid);
+  assert.equal(worker(f).state,'running');
+  assert.ok(!log.some(e=>e.step==='signal'));
+});

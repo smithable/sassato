@@ -11,7 +11,7 @@ import { setHold, clearHold } from '../dist/install-hold.js';
 import { initWorkspace } from '../dist/admin.js';
 import { inbox, processIdentity, send, setRole } from '../dist/coordination.js';
 import { addTask, takeTask, noteTask } from '../dist/tasks.js';
-import { requestStop } from '../dist/control.js';
+import { requestStop, resumeWork } from '../dist/control.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { CHECKPOINT_ASK_MINUTES, decide, heldLocks, logDestination, lookAt, openLog, readLog, runRound, runService } from '../dist/supervisor-service.js';
 
@@ -516,5 +516,40 @@ test('two sleeps renew the response window twice, then genuine silence counts', 
   f.s.run("UPDATE tasks SET owner='a' WHERE owner='b'");
   mock.timers.tick(HOUR);
   assert.equal(round(), 'ok');
+  assert.equal(currentPing(f.s, 'b'), undefined);
+});
+
+test('a role stopped across sleep gets its own fresh window on resume (T4097)', t => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { supervised_roles: ['a', 'b'], nudge_escalate: 'lead' });
+  for (const role of ['a','b']) f.doing(role, 'Held by ' + role);
+  const io = { ...f.io((...args) => ({ ...lookAt(...args), session: 'running', silent_enough: true,
+    quiet: false, checkpoint_minutes: 5, stalled_task: null })), clock: { previous: Date.now(), interval: 60000 } };
+  const round = () => Object.fromEntries(f.as('c', () => runRound(f.s, Date.now(), io)).map(r => [r.role, r.decision.verdict]));
+  assert.deepEqual(round(), { a: 'nudge', b: 'nudge' });
+  const old = currentPing(f.s, 'b'), other = currentPing(f.s, 'a');
+  requestStop(f.s, ['b']);
+  mock.timers.tick(HOUR);
+  assert.deepEqual(round(), { a: 'nudge', b: 'stand-down' });
+  const renewed = currentPing(f.s, 'a');
+  assert.notEqual(renewed.id, other.id);
+  mock.timers.tick(60000);
+  assert.equal(round().a, 'pending');
+  assert.equal(currentPing(f.s, 'b').id, old.id);
+  resumeWork(f.s, ['b']);
+  assert.equal(round().b, 'nudge');
+  const fresh = currentPing(f.s, 'b');
+  assert.notEqual(fresh.id, old.id);
+  assert.equal(Date.parse(fresh.deadline), Date.now() + PING_DEADLINE_MS);
+  assert.equal(currentPing(f.s, 'a').id, renewed.id);
+  assert.throws(() => f.as('b', () => acknowledgeSupervisorPing(f.s, old.nonce, 0)), /superseded/);
+  for (let i = 0; i < 30; i++) { mock.timers.tick(60000); round(); }
+  assert.equal(round().b, 'unanswered');
+  requestStop(f.s, ['b']);
+  mock.timers.tick(HOUR);
+  round();
+  f.s.run("UPDATE tasks SET owner='a' WHERE owner='b'");
+  resumeWork(f.s, ['b']);
+  assert.equal(round().b, 'ok');
   assert.equal(currentPing(f.s, 'b'), undefined);
 });
