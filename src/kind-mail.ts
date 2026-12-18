@@ -223,7 +223,7 @@ export function claimedAsSent(s: Store, role: string, event: Row): Row | undefin
   let detail: Row; try { detail = JSON.parse(event.detail); } catch { return undefined; }
   if (detail.role !== role) return undefined;
   const claim = s.get('SELECT 1 FROM kind_claims WHERE workspace_id=? AND id=? AND role=? AND released_at IS NULL AND done_at IS NULL AND delivered_at IS NULL', s.ws, detail.claim, role);
-  const sent = claim && s.get("SELECT id,entity,entity_id,actor,action,detail FROM events WHERE workspace_id=? AND entity='message' AND entity_id=? AND action='sent' ORDER BY id LIMIT 1", s.ws, event.entity_id);
+  const sent = claim && s.get("SELECT id,entity,entity_id,actor,action,detail,created_at FROM events WHERE workspace_id=? AND entity='message' AND entity_id=? AND action='sent' ORDER BY id LIMIT 1", s.ws, event.entity_id);
   return sent ? { ...sent, id: event.id } : undefined;
 }
 

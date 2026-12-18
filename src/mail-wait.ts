@@ -414,8 +414,8 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
         // The launcher never claims: at a due it only gives back claims that are over and tells its role's unclaimed mail.
         if(look.due<=at)for(const id of s.tx(()=>{sweepClaims(s,{now:at,kinds:kindsOf(s,actor)});return noticeUnclaimed(s,actor,at);}))
           if(!add({id,from:actor,kind:'unclaimed',summary:`your mail to a kind is still unclaimed: no slot took it in time. sassato sent --claims --as ${actor} --workspace ${s.workspace}`,group:'other'}))return digest('capacity');
-        for(const m of s.snapshot(()=>claimable(s,actor,at))) {
-          const id=`M${m.message_id}`,offer=s.snapshot(()=>offerKey(s,Number(m.message_id)));
+        for(const {m,offer} of s.snapshot(()=>claimable(s,actor,at).map(m=>({m,offer:offerKey(s,Number(m.message_id))})))) {
+          const id=`M${m.message_id}`;
           if(offered.has(offer)||observer?.deliveredMail.has(offer))continue;
           offered.add(offer);
           if(!add({id,from:String(m.sender),kind:'kind-mail',summary:`mail to ${m.kind}; this wake claims it for ${actor}`,group:'other',offer},Number(m.urgent)===1))return digest('capacity');
@@ -909,6 +909,20 @@ interface ScoredEntry extends ScoredItem {
 }
 
 /** Read every eligible obligation in one snapshot, including quiet mail that has no timer. */
+/** A message's scored item: its points (or urgency), the orchestrator's deferral, and its age from its sent event. */
+function scoredMail(s:Store,actor:string,settings:WorkspaceSettings,skip:Set<string>,event:Row,message:Row):ScoredEntry|undefined {
+  let mirror=false;
+  try {const audit=JSON.parse(event.detail);if(audit?.daily_feedback)return undefined;mirror=audit?.workflow_mirror===true||typeof audit?.task_id==='string'&&typeof audit?.body==='string';} catch { /* Read the stored message flags if older audit metadata is absent. */ }
+  const points=message.urgency??(message.urgent?5:message.reply?3:1);
+  const deferred=settings.orchestrator===actor && !mirror && !message.urgent && !message.reply && points===1;
+  if(deferred && message.state!=='unread')return undefined;
+  const weight=mirror||deferred?0:points;
+  const kind=message.reply?'reply-needed':message.urgent||weight>=5?'urgent':'mail';
+  if(!message.wake_now&&weight<=1&&skip.has(kind))return undefined;
+  const entry:DigestEntry={id:event.entity_id,event_id:`E${event.id}`,from:message.sender,kind,group:digestGroup(kind),summary:digestText(noticeBody(s,message.id,message.body)),
+    ...(message.task_id?{task:`T${message.task_id}`}:{})};
+  return {at:Date.parse(event.created_at),event:event.id,weight,entry,...(deferred?{maxWaitSeconds:ORDINARY_MAIL_SECONDS}:{}),...(message.wake_now?{immediate:'now' as const}:{})};
+}
 function scoredEntries(s:Store,actor:string,cursor:number,settings:WorkspaceSettings,seen:Set<number>,deliveredMail?:ReadonlySet<string>):ScoredEntry[] {
   const skip=new Set(settings.digest_skip?.[actor]??[]);
   const found:ScoredEntry[]=[];
@@ -934,7 +948,7 @@ function scoredEntries(s:Store,actor:string,cursor:number,settings:WorkspaceSett
       continue;
     }
     if(event.actor===actor&&event.entity!=='supervisor-ping'&&event.entity!=='reminder'&&event.entity!=='job'&&!ownTick(event))continue;
-    const at=Date.parse(raw.created_at);
+    const at=Date.parse(event.created_at);
     if(event.entity==='message'){
       if(seen.has(event.id)||deliveredMail?.has(event.entity_id))continue;
       const message=s.get(`SELECT r.state,m.id,m.sender,m.body,m.task_id,m.reply,m.urgent,m.urgency,
@@ -942,17 +956,10 @@ function scoredEntries(s:Store,actor:string,cursor:number,settings:WorkspaceSett
         FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id
         WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND 'M'||m.id=?`,s.ws,actor,event.entity_id);
       if(!message)continue;
-      let mirror=false;
-      try {const audit=JSON.parse(event.detail);if(audit?.daily_feedback)continue;mirror=audit?.workflow_mirror===true||typeof audit?.task_id==='string'&&typeof audit?.body==='string';} catch { /* Read the stored message flags if older audit metadata is absent. */ }
-      const points=message.urgency??(message.urgent?5:message.reply?3:1);
-      const deferred=settings.orchestrator===actor && !mirror && !message.urgent && !message.reply && points===1;
-      if(deferred && message.state!=='unread')continue;
-      const weight=mirror||deferred?0:points;
-      const kind=message.reply?'reply-needed':message.urgent||weight>=5?'urgent':'mail';
-      if(!message.wake_now&&weight<=1&&skip.has(kind))continue;
-      const entry:DigestEntry={id:event.entity_id,event_id:`E${event.id}`,from:message.sender,kind,group:digestGroup(kind),summary:digestText(noticeBody(s,message.id,message.body)),
-        ...(message.task_id?{task:`T${message.task_id}`}:{})};
-      found.push({at,event:event.id,weight,entry,...(deferred?{maxWaitSeconds:ORDINARY_MAIL_SECONDS}:{}),...(message.wake_now?{immediate:'now' as const}:{})});
+      // T4245: a kind's mail counts once for its claimer, by the claim; the sent event counts for named recipients only.
+      if(raw.action==='sent'&&s.get('SELECT 1 FROM kind_claims WHERE workspace_id=? AND message_id=? AND role=?',s.ws,message.id,actor))continue;
+      const item=scoredMail(s,actor,settings,skip,event,message);
+      if(item)found.push(item);
       continue;
     }
     let signal=workflow(s,actor,event);
@@ -1017,14 +1024,17 @@ async function waitForScoredWork(s:Store,actor:string,cursor:number,initialLates
     const at=clock.now(),look=s.snapshot(()=>({open:claimable(s,actor,at),due:kindDue(s,actor,at)}));
     if(kindMode==='offer') {
       if(look.due<=at)s.tx(()=>{sweepClaims(s,{now:at,kinds:kindsOf(s,actor)});noticeUnclaimed(s,actor,at);});
-      offers=s.snapshot(()=>claimable(s,actor,at).map(m=>{
-        const sent=s.get("SELECT id,created_at FROM events WHERE workspace_id=? AND entity='message' AND entity_id=? AND action='sent'",s.ws,`M${m.message_id}`);
-        const weight=Number(m.urgent)?5:Number(m.reply)?3:1,kind=Number(m.reply)?'reply-needed':Number(m.urgent)?'urgent':'mail';
-        return {at:Date.parse(sent?.created_at??new Date(at).toISOString()),event:Number(sent?.id??0),weight,
-          ...(Number(m.immediate)?{immediate:'now' as const}:{}),
-          entry:{id:`M${m.message_id}`,from:String(m.sender),kind:'kind-mail',group:digestGroup(kind),offer:offerKey(s,Number(m.message_id)),
-            summary:`mail to ${m.kind}; this wake claims it for ${actor}`}};
-      }));
+      // Scored as the same mail named to this role would be (points, urgency, deferral, age from its sending).
+      offers=s.snapshot(()=>{
+        const settings=workspaceSettings(s),skip=new Set(settings.digest_skip?.[actor]??[]);
+        return claimable(s,actor,at).flatMap(m=>{
+          const sent=s.get("SELECT id,entity,entity_id,actor,action,detail,created_at FROM events WHERE workspace_id=? AND entity='message' AND entity_id=? AND action='sent' ORDER BY id LIMIT 1",s.ws,`M${m.message_id}`);
+          const message=sent&&s.get(`SELECT 'unread' AS state,m.id,m.sender,m.body,m.task_id,m.reply,m.urgent,m.urgency,coalesce(m.immediate,${MESSAGE_NOW_SQL}) AS wake_now
+            FROM messages m WHERE m.workspace_id=? AND m.id=?`,s.ws,m.message_id);
+          const item=message&&scoredMail(s,actor,settings,skip,sent,message);
+          return item?[{...item,entry:{...item.entry,kind:'kind-mail',offer:offerKey(s,Number(m.message_id)),summary:`mail to ${m.kind}; this wake claims it for ${actor}`}}]:[];
+        });
+      });
     } else if(look.open.length||look.due<=at)s.tx(()=>{claimKindMail(s,actor,{now:at});noticeUnclaimed(s,actor,at);});
     if(look.due<=at||look.open.length){const next=s.snapshot(()=>kindDue(s,actor,clock.now()));kindNext=next>clock.now()?next:at+60_000;}
     else kindNext=look.due;

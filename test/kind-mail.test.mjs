@@ -429,3 +429,35 @@ test('the sender\'s wake prints the unclaimed notice, not the mail, and does not
   const saved = s.get("SELECT detail FROM events WHERE entity='notification-progress' ORDER BY id DESC LIMIT 1");
   assert.ok(!JSON.parse(saved.detail).delivered?.includes(m.id));
 });
+
+test('scored at normal speed: an offer carries the mail\'s own urgency, and a claimed mail counts once, by its claim', async t => {
+  const { s } = fixture(t);
+  setWorkspaceSettings(s, { wake_mode: 'scored' });
+  live(s, 'opus-2'); live(s, 'opus-3');
+  for (const role of ['opus-2', 'opus-3']) progress0(s, role);
+  // An explicit urgency 10 (not marked urgent) reaches the threshold for a launcher's offer at once.
+  const loud = as(s, 'opus-1', () => send(s, ['opus-*'], 'urgency ten', { urgency: 10, reason: 'test', noConfirm: true }));
+  const offered = await as(s, 'opus-3', () => waitForWork(s, { timeout: 1, kindMail: 'offer' }));
+  assert.equal(offered.reason !== 'timeout' && offered.mode, 'scored');
+  const offer = offered.digest.entries.find(e => e.id === loud.id);
+  assert.equal(offer.weight, 10); assert.equal(offered.digest.score.total, 10);
+  as(s, 'opus-3', () => s.tx(() => claimKindMail(s, 'opus-3')));
+  // Urgent mail to the kind and to opus-2 by name (mixed): the named copy counts by its sent event once.
+  const before = s.get('SELECT max(id) n FROM events').n;
+  const m = as(s, 'opus-1', () => send(s, ['opus-*'], 'urgent kind', { urgent: true, noConfirm: true }));
+  const named = as(s, 'opus-1', () => send(s, ['opus-2', 'astra-*'], 'urgent mixed', { urgent: true, noConfirm: true }));
+  const woke = await as(s, 'opus-2', () => waitForWork(s, { since: before, timeout: 1, kindMail: 'claim' }));
+  assert.equal(woke.mode, 'scored');
+  const ids = woke.digest.entries.map(e => e.id).sort();
+  assert.deepEqual(ids, [m.id, named.id].sort(), 'each mail once');
+  assert.equal(woke.digest.score.total, 10);
+  // From a cursor after the sending (before the claim) the claim alone counts.
+  const fresh = fixture(t).s;
+  setWorkspaceSettings(fresh, { wake_mode: 'scored' }); live(fresh, 'opus-2'); progress0(fresh, 'opus-2');
+  // Urgency 10, so one mail alone reaches the threshold at normal speed, as the same named mail would.
+  const k = as(fresh, 'opus-1', () => send(fresh, ['opus-*'], 'after the send', { urgency: 10, reason: 'test', noConfirm: true }));
+  const after = fresh.get('SELECT max(id) n FROM events').n;
+  const late = await as(fresh, 'opus-2', () => waitForWork(fresh, { since: after, timeout: 1, kindMail: 'claim' }));
+  assert.deepEqual(late.digest.entries.map(e => e.id), [k.id]);
+  assert.equal(late.digest.score.total, 10);
+});
