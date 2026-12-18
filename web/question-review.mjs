@@ -167,8 +167,9 @@ export function mountQuestions(root, rows, transaction) {
     }
     const reason = refusalReason(attempt);
     if (reason) return finish(reason + ' Nothing saved. Drafts kept.');
-    const { display, challenge = attempt.handle, expires } = attempt;
-    if (!Array.isArray(display) || !Number.isFinite(expires)) {
+    const { display, handle: challenge, scope, expires } = attempt ?? {};
+    const opaque = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
+    if (!opaque(challenge) || !opaque(scope) || !Array.isArray(display) || !Number.isFinite(expires)) {
       return finish('Review unavailable. Nothing saved. Drafts kept.');
     }
     if (display.length !== selected.length || !display.every((q, i) => matches(selected[i].row, q))) {
@@ -185,21 +186,27 @@ export function mountQuestions(root, rows, transaction) {
       deadline, ...display.map(reviewCard), save, back);
     status.textContent = '';
     heading.focus();
-    let pending = false, ended = false, timer;
+    let pending = false, stopped = false, settled = false, timer, checkUntil;
+    function matchesReply(reply, state) {
+      return reply?.scope === scope && reply.state === state &&
+        Object.keys(reply).length === 2;
+    }
     function stopChecking() {
-      if (ended) return;
-      ended = true;
+      if (stopped || settled) return;
+      stopped = true;
       clearTimeout(timer);
       selected.forEach(draft => draft.resetTick());
       review.replaceChildren();
       // Keep submission disabled. A client deadline says nothing about commit.
-      announce('Save outcome unknown. Check the question list to see whether your answers were recorded. Drafts kept.');
+      announce('Save outcome unknown. Check the question list to see whether your answers were recorded. Drafts kept. Copy any notes you need before reloading the page.');
     }
     save.onclick = async () => {
       if (pending) return;
       pending = true;
       save.disabled = back.disabled = true;
-      timer = setTimeout(stopChecking, Math.max(0, Math.min(300000, expires - Date.now())));
+      const now = Date.now();
+      checkUntil = Math.min(now + 300000, expires);
+      timer = setTimeout(stopChecking, Math.max(0, checkUntil - now));
       let result;
       try {
         result = await transaction.save(challenge, inputs);
@@ -207,42 +214,41 @@ export function mountQuestions(root, rows, transaction) {
         // A missing response is not a refusal. Never resubmit an uncertain Save.
         result = 'unknown';
       }
-      if (ended) return;
-      if (result === 'saved' || result?.state === 'committed') return complete();
-      const refusal = refusalReason(result);
-      if (refusal) return recover(refusal);
-      if (result === 'refused' || result?.state === 'refused') return recover('Save refused or expired.');
-      if (Date.now() >= expires) return stopChecking();
+      if (matchesReply(result, 'committed')) return complete();
+      if (settled || stopped) return;
+      if (result?.scope === scope && result.state === 'refused') {
+        return recover(refusalReason(result) ?? 'Save refused or expired.');
+      }
+      if (Date.now() >= checkUntil) return stopChecking();
       save.textContent = 'Check saved answers';
       save.disabled = false;
       save.onclick = async () => {
-        if (ended || save.disabled) return;
-        if (Date.now() >= expires) return stopChecking();
+        if (stopped || settled || save.disabled) return;
+        if (Date.now() >= checkUntil) return stopChecking();
         save.disabled = true;
         let receipt;
         try {
           receipt = await transaction.check(challenge);
         } catch { /* An unreachable store cannot rule out a commit. */ }
-        if (ended) return;
-        if (receipt?.challenge === challenge) {
-          if (receipt.state === 'committed') return complete();
-          // Only the server clock at the authoritative read can close the window.
-          if (receipt.state === 'uncommitted' && Number.isFinite(receipt.checkedAt) && receipt.checkedAt >= expires) {
-            return recover('Review expired.');
-          }
-        }
-        if (Date.now() >= expires) return stopChecking();
+        if (matchesReply(receipt, 'committed')) return complete();
+        if (settled || stopped) return;
+        // Only a scoped Check of a server-closed attempt can rule out a commit.
+        if (matchesReply(receipt, 'uncommitted')) return recover('Review expired.');
+        if (Date.now() >= checkUntil) return stopChecking();
         save.disabled = false;
         announce('Outcome unknown. Check again before retrying.');
       };
       announce('Outcome unknown. Check saved answers. No retry sent.');
     };
     function recover(reason) {
+      settled = true;
       clearTimeout(timer);
       selected.forEach(draft => draft.resetTick());
       finish(reason + ' Nothing saved. Drafts kept. Review command approvals again.');
     }
     function complete() {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       selected.forEach((draft, i) => draft.committed(display[i]));
       finish('Saved ' + display.length + (display.length === 1 ? ' answer.' : ' answers.') + ' Other drafts kept.');

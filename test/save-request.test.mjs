@@ -120,7 +120,7 @@ test('signed sibling origin, wrong key, missing verification and unsigned Save a
   for (const options of [{ origin: 'http://localhost:8301' }, { origin: origin + '/' }, { privateKey: other.privateKey },
     { credentialId: 'other' }, { rp: 'example.invalid' }, { flags: 1 }, { flags: 0x0d }, null]) {
     const r = f.preview(), request = options ? f.submission(r, options) : { handle: r.handle, inputs: f.inputs };
-    assert.deepEqual(f.post(save, request).body, { state: 'refused' });
+    assert.deepEqual(f.post(save, request).body, { state: 'refused', scope: r.scope });
     assert.equal(f.post(check, { handle: r.handle }).body.state, 'uncommitted');
     assert.equal(f.post(save, f.submission(r)).body.state, 'refused');
   }
@@ -152,7 +152,7 @@ test('lost reply survives restart, Check is text-free and no private proof goes 
   f.post(save, request); // committed response lost
   f.restart();
   const receipt = f.post(check, { handle: review.handle });
-  assert.deepEqual(receipt.body, { state: 'committed' });
+  assert.deepEqual(receipt.body, { state: 'committed', scope: review.scope });
   assert.equal(receipt.headers['Cache-Control'], 'no-store');
   assert.equal(receipt.headers['Access-Control-Allow-Origin'], undefined);
   assert.deepEqual(f.post(save, request).body, receipt.body);
@@ -241,17 +241,16 @@ test('fixed refusal codes preserve withholding precedence and never echo rejecte
   const a = f.preview(), b = f.preview();
   f.s.run('UPDATE questions SET recommendation=? WHERE id=2', 'hidden\r\ntext');
   assert.deepEqual(f.post(save, f.submission(a)).body,
-    { state: 'refused', reason: 'invisible', invisibleQuestion: 'H2', fixed: true });
+    { state: 'refused', reason: 'invisible', scope: a.scope, invisibleQuestion: 'H2', fixed: true });
   f.s.run('UPDATE questions SET recommendation=? WHERE id=2', 'Different');
-  assert.deepEqual(f.post(save, f.submission(b)).body, { state: 'refused', reason: 'changed' });
+  assert.deepEqual(f.post(save, f.submission(b)).body, { state: 'refused', reason: 'changed', scope: b.scope });
   assert.equal(f.s.get('SELECT count(*) n FROM fixture_proofs').n, 0);
 });
 
 test('page cap spans services per subject, last preview survives restart through its deadline', t => {
   const f = fixture(t), start = f.db.clock.now;
   const second = fixtureService(f.db, f.admin);
-  for (let i = 1; i < 8; i++) assert.ok(second.authorizedGet());
-  assert.equal(f.service.authorizedGet(), undefined);
+  const idle = Array.from({ length: 7 }, () => second.authorizedGet());
   const bob = fixtureService(f.db, f.admin, 'bob');
   assert.ok(bob.authorizedGet());
   f.db.clock.now = start + 599999;
@@ -260,13 +259,15 @@ test('page cap spans services per subject, last preview survives restart through
   f.db.clock.now++;
   assert.equal(f.post(begin, { inputs: f.inputs }).status, 403);
   assert.equal(f.post(check, { handle: r.handle }).body.state, 'pending');
-  assert.equal(f.service.authorizedGet(), undefined);
+  assert.ok(f.service.authorizedGet());
+  assert.equal(f.post(check, { handle: r.handle }, idle[0]).status, 403);
+  assert.equal(f.post(check, { handle: r.handle }, idle[1]).status, 200);
   f.db.clock.now = r.expires;
   assert.equal(f.post(check, { handle: r.handle }).body.state, 'uncommitted');
   f.db.clock.now++;
   assert.equal(f.post(check, { handle: r.handle }).status, 403);
   assert.ok(f.service.authorizedGet());
-  assert.equal(f.s.get("SELECT count(*) n FROM fixture_pages WHERE human='alice'").n, 1);
+  assert.equal(f.s.get("SELECT count(*) n FROM fixture_pages WHERE human='alice'").n, 2);
   f.db.clock.now = start;
   assert.equal(f.post(begin, { inputs: f.inputs }).status, 403);
 });
@@ -318,4 +319,37 @@ test('expiry observed during a body read persists even if the clock then goes ba
   assert.equal(f.post(save, f.submission(r)).status, 403);
   assert.equal(f.s.get('SELECT closed FROM fixture_batches').closed, 1);
   assert.equal(f.s.get('SELECT count(*) n FROM fixture_proofs').n, 0);
+});
+
+test('reloads replace only idle pages and preserve scoped recovery on a full set', t => {
+  const f = fixture(t);
+  const bob = fixtureService(f.db, f.admin, 'bob'), otherPage = bob.authorizedGet();
+  const saved = f.preview(), samePage = f.preview();
+  assert.notEqual(saved.scope, samePage.scope);
+  assert.deepEqual(f.post(save, f.submission(saved)).body, { state: 'committed', scope: saved.scope });
+  for (let i = 0; i < 20; i++) assert.ok(f.service.authorizedGet());
+  assert.ok(bob.page(otherPage, check));
+  const pending = Array.from({ length: 7 }, () => {
+    const cap = f.service.authorizedGet();
+    return { cap, handle: f.preview(cap).handle };
+  });
+  f.restart();
+  assert.equal(f.service.authorizedGet(), undefined);
+  for (const { cap, handle } of pending) assert.equal(f.post(check, { handle }, cap).body.state, 'pending');
+  assert.deepEqual(f.post(check, { handle: saved.handle }).body, { state: 'committed', scope: saved.scope });
+  f.db.clock.now = saved.expires;
+  assert.equal(f.service.authorizedGet(), undefined);
+  assert.deepEqual(f.post(check, { handle: samePage.handle }).body, { state: 'uncommitted', scope: samePage.scope });
+  f.db.clock.now++;
+  assert.ok(f.service.authorizedGet());
+  assert.equal(f.s.get("SELECT count(*) n FROM fixture_pages WHERE human='alice'").n, 8);
+});
+
+test('a missing or mismatched proof cannot settle Save or Check', t => {
+  const f = fixture(t), review = f.preview(), request = f.submission(review);
+  for (const result of [undefined, { proof: 1 }, { challenge: review.handle }, { challenge: 'other', proof: 1 }]) {
+    const service = { page: () => ({ save: () => result, check: () => result }) };
+    assert.equal(f.post(save, request, f.cap, service).body.state, 'unknown');
+    assert.equal(f.post(check, { handle: review.handle }, f.cap, service).body.state, 'unknown');
+  }
 });

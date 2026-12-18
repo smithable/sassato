@@ -116,6 +116,12 @@ export function saveRequest(method, target, raw, chunks, service) {
     if (Number.isFinite(h.length) && size !== h.length) return invalid();
     data = strictJSON(Buffer.concat(parts, size));
   } catch { return invalid(); }
+  // Correlate replies without sending the capability or challenge back in receipts.
+  const scope = handle => digest(h.capability + '.' + handle);
+  function committed(result) {
+    return result?.challenge === data.handle && Number.isSafeInteger(result.proof) && result.proof > 0
+      ? response(200, 'committed', { scope: scope(data.handle) }) : unknown();
+  }
   try {
     if (target === root + '/begin') {
       if (!fields(data, ['inputs'])) return invalid();
@@ -123,7 +129,7 @@ export function saveRequest(method, target, raw, chunks, service) {
       if (size > limit - 8192 || (Array.isArray(data.inputs) && data.inputs.length > 20)) return split();
       if (!inputs(data.inputs)) return invalid();
       const { challenge, display, expires, credentialId } = batch.begin(data.inputs);
-      return response(200, 'review', { handle: challenge, display, expires,
+      return response(200, 'review', { handle: challenge, scope: scope(challenge), display, expires,
         publicKey: { challenge, rpId: 'localhost', userVerification: 'required',
           allowCredentials: [{ type: 'public-key', id: credentialId }] } });
     }
@@ -132,26 +138,28 @@ export function saveRequest(method, target, raw, chunks, service) {
     if (target === root + '/check') {
       if (!fields(data, ['handle'])) return invalid();
       const result = batch.check(handle);
-      if (result?.proof) return response(200, 'committed');
-      return response(200, result === 'closed' ? 'uncommitted' : result);
+      if (result?.proof) return committed(result);
+      if (result === 'closed') return response(200, 'uncommitted', { scope: scope(handle) });
+      return response(200, result === 'pending' ? 'pending' : 'unknown');
     }
     if (!fields(data, ['handle', 'inputs', 'assertion']) || !inputs(data.inputs) || !signed(data.assertion)) {
       batch.refuse(handle);
       return unknown();
     }
-    batch.save(handle, data.inputs, data.assertion);
-    return response(200, 'committed');
+    return committed(batch.save(handle, data.inputs, data.assertion));
   } catch (e) {
     if (!(e instanceof AppError)) return unknown();
     if (target === root) {
       // A duplicate or missing handle is never evidence that a previous Save failed.
       try {
         const result = batch.check(data.handle);
-        if (result?.proof) return response(200, 'committed');
+        if (result?.proof) return committed(result);
         if (result !== 'closed') return unknown();
       } catch { return unknown(); }
     }
-    return refusal(e, data.inputs);
+    const reply = refusal(e, data.inputs);
+    if (target === root) reply.body.scope = scope(data.handle);
+    return reply;
   }
 }
 
@@ -182,7 +190,16 @@ export function fixtureService(db, admin, subject = 'alice', endpoint = { addres
       return s.tx(() => {
         const now = db.observe(s);
         prune(s, now);
-        if (s.get('SELECT count(*) n FROM fixture_pages WHERE ws=? AND human=?', ...scope).n >= 8) return;
+        if (s.get('SELECT count(*) n FROM fixture_pages WHERE ws=? AND human=?', ...scope).n >= 8) {
+          // Keep recovery available through the challenge deadline even when
+          // the Save has already closed it and its reply was lost.
+          const idle = s.get(`SELECT p.digest FROM fixture_pages p WHERE p.ws=? AND p.human=?
+            AND NOT EXISTS (SELECT 1 FROM fixture_batches b WHERE b.ws=p.ws AND b.human=p.human
+              AND b.session=p.digest AND b.expires>=?)
+            ORDER BY p.rowid LIMIT 1`, ...scope, now);
+          if (!idle) return;
+          s.run('DELETE FROM fixture_pages WHERE digest=? AND ws=? AND human=?', idle.digest, ...scope);
+        }
         const token = randomBytes(32).toString('base64url');
         s.run('INSERT INTO fixture_pages VALUES(?,?,?,?)', digest(token), ...scope, now + 900000);
         return token;
