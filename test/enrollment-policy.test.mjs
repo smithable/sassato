@@ -18,12 +18,12 @@ function authenticator({ aaguid = HELLO, id = `cred-${++counter}` } = {}) {
   const keys = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }), raw = Buffer.from(id);
   return {
     id: raw.toString('base64url'), keys,
-    register(challenge, { flags = 0x45, origin = answerOrigin, type = 'webauthn.create', attachment = 'platform', guid = aaguid, rp = 'localhost' } = {}) {
+    register(challenge, { flags = 0x45, origin = answerOrigin, type = 'webauthn.create', attachment = 'platform', guid = aaguid, rp = 'localhost', key, publicKey = keys.publicKey } = {}) {
       const data = Buffer.concat([createHash('sha256').update(rp).digest(), Buffer.from([flags]), Buffer.alloc(4),
-        Buffer.from(guid.replaceAll('-', ''), 'hex'), Buffer.from([raw.length >> 8, raw.length & 0xff]), raw, Buffer.from([0xa5, 0x01, 0x02])]);
+        Buffer.from(guid.replaceAll('-', ''), 'hex'), Buffer.from([raw.length >> 8, raw.length & 0xff]), raw, key ?? cose(keys.publicKey)]);
       return { credentialId: raw.toString('base64url'), attachment,
         clientDataJSON: Buffer.from(JSON.stringify({ type, challenge, origin, crossOrigin: false })).toString('base64url'),
-        authenticatorData: data.toString('base64url'), publicKey: keys.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url') };
+        authenticatorData: data.toString('base64url'), publicKey: publicKey.export({ format: 'der', type: 'spki' }).toString('base64url') };
     },
     assert(challenge, { flags = 0x05, origin = answerOrigin } = {}) {
       const client = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge, origin, crossOrigin: false }));
@@ -33,6 +33,12 @@ function authenticator({ aaguid = HELLO, id = `cred-${++counter}` } = {}) {
     },
     credential(human = 'alice') { return { id: raw.toString('base64url'), human, publicKey: keys.publicKey, authenticator: 'synthetic-windows-hello', deviceBound: true }; },
   };
+}
+
+/** An ES256 COSE key: {1: 2, 3: -7, -1: 1, -2: x, -3: y}. */
+function cose(publicKey) {
+  const { x, y } = publicKey.export({ format: 'jwk' });
+  return Buffer.concat([Buffer.from([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20]), Buffer.from(x, 'base64url'), Buffer.from([0x22, 0x58, 0x20]), Buffer.from(y, 'base64url')]);
 }
 
 const refused = (fn, pattern) => assert.throws(fn, (e) => e instanceof EnrolmentRefused && pattern.test(e.message));
@@ -56,7 +62,9 @@ test('only the human, in their own terminal, without a relay or --approved-by-hu
   refused(() => m.start({ ...owner, terminal: false }), /own terminal/);
   refused(() => m.start({ ...owner, relayed: true }), /relay/);
   refused(() => m.start({ ...owner, approvedByHuman: true }), /approved-by-human/);
-  refused(() => m.start({ ...owner, actor: 'hassist' }), /refused as hassist/);
+  refused(() => m.start({ ...owner, actor: 'hassist' }), /any identity but the human's own/);
+  refused(() => m.start({ ...owner, terminal: 'false' }), /not well formed/);
+  refused(() => m.start({ ...owner, relayed: undefined }), /not well formed/);
   assert.equal(m.state(), 'none');
 });
 
@@ -80,15 +88,20 @@ test('a second key needs the first key\'s confirmation, not another human\'s key
   const m = new EnrolmentMachine('alice', [first.credential(), other.credential('bob')], clock(), random);
   const s = m.start(owner);
   assert.equal(s.registrationChallenge, undefined);
+  // Skipping the existing key's confirmation ends the attempt.
   refused(() => m.register(s.code, next.register('anything')), /enrolment is awaiting-existing/);
-  refused(() => m.confirmExisting(other.assert(s.existingChallenge)), /not made with a key of this human/);
+  assert.equal(m.state(), 'discarded');
+  const s2 = m.start(owner);
+  refused(() => m.confirmExisting(other.assert(s2.existingChallenge)), /not made with a key of this human/);
   const t = m.start(owner);
   refused(() => m.confirmExisting(first.assert(t.existingChallenge, { flags: 0x01 })), /did not confirm/);
   const u = m.start(owner);
   const { registrationChallenge } = m.confirmExisting(first.assert(u.existingChallenge));
-  refused(() => m.confirmExisting(first.assert(u.existingChallenge)), /enrolment is awaiting-registration/);
   const { trialChallenge } = m.register(u.code, next.register(registrationChallenge));
   assert.ok(trialChallenge);
+  // A replayed confirmation out of order ends the attempt.
+  refused(() => m.confirmExisting(first.assert(u.existingChallenge)), /enrolment is trial-1/);
+  assert.equal(m.state(), 'discarded');
   const again = new EnrolmentMachine('alice', [first.credential()], clock(), random), v = again.start(owner);
   const r = again.confirmExisting(first.assert(v.existingChallenge));
   refused(() => again.register(v.code, first.register(r.registrationChallenge)), /enrolled already/);
@@ -133,4 +146,33 @@ test('cancel and a new start end an attempt; nothing in the audit is a secret (T
   const audit = JSON.stringify(m.audit());
   for (const secret of [s.code, t.code, u.code, v.code, s.registrationChallenge, v.registrationChallenge, result.trialChallenge, a.id]) assert.ok(!audit.includes(secret), 'audit leaks a secret');
   assert.ok(m.audit().every((e) => e.keys === 0 && typeof e.at === 'string'));
+});
+
+test('the registered key is the one in the authenticator data: another key, a truncated or wrong COSE key is refused (T4231)', () => {
+  const stranger = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey, rsa = generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey;
+  const cases = [
+    [{ publicKey: stranger }, /differs from the one in the authenticator data/],
+    [{ key: Buffer.from([0xa5, 0x01, 0x02]) }, /not an ES256 COSE key/],
+    [{ key: Buffer.concat([cose(stranger).subarray(0, 4), Buffer.from([0x39]), cose(stranger).subarray(5)]) }, /not an ES256 COSE key/],
+    [{ key: Buffer.concat([cose(stranger), Buffer.from([0x00])]) }, /not an ES256 COSE key/],
+    [{ publicKey: rsa }, /differs from the one in the authenticator data/],
+  ];
+  for (const [how, pattern] of cases) {
+    const m = new EnrolmentMachine('alice', [], clock(), random), a = authenticator(), s = m.start(owner);
+    refused(() => m.register(s.code, a.register(s.registrationChallenge, how)), pattern);
+    assert.equal(m.state(), 'discarded', String(pattern));
+  }
+  // A key enrolled from one authenticator's data cannot be confirmed by a key the browser named instead.
+  const m = new EnrolmentMachine('alice', [], clock(), random), a = authenticator(), b = authenticator(), s = m.start(owner);
+  refused(() => m.register(s.code, a.register(s.registrationChallenge, { publicKey: b.keys.publicKey })), /differs/);
+});
+
+test('the audit holds fixed reasons only, whatever the caller sends (T4231)', () => {
+  const m = new EnrolmentMachine('alice', [], clock(), random), hostile = 'secret-token-ABC123';
+  refused(() => m.start({ ...owner, actor: hostile }), /identity/);
+  const s = m.start(owner), a = authenticator();
+  const { trialChallenge } = m.register(s.code, a.register(s.registrationChallenge));
+  const bad = a.assert(trialChallenge); bad.clientDataJSON = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge: hostile, origin: hostile })).toString('base64url');
+  refused(() => m.trial(bad), /^The trial confirmation failed$/);
+  assert.ok(!JSON.stringify(m.audit()).includes(hostile));
 });

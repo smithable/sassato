@@ -71,6 +71,37 @@ function decode(value: unknown, limit: number, what: string): Buffer {
   if (decoded.length > limit || decoded.toString('base64url') !== value) throw new EnrolmentRefused(`Invalid ${what} encoding`);
   return decoded;
 }
+/**
+ * The credential's COSE key (RFC 9053 §7.1.1, EC2), strictly: a map of exactly kty 2, alg -7 (ES256), crv 1 (P-256), and
+ * 32-byte x and y, in shortest encodings, and nothing after it. Returns the key as a public KeyObject.
+ */
+function coseKey(b: Buffer): KeyObject {
+  let at = 0;
+  const bad = (): never => { throw new EnrolmentRefused('The credential key is not an ES256 COSE key'); };
+  const int = (): number => {
+    const head = b[at++];
+    if (head === undefined) bad();
+    if (head <= 0x17) return head;
+    if (head >= 0x20 && head <= 0x37) return -1 - (head - 0x20);
+    if (head === 0x38) { const v = b[at++]; if (v === undefined || v < 0x18) bad(); return -1 - v; }
+    return bad();
+  };
+  if (b[at++] !== 0xa5) bad();
+  const map = new Map<number, number | Buffer>();
+  for (let i = 0; i < 5; i += 1) {
+    const key = int();
+    if (map.has(key)) bad();
+    if (key === -2 || key === -3) {
+      if (b[at] !== 0x58 || b[at + 1] !== 32 || at + 34 > b.length) bad();
+      map.set(key, b.subarray(at + 2, at + 34)); at += 34;
+    } else map.set(key, int());
+  }
+  if (at !== b.length || map.get(1) !== 2 || map.get(3) !== -7 || map.get(-1) !== 1 || !Buffer.isBuffer(map.get(-2)) || !Buffer.isBuffer(map.get(-3))) bad();
+  try {
+    return createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: (map.get(-2) as Buffer).toString('base64url'), y: (map.get(-3) as Buffer).toString('base64url') }, format: 'jwk' });
+  } catch { return bad(); }
+}
+
 const uuid = (b: Buffer): string => { const h = b.toString('hex'); return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`; };
 
 /** The registration's own checks: client data, the relying party, flags, the authenticator and the key. */
@@ -98,12 +129,10 @@ export function checkRegistration(r: Registration, challenge: string, human: str
   const length = data.readUInt16BE(53), id = data.subarray(55, 55 + length);
   if (!length || id.length !== length || data.length <= 55 + length) throw new EnrolmentRefused('Registration credential data is incomplete');
   if (id.toString('base64url') !== r.credentialId) throw new EnrolmentRefused('Registration names another credential');
-  let publicKey: KeyObject;
-  try { publicKey = createPublicKey({ key: decode(r.publicKey, 512, 'public key'), format: 'der', type: 'spki' }); } catch (error) {
-    if (error instanceof EnrolmentRefused) throw error;
-    throw new EnrolmentRefused('Invalid public key');
-  }
-  if (publicKey.asymmetricKeyType !== 'ec' || publicKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1') throw new EnrolmentRefused('Only an ES256 key is accepted');
+  // The key is the one the authenticator signed into its data; the browser's copy must be the same key.
+  const publicKey = coseKey(data.subarray(55 + length));
+  const spki = publicKey.export({ format: 'der', type: 'spki' });
+  if (!spki.equals(decode(r.publicKey, 512, 'public key'))) throw new EnrolmentRefused('The public key differs from the one in the authenticator data');
   return { credential: { id: r.credentialId, human, publicKey, authenticator: 'synthetic-windows-hello', deviceBound: true }, aaguid };
 }
 
@@ -132,17 +161,20 @@ export class EnrolmentMachine {
   /** The open session, still in time; an expired one is closed here. */
   private open(step: string, want: State[]): Session {
     const s = this.session;
-    if (!s || !want.includes(s.state)) this.refuse(step, s ? `The enrolment is ${s.state}` : 'No enrolment was started', false);
+    // A call out of its order (a replay, a step skipped) ends an attempt still open.
+    if (!s || !want.includes(s.state)) this.refuse(step, s ? `The enrolment is ${s.state}` : 'No enrolment was started');
     if (this.clock.now() >= s.expiresAt) { s.state = 'expired'; this.refuse(step, 'The enrolment code expired', false); }
     return s;
   }
 
   /** Returns the one-time code (shown once to the human) and the first challenge to sign. */
   start(request: StartRequest): { id: string; code: string; expiresAt: string; existingChallenge?: string; registrationChallenge?: string } {
+    if (!request || typeof request.terminal !== 'boolean' || typeof request.relayed !== 'boolean' || typeof request.approvedByHuman !== 'boolean' || typeof request.actor !== 'string')
+      this.refuse('start', 'The start request is not well formed', false);
     if (!request.terminal) this.refuse('start', 'Enrolment starts only in the human\'s own terminal', false);
     if (request.relayed) this.refuse('start', 'Enrolment is refused through a relay', false);
     if (request.approvedByHuman) this.refuse('start', 'Enrolment is refused with --approved-by-human: it is the human\'s own act', false);
-    if (request.actor !== this.human) this.refuse('start', `Enrolment for ${this.human} is refused as ${request.actor}`, false);
+    if (request.actor !== this.human) this.refuse('start', 'Enrolment is refused for any identity but the human\'s own', false);
     // A new start ends an attempt still open: only one code works at a time.
     if (this.session && ['awaiting-existing', 'awaiting-registration', 'trial-1', 'trial-2'].includes(this.session.state)) { this.session.state = 'cancelled'; this.note('start', 'ok', { reason: 'an earlier attempt was cancelled' }); }
     const code = this.token(), mine = this.existing.filter((c) => c.human === this.human);
@@ -158,7 +190,7 @@ export class EnrolmentMachine {
     const s = this.open('confirm-existing', ['awaiting-existing']);
     const key = this.existing.find((c) => c.human === this.human && c.id === assertion?.credentialId);
     if (!key) this.refuse('confirm-existing', 'The confirmation is not made with a key of this human');
-    try { verifyAnswerAssertion(assertion, key, s.existingChallenge!); } catch (error) { this.refuse('confirm-existing', `The existing key did not confirm: ${(error as Error).message}`); }
+    try { verifyAnswerAssertion(assertion, key, s.existingChallenge!); } catch { this.refuse('confirm-existing', 'The existing key did not confirm'); }
     s.state = 'awaiting-registration'; s.existingChallenge = undefined;
     this.note('confirm-existing', 'ok', { credential: fingerprint(key.id) });
     return { registrationChallenge: s.registrationChallenge };
@@ -170,7 +202,7 @@ export class EnrolmentMachine {
     if (typeof code !== 'string' || !timingSafeEqual(sha(code), s.codeHash)) this.refuse('register', 'The enrolment code is wrong');
     let checked: { credential: AnswerCredential; aaguid: string };
     try { checked = checkRegistration(registration, s.registrationChallenge, this.human); }
-    catch (error) { this.refuse('register', (error as Error).message); }
+    catch (error) { this.refuse('register', error instanceof EnrolmentRefused ? error.message : 'Invalid registration'); }
     if (this.existing.some((c) => c.id === checked.credential.id)) this.refuse('register', 'That key is enrolled already');
     // The code is spent: a second registration with it is refused.
     s.codeHash = sha(this.token()); s.candidate = checked.credential; s.aaguid = checked.aaguid; s.state = 'trial-1'; s.trialChallenge = this.token();
@@ -185,7 +217,7 @@ export class EnrolmentMachine {
   trial(assertion: AnswerAssertion, human: { askedAgainForPin?: boolean } = {}): { trialChallenge: string } | WouldEnrol {
     const s = this.open('trial', ['trial-1', 'trial-2']), step = s.state;
     try { verifyAnswerAssertion(assertion, s.candidate!, s.trialChallenge!); }
-    catch (error) { this.refuse(step, `The trial confirmation failed: ${(error as Error).message}`); }
+    catch { this.refuse(step, 'The trial confirmation failed'); }
     if (step === 'trial-1') {
       s.state = 'trial-2'; s.trialChallenge = this.token();
       this.note(step, 'ok', { credential: fingerprint(s.candidate!.id) });
