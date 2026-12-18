@@ -1702,8 +1702,10 @@ their own rules.
 
 Assignment delivery stays immediate. After an empty queue, the first quiet or free nudge
 also waits until a currently actionable task has been ready for that nudge's full interval.
-A later assignment cannot postpone the reminder for older ready work, even if higher priority
-tasks now fill the displayed list. The reminder still lists tasks in priority order.
+If machine capacity makes an old task available again, the interval starts when a scan
+first sees the offer. Repeated scans and re-arming the waiter keep that time. A later
+assignment or higher-priority offer cannot postpone a reminder for older work that still
+qualifies. The reminder still lists tasks in priority order.
 
 When work qualifies, `wake` returns a `nudge` entry naming it. The role answers with
 `sas idle-reason TEXT --as ROLE` (at most 500 characters), or by taking a task. A plain idle reason
