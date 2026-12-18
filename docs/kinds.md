@@ -47,4 +47,8 @@ retired) without taking it goes back to the kind. A held start is refused when t
 longer the role's latest. Kind work a slot took and still owns, after a drop and a reopen or a blocker, is no hold:
 its owner takes it again as any role would.
 
+A finishing generation whose launch task it handed to a kind counts that task as passed on, also once another
+slot has claimed it; a release alone does not count, nor a handoff it took back since. The supervisor's placement
+step (T4227) passes over work for a kind and counts no room for it, until it learns the kind route.
+
 Mail to a kind (`send 'astra-*'`) is refused until the second part of T4155.

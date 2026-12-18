@@ -5,7 +5,6 @@ import type { Row, Store } from './storage.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { terminal } from './tasks.js';
 import { send } from './coordination.js';
-import { lastTarget } from './kinds.js';
 import { openStart } from './supervisor-start.js';
 
 /** After a request the worker withdrew, a new one waits this long (T4227). */
@@ -22,6 +21,15 @@ export function idleRequest(s: Store, w: Row): Row | undefined {
 }
 
 /** Why the generation is not idle, or undefined when it is: the guards of a cooperative finish, in order. */
+/** T4155: the task was handed off to a kind and the role has not taken it since; another slot's claim or hold since then
+ * keeps the handoff. A release alone writes no handoff and does not count. */
+function gaveToKind(s: Store, task: string, role: string): boolean {
+  const handed = s.get(`SELECT id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='handed-off'
+    AND json_type(detail,'$.after.for_kind')='text' ORDER BY id DESC LIMIT 1`, s.ws, task);
+  return !!handed && !s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND id>?
+    AND json_extract(detail,'$.after.owner')=? LIMIT 1`, s.ws, task, handed.id, role);
+}
+
 export function idleBlocker(s: Store, w: Row): string | undefined {
   if (!workspaceSettings(s).finish_roles?.includes(w.role)) return 'not in finish_roles';
   const context = JSON.parse(w.context);
@@ -30,8 +38,8 @@ export function idleBlocker(s: Store, w: Row): string | undefined {
     const launch = s.task(context.task_id);
     // A handoff moves both fields. A blocker, a pending handoff or a release alone does not.
     const transferred = launch.owner && launch.owner !== w.role && launch.for_role === launch.owner
-      // T4155: handed back to its kind, by a handoff (a release alone keeps the same fields and does not count).
-      || !launch.owner && launch.for_kind && lastTarget(s, `T${launch.id}`)?.action === 'handed-off';
+      // T4155: handed back to its kind by this role, whoever claims or holds it since; a release alone does not count.
+      || launch.owner !== w.role && launch.for_role !== w.role && gaveToKind(s, `T${launch.id}`, w.role);
     if (!terminal(launch) && !transferred) return `its launch task ${context.task_id} is not finished`;
   }
   // T3779: parked work keeps the generation, as any other task of its own not done or dropped does.

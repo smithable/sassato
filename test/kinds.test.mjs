@@ -359,4 +359,12 @@ test('a launch task handed back to its kind counts as passed on for idle shutdow
   as(s, 'human', () => takeTask(s, row.id));
   as(s, 'human', () => handoffTask(s, row.id, 'opus-*', 'Any fresh opus slot can finish this'));
   assert.equal(idleWorkFinished(s, w), true);
+  // Round 3: another slot claiming the handed-off task keeps the handoff; the role taking it back again does not.
+  live(s, 'opus-2');
+  assert.equal(as(s, 'opus-2', () => takeTask(s, row.id)).owner, 'opus-2');
+  assert.equal(idleWorkFinished(s, w), true, 'another slot claiming it keeps the handoff');
+  as(s, 'opus-2', () => handoffTask(s, row.id, 'opus-1', 'Back to you'));
+  as(s, 'opus-1', () => takeTask(s, row.id));
+  as(s, 'opus-1', () => releaseTask(s, row.id, 'not mine after all'));
+  assert.equal(idleWorkFinished(s, w), false, 'taken back after the handoff, then only released');
 });
