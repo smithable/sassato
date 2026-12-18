@@ -93,6 +93,9 @@ A human can opt selected workers in to cooperative shutdown after completing the
 `workspace set --finish-roles b` (a subset of `real_roles`, empty by default). Leave persistent roles off this list.
 T3577: `workspace set --pick-start-roles b` (human only, a subset of `finish_roles`, empty by default) also starts the role
 afresh on the next task `pick` gives, once per finish (docs/supervisor.md, "The next start after a finish").
+T4227: `workspace set --placement-roles a,b` (human only, a subset of `real_roles`, empty by default) lets the supervisor's
+placement step give or queue ready work for a live generation of those roles; `--placement-start-roles a` (a subset of
+`placement_roles`) also lets it start one afresh for a ready task (docs/supervisor.md, "Placing ready work").
 
 T2425 slice 3: `workspace set --restart-roles b` (human only, a subset of `real_roles`, empty by default) lets the supervisor
 start a dead supervised Codex or Claude generation of that role again, at most three times, five minutes apart (docs/supervisor.md,

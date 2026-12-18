@@ -1,3 +1,4 @@
+import { mayHoldSecret, plain } from './withhold.js';
 import { similarQuestions } from './similar.js';
 import { markWork, openTopicsOf, requireWordsCleared } from './words.js';
 import { closingNote, closingNotes, evidenceOf, missingPaths, requireLines, verifyOf, type ClosingLines } from './verify-line.js';
@@ -874,10 +875,21 @@ export function syntheticPageAnswerBatch(s: Store, credential: AnswerCredential,
     check(choice !== null || notes !== '', 'Choose an option or write a note');
     const option = choice === null ? null : choices[choice - 1];
     const recorded = [choice === null ? '' : `${choice}: ${option}`, notes].filter(Boolean).join('\n');
+    // A redacted or normalized review would no longer show exactly what was signed.
+    // Refuse the entire group instead, including unsafe earlier answers and commands.
+    const visible = [task.title, question.question, ...choices, question.answer, question.recommendation, question.command, notes, recorded];
+    check(visible.every(value => value === null || (typeof value === 'string' && plain(value) === value && !mayHoldSecret(value))),
+      'Review contains withheld text', 3);
+    const display = {
+      id: input.question, revision: version, task: task.id, title: task.title, taskVersion: task.version,
+      question: question.question, status: question.status, options: choices, prior: question.answer,
+      recommendation: question.recommendation, command: question.command, commandRan,
+      choice, option, notes, commandTick: tick, answer: recorded,
+    };
     const bound = [input.question, version, task.id, task.title, task.version, question.question, question.status, choices,
       question.answer, question.answered_by, question.answered_at, question.recommendation, question.command,
       previous, commandRan, choice, option, notes, tick];
-    return { question, choices, recorded, bound, tick, commandRan, previous };
+    return { question, choices, recorded, bound, tick, commandRan, previous, display };
   }
 
   function freeze(nonce: string, expires: number, inputs: PageAnswerInput[]) {
@@ -899,9 +911,9 @@ export function syntheticPageAnswerBatch(s: Store, credential: AnswerCredential,
       const nonce = randomBytes(32).toString('base64url');
       const expires = current + 300_000;
       const saved = inputs.map(({ question, choice, notes, commandTick }) => ({ question, choice, notes, commandTick }));
-      const { challenge } = s.snapshot(() => freeze(nonce, expires, saved));
+      const { challenge, rows } = s.snapshot(() => freeze(nonce, expires, saved));
       pending.set(challenge, { expires, nonce, inputs: saved });
-      return { challenge, expires, credentialId: key.id };
+      return { challenge, expires, credentialId: key.id, display: structuredClone(rows.map(row => row.display)) };
     },
     save(challenge: string, assertion: AnswerAssertion) {
       const record = pending.get(challenge);

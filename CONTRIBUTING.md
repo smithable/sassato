@@ -64,3 +64,17 @@ Contributions are made under the project's MIT license. No DCO sign-off or separ
 contributor agreement is required.
 
 Report security issues using [SECURITY.md](SECURITY.md).
+
+### Offline Questions browser check
+
+After building, run `node test/question-review.browser.mjs` with an existing
+Playwright and Chromium. If Playwright is outside the checkout, set
+`PLAYWRIGHT_MODULE` to the absolute path of its `index.mjs`. This standalone
+check is separate from the default Node suite. Only this test mounts the draft
+and review components. It uses fictional cards, an offline browser and an
+in-memory store. It starts no service and uses no real credentials.
+
+The check compares rendered fields with the synthetic proof and exercises
+keyboard focus, status messages, narrow and rotated viewports and CSS zoom.
+Physical device keyboards, browser zoom and screen reader behavior still need
+separate testing before any live integration.

@@ -380,15 +380,17 @@ recorded as started when only that record is missing, and otherwise its role is 
 
 **Retiring a record.** `sassato supervise retire ROLE --reason TEXT [--log PATH] --as HUMAN` removes the managed record
 of a supervised (or fixture) generation that is blocked, dead or was never finished, so that the role can be launched
-again, ordinary or by a new `supervise start`. It first takes both supervisor locks, and refuses while a round or a
-controller holds one. Then, for every generation of the record: the recorded worker, bootstrap and terminal holder are
+again, ordinary or by a new `supervise start`. It first takes both supervisor locks. A round holds one only for a moment, so it waits up to ten seconds for
+each, then refuses and names the processes that have the lock file open (T4192). Then, for every generation of the record: the recorded worker, bootstrap and terminal holder are
 positively gone; its unit is inactive or failed and its control group empty; no process carries its marker. The role
 also has no live or unknown session or waiter and no job waiting or running. Anything that cannot be read is a refusal,
 a process whose environment cannot be read and that could descend from the generation included (a service's own main
 process cannot, see the unit per generation above); a restart of the machine settles that. A process that carries the marker is refused whatever the records say of when it began. In one transaction it then removes the worker, its transitions, and the waiters and pings of
 its generations, releases its checkout binding, closes an open start request and the block, and records a
 `supervisor-replace` `retired` event with what was removed (no token or token hash). One line goes to the
-supervisor's log. Task ownership is untouched. As with the other finders, a process that has left the unit and
+supervisor's log. Task ownership is untouched. Until a session or waiter of the role starts again, the service's round
+stands the retired role down (no report of its dead session or of its last waiter), and the time table ends that
+waiter at the retirement (T4192). As with the other finders, a process that has left the unit and
 scrubbed its environment is not seen.
 
 ### Cooperative idle shutdown
@@ -471,6 +473,42 @@ the supervisor start a finished worker's role again on new work. Without it an i
   or in review is reported once, to the first of `replace_tells` or else the nudge chain. Nothing is ended.
 
 Known limit: tasks already assigned to a worker keep it running past eight hours, since it is finished only when none is left.
+
+### Placing ready work (T4227)
+
+`sassato workspace set --placement-roles ROLE[,ROLE] --as HUMAN` (human only, a subset of `real_roles`, empty by default)
+turns on the placement step for those roles; `--placement-start-roles` (a subset of `placement_roles`, also empty by
+default) also lets it start one of them from no generation. Neither is inferred from `pick_start_roles`, and
+`finish_roles` stays its own list. With `placement_roles` empty the step writes nothing.
+
+- **When.** Once a round, before any role is looked at, behind the STOP of the supervisor and the install hold.
+- **What it looks at.** Every ready task in the pick's order (`readyRows`, the pick's own query before load, heavy work
+  and slots). A task owned by or routed to a role is never moved: while that role lives it is the role's to take up; with
+  no live generation it waits, and the supervisor starts nothing for it. Work of an absent role that came back as doing or
+  in review is reported the same way.
+- **Who fits.** Roles in `placement_roles` whose model does the task's class and that the placement rules accept for it
+  (`placementCheck` with the real role: model, advisor, review independence, Codex reviews only), not under a STOP, not a
+  human, a coordinator or outside `open_work_roles`. The best-fitting class first; a worse fit never wins by its context.
+- **Context.** A live generation (record running, its process there) of a fitting role has context when, in the last eight
+  hours, it wrote to a task of its own (done, doing, in review or parked) sharing an area with this one or named in its
+  dependencies. The newest such write wins, then the role name; the evidence goes in the task's note and the event.
+- **The outcome**, one `supervisor-placement` event per task version and request:
+  - `queued-next`: the matched worker is busy; the task becomes its own, open, with a mail to take it after its current work.
+  - `assigned`: the matched worker is idle; the same, to take it now. A worker holds at most one such task at a time.
+  - `fresh-start`: no live context, the role is in `placement_start_roles`, has no generation and no start asked for, the
+    policy's `maximum_workers` (counting starts asked for) and the pick's room allow it, and every first-start check but
+    the task passes. The task is given and the existing start request written (`by: placement`) in one transaction; the
+    next rounds carry it out as for a start after a finish, and a refused start frees the task.
+  - `waiting`: anything else, with the reason, said once per task version and reason. A matching session that ended is
+    never resumed: "no supported resume path" is one of the reasons.
+  Each outcome is decided again inside its own transaction; any change since the read (the task, the worker, a STOP, a
+  hold) writes nothing, and the next round looks again.
+- **Finishing.** For a role in `placement_roles` a generation that holds nothing is idle whatever its launch task is, so the
+  existing idle request goes out (with `finish_roles`). Parked work still keeps it (T3779), as mail not done, a job, a
+  pending hand-over or a start asked for do. A live worker that cannot be finished says why once per generation and reason
+  (`ineligible`). A request the worker withdrew lets a new one go out an hour later.
+- **One scheduler.** For a placement role the same-files offer and the pick in the start after a finish stand down; work
+  that came for the role itself still goes first. A task with a start asked for is left to that start.
 A blocked task it holds does too; nothing hands it over by itself.
 
 ### Restarting a dead generation (T2425 slice 3)

@@ -1,32 +1,12 @@
+import { isDeepStrictEqual } from 'node:util';
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { initWorkspace } from '../dist/admin.js';
 import { requestStop } from '../dist/control.js';
-import { answerOrigin } from '../dist/page-answer-proof.js';
+import { assertion, credential, other } from './fixtures/page-proof.mjs';
 import { Store } from '../dist/storage.js';
 import { addTask, answerQuestion, askHuman, syntheticPageAnswerBatch, withdrawQuestion } from '../dist/tasks.js';
-
-const keys = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-const other = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-const credential = { id: 'synthetic-credential', human: 'alice', publicKey: keys.publicKey,
-  authenticator: 'synthetic-windows-hello', deviceBound: true };
-
-function assertion(challenge, overrides = {}) {
-  const { origin = answerOrigin, rp = 'localhost', flags = 0x05, privateKey = keys.privateKey,
-    credentialId = credential.id, crossOrigin = false } = overrides;
-  const client = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge, origin, crossOrigin }));
-  const data = Buffer.alloc(37);
-  createHash('sha256').update(rp).digest().copy(data);
-  data[32] = flags;
-  const signed = Buffer.concat([data, createHash('sha256').update(client).digest()]);
-  return {
-    credentialId,
-    clientDataJSON: client.toString('base64url'),
-    authenticatorData: data.toString('base64url'),
-    signature: sign('sha256', signed, privateKey).toString('base64url'),
-  };
-}
 
 function fixture(t) {
   const store = new Store(':memory:');
@@ -167,4 +147,219 @@ test('a correction flags an already completed action and grants no new command a
   assert.equal(revised.command_already_ran, true);
   assert.deepEqual(values(), ['2: Second']);
   assert.equal(store.get('SELECT COUNT(*) AS n FROM relay_actions').n, 1);
+});
+
+// T4226: model the offline review, without a browser, a service or a persisted store.
+// The display order deliberately differs from both creation order and click order.
+function reviewFixture(t) {
+  const { store, question, values } = fixture(t);
+  const last = question('Map edition', 'alice', 'garden-demo prepare-map');
+  const first = question('Guide note');
+  const middle = askHuman(store, addTask(store, { title: 'Trail signs' }).id, {
+    forRole: 'alice', question: 'Which <trail> & sign?', recommendation: 'Fern walk',
+    options: ['Fern walk', 'Under the canopy', 'Moss & lichen'], command: 'garden-demo print "Trail signs"',
+  }).id;
+  const other = question('Workshop time');
+  let now = 100;
+  const batch = syntheticPageAnswerBatch(store, credential, () => now);
+  const drafts = new Map([
+    [last, { choice: 1, commandTick: false }],
+    [other, { notes: 'Keep this draft' }],
+    [middle, { choice: 3, notes: 'Line one\nLine two', commandTick: true }],
+    [first, { notes: '<quiet corner> & tea' }],
+  ]);
+  const included = new Set([last, middle, first]);
+
+  function card(id) {
+    const row = store.get('SELECT * FROM questions WHERE workspace_id=? AND id=?', store.ws, Number(id.slice(1)));
+    const task = store.task('T' + row.task_id);
+    const revision = store.get("SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity='question' AND entity_id=?", store.ws, id).id;
+    return { id, revision, task: task.id, title: task.title, version: task.version, wording: row.question,
+      status: row.status, options: JSON.parse(row.options), prior: row.answer, by: row.answered_by, at: row.answered_at,
+      recommendation: row.recommendation, command: row.command };
+  }
+  const cards = [first, middle, other, last].map(card);
+  function review() {
+    return store.snapshot(() => {
+      const shown = cards.filter(item => included.has(item.id)).map(item => {
+        // Never reinterpret a displayed index against a new list, even before begin().
+        assert.deepEqual(card(item.id), item, 'Revisit changed question ' + item.id);
+        const input = { question: item.id, ...drafts.get(item.id) };
+        const option = input.choice ? item.options[input.choice - 1] : null;
+        const answer = [option && input.choice + ': ' + option, input.notes].filter(Boolean).join('\n');
+        return { ...structuredClone(item), input, option, answer };
+      });
+      const { challenge } = batch.begin(shown.map(item => item.input));
+      return { shown, challenge };
+    });
+  }
+
+  // Recover a lost response by the exact attempt, never by matching answer text.
+  function reconcile({ challenge, shown }) {
+    const proof = store.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='page-answer-proof' AND entity_id=?", store.ws, challenge);
+    if (!proof) return 'unconfirmed';
+    const events = store.all(`SELECT entity_id,detail FROM events WHERE workspace_id=? AND entity='question'
+      AND action='answered' AND json_extract(detail,'$.page_proof')=? ORDER BY id`, store.ws, proof.id);
+    assert.deepEqual(events.map(e => [e.entity_id, JSON.parse(e.detail).answer, JSON.parse(e.detail).command_tick]),
+      shown.map(q => [q.id, q.answer, q.input.commandTick ?? false]));
+    for (const q of shown) {
+      const { question: id, ...submitted } = q.input;
+      if (isDeepStrictEqual(drafts.get(id), submitted)) {
+        drafts.delete(id);
+        included.delete(id);
+      }
+    }
+    return 'committed';
+  }
+  const proofs = () => store.all("SELECT id,detail FROM events WHERE entity='page-answer-proof' ORDER BY id");
+  return { store, first, middle, last, other, card, cards, drafts, included, batch, values, review, reconcile, proofs,
+    expire: () => { now += 300_000; } };
+}
+
+test('T4226 review order, exact wording, correction and independent ticks match the signed record', t => {
+  const f = reviewFixture(t);
+  const prior = f.batch.begin([{ question: f.middle, choice: 1, commandTick: true }]);
+  f.batch.save(prior.challenge, assertion(prior.challenge));
+  // A correction must start from a freshly read card, not the pending one.
+  assert.throws(f.review, /Revisit changed question/);
+  f.cards[1] = f.card(f.middle);
+  const { shown, challenge } = f.review();
+  assert.deepEqual(shown.map(q => [q.id, q.answer]), [
+    [f.first, '<quiet corner> & tea'], [f.middle, '3: Moss & lichen\nLine one\nLine two'], [f.last, '1: First'],
+  ]);
+  assert.equal(shown[1].prior, '1: Fern walk');
+  assert.equal(shown[1].recommendation, 'Fern walk');
+  assert.equal(shown[1].wording, 'Which <trail> & sign?');
+  f.drafts.get(f.middle).notes = 'Later draft';
+  f.drafts.get(f.last).commandTick = true;
+  const saved = f.batch.save(challenge, assertion(challenge));
+  assert.deepEqual(saved.map(r => r.command_tick), [false, true, false]);
+  const proof = f.proofs()[1];
+  const payload = JSON.parse(JSON.parse(proof.detail).payload);
+  assert.equal(createHash('sha256').update(JSON.stringify(payload)).digest('base64url'), challenge);
+  assert.deepEqual(payload.at(-1), shown.map(q => [
+    q.id, q.revision, q.task, q.title, q.version, q.wording, q.status, q.options, q.prior, q.by, q.at,
+    q.recommendation, q.command, q.prior ? q.revision : null, false,
+    q.input.choice ?? null, q.option, q.input.notes ?? '', q.input.commandTick ?? false,
+  ]));
+  assert.equal(saved[1].supersedes, shown[1].revision);
+  assert.equal(f.reconcile({ shown, challenge }), 'committed');
+  assert.equal(f.drafts.get(f.middle).notes, 'Later draft');
+  assert.equal(f.drafts.get(f.other).notes, 'Keep this draft');
+  assert.equal(f.store.get('SELECT COUNT(*) AS n FROM relay_actions').n, 0);
+});
+
+test('T4226 a lost success response is reconciled once before considering a retry', t => {
+  const f = reviewFixture(t);
+  const attempt = f.review();
+  // A second tab has the same proposed text but no proof of its own.
+  const second = f.review();
+  f.batch.save(attempt.challenge, assertion(attempt.challenge)); // discard the response
+  assert.equal(f.reconcile(second), 'unconfirmed');
+  assert.equal(f.drafts.size, 4);
+  assert.equal(f.reconcile(attempt), 'committed');
+  assert.equal(f.reconcile(attempt), 'committed');
+  assert.deepEqual([...f.drafts], [[f.other, { notes: 'Keep this draft' }]]);
+  assert.equal(f.included.size, 0);
+  assert.throws(f.review, /one to twenty/);
+  assert.equal(f.proofs().length, 1);
+  assert.equal(f.store.get("SELECT COUNT(*) AS n FROM events WHERE entity='question' AND action='answered'").n, 3);
+  assert.equal(f.store.get('SELECT COUNT(*) AS n FROM relay_actions').n, 0);
+});
+
+for (const [scenario, change, reason] of [
+  ['wording', f => f.update('question', 'Revised sign?'), /question changed/],
+  ['option order', f => f.update('options', JSON.stringify(['Under the canopy', 'Fern walk', 'Moss & lichen'])), /question changed/],
+  ['replaced option', f => f.update('options', JSON.stringify(['Fern walk', 'Under the canopy', 'Pond'])), /question changed/],
+  ['command', f => f.update('command', 'garden-demo revised'), /question changed/],
+  ['withdrawn', f => withdrawQuestion(f.store, f.middle, 'Overtaken'), /cannot be answered/],
+  ['chat', f => {
+    f.store.actor = 'alice';
+    answerQuestion(f.store, f.middle, 'Already answered in chat');
+    f.store.actor = 'builder';
+  }, /cannot be answered/],
+  ['expired', f => f.expire(), /expired/],
+  ['verification failed', () => {}, /verification|verified/i],
+]) {
+  test('T4226 ' + scenario + ' leaves the whole review unsaved and all drafts intact', t => {
+    const f = reviewFixture(t);
+    const drafts = structuredClone(f.drafts);
+    const attempt = f.review();
+    f.update = (field, value) => f.store.run('UPDATE questions SET ' + field + '=? WHERE id=?', value, Number(f.middle.slice(1)));
+    change(f);
+    const signed = assertion(attempt.challenge, scenario === 'verification failed' ? { flags: 1 } : {});
+    assert.throws(() => f.batch.save(attempt.challenge, signed), reason);
+    assert.equal(f.reconcile(attempt), 'unconfirmed');
+    assert.deepEqual(f.drafts, drafts);
+    assert.deepEqual(f.values(), [null, null, scenario === 'chat' ? 'Already answered in chat' : null, null]);
+    assert.equal(f.proofs().length, 0);
+    assert.equal(f.store.get('SELECT COUNT(*) AS n FROM relay_actions').n, 0);
+    if (scenario === 'expired' || scenario === 'verification failed') {
+      const fresh = f.review();
+      assert.notEqual(fresh.challenge, attempt.challenge);
+      f.batch.save(fresh.challenge, assertion(fresh.challenge));
+      assert.equal(f.reconcile(fresh), 'committed');
+      assert.equal(f.proofs().length, 1);
+    } else assert.throws(f.review, /Revisit changed question/);
+  });
+}
+
+test('T4226 notes alone cannot tick a command and a changed prior answer invalidates a correction', t => {
+  const f = reviewFixture(t);
+  f.drafts.set(f.middle, { notes: 'Keep the earlier wording', commandTick: true });
+  assert.throws(f.review, /Command tick/);
+  const initial = f.batch.begin([{ question: f.middle, choice: 2 }]);
+  f.batch.save(initial.challenge, assertion(initial.challenge));
+  f.cards[1] = f.card(f.middle);
+  f.drafts.set(f.middle, { notes: 'New wording' });
+  const correction = f.review();
+  assert.equal(correction.shown[1].prior, '2: Under the canopy');
+  // Isolate the prior text from event/version changes in this synthetic store.
+  f.store.run('UPDATE questions SET answer=? WHERE id=?', 'Different prior answer', Number(f.middle.slice(1)));
+  assert.throws(() => f.batch.save(correction.challenge, assertion(correction.challenge)), /question changed/);
+  assert.equal(f.reconcile(correction), 'unconfirmed');
+  assert.deepEqual(f.values(), [null, null, 'Different prior answer', null]);
+  assert.equal(f.proofs().length, 1);
+  assert.equal(f.drafts.size, 4);
+  assert.equal(f.store.get('SELECT COUNT(*) AS n FROM relay_actions').n, 0);
+});
+
+test('T4230 display is detached and uses the same snapshot as the signed answer', t => {
+  const { store, question, values } = fixture(t);
+  const batch = syntheticPageAnswerBatch(store, credential);
+  const input = { question: question('A <literal> question'), choice: 2, notes: 'Original' };
+  const { challenge, display } = batch.begin([input]);
+  assert.equal(display[0].answer, '2: Second\nOriginal');
+  assert.equal(display[0].commandTick, false);
+  assert.deepEqual(display[0].options, ['First', 'Second']);
+  input.notes = 'Edited';
+  display[0].options.reverse();
+  display[0].notes = 'Other';
+  display[0].commandTick = true;
+  const [saved] = batch.save(challenge, assertion(challenge));
+  assert.deepEqual(values(), ['2: Second\nOriginal']);
+  assert.equal(saved.command_tick, false);
+  assert.equal(store.get('SELECT COUNT(*) AS n FROM relay_actions').n, 0);
+});
+
+test('T4230 a withheld field cannot be returned in a review, even on an unselected option', t => {
+  const { store, question } = fixture(t);
+  const batch = syntheticPageAnswerBatch(store, credential);
+  const input = { question: question('Choose'), choice: 1 };
+  const hidden = 'token: fictional';
+  for (const [table, column, value] of [
+    ['tasks', 'title', hidden], ['questions', 'question', hidden],
+    ['questions', 'options', JSON.stringify(['First', hidden])], ['questions', 'recommendation', hidden],
+    ['questions', 'command', hidden], ['questions', 'question', 'Invisible\u202econtrol'],
+  ]) {
+    const before = store.get('SELECT * FROM ' + table)[column];
+    store.run('UPDATE ' + table + ' SET ' + column + '=?', value);
+    assert.throws(() => batch.begin([input]), /withheld/);
+    store.run('UPDATE ' + table + ' SET ' + column + '=?', before);
+  }
+  assert.throws(() => batch.begin([{ ...input, notes: hidden }]), /withheld/);
+  const initial = batch.begin([input]);
+  batch.save(initial.challenge, assertion(initial.challenge));
+  store.run('UPDATE questions SET answer=?', hidden);
+  assert.throws(() => batch.begin([input]), /withheld/);
 });

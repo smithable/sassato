@@ -1345,8 +1345,27 @@ test('retiring a record is refused when anything about the generation cannot be 
   assert.throws(()=>retire(run),/its end cannot be read/);
   f.s.run('UPDATE managed_transitions SET bootstrap_pid=NULL');
   const held=acquireSupervisorLock(getSupervisorPolicy(f.s).controller_lock,'shared');
-  try{assert.throws(()=>retire(run),/lock/i);}finally{held.close();}
+  try{assert.throws(()=>retire(run,{lockWaitSeconds:0}),/lock/i);}finally{held.close();}
   assert.equal(worker(f).state,'blocked');assert.equal(retired(f).length,0);
+});
+
+test('retire waits for a lock a round holds briefly, and a lock held longer is refused with who has it open (T4192)',async t=>{
+  const run=await failedFirstStart(t),{f}=run,lock=getSupervisorPolicy(f.s).controller_lock;
+  const hold=seconds=>{
+    // --no-fork: the holder is the node process itself, so its end releases the lock.
+    const child=spawn('flock',['--exclusive','--no-fork',lock,process.execPath,'-e',`process.stdout.write("held");setTimeout(()=>{},${seconds*1000})`],{stdio:['ignore','pipe','ignore']});
+    t.after(()=>child.kill('SIGKILL'));return once(child.stdout,'data').then(()=>child);
+  };
+  const long=await hold(30);
+  assert.throws(()=>retire(run,{lockWaitSeconds:1}),new RegExp(`lock is busy after 1 s; open in pid ${long.pid} \\(`));
+  const exited=once(long,'exit');long.kill('SIGKILL');await exited;
+  assert.equal(retired(f).length,0);
+  // A round's moment: the lock is held for a second and a half, and retire waits it out.
+  await hold(1.5);
+  const started=Date.now(),{result}=retire(run,{lockWaitSeconds:10});
+  assert.equal(result.event,'retired');assert.equal(worker(f),undefined);assert.equal(retired(f).length,1);
+  const waited=Date.now()-started;
+  assert.ok(waited>=500&&waited<10_000,`waited ${waited} ms for a hold of 1.5 s`);
 });
 
 test('retiring a record never judges a generation by a later one\'s bootstrap',async t=>{
