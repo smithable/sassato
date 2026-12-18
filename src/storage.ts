@@ -11,7 +11,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 47;
+export const SCHEMA_VERSION = 48;
 // Prepared statements kept per connection; bounded because some SQL embeds a variable number of placeholders.
 const STATEMENT_CACHE = 256;
 export function databasePath(value?: string): string {
@@ -177,7 +177,7 @@ export class Store {
       }, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11, MIGRATION_12, MIGRATION_13, MIGRATION_14,
       MIGRATION_15, MIGRATION_16, MIGRATION_17, MIGRATION_18, MIGRATION_19, MIGRATION_20, MIGRATION_21, MIGRATION_22, MIGRATION_23,
       MIGRATION_24, MIGRATION_25, MIGRATION_26, MIGRATION_27, MIGRATION_28, MIGRATION_29, MIGRATION_30,
-      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38, MIGRATION_39, MIGRATION_40, MIGRATION_41, MIGRATION_42, MIGRATION_43, MIGRATION_44, MIGRATION_45, MIGRATION_46, MIGRATION_47];
+      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38, MIGRATION_39, MIGRATION_40, MIGRATION_41, MIGRATION_42, MIGRATION_43, MIGRATION_44, MIGRATION_45, MIGRATION_46, MIGRATION_47, MIGRATION_48];
       for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
     });
   }
@@ -690,6 +690,28 @@ CREATE TRIGGER tasks_kind_or_role_insert BEFORE INSERT ON tasks WHEN NEW.for_kin
 CREATE TRIGGER tasks_kind_or_role_update BEFORE UPDATE OF for_kind,for_role ON tasks WHEN NEW.for_kind IS NOT NULL AND NEW.for_role IS NOT NULL BEGIN SELECT RAISE(ABORT,'A task is for a kind or for a role, not both'); END;
 INSERT INTO schema_migrations VALUES(47,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=47;
+`;
+// T4245 (T4155 slice 2): mail to a kind. The message names one kind; one slot claims it, and only its open claim holds a
+// receipt. A claim ends done (acknowledged) or released, with its reason; at most one claim per message is not released.
+const MIGRATION_48 = `
+CREATE TABLE kind_mail(workspace_id INTEGER NOT NULL, message_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind GLOB '[a-z]*-[*]'),
+  PRIMARY KEY(workspace_id,message_id), FOREIGN KEY(workspace_id,message_id) REFERENCES messages(workspace_id,id));
+CREATE INDEX kind_mail_kind ON kind_mail(workspace_id,kind,message_id);
+CREATE TABLE kind_claims(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL, message_id INTEGER NOT NULL, role TEXT NOT NULL,
+  worker_id TEXT, generation INTEGER, session_started TEXT, claimed_at TEXT NOT NULL, expires_at TEXT NOT NULL, delivered_at TEXT, done_at TEXT,
+  released_at TEXT, release_reason TEXT CHECK(release_reason IS NULL OR release_reason IN ('not delivered','generation ended','session ended','handed back','not eligible')),
+  release_note TEXT, released_by TEXT,
+  CHECK((worker_id IS NOT NULL AND generation IS NOT NULL AND session_started IS NULL) OR (worker_id IS NULL AND generation IS NULL AND session_started IS NOT NULL)),
+  CHECK((released_at IS NULL) = (release_reason IS NULL)), CHECK(done_at IS NULL OR released_at IS NULL),
+  FOREIGN KEY(workspace_id,message_id) REFERENCES kind_mail(workspace_id,message_id), FOREIGN KEY(workspace_id,role) REFERENCES roles(workspace_id,name));
+CREATE UNIQUE INDEX kind_claim_open ON kind_claims(workspace_id,message_id) WHERE released_at IS NULL;
+CREATE INDEX kind_claim_role ON kind_claims(workspace_id,role,message_id);
+CREATE TRIGGER kind_claim_not_sender BEFORE INSERT ON kind_claims WHEN NEW.role=(SELECT sender FROM messages WHERE workspace_id=NEW.workspace_id AND id=NEW.message_id)
+  BEGIN SELECT RAISE(ABORT,'A sender does not claim its own mail'); END;
+CREATE TRIGGER kind_claim_not_named BEFORE INSERT ON kind_claims WHEN EXISTS (SELECT 1 FROM receipts WHERE workspace_id=NEW.workspace_id AND message_id=NEW.message_id AND recipient=NEW.role)
+  BEGIN SELECT RAISE(ABORT,'A named recipient does not claim the kind''s copy'); END;
+INSERT INTO schema_migrations VALUES(48,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=48;
 `;
 
 // The migrating process cannot establish an older runner's namespaces.

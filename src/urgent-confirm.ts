@@ -16,7 +16,7 @@ export async function startUrgentConfirmation(s: Store, mail: Row): Promise<void
   const actor = s.requireActor();
   const seconds = workspaceSettings(s).urgent_confirm_seconds ?? DEFAULT_URGENT_CONFIRM_SECONDS;
   if (s.acts(actor) || seconds <= 0 ||
-      !(mail.recipients as string[]).some(r => r !== actor && s.role(r).kind === 'agent')) return;
+      !(mail.kind || (mail.recipients as string[]).some(r => r !== actor && s.role(r).kind === 'agent'))) return;
   const child = spawn(process.execPath, [
     fileURLToPath(new URL('./urgent-confirm-worker.js', import.meta.url)), s.path, s.workspace, actor, s.relay ?? '', String(mail.id),
   ], { detached: true, stdio: 'ignore' });

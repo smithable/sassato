@@ -22,6 +22,8 @@ import { topicCounts } from './topics.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { normalizeOption, ROLE_OPTION_KEYS, validateRoleOptions, type RoleOptions } from './role-options.js';
 import { closesLine } from './close-confirm.js';
+import { acknowledgeClaim, kindPool } from './kind-mail.js';
+import { isKind, kindValue } from './kinds.js';
 
 function optionalText(value: string | null | undefined, label: string, max = 2_000): string | null {
   if (value === undefined || value === null || value === '') return null;
@@ -242,9 +244,11 @@ export const HANDOFF_WORDS = /\bhand-?off\b|\bholders?\b|\bholds?\s+T\d+/i;
 export function send(s: Store, recipients: string[] | 'all', body: string, options: { task?: string; urgent?: boolean; /** T3154: a request to hand over (implies urgent). */ handover?: boolean; needsReply?: boolean; now?: boolean; urgency?: string | number; /** Sent by a role's launcher in its name: not a write of the role's own. */ watcher?: boolean; replacementBlock?: {id:number;role:string}; reason?: string; /** Set by the command line: hold the mail on a fact's guard words. */ guard?: boolean; seenFacts?: string[]; /** T2582: the sender skipped the wait for a receipt; recorded on the mail's event. */ noConfirm?: boolean; /** T3259: a request to hand over whose text names a task's hand-off is meant as one. */ seenSession?: boolean } = {}): Row {
   // T3154: a request to hand over is marked, never read from words. The flag stores it and puts the fixed first line
   // before the text; a text that itself starts with that line, after blanks or in any case, is refused, flag or not.
-  // T4155: mail to a kind comes with the second part; until then it is refused with what to do instead.
-  const kind = recipients === 'all' ? undefined : recipients.find(r => r.trim().endsWith('-*'));
-  check(!kind, `Mail to a kind (${kind}) comes with T4155's second part. Until then, write a slot by name, or make a task for the kind: sassato add TITLE --for '${kind}'`, 2);
+  // T4245 (T4155 slice 2): one kind (NAME-*) beside named roles; one eligible slot of it claims the mail later.
+  const kinds = recipients === 'all' ? [] : [...new Set(recipients.map(r => r.trim()).filter(isKind))];
+  check(kinds.length <= 1, `One kind per mail: ${kinds.join(', ')}. Send one mail to each.`, 2);
+  const kind = kinds[0] === undefined ? undefined : kindValue(kinds[0]);
+  check(!kind || !options.handover, 'A request to hand over names exactly one role, never a kind (send ROLE --handover TEXT)', 2);
   check(!HANDOVER_START.test(body), `A message may not start with '${HANDOVER_LINE}': a request to hand over is sent with --handover, which adds that line itself`, 2);
   const urgentFlag = options.urgent || options.handover;
   // The text is checked before the line goes in front of it, so an empty request is refused as any empty mail is.
@@ -260,8 +264,11 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
   check(!reason||!/[\x00-\x1f\x7f]/.test(reason),'urgency reason must fit on one line');
   const sent = s.tx(() => {
     check(urgency<6||reason||s.acts(actor),'Agents must give --reason for urgency 6–10');
-    const targets = [...new Set(recipients === 'all' ? roles(s).filter(r => r.kind !== 'human' && !r.viewer && r.name !== actor).map(r => r.name as string) : recipients.map(name))];
-    check(targets.length > 0 && targets.length <= 100,'Choose 1–100 message recipients');
+    const targets = [...new Set(recipients === 'all' ? roles(s).filter(r => r.kind !== 'human' && !r.viewer && r.name !== actor).map(r => r.name as string) : recipients.filter(r => !isKind(r.trim())).map(name))];
+    check(targets.length + (kind ? 1 : 0) > 0 && targets.length <= 100,'Choose 1–100 message recipients');
+    // Who may take the kind's copy: its slots but the sender, the named recipients, relays and humans (T4245).
+    const pool = kind ? kindPool(s, kind, [actor, ...targets]) : undefined;
+    check(!pool || pool.eligible.length > 0, `No role can receive mail for ${kind}: ${pool?.left.map(l => `${l.role} (${l.why})`).join('; ') || 'it has no slot'}`, 2);
     targets.forEach(role => s.workRole(role));
     if(options.handover){
       const allowed=askerRoles(s,targets[0]);
@@ -284,9 +291,11 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
     if (options.guard && !options.now && !s.acts(actor) && heldAfterRefusedAsk(s, actor)) return undefined;
     const n = s.run('INSERT INTO messages(workspace_id,sender,body,task_id,created_at,urgent,reply,urgency,urgency_reason,immediate,handover) VALUES(?,?,?,?,?,?,?,?,?,?,?)',s.ws,actor,content,task,at,urgentFlag||options.now?1:0,options.needsReply?1:0,urgency,reason,options.now?1:0,options.handover?1:0).lastInsertRowid;
     for (const recipient of targets) s.run('INSERT INTO receipts(workspace_id,message_id,recipient) VALUES(?,?,?)',s.ws,n,recipient);
-    s.index('message',`M${n}`,`${actor} → ${targets.join(', ')}`,content,{role:actor,updated_at:at});
-    s.event('message',`M${n}`,'sent',{ recipients: targets, task: options.task ?? null, urgent:!!(urgentFlag||options.now), reply:!!options.needsReply, now:!!options.now, urgency, reason, ...(options.watcher?{watcher:true}:{}), ...(options.noConfirm?{no_confirm:true}:{}), ...(options.handover?{handover:true}:{}), ...(options.replacementBlock?{replacement_block:options.replacementBlock}:{}) });
-    return { id:`M${n}`,sender:actor,recipients:targets,urgent:!!(urgentFlag||options.now),reply:!!options.needsReply,now:!!options.now,urgency,urgency_reason:reason,body:content,task_id:options.task ?? null,created_at:at,...(options.handover?{handover:true}:{}) };
+    if (kind) s.run('INSERT INTO kind_mail(workspace_id,message_id,kind) VALUES(?,?,?)', s.ws, n, kind);
+    s.index('message',`M${n}`,`${actor} → ${[...targets, ...(kind ? [kind] : [])].join(', ')}`,content,{role:actor,updated_at:at});
+    s.event('message',`M${n}`,'sent',{ recipients: targets, ...(kind ? { kind } : {}), task: options.task ?? null, urgent:!!(urgentFlag||options.now), reply:!!options.needsReply, now:!!options.now, urgency, reason, ...(options.watcher?{watcher:true}:{}), ...(options.noConfirm?{no_confirm:true}:{}), ...(options.handover?{handover:true}:{}), ...(options.replacementBlock?{replacement_block:options.replacementBlock}:{}) });
+    const waits = kind && !pool!.live.length ? `No live ${kind} slot can take it now: ${`M${n}`} waits for the next one; its sender and coordinators see it after ${options.needsReply||urgentFlag||options.now?10:60} minutes unclaimed` : undefined;
+    return { id:`M${n}`,sender:actor,recipients:targets,...(kind ? { kind, eligible: pool!.eligible, live: pool!.live, ...(waits ? { warning: waits } : {}) } : {}),urgent:!!(urgentFlag||options.now),reply:!!options.needsReply,now:!!options.now,urgency,urgency_reason:reason,body:content,task_id:options.task ?? null,created_at:at,...(options.handover?{handover:true}:{}) };
   });
   check(sent, 'Not sent: your last ask-human was refused, so it recorded no question and gave no H number. Check what this mail says; if it is still right, send it again.', 4);
   return sent!;
@@ -347,6 +356,8 @@ export function acknowledgeMany(s:Store,messageIds:string[]):Row[] {
   const messages=[...new Set(messageIds)].map(messageId=>({messageId,n:id(messageId,'M')}));
   return s.tx(()=>{
     const rows:Row[]=messages.map(({messageId,n})=>{
+      // T4245: kind mail the role claimed is acknowledged only through its claim, bound to this generation or session.
+      acknowledgeClaim(s,actor,n,now());
       const row=s.get('SELECT * FROM receipts WHERE workspace_id=? AND message_id=? AND recipient=?',s.ws,n,actor);
       check(row,`Message ${messageId} is not addressed to this role`,3);return {...row,message_id:messageId,n};
     });
