@@ -104,3 +104,36 @@ attestation, endpoint, or change to chat approval. The signature does not establ
 fresh PIN or a hardware identity in this exercise. A command tick is retained as proof
 of what was signed and grants no authority to run a command. No synthetic evidence is a
 source of authority for changes to a live coordination store.
+
+### Synthetic enrolment policy (T4231)
+
+`src/enrollment-policy.ts` decides, in memory, whether a key would be enrolled for page
+answers. It has no command, endpoint or key store, and it stores nothing: a key that
+passes is returned with `stored: false`. Only fictional authenticators and a controlled
+clock drive it in the tests.
+
+- **Who may start.** Only the human named, in their own terminal; a relay, a request with
+  `--approved-by-human` or another identity is refused. Starting gives a one-time code
+  that lasts five minutes; a second start ends the first attempt.
+- **A second key** needs a confirmation by one of that human's keys first.
+- **Which keys.** A platform key with user presence and verification, attested credential
+  data and no extensions, for RP ID `localhost` at `http://localhost:8300`, ES256 only. The
+  authenticator identifier must be one of Windows Hello's three, taken from the
+  passkeydeveloper/passkey-authenticator-aaguids list (commit 22c5ac9, 2026-10-20); all
+  zeros, an unknown one and 1Password's are refused. A backup-eligible or backed-up
+  (synced) key is refused at registration and at every confirmation.
+- **Two trials, nothing saved.** Two confirmations follow the registration. The second
+  counts only when the human says Windows Hello asked again for the PIN; the
+  user-verification flag alone is not taken as a fresh prompt. Any failure discards the
+  attempt.
+- **Audit.** Each step is recorded with its time, outcome, reason, the number of keys the
+  human has, a short hash of the credential and the identifier; never a code, challenge,
+  key or signature.
+
+Trust that remains: the attestation chain is not verified, so the identifier guards
+against picking the wrong provider by mistake, not against a forged registration; that
+is why enrolment stays in the human's own terminal. Whether a PIN was asked rests on the
+human's word, and that Windows Hello asks at each use is trusted, as the T3740 verdict
+accepts. Whether the terminal is the human's own, and the actor and relay facts, come
+from the caller. Wiring to a command or the page, storing keys and turning writes on
+are separate changes, each the human's decision.
