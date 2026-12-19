@@ -11,7 +11,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 49;
+export const SCHEMA_VERSION = 50;
 // Prepared statements kept per connection; bounded because some SQL embeds a variable number of placeholders.
 const STATEMENT_CACHE = 256;
 export function databasePath(value?: string): string {
@@ -177,7 +177,7 @@ export class Store {
       }, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11, MIGRATION_12, MIGRATION_13, MIGRATION_14,
       MIGRATION_15, MIGRATION_16, MIGRATION_17, MIGRATION_18, MIGRATION_19, MIGRATION_20, MIGRATION_21, MIGRATION_22, MIGRATION_23,
       MIGRATION_24, MIGRATION_25, MIGRATION_26, MIGRATION_27, MIGRATION_28, MIGRATION_29, MIGRATION_30,
-      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38, MIGRATION_39, MIGRATION_40, MIGRATION_41, MIGRATION_42, MIGRATION_43, MIGRATION_44, MIGRATION_45, MIGRATION_46, MIGRATION_47, MIGRATION_48, MIGRATION_49];
+      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38, MIGRATION_39, MIGRATION_40, MIGRATION_41, MIGRATION_42, MIGRATION_43, MIGRATION_44, MIGRATION_45, MIGRATION_46, MIGRATION_47, MIGRATION_48, MIGRATION_49, MIGRATION_50];
       for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
     });
   }
@@ -882,4 +882,52 @@ CREATE TRIGGER immutable_events_update BEFORE UPDATE ON events WHEN NOT (
 ) BEGIN SELECT RAISE(ABORT,'History is append-only'); END;
 INSERT INTO schema_migrations VALUES(26,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=26;
+`;
+
+// A role key is a permanent storage address. Never rewrite historical foreign keys
+// or derive identity from the current model, a session or the managed generation.
+const MIGRATION_50 = `
+CREATE TABLE role_principals(
+  principal_id TEXT PRIMARY KEY NOT NULL CHECK(length(principal_id)=32 AND principal_id NOT GLOB '*[^0-9a-f]*'),
+  workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+  role_key TEXT NOT NULL,
+  alias TEXT NOT NULL,
+  incarnation INTEGER NOT NULL CHECK(incarnation>=0),
+  UNIQUE(workspace_id,role_key),
+  UNIQUE(workspace_id,alias,incarnation),
+  CHECK(length(alias) BETWEEN 1 AND 64 AND alias GLOB '[a-z]*' AND alias NOT GLOB '*[^a-z0-9_-]*' AND instr(alias,char(0))=0),
+  CHECK((incarnation=0 AND role_key=alias) OR (incarnation>0 AND role_key='@'||principal_id))
+) STRICT;
+INSERT INTO role_principals SELECT lower(hex(randomblob(16))),workspace_id,name,name,0 FROM roles;
+
+CREATE TRIGGER principal_no_update BEFORE UPDATE ON role_principals
+BEGIN SELECT RAISE(ABORT,'Principal history is immutable'); END;
+CREATE TRIGGER principal_no_delete BEFORE DELETE ON role_principals
+BEGIN SELECT RAISE(ABORT,'Principal history is immutable'); END;
+-- REPLACE can bypass delete triggers when recursive_triggers is off.
+CREATE TRIGGER principal_no_replace BEFORE INSERT ON role_principals
+WHEN EXISTS(SELECT 1 FROM role_principals WHERE principal_id=NEW.principal_id
+ OR (workspace_id=NEW.workspace_id AND role_key=NEW.role_key)
+ OR (workspace_id=NEW.workspace_id AND alias=NEW.alias AND incarnation=NEW.incarnation))
+BEGIN SELECT RAISE(ABORT,'Principal already recorded'); END;
+CREATE TRIGGER principal_reserve_alias BEFORE INSERT ON role_principals
+WHEN EXISTS(SELECT 1 FROM role_principals WHERE alias=NEW.alias AND (incarnation=0)<>(NEW.incarnation=0))
+BEGIN SELECT RAISE(ABORT,'Legacy and allocated names cannot overlap'); END;
+
+CREATE TRIGGER role_key_fixed BEFORE UPDATE OF workspace_id,name ON roles
+WHEN OLD.workspace_id<>NEW.workspace_id OR OLD.name<>NEW.name
+BEGIN SELECT RAISE(ABORT,'Role identity is immutable'); END;
+-- A deleted role leaves a tombstone. An ordinary configuration upsert retains
+-- its existing identity. This stage does not enroll any allocated workers.
+CREATE TRIGGER role_key_reserved BEFORE INSERT ON roles
+WHEN NEW.name GLOB '@*' OR
+ (EXISTS(SELECT 1 FROM role_principals WHERE workspace_id=NEW.workspace_id AND role_key=NEW.name)
+  AND NOT EXISTS(SELECT 1 FROM roles WHERE workspace_id=NEW.workspace_id AND name=NEW.name))
+BEGIN SELECT RAISE(ABORT,'Reserved role identity'); END;
+CREATE TRIGGER role_register AFTER INSERT ON roles
+BEGIN
+ INSERT INTO role_principals VALUES(lower(hex(randomblob(16))),NEW.workspace_id,NEW.name,NEW.name,0);
+END;
+INSERT INTO schema_migrations VALUES(50,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=50;
 `;
