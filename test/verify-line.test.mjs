@@ -32,6 +32,10 @@ test('revision-qualified evidence does not hide missing local paths', (t) => {
   assert.deepEqual(missingPaths('Evidence: src/definitely-missing-t3832.ts'), ['src/definitely-missing-t3832.ts']);
   assert.deepEqual(missingPaths('Evidence: git diff main HEAD -- src/definitely-missing-t3832.ts'), ['src/definitely-missing-t3832.ts']);
   assert.deepEqual(missingPaths(`Evidence: git:abcdef1:${missing}`), []); // An ambiguous token is not a local path.
+  // The boundaries the documentation names (T4363): a closing parenthesis ends the exempt file, an opening one does not; backticks hide the command.
+  assert.deepEqual(missingPaths('Evidence: the (git diff abcdef1 1234567 -- src/removed.ts) output'), []);
+  assert.deepEqual(missingPaths('Evidence: git diff abcdef1 1234567 -- src/removed.ts('), ['src/removed.ts']);
+  assert.deepEqual(missingPaths('Evidence: `git diff abcdef1 1234567 -- src/removed.ts`'), ['src/removed.ts']);
 });
 
 test('verifyOf: the two forms, the last one wins, anything else is not a Verify line', () => {

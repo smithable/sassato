@@ -100,7 +100,9 @@ export function requireLines(task: string, missing: { evidence: boolean; verify:
  * checked as written; a relative one (T2838) only when it looks like a file (a slash and a letter extension,
  * not a URL; a :line suffix is allowed) and against the directory the command runs in, so prose like "and/or" draws nothing.
  * The one exception is a bounded `git diff <hex commit> <hex commit> -- <relative file>` (T3832): it cites the file at
- * revisions, so it is not looked for on disk; any other revision, or a path beside it, is checked as before (T4363).
+ * revisions, so it is not looked for on disk. It must start the line or follow whitespace or an opening parenthesis, and the
+ * file must end at whitespace, a comma, a semicolon, a closing parenthesis or the end: inside backticks or before an opening
+ * parenthesis it is checked as before, as is any other revision or a path beside it (T4363).
  */
 export function missingPaths(line: string): string[] {
   if (/^no evidence/i.test(line)) return [];
