@@ -53,6 +53,8 @@ const minutes = (ms: number) => ms / 60_000;
 const knownNumber = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
 const nonblank = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 const knownProvider = (value: unknown): value is Provider => value === 'codex' || value === 'claude';
+const validTime = (value: unknown): boolean => knownNumber(value) && Number.isFinite(new Date(value).getTime());
+const severity = (value: unknown): boolean => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 3;
 const count = <T>(items: T[], test: (item: T) => boolean) => items.filter(test).length;
 function measure(values: unknown[]) {
   const sorted = values.filter(knownNumber).sort((a, b) => a - b);
@@ -104,6 +106,19 @@ function blocked(input: NonNullable<TrialInput['blocked_reviews']>, start: numbe
 }
 
 function usageReport(input: UsageEvent[], start: number, end: number) {
+  for (const event of input) {
+    const snapshot = event?.detail, recorded = instant(event?.created_at);
+    check(knownProvider(event?.entity_id) && snapshot &&
+      validTime(snapshot.at) && snapshot.at <= recorded && snapshot.windows, 'Invalid provider usage observation', 2);
+    for (const window of windows) {
+      const state = snapshot.windows[window];
+      check(state && severity(state.severity) && (state.heldUntil === undefined || validTime(state.heldUntil)),
+        'Invalid usage window evidence', 2);
+    }
+    if (snapshot.refusal !== undefined) {
+      check(snapshot.refusal && severity(snapshot.refusal.severity), 'Invalid quota refusal evidence', 2);
+    }
+  }
   return providers.map(provider => {
     const observations = input.filter(e => e.entity_id === provider)
       .map(e => ({ snapshot: e.detail, at: instant(e.created_at) })).filter(e => e.at < end).sort((a, b) => a.at - b.at);
@@ -143,6 +158,11 @@ function reviewReport(rows: Review[]) {
   for (const row of rows) {
     check(nonblank(row.task) && typeof row.final_commit === 'string' && /^[0-9a-f]{40}$/i.test(row.final_commit),
       'A review observation requires a stable task key and full final commit SHA', 2);
+    if (row.findings !== undefined) {
+      check(Array.isArray(row.findings) && row.findings.every(finding =>
+        nonblank(finding?.id) && ['high', 'medium', 'low'].includes(finding.severity)),
+      'Review findings need a stable ID and a high, medium or low severity', 2);
+    }
     unique.set(`${row.task}/${row.final_commit.toLowerCase()}`, row);
   }
   const reviews = [...unique.values()], matrix = { pass_pass: 0, pass_hold: 0, hold_pass: 0, hold_hold: 0, unknown: 0 };
@@ -151,7 +171,7 @@ function reviewReport(rows: Review[]) {
     else matrix[`${row.shadow_pass ? 'pass' : 'hold'}_${row.actual_pass ? 'pass' : 'hold'}`]++;
   }
   const findings = rows.flatMap(row => (row.findings ?? [])
-    .filter(finding => nonblank(finding.id) && (finding.severity === 'high' || finding.severity === 'medium'))
+    .filter(finding => finding.severity === 'high' || finding.severity === 'medium')
     .map(finding => `${row.task}/${finding.id}`));
   const tokenRows = reviews.filter(row => knownNumber(row.tokens) && nonblank(row.token_source));
   return {
@@ -196,6 +216,7 @@ export function usageTrialReport(input: TrialInput) {
     return at >= from && at < to;
   }).sort((a, b) => instant(a.at) - instant(b.at));
   const placements = input.placements && within(input.placements);
+  check(!placements || placements.every(row => nonblank(row.task)), 'A placement observation needs a stable task key', 2);
   const datedStats = input.task_stats && within(input.task_stats.tasks.map(row => ({ ...row, at: row.closed_at })));
   const eligibleTasks = placements && new Set(placements.map(row => row.task));
   const tasks = datedStats && eligibleTasks && datedStats.filter(row => eligibleTasks.has(row.task));

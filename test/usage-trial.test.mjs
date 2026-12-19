@@ -146,3 +146,29 @@ test('the offline command requires tier evidence and two known providers to cred
   assert.equal(comparison.matches, 0);
   assert.equal(comparison.missing_pair, 1);
 });
+
+test('malformed findings cannot be counted as observed zero serious findings', (context) => {
+  const run = offline(context);
+  const review = { at: t('01:00'), task: 'T1', final_commit: head };
+  for (const findings of [[{ id: ' ', severity: 'high' }], [{ id: 'one', severity: 'unverified' }]]) {
+    const invalid = run({ ...period, reviews: [{ ...review, findings }] });
+    assert.equal(invalid.status, 2);
+    assert.match(invalid.stderr, /findings need a stable ID/);
+    assert.equal(invalid.stdout, '');
+  }
+  const absent = run({ ...period, reviews: [review] });
+  assert.equal(absent.status, 0, absent.stderr);
+  assert.equal(JSON.parse(absent.stdout).reviews.unique_serious_findings, null);
+  const observed = run({ ...period, reviews: [{ ...review, findings: [] }] });
+  assert.equal(observed.status, 0, observed.stderr);
+  assert.equal(JSON.parse(observed.stdout).reviews.unique_serious_findings, 0);
+  assert.equal(JSON.parse(observed.stdout).reviews.finding_coverage, 1);
+});
+
+test('invalid usage metadata cannot be credited as a tier observation', (context) => {
+  const run = offline(context);
+  const row = sample(t('01:00'), { severity: '3' }, { severity: 0 });
+  const invalid = run({ ...period, usage_events: [row] });
+  assert.equal(invalid.status, 2);
+  assert.match(invalid.stderr, /Invalid usage window evidence/);
+});
