@@ -129,6 +129,15 @@ function ledTo(s: Store, entry: number, own: unknown): Row[] {
   return out;
 }
 
+/** T4148: the notes written on the tasks an entry led to, each as shown (withheld on a hit), newest first. */
+function notesOn(s: Store, led: Row[]): Row[] {
+  const refs = led.map((one) => String(one.ref)).filter((ref) => /^T[0-9]+$/.test(ref));
+  if (!refs.length) return [];
+  return s.all(`SELECT entity_id ref,actor,created_at,json_extract(detail,'$.note') note FROM events WHERE workspace_id=? AND entity='task'
+    AND entity_id IN (${refs.map(() => '?').join(',')}) AND json_type(detail,'$.note')='text' ORDER BY id DESC LIMIT 500`, s.ws, ...refs)
+    .map((row) => { const t = shown(row.note); return { ref: row.ref, by: row.actor, at: row.created_at, text: t.text, withheld: t.withheld }; });
+}
+
 /** Who may read the page's records: those who read the record, and the viewer roles a human named for it. */
 function pageReader(s: Store): void {
   const reader = ownRole(s) ?? s.requireActor();
@@ -154,13 +163,21 @@ export function pageSaid(s: Store, options: { search?: string; questions?: boole
       const question = !source_label && said.text !== null && asks(said.text);
       if (options.questions && !question) continue;
       const replies = words.length ? repliesTo(s, Number(row.id)) : undefined;
-      if (words.length) { const hay = [`#${row.id}`, said.text, ...replies!.map((r) => r.text)].join('\n').toLowerCase(); if (!words.every((word) => hay.includes(word))) continue; }
+      // T4148: a search also reads the tasks the entry led to (their references, titles and notes), as shown on the page.
+      let notes: Row[] | undefined;
+      if (words.length) {
+        const led = ledTo(s, Number(row.id), row.task_id), all = notesOn(s, led);
+        const has = (value: unknown) => { const v = String(value ?? '').toLowerCase(); return words.some((word) => v.includes(word)); };
+        const hay = [`#${row.id}`, said.text, ...replies!.map((r) => r.text), ...led.flatMap((l) => [l.ref, l.title]), ...all.map((n) => n.text)].join('\n').toLowerCase();
+        if (!words.every((word) => hay.includes(word))) continue;
+        notes = all.filter((n) => has(n.text)).slice(0, 5);
+      }
       if (!source_label && again.has(row.text)) { repeated++; if (!options.repeated) continue; }
-      found.push({ row, said, question, replies, source_label } as unknown as Row);
+      found.push({ row, said, question, replies, source_label, notes } as unknown as Row);
     }
     const pages = Math.max(1, Math.ceil(found.length / limit)), page = Math.min(pages, asked);
     const items = found.slice((page - 1) * limit, page * limit).map((each) => {
-      const { row, said, question, replies, source_label } = each as unknown as { row: Row; said: ReturnType<typeof shown>; question: boolean; replies?: Row[]; source_label: string | null };
+      const { row, said, question, replies, source_label, notes } = each as unknown as { row: Row; said: ReturnType<typeof shown>; question: boolean; replies?: Row[]; source_label: string | null; notes?: Row[] };
       const id = Number(row.id), got = replies ?? repliesTo(s, id), led = ledTo(s, id, row.task_id);
       const part = s.get('SELECT part FROM said_unanswered WHERE workspace_id=? AND said_id=? ORDER BY id DESC LIMIT 1', s.ws, id)?.part;
       return {
@@ -169,6 +186,8 @@ export function pageSaid(s: Store, options: { search?: string; questions?: boole
         // 'unknown': the entry is from before replies were kept, so that none is here says nothing.
         reply: got.length ? 'kept' : row.prompt === null ? 'unknown' : 'none', replies: got,
         unanswered: part == null ? null : shown(part).text ?? 'withheld', led_to: led, open: led.some((item) => item.open),
+        // T4148: with a search, the notes on those tasks that hold one of its words.
+        ...(notes ? { notes } : {}),
       } as unknown as Row;
     });
     return { items, total: found.length, page, pages, repeated } as unknown as Row;
@@ -181,6 +200,7 @@ export function renderPage(result: Row): string {
   return [...items.map((item) => [`#${item.id} ${item.said_at} ${item.source_label ?? item.by} to ${item.to}${item.question ? ' · question' : ''}${item.open ? ' · open' : ''}:`, body(item.state, item.text),
     ...item.replies.flatMap((reply) => [` ${reply.by} replied ${reply.at}:`, body(reply.state, reply.text)]),
     ...(item.reply === 'none' ? [' No reply yet.'] : item.reply === 'unknown' ? [' No reply is kept from then.'] : []), ...(item.unanswered === null ? [] : [` Not answered: ${item.unanswered}`]),
-    ...item.led_to.map((led) => ` ${led.ref} ${led.state}: ${led.withheld ? '(not shown)' : String(led.title).replace(/\s+/g, ' ')}`)].join('\n')),
+    ...item.led_to.map((led) => ` ${led.ref} ${led.state}: ${led.withheld ? '(not shown)' : String(led.title).replace(/\s+/g, ' ')}`),
+    ...((item.notes as Row[] | undefined) ?? []).map((n) => ` ${n.ref} note by ${n.by} ${n.at}: ${n.withheld ? '(not shown)' : String(n.text).replace(/\s+/g, ' ').slice(0, 300)}`)].join('\n')),
   `${result.total} in all, page ${result.page} of ${result.pages}.${result.repeated ? ` ${result.repeated} sent again and again, as a schedule does: --repeated shows them.` : ''}`].join('\n');
 }

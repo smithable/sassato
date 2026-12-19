@@ -419,3 +419,28 @@ test('what looks like a secret, and what does not', () => {
   assert.ok(performance.now() - started < 2000, 'no pattern runs away on long input');
   assert.deepEqual(['Is it?', 'see https://x.example/?a=b', '```\nwhat?\n```', '> quoted?', 'Hm? No.', 'Plain.'].map(asks), [true, false, false, false, true, false]);
 });
+
+test('a search also finds an entry by the tasks it led to and their notes, and shows the matching notes (T4148)', (t) => {
+  const { run, say, page } = fixture(t);
+  say('I liked the reference site. What did you think of it?', turn(1));
+  const task = run(['add', 'Award site rebuild, day one', '--as', 'a']);
+  const [entry] = page().items;
+  run(['said', 'link', String(entry.id), task.id, '--as', 'b'], { role: 'b' });
+  run(['note', task.id, 'The backdrop is a slow two-colour gradient; kept for the next round', '--as', 'a']);
+  run(['note', task.id, 'Pictures waited on the image budget; see the evening sheet', '--as', 'a']);
+  run(['note', task.id, 'Token for the image host: tulip5566', '--as', 'a']);
+  // Not in the message and no reply: found by the task's title, and by a note on the task.
+  assert.equal(page(['--search', 'rebuild']).total, 1);
+  const byNote = page(['--search', 'gradient']);
+  assert.equal(byNote.total, 1);
+  assert.deepEqual(byNote.items[0].notes.map((n) => [n.ref, n.by, n.withheld]), [[task.id, 'a', false]]);
+  assert.match(byNote.items[0].notes[0].text, /gradient/);
+  // All words, across the message, the task and its notes.
+  assert.equal(page(['--search', 'reference gradient']).total, 1);
+  assert.equal(page(['--search', 'reference nowhere']).total, 0);
+  // A withheld note is not searched or shown.
+  assert.equal(page(['--search', 'tulip5566']).total, 0);
+  assert.ok(!JSON.stringify(page(['--search', 'image'])).includes('tulip'));
+  // Without a search, no notes are listed.
+  assert.equal(page().items[0].notes, undefined);
+});

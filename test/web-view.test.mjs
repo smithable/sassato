@@ -359,3 +359,18 @@ test("a page a human never allowed says so, and which question asks for it", asy
   const broken = await send(await start(t, async () => { throw new Error("busy"); }, "alice"), "/said");
   assert.match(broken.text, /Reload the page to try again/);
 });
+
+test("said shows the matching notes on the tasks an entry led to, linked to the task, a withheld one not shown (T4148)", async (t) => {
+  const port = await start(t, async () => ({ total: 1, page: 1, pages: 1, items: [
+    said(1, { led_to: [{ ref: "T7", title: "Rebuild <day one>", withheld: false, state: "open", open: true }],
+      notes: [{ ref: "T7", by: "helper", at: stamp, text: "The backdrop is a <b>gradient</b>", withheld: false },
+        { ref: "T7", by: "helper", at: stamp, text: null, withheld: true }] }),
+  ] }));
+  const { text, status } = await send(port, "/said?q=gradient");
+  assert.equal(status, 200);
+  assert.match(text, /Notes on these tasks that match/);
+  assert.match(text, /<a href="\/tasks\?q=T7">T7<\/a> · note by helper/);
+  assert.match(text, /The backdrop is a &lt;b&gt;gradient&lt;\/b&gt;/);
+  assert.match(text, /\(not shown: it may hold a secret\)/);
+  assert.match(text, /placeholder="Words in a message, its reply, or the tasks and notes it led to"/);
+});
