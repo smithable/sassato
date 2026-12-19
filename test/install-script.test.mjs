@@ -39,7 +39,7 @@ function fixture(t, { folder = false, fake = false } = {}) {
   writeFileSync(join(cmd, 'sassato'), `#!/bin/sh\nexec "${process.execPath}" "${pkg}/bin/sassato.js" "$@"\n`); chmodSync(join(cmd, 'sassato'), 0o755);
   // T3182: a gh of the fixture's own, never GitHub: it logs its arguments and answers from FAKE_GH_OUT, or fails without one.
   writeFileSync(join(cmd, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${dir}/gh.log"\n[ -n "$FAKE_GH_OUT" ] || { echo "could not connect" >&2; exit 1; }\ncat "$FAKE_GH_OUT"\n`); chmodSync(join(cmd, 'gh'), 0o755);
-  const run = (...args) => spawnSync('bash', [resolve('scripts/install.sh'), '--repo', clone, ...args], { encoding: 'utf8', env: { ...process.env, PATH: cmd + ':' + process.env.PATH, npm_config_prefix: prefix, SASSATO_DB: db, FAIL_DB: process.env.FAIL_DB ?? '' } });
+  const run = (...args) => spawnSync('bash', [resolve('scripts/install.sh'), '--repo', clone, ...args], { encoding: 'utf8', env: { ...process.env, HOME: dir, npm_config_offline: 'true', npm_config_audit: 'false', PATH: cmd + ':' + process.env.PATH, npm_config_prefix: prefix, SASSATO_DB: db, FAIL_DB: process.env.FAIL_DB ?? '' } });
   const untouched = () => folder ? assert.equal(lstatSync(pkg).isDirectory(), true) : assert.equal(readlinkSync(pkg), installed);
   const lockFile = join(prefix, 'lib', 'node_modules', 'sassato.lock');
   return { dir, run, onMain, offMain, untouched, lockFile, pkg, db, clone, git };
@@ -227,4 +227,92 @@ test('install.sh skips the local tests only for a commit GitHub CI passed on mai
   assert.equal(readFileSync(join(f.dir, 'into-another branch, green', 'src', 'package.json'), 'utf8').trim(), f.git(f.clone, 'show', `${f.onMain}:package.json`), 'package.json is the commit\'s blob');
   const red = run('another branch, no green run', []);
   assert.equal(red.tests, true); assert.equal(red.smoke, true); assert.match(red.r.stdout, /the tests run here: no CI run on a push to main for this commit/);
+});
+
+// T4243: real npm, local tarballs only. All paths, including npm's cache and
+// the simulated global package and database, belong to the disposable fixture.
+function dependencies(t) {
+  const f = fixture(t, { fake: true });
+  const dir = join(f.dir, 'package');
+  mkdirSync(dir);
+  const pkg = JSON.parse(readFileSync(join(f.clone, 'package.json')));
+  const lock = JSON.parse(readFileSync(join(f.clone, 'package-lock.json')));
+  for (const [name, bin, dev] of [['runtime', 'run-fixture', false], ['@fixture/build', 'build-fixture', true]]) {
+    const manifest = { name, version: '1.0.0', bin: { [bin]: 'cli.js' } };
+    writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest));
+    writeFileSync(join(dir, 'cli.js'), '#!/usr/bin/env node\n');
+    const archive = bin + '.tgz';
+    const tar = spawnSync('tar', ['-czf', join(f.clone, archive), '-C', f.dir, 'package']);
+    assert.equal(tar.status, 0);
+    const field = dev ? 'devDependencies' : 'dependencies';
+    pkg[field] = lock.packages[''][field] = { [name]: 'file:' + archive };
+    lock.packages['node_modules/' + name] = { ...manifest, resolved: 'file:' + archive, dev };
+  }
+  for (const phase of ['build', 'test', 'smoke']) {
+    pkg.scripts[phase] = 'test -x node_modules/.bin/build-fixture && ' + pkg.scripts[phase];
+  }
+  writeFileSync(join(f.clone, 'package.json'), JSON.stringify(pkg));
+  writeFileSync(join(f.clone, 'package-lock.json'), JSON.stringify(lock));
+  const cli = join(f.clone, 'bin', 'sassato.js');
+  writeFileSync(cli, `require('runtime/cli.js');
+if (require('node:fs').existsSync('node_modules/@fixture/build')) process.exit(7);
+` + readFileSync(cli, 'utf8'));
+  f.git(f.clone, 'add', '.');
+  f.git(f.clone, 'commit', '-qm', 'local packages');
+  f.git(f.clone, 'push', '-q', 'origin', 'HEAD:main');
+  return { ...f, head: f.git(f.clone, 'rev-parse', 'HEAD') };
+}
+
+test('T4243 prunes after smoke with local or skipped tests and keeps the production CLI usable', t => {
+  const f = dependencies(t);
+  const gh = join(f.dir, 'ci.json');
+  process.env.FAKE_GH_OUT = gh;
+  t.after(() => { delete process.env.FAKE_GH_OUT; });
+  for (const skip of [false, true]) {
+    writeFileSync(gh, JSON.stringify(skip ? [{ databaseId: 1, status: 'completed', conclusion: 'success',
+      headSha: f.head, event: 'push', headBranch: 'main', createdAt: '2026-12-12T20:00:00Z' }] : []));
+    const into = join(f.dir, 'proof-' + skip);
+    const r = f.run('--commit', f.head, '--into', into, '--dry-run');
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    const src = join(into, 'src');
+    assert.equal(existsSync(join(src, 'tests-ran')), !skip);
+    assert.ok(existsSync(join(src, 'smoke-ran')));
+    assert.ok(existsSync(join(into, 'before.db')));
+    assert.ok(existsSync(join(src, 'node_modules/.bin/run-fixture')));
+    assert.equal(lstatSync(join(src, 'node_modules/@fixture/build'), { throwIfNoEntry: false }), undefined);
+    assert.equal(lstatSync(join(src, 'node_modules/.bin/build-fixture'), { throwIfNoEntry: false }), undefined);
+    f.untouched();
+  }
+});
+
+test('T4243 prune, leftover package or link, missing runtime and failed startup all stop before switch', t => {
+  const f = dependencies(t);
+  const npm = join(f.dir, 'cmd', 'npm');
+  const before = readFileSync(f.db);
+  for (const [label, fault, message] of [
+    ['prune', 'exit 9', /staged prune failed/],
+    ['package', 'exit 0', /staged runtime validation failed/],
+    ['link', 'ln -s ../missing/cli.js node_modules/.bin/build-fixture', /staged runtime validation failed/],
+    ['alias', 'ln -s ../runtime/cli.js node_modules/.bin/build-fixture', /staged runtime validation failed/],
+    ['runtime', 'rm -rf node_modules/runtime node_modules/.bin/run-fixture', /missing production dependencies/],
+    ['startup', 'echo "process.exit(8)" > bin/sassato.js', /staged CLI failed/],
+  ]) {
+    const into = join(f.dir, 'failure-' + label);
+    // Drop this wrapper from PATH before delegating. Faults only run in this fixture's export.
+    writeFileSync(npm, `#!/bin/bash
+set -eu
+export PATH="\${PATH#*cmd:}"
+if [ "$1" != prune ]; then exec npm "$@"; fi
+[ "$PWD" = "${into}/src" ] && [ -f smoke-ran ] || exit 99
+${fault.startsWith('exit') ? '' : 'npm "$@"'}
+${fault}
+`, { mode: 0o755 });
+    const r = f.run('--commit', f.head, '--into', into);
+    assert.notEqual(r.status, 0, label);
+    assert.match(r.stderr, message, label + ': ' + r.stderr);
+    assert.doesNotMatch(r.stdout, /proof on a copy|switch the global link/);
+    assert.equal(existsSync(into), false);
+    assert.deepEqual(readFileSync(f.db), before);
+    f.untouched();
+  }
 });

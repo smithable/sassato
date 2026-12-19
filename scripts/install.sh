@@ -4,7 +4,7 @@
 #   scripts/install.sh [--commit REF] [--into DIR] [--repo DIR] [--workspace NAME] [--dry-run]
 #
 # From a commit of origin/main (default origin/main): export it to DIR/src (a fresh folder), npm ci, npm run build,
-# npm test (skipped only for a commit GitHub's CI already passed on main, T3182, below), npm run smoke; refuse unless
+# npm test (skipped only for a commit GitHub's CI already passed on main, T3182, below), npm run smoke, prune and check the runtime dependencies; refuse unless
 # dist/cli.js exists and the tests and the smoke test pass; prove the new build on a copy of the live database
 # (migrate, doctor); only then switch the global `sassato` package to DIR/src, migrate and run doctor on the live
 # database. The old build stays in place until the new one is proven, and every step before the switch leaves it
@@ -76,6 +76,9 @@ printf '#!/bin/sh\nexec "%s" "%s/bin/sassato.js" "$@"\n' "$node_bin" "$src" > "$
 echo "== export $sha to $src"
 git -C "$repo" archive "$sha" | tar -x -C "$src"
 cd "$src"
+# Validate against the exported lock, even if npm rewrites its working copy.
+[ -f package-lock.json ] && [ ! -L package-lock.json ] || die "no exported lockfile"
+cp package-lock.json "$into/runtime-lock.json"
 echo "== npm ci"; SASSATO_DB="$into/none.db" npm ci
 echo "== build"; SASSATO_DB="$into/none.db" npm run build
 [ -f dist/cli.js ] || die "the build left no dist/cli.js; nothing was installed"
@@ -132,8 +135,64 @@ fi
 if [ "$skip_tests" = 0 ]; then echo "== tests"; env -i HOME="$HOME" SASSATO_DB="$into/none.db" PATH="$into/shim:$PATH" LANG="${LANG:-C.UTF-8}" npm test || { [ "$(loadnow)" -lt "$(nproc 2>/dev/null || echo 1)" ] || echo "install.sh: the load is $(loadnow) on this machine: timeouts under load (a spawn killed at its limit, a deadline elapsed) may be the cause; run again when it is quiet." >&2; die "the tests failed; nothing was installed"; }
 fi
 echo "== smoke"; env -i HOME="$HOME" SASSATO_DB="$into/none.db" PATH="$into/shim:$PATH" LANG="${LANG:-C.UTF-8}" npm run smoke || die "the smoke test failed; nothing was installed"
+# Smoke runs the build again. Only now, on both test paths, remove build tools.
+echo "== prune staged development dependencies"
+[ "$(pwd -P)" = "$src" ] && [ ! -L node_modules ] || die "invalid staging directory"
+env -i HOME="$into" PATH="$PATH" SASSATO_DB="$into/none.db" npm prune --prefix "$src" --global=false \
+  --omit=dev --no-save --ignore-scripts --offline --no-audit --no-fund || die "staged prune failed; nothing was installed"
+# A successful npm exit alone does not prove that the on-disk tree was pruned.
+# Inspect scoped and nested packages, including dangling or unexpected .bin links.
+"$node_bin" --input-type=module - "$into/runtime-lock.json" <<'VERIFY' || die "staged runtime validation failed; nothing was installed"
+import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import assert from 'node:assert/strict';
+const { packages } = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+assert.ok(packages?.[''], 'missing lockfile package inventory');
+const required = new Set(Object.keys(packages).filter(p => p && !packages[p].dev && !packages[p].optional && !packages[p].devOptional));
+
+function inspect(dir) {
+  const stat = lstatSync(dir, { throwIfNoEntry: false });
+  if (!stat) return;
+  assert.ok(stat.isDirectory(), 'invalid dependency directory');
+  const bins = new Set();
+  function inspectPackage(path) {
+    const pkg = packages[path];
+    assert.ok(pkg && !pkg.dev && lstatSync(path).isDirectory(), 'unexpected or development package: ' + path);
+    const manifest = JSON.parse(readFileSync(join(path, 'package.json'), 'utf8'));
+    assert.equal(manifest.version, pkg.version, 'wrong package version: ' + path);
+    required.delete(path);
+    for (const [name, file] of Object.entries(pkg.bin ?? {})) {
+      const expected = resolve(path, file);
+      assert.ok(expected.startsWith(resolve(path) + '/'), 'invalid executable path');
+      bins.add(JSON.stringify([name, expected]));
+    }
+    inspect(join(path, 'node_modules'));
+  }
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === '.bin' || (entry.name === '.package-lock.json' && entry.isFile())) continue;
+    const path = join(dir, entry.name);
+    if (!entry.name.startsWith('@')) inspectPackage(path);
+    else {
+      assert.ok(entry.isDirectory(), 'invalid scope directory');
+      for (const child of readdirSync(path)) inspectPackage(join(path, child));
+    }
+  }
+  const bin = join(dir, '.bin');
+  const binStat = lstatSync(bin, { throwIfNoEntry: false });
+  if (!binStat) return;
+  assert.ok(binStat.isDirectory(), 'invalid .bin directory');
+  for (const name of readdirSync(bin)) {
+    const path = join(bin, name);
+    assert.ok(lstatSync(path).isSymbolicLink() && bins.has(JSON.stringify([name, realpathSync(path)])),
+      'unexpected executable: ' + path);
+  }
+}
+inspect('node_modules');
+assert.equal(required.size, 0, 'missing production dependencies: ' + [...required].join(', '));
+VERIFY
+rm "$into/runtime-lock.json"
 printf '%s\n' "$sha" > INSTALLED_COMMIT
-new_build=$(SASSATO_DB="$into/none.db" "$node_bin" bin/sassato.js --version --json | "$node_bin" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).build)')
+new_build=$(env -i HOME="$into" PATH="$PATH" SASSATO_DB="$into/none.db" "$node_bin" --no-global-search-paths bin/sassato.js --version --json | "$node_bin" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).build)') || die "staged CLI failed to report its build; nothing was installed"
 [ -n "$new_build" ] || die "the new build reports no build id; nothing was installed"
 
 echo "== proof on a copy of the live database"
