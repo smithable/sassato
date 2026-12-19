@@ -74,7 +74,7 @@ test('a grant holds for one viewer, one human and one workspace, and ends when i
 test('only pending questions, highest task priority first, with the fields a page needs', (t) => {
   const { run, ask, grant, read } = fixture(t);
   ask('Low task', 1, 'Low question?', ['--for', 'human']);
-  const high = ask('High task', 80, 'High question?\nSee http://localhost:8765/x', ['--for', 'human', '--options', 'Yes|No', '--recommend', '1', '--command', 'sassato secretcommand']);
+  const high = ask('High task', 80, 'High question?\nSee http://localhost:8765/x', ['--for', 'human', '--options', 'Yes|No', '--recommend', '1', '--command', 'sassato inbox --peek secretcommand']);
   const answered = ask('Answered task', 85, 'Answered question?', ['--for', 'human']);
   run(['answer', answered.id, 'theansweritself', '--as', 'human']);
   run(['add', 'A task that waits on the human', '--for', 'human', '--as', 'b'], { role: 'b' });

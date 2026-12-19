@@ -941,6 +941,10 @@ The relay says so for each question while it records the answer, with the whole 
 - `--approves` takes only commands the question named with `--command`, several on lines of their own or after `&&`. A
   command in the question's text does not count. Leave out those the human did not say yes to, and the flag itself when
   the answer is no, has a condition or is unclear: ask again.
+- `ask-human --command` checks each sassato command in the text before the question is recorded (T4317): the CLI's own parser must read it, its flags must apply to it,
+  and a command that refuses without a note, a reason or another word it needs (`drop`, `release`, `reopen`, `note`, `submit`, `resolve`, `handoff`, `send`, `fact set`,
+  `supervise retire|withdraw|unblock`, `take`) is refused with what it lacks. A yes to such a question could not be carried out as written, and `--approves` takes no other command. Text that is not
+  a sassato command (a `tofu` line, a shell expression) is left alone.
 - The question must have been asked before the message was written, and the answer must be the whole message, unchanged;
   only `-- meaning: …` may follow it. The approval is written with the answer and cannot be added later: an answer without
   it, or a message linked afterwards with `said link`, approves no more than the entry itself does.
