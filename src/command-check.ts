@@ -1,0 +1,45 @@
+import { shellCommands } from './relay-approval.js';
+
+/**
+ * What a command written into a question (ask-human --command) needs before it can run (T4317): its words and options are
+ * read by the CLI's own parser, its flags must apply to it, and what its case refuses without is listed here. A question
+ * whose command fails for want of a note or a reason is answered yes and then cannot be carried out as written.
+ * test/command-check.test.mjs runs every entry through the real CLI, so a changed requirement shows there.
+ */
+export interface Needs { words: string[]; flags?: string[] }
+const NOTE = ['task', 'note'];
+export const COMMAND_NEEDS: Record<string, Needs> = {
+  take: { words: ['task'] }, drop: { words: NOTE }, release: { words: NOTE }, reopen: { words: NOTE }, note: { words: NOTE }, submit: { words: NOTE },
+  resolve: { words: ['blocker', 'resolution'] }, handoff: { words: ['task', 'role', 'summary'] }, send: { words: ['recipient', 'message'] },
+  'fact set': { words: ['key', 'fact'], flags: ['source'] }, 'supervise retire': { words: ['role'], flags: ['reason'] },
+  'supervise withdraw': { words: ['role'], flags: ['reason'] }, 'supervise unblock': { words: ['role'], flags: ['reason'] },
+};
+
+export interface CommandReader {
+  read: (argv: string[]) => { v: Record<string, string | boolean | undefined>; positionals: string[] };
+  split: (positionals: string[]) => { command: string; rest: string[] };
+  allowed: Record<string, string[]>;
+  global: string[];
+}
+
+/** What would stop each sassato command in the text from running as written; empty when nothing does. */
+export function commandProblems(source: string, reader: CommandReader): string[] {
+  const problems: string[] = [];
+  for (const [program, ...argv] of shellCommands(source)) {
+    if (program !== 'sas' && program !== 'sassato') continue;
+    const shown = [program, ...argv].join(' ');
+    try {
+      const { v, positionals } = reader.read(argv);
+      if (!positionals.length) continue;
+      const { command, rest } = reader.split(positionals);
+      if (!(command in reader.allowed)) { problems.push(`${shown}: unknown command ${command}`); continue; }
+      const stray = Object.keys(v).filter(key => !reader.global.includes(key) && !reader.allowed[command].includes(key));
+      if (stray.length) { problems.push(`${shown}: --${stray.join(', --')} does not apply to ${command}`); continue; }
+      const needs = COMMAND_NEEDS[command];
+      if (!needs) continue;
+      const missing = [...needs.words.slice(rest.length), ...(needs.flags ?? []).filter(flag => typeof v[flag] !== 'string').map(flag => `--${flag}`)];
+      if (missing.length) problems.push(`${shown}: ${command} also needs its ${missing.join(' and ')}`);
+    } catch (error) { problems.push(`${shown}: ${(error as Error).message.replace(/^sassato: /, '')}`); }
+  }
+  return problems;
+}

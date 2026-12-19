@@ -86,6 +86,7 @@ import { hasControllingTerminal, parentRole } from './write-origin.js';
 import { checkFirstStart, renderFirstStartCheck } from './supervisor-check.js';
 import { roleStatus } from './supervisor-rolestatus.js';
 import { retireGeneration } from './supervisor-retire.js';
+import { commandProblems } from './command-check.js';
 import { waitWithManagedObservation } from './managed-wait.js';
 import * as checkouts from './checkouts.js';
 import * as briefs from './task-briefs.js';
@@ -298,6 +299,19 @@ Exit codes: 0 success/no matches; 1 storage/runtime; 2 input; 3 identity/access;
 export const strings = ['named-roles','slot-context','context','ui','act','placement-reason','orchestrator','approved-by-human','result','no-evidence','verify','approves','commit','reader','merged-at','caused-by','category','size','slots','roles','maximum','needs','effort','older-than','backup','manifest','area','cost','to','checkout','said','nothing','by','topic','from-words','search','supervised','replace-roles','actuate-roles','real-roles','finish-roles','pick-start-roles','placement-roles','placement-start-roles','restart-roles','end-silent-roles','handover-askers','replace-tells','interval','log','locks','closed-since','once','weekly','at','tz','every','anchor','count','keeper','link','label','into','acknowledged','expires','section','days','reviewer','feedback-closers','close-confirmers','nudge-minutes','nudge-escalate','urgent-confirm-seconds','busy-cap-minutes','free-nudge-minutes','free-nudge-repeat-minutes','waiting-for','expect-minutes','author','fact','dropped','spare-work','spare-providers','new','asked','seen','remote','epoch','role','line-length','settle','settle-max','generation','seen-tasks','repo','cache','diff','brief-file','mode','file','job-version','open-work-roles','load','mem','db','workspace','as','config','default-human','import-timezone','humans','launch','provider','model','effort','permission-mode','sandbox','approval','dir','kind','body','title','for','owner','priority','status','limit','hours','expect','ref','note','waits-on','task','chain','options','recommend','command','re','state','source','checked-at','current','next','notes','session-id','pid','until','since','type','backlog','wip','actions','sessions','confirm','terminal','distro','window','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','timeout','before-event','after','evidence','cursor','relayed-by','on','answers','idle-minutes','digest-skip','ack','autocompact','advisor','wake-mode','speed','wake-roles','urgency','reason','scored-receipt','idle-receipt','day','rule-relays','scope','nudge','then','seen-pr','seen-facts','guard','guard-relays','said-relays','said-viewers','question-viewers','changes-viewers','stats-viewers','release-evidence','said-importers','session-role-grant','from-transcript','with','unanswered','page','human-relays','pull-repositories','pace-setters','quiet-hours','checks'];
 export const booleans = ['claims','critical','no-critical','answered','questions','repeated','closing','handover','ledger-read','seen-session','while-running','archived','uncategorised','no-confirm','viewer','johan-feedback','no-johan-feedback','unlinked','undo','words','seen-head','seen-closed','seen-notes','one-round','daily','due','watched','close-stale','spare','no-spare','pending','untouched','unread','attended','now','json','help','version','human-only','agent-allowed','review-required','no-review','available','heavy','no-heavy','approve','reject','peek','replace','brief','phrase','prefix','dry-run','fresh','resume','all','no-prompt','new-window','force','no-wait','wait','keep','urgent','needs-reply','close','repair','interactive','no-interactive','quiet','apply','tests'];
 /** The options and words of a command line, as every command is read; throws on an option sassato does not have. */
+/** The command a line names (a group's word and a subcommand joined) and the words left after it. */
+export function splitCommand(positionals:string[],attended:boolean):{command:string;rest:string[]} {
+  const p=[...positionals];let command=p.shift()!;
+  if (command==='task') command=p.shift()??'tasks';
+  if (command==='archive') command+=' '+(['check','vacuum'].includes(p[0])?p.shift():'run');
+  if (commandGroups.includes(command)) command+=' '+(p.shift()??'');
+  if (command==='supervise') command+=' '+(p.shift()??(attended?'attended':'status'));
+  if (command==='stats' && (p[0]==='tasks' || p[0]==='import-tokens')) command+=' '+p.shift();
+  if (command==='checkpoint' || command==='progress') command+=' '+(p.shift()??'show');
+  // wip get is an alias of wip show, which prints the version that wip set --expect takes.
+  if (command==='wip') command+=' '+(p[0]==='show'||p[0]==='set'?p.shift():p[0]==='get'?(p.shift(),'show'):'show');
+  return {command,rest:p};
+}
 export function readArgv(argv: string[]): {v:Record<string,string|boolean|undefined>;positionals:string[]} {
   const opts: Record<string,{type:'string'|'boolean';short?:string;multiple?:boolean}> = {};
   for (const name of strings) opts[name]={type:'string',multiple:true};
@@ -617,15 +631,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     const filled=(key:string):string=>{const val=need(key);check(val.trim()!=="",`--${key} is empty; write what applies, or "none" when there is nothing to add`);return val;};
     if (bool('help') || !positionals.length && !bool('version')) {console.log(bool('json')?JSON.stringify({help:HELP}):HELP);return;}
     if (bool('version')) {const build=JSON.parse(readFileSync(new URL('./build-info.json',import.meta.url),'utf8'));console.log(bool('json')?JSON.stringify({...build,schema:SCHEMA_VERSION}):`${build.version} (build ${build.build})`);return;}
-    const p=[...positionals];let command=p.shift()!;
-    if (command==='task') command=p.shift()??'tasks';
-    if (command==='archive') command+=' '+(['check','vacuum'].includes(p[0])?p.shift():'run');
-    if (commandGroups.includes(command)) command+=' '+(p.shift()??'');
-    if (command==='supervise') command+=' '+(p.shift()??(bool('attended')?'attended':'status'));
-    if (command==='stats' && (p[0]==='tasks' || p[0]==='import-tokens')) command+=' '+p.shift();
-    if (command==='checkpoint' || command==='progress') command+=' '+(p.shift()??'show');
-    // wip get is an alias of wip show, which prints the version that wip set --expect takes.
-    if (command==='wip') command+=' '+(p[0]==='show'||p[0]==='set'?p.shift():p[0]==='get'?(p.shift(),'show'):'show');
+    const split=splitCommand(positionals,bool('attended')),p=split.rest;let command=split.command;
     check(command in allowed,`Unknown command ${command}. Run sassato --help.`);
     for (const key of Object.keys(v)) {
       if (!globalFlags.includes(key)&&!allowed[command].includes(key)) throw new AppError(`--${key} does not apply to ${command}. ${optionUsage(command)}`);
@@ -809,6 +815,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           const task=title===undefined?arg('task'):undefined,question=rest('question');
           const seenPulls=str('seen-pr')?.split(',').map(value=>{check(/^#?[0-9]{1,7}$/.test(value.trim()),'--seen-pr takes pull request numbers separated by commas');return Number(value.trim().replace('#',''));});
           const ask={guard:true,seenNotes:bool('seen-notes'),seen:str('seen')?.split(','),seenPulls,seenFacts:str('seen-facts')?.split(',').map(v=>v.trim()),question,forRole:str('for'),options:str('options')?.split('|'),recommendation:str('recommend'),command:str('command'),nextSteps:str('then')};
+          if(ask.command!==undefined){const problems=commandProblems(ask.command,{read:readArgv,split:words=>splitCommand(words,false),allowed,global:globalFlags});check(problems.length===0,`--command would not run as written: ${problems.join('; ')}. Write the command with what it needs, so a yes can be carried out as asked`);}
           t.checkAsk(s,task,ask,title);
           // Looked up here, before the transaction that records the question.
           const text=[task===undefined?title:taskText(s,s.task(task)),question].join('\n');
