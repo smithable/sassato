@@ -4,6 +4,9 @@ import { supervisedPrompt } from '../dist/supervised.js';
 import { setRole } from '../dist/coordination.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { fixture } from './fixtures/controller.mjs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 test('a supervised generation is told who may ask it to hand over, and what to answer anyone else',t=>{
   const f=fixture(t);
@@ -42,4 +45,21 @@ test('only human configuration can add a handover asker, shared by prompt and se
   s.actor='human';
   setWorkspaceSettings(s,{handover_askers:[]});
   assert.match(supervisedPrompt(s,'builder',f.task.id,3),/from one of: human, reviewer\. /);
+});
+
+test('a fresh worker is told jq is missing when the PATH has none, and not when it has one (T4200)',t=>{
+  const f=fixture(t),dir=mkdtempSync(join(tmpdir(),'sassato-path-')),before=process.env.PATH;
+  t.after(()=>{process.env.PATH=before;rmSync(dir,{recursive:true,force:true});});
+  process.env.PATH=dir;
+  const line='jq is not installed on this machine: read JSON with node -e or python3 -I -c.';
+  assert.ok(supervisedPrompt(f.s,'builder',f.task.id,1).includes(line),'a PATH without jq names it');
+  writeFileSync(join(dir,'jq'),'#!/bin/sh\n',{mode:0o755});
+  assert.ok(!supervisedPrompt(f.s,'builder',f.task.id,1).includes('jq is not installed'),'a PATH with jq says nothing');
+  chmodSync(join(dir,'jq'),0o644);
+  assert.ok(supervisedPrompt(f.s,'builder',f.task.id,1).includes(line),'a jq that cannot be run is not there');
+  // A directory named jq can be entered, which is not a program; a symlink to a real executable is one.
+  rmSync(join(dir,'jq'));mkdirSync(join(dir,'jq'));
+  assert.ok(supervisedPrompt(f.s,'builder',f.task.id,1).includes(line),'a directory named jq is not a program');
+  rmSync(join(dir,'jq'),{recursive:true});writeFileSync(join(dir,'real'),'#!/bin/sh\n',{mode:0o755});symlinkSync(join(dir,'real'),join(dir,'jq'));
+  assert.ok(!supervisedPrompt(f.s,'builder',f.task.id,1).includes('jq is not installed'),'a symlink to an executable is a program');
 });
