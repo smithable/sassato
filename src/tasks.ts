@@ -361,13 +361,20 @@ function retargetsOnly(s: Store, row: Row, options: UpdateTaskOptions): boolean 
   return options.forRole !== undefined && !isTopic(row) && !row.owner && row.status === 'open' && !row.human_only && coordinators(workspaceSettings(s).orchestrator).includes(actor)
     && Object.entries(options).every(([key, value]) => value === undefined || ['version', 'forRole', 'placementReason', 'context'].includes(key));
 }
+// The command-line form of one update option, with the switch that was asked for: a yes/no option has a flag for each way (T4316).
+const SWITCHES: Record<string, [string, string]> = { humanOnly: ['--human-only', '--agent-allowed'], reviewRequired: ['--review-required', '--no-review'], spare: ['--spare', '--no-spare'], johanFeedback: ['--johan-feedback', '--no-johan-feedback'], heavy: ['--heavy', '--no-heavy'], critical: ['--critical', '--no-critical'] };
+function updateFlag(key: string, value: unknown): string {
+  const pair = SWITCHES[key];
+  if (pair && typeof value === 'boolean') return pair[value ? 0 : 1];
+  const flag = `--${key === 'forRole' ? 'for' : key.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}`;
+  return `${flag} ${value === null ? 'none' : '…'}`;
+}
 export function updateTask(s: Store, task: string, options: UpdateTaskOptions): Row {
   return s.tx(() => {
     const row = s.task(task);
     if (!retargetsOnly(s, row, options)) {
-      // The command line's flag for each option: forRole is --for, the rest are the option in kebab case.
-      const given = Object.entries(options).filter(([key, value]) => value !== undefined && key !== 'version').map(([key]) => key === 'forRole' ? 'for' : key.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`));
-      writable(s, row, false, { what: `change its ${given.join(', ') || 'fields'}`, command: `sassato update ${taskId(row)} --expect ${row.version} ${given.map(flag => `--${flag} …`).join(' ')}`.trim() });
+      const given = Object.entries(options).filter(([key, value]) => value !== undefined && key !== 'version');
+      writable(s, row, false, { what: `change its ${given.map(([key]) => key === 'forRole' ? 'for' : key).join(', ') || 'fields'}`, command: `sassato update ${taskId(row)} --expect ${row.version} ${given.map(([key, value]) => updateFlag(key, value)).join(' ')}`.trim() });
     }
     active(row);
     check(row.version === integer(options.version, 'version', 1), 'Task changed; reload it and retry with its current version', 4);
