@@ -45,11 +45,19 @@ export function readReferences(text: string, repositories: Record<string, string
   for (const m of text.matchAll(/#(\d{1,7})(?![\w-])/g)) {
     const before = text.slice(Math.max(0, m.index - 160), m.index);
     const attached = /[\w./-]+$/.exec(before)?.[0];
+    // A picture's or an option's number is no pull request (T4194): "[Image #6]", "Picture#7", "option #06", and a bare
+    // number written with a leading zero. What says it is one stays: PR or pull request before it, an owner/repo or a
+    // configured name attached to it (a repository called photo or image is still one), or a link.
+    const labelled = /(?:^|[^\w])(?:PR|pull request)[ \t]*$/i.test(before);
+    const spaced = /([\w./-]+)[ \t]+(?:(?:PR|pull request)[ \t]*)?$/i.exec(before)?.[1];
+    const lastWord = /([A-Za-z]+)[ \t]*$/.exec(before)?.[1];
+    const pictureWord = lastWord && /^(?:image|picture|photo|option)$/i.test(lastWord) && !known(lastWord) && (attached === undefined || attached.toLowerCase() === lastWord.toLowerCase());
+    const bareZero = /^0\d/.test(m[1]) && (attached === undefined || attached.toLowerCase() === 'pr');
+    if (!labelled && !(spaced && known(spaced)) && (pictureWord || bareZero)) continue;
     if (attached && attached.toLowerCase() !== 'pr') {
       add(known(attached) ?? (REPOSITORY.test(attached) ? attached : undefined), m[1]);
       continue;
     }
-    const spaced = /([\w./-]+)[ \t]+(?:(?:PR|pull request)[ \t]*)?$/i.exec(before)?.[1];
     const repo = (spaced && known(spaced)) || bare;
     if (!repo && around.size > 1) unclear.add(Number(m[1]));
     add(repo, m[1]);
