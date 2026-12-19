@@ -15,10 +15,10 @@ feed was checked and returned no observations. The aggregate uses `null` for fee
 | `usage_events` | `entity_id`, `created_at`, decoded `detail` from the existing `usage-advisory` sample events. Collect only that event type and include the latest prior sample per provider when available. |
 | `alerts` | `at`, `provider`, stable `transition_id` for each observed delivery. The same transition delivered twice counts once. Keep legacy usage warnings outside this feed. |
 | `blocked_reviews` | `task`, `from`, optional `to` for each observed blocked review interval. Use a stable task key. Omit `to` while a block is open. |
-| `ha_coverage` | `from`, `to`, `available` for verified coverage intervals. Gaps remain unknown. |
+| `ha_coverage` | `from`, `to`, and boolean `available` are required for each verified coverage interval. Gaps remain unknown. |
 | `reviews` | `at`, `task`, `final_commit`, and observed `shadow_pass` and `actual_pass`. Capture shadow advice for the exact final commit during the trial and pair it with the recorded actual decision. Optionally add measured `added_delay_minutes`, `tokens` with `token_source`, and serious `findings` with a stable `id` and `severity`. |
-| `placements` | `at`, `task`, observed `suggested_provider` and `actual_provider`, and `guard_violation` if assessed. Keep one matched observation per decision. Omit `tier_evidence` until the cross-provider tier comparison has supporting integrated evidence. |
-| `rollback` | `at` and measured `ordinary_pick_restored`, `existing_holds_preserved` and `review_gates_preserved` from a rehearsal. |
+| `placements` | `at`, `task`, observed `suggested_provider` and `actual_provider`, and `guard_violation` if assessed. Only Claude and Codex pairs count toward comparison. Keep one matched observation per decision. Omit `tier_evidence` until the cross-provider tier comparison has supporting integrated evidence. |
+| `rollback` | `at` and measured boolean `ordinary_pick_restored`, `existing_holds_preserved` and `review_gates_preserved` from a rehearsal. |
 | `task_stats` | The T4304 projection of `tasks` from `sassato stats tasks --since DATE --json`. Keep only task ID, closing time, model, category, size, risk and effort where supported, elapsed and blocked minutes, review rounds and reopenings. Exclude administrative closes. The report joins only to observed placement task IDs. |
 
 Use a private copy or a read-only projection of the data. Use the existing supervisor usage sample event

@@ -51,6 +51,8 @@ function localDate(ms: number): { key: string; midnight: boolean } {
 
 const minutes = (ms: number) => ms / 60_000;
 const knownNumber = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+const nonblank = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+const knownProvider = (value: unknown): value is Provider => value === 'codex' || value === 'claude';
 const count = <T>(items: T[], test: (item: T) => boolean) => items.filter(test).length;
 function measure(values: unknown[]) {
   const sorted = values.filter(knownNumber).sort((a, b) => a - b);
@@ -59,7 +61,9 @@ function measure(values: unknown[]) {
 }
 
 function clip(item: Interval, start: number, end: number): Period | undefined {
-  const from = Math.max(start, instant(item.from)), to = Math.min(end, item.to === undefined ? end : instant(item.to));
+  const began = instant(item.from), finished = item.to === undefined ? end : instant(item.to);
+  check(item.to === undefined || began < finished, 'An observation interval must end after it begins', 2);
+  const from = Math.max(start, began), to = Math.min(end, finished);
   return from < to ? [from, to] : undefined;
 }
 
@@ -75,6 +79,7 @@ function union(items: Period[]): number {
 function coverage(input: NonNullable<TrialInput['ha_coverage']>, start: number, end: number) {
   const observed = input.flatMap(item => {
     check(typeof item.available === 'boolean', 'HA coverage needs an observed availability state', 2);
+    check(typeof item.to === 'string', 'HA coverage needs a recorded end timestamp', 2);
     const time = clip(item, start, end);
     return time ? [{ time, available: item.available }] : [];
   });
@@ -88,6 +93,7 @@ function coverage(input: NonNullable<TrialInput['ha_coverage']>, start: number, 
 function blocked(input: NonNullable<TrialInput['blocked_reviews']>, start: number, end: number) {
   const byTask = new Map<string, Period[]>(), censored = new Set<string>();
   for (const item of input) {
+    check(nonblank(item.task), 'A blocked review needs a stable task key', 2);
     const time = clip(item, start, end);
     if (!time) continue;
     byTask.set(item.task, [...(byTask.get(item.task) ?? []), time]);
@@ -135,7 +141,8 @@ function usageReport(input: UsageEvent[], start: number, end: number) {
 function reviewReport(rows: Review[]) {
   const unique = new Map<string, Review>();
   for (const row of rows) {
-    check(/^[0-9a-f]{40}$/i.test(row.final_commit), 'A review observation requires the full final commit SHA', 2);
+    check(nonblank(row.task) && typeof row.final_commit === 'string' && /^[0-9a-f]{40}$/i.test(row.final_commit),
+      'A review observation requires a stable task key and full final commit SHA', 2);
     unique.set(`${row.task}/${row.final_commit.toLowerCase()}`, row);
   }
   const reviews = [...unique.values()], matrix = { pass_pass: 0, pass_hold: 0, hold_pass: 0, hold_hold: 0, unknown: 0 };
@@ -144,9 +151,9 @@ function reviewReport(rows: Review[]) {
     else matrix[`${row.shadow_pass ? 'pass' : 'hold'}_${row.actual_pass ? 'pass' : 'hold'}`]++;
   }
   const findings = rows.flatMap(row => (row.findings ?? [])
-    .filter(finding => finding.severity === 'high' || finding.severity === 'medium')
+    .filter(finding => nonblank(finding.id) && (finding.severity === 'high' || finding.severity === 'medium'))
     .map(finding => `${row.task}/${finding.id}`));
-  const tokenRows = reviews.filter(row => knownNumber(row.tokens) && !!row.token_source);
+  const tokenRows = reviews.filter(row => knownNumber(row.tokens) && nonblank(row.token_source));
   return {
     paired: reviews.length - matrix.unknown, outcomes: matrix,
     added_delay_minutes: measure(reviews.map(row => row.added_delay_minutes)),
@@ -192,12 +199,15 @@ export function usageTrialReport(input: TrialInput) {
   const datedStats = input.task_stats && within(input.task_stats.tasks.map(row => ({ ...row, at: row.closed_at })));
   const eligibleTasks = placements && new Set(placements.map(row => row.task));
   const tasks = datedStats && eligibleTasks && datedStats.filter(row => eligibleTasks.has(row.task));
-  const pairedPlacements = input.tier_evidence && placements ? placements.filter(row => row.suggested_provider && row.actual_provider) : null;
+  const pairedPlacements = nonblank(input.tier_evidence) && placements ? placements.filter(row => knownProvider(row.suggested_provider) && knownProvider(row.actual_provider)) : null;
   const checkedGuards = placements?.filter(row => typeof row.guard_violation === 'boolean');
   return {
     source: input.source, since: input.since, until: input.until,
     usage: input.usage_events ? usageReport(input.usage_events, from, to) : null,
-    alerts: input.alerts ? new Set(within(input.alerts).map(row => `${row.provider}/${row.transition_id}`)).size : null,
+    alerts: input.alerts ? new Set(within(input.alerts).map(row => {
+      check(knownProvider(row.provider) && nonblank(row.transition_id), 'An alert needs a known provider and stable transition ID', 2);
+      return `${row.provider}/${row.transition_id}`;
+    })).size : null,
     blocked_reviews: input.blocked_reviews ? blocked(input.blocked_reviews, from, to) : null,
     ha_coverage: input.ha_coverage ? coverage(input.ha_coverage, from, to) : null,
     placement_comparison: pairedPlacements && placements ? {
@@ -209,9 +219,11 @@ export function usageTrialReport(input: TrialInput) {
       })),
     } : null,
     guard_violations: checkedGuards ? { observed: checkedGuards.length, violations: checkedGuards.length ? count(checkedGuards, row => row.guard_violation === true) : null } : null,
-    rollback: input.rollback ? within(input.rollback).map(row => ({
-      verified: row.ordinary_pick_restored && row.existing_holds_preserved && row.review_gates_preserved,
-    })) : null,
+    rollback: input.rollback ? within(input.rollback).map(row => {
+      const outcomes = [row.ordinary_pick_restored, row.existing_holds_preserved, row.review_gates_preserved];
+      check(outcomes.every(value => typeof value === 'boolean'), 'Rollback evidence needs three boolean outcomes', 2);
+      return { verified: outcomes.every(value => value === true) };
+    }) : null,
     reviews: input.reviews ? reviewReport(within(input.reviews)) : null,
     task_stats: tasks && eligibleTasks ? taskReport(tasks, eligibleTasks.size) : null,
   };

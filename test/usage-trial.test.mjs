@@ -100,16 +100,49 @@ test('review outcomes and coverage retain proof, count unique findings and gate 
   assert.deepEqual(tier.placement_comparison.daily['2026-12-19'], { paired: 1, matches: 0 });
 });
 
-test('the offline command prints an aggregate without copying task keys or raw findings', (context) => {
+function offline(context) {
   const dir = mkdtempSync(join(tmpdir(), 'usage-trial-report-'));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'synthetic.json');
-  writeFileSync(path, JSON.stringify({
+  return (input) => {
+    writeFileSync(path, JSON.stringify(input));
+    return spawnSync(process.execPath, ['scripts/advisory-trial-report.mjs', path], { encoding: 'utf8' });
+  };
+}
+
+test('the offline command prints an aggregate without copying task keys or raw findings', (context) => {
+  const child = offline(context)({
     ...period,
     reviews: [{ at: t('01:00'), task: 'fixture-task-key', final_commit: head, findings: [{ id: 'fixture-finding', severity: 'medium' }] }],
-  }));
-  const child = spawnSync(process.execPath, ['scripts/advisory-trial-report.mjs', path], { encoding: 'utf8' });
+  });
   assert.equal(child.status, 0, child.stderr);
   assert.equal(JSON.parse(child.stdout).reviews.unique_serious_findings, 1);
   assert.doesNotMatch(child.stdout, /fixture-task-key|fixture-finding/);
+});
+
+test('the offline command rejects incomplete HA and nonboolean rollback evidence', (context) => {
+  const run = offline(context);
+  const ha = run({ ...period, ha_coverage: [{ from: period.since, available: true }] });
+  assert.equal(ha.status, 2);
+  assert.match(ha.stderr, /recorded end timestamp/);
+  assert.equal(ha.stdout, '');
+  const rollback = run({ ...period, rollback: [{ at: t('01:00'), ordinary_pick_restored: 'false', existing_holds_preserved: true, review_gates_preserved: true }] });
+  assert.equal(rollback.status, 2);
+  assert.match(rollback.stderr, /three boolean outcomes/);
+  assert.equal(rollback.stdout, '');
+});
+
+test('the offline command requires tier evidence and two known providers to credit a placement pair', (context) => {
+  const run = offline(context);
+  const row = { at: t('01:00'), task: 'T1', suggested_provider: 'codex', actual_provider: 'codex' };
+  const blank = run({ ...period, tier_evidence: '   ', placements: [row] });
+  assert.equal(blank.status, 0, blank.stderr);
+  assert.equal(JSON.parse(blank.stdout).placement_comparison, null);
+  const unknown = run({ ...period, tier_evidence: 'fixture', placements: [{ ...row, suggested_provider: 'unverified', actual_provider: 'unverified' }] });
+  assert.equal(unknown.status, 0, unknown.stderr);
+  const comparison = JSON.parse(unknown.stdout).placement_comparison;
+  assert.equal(comparison.observed, 1);
+  assert.equal(comparison.paired, 0);
+  assert.equal(comparison.matches, 0);
+  assert.equal(comparison.missing_pair, 1);
 });
