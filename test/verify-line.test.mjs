@@ -8,7 +8,7 @@ import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import * as tasks from '../dist/tasks.js';
 import { closedSince, renderClosed } from '../dist/prune.js';
-import { verifyOf } from '../dist/verify-line.js';
+import { missingPaths, verifyOf } from '../dist/verify-line.js';
 
 const cli = resolve('bin/sassato.js');
 function fixture(t) {
@@ -20,6 +20,18 @@ function fixture(t) {
 }
 const raw = (db, args) => spawnSync(process.execPath, [cli, '--db', db, '--workspace', 'team', '--as', 'builder', ...args], {
   encoding: 'utf8', timeout: 5000, env: { ...process.env, SASSATO_ROLE: '', SASSATO_WORKSPACE: '', SASSATO_DB: '' },
+});
+
+test('revision-qualified evidence does not hide missing local paths', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-evidence-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const missing = join(dir, 'removed.ts');
+  assert.deepEqual(missingPaths('Evidence: git diff abcdef1 1234567 -- src/removed.ts after checkout cleanup'), []);
+  assert.deepEqual(missingPaths(`Evidence: (git diff abcdef1 1234567 -- src/removed.ts), local ${missing}:12`), [missing]);
+  assert.deepEqual(missingPaths('Evidence: https://example.com/src/removed.ts'), []);
+  assert.deepEqual(missingPaths('Evidence: src/definitely-missing-t3832.ts'), ['src/definitely-missing-t3832.ts']);
+  assert.deepEqual(missingPaths('Evidence: git diff main HEAD -- src/definitely-missing-t3832.ts'), ['src/definitely-missing-t3832.ts']);
+  assert.deepEqual(missingPaths(`Evidence: git:abcdef1:${missing}`), []); // An ambiguous token is not a local path.
 });
 
 test('verifyOf: the two forms, the last one wins, anything else is not a Verify line', () => {
