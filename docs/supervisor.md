@@ -661,8 +661,8 @@ comparison when a requested review provider has 10% or less fresh headroom. An a
 exact commit and review effort with `sassato review T123 --approve --expect VERSION --note TEXT --commit FULL_SHA --effort LEVEL`.
 The comparison credits the strongest qualifying independent approval per provider on that commit.
 Without matching evidence an approval contributes a neutral factor of 1. Critical scores must exceed
-5 in the shadow comparison and include required readers. The existing review, findings, CI and merge
-rules govern every merge.
+5 in the shadow comparison and include a qualifying top reader and any other required readers.
+The existing review, findings, CI and merge rules govern every merge.
 
 **Delayed starts after an install (T3884)**
 

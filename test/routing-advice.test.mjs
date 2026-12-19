@@ -99,6 +99,10 @@ test('shadow scores multiply only the best exact independent read from each prov
   assert.equal(scoreReview([astra, sonnet], [author], head, [], true).product, 4);
   assert.equal(scoreReview([astra, sonnet], [author], head, [], true).meets_shadow_target, false);
   assert.equal(scoreReview([fable, astra], [author], head, [['mandatory']], true).meets_shadow_target, false);
+  const withoutTop = scoreReview([sol, read('opus-reader', 'opus', 'high')], [author], head, [['opus-reader']], true);
+  assert.equal(withoutTop.product, 6);
+  assert.equal(withoutTop.missing_top_reader, true);
+  assert.equal(withoutTop.meets_shadow_target, false);
   assert.equal(scoreReview([fable, astra], [author], head, [], true, true).meets_shadow_target, false);
   assert.equal(scoreReview([fable, { ...astra, commit: stale }, { ...sol, effort: null }], [author], head, [], true).product, 3);
   assert.equal(scoreReview([fable], [{ ...author, advisor_family: 'fable' }], head, [], false).product, 1);
@@ -133,4 +137,34 @@ test('shadow comparison reads recorded approvals only when a usual provider has 
   assert.equal(reviewAdvice(s, task.id, head, now).meets_shadow_target, true);
   assert.equal(s.get('SELECT count(*) n FROM events').n, count);
   assert.equal(s.task(task.id).status, 'review');
+});
+
+test('a Sassato submission needs exact-head top evidence even without a named top reader', (t) => {
+  const { s } = fixture(t);
+  setRole(s, 'b', { provider: 'codex', model: 'gpt-6.2-terra' });
+  setRole(s, 'd', { provider: 'codex', model: 'gpt-6.2-sol', reasoning_effort: 'high' });
+  quota(s, 'claude', 90);
+  quota(s, 'codex', 5);
+  const task = addTask(s, { title: 'Sassato fixture', category: 'sassato' });
+  s.actor = 'b';
+  takeTask(s, task.id);
+  let row = submitTask(s, task.id, 'Ready for review', ['a']);
+  function approve(role, commit, effort) {
+    s.actor = role;
+    row = reviewTask(s, task.id, { approve: true, note: 'Checked the change', expected_version: row.version, shadowCommit: commit, shadowEffort: effort });
+  }
+  approve('a', head, 'high');
+  approve('d', head, 'high');
+  let score = reviewAdvice(s, task.id, head, now);
+  assert.equal(score.product, 6);
+  assert.equal(score.missing_top_reader, true);
+  assert.equal(score.meets_shadow_target, false);
+  assert.ok(score.suggested_reviewers.includes('lead'));
+  approve('lead', stale, 'medium');
+  assert.equal(reviewAdvice(s, task.id, head, now).missing_top_reader, true);
+  approve('lead', head, 'medium');
+  score = reviewAdvice(s, task.id, head, now);
+  assert.equal(score.product, 6);
+  assert.equal(score.missing_top_reader, false);
+  assert.equal(score.meets_shadow_target, true);
 });

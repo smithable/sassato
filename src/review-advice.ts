@@ -8,6 +8,7 @@ import { advisoryUsageStatus } from './usage-advisory.js';
 import { roleAdvisor, workspaceSettings } from './workspace-settings.js';
 
 const rank: Record<string, number> = { fable: 3, astra: 3, opus: 2, sol: 2, sonnet: 1, terra: 1 };
+const top = (family: string | null): boolean => family === 'astra' || family === 'fable';
 type Authorship = ReturnType<typeof authorsOf>[number];
 
 export interface ReadEvidence {
@@ -35,20 +36,24 @@ function weight(read: ReadEvidence, authors: Authorship[], head: string): number
 
 export function scoreReview(reads: ReadEvidence[], authors: Authorship[], head: string, required: string[][], critical: boolean, unresolved = false) {
   const best = new Map<string, number>(), qualifying = new Set<string>();
+  let hasTop = false;
   for (const read of reads) {
     const points = weight(read, authors, head), provider = providerOfFamily(read.family);
     if (points <= 1 || !provider) continue;
     best.set(provider, Math.max(best.get(provider) ?? 1, points));
     qualifying.add(read.role);
+    if (top(read.family)) hasTop = true;
   }
   const product = [...best.values()].reduce((total, points) => total * points, 1);
   const missing = required.filter(group => !group.some(role => qualifying.has(role)));
+  const missingTop = critical && !hasTop;
   return {
     product,
     provider_scores: Object.fromEntries(best),
     missing_reviewers: missing,
+    missing_top_reader: missingTop,
     unresolved,
-    meets_shadow_target: !unresolved && !missing.length && (critical ? product > 5 : qualifying.size > 0),
+    meets_shadow_target: !unresolved && !missing.length && !missingTop && (critical ? product > 5 : qualifying.size > 0),
   };
 }
 
@@ -80,6 +85,12 @@ export function reviewAdvice(s: Store, task: string, head: string, now = Date.no
     const usualRoles = new Set(required.flat());
     // The usual fallback notice after an unnamed submission goes to the task's creator.
     if (!usualRoles.size && row.creator !== row.owner) usualRoles.add(row.creator);
+    if (critical && !roles.some(role => usualRoles.has(role.name) && top(familyOf(role.model)))) {
+      for (const role of roles) {
+        if (top(familyOf(role.model)) && role.name !== row.owner &&
+            !placementCheck(s, { act: 'read', role: role.name, task: row }).some(f => f.level === 'refuse')) usualRoles.add(role.name);
+      }
+    }
     const usual = usage.filter(entry => roles.some(role => usualRoles.has(role.name) && role.provider === entry.provider));
     if (!usual.some(entry => entry.review === 'compare')) {
       return { ...ordinary, uncertain: !usual.length || usual.some(entry => entry.review === 'unknown'), reason: 'No known usual review provider is at the comparison threshold' };
