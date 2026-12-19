@@ -38,7 +38,7 @@ test('the orchestrator changes nothing else of another role\'s task, nor a held 
   assert.throws(() => updateTask(lead, task.id, { version: task.version, title: 'Changed' }), refused);
   assert.throws(() => updateTask(lead, task.id, { version: task.version, forRole: 'b', priority: 5 }), refused);
   const held = addTask(as('a'), { title: 'Held by a' }); takeTask(as('a'), held.id);
-  assert.throws(() => updateTask(lead, held.id, { version: 2, forRole: 'b' }), /It is held by a/);
+  assert.throws(() => updateTask(lead, held.id, { version: 2, forRole: 'b' }), /Only a, who holds it, or a human may change its for/);
   const only = addTask(as('human'), { title: 'Human only', humanOnly: true, forRole: 'human' });
   assert.throws(() => updateTask(lead, only.id, { version: only.version, forRole: 'b' }), refused);
 });

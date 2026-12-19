@@ -21,5 +21,5 @@ test('take and note of another role\'s task say how to get it', t => {
   s.actor = 'builder';
   const held = addTask(s, { title: 'Held' }); takeTask(s, held.id);
   s.actor = 'reviewer';
-  assert.throws(() => updateTask(s, held.id, { version: 2, title: 'x' }), /It is held by builder: ask builder to hand it over \(sassato handoff T\d+ reviewer SUMMARY\), or a human\./);
+  assert.throws(() => updateTask(s, held.id, { version: 2, title: 'x' }), /Only builder, who holds it, or a human may change its title: ask builder to run `sassato update T\d+ --expect 2 --title …`, or to hand it over \(sassato handoff T\d+ reviewer SUMMARY\) and do it yourself\./);
 });
