@@ -414,7 +414,8 @@ function humanOutput(value: unknown, command?: string): string {
   }
   if(value && typeof value==='object' && command==='resolve') {
     const blocker=value as Row;
-    return `${blocker.id} resolved for ${blocker.task_id}.`;
+    const now = blocker.still_blocked_by?.length ? `${blocker.task_id} is still blocked by ${blocker.still_blocked_by.join(', ')}.` : blocker.task_status === 'doing' ? `${blocker.task_id} is back in doing, held by ${blocker.held_by_you ? 'you' : blocker.task_owner}; no take needed.` : blocker.task_status === 'open' ? `${blocker.task_id} is open: sas take ${blocker.task_id} claims it.` : `${blocker.task_id} is ${blocker.task_status}.`;
+    return `${blocker.id} resolved for ${blocker.task_id}. ${now}`;
   }
   // The attended runner's result also has role and reason; it is not a wait event.
   if(value && typeof value==='object' && command==='supervise attended') {

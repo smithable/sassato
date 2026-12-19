@@ -88,8 +88,10 @@ export function change(s: Store, row: Row, patch: Row, action: string, detail: R
 }
 // What clears a task's hold: each blocker resolved by its own id, and what it depends on finished.
 function clearing(held: Row[]): string {
-  const blockers = held.filter(b => b.kind !== 'dependency').map(b => b.id), steps: string[] = [];
-  if (blockers.length) steps.push(`when ${blockers.length > 1 ? 'they no longer hold' : 'it no longer holds'}, sas resolve ${blockers.length > 1 ? 'each of ' : ''}${blockers.join(', ')} REASON`);
+  const explicit = held.filter(b => b.kind !== 'dependency'), blockers = explicit.map(b => b.id), steps: string[] = [];
+  // T4201: who may resolve it, so a refused take says whom to ask.
+  const who = (b: Row) => `${b.id}: ${[...new Set([b.waiting_on, b.created_by].filter(Boolean))].join(', ')} or a human`;
+  if (blockers.length) steps.push(`when ${blockers.length > 1 ? 'they no longer hold' : 'it no longer holds'}, sas resolve ${blockers.length > 1 ? 'each of ' : ''}${blockers.join(', ')} REASON (resolved by ${explicit.map(who).join('; ')})`);
   if (blockers.length < held.length) steps.push('finish what it depends on');
   return steps.join('; ');
 }
@@ -109,7 +111,7 @@ function blocking(s: Store, row: Row): Row[] {
   return [...explicit, ...dependencies];
 }
 function unblocked(s: Store, row: Row): void {
-  const reasons = blocking(s, row); check(reasons.length === 0, `Task has unresolved blockers: ${reasons.map(r => r.id).join(', ')}`, 4);
+  const reasons = blocking(s, row); check(reasons.length === 0, `Task has unresolved blockers: ${reasons.map(r => r.kind === 'dependency' ? r.id : `${r.id} (made by ${r.created_by}, waiting on ${r.waiting_on})`).join(', ')}`, 4);
 }
 function notify(s: Store, recipients: string[], body: string, task: Row, extra: Row = {}): void {
   const at = now(), sender = s.requireActor(); text(body);
@@ -391,10 +393,23 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions): 
     return change(s, row, { ...patch, reviewed_by: null, review_note: null }, 'updated', { ...placement, ...named });
   });
 }
+// T4201: a blocker the assigner made on itself (it waits on the assigner) is the assigner's own hold, not the next holder's:
+// it is resolved with the handover, so the next holder's take is not refused (T4173). A hold on anybody else or on something
+// outside stays, whoever made it.
+function clearOwnBlockers(s: Store, row: Row, to: string, note: string): boolean {
+  const actor = s.requireActor(); let cleared = false;
+  for (const b of s.all("SELECT * FROM blockers WHERE workspace_id=? AND task_id=? AND status='open' AND created_by=? AND waiting_on=?", s.ws, row.id, actor, actor)) {
+    if (s.get("SELECT 1 FROM questions WHERE workspace_id=? AND blocker_id=? AND status='pending'", s.ws, b.id)) continue;
+    resolve(s, b, `handed over to ${to} by ${actor}: ${note}`); cleared = true;
+  }
+  return cleared;
+}
 export function handoffTask(s: Store, task: string, to: string, note: string, options: { placementReason?: string; context?: string } = {}): Row {
   return s.tx(() => {
-    const row = s.task(task); workOnly(row); writable(s, row); active(row); text(note, 'handoff summary');
+    let row = s.task(task); workOnly(row); writable(s, row); active(row); text(note, 'handoff summary');
     check(!pendingHandoff(s,row) && !s.get('SELECT id FROM checkout_bindings WHERE workspace_id=? AND task_id=? AND released_at IS NULL',s.ws,row.id),'Registered checkout handoff requires --brief-file FILE and --expect VERSION; ownership stays pending verified retirement',4);
+    // Each resolved blocker changes the task's version: read it again before the handover is written.
+    if (clearOwnBlockers(s, row, to, note)) row = s.task(task);
     const status = blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open';
     if (isKind(to)) {
       // T4155: given back to a kind: nobody holds it, any fresh slot of the kind takes it.
@@ -597,8 +612,9 @@ function resolve(s: Store, blocker: Row, note: string): Row {
   const task = s.task(`T${blocker.task_id}`);
   const remaining = s.get("SELECT 1 FROM blockers WHERE workspace_id=? AND task_id=? AND status='open' LIMIT 1", s.ws, task.id);
   const patch = task.status === 'blocked' && !remaining ? restoredState(s, task, at) : {};
-  change(s, task, patch, 'blocker-resolved', { blocker: `B${blocker.id}`, note });
-  return blockerView({ ...blocker, status: 'resolved', resolved_at: at });
+  const after = change(s, task, patch, 'blocker-resolved', { blocker: `B${blocker.id}`, note });
+  // T4201: where the task stands now, so nobody mails 'then take it' for a task that is already in doing.
+  return { ...blockerView({ ...blocker, status: 'resolved', resolved_at: at }), task_status: after.status, task_owner: after.owner ?? null, held_by_you: after.owner === s.requireActor(), still_blocked_by: blocking(s, task).map(b => b.id) };
 }
 export function resolveBlocker(s: Store, blockerId: string, note: string): Row {
   return s.tx(() => {

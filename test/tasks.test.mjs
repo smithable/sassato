@@ -487,7 +487,7 @@ test('a blocked task\'s take and done refusals name what holds it (T1417)', t =>
   const { s } = fixture(t);
   const task = tasks.addTask(s, { title: 'Wait for the publish' });
   const b = tasks.blockTask(s, task.id, { kind: 'external', waitingOn: 'docs-publish', body: 'Check the headers after the publish' });
-  assert.throws(() => tasks.takeTask(s, task.id), e => e.code === 4 && e.message === `Task is not open for claiming: ${task.id} is blocked by ${b.id} (external, waiting on docs-publish): when it no longer holds, sas resolve ${b.id} REASON, then take it`);
+  assert.throws(() => tasks.takeTask(s, task.id), e => e.code === 4 && e.message === `Task is not open for claiming: ${task.id} is blocked by ${b.id} (external, waiting on docs-publish): when it no longer holds, sas resolve ${b.id} REASON (resolved by ${b.id}: docs-publish, a or a human), then take it`);
   assert.throws(() => tasks.doneTask(s, task.id), e => e.code === 4 && e.message.startsWith(`Cannot complete: ${task.id} is blocked by ${b.id} (external, waiting on docs-publish)`) && e.message.endsWith('then take it and complete it'));
   // Status and blockers disagree: said plainly, not as "claim it first".
   s.run("UPDATE blockers SET status='resolved' WHERE workspace_id=? AND task_id=?", s.ws, Number(task.id.slice(1)));
@@ -499,7 +499,7 @@ test('a blocked task\'s take and done refusals name what holds it (T1417)', t =>
   const first = tasks.addTask(s, { title: 'First' }), mixed = tasks.addTask(s, { title: 'Mixed' });
   tasks.addDependency(s, mixed.id, first.id);
   const mb = tasks.blockTask(s, mixed.id, { kind: 'external', waitingOn: 'vendor', body: 'x' });
-  assert.throws(() => tasks.takeTask(s, mixed.id), e => e.message.includes(`sas resolve ${mb.id} REASON; finish what it depends on, then take it`) && e.message.includes(`${first.id} (not done)`));
+  assert.throws(() => tasks.takeTask(s, mixed.id), e => e.message.includes(`sas resolve ${mb.id} REASON (resolved by ${mb.id}: vendor, a or a human); finish what it depends on, then take it`) && e.message.includes(`${first.id} (not done)`));
 });
 
 test('a hold a human placed is cleared by a human or the role it waits on, not by the task\'s holder (T2989)', t => {
@@ -538,4 +538,41 @@ test('the role that made a blocker resolves it after the task went on; other rol
   const asked = as(s, 'a', () => tasks.addTask(s, { title: 'Asks' }));
   const question = as(s, 'a', () => tasks.askHuman(s, asked.id, { question: 'Go on?' }));
   expectCode(() => as(s, 'a', () => tasks.resolveBlocker(s, question.blocker_id, 'my own yes')), 4);
+});
+
+test('resolve says where the task stands, a refused take names who clears the blocker, a handover clears the assigner\'s own (T4201)', t => {
+  const { s } = fixture(t);
+  // resolve: back in doing, held by the resolver, no take needed
+  const mine = tasks.addTask(s, { title: 'Back in doing' }); tasks.takeTask(s, mine.id);
+  const held = tasks.blockTask(s, mine.id, { kind: 'agent', waitingOn: 'b', body: 'wait for b' });
+  const resolved = as(s, 'b', () => tasks.resolveBlocker(s, held.id, 'done'));
+  assert.equal(resolved.task_status, 'doing'); assert.equal(resolved.task_owner, 'a'); assert.equal(resolved.held_by_you, false);
+  assert.deepEqual(resolved.still_blocked_by, []);
+  const own = tasks.addTask(s, { title: 'Own hold' }); tasks.takeTask(s, own.id);
+  const ownHold = tasks.blockTask(s, own.id, { kind: 'agent', waitingOn: 'b', body: 'x' });
+  const ownResolved = tasks.resolveBlocker(s, ownHold.id, 'no longer');
+  assert.equal(ownResolved.held_by_you, true); assert.equal(ownResolved.task_status, 'doing');
+  // another blocker left: said so
+  const two = tasks.addTask(s, { title: 'Two holds' }); tasks.takeTask(s, two.id);
+  const first = tasks.blockTask(s, two.id, { kind: 'agent', waitingOn: 'b', body: 'one' }), second = tasks.blockTask(s, two.id, { kind: 'agent', waitingOn: 'c', body: 'two' });
+  assert.deepEqual(tasks.resolveBlocker(s, first.id, 'one done').still_blocked_by, [second.id]);
+  // a refused take names who can resolve it
+  const open = tasks.addTask(s, { title: 'Refused take' });
+  const hold = tasks.blockTask(s, open.id, { kind: 'agent', waitingOn: 'b', body: 'x' });
+  assert.throws(() => as(s, 'c', () => tasks.takeTask(s, open.id)), e => e.code === 4 && e.message.includes(`(resolved by ${hold.id}: b, a or a human)`));
+  // a handover resolves the blocker the assigner made on it
+  const given = tasks.addTask(s, { title: 'Handed over' }); tasks.takeTask(s, given.id);
+  const assigners = tasks.blockTask(s, given.id, { kind: 'agent', waitingOn: 'a', body: 'parked by me' });
+  const handed = tasks.handoffTask(s, given.id, 'c', 'Continue it');
+  assert.equal(handed.status, 'open');
+  assert.equal(s.get('SELECT status FROM blockers WHERE workspace_id=? AND id=?', s.ws, Number(assigners.id.slice(1))).status, 'resolved');
+  as(s, 'c', () => assert.equal(tasks.takeTask(s, given.id).owner, 'c'));
+  // a hold on something outside stays, though the assigner made it
+  const outside = tasks.addTask(s, { title: 'Outside hold' }); tasks.takeTask(s, outside.id);
+  tasks.blockTask(s, outside.id, { kind: 'external', waitingOn: 'vendor', body: 'wait for the vendor' });
+  assert.equal(tasks.handoffTask(s, outside.id, 'c', 'Continue').status, 'blocked');
+  // a blocker somebody else made stays
+  const kept = tasks.addTask(s, { title: 'Not mine' }); tasks.takeTask(s, kept.id);
+  as(s, 'human', () => tasks.blockTask(s, kept.id, { kind: 'agent', waitingOn: 'c', body: 'a human asked' }));
+  assert.equal(tasks.handoffTask(s, kept.id, 'c', 'Continue').status, 'blocked');
 });
