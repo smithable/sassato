@@ -6,7 +6,7 @@ import { shellCommands } from './relay-approval.js';
  * whose command fails for want of a note or a reason is answered yes and then cannot be carried out as written.
  * test/command-check.test.mjs runs every entry through the real CLI, so a changed requirement shows there.
  */
-/** words: what it takes in order; text: the last of them is the rest of the line, which the CLI joins and refuses when it is empty. */
+/** words: what it takes in order; text: the last of them is the rest of the line, which the CLI joins and the command refuses when it is blank (the same for a required flag's text). */
 export interface Needs { words: string[]; text?: boolean; flags?: string[] }
 const NOTE: Needs = { words: ['task', 'note'], text: true };
 export const COMMAND_NEEDS: Record<string, Needs> = {
@@ -38,8 +38,8 @@ export function commandProblems(source: string, reader: CommandReader): string[]
       if (stray.length) { problems.push(`${shown}: --${stray.join(', --')} does not apply to ${command}`); continue; }
       const needs = COMMAND_NEEDS[command];
       if (!needs) continue;
-      const last = needs.words.length - 1, empty = needs.text && rest.length >= needs.words.length && rest.slice(last).join(' ').length === 0;
-      const missing = [...needs.words.slice(empty ? last : rest.length), ...(needs.flags ?? []).filter(flag => typeof v[flag] !== 'string').map(flag => `--${flag}`)];
+      const last = needs.words.length - 1, empty = needs.text && rest.length >= needs.words.length && rest.slice(last).join(' ').trim().length === 0;
+      const missing = [...needs.words.slice(empty ? last : rest.length), ...(needs.flags ?? []).filter(flag => typeof v[flag] !== 'string' || v[flag].trim() === '').map(flag => `--${flag}`)];
       if (missing.length) problems.push(`${shown}: ${command} also needs its ${missing.join(' and ')}`);
     } catch (error) { problems.push(`${shown}: ${(error as Error).message.replace(/^sassato: /, '')}`); }
   }

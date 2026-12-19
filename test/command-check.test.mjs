@@ -31,6 +31,12 @@ test('a command lacking its note or reason is refused when the question is asked
   const empty = raw(['ask-human', task.id, 'Run it?', '--command', 'sassato drop T9 ""', '--as', 'a']);
   assert.equal(empty.status, 2, empty.stderr); assert.match(empty.stderr, /drop also needs its note/);
   assert.equal(raw(['drop', 'T9', '', '--as', 'a']).stderr.includes('Missing note'), true);
+  for (const blank of ['" "', '"  "']) {
+    const spaced = raw(['ask-human', task.id, 'Run it?', '--command', `sassato drop T9 ${blank}`, '--as', 'a']);
+    assert.equal(spaced.status, 2, spaced.stderr); assert.match(spaced.stderr, /drop also needs its note/);
+  }
+  const reason = raw(['ask-human', task.id, 'Run it?', '--command', 'sassato supervise retire terra-1 --reason " "', '--as', 'a']);
+  assert.match(reason.stderr, /supervise retire also needs its --reason/);
   assert.equal(raw(['ask-human', task.id, 'Run it?', '--command', 'sassato drop T9 "no longer needed"', '--as', 'a']).status, 0);
 });
 
@@ -57,6 +63,7 @@ test('every requirement in the table is one the real command refuses without', t
     if (needs.text) {
       const blank = raw([...words, ...fill(needs.words.length - 1), '', ...flags, '--as', 'a']);
       assert.match(blank.stderr, /Missing/, `${name} with an empty last word: ${blank.stderr}`);
+      assert.notEqual(raw([...words, ...fill(needs.words.length - 1), ' ', ...flags, '--as', 'a']).status, 0, `${name} with a blank last word`);
     }
     const complete = raw([...words, ...fill(needs.words.length), ...flags, '--as', 'a']);
     assert.doesNotMatch(complete.stderr, /^sassato: Missing/, `${name} with everything: ${complete.stderr}`);
