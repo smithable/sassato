@@ -286,7 +286,10 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   }
   if (act !== 'read' && !input.subject) {
     const classes = classesFor(r.provider, r.model), needs = task.needs ?? 'opus';
-    if (classes.length && !classes.includes(needs)) out.push({ level: 'warn', rule: 'needs', text: `T${task.id} needs ${needs}; ${role} is ${classes.join('/')}` });
+    // T4315 (from T4280): a body that names the role, or its kind (sol for sol-2), has assigned it on purpose.
+    const word = (w: string) => w.length >= 3 && new RegExp(`(^|[^a-z0-9])${w.replace(/[^a-z0-9]/gi, '\\$&')}($|[^a-z0-9])`, 'i').test(String(task.body ?? ''));
+    const named = word(role) || word(role.replace(/-?[0-9]+$/, ''));
+    if (classes.length && !classes.includes(needs) && !named) out.push({ level: 'warn', rule: 'needs', text: `T${task.id} needs ${needs}; ${role} is ${classes.join('/')}` });
   }
   return out;
 }

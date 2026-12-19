@@ -339,3 +339,14 @@ test('model and advisor history are known each on its own: what is known still r
     assert.ok(findings.some(f => f.rule === 'authors-unknown'), 'the unknown model still warns');
     assert.equal(verdict(read(s, task, 'son')), 'A', 'an unknown model is not borrowed from the row (sonnet today)'); }
 });
+
+test('the needs warning is not shown when the task body names the role or its kind (T4315, from T4280)', t => {
+  const { s } = fixture(t);
+  const warned = (body, role) => placementCheck(s, { act: 'take', role, task: s.task(as(s, 'human', () => addTask(s, { title: 'Images', needs: 'opus', body, forRole: role })).id) }).some(f => f.rule === 'needs');
+  assert.equal(warned('Make the pictures.', 'sol'), true, 'a codex role is not an opus-class one, and nothing names it');
+  assert.equal(warned('Sol makes the images, Astra takes the final look.', 'sol'), false, 'the body names the role');
+  assert.equal(warned('sol-* does the images', 'sol'), false, 'the body names its kind');
+  assert.equal(warned('Make the pictures.', 'son'), true);
+  // a role name that is a common short word is never read from prose
+  assert.equal(warned('We take a look and go on.', 'son'), true);
+});

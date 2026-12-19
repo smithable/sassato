@@ -96,6 +96,10 @@ afresh on the next task `pick` gives, once per finish (docs/supervisor.md, "The 
 T4227: `workspace set --placement-roles a,b` (human only, a subset of `real_roles`, empty by default) lets the supervisor's
 placement step give or queue ready work for a live generation of those roles; `--placement-start-roles a` (a subset of
 `placement_roles`) also lets it start one afresh for a ready task (docs/supervisor.md, "Placing ready work").
+T4315: placement also honours what `pick` bars (`barredRoles`): humans, coordinators and, once `open_work_roles` is a list,
+every role outside it (an empty list bars every worker). A `placement_roles` list that `pick` bars entirely places nothing;
+`workspace set` prints a `warning` beside the settings when that is so, and each placement round logs a `placement` `warning`
+step with the same words.
 
 T2425 slice 3: `workspace set --restart-roles b` (human only, a subset of `real_roles`, empty by default) lets the supervisor
 start a dead supervised Codex or Claude generation of that role again, at most three times, five minutes apart (docs/supervisor.md,
@@ -211,7 +215,7 @@ prompts. Configuration is validated before creating a database.
 `--for` role becomes ready (`all`, the default, wakes every eligible role); a role left out still
 sees such tasks in `tasks --available` and is woken for work owned by or routed to it.
 An empty list (`--open-work-roles ''`) deliberately disables only unrouted open-work
-wakes, including idle reminders. When unset, every role may see eligible unrouted
+wakes, including idle reminders, and bars every worker from the supervisor's placement too (see `--placement-roles`). When unset, every role may see eligible unrouted
 open work in its idle reminder. A task routed to another role is excluded from
 the waiting role’s idle open-work reminder even when the waiting role owns it.
 The empty list does not disable eligible owned or explicitly routed work,

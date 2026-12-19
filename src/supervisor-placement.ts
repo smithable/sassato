@@ -10,7 +10,7 @@ import { activeStop } from './control.js';
 import { send } from './coordination.js';
 import { holdActive, holdReason } from './install-hold.js';
 import { placementCheck } from './placement.js';
-import { barredRoles, classesFor, LIGHT_CATEGORIES, pick, PICK_MIN_MB, readyRows, type PickOptions } from './pick.js';
+import { barredRoles, classesFor, LIGHT_CATEGORIES, pick, PICK_MIN_MB, placementWarning, readyRows, type PickOptions } from './pick.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { openStart, rolesAsked, START, startable } from './supervisor-start.js';
@@ -387,6 +387,9 @@ function apply(s: Store, row: Row, plan: Plan, again: () => Plan, ready = true):
 export function placementRound(s: Store, io: PlacementIo): Placed[] {
   const roles = placementRoles(s), out: Placed[] = [];
   if (!roles.length) return out;
+  // T4315: placement lists that pick bars entirely place nothing; said in the log each round, not only when it was set.
+  const barredAll = placementWarning(s);
+  if (barredAll) io.log({ event: 'placement', step: 'warning', reason: barredAll });
   const actor = s.requireActor(), now = io.now ?? Date.now();
   if (activeStop(s, [actor])) { io.log({ event: 'placement', step: 'stand-down', reason: 'a STOP covers the supervisor' }); return out; }
   const held = holdActive(s);

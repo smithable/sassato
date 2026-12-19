@@ -107,6 +107,19 @@ export function barredRoles(s: Store): string[] {
 }
 
 /**
+ * T4315 (from T4262): placement_roles that pick bars all of them (humans, coordinators, roles outside open_work_roles) place
+ * nothing, with no error anywhere. Said when the setting is made and by each placement round.
+ */
+export function placementWarning(s: Store): string | undefined {
+  const { placement_roles: placed, open_work_roles: open } = workspaceSettings(s);
+  if (!placed?.length) return undefined;
+  const barred = barredRoles(s);
+  if (placed.some(r => !barred.includes(r))) return undefined;
+  const outside = open === null ? '' : ` = ${open.length ? open.join(', ') : 'empty: no worker'}`;
+  return `every role in placement_roles (${placed.join(', ')}) is barred by pick (a human, a coordinator, or outside open_work_roles${outside}), so placement gives them nothing: add them to open_work_roles or take them out of placement_roles`;
+}
+
+/**
  * The ready rows in the pick's order, before room, area, slots or a role's own placement (T4227: shared by the pick and
  * the supervisor's placement step). `heavyRunning` leaves heavy tasks out; `high` (load at or above the cores) also keeps
  * only light categories. `barred`: humans, coordinators and roles outside open_work_roles, whose tasks are left out.

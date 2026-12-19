@@ -12,6 +12,7 @@ import { setRole, send } from '../dist/coordination.js';
 import { setRoleAdvisor, setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { pick, offeredTask } from '../dist/pick.js';
 import { slotsOf, kindsOf, fresh, currentReservation, launchedBy } from '../dist/kinds.js';
+import { waitForWork } from '../dist/mail-wait.js';
 import { startNext, assertFinishStart, returnPicked, endReservation } from '../dist/supervisor-next.js';
 import { openStart, rolesAsked } from '../dist/supervisor-start.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
@@ -367,4 +368,22 @@ test('a launch task handed back to its kind counts as passed on for idle shutdow
   as(s, 'opus-1', () => takeTask(s, row.id));
   as(s, 'opus-1', () => releaseTask(s, row.id, 'not mine after all'));
   assert.equal(idleWorkFinished(s, w), false, 'taken back after the handoff, then only released');
+});
+
+// T4315 (from T4312): a task-ready wake for kind work reaches only a slot that could take it now.
+test('the task-ready wake for kind work skips a slot the fresh-session rule would refuse', async t => {
+  const { s, path } = fixture(t);
+  for (const r of ['opus-1', 'opus-2']) live(s, r);
+  const earlier = as(s, 'human', () => addTask(s, { title: 'Earlier work', forRole: 'opus-2' }));
+  as(s, 'opus-2', () => takeTask(s, earlier.id));
+  const since = s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?', s.ws).n;
+  const row = kindTask(s);
+  for (const [role, expected] of [['opus-1', 'task-ready'], ['opus-2', 'timeout']]) {
+    const r = new Store(path, role, { readonly: true }); r.use('team');
+    try {
+      const got = await waitForWork(r, { settle: 0, timeout: 1, since, stopFile: join(tmpdir(), 'no-such-stop-file') });
+      assert.equal(got.reason, expected, `${role}: ${JSON.stringify(got).slice(0, 200)}`);
+      if (expected === 'task-ready') assert.deepEqual(got.tasks, [row.id]);
+    } finally { r.close(); }
+  }
 });
