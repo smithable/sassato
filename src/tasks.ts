@@ -489,14 +489,21 @@ function notAwaitingReview(row: Row, actor: string): string {
   const reviewer = actor === row.owner ? 'ROLE' : actor;
   return `${said} ${first}: sassato submit ${id} "summary" --reviewer ${reviewer}. Then read the new version (sassato show ${id}) and review with --expect.`;
 }
-export function reviewTask(s: Store, task: string, options: { approve: boolean; note: string; expected_version: number; placementReason?: string }): Row {
+export function reviewTask(s: Store, task: string, options: { approve: boolean; note: string; expected_version: number; placementReason?: string; shadowCommit?: string; shadowEffort?: string }): Row {
   return s.tx(() => {
     const row = s.task(task), actor = s.requireActor(); workOnly(row); text(options.note, 'review explanation');
     const expected = integer(options.expected_version, 'expected version', 1);
     check(row.version === expected, 'Task changed; reload it and review the current version', 4);
     check(row.status === 'review', notAwaitingReview(row, actor), 4);
     check(human(s) || actor !== row.owner, 'The owner cannot approve or reject their own review', 3);
-    const detail = withModel(s, { note: options.note, ...placed(s, row, actor, 'read', options.placementReason) }), claim = human(s) ? undefined : kindRead(s, row, actor);
+    const { shadowCommit, shadowEffort } = options;
+    let shadow: Row = {};
+    if (shadowCommit !== undefined || shadowEffort !== undefined) {
+      check(options.approve && shadowCommit && /^[0-9a-f]{40}$/i.test(shadowCommit) && shadowEffort,
+        'Shadow credit requires an approval with --commit FULL_SHA and --effort LEVEL', 2);
+      shadow = { shadow_commit: shadowCommit.toLowerCase(), shadow_effort: shadowEffort === 'ultra' ? shadowEffort : effortValue(shadowEffort) };
+    }
+    const detail = withModel(s, { note: options.note, ...shadow, ...placed(s, row, actor, 'read', options.placementReason) }), claim = human(s) ? undefined : kindRead(s, row, actor);
     if (claim) s.event('task', task, 'review-kind-claimed', claim);
     if (options.approve) { unblocked(s, row); return change(s, row, { reviewed_by: actor, review_note: options.note }, 'review-approved', detail); }
     const result = change(s, row, { status: 'doing', lease_until: row.owner ? lease() : null, reviewed_by: null, review_note: options.note }, 'review-rejected', detail);

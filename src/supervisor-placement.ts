@@ -314,7 +314,7 @@ export function endUnclaimedHolds(s: Store, now: number, recovering: Set<string>
 }
 
 /** A start request with no outcome yet names the task. */
-const startAskedFor = (s: Store, task: string): boolean =>
+export const startAskedFor = (s: Store, task: string): boolean =>
   !!s.get(`SELECT 1 FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity=? GROUP BY entity_id)
     AND action='requested' AND json_extract(detail,'$.task')=? LIMIT 1`, s.ws, START, task);
 

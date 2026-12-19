@@ -649,6 +649,21 @@ in the advice until that window's reset. A provider with an unknown window canno
 The separate review comparison signal uses 10% remaining in either fresh window. Existing start and
 replacement holds still use the `usage` field's rules.
 
+`supervise status` also shows `placement_advice` from the same read-only pick used by `sassato pick`.
+When the usual provider is scarce, the advice can name an eligible idle worker whose provider and
+advisor have fresh headroom. It respects the current model classes, existing task routes, checkout
+reservations and STOP. Advisory candidates are drawn from existing running roles, so the advice carries
+no dispatch or allocation authority. When the current class admits no healthy alternative, the reason
+appears in the advice.
+
+For a submitted task, run `sassato placement review-advice T123 --commit FULL_SHA` to see the shadow
+comparison when a requested review provider has 10% or less fresh headroom. An approval can record its
+exact commit and review effort with `sassato review T123 --approve --expect VERSION --note TEXT --commit FULL_SHA --effort LEVEL`.
+The comparison credits the strongest qualifying independent approval per provider on that commit.
+Without matching evidence an approval contributes a neutral factor of 1. Critical scores must exceed
+5 in the shadow comparison and include a qualifying top reader and any other required readers.
+The existing review, findings, CI and merge rules govern every merge.
+
 **Delayed starts after an install (T3884)**
 
 When a new build ended the latest install hold, `supervise status` includes `install_advice`. This describes

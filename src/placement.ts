@@ -293,7 +293,7 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   }
   return out;
 }
-// The same split as pick.ts (kept here to avoid an import cycle).
+/** Legacy task classes used by pick and the supervisor. */
 export function classesFor(provider: string | null, model: string | null): string[] {
   if (provider === 'codex') return ['review'];
   if (provider !== 'claude') return [];

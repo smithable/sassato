@@ -139,10 +139,11 @@ export function advisoryUsageStatus(s: Store, now = Date.now()) {
     const refusal = snapshot?.refusal;
     const refusalTier = refusal && (refusal.severity === 3 || headroom.length) ? tiers[refusal.severity] : undefined;
     const placement = [...tiers].reverse().find(tier => tier === refusalTier || windows.some(window => reports[window].placement === tier));
+    const displayed: Tier | 'unknown' = placement && (complete || placement !== 'normal') ? placement : 'unknown';
     return {
       provider,
       windows: reports,
-      placement: placement && (complete || placement !== 'normal') ? placement : 'unknown',
+      placement: displayed,
       complete,
       // The review trial is keyed to actual fresh headroom, independent of placement hysteresis.
       review: headroom.some(left => left <= 10) ? 'compare' : complete ? 'ordinary' : 'unknown',
