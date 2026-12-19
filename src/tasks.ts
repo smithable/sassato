@@ -87,12 +87,27 @@ export function change(s: Store, row: Row, patch: Row, action: string, detail: R
   indexTask(s, after); return taskView(after);
 }
 // What clears a task's hold: each blocker resolved by its own id, and what it depends on finished.
-function clearing(held: Row[]): string {
-  const explicit = held.filter(b => b.kind !== 'dependency'), blockers = explicit.map(b => b.id), steps: string[] = [];
-  // T4201: who may resolve it, so a refused take says whom to ask.
-  const who = (b: Row) => `${b.id}: ${[...new Set([b.waiting_on, b.created_by].filter(Boolean))].join(', ')} or a human`;
-  if (blockers.length) steps.push(`when ${blockers.length > 1 ? 'they no longer hold' : 'it no longer holds'}, sas resolve ${blockers.length > 1 ? 'each of ' : ''}${blockers.join(', ')} REASON (resolved by ${explicit.map(who).join('; ')})`);
-  if (blockers.length < held.length) steps.push('finish what it depends on');
+function clearing(s: Store, task: Row, held: Row[]): string {
+  const explicit = held.filter(b => b.kind !== 'dependency'), steps: string[] = [];
+  // T4201: each blocker's own way out. A hold with a pending human question is answered, resolve refuses it until then;
+  // another is resolved by the roles the rule allows (resolveBlocker), named here so a refused take says whom to ask.
+  const role = (name: string) => s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?', s.ws, name) as Row | undefined;
+  const answered: string[] = [], resolvable: Row[] = [];
+  for (const b of explicit) {
+    const q = s.get("SELECT id FROM questions WHERE workspace_id=? AND blocker_id=? AND status='pending'", s.ws, Number(String(b.id).slice(1)));
+    if (q) answered.push(`${b.id}: answer H${q.id} (sas answer H${q.id} ANSWER; resolve refuses it until then)`); else resolvable.push(b);
+  }
+  if (resolvable.length) {
+    const ids = resolvable.map(b => b.id), who = (b: Row) => {
+      const heldByHuman = role(b.created_by)?.kind === 'human';
+      const names = [b.waiting_on, b.created_by, ...(heldByHuman ? [] : [task.owner])].filter((n): n is string => Boolean(n) && Boolean(role(n)));
+      const roles = [...new Set(names)];
+      return `${b.id}: ${roles.length ? `${roles.join(', ')} or ` : ''}a human`;
+    };
+    steps.push(`when ${ids.length > 1 ? 'they no longer hold' : 'it no longer holds'}, sas resolve ${ids.length > 1 ? 'each of ' : ''}${ids.join(', ')} REASON (resolved by ${resolvable.map(who).join('; ')})`);
+  }
+  steps.push(...answered);
+  if (explicit.length < held.length) steps.push('finish what it depends on');
   return steps.join('; ');
 }
 // Why a task cannot be taken or completed in its state (T1417): a blocked one names what holds it and how to clear it.
@@ -101,7 +116,7 @@ function notWorkable(s: Store, row: Row, doing: string): string {
   if (row.status === 'blocked') {
     const held = blocking(s, row);
     if (!held.length) return `${id} is blocked with no open blocker, which should not happen: run sas show ${id} and put its output in a sassato issue`;
-    return `${id} is blocked by ${held.slice(0,3).map(b => b.kind === 'dependency' ? `${b.waiting_on} (not done)` : `${b.id} (${b.kind}, waiting on ${b.waiting_on})`).join(', ')}${held.length > 3 ? ` and ${held.length - 3} more` : ''}: ${clearing(held)}, then ${doing}`;
+    return `${id} is blocked by ${held.slice(0,3).map(b => b.kind === 'dependency' ? `${b.waiting_on} (not done)` : `${b.id} (${b.kind}, waiting on ${b.waiting_on})`).join(', ')}${held.length > 3 ? ` and ${held.length - 3} more` : ''}: ${clearing(s, row, held)}, then ${doing}`;
   }
   return `${id} is ${row.status}`;
 }
@@ -394,11 +409,11 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions): 
   });
 }
 // T4201: a blocker the assigner made on itself (it waits on the assigner) is the assigner's own hold, not the next holder's:
-// it is resolved with the handover, so the next holder's take is not refused (T4173). A hold on anybody else or on something
-// outside stays, whoever made it.
+// it is resolved with the handover, so the next holder's take is not refused (T4173). A hold on anybody else stays, and an external one
+// always does (its condition is still pending, whoever is its contact).
 function clearOwnBlockers(s: Store, row: Row, to: string, note: string): boolean {
   const actor = s.requireActor(); let cleared = false;
-  for (const b of s.all("SELECT * FROM blockers WHERE workspace_id=? AND task_id=? AND status='open' AND created_by=? AND waiting_on=?", s.ws, row.id, actor, actor)) {
+  for (const b of s.all("SELECT * FROM blockers WHERE workspace_id=? AND task_id=? AND status='open' AND kind!='external' AND created_by=? AND waiting_on=?", s.ws, row.id, actor, actor)) {
     if (s.get("SELECT 1 FROM questions WHERE workspace_id=? AND blocker_id=? AND status='pending'", s.ws, b.id)) continue;
     resolve(s, b, `handed over to ${to} by ${actor}: ${note}`); cleared = true;
   }

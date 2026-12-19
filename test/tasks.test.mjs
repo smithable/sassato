@@ -487,7 +487,7 @@ test('a blocked task\'s take and done refusals name what holds it (T1417)', t =>
   const { s } = fixture(t);
   const task = tasks.addTask(s, { title: 'Wait for the publish' });
   const b = tasks.blockTask(s, task.id, { kind: 'external', waitingOn: 'docs-publish', body: 'Check the headers after the publish' });
-  assert.throws(() => tasks.takeTask(s, task.id), e => e.code === 4 && e.message === `Task is not open for claiming: ${task.id} is blocked by ${b.id} (external, waiting on docs-publish): when it no longer holds, sas resolve ${b.id} REASON (resolved by ${b.id}: docs-publish, a or a human), then take it`);
+  assert.throws(() => tasks.takeTask(s, task.id), e => e.code === 4 && e.message === `Task is not open for claiming: ${task.id} is blocked by ${b.id} (external, waiting on docs-publish): when it no longer holds, sas resolve ${b.id} REASON (resolved by ${b.id}: a or a human), then take it`);
   assert.throws(() => tasks.doneTask(s, task.id), e => e.code === 4 && e.message.startsWith(`Cannot complete: ${task.id} is blocked by ${b.id} (external, waiting on docs-publish)`) && e.message.endsWith('then take it and complete it'));
   // Status and blockers disagree: said plainly, not as "claim it first".
   s.run("UPDATE blockers SET status='resolved' WHERE workspace_id=? AND task_id=?", s.ws, Number(task.id.slice(1)));
@@ -499,7 +499,7 @@ test('a blocked task\'s take and done refusals name what holds it (T1417)', t =>
   const first = tasks.addTask(s, { title: 'First' }), mixed = tasks.addTask(s, { title: 'Mixed' });
   tasks.addDependency(s, mixed.id, first.id);
   const mb = tasks.blockTask(s, mixed.id, { kind: 'external', waitingOn: 'vendor', body: 'x' });
-  assert.throws(() => tasks.takeTask(s, mixed.id), e => e.message.includes(`sas resolve ${mb.id} REASON (resolved by ${mb.id}: vendor, a or a human); finish what it depends on, then take it`) && e.message.includes(`${first.id} (not done)`));
+  assert.throws(() => tasks.takeTask(s, mixed.id), e => e.message.includes(`sas resolve ${mb.id} REASON (resolved by ${mb.id}: a or a human); finish what it depends on, then take it`) && e.message.includes(`${first.id} (not done)`));
 });
 
 test('a hold a human placed is cleared by a human or the role it waits on, not by the task\'s holder (T2989)', t => {
@@ -575,4 +575,26 @@ test('resolve says where the task stands, a refused take names who clears the bl
   const kept = tasks.addTask(s, { title: 'Not mine' }); tasks.takeTask(s, kept.id);
   as(s, 'human', () => tasks.blockTask(s, kept.id, { kind: 'agent', waitingOn: 'c', body: 'a human asked' }));
   assert.equal(tasks.handoffTask(s, kept.id, 'c', 'Continue').status, 'blocked');
+});
+
+test('handoff keeps an external hold even when the assigner is its contact; a take names the question to answer; resolve on a lapsed claim says open (T4201)', t => {
+  const { s } = fixture(t);
+  // external stays, though it waits on the assigner
+  const ext = tasks.addTask(s, { title: 'External contact' }); tasks.takeTask(s, ext.id);
+  const hold = tasks.blockTask(s, ext.id, { kind: 'external', waitingOn: 'a', body: 'the vendor has not answered' });
+  assert.equal(tasks.handoffTask(s, ext.id, 'c', 'Continue').status, 'blocked');
+  assert.equal(s.get('SELECT status FROM blockers WHERE workspace_id=? AND id=?', s.ws, Number(hold.id.slice(1))).status, 'open');
+  // a pending question: the take names the question, not resolve
+  const asked = tasks.addTask(s, { title: 'Needs an answer' }); tasks.takeTask(s, asked.id);
+  const question = tasks.askHuman(s, asked.id, { question: 'Which region?', options: ['North', 'South'] });
+  assert.throws(() => as(s, 'c', () => tasks.takeTask(s, asked.id)), e => e.code === 4 && e.message.includes(`answer H${String(question.id).replace(/^H/, '')}`) && e.message.includes('resolve refuses it until then') && !e.message.includes('REASON'));
+  // resolve on a claim whose lease ran out: said to be open, and done then asks to take it first
+  const lapsed = tasks.addTask(s, { title: 'Lapsed claim' }); tasks.takeTask(s, lapsed.id);
+  const lh = tasks.blockTask(s, lapsed.id, { kind: 'agent', waitingOn: 'b', body: 'wait' });
+  s.run('UPDATE tasks SET lease_until=? WHERE id=?', '2000-01-01T00:00:00.000Z', Number(lapsed.id.slice(1)));
+  const back = as(s, 'b', () => tasks.resolveBlocker(s, lh.id, 'ok'));
+  assert.equal(back.task_status, 'open'); assert.equal(back.task_owner, 'a'); assert.equal(back.held_by_you, false);
+  assert.throws(() => tasks.doneTask(s, lapsed.id), e => e.code === 4 && /Claim the task before completing it/.test(e.message));
+  // and the owner's take gives it back running
+  assert.equal(tasks.takeTask(s, lapsed.id).status, 'doing');
 });

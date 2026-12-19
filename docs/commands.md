@@ -1629,9 +1629,9 @@ A blocker is lifted with `sas resolve B1 "reason"`; there is no `unblock`. The t
 blocker (also after the task went to another role or to nobody), the role it waits on and a human may lift it; a hold a
 human placed only the role it waits on and a human.
 `resolve` prints where the task stands afterwards: back in doing and held by you (no take needed), still blocked by the
-blockers left, or open to take. A `take` refused for an open blocker names who may resolve it. `handoff` resolves the
+blockers left, or open to take. A `take` refused for an open blocker names who may resolve it, or the question to answer when a human question holds it. `handoff` resolves the
 blockers its assigner made on itself (waiting on the assigner), so the next holder's `take` is not refused; a hold on
-anybody else or on something outside stays.
+anybody else stays, and an external one always does.
 
 **Taking the new id in a script.** Without `--json`, `add`, `ask-human` and `send` end with the new id alone on the
 last line. A refused write prints no id and exits non-zero, so read the exit status first:
