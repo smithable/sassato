@@ -71,7 +71,7 @@ import { addReminder, cancelReminder, listReminders, readReminder } from './remi
 import { getNotificationProgress, parseIdleReceipt, parseScoredReceipt, saveNotificationProgress } from './notification-progress.js';
 import { saveCheckpoint } from './recovery-write.js';
 import * as jobs from './jobs.js';
-import { pick, renderPick, type PickResult } from './pick.js';
+import { pick, placementWarning, renderPick, type PickResult } from './pick.js';
 import { existingWorkNotes, withExistingWork, withOpenPulls } from './existing-work.js';
 import * as supervisor from './supervisor-monitor.js';
 import * as attended from './attended.js';
@@ -756,7 +756,8 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           if(str('checks')!==undefined){check(['on','off'].includes(str('checks')!),'--checks takes on or off');patch.checks=str('checks')==='on';}
           if(str('wake-mode')!==undefined)patch.wake_mode=str('wake-mode') as WorkspaceSettings['wake_mode'];
           if(str('speed')!==undefined)patch.speed=str('speed') as WorkspaceSettings['speed'];
-          result=setWorkspaceSettings(s,patch);break;
+          // T4315: a placement list that pick bars entirely is said when it is set, as a warning beside the settings.
+          result=setWorkspaceSettings(s,patch);{const warning=placementWarning(s);if(warning)result={...(result as object),warning};}break;
         }
         case 'relay-actions': empty();result=relayActions(s,num('limit'));break;
         case 'said remove': {const entry=arg('entry');empty();result=/^[HE]/.test(entry)?removeText(s,entry):removeSaid(s,Number(entry));break;}

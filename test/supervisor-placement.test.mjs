@@ -18,6 +18,7 @@ import { placementRound, PLACEMENT } from '../dist/supervisor-placement.js';
 import { idleBlocker, idleAlreadyAsked, IDLE_RETRY_MS } from '../dist/supervisor-idle.js';
 import { offerSameFiles, startNext, assertFinishStart, returnPicked } from '../dist/supervisor-next.js';
 import { openStart } from '../dist/supervisor-start.js';
+import { placementWarning } from '../dist/pick.js';
 
 // T4227: the placement step, in synthetic rounds. Workers are managed records whose recorded process is this test's own,
 // so they count as live; nothing is launched and no provider runs.
@@ -445,4 +446,20 @@ test('no third fresh start of a role for a task after two the start refused, unt
   assert.deepEqual(round(), []);
   f.as('human', () => f.s.event('task', id, 'noted', { note: 'checkout freed' }));
   assert.equal(round()[0].outcome, 'fresh-start');
+});
+
+test('placement lists that pick bars entirely are warned about when set and by each round (T4315)', (t) => {
+  const f = fixture(t);
+  assert.equal(placementWarning(f.s), undefined, 'open_work_roles unset: nobody is barred');
+  setWorkspaceSettings(f.s, { open_work_roles: ['a'] });
+  assert.equal(placementWarning(f.s), undefined, 'a placement role still open: no warning');
+  setWorkspaceSettings(f.s, { open_work_roles: [] });
+  const said = placementWarning(f.s);
+  assert.match(said, /every role in placement_roles \(a, b, c\) is barred by pick/);
+  assert.match(said, /open_work_roles = empty: no worker/);
+  f.round();
+  assert.ok(f.log.some((e) => e.event === 'placement' && e.step === 'warning' && /barred by pick/.test(e.reason)), JSON.stringify(f.log));
+  // no placement roles, nothing to warn about
+  setWorkspaceSettings(f.s, { placement_roles: [], placement_start_roles: [] });
+  assert.equal(placementWarning(f.s), undefined);
 });
