@@ -28,6 +28,9 @@ test('a command lacking its note or reason is refused when the question is asked
   }
   const both = raw(['ask-human', task.id, 'Run both?', '--command', 'sassato drop T9 && sassato supervise retire terra-1', '--as', 'a']);
   assert.match(both.stderr, /drop also needs its note[^]*supervise retire also needs its --reason/);
+  const empty = raw(['ask-human', task.id, 'Run it?', '--command', 'sassato drop T9 ""', '--as', 'a']);
+  assert.equal(empty.status, 2, empty.stderr); assert.match(empty.stderr, /drop also needs its note/);
+  assert.equal(raw(['drop', 'T9', '', '--as', 'a']).stderr.includes('Missing note'), true);
   assert.equal(raw(['ask-human', task.id, 'Run it?', '--command', 'sassato drop T9 "no longer needed"', '--as', 'a']).status, 0);
 });
 
@@ -50,6 +53,10 @@ test('every requirement in the table is one the real command refuses without', t
     for (const flag of needs.flags ?? []) {
       const lacking = raw([...words, ...fill(needs.words.length), ...(needs.flags ?? []).filter(f => f !== flag).flatMap(f => [`--${f}`, 'x']), '--as', 'a']);
       assert.match(lacking.stderr, new RegExp(`Missing --${flag}`), `${name} without --${flag}: ${lacking.stderr}`);
+    }
+    if (needs.text) {
+      const blank = raw([...words, ...fill(needs.words.length - 1), '', ...flags, '--as', 'a']);
+      assert.match(blank.stderr, /Missing/, `${name} with an empty last word: ${blank.stderr}`);
     }
     const complete = raw([...words, ...fill(needs.words.length), ...flags, '--as', 'a']);
     assert.doesNotMatch(complete.stderr, /^sassato: Missing/, `${name} with everything: ${complete.stderr}`);

@@ -6,12 +6,13 @@ import { shellCommands } from './relay-approval.js';
  * whose command fails for want of a note or a reason is answered yes and then cannot be carried out as written.
  * test/command-check.test.mjs runs every entry through the real CLI, so a changed requirement shows there.
  */
-export interface Needs { words: string[]; flags?: string[] }
-const NOTE = ['task', 'note'];
+/** words: what it takes in order; text: the last of them is the rest of the line, which the CLI joins and refuses when it is empty. */
+export interface Needs { words: string[]; text?: boolean; flags?: string[] }
+const NOTE: Needs = { words: ['task', 'note'], text: true };
 export const COMMAND_NEEDS: Record<string, Needs> = {
-  take: { words: ['task'] }, drop: { words: NOTE }, release: { words: NOTE }, reopen: { words: NOTE }, note: { words: NOTE }, submit: { words: NOTE },
-  resolve: { words: ['blocker', 'resolution'] }, handoff: { words: ['task', 'role', 'summary'] }, send: { words: ['recipient', 'message'] },
-  'fact set': { words: ['key', 'fact'], flags: ['source'] }, 'supervise retire': { words: ['role'], flags: ['reason'] },
+  take: { words: ['task'] }, drop: NOTE, release: NOTE, reopen: NOTE, note: NOTE, submit: NOTE,
+  resolve: { words: ['blocker', 'resolution'], text: true }, handoff: { words: ['task', 'role', 'summary'], text: true }, send: { words: ['recipient', 'message'], text: true },
+  'fact set': { words: ['key', 'fact'], text: true, flags: ['source'] }, 'supervise retire': { words: ['role'], flags: ['reason'] },
   'supervise withdraw': { words: ['role'], flags: ['reason'] }, 'supervise unblock': { words: ['role'], flags: ['reason'] },
 };
 
@@ -37,7 +38,8 @@ export function commandProblems(source: string, reader: CommandReader): string[]
       if (stray.length) { problems.push(`${shown}: --${stray.join(', --')} does not apply to ${command}`); continue; }
       const needs = COMMAND_NEEDS[command];
       if (!needs) continue;
-      const missing = [...needs.words.slice(rest.length), ...(needs.flags ?? []).filter(flag => typeof v[flag] !== 'string').map(flag => `--${flag}`)];
+      const last = needs.words.length - 1, empty = needs.text && rest.length >= needs.words.length && rest.slice(last).join(' ').length === 0;
+      const missing = [...needs.words.slice(empty ? last : rest.length), ...(needs.flags ?? []).filter(flag => typeof v[flag] !== 'string').map(flag => `--${flag}`)];
       if (missing.length) problems.push(`${shown}: ${command} also needs its ${missing.join(' and ')}`);
     } catch (error) { problems.push(`${shown}: ${(error as Error).message.replace(/^sassato: /, '')}`); }
   }
