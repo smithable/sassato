@@ -105,3 +105,19 @@ boundary. Schema upgrades are transactional. For rollback, keep the identity
 ledger and disable allocation and reuse. Never downgrade a database containing
 allocated history to a name-only writer. A restore requires a new controller
 epoch and host reconciliation before any allocated worker could resume.
+
+### Backup and workspace boundaries
+
+The backup command marks copied generations for reconciliation before publishing
+the file. Opening that backup directly therefore gives no worker authority.
+Restore also marks generations, including those from older backups. Keep using
+the restore command for recovery. Copying a live database by hand does not run
+either safeguard.
+
+A managed worker authenticates only in its own workspace. The separate check
+for a global reservation prevents a missing local binding from falling back to
+an unmanaged identity. Numbered aliases and legacy history reserve names across
+all workspaces in the database, even if the historical role has been deleted.
+This can leave a number unavailable in another workspace. It prevents two
+workspaces from claiming the same host identity. Internal keys stay out of
+ordinary role lists, launch selections and kind pools.

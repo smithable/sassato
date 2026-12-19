@@ -50,7 +50,7 @@ export function planLaunch(store:Store, selected:string[], options:LaunchOptions
   const terminal=options.terminal??(options.newWindow?'windows-terminal':'native');
   check(terminal==='native'||terminal==='windows-terminal','Terminal must be native or windows-terminal');
   if(terminal==='windows-terminal') { text(options.distro??process.env.WSL_DISTRO_NAME??'','WSL distribution',128); }
-  const roles=options.all ? store.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND provider IN ('claude','codex') ORDER BY name",store.ws).map(r=>String(r.name)) : selected;
+  const roles=options.all ? store.all("SELECT name FROM roles WHERE workspace_id=? AND name NOT GLOB '@*' AND kind='agent' AND provider IN ('claude','codex') ORDER BY name",store.ws).map(r=>String(r.name)) : selected;
   check(roles.length>0,'Name at least one role or use --all');
   check(new Set(roles).size===roles.length,'A role was selected twice');
   check(terminal!=='native'||roles.length===1,'Native launch supports one interactive role at a time; use separate terminals or --terminal windows-terminal');

@@ -5,7 +5,7 @@ import { processIdentity } from './coordination.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { contextLine } from './context-brief.js';
 import { backup, DatabaseSync } from 'node:sqlite';
-import { closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, realpathSync, statSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, openSync, readdirSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { cpus, freemem, loadavg, totalmem, uptime } from 'node:os';
 import { Store, databasePath, SCHEMA_VERSION, type Row, type Param } from './storage.js';
@@ -147,10 +147,25 @@ export async function backupDatabase(s: Store, output: string): Promise<Row> {
   s.requireHuman(); const destination=databasePath(output);
   check(destination !== resolve(s.path),'Backup must use another file');
   mkdirSync(dirname(destination),{recursive:true,mode:0o700});
-  // Reserve exclusively: no overwrite of an existing backup or database.
-  closeSync(openSync(destination,'wx',0o600));
-  try {await backup(s.db,destination);return {path:destination,scope:'all workspaces',schema:SCHEMA_VERSION};}
-  catch (error) {unlinkSync(destination);throw error;}
+  // Publish only after sealing every copied generation, even for direct use
+  // of the backup without restore. An exclusive link never overwrites a file.
+  const dir=mkdtempSync(join(dirname(destination),'.sassato-backup-'));
+  const temp=join(dir,'copy.db');
+  try {
+    closeSync(openSync(temp,'wx',0o600));
+    await backup(s.db,temp);
+    const copy=new DatabaseSync(temp);
+    try {
+      copy.exec('PRAGMA journal_mode=DELETE');
+      quarantineGenerations(copy);
+    } finally { copy.close(); }
+    linkSync(temp,destination);
+    return {path:destination,scope:'all workspaces',schema:SCHEMA_VERSION};
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+}
+
+function quarantineGenerations(db: DatabaseSync): void {
+  db.exec('INSERT OR IGNORE INTO restored_generations SELECT principal_id,generation FROM principal_generations');
 }
 // A restore whose rules differ from the export beside its destination (T1276) is refused: every export
 // file counts, a workspace the backup lacks has the empty set, and an export that cannot be read or holds
@@ -203,7 +218,7 @@ export async function restoreDatabase(source: string, target: string, options: {
       await backup(db,building);
       const restored = new Store(building);
       try {
-        restored.run('INSERT OR IGNORE INTO restored_generations SELECT principal_id,generation FROM principal_generations');
+        quarantineGenerations(restored.db);
       } finally { restored.close(); }
       older = olderRules(building, dest, options);
       linkSync(building,dest);

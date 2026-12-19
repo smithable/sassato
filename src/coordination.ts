@@ -53,9 +53,9 @@ function externalId(value: string | undefined): string | null {
   return value;
 }
 
-export function roles(s: Store): Row[] { return s.all(`SELECT * FROM roles WHERE workspace_id=? AND NOT EXISTS (
-  SELECT 1 FROM role_principals p JOIN principal_releases r USING(principal_id)
-  WHERE p.workspace_id=roles.workspace_id AND p.role_key=roles.name) ORDER BY name`, s.ws); }
+export function roles(s: Store): Row[] {
+  return s.all("SELECT * FROM roles WHERE workspace_id=? AND name NOT GLOB '@*' ORDER BY name", s.ws);
+}
 export interface RoleInput extends RoleOptions { kind?: 'human' | 'agent'; provider?: string | null; model?: string | null; working_dir?: string | null; viewer?: boolean }
 export function setRole(s: Store, roleName: string, input: RoleInput): Row {
   const role = name(roleName), actor = s.requireActor();

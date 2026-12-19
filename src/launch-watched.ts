@@ -180,7 +180,7 @@ async function clearEarlier(s: Store, role: string, thread: string, endpoint: st
 export async function launchWatched(operator: Store, roles: string[], options: WatchedOptions = {}): Promise<Row[]> {
   operator.requireHuman();
   check(!(options.all && roles.length), 'Choose roles or --all');
-  const selected = options.all ? operator.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND provider='codex' ORDER BY name", operator.ws).map(r => String(r.name)) : roles.map(r => name(r));
+  const selected = options.all ? operator.all("SELECT name FROM roles WHERE workspace_id=? AND name NOT GLOB '@*' AND kind='agent' AND provider='codex' ORDER BY name", operator.ws).map(r => String(r.name)) : roles.map(r => name(r));
   check(selected.length > 0, 'Name at least one Codex role or use --all');
   const waitMs = options.waitMs ?? 30_000;
   const codex = resolveExecutable('codex', true);

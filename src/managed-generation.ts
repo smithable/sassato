@@ -15,7 +15,7 @@ export function assertManagedIdentity(s:Store,credentials:ManagedCredentials):vo
   if (dynamic) check(s.actor && !s.relay && s.actor === '@'+credentials.principalId,
     'Allocated identity cannot be substituted or relayed', 4);
   if(!s.caller)return;
-  const worker=s.get('SELECT workspace_id,generation,token_hash,state,controller_id,configuration_digest FROM managed_workers WHERE role=?',s.caller);
+  const worker=s.get('SELECT workspace_id,generation,token_hash,state,controller_id,configuration_digest FROM managed_workers WHERE workspace_id=? AND role=?',s.ws,s.caller);
   if (dynamic) {
     const p = currentPrincipal(s, s.caller);
     check(worker && p.principal_id === credentials.principalId && p.incarnation === credentials.incarnation &&
@@ -26,8 +26,11 @@ export function assertManagedIdentity(s:Store,credentials:ManagedCredentials):vo
       !s.get('SELECT 1 FROM principal_generations WHERE controller_id=? AND controller_epoch>?',p.controller_id,p.controller_epoch),
       'Missing or stale worker principal, controller or generation', 4);
   }
-  if(!worker)return;
-  check(worker.workspace_id===s.ws,'Managed role is reserved in another workspace',4);
+  if (!worker) {
+    check(!s.get('SELECT 1 FROM managed_workers WHERE role=? AND workspace_id<>?',s.caller,s.ws),
+      'Managed role is reserved in another workspace',4);
+    return;
+  }
   check(typeof credentials.generation==='string' && /^[1-9][0-9]*$/.test(credentials.generation) && Number.isSafeInteger(Number(credentials.generation)) && Number(credentials.generation)===worker.generation,'Managed worker generation is missing or stale; reconcile the current assignment',4);
   check(typeof credentials.token==='string' && credentials.token.length>=32 && credentials.token.length<=256,'Managed worker authentication is missing',3);
   const supplied=Buffer.from(workerTokenHash(credentials.token),'hex'),expected=Buffer.from(String(worker.token_hash),'hex');
@@ -37,7 +40,7 @@ export function assertManagedIdentity(s:Store,credentials:ManagedCredentials):vo
 export function assertManagedWrite(s:Store,credentials:ManagedCredentials,mode:ManagedWriteMode='normal'):void {
   assertManagedIdentity(s,credentials);
   if(!s.ws || !s.caller)return;
-  const worker=s.get('SELECT state FROM managed_workers WHERE role=?',s.caller);if(!worker)return;
+  const worker=s.get('SELECT state FROM managed_workers WHERE workspace_id=? AND role=?',s.ws,s.caller);if(!worker)return;
   const allowed=mode==='bootstrap'?worker.state==='starting':mode==='reconcile'?worker.state==='reconciling':mode==='stop-ack'?!['exited','starting'].includes(worker.state):['running','draining'].includes(worker.state);
   check(allowed,'Managed worker is frozen; no new writes are allowed in this lifecycle state',4);
 }
