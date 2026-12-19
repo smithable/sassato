@@ -446,3 +446,19 @@ test('a search also finds an entry by the tasks it led to and their notes, and s
   // Without a search, no notes are listed.
   assert.equal(page().items[0].notes, undefined);
 });
+
+test('a word found only in an old note is found, and the note holding it is shown however many newer notes match (T4148)', (t) => {
+  const { run, say, page } = fixture(t);
+  say('About the colours we spoke of.', turn(1));
+  const task = run(['add', 'Colour work', '--as', 'a']);
+  const [entry] = page().items;
+  run(['said', 'link', String(entry.id), task.id, '--as', 'b'], { role: 'b' });
+  run(['note', task.id, 'The lagoon shade was chosen', '--as', 'a']);
+  for (let n = 0; n < 7; n++) run(['note', task.id, `Colour round ${n} done`, '--as', 'a']);
+  const [hit] = page(['--search', 'lagoon round']).items;
+  assert.ok(hit, 'found across an old and a new note');
+  assert.ok(hit.notes.some((n) => /lagoon/.test(n.text)), 'the only note with lagoon is shown');
+  assert.ok(hit.notes.some((n) => /round/.test(n.text)));
+  assert.equal(hit.notes.length, 5);
+  assert.equal(page(['--search', 'round']).items[0].notes.length, 5);
+});

@@ -129,13 +129,29 @@ function ledTo(s: Store, entry: number, own: unknown): Row[] {
   return out;
 }
 
-/** T4148: the notes written on the tasks an entry led to, each as shown (withheld on a hit), newest first. */
-function notesOn(s: Store, led: Row[]): Row[] {
-  const refs = led.map((one) => String(one.ref)).filter((ref) => /^T[0-9]+$/.test(ref));
-  if (!refs.length) return [];
-  return s.all(`SELECT entity_id ref,actor,created_at,json_extract(detail,'$.note') note FROM events WHERE workspace_id=? AND entity='task'
-    AND entity_id IN (${refs.map(() => '?').join(',')}) AND json_type(detail,'$.note')='text' ORDER BY id DESC LIMIT 500`, s.ws, ...refs)
-    .map((row) => { const t = shown(row.note); return { ref: row.ref, by: row.actor, at: row.created_at, text: t.text, withheld: t.withheld }; });
+/** T4148: every note written on the tasks an entry led to, each as shown (withheld on a hit), newest first. Each task's notes
+ * are read once a search (cache), since many entries lead to the same task. */
+function notesOn(s: Store, led: Row[], cache: Map<string, Row[]>): Row[] {
+  return led.map((one) => String(one.ref)).filter((ref) => /^T[0-9]+$/.test(ref)).flatMap((ref) => {
+    let notes = cache.get(ref);
+    if (!notes) {
+      notes = s.all(`SELECT id,entity_id ref,actor,created_at,json_extract(detail,'$.note') note FROM events WHERE workspace_id=? AND entity='task'
+        AND entity_id=? AND json_type(detail,'$.note')='text' ORDER BY id DESC`, s.ws, ref)
+        .map((row) => { const t = shown(row.note); return { id: Number(row.id), ref: row.ref, by: row.actor, at: row.created_at, text: t.text, withheld: t.withheld }; });
+      cache.set(ref, notes);
+    }
+    return notes;
+  }).sort((a, b) => Number(b.id) - Number(a.id));
+}
+
+/** The notes shown with a hit: first, for each word found only in notes, the newest note holding it, so every hit is explained;
+ * then the newest other matching notes, up to five in all (or more, when more words need one). */
+function notesShown(notes: Row[], words: string[], elsewhere: string): Row[] {
+  const holds = (note: Row, word: string) => note.text !== null && String(note.text).toLowerCase().includes(word);
+  const picked = new Set<Row>();
+  for (const word of words) if (!elsewhere.includes(word)) { const note = notes.find((n) => holds(n, word)); if (note) picked.add(note); }
+  for (const note of notes) { if (picked.size >= 5) break; if (words.some((word) => holds(note, word))) picked.add(note); }
+  return notes.filter((n) => picked.has(n)).map(({ id: _id, ...note }) => note as Row);
 }
 
 /** Who may read the page's records: those who read the record, and the viewer roles a human named for it. */
@@ -157,6 +173,7 @@ export function pageSaid(s: Store, options: { search?: string; questions?: boole
     pageReader(s);
     const found: Row[] = [], again = new Set(s.all('SELECT text FROM said WHERE workspace_id=? AND removed_at IS NULL AND length(text)>=? GROUP BY text HAVING count(*)>=?', s.ws, REPEATED_LENGTH, REPEATS).map((row) => row.text));
     let repeated = 0;
+    const noteCache = new Map<string, Row[]>();
     for (const row of s.all('SELECT id,human,relayed_by,task_id,said_at,removed_at,prompt,text,from_hook,nonhuman_input FROM said WHERE workspace_id=? ORDER BY said_at DESC,id DESC', s.ws)) {
       const source_label = saidSource(s, row);
       const said = row.removed_at === null ? shown(row.text) : { text: null, withheld: false };
@@ -166,11 +183,12 @@ export function pageSaid(s: Store, options: { search?: string; questions?: boole
       // T4148: a search also reads the tasks the entry led to (their references, titles and notes), as shown on the page.
       let notes: Row[] | undefined, matched: string[] | undefined;
       if (words.length) {
-        const led = ledTo(s, Number(row.id), row.task_id), all = notesOn(s, led);
+        const led = ledTo(s, Number(row.id), row.task_id), all = notesOn(s, led, noteCache);
         const has = (value: unknown) => { const v = String(value ?? '').toLowerCase(); return words.some((word) => v.includes(word)); };
-        const hay = [`#${row.id}`, said.text, ...replies!.map((r) => r.text), ...led.flatMap((l) => [l.ref, l.title]), ...all.map((n) => n.text)].join('\n').toLowerCase();
+        const elsewhere = [`#${row.id}`, said.text, ...replies!.map((r) => r.text), ...led.flatMap((l) => [l.ref, l.title])].join('\n').toLowerCase();
+        const hay = [elsewhere, ...all.map((n) => n.text)].join('\n').toLowerCase();
         if (!words.every((word) => hay.includes(word))) continue;
-        notes = all.filter((n) => has(n.text)).slice(0, 5);
+        notes = notesShown(all, words, elsewhere);
         // Where the words were found, so a long list can be scanned: the message, a reply, a task's title, a note.
         matched = [...(has(said.text) ? ['message'] : []), ...(replies!.some((r) => has(r.text)) ? ['reply'] : []),
           ...led.filter((l) => has(l.title) || has(l.ref)).map((l) => `${l.ref} title`), ...[...new Set(all.filter((n) => has(n.text)).map((n) => `${n.ref} note`))]];
@@ -204,6 +222,6 @@ export function renderPage(result: Row): string {
     ...item.replies.flatMap((reply) => [` ${reply.by} replied ${reply.at}:`, body(reply.state, reply.text)]),
     ...(item.reply === 'none' ? [' No reply yet.'] : item.reply === 'unknown' ? [' No reply is kept from then.'] : []), ...(item.unanswered === null ? [] : [` Not answered: ${item.unanswered}`]),
     ...item.led_to.map((led) => ` ${led.ref} ${led.state}: ${led.withheld ? '(not shown)' : String(led.title).replace(/\s+/g, ' ')}`),
-    ...((item.notes as Row[] | undefined) ?? []).map((n) => ` ${n.ref} note by ${n.by} ${n.at}: ${n.withheld ? '(not shown)' : String(n.text).replace(/\s+/g, ' ').slice(0, 300)}`)].join('\n')),
+    ...((item.notes as Row[] | undefined) ?? []).map((n) => ` ${n.ref} note by ${n.by} ${n.at}: ${n.withheld ? '(not shown)' : String(n.text).replace(/\s+/g, ' ')}`)].join('\n')),
   `${result.total} in all, page ${result.page} of ${result.pages}.${result.repeated ? ` ${result.repeated} sent again and again, as a schedule does: --repeated shows them.` : ''}`].join('\n');
 }
