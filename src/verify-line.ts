@@ -99,6 +99,8 @@ export function requireLines(task: string, missing: { evidence: boolean; verify:
  * A path in an Evidence line that is not on disk is a warning, not a refusal. An absolute or ~ path is
  * checked as written; a relative one (T2838) only when it looks like a file (a slash and a letter extension,
  * not a URL; a :line suffix is allowed) and against the directory the command runs in, so prose like "and/or" draws nothing.
+ * The one exception is a bounded `git diff <hex commit> <hex commit> -- <relative file>` (T3832): it cites the file at
+ * revisions, so it is not looked for on disk; any other revision, or a path beside it, is checked as before (T4363).
  */
 export function missingPaths(line: string): string[] {
   if (/^no evidence/i.test(line)) return [];
