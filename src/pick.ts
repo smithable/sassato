@@ -6,7 +6,8 @@ import { machine } from './jobs.js';
 import { coordinators, workspaceSettings } from './workspace-settings.js';
 import { more, type ExistingPull } from './existing-work.js';
 import type { Row, Store } from './storage.js';
-import { newWorkerKinds, placementCheck, type Finding } from './placement.js';
+import { classesFor, newWorkerKinds, placementCheck, type Finding } from './placement.js';
+import type { PlacementAdvice } from './placement-advice.js';
 import { fresh, kindRefusal, kindSubject, slotsOf } from './kinds.js';
 
 export const PICK_MIN_MB = 3000;
@@ -17,17 +18,12 @@ export const LIGHT_CATEGORIES = ['research', 'review', 'design', 'docs'];
 /** `needs`: only tasks of these model classes (T3577); unset on a task reads opus. */
 export interface PickOptions { slots?: number; load?: number; mem?: number; needs?: string[]; /** T4154: the role a new-worker line would go to (offeredTask) */ candidate?: string;
   /** T4155: leave work for a kind out (the supervisor's placement step, which has no kind route yet) */ noKinds?: boolean }
-export interface PickLine { task: string; title: string; needs: string; effort: string | null; heavy: boolean; to: string; why: string; /** T4155: a new worker of this kind */ kind?: string; open_pulls?: ExistingPull[]; open_pulls_omitted?: number }
+export interface PickLine { task: string; title: string; needs: string; effort: string | null; heavy: boolean; to: string; why: string; /** T4155: a new worker of this kind */ kind?: string; open_pulls?: ExistingPull[]; open_pulls_omitted?: number; usage_advice?: PlacementAdvice }
 export interface PickResult { picked: PickLine[]; reason: string | null; load: number; cores: number; mem_mb: number; pulls_unchecked?: string[]; pulls_unchecked_omitted?: number }
 
 const areas = (row: Row) => String(row.area ?? '').split(',').filter(Boolean);
 
-/** The model classes (tasks.needs) a role's own model does. A Codex worker merges nothing: only reviews are picked for it. */
-export function classesFor(provider: string | null, model: string | null): string[] {
-  if (provider === 'codex') return ['review'];
-  if (provider !== 'claude') return [];
-  return /sonnet/.test(model ?? '') ? ['sonnet'] : /opus/.test(model ?? '') ? ['opus', 'core'] : [];
-}
+export { classesFor };
 
 /** An unassigned task must fit this worker and still be offered by the pick.
  * Direct assignments are checked separately, including for coordinators. */
@@ -151,6 +147,6 @@ function placedFor(s: Store, row: Row, role: string | undefined): Finding[] | un
 
 export function renderPick(r: PickResult): string {
   if (!r.picked.length) return r.reason ?? 'nothing picked';
-  return (r.reason ? `${r.reason}\n` : '') + r.picked.map(p => `${p.task} ${p.needs}${p.effort ? ` ${p.effort}` : ''}${p.heavy ? ' heavy' : ''} ${p.kind ? `new ${p.kind}` : p.to}: ${p.title} (${p.why})${p.open_pulls?.length ? `; ALREADY OPEN: PR ${p.open_pulls.map(pull => `${pull.pull} (${pull.found})`).join(', ')}${more(p.open_pulls_omitted)}` : ''}`).join('\n')
+  return (r.reason ? `${r.reason}\n` : '') + r.picked.map(p => `${p.task} ${p.needs}${p.effort ? ` ${p.effort}` : ''}${p.heavy ? ' heavy' : ''} ${p.kind ? `new ${p.kind}` : p.to}: ${p.title} (${p.why})${p.usage_advice ? `; advisory: ${p.usage_advice.reason}${p.usage_advice.alternate ? ` → ${p.usage_advice.alternate.role} (${p.usage_advice.alternate.model})` : ''}` : ''}${p.open_pulls?.length ? `; ALREADY OPEN: PR ${p.open_pulls.map(pull => `${pull.pull} (${pull.found})`).join(', ')}${more(p.open_pulls_omitted)}` : ''}`).join('\n')
     + (r.pulls_unchecked?.length ? `\nOpen pull requests not checked in ${r.pulls_unchecked.join(', ')}${more(r.pulls_unchecked_omitted)}` : '');
 }
