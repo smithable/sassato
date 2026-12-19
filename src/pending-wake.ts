@@ -190,7 +190,8 @@ function refreshTaskReady(s: Store, result: WaitResult): void {
     const gone = ids.filter(stale);
     if (!gone.length) continue;
     const kept = ids.filter(id => !gone.includes(id));
-    if (kept.length) { entry.tasks = kept; if (entry.task && gone.includes(entry.task)) entry.task = kept[0]; continue; }
+    // The entry is shown under its id (a task's, for task-ready): it follows the first task still takeable.
+    if (kept.length) { entry.tasks = kept; if (entry.task && gone.includes(entry.task)) entry.task = kept[0]; if (gone.includes(entry.id)) entry.id = kept[0]; continue; }
     entry.kind = 'overtaken';
     entry.summary = `Overtaken: ${gone.join(', ')} is for a kind and this slot can no longer take it (it took other work since).`;
   }

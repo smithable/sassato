@@ -6,13 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SCHEMA_VERSION, Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { addTask, updateTask, takeTask, releaseTask, submitTask, reviewTask, handoffTask, listTaskPage, dropTask, reopenTask, blockTask, resolveBlocker } from '../dist/tasks.js';
+import { addDependency, doneTask, addTask, updateTask, takeTask, releaseTask, submitTask, reviewTask, handoffTask, listTaskPage, dropTask, reopenTask, blockTask, resolveBlocker } from '../dist/tasks.js';
 import { idleWorkFinished } from '../dist/supervisor-idle.js';
 import { setRole, send, registerSession } from '../dist/coordination.js';
 import { setRoleAdvisor, setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { pick, offeredTask } from '../dist/pick.js';
 import { slotsOf, kindsOf, fresh, currentReservation, launchedBy } from '../dist/kinds.js';
 import { waitForWork } from '../dist/mail-wait.js';
+import { wake } from '../dist/wake.js';
 import { enrollPendingWake, readPendingWake, stagePendingWake } from '../dist/pending-wake.js';
 import { getNotificationProgress, saveNotificationProgress } from '../dist/notification-progress.js';
 import { startNext, assertFinishStart, returnPicked, endReservation } from '../dist/supervisor-next.js';
@@ -414,4 +415,29 @@ test('a staged task-ready entry is judged again at delivery: a slot that took ot
   assert.equal(read.commit().saved, true, 'the cursor still advances');
   // and still staged for a slot that stays fresh: nothing is dropped
   code(() => as(s, 'astra-2', () => takeTask(s, row.id)), 3, /wants a fresh session/);
+});
+
+test('a staged digest entry for two ready tasks shows only the one still takeable under it (T4315)', async t => {
+  const { s, path } = fixture(t);
+  const thread = '4a2e3d5f-6b7c-4d8e-9f0a-1b2c3d4e5f60';
+  const slot = new Store(path, 'astra-2'); slot.use('team'); t.after(() => { if (slot.db.isOpen) slot.close(); });
+  const session = registerSession(slot, { provider: 'codex', external_id: thread });
+  s.run('UPDATE sessions SET started_at=? WHERE workspace_id=? AND role=?', iso(Date.now() - 3_600_000), s.ws, 'astra-2');
+  const epoch = enrollPendingWake(slot, { session: Number(session.id.slice(1)), thread });
+  saveNotificationProgress(slot, { cursor: s.get('SELECT max(id) n FROM events').n, expected_version: 0 });
+  const progress = getNotificationProgress(slot);
+  const first = kindTask(s, 'astra-*'), second = kindTask(s, 'astra-*');
+  const staged = await waitForWork(slot, { since: progress.cursor, settle: 0, timeout: 1 });
+  // a digest entry naming both tasks, as one parent's completion makes two dependents ready together
+  const entry = { id: first.id, from: 'human', kind: 'task-ready', task: first.id, tasks: [first.id, second.id], group: 'other', summary: 'both ready' };
+  stagePendingWake(slot, epoch, progress, { ...staged, task: first.id, tasks: [first.id, second.id], digest: { entries: [entry], total: 1, flush: 'immediate', settle: 0, settle_max: 0, has_more: false } });
+  // the slot takes work of its own, and the second task is named to it: only the first is refused now
+  const own = as(s, 'human', () => addTask(s, { title: 'Own work', forRole: 'astra-2' }));
+  as(s, 'astra-2', () => takeTask(s, own.id));
+  as(s, 'human', () => updateTask(s, second.id, { version: s.task(second.id).version, forRole: 'astra-2', context: 'astra-2 holds the same files' }));
+  process.env.CODEX_THREAD_ID = thread; t.after(() => { delete process.env.CODEX_THREAD_ID; });
+  const out = await wake(slot, { pending: true });
+  assert.ok(!new RegExp(`${first.id} · from [^\\n]* · task-ready`).test(out.text), out.text);
+  assert.match(out.text, new RegExp(`${second.id} · from [^\\n]* · task-ready`), out.text);
+  assert.equal(out.commit().saved, true);
 });
