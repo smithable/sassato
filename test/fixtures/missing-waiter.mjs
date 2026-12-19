@@ -48,15 +48,17 @@ function echoes(message, challenge) {
 }
 
 export class MissingWaiter {
-  #enabled;
+  #lifetime;
   #last;
   #gap;
   #serial = 0;
   outbox = [];
   audit = [];
 
-  constructor({ enabled = false } = {}) {
-    this.#enabled = enabled === true;
+  // The simulator supplies a distinct lifetime on every construction, even
+  // across a detector crash in the same awake run. These are fixture IDs only.
+  constructor({ enabled = false, lifetime } = {}) {
+    if (enabled === true && named(lifetime)) this.#lifetime = lifetime;
   }
 
   #record(at, state) {
@@ -78,7 +80,7 @@ export class MissingWaiter {
   }
 
   step(s) {
-    if (!this.#enabled) return 'disabled';
+    if (!this.#lifetime) return 'disabled';
     const { at, run, activity, receipt, reply, wakeEvent } = s;
     const owner = binding(s.assignment);
     const state = observe(s, owner);
@@ -104,7 +106,8 @@ export class MissingWaiter {
       gap.activity = activity;
       if (at - gap.since < grace) return this.#record(at, 'grace');
       if (s.channel !== 'verified') return this.#record(at, 'contact unknown');
-      gap.challenge = { run, owner, incident: gap.id, nonce: 'fixture-' + gap.id, channel: 'independent' };
+      const nonce = JSON.stringify([this.#lifetime, gap.id]);
+      gap.challenge = { run, owner, incident: gap.id, nonce, channel: 'independent' };
       return this.#send(at, 1);
     }
 
@@ -114,6 +117,9 @@ export class MissingWaiter {
       gap.outcome = 'answered, rearm needed';
     if (activity !== gap.activity && gap.outcome !== 'answered, rearm needed')
       gap.outcome = 'active, rearm needed';
+    // Retry only confirmed, unanswered deliveries. Once an attempted delivery
+    // is uncertain, route recovery alone cannot prove it arrived. Keep that
+    // verdict until a reply, fresh activity or a new observation of the gap.
     if (gap.outcome) return this.#record(at, gap.outcome);
     if (s.channel !== 'verified') return this.#record(at, gap.outcome = 'contact unknown');
 

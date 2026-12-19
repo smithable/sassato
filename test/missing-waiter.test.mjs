@@ -10,8 +10,9 @@ const owner = {
 };
 const waiter = { launch: 'launch', generation: 1, boot: 'boot', pid: 71, start: 6, polling: true };
 
+let nextLifetime = 0;
 function fixture(overrides = {}, options = { enabled: true }) {
-  const detector = new MissingWaiter(options);
+  const detector = new MissingWaiter({ ...options, lifetime: 'instance-' + ++nextLifetime });
   const frame = {
     at: 0, run: 'awake-1', wakeEvent: 'event-1', activity: 0, assignment: { ...owner }, session: { ...owner },
     stop: false, controllerStop: false, phase: 'running', handover: false, install: false,
@@ -48,6 +49,7 @@ function fixture(overrides = {}, options = { enabled: true }) {
 test('disabled by default, no reads, writes or transport', () => {
   const d = new MissingWaiter();
   assert.equal(d.step(), 'disabled');
+  assert.equal(new MissingWaiter({ enabled: true }).step(), 'disabled');
   assert.deepEqual(d.outbox, []);
   assert.deepEqual(d.audit, []);
   assert.equal(fixture({}, { enabled: 'yes' }).advance(20), 'disabled');
@@ -192,11 +194,26 @@ test('sleep, crash, lost polling continuity and new generation require fresh obs
   assert.equal(fresh.sample(0, { receipt: old.receipt(), reply: old.reply() }), 'awaiting receipt');
 });
 
+test('restart in the same awake run cannot reuse a receipt or worker reply', () => {
+  const prior = beforeDeadline(1);
+  const fresh = fixture();
+  fresh.advance(10);
+  assert.equal(fresh.receipt().run, prior.receipt().run);
+  assert.equal(fresh.receipt().owner, prior.receipt().owner);
+  assert.equal(fresh.receipt().incident, prior.receipt().incident);
+  assert.equal(fresh.sample(0, { receipt: prior.receipt() }), 'awaiting receipt');
+  assert.equal(fresh.sample(0, { reply: prior.reply() }), 'awaiting receipt');
+  assert.notEqual(fresh.receipt().nonce, prior.receipt().nonce);
+  assert.equal(fresh.sample(0, { receipt: fresh.receipt() }), 'waiting for reply');
+});
+
 test('contact loss at retry, wider windows and recovery before the first receipt', () => {
   const f = beforeDeadline(1);
   assert.equal(f.sample(minute, { window: 4 * minute }), 'waiting for reply');
   assert.equal(f.sample(minute), 'waiting for reply');
   assert.equal(f.sample(minute, { channel: 'lost' }), 'contact unknown');
+  assert.equal(f.detector.outbox.length, 1);
+  assert.equal(f.advance(5), 'contact unknown');
   assert.equal(f.detector.outbox.length, 1);
 
   const early = fixture();
