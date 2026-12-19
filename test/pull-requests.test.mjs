@@ -185,7 +185,14 @@ test("a picture's or an option's number is no pull request, and PR #N still is (
   assert.deepEqual(read('app#06, PR #07, pull request #08, PR#09'), ['example/app#6', 'example/app#7', 'example/app#8', 'example/app#9']);
   assert.deepEqual(read('tools PR #010 and tools#011'), ['example/tools#10', 'example/tools#11']);
   assert.deepEqual(read('Photo PR #3 and Image #4'), ['example/app#3']);
+  assert.deepEqual(read('app #06'), ['example/app#6']);
+  assert.deepEqual(read('tools #07, then option #08'), ['example/tools#7']);
   assert.deepEqual(read('https://github.com/other/image/pull/5'), ['other/image#5']);
+  // A configured short name that is a picture word is a repository, attached or spaced; unconfigured, the word is skipped
+  const alias = { ...set, image: 'example/images', photo: 'example/photos' }, aliased = text => pullRefs(text, alias).map(pullName);
+  assert.deepEqual(aliased('image#6 and photo #7 and Image#08'), ['example/images#6', 'example/photos#7', 'example/images#8']);
+  assert.deepEqual(aliased('Picture #9 and option #06'), []);
+  assert.deepEqual(read('image#8 and Photo #9'), []);
 });
 
 test('ask-human says which bare numbers it did not check when the text names several repositories', t => {
