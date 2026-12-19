@@ -12,7 +12,7 @@ import { providerConfigurationNow } from '../dist/provider-configuration.js';
 import { configurationChangeNow, supervisorDigest, supervisedUpdate, captureSupervisorSnapshot } from '../dist/supervisor-snapshot.js';
 import { idleAlreadyAsked, requestIdleShutdown } from '../dist/supervisor-idle.js';
 import { startable } from '../dist/supervisor-start.js';
-import { readySupervised } from '../dist/supervised.js';
+import { readySupervised, reconcileSupervised, supervisedAssignment } from '../dist/supervised.js';
 import { saveCheckpoint } from '../dist/recovery-write.js';
 
 // The test process stands in for the released generation. No bootstrap, waiter or signal.
@@ -77,7 +77,7 @@ async function running(t, provider, idle, versioned = false, separate = false) {
     s.run("UPDATE tasks SET status='done'");
     requestIdleShutdown(s, worker());
     assert.ok(idleAlreadyAsked(s, worker()));
-  } else {
+  } else if (idle === false) {
     send(s, ['builder'], 'Hand over the active task.', { handover: true });
   }
   s.run("UPDATE receipts SET state='done'");
@@ -106,8 +106,61 @@ async function running(t, provider, idle, versioned = false, separate = false) {
     assert.equal(worker().configuration_digest, report.configuration.digest);
     assert.throws(() => startable(s, 'builder', task.id, checkout.checkout_id, true), /managed generation already/);
   }
-  return { ...f, ready, finish, refused, replace, configuration, worker };
+  return { ...f, ready, finish, refused, replace, configuration, worker, own, changes };
 }
+
+// No idle or handover request. A job may outlive the command that started it.
+for (const [status, orphans] of [['running', null], ['waiting', null], ['done', '[123]']]) {
+  test('assignment remains read-only during a ' + status + ' job' + (orphans ? ' with unknown descendants' : ''), async t => {
+    const { s, own, changes, refused, task } = await running(t, 'codex');
+    const expected = supervisedAssignment(own);
+    assert.equal(expected.task, task.id);
+    assert.equal(expected.state, 'running');
+    s.run(`INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,created_at,orphans)
+      VALUES(?,'builder','test','[]',?,1,1,1,?,datetime('now'),?)`, s.ws, status, process.pid, orphans);
+    const before = changes();
+    assert.deepEqual(supervisedAssignment(own), expected);
+    assert.deepEqual(changes(), before);
+    refused(/Running or unknown jobs block handover/);
+
+    s.run("UPDATE managed_workers SET state='reconciling'");
+    assert.deepEqual(supervisedAssignment(own), { ...expected, state: 'reconciling' });
+    assert.throws(() => reconcileSupervised(own, 'other'), /Running or unknown jobs block handover/);
+  });
+}
+
+test('a live waiter permits assignment reads but still blocks handover', async t => {
+  const { s, own, changes, refused } = await running(t, 'claude');
+  const expected = supervisedAssignment(own);
+  s.run("INSERT INTO supervisor_waiters VALUES('live',?,'builder',?,?,1,0,datetime('now'),NULL)",
+    s.ws, process.pid, processIdentity(process.pid));
+  const before = changes();
+  assert.deepEqual(supervisedAssignment(own), expected);
+  assert.deepEqual(changes(), before);
+  refused(/live or unknown waiter blocks handover/);
+});
+
+test('assignment still checks the lifecycle, caller identity, generation and STOP', async t => {
+  const { s, own, worker } = await running(t, 'codex');
+  const read = () => supervisedAssignment(own);
+  const original = worker();
+  s.run("UPDATE managed_workers SET state='ready'");
+  assert.throws(read, /assignment is frozen/);
+  s.run("UPDATE managed_workers SET state='running', process_start='wrong'");
+  assert.throws(read, /proven live ancestry/);
+  s.run("UPDATE managed_workers SET process_start=?, token_hash=?", original.process_start, '0'.repeat(64));
+  assert.throws(read, /authentication/);
+  s.run("UPDATE managed_workers SET token_hash=?, generation=2", original.token_hash);
+  s.run('UPDATE managed_transitions SET generation=2');
+  assert.throws(read, /generation is missing or stale/);
+  s.run('UPDATE managed_workers SET generation=1');
+  s.run('UPDATE managed_transitions SET generation=1');
+  for (const role of ['builder', 'reviewer']) {
+    s.run("INSERT INTO stop_requests(workspace_id,role,requested_at,requested_by) VALUES(?,?,datetime('now'),'human')", s.ws, role);
+    assert.throws(read, /STOP prevents supervised lifecycle work/);
+    s.run('DELETE FROM stop_requests');
+  }
+});
 
 for (const provider of ['claude', 'codex']) for (const idle of [true, false]) {
   test(provider + (idle ? ' idle' : ' active handover') + ' records a version update without rewriting the launch', async t => {
