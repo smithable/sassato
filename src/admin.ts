@@ -202,7 +202,9 @@ export async function restoreDatabase(source: string, target: string, options: {
     try {
       await backup(db,building);
       const restored = new Store(building);
-      restored.close();
+      try {
+        restored.run('INSERT OR IGNORE INTO restored_generations SELECT principal_id,generation FROM principal_generations');
+      } finally { restored.close(); }
       older = olderRules(building, dest, options);
       linkSync(building,dest);
     } finally {unlinkSync(building);}

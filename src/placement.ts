@@ -4,6 +4,7 @@
 // every finding as a warning. Rules are approved sassato rules whose key starts with `placement.`;
 // what a check reads of history is recorded (snapshots in events) or rebuilt from events, never
 // taken from a role's row as it is today.
+import { currentPrincipal } from './principal-history.js';
 import { AppError, check } from './errors.js';
 import { modelKey } from './merges.js';
 import { type Row, type Store } from './storage.js';
@@ -20,7 +21,7 @@ const STALE_MINUTES = 30;
 export const RULE_PREFIX = 'placement.';
 
 export interface Finding { level: 'warn' | 'refuse'; rule: string; text: string; report?: boolean }
-export interface Snapshot { model: string | null; advisor: string | null; family: string | null; advisor_family: string | null; session: string | null }
+export interface Snapshot { principal_id?: string; incarnation?: number; generation?: number; alias?: string; model: string | null; advisor: string | null; family: string | null; advisor_family: string | null; session: string | null }
 /** advisor_unknown: no record says whether there was an advisor (advisor_family is then null, and not "none"). */
 interface Who { family: string | null; advisor_family: string | null; advisor_unknown?: boolean }
 interface Author extends Who { role: string | null; session: string | null; at: string; source: string }
@@ -41,9 +42,14 @@ const settingsAdvisor = (settings: Row | undefined, role: string): string | null
 
 /** The actor's model and advisor now, as a write records it in its event. */
 export function snapshotOf(s: Store, role: string): Snapshot {
-  const r = s.role(role), advisor = settingsAdvisor(workspaceSettings(s) as unknown as Row, role);
+  const r = s.role(role);
+  const p = role.startsWith('@') ? currentPrincipal(s,role) : undefined;
+  const advisor = p ? p.advisor : settingsAdvisor(workspaceSettings(s) as unknown as Row, role);
+  const model = p ? p.model : r.model ?? null;
+  if (p) check(familyOf(model) && (!advisor || familyOf(advisor)), 'Unknown worker or advisor family', 4);
   const session = s.get('SELECT id FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, role);
-  return { model: r.model ?? null, advisor, family: familyOf(r.model), advisor_family: familyOf(advisor), session: session ? `S${session.id}` : null };
+  return { ...(p ? { principal_id:p.principal_id, incarnation:p.incarnation, generation:p.generation, alias:p.alias } : {}),
+    model, advisor, family: familyOf(model), advisor_family: familyOf(advisor), session: session ? `S${session.id}` : null };
 }
 
 const parse = (detail: string): Row => { try { return JSON.parse(detail); } catch { return {}; } };
@@ -102,6 +108,17 @@ function recordedAt(s: Store, pull: string, role: string, at: string): Who & { s
  */
 export function readerFamilies(s: Store, role: string, since: string): Set<string> {
   const now = snapshotOf(s, role), out = new Set<string>([now.family, now.advisor_family].filter((f): f is string => !!f));
+  if (role.startsWith('@')) {
+    // A replacement cannot erase a previous generation's family or advisor.
+    for (const g of s.all('SELECT model,advisor FROM principal_generations WHERE principal_id=?',now.principal_id!)) {
+      for (const model of [g.model,g.advisor]) if (model !== null) {
+        const family = familyOf(model);
+        check(family, 'Unknown historical worker or advisor family', 4);
+        out.add(family);
+      }
+    }
+    return out;
+  }
   // Only the changes since the last trusted reset count: a change made by another role (a human), or the start of the reader's current session.
   // A reset is ordered by the event's id, not its time: two changes in the same millisecond keep their order.
   const reset = s.get("SELECT max(id) AS id FROM events_all WHERE workspace_id=? AND entity='role' AND entity_id=? AND action IN ('created','updated') AND actor<>?", s.ws, role, role)?.id ?? 0;

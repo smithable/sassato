@@ -7,6 +7,16 @@ import { join } from 'node:path';
 import { Store, SCHEMA_VERSION } from '../dist/storage.js';
 import { currentPrincipal } from "../dist/principal-history.js";
 import { stripPrincipalsSql } from './fixtures/team.mjs';
+import { workerTokenHash } from '../dist/managed-generation.js';
+import { getWip, setWip, send, inbox, acknowledge } from '../dist/coordination.js';
+import { getNotificationProgress, saveNotificationProgress } from '../dist/notification-progress.js';
+import { backupDatabase, restoreDatabase } from '../dist/admin.js';
+import { addTask } from '../dist/tasks.js';
+import { snapshotOf, authorsOf, readerFamilies, placementCheck } from '../dist/placement.js';
+import { runArchive, checkArchive } from '../dist/archive.js';
+import { saveCheckpoint } from '../dist/recovery-write.js';
+import { getCheckpoint } from '../dist/checkpoints.js';
+import { saveRoleNotes, readRoleNotes } from '../dist/role-notes.js';
 
 function legacy(t) {
   const dir = mkdtempSync(join(tmpdir(), 'principal-upgrade-'));
@@ -126,4 +136,145 @@ test('wrong workspace events and ambiguous history cannot activate a principal',
   assert.throws(() => s.tx(() => { activate(s,oldId); release(s,oldId); throw Error('rollback'); }), /rollback/);
   assert.throws(() => currentPrincipal(s,'@'+oldId), /Unknown/);
   assert.equal(s.all('SELECT * FROM principal_generations').length,0);
+});
+
+
+function provision(s,id,n) {
+  allocate(s,id,n);
+  activate(s,id);
+  const key = '@'+id;
+  const credentials = {principalId:id, incarnation:n, controllerId:'controller', controllerEpoch:1,
+    generation:'1',token:'synthetic-'+id};
+  s.run("INSERT OR IGNORE INTO managed_controllers(id,workspace_id,role,lock_path,created_at) VALUES('controller',1,'opus-1','fixture','now')");
+  s.run("INSERT INTO roles(workspace_id,name,model) VALUES(1,?,'astra')",key);
+  s.run(`INSERT INTO managed_workers(id,workspace_id,role,controller_id,generation,token_hash,state,provider,configuration_digest,updated_at)
+    VALUES(?,1,?,'controller',1,?,'running','fixture','digest','now')`,id,key,workerTokenHash(credentials.token));
+  return credentials;
+}
+function connect(t,path,credentials) {
+  const worker = new Store(path,'@'+credentials.principalId,{managedCredentials:credentials});
+  t.after(() => worker.close());
+  worker.use('first');
+  return worker;
+}
+
+test('dynamic reads and mutations require the current binding, controller, generation and token', t => {
+  const s = fixture(t), credentials = provision(s,oldId,1);
+  assert.throws(() => new Store(s.path,'@'+oldId), /Names/);
+  const bare = new Store(s.path,'astra-7');
+  t.after(() => bare.close());
+  assert.throws(() => bare.use('first'), /Unknown role/);
+  for (const patch of [{controllerId:'other'},{controllerEpoch:2},{incarnation:2},{generation:'2'},{token:'x'.repeat(40)}]) {
+    assert.throws(() => connect(t,s.path,{...credentials,...patch}), /stale|authentication/);
+  }
+  const worker = connect(t,s.path,credentials);
+  setWip(worker,{current:'private'});
+  assert.equal(getWip(worker).current,'private');
+  s.run("UPDATE managed_workers SET generation=2");
+  assert.throws(() => getWip(worker), /stale/);
+  assert.throws(() => worker.tx(() => {}), /stale/);
+  s.run("DELETE FROM managed_workers");
+  assert.throws(() => getWip(worker), /stale/);
+  assert.throws(() => setWip(worker,{current:'forbidden'}), /stale/);
+});
+
+test('same alias and generation never recover the old mail, work or progress', t => {
+  const s = fixture(t);
+  const first = connect(t,s.path,provision(s,oldId,1));
+  setWip(first,{current:'old'});
+  saveNotificationProgress(first,{cursor:1,expected_version:0});
+  const task = addTask(s,{title:'original task',owner:first.actor});
+  const msg = send(s,[first.actor],'first only');
+  assert.equal(inbox(first,{peek:true})[0].id,msg.id);
+  release(s,oldId);
+  const next = connect(t,s.path,provision(s,newId,2));
+  assert.throws(() => inbox(first,{peek:true}), /retired/);
+  assert.throws(() => setWip(first,{current:'stale'}), /retired/);
+  assert.throws(() => send(s,[first.actor],'late'), /retired/);
+  assert.throws(() => addTask(s,{title:'late',owner:first.actor}), /retired/);
+  assert.equal(s.task(task.id).owner,first.actor);
+  assert.deepEqual(inbox(next,{peek:true}),[]);
+  assert.throws(() => acknowledge(next,msg.id));
+  assert.equal(getWip(next).version,0);
+  assert.equal(getNotificationProgress(next),null);
+  const own = send(s,[next.actor],'new only');
+  assert.deepEqual(inbox(next).map(m => m.id),[own.id]);
+  acknowledge(next,own.id);
+  assert.deepEqual(inbox(next),[]);
+});
+
+test('restore preserves the identity ledger but quarantines backed-up credentials', async t => {
+  const s = fixture(t), credentials = provision(s,oldId,1);
+  s.run("UPDATE roles SET kind='human' WHERE name='opus-1'");
+  await backupDatabase(s,s.path+'.backup');
+  await restoreDatabase(s.path+'.backup',s.path+'.restored');
+  assert.throws(() => connect(t,s.path+'.restored',credentials),/reconciliation/);
+  const restored = new Store(s.path+'.restored');
+  t.after(() => restored.close());
+  assert.deepEqual(restored.all('SELECT * FROM principal_generations'),s.all('SELECT * FROM principal_generations'));
+  assert.equal(connect(t,s.path,credentials).requireActor(),'@'+oldId);
+});
+
+
+test('archived authors retain family, advisor and incarnation after alias reuse', async t => {
+  const s = fixture(t);
+  const first = connect(t,s.path,provision(s,oldId,1));
+  const snap = snapshotOf(first,first.actor);
+  assert.equal(snap.advisor_family,'opus');
+  assert.equal(snap.principal_id,oldId);
+  assert.equal(snap.incarnation,1);
+  first.event('task','T1','submitted',{actor_model:snap});
+  s.run("UPDATE tasks SET status='done',completed_at=? WHERE id=1",new Date().toISOString());
+  release(s,oldId);
+  const next = connect(t,s.path,provision(s,newId,2));
+  s.run("UPDATE roles SET kind='human' WHERE name='opus-1'");
+  const backup=s.path+'.backup';
+  await backupDatabase(s,backup);
+  const archive = runArchive(s,{backup,days:2,now:Date.now()+10*86400000});
+  assert.equal(archive.counts.events,1);
+  checkArchive(s,archive.run);
+  const [author] = authorsOf(s,s.task('T1'));
+  assert.equal(author.role,first.actor);
+  assert.equal(author.family,'astra');
+  assert.equal(author.advisor_family,'opus');
+  const families = readerFamilies(s,next.actor,'');
+  assert.ok(families.has(author.family) && families.has(author.advisor_family));
+  assert.ok(placementCheck(s,{act:'read',role:next.actor,task:s.task('T1')})
+    .some(f => f.level==='refuse' && f.rule==='own-work'));
+  assert.equal(s.get("SELECT actor FROM archive_events WHERE action='submitted'").actor,first.actor);
+});
+
+
+test('pre-upgrade writer cannot modify an allocated role or assign work to its key', t => {
+  const path = legacy(t);
+  const old = new DatabaseSync(path);
+  t.after(() => old.close());
+  const write = old.prepare('UPDATE tasks SET owner=? WHERE id=1');
+  const s = new Store(path,'opus-1');
+  t.after(() => s.close());
+  s.use('first');
+  s.run("INSERT INTO tasks(workspace_id,title,creator,created_at,updated_at) VALUES(1,'sample','opus-1','now','now')");
+  provision(s,oldId,1);
+  assert.throws(() => write.run('@'+oldId), /principal-aware/);
+  assert.throws(() => old.prepare("UPDATE roles SET usage='changed' WHERE name=?").run('@'+oldId), /principal-aware/);
+  assert.equal(s.task('T1').owner,null);
+});
+
+test('standing notes, checkpoints and approval authority stay with their principal', t => {
+  const s = fixture(t);
+  const first = connect(t,s.path,provision(s,oldId,1));
+  saveRoleNotes(first,'early',0);
+  saveCheckpoint(first,{current:'original',next:'check',notes:'early',expected_version:0});
+  assert.equal(readRoleNotes(first,first.actor).body,'early');
+  assert.ok(getCheckpoint(first));
+  release(s,oldId);
+  const second = connect(t,s.path,provision(s,newId,2));
+  assert.equal(readRoleNotes(second,second.actor).body,'');
+  assert.equal(getCheckpoint(second),null);
+  assert.throws(() => getCheckpoint(first),/retired/);
+  second.relay=second.actor;
+  second.actor='opus-1';
+  second.relayApproval={workspace:1,human:'opus-1',relay:second.relay,entry:1,words:'fixture'};
+  assert.equal(second.approvedRelay(),null);
+  assert.throws(() => second.tx(() => {}), /relayed/);
 });

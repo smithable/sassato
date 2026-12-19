@@ -87,7 +87,7 @@ export function scoredDeliveryState(s:Store,role:string,cursor:number) {
 
 /** The caller attests that notifications through cursor have been safely handled. */
 export function getNotificationProgress(s: Store, target?: string): NotificationProgress | null {
-  const role=target ? name(target) : s.requireActor();s.role(role);
+  const role=target && target !== s.actor ? name(target) : s.requireActor();s.role(role);
   return s.snapshot(()=>{
     const event=s.get("SELECT id,detail,created_at FROM events WHERE workspace_id=? AND entity='notification-progress' AND entity_id=? AND action='saved' ORDER BY id DESC LIMIT 1",s.ws,role);
     if (!event) return null;

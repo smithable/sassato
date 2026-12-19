@@ -8,7 +8,7 @@ type Note = { role: string; version: number; body: string; updated_at: string | 
 type NotePointer = { role: string; version: number; read: string };
 
 export function readRoleNotes(s: Store, selected: string): Note {
-  const role = name(selected);
+  const role = selected === s.actor ? s.requireActor() : name(selected);
   s.workRole(role);
   const row = s.get('SELECT version,body,updated_at FROM role_notes WHERE workspace_id=? AND role=?', s.ws, role);
   return row ? { role, version: row.version, body: row.body, updated_at: row.updated_at }

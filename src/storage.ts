@@ -1,4 +1,4 @@
-import { principalHistory } from "./principal-history.js";
+import { currentPrincipal, principalHistory, principalWriteGuards } from './principal-history.js';
 import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
 import { mkdirSync, existsSync, realpathSync, chmodSync } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
@@ -36,6 +36,7 @@ export class Store {
   acts(role: string): boolean { return this.role(role).kind === 'human' && (!this.relay || role !== this.actor || !!this.approvedRelay()); }
   approvedRelay(): typeof this.relayApproval {
     const approval = this.relayApproval;
+    if (this.credentials.principalId !== undefined || this.relay?.startsWith('@')) return null;
     return approval && approval.workspace === this.ws && approval.human === this.actor && approval.relay === this.relay ? approval : null;
   }
   /** Who really writes. Managed-worker checks run on the relay when there is one. */
@@ -52,13 +53,16 @@ export class Store {
     this.credentials=options.managedCredentials??{generation:process.env.SASSATO_WORKER_GENERATION,token:process.env.SASSATO_WORKER_TOKEN};
     this.managedWriteMode=options.managedWriteMode??'normal';
     this.path = path === ':memory:' ? path : databasePath(path); path = this.path;
-    this.actor = actor ? name(actor) : null;
+    // No CLI flag or environment variable grants access to an allocated key.
+    this.actor = actor && options.managedCredentials?.principalId && actor === '@'+options.managedCredentials.principalId
+      ? actor : actor ? name(actor) : null;
     if (path !== ':memory:') {
       check(options.create || existsSync(path), 'Database does not exist; run sassato init first', 3);
       if (options.create) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     }
     this.db = new DatabaseSync(path, { readOnly: options.readonly ?? false });
     try {
+    this.db.function('sassato_principal_v1', () => 1);
     // 30 s: many waiters write at the same marks, and a write behind a few slow ones must not fail (a waiter ended so).
     this.db.exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=${Math.trunc(options.busyTimeout ?? 30000)};`);
     if (!options.readonly) {
@@ -91,7 +95,7 @@ export class Store {
   all(sql: string, ...params: Param[]): Row[] { return this.prepare(sql).all(...params); }
   run(sql: string, ...params: Param[]): { changes: number; lastInsertRowid: number } {
     if(!this.depth)return this.tx(()=>this.run(sql,...params));
-    if(this.authorizedWriter?.workspace!==this.ws || this.authorizedWriter.actor!==this.actor) {
+    if(this.credentials.principalId !== undefined || this.caller?.startsWith('@') || this.authorizedWriter?.workspace!==this.ws || this.authorizedWriter.actor!==this.actor) {
       assertManagedWrite(this,this.credentials,this.managedWriteMode);
       this.authorizedWriter={workspace:this.ws,actor:this.actor};
     }
@@ -132,14 +136,21 @@ export class Store {
     check(row, 'Choose --workspace (or SASSATO_WORKSPACE), or attach this repository first', 3);
     this.ws = row.id; this.workspace = row.name;
     if (this.actor) this.role(this.actor);
+    if (this.credentials.principalId !== undefined) this.authenticateManaged();
   }
   role(role: string): Row {
+    if (role.startsWith('@')) currentPrincipal(this, role);
     const r = this.get('SELECT * FROM roles WHERE workspace_id=? AND name=?', this.ws, role);
     check(r, `Unknown role ${role}`, 3); return r;
   }
   /** A role that work or mail may be given to: a viewer (T2496) reads only, so nobody would read what it is given (T2502). */
   workRole(role: string): Row { const r = this.role(role); check(!r.viewer, `${role} is a viewer: it holds no work and reads no mail`, 3); return r; }
-  requireActor(): string { check(this.actor, 'Specify --as <role> or SASSATO_ROLE', 3); this.role(this.actor); return this.actor; }
+  requireActor(): string {
+    check(this.actor, 'Specify --as <role> or SASSATO_ROLE', 3);
+    this.role(this.actor);
+    if (this.actor.startsWith('@') || this.credentials.principalId !== undefined) this.authenticateManaged();
+    return this.actor;
+  }
   /** A human's own action; with `relayed`, one a named relay may do on the human's word too (an answer, a stop, a rule decision). */
   requireHuman(relayed = false): string { const a = this.requireActor(); check(this.role(a).kind === 'human', 'This action requires a human role', 3); check(relayed || !this.relay || this.approvedRelay(), `${this.relay} relays for ${a}; this action is the human's own and no relay does it without recorded approval`, 3); return a; }
   task(taskId: string): Row {
@@ -921,15 +932,26 @@ BEGIN SELECT RAISE(ABORT,'Role identity is immutable'); END;
 -- A deleted role leaves a tombstone. An ordinary configuration upsert retains
 -- its existing identity. This stage does not enroll any allocated workers.
 CREATE TRIGGER role_key_reserved BEFORE INSERT ON roles
-WHEN NEW.name GLOB '@*' OR
- (EXISTS(SELECT 1 FROM role_principals WHERE workspace_id=NEW.workspace_id AND role_key=NEW.name)
+WHEN (NEW.name GLOB '@*' AND (NEW.kind<>'agent' OR NEW.viewer<>0
+ OR EXISTS(SELECT 1 FROM roles WHERE workspace_id=NEW.workspace_id AND name=NEW.name)
+ OR NOT EXISTS(
+ SELECT 1 FROM role_principals p JOIN principal_generations g USING(principal_id)
+ WHERE p.role_key=NEW.name AND p.workspace_id=NEW.workspace_id AND g.generation=1 AND g.model=NEW.model
+ AND NOT EXISTS(SELECT 1 FROM principal_releases WHERE principal_id=p.principal_id)))) OR
+ (NEW.name NOT GLOB '@*' AND EXISTS(SELECT 1 FROM role_principals WHERE workspace_id=NEW.workspace_id AND role_key=NEW.name)
   AND NOT EXISTS(SELECT 1 FROM roles WHERE workspace_id=NEW.workspace_id AND name=NEW.name))
 BEGIN SELECT RAISE(ABORT,'Reserved role identity'); END;
-CREATE TRIGGER role_register AFTER INSERT ON roles
+CREATE TRIGGER allocated_role_retained BEFORE DELETE ON roles WHEN OLD.name GLOB '@*'
+BEGIN SELECT RAISE(ABORT,'Allocated role must be retained'); END;
+CREATE TRIGGER allocated_role_fixed BEFORE UPDATE OF kind,model,viewer ON roles
+WHEN OLD.name GLOB '@*' AND (NEW.kind<>OLD.kind OR NEW.model IS NOT OLD.model OR NEW.viewer<>OLD.viewer)
+BEGIN SELECT RAISE(ABORT,'Allocated role configuration is pinned'); END;
+CREATE TRIGGER role_register AFTER INSERT ON roles WHEN NEW.name NOT GLOB '@*'
 BEGIN
  INSERT INTO role_principals VALUES(lower(hex(randomblob(16))),NEW.workspace_id,NEW.name,NEW.name,0);
 END;
 ${principalHistory}
+${principalWriteGuards}
 INSERT INTO schema_migrations VALUES(50,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=50;
 `;

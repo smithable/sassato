@@ -21,6 +21,13 @@ CREATE TABLE principal_releases(
   principal_id TEXT PRIMARY KEY REFERENCES role_principals(principal_id),
   event_id INTEGER NOT NULL UNIQUE
 ) STRICT;
+-- A restored database retains history, never authority over a running host.
+CREATE TABLE restored_generations(
+  principal_id TEXT NOT NULL,
+  generation INTEGER NOT NULL,
+  PRIMARY KEY(principal_id,generation),
+  FOREIGN KEY(principal_id,generation) REFERENCES principal_generations(principal_id,generation)
+) STRICT;
 CREATE TRIGGER principal_sequence BEFORE INSERT ON role_principals
 WHEN NEW.incarnation>0 AND (
  NEW.incarnation<>1+coalesce((SELECT max(incarnation) FROM role_principals WHERE alias=NEW.alias),0)
@@ -48,7 +55,7 @@ WHEN EXISTS(SELECT 1 FROM principal_releases WHERE principal_id=NEW.principal_id
    AND e.entity_id=p.principal_id AND e.action='released'
    AND e.id>(SELECT max(event_id) FROM principal_generations WHERE principal_id=p.principal_id))
 BEGIN SELECT RAISE(ABORT,'Invalid or duplicate principal release'); END;
-${['principal_generations','principal_releases'].map(table => `
+${['principal_generations','principal_releases','restored_generations'].map(table => `
 CREATE TRIGGER ${table}_fixed BEFORE UPDATE ON ${table}
 BEGIN SELECT RAISE(ABORT,'Principal history is immutable'); END;
 CREATE TRIGGER ${table}_retained BEFORE DELETE ON ${table}
@@ -62,5 +69,26 @@ export function currentPrincipal(s: Store, key: string): Row {
     WHERE p.workspace_id=? AND p.role_key=? AND p.incarnation>0 AND r.principal_id IS NULL
     ORDER BY g.generation DESC LIMIT 1`, s.ws, key);
   check(row, 'Unknown or retired worker identity', 4);
+  check(!s.get('SELECT 1 FROM restored_generations WHERE principal_id=? AND generation=?', row.principal_id, row.generation),
+    'Restored worker requires host reconciliation', 4);
   return row;
 }
+
+// A process already connected before the schema upgrade will not re-open the
+// database to see user_version. Refuse its writes involving allocated addresses.
+// The marker distinguishes client versions only. It never authenticates a caller.
+const guardedColumns: Record<string,string[]> = {
+  roles:['name'], tasks:['owner','for_role','creator','reviewed_by'], events:['actor'],
+  messages:['sender'], receipts:['recipient'], sessions:['role'], wip:['role'],
+  role_notes:['role'], scored_wake_delivery:['role'], managed_workers:['role'],
+  checkout_bindings:['role'], task_briefs:['role'], jobs:['role'], relay_actions:['human','relay'],
+  kind_claims:['role'],
+};
+export const principalWriteGuards = Object.entries(guardedColumns).flatMap(([table,columns]) =>
+  ['INSERT','UPDATE','DELETE'].map(op => {
+    const rows = op==='INSERT' ? ['NEW'] : op==='DELETE' ? ['OLD'] : ['OLD','NEW'];
+    const dynamic = rows.flatMap(row => columns.map(c => `${row}.${c} GLOB '@*'`)).join(' OR ');
+    return `CREATE TRIGGER principal_writer_${table}_${op} BEFORE ${op} ON ${table}
+      WHEN (${dynamic}) AND NOT EXISTS(SELECT 1 FROM pragma_function_list WHERE name='sassato_principal_v1')
+      BEGIN SELECT RAISE(ABORT,'Allocated worker requires a principal-aware writer'); END;`;
+  })).join('\n');
