@@ -172,6 +172,16 @@ test('with a default repository, a bare number in a text that names none is look
   assert.deepEqual(read('https://github.com/example/tools/pull/7, then #12'), ['example/tools#7', 'example/tools#12']);
 });
 
+test("a picture's or an option's number is no pull request, and PR #N still is (T4194)", () => {
+  const set = { ...repositories, '#': 'example/app' }, read = text => pullRefs(text, set).map(pullName);
+  for (const text of ['[Image #6]', 'Image #7', 'image#8', 'Picture #9 and picture #10', 'option #06', 'Option 06 and #07', 'Photo #3'])
+    assert.deepEqual(read(text), [], text);
+  assert.equal(readReferences('Image #7', set).unresolved, false);
+  assert.deepEqual(read('PR #6'), ['example/app#6']);
+  assert.deepEqual(read('Image #6 shows the fix in PR #7, and app#8'), ['example/app#7', 'example/app#8']);
+  assert.deepEqual(read('merge #12 after option #06'), ['example/app#12']);
+});
+
 test('ask-human says which bare numbers it did not check when the text names several repositories', t => {
   const f = fixture(t, { 12: 'MERGED' });
   const task = tasks.addTask(f.s, { title: 'app and tools both: see #12', owner: 'builder' });

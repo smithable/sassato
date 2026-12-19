@@ -44,6 +44,9 @@ export function readReferences(text: string, repositories: Record<string, string
   for (const m of urls) if (REPOSITORY.test(m[1])) add(m[1], m[2]);
   for (const m of text.matchAll(/#(\d{1,7})(?![\w-])/g)) {
     const before = text.slice(Math.max(0, m.index - 160), m.index);
+    // A picture's or an option's number is no pull request (T4194): "[Image #6]", "Picture#7", "option #06", and a
+    // number written with a leading zero. Only PR, pull request, a name, owner/repo or a link make one.
+    if (/(?:^|[^A-Za-z])(?:image|picture|photo|option)[ \t]*$/i.test(before) || /^0\d/.test(m[1])) continue;
     const attached = /[\w./-]+$/.exec(before)?.[0];
     if (attached && attached.toLowerCase() !== 'pr') {
       add(known(attached) ?? (REPOSITORY.test(attached) ? attached : undefined), m[1]);
