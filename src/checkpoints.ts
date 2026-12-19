@@ -45,7 +45,7 @@ function referencedWip(s: Store, role: string, ref: Row, checkpointEvent: number
 }
 
 export function getCheckpoint(s: Store, target?: string): Row | null {
-  const role=target ? name(target) : s.requireActor();s.role(role);
+  const role=target && target !== s.actor ? name(target) : s.requireActor();s.role(role);
   return s.snapshot(()=>{
     const event=s.get("SELECT id,created_at,detail FROM events WHERE workspace_id=? AND entity='checkpoint' AND entity_id=? AND action='saved' ORDER BY id DESC LIMIT 1",s.ws,role);
     if (!event) return null;

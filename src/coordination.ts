@@ -53,7 +53,9 @@ function externalId(value: string | undefined): string | null {
   return value;
 }
 
-export function roles(s: Store): Row[] { return s.all('SELECT * FROM roles WHERE workspace_id=? ORDER BY name', s.ws); }
+export function roles(s: Store): Row[] { return s.all(`SELECT * FROM roles WHERE workspace_id=? AND NOT EXISTS (
+  SELECT 1 FROM role_principals p JOIN principal_releases r USING(principal_id)
+  WHERE p.workspace_id=roles.workspace_id AND p.role_key=roles.name) ORDER BY name`, s.ws); }
 export interface RoleInput extends RoleOptions { kind?: 'human' | 'agent'; provider?: string | null; model?: string | null; working_dir?: string | null; viewer?: boolean }
 export function setRole(s: Store, roleName: string, input: RoleInput): Row {
   const role = name(roleName), actor = s.requireActor();
@@ -264,7 +266,7 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
   check(!reason||!/[\x00-\x1f\x7f]/.test(reason),'urgency reason must fit on one line');
   const sent = s.tx(() => {
     check(urgency<6||reason||s.acts(actor),'Agents must give --reason for urgency 6–10');
-    const targets = [...new Set(recipients === 'all' ? roles(s).filter(r => r.kind !== 'human' && !r.viewer && r.name !== actor).map(r => r.name as string) : recipients.filter(r => !isKind(r.trim())).map(name))];
+    const targets = [...new Set(recipients === 'all' ? roles(s).filter(r => r.kind !== 'human' && !r.viewer && r.name !== actor).map(r => r.name as string) : recipients.filter(r => !isKind(r.trim())).map(r => /^@[a-f0-9]{32}$/.test(r) ? r : name(r)))];
     check(targets.length + (kind ? 1 : 0) > 0 && targets.length <= 100,'Choose 1–100 message recipients');
     // Who may take the kind's copy: its slots but the sender, the named recipients, relays and humans (T4245).
     const pool = kind ? kindPool(s, kind, [actor, ...targets]) : undefined;
@@ -464,7 +466,7 @@ export function setWipEvent(s: Store, input: WipInput): { wip: Row; event: numbe
   });
 }
 export function getWip(s: Store, role?: string): Row {
-  const target = role ? name(role) : s.requireActor(); s.role(target);
+  const target = role && role !== s.actor ? name(role) : s.requireActor(); s.role(target);
   return s.get('SELECT * FROM wip WHERE workspace_id=? AND role=?',s.ws,target) ?? {role:target,current:'',next:'',notes:'',version:0};
 }
 
