@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, SCHEMA_VERSION } from '../dist/storage.js';
+import { currentPrincipal } from "../dist/principal-history.js";
 import { stripPrincipalsSql } from './fixtures/team.mjs';
 
 function legacy(t) {
@@ -66,4 +67,63 @@ test('invalid legacy name aborts the whole upgrade without changing schema 49', 
   assert.equal(db.prepare('PRAGMA user_version').get().user_version,49);
   assert.equal(db.prepare("SELECT count(*) n FROM sqlite_master WHERE name='role_principals'").get().n,0);
   assert.equal(db.prepare('SELECT count(*) n FROM roles').get().n,3);
+});
+
+function fixture(t) {
+  const s = new Store(legacy(t), 'opus-1');
+  t.after(() => s.close());
+  s.use('first');
+  s.run("INSERT INTO tasks(workspace_id,title,creator,created_at,updated_at) VALUES(1,'sample','opus-1','now','now')");
+  return s;
+}
+const oldId = 'a'.repeat(32), newId = 'b'.repeat(32);
+function allocate(s, id, n, ws=1) {
+  s.run("INSERT INTO role_principals VALUES(?,?,?,'astra-7',?)",id,ws,'@'+id,n);
+}
+function activate(s, id, generation=1) {
+  const event = s.event('principal',id,'activated',{generation});
+  s.run("INSERT INTO principal_generations VALUES(?,?,?,'controller',1,'digest',1,'astra','opus')",id,generation,event);
+}
+function release(s,id) {
+  const event = s.event('principal',id,'released',{});
+  s.run('INSERT INTO principal_releases VALUES(?,?)',id,event);
+}
+
+test('global alias reservations survive replacement and release seals old identities', t => {
+  const s = fixture(t);
+  allocate(s,oldId,1);
+  assert.throws(() => allocate(s,newId,2,2), /reserved/);
+  assert.throws(() => currentPrincipal(s,'@'+oldId), /Unknown/);
+  activate(s,oldId);
+  assert.throws(() => currentPrincipal(s,'astra-7'), /Unknown/);
+  assert.throws(() => activate(s,oldId,3), /stale/);
+  activate(s,oldId,2);
+  assert.equal(currentPrincipal(s,'@'+oldId).generation,2);
+  assert.throws(() => s.run("UPDATE principal_generations SET advisor=NULL"), /immutable/);
+  assert.throws(() => s.run("INSERT OR REPLACE INTO principal_generations SELECT * FROM principal_generations"), /stale/);
+  release(s,oldId);
+  assert.throws(() => release(s,oldId), /duplicate/);
+  assert.throws(() => s.run('DELETE FROM principal_releases'), /immutable/);
+  assert.throws(() => activate(s,oldId,3), /stale/);
+  assert.throws(() => allocate(s,newId,3), /stale/);
+  allocate(s,newId,2);
+  activate(s,newId);
+  assert.throws(() => currentPrincipal(s,'@'+oldId), /retired/);
+  const next = currentPrincipal(s,'@'+newId);
+  assert.equal(next.incarnation,2);
+  assert.equal(next.generation,1);
+  s.use('second');
+  assert.throws(() => currentPrincipal(s,'@'+newId), /Unknown/);
+  assert.throws(() => s.run("INSERT INTO roles(workspace_id,name) VALUES(2,'astra-7')"), /overlap/);
+});
+
+test('wrong workspace events and ambiguous history cannot activate a principal', t => {
+  const s = fixture(t);
+  allocate(s,oldId,1);
+  s.use('second');
+  assert.throws(() => activate(s,oldId), /Invalid/);
+  s.use('first');
+  assert.throws(() => s.tx(() => { activate(s,oldId); release(s,oldId); throw Error('rollback'); }), /rollback/);
+  assert.throws(() => currentPrincipal(s,'@'+oldId), /Unknown/);
+  assert.equal(s.all('SELECT * FROM principal_generations').length,0);
 });

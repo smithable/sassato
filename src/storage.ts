@@ -1,3 +1,4 @@
+import { principalHistory } from "./principal-history.js";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
 import { mkdirSync, existsSync, realpathSync, chmodSync } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
@@ -888,11 +889,11 @@ PRAGMA user_version=26;
 // or derive identity from the current model, a session or the managed generation.
 const MIGRATION_50 = `
 CREATE TABLE role_principals(
-  principal_id TEXT PRIMARY KEY NOT NULL CHECK(length(principal_id)=32 AND principal_id NOT GLOB '*[^0-9a-f]*'),
+  principal_id TEXT PRIMARY KEY NOT NULL CHECK(length(principal_id)=32 AND instr(principal_id,char(0))=0 AND principal_id NOT GLOB '*[^0-9a-f]*'),
   workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
   role_key TEXT NOT NULL,
   alias TEXT NOT NULL,
-  incarnation INTEGER NOT NULL CHECK(incarnation>=0),
+  incarnation INTEGER NOT NULL CHECK(incarnation BETWEEN 0 AND 9007199254740991),
   UNIQUE(workspace_id,role_key),
   UNIQUE(workspace_id,alias,incarnation),
   CHECK(length(alias) BETWEEN 1 AND 64 AND alias GLOB '[a-z]*' AND alias NOT GLOB '*[^a-z0-9_-]*' AND instr(alias,char(0))=0),
@@ -928,6 +929,7 @@ CREATE TRIGGER role_register AFTER INSERT ON roles
 BEGIN
  INSERT INTO role_principals VALUES(lower(hex(randomblob(16))),NEW.workspace_id,NEW.name,NEW.name,0);
 END;
+${principalHistory}
 INSERT INTO schema_migrations VALUES(50,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=50;
 `;
