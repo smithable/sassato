@@ -4,7 +4,7 @@ import { supervisedPrompt } from '../dist/supervised.js';
 import { setRole } from '../dist/coordination.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { fixture } from './fixtures/controller.mjs';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -57,4 +57,9 @@ test('a fresh worker is told jq is missing when the PATH has none, and not when 
   assert.ok(!supervisedPrompt(f.s,'builder',f.task.id,1).includes('jq is not installed'),'a PATH with jq says nothing');
   chmodSync(join(dir,'jq'),0o644);
   assert.ok(supervisedPrompt(f.s,'builder',f.task.id,1).includes(line),'a jq that cannot be run is not there');
+  // A directory named jq can be entered, which is not a program; a symlink to a real executable is one.
+  rmSync(join(dir,'jq'));mkdirSync(join(dir,'jq'));
+  assert.ok(supervisedPrompt(f.s,'builder',f.task.id,1).includes(line),'a directory named jq is not a program');
+  rmSync(join(dir,'jq'),{recursive:true});writeFileSync(join(dir,'real'),'#!/bin/sh\n',{mode:0o755});symlinkSync(join(dir,'real'),join(dir,'jq'));
+  assert.ok(!supervisedPrompt(f.s,'builder',f.task.id,1).includes('jq is not installed'),'a symlink to an executable is a program');
 });

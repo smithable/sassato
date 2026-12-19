@@ -137,9 +137,9 @@ export function savedCodexSession(workspace:string,role:string,cwd:string,home=p
   }
   return null;
 }
-/** T4200: whether a program is on the PATH (a file there that can be run). */
+/** T4200: whether a program is on the PATH: a regular file there (a symlink to one counts) that can be run, not a directory that can be entered. */
 export function onPath(program:string,path:string=process.env.PATH??''):boolean {
-  return path.split(':').filter(Boolean).some(dir=>{try{accessSync(join(dir,program),constants.X_OK);return true;}catch{return false;}});
+  return path.split(':').filter(Boolean).some(dir=>{try{const file=join(dir,program);accessSync(file,constants.X_OK);return statSync(file).isFile();}catch{return false;}});
 }
 /** T4200: seven notes since 2026-12-05 tried jq on a machine that has none; a worker is told when it is missing, not when it is there. */
 export function missingToolsNote(path?:string):string {
