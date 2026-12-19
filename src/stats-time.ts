@@ -154,13 +154,21 @@ export function waiterSpans(s: Store, role: string, start: number, end: number, 
     if (e.action === 'armed') { close(at); open = { id: Number(e.id), from: at, ...(named ? causes?.get(Number(e.id)) ?? waitingFor(s, role, e, previousArm) : { what: "", cause: "" }) }; previousArm = Number(e.id); }
     else if (e.action === 'ended') close(at);
   }
-  // A session's end or a retirement after it was armed already names when it stopped (close below).
-  if (open && stats && !sessionEnds.some(x => x.id > open!.id) && gone(s, role)) {
+  // A waiter's end, a session's end or a retirement after it was armed already names when it stopped, one past the report's cutoff too.
+  if (open && stats && !stoppedAfter(s, role, open.id) && gone(s, role)) {
     const last = s.get("SELECT max(created_at) AS at FROM events WHERE workspace_id=? AND actor=? AND id>? AND created_at<?", s.ws, role, open.id, new Date(end).toISOString())?.at;
     close(Math.max(open.from, last ? Date.parse(last) : 0));
   }
   close(end);
   return [...spans, ...watchSpans(s, role, end, sessionEnds)].filter(x => x.to > start).sort((a, b) => a.from - b.from);
+}
+
+/** Whether anything recorded after the waiter's arm (any time, past the report's cutoff too) ended it: a later arm or end of the role's waiter, its session's end or its retirement. */
+function stoppedAfter(s: Store, role: string, after: number): boolean {
+  return Boolean(s.get(`SELECT 1 FROM events WHERE workspace_id=? AND id>? AND (
+      (entity='waiter' AND entity_id=? AND action IN ('armed','ended'))
+      OR (entity='session' AND action IN ('ended','replaced') AND json_extract(detail,'$.role')=?)
+      OR (entity='supervisor-replace' AND entity_id=? AND action='retired')) LIMIT 1`, s.ws, after, role, role, role));
 }
 
 /** No live waiter, no open session and no task held: nothing of the role is running (T4322). */

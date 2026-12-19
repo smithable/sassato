@@ -315,3 +315,16 @@ test('a role that holds a task, or has an open session, keeps its never-ended wa
   const held = timeTable(f.s, { day: '2026-11-22', role: 'a', now: new Date('2026-11-22T12:00:00Z') }).roles[0];
   assert.ok(held.waiting_minutes >= 100, 'a role that holds a task is not gone: ' + JSON.stringify(held.waiting));
 });
+
+test('a waiter armed on the day and ended by a record after the day keeps its waiting: the later end is a known boundary (T4322)', (t) => {
+  const f = fixture(t);
+  f.at('22:00'); f.event('a', 'waiter', 'a', 'armed', { waiting_for: 'CI on #70' });
+  const day = () => timeTable(f.s, { day: '2026-11-22', role: 'a', now: new Date('2026-11-23T02:00:00Z') }).roles[0];
+  // Nothing of the role is running and it ended nowhere yet: abandoned, counted to its last write (the arm itself).
+  assert.equal(day().waiting_minutes, 0);
+  // Its session's end, recorded the next day at 01:00, is past the report's cutoff but names when it stopped.
+  mock.timers.tick(Date.parse('2026-11-23T01:00:00Z') - Date.now());
+  f.event('human', 'session', 'a', 'ended', { role: 'a' });
+  assert.equal(timeTable(f.s, { day: '2026-11-22', role: 'a', now: new Date('2026-11-23T02:00:00Z') }).roles[0].waiting_minutes, 120,
+    'the two hours to the end of the day stay waiting');
+});
