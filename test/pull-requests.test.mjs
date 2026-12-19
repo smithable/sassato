@@ -180,6 +180,12 @@ test("a picture's or an option's number is no pull request, and PR #N still is (
   assert.deepEqual(read('PR #6'), ['example/app#6']);
   assert.deepEqual(read('Image #6 shows the fix in PR #7, and app#8'), ['example/app#7', 'example/app#8']);
   assert.deepEqual(read('merge #12 after option #06'), ['example/app#12']);
+  // What says it is a pull request stays, whatever the words around it
+  assert.deepEqual(read('other/photo#6 and other/image #7'), ['other/photo#6']);
+  assert.deepEqual(read('app#06, PR #07, pull request #08, PR#09'), ['example/app#6', 'example/app#7', 'example/app#8', 'example/app#9']);
+  assert.deepEqual(read('tools PR #010 and tools#011'), ['example/tools#10', 'example/tools#11']);
+  assert.deepEqual(read('Photo PR #3 and Image #4'), ['example/app#3']);
+  assert.deepEqual(read('https://github.com/other/image/pull/5'), ['other/image#5']);
 });
 
 test('ask-human says which bare numbers it did not check when the text names several repositories', t => {
