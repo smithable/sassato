@@ -2,6 +2,7 @@ import { type Row, type Store } from './storage.js';
 import { check, name } from './errors.js';
 import { OWN_WRITE } from './mail-wait.js';
 import { heldTasks } from './stats.js';
+import { waiterAlive } from './waiter-beat.js';
 
 /**
  * Where each role's time went on one day (T1253), from events alone, minute by minute, summing to the day:
@@ -32,7 +33,7 @@ export function timeTable(s: Store, options: TimeOptions): Row {
         AND entity!='idle' AND created_at>=? AND created_at<? ORDER BY id`, s.ws, r, iso(start - WORKING_MINUTES * MINUTE), iso(end));
       // The task held at each moment: from the role's own claim to its completion, drop, hand-over, release, submission or another's claim.
       const held = heldTasks(s, r, iso(end));
-      const waiters = waiterSpans(s, r, start, end);
+      const waiters = waiterSpans(s, r, start, end, true, undefined, true);
       const minutes: Record<string, number> = {}, working: Record<string, number> = {}, waiting: Record<string, number> = {}, causes: Record<string, number> = {};
       let w = 0, sp = 0, lastWrite: { at: number; task: string } | undefined;
       for (let t = start; t + MINUTE <= end; t += MINUTE) {
@@ -59,7 +60,7 @@ export function timeTable(s: Store, options: TimeOptions): Row {
       working_means: `a write of the role's own in the ${WORKING_MINUTES} minutes before (not a checkpoint, a read, an idle reason or a waiter); time in a waiter running in the background while it writes counts as working`,
       not_stored: [
         'work with no write for 15 minutes (one long tool call, a long edit) counts as waiting or not running',
-        "a waiter that never ended (its session died) is counted as waiting until the role's next waiter, its session's end, or now",
+        "a waiter that never ended (its session died) is counted as waiting until the role's next waiter, its session's end, or now; unless the role has no live waiter, no open session and holds no task, when it is counted to the role's last write after it was armed (T4322)",
         "an ended event is taken as the end of the role's latest waiter, which it is not if an old waiter exits after a new one armed",
         "a launcher's watch that died without a word is counted as waiting until the role's session ends, or now",
         'idle with ready work is in stats without --day (before a wake)',
@@ -76,7 +77,7 @@ export function timeSums(s: Store, roles: string[], start: number, end: number, 
   for (const e of s.all("SELECT id,entity_id,detail,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND id>=? AND action='armed' AND created_at<? ORDER BY id", s.ws, first, iso(end))) arms.get(e.entity_id)?.push(e);
   const humans = humansOf(s);
   return new Map(roles.map(role => {
-    const own = writes.get(role)!, spans = waiterSpans(s, role, start, end, true, armCauses(humans, arms.get(role)!, own)), sums = { working: 0, waiting: new Map<string, number>(), not_running: 0 };
+    const own = writes.get(role)!, spans = waiterSpans(s, role, start, end, true, armCauses(humans, arms.get(role)!, own), true), sums = { working: 0, waiting: new Map<string, number>(), not_running: 0 };
     let w = 0, sp = 0, last = -Infinity;
     for (let t = start; t + MINUTE <= end; t += MINUTE) {
       while (w < own.length && own[w].at <= t) last = own[w++].at;
@@ -131,7 +132,12 @@ export const WATCH_EVENTS_SQL = `SELECT id,entity,action,detail,created_at FROM 
 
 /** Waiter spans: armed to ended; one never ended ends at the next arm, its session's end or replacement, or now. */
 /** `named: false` leaves out what each span waited for (a look that only counts time needs no cause, and finding it is most of the cost, T2579). */
-export function waiterSpans(s: Store, role: string, start: number, end: number, named = true, causes?: Map<number, { what: string; cause: string }>): Span[] {
+/**
+ * `stats` (T4322): a waiter that never ended, of a role that has no live beat, no open session and holds no task now, is dead: it
+ * counts as waiting to the role's last write after it was armed, not to now, so a retired or long-dead role does not show 24 hours
+ * of waiting. The stalls and checks read it without, as before.
+ */
+export function waiterSpans(s: Store, role: string, start: number, end: number, named = true, causes?: Map<number, { what: string; cause: string }>, stats = false): Span[] {
   const events = s.all(`SELECT id,action,detail,created_at FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND created_at<?
     AND id>=coalesce((SELECT max(id) FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action='armed' AND created_at<?),0) ORDER BY id`,
     s.ws, role, new Date(end).toISOString(), s.ws, role, new Date(start).toISOString());
@@ -148,8 +154,20 @@ export function waiterSpans(s: Store, role: string, start: number, end: number, 
     if (e.action === 'armed') { close(at); open = { id: Number(e.id), from: at, ...(named ? causes?.get(Number(e.id)) ?? waitingFor(s, role, e, previousArm) : { what: "", cause: "" }) }; previousArm = Number(e.id); }
     else if (e.action === 'ended') close(at);
   }
+  // A session's end or a retirement after it was armed already names when it stopped (close below).
+  if (open && stats && !sessionEnds.some(x => x.id > open!.id) && gone(s, role)) {
+    const last = s.get("SELECT max(created_at) AS at FROM events WHERE workspace_id=? AND actor=? AND id>? AND created_at<?", s.ws, role, open.id, new Date(end).toISOString())?.at;
+    close(Math.max(open.from, last ? Date.parse(last) : 0));
+  }
   close(end);
   return [...spans, ...watchSpans(s, role, end, sessionEnds)].filter(x => x.to > start).sort((a, b) => a.from - b.from);
+}
+
+/** No live waiter, no open session and no task held: nothing of the role is running (T4322). */
+function gone(s: Store, role: string): boolean {
+  return !waiterAlive(s, role)
+    && !s.get('SELECT 1 FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, role)
+    && !s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped')", s.ws, role);
 }
 
 /**

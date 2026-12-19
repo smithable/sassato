@@ -11,6 +11,7 @@ import { addTask, takeTask, noteTask, blockTask } from '../dist/tasks.js';
 import { send } from '../dist/coordination.js';
 import { idleReason } from '../dist/wake.js';
 import { timeTable, formatTimeTable, causeOf, firstIdFrom, timeSums } from '../dist/stats-time.js';
+import { touchBeat, dropBeat } from '../dist/waiter-beat.js';
 
 process.env.TZ = 'UTC';
 const MIN = 60_000;
@@ -290,4 +291,27 @@ test('a retirement of the role ends a waiter that never ended: a retired worker 
   const c = timeTable(f.s, { day: '2026-11-22', role: 'c', now: new Date('2026-11-22T11:00:00Z') }).roles[0];
   assert.deepEqual(c.waiting, [{ what: 'CI on #70', minutes: 30 }]);
   assert.equal(c.not_running_minutes, 11 * 60 - 30);
+});
+
+test('a waiter never ended of a role with no live waiter, no session and no task is not running: it counts to the role\'s last write (T4322)', (t) => {
+  const f = fixture(t);
+  f.event('a', 'waiter', 'a', 'armed', { waiting_for: 'merge-green running' });
+  f.at('10:10'); f.event('a', 'probe', 'x', 'wrote', {});
+  const day = () => timeTable(f.s, { day: '2026-11-22', role: 'a', now: new Date('2026-11-22T14:00:00Z') }).roles[0];
+  const dead = day();
+  assert.deepEqual(dead.waiting, [{ what: 'merge-green running', minutes: 10 }], 'the waiter counts until the last write, not until now');
+  assert.equal(dead.working_minutes, 15);
+  assert.equal(dead.not_running_minutes, 14 * 60 - 25, 'the rest of the day is not running');
+  // The same waiter with a live beat (this process stands in for it) runs to now, as before.
+  touchBeat(f.s, 'a'); t.after(() => dropBeat(f.s, 'a'));
+  const live = day();
+  assert.equal(live.waiting_minutes, 4 * 60 - 15, 'a live waiter waits from ten to now (14:00), less the fifteen minutes of work');
+});
+
+test('a role that holds a task, or has an open session, keeps its never-ended waiter running to now (T4322)', (t) => {
+  const f = fixture(t);
+  f.event('a', 'waiter', 'a', 'armed', { waiting_for: 'CI on #70' });
+  f.as('a', () => takeTask(f.s, addTask(f.s, { title: 'Held work' }).id));
+  const held = timeTable(f.s, { day: '2026-11-22', role: 'a', now: new Date('2026-11-22T12:00:00Z') }).roles[0];
+  assert.ok(held.waiting_minutes >= 100, 'a role that holds a task is not gone: ' + JSON.stringify(held.waiting));
 });

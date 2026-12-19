@@ -1973,7 +1973,7 @@ minute by minute, summing to the part of the day gone:
 - working: a write of the role's own in the 15 minutes before (the same writes the nudge counts; a checkpoint,
   a read, an acknowledgement or an idle reason is not one), per task it held then, else "no task";
 - waiting: inside a waiter, per what it was armed for (`on fable` for a block on Fable, the `--waiting-for`
-  text, or "nothing named"); a waiter that never ended runs to the role's next waiter, its session's end, or now;
+  text, or "nothing named"); a waiter that never ended runs to the role's next waiter, its session's end, or now, except for a role with no live waiter, no open session and no task held, whose waiter counts to the role's last write (T4322);
   a watched role arms no waiter and waits from its launcher's watch opening until it is closed, left with an
   error or interrupted, or its session ends (a launcher that died without a word is counted until then);
 - not running: the rest. This is not proof a session was down.
