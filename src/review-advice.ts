@@ -1,8 +1,7 @@
-import { activeStop } from './control.js';
 import { check } from './errors.js';
 import { slotsOf } from './kinds.js';
 import { authorsOf, familyOf, isCritical, placementCheck, snapshotOf } from './placement.js';
-import { providerOfFamily, providersAvailable } from './placement-advice.js';
+import { adviceStop, providerOfFamily, providersAvailable } from './placement-advice.js';
 import type { Row, Store } from './storage.js';
 import { EFFORTS } from './tasks.js';
 import { advisoryUsageStatus } from './usage-advisory.js';
@@ -109,7 +108,7 @@ export function reviewAdvice(s: Store, task: string, head: string, now = Date.no
     const candidates = roles.flatMap(role => {
       const headroom = usage.find(entry => entry.provider === role.provider);
       if (!headroom || role.name === row.owner ||
-        activeStop(s, [role.name]) || (role.usage_until && Date.parse(role.usage_until) > now)) return [];
+        adviceStop(s, role.name) || (role.usage_until && Date.parse(role.usage_until) > now)) return [];
       const model = snapshotOf(s, role.name), advisor = roleAdvisor(setting, role.name);
       const advisorUsage = advisor ? usage.find(entry => entry.provider === providerOfFamily(familyOf(advisor))) : undefined;
       if (!providersAvailable(usage, role.provider, advisor, true)) return [];

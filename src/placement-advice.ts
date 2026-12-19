@@ -13,6 +13,9 @@ export type Usage = ReturnType<typeof advisoryUsageStatus>;
 type Provider = Usage[number]['provider'];
 export interface PlacementAdvice { state: 'ordinary' | 'unknown' | 'preserve' | 'prefer-other' | 'reserve' | 'out'; reason: string; alternate?: { role: string; provider: Provider; model: string } }
 
+// The ordinary STOP lookup accepts role names. For an allocated identity, treat active workspace STOPs conservatively.
+export const adviceStop = (s: Store, role: string | null): boolean => activeStop(s, role && !role.startsWith('@') ? [role] : []);
+
 export function providerOfFamily(family: string | null): Provider | 'gemini' | undefined {
   if (family && ['astra', 'sol', 'terra'].includes(family)) return 'codex';
   if (family && ['fable', 'opus', 'sonnet', 'haiku'].includes(family)) return 'claude';
@@ -52,7 +55,7 @@ export function pickWithAdvice(s: Store, options: PickOptions = {}, now = Date.n
     const settings = workspaceSettings(s), barred = new Set(barredRoles(s)), usage = advisoryUsageStatus(s, now);
     const roles = s.all("SELECT * FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0 AND name NOT GLOB '@*' ORDER BY name", s.ws)
       .filter(role => !barred.has(role.name));
-    const standDown = holdActive(s), stopped = activeStop(s, s.actor ? [s.actor] : []);
+    const standDown = holdActive(s), stopped = adviceStop(s, s.actor);
     return {
       ...result,
       picked: result.picked.map(line => {
@@ -62,17 +65,16 @@ export function pickWithAdvice(s: Store, options: PickOptions = {}, now = Date.n
           if (task.owner || task.for_role || task.for_kind || line.to !== 'new worker' || reserved(s, task)) {
             return { state: 'preserve', reason: 'Existing task route, kind or reservation' };
           }
-          const fits = roles.filter(role => eligible(s, task, role, now));
           // Use the ordinary pick's first fitting model class for this line.
           const usual = newWorkerKinds(s, line.needs).find(subject => !placementCheck(s, { act: 'take', role: 'new worker', task, subject }).some(f => f.level === 'refuse'));
           const source = usual ? usage.find(entry => entry.provider === providerOfFamily(usual.family)) : undefined;
           if (!source || source.placement === 'unknown') return { state: 'unknown', reason: 'The usual provider or its headroom is uncertain' };
           if (source.placement === 'normal') return { state: 'ordinary', reason: `${source.provider} has normal headroom` };
-          const alternate = fits.find(role => {
+          const alternate = roles.find(role => {
             if (role.provider === source.provider || !settings.placement_roles?.includes(role.name)) return false;
             const advisor = roleAdvisor(settings, role.name), advisorProvider = providerOfFamily(familyOf(advisor));
             if (!providersAvailable(usage, role.provider, advisor) || (advisorProvider && providerHold(s, advisorProvider, now))) return false;
-            return !!liveWorker(s, role.name) &&
+            return eligible(s, task, role, now) && !!liveWorker(s, role.name) &&
               !s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND (owner=? OR for_role=?) AND status IN ('open','doing','review')", s.ws, role.name, role.name);
           });
           const restriction = source.placement === 'out' ? 'no new starts' : source.placement === 'reserve' ? 'reserve for HA, coordination and required reviews' : 'prefer a healthy provider for new work';

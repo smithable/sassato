@@ -44,6 +44,9 @@ test('a viewer is left out of the worker list and stop targets (T2513)',t=>{
   assert.equal(run(f,['role','set','eye','--viewer'],'human').code,0);
   const status=run(f,['supervise','status'],'eye');assert.equal(status.code,0,status.err);
   assert.ok(!status.out.includes('"eye"'),'supervise status lists no viewer as a worker');
+  assert.equal(JSON.parse(status.out).placement_advice,undefined);
+  const operator=run(f,['supervise','status'],'human');assert.equal(operator.code,0,operator.err);
+  assert.ok(JSON.parse(operator.out).placement_advice,'operator status includes placement advice');
   const stop=run(f,['stop','request','--all'],'human');
   assert.ok(!(stop.out+stop.err).includes('eye'),'a stop of all agents does not name the viewer');
 });
@@ -62,4 +65,7 @@ test('a viewer is refused on every entry path: the report and said hooks, no --w
   refused(raw(['add','x','--as','builder','--workspace','nowhere'],{SASSATO_ROLE:'eye'}),'the session role in another workspace');
   refused(raw(['add','x','--as','builder','--workspace','demo'],{SASSATO_ROLE:'eye'}),'the session role is the viewer');
   assert.equal(raw(['tasks','--as','eye','--workspace','demo']).code,0);
+  const status=raw(['supervise','status','--as','builder','--workspace','demo','--json'],{SASSATO_ROLE:'eye'});
+  assert.equal(status.code,0,status.text);
+  assert.equal(JSON.parse(status.text).placement_advice,undefined);
 });

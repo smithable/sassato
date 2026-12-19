@@ -653,7 +653,8 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     const jsonLaunch=()=>check(!bool('json')||bool('dry-run')||str('terminal')==='windows-terminal'||bool('new-window')&&str('terminal')!=='native','Interactive native launch cannot use --json; use --dry-run --json to inspect');
     let result: unknown;
     // T2496: before any branch (init, restore, machine, migrate and index too), a viewer reads three things and nothing else.
-    check(!viewerCaller(db,workspace,actor?[actor]:[],process.env.SASSATO_ROLE||undefined,line=>process.stderr.write(line))||VIEWER_READS.includes(command),VIEWER_REFUSED,3);
+    const viewer = viewerCaller(db,workspace,actor?[actor]:[],process.env.SASSATO_ROLE||undefined,line=>process.stderr.write(line));
+    check(!viewer||VIEWER_READS.includes(command),VIEWER_REFUSED,3);
     if(command.startsWith('index ')) {
       const index=await import('./index.js');
       const options={repo:str('repo'),cache:str('cache'),limit:num('limit'),tests:bool('tests')};
@@ -1009,6 +1010,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           empty();
           result=s.snapshot(()=>{
             const status={...supervisor.supervisorStatus(s),supervised_roles:roleStatus(s,supervisorService.logDestination(str('log'))),usage:usageStatus(s),advisory_usage:advisoryUsageStatus(s)};
+            if(viewer || (actor && s.role(actor).viewer===1))return status;
             try { return {...status,placement_advice:pickWithAdvice(s)}; }
             catch { return {...status,placement_advice:{picked:[],reason:'Placement advice unavailable'}}; }
           });
