@@ -374,3 +374,16 @@ test("said shows the matching notes on the tasks an entry led to, linked to the 
   assert.match(text, /\(not shown: it may hold a secret\)/);
   assert.match(text, /placeholder="Words in a message, its reply, or the tasks and notes it led to"/);
 });
+
+test("a search lists its hits first, each linking to its card and saying where it matched (T4148)", async (t) => {
+  const port = await start(t, async () => ({ total: 2, page: 1, pages: 1, items: [
+    said(2, { text: "# Colours\nThe **background** <here>", matched: ["message"] }),
+    said(1, { text: null, state: "withheld", matched: ["reply", "T7 note"] }),
+  ] }));
+  const { text } = await send(port, "/said?q=background");
+  assert.match(text, /<ol class="hits"><li><a href="#said-2">said 2<\/a> · <time [^>]+>[^<]+<\/time> · Colours The background &lt;here&gt; <span class="subtle">\(message\)<\/span><\/li>/);
+  assert.match(text, /<a href="#said-1">said 1<\/a> · <time [^>]+>[^<]+<\/time> · \(not shown\) <span class="subtle">\(reply, T7 note\)<\/span>/);
+  assert.match(text, /Found in: reply, T7 note/);
+  const plain = await send(port, "/said");
+  assert.doesNotMatch(plain.text, /class="hits"/);
+});

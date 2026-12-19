@@ -435,6 +435,8 @@ test('a search also finds an entry by the tasks it led to and their notes, and s
   assert.equal(byNote.total, 1);
   assert.deepEqual(byNote.items[0].notes.map((n) => [n.ref, n.by, n.withheld]), [[task.id, 'a', false]]);
   assert.match(byNote.items[0].notes[0].text, /gradient/);
+  assert.deepEqual(byNote.items[0].matched, [`${task.id} note`]);
+  assert.deepEqual(page(['--search', 'reference rebuild']).items[0].matched, ['message', `${task.id} title`]);
   // All words, across the message, the task and its notes.
   assert.equal(page(['--search', 'reference gradient']).total, 1);
   assert.equal(page(['--search', 'reference nowhere']).total, 0);

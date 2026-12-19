@@ -164,20 +164,23 @@ export function pageSaid(s: Store, options: { search?: string; questions?: boole
       if (options.questions && !question) continue;
       const replies = words.length ? repliesTo(s, Number(row.id)) : undefined;
       // T4148: a search also reads the tasks the entry led to (their references, titles and notes), as shown on the page.
-      let notes: Row[] | undefined;
+      let notes: Row[] | undefined, matched: string[] | undefined;
       if (words.length) {
         const led = ledTo(s, Number(row.id), row.task_id), all = notesOn(s, led);
         const has = (value: unknown) => { const v = String(value ?? '').toLowerCase(); return words.some((word) => v.includes(word)); };
         const hay = [`#${row.id}`, said.text, ...replies!.map((r) => r.text), ...led.flatMap((l) => [l.ref, l.title]), ...all.map((n) => n.text)].join('\n').toLowerCase();
         if (!words.every((word) => hay.includes(word))) continue;
         notes = all.filter((n) => has(n.text)).slice(0, 5);
+        // Where the words were found, so a long list can be scanned: the message, a reply, a task's title, a note.
+        matched = [...(has(said.text) ? ['message'] : []), ...(replies!.some((r) => has(r.text)) ? ['reply'] : []),
+          ...led.filter((l) => has(l.title) || has(l.ref)).map((l) => `${l.ref} title`), ...[...new Set(all.filter((n) => has(n.text)).map((n) => `${n.ref} note`))]];
       }
       if (!source_label && again.has(row.text)) { repeated++; if (!options.repeated) continue; }
-      found.push({ row, said, question, replies, source_label, notes } as unknown as Row);
+      found.push({ row, said, question, replies, source_label, notes, matched } as unknown as Row);
     }
     const pages = Math.max(1, Math.ceil(found.length / limit)), page = Math.min(pages, asked);
     const items = found.slice((page - 1) * limit, page * limit).map((each) => {
-      const { row, said, question, replies, source_label, notes } = each as unknown as { row: Row; said: ReturnType<typeof shown>; question: boolean; replies?: Row[]; source_label: string | null; notes?: Row[] };
+      const { row, said, question, replies, source_label, notes, matched } = each as unknown as { row: Row; said: ReturnType<typeof shown>; question: boolean; replies?: Row[]; source_label: string | null; notes?: Row[]; matched?: string[] };
       const id = Number(row.id), got = replies ?? repliesTo(s, id), led = ledTo(s, id, row.task_id);
       const part = s.get('SELECT part FROM said_unanswered WHERE workspace_id=? AND said_id=? ORDER BY id DESC LIMIT 1', s.ws, id)?.part;
       return {
@@ -187,7 +190,7 @@ export function pageSaid(s: Store, options: { search?: string; questions?: boole
         reply: got.length ? 'kept' : row.prompt === null ? 'unknown' : 'none', replies: got,
         unanswered: part == null ? null : shown(part).text ?? 'withheld', led_to: led, open: led.some((item) => item.open),
         // T4148: with a search, the notes on those tasks that hold one of its words.
-        ...(notes ? { notes } : {}),
+        ...(notes ? { notes, matched } : {}),
       } as unknown as Row;
     });
     return { items, total: found.length, page, pages, repeated } as unknown as Row;
