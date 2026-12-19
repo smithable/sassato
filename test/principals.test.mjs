@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, SCHEMA_VERSION } from '../dist/storage.js';
-import { currentPrincipal } from "../dist/principal-history.js";
+import { currentPrincipal } from '../dist/principal-history.js';
 import { stripPrincipalsSql } from './fixtures/team.mjs';
 import { workerTokenHash } from '../dist/managed-generation.js';
 import { getWip, setWip, send, inbox, acknowledge } from '../dist/coordination.js';
@@ -277,4 +277,11 @@ test('standing notes, checkpoints and approval authority stay with their princip
   second.relayApproval={workspace:1,human:'opus-1',relay:second.relay,entry:1,words:'fixture'};
   assert.equal(second.approvedRelay(),null);
   assert.throws(() => second.tx(() => {}), /relayed/);
+});
+
+test('an orphan cursor blocks allocation even without a current role row', t => {
+  const s = fixture(t);
+  s.event('notification-progress','astra-7','saved',{cursor:0,version:1});
+  assert.throws(() => allocate(s,oldId,1), /Ambiguous legacy/);
+  assert.equal(s.get('SELECT count(*) n FROM role_principals WHERE incarnation>0').n,0);
 });

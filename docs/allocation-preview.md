@@ -67,3 +67,41 @@ Require independent critical review, CI and a separately approved one-seat trial
 with reuse disabled. Reuse additionally requires authoritative retirement and proof
 of no remaining process, lease, job, worktree, binding or handover. Age proves none
 of these. Uncertainty keeps the number unavailable.
+
+## Identity boundaries in schema 50
+
+This migration does not allocate, launch or recycle a worker. There is no CLI
+enrollment path. The only allocated records exercised here are synthetic fixtures.
+
+The persistent address is a pair of workspace ID and role key. A legacy role
+keeps its existing key permanently, with incarnation zero. This preserves existing
+foreign keys, event text, search records and archive digests. Deleting its role
+row leaves the key reserved. A future allocated worker gets a unique internal
+key (`@` plus its permanent principal ID). The display name is never used as
+a lookup for an allocated worker. A future interface that accepts a name must
+also require the intended incarnation and check it in the write transaction.
+
+For audit, join the recorded key to `role_principals` using both workspace and
+role key. Display the alias and incarnation together. Follow the principal ID
+to `principal_generations` for the activation event, controller epoch, template,
+task, model and advisor. A replacement increments generation. A different
+incarnation starts again at one and has a different principal ID. The release
+event stays in `principal_releases`. Never reconstruct an old address from the
+last row for its alias. Unknown legacy history must be resolved before reuse.
+
+| Boundary | How the stored address is used |
+| --- | --- |
+| Role configuration and policy | Role creation records a permanent legacy key. Role updates preserve it. Settings, supervisor lists, named assignments and kind prefixes cannot select a dynamic key through its alias. Existing worker templates exclude internal keys. |
+| Tasks, pick and review | Owner, creator, target, reviewer and event actor retain the key. Explicit routing checks a current role. Placement snapshots include generation, alias, incarnation, model and advisor for allocated actors. Reader exclusions include earlier generations. Submitted work stays attributable through the archived event union. |
+| Managed sessions | A dynamic caller must supply the principal, incarnation, controller, epoch, generation and token through the internal store interface. A matching live managed record and configuration digest are required. The store checks writes under the transaction lock. Missing bindings and relays fail closed. Ordinary role flags cannot select an internal key. |
+| Mail and recovery | Direct recipients, kind claims, pending wakes, notification cursors, role notes, WIP and checkpoints use the permanent key. A released address cannot be targeted. Its records are never copied. Kind eligibility still requires an explicit policy path before allocation can ship. |
+| Approvals and retention | An allocated worker cannot act as a human relay. Archived receipts and task events preserve original keys. Restore marks every copied generation as requiring reconciliation. The original backup is unchanged. |
+| Hooks and external tools | Existing hooks and launcher scripts carry legacy names only. Neither a bare alias nor an internal key is sufficient to start an allocated session. Future launch work must isolate provider state, directories, jobs and checkout bindings and pass the pinned identity through every client. |
+
+Older builds reject schema 50 on open. For connections already open at upgrade,
+triggers check for the new store's connection marker on writes involving internal
+addresses. This is a compatibility check. Database file access remains a trusted
+boundary. Schema upgrades are transactional. For rollback, keep the identity
+ledger and disable allocation and reuse. Never downgrade a database containing
+allocated history to a name-only writer. A restore requires a new controller
+epoch and host reconciliation before any allocated worker could resume.

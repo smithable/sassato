@@ -466,7 +466,7 @@ export function setWipEvent(s: Store, input: WipInput): { wip: Row; event: numbe
   });
 }
 export function getWip(s: Store, role?: string): Row {
-  const target = role ? name(role) : s.requireActor(); s.role(target);
+  const target = role && role !== s.actor ? name(role) : s.requireActor(); s.role(target);
   return s.get('SELECT * FROM wip WHERE workspace_id=? AND role=?',s.ws,target) ?? {role:target,current:'',next:'',notes:'',version:0};
 }
 

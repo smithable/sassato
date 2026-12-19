@@ -17,6 +17,7 @@ CREATE TABLE principal_generations(
   advisor TEXT CHECK(length(advisor)>0),
   PRIMARY KEY(principal_id,generation)
 ) STRICT;
+CREATE INDEX generation_controller_epoch ON principal_generations(controller_id,controller_epoch);
 CREATE TABLE principal_releases(
   principal_id TEXT PRIMARY KEY REFERENCES role_principals(principal_id),
   event_id INTEGER NOT NULL UNIQUE
@@ -28,6 +29,18 @@ CREATE TABLE restored_generations(
   PRIMARY KEY(principal_id,generation),
   FOREIGN KEY(principal_id,generation) REFERENCES principal_generations(principal_id,generation)
 ) STRICT;
+-- Deleted pre-migration roles may survive only in historical records. There
+-- is no trustworthy incarnation to infer for them. Leave the name unavailable.
+CREATE TRIGGER principal_legacy_history BEFORE INSERT ON role_principals
+WHEN NEW.incarnation>0 AND (
+ EXISTS(SELECT 1 FROM events_all WHERE actor IN (NEW.alias,NEW.role_key)
+   OR (entity IN ('role','checkpoint','wip','notification-progress','waiter','wake-delivery')
+       AND entity_id IN (NEW.alias,NEW.role_key)))
+ OR EXISTS(SELECT 1 FROM archive_receipts WHERE recipient IN (NEW.alias,NEW.role_key))
+ OR EXISTS(SELECT 1 FROM archive_messages WHERE sender IN (NEW.alias,NEW.role_key))
+ OR EXISTS(SELECT 1 FROM tasks WHERE reviewed_by IN (NEW.alias,NEW.role_key))
+ OR EXISTS(SELECT 1 FROM relay_actions WHERE relay IN (NEW.alias,NEW.role_key)))
+BEGIN SELECT RAISE(ABORT,'Ambiguous legacy identity history'); END;
 CREATE TRIGGER principal_sequence BEFORE INSERT ON role_principals
 WHEN NEW.incarnation>0 AND (
  NEW.incarnation<>1+coalesce((SELECT max(incarnation) FROM role_principals WHERE alias=NEW.alias),0)
@@ -38,6 +51,9 @@ CREATE TRIGGER generation_sequence BEFORE INSERT ON principal_generations
 WHEN NEW.generation<>1+coalesce((SELECT max(generation) FROM principal_generations WHERE principal_id=NEW.principal_id),0)
  OR EXISTS(SELECT 1 FROM principal_releases WHERE principal_id=NEW.principal_id)
  OR EXISTS(SELECT 1 FROM principal_generations WHERE event_id=NEW.event_id)
+ OR EXISTS(SELECT 1 FROM principal_generations WHERE controller_id=NEW.controller_id AND controller_epoch>NEW.controller_epoch)
+ OR EXISTS(SELECT 1 FROM principal_generations g JOIN restored_generations r USING(principal_id,generation)
+           WHERE g.controller_id=NEW.controller_id AND g.controller_epoch>=NEW.controller_epoch)
  OR NOT EXISTS(
    SELECT 1 FROM role_principals p JOIN events_all e ON e.workspace_id=p.workspace_id
    JOIN tasks t ON t.workspace_id=p.workspace_id AND t.id=NEW.task_id

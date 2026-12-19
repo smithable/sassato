@@ -341,7 +341,7 @@ export function enforcePlacement(s: Store, input: CheckInput, reason?: string): 
 /** The kinds of worker a new worker for a task could be: the family and advisor of each agent role of the task's class. */
 export function newWorkerKinds(s: Store, needs: string): Who[] {
   const settings = workspaceSettings(s) as unknown as Row, seen = new Map<string, Who>();
-  for (const r of s.all("SELECT name,provider,model FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0", s.ws)) {
+  for (const r of s.all("SELECT name,provider,model FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0 AND name NOT GLOB '@*'", s.ws)) {
     if (!classesFor(r.provider, r.model).includes(needs)) continue;
     const who = { family: familyOf(r.model), advisor_family: familyOf(settingsAdvisor(settings, r.name)) };
     seen.set(`${who.family}/${who.advisor_family}`, who);
