@@ -44,21 +44,28 @@ export const taskView = (row: Row): Row => ({ ...row, status: closing(row) ? 'cl
 const blockerView = (row: Row): Row => ({ ...row, id: `B${row.id}`, task_id: `T${row.task_id}` });
 const questionView = (row: Row): Row => ({ ...row, id: `H${row.id}`, task_id: `T${row.task_id}`, blocker_id: `B${row.blocker_id}`, options: JSON.parse(row.options), seen: row.seen ? JSON.parse(row.seen) : null });
 // What to ask for when a task is another role's: who can pass it on, and the command they run (T972).
-function retarget(row: Row, actor: string): string {
+/** T4316: what the refused role was doing and the command that does it, so a refusal names who may do it and how. */
+export interface Attempt { what: string; command: string }
+function retarget(row: Row, actor: string, attempt?: Attempt): string {
   const id = taskId(row);
+  if (attempt) {
+    if (row.owner) return `Only ${row.owner}, who holds it, or a human may ${attempt.what}: ask ${row.owner} to run \`${attempt.command}\`, or to hand it over (sassato handoff ${id} ${actor} SUMMARY) and do it yourself.`;
+    const who = [...new Set([row.creator, row.for_role].filter(Boolean))].join(' or ');
+    return `${id} has no owner: only its creator or target (${who || 'none named'}) or a human may ${attempt.what}. Ask ${who || 'a human'} to run \`${attempt.command}\`, or to retarget it to you (sassato update ${id} --for ${actor} --expect ${row.version}) and then take it.`;
+  }
   if (row.owner) return `It is held by ${row.owner}: ask ${row.owner} to hand it over (sassato handoff ${id} ${actor} SUMMARY), or a human.`;
   const who = [...new Set([row.creator, row.for_role].filter(Boolean))].join(' or ');
   return `Ask ${who || 'a human'} to retarget it to you (sassato update ${id} --for ${actor} --expect ${row.version}), then take it.`;
 }
 // A human-only task is edited by a human or its holder: an agent that made it, or ticked it, may not, but may still ask the human a question on it (T2966).
 const unownedEditor = (row: Row, actor: string, asking = false): boolean => !row.owner && (row.creator === actor ? asking || !row.human_only : !row.human_only && row.for_role === actor);
-export function writable(s: Store, row: Row, asking = false): string {
+export function writable(s: Store, row: Row, asking = false, attempt?: Attempt): string {
   const actor = s.requireActor();
   // A human's own line run in a relay's session (a ! line in HA's chat) is the relay's: the human's rights need recorded approval (T4181).
   const relayed = s.relay && s.role(actor).kind === 'human' && !s.acts(actor);
   check(human(s) || row.owner === actor || unownedEditor(row, actor, asking), relayed
     ? `${s.relay} relays for ${actor}: this line runs in ${s.relay}'s session, so it counts as the relay's and ${actor}'s rights to change this task need recorded approval. Add --approved-by-human with the said entry number (sassato said list --limit 5 ${actor}), or have ${actor} run it from their own session.`
-    : `Only the owner, an unowned task's creator or target, or a human role may modify this task. ${retarget(row, actor)}`, 3);
+    : `Only the owner, an unowned task's creator or target, or a human role may modify this task. ${retarget(row, actor, attempt)}`, 3);
   return actor;
 }
 export function pendingHandoff(s:Store,row:Row):boolean {
@@ -354,9 +361,22 @@ function retargetsOnly(s: Store, row: Row, options: UpdateTaskOptions): boolean 
   return options.forRole !== undefined && !isTopic(row) && !row.owner && row.status === 'open' && !row.human_only && coordinators(workspaceSettings(s).orchestrator).includes(actor)
     && Object.entries(options).every(([key, value]) => value === undefined || ['version', 'forRole', 'placementReason', 'context'].includes(key));
 }
+// The command-line form of one update option, with the switch that was asked for: a yes/no option has a flag for each way (T4316).
+const SWITCHES: Record<string, [string, string]> = { humanOnly: ['--human-only', '--agent-allowed'], reviewRequired: ['--review-required', '--no-review'], spare: ['--spare', '--no-spare'], johanFeedback: ['--johan-feedback', '--no-johan-feedback'], heavy: ['--heavy', '--no-heavy'], critical: ['--critical', '--no-critical'] };
+function updateFlag(key: string, value: unknown): string {
+  const pair = SWITCHES[key];
+  if (pair && typeof value === 'boolean') return pair[value ? 0 : 1];
+  const flag = `--${key === 'forRole' ? 'for' : key.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}`;
+  return `${flag} ${value === null ? 'none' : '…'}`;
+}
 export function updateTask(s: Store, task: string, options: UpdateTaskOptions): Row {
   return s.tx(() => {
-    const row = s.task(task); if (!retargetsOnly(s, row, options)) writable(s, row); active(row);
+    const row = s.task(task);
+    if (!retargetsOnly(s, row, options)) {
+      const given = Object.entries(options).filter(([key, value]) => value !== undefined && key !== 'version');
+      writable(s, row, false, { what: `change its ${given.map(([key]) => key === 'forRole' ? 'for' : key).join(', ') || 'fields'}`, command: `sassato update ${taskId(row)} --expect ${row.version} ${given.map(([key, value]) => updateFlag(key, value)).join(' ')}`.trim() });
+    }
+    active(row);
     check(row.version === integer(options.version, 'version', 1), 'Task changed; reload it and retry with its current version', 4);
     const patch: Row = {};
     if (options.title !== undefined) patch.title = text(options.title, 'title', 500);
@@ -569,7 +589,7 @@ export function reopenTask(s: Store, task: string, note: string): Row {
 }
 export function addDependency(s: Store, task: string, after: string): Row {
   return s.tx(() => {
-    const row = s.task(task), dependency = s.task(after); workOnly(row); workOnly(dependency); writable(s, row); active(row);
+    const row = s.task(task), dependency = s.task(after); workOnly(row); workOnly(dependency); writable(s, row, false, { what: 'change its dependencies', command: `sassato after ${taskId(row)} ${taskId(dependency)}` }); active(row);
     check(row.id !== dependency.id, 'A task cannot depend on itself', 4);
     const cycle = s.get('WITH RECURSIVE ancestors(id) AS (SELECT depends_on FROM dependencies WHERE workspace_id=? AND task_id=? UNION SELECT d.depends_on FROM dependencies d JOIN ancestors a ON d.task_id=a.id WHERE d.workspace_id=?) SELECT 1 FROM ancestors WHERE id=? LIMIT 1', s.ws, dependency.id, s.ws, row.id);
     check(!cycle, 'Dependency would create a cycle', 4);
@@ -580,7 +600,7 @@ export function addDependency(s: Store, task: string, after: string): Row {
 }
 export function removeDependency(s: Store, task: string, after: string): Row {
   return s.tx(() => {
-    const row = s.task(task), dependency = s.task(after); workOnly(row); workOnly(dependency); writable(s, row); active(row);
+    const row = s.task(task), dependency = s.task(after); workOnly(row); workOnly(dependency); writable(s, row, false, { what: 'change its dependencies', command: `sassato unafter ${taskId(row)} ${taskId(dependency)}` }); active(row);
     check(s.run('DELETE FROM dependencies WHERE workspace_id=? AND task_id=? AND depends_on=?', s.ws, row.id, dependency.id).changes === 1, 'Dependency does not exist', 4);
     return change(s, row, { reviewed_by: null, review_note: null }, 'dependency-removed', { depends_on: after });
   });

@@ -1600,6 +1600,10 @@ $ sas take T3 --as builder
 sassato: Task is for lead. Ask lead to retarget it to you (sassato update T3 --for builder --expect 1), then take it.
 [exit 3]
 
+$ sas after T3 T2 --as builder        # T3 is held by lead
+sassato: Only the owner, an unowned task's creator or target, or a human role may modify this task. Only lead, who holds it, or a human may change its dependencies: ask lead to run `sassato after T3 T2`, or to hand it over (sassato handoff T3 builder SUMMARY) and do it yourself.
+[exit 3]
+
 $ sas note T1 "Fixed the tokenizer; tests in test/parse.test.mjs" --as builder
 { "id": "T1", "title": "Fix the parser", "status": "doing", "version": 3, … }
 
