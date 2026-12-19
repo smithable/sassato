@@ -348,7 +348,7 @@ words: none of it goes into a repository, CI, a pull request or a reviewer's inp
 | `add TITLE --johan-feedback`, `update T1 --expect VERSION --johan-feedback|--no-johan-feedback` | The explicit Johan feedback mark (T2497): task JSON (`tasks`, `show`) carries `johan_feedback: true|false`, never inferred from text or names. Anyone who may write the task sets it (HA, for the reports Johan gives it); only a human clears it; the task history keeps who and when. **Closing it (T2436):** `done` on a marked task is refused unless a note of its current closing (nothing from before a reopen) has a line `Verify: <a smithable.ai page and the release it is in> \| <a local command>`, or `Verify: nothing to see: <why>`; the refusal prints the form. `tasks --johan-feedback` lists the open marked tasks, and `tasks --closed-since DATE --johan-feedback` the closed ones; each closed item carries `johan_feedback` and `verify` (the line without its label, or null), and the text list prints it under the task, so a script reads it without a text search. A human closing is not refused. |
 | `add TITLE --area A[,B] --type T`, `update T1 --expect VERSION --area A[,B]|none --type T|none`, `tasks --area A[,B] --type T`, `tasks --uncategorised` | A task's area (one or more of studio, ui, spec, apps, ai, service, security, workflow, docs) and type (one of feature, bug, test, chore, research, design, review, decision) (T2634). Both optional; an unknown value is refused with the list; `none` clears. Task JSON carries `area` (a list) and `type`. `tasks --area` with several areas lists a task in any of them; `--uncategorised` lists tasks with neither. The text list shows `[type area,area]` after the state. Old tasks are not backfilled. |
 | `update T1 --expect VERSION [--title TEXT] [--body TEXT] [--priority N\|now\|normal] [--for ROLE\|none]` | Reject stale client versions; only a human moves a task into or out of 90 and above |
-| `handoff T1 ROLE SUMMARY` | Transfer ownership/target with notification; recipient explicitly claims |
+| `handoff T1 ROLE SUMMARY` | Transfer ownership/target with notification; recipient explicitly claims; the assigner's own blockers (made by it, waiting on it) are resolved with it |
 | `release T1 REASON` | Remove ownership/lease, keep routing target; clear --for separately if needed |
 | `submit T1 SUMMARY [--reviewer ROLE[,ROLE]]` | Doing → review; summary should include refs/tests/handoff details. The waiters of the named reviewers wake; without `--reviewer`, the task's creator's waiter wakes when an agent other than the owner created it, else every eligible role's |
 | `review T1 --approve\|--reject --expect VERSION --note TEXT` | Review the inspected task version; stale approvals/rejections fail; rejection returns to doing and notifies owner. Work not yet submitted is refused with the `submit` command its owner runs first |
@@ -1628,6 +1628,10 @@ M2
 A blocker is lifted with `sas resolve B1 "reason"`; there is no `unblock`. The task's editor, the role that made the
 blocker (also after the task went to another role or to nobody), the role it waits on and a human may lift it; a hold a
 human placed only the role it waits on and a human.
+`resolve` prints where the task stands afterwards: back in doing and held by you (no take needed), still blocked by the
+blockers left, or open to take. A `take` refused for an open blocker names who may resolve it, or the question to answer when a human question holds it. `handoff` resolves the
+blockers its assigner made on itself (waiting on the assigner), so the next holder's `take` is not refused; a hold on
+anybody else stays, and an external one always does.
 
 **Taking the new id in a script.** Without `--json`, `add`, `ask-human` and `send` end with the new id alone on the
 last line. A refused write prints no id and exits non-zero, so read the exit status first:
