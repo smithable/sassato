@@ -200,8 +200,9 @@ export function usageTrialReport(input: TrialInput) {
     alerts: input.alerts ? new Set(within(input.alerts).map(row => `${row.provider}/${row.transition_id}`)).size : null,
     blocked_reviews: input.blocked_reviews ? blocked(input.blocked_reviews, from, to) : null,
     ha_coverage: input.ha_coverage ? coverage(input.ha_coverage, from, to) : null,
-    placement_comparison: pairedPlacements ? {
-      paired: pairedPlacements.length, matches: count(pairedPlacements, row => row.suggested_provider === row.actual_provider),
+    placement_comparison: pairedPlacements && placements ? {
+      observed: placements.length, paired: pairedPlacements.length, missing_pair: placements.length - pairedPlacements.length,
+      matches: count(pairedPlacements, row => row.suggested_provider === row.actual_provider),
       daily: Object.fromEntries([...new Set(pairedPlacements.map(row => localDate(instant(row.at)).key))].map(day => {
         const daily = pairedPlacements.filter(row => localDate(instant(row.at)).key === day);
         return [day, { paired: daily.length, matches: count(daily, row => row.suggested_provider === row.actual_provider) }];

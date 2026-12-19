@@ -94,6 +94,8 @@ test('review outcomes and coverage retain proof, count unique findings and gate 
   assert.deepEqual(report.guard_violations, { observed: 1, violations: 0 });
   assert.equal(report.placement_comparison, null);
   const tier = usageTrialReport({ ...bundle, tier_evidence: 'synthetic integrated tests' });
+  assert.equal(tier.placement_comparison.observed, 1);
+  assert.equal(tier.placement_comparison.missing_pair, 0);
   assert.equal(tier.placement_comparison.paired, 1);
   assert.deepEqual(tier.placement_comparison.daily['2026-12-19'], { paired: 1, matches: 0 });
 });
