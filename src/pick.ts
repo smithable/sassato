@@ -6,7 +6,8 @@ import { machine } from './jobs.js';
 import { coordinators, workspaceSettings } from './workspace-settings.js';
 import { more, type ExistingPull } from './existing-work.js';
 import type { Row, Store } from './storage.js';
-import { classesFor, newWorkerKinds, placementCheck, type Finding } from './placement.js';
+import { classesFor, roleClasses, newWorkerKinds, placementCheck, type Finding } from './placement.js';
+import { isModelTier } from './model-needs.js';
 import type { PlacementAdvice } from './placement-advice.js';
 import { fresh, kindRefusal, kindSubject, slotsOf } from './kinds.js';
 
@@ -30,7 +31,7 @@ export { classesFor };
 export function offeredTask(s: Store, role: string, room: Pick<PickOptions, 'load' | 'mem'> = {}, ready?: (task: string) => boolean): string | undefined {
   const { open_work_roles: open, orchestrator } = workspaceSettings(s);
   if (coordinators(orchestrator).includes(role) || (open !== null && !open.includes(role))) return;
-  const r = s.role(role), needs = classesFor(r.provider, r.model);
+  const needs = roleClasses(s, role);
   if (!needs.length) return;
   // A waiter must still deliver STOP and mail if machine capacity is unreadable.
   let capacity: ReturnType<typeof machine>;
@@ -138,9 +139,14 @@ function placedFor(s: Store, row: Row, role: string | undefined): Finding[] | un
   const refused = (f: Finding[]) => f.some(x => x.level === 'refuse');
   const kind = row.for_kind && !row.owner ? String(row.for_kind) : undefined;
   if (role) { if (kind && kindRefusal(s, row, role)) return undefined; const f = placementCheck(s, { act: 'take', role, task: row }); return refused(f) ? undefined : f; }
-  if (kind) { const f = placementCheck(s, { act: 'take', role: 'new worker', task: row, subject: kindSubject(kind) }); return refused(f) ? undefined : f; }
+  if (kind) {
+    if (isModelTier(row.needs) && !slotsOf(s, kind).slots.some(name =>
+      roleClasses(s, name).includes(row.needs) && !refused(placementCheck(s, { act: 'take', role: name, task: row })))) return undefined;
+    const f = placementCheck(s, { act: 'take', role: 'new worker', task: row, subject: kindSubject(kind) });
+    return refused(f) ? undefined : f;
+  }
   const kinds = newWorkerKinds(s, row.needs ?? 'opus');
-  if (!kinds.length) return [];
+  if (!kinds.length) return isModelTier(row.needs) ? undefined : [];
   const fits = kinds.map(k => placementCheck(s, { act: 'take', role: 'new worker', task: row, subject: k })).filter(f => !refused(f));
   return fits.length ? fits[0] : undefined;
 }

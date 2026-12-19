@@ -7,6 +7,7 @@
 import { currentPrincipal } from './principal-history.js';
 import { AppError, check } from './errors.js';
 import { modelKey } from './merges.js';
+import { isModelTier, modelTier, providerOfFamily, TASK_SCOPES } from './model-needs.js';
 import { type Row, type Store } from './storage.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { CATEGORIES, NEEDS, TYPES } from './tasks.js';
@@ -14,7 +15,7 @@ import { CATEGORIES, NEEDS, TYPES } from './tasks.js';
 export const ACTS = ['route', 'take', 'read'] as const;
 export type Act = typeof ACTS[number];
 export const UI_STAGES = ['draft', 'change', 'complex-change', 'final-look'];
-export const SCOPES = ['single-file'];
+export const SCOPES: readonly string[] = TASK_SCOPES;
 const BUILD_CATEGORIES = ['engine', 'studio', 'service'];
 const NOT_BUILD_TYPES = ['research', 'design', 'review', 'decision'];
 const STALE_MINUTES = 30;
@@ -23,7 +24,7 @@ export const RULE_PREFIX = 'placement.';
 export interface Finding { level: 'warn' | 'refuse'; rule: string; text: string; report?: boolean }
 export interface Snapshot { principal_id?: string; incarnation?: number; generation?: number; alias?: string; model: string | null; advisor: string | null; family: string | null; advisor_family: string | null; session: string | null }
 /** advisor_unknown: no record says whether there was an advisor (advisor_family is then null, and not "none"). */
-interface Who { family: string | null; advisor_family: string | null; advisor_unknown?: boolean }
+interface Who { family: string | null; advisor_family: string | null; advisor_unknown?: boolean; provider?: string | null }
 interface Author extends Who { role: string | null; session: string | null; at: string; source: string }
 
 /** A model's family: claude-opus-5-5 is opus, gpt-6.3-astra is astra, a bare family word is itself; anything else is unknown (null). */
@@ -255,6 +256,18 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   const families = [...new Set(authors.flatMap(a => [a.family, a.advisor_family]).filter((x): x is string => !!x))];
   const f: Facts = { task, build: isBuild(task), critical: isCritical(task), authors, families, mixed: primary.size > 1, unknown: act === 'read' && (!authors.length || authors.some(a => !a.family || a.advisor_unknown)) };
   const me = input.subject ? { ...input.subject, session: null, model: null, advisor: null } : snapshotOf(s, role), who = { role, family: me.family, advisor_family: me.advisor_family };
+  const provider = input.subject ? input.subject.provider ?? providerOfFamily(me.family) : r.provider;
+  if (isModelTier(task.needs)) {
+    if (act !== 'read' && modelTier(provider ?? null, me.family, me.advisor_family) !== task.needs) {
+      out.push({ level: 'refuse', rule: 'model-tier', text: `${role} (${me.family ?? 'unknown'}${me.advisor_family ? ` with ${me.advisor_family}` : ''}) does not fit ${task.needs}` });
+    }
+    if ((task.ui === 'final-look' || (task.ui === 'draft' && act !== 'read')) && (provider !== 'codex' || me.family !== 'astra')) {
+      out.push({ level: 'refuse', rule: 'tier-ui', text: 'UI drafts and final look are reserved for Astra' });
+    }
+  }
+  if (act !== 'read' && (task.scope === 'architecture' || task.scope === 'business') && (provider !== 'claude' || me.family !== 'fable')) {
+    out.push({ level: 'refuse', rule: 'tier-decision', text: `${task.scope} decisions are reserved for Fable` });
+  }
   // Built-in: own work. The same session that contributed, or a family (an advisor's too) it counts as its own.
   if (act === 'read' && authors.length) {
     const since = authors.map(a => a.at).sort()[0];
@@ -284,8 +297,8 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
     const said = `${x.key} v${x.version}${x.clause.source ? ` (${x.clause.source})` : ''}: ${x.clause.text ?? `${role} (${me.family ?? 'unknown'}${me.advisor_family ? ` with ${me.advisor_family}` : ''}) does not fit`}`;
     out.push(x.clause.mode === 'report' ? { level: 'warn', rule: x.key, text: `would ${x.clause.level}: ${said}`, report: true } : { level: x.clause.level, rule: x.key, text: said });
   }
-  if (act !== 'read' && !input.subject) {
-    const classes = classesFor(r.provider, r.model), needs = task.needs ?? 'opus';
+  if (act !== 'read' && !input.subject && !isModelTier(task.needs)) {
+    const classes = classesFor(r.provider, r.model, me.advisor), needs = task.needs ?? 'opus';
     // T4315 (from T4280): a body that names the role, or its kind (sol for sol-2), has assigned it on purpose.
     const word = (w: string) => w.length >= 3 && new RegExp(`(^|[^a-z0-9])${w.replace(/[^a-z0-9]/gi, '\\$&')}($|[^a-z0-9])`, 'i').test(String(task.body ?? ''));
     const named = word(role) || word(role.replace(/-?[0-9]+$/, ''));
@@ -293,11 +306,36 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   }
   return out;
 }
-/** Legacy task classes used by pick and the supervisor. */
-export function classesFor(provider: string | null, model: string | null): string[] {
-  if (provider === 'codex') return ['review'];
-  if (provider !== 'claude') return [];
-  return /sonnet/.test(model ?? '') ? ['sonnet'] : /opus/.test(model ?? '') ? ['opus', 'core'] : [];
+/** Preserve every legacy class and add the explicitly requested tier where it fits. */
+export function classesFor(provider: string | null, model: string | null, advisor: string | null = null): string[] {
+  const legacy = provider === 'codex' ? ['review'] : provider === 'claude' && /sonnet/.test(model ?? '') ? ['sonnet'] :
+    provider === 'claude' && /opus/.test(model ?? '') ? ['opus', 'core'] : [];
+  const tier = modelTier(provider, familyOf(model), familyOf(advisor));
+  return tier ? [...legacy, tier] : legacy;
+}
+
+export function roleClasses(s: Store, role: string): string[] {
+  const { model, advisor } = snapshotOf(s, role);
+  return classesFor(s.role(role).provider, model, advisor);
+}
+
+/** Inventory and proposals only. Legacy core/read obligations and named work stay visible for manual decisions. */
+export function tierMap(s: Store, limit: number): Row {
+  return s.snapshot(() => {
+    const rows = s.all("SELECT id,version,needs,owner,for_role,for_kind,human_only,ui,scope,status FROM tasks WHERE workspace_id=? AND kind='work' AND status NOT IN ('done','dropped') ORDER BY id", s.ws);
+    return {
+      total: rows.length, omitted: Math.max(0, rows.length - limit),
+      tasks: rows.slice(0, limit).map(row => {
+        const base = { task: `T${row.id}`, version: row.version, needs: row.needs, proposed: null };
+        if (row.owner || row.for_role || row.for_kind || row.human_only || row.status !== 'open')
+          return { ...base, reason: 'Existing route, human-only or non-open task' };
+        if (isModelTier(row.needs)) return { ...base, reason: 'Already marked with a tier' };
+        if (row.needs === 'opus' && !row.ui && !['architecture', 'business'].includes(row.scope))
+          return { ...base, proposed: 'tier-2', reason: 'Explicit Opus class. Check the broader eligibility before retagging.' };
+        return { ...base, reason: row.needs === null ? 'Unset legacy default' : 'Review the model, advisor and any specialist requirements' };
+      }),
+    };
+  });
 }
 // Held before the rule began: the role took or was handed the task before `from`, and holds it still.
 function heldSince(s: Store, task: Row, role: string, from: string): boolean {
@@ -344,10 +382,11 @@ export function enforcePlacement(s: Store, input: CheckInput, reason?: string): 
 /** The kinds of worker a new worker for a task could be: the family and advisor of each agent role of the task's class. */
 export function newWorkerKinds(s: Store, needs: string): Who[] {
   const settings = workspaceSettings(s) as unknown as Row, seen = new Map<string, Who>();
-  for (const r of s.all("SELECT name,provider,model FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0 AND name NOT GLOB '@*'", s.ws)) {
-    if (!classesFor(r.provider, r.model).includes(needs)) continue;
-    const who = { family: familyOf(r.model), advisor_family: familyOf(settingsAdvisor(settings, r.name)) };
-    seen.set(`${who.family}/${who.advisor_family}`, who);
+  for (const r of s.all("SELECT name,provider,model FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0 AND name NOT GLOB '@*' ORDER BY name", s.ws)) {
+    const advisor = settingsAdvisor(settings, r.name);
+    if (!classesFor(r.provider, r.model, advisor).includes(needs)) continue;
+    const who = { provider: r.provider, family: familyOf(r.model), advisor_family: familyOf(advisor) };
+    seen.set(`${who.provider}/${who.family}/${who.advisor_family}`, who);
   }
   return [...seen.values()];
 }

@@ -1,7 +1,8 @@
 import { activeStop } from './control.js';
 import { holdActive, holdReason } from './install-hold.js';
 import { barredRoles, pick, type PickOptions } from './pick.js';
-import { classesFor, familyOf, newWorkerKinds, placementCheck } from './placement.js';
+import { familyOf, newWorkerKinds, placementCheck, roleClasses } from './placement.js';
+import { providerOfFamily } from './model-needs.js';
 import type { Row, Store } from './storage.js';
 import { liveWorker, startAskedFor } from './supervisor-placement.js';
 import { EFFORTS, pendingHandoff } from './tasks.js';
@@ -16,13 +17,6 @@ export interface PlacementAdvice { state: 'ordinary' | 'unknown' | 'preserve' | 
 // The ordinary STOP lookup accepts role names. For an allocated identity, treat active workspace STOPs conservatively.
 export const adviceStop = (s: Store, role: string | null): boolean => activeStop(s, role && !role.startsWith('@') ? [role] : []);
 
-export function providerOfFamily(family: string | null): Provider | 'gemini' | undefined {
-  if (family && ['astra', 'sol', 'terra'].includes(family)) return 'codex';
-  if (family && ['fable', 'opus', 'sonnet', 'haiku'].includes(family)) return 'claude';
-  if (family === 'gemini') return 'gemini';
-  return undefined;
-}
-
 /** A role spends capacity from its primary provider and any provider its advisor uses. */
 export function providersAvailable(usage: Usage, provider: string, advisor: string | null, forReview = false): boolean {
   const available = (name: string) => usage.some(entry => entry.provider === name &&
@@ -32,7 +26,7 @@ export function providersAvailable(usage: Usage, provider: string, advisor: stri
 }
 
 function eligible(s: Store, task: Row, role: Row, now: number): boolean {
-  return classesFor(role.provider, role.model).includes(task.needs ?? 'opus') &&
+  return roleClasses(s, role.name).includes(task.needs ?? 'opus') &&
     (!task.effort || (EFFORTS.includes(role.reasoning_effort) && EFFORTS.indexOf(role.reasoning_effort) >= EFFORTS.indexOf(task.effort))) &&
     !activeStop(s, [role.name]) &&
     !(role.usage_until && Date.parse(role.usage_until) > now) &&

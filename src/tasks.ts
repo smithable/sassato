@@ -13,6 +13,7 @@ import { isRelay } from './said.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
 import { recordClosing } from './stats.js';
 import { mergesOf, pullRef } from './merges.js';
+import { TASK_NEEDS } from './model-needs.js';
 import { enforcePlacement, snapshotOf, SCOPES, UI_STAGES, type Act } from './placement.js';
 import { currentReservation, holdOf, isKind, kindRefusal, kindSubject, kindValue, launchedBy, namedSlot, requireSlots, slotOf } from './kinds.js';
 import { createHash, randomBytes } from 'node:crypto';
@@ -152,7 +153,7 @@ export const NOW = 90;
 const nowRule = 'Only a human sets or lowers priority ' + NOW + ' and above (now)';
 
 // T2834: the model class a task needs; core is Opus with Fable's read before merge.
-export const NEEDS = ['sonnet', 'opus', 'core', 'review'];
+export const NEEDS = TASK_NEEDS;
 // T2848: the effort level a start uses; unset means the model's own default.
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const effortValue = (v: string) => { check(EFFORTS.includes(v), `--effort takes ${EFFORTS.join(', ')}, or none to clear it`, 2); return v; };
