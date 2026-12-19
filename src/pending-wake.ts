@@ -5,6 +5,7 @@ import { currentPing, noticeBody } from './supervisor-notices.js';
 import { activeStop, stopStatus } from './control.js';
 import { assertOrdinaryLaunchAllowed, assertManagedThreadOwn, type ManagedWatchGrant } from './launch-admission.js';
 import { check } from './errors.js';
+import { kindRefusal } from './kinds.js';
 import { getNotificationProgress, saveNotificationProgress, type NotificationProgress } from './notification-progress.js';
 import type { Store } from './storage.js';
 import type { WaitResult } from './mail-wait.js';
@@ -174,6 +175,36 @@ function refreshPing(s: Store, result: WaitResult): void {
     total: 1, settle: 0, settle_max: 0, has_more: false, flush: 'immediate' };
 }
 
+/**
+ * T4315: a task-ready entry staged while a slot could take its kind task is judged again when it is delivered: a slot that
+ * took other work since is refused by the fresh-session rule, so the digest must not advertise the task. The entry stays
+ * (cursor and delivered-entry bookkeeping are unchanged), marked overtaken; a wake naming only tasks says it in a digest.
+ */
+function refreshTaskReady(s: Store, result: WaitResult): void {
+  const stale = (task: string): boolean => {
+    const row = s.get('SELECT * FROM tasks WHERE workspace_id=? AND id=?', s.ws, Number(task.slice(1)));
+    return !!row && !!row.for_kind && !row.owner && row.status === 'open' && !!kindRefusal(s, row, result.role);
+  };
+  for (const entry of result.digest?.entries.filter(e => e.kind === 'task-ready') ?? []) {
+    const ids = entry.tasks?.length ? entry.tasks : [entry.task ?? entry.id];
+    const gone = ids.filter(stale);
+    if (!gone.length) continue;
+    const kept = ids.filter(id => !gone.includes(id));
+    if (kept.length) { entry.tasks = kept; if (entry.task && gone.includes(entry.task)) entry.task = kept[0]; continue; }
+    entry.kind = 'overtaken';
+    entry.summary = `Overtaken: ${gone.join(', ')} is for a kind and this slot can no longer take it (it took other work since).`;
+  }
+  if (result.reason !== 'task-ready' || result.digest || !result.tasks?.length) return;
+  const gone = result.tasks.filter(stale), kept = result.tasks.filter(t => !gone.includes(t));
+  if (!gone.length) return;
+  result.tasks = kept;
+  if (kept.length) { result.task = kept[0]; return; }
+  result.reason = 'digest';
+  result.digest = { entries: [{ id: result.role, from: 'supervisor', kind: 'overtaken', group: 'other',
+    summary: `Overtaken: ${gone.join(', ')} is for a kind and this slot can no longer take it (it took other work since).` }],
+    total: 1, settle: 0, settle_max: 0, has_more: false, flush: 'immediate' };
+}
+
 export function readPendingWake(s: Store, thread: string | undefined) {
   return s.snapshot(() => {
     const row=latest(s,'wake-delivery');
@@ -186,6 +217,7 @@ export function readPendingWake(s: Store, thread: string | undefined) {
         s.ws,id)?.body ?? '');
     }
     refreshPing(s,pending.result);
+    refreshTaskReady(s,pending.result);
     const checkBinding=()=>check(enrollment(s,pending.epoch).thread===thread,'Pending wake belongs to a different Codex thread',4);
     checkBinding();
     originalProgress(s,pending.progress);

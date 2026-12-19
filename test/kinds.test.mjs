@@ -8,11 +8,13 @@ import { SCHEMA_VERSION, Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask, updateTask, takeTask, releaseTask, submitTask, reviewTask, handoffTask, listTaskPage, dropTask, reopenTask, blockTask, resolveBlocker } from '../dist/tasks.js';
 import { idleWorkFinished } from '../dist/supervisor-idle.js';
-import { setRole, send } from '../dist/coordination.js';
+import { setRole, send, registerSession } from '../dist/coordination.js';
 import { setRoleAdvisor, setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { pick, offeredTask } from '../dist/pick.js';
 import { slotsOf, kindsOf, fresh, currentReservation, launchedBy } from '../dist/kinds.js';
 import { waitForWork } from '../dist/mail-wait.js';
+import { enrollPendingWake, readPendingWake, stagePendingWake } from '../dist/pending-wake.js';
+import { getNotificationProgress, saveNotificationProgress } from '../dist/notification-progress.js';
 import { startNext, assertFinishStart, returnPicked, endReservation } from '../dist/supervisor-next.js';
 import { openStart, rolesAsked } from '../dist/supervisor-start.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
@@ -386,4 +388,30 @@ test('the task-ready wake for kind work skips a slot the fresh-session rule woul
       if (expected === 'task-ready') assert.deepEqual(got.tasks, [row.id]);
     } finally { r.close(); }
   }
+});
+
+test('a staged task-ready entry is judged again at delivery: a slot that took other work since is not told of the kind task (T4315)', async t => {
+  const { s, path } = fixture(t);
+  const thread = '3f1d2c4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f';
+  const slot = new Store(path, 'astra-2'); slot.use('team'); t.after(() => { if (slot.db.isOpen) slot.close(); });
+  const session = registerSession(slot, { provider: 'codex', external_id: thread });
+  s.run('UPDATE sessions SET started_at=? WHERE workspace_id=? AND role=?', iso(Date.now() - 3_600_000), s.ws, 'astra-2');
+  const epoch = enrollPendingWake(slot, { session: Number(session.id.slice(1)), thread });
+  saveNotificationProgress(slot, { cursor: s.get('SELECT max(id) n FROM events').n, expected_version: 0 });
+  const progress = getNotificationProgress(slot);
+  const row = kindTask(s, 'astra-*');
+  const result = await waitForWork(slot, { since: progress.cursor, settle: 0, timeout: 1 });
+  assert.equal(result.reason, 'task-ready'); assert.deepEqual(result.tasks, [row.id], 'eligible when staged');
+  stagePendingWake(slot, epoch, progress, result);
+  // the slot takes work of its own before the digest is read: it is no longer a fresh slot
+  const own = as(s, 'human', () => addTask(s, { title: 'Own work', forRole: 'astra-2' }));
+  as(s, 'astra-2', () => takeTask(s, own.id));
+  const read = readPendingWake(slot, thread);
+  const shown = JSON.stringify(read.result);
+  assert.ok(!read.result.tasks?.includes(row.id), shown);
+  assert.equal(read.result.reason, 'digest'); assert.equal(read.result.digest.entries[0].kind, 'overtaken');
+  assert.match(read.result.digest.entries[0].summary, new RegExp(`${row.id} is for a kind`));
+  assert.equal(read.commit().saved, true, 'the cursor still advances');
+  // and still staged for a slot that stays fresh: nothing is dropped
+  code(() => as(s, 'astra-2', () => takeTask(s, row.id)), 3, /wants a fresh session/);
 });
