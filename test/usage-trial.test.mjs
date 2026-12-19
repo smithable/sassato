@@ -1,0 +1,113 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { usageTrialReport } from '../dist/usage-trial.js';
+
+const period = { since: '2026-12-19T00:00:00+02:00', until: '2026-12-26T00:00:00+02:00', source: 'synthetic' };
+const t = (time) => `2026-12-19T${time}:00+02:00`;
+const head = 'a'.repeat(40);
+const stamp = (value) => Date.parse(value);
+const reading = (at, reset, used) => ({ read_at: at, resets_at: stamp(reset) / 1000, used_percent: used, source: 'fixture' });
+const window = (at, reset, used, severity, heldUntil) => ({ reading: reading(at, reset, used), severity, ...(heldUntil ? { heldUntil: stamp(heldUntil) } : {}) });
+const sample = (at, short, weekly) => ({
+  entity_id: 'codex', created_at: at, detail: { at: stamp(at), windows: { short, weekly } },
+});
+
+test('seven local calendar days accept a daylight-saving boundary and distinguish unavailable data', () => {
+  const report = usageTrialReport({
+    since: '2026-10-23T00:00:00+03:00', until: '2026-10-30T00:00:00+02:00', source: 'synthetic',
+    alerts: [], ha_coverage: [],
+  });
+  assert.equal(report.alerts, 0);
+  assert.equal(report.reviews, null);
+  assert.equal(report.task_stats, null);
+  assert.equal(report.ha_coverage.unknown_minutes, 169 * 60);
+  assert.throws(() => usageTrialReport({ ...period, until: '2026-12-26T01:00:00+02:00' }), /seven complete/);
+});
+
+test('separate windows record transitions and only count verified post-reset recovery', () => {
+  const shortReset = t('01:10'), nextShort = t('05:00'), weeklyReset = t('04:00');
+  const report = usageTrialReport({
+    ...period,
+    usage_events: [
+      sample(t('01:00'), window(t('01:00'), shortReset, 98, 2), window(t('01:00'), weeklyReset, 60, 0)),
+      sample(t('01:06'), window(t('01:06'), shortReset, 99, 3, shortReset), window(t('01:06'), weeklyReset, 99, 3, weeklyReset)),
+      sample(t('01:11'), window(t('01:11'), nextShort, 20, 3, shortReset), window(t('01:11'), weeklyReset, 99, 3, weeklyReset)),
+      sample(t('01:14'), window(t('01:14'), nextShort, 20, 1, shortReset), window(t('01:14'), weeklyReset, 99, 3, weeklyReset)),
+    ],
+    alerts: [
+      { at: t('01:00'), provider: 'codex', transition_id: 'one' },
+      { at: t('01:01'), provider: 'codex', transition_id: 'one' },
+      { at: t('01:06'), provider: 'codex', transition_id: 'two' },
+    ],
+  });
+  const codex = report.usage.find(item => item.provider === 'codex');
+  assert.equal(codex.samples, 4);
+  assert.equal(codex.observed_transitions, 1);
+  assert.deepEqual(codex.reset_recovery_minutes.short, { eligible: 1, observed: 1, median: 4 });
+  assert.deepEqual(codex.reset_recovery_minutes.weekly, { eligible: 1, observed: 0, median: null });
+  assert.equal(report.alerts, 2);
+});
+
+test('open review blocks, HA gaps and rollback keep their observed scope', () => {
+  const report = usageTrialReport({
+    ...period,
+    blocked_reviews: [{ task: 'T1', from: t('01:00'), to: t('01:30') }, { task: 'T1', from: t('01:20'), to: t('01:40') }, { task: 'T2', from: '2026-12-25T23:55:00+02:00' }],
+    ha_coverage: [{ from: t('01:00'), to: t('01:30'), available: true }, { from: t('01:30'), to: t('02:00'), available: false }],
+    rollback: [{ at: t('02:00'), ordinary_pick_restored: true, existing_holds_preserved: true, review_gates_preserved: true },
+      { at: t('02:10'), ordinary_pick_restored: true, existing_holds_preserved: false, review_gates_preserved: true }],
+  });
+  assert.deepEqual(report.blocked_reviews, { tasks: 2, blocked_task_minutes: 45, still_blocked: 1 });
+  assert.deepEqual(report.ha_coverage, { available_minutes: 30, unavailable_minutes: 30, unknown_minutes: 7 * 24 * 60 - 60 });
+  assert.deepEqual(report.rollback, [{ verified: true }, { verified: false }]);
+  assert.throws(() => usageTrialReport({
+    ...period,
+    ha_coverage: [{ from: t('01:00'), to: t('01:30'), available: true }, { from: t('01:20'), to: t('01:40'), available: false }],
+  }), /conflicting/);
+});
+
+test('review outcomes and coverage retain proof, count unique findings and gate placement comparisons', () => {
+  const bundle = {
+    ...period,
+    reviews: [
+      { at: t('01:05'), task: 'T1', final_commit: head, findings: [{ id: 'one', severity: 'high' }] },
+      { at: t('01:15'), task: 'T1', final_commit: head, shadow_pass: false, actual_pass: true, added_delay_minutes: 4,
+        tokens: 100, token_source: 'fixture-import', findings: [{ id: 'one', severity: 'high' }, { id: 'two', severity: 'medium' }] },
+      { at: t('01:30'), task: 'T2', final_commit: head, shadow_pass: true, tokens: 900 },
+    ],
+    placements: [{ at: t('01:00'), task: 'T1', suggested_provider: 'codex', actual_provider: 'claude', guard_violation: false }],
+    task_stats: { tasks: [
+      { task: 'T1', closed_at: t('01:20'), minutes: 25, blocked_minutes: 5, review_rounds: 2 },
+      { task: 'T3', closed_at: t('02:00'), minutes: 500 },
+    ] },
+  };
+  const report = usageTrialReport(bundle);
+  assert.deepEqual(report.reviews.outcomes, { pass_pass: 0, pass_hold: 0, hold_pass: 1, hold_hold: 0, unknown: 1 });
+  assert.deepEqual(report.reviews.tokens, { observed: 1, total: 100 });
+  assert.equal(report.reviews.unique_serious_findings, 2);
+  assert.equal(report.reviews.added_delay_minutes.median, 4);
+  assert.equal(report.task_stats.matched, 1);
+  assert.equal(report.task_stats.elapsed_minutes.median, 25);
+  assert.deepEqual(report.guard_violations, { observed: 1, violations: 0 });
+  assert.equal(report.placement_comparison, null);
+  const tier = usageTrialReport({ ...bundle, tier_evidence: 'synthetic integrated tests' });
+  assert.equal(tier.placement_comparison.paired, 1);
+  assert.deepEqual(tier.placement_comparison.daily['2026-12-19'], { paired: 1, matches: 0 });
+});
+
+test('the offline command prints an aggregate without copying task keys or raw findings', (context) => {
+  const dir = mkdtempSync(join(tmpdir(), 'usage-trial-report-'));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'synthetic.json');
+  writeFileSync(path, JSON.stringify({
+    ...period,
+    reviews: [{ at: t('01:00'), task: 'fixture-task-key', final_commit: head, findings: [{ id: 'fixture-finding', severity: 'medium' }] }],
+  }));
+  const child = spawnSync(process.execPath, ['scripts/advisory-trial-report.mjs', path], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(JSON.parse(child.stdout).reviews.unique_serious_findings, 1);
+  assert.doesNotMatch(child.stdout, /fixture-task-key|fixture-finding/);
+});
