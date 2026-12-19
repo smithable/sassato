@@ -641,6 +641,14 @@ When `supervise run` starts (boot, a WSL restart, its own restart) it asks, once
 
 `supervise status [--log PATH]` adds `supervised_roles`: per role the generation and its state, the process and its state, the last heartbeat, the last supervisor action, whether a start is asked or the role is blocked, and the log path.
 
+The `advisory_usage` field shows short and weekly headroom for Claude and Codex. Each window has its own
+reset time. Its headroom becomes unknown when the reading is missing, invalid, expired or over 15 minutes old.
+Placement advice uses the tightest known window, with tiers at 15%, 5% and 1% remaining. Two fresh
+readings above 20%, 10% or 3% are required to leave the corresponding tier. A usage hold at 1% stays
+in the advice until that window's reset. A provider with an unknown window cannot qualify as healthy.
+The separate review comparison signal uses 10% remaining in either fresh window. Existing start and
+replacement holds still use the `usage` field's rules.
+
 **Delayed starts after an install (T3884)**
 
 When a new build ended the latest install hold, `supervise status` includes `install_advice`. This describes

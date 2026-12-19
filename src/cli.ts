@@ -82,6 +82,7 @@ import { clearReplacementBlock } from './supervisor-successor.js';
 import { withdrawHandover } from './supervisor-handover.js';
 import { actWithStartAll } from './supervisor-startall.js';
 import { usageStatus } from './usage-readings.js';
+import { advisoryUsageStatus } from './usage-advisory.js';
 import { hasControllingTerminal, parentRole } from './write-origin.js';
 import { checkFirstStart, renderFirstStartCheck } from './supervisor-check.js';
 import { roleStatus } from './supervisor-rolestatus.js';
@@ -1000,7 +1001,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'supervise check': {const role=arg('worker role');empty();result=checkFirstStart(s,role,{task:str('task'),checkout:str('checkout')});break;}
         case 'supervise start': {const role=arg('worker role');empty();result=requestStart(s,role,need('task'),need('checkout'));break;}
         case 'supervise log': {empty();const skipped={count:0};result=supervisorService.readLog(supervisorService.logDestination(str('log')),{since:str('since'),role:str('role'),limit:str('limit')===undefined?undefined:integer(str('limit')!,'limit'),skipped});if(skipped.count)process.stderr.write(`sassato: ${skipped.count} log line(s) with no readable time or not JSON were left out\n`);break;}
-        case 'supervise status': empty();result={...supervisor.supervisorStatus(s),supervised_roles:roleStatus(s,supervisorService.logDestination(str('log'))),usage:usageStatus(s)};break;
+        case 'supervise status': empty();result={...supervisor.supervisorStatus(s),supervised_roles:roleStatus(s,supervisorService.logDestination(str('log'))),usage:usageStatus(s),advisory_usage:advisoryUsageStatus(s)};break;
         case 'supervise ping': {const role=arg('worker role');empty();result=supervisor.requestSupervisorPing(s,role);break;}
         case 'supervise ack': {const nonce=arg('ping nonce');empty();result=supervisor.acknowledgeSupervisorPing(s,nonce,integer(need('generation'),'worker generation'));break;}
         case 'checkout register': empty();result=checkouts.registerCheckout(s,need('dir'));break;
