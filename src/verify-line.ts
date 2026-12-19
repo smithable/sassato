@@ -102,6 +102,9 @@ export function requireLines(task: string, missing: { evidence: boolean; verify:
  */
 export function missingPaths(line: string): string[] {
   if (/^no evidence/i.test(line)) return [];
-  const found = [...line.matchAll(/(?:^|[\s(])((?:~\/|\/)[^\s,;)]+)|(?:^|[\s(])([\w.-]+(?:\/[\w.-]+)+\.[A-Za-z]\w*)(?::\d+){0,2}(?![\w/]|\.\w)/g)].map((m) => (m[1] ?? m[2]).replace(/[.:]+$/, '').replace(/(?::\d+){1,2}$/, ''));
+  // A bounded `git diff <commit> <commit> -- <relative file>` cites a path at
+  // revisions, not on disk. Recognize only hex commits and one file; never run Git.
+  const local = line.replace(/(^|[\s(])git diff [a-fA-F0-9]{7,40} [a-fA-F0-9]{7,40} -- (?!\.\.?\/)[\w.-]+(?:\/(?!\.\.?\/)[\w.-]+)+\.[A-Za-z]\w*(?=$|[\s,;)])/g, '$1');
+  const found = [...local.matchAll(/(?:^|[\s(])((?:~\/|\/)[^\s,;)]+)|(?:^|[\s(])([\w.-]+(?:\/[\w.-]+)+\.[A-Za-z]\w*)(?::\d+){0,2}(?![\w/]|\.\w)/g)].map((m) => (m[1] ?? m[2]).replace(/[.:]+$/, '').replace(/(?::\d+){1,2}$/, ''));
   return found.filter((p) => !p.includes('://') && !existsSync(p.startsWith('~') ? homedir() + p.slice(1) : p));
 }
