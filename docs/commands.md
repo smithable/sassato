@@ -872,6 +872,12 @@ the human wrote in it. Like `said` it prints nothing and always exits 0, and onl
   other nonhuman metadata are labeled without a human author. An unclassified hook capture that exactly matches the body
   of a registered Sassato schedule for that chat is shown as a possible schedule. This is a viewing hint only. The existing
   repeated-text filter still counts other repetitions in `repeated` and leaves them out without `--repeated`.
+  `--search` takes every word, in any case, from the entry's text, its replies, and the tasks it led to: their
+  references, titles and the notes written on them (T4148). With a search each entry lists, as `notes`, the notes on
+  those tasks that hold one of the words: for each word found only in notes the newest note holding it, then the newest
+  others, five in all unless more words need one. Every note is searched, however many. Only what is shown is searched: a withheld message, reply, title or note
+  is neither matched nor listed. Each also says, as `matched`, where its words were found (`message`, `reply`,
+  `T1 title`, `T1 note`); the web page lists the hits first, one line each, linking to the full entry.
   Texts, titles and stated parts that may
   hold a secret are withheld, and a search looks only at what is shown. No session, turn or file is named. It is read by
   those who read the record, and by a viewer role a human named: `workspace set --said-viewers ROLE --as HUMAN`

@@ -239,15 +239,19 @@ function saidItem(item) {
     item.unanswered ? `<span class="badge stale">Part not answered</span>` : "",
     open ? `<span class="badge stale">Still open: ${open}</span>` : "",
     item.question ? '<span class="badge">Question</span>' : "",
+    item.matched?.length ? `<span class="badge">Found in: ${escape(item.matched.join(", "))}</span>` : "",
   ].join("");
   const led = item.led_to.map((one) => `<li>${/^T\d+$/.test(one.ref) ? `<a href="/tasks?q=${one.ref}">${one.ref}</a>` : escape(one.ref)} ${one.title === null
     ? '<span class="subtle">(title not shown)</span>' : escape(one.title)} <span class="badge${one.open ? " stale" : " good"}">${escape(one.state)}</span></li>`).join("");
+  // T4148: with a search, the matching notes on the tasks the entry led to, each linked to its task.
+  const notes = (item.notes ?? []).map((note) => `<div class="reply"><p class="subtle"><a href="/tasks?q=${encodeURIComponent(note.ref)}">${escape(note.ref)}</a> · note by ${escape(note.by)} ${time(note.at)}</p>${note.text === null
+    ? '<p class="subtle">(not shown: it may hold a secret)</p>' : `<p>${escape(note.text)}</p>`}</div>`).join("");
   const replies = item.replies.map((reply) => `<div class="reply"><p class="subtle">${escape(reply.by)} replied ${time(reply.at)}</p>${body(reply, words)}</div>`).join("");
   return `<article class="card" id="said-${Number(item.id)}"><p class="subtle">${time(item.said_at)} · to ${escape(item.to)} · <a href="/said?q=%23${Number(item.id)}">said ${Number(item.id)}</a></p>
 ${body(item, message)}${marks ? `<div class="marks">${marks}</div>` : ""}
 ${replies || (item.reply === "unknown" ? '<p class="reply none subtle">The reply was not kept: this is from before replies were.</p>' : "")}
 ${item.unanswered ? `<p class="reply none"><strong>Not answered yet:</strong> ${escape(item.unanswered)}</p>` : ""}
-${led ? `<ul class="led">${led}</ul>` : ""}</article>`;
+${led ? `<ul class="led">${led}</ul>` : ""}${notes ? `<div class="notes"><p class="subtle">Notes on these tasks that match</p>${notes}</div>` : ""}</article>`;
 }
 
 export function saidPage({ at, value }, query) {
@@ -259,13 +263,17 @@ export function saidPage({ at, value }, query) {
     return `/said?${escape(params.toString())}`;
   };
   const form = `<form class="filter" action="/said" method="get">
-<label class="search">Search<input name="q" value="${escape(search)}" placeholder="Words in a message or its reply" maxlength="200"></label>
+<label class="search">Search<input name="q" value="${escape(search)}" placeholder="Words in a message, its reply, or the tasks and notes it led to" maxlength="200"></label>
 <label class="check"><input type="checkbox" name="questions" value="1"${questions ? " checked" : ""}>Questions only</label>
 ${repeated ? '<input type="hidden" name="repeated" value="1">' : ""}<button type="submit">Show</button></form>`;
   const { items, total, page, pages } = value;
   const left = value.repeated
     ? `<p class="caption subtle">${value.repeated} sent again and again, as a schedule does, ${repeated ? `are shown. <a href="${address({ repeated: "" })}">Leave them out</a>` : `are left out. <a href="${address({ repeated: "1" })}">Show them</a>`}</p>` : "";
-  return layout("/said", "What you said", `${form}${items.length ? `<div class="said">${items.map(saidItem).join("\n")}</div>` : '<p class="subtle">Nothing found.</p>'}
+  // T4148: with a search, a short index of the hits first, each a line linking to its card below, so a long list can be scanned.
+  const first = (item) => item.text === null ? "(not shown)" : String(item.text).replace(/^[ \t]*>/gm, " ").replace(/[#*_`|\[\]()]/g, " ").replace(/\s+/g, " ").trim().slice(0, 90);
+  const index = search && items.length > 1 ? `<ol class="hits">${items.map((item) => `<li><a href="#said-${Number(item.id)}">said ${Number(item.id)}</a> · ${time(item.said_at)} · ${escape(first(item))}${
+    item.matched?.length ? ` <span class="subtle">(${escape(item.matched.join(", "))})</span>` : ""}</li>`).join("")}</ol>` : "";
+  return layout("/said", "What you said", `${form}${index}${items.length ? `<div class="said">${items.map(saidItem).join("\n")}</div>` : '<p class="subtle">Nothing found.</p>'}
 <p class="caption subtle">${total} in all · Page ${page} of ${pages}</p>${left}
 ${pages > 1 ? `<div class="pager">${page > 1 ? `<a href="${address({ page: page - 1 })}">Newer</a>` : ""}${page < pages ? `<a href="${address({ page: page + 1 })}">Older</a>` : ""}</div>` : ""}`, at);
 }
