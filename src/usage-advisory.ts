@@ -25,8 +25,11 @@ interface WindowState {
 interface Snapshot {
   at: number;
   windows: Record<Window, WindowState>;
-  refusal?: { retryAt?: number; recoveryAt?: number };
+  refusal?: { severity: number; retryAt?: number; recoveryAt?: number };
 }
+
+const entrySeverity = (used: number) => used >= 99 ? 3 : used >= 95 ? 2 : used >= 85 ? 1 : 0;
+const recoverySeverity = (used: number) => used >= 97 ? 3 : used >= 90 ? 2 : used >= 80 ? 1 : 0;
 
 function unknownReason(reading: Reading | undefined, now: number): string | undefined {
   if (!reading) return 'missing window';
@@ -45,14 +48,13 @@ function updateWindow(before: WindowState | undefined, reading: Reading | undefi
   if (used >= 99) return { reading, severity: 3, heldUntil: Math.max(heldUntil ?? 0, reading.resets_at * 1000) };
   if (heldUntil !== undefined && at < heldUntil) return { reading, severity: 3, heldUntil };
 
-  const entry = used >= 95 ? 2 : used >= 85 ? 1 : 0;
+  const entry = entrySeverity(used);
   const previous = before?.reading;
   // Count two observations in this window only. A missing window, lapse or reset breaks the pair.
   if (!previous || unknownReason(previous, at) || (heldUntil !== undefined && Date.parse(previous.read_at) < heldUntil)) {
     return { reading, severity: Math.max(entry, severity), heldUntil };
   }
-  const recoveryUsed = Math.max(used, previous.used_percent);
-  const recovery = recoveryUsed >= 97 ? 3 : recoveryUsed >= 90 ? 2 : recoveryUsed >= 80 ? 1 : 0;
+  const recovery = recoverySeverity(Math.max(used, previous.used_percent));
   return { reading, severity: Math.max(entry, Math.min(severity, recovery)), heldUntil };
 }
 
@@ -65,18 +67,26 @@ function updateRefusal(before: Snapshot | undefined, sample: UsageSample, now: n
     // Use the first known reset as a recheck time and wait for evidence of recovery.
     const reset = Math.min(...current.map(reading => reading.resets_at * 1000));
     const retryAt = Number.isFinite(reset) ? reset : refusal?.retryAt;
-    return { retryAt };
+    return { retryAt, severity: 3 };
   }
   if (!refusal) return undefined;
-  if (sample.at < (refusal.retryAt ?? 0) || !current.length || current.some(reading => reading.used_percent >= 97)) {
-    return { retryAt: refusal.retryAt };
+  const { retryAt } = refusal;
+  if (sample.at < (retryAt ?? 0) || !current.length) return { retryAt, severity: refusal.severity };
+
+  const used = Math.max(...current.map(reading => reading.used_percent));
+  let severity = Math.max(entrySeverity(used), refusal.severity);
+  if (refusal.recoveryAt === before.at) {
+    const previous = windows.flatMap(window => {
+      const reading = before.windows[window].reading;
+      return reading && !unknownReason(reading, sample.at) ? [{ window, used: reading.used_percent }] : [];
+    });
+    const sameWindow = previous.some(({ window }) => !unknownReason(sample.windows[window], now));
+    if (sameWindow) {
+      const recovery = recoverySeverity(Math.max(used, ...previous.map(reading => reading.used)));
+      severity = Math.max(entrySeverity(used), Math.min(refusal.severity, recovery));
+    }
   }
-  if (refusal.recoveryAt === before.at &&
-      windows.some(window => {
-        const previous = before.windows[window].reading, reading = sample.windows[window];
-        return previous && !unknownReason(previous, sample.at) && reading && !unknownReason(reading, now);
-      })) return undefined;
-  return { ...refusal, recoveryAt: sample.at };
+  return severity === 0 ? undefined : { severity, retryAt, recoveryAt: sample.at };
 }
 
 function latest(s: Store, provider: Provider): Snapshot | undefined {
@@ -110,8 +120,9 @@ function windowStatus(state: WindowState | undefined, now: number) {
     resets_at: new Date(reading.resets_at * 1000).toISOString(),
     source: reading.source,
   } : undefined;
+  const placement: Tier | 'unknown' = heldUntil !== undefined ? 'out' : headroom && state ? tiers[state.severity] : 'unknown';
   return {
-    placement: (heldUntil !== undefined ? 'out' : headroom && state ? tiers[state.severity] : 'unknown') as Tier | 'unknown',
+    placement,
     headroom,
     why,
     held_until: heldUntil === undefined ? undefined : new Date(heldUntil).toISOString(),
@@ -125,16 +136,17 @@ export function advisoryUsageStatus(s: Store, now = Date.now()) {
     const reports = { short: windowStatus(snapshot?.windows.short, now), weekly: windowStatus(snapshot?.windows.weekly, now) };
     const headroom = Object.values(reports).flatMap(report => report.headroom ? [report.headroom.left_percent] : []);
     const complete = headroom.length === windows.length;
-    const placement = [...tiers].reverse().find(tier => windows.some(window => reports[window].placement === tier));
     const refusal = snapshot?.refusal;
+    const refusalTier = refusal && (refusal.severity === 3 || headroom.length) ? tiers[refusal.severity] : undefined;
+    const placement = [...tiers].reverse().find(tier => tier === refusalTier || windows.some(window => reports[window].placement === tier));
     return {
       provider,
       windows: reports,
-      placement: refusal ? 'out' : placement && (complete || placement !== 'normal') ? placement : 'unknown',
+      placement: placement && (complete || placement !== 'normal') ? placement : 'unknown',
       complete,
       // The review trial is keyed to actual fresh headroom, independent of placement hysteresis.
       review: headroom.some(left => left <= 10) ? 'compare' : complete ? 'ordinary' : 'unknown',
-      quota_refusal: refusal ? { retry_at: refusal.retryAt === undefined ? undefined : new Date(refusal.retryAt).toISOString() } : undefined,
+      quota_refusal: refusal?.severity === 3 ? { retry_at: refusal.retryAt === undefined ? undefined : new Date(refusal.retryAt).toISOString() } : undefined,
     };
   });
 }

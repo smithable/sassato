@@ -163,6 +163,31 @@ test('an explicit account refusal uses a reset to recheck and does not fabricate
   assert.equal(providerHold(store, 'codex', shortReset), undefined);
 });
 
+test('refusal recovery observes each strict threshold and persists across subsequent reads', async (t) => {
+  const cases = [
+    [79.999, 'normal'],
+    [80, 'prefer-other'],
+    [84, 'prefer-other'],
+    [89.999, 'prefer-other'],
+    [90, 'reserve'],
+    [94, 'reserve'],
+    [96.999, 'reserve'],
+    [97, 'out'],
+  ];
+  for (const [weekly, tier] of cases) await t.test(String(weekly), (sub) => {
+    const { store } = fixture(sub);
+    record(store, 'codex', { short: 0, weekly, refused: true });
+    const follow = (n, used) => record(store, 'codex', {
+      at: shortReset + n * minute, short: 0, weekly: used, reset: shortReset + 5 * 60 * minute,
+    });
+    assert.equal(follow(0, weekly).placement, 'out');
+    assert.equal(follow(1, weekly).placement, tier);
+    assert.equal(follow(2, weekly).placement, tier);
+    assert.equal(follow(3, 0).placement, tier);
+    assert.equal(follow(4, 0).placement, 'normal');
+  });
+});
+
 test('a stale held weekly window stays out until its reset and a missing sample breaks recovery', (t) => {
   const { store } = fixture(t);
   record(store, 'claude', { weekly: 100 });
