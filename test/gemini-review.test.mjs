@@ -214,6 +214,17 @@ test('installed pinned Gemini CLI reaches the offline boundary through launch', 
 
 const dummySecret='synthetic-oauth-secret-4474';
 const dummyRefresh='synthetic-oauth-refresh-4474';
+const serviceAccount='gemini-review@fixture-project.iam.gserviceaccount.com';
+const iamEndpoint='https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/';
+const impersonationUrl=(target)=>iamEndpoint+target+':generateAccessToken';
+const sourceCredential={
+  type:'authorized_user',client_id:'fixture-client',client_secret:dummySecret,refresh_token:dummyRefresh,
+  quota_project_id:'fixture-project',
+};
+const impersonatedCredential={
+  type:'impersonated_service_account',delegates:[],quota_project_id:'fixture-project',
+  service_account_impersonation_url:impersonationUrl(serviceAccount),source_credentials:sourceCredential,
+};
 const liveAdvisory={ covered:['The input is read-only'], unproven:['Provider-side execution'], improvement:'Verify the separate deployment.' };
 const liveSuccess=`console.log(JSON.stringify({response:JSON.stringify(${JSON.stringify(liveAdvisory)}),stats:{ignored:true}}));`;
 const liveCli=cli.replace(noAuth,liveSuccess)
@@ -231,21 +242,20 @@ assert.equal(process.env.HTTPS_PROXY,undefined);
   .replace("assert.equal(process.env.GOOGLE_APPLICATION_CREDENTIALS, undefined);",`
 assert.equal(process.env.GOOGLE_APPLICATION_CREDENTIALS,'/runtime/adc.json');
 const adc=JSON.parse(readFileSync(process.env.GOOGLE_APPLICATION_CREDENTIALS,'utf8'));
-assert.equal(adc.refresh_token,${JSON.stringify(dummyRefresh)});
+assert.equal(adc.type,'impersonated_service_account');
+assert.equal(adc.service_account_impersonation_url,${JSON.stringify(impersonationUrl(serviceAccount))});
+assert.equal(adc.source_credentials.type,'authorized_user');
+assert.equal(adc.source_credentials.refresh_token,${JSON.stringify(dummyRefresh)});
 assert.throws(() => writeFileSync(process.env.GOOGLE_APPLICATION_CREDENTIALS,'changed'), { code:'EROFS' });
 `)
   .replace("assert.equal(readFileSync('/proc/net/route','utf8').trim().split('\\n').length,1);",'')
   .replace("assert.equal(settings.security.auth.useExternal,true);",
     "assert.deepEqual(settings.security.auth,{selectedType:'vertex-ai',enforcedType:'vertex-ai'});");
 
-function withVertex(f) {
-  const adc=join(f.dir,'private-adc.json');
-  const bytes=JSON.stringify({
-    type:'authorized_user',client_id:'fixture-client',client_secret:dummySecret,refresh_token:dummyRefresh,
-    quota_project_id:'fixture-project',
-  });
+function withVertex(f, credential=impersonatedCredential) {
+  const adc=join(f.dir,'private-adc.json'), bytes=JSON.stringify(credential);
   writeFileSync(adc,bytes,{mode:0o600});
-  f.profile.vertex={ project:'fixture-project', location:'global', adc, adcDigest:sha(bytes) };
+  f.profile.vertex={ project:'fixture-project', location:'global', serviceAccount, adc, adcDigest:sha(bytes) };
   return bytes;
 }
 
@@ -255,7 +265,7 @@ test('live mode needs an exact private Vertex profile and respects provider usag
   await assert.rejects(f.start(),/Invalid offline Gemini review profile/);
   const oldDigest=f.profile.vertex.adcDigest;
   f.profile.vertex.adcDigest='0'.repeat(64);
-  await assert.rejects(f.start(true),/Could not verify the private Google user ADC/);
+  await assert.rejects(f.start(true),/Could not verify the private impersonated Google ADC/);
   f.profile.vertex.adcDigest=oldDigest;
   f.s.event('usage-reading','gemini','read',{
     provider:'gemini',window:'fixture',used_percent:100,out:true,read_at:new Date().toISOString(),
@@ -265,7 +275,24 @@ test('live mode needs an exact private Vertex profile and respects provider usag
   f.clean();
 });
 
-test('native live command scopes dummy ADC and returns only the advisory', {skip:!namespaces}, t => {
+test('live mode refuses a direct user credential or a different impersonation target',linux,async t => {
+  const f=fixture(t);
+  for (const credential of [
+    sourceCredential,
+    { ...impersonatedCredential, service_account_impersonation_url:
+      impersonationUrl('other-review@fixture-project.iam.gserviceaccount.com') },
+    { ...impersonatedCredential, service_account_impersonation_url:
+      impersonationUrl(serviceAccount).replace('iamcredentials.googleapis.com','fixture.invalid') },
+    { ...impersonatedCredential, delegates:[serviceAccount] },
+  ]) {
+    withVertex(f,credential);
+    await assert.rejects(f.start(true),/Could not verify the private impersonated Google ADC/);
+    assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='gemini-review'").n,0);
+    f.clean();
+  }
+});
+
+test('native live command scopes matching impersonated ADC and returns only the advisory', {skip:!namespaces}, t => {
   const f=fixture(t,liveCli), original=withVertex(f);
   const launched=spawnSync(process.execPath,launchArgs(f,'--gemini-live-review'),{
     encoding:'utf8',timeout:70_000,env:{...process.env,GEMINI_API_KEY:'synthetic-unrelated-key',
@@ -282,8 +309,9 @@ test('native live command scopes dummy ADC and returns only the advisory', {skip
 
 test('live review discards failing diagnostics and refuses a credential in the advisory', {skip:!namespaces}, async t => {
   for (const [ending,reason] of [
-    ["console.error(adc.client_secret);process.exit(9);",/did not complete/],
-    ["console.log(JSON.stringify({response:JSON.stringify({covered:[adc.refresh_token],unproven:[],improvement:'Review'})}));",/publishable advisory/],
+    ["console.error(adc.source_credentials.client_secret);process.exit(9);",/did not complete/],
+    ["console.log(JSON.stringify({response:JSON.stringify({covered:[adc.source_credentials.refresh_token],unproven:[],improvement:'Review'})}));",/publishable advisory/],
+    ["console.log(JSON.stringify({response:JSON.stringify({covered:[],unproven:[],improvement:adc.source_credentials.client_secret})}));",/publishable advisory/],
   ]) {
     const f=fixture(t,liveCli.replace(liveSuccess,ending));
     withVertex(f);

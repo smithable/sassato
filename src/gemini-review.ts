@@ -29,7 +29,7 @@ function profile(body: Buffer, live: boolean): ReviewProfile {
   const keys = ['version','workspace','role','task','taskVersion','worktree','checkout','model','expiresAt','input','inputDigest','runtime','bundleDigest','guards'];
   if (live) keys.push('vertex');
   check(value && typeof value === 'object' && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key)) &&
-    value.version === 1, 'Invalid offline Gemini review profile', 4);
+    value.version === 1, live ? 'Invalid live Gemini review profile' : 'Invalid offline Gemini review profile', 4);
   name(value.workspace); name(value.role); id(value.task, 'T');
   integer(value.taskVersion, 'task version', 1);
   check(typeof value.checkout === 'string' && /^[a-f0-9-]{36}$/.test(value.checkout), 'Invalid Gemini review checkout', 4);
@@ -46,9 +46,11 @@ function profile(body: Buffer, live: boolean): ReviewProfile {
     'Gemini review requires the approved guard scripts', 4);
   if (live) {
     const vertex = value.vertex;
-    check(vertex && Object.keys(vertex).length === 4 &&
+    check(vertex && Object.keys(vertex).length === 5 &&
       typeof vertex.project === 'string' && /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(vertex.project) &&
       typeof vertex.location === 'string' && /^(?:global|[a-z]+-[a-z]+[0-9])$/.test(vertex.location) &&
+      typeof vertex.serviceAccount === 'string' &&
+      /^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/.test(vertex.serviceAccount) &&
       typeof vertex.adc === 'string' && isAbsolute(vertex.adc) &&
       typeof vertex.adcDigest === 'string' && /^[0-9a-f]{64}$/.test(vertex.adcDigest),
       'Invalid private Vertex AI review profile', 4);
@@ -174,7 +176,7 @@ async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credenti
 export async function launchGeminiReview(store: Store, role: string, path: string, expected: string, lock: Release, live: boolean) {
   store.requireHuman();
   name(role);
-  check(process.platform === 'linux' && store.path !== ':memory:', 'Offline Gemini review requires persistent Linux launch admission', 4);
+  check(process.platform === 'linux' && store.path !== ':memory:', 'Gemini review requires persistent Linux launch admission', 4);
   const release = lock(store, role);
   let directory: string | undefined, credential: ReviewCredential | undefined;
   try {

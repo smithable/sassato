@@ -4,7 +4,7 @@ import { basename, isAbsolute, join } from 'node:path';
 import { check } from './errors.js';
 
 interface Guard { path: string; digest: string }
-export interface VertexProfile { project: string; location: string; adc: string; adcDigest: string }
+export interface VertexProfile { project: string; location: string; serviceAccount: string; adc: string; adcDigest: string }
 interface RuntimeProfile { model: string; runtime: string; bundleDigest: string; guards: Guard[]; vertex?: VertexProfile }
 export interface ReviewCredential { fd: number; secrets: string[] }
 export interface ReviewFiles { directory: string; executable: string; args: string[]; hookRan(): boolean }
@@ -39,16 +39,30 @@ export function openReviewCredential(vertex: VertexProfile): ReviewCredential {
     const bytes = readBounded(fd, 16 * 1024);
     check(createHash('sha256').update(bytes).digest('hex') === vertex.adcDigest, 'ADC digest changed');
     const adc = JSON.parse(bytes.toString('utf8'));
-    check(adc.type === 'authorized_user' && typeof adc.refresh_token === 'string' && adc.refresh_token.length >= 16 &&
-      typeof adc.client_secret === 'string' && adc.client_secret.length >= 16 && typeof adc.client_id === 'string' && adc.client_id.length > 0 &&
-      Object.keys(adc).every(key => ['type','refresh_token','client_secret','client_id','quota_project_id','universe_domain','account'].includes(key)) &&
+    const endpoint = 'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/';
+    check(adc && adc.type === 'impersonated_service_account' &&
+      adc.service_account_impersonation_url === endpoint + vertex.serviceAccount + ':generateAccessToken' &&
+      (adc.delegates === undefined || (Array.isArray(adc.delegates) && adc.delegates.length === 0)) &&
+      Object.keys(adc).every(key => ['type','service_account_impersonation_url','source_credentials','delegates',
+        'quota_project_id','universe_domain'].includes(key)) &&
       (adc.universe_domain === undefined || adc.universe_domain === 'googleapis.com') &&
       (adc.quota_project_id === undefined || adc.quota_project_id === vertex.project),
-      'Approved Google user ADC required');
-    return { fd, secrets: [adc.refresh_token, adc.client_secret] };
+      'ADC must impersonate the approved service account', 4);
+    const source = adc.source_credentials;
+    check(source && source.type === 'authorized_user' &&
+      typeof source.refresh_token === 'string' && source.refresh_token.length >= 16 &&
+      typeof source.client_secret === 'string' && source.client_secret.length >= 16 &&
+      typeof source.client_id === 'string' && source.client_id.length > 0 &&
+      Object.keys(source).every(key => ['type','refresh_token','client_secret','client_id','quota_project_id',
+        'universe_domain','account','token_uri'].includes(key)) &&
+      (source.universe_domain === undefined || source.universe_domain === 'googleapis.com') &&
+      (source.quota_project_id === undefined || source.quota_project_id === vertex.project) &&
+      (source.token_uri === undefined || source.token_uri === 'https://oauth2.googleapis.com/token'),
+      'Approved Google user ADC source required', 4);
+    return { fd, secrets: [source.refresh_token, source.client_secret] };
   } catch {
     if (fd !== undefined) closeSync(fd);
-    check(false, 'Could not verify the private Google user ADC file against the review profile', 4);
+    check(false, 'Could not verify the private impersonated Google ADC file against the review profile', 4);
   }
 }
 

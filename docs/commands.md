@@ -1276,11 +1276,15 @@ and reviewed Sassato build, a fresh named Gemini assignment with its own
 registered worktree, and a Gemini CLI 0.74.1 bundle that matches the approved
 digest. Add a `vertex` object to the local review profile. Set `project`
 and `location` to the approved Vertex AI project and model location. Set
-`adc` to the absolute path of the approved private Google user ADC file
-and `adcDigest` to its SHA-256. The file must belong to the launcher user
-and have no group or other permissions. If it names a quota project, use
-the same Vertex AI project. The launcher binds this file read-only without
-copying it into the review worktree.
+`serviceAccount` to the exact approved target service account email. Set `adc`
+to the absolute path of the approved gcloud impersonation ADC and `adcDigest`
+to its SHA-256. The ADC must be an `impersonated_service_account` wrapper for
+that account with an `authorized_user` source. The launcher checks the
+Google IAM Credentials token endpoint and requires an empty delegation chain.
+If the wrapper or source names a quota project, use the same Vertex AI project.
+The file must belong to the launcher user and have no group or other permissions.
+The launcher binds the original file read-only without copying it into the
+review worktree.
 
 Use the live command only after provider access, usage and the assignment
 are ready, and with an approved packet digest. Run from a human terminal
