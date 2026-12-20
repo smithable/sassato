@@ -36,3 +36,23 @@ test('a block on a done or dropped task names no wait and is flagged for triage;
   assert.ok([stale1, stale2].every((b) => listed[b.id].status === 'open'));
   assert.equal(listBlockers(s).filter((b) => 'stale' in b).length, 2);
 });
+
+test('a zero-padded external label remains a wait when the canonical task is done (T4390)', t => {
+  const { s, as } = fixture(t);
+  const target = takeTask(s, addTask(s, { title: 'Finished' }).id);
+  assert.equal(target.id, 'T1');
+  doneTask(s, target.id, { evidence: false });
+  const held = as('b', () => takeTask(s, addTask(s, { title: 'Held', forRole: 'b' }).id));
+  for (const waitingOn of ['T01', 'T1']) {
+    as('b', () => blockTask(s, held.id, { kind: 'external', waitingOn, body: 'Waiting' }));
+  }
+  assert.equal(openBlocks(s, 'b'), `${held.id} on T01`);
+  for (const rows of [listBlockers(s), listBlockers(s, { task: held.id })]) {
+    const byTarget = Object.fromEntries(rows.map(b => [b.waiting_on, b]));
+    assert.equal(byTarget.T01.stale, undefined);
+    assert.equal(byTarget.T01.triage, undefined);
+    assert.equal(byTarget.T1.stale, 'T1 is done');
+    assert.equal(byTarget.T1.triage, 'b');
+  }
+  assert.equal(s.get("SELECT count(*) n FROM blockers WHERE status='open'").n, 2);
+});
