@@ -16,7 +16,14 @@ export const fixtureConfig=fileURLToPath(new URL('./team.json',import.meta.url))
 /** Takes migration 49 away (T4251): the archive of mail to a kind, the members' kinds and the run's counts as migration 31 made them. */
 const stripWriterGuards = [...principalWriteGuards.matchAll(/CREATE TRIGGER (principal_writer_\w+)/g)]
   .map(([,name]) => 'DROP TRIGGER '+name+'; ').join('');
-export const stripTierNeedsSql = `
+export const stripDeferredReviewSql = `
+DROP TABLE deferred_review_audit;
+DROP TABLE deferred_reviews;
+DROP TABLE deferred_review_shortages;
+DROP TABLE deferred_review_modes;
+DELETE FROM schema_migrations WHERE version=52;
+`;
+export const stripTierNeedsSql = stripDeferredReviewSql + `
 ALTER TABLE tasks RENAME COLUMN needs TO needs_after_tiers;
 ALTER TABLE tasks RENAME COLUMN scope TO scope_after_tiers;
 ALTER TABLE tasks ADD COLUMN needs TEXT CHECK(needs IN ('sonnet','opus','core','review'));

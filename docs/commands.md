@@ -1997,6 +1997,99 @@ task may have several merges. PULL is `owner/repo#12`, a `pull_repositories` nam
   the branch begins with: the model that role closed this task with, else the family its name begins with (`opus`); what it closed
   other tasks with is not used, since a worker's slot changes model. What cannot be told stays empty; a merge already kept is never changed. Commit trailers are not read.
 
+### Deferred provider reviews
+
+`sassato deferred-review list [DR1] [--all] [--limit N]` shows the private queue. The workspace
+orchestrator and `hassist` see all entries and the current mode and shortage notices. Other agents
+see entries they wrote, own for follow-up, or have been assigned to review. A specific ID includes
+its audit history. Closed and cancelled entries stay in the database and appear with `--all`.
+
+The exception starts disabled. A human with current evidence of beta and fast mode records both
+using `deferred-review mode FILE`. The JSON fields are `beta`, `fast_mode`, `expires_at` and
+`evidence`. An active mode needs a future UTC expiry. Set either flag to `false` and the expiry
+to `null` to end it. A new mode record supersedes the earlier one. This command records the
+workspace's authority for checking eligibility. A workspace fact or an availability forecast does
+not set the mode.
+
+`hassist` records a shortage with `deferred-review shortage FILE`. The fields are `provider`
+(`claude`, `codex` or `gemini`), `expires_at` (future UTC) and `evidence`. Record recovery using
+`deferred-review recover DS1 EVIDENCE` as soon as the provider is available. Recovery, notice
+expiry, and ending or replacing the active mode invalidate unused reservations. They leave
+outstanding reads on merged pull requests due.
+
+#### Merge tool interface
+
+Only the configured orchestrator can run `deferred-review reserve FILE`. It records the sole
+missing required read after every eligible independent alternative has been tried. A reservation
+uses the task currently submitted for review and the verified diff and review state.
+
+```json
+{
+  "repository": "owner/repo",
+  "pull": 14,
+  "task": "T45",
+  "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "author_model": "gpt-6.2-sol",
+  "provider": "claude",
+  "requirement": "ordinary-independent",
+  "notice": "DS1",
+  "responsible": "builder",
+  "reason": "Provider shortage with independent alternatives exhausted",
+  "eligibility": {
+    "version": 1,
+    "checked_at": "2026-12-20T08:03:00Z",
+    "classification": "ordinary",
+    "required_read_count": 1,
+    "reread": false,
+    "open_findings": [],
+    "eligible_alternatives": [],
+    "evidence": "Reference to the scope decision and records of the alternative attempts"
+  }
+}
+```
+
+The returned `id` is the reservation ID. For `deferred-review verify DR1 FILE --json`, the merge
+tool supplies the live `repository`, `pull`, `task`, `base`, `head`, `author_model`, `provider`,
+`requirement` and `eligibility` fields, plus `ci` with `head` and `state: "green"`. Build this
+evidence from the actual pull request, the current independent review records and the exact-head
+CI checks. Do not copy the reservation's observations into the verification file. Evidence must
+be observed within the last five minutes. A missing or unreadable input, any required reread or
+unresolved finding, a changed commit, or an available independent alternative prevents the
+deferral. Repository and task metadata must also permit ordinary work. The response has
+`deferred: true` and the exact bound identity. It grants no merge permission and records no
+approval. The merge tool still enforces the existing sensitive-path, review, CI and merge guards
+and requests the merge against that exact head. The CLI has no command to perform the merge.
+
+After the merge, the merge tool verifies the actual merge result, records it in the existing
+task-linked merge ledger and calls `deferred-review reconcile DR1 FILE --json`. The JSON fields are
+`repository`, `pull`, `task`, `base`, `head`, `merge` (the full merge SHA), and `evidence`.
+Reconciliation is idempotent and can recover a merge after a crash or after expiry. It records
+the outstanding read on the exact merge without authorizing one retroactively. A coordinator
+cancels a reservation for an abandoned or replaced head with `deferred-review cancel DR1 REASON`.
+
+#### Catchup and migration
+
+HA checks the list daily and at provider recovery. The orchestrator uses `deferred-review assign
+PROVIDER ROLE EVIDENCE` to assign that provider's oldest outstanding unassigned merge to an
+eligible independent reviewer. `PROVIDER` selects the shortage queue, and the reviewer can be an
+eligible alternative with current capacity. Assign outstanding reads before new ordinary ones for the provider.
+Use `deferred-review unassign DR1 REASON` to return an incomplete assignment to the queue.
+
+The assigned reviewer checks the recorded diff and merged result, then runs `deferred-review
+verdict DR1 FILE` with `base`, `head`, `merge`, `verdict` (`none`, `low`, `medium`, `high` or `reject`),
+and `evidence`. A finding notifies the author and orchestrator through Sassato. For a medium,
+high or rejecting verdict, the reviewer or orchestrator records the independently verified fixes
+using `deferred-review verify-fix DR1 FILE` with `fixes` (objects containing `task` and full `merge`
+SHA) and `evidence`. Each fix must match a task-linked merge in the ledger. The orchestrator uses
+`deferred-review close DR1 FILE` with `followups` (task IDs). Track low findings with at least one
+linked task. Medium, high and rejecting findings need verified fixes before closure.
+
+Schema 52 adds private workspace tables for mode, shortages, reservations and append-only history.
+The additive migration creates an empty queue. It imports no old deferrals, changes no merge
+records and leaves the existing review requirement in force. Install through the existing reviewed
+installation path. Use the exception only after the merge tooling can verify and reconcile it.
+
 ### Stats (read-only)
 
 `sas stats [--since DATE] [--role ROLE]` counts, from stored records: mail unread times, urgent mail not
