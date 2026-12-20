@@ -499,7 +499,10 @@ function notAwaitingReview(row: Row, actor: string): string {
   const reviewer = actor === row.owner ? 'ROLE' : actor;
   return `${said} ${first}: sassato submit ${id} "summary" --reviewer ${reviewer}. Then read the new version (sassato show ${id}) and review with --expect.`;
 }
-export function reviewTask(s: Store, task: string, options: { approve: boolean; note: string; expected_version: number; placementReason?: string; shadowCommit?: string; shadowEffort?: string }): Row {
+export const REVIEW_SEVERITIES = ['none', 'low', 'medium', 'high', 'critical'];
+export const CLOSE_DISPOSITIONS = ['work', 'administrative'];
+
+export function reviewTask(s: Store, task: string, options: { approve: boolean; note: string; expected_version: number; placementReason?: string; shadowCommit?: string; shadowEffort?: string; severity?: string }): Row {
   return s.tx(() => {
     const row = s.task(task), actor = s.requireActor(); workOnly(row); text(options.note, 'review explanation');
     const expected = integer(options.expected_version, 'expected version', 1);
@@ -513,7 +516,9 @@ export function reviewTask(s: Store, task: string, options: { approve: boolean; 
         'Shadow credit requires an approval with --commit FULL_SHA and --effort LEVEL', 2);
       shadow = { shadow_commit: shadowCommit.toLowerCase(), shadow_effort: shadowEffort === 'ultra' ? shadowEffort : effortValue(shadowEffort) };
     }
-    const detail = withModel(s, { note: options.note, ...shadow, ...placed(s, row, actor, 'read', options.placementReason) }), claim = human(s) ? undefined : kindRead(s, row, actor);
+    check(options.severity === undefined || REVIEW_SEVERITIES.includes(options.severity), `--severity takes ${REVIEW_SEVERITIES.join(', ')}`, 2);
+    const detail = withModel(s, { note: options.note, ...(options.severity === undefined ? {} : { severity: options.severity }),
+      ...shadow, ...placed(s, row, actor, 'read', options.placementReason) }), claim = human(s) ? undefined : kindRead(s, row, actor);
     if (claim) s.event('task', task, 'review-kind-claimed', claim);
     if (options.approve) { unblocked(s, row); return change(s, row, { reviewed_by: actor, review_note: options.note }, 'review-approved', detail); }
     const result = change(s, row, { status: 'doing', lease_until: row.owner ? lease() : null, reviewed_by: null, review_note: options.note }, 'review-rejected', detail);
@@ -534,7 +539,7 @@ function kindRead(s: Store, row: Row, actor: string): Row | undefined {
   check(!given, given ? `The ${kind} read of this submission was given by ${JSON.parse(String(given.detail)).slot} (E${given.id}); a new submission asks again` : '', 4);
   return { submission: Number(sub.id), kind, slot: actor };
 }
-function completeTask(s: Store, row: Row, options: { ref?: string; evidence?: boolean }, allowOpen: boolean): Row {
+function completeTask(s: Store, row: Row, options: { ref?: string; evidence?: boolean; disposition?: string }, allowOpen: boolean): Row {
   // Every way to finish work (done, answer --close) refuses a topic: it closes with topic close.
   workOnly(row); writable(s, row); executable(s, row);
   check(row.status === 'doing' || row.status === 'review' || (allowOpen && row.status === 'open' && !row.lease_until), row.status === 'blocked' ? `Cannot complete: ${notWorkable(s, row, 'take it and complete it')}` : row.status === 'done' || row.status === 'dropped' ? `Cannot complete: ${taskId(row)} is already ${row.status}` : 'Claim the task before completing it, or reconcile eligible imported/human-only work', 4);
@@ -549,10 +554,13 @@ function completeTask(s: Store, row: Row, options: { ref?: string; evidence?: bo
   });
   check(!row.review_required || row.reviewed_by, 'This task needs an approved review before completion', 4);
   if (options.ref !== undefined) text(options.ref, 'reference', 1000);
+  check(options.disposition === undefined || CLOSE_DISPOSITIONS.includes(options.disposition), `--disposition takes ${CLOSE_DISPOSITIONS.join(' or ')}`, 2);
   // T3105: with close confirmers named, an agent's done is a proposal: the task is done (its role is free, the tasks
   // after it are released) and closing until a second session confirms it. A human's done is the close itself.
   const at = now(), proposed = workspaceSettings(s).close_confirmers.length > 0 && !human(s);
-  const done = change(s, row, { status: 'done', lease_until: null, completed_at: at, closing_since: proposed ? at : null, closed_by: s.requireActor(), confirmed_at: null }, 'completed', { ref: options.ref ?? null, ...(proposed ? { closing: true } : {}) });
+  const done = change(s, row, { status: 'done', lease_until: null, completed_at: at, closing_since: proposed ? at : null, closed_by: s.requireActor(), confirmed_at: null }, 'completed', {
+    ref: options.ref ?? null, ...(proposed ? { closing: true } : {}), ...(options.disposition === undefined ? {} : { disposition: options.disposition }),
+  });
   // T3033: the figures of this closing, in the same transaction as the done itself.
   recordClosing(s, s.task(taskId(row)));
   return done;
@@ -563,7 +571,7 @@ export function evidenceWarnings(s: Store, task: string): string[] {
   return line ? missingPaths(line).map((p) => `the Evidence line names ${p}, which is not on disk`) : [];
 }
 /** With lines, the closing note is written first in the same transaction (T3758): a refused close leaves no note. */
-export function doneTask(s: Store, task: string, options: { ref?: string; evidence?: boolean; lines?: ClosingLines } = {}): Row {
+export function doneTask(s: Store, task: string, options: { ref?: string; evidence?: boolean; lines?: ClosingLines; disposition?: string } = {}): Row {
   return s.tx(() => {
     workOnly(s.task(task));
     const note = closingNote(options.lines ?? {}); if (note) noteTask(s, task, note);
