@@ -2072,9 +2072,10 @@ the actual merge used different parents, the tool also supplies both full `actua
 actual diff as review debt, and alerts the orchestrator and `hassist`. Assignments and verdicts
 use the actual merge parents. An existing reservation for the actual head takes precedence.
 A coordinator cancels a reservation for an abandoned or replaced head with `deferred-review cancel DR1 REASON`.
-If the merge ledger already has a pull request merge from the reservation's lifetime, verify its
-task link and reconcile the merged head first. If reconciliation identifies a replacement head,
-the coordinator can then cancel the obsolete reservation.
+A pull request merge in the ledger blocks cancellation while its exact head awaits reconciliation.
+Reconciliation requires the exact task link and checks the recorded merge time. A whole-second
+GitHub timestamp can match a reservation from that same second. If reconciliation identifies a
+replacement head, the coordinator can then cancel the obsolete reservation.
 
 #### Catchup and migration
 

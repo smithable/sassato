@@ -220,8 +220,8 @@ export function verifyDeferredReview(s: Store, value: string, raw: unknown, now 
 function pullMerge(s: Store, row: Row): Row | undefined {
   return s.get(`SELECT g.commit_sha,g.merged_at,EXISTS(SELECT 1 FROM merge_tasks t
     WHERE t.merge_id=g.id AND t.workspace_id=g.workspace_id AND t.task_id=?) AS task_linked
-    FROM merges g WHERE g.workspace_id=? AND g.repository=? AND g.number=? AND g.merged_at>=?`,
-  row.task_id, s.ws, row.repository, row.pull, row.reserved_at);
+    FROM merges g WHERE g.workspace_id=? AND g.repository=? AND g.number=?`,
+  row.task_id, s.ws, row.repository, row.pull);
 }
 
 export function cancelDeferredReview(s: Store, value: string, why: string, now = new Date()): Row {
@@ -257,7 +257,11 @@ export function reconcileDeferredMerge(s: Store, value: string, raw: unknown, no
       return result(row.state);
     }
     const merge = pullMerge(s, row);
-    check(merge?.commit_sha === commit && merge.task_linked === 1 && merge.merged_at <= now.toISOString(),
+    const mergedAt = Date.parse(merge?.merged_at), reservedAt = Date.parse(row.reserved_at);
+    // GitHub reports whole seconds, which the merge ledger stores with zero milliseconds.
+    const sameReportedSecond = mergedAt % 1000 === 0 && Math.floor(reservedAt / 1000) === mergedAt / 1000;
+    check(merge?.commit_sha === commit && merge.task_linked === 1 && mergedAt <= now.getTime() &&
+      (mergedAt >= reservedAt || sameReportedSecond),
       'The exact task-linked merge ledger record is required', 4);
     check(!s.get(`SELECT 1 FROM deferred_reviews WHERE workspace_id=? AND repository=? AND pull=?
       AND (head_sha=? OR merge_sha=?) AND requirement=? AND id<>? AND state<>'cancelled'`,

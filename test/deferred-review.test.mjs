@@ -212,6 +212,39 @@ test('reconciliation restores the debt after a valid cancellation that preceded 
   assert.deepEqual(as('hassist', () => review.listDeferredReviews(s)).reviews.map(row => row.id), [id]);
 });
 
+test('a whole-second merge prevents cancellation and can reconcile a reservation from that second', t => {
+  const f = fixture(t), { s, as } = f, notice = setup(f), task = f.task('Merge in the reservation second');
+  const r = reservation(f, task, notice), reservedAt = new Date('2026-12-20T08:02:00.250Z');
+  const { id } = as('orchestrator', () => review.reserveDeferredReview(s, r.raw, reservedAt));
+  const pull = 'example/app#12', mergedAt = '2026-12-20T08:02:00Z';
+  const reconcile = merge => as('author', () => review.reconcileDeferredMerge(s, id, {
+    ...r.target, merge, evidence: 'Exact GitHub merge verified',
+  }, at('12')));
+  const cancel = () => as('orchestrator', () => review.cancelDeferredReview(s, id, 'Assumed abandoned', at('12')));
+  as('author', () => recordMerge(s, pull, { commit: MERGE, mergedAt }));
+  assert.throws(cancel, /pending reconciliation/);
+  assert.throws(() => reconcile(MERGE), /exact task-linked merge ledger/);
+  as('author', () => recordMerge(s, pull, { commit: MERGE, mergedAt, tasks: [task] }));
+  assert.throws(cancel, /pending reconciliation/);
+  assert.throws(() => reconcile('d'.repeat(40)), /exact task-linked merge ledger/);
+  assert.equal(reconcile(MERGE).state, 'merged');
+});
+
+test('a merge before the reservation blocks cancellation and cannot be reconciled as that debt', t => {
+  const f = fixture(t), { s, as } = f, notice = setup(f);
+  const reservedAt = new Date('2026-12-20T08:02:00.250Z');
+  for (const [i, mergedAt] of ['2026-12-20T08:01:59Z', '2026-12-20T08:02:00.200Z'].entries()) {
+    const task = f.task(`Earlier merge ${i + 1}`), r = reservation(f, task, notice, 20 + i);
+    as('author', () => recordMerge(s, `example/app#${r.target.pull}`, { commit: String(i + 1).repeat(40), mergedAt, tasks: [task] }));
+    const { id } = as('orchestrator', () => review.reserveDeferredReview(s, r.raw, reservedAt));
+    assert.throws(() => as('orchestrator', () => review.cancelDeferredReview(s, id, 'Assumed abandoned', at('12'))),
+      /pending reconciliation/);
+    assert.throws(() => as('author', () => review.reconcileDeferredMerge(s, id, {
+      ...r.target, merge: String(i + 1).repeat(40), evidence: 'Earlier GitHub merge',
+    }, at('12'))), /exact task-linked merge ledger/);
+  }
+});
+
 test('a different merge base becomes outstanding debt and requires review of the actual diff', t => {
   const f = fixture(t), { s, as } = f, notice = setup(f), task = f.task('Merge outside the reserved base');
   const r = reservation(f, task, notice), { id } = r.reserve(), actualBase = 'd'.repeat(40);
