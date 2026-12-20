@@ -5,6 +5,7 @@ import { kindRefusal, slotsOf } from './kinds.js';
 import { currentPing, noticeBody } from './supervisor-notices.js';
 import { DIGEST_SETTLE_SECONDS, DIGEST_MAX_SECONDS, DIGEST_LIMIT, DigestWindow, digestText, digestGroup, messageSent, MESSAGE_NOW_SQL, type DigestEntry, type WaitDigest } from './wait-digest.js';
 import { releaseLostRunners } from './jobs.js';
+import { inspectRecoveryEvidence } from './recovery-evidence.js';
 import { holdActive } from './install-hold.js';
 import { existsSync } from 'node:fs';
 
@@ -667,28 +668,70 @@ export const OWN_WRITE=`entity NOT IN ('wip','checkpoint','session','notificatio
     AND NOT (entity='message' AND action IN ('read','done')) AND NOT (entity='task' AND action='renewed')
     AND NOT ${WATCHERS}`;
 
+// A new commit in the same checkout or a new reported result can show local work.
+// Neither a changed recovery narrative nor the cursor, save time or WIP version proves it.
+// Walk back across administrative saves to the first baseline outside the interval.
+function checkpointWork(s: Store, role: string, started: string, recent: (at: number) => boolean): boolean {
+  let repository: Row | undefined, results: string[] | undefined;
+  // Bound the look even if a worker saves on every notification. An incomplete
+  // comparison cannot establish progress.
+  const limit = 32;
+  const rows = s.all(`SELECT id,created_at,detail FROM events WHERE workspace_id=? AND entity='checkpoint'
+    AND entity_id=? AND actor=? AND action='saved' AND created_at>=? ORDER BY id DESC LIMIT ?`, s.ws, role, role, started, limit);
+  for (const row of rows) {
+    const baseline = !recent(Date.parse(row.created_at));
+    if (baseline && !repository && !results) break;
+    let detail: Row;
+    try { detail = JSON.parse(row.detail); } catch { continue; }
+    const evidence = inspectRecoveryEvidence(detail?.evidence, { role, event_id: row.id }).evidence as Row | null;
+    if (!evidence) continue;
+    const repo = evidence.observed.repository;
+    if (repo.status === 'available' && repo.head) {
+      if (repository && repo.git_dir === repository.git_dir && repo.branch === repository.branch && repo.head !== repository.head) return true;
+      repository = baseline ? undefined : repo;
+    }
+    const report = evidence.reported;
+    if (report) {
+      const prior = [...report.artifacts, ...report.validation.map((v: Row) => JSON.stringify([v.command, v.result]))];
+      if (results?.some(result => !prior.includes(result))) return true;
+      results = baseline ? undefined : prior;
+    }
+  }
+  return rows.length < limit && !!results?.length;
+}
+
+export interface StalledWork { stalled_task?: string; dropped_dependency?: { task: string; prerequisite: string } }
+
 /** A live Codex session can acknowledge every ping without advancing its work.
  * Share the same decision between the supervisor and the next ordinary wake. */
-export function stalledTask(s: Store, role: string, now: number): string | undefined {
+export function stalledWork(s: Store, role: string, now: number): StalledWork | undefined {
   const session = s.get('SELECT provider,started_at,ended_at FROM sessions WHERE workspace_id=? AND role=? ORDER BY id DESC LIMIT 1', s.ws, role);
   const interval = 30 * 60_000;
   if (session?.provider !== 'codex' || session.ended_at || now - Date.parse(session.started_at) < interval) return;
-  const task = s.get(`SELECT t.id FROM tasks t WHERE t.workspace_id=? AND t.owner=? AND t.status='doing' AND t.kind='work' AND t.human_only=0
-    AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
-    AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on
-      WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
-    ORDER BY t.priority DESC,t.id LIMIT 1`, s.ws, role);
-  if (!task || s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND (status IN ('waiting','running') OR (orphans IS NOT NULL AND orphans!='[]'))", s.ws, role)) return;
+  if (!s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND owner=? AND status='doing' AND kind='work' AND human_only=0", s.ws, role)) return;
+  if (s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND (status IN ('waiting','running') OR (orphans IS NOT NULL AND orphans!='[]'))", s.ws, role)) return;
   const progress = s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE}
-    AND NOT (entity='idle' AND action='reason') ORDER BY id DESC LIMIT 1`, s.ws, role);
+    AND entity!='message' AND NOT (entity='idle' AND action='reason') ORDER BY id DESC LIMIT 1`, s.ws, role);
   const since = Math.max(Date.parse(session.started_at), progress ? Date.parse(progress.created_at) : 0);
   const quiet = quietAt(workspaceSettings(s).quiet_hours);
-  if (quiet(now) || !lasted(since, now, interval, quiet) || holdActive(s, now)) return;
+  const recent = (at: number) => !lasted(at, now, interval, quiet);
+  if (quiet(now) || recent(since) || holdActive(s, now)) return;
   // Silence belongs to the existing liveness checks. Require evidence of a response.
   if (!s.get(`SELECT 1 FROM events WHERE workspace_id=? AND actor=? AND id>? AND created_at>=?
-    AND ((entity='supervisor-ping' AND action='acknowledged') OR (entity='message' AND action='done')
+    AND ((entity='supervisor-ping' AND action='acknowledged') OR (entity='message' AND action IN ('done','sent') AND NOT ${WATCHERS})
       OR entity='checkpoint' OR (entity='idle' AND action='reason')) LIMIT 1`, s.ws, role, progress?.id ?? 0, session.started_at)) return;
-  return `T${task.id}`;
+  if (checkpointWork(s, role, session.started_at, recent)) return;
+  const [next] = assignedWork(s, role, 1);
+  if (next) return { stalled_task: `T${next.id}` };
+  // Cancellation never satisfies a prerequisite. Surface the repair separately from ready work.
+  const dropped = s.get(`SELECT t.id,p.id AS prerequisite FROM tasks t
+    JOIN dependencies d ON d.workspace_id=t.workspace_id AND d.task_id=t.id
+    JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on
+    WHERE t.workspace_id=? AND t.owner=? AND t.status='doing' AND t.kind='work' AND t.human_only=0 AND p.status='dropped'
+      AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
+      AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
+    ORDER BY t.priority DESC,t.id,p.id LIMIT 1`, s.ws, role);
+  if (dropped) return { dropped_dependency: { task: `T${dropped.id}`, prerequisite: `T${dropped.prerequisite}` } };
 }
 
 const lastEmpty=(s:Store,actor:string)=>s.get("SELECT id,created_at FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action='no-work' ORDER BY id DESC LIMIT 1",s.ws,actor);

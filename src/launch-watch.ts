@@ -9,7 +9,7 @@ import { check, name } from './errors.js';
 import { sessionState, send } from './coordination.js';
 import { acquireLaunchLock, resolveExecutable } from './launch.js';
 import { assertOrdinaryLaunchAllowed, assertManagedThreadOwn, grantCredentials, grantedHuman, type ManagedWatchGrant } from './launch-admission.js';
-import { stalledTask, waitForWork } from './mail-wait.js';
+import { stalledWork, waitForWork } from './mail-wait.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { enrollPendingWake, enrollment, closePendingWake, pendingStop, stagePendingWake } from './pending-wake.js';
 import { queueClient } from './queue-client.js';
@@ -237,10 +237,21 @@ async function observe(s:Store,human:string,remote:string,thread:string,clock:()
     identity();controller.signal.throwIfAborted();
     if(!stopping && pendingStop(s))return false;
     if(!stopping)enrollment(s,epoch);
-    const task=stopping?undefined:stalledTask(s,role,Date.now());
+    let hint = '';
+    if (!stopping) {
+      // Only the optional reminder may fail. Keep all delivery and STOP checks outside this catch.
+      try {
+        const work = stalledWork(s, role, Date.now());
+        if (work?.stalled_task) hint = ` After handling the wake, check ${work.stalled_task} and continue work in this turn. If it only waits, record the blocker and run sas pick for actionable work.`;
+        else if (work?.dropped_dependency) {
+          const { task, prerequisite } = work.dropped_dependency;
+          hint = ` After handling the wake, check ${task}. Dropped prerequisite ${prerequisite} still blocks it. Ask for reconciliation and run sas pick for actionable work.`;
+        }
+      } catch { /* Deliver the ordinary wake without a task hint. */ }
+    }
     const message=stopping?`Check Sassato STOP for ${role}. Run sas context --as ${role} --workspace ${s.workspace}; follow the stop instructions and do not re-arm.`:
       `Run sas wake --pending --as ${role} --workspace ${s.workspace}. Your launcher does the waiting: arm no waiter.` +
-      (task ? ` After handling the wake, check ${task} and continue work in this turn. Finish a step or record the blocker before ending the turn.` : '');
+      hint;
     const args=['queue','--thread',thread,'--remote',bound.endpoint,'--message',message,'--resume'];
     // Staging is the durable intent for work. Record STOP intent too, before crossing processes.
     if(stopping)s.event('watch-dispatch',role,'stop-intent',{epoch});
