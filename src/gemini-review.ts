@@ -9,7 +9,7 @@ import { activeStop } from './control.js';
 import { holdActive } from './install-hold.js';
 import { providerHold } from './usage-readings.js';
 import { sessionsGone } from './supervisor-sessions.js';
-import { pendingHandoff } from './tasks.js';
+import { checkGeminiReviewClaim, claimGeminiReview, pendingHandoff } from './tasks.js';
 import { registeredCheckout } from './checkouts.js';
 import { assertPhysicalIdentity } from './repository-identity.js';
 import { openReviewCredential, readGeminiFile, stageGeminiReview, type ReviewCredential, type ReviewFiles, type VertexProfile } from './gemini-review-runtime.js';
@@ -21,13 +21,14 @@ type Release = (store: Store, role: string) => () => void;
 interface ReviewProfile {
   workspace: string; role: string; task: string; taskVersion: number; worktree: string; checkout: string;
   model: string; expiresAt: number; input: string; inputDigest: string;
-  runtime: string; bundleDigest: string; vertex?: VertexProfile; guards: { path: string; digest: string }[];
+  runtime: string; bundleDigest: string; vertex?: VertexProfile; claimOpen?: true; guards: { path: string; digest: string }[];
 }
 
 function profile(body: Buffer, live: boolean): ReviewProfile {
   const value = JSON.parse(body.toString('utf8'));
   const keys = ['version','workspace','role','task','taskVersion','worktree','checkout','model','expiresAt','input','inputDigest','runtime','bundleDigest','guards'];
   if (live) keys.push('vertex');
+  if (live && value?.claimOpen === true) keys.push('claimOpen');
   check(value && typeof value === 'object' && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key)) &&
     value.version === 1, live ? 'Invalid live Gemini review profile' : 'Invalid offline Gemini review profile', 4);
   name(value.workspace); name(value.role); id(value.task, 'T');
@@ -58,7 +59,7 @@ function profile(body: Buffer, live: boolean): ReviewProfile {
   return value;
 }
 
-function allowed(store: Store, p: ReviewProfile, role: string): void {
+function allowed(store: Store, p: ReviewProfile, role: string, claimVersion?: number): void {
   check(p.workspace === store.workspace && p.role === role && Date.now() < p.expiresAt,
     'Gemini review profile is expired or belongs to a different role or workspace', 4);
   check(!activeStop(store, [role]) && !holdActive(store), 'STOP or an install hold prevents Gemini review', 4);
@@ -71,7 +72,8 @@ function allowed(store: Store, p: ReviewProfile, role: string): void {
     config.working_dir === p.worktree && checkout.root === p.worktree && realpathSync(p.worktree) === p.worktree && statSync(p.worktree).isDirectory(),
     'Gemini role configuration or worktree differs from the review profile', 4);
   const row = store.task(p.task);
-  check(row.version === p.taskVersion && row.owner === role && row.for_role === role && row.status === 'doing' &&
+  if (p.claimOpen && claimVersion === undefined) checkGeminiReviewClaim(store, row, role, p.taskVersion);
+  else check(row.version === (claimVersion ?? p.taskVersion) && row.owner === role && row.for_role === role && row.status === 'doing' &&
     Date.parse(row.lease_until) > Date.now() && !row.human_only && !pendingHandoff(store, row) &&
     !store.get("SELECT id FROM blockers WHERE workspace_id=? AND task_id=? AND status='open'", store.ws, row.id),
     'Gemini review requires the current, unblocked named assignment', 4);
@@ -125,9 +127,9 @@ function advisoryResult(output: string, secrets: string[]): Advisory {
   }
 }
 
-async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credential?: ReviewCredential): Promise<Advisory | undefined> {
+async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credential?: ReviewCredential, claimVersion?: number): Promise<Advisory | undefined> {
   const child = store.tx(() => {
-    allowed(store, p, p.role);
+    allowed(store, p, p.role, claimVersion);
     return spawn(staged.executable, staged.args, {
       cwd: staged.directory, env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' },
       detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe', ...(credential ? [credential.fd] : [])],
@@ -142,7 +144,7 @@ async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credenti
       if (child.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch { /* Already closed. */ }
     }
     const timer = setInterval(() => {
-      try { allowed(store, p, p.role); } catch { abort(); }
+      try { allowed(store, p, p.role, claimVersion); } catch { abort(); }
     }, 100);
     const deadline = setTimeout(abort, 60_000);
     process.on('SIGINT', abort); process.on('SIGTERM', abort);
@@ -164,13 +166,13 @@ async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credenti
   if (credential) {
     check(!result.stopped && result.code === 0 && staged.hookRan() && !result.diagnostics.includes('Invalid configuration in '),
       'Gemini review stopped or did not complete', 4);
-    allowed(store, p, p.role);
+    allowed(store, p, p.role, claimVersion);
     return advisoryResult(result.output, credential.secrets);
   }
   check(!result.stopped && result.code === noAuthExit && !result.output.trim() &&
     reachedAuthBoundary(result.diagnostics) && staged.hookRan(),
     'Offline Gemini preflight stopped or did not verify startup and the no-auth boundary', 4);
-  allowed(store, p, p.role);
+  allowed(store, p, p.role, claimVersion);
 }
 
 export async function launchGeminiReview(store: Store, role: string, path: string, expected: string, lock: Release, live: boolean) {
@@ -192,13 +194,25 @@ export async function launchGeminiReview(store: Store, role: string, path: strin
     directory = mkdtempSync(join(launchDirectory(store.path, store.workspace), '.gemini-review-'));
     const staged = stageGeminiReview(directory, p, input);
     if (p.vertex) credential = openReviewCredential(p.vertex);
-    store.tx(() => {
+    const claim = store.tx(() => {
       allowed(store, p, role);
       check(!store.get("SELECT id FROM events_all WHERE workspace_id=? AND entity='gemini-review' AND entity_id=? AND action='consumed'", store.ws, expected),
         'Gemini review profile was already consumed', 4);
-      store.event('gemini-review', expected, 'consumed', { role, task: p.task, version: p.taskVersion, mode: live ? 'vertex' : 'offline' });
+      const claim = p.claimOpen ? claimGeminiReview(store, p.task, role, p.taskVersion) : undefined;
+      store.event('gemini-review', expected, 'consumed', {
+        role, task: p.task, version: p.taskVersion, mode: live ? 'vertex' : 'offline',
+        ...(claim ? { claim_version: claim.version } : {}),
+      });
+      return claim;
     });
-    const advisory = await run(store, p, staged, credential);
+    let advisory: Advisory | undefined;
+    try {
+      advisory = await run(store, p, staged, credential, claim?.version);
+    } catch (error) {
+      try { claim?.release(); }
+      catch { check(false, 'Gemini review failed and its claim could not be released; inspect the task before retrying', 4); }
+      throw error;
+    }
     return advisory
       ? { role, task: p.task, provider: 'gemini', status: 'review-completed', modelResponse: true, advisory }
       : { role, task: p.task, provider: 'gemini', status: 'offline-preflight-verified', modelResponse: false };

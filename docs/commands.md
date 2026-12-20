@@ -1286,6 +1286,21 @@ The file must belong to the launcher user and have no group or other permissions
 The launcher binds the original file read-only without copying it into the
 review worktree.
 
+For a newly handed-off advisory, set `claimOpen` to `true` in the
+live profile and set `taskVersion` to the current open version after placement.
+The task must be a `review` explicitly named for the Gemini role. The human
+launcher claims it under the same lock as profile consumption, using the normal
+task rules and placement checks. A successful launch leaves the Gemini role as
+the task owner. The human operator records the advisory and completes the task
+through the usual Sassato commands.
+
+If execution fails and the task is unchanged since the launcher claimed it,
+the launcher restores the prior named open assignment. The profile remains
+consumed and the task version advances. To retry, inspect the task and approve
+a new profile for its current version. A concurrent task update keeps its own
+state. Leave `claimOpen` out when launching a review that already has an
+active claim.
+
 Use the live command only after provider access, usage and the assignment
 are ready, and with an approved packet digest. Run from a human terminal
 with `--as HUMAN` and `--workspace WORKSPACE`. The CLI uses the
