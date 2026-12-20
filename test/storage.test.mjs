@@ -18,6 +18,42 @@ test('secret guard rejects quoted assignments and structured values without echo
   for(const value of [JSON.stringify({password:fakeValue}),{password:fakeValue},'api_key='+fakeValue,...fakeHeaders,'ghp_'+'a'.repeat(32)])assert.throws(()=>safe(value),/Possible secret rejected/);
   safe('API key lives in .env; never copy its value');safe({source:'docs/credentials.md'});
 });
+test('writer retries are bounded across cleanup, reset after success and preserve SQLite errors (T3671)', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-busy-')), path = join(dir, 'state.db');
+  const writer = new Store(path, 'human', { create: true });
+  initWorkspace(writer, 'one', fixtureConfig);
+  const attempts = [];
+  const watch = new Store(path, 'human', { busyTimeout: 1, onBusy: n => attempts.push(n) });
+  const plain = new Store(path, 'human', { busyTimeout: 1 });
+  const broken = new Store(path, 'human', { busyTimeout: 1, onBusy: () => { throw Error('log failed'); } });
+  t.after(() => {
+    for (const store of [writer, watch, plain, broken]) store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const begin = store => t.mock.method(store.db, 'exec');
+  const logs = [watch, plain, broken].map(begin);
+  const counts = () => logs.map(log => log.mock.calls.filter(c => c.arguments[0] === 'BEGIN IMMEDIATE').length);
+  let calls = 0;
+  const blocked = store => assert.throws(() => store.tx(() => calls++), e => (e.errcode & 255) === 5);
+  writer.db.exec('BEGIN IMMEDIATE');
+  blocked(watch);
+  blocked(plain);
+  blocked(broken);
+  assert.deepEqual(counts(), [4, 1, 1]);
+  assert.deepEqual(attempts, [1, 2, 3]);
+  blocked(watch);
+  blocked(watch);
+  assert.deepEqual(counts(), [6, 1, 1]);
+  assert.equal(calls, 0);
+  writer.db.exec('ROLLBACK');
+  watch.tx(() => watch.tx(() => calls++));
+  writer.db.exec('BEGIN IMMEDIATE');
+  blocked(watch);
+  assert.deepEqual(counts(), [11, 1, 1]);
+  assert.deepEqual(attempts, [1, 2, 3, 1, 2, 3]);
+  assert.equal(calls, 1);
+});
+
 test('schema migration is atomic and rejects unknown future versions',t=>{
   const dir=mkdtempSync(join(tmpdir(),'sassato-schema-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const path=join(dir,'state.db');const s=new Store(path,'human',{create:true});initWorkspace(s,'one',fixtureConfig);s.use('one');

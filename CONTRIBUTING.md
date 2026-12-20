@@ -36,6 +36,11 @@ the systemd user manager to give fixtures their own process ancestry. This lets
 fixtures use their own test identities and exercise the real CLI permission
 checks. Interrupting the runner stops its test service.
 
+From a worker session, run the launcher crash fixture with
+`npm test -- test/launch-watch.test.mjs --test-name-pattern="crash after dispatch"`.
+It starts a disposable launcher as the fixture human. A direct `node --test` can inherit
+the worker identity through its process ancestry and time out before the launcher queues work.
+
 When running a fixture directly, check that its CLI resolves to the same
 checkout that produced the built modules imported by the fixture. A globally
 installed CLI or a stale build can use a different database schema.
