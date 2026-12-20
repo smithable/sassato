@@ -349,7 +349,7 @@ function humanAdvisory(t, script=liveCli) {
   const dir=mkdtempSync(join(tmpdir(),'sassato-gemini-human-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const root=join(dir,'checkout'), runtime=join(dir,'runtime'), db=join(dir,'state.db');
-  const workspace='fixture', role='gemini-reviewer', profilePath=join(dir,'profile.json');
+  const workspace='fixture', role='gemini-1', profilePath=join(dir,'profile.json');
   const input=join(dir,'packet.txt'), guard=join(dir,'guard.mjs'), config=join(dir,'workspace.json');
   const guardCode="import { readFileSync,writeFileSync } from 'node:fs'; writeFileSync('/scratch/guard',JSON.parse(readFileSync(0,'utf8')).tool_name);";
   mkdirSync(root);
@@ -362,7 +362,6 @@ function humanAdvisory(t, script=liveCli) {
   writeFileSync(guard,guardCode);
   writeFileSync(config,JSON.stringify({roles:[
     {name:'human',kind:'human'},
-    {name:role,kind:'agent',provider:'gemini',model,working_dir:root},
     {name:'other-worker',kind:'agent',provider:'claude',working_dir:root},
   ]}));
   const argv=args=>[resolve('bin/sassato.js'),...args,'--db',db,'--workspace',workspace,'--as','human','--json'];
@@ -372,13 +371,15 @@ function humanAdvisory(t, script=liveCli) {
     assert.equal(result.status,0,result.stderr);
     return JSON.parse(result.stdout);
   }
-  function refuses(reason,...args) {
+  function fails(code,reason,...args) {
     const result=call(...args);
-    assert.equal(result.status,4,result.stderr);
+    assert.equal(result.status,code,result.stderr);
     assert.match(result.stderr,reason);
   }
+  const refuses=(reason,...args)=>fails(4,reason,...args);
   okay('init','--config',config);
-  okay('workspace','set','--open-work-roles','other-worker');
+  okay('role','set',role,'--provider','gemini','--model',model,'--dir',root);
+  okay('workspace','set','--open-work-roles',`other-worker,${role}`);
   const checkout=okay('checkout','register','--dir',root);
   function profile(task) {
     const value={
@@ -395,16 +396,18 @@ function humanAdvisory(t, script=liveCli) {
     writeFileSync(profilePath,bytes);
     return ['launch',role,'--gemini-live-review',profilePath,'--profile-digest',sha(bytes)];
   }
-  return {role,okay,refuses,profile,args,argv,lockPath:join(db+'.launch',workspace)};
+  return {role,checkout,okay,fails,refuses,profile,args,argv,lockPath:join(db+'.launch',workspace)};
 }
 
 test('human CLI hands off, launches and completes a named Gemini advisory', {skip:!namespaces}, t => {
-  const f=humanAdvisory(t), task=f.okay('add','Synthetic Gemini advisory','--type','review');
+  const f=humanAdvisory(t), task=f.okay('add','Synthetic Gemini advisory','--type','review','--needs','tier-2');
+  assert.equal(f.okay('placement','check',task.id,f.role,'--act','route').refused,false);
   f.okay('handoff',task.id,f.role,'Route the synthetic advisory');
   const open=f.okay('show',task.id), profile=f.profile(open);
   assert.equal(open.status,'open');
   assert.equal(open.owner,f.role);
   assert.equal(open.lease_until,null);
+  assert.ok(f.okay('pick','--load','0','--mem','8192').picked.some(line=>line.task===task.id && line.to===`to ${f.role}`));
   f.refuses(/no claim to renew/i,'renew',task.id);
   const existing={...profile};
   delete existing.claimOpen;
@@ -425,6 +428,30 @@ test('human CLI hands off, launches and completes a named Gemini advisory', {ski
   assert.equal(f.okay('show',task.id).status,'done');
 });
 
+test('Gemini Helium is ineligible for automatic routing and supervisor starts', t => {
+  const f=humanAdvisory(t);
+  const task=f.okay('add','Unassigned advisory','--type','review','--needs','tier-2');
+  const check=f.okay('placement','check',task.id,f.role,'--act','take');
+  assert.ok(check.findings.some(finding=>finding.rule==='gemini-manual' && finding.level==='refuse'));
+  assert.ok(!f.okay('pick','--load','0','--mem','8192').picked.some(line=>line.task===task.id));
+  assert.deepEqual(f.okay('kinds','gemini-*').slots,[]);
+  f.fails(2,/placement_roles lists only roles in real_roles/,'workspace','set','--placement-roles',f.role);
+  f.fails(2,/placement_start_roles lists only roles in placement_roles/,'workspace','set','--placement-start-roles',f.role);
+  const settings=f.okay('workspace','settings');
+  assert.ok(settings.open_work_roles.includes(f.role));
+  for (const list of ['supervised_roles','replace_roles','actuate_roles','real_roles','placement_roles','placement_start_roles']) {
+    assert.ok(!(settings[list]??[]).includes(f.role));
+  }
+  f.okay('handoff',task.id,f.role,'Name the advisory for manual launch');
+  const start=f.okay('supervise','check',f.role,'--task',task.id,'--checkout',f.checkout.checkout_id);
+  assert.equal(start.ready,false);
+  assert.ok(start.checks.some(check=>check.condition==='provider' && check.state==='unmet' &&
+    /Only a claude or a codex role can be started supervised/.test(check.reason)));
+  f.okay('role','set',f.role,'--model','gemini-helium-preview');
+  const unknown=f.okay('placement','check',task.id,f.role,'--act','route');
+  assert.ok(unknown.findings.some(finding=>finding.rule==='model-tier' && finding.level==='refuse'));
+});
+
 test('human Gemini claim refuses stale, unrelated, blocked and stopped work', {skip:!namespaces}, t => {
   const f=humanAdvisory(t);
   const other=f.okay('add','Unrelated work','--for','other-worker','--type','review');
@@ -434,11 +461,11 @@ test('human Gemini claim refuses stale, unrelated, blocked and stopped work', {s
     f.refuses(/current open named review/, ...f.args(f.profile(task)));
     assert.equal(f.okay('show',task.id).version,task.version);
   }
-  const tier=f.okay('add','Tier-2 eligibility fixture','--for',f.role,'--type','review','--needs','tier-2');
+  const tier=f.okay('add','Tier-1 eligibility fixture','--for',f.role,'--type','review','--needs','tier-1');
   const route=f.okay('placement','check',tier.id,f.role,'--act','route');
   assert.equal(route.refused,true);
   assert.ok(route.findings.some(finding=>finding.rule==='model-tier' && finding.level==='refuse'));
-  f.refuses(/Gemini review placement refused.*does not fit tier-2/, ...f.args(f.profile(tier)));
+  f.refuses(/Gemini review placement refused.*does not fit tier-1/, ...f.args(f.profile(tier)));
   assert.equal(f.okay('show',tier.id).version,tier.version);
   const task=f.okay('add','Advisory with a prerequisite','--for',f.role,'--type','review');
   f.okay('after',task.id,other.id);

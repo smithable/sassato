@@ -33,10 +33,11 @@ export function slotsOf(s: Store, kind: string): Slots {
   const names = policy ? policy.worker_roles : s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0", s.ws).map(r => String(r.name));
   const result: Slots = { kind, slots: [], left: [] };
   for (const role of names.filter(n => n.startsWith(`${prefix}-`) && /^[0-9]+$/.test(n.slice(prefix.length + 1))).sort((a, b) => number(a) - number(b))) {
-    const r = s.get('SELECT kind,model FROM roles WHERE workspace_id=? AND name=?', s.ws, role);
+    const r = s.get('SELECT kind,provider,model FROM roles WHERE workspace_id=? AND name=?', s.ws, role);
     if (r?.kind !== 'agent') continue;
     if (out.has(role)) { result.left.push({ role, why: 'kept out: the orchestrator, a coordinator, the controller, an asker or in named_roles' }); continue; }
     const has = familyOf(r.model), with_ = familyOf(roleAdvisor(settings, role));
+    if (r.provider === 'gemini' && has === 'gemini') { result.left.push({ role, why: 'Gemini Helium requires a named assignment' }); continue; }
     if (more.length || has !== family || (advisor !== undefined && with_ !== advisor))
       result.left.push({ role, why: `its model ${r.model ?? '(unset)'}${advisor !== undefined ? ` with advisor ${roleAdvisor(settings, role) ?? '(none)'}` : ''} does not fit ${kind}` });
     else result.slots.push(role);

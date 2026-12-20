@@ -17,7 +17,7 @@ export function modelTier(provider: string | null, family: string | null, adviso
   if (!family || provider !== providerOfFamily(family)) return undefined;
   switch (family) {
     case 'astra': case 'fable': return 'tier-1';
-    case 'sol': case 'opus': return 'tier-2';
+    case 'sol': case 'opus': case 'gemini': return 'tier-2';
     case 'terra': return 'tier-3';
     case 'sonnet': return advisor === 'opus' ? 'tier-3' : undefined;
     default: return undefined;

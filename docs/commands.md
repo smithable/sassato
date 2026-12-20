@@ -1286,13 +1286,26 @@ The file must belong to the launcher user and have no group or other permissions
 The launcher binds the original file read-only without copying it into the
 review worktree.
 
-For a newly handed-off advisory, set `claimOpen` to `true` in the
-live profile and set `taskVersion` to the current open version after placement.
-The task must be a `review` explicitly named for the Gemini role. The human
-launcher claims it under the same lock as profile consumption, using the normal
-task rules and placement checks. A successful launch leaves the Gemini role as
-the task owner. The human operator records the advisory and completes the task
-through the usual Sassato commands.
+To place a tier-2 advisory by hand, use a role configured with
+`role set ROLE --provider gemini --model gemini-helium --dir WORKTREE`.
+If `open_work_roles` is a list and the role should appear in `pick`, add it
+with `workspace set --open-work-roles EXISTING_ROLES,ROLE`. Gemini Helium
+requires a named assignment. Keep the role out of the supervisor lists,
+including `placement_roles` and `placement_start_roles`.
+
+Run these commands as the authorized human after the task and provider access
+are ready. The task must have type `review`.
+
+1. Run `placement check TASK ROLE --act route`, then
+   `handoff TASK ROLE "advisory assignment"` once placement passes.
+2. Read `show TASK --json` after the handoff. Set `claimOpen` to `true`
+   and `taskVersion` to the new open version in the live profile before
+   approving its digest.
+3. Run `launch ROLE --gemini-live-review PROFILE --profile-digest SHA256`.
+   The launcher claims the review and consumes the profile under the same lock,
+   using the normal task rules and placement checks. On success the Gemini role
+   holds the lease. Use `note TASK "…"` to record the advisory and `done TASK`
+   to complete it.
 
 If execution fails and the task is unchanged since the launcher claimed it,
 the launcher restores the prior named open assignment. The profile remains
