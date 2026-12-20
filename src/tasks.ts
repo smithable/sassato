@@ -379,7 +379,7 @@ function updateFlag(key: string, value: unknown): string {
   const flag = `--${key === 'forRole' ? 'for' : key.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}`;
   return `${flag} ${value === null ? 'none' : '…'}`;
 }
-export function updateTask(s: Store, task: string, options: UpdateTaskOptions): Row {
+export function updateTask(s: Store, task: string, options: UpdateTaskOptions, relayAction?: number): Row {
   return s.tx(() => {
     const row = s.task(task);
     if (!retargetsOnly(s, row, options)) {
@@ -435,7 +435,7 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions): 
     kindWork(final);
     const placement = signals || options.placementReason !== undefined ? (final.for_kind && !final.owner ? placedKind(s, final, final.for_kind, 'route', options.placementReason) : placedTargets(s, final, options.placementReason)) : {};
     const named = contextOf(s, final, [isKind(options.forRole) ? null : options.forRole], options.context, 'update');
-    return change(s, row, { ...patch, reviewed_by: null, review_note: null }, 'updated', { ...placement, ...named });
+    return change(s, row, { ...patch, reviewed_by: null, review_note: null }, 'updated', { ...placement, ...named, ...(relayAction === undefined ? {} : { relay_action: relayAction }) });
   });
 }
 // T4201: a blocker the assigner made on itself (it waits on the assigner) is the assigner's own hold, not the next holder's:

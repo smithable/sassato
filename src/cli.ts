@@ -57,6 +57,7 @@ import * as m from './migration.js';
 import * as l from './launch.js';
 import * as lw from './launch-watched.js';
 import { codexRound, installedCodexVersion, roundHeldBack, startRound } from './codex-round.js';
+import { tierBatch } from './tier-batch.js';
 import { retitleImportedTasks } from './retitle.js';
 import { setup } from './setup.js';
 import { promptSetup } from './setup-prompt.js';
@@ -160,6 +161,7 @@ Tasks:      add TITLE [--body TEXT] [--for ROLE] [--owner ROLE] [--human-only] [
             show T1 | take T1 [--hours 4] | renew T1 | note T1 TEXT
             update T1 --expect VERSION [--title TEXT] [--body TEXT]
               (add and update: --category engine|studio|service|scripts|sassato|docs|review|diagnosis|research|design, --size small|medium|large (none clears), --needs tier-1|tier-2|tier-3|sonnet|opus|core|review (unset reads opus), --effort low|medium|high|xhigh|max|none (unset means the model's default), --heavy|--no-heavy)
+            tier-batch T1@3:tier-2 T5@1:tier-1 ... [--apply --approved-by-human H1] (preview by default)
             retitle [--owner ROLE] [--apply] (preview imported titles by default)
             handoff T1 ROLE SUMMARY | release T1 REASON
             submit T1 SUMMARY [--reviewer ROLE[,ROLE]] | review T1 --approve|--reject --expect VERSION --note TEXT [--commit FULL_SHA --effort LEVEL]
@@ -354,7 +356,7 @@ export const allowed: Record<string,string[]> = {
   'reminder add':['at'], 'reminder list':['limit'], 'reminder show':[], 'reminder cancel':[],
   'merge record':['commit','task','model','effort','reader','merged-at'],'merge show':[],'merge remove':[],'merge fill':['repo','limit','apply'],
   'remote export':['repo'],'remote import':['repo'],
-  'pending-questions':['for'],'changes-page':['since'],'stats-page':['days'],'session-roles':['day'],disclose:[],'ask-human':['for','options','recommend','then','command','new','seen','seen-pr','seen-facts','seen-notes','topic','said'],'question-next':['then','expect'],answer:['close','relayed-by','asked','on','new','said','approves'],withdraw:[],humans:['for','limit','untouched','brief','line-length'],send:['re','ledger-read','urgent','handover','seen-session','needs-reply','now','no-confirm','urgency','reason','seen-facts','seen-pr','seen-closed','seen-head','seen-tasks'],wait:['urgent','timeout','stop-file','since','idle-minutes','settle','settle-max'],inbox:['peek','state','limit','unread'],wake:['pending','since','ack','timeout','stop-file','idle-minutes','settle','settle-max','waiting-for','expect-minutes'],'idle-reason':['hours'],busy:[],free:[],outbox:['limit','claims'],sent:['limit','claims'],'mail release':['reason'],retitle:['owner','apply'],ack:[],
+  'pending-questions':['for'],'changes-page':['since'],'stats-page':['days'],'session-roles':['day'],disclose:[],'ask-human':['for','options','recommend','then','command','new','seen','seen-pr','seen-facts','seen-notes','topic','said'],'question-next':['then','expect'],answer:['close','relayed-by','asked','on','new','said','approves'],withdraw:[],humans:['for','limit','untouched','brief','line-length'],send:['re','ledger-read','urgent','handover','seen-session','needs-reply','now','no-confirm','urgency','reason','seen-facts','seen-pr','seen-closed','seen-head','seen-tasks'],wait:['urgent','timeout','stop-file','since','idle-minutes','settle','settle-max'],inbox:['peek','state','limit','unread'],wake:['pending','since','ack','timeout','stop-file','idle-minutes','settle','settle-max','waiting-for','expect-minutes'],'idle-reason':['hours'],busy:[],free:[],outbox:['limit','claims'],sent:['limit','claims'],'mail release':['reason'],'tier-batch':['apply'],retitle:['owner','apply'],ack:[],
   issue:['re','cost','to'],issues:['since'],'fact set':['source','checked-at','expect','answers','expires','guard','topic','words','said'],prune:['days','section','line-length'],forgotten:['days','section','limit','line-length'],'feedback add':['re'],'feedback list':['kind','author','all','limit','after'],'feedback close':['task','fact','dropped'],'fact get':[],'fact history':[],'codex accept':['replace'],'codex versions':[],'codex round':['force','model','keep'],facts:['limit'],'rule propose':['file','scope','kind','for'],'rule retire':['for'],'rule withdraw':[],'rule get':[],'rule list':['for','pending'],'placement check':['act'],'placement review-advice':['commit'],'placement tier-map':['limit'],kinds:[],'placement overrides':['since','limit'],'rule diff':[],'rule export':['force'],'rule loaded':[],
   'archive run':['older-than','backup','manifest','dry-run','while-running'],'archive check':[],'archive vacuum':['while-running'],
   'role-notes show':[], 'role-notes set':['file','expect'],
@@ -696,7 +698,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     else if(command==='machine') {empty();result=a.machine();}
     else {
       const reads=['kinds','placement tier-map','placement review-advice','placement check','placement overrides','relay-actions','archive check','schedule list','schedule show','schedule preview','reminder list','reminder show','watch-status','supervise assignment','supervise status','supervise check','supervise log','role-notes show','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','merge show','tasks','topics','topic suggest','show','blockers','humans','pending-questions','changes-page','stats-page','session-roles','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','said page','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
-      const readonly=reads.includes(command)||['archive run','said replies'].includes(command)&&bool('dry-run')||['retitle','merge fill'].includes(command)&&!bool('apply')||command==='inbox'&&bool('peek')||['launch','import'].includes(command)&&bool('dry-run');
+      const readonly=reads.includes(command)||['archive run','said replies'].includes(command)&&bool('dry-run')||['tier-batch','retitle','merge fill'].includes(command)&&!bool('apply')||command==='inbox'&&bool('peek')||['launch','import'].includes(command)&&bool('dry-run');
       store=new Store(db,actor,{readonly,managedWriteMode:command==='supervise reconcile'?'reconcile':command==='supervise ack'?'normal':command==='stopped'?'stop-ack':'normal'});
       const s=store;
       if(command!=='migrate') s.use(workspace);
@@ -713,7 +715,8 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
       }
       if(approval!==undefined) {
         check(!readonly&&!(command==='supervise policy'&&str('file')===undefined), 'Recorded approval applies only to a workspace write', 3);
-        relayAttempt=beginRelayAction(s,approval,{argv,name:command,args:p,options:v},process.env.SASSATO_ROLE,readArgv);
+        // A tier batch reserves and finishes its approval inside the task transaction.
+        if(command!=='tier-batch') relayAttempt=beginRelayAction(s,approval,{argv,name:command,args:p,options:v},process.env.SASSATO_ROLE,readArgv);
       }
       // T3102: any writing command of the new build records the hold's end, so the old build stops holding too.
       if(!readonly&&!['migrate','hold set','hold clear'].includes(command)&&actor) settled(s);
@@ -812,6 +815,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'confirm': {if(bool('reject')){const task=arg('task');result=rejectClose(s,task,rest('reason'));}else{const tasks=[arg('task'),...p.splice(0)];const rows=confirmCloses(s,tasks);result=tasks.length===1?rows[0]:rows;}break;}
         case 'tasks': empty();if(bool('closing')){check(!['status','available','after','spare','kind','area','type','uncategorised','closed-since','johan-feedback'].some((f)=>v[f]!==undefined),'--closing lists the closes that wait for a second session; it takes --owner, --for, --limit and --line-length only',2);result=closedSince(s,{since:'1970-01-01',owner:str('owner'),forRole:str('for'),limit:num('limit'),closing:true});break;}if(str('closed-since')!==undefined){check(!['status','available','after','spare','kind','area','type','uncategorised'].some((f)=>v[f]!==undefined),'--closed-since lists closed work; it takes --owner, --for, --limit and --line-length only',2);result=closedSince(s,{since:str('closed-since')!,owner:str('owner'),forRole:str('for'),limit:num('limit'),johanFeedback:bool('johan-feedback')||undefined});break;}result=t.listTaskPage(s,{status:str('status'),owner:str('owner'),forRole:str('for'),available:bool('available'),limit:num('limit'),after:str('after'),spare:bool('spare')||undefined,kind:str('kind'),area:str('area'),type:str('type'),uncategorised:bool('uncategorised')||undefined,johanFeedback:bool('johan-feedback')||undefined});break;
         case 'show': {const task=arg('task');empty();result=task.startsWith('T')?t.showTask(s,task,{historyLimit:num('limit'),beforeEvent:num('before-event')}):a.showRecord(s,task,{agentNextSteps:true});if((result as Row).kind==='topic'){const v=tp.showTopic(s,task);result={...(result as Row),links:v.links,pending_questions:v.pending_questions};}else if(task.startsWith('T'))result=rel.withTopicWork(s,result as Row,task);break;}
+        case 'tier-batch': result=tierBatch(s,{argv,name:command,args:p,options:v},approval,process.env.SASSATO_ROLE,readArgv);break;
         case 'retitle': empty();result=retitleImportedTasks(s,{owner:str('owner'),apply:bool('apply')});break;
         case 'take': case 'renew': {const task=arg('task'),hours=num('hours');empty();try{result=(command==='take'?t.takeTask:t.renewTask)(s,task,{hours,placementReason:str('placement-reason')});}catch(e){if(command==='take')t.recordRefusal(s,'take',task,e);throw e;}if(command==='take'){result=withExistingWork(s,rel.withTopicWork(s,result as Row,task),task);for(const line of existingWorkNotes(result as Row))console.error(`sassato: ${line}`);}break;}
         case 'submit': {const task=arg('task'),note=rest('note');result=t.submitTask(s,task,note,str('reviewer')?.split(','),{placementReason:str('placement-reason'),context:str('context')});break;}

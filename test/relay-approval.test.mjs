@@ -9,6 +9,7 @@ import { requestStop } from '../dist/control.js';
 import { addSchedule } from '../dist/schedules.js';
 import { shellCommands } from '../dist/relay-approval.js';
 import { Store } from '../dist/storage.js';
+import { addTask } from '../dist/tasks.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { stripRelayApprovalSql } from './fixtures/team.mjs';
 
@@ -494,4 +495,133 @@ test('a named relay can answer and close human-only work with linked, explicit a
   assert.equal(f.s.get("SELECT said_id FROM said_links WHERE kind='question' AND ref=?", h).said_id, entry);
   assert.deepEqual(f.audit().map(a => [a.entry, a.relay, a.exit_code]), [[entry, 'relay', 0]]);
   assert.match(linked.stderr, /--said N.*--approved-by-human N/);
+});
+
+// T4403. The approval is for a whole list, never a loop of separately approved updates.
+const rows = ['T1@1:tier-2', 'T2@1:tier-1'];
+const apply = ['tier-batch', '--apply', ...rows];
+function batchFixture(t, approve = true) {
+  const f = fixture(t);
+  addTask(f.s, { title: 'First task', needs: 'opus' }, { creator: 'worker' });
+  addTask(f.s, { title: 'Implicit legacy default' }, { creator: 'worker' });
+  const preview = ok(f.run(['tier-batch', ...rows.toReversed()], relayRole));
+  assert.equal(preview.workspace, 'team');
+  assert.equal(preview.command, 'sassato tier-batch --apply --workspace team ' + rows.join(' '));
+  assert.deepEqual(preview.rows, rows.map((word, i) => ({ task: 'T' + (i + 1), expected: 1, actual: 1,
+    before: 'opus', after: word.split(':')[1], excluded: null })));
+  const h = ask(f, 'Change these two task tiers?', preview.command);
+  const words = 'Yes to the two listed changes.', entry = f.said({ words });
+  ok(answering(f, h, entry, words, approve ? preview.command : undefined));
+  return { ...f, h, entry };
+}
+
+test('tier-batch preview reports every exclusion without a partial command or writes', t => {
+  const f = fixture(t);
+  const changes = ["owner='worker'", "status='blocked'", "for_role='worker'", "for_kind='astra-*'",
+    'human_only=1', "kind='topic'", "needs='core'", 'version=2'];
+  for (const change of changes) {
+    const task = addTask(f.s, { title: 'Ineligible' });
+    f.s.run('UPDATE tasks SET ' + change + ' WHERE id=?', Number(task.id.slice(1)));
+  }
+  const input = Array.from({ length: 9 }, (_, i) => 'T' + (i + 1) + '@1:tier-3');
+  const before = f.s.get('SELECT count(*) n FROM events').n;
+  const preview = ok(f.run(['tier-batch', ...input], relayRole));
+  assert.equal(preview.command, null);
+  assert.deepEqual(preview.rows.map(r => r.excluded), ['not open and unowned', 'not open and unowned',
+    'already routed', 'already routed', 'human-only', 'not a work task', 'not legacy opus', 'stale version', 'not found in this workspace']);
+  assert.equal(preview.rows[7].actual, 2);
+  assert.equal(preview.rows[8].before, null);
+  for (const list of [[], ['*'], ['list.txt'], ['T1@1:opus'], ['T1@1:tier-4'], ['T1@0:tier-3'],
+    [...rows, 'T1@2:tier-1'], [...rows, '--priority', '42']]) {
+    assert.equal(f.run(['tier-batch', ...list], relayRole).status, 2);
+  }
+  assert.equal(f.s.get('SELECT count(*) n FROM events').n, before);
+  assert.deepEqual(f.audit(), []);
+});
+
+test('tier-batch demands the exact approved list, actor and relay, and refuses stale versions', t => {
+  const f = batchFixture(t);
+  assert.equal(f.run(apply).status, 3);
+  assert.equal(f.approved(apply, f.h, relayRole).status, 3);
+  assert.equal(f.approved(apply, f.h, { role: 'other-relay' }).status, 3);
+  assert.equal(f.approved(apply, f.h, { role: 'human' }).status, 3);
+  assert.equal(f.approved(apply, f.entry).status, 4);
+  assert.equal(f.approved(['tier-batch', ...rows], f.h).status, 3);
+  for (const list of [[rows[0]], rows.toReversed(), [rows[0], 'T2@1:tier-3']]) {
+    assert.match(f.approved(['tier-batch', '--apply', ...list], f.h).stderr, /exact preview command/);
+  }
+  assert.equal(f.approved([...apply, rows[1]], f.h).status, 2);
+  assert.equal(f.run(['update', 'T2', '--expect', '1', '--needs', 'tier-3'], relayRole).status, 3);
+  ok(f.run(['update', 'T2', '--expect', '1', '--title', 'Edited'], { role: 'worker', as: 'worker' }));
+  assert.match(f.approved(apply, f.h).stderr, /T2: stale version/);
+  assert.match(f.approved(['tier-batch', '--apply', rows[0], 'T2@2:tier-1'], f.h).stderr, /exact preview command/);
+  assert.equal(f.s.task('T1').version, 1);
+  assert.equal(f.s.task('T2').needs, null);
+  assert.deepEqual(f.audit(), []);
+});
+
+test('tier-batch refuses a linked answer without explicit command approval', t => {
+  const f = batchFixture(t, false);
+  assert.match(f.approved(apply, f.h).stderr, /exact preview command/);
+  assert.deepEqual(f.audit(), []);
+});
+
+test('tier-batch rechecks routing and relay stops without spending approval', t => {
+  const f = batchFixture(t);
+  f.s.run("UPDATE tasks SET for_role='worker' WHERE id=2");
+  assert.match(f.approved(apply, f.h).stderr, /T2: already routed/);
+  f.s.run('UPDATE tasks SET for_role=NULL WHERE id=2');
+  requestStop(f.s, ['relay']);
+  assert.match(f.approved(apply, f.h).stderr, /Stop requested for relay/);
+  assert.deepEqual(f.audit(), []);
+  assert.equal(f.s.task('T1').version, 1);
+});
+
+test('an entry already spent on an unrelated action cannot authorize a tier batch', t => {
+  const f = batchFixture(t);
+  ok(f.approved(setModel, f.entry));
+  assert.match(f.approved(apply, f.h).stderr, /unused approval entry/);
+  assert.equal(f.audit().length, 1);
+  assert.equal(f.s.task('T1').version, 1);
+});
+
+test('a later audit failure rolls back the whole tier batch and the reservation', t => {
+  const f = batchFixture(t);
+  f.s.db.exec(`CREATE TRIGGER fail_second BEFORE INSERT ON events WHEN NEW.entity_id='T2' AND NEW.action='updated'
+    BEGIN SELECT RAISE(ABORT,'fixture audit failure'); END`);
+  assert.match(f.approved(apply, f.h).stderr, /fixture audit failure/);
+  assert.deepEqual(f.audit(), []);
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE action='updated'").n, 0);
+  assert.deepEqual(['T1', 'T2'].map(task => f.s.task(task).version), [1, 1]);
+  f.s.db.exec('DROP TRIGGER fail_second');
+  assert.equal(ok(f.approved(apply, f.h)).applied, 2);
+});
+
+test('two competing tier batches commit once with both individual task audits', async t => {
+  const f = batchFixture(t);
+  const execute = () => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, f.commands([...apply, '--approved-by-human', f.h], 'human'),
+      { env: f.environment('relay'), stdio: 'ignore' });
+    child.once('error', reject);
+    child.once('exit', resolve);
+  });
+  assert.deepEqual((await Promise.all([execute(), execute()])).sort(), [0, 4]);
+  assert.equal(f.approved(apply, f.h).status, 4);
+  const [action] = f.audit();
+  assert.equal(f.audit().length, 1);
+  assert.equal(action.exit_code, 0);
+  assert.equal(action.entry, f.entry);
+  assert.ok(action.finished_at);
+  const events = f.s.all("SELECT entity_id,actor,detail FROM events WHERE entity='task' AND action='updated' ORDER BY id");
+  assert.deepEqual(events.map(e => e.entity_id), ['T1', 'T2']);
+  for (const [i, event] of events.entries()) {
+    const audit = JSON.parse(event.detail), task = f.s.task(event.entity_id);
+    assert.equal(event.actor, 'human');
+    assert.equal(audit.relayed_by, 'relay');
+    assert.equal(audit.relay_action, action.id);
+    assert.equal(audit.before.needs, i ? null : 'opus');
+    assert.equal(audit.after.needs, rows[i].split(':')[1]);
+    assert.equal(task.needs, audit.after.needs);
+    assert.equal(task.version, 2);
+  }
 });

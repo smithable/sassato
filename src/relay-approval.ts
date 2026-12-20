@@ -7,7 +7,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const RELAY_FLAGS = new Set(['approved-by-human', 'db', 'workspace', 'as', 'json']);
 const NAMED_TARGET = new Set(['role set', 'supervise unblock', 'schedule edit', 'schedule pause', 'schedule resume']);
 
-interface Command {
+export interface Command {
   argv: string[];
   name: string;
   args: string[];
@@ -27,7 +27,7 @@ function commandTarget(s: Store, { name, args, options }: Command): { target: st
   return { target: null };
 }
 
-type ReadArgv = (argv: string[]) => { v: Record<string, string | boolean | undefined>; positionals: string[] };
+export type ReadArgv = (argv: string[]) => { v: Record<string, string | boolean | undefined>; positionals: string[] };
 
 /** The commands written in a text, as words: one per line, `&&` or `;`. One that needs a shell for anything else is left out. */
 export function shellCommands(source: string, onSkipped?: () => void): string[][] {
@@ -136,7 +136,7 @@ function approvalRows(s: Store, reference: string): Row[] {
 }
 
 /** Reserve the attestation before running a command, even when the command performs I/O outside SQLite. */
-export function beginRelayAction(s: Store, reference: string, command: Command, session: string | undefined, read: ReadArgv): number {
+export function beginRelayAction(s: Store, reference: string, command: Command, session: string | undefined, read: ReadArgv, binding?: string): number {
   const approval = s.tx(() => {
     const human = s.requireHuman(true), relay = s.relay;
     check(relay && relay === session, 'Only a named relay in its own session may use a recorded approval', 3);
@@ -162,6 +162,16 @@ export function beginRelayAction(s: Store, reference: string, command: Command, 
     // T3751: an answer that says it approves commands approves each of them once, whatever else its message approved.
     const question = /^H[0-9]+/.exec(reference)?.[0];
     const covered = question ? approvedCommands(s, question, entry, read) : new Map<string | null, string[]>(), does = meaning(command.argv, read);
+    if (command.name === 'tier-batch') {
+      // A batch needs a dedicated, unused message and a single explicit command
+      // on both the question and its answer. A bare entry or a later link cannot bind a list.
+      const asked = question && s.get('SELECT command FROM questions WHERE workspace_id=? AND id=?', s.ws, Number(question.slice(1)));
+      const approved = does && covered.get(does);
+      check(binding && asked && asked.command === binding && covered.size === 1 && approved
+        && JSON.stringify(approved) === JSON.stringify(binding.split(' ').slice(1)),
+        'A tier batch needs the exact preview command on its question and answer', 4);
+      check(!s.get('SELECT 1 FROM relay_actions WHERE entry=?', entry.id), 'A tier batch needs an unused approval entry', 4);
+    }
     if (covered.size) {
       check(does !== null && covered.has(does), `The answer to ${question} approves another command. Check the recorded command or ask again with ask-human --command`, 4);
       const before = s.all("SELECT command,exit_code FROM relay_actions WHERE workspace_id=? AND (entry=? OR json_extract(action,'$[4]')=?)", s.ws, entry.id, question!);
