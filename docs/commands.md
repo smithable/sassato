@@ -1249,6 +1249,27 @@ locks. A lock written before the machine last booted (a WSL restart ends every l
 launch itself and recorded as a `launch-lock` event; a lock whose launcher died in the current boot still needs
 `launch-unlock`, and launch says so. See [provider and hook setup](integrations.md).
 
+`launch ROLE --gemini-review PROFILE --profile-digest SHA256` runs a one-use offline
+Gemini review preflight from a human terminal. The Linux launcher uses the
+normal role lock, checks STOP before and during the run, and gives the CLI only
+the approved read-only advisory packet and disposable scratch space. It uses
+Gemini CLI 0.74.1 with the default approval mode, excluded tools and the approved
+worker guard scripts. The preflight requires the CLI's actual startup hook and
+its expected credential-free exit before provider authentication. It returns
+`offline-preflight-verified` with `modelResponse: false`. The network namespace
+has no provider route or credentials. A live review requires a separately approved
+provider profile and independent readiness verification.
+
+The locally prepared JSON profile includes `version` (1), `workspace`, `role`,
+`task`, `taskVersion`, `checkout` (a registered checkout ID), `worktree`,
+`model`, `expiresAt` (Unix milliseconds), `input` and `inputDigest`, `runtime`
+(the Gemini CLI package directory), `bundleDigest`, and `guards` (`path` and
+`digest` for each approved guard module). Paths are absolute. Digests use
+lowercase SHA-256. The bundle digest hashes an LF-terminated stream of JSON
+`[relativePath, fileDigest]` pairs with sorted names at each directory
+level in the package's `bundle` directory. The profile digest covers the exact
+JSON file bytes. Keep profiles and packet content outside source control.
+
 Resume: a role resumes its registered provider session. A Codex session registers no ID, so for a Codex role launch
 resumes the newest saved Codex session (CODEX_HOME or ~/.codex, sessions/) that has the role's working directory and
 whose launch prompt names the role, searching the newest 200; so a plain `launch` of a Codex role now resumes where it

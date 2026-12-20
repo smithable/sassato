@@ -14,6 +14,7 @@ import { processIdentity, registerSession, sessionState, UNVERIFIED_PROVIDER } f
 import { validateRoleOptions } from './role-options.js';
 import { assertWorkAllowed } from './control.js';
 import { workspaceSettings, roleAutocompact, roleAdvisor, validAdvisor, checkCodexVersion } from './workspace-settings.js';
+import { launchGeminiReview } from './gemini-review.js';
 import { assertOrdinaryLaunchAllowed,launchLockPath,launchDirectory,type ManagedWatchGrant } from './launch-admission.js';
 
 export interface LaunchOptions {
@@ -443,6 +444,9 @@ async function runNative(store:Store,plan:LaunchPlan,options:LaunchOptions,runti
       finally{release();}
     },failed);
   }
+}
+export function geminiReview(store:Store, role:string, file:string, digest:string) {
+  return launchGeminiReview(store, role, file, digest, acquireLaunchLock);
 }
 export async function launch(store:Store,roles:string[],options:LaunchOptions={}):Promise<LaunchPlan[]> {return launchInternal(store,roles,options);}
 async function launchInternal(store:Store,roles:string[],options:LaunchOptions,runtime?:LaunchRuntime):Promise<LaunchPlan[]> {
