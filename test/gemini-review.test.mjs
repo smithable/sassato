@@ -64,7 +64,7 @@ function fixture(t, script = cli) {
   const task = addTask(s,{ title:'Review the approved packet', forRole:'gemini-reviewer' });
   s.actor = 'gemini-reviewer'; takeTask(s, task.id); s.actor = 'human';
   const input = join(dir,'packet.txt'), guard = join(dir,'guard.mjs'), path = join(dir,'profile.json');
-  const guardCode = "import { readFileSync,writeFileSync } from 'node:fs'; writeFileSync('/scratch/guard',JSON.parse(readFileSync(0,'utf8')).tool_name);";
+  const guardCode = "import { readFileSync,writeFileSync } from 'node:fs'; if(process.env.GOOGLE_APPLICATION_CREDENTIALS)process.exit(3); writeFileSync('/scratch/guard',JSON.parse(readFileSync(0,'utf8')).tool_name);";
   writeFileSync(input,'Offline review input'); writeFileSync(guard,guardCode);
   writeFileSync(join(runtime,'package.json'), JSON.stringify({name:'@google/gemini-cli',version:'0.74.1'}));
   writeFileSync(join(bundle,'gemini.js'), script);
@@ -75,11 +75,11 @@ function fixture(t, script = cli) {
     bundleDigest:sha(JSON.stringify(['gemini.js',sha(script)])+'\n'), guards:[{path:guard,digest:sha(guardCode)}],
   };
   const write = () => { const body = JSON.stringify(profile); writeFileSync(path,body); return sha(body); };
-  const start = () => geminiReview(s, profile.role, path, write());
+  const start = (live=false) => geminiReview(s, profile.role, path, write(), live);
   const lockPath = join(s.path+'.launch','fixture');
   const clean = () => assert.deepEqual(readdirSync(lockPath),[]);
   t.after(() => {s.close();rmSync(dir,{recursive:true,force:true});});
-  return { s,task,profile,path,start,write,clean,input,guard,lockPath };
+  return { s,task,profile,path,start,write,clean,input,guard,lockPath,dir };
 }
 
 test('rejects stale task, role config, expired profile, and changed source or guard',linux,async t => {
@@ -181,8 +181,8 @@ test('normal launch CLI dispatches the offline review and rejects watched option
   f.clean();
 });
 
-function launchArgs(f) {
-  return [resolve('bin/sassato.js'),'launch',f.profile.role,'--gemini-review',f.path,'--profile-digest',f.write(),
+function launchArgs(f, mode='--gemini-review') {
+  return [resolve('bin/sassato.js'),'launch',f.profile.role,mode,f.path,'--profile-digest',f.write(),
     '--db',f.s.path,'--workspace',f.profile.workspace,'--as','human','--json'];
 }
 
@@ -209,5 +209,137 @@ test('installed pinned Gemini CLI reaches the offline boundary through launch', 
     role:f.profile.role,task:f.profile.task,provider:'gemini',status:'offline-preflight-verified',modelResponse:false,
   });
   assert.equal(launched.stderr,'');
+  f.clean();
+});
+
+const dummySecret='synthetic-oauth-secret-4474';
+const dummyRefresh='synthetic-oauth-refresh-4474';
+const serviceAccount='gemini-review@fixture-project.iam.gserviceaccount.com';
+const iamEndpoint='https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/';
+const impersonationUrl=(target)=>iamEndpoint+target+':generateAccessToken';
+const sourceCredential={
+  type:'authorized_user',client_id:'fixture-client',client_secret:dummySecret,refresh_token:dummyRefresh,
+  quota_project_id:'fixture-project',
+};
+const impersonatedCredential={
+  type:'impersonated_service_account',delegates:[],quota_project_id:'fixture-project',
+  service_account_impersonation_url:impersonationUrl(serviceAccount),source_credentials:sourceCredential,
+};
+const liveAdvisory={ covered:['The input is read-only'], unproven:['Provider-side execution'], improvement:'Verify the separate deployment.' };
+const liveSuccess=`console.log(JSON.stringify({response:JSON.stringify(${JSON.stringify(liveAdvisory)}),stats:{ignored:true}}));`;
+const liveCli=cli.replace(noAuth,liveSuccess)
+  .replace("assert.equal(existsSync('/etc'), false);",`
+assert.equal(existsSync('/etc/resolv.conf'),true);
+assert.equal(existsSync('/etc/passwd'),false);
+assert.equal(existsSync('/run'),false);
+assert.equal(existsSync('/root'),false);
+assert.equal(process.env.GOOGLE_CLOUD_PROJECT,'fixture-project');
+assert.equal(process.env.GOOGLE_CLOUD_LOCATION,'global');
+assert.equal(process.env.GOOGLE_GENAI_USE_VERTEXAI,'true');
+assert.equal(process.env.GOOGLE_VERTEX_BASE_URL,undefined);
+assert.equal(process.env.HTTPS_PROXY,undefined);
+`)
+  .replace("assert.equal(process.env.GOOGLE_APPLICATION_CREDENTIALS, undefined);",`
+assert.equal(process.env.GOOGLE_APPLICATION_CREDENTIALS,'/runtime/adc.json');
+const adc=JSON.parse(readFileSync(process.env.GOOGLE_APPLICATION_CREDENTIALS,'utf8'));
+assert.equal(adc.type,'impersonated_service_account');
+assert.equal(adc.service_account_impersonation_url,${JSON.stringify(impersonationUrl(serviceAccount))});
+assert.equal(adc.source_credentials.type,'authorized_user');
+assert.equal(adc.source_credentials.refresh_token,${JSON.stringify(dummyRefresh)});
+assert.throws(() => writeFileSync(process.env.GOOGLE_APPLICATION_CREDENTIALS,'changed'), { code:'EROFS' });
+`)
+  .replace("assert.equal(readFileSync('/proc/net/route','utf8').trim().split('\\n').length,1);",'')
+  .replace("assert.equal(settings.security.auth.useExternal,true);",
+    "assert.deepEqual(settings.security.auth,{selectedType:'vertex-ai',enforcedType:'vertex-ai'});");
+
+function withVertex(f, credential=impersonatedCredential) {
+  const adc=join(f.dir,'private-adc.json'), bytes=JSON.stringify(credential);
+  writeFileSync(adc,bytes,{mode:0o600});
+  f.profile.vertex={ project:'fixture-project', location:'global', serviceAccount, adc, adcDigest:sha(bytes) };
+  return bytes;
+}
+
+test('live mode needs an exact private Vertex profile and respects provider usage holds',linux,async t => {
+  const f=fixture(t);
+  withVertex(f);
+  await assert.rejects(f.start(),/Invalid offline Gemini review profile/);
+  const oldDigest=f.profile.vertex.adcDigest;
+  f.profile.vertex.adcDigest='0'.repeat(64);
+  await assert.rejects(f.start(true),/Could not verify the private impersonated Google ADC/);
+  f.profile.vertex.adcDigest=oldDigest;
+  f.s.event('usage-reading','gemini','read',{
+    provider:'gemini',window:'fixture',used_percent:100,out:true,read_at:new Date().toISOString(),
+    resets_at:Math.floor(Date.now()/1000)+60,source:'fixture',
+  });
+  await assert.rejects(f.start(true),/provider usage is on hold/);
+  f.clean();
+});
+
+test('live mode refuses a direct user credential or a different impersonation target',linux,async t => {
+  const f=fixture(t);
+  for (const credential of [
+    sourceCredential,
+    { ...impersonatedCredential, service_account_impersonation_url:
+      impersonationUrl('other-review@fixture-project.iam.gserviceaccount.com') },
+    { ...impersonatedCredential, service_account_impersonation_url:
+      impersonationUrl(serviceAccount).replace('iamcredentials.googleapis.com','fixture.invalid') },
+    { ...impersonatedCredential, delegates:[serviceAccount] },
+  ]) {
+    withVertex(f,credential);
+    await assert.rejects(f.start(true),/Could not verify the private impersonated Google ADC/);
+    assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='gemini-review'").n,0);
+    f.clean();
+  }
+});
+
+test('native live command scopes matching impersonated ADC and returns only the advisory', {skip:!namespaces}, t => {
+  const f=fixture(t,liveCli), original=withVertex(f);
+  const launched=spawnSync(process.execPath,launchArgs(f,'--gemini-live-review'),{
+    encoding:'utf8',timeout:70_000,env:{...process.env,GEMINI_API_KEY:'synthetic-unrelated-key',
+      GOOGLE_APPLICATION_CREDENTIALS:'/synthetic/unrelated.json',GOOGLE_VERTEX_BASE_URL:'https://fixture.invalid',HTTPS_PROXY:'https://fixture.invalid'},
+  });
+  assert.equal(launched.status,0,launched.stderr);
+  assert.deepEqual(JSON.parse(launched.stdout),{
+    role:f.profile.role,task:f.profile.task,provider:'gemini',status:'review-completed',modelResponse:true,advisory:liveAdvisory,
+  });
+  assert.equal(launched.stderr,'');
+  assert.equal(readFileSync(f.profile.vertex.adc,'utf8'),original);
+  f.clean();
+});
+
+test('live review discards failing diagnostics and refuses a credential in the advisory', {skip:!namespaces}, async t => {
+  for (const [ending,reason] of [
+    ["console.error(adc.source_credentials.client_secret);process.exit(9);",/did not complete/],
+    ["console.log(JSON.stringify({response:JSON.stringify({covered:[adc.source_credentials.refresh_token],unproven:[],improvement:'Review'})}));",/publishable advisory/],
+    ["console.log(JSON.stringify({response:JSON.stringify({covered:[],unproven:[],improvement:adc.source_credentials.client_secret})}));",/publishable advisory/],
+  ]) {
+    const f=fixture(t,liveCli.replace(liveSuccess,ending));
+    withVertex(f);
+    await assert.rejects(f.start(true), error=>{
+      assert.match(error.message,reason);
+      assert.ok(!error.message.includes(dummySecret) && !error.message.includes(dummyRefresh));
+      return true;
+    });
+    f.clean();
+  }
+});
+
+test('mid-run STOP terminates the dummy live CLI and releases the role lock', {skip:!namespaces}, async t => {
+  const f=fixture(t,liveCli.replace(liveSuccess,'setInterval(()=>{},1000);'));
+  const original=withVertex(f), pending=assert.rejects(f.start(true),/stopped/);
+  const deadline=Date.now()+5_000;
+  try {
+    while (!readdirSync(f.lockPath).some(name => {
+      const hook=join(f.lockPath,name,'hook');
+      return name.startsWith('.gemini-review-') && existsSync(hook) && readFileSync(hook,'utf8')==='ready';
+    })) {
+      assert.ok(Date.now()<deadline, 'waiting for the disposable live CLI');
+      await delay(20);
+    }
+  } finally {
+    requestStop(f.s,[f.profile.role]);
+    await pending;
+  }
+  assert.equal(readFileSync(f.profile.vertex.adc,'utf8'),original);
   f.clean();
 });
