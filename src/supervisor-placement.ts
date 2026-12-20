@@ -14,7 +14,7 @@ import { isModelTier } from './model-needs.js';
 import { barredRoles, LIGHT_CATEGORIES, pick, PICK_MIN_MB, placementWarning, readyRows, type PickOptions } from './pick.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { positivelyGone } from './supervisor-monitor.js';
-import { openStart, rolesAsked, START, startable } from './supervisor-start.js';
+import { openStart, START, startable, usedStartSeats } from './supervisor-start.js';
 import { loadavg } from 'node:os';
 import { machine } from './jobs.js';
 import { change, pendingHandoff } from './tasks.js';
@@ -409,7 +409,7 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
     if (s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)) return `${role} has a generation already`;
     if (openStart(s, role)) return `${role} has a start asked for already`;
     // Every start asked for and not answered counts, whoever asked for it.
-    const used = Number(s.get('SELECT count(*) n FROM managed_workers WHERE workspace_id=?', s.ws)!.n) + rolesAsked(s).length;
+    const used = usedStartSeats(s);
     if (used >= policy.maximum_workers) return `the policy's ${policy.maximum_workers} workers are all in use or asked for`;
     const checkout = lastCheckout(s, role);
     if (!checkout) return `no checkout is known for ${role}`;
@@ -424,7 +424,7 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
     if (round.heavyGiven && s.task(task).heavy === 1) return 'no room: a heavy task was given already this round';
     const no = startBlock(role);
     if (no) return no;
-    const policy = getSupervisorPolicy(s)!, used = Number(s.get('SELECT count(*) n FROM managed_workers WHERE workspace_id=?', s.ws)!.n) + rolesAsked(s).length;
+    const policy = getSupervisorPolicy(s)!, used = usedStartSeats(s);
     const room = pick(s, { ...io.room, slots: policy.maximum_workers - used, needs: roleClasses(s, role), noKinds: true });
     return room.picked.some((p) => p.task === task && p.to === 'new worker') ? undefined : `no room: ${room.reason ?? 'the pick does not give it to a new worker now'}`;
   };

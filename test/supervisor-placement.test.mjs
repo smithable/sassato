@@ -354,6 +354,19 @@ test('review round 2: a task no longer ready at the write is not placed, though 
   assert.equal(f.s.task(id).owner, null);
 });
 
+test('only a matching managed launch and pending start share a seat (T4288)', (t) => {
+  const f = fixture(t, { start: ['a'], placement: ['a'], maximum: 2 });
+  f.retired('a');
+  const other = f.task('For c', { owner: 'c', needs: 'sonnet' });
+  const request = f.s.event('supervisor-start', 'c', 'requested', { task: other, checkout: 'other-checkout' });
+  f.live('c', other);
+  const task = f.task('Needs a slot', { area: 'docs' });
+  assert.equal(f.round()[0].outcome, 'waiting', 'an unrelated generation still occupies a seat');
+  f.s.run('UPDATE managed_transitions SET idempotency_key=? WHERE worker_id=?', `start-${request}`, 'w-c');
+  f.round();
+  assert.equal(openStart(f.s, 'a')?.task, task);
+});
+
 test('review round 2: every start asked for counts against maximum_workers, whoever asked (T4227)', (t) => {
   const f = fixture(t, { start: ['a'], placement: ['a'], maximum: 1 });
   f.retired('a');

@@ -42,8 +42,20 @@ export function openStart(s: Store, role: string): Asked | undefined {
   const row = s.get('SELECT id,action,detail,created_at FROM events WHERE workspace_id=? AND entity=? AND entity_id=? ORDER BY id DESC LIMIT 1', s.ws, START, role);
   return row?.action === 'requested' ? { id: row.id as number, at: row.created_at as string, ...JSON.parse(row.detail) } : undefined;
 }
+const pendingStarts = `SELECT id,entity_id role FROM events WHERE id IN
+  (SELECT max(id) FROM events WHERE workspace_id=? AND entity=? GROUP BY entity_id) AND action='requested'`;
 export const rolesAsked = (s: Store): string[] =>
-  s.all("SELECT entity_id role FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity=? GROUP BY entity_id) AND action='requested' ORDER BY id", s.ws, START).map((r) => r.role as string);
+  s.all(`${pendingStarts} ORDER BY id`, s.ws, START).map((r) => r.role as string);
+
+/** A launch may already hold its seat while the request awaits an outcome. Require proof of the same launch. */
+export function usedStartSeats(s: Store): number {
+  const row = s.get(`WITH pending AS (${pendingStarts}), workers AS
+    (SELECT id,role,generation FROM managed_workers WHERE workspace_id=?)
+    SELECT (SELECT count(*) FROM workers) + count(*) n FROM pending p
+    WHERE NOT EXISTS (SELECT 1 FROM workers w JOIN managed_transitions t ON t.worker_id=w.id
+      WHERE w.role=p.role AND t.generation=w.generation AND t.idempotency_key='start-' || p.id)`, s.ws, START, s.ws);
+  return Number(row!.n);
+}
 
 type StartCheck = (condition: string, verify: () => void, fix: string) => void;
 
