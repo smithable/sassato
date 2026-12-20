@@ -199,6 +199,23 @@ test('reservation rechecks authority, STOP, capacity and demand inside the write
   assert.equal(s.get('SELECT count(*) n FROM role_principals WHERE incarnation>0').n,0);
 });
 
+test('checkout evidence requires a list of exact identifiers', t => {
+  const {s,reserve} = reservationFixture(t);
+  for (const cleanCheckouts of ['another', null, ['a', false], ['a', '']])
+    assert.throws(() => reserve({cleanCheckouts}), /Invalid clean checkout evidence/);
+  assert.throws(() => reserve({cleanCheckouts:['another']}), /No clean/);
+  assert.equal(usedStartSeats(s),0);
+});
+
+test('two failed holds follow the task across numbers without barring other demand', t => {
+  const {s,reserve} = reservationFixture(t);
+  for (const slot of ['sonnet-opus-1','sonnet-opus-2'])
+    s.event('task','T1','reservation-ended',{reservation:{slot}});
+  assert.throws(() => reserve(), /Two failed holds/);
+  assert.equal(usedStartSeats(s),0);
+  assert.equal(reserve({},'T2').task,'T2');
+});
+
 test('an unanswered manual start consumes the last seat and resolved requests still consume rate', t => {
   const {s,reserve} = reservationFixture(t,{starts:1});
   const request = recordStartRequest(s,'astra-1',{task:'T2',checkout:'a'});

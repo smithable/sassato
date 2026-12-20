@@ -12,7 +12,7 @@ import { activeStop } from './control.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { blockedRole, successorRound } from './supervisor-successor.js';
-import { codexCommand, openStart, startable, START } from './supervisor-start.js';
+import { codexCommand, openStart, recordStartRequest, startable } from './supervisor-start.js';
 import type { RoundIo } from './supervisor-service.js';
 
 /** Providers supported by supervised first start. */
@@ -63,7 +63,7 @@ export function startAll(s: Store, io: RoundIo, providers: readonly string[] = S
       out.push(s.tx(() => {
         const plan = planStart(s, role, checkpointOf, provider === 'codex');
         if (typeof plan === 'string') return { role, started: false, reason: plan };
-        s.event(START, role, 'requested', { ...plan, by: 'service-start' });
+        recordStartRequest(s, role, { ...plan, by: 'service-start' });
         return { role, started: true, ...plan };
       }));
     } catch (error) { out.push({ role, started: false, reason: String((error as Error).message ?? error).slice(0, 500) }); }

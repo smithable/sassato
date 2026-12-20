@@ -67,10 +67,15 @@ function demand(s: Store, task: string, version: number, io: Fixture, alias: str
     'Task already bound', 4);
   check(!s.get(`SELECT 1 FROM events_all WHERE workspace_id=? AND entity='supervisor-placement'
     AND entity_id=? AND action='offered' AND json_extract(detail,'$.version')=?`, s.ws, task, version), 'Task offered', 4);
+  // Count across slots. A new number must not reset the brake for this task.
+  const since = new Date(Date.now() - 86_400_000).toISOString();
   check(!s.get(`SELECT 1 FROM events_all r JOIN events_all q ON q.id=json_extract(r.detail,'$.request')
     WHERE r.workspace_id=? AND r.entity='supervisor-start' AND r.action='refused'
-    AND json_extract(q.detail,'$.task')=? AND r.created_at>=?`, s.ws, task, new Date(Date.now()-86400000).toISOString()),
+    AND json_extract(q.detail,'$.task')=? AND r.created_at>=?`, s.ws, task, since),
   'Prior start refusal', 4);
+  check(!s.get(`SELECT 1 FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=?
+    AND action='reservation-ended' AND created_at>=? LIMIT 1 OFFSET 1`, s.ws, task, since),
+  'Two failed holds for this task', 4);
   check(input.classes.includes(row.needs) && (!row.effort || row.effort === input.effort) &&
     (!row.for_kind || row.for_kind === alias.replace(/-[0-9]+$/, '-*')), 'Preserve class, effort and kind', 4);
   const subject = { family: range.model, advisor_family: range.advisor, provider: input.provider };
@@ -106,6 +111,8 @@ export function reserveSynthetic(s: Store, key: string, task: string, version: n
     check(alias, 'No unused number', 4);
     const row = demand(s, task, version, io, alias, authority);
     const seat = capacity(s, key, authority, Date.now());
+    check(Array.isArray(io.cleanCheckouts) && io.cleanCheckouts.every(id => typeof id === 'string' && id.length > 0),
+      'Invalid clean checkout evidence', 4);
     const selected = input.pool.find((p: Row) => io.cleanCheckouts.includes(p.checkout) &&
       !s.get('SELECT 1 FROM checkout_bindings WHERE checkout_id=?', p.checkout) &&
       !resourceConflict(s, alias, p.checkout, task));
