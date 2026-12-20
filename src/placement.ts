@@ -34,7 +34,8 @@ export function familyOf(value: unknown): string | null {
   try { key = modelKey(value); } catch { return null; }
   const claude = /^claude-(opus|sonnet|haiku|fable)(?:-|$)/.exec(key), gpt = /^gpt-[0-9.]+-([a-z]+)$/.exec(key);
   if (claude) return claude[1];
-  if (gpt) return gpt[1];
+  if (gpt && gpt[1] !== 'gemini') return gpt[1];
+  if (key === 'gemini-helium') return 'gemini';
   return /^(opus|sonnet|haiku|fable|astra|sol|terra)$/.test(key) ? key : null;
 }
 
@@ -257,6 +258,9 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   const f: Facts = { task, build: isBuild(task), critical: isCritical(task), authors, families, mixed: primary.size > 1, unknown: act === 'read' && (!authors.length || authors.some(a => !a.family || a.advisor_unknown)) };
   const me = input.subject ? { ...input.subject, session: null, model: null, advisor: null } : snapshotOf(s, role), who = { role, family: me.family, advisor_family: me.advisor_family };
   const provider = input.subject ? input.subject.provider : r.provider;
+  if (act === 'take' && provider === 'gemini' && me.family === 'gemini' && task.for_role !== role) {
+    out.push({ level: 'refuse', rule: 'gemini-manual', text: 'Gemini Helium requires a named assignment' });
+  }
   if (isModelTier(task.needs)) {
     if (act !== 'read' && modelTier(provider ?? null, me.family, me.advisor_family) !== task.needs) {
       out.push({ level: 'refuse', rule: 'model-tier', text: `${role} (${me.family ?? 'unknown'}${me.advisor_family ? ` with ${me.advisor_family}` : ''}) does not fit ${task.needs}` });

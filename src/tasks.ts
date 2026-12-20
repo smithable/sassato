@@ -14,7 +14,7 @@ import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRulePropo
 import { recordClosing } from './stats.js';
 import { mergesOf, pullRef } from './merges.js';
 import { isModelTier, TASK_NEEDS, type ModelTier } from './model-needs.js';
-import { enforcePlacement, snapshotOf, SCOPES, UI_STAGES, type Act } from './placement.js';
+import { enforcePlacement, placementCheck, snapshotOf, SCOPES, UI_STAGES, type Act } from './placement.js';
 import { currentReservation, holdOf, isKind, kindRefusal, kindSubject, kindValue, launchedBy, namedSlot, requireSlots, slotOf, tierKindSubject } from './kinds.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { verifyAnswerAssertion, type AnswerAssertion, type AnswerCredential } from './page-answer-proof.js';
@@ -300,6 +300,10 @@ export function showTask(s: Store, task: string, options: { historyLimit?: numbe
     return { ...taskView(row), blockers: blocking(s, row), dependencies: s.all('SELECT t.* FROM dependencies d JOIN tasks t ON t.workspace_id=d.workspace_id AND t.id=d.depends_on WHERE d.workspace_id=? AND d.task_id=? ORDER BY t.id', s.ws, row.id).map(taskView), questions: s.all('SELECT * FROM questions WHERE workspace_id=? AND task_id=? ORDER BY id', s.ws, row.id).map(questionView), merges: mergesOf(s, Number(row.id)), history };
   });
 }
+const claimPatch = (role: string, hours?: number) => ({
+  owner: role, status: 'doing', lease_until: lease(hours), reviewed_by: null, review_note: null,
+});
+
 export function takeTask(s: Store, task: string, options: { hours?: number; placementReason?: string } = {}): Row {
   return s.tx(() => {
     const row = s.task(task), actor = s.requireActor(); workOnly(row); assertWorkAllowed(s, actor); executable(s, row);
@@ -321,10 +325,53 @@ export function takeTask(s: Store, task: string, options: { hours?: number; plac
       } else if (row.owner !== actor) { const why = kindRefusal(s, row, actor); check(!why, why ?? '', 3); }
     }
     unblocked(s, row);
-    const patch = { owner: actor, status: 'doing', lease_until: lease(options.hours), reviewed_by: null, review_note: null };
+    const patch = claimPatch(actor, options.hours);
     return change(s, row, patch, 'claimed', withModel(s, placed(s, { ...row, ...patch }, actor, 'take', options.placementReason)));
   });
 }
+export function checkGeminiReviewClaim(s: Store, row: Row, role: string, version: number) {
+  s.requireHuman();
+  const worker = s.workRole(role);
+  check(worker.kind === 'agent' && worker.provider === 'gemini', 'The advisory must name a Gemini worker', 3);
+  assertWorkAllowed(s, role);
+  workOnly(row);
+  check(row.version === version && row.status === 'open' && row.for_role === role &&
+    (!row.owner || row.owner === role) && !row.lease_until && !row.for_kind &&
+    !row.human_only && row.work_type === 'review' && !pendingHandoff(s, row),
+    'Gemini claim requires the current open named review assignment', 4);
+  requireRulesLoaded(s, role);
+  unblocked(s, row);
+  const proposed = { ...row, owner: role, status: 'doing' };
+  return (['take','read'] as const).map(act => {
+    const findings = placementCheck(s, { act, task: proposed, role });
+    const refused = findings.filter(finding => finding.level === 'refuse');
+    check(!refused.length, `Gemini review placement refused: ${refused.map(finding => finding.text).join('; ')}`, 4);
+    return { act, role, findings };
+  });
+}
+
+// The audit actor remains the human operator. A failed launch can return only
+// the claim it created, and only while no later task write has superseded it.
+export function claimGeminiReview(s: Store, task: string, role: string, version: number) {
+  return s.tx(() => {
+    const row = s.task(task);
+    const placement = checkGeminiReviewClaim(s, row, role, version);
+    const claimed = change(s, row, claimPatch(role), 'gemini-review-claimed', { role, placement });
+    return {
+      version: Number(claimed.version),
+      release: () => s.tx(() => {
+        s.requireHuman();
+        const current = s.task(task);
+        if (current.version !== claimed.version || current.status !== 'doing' || current.owner !== role) return;
+        change(s, current, {
+          owner: row.owner, status: 'open', lease_until: null,
+          reviewed_by: row.reviewed_by, review_note: row.review_note,
+        }, 'gemini-review-claim-released', { role, claimed_version: claimed.version });
+      }),
+    };
+  });
+}
+
 export function renewTask(s: Store, task: string, options: { hours?: number; placementReason?: string } = {}): Row {
   return s.tx(() => {
     const row = s.task(task); workOnly(row); writable(s, row); executable(s, row); active(row);

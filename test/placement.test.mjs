@@ -14,7 +14,7 @@ import { recordMerge } from '../dist/merges.js';
 import { offeredTask, pick } from '../dist/pick.js';
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { familyOf, placementCheck, checkCommand, overrides } from '../dist/placement.js';
+import { classesFor, familyOf, placementCheck, checkCommand, overrides } from '../dist/placement.js';
 
 // T4154: placement checks. Each test builds the records it reads; nothing is taken from a role's row as it is today.
 const MODELS = { op: 'claude-opus-5-5', op2: 'claude-opus-5-5', y: 'claude-opus-5-5', son: 'claude-sonnet-5-5', sop: 'claude-sonnet-5-5', fab: 'claude-fable-5-2',
@@ -52,6 +52,16 @@ const session = (s, role) => Number(s.run("INSERT INTO sessions(workspace_id,rol
 test('familyOf reads the family from a model name; anything else is unknown', () => {
   assert.equal(familyOf('claude-opus-5-5'), 'opus'); assert.equal(familyOf('Claude Sonnet 5.5'), 'sonnet'); assert.equal(familyOf('opus'), 'opus');
   assert.equal(familyOf('gpt-6.3-astra'), 'astra'); assert.equal(familyOf('Sol 6.3'), 'sol'); assert.equal(familyOf('fixture-model'), null); assert.equal(familyOf(null), null);
+});
+
+test('only Gemini Helium with the Gemini provider fits tier 2', () => {
+  assert.equal(familyOf('gemini-helium'), 'gemini');
+  assert.deepEqual(classesFor('gemini', 'gemini-helium'), ['tier-2']);
+  assert.deepEqual(classesFor('codex', 'gemini-helium'), ['review']);
+  assert.equal(familyOf('gemini'), null);
+  assert.equal(familyOf('gemini-helium-preview'), null);
+  assert.deepEqual(classesFor('gemini', 'gemini-helium-preview'), []);
+  assert.deepEqual(classesFor('gemini', 'gpt-6.3-gemini'), []);
 });
 
 test('built-ins: the advisor at the submission decides, not the advisor set later', t => {

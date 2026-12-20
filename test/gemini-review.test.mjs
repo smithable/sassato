@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -342,4 +342,183 @@ test('mid-run STOP terminates the dummy live CLI and releases the role lock', {s
   }
   assert.equal(readFileSync(f.profile.vertex.adc,'utf8'),original);
   f.clean();
+});
+
+function humanAdvisory(t, script=liveCli) {
+  const model='gemini-helium';
+  const dir=mkdtempSync(join(tmpdir(),'sassato-gemini-human-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const root=join(dir,'checkout'), runtime=join(dir,'runtime'), db=join(dir,'state.db');
+  const workspace='fixture', role='gemini-1', profilePath=join(dir,'profile.json');
+  const input=join(dir,'packet.txt'), guard=join(dir,'guard.mjs'), config=join(dir,'workspace.json');
+  const guardCode="import { readFileSync,writeFileSync } from 'node:fs'; writeFileSync('/scratch/guard',JSON.parse(readFileSync(0,'utf8')).tool_name);";
+  mkdirSync(root);
+  execFileSync('git',['init','-q',root]);
+  mkdirSync(join(runtime,'bundle'),{recursive:true});
+  writeFileSync(join(runtime,'package.json'),JSON.stringify({name:'@google/gemini-cli',version:'0.74.1'}));
+  const runtimeScript=script.replaceAll('gemini-fixture',model);
+  writeFileSync(join(runtime,'bundle','gemini.js'),runtimeScript);
+  writeFileSync(input,'Offline review input');
+  writeFileSync(guard,guardCode);
+  writeFileSync(config,JSON.stringify({roles:[
+    {name:'human',kind:'human'},
+    {name:'other-worker',kind:'agent',provider:'claude',working_dir:root},
+  ]}));
+  const argv=args=>[resolve('bin/sassato.js'),...args,'--db',db,'--workspace',workspace,'--as','human','--json'];
+  const call=(...args)=>spawnSync(process.execPath,argv(args),{encoding:'utf8',timeout:70_000});
+  function okay(...args) {
+    const result=call(...args);
+    assert.equal(result.status,0,result.stderr);
+    return JSON.parse(result.stdout);
+  }
+  function fails(code,reason,...args) {
+    const result=call(...args);
+    assert.equal(result.status,code,result.stderr);
+    assert.match(result.stderr,reason);
+  }
+  const refuses=(reason,...args)=>fails(4,reason,...args);
+  okay('init','--config',config);
+  okay('role','set',role,'--provider','gemini','--model',model,'--dir',root);
+  okay('workspace','set','--open-work-roles',`other-worker,${role}`);
+  const checkout=okay('checkout','register','--dir',root);
+  function profile(task) {
+    const value={
+      version:1,workspace,role,task:task.id,taskVersion:task.version,checkout:checkout.checkout_id,
+      worktree:root,model,expiresAt:Date.now()+60_000,input,inputDigest:sha('Offline review input'),
+      runtime,bundleDigest:sha(JSON.stringify(['gemini.js',sha(runtimeScript)])+'\n'),guards:[{path:guard,digest:sha(guardCode)}],
+      claimOpen:true,
+    };
+    withVertex({dir,profile:value});
+    return value;
+  }
+  function args(value) {
+    const bytes=JSON.stringify(value);
+    writeFileSync(profilePath,bytes);
+    return ['launch',role,'--gemini-live-review',profilePath,'--profile-digest',sha(bytes)];
+  }
+  return {role,checkout,okay,fails,refuses,profile,args,argv,lockPath:join(db+'.launch',workspace)};
+}
+
+test('human CLI hands off, launches and completes a named Gemini advisory', {skip:!namespaces}, t => {
+  const f=humanAdvisory(t), task=f.okay('add','Synthetic Gemini advisory','--type','review','--needs','tier-2');
+  assert.equal(f.okay('placement','check',task.id,f.role,'--act','route').refused,false);
+  f.okay('handoff',task.id,f.role,'Route the synthetic advisory');
+  const open=f.okay('show',task.id), profile=f.profile(open);
+  assert.equal(open.status,'open');
+  assert.equal(open.owner,f.role);
+  assert.equal(open.lease_until,null);
+  assert.ok(f.okay('pick','--load','0','--mem','8192').picked.some(line=>line.task===task.id && line.to===`to ${f.role}`));
+  f.refuses(/no claim to renew/i,'renew',task.id);
+  const existing={...profile};
+  delete existing.claimOpen;
+  f.refuses(/requires the current, unblocked named assignment/, ...f.args(existing));
+  assert.equal(f.okay('show',task.id).version,open.version);
+  const result=f.okay(...f.args(profile));
+  assert.deepEqual(result.advisory,liveAdvisory);
+  const doing=f.okay('show',task.id);
+  assert.equal(doing.status,'doing');
+  assert.equal(doing.owner,f.role);
+  assert.ok(Date.parse(doing.lease_until)>Date.now());
+  const claim=doing.history.find(e=>e.action==='gemini-review-claimed');
+  assert.equal(claim.actor,'human');
+  assert.equal(claim.detail.after.owner,f.role);
+  f.refuses(/current open named review/, ...f.args(profile));
+  f.okay('note',task.id,'Evidence: synthetic advisory result verified.');
+  f.okay('done',task.id);
+  assert.equal(f.okay('show',task.id).status,'done');
+});
+
+test('Gemini Helium is ineligible for automatic routing and supervisor starts', t => {
+  const f=humanAdvisory(t);
+  const task=f.okay('add','Unassigned advisory','--type','review','--needs','tier-2');
+  const check=f.okay('placement','check',task.id,f.role,'--act','take');
+  assert.ok(check.findings.some(finding=>finding.rule==='gemini-manual' && finding.level==='refuse'));
+  assert.ok(!f.okay('pick','--load','0','--mem','8192').picked.some(line=>line.task===task.id));
+  assert.deepEqual(f.okay('kinds','gemini-*').slots,[]);
+  f.fails(2,/placement_roles lists only roles in real_roles/,'workspace','set','--placement-roles',f.role);
+  f.fails(2,/placement_start_roles lists only roles in placement_roles/,'workspace','set','--placement-start-roles',f.role);
+  const settings=f.okay('workspace','settings');
+  assert.ok(settings.open_work_roles.includes(f.role));
+  for (const list of ['supervised_roles','replace_roles','actuate_roles','real_roles','placement_roles','placement_start_roles']) {
+    assert.ok(!(settings[list]??[]).includes(f.role));
+  }
+  f.okay('handoff',task.id,f.role,'Name the advisory for manual launch');
+  const start=f.okay('supervise','check',f.role,'--task',task.id,'--checkout',f.checkout.checkout_id);
+  assert.equal(start.ready,false);
+  assert.ok(start.checks.some(check=>check.condition==='provider' && check.state==='unmet' &&
+    /Only a claude or a codex role can be started supervised/.test(check.reason)));
+  f.okay('role','set',f.role,'--model','gemini-helium-preview');
+  const unknown=f.okay('placement','check',task.id,f.role,'--act','route');
+  assert.ok(unknown.findings.some(finding=>finding.rule==='model-tier' && finding.level==='refuse'));
+});
+
+test('human Gemini claim refuses stale, unrelated, blocked and stopped work', {skip:!namespaces}, t => {
+  const f=humanAdvisory(t);
+  const other=f.okay('add','Unrelated work','--for','other-worker','--type','review');
+  const build=f.okay('add','Build work','--for',f.role,'--type','feature');
+  const human=f.okay('add','Human-only work','--human-only','--type','review');
+  for(const task of [other,build,human]) {
+    f.refuses(/current open named review/, ...f.args(f.profile(task)));
+    assert.equal(f.okay('show',task.id).version,task.version);
+  }
+  const tier=f.okay('add','Tier-1 eligibility fixture','--for',f.role,'--type','review','--needs','tier-1');
+  const route=f.okay('placement','check',tier.id,f.role,'--act','route');
+  assert.equal(route.refused,true);
+  assert.ok(route.findings.some(finding=>finding.rule==='model-tier' && finding.level==='refuse'));
+  f.refuses(/Gemini review placement refused.*does not fit tier-1/, ...f.args(f.profile(tier)));
+  assert.equal(f.okay('show',tier.id).version,tier.version);
+  const task=f.okay('add','Advisory with a prerequisite','--for',f.role,'--type','review');
+  f.okay('after',task.id,other.id);
+  const waiting=f.okay('show',task.id);
+  f.refuses(/unresolved blockers|current open named review/, ...f.args(f.profile(waiting)));
+  f.refuses(/current open named review/, ...f.args(f.profile(task)));
+  assert.equal(f.okay('show',task.id).version,waiting.version);
+  f.okay('stop',f.role,'--no-wait');
+  f.refuses(/Stop requested|STOP/, ...f.args(f.profile(waiting)));
+  assert.equal(f.okay('show',task.id).version,waiting.version);
+});
+
+test('failed human Gemini launch restores an unchanged named open task', {skip:!namespaces}, t => {
+  const f=humanAdvisory(t,liveCli.replace(liveSuccess,'process.exit(9);'));
+  const task=f.okay('add','Failing Gemini advisory','--for',f.role,'--type','review');
+  const profile=f.profile(task);
+  f.refuses(/did not complete/,...f.args(profile));
+  const open=f.okay('show',task.id);
+  assert.equal(open.status,'open');
+  assert.equal(open.owner,task.owner);
+  assert.equal(open.for_role,f.role);
+  assert.equal(open.lease_until,null);
+  assert.equal(open.version,task.version+2);
+  assert.equal(open.history[0].action,'gemini-review-claim-released');
+  assert.equal(open.history[0].actor,'human');
+  f.refuses(/current open named review/,...f.args(profile));
+});
+
+test('failed operator launch preserves a concurrent task edit', {skip:!namespaces}, async t => {
+  const f=humanAdvisory(t,liveCli.replace(liveSuccess,'setInterval(()=>{},1000);'));
+  const task=f.okay('add','Advisory with concurrent note','--for',f.role,'--type','review');
+  const child=spawn(process.execPath,f.argv(f.args(f.profile(task))),{stdio:['ignore','ignore','pipe']});
+  let error='';
+  child.stderr.setEncoding('utf8').on('data',data=>{error+=data;});
+  const done=new Promise((res,rej)=>{child.once('close',res);child.once('error',rej);});
+  const deadline=Date.now()+10_000;
+  try {
+    while (!existsSync(f.lockPath) || !readdirSync(f.lockPath).some(name=>{
+      const hook=join(f.lockPath,name,'hook');
+      return name.startsWith('.gemini-review-') && existsSync(hook) && readFileSync(hook,'utf8')==='ready';
+    })) {
+      assert.ok(Date.now()<deadline,'waiting for the disposable CLI startup');
+      await delay(20);
+    }
+    const noted=f.okay('note',task.id,'Concurrent operator note.');
+    assert.equal(await done,4,error);
+    const current=f.okay('show',task.id);
+    assert.equal(current.status,'doing');
+    assert.equal(current.owner,f.role);
+    assert.equal(current.version,noted.version);
+    assert.equal(current.history[0].action,'note');
+  } finally {
+    if (child.exitCode===null && child.signalCode===null) child.kill('SIGTERM');
+    await done;
+  }
 });
