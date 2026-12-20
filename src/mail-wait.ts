@@ -135,6 +135,7 @@ function workflow(s:Store,actor:string,event:Row):WaitResult|undefined {
     return {role:actor,cursor:event.id,reason:'job-finished',job:released?{id,released:true}:{id,exit_code}};
   }
   if(event.entity==='reminder'&&event.entity_id===actor&&event.action==='due') {
+    if (s.relay) return;
     const {reminder,due_at}=JSON.parse(event.detail);
     return {role:actor,cursor:event.id,reason:'reminder',reminder:{id:reminder,due_at}};
   }
