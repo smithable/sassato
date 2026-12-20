@@ -318,7 +318,7 @@ const RETRY = 60_000;
  * are marked as the watcher's, not the role's own work.
  */
 export function tickIfDue(s: Store, now: number): void {
-  tickReminders(s, now);
+  if (!s.relay) tickReminders(s, now);
   const actor = s.requireActor();
   if (s.acts(actor)) return;
   const at = new Date(now).toISOString();

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { initWorkspace } from '../dist/admin.js';
-import { registerSession, setRole } from '../dist/coordination.js';
+import { acknowledge, registerSession, send, setRole } from '../dist/coordination.js';
 import { requestStop } from '../dist/control.js';
 import { bootstrapPrompt } from '../dist/launch.js';
 import { waitForWork } from '../dist/mail-wait.js';
@@ -122,6 +122,43 @@ test('read and cancel stay with the owner, and cancellation or STOP before due p
 });
 
 for (const mode of ['legacy', 'scored']) {
+  test(`${mode} human relay wakes handle mail without issuing or consuming owner reminders (T3882)`, async t => {
+    const { human, open } = fixture(t);
+    setWorkspaceSettings(human, { wake_mode: mode });
+    const relay = open('human');
+    relay.relay = 'a';
+    relay.relayApproval = { workspace: human.ws, human: 'human', relay: 'a', entry: 1, words: 'fixture' };
+    const r = addReminder(human, due, 'Owner only', () => start);
+    const cursor = human.get('SELECT max(id) AS n FROM events').n;
+    saveNotificationProgress(human, { cursor, expected_version: 0 });
+    for (const op of [() => listReminders(relay), () => readReminder(relay, r.id),
+      () => addReminder(relay, due, 'Denied', () => start), () => cancelReminder(relay, r.id)]) {
+      assert.throws(op, /Reminders belong to the requesting role/);
+    }
+    const wait = store => wake(store, { timeout: 1, clock: fakeClock(wall) });
+    const sender = open('b');
+    const first = send(sender, ['human'], 'Ordinary relay work', { now: true });
+    const mail = await wait(relay);
+    assert.match(mail.text, /Ordinary relay work/);
+    assert.ok(mail.commit().saved);
+    assert.equal(readReminder(human, r.id).state, 'pending');
+    acknowledge(human, first.id);
+    // Simulate the owner losing its printed wake before saving the cursor.
+    const lost = await wait(human);
+    assert.match(lost.text, /Owner only/);
+    assert.equal(readReminder(human, r.id).state, 'issued');
+    const second = send(sender, ['human'], 'Another message', { now: true });
+    const again = await wait(relay);
+    assert.match(again.text, /Another message/);
+    assert.doesNotMatch(JSON.stringify(again), /Owner only|self-reminder|reminder/i);
+    assert.ok(again.commit().saved);
+    acknowledge(human, second.id);
+    const replay = await wait(human);
+    assert.match(replay.text, /Owner only/);
+    assert.ok(replay.commit().saved);
+    assert.equal(human.get("SELECT count(*) n FROM events WHERE entity='reminder' AND action='due'").n, 1);
+  });
+
   test(`${mode} wake delivers the text once using the saved cursor`, async t => {
     const { human, open, close } = fixture(t);
     setWorkspaceSettings(human, { wake_mode: mode });

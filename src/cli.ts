@@ -89,7 +89,7 @@ import { hasControllingTerminal, parentRole } from './write-origin.js';
 import { checkFirstStart, renderFirstStartCheck } from './supervisor-check.js';
 import { roleStatus } from './supervisor-rolestatus.js';
 import { retireGeneration } from './supervisor-retire.js';
-import { commandProblems } from './command-check.js';
+import { commandProblem, commandProblems } from './command-check.js';
 import { waitWithManagedObservation } from './managed-wait.js';
 import * as checkouts from './checkouts.js';
 import * as briefs from './task-briefs.js';
@@ -365,6 +365,13 @@ export const allowed: Record<string,string[]> = {
   'checkpoint show':[], 'checkpoint save':['current','next','notes','expect','evidence'], 'progress show':[], 'progress save':['cursor','expect','scored-receipt','idle-receipt','stop-file'],
   import:['backlog','wip','actions','sessions','dry-run','confirm','repair'],export:[],launch:['fresh','resume','dry-run','no-prompt','terminal','distro','window','stop-file','all','new-window','watched','close-stale'],'launch-watch':['remote','session-id'],'watch-roles':[],'watch-status':[],'watch-close':['epoch'],'launch-unlock':[],migrate:[],doctor:[],backup:[],restore:['force'],machine:[]
 };
+const commandReader = { read: readArgv, split: (words: string[]) => splitCommand(words, false), allowed, global: globalFlags };
+function readApprovalArgv(argv: string[]) {
+  const parsed = readArgv(argv);
+  check(!commandProblem(parsed, commandReader), 'Unsupported approval command');
+  return parsed;
+}
+
 function checkpointEvidence(path: string | undefined): unknown {
   if (path===undefined) return undefined;
   let fd:number;
@@ -820,7 +827,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           const task=title===undefined?arg('task'):undefined,question=rest('question');
           const seenPulls=str('seen-pr')?.split(',').map(value=>{check(/^#?[0-9]{1,7}$/.test(value.trim()),'--seen-pr takes pull request numbers separated by commas');return Number(value.trim().replace('#',''));});
           const ask={guard:true,seenNotes:bool('seen-notes'),seen:str('seen')?.split(','),seenPulls,seenFacts:str('seen-facts')?.split(',').map(v=>v.trim()),question,forRole:str('for'),options:str('options')?.split('|'),recommendation:str('recommend'),command:str('command'),nextSteps:str('then')};
-          if(ask.command!==undefined){const problems=commandProblems(ask.command,{read:readArgv,split:words=>splitCommand(words,false),allowed,global:globalFlags});check(problems.length===0,`--command would not run as written: ${problems.join('; ')}. Write the command with what it needs, so a yes can be carried out as asked`);}
+          if(ask.command!==undefined){const problems=commandProblems(ask.command,commandReader);check(problems.length===0,`--command would not run as written: ${problems.join('; ')}. Write the command with what it needs, so a yes can be carried out as asked`);}
           t.checkAsk(s,task,ask,title);
           // Looked up here, before the transaction that records the question.
           const text=[task===undefined?title:taskText(s,s.task(task)),question].join('\n');
@@ -837,7 +844,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         } catch(e) {c.markRefusedAsk(s);t.recordRefusal(s,'ask-human',asksOn,e);throw e;}}
         case 'question-next': {const question=arg('question');empty();result=updateQuestionNextSteps(s,question,need('then'),need('expect'));break;}
         case 'withdraw': {const question=arg('question');result=t.withdrawQuestion(s,question,rest('reason'));break;}
-        case 'answer': {const asked=str('asked'),approves=str('approves');if(asked!==undefined){check(approves===undefined,'--approves needs a question asked before the message: it does not go with --asked');const relayedBy=str('relayed-by');check(relayedBy!==undefined,'--asked records a question nobody recorded: say who heard it with --relayed-by ROLE');const heard=rest('answer');result=withSaid(s,str('said'),'H',()=>t.recordAnswered(s,{question:asked,task:str('on'),title:str('new'),answer:heard,relayedBy,close:bool('close')}));result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}check(str('on')===undefined&&str('new')===undefined,'--on and --new go with --asked');const question=arg('question or task');const words=rest('answer');result=withSaid(s,str('said'),'H',()=>{const record=approves===undefined?undefined:answerApproval(s,question,words,str('said'),approves,readArgv),answered=t.answerQuestion(s,question,words,{close:bool('close'),relayedBy:str('relayed-by')});record?.();return answered;});result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}
+        case 'answer': {const asked=str('asked'),approves=str('approves');if(asked!==undefined){check(approves===undefined,'--approves needs a question asked before the message: it does not go with --asked');const relayedBy=str('relayed-by');check(relayedBy!==undefined,'--asked records a question nobody recorded: say who heard it with --relayed-by ROLE');const heard=rest('answer');result=withSaid(s,str('said'),'H',()=>t.recordAnswered(s,{question:asked,task:str('on'),title:str('new'),answer:heard,relayedBy,close:bool('close')}));result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}check(str('on')===undefined&&str('new')===undefined,'--on and --new go with --asked');const question=arg('question or task');const words=rest('answer');result=withSaid(s,str('said'),'H',()=>{const record=approves===undefined?undefined:answerApproval(s,question,words,str('said'),approves,readApprovalArgv),answered=t.answerQuestion(s,question,words,{close:bool('close'),relayedBy:str('relayed-by')});record?.();return answered;});result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}
         case 'changes-page': empty();result=changesPage(s,need('since'));break;
         case 'session-roles': empty();result=sessionRoles(s,str('day')??'');break;
         case 'stats-page': empty();result=statsPage(s,num('days')??0);break;

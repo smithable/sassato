@@ -378,6 +378,14 @@ record of it blocks the role at the next round although the generation runs, for
 A first start that was cut off, where the controller cannot be recovered, is closed 15 minutes after it was asked:
 recorded as started when only that record is missing, and otherwise its role is blocked.
 
+**Writer contention in a supervised Codex watch.** SQLite can wait synchronously for 30 seconds
+on each of four attempts to acquire the writer lock, about two minutes per exhausted transaction
+plus logging overhead. The watch retries only `BEGIN IMMEDIATE`, before running any delivery code.
+After exhaustion each later write on that connection gets one ordinary timeout until a write lock
+succeeds. Other connections have separate budgets. A `waiting for database` log entry may include
+`writer_pid` from the Linux WAL lock at the time of the retry. Check that evidence at recurrence.
+A missing PID leaves the holder unknown.
+
 **Retiring a record.** `sassato supervise retire ROLE --reason TEXT [--log PATH] --as HUMAN` removes the managed record
 of a supervised (or fixture) generation that is blocked, dead or was never finished, so that the role can be launched
 again, ordinary or by a new `supervise start`. It first takes both supervisor locks. A round holds one only for a moment, so it waits up to ten seconds for

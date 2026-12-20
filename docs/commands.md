@@ -945,6 +945,9 @@ The relay says so for each question while it records the answer, with the whole 
   and a command that refuses without a note, a reason or another word it needs (`drop`, `release`, `reopen`, `note`, `submit`, `resolve`, `handoff`, `send`, `fact set`,
   `supervise retire|withdraw|unblock`, `take`) is refused with what it lacks. A yes to such a question could not be carried out as written, and `--approves` takes no other command. Text that is not
   a sassato command (a `tofu` line, a shell expression) is left alone.
+  When recording an approval, the running build checks the recorded commands again, including
+  questions from older builds. Errors distinguish an unsupported recorded command, unsupported
+  `--approves` input and a mismatch. A refusal leaves the question pending and grants no approval.
 - The question must have been asked before the message was written, and the answer must be the whole message, unchanged;
   only `-- meaning: …` may follow it. The approval is written with the answer and cannot be added later: an answer without
   it, or a message linked afterwards with `said link`, approves no more than the entry itself does.

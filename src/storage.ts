@@ -46,6 +46,7 @@ export class Store {
   private statements = new Map<string, StatementSync>();
   private authorizedWriter:{workspace:number;actor:string|null}|null=null;
   private readonly credentials:ManagedCredentials;
+  private busyExhausted = false;
   readonly onBusy?: (attempt: number) => void;
   private readonly managedWriteMode:ManagedWriteMode;
   constructor(path: string, actor?: string, options: { readonly?: boolean; create?: boolean; managedCredentials?:ManagedCredentials; managedWriteMode?:ManagedWriteMode; busyTimeout?: number; onBusy?: (attempt: number) => void } = {}) {
@@ -106,11 +107,13 @@ export class Store {
     // A supervised watch can outlive a writer. Retry only lock acquisition, before any
     // callback or delivery runs. Each attempt already waits for SQLite's busy timeout.
     for (let attempt = 1; ; attempt++) {
-      try { this.db.exec('BEGIN IMMEDIATE'); break; }
+      try { this.db.exec('BEGIN IMMEDIATE'); this.busyExhausted = false; break; }
       catch (error) {
         const code = (error as { errcode?: number }).errcode;
-        if (!this.onBusy || attempt >= 4 || code === undefined || (code & 255) !== 5) throw error;
-        this.onBusy(attempt);
+        if (!this.onBusy || this.busyExhausted || code === undefined || (code & 255) !== 5) throw error;
+        // Cleanup writes on this connection get one normal timeout until the lock clears.
+        if (attempt >= 4) { this.busyExhausted = true; throw error; }
+        try { this.onBusy(attempt); } catch { throw error; }
       }
     }
     this.depth++;

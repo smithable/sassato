@@ -218,6 +218,13 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
     const { waitingFor: _w, expectMinutes: _e, armNotice: _a, ...wait } = options;
     result = await retryBusy(() => waitWithManagedObservation(s, { ...wait, since, nudge: true, onPoll, kindMail: 'claim' }));
     onPoll();
+    // An owner may have issued a reminder and lost the wake before committing.
+    // A relay can deliver other work but cannot advance the owner's cursor past it.
+    if (s.relay && result.reason !== 'stop') {
+      const due = s.get(`SELECT id FROM events WHERE workspace_id=? AND entity='reminder' AND entity_id=?
+        AND action='due' AND id>? AND id<=? ORDER BY id LIMIT 1`, s.ws, actor, before.cursor, result.cursor);
+      if (due) result.cursor = due.id - 1;
+    }
   } catch (error) {
     // A waiter that failed is not left looking armed.
     dropBeat(s, actor);
