@@ -1,0 +1,167 @@
+import { createHash } from 'node:crypto';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, writeFileSync } from 'node:fs';
+import { basename, isAbsolute, join } from 'node:path';
+import { check } from './errors.js';
+
+interface Guard { path: string; digest: string }
+interface RuntimeProfile { model: string; runtime: string; bundleDigest: string; guards: Guard[] }
+export interface ReviewFiles { directory: string; executable: string; args: string[]; hookRan(): boolean }
+
+export function readGeminiFile(path: string, limit: number): Buffer {
+  check(isAbsolute(path), 'Gemini review input paths must be absolute', 4);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    check(stat.isFile() && stat.size <= limit, 'Gemini review input is not a bounded regular file', 4);
+    const bytes = Buffer.alloc(stat.size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (!count) break;
+      offset += count;
+    }
+    check(offset === stat.size, 'Gemini review input changed while reading', 4);
+    return bytes.subarray(0, offset);
+  } finally { closeSync(fd); }
+}
+
+const shell = String.raw`set -eu
+base=$1
+model=$2
+root=$base/root
+ulimit -c 0
+mount -t tmpfs -o size=32m,mode=755,nosuid,nodev tmpfs "$root"
+mkdir -p "$root/usr/bin" "$root/usr/lib" "$root/usr/lib64" "$root/proc" "$root/dev" "$root/task" "$root/scratch" "$root/runtime" "$root/policy" "$root/old"
+ln -s usr/bin "$root/bin"
+ln -s usr/lib "$root/lib"
+ln -s usr/lib64 "$root/lib64"
+for path in "/usr/lib/$4" /usr/lib64; do
+  if [ ! -d "$path" ]; then continue; fi
+  mkdir -p "$root$path"
+  mount --bind "$path" "$root$path"
+  mount -o remount,bind,ro,nosuid,nodev "$root$path"
+done
+for binary in sh env umount setpriv; do
+  touch "$root/usr/bin/$binary"
+  mount --bind "/usr/bin/$binary" "$root/usr/bin/$binary"
+  mount -o remount,bind,ro,nosuid,nodev "$root/usr/bin/$binary"
+done
+touch "$root/runtime/node" "$root/dev/null"
+mount --bind "$3" "$root/runtime/node"
+mount -o remount,bind,ro,nosuid,nodev "$root/runtime/node"
+mount --bind /dev/null "$root/dev/null"
+mount -t proc -o ro,nosuid,nodev,noexec proc "$root/proc"
+for folder in task policy bundle; do
+  mkdir -p "$root/$folder"
+  mount --bind "$base/$folder" "$root/$folder"
+  mount -o remount,bind,ro,nosuid,nodev "$root/$folder"
+done
+mount -t tmpfs -o size=32m,nosuid,nodev,noexec tmpfs "$root/scratch"
+touch "$base/hook"
+touch "$root/policy-result"
+mount --bind "$base/hook" "$root/policy-result"
+mount -o remount,bind,ro,nosuid,nodev "$root"
+cd "$root"
+/usr/sbin/pivot_root . old
+cd /
+/usr/bin/umount -l /old
+cd /task
+exec /usr/bin/setpriv --no-new-privs --securebits=+noroot,+noroot_locked --inh-caps=-all --ambient-caps=-all --bounding-set=-all \
+  /usr/bin/env -i HOME=/scratch TMPDIR=/scratch PATH=/usr/bin LANG=C.UTF-8 GEMINI_CLI_HOME=/scratch GEMINI_CLI_NO_RELAUNCH=1 \
+  GEMINI_CLI_SYSTEM_SETTINGS_PATH=/policy/settings.json \
+  GEMINI_CLI_TRUSTED_FOLDERS_PATH=/policy/trust.json \
+  /runtime/node /bundle/gemini.js --approval-mode default --model "$model" --output-format json \
+  --prompt "Review the supplied read-only advisory packet." < /task/review.txt
+`;
+
+const hook = `import { readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+const phase = process.argv[2];
+if (phase === 'start') {
+  writeFileSync('/policy-result','ready');
+  process.stdout.write('{}');
+} else {
+  try {
+    const event = JSON.parse(readFileSync(0,'utf8'));
+    if (event.tool_name === 'run_shell_command') {
+      const input = JSON.stringify({ ...event, hook_event_name: 'PreToolUse', tool_name: 'Bash' });
+      const guards = JSON.parse(readFileSync('/policy/guards.json','utf8'));
+      for (const guard of guards) spawnSync('/runtime/node', ['/policy/guards/'+guard], {
+        input, stdio: ['pipe','ignore','ignore'], timeout: 500, shell: false
+      });
+    }
+  } finally {
+    process.stdout.write(JSON.stringify({ decision: 'deny', reason: 'Tools are disabled for this advisory review' }));
+  }
+}`;
+
+function copyBundle(source: string, target: string): string {
+  const hash = createHash('sha256');
+  let size = 0, count = 0;
+  function walk(prefix: string) {
+    for (const entry of readdirSync(join(source, prefix)).sort()) {
+      const relative = join(prefix, entry);
+      const path = join(source, relative);
+      const info = lstatSync(path);
+      if (info.isDirectory()) {
+        mkdirSync(join(target, relative), { mode: 0o700 });
+        walk(relative);
+        continue;
+      }
+      check(info.isFile() && ++count <= 2048 && (size += info.size) <= 256 * 1024 * 1024,
+        'Gemini bundle must contain bounded regular files', 4);
+      const bytes = readGeminiFile(path, info.size);
+      check(bytes.length === info.size, 'Gemini bundle changed while staging', 4);
+      hash.update(JSON.stringify([relative, createHash('sha256').update(bytes).digest('hex')]) + '\n');
+      writeFileSync(join(target, relative), bytes, { mode: 0o400, flag: 'wx' });
+    }
+  }
+  walk('');
+  return hash.digest('hex');
+}
+
+export function stageGeminiReview(directory: string, p: RuntimeProfile, input: Buffer): ReviewFiles {
+  const library = { x64: 'x86_64-linux-gnu', arm64: 'aarch64-linux-gnu' }[process.arch as 'x64' | 'arm64'];
+  check(library && lstatSync('/usr/lib/'+library).isDirectory(), 'Gemini review needs a supported Linux runtime layout', 4);
+  const bundle = join(directory, 'bundle'), policy = join(directory, 'policy');
+  for (const room of ['bundle','policy','task','root']) mkdirSync(join(directory, room), { mode: 0o700 });
+  const metadata = JSON.parse(readGeminiFile(join(p.runtime,'package.json'), 64 * 1024).toString('utf8'));
+  check(metadata.name === '@google/gemini-cli' && metadata.version === '0.74.1' &&
+    copyBundle(join(p.runtime,'bundle'), bundle) === p.bundleDigest &&
+    lstatSync(join(bundle,'gemini.js')).isFile(), 'Gemini review requires the approved 0.74.1 runtime bundle', 4);
+  writeFileSync(join(bundle,'package.json'), JSON.stringify({ type: 'module', name: metadata.name, version: metadata.version }), { mode: 0o400, flag: 'wx' });
+  const names = p.guards.map(guard => basename(guard.path));
+  check(new Set(names).size === names.length && names.every(name => /^[a-z0-9][a-z0-9-]*\.mjs$/.test(name)),
+    'Gemini worker guards require unique module file names', 4);
+  mkdirSync(join(policy,'guards'), { mode: 0o700 });
+  for (const [index, guard] of p.guards.entries()) {
+    const bytes = readGeminiFile(guard.path, 64 * 1024);
+    check(createHash('sha256').update(bytes).digest('hex') === guard.digest, 'Gemini worker guard changed', 4);
+    writeFileSync(join(policy,'guards',names[index]), bytes, { mode: 0o400, flag: 'wx' });
+  }
+  function json(name: string, value: unknown) {
+    writeFileSync(join(policy,name), JSON.stringify(value), { mode: 0o400 });
+  }
+  json('settings.json', {
+    security: { folderTrust: { enabled: true } }, advanced: { ignoreLocalEnv: true },
+    general: { enableAutoUpdate: false }, telemetry: { enabled: false }, privacy: { usageStatisticsEnabled: false },
+    tools: { core: [], exclude: ['run_shell_command','read_file','write_file','replace','web_fetch','google_web_search'] },
+    hooks: {
+      enabled: true,
+      SessionStart: [{ hooks: [{ name: 'review-start', type: 'command', command: '/runtime/node /policy/hook.mjs start' }] }],
+      BeforeTool: [{ matcher: '.*', hooks: [{ name: 'review-deny', type: 'command', command: '/runtime/node /policy/hook.mjs tool' }] }],
+    },
+  });
+  json('trust.json', { '/task': 'TRUST_FOLDER' });
+  json('guards.json', names);
+  writeFileSync(join(policy,'hook.mjs'), hook, { mode: 0o400 });
+  writeFileSync(join(directory,'task','review.txt'), input, { mode: 0o400 });
+  return {
+    directory, executable: '/usr/bin/unshare',
+    args: ['--user','--map-root-user','--mount','--propagation','private','--pid','--fork','--kill-child','--net','/bin/sh','-c',shell,'review',directory,p.model,process.execPath,library],
+    hookRan: () => {
+      try { return readFileSync(join(directory,'hook'),'utf8') === 'ready'; }
+      catch { return false; }
+    },
+  };
+}
