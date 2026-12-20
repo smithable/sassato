@@ -6,7 +6,10 @@ import { machine } from './jobs.js';
 import { coordinators, workspaceSettings } from './workspace-settings.js';
 import { more, type ExistingPull } from './existing-work.js';
 import type { Row, Store } from './storage.js';
-import { newWorkerKinds, placementCheck, type Finding } from './placement.js';
+import { classesFor, roleClasses, newWorkerKinds, placementCheck, type Finding } from './placement.js';
+import { isModelTier } from './model-needs.js';
+import type { Recommendation } from './model-recommendation.js';
+import type { PlacementAdvice } from './placement-advice.js';
 import { fresh, kindRefusal, kindSubject, slotsOf } from './kinds.js';
 
 export const PICK_MIN_MB = 3000;
@@ -17,24 +20,19 @@ export const LIGHT_CATEGORIES = ['research', 'review', 'design', 'docs'];
 /** `needs`: only tasks of these model classes (T3577); unset on a task reads opus. */
 export interface PickOptions { slots?: number; load?: number; mem?: number; needs?: string[]; /** T4154: the role a new-worker line would go to (offeredTask) */ candidate?: string;
   /** T4155: leave work for a kind out (the supervisor's placement step, which has no kind route yet) */ noKinds?: boolean }
-export interface PickLine { task: string; title: string; needs: string; effort: string | null; heavy: boolean; to: string; why: string; /** T4155: a new worker of this kind */ kind?: string; open_pulls?: ExistingPull[]; open_pulls_omitted?: number }
+export interface PickLine { task: string; title: string; needs: string; effort: string | null; heavy: boolean; to: string; why: string; /** T4155: a new worker of this kind */ kind?: string; open_pulls?: ExistingPull[]; open_pulls_omitted?: number; usage_advice?: PlacementAdvice; recommendation?: Recommendation }
 export interface PickResult { picked: PickLine[]; reason: string | null; load: number; cores: number; mem_mb: number; pulls_unchecked?: string[]; pulls_unchecked_omitted?: number }
 
 const areas = (row: Row) => String(row.area ?? '').split(',').filter(Boolean);
 
-/** The model classes (tasks.needs) a role's own model does. A Codex worker merges nothing: only reviews are picked for it. */
-export function classesFor(provider: string | null, model: string | null): string[] {
-  if (provider === 'codex') return ['review'];
-  if (provider !== 'claude') return [];
-  return /sonnet/.test(model ?? '') ? ['sonnet'] : /opus/.test(model ?? '') ? ['opus', 'core'] : [];
-}
+export { classesFor };
 
 /** An unassigned task must fit this worker and still be offered by the pick.
  * Direct assignments are checked separately, including for coordinators. */
 export function offeredTask(s: Store, role: string, room: Pick<PickOptions, 'load' | 'mem'> = {}, ready?: (task: string) => boolean): string | undefined {
   const { open_work_roles: open, orchestrator } = workspaceSettings(s);
   if (coordinators(orchestrator).includes(role) || (open !== null && !open.includes(role))) return;
-  const r = s.role(role), needs = classesFor(r.provider, r.model);
+  const needs = roleClasses(s, role);
   if (!needs.length) return;
   // A waiter must still deliver STOP and mail if machine capacity is unreadable.
   let capacity: ReturnType<typeof machine>;
@@ -73,17 +71,30 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
     const heavy = row.heavy === 1;
     // T4155: work for a kind goes to a fresh slot of it, never to a holder of the same area.
     const kind = row.for_kind && !row.owner ? String(row.for_kind) : undefined;
-    const mine = areas(row), near = !kind && mine.length ? doing.find(d => eligible(d.owner) && !given.has(d.owner) && (!target || d.owner === target) && areas(d).some(a => mine.includes(a))) : undefined;
-    const holder = near ?? (target ? { owner: target, area: '' } : undefined);
-    if (holder && given.has(holder.owner)) continue;
+    const mine = areas(row), checkAffinity = !target && isModelTier(row.needs);
+    let near: Row | undefined, findings: Finding[] | undefined;
+    if (!kind && mine.length) {
+      for (const held of doing) {
+        const role = held.owner;
+        if (!eligible(role) || given.has(role) || (target && role !== target) || !areas(held).some(a => mine.includes(a))) continue;
+        if (checkAffinity) {
+          findings = placedFor(s, row, role);
+          if (!findings) continue;
+        }
+        near = held;
+        break;
+      }
+    }
+    const holder = near?.owner ?? target;
+    if (holder && given.has(holder)) continue;
     // T4154: placement first, so a refused task takes no slot and no heavy place: a line to a role is checked
     // for that role; a new worker for the role asking (offeredTask), or else for every kind of worker of the
     // task's class, and dropped only when none of them fits. Its warnings are said.
-    const findings = placedFor(s, row, holder?.owner ?? options.candidate);
+    findings ??= placedFor(s, row, holder ?? options.candidate);
     if (!findings) continue;
     if (heavy && heavyShown) continue;
     if (!holder && used >= slots) continue;
-    if (holder) given.add(holder.owner);
+    if (holder) given.add(holder);
     const why = [`priority ${row.priority}`, `open since ${String(row.created_at).slice(0, 10)}`];
     if (near) why.push(`${near.owner} holds work in ${areas(near).filter(a => mine.includes(a)).join(',')}`);
     else if (target) why.push(`routed to ${target}`);
@@ -92,7 +103,7 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
     for (const f of findings) if (!['not-running', 'stale', 'busy', 'usage'].includes(f.rule)) why.push(`placement: ${f.text}`);
     if (high) why.push(`given at one-minute load ${load} on ${cores} cores because it is ${row.category} and not heavy`);
     if (kind) why.push(`for ${kind}${slotsOf(s, kind).slots.some(r => fresh(s, r)) ? '' : `: no fresh ${kind} slot is live; one starts when a person asks (supervise start) or a finishing slot in pick_start_roles restarts`}`);
-    picked.push({ task: `T${row.id}`, title: row.title, needs: row.needs ?? 'opus', effort: row.effort ?? null, heavy, to: holder ? `to ${holder.owner}` : 'new worker', why: why.join('; '), ...(kind ? { kind } : {}) });
+    picked.push({ task: `T${row.id}`, title: row.title, needs: row.needs ?? 'opus', effort: row.effort ?? null, heavy, to: holder ? `to ${holder}` : 'new worker', why: why.join('; '), ...(kind ? { kind } : {}) });
   }
   if (high) return { ...base, picked, reason: picked.length ? `one-minute load ${load} is at or above ${cores} cores: only a task that is research, review, design or docs and not heavy is given` : `nothing picked: one-minute load ${load} is at or above ${cores} cores, and no eligible task is research, review, design or docs and not heavy` };
   return { ...base, picked, reason: picked.length ? null : 'nothing picked: no open task fits' };
@@ -142,15 +153,27 @@ function placedFor(s: Store, row: Row, role: string | undefined): Finding[] | un
   const refused = (f: Finding[]) => f.some(x => x.level === 'refuse');
   const kind = row.for_kind && !row.owner ? String(row.for_kind) : undefined;
   if (role) { if (kind && kindRefusal(s, row, role)) return undefined; const f = placementCheck(s, { act: 'take', role, task: row }); return refused(f) ? undefined : f; }
-  if (kind) { const f = placementCheck(s, { act: 'take', role: 'new worker', task: row, subject: kindSubject(kind) }); return refused(f) ? undefined : f; }
+  if (kind) {
+    if (isModelTier(row.needs)) return slotsOf(s, kind).slots.map(name => placementCheck(s, { act: 'take', role: name, task: row }))
+      .find(findings => !refused(findings));
+    const f = placementCheck(s, { act: 'take', role: 'new worker', task: row, subject: kindSubject(kind) });
+    return refused(f) ? undefined : f;
+  }
   const kinds = newWorkerKinds(s, row.needs ?? 'opus');
-  if (!kinds.length) return [];
+  if (!kinds.length) return isModelTier(row.needs) ? undefined : [];
   const fits = kinds.map(k => placementCheck(s, { act: 'take', role: 'new worker', task: row, subject: k })).filter(f => !refused(f));
   return fits.length ? fits[0] : undefined;
 }
 
+function renderRecommendation(r?: Recommendation): string {
+  if (!r) return '';
+  const choice = (c: Recommendation['first']) => c ? `${c.model}${c.advisor ? ` with ${c.advisor} advisor` : ''} (usage ${c.usage})` : 'none';
+  const constraints = [r.explicit_needs && `--needs ${r.explicit_needs}`, r.explicit_effort && `--effort ${r.explicit_effort}`].filter(Boolean);
+  return `; recommendation v${r.version}: first ${choice(r.first)}, alternate ${choice(r.alternate)}, effort ${r.effort} (${[r.reason, ...constraints].join(', ')})`;
+}
+
 export function renderPick(r: PickResult): string {
   if (!r.picked.length) return r.reason ?? 'nothing picked';
-  return (r.reason ? `${r.reason}\n` : '') + r.picked.map(p => `${p.task} ${p.needs}${p.effort ? ` ${p.effort}` : ''}${p.heavy ? ' heavy' : ''} ${p.kind ? `new ${p.kind}` : p.to}: ${p.title} (${p.why})${p.open_pulls?.length ? `; ALREADY OPEN: PR ${p.open_pulls.map(pull => `${pull.pull} (${pull.found})`).join(', ')}${more(p.open_pulls_omitted)}` : ''}`).join('\n')
+  return (r.reason ? `${r.reason}\n` : '') + r.picked.map(p => `${p.task} ${p.needs}${p.effort ? ` ${p.effort}` : ''}${p.heavy ? ' heavy' : ''} ${p.kind ? `new ${p.kind}` : p.to}: ${p.title} (${p.why})${renderRecommendation(p.recommendation)}${p.usage_advice ? `; advisory: ${p.usage_advice.reason}${p.usage_advice.alternate ? ` → ${p.usage_advice.alternate.role} (${p.usage_advice.alternate.model})` : ''}` : ''}${p.open_pulls?.length ? `; ALREADY OPEN: PR ${p.open_pulls.map(pull => `${pull.pull} (${pull.found})`).join(', ')}${more(p.open_pulls_omitted)}` : ''}`).join('\n')
     + (r.pulls_unchecked?.length ? `\nOpen pull requests not checked in ${r.pulls_unchecked.join(', ')}${more(r.pulls_unchecked_omitted)}` : '');
 }

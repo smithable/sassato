@@ -1,7 +1,7 @@
 // T3577: what follows a finished worker. For a role in pick_start_roles (a human's list, empty by default) the retirement
 // of a finished generation also asks for one fresh start, on the next task the pick gives; a generation younger than
 // eight hours is first offered a task on the same files. A generation at work for a day is reported once, never ended.
-import { classesFor, pick, type PickLine, type PickOptions } from './pick.js';
+import { pick, type PickLine, type PickOptions } from './pick.js';
 import { check } from './errors.js';
 import type { Row, Store } from './storage.js';
 import { activeStop } from './control.js';
@@ -11,7 +11,8 @@ import { holdActive, holdReason } from './install-hold.js';
 import { openStart, startable, START, type Asked } from './supervisor-start.js';
 import { change, pendingHandoff } from './tasks.js';
 import { currentReservation, holdOf, liveFor, slotOf } from './kinds.js';
-import { placementCheck } from './placement.js';
+import { placementCheck, roleClasses } from './placement.js';
+import { isModelTier } from './model-needs.js';
 import { nudgeChain, workspaceSettings } from './workspace-settings.js';
 
 /** A generation older than this is not offered the same files again: at its next task boundary it ends (astra-2, M15123). */
@@ -30,9 +31,10 @@ const placementRole = (s: Store, role: string): boolean => !!workspaceSettings(s
 
 /** The pick's tasks for a new worker that this role's model does, in the pick's order, and the pick's reason for none. */
 function free(s: Store, role: string, room: Room): { lines: PickLine[]; reason: string } {
-  const r = s.role(role), got = pick(s, { ...room, slots: 1000, needs: classesFor(r.provider, r.model) });
+  const got = pick(s, { ...room, slots: 1000, needs: roleClasses(s, role) });
   // T4155: work for a kind only for a slot of it that its placement takes.
-  const fits = (p: PickLine) => !p.kind || (slotOf(s, role, p.kind) && !placementCheck(s, { act: 'take', role, task: s.task(p.task) }).some((f) => f.level === 'refuse'));
+  const fits = (p: PickLine) => (!p.kind || slotOf(s, role, p.kind)) &&
+    ((!p.kind && !isModelTier(p.needs)) || !placementCheck(s, { act: 'take', role, task: s.task(p.task) }).some((f) => f.level === 'refuse'));
   return { lines: got.picked.filter((p) => p.to === 'new worker' && fits(p)), reason: got.reason ?? 'no open task fits' };
 }
 
@@ -139,7 +141,11 @@ export function assertFinishStart(s: Store, role: string, asked: Finish): void {
   if (!asked.picked) return;
   const r = s.role(role), needs = s.task(asked.task).needs ?? 'opus';
   check(r.provider === asked.provider && r.model === asked.model, `${asked.task} was picked for ${asked.provider} ${asked.model}, and ${role} is now ${r.provider} ${r.model}`, 4);
-  check(classesFor(r.provider, r.model).includes(needs), `${asked.task} now needs ${needs}, which ${role} (${r.model}) does not do`, 4);
+  check(roleClasses(s, role).includes(needs), `${asked.task} now needs ${needs}, which ${role} (${r.model}) does not do`, 4);
+  if (isModelTier(needs)) {
+    const refusal = placementCheck(s, { act: 'take', role, task: s.task(asked.task) }).find(f => f.level === 'refuse');
+    check(!refusal, `Placement refuses ${role} for ${asked.task}: ${refusal?.text}`, 4);
+  }
 }
 
 /** In the transaction that refuses such a start before anything was launched: the picked task is free again. */

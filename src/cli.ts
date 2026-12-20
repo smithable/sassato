@@ -71,7 +71,9 @@ import { addReminder, cancelReminder, listReminders, readReminder } from './remi
 import { getNotificationProgress, parseIdleReceipt, parseScoredReceipt, saveNotificationProgress } from './notification-progress.js';
 import { saveCheckpoint } from './recovery-write.js';
 import * as jobs from './jobs.js';
-import { pick, placementWarning, renderPick, type PickResult } from './pick.js';
+import { placementWarning, renderPick, type PickResult } from './pick.js';
+import { pickWithAdvice } from './placement-advice.js';
+import { reviewAdvice } from './review-advice.js';
 import { existingWorkNotes, withExistingWork, withOpenPulls } from './existing-work.js';
 import * as supervisor from './supervisor-monitor.js';
 import * as attended from './attended.js';
@@ -82,11 +84,12 @@ import { clearReplacementBlock } from './supervisor-successor.js';
 import { withdrawHandover } from './supervisor-handover.js';
 import { actWithStartAll } from './supervisor-startall.js';
 import { usageStatus } from './usage-readings.js';
+import { advisoryUsageStatus } from './usage-advisory.js';
 import { hasControllingTerminal, parentRole } from './write-origin.js';
 import { checkFirstStart, renderFirstStartCheck } from './supervisor-check.js';
 import { roleStatus } from './supervisor-rolestatus.js';
 import { retireGeneration } from './supervisor-retire.js';
-import { commandProblems } from './command-check.js';
+import { commandProblem, commandProblems } from './command-check.js';
 import { waitWithManagedObservation } from './managed-wait.js';
 import * as checkouts from './checkouts.js';
 import * as briefs from './task-briefs.js';
@@ -156,10 +159,10 @@ Tasks:      add TITLE [--body TEXT] [--for ROLE] [--owner ROLE] [--human-only] [
               (spare tasks are listed apart and offered only to an idle role; update T1 --spare|--no-spare)
             show T1 | take T1 [--hours 4] | renew T1 | note T1 TEXT
             update T1 --expect VERSION [--title TEXT] [--body TEXT]
-              (add and update: --category engine|studio|service|scripts|sassato|docs|review|diagnosis|research|design, --size small|medium|large (none clears), --needs sonnet|opus|core|review (unset reads opus), --effort low|medium|high|xhigh|max|none (unset means the model's default), --heavy|--no-heavy)
+              (add and update: --category engine|studio|service|scripts|sassato|docs|review|diagnosis|research|design, --size small|medium|large (none clears), --needs tier-1|tier-2|tier-3|sonnet|opus|core|review (unset reads opus), --effort low|medium|high|xhigh|max|none (unset means the model's default), --heavy|--no-heavy)
             retitle [--owner ROLE] [--apply] (preview imported titles by default)
             handoff T1 ROLE SUMMARY | release T1 REASON
-            submit T1 SUMMARY [--reviewer ROLE[,ROLE]] | review T1 --approve|--reject --expect VERSION --note TEXT
+            submit T1 SUMMARY [--reviewer ROLE[,ROLE]] | review T1 --approve|--reject --expect VERSION --note TEXT [--commit FULL_SHA --effort LEVEL]
             done T1 [--ref COMMIT] [--result TEXT] [--evidence TEXT | --no-evidence REASON] [--verify TEXT] (writes the closing note and closes, or does neither)
             drop T1 REASON | reopen T1 REASON
             confirm T1@VERSION [T2@VERSION ...] | confirm --reject T1@VERSION REASON (a second session confirms an agent's close, or gives it back; see workspace set --close-confirmers)
@@ -206,7 +209,9 @@ Rules:      rule propose KEY (--file PATH | TEXT) [--scope all|ROLE] [--kind alw
 Kinds:      kinds 'NAME-*' (the slots of a kind now, those left out and why, and the fresh ones; writes nothing)
             add TITLE --for 'astra-*' | update T1 --for 'astra-*' | handoff T1 'astra-*' SUMMARY | submit T1 SUMMARY --reviewer 'astra-*' (any fresh slot; quote the kind)
             --context TEXT on add, update, handoff and submit names a slot of a kind on purpose (what context it brings)
-Placement:  placement check T1 ROLE [--act route|take|read] (writes nothing) | placement overrides [--since DATE] [--limit N]
+Placement:  placement tier-map [--limit N] (read-only inventory)
+            placement review-advice T1 --commit FULL_SHA
+            placement check T1 ROLE [--act route|take|read] (writes nothing) | placement overrides [--since DATE] [--limit N]
             rules are rule propose placement.NAME with a JSON clause (docs/placement.md); --ui, --scope, --critical on add and update;
             --placement-reason TEXT (15+ characters) notes why a write goes ahead on warnings; a refusal has no override
 Topics:     topic add TITLE [--body TEXT] [--keeper ROLE] [--link T1,H1,fact:KEY,owner/repo#N,PATH] (wakes nobody)
@@ -345,12 +350,12 @@ export const allowed: Record<string,string[]> = {
   'index build':['repo','cache'],'index update':['repo','cache','diff'],'index find':['repo','cache','limit','tests'],'index show':['repo','cache','limit','tests'],
   'relay-actions':['limit'], init:['config','humans','interactive','no-interactive','launch','dry-run','fresh','resume','no-prompt','terminal','distro','window','stop-file','new-window'], 'workspace attach':[], 'workspace settings':[], 'workspace wake-audit':['limit'], 'workspace set':['default-human','import-timezone','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','orchestrator','open-work-roles','digest-skip','wake-mode','speed','wake-roles','spare-work','spare-providers','feedback-closers','close-confirmers','rule-relays','guard-relays','said-relays','said-viewers','question-viewers','changes-viewers','stats-viewers','release-evidence','said-importers','session-role-grant','human-relays','pull-repositories','nudge-minutes','nudge-escalate','urgent-confirm-seconds','busy-cap-minutes','free-nudge-minutes','free-nudge-repeat-minutes','supervised','replace-roles','actuate-roles','real-roles','finish-roles','pick-start-roles','placement-roles','placement-start-roles','restart-roles','end-silent-roles','handover-askers','replace-tells','pace-setters','quiet-hours','checks','named-roles','slot-context'],'workspace pace':[],checks:['since','role'],explain:[],report:[],'said list':['since','search','limit','unlinked'], 'said remove':[], 'said browse':[],'said show':[], 'said link':['nothing'],'said reply':['with','unanswered','answered'],'said replies':['from-transcript','role','dry-run'],'said page':['search','questions','repeated','page','limit'],roles:[], 'role set':['provider','model','effort','permission-mode','sandbox','approval','dir','kind','viewer','autocompact','advisor','nudge'],
   add:['title','body','for','owner','priority','human-only','review-required','spare','johan-feedback','area','type','needs','effort','heavy','category','size','caused-by','topic','from-words','said','seen-tasks','ui','scope','critical','placement-reason','context'],tasks:['status','owner','for','available','limit','after','spare','kind','area','type','uncategorised','closed-since','closing','line-length','johan-feedback'],confirm:['reject'],topics:['all'],'topic add':['body','keeper','link'],'topic from':[],'topic suggest':['limit'],'topic link':['label'],'topic unlink':[],'topic close':['into','reason','acknowledged'],'schedule add':['once','daily','weekly','at','tz','every','anchor','body','for','human-only'],'schedule list':['due','all'],'schedule show':['limit'],'schedule preview':['count'],'schedule edit':['expect','title','body','for','human-only','agent-allowed','once','daily','weekly','at','tz','every','anchor'],'schedule pause':['expect','reason'],'schedule resume':['expect'],'schedule archive':['expect','reason'],'schedule tick':[],show:['limit','before-event'],
-  take:['hours','placement-reason'],renew:['hours','placement-reason'],note:['words'],'words clear':['note'],supersede:['by','undo'],update:['context','expect','caused-by','title','body','priority','for','human-only','agent-allowed','review-required','no-review','spare','no-spare','johan-feedback','no-johan-feedback','area','type','needs','effort','heavy','no-heavy','category','size','ui','scope','critical','no-critical','placement-reason'],handoff:['context','brief-file','expect','seen-pr','seen-closed','seen-tasks','placement-reason'],release:[],submit:['context','reviewer','placement-reason'],review:['approve','reject','note','expect','placement-reason'],done:['ref','result','evidence','no-evidence','verify'],drop:[],reopen:[],after:[],unafter:[],block:['kind','waits-on','on'],blockers:['task','chain','limit','all'],resolve:[],
+  take:['hours','placement-reason'],renew:['hours','placement-reason'],note:['words'],'words clear':['note'],supersede:['by','undo'],update:['context','expect','caused-by','title','body','priority','for','human-only','agent-allowed','review-required','no-review','spare','no-spare','johan-feedback','no-johan-feedback','area','type','needs','effort','heavy','no-heavy','category','size','ui','scope','critical','no-critical','placement-reason'],handoff:['context','brief-file','expect','seen-pr','seen-closed','seen-tasks','placement-reason'],release:[],submit:['context','reviewer','placement-reason'],review:['approve','reject','note','expect','placement-reason','commit','effort'],done:['ref','result','evidence','no-evidence','verify'],drop:[],reopen:[],after:[],unafter:[],block:['kind','waits-on','on'],blockers:['task','chain','limit','all'],resolve:[],
   'reminder add':['at'], 'reminder list':['limit'], 'reminder show':[], 'reminder cancel':[],
   'merge record':['commit','task','model','effort','reader','merged-at'],'merge show':[],'merge remove':[],'merge fill':['repo','limit','apply'],
   'remote export':['repo'],'remote import':['repo'],
   'pending-questions':['for'],'changes-page':['since'],'stats-page':['days'],'session-roles':['day'],disclose:[],'ask-human':['for','options','recommend','then','command','new','seen','seen-pr','seen-facts','seen-notes','topic','said'],'question-next':['then','expect'],answer:['close','relayed-by','asked','on','new','said','approves'],withdraw:[],humans:['for','limit','untouched','brief','line-length'],send:['re','ledger-read','urgent','handover','seen-session','needs-reply','now','no-confirm','urgency','reason','seen-facts','seen-pr','seen-closed','seen-head','seen-tasks'],wait:['urgent','timeout','stop-file','since','idle-minutes','settle','settle-max'],inbox:['peek','state','limit','unread'],wake:['pending','since','ack','timeout','stop-file','idle-minutes','settle','settle-max','waiting-for','expect-minutes'],'idle-reason':['hours'],busy:[],free:[],outbox:['limit','claims'],sent:['limit','claims'],'mail release':['reason'],retitle:['owner','apply'],ack:[],
-  issue:['re','cost','to'],issues:['since'],'fact set':['source','checked-at','expect','answers','expires','guard','topic','words','said'],prune:['days','section','line-length'],forgotten:['days','section','limit','line-length'],'feedback add':['re'],'feedback list':['kind','author','all','limit','after'],'feedback close':['task','fact','dropped'],'fact get':[],'fact history':[],'codex accept':['replace'],'codex versions':[],'codex round':['force','model','keep'],facts:['limit'],'rule propose':['file','scope','kind','for'],'rule retire':['for'],'rule withdraw':[],'rule get':[],'rule list':['for','pending'],'placement check':['act'],kinds:[],'placement overrides':['since','limit'],'rule diff':[],'rule export':['force'],'rule loaded':[],
+  issue:['re','cost','to'],issues:['since'],'fact set':['source','checked-at','expect','answers','expires','guard','topic','words','said'],prune:['days','section','line-length'],forgotten:['days','section','limit','line-length'],'feedback add':['re'],'feedback list':['kind','author','all','limit','after'],'feedback close':['task','fact','dropped'],'fact get':[],'fact history':[],'codex accept':['replace'],'codex versions':[],'codex round':['force','model','keep'],facts:['limit'],'rule propose':['file','scope','kind','for'],'rule retire':['for'],'rule withdraw':[],'rule get':[],'rule list':['for','pending'],'placement check':['act'],'placement review-advice':['commit'],'placement tier-map':['limit'],kinds:[],'placement overrides':['since','limit'],'rule diff':[],'rule export':['force'],'rule loaded':[],
   'archive run':['older-than','backup','manifest','dry-run','while-running'],'archive check':[],'archive vacuum':['while-running'],
   'role-notes show':[], 'role-notes set':['file','expect'],
   'wip show':[],'wip set':['current','next','notes','expect'],sessions:[], 'session register':['provider','session-id','pid','replace'],'session heartbeat':['session-id'],'session end':['session-id'],usage:['until'],
@@ -361,6 +366,13 @@ export const allowed: Record<string,string[]> = {
   'checkpoint show':[], 'checkpoint save':['current','next','notes','expect','evidence'], 'progress show':[], 'progress save':['cursor','expect','scored-receipt','idle-receipt','stop-file'],
   import:['backlog','wip','actions','sessions','dry-run','confirm','repair'],export:[],launch:['fresh','resume','dry-run','no-prompt','terminal','distro','window','stop-file','all','new-window','watched','close-stale'],'launch-watch':['remote','session-id'],'watch-roles':[],'watch-status':[],'watch-close':['epoch'],'launch-unlock':[],migrate:[],doctor:[],backup:[],restore:['force'],machine:[]
 };
+const commandReader = { read: readArgv, split: (words: string[]) => splitCommand(words, false), allowed, global: globalFlags };
+function readApprovalArgv(argv: string[]) {
+  const parsed = readArgv(argv);
+  check(!commandProblem(parsed, commandReader), 'Unsupported approval command');
+  return parsed;
+}
+
 function checkpointEvidence(path: string | undefined): unknown {
   if (path===undefined) return undefined;
   let fd:number;
@@ -427,9 +439,14 @@ function humanOutput(value: unknown, command?: string): string {
     return `${mail.id} sent to ${mail.recipients.join(', ')} · ${mail.urgency} points${mail.now?' · immediate':''}\n${mail.id}`;
   }
   if(value && typeof value==='object' && command==='resolve') {
-    const blocker=value as Row;
-    const now = blocker.still_blocked_by?.length ? `${blocker.task_id} is still blocked by ${blocker.still_blocked_by.join(', ')}.` : blocker.task_status === 'doing' ? `${blocker.task_id} is back in doing, held by ${blocker.held_by_you ? 'you' : blocker.task_owner}; no take needed.` : blocker.task_status === 'open' ? `${blocker.task_id} is open: sas take ${blocker.task_id} claims it.` : `${blocker.task_id} is ${blocker.task_status}.`;
-    return `${blocker.id} resolved for ${blocker.task_id}. ${now}`;
+    const { id, task_id: task, task_status: status, task_owner: owner, held_by_you: mine, still_blocked_by: left } = value as Row;
+    const prefix = `${id} resolved for ${task}. ${task}`;
+    if (left?.length) return `${prefix} is still blocked by ${left.join(', ')}.`;
+    if (status === 'doing') return `${prefix} is back in doing, held by ${mine ? 'you' : owner}; no take needed.`;
+    if (status !== 'open') return `${prefix} is ${status}.`;
+    if (!owner) return `${prefix} is open: sas take ${task} claims it.`;
+    if (!mine) return `${prefix} is open without a lease. Its owner ${owner} must reclaim it before continuing.`;
+    return `${prefix} is open without a lease. Run sas take ${task} before continuing.`;
   }
   // The attended runner's result also has role and reason; it is not a wait event.
   if(value && typeof value==='object' && command==='supervise attended') {
@@ -649,7 +666,8 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     const jsonLaunch=()=>check(!bool('json')||bool('dry-run')||str('terminal')==='windows-terminal'||bool('new-window')&&str('terminal')!=='native','Interactive native launch cannot use --json; use --dry-run --json to inspect');
     let result: unknown;
     // T2496: before any branch (init, restore, machine, migrate and index too), a viewer reads three things and nothing else.
-    check(!viewerCaller(db,workspace,actor?[actor]:[],process.env.SASSATO_ROLE||undefined,line=>process.stderr.write(line))||VIEWER_READS.includes(command),VIEWER_REFUSED,3);
+    const viewer = viewerCaller(db,workspace,actor?[actor]:[],process.env.SASSATO_ROLE||undefined,line=>process.stderr.write(line));
+    check(!viewer||VIEWER_READS.includes(command),VIEWER_REFUSED,3);
     if(command.startsWith('index ')) {
       const index=await import('./index.js');
       const options={repo:str('repo'),cache:str('cache'),limit:num('limit'),tests:bool('tests')};
@@ -677,7 +695,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     else if(command==='restore') {const source=arg('backup');empty();check(str('db'),'Restore requires explicit --db NEW_FILE');result=await a.restoreDatabase(source,db,{force:bool('force'),actor});}
     else if(command==='machine') {empty();result=a.machine();}
     else {
-      const reads=['kinds','placement check','placement overrides','relay-actions','archive check','schedule list','schedule show','schedule preview','reminder list','reminder show','watch-status','supervise assignment','supervise status','supervise check','supervise log','role-notes show','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','merge show','tasks','topics','topic suggest','show','blockers','humans','pending-questions','changes-page','stats-page','session-roles','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','said page','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
+      const reads=['kinds','placement tier-map','placement review-advice','placement check','placement overrides','relay-actions','archive check','schedule list','schedule show','schedule preview','reminder list','reminder show','watch-status','supervise assignment','supervise status','supervise check','supervise log','role-notes show','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','merge show','tasks','topics','topic suggest','show','blockers','humans','pending-questions','changes-page','stats-page','session-roles','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','said page','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
       const readonly=reads.includes(command)||['archive run','said replies'].includes(command)&&bool('dry-run')||['retitle','merge fill'].includes(command)&&!bool('apply')||command==='inbox'&&bool('peek')||['launch','import'].includes(command)&&bool('dry-run');
       store=new Store(db,actor,{readonly,managedWriteMode:command==='supervise reconcile'?'reconcile':command==='supervise ack'?'normal':command==='stopped'?'stop-ack':'normal'});
       const s=store;
@@ -800,7 +818,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'note': case 'release': case 'drop': case 'reopen': {const task=arg('task'),note=rest('note');try{result=command==='note'?t.noteTask(s,task,note,{words:bool('words')}):({release:t.releaseTask,drop:t.dropTask,reopen:t.reopenTask}[command]!)(s,task,note);}catch(e){if(command==='note')t.recordRefusal(s,'note',task,e);throw e;}break;}
         case 'update': {const task=arg('task');empty();check(!(bool('spare')&&bool('no-spare')),'Conflicting spare flags');check(!(bool('human-only')&&bool('agent-allowed')),'Conflicting human flags');check(!(bool('review-required')&&bool('no-review')),'Conflicting review flags');check(!(bool('johan-feedback')&&bool('no-johan-feedback')),'Conflicting Johan feedback flags');check(!(bool('heavy')&&bool('no-heavy')),'Conflicting heavy flags');result=t.updateTask(s,task,{version:integer(expectNum(),'expect',1),title:str('title'),body:str('body'),priority:num('priority'),forRole:str('for')==='none'?null:str('for'),humanOnly:bool('human-only')?true:bool('agent-allowed')?false:undefined,reviewRequired:bool('review-required')?true:bool('no-review')?false:undefined,spare:bool('spare')?true:bool('no-spare')?false:undefined,johanFeedback:bool('johan-feedback')?true:bool('no-johan-feedback')?false:undefined,area:str('area')==='none'?null:str('area'),type:str('type')==='none'?null:str('type'),needs:str('needs')==='none'?null:str('needs'),effort:str('effort')==='none'?null:str('effort'),heavy:bool('heavy')?true:bool('no-heavy')?false:undefined,category:str('category')==='none'?null:str('category'),size:str('size')==='none'?null:str('size'),causedBy:str('caused-by')==='none'?null:str('caused-by'),ui:str('ui')==='none'?null:str('ui'),scope:str('scope')==='none'?null:str('scope'),critical:bool('critical')?true:bool('no-critical')?false:undefined,placementReason:str('placement-reason'),context:str('context')});break;}
         case 'handoff': {const task=arg('task'),to=arg('role'),summary=rest('summary'),reach=isKind(to)?slotsOf(s,to).slots:[to];check(!isKind(to)||str('brief-file')===undefined,'A bound handoff names one role; a kind gets the task with a plain handoff',2);guardHandOn(s,task,reach,{pr:str('seen-pr'),closed:seenClosed()});const moved=s.task(task);guardSameWork(s,{refused:'Not handed on',text:[moved.title,moved.body??'',summary,briefText(str('brief-file'))].join('\n'),recipients:reach,task:{...moved,owner:null},seen:str('seen-tasks')});check(str('brief-file')!==undefined || str('expect')===undefined,'--expect on handoff requires --brief-file');result=str('brief-file')===undefined?t.handoffTask(s,task,to,summary,{placementReason:str('placement-reason'),context:str('context')}):briefs.pendingBoundHandoff(s,task,to,summary,checkpointEvidence(need('brief-file')),expectNum());break;}
-        case 'review': {const task=arg('task');empty();check(bool('approve')!==bool('reject'),'Choose --approve or --reject');result=t.reviewTask(s,task,{approve:bool('approve'),note:need('note'),expected_version:integer(expectNum(),'expected version',1),placementReason:str('placement-reason')});break;}
+        case 'review': {const task=arg('task');empty();check(bool('approve')!==bool('reject'),'Choose --approve or --reject');result=t.reviewTask(s,task,{approve:bool('approve'),note:need('note'),expected_version:integer(expectNum(),'expected version',1),placementReason:str('placement-reason'),shadowCommit:str('commit'),shadowEffort:str('effort')});break;}
         case 'done': {const task=arg('task');empty();try{result=t.doneTask(s,task,{ref:str('ref'),evidence:true,lines:{result:str('result'),evidence:str('evidence'),noEvidence:str('no-evidence'),verify:str('verify')}});}catch(e){t.recordRefusal(s,'done',task,e);throw e;}result=withWarnings(result,t.evidenceWarnings(s,task));break;}
         case 'after': case 'unafter': {const task=arg('task'),dep=arg('dependency');empty();result=(command==='after'?t.addDependency:t.removeDependency)(s,task,dep);break;}
         // block --on TASK waits on another task, such as the human-only task that holds a decision:
@@ -815,7 +833,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           const task=title===undefined?arg('task'):undefined,question=rest('question');
           const seenPulls=str('seen-pr')?.split(',').map(value=>{check(/^#?[0-9]{1,7}$/.test(value.trim()),'--seen-pr takes pull request numbers separated by commas');return Number(value.trim().replace('#',''));});
           const ask={guard:true,seenNotes:bool('seen-notes'),seen:str('seen')?.split(','),seenPulls,seenFacts:str('seen-facts')?.split(',').map(v=>v.trim()),question,forRole:str('for'),options:str('options')?.split('|'),recommendation:str('recommend'),command:str('command'),nextSteps:str('then')};
-          if(ask.command!==undefined){const problems=commandProblems(ask.command,{read:readArgv,split:words=>splitCommand(words,false),allowed,global:globalFlags});check(problems.length===0,`--command would not run as written: ${problems.join('; ')}. Write the command with what it needs, so a yes can be carried out as asked`);}
+          if(ask.command!==undefined){const problems=commandProblems(ask.command,commandReader);check(problems.length===0,`--command would not run as written: ${problems.join('; ')}. Write the command with what it needs, so a yes can be carried out as asked`);}
           t.checkAsk(s,task,ask,title);
           // Looked up here, before the transaction that records the question.
           const text=[task===undefined?title:taskText(s,s.task(task)),question].join('\n');
@@ -832,7 +850,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         } catch(e) {c.markRefusedAsk(s);t.recordRefusal(s,'ask-human',asksOn,e);throw e;}}
         case 'question-next': {const question=arg('question');empty();result=updateQuestionNextSteps(s,question,need('then'),need('expect'));break;}
         case 'withdraw': {const question=arg('question');result=t.withdrawQuestion(s,question,rest('reason'));break;}
-        case 'answer': {const asked=str('asked'),approves=str('approves');if(asked!==undefined){check(approves===undefined,'--approves needs a question asked before the message: it does not go with --asked');const relayedBy=str('relayed-by');check(relayedBy!==undefined,'--asked records a question nobody recorded: say who heard it with --relayed-by ROLE');const heard=rest('answer');result=withSaid(s,str('said'),'H',()=>t.recordAnswered(s,{question:asked,task:str('on'),title:str('new'),answer:heard,relayedBy,close:bool('close')}));result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}check(str('on')===undefined&&str('new')===undefined,'--on and --new go with --asked');const question=arg('question or task');const words=rest('answer');result=withSaid(s,str('said'),'H',()=>{const record=approves===undefined?undefined:answerApproval(s,question,words,str('said'),approves,readArgv),answered=t.answerQuestion(s,question,words,{close:bool('close'),relayedBy:str('relayed-by')});record?.();return answered;});result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}
+        case 'answer': {const asked=str('asked'),approves=str('approves');if(asked!==undefined){check(approves===undefined,'--approves needs a question asked before the message: it does not go with --asked');const relayedBy=str('relayed-by');check(relayedBy!==undefined,'--asked records a question nobody recorded: say who heard it with --relayed-by ROLE');const heard=rest('answer');result=withSaid(s,str('said'),'H',()=>t.recordAnswered(s,{question:asked,task:str('on'),title:str('new'),answer:heard,relayedBy,close:bool('close')}));result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}check(str('on')===undefined&&str('new')===undefined,'--on and --new go with --asked');const question=arg('question or task');const words=rest('answer');result=withSaid(s,str('said'),'H',()=>{const record=approves===undefined?undefined:answerApproval(s,question,words,str('said'),approves,readApprovalArgv),answered=t.answerQuestion(s,question,words,{close:bool('close'),relayedBy:str('relayed-by')});record?.();return answered;});result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}
         case 'changes-page': empty();result=changesPage(s,need('since'));break;
         case 'session-roles': empty();result=sessionRoles(s,str('day')??'');break;
         case 'stats-page': empty();result=statsPage(s,num('days')??0);break;
@@ -935,6 +953,8 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'rule get': {const ref=arg('key or proposal');empty();result=rules.getRule(s,ref);break;}
         case 'kinds': {const kind=arg('kind');empty();result=s.snapshot(()=>{const found=slotsOf(s,kind);return {...found,fresh:found.slots.filter(r=>fresh(s,r))};});break;}
         case 'placement check': {const task=arg('task'),role=arg('role');empty();result=placement.checkCommand(s,task,role,str('act'));break;}
+        case 'placement tier-map': empty();result=placement.tierMap(s,integer(str('limit')??'100','limit',1,1000));break;
+        case 'placement review-advice': {const task=arg('task');empty();result=reviewAdvice(s,task,need('commit'));break;}
         case 'placement overrides': empty();result=placement.overrides(s,{since:str('since'),limit:num('limit')});break;
         case 'rule list': empty();result=rules.listRules(s,{forRole:str('for'),pending:bool('pending')});break;
         case 'rule diff': {const since=arg('set version');empty();result=rules.diffRules(s,since);break;}
@@ -1000,7 +1020,16 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'supervise check': {const role=arg('worker role');empty();result=checkFirstStart(s,role,{task:str('task'),checkout:str('checkout')});break;}
         case 'supervise start': {const role=arg('worker role');empty();result=requestStart(s,role,need('task'),need('checkout'));break;}
         case 'supervise log': {empty();const skipped={count:0};result=supervisorService.readLog(supervisorService.logDestination(str('log')),{since:str('since'),role:str('role'),limit:str('limit')===undefined?undefined:integer(str('limit')!,'limit'),skipped});if(skipped.count)process.stderr.write(`sassato: ${skipped.count} log line(s) with no readable time or not JSON were left out\n`);break;}
-        case 'supervise status': empty();result={...supervisor.supervisorStatus(s),supervised_roles:roleStatus(s,supervisorService.logDestination(str('log'))),usage:usageStatus(s)};break;
+        case 'supervise status': {
+          empty();
+          result=s.snapshot(()=>{
+            const status={...supervisor.supervisorStatus(s),supervised_roles:roleStatus(s,supervisorService.logDestination(str('log'))),usage:usageStatus(s),advisory_usage:advisoryUsageStatus(s)};
+            if(viewer || (actor && s.role(actor).viewer===1))return status;
+            try { return {...status,placement_advice:pickWithAdvice(s)}; }
+            catch { return {...status,placement_advice:{picked:[],reason:'Placement advice unavailable'}}; }
+          });
+          break;
+        }
         case 'supervise ping': {const role=arg('worker role');empty();result=supervisor.requestSupervisorPing(s,role);break;}
         case 'supervise ack': {const nonce=arg('ping nonce');empty();result=supervisor.acknowledgeSupervisorPing(s,nonce,integer(need('generation'),'worker generation'));break;}
         case 'checkout register': empty();result=checkouts.registerCheckout(s,need('dir'));break;
@@ -1044,7 +1073,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'merge fill': empty();result=mg.fillMerges(s,{repo:need('repo'),limit:num('limit'),apply:bool('apply')});break;
         case 'stats tasks': empty();result=st.taskStats(s,{since:str('since')});break;
         case 'stats import-tokens': {const file=arg('file');empty();const fd=openSync(file,'r');let body:string;try{check(fstatSync(fd).size<=16*1024*1024,'The token file is larger than 16 MiB');body=readFileSync(fd,'utf8');}finally{closeSync(fd);}result=st.importTokens(s,body);break;}
-        case 'pick': {empty();const load=str('load');check(load===undefined||Number.isFinite(Number(load))&&Number(load)>=0,'--load takes a number',2);result=withOpenPulls(s,pick(s,{slots:num('slots'),load:load===undefined?undefined:Number(load),mem:num('mem')}));break;}
+        case 'pick': {empty();const load=str('load');check(load===undefined||Number.isFinite(Number(load))&&Number(load)>=0,'--load takes a number',2);result=withOpenPulls(s,pickWithAdvice(s,{slots:num('slots'),load:load===undefined?undefined:Number(load),mem:num('mem')}));break;}
         case 'stats': empty();result=str('day')!==undefined?(check(str('since')===undefined,'Use --day or --since, not both',2),timeTable(s,{day:str('day')!,role:str('role')})):st.stats(s,{since:str('since'),role:str('role')});break;
         case 'search': if(bool('archived')){result=ar.searchArchived(s,rest('query'),{type:str('type'),limit:num('limit')});break;}
           result=a.search(s,rest('query'),{type:str('type'),role:str('owner'),status:str('status'),since:str('since'),limit:num('limit'),phrase:bool('phrase'),prefix:bool('prefix')});break;

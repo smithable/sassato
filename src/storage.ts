@@ -12,7 +12,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 50;
+export const SCHEMA_VERSION = 51;
 // Prepared statements kept per connection; bounded because some SQL embeds a variable number of placeholders.
 const STATEMENT_CACHE = 256;
 export function databasePath(value?: string): string {
@@ -46,6 +46,7 @@ export class Store {
   private statements = new Map<string, StatementSync>();
   private authorizedWriter:{workspace:number;actor:string|null}|null=null;
   private readonly credentials:ManagedCredentials;
+  private busyExhausted = false;
   readonly onBusy?: (attempt: number) => void;
   private readonly managedWriteMode:ManagedWriteMode;
   constructor(path: string, actor?: string, options: { readonly?: boolean; create?: boolean; managedCredentials?:ManagedCredentials; managedWriteMode?:ManagedWriteMode; busyTimeout?: number; onBusy?: (attempt: number) => void } = {}) {
@@ -106,11 +107,13 @@ export class Store {
     // A supervised watch can outlive a writer. Retry only lock acquisition, before any
     // callback or delivery runs. Each attempt already waits for SQLite's busy timeout.
     for (let attempt = 1; ; attempt++) {
-      try { this.db.exec('BEGIN IMMEDIATE'); break; }
+      try { this.db.exec('BEGIN IMMEDIATE'); this.busyExhausted = false; break; }
       catch (error) {
         const code = (error as { errcode?: number }).errcode;
-        if (!this.onBusy || attempt >= 4 || code === undefined || (code & 255) !== 5) throw error;
-        this.onBusy(attempt);
+        if (!this.onBusy || this.busyExhausted || code === undefined || (code & 255) !== 5) throw error;
+        // Cleanup writes on this connection get one normal timeout until the lock clears.
+        if (attempt >= 4) { this.busyExhausted = true; throw error; }
+        try { this.onBusy(attempt); } catch { throw error; }
       }
     }
     this.depth++;
@@ -189,7 +192,7 @@ export class Store {
       }, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11, MIGRATION_12, MIGRATION_13, MIGRATION_14,
       MIGRATION_15, MIGRATION_16, MIGRATION_17, MIGRATION_18, MIGRATION_19, MIGRATION_20, MIGRATION_21, MIGRATION_22, MIGRATION_23,
       MIGRATION_24, MIGRATION_25, MIGRATION_26, MIGRATION_27, MIGRATION_28, MIGRATION_29, MIGRATION_30,
-      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38, MIGRATION_39, MIGRATION_40, MIGRATION_41, MIGRATION_42, MIGRATION_43, MIGRATION_44, MIGRATION_45, MIGRATION_46, MIGRATION_47, MIGRATION_48, MIGRATION_49, MIGRATION_50];
+      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38, MIGRATION_39, MIGRATION_40, MIGRATION_41, MIGRATION_42, MIGRATION_43, MIGRATION_44, MIGRATION_45, MIGRATION_46, MIGRATION_47, MIGRATION_48, MIGRATION_49, MIGRATION_50, MIGRATION_51];
       for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
     });
   }
@@ -705,6 +708,7 @@ PRAGMA user_version=47;
 `;
 // T4245 (T4155 slice 2): mail to a kind. The message names one kind; one slot claims it, and only its open claim holds a
 // receipt. A claim ends done (acknowledged) or released, with its reason; at most one claim per message is not released.
+// A migration that adds a kind_claims column must also rebuild kind_claims_delete_needs_copy (introduced in migration 49).
 const MIGRATION_48 = `
 CREATE TABLE kind_mail(workspace_id INTEGER NOT NULL, message_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind GLOB '[a-z]*-[*]'),
   PRIMARY KEY(workspace_id,message_id), FOREIGN KEY(workspace_id,message_id) REFERENCES messages(workspace_id,id));
@@ -954,4 +958,17 @@ ${principalHistory}
 ${principalWriteGuards}
 INSERT INTO schema_migrations VALUES(50,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=50;
+`;
+
+// Keep task IDs, references and triggers in place. Copy the old column values verbatim, including NULL.
+const MIGRATION_51 = `
+ALTER TABLE tasks RENAME COLUMN needs TO needs_before_tiers;
+ALTER TABLE tasks RENAME COLUMN scope TO scope_before_tiers;
+ALTER TABLE tasks ADD COLUMN needs TEXT CHECK(needs IN ('sonnet','opus','core','review','tier-1','tier-2','tier-3'));
+ALTER TABLE tasks ADD COLUMN scope TEXT CHECK(scope IN ('single-file','architecture','business'));
+UPDATE tasks SET needs=needs_before_tiers, scope=scope_before_tiers WHERE needs_before_tiers IS NOT NULL OR scope_before_tiers IS NOT NULL;
+ALTER TABLE tasks DROP COLUMN needs_before_tiers;
+ALTER TABLE tasks DROP COLUMN scope_before_tiers;
+INSERT INTO schema_migrations VALUES(51,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=51;
 `;

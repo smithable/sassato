@@ -176,7 +176,7 @@ test('a wip event a kept checkpoint refers to stays, and the checkpoint still re
   age(s, "UPDATE events SET created_at=? WHERE entity IN ('wip','checkpoint')", OLD);
   const p = dryRunArchive(s);
   assert.deepEqual(p.roles_without_cursor, ['reviewer']);
-  const file = join(dir, 'b.db'); as(s, 'human', () => backupDatabase(s, file)); await new Promise(r => setTimeout(r, 50));
+  const file = join(dir, 'b.db'); await as(s, 'human', () => backupDatabase(s, file));
   as(s, 'human', () => runArchive(s, { backup: file }));
   assert.ok(s.get("SELECT 1 AS x FROM events WHERE id=? AND entity='wip'", ref), 'the referenced wip event is live');
   assert.equal(getCheckpoint(s, 'builder').current, 'Implement the parser');

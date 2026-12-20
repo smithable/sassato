@@ -1,16 +1,19 @@
-// T2519: how much of a provider's limit is left, read locally. Codex: the last rate_limits object of its newest session record
+// T2519: how much of a provider's limit is left, read locally. Codex: the latest rate_limits in its newest session record
 // (the figures only; no message text is kept, no credential file is opened, no plan name is kept). Readings are events, not a table.
 import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Row, Store } from './storage.js';
 import { send } from './coordination.js';
+import { keepUsageSample, type UsageSample } from './usage-advisory.js';
 
 export const WARN_USED = 85, OUT_USED = 99, TAIL_BYTES = 512 * 1024, HOUR = 3600_000;
 /** A reading under the hold level counts as unknown after this; a reading that says out stays valid until its resets_at. */
 export const OLD_AFTER_MS: Record<string, number> = { codex: 2 * HOUR, claude: HOUR };
 
 export interface Reading { provider: string; window: string; used_percent: number; resets_at: number; read_at: string; out?: boolean; source: string }
+
+interface UsageRead { legacy?: Reading; sample?: UsageSample }
 
 const recent = (dir: string): string[] => { try { return readdirSync(dir).sort().reverse(); } catch { return []; } };
 
@@ -29,7 +32,7 @@ export function newestRollout(root: string): string | undefined {
 }
 
 /** Only lines that carry rate_limits are parsed (token_count events: figures, no message text); only the figures are kept. */
-export function lastCodexReading(path: string): Reading | undefined {
+function lastCodexUsage(path: string): UsageRead {
   const fd = openSync(path, 'r');
   let tail: string;
   try {
@@ -37,31 +40,63 @@ export function lastCodexReading(path: string): Reading | undefined {
     readSync(fd, buf, 0, len, size - len);
     tail = buf.toString('utf8');
   } finally { closeSync(fd); }
-  const lines = tail.split('\n');
+  const lines = tail.split('\n'), result: UsageRead = {};
   for (let i = lines.length - 1; i >= 0; i--) {
     if (!lines[i].includes('"rate_limits"')) continue;
     try {
-      const line = JSON.parse(lines[i]), limits = line.payload?.rate_limits ?? line.rate_limits, p = limits?.primary, at = Date.parse(line.timestamp);
-      if (!p || typeof p.used_percent !== 'number' || typeof p.resets_at !== 'number' || Number.isNaN(at)) continue;
-      return { provider: 'codex', window: `${p.window_minutes ?? '?'}m`, used_percent: p.used_percent, resets_at: p.resets_at, read_at: new Date(at).toISOString(), out: !!limits.rate_limit_reached_type || p.used_percent >= OUT_USED, source: 'codex session record' };
+      const line = JSON.parse(lines[i]), limits = line.payload?.rate_limits ?? line.rate_limits, at = Date.parse(line.timestamp);
+      if (!limits || !Number.isFinite(at)) continue;
+      const source = 'codex session record', read_at = new Date(at).toISOString(), p = limits.primary;
+      if (!result.legacy && typeof p?.used_percent === 'number' && typeof p?.resets_at === 'number') {
+        result.legacy = { provider: 'codex', window: `${p.window_minutes ?? '?'}m`, used_percent: p.used_percent, resets_at: p.resets_at, read_at, out: !!limits.rate_limit_reached_type || p.used_percent >= OUT_USED, source };
+      }
+      if (!result.sample && (limits.limit_id == null || limits.limit_id === 'codex')) {
+        const windows: UsageSample['windows'] = {};
+        for (const w of [p, limits.secondary]) {
+          if (typeof w?.used_percent !== 'number' || typeof w?.resets_at !== 'number') continue;
+          const key = w.window_minutes === 300 ? 'short' : w.window_minutes === 10080 ? 'weekly' : undefined;
+          if (key && !windows[key]) windows[key] = { provider: 'codex', window: `${w.window_minutes}m`, used_percent: w.used_percent, resets_at: w.resets_at, read_at, source };
+        }
+        const refused = typeof limits.rate_limit_reached_type === 'string' && limits.rate_limit_reached_type.trim() !== '';
+        result.sample = { provider: 'codex', at, windows, refused };
+      }
+      if (result.legacy && result.sample) break;
     } catch { /* a cut first line or an odd line: the next older one */ }
   }
-  return undefined;
+  return result;
 }
 
-/** The file the statusLine script writes (scripts/claude-usage-statusline.mjs): the window with the most used, as one reading. */
-export function readClaudeUsage(dir = process.env.SASSATO_USAGE_DIR || join(homedir(), '.local', 'state', 'sassato', 'usage')): Reading | undefined {
+export function lastCodexReading(path: string): Reading | undefined {
+  return lastCodexUsage(path).legacy;
+}
+
+/** Read the local statusLine summary once for both the legacy and advisory views. */
+export function readClaudeSummary(dir = process.env.SASSATO_USAGE_DIR || join(homedir(), '.local', 'state', 'sassato', 'usage')): UsageRead {
   try {
-    const doc = JSON.parse(readFileSync(join(dir, 'claude.json'), 'utf8')), read_at = new Date(doc.read_at).toISOString();
-    const ws = (['five_hour', 'seven_day'] as const).filter((k) => typeof doc[k]?.used_percentage === 'number' && typeof doc[k]?.resets_at === 'number').map((k) => ({ k, ...doc[k] }));
-    if (!ws.length) return undefined;
-    const w = ws.sort((a, b) => b.used_percentage - a.used_percentage)[0];
-    return { provider: 'claude', window: w.k, used_percent: w.used_percentage, resets_at: w.resets_at, read_at, out: w.used_percentage >= OUT_USED, source: 'claude statusLine file' };
-  } catch { return undefined; }
+    const doc = JSON.parse(readFileSync(join(dir, 'claude.json'), 'utf8'));
+    const observed = new Date(doc.read_at), at = observed.getTime(), read_at = observed.toISOString();
+    const windows: UsageSample['windows'] = {};
+    for (const [key, window] of [['short', 'five_hour'], ['weekly', 'seven_day']] as const) {
+      const w = doc[window];
+      if (typeof w?.used_percentage === 'number' && typeof w?.resets_at === 'number') {
+        windows[key] = { provider: 'claude', window, used_percent: w.used_percentage, resets_at: w.resets_at, read_at, out: w.used_percentage >= OUT_USED, source: 'claude statusLine file' };
+      }
+    }
+    const legacy = Object.values(windows).sort((a, b) => b.used_percent - a.used_percent)[0];
+    return { legacy, sample: { provider: 'claude', at, windows } };
+  } catch { return {}; }
 }
 
-export function readCodexUsage(root = join(homedir(), '.codex', 'sessions')): Reading | undefined {
-  try { const path = newestRollout(root); return path ? lastCodexReading(path) : undefined; } catch { return undefined; }
+export function readClaudeUsage(dir?: string): Reading | undefined {
+  return readClaudeSummary(dir).legacy;
+}
+
+export function readCodexSummary(root = join(homedir(), '.codex', 'sessions')): UsageRead {
+  try { const path = newestRollout(root); return path ? lastCodexUsage(path) : {}; } catch { return {}; }
+}
+
+export function readCodexUsage(root?: string): Reading | undefined {
+  return readCodexSummary(root).legacy;
 }
 
 export type UsageState = { state: 'unknown'; why: string } | { state: 'ok' | 'warn' | 'out'; reading: Reading; left_percent: number; age_minutes: number };
@@ -108,8 +143,17 @@ export function usageStatus(s: Store, now = Date.now()): Row[] {
 }
 
 /** One supervisor-round step: read, keep, log a hold and its end, and tell Fable once per window past WARN_USED. */
-export function usageRound(s: Store, now: number, log: (e: Row) => void, reads: (() => Reading | undefined) | (() => Reading | undefined)[] = [readCodexUsage, readClaudeUsage], to = 'fable'): void {
-  for (const read of [reads].flat()) keepReading(s, read());
+type UsageReader = () => Reading | UsageRead | undefined;
+export function usageRound(s: Store, now: number, log: (e: Row) => void, reads: UsageReader | UsageReader[] = [readCodexSummary, readClaudeSummary], to = 'fable'): void {
+  const samples: UsageSample[] = [];
+  for (const read of [reads].flat()) {
+    const result = read();
+    if (!result || 'provider' in result) keepReading(s, result);
+    else {
+      keepReading(s, result.legacy);
+      if (result.sample) samples.push(result.sample);
+    }
+  }
   for (const provider of ['codex', 'claude']) {
     const u = usageOf(s, provider, now), last = s.get("SELECT action,detail FROM events WHERE workspace_id=? AND entity='usage-hold' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, provider);
     if (u.state === 'out' && last?.action !== 'held') { s.event('usage-hold', provider, 'held', { resets_at: u.reading.resets_at }); log({ event: 'usage-hold', provider, resets_at: new Date(u.reading.resets_at * 1000).toISOString() }); }
@@ -123,4 +167,5 @@ export function usageRound(s: Store, now: number, log: (e: Row) => void, reads: 
       }
     }
   }
+  for (const sample of samples) keepUsageSample(s, sample, now);
 }

@@ -44,7 +44,7 @@ test('a command with a flag that does not apply or a name that is not one is ref
   const { raw, run } = fixture(t);
   const task = run(['add', 'Another task', '--as', 'a']);
   assert.match(raw(['ask-human', task.id, 'Q1?', '--command', 'sassato drop T9 "x" --reason y', '--as', 'a']).stderr, /--reason does not apply to drop/);
-  assert.match(raw(['ask-human', task.id, 'Q2?', '--command', 'sassato frobnicate T9', '--as', 'a']).stderr, /unknown command frobnicate/);
+  assert.match(raw(['ask-human', task.id, 'Q2?', '--command', 'sassato frobnicate T9', '--as', 'a']).stderr, /unknown command in this build/);
   assert.equal(raw(['ask-human', task.id, 'Q3?', '--command', 'tofu apply -auto-approve', '--as', 'a']).status, 0);
 });
 

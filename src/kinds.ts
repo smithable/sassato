@@ -1,6 +1,7 @@
 // T4155: work for a kind of worker (NAME-*, such as 'astra-*'), done by any fresh slot of that kind (docs/kinds.md).
 import { check } from './errors.js';
 import { familyOf, reportLine } from './placement.js';
+import { modelTier, type ModelTier } from './model-needs.js';
 import type { Row, Store } from './storage.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { coordinators, roleAdvisor, workspaceSettings } from './workspace-settings.js';
@@ -151,6 +152,16 @@ export function liveFor(s: Store, request: number): { worker_id: string; generat
 export function kindSubject(kind: string): { family: string; advisor_family: string | null } {
   const [family, advisor] = kindValue(kind).slice(0, -2).split('-');
   return { family, advisor_family: advisor ?? null };
+}
+
+/** Use a configured slot for tier checks, including kinds whose names omit an advisor. */
+export function tierKindSubject(s: Store, kind: string, tier: ModelTier) {
+  const subject = kindSubject(kind), settings = workspaceSettings(s);
+  for (const role of slotsOf(s, kind).slots) {
+    const provider = s.role(role).provider, advisor_family = familyOf(roleAdvisor(settings, role));
+    if (modelTier(provider, subject.family, advisor_family) === tier) return { ...subject, provider, advisor_family };
+  }
+  return { ...subject, provider: null };
 }
 /** A kind must have a slot now to be written; the refusal lists what was left out. */
 export function requireSlots(s: Store, kind: string): void {

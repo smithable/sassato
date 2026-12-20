@@ -356,7 +356,7 @@ words: none of it goes into a repository, CI, a pull request or a reviewer's inp
 | `release T1 REASON` | Remove ownership/lease, keep routing target; clear --for separately if needed |
 | `submit T1 SUMMARY [--reviewer ROLE[,ROLE]]` | Doing → review; summary should include refs/tests/handoff details. The waiters of the named reviewers wake; without `--reviewer`, the task's creator's waiter wakes when an agent other than the owner created it, else every eligible role's |
 | `review T1 --approve\|--reject --expect VERSION --note TEXT` | Review the inspected task version; stale approvals/rejections fail; rejection returns to doing and notifies owner. Work not yet submitted is refused with the `submit` command its owner runs first |
-| `done T1 [--ref TEXT] [--result TEXT] [--evidence TEXT \| --no-evidence REASON] [--verify TEXT]` | Complete owned doing/review task, with blockers/dependencies and required review checked. `--result`, `--evidence` or `--no-evidence`, and `--verify` write the closing note and close in one step (T3758): each line is one line, with or without its label, any may be left out when an earlier note holds it, and a close that is refused for any reason writes no note. A refusal for a missing line names every line that is missing, why this task needs it and the command that adds it; adding it and repeating is the way on, not a hand-over. An agent's `done` is refused unless a note or a submission for review on the task by that role holds a line `Evidence: …` or `No evidence: <why>` of at least 10 characters after the label (T2835; the refusal gives the form and an example of each). Evidence is text (pull request and merge commit, the test that now passes, a line of output, figures) or the path of a file, a picture; a path that is not on disk draws a warning, not a refusal. A human is never refused, and `drop` is not touched. It sits beside the Johan-feedback Verify line, which is checked the same way. |
+| `done T1 [--ref TEXT] [--result TEXT] [--evidence TEXT \| --no-evidence REASON] [--verify TEXT]` | Complete owned doing/review task, with blockers/dependencies and required review checked. `--result`, `--evidence` or `--no-evidence`, and `--verify` write the closing note and close in one step (T3758): each line is one line, with or without its label, any may be left out when an earlier note holds it, and a close that is refused for any reason writes no note. A refusal for a missing line names every line that is missing, why this task needs it and the command that adds it; adding it and repeating is the way on, not a hand-over. An agent's `done` is refused unless a note or a submission for review on the task by that role holds a line `Evidence: …` or `No evidence: <why>` of at least 10 characters after the label (T2835; the refusal gives the form and an example of each). Evidence is text (pull request and merge commit, the test that now passes, a line of output, figures) or the path of a file, a picture; a path that is not on disk draws a warning, not a refusal; the one form that cites a file at revisions, not on disk, is not warned about: `git diff <commit> <commit> -- <relative/file.ext>` with two hex commits (7 to 40 digits) and one relative file with a slash and an extension, never `..` or `.` parts. In the Evidence text as written (not as a Markdown display), the command must start the line, follow a space, or follow an opening parenthesis `(`, and the file must be followed by a space, a comma, a semicolon, a closing parenthesis `)` or the end of the line: so `(git diff abc1234 def5678 -- src/a.ts)` is not warned about, while the same command inside backticks, or with an opening parenthesis straight after the file, still is. Sassato never runs Git on it; `main`, `HEAD` or any other revision name still draws the warning, and so does a local path written beside it (T3832, T4363). A human is never refused, and `drop` is not touched. It sits beside the Johan-feedback Verify line, which is checked the same way. |
 | `confirm T1@VERSION [T2@VERSION …]` | Confirm closes that wait for a second session (below), each at the version `tasks --closing` printed: a close proposed again since is refused. All or none: one refusal confirms nothing |
 | `confirm --reject T1@VERSION REASON` | Give a close back to the role that closed it: doing again, its done time and any approved review cleared, with urgent mail. The tasks after it, released at the close, stay released (their dependency on it is removed) and the mail names them |
 | `tasks --closing [--owner ROLE] [--for ROLE] [--limit N] [--line-length N]` | The closes that wait for a second session, oldest first, each as T1@VERSION with its result, Evidence and Verify lines, and a last line per confirmer that confirms all of theirs, so a batch is read and confirmed in one command. `tasks --status closing` lists them as tasks; `--status done` lists confirmed closes only |
@@ -581,7 +581,7 @@ sas unafter T2 T1
 sas block T1 'Need callback endpoint' --kind agent --waits-on b
 sas block T3 'Parked until the hardening pass' --kind other --waits-on fable  # parking: wakes nobody
 sas block T2 --on T1                  # same as after: e.g. T1 is the human-only task holding the decision
-sas blockers                         # explicit and derived open blockers
+sas blockers                         # explicit and derived open blockers; one waiting on a task that is done or dropped carries stale and triage (its holder) for manual resolve (T3482)
 sas blockers --task T1
 sas blockers --chain T1               # root causes across dependencies
 sas resolve B1 'Endpoint confirmed'
@@ -945,6 +945,9 @@ The relay says so for each question while it records the answer, with the whole 
   and a command that refuses without a note, a reason or another word it needs (`drop`, `release`, `reopen`, `note`, `submit`, `resolve`, `handoff`, `send`, `fact set`,
   `supervise retire|withdraw|unblock`, `take`) is refused with what it lacks. A yes to such a question could not be carried out as written, and `--approves` takes no other command. Text that is not
   a sassato command (a `tofu` line, a shell expression) is left alone.
+  When recording an approval, the running build checks the recorded commands again, including
+  questions from older builds. Errors distinguish an unsupported recorded command, unsupported
+  `--approves` input and a mismatch. A refusal leaves the question pending and grants no approval.
 - The question must have been asked before the message was written, and the answer must be the whole message, unchanged;
   only `-- meaning: …` may follow it. The approval is written with the answer and cannot be added later: an answer without
   it, or a message linked afterwards with `said link`, approves no more than the entry itself does.
@@ -1121,14 +1124,14 @@ with the needs asked for, the estimates given, and what the next run will ask fo
 A task carries the model class it needs and whether it leads to a heavy job. Both are set on `add` and
 `update`, and `show` and `tasks --json` print them:
 
-- `--needs sonnet|opus|core|review`: `core` is Opus with Fable's read before merge. Unset reads as `opus`;
+- `--needs tier-1|tier-2|tier-3|sonnet|opus|core|review`: the [cross-provider tiers](placement.md#built-in-checks) are opt-in. The legacy `core` is Opus with Fable's read before merge. Unset reads as `opus`;
   `update T1 --needs none` clears it.
-- `--effort low|medium|high|xhigh|max` (T2848): the effort level the task's start should use. Unset means the model's own default, and `update T1 --effort none` clears it. Who may set it is the same as for `--needs` (whoever may update the task). `show` and `tasks --json` print `effort` (null when unset). Nothing else reads it yet: no workspace map, no change to role rows, the supervisor or a resume.
+- `--effort low|medium|high|xhigh|max` (T2848): the effort level the task's start should use. Unset means the model's own default, and `update T1 --effort none` clears it. Who may set it is the same as for `--needs` (whoever may update the task). `show` and `tasks --json` print `effort` (null when unset). The recommendation below respects explicit effort. It leaves role settings and resumes unchanged.
 - `--heavy` / `--no-heavy`: the task leads to a gate, a benchmark or container tests.
 - `--category engine|studio|service|scripts|sassato|docs|review|diagnosis|research|design` and `--size small|medium|large` (T3033): what kind of work the task is and how big, for `stats tasks`. Both optional, one value each, `none` clears; an unknown value is refused with the list. Task JSON carries `category` and `size` (null when unset). They sit beside `--area` and `--type` (T2634) and the task's own `kind` (work or topic), which are unchanged.
 
 `sassato pick [--slots N] [--load X] [--mem MB] [--json]` is read-only: it starts no session and changes no
-task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heavy] new worker|to ROLE: TITLE (why)`; the effort is printed only when the task names one, and `--json` carries `effort` (null when unset).
+task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heavy] new worker|to ROLE: TITLE (why)`; the prefix includes effort only when the task names one, and `--json` carries `effort` (null when unset).
 
 - Candidates: open work tasks, not blocked, with no pending question, not human-only, not spare, with every
   `after` dependency done, and not owned by or for a human role or a role outside `open_work_roles` (when it
@@ -1140,6 +1143,42 @@ task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heav
   load is at or above the core count, only a task whose category is research, review, design or docs and that is
   not heavy is given (T3220): a first line says the load limited the pick, and each line's why says so; with none
   such eligible task, one line says nothing is picked and why. During an install hold nothing is given, whatever the load. `--load` and `--mem` override the readings, as `job run` does.
+
+### Model recommendations (T3550)
+
+When an unreserved new-worker pick has both a category and a size, the line also shows a recommendation.
+In JSON, `recommendation` carries `version` (3), `first`, `alternate`, `effort`, `reason`, `explicit_needs`
+and `explicit_effort`. Each choice gives a model family, advisor and usage state. A null first choice means
+wait. A null alternate means there is no eligible fallback. A repeated family needs two different workers.
+
+An unset needs field still prints as `opus` in the pick. The advice distinguishes that default
+(`explicit_needs: null`) from an explicit class or tier, which filters both choices. Explicit effort
+overrides the suggested effort. A conflict with the medium minimum leaves both choices empty.
+Advice does not retag work, change the route or authorize a start. Named assignments, existing holders,
+kind routes, reserved work and tasks missing either field keep their usual output.
+
+The ordered preferences are provisional. Each cell gives the first choice followed by the fallback.
+Effort is medium except for large tasks outside docs and medium engine work, which use high.
+Sonnet always requires an Opus advisor.
+
+| Category | Small | Medium | Large |
+| --- | --- | --- | --- |
+| Engine | Opus / Sonnet | Opus / Opus | Opus / Opus |
+| Studio or service | Sonnet / Opus | Opus / Sonnet | Opus / Opus |
+| Scripts | Sonnet / Opus | Opus / Sol | Opus / Sol |
+| Sassato | Sol / Opus | Opus / Sol | Opus / Sol |
+| Docs | Sonnet / Opus | Sonnet / Opus | Opus / Sonnet |
+| Review of Claude work | Sol / Astra | Astra / Sol | Astra / Sol |
+| Review of Codex work | Opus / Fable | Opus / Fable | Opus / Fable |
+| Diagnosis | Sol / Astra | Sol / Astra | Astra / Sol |
+| Research | Sol / Astra | Astra / Sol | Astra / Sol |
+| Design | Astra / Opus | Astra / Opus | Astra / Opus |
+
+Architecture and business decisions require Fable. UI drafts and dedicated final looks require Astra.
+An explicit critical implementation uses Opus. A critical review requires Astra, or Fable for Astra's work.
+Review advice waits when the author pairing cannot be verified. Placement rules, worker and provider
+holds and advisor availability still apply. The existing usage signals can favor a healthy alternative.
+Missing readings stay unknown. The advice sets no new threshold.
 
 ### What is already there for a task (T3835)
 
@@ -1155,12 +1194,6 @@ task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heav
   (five at most, the rest counted in `pulls_unchecked_omitted`; at most 16 repositories are asked): a take or a pick never fails for it.
 - `take` says each on stderr, and `pick` ends the task's line with `ALREADY OPEN: PR owner/repo#12`. The supervisor's own
   pick does not ask.
-
-Later (not in this cut):
-
-- Plan usage: weigh the providers' remaining usage before picking.
-- Starting or ending a session for a picked task.
-- Worker roles made per run.
 
 ## Search, migration and launch
 
@@ -1641,7 +1674,9 @@ A blocker is lifted with `sas resolve B1 "reason"`; there is no `unblock`. The t
 blocker (also after the task went to another role or to nobody), the role it waits on and a human may lift it; a hold a
 human placed only the role it waits on and a human.
 `resolve` prints where the task stands afterwards: back in doing and held by you (no take needed), still blocked by the
-blockers left, or open to take. A `take` refused for an open blocker names who may resolve it, or the question to answer when a human question holds it. `handoff` resolves the
+blockers left, or open to take. When the lease expired during the hold, the task reopens with its owner but
+without a lease. The owner must run `sas take T1` again before resuming work or completing the task.
+Resolving the blocker or adding a note does not renew the claim. A `take` refused for an open blocker names who may resolve it, or the question to answer when a human question holds it. `handoff` resolves the
 blockers its assigner made on itself (waiting on the assigner), so the next holder's `take` is not refused; a hold on
 anybody else stays, and an external one always does.
 
@@ -1740,7 +1775,7 @@ A wake is then: one `sas wake`; the handling; one command with the writes (notes
 Each `wake` records two events of the role's own, `waiter armed` and `waiter ended`; they are bookkeeping,
 never activity (they do not restart an idle period, count as changes since a checkpoint, or show in search).
 `armed` says what the wait is for: `--waiting-for TEXT` (at most 300 characters), else the role's open blocks
-(`T12 on fable`), and `--expect-minutes N` how long it should take. With `--expect-minutes 10` or more and
+(`T12 on fable`; a block waiting on one task that is done or dropped is left out, T3482), and `--expect-minutes N` how long it should take. With `--expect-minutes 10` or more and
 work ready for the role, `wake` says so at once on stderr (`Waiting is not idle: T15 is ready for you …`).
 
 After `nudge_minutes` without a work write (15 by default), the waiter or launcher checks for
@@ -1973,7 +2008,7 @@ minute by minute, summing to the part of the day gone:
 - working: a write of the role's own in the 15 minutes before (the same writes the nudge counts; a checkpoint,
   a read, an acknowledgement or an idle reason is not one), per task it held then, else "no task";
 - waiting: inside a waiter, per what it was armed for (`on fable` for a block on Fable, the `--waiting-for`
-  text, or "nothing named"); a waiter that never ended runs to the role's next waiter, its session's end, or now;
+  text, or "nothing named"); a waiter that never ended runs to the role's next waiter, its session's end, or now, except for a role with no live waiter, no open session and no task held, whose waiter counts to the role's last write (T4322);
   a watched role arms no waiter and waits from its launcher's watch opening until it is closed, left with an
   error or interrupted, or its session ends (a launcher that died without a word is counted until then);
 - not running: the rest. This is not proof a session was down.

@@ -10,7 +10,10 @@ import { Store } from '../dist/storage.js';
 import { setHold, clearHold } from '../dist/install-hold.js';
 import { initWorkspace } from '../dist/admin.js';
 import { inbox, processIdentity, registerSession, send, setRole } from '../dist/coordination.js';
-import { addTask, takeTask, noteTask } from '../dist/tasks.js';
+import { saveCheckpoint } from '../dist/recovery-write.js';
+import { saveNotificationProgress } from '../dist/notification-progress.js';
+import { tellStalls } from '../dist/stalls.js';
+import { addDependency, dropTask, addTask, takeTask, noteTask } from '../dist/tasks.js';
 import { requestStop, resumeWork } from '../dist/control.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { CHECKPOINT_ASK_MINUTES, decide, heldLocks, logDestination, lookAt, openLog, readLog, runRound, runService } from '../dist/supervisor-service.js';
@@ -91,11 +94,98 @@ test('a lost waiter is reported to HA once for its arm and a new arm clears the 
   assert.equal(f.mail('hassist', 'waiter gone').length, 2);
 });
 
-test('responsive Codex work stalls after thirty minutes without task progress (T3666)', t => {
+function heldCodex(t) {
   const f = fixture(t), id = f.doing('b', 'Held');
   const at = new Date().toISOString();
   f.s.run('INSERT INTO sessions(workspace_id,role,provider,pid,process_start,started_at,last_seen_at) VALUES(?,?,?,?,?,?,?)', f.s.ws, 'b', 'codex', process.pid, 'x', at, at);
-  const read = () => lookAt(f.s, 'b', Date.now(), []).stalled_task;
+  return { ...f, id, read: () => lookAt(f.s, 'b', Date.now(), []) };
+}
+
+test('outgoing mail alone is a response, never a task step (T3672)', t => {
+  const f = heldCodex(t);
+  mock.timers.tick(HOUR / 2);
+  f.as('b', () => send(f.s, ['a'], 'Launcher notice', { watcher: true }));
+  assert.equal(f.read().stalled_task, undefined);
+  f.as('b', () => send(f.s, ['a'], 'Still here', { task: f.id }));
+  const state = f.read();
+  assert.equal(state.stalled_task, f.id);
+  assert.equal(state.silent_enough, false, 'ordinary liveness still sees the write');
+  assert.equal(decide({ ...state, session: 'running' }, 15).verdict, 'stalled');
+});
+
+test('a new validation result shows local work, repeated evidence and cursor-only saves do not (T3672)', t => {
+  const f = heldCodex(t);
+  let version = 0;
+  const save = result => f.as('b', () => saveCheckpoint(f.s, {
+    current: 'Checking the patch', next: 'Submit', notes: 'Wake cursor ' + version,
+    expected_version: version++, evidence: { version: 1, validation: [{ command: 'check', result }], artifacts: [], jobs: [] },
+  }));
+  save('one failure');
+  mock.timers.tick(HOUR / 2);
+  f.as('b', () => saveNotificationProgress(f.s, { cursor: 1, expected_version: 0 }));
+  save('one failure');
+  assert.equal(f.read().stalled_task, f.id);
+  save('passed');
+  mock.timers.tick(HOUR / 4);
+  save('passed');
+  assert.equal(f.read().stalled_task, undefined, 'the earlier change is still recent');
+  mock.timers.tick(HOUR / 4);
+  save('passed');
+  assert.equal(f.read().stalled_task, f.id, 'no extension for another copy of the same evidence');
+});
+
+test('checkpoint comparisons require the same checkout and branch for a changed head (T3672)', t => {
+  const f = heldCodex(t);
+  const save = (branch, head) => f.as('b', () => {
+    const repository = { status: 'available', directory: f.dir, root: f.dir, git_dir: f.dir, common_dir: f.dir,
+      observed_at: new Date().toISOString(), branch, head, dirty: false, reason: null };
+    const observed = { repository, notification_progress: null, tasks: { items: [], total: 0, truncated: false } };
+    f.s.event('checkpoint', 'b', 'saved', { format: 3, evidence: { version: 1, observed, reported: null } });
+  });
+  save('one', 'a'.repeat(40));
+  mock.timers.tick(HOUR / 2);
+  save('two', 'b'.repeat(40));
+  assert.equal(f.read().stalled_task, f.id);
+  save('two', 'c'.repeat(40));
+  assert.equal(f.read().stalled_task, undefined);
+});
+
+test('a dropped prerequisite needs reconciliation and never grants readiness (T3672)', t => {
+  const f = heldCodex(t), prerequisite = addTask(f.s, { title: 'Prerequisite' }).id;
+  f.as('b', () => addDependency(f.s, f.id, prerequisite));
+  mock.timers.tick(HOUR / 2);
+  f.as('b', () => f.s.event('supervisor-ping', 'b', 'acknowledged'));
+  assert.equal(f.read().stalled_task, undefined);
+  dropTask(f.s, prerequisite, 'Cancelled');
+  const state = { ...f.read(), session: 'running' };
+  assert.equal(state.ready, 0);
+  assert.equal(state.stalled_task, undefined);
+  assert.deepEqual(state.dropped_dependency, { task: f.id, prerequisite });
+  assert.deepEqual(decide(state, 15).acts, ['report']);
+  assert.deepEqual(decide({ ...state, stop: true }, 15).acts, []);
+  const next = addTask(f.s, { title: 'Actionable', forRole: 'b' });
+  assert.equal(f.read().stalled_task, next.id);
+  assert.equal(f.read().dropped_dependency, undefined);
+});
+
+test('only task stalls go first to the orchestrator and then along the nudge chain (T3680)', t => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { orchestrator: 'coordinator', nudge_escalate: 'lead', supervised_roles: ['b'] });
+  const stalled = () => look({ stalled_task: 'T7', ping: 'acknowledged' });
+  f.round(stalled);
+  f.round(stalled);
+  assert.equal(f.mail('coordinator', 'next T7').length, 1);
+  assert.equal(f.mail('lead', 'next T7').length, 0);
+  f.round(() => look({ session: 'stale' }));
+  assert.equal(f.mail('lead', 'recorded process is gone').length, 1);
+  mock.timers.tick(2 * HOUR);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  assert.equal(f.mail('lead', 'next T7').length, 1);
+});
+
+test('responsive Codex work stalls after thirty minutes without task progress (T3666)', t => {
+  const f = heldCodex(t), { id } = f, at = new Date().toISOString();
+  const read = () => f.read().stalled_task;
   mock.timers.tick(HOUR / 2 - 1);
   f.as('b', () => {
     f.s.event('supervisor-ping', 'b', 'acknowledged');

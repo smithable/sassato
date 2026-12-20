@@ -231,7 +231,11 @@ if(process.argv.includes('--version')){console.log('fixture');process.exit(0);}
 const {spawnSync}=require('node:child_process');
 const result=[];
 for(const event of [{hook_event_name:'SessionStart',session_id:${JSON.stringify(first)}},{hook_event_name:'SessionStart',session_id:${JSON.stringify(second)}},{hook_event_name:'UserPromptSubmit',session_id:${JSON.stringify(second)}}]) {
-const r=spawnSync(process.execPath,[${JSON.stringify(hook)}],{input:JSON.stringify(event),encoding:'utf8',env:process.env});result.push({status:r.status,stdout:r.stdout,stderr:r.stderr});
+// The hook gives each sassato call 1.5 s and is advisory: under load it says 'hook unavailable' and exits 0. The registration
+// is idempotent (--replace) and a heartbeat too, so a run that lost to the load is made again until a deadline of two minutes (T4314).
+const until=Date.now()+120000;let r;
+do{r=spawnSync(process.execPath,[${JSON.stringify(hook)}],{input:JSON.stringify(event),encoding:'utf8',env:process.env});}while((r.status!==0||r.stderr.includes('hook unavailable'))&&Date.now()<until);
+result.push({status:r.status,stdout:r.stdout,stderr:r.stderr});
 }
 require('node:fs').writeFileSync(${JSON.stringify(output)},JSON.stringify(result));
 setTimeout(()=>{},100);

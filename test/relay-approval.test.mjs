@@ -262,7 +262,8 @@ test('one message that answers two questions approves the command of each, once,
   ok(f.approved(model('other-relay'), second));
   const third = f.approved(model('relay'), second);
   assert.equal(third.status, 4);
-  assert.match(third.stderr, /The answer to H2 approves another command: sassato role set other-relay --model fixture-model/);
+  assert.match(third.stderr, /The answer to H2 approves another command/);
+  assert.doesNotMatch(third.stderr, /fixture-model/);
   for (const reference of [first, second, entry, `${first}#${entry}`]) assert.equal(f.approved(model('worker'), reference).status, 4, String(reference));
   assert.match(f.approved(model('worker'), first).stderr, /already been run on his answer to H1/);
   assert.equal(f.approved(model('relay'), entry).status, 4);
@@ -288,6 +289,48 @@ test('the same command is not run twice from another directory, through another 
   ok(answering(other, h, plain, 'yes', command));
   ok(other.approved(model('worker'), plain));
   assert.equal(other.approved(model('worker'), h).status, 4);
+});
+
+test('unsupported command options are diagnosed before asking without revealing values (T3810)', t => {
+  const f = fixture(t);
+  const known = line(model('worker', 'private-value'));
+  for (const command of [known + ' --future=private-option', known + ' --reason private-option',
+    known + ' && sas workspace set --future private-option']) {
+    const result = f.run(['ask-human', '--new', 'Synthetic ask', 'Apply changes?', '--for', 'human', '--command', command], relayRole);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /unsupported flags|does not apply/);
+    assert.doesNotMatch(result.stderr + result.stdout, /private-value|private-option/);
+  }
+  for (const table of ['questions', 'tasks', 'blockers']) assert.equal(f.s.get('SELECT count(*) n FROM ' + table).n, 0);
+});
+
+test('unsupported recorded and supplied commands differ from a mismatch, with no partial approvals (T3810)', t => {
+  const f = fixture(t), words = 'Approved in this chat.', known = line(model('worker', 'private-value'));
+  const question = ask(f, 'Change the worker?', known), entry = f.said({ words });
+  const unsupported = known + ' --future=private-option';
+  const snapshot = () => [
+    f.s.all('SELECT * FROM questions'), f.s.all('SELECT * FROM blockers'), f.s.all('SELECT * FROM said_links'),
+    f.s.all("SELECT * FROM events WHERE entity='question' AND action IN ('answered','approves')"), f.audit(),
+  ];
+  for (const [recorded, supplied, why] of [
+    [unsupported, unsupported, /this build cannot read.*recorded on H1/i],
+    [known + ' && ' + unsupported, known, /recorded on H1/],
+    [known + ' --reason private-option', known, /recorded on H1/],
+    [known, known + ' && ' + unsupported, /given with --approves/],
+    [known, known + ' && sas role set worker --model "$VALUE"', /only commands that H1 named/],
+    [known, line(model('worker', 'private-other')), /only commands that H1 named/],
+  ]) {
+    // Older versions accepted commands without checking them. Seed their stored text directly.
+    f.s.run('UPDATE questions SET command=? WHERE id=1', recorded);
+    const before = snapshot(), result = answering(f, question, entry, words, supplied);
+    assert.equal(result.status, 4, result.stderr);
+    assert.match(result.stderr, why);
+    assert.doesNotMatch(result.stderr + result.stdout, /private-value|private-option|private-other/);
+    assert.deepEqual(snapshot(), before);
+  }
+  // An old question recognizable by the current parser needs no stored parser version.
+  ok(answering(f, question, entry, words, known));
+  assert.equal(status(f, question), 'answered');
 });
 
 test('an answer approves some of several commands, and a failed one may be tried again (T3751)', t => {

@@ -378,6 +378,14 @@ record of it blocks the role at the next round although the generation runs, for
 A first start that was cut off, where the controller cannot be recovered, is closed 15 minutes after it was asked:
 recorded as started when only that record is missing, and otherwise its role is blocked.
 
+**Writer contention in a supervised Codex watch.** SQLite can wait synchronously for 30 seconds
+on each of four attempts to acquire the writer lock, about two minutes per exhausted transaction
+plus logging overhead. The watch retries only `BEGIN IMMEDIATE`, before running any delivery code.
+After exhaustion each later write on that connection gets one ordinary timeout until a write lock
+succeeds. Other connections have separate budgets. A `waiting for database` log entry may include
+`writer_pid` from the Linux WAL lock at the time of the retry. Check that evidence at recurrence.
+A missing PID leaves the holder unknown.
+
 **Retiring a record.** `sassato supervise retire ROLE --reason TEXT [--log PATH] --as HUMAN` removes the managed record
 of a supervised (or fixture) generation that is blocked, dead or was never finished, so that the role can be launched
 again, ordinary or by a new `supervise start`. It first takes both supervisor locks. A round holds one only for a moment, so it waits up to ten seconds for
@@ -635,11 +643,50 @@ handed over, this task is another one, nothing of the role is in flight and its 
 resume when the same deliverable continues, when the earlier task is still the role's, when the checkpoint is stale
 (resume and repair it), when anything is in flight (reconcile first), and whenever a condition cannot be read.
 
+### Responsive workers with stalled tasks
+
+For a running Codex worker holding work, the supervisor checks for 30 minutes without task
+progress outside quiet hours. Sending mail shows a response but leaves the task clock running.
+A checkpoint can show local progress through a changed Git head on the same branch in the
+same checkout, a new validation result or a new artifact in reported evidence. The check compares
+up to 32 saved checkpoints in the current session. It ignores changes to prose, wake cursors
+and timestamps. Record a task note for work that leaves no structured evidence.
+
+The supervisor sends a stalled report to the configured orchestrator first, then uses the
+usual escalation chain. A normal wake can name the next ready assignment. If it only waits,
+record the blocker and run `sas pick`. When no assignment is ready and a dropped prerequisite
+still blocks held work, the supervisor reports the dependency for reconciliation without
+requesting a ping. A failed hint lookup leaves the normal wake intact. STOP carries no hint.
+A stalled report never authorizes ending or replacing a session.
+
 ### Start at service start, and the runbook for hand-started Codex roles (T2426)
 
 When `supervise run` starts (boot, a WSL restart, its own restart) it asks, once, for every Claude or Codex role that is in all four of `--supervised`, `--replace-roles`, `--actuate-roles` and `--real-roles` and has no managed generation. It writes the same request a human's `supervise start` writes (marked `by: service-start`) and the round acts on it under every check of a first start (STOP, protected locks, jobs, the switch). The role is left alone, with the reason in the log line `start-all`, when: its checkpoint is missing or not current; it has multiple tasks doing or in review, or, with none active, it lacks a unique owned, unblocked open task; no registered checkout matches its working directory; its record, a start, or a block is open; a session of it may still be alive; Codex or its settings are unusable. It never guesses a task, a checkout or a checkpoint. Known limits: a request refused before its intent for a passing reason (a lock, a job, the controller not taken, older than 15 minutes because one role is acted on per round) is not asked again until the service restarts or a human asks; the controller role of the policy must be the supervisor's actor, or nothing is asked.
 
 `supervise status [--log PATH]` adds `supervised_roles`: per role the generation and its state, the process and its state, the last heartbeat, the last supervisor action, whether a start is asked or the role is blocked, and the log path.
+
+The `advisory_usage` field shows short and weekly headroom for Claude and Codex. Each window has its own
+reset time. Its headroom becomes unknown when the reading is missing, invalid, expired or over 15 minutes old.
+Placement advice uses the tightest known window, with tiers at 15%, 5% and 1% remaining. Two fresh
+readings above 20%, 10% or 3% are required to leave the corresponding tier. A usage hold at 1% stays
+in the advice until that window's reset. A provider with an unknown window cannot qualify as healthy.
+The separate review comparison signal uses 10% remaining in either fresh window. Existing start and
+replacement holds still use the `usage` field's rules.
+
+`supervise status` also shows `placement_advice` from the same read-only pick used by `sassato pick`.
+When the usual provider is scarce, the advice can name an eligible idle worker whose provider and
+advisor have fresh headroom. It respects the current model classes, existing task routes, checkout
+reservations and STOP. Advisory candidates are drawn from existing running roles, so the advice carries
+no dispatch or allocation authority. When the current class admits no healthy alternative, the reason
+appears in the advice.
+
+For a submitted task, run `sassato placement review-advice T123 --commit FULL_SHA` to see the shadow
+comparison when a requested review provider has 10% or less fresh headroom. An approval can record its
+exact commit and review effort with `sassato review T123 --approve --expect VERSION --note TEXT --commit FULL_SHA --effort LEVEL`.
+The comparison credits the strongest qualifying independent approval per provider on that commit.
+Without matching evidence an approval contributes a neutral factor of 1. Critical scores must exceed
+5 in the shadow comparison and include a qualifying top reader and any other required readers.
+The existing review, findings, CI and merge rules govern every merge.
 
 **Delayed starts after an install (T3884)**
 

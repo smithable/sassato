@@ -13,8 +13,9 @@ import { isRelay } from './said.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
 import { recordClosing } from './stats.js';
 import { mergesOf, pullRef } from './merges.js';
+import { isModelTier, TASK_NEEDS, type ModelTier } from './model-needs.js';
 import { enforcePlacement, snapshotOf, SCOPES, UI_STAGES, type Act } from './placement.js';
-import { currentReservation, holdOf, isKind, kindRefusal, kindSubject, kindValue, launchedBy, namedSlot, requireSlots, slotOf } from './kinds.js';
+import { currentReservation, holdOf, isKind, kindRefusal, kindSubject, kindValue, launchedBy, namedSlot, requireSlots, slotOf, tierKindSubject } from './kinds.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { verifyAnswerAssertion, type AnswerAssertion, type AnswerCredential } from './page-answer-proof.js';
 
@@ -152,7 +153,7 @@ export const NOW = 90;
 const nowRule = 'Only a human sets or lowers priority ' + NOW + ' and above (now)';
 
 // T2834: the model class a task needs; core is Opus with Fable's read before merge.
-export const NEEDS = ['sonnet', 'opus', 'core', 'review'];
+export const NEEDS = TASK_NEEDS;
 // T2848: the effort level a start uses; unset means the model's own default.
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const effortValue = (v: string) => { check(EFFORTS.includes(v), `--effort takes ${EFFORTS.join(', ')}, or none to clear it`, 2); return v; };
@@ -175,7 +176,16 @@ function placedTargets(s: Store, task: Row, reason?: string): Row {
 }
 /** T4155: a kind is checked as the would-be worker it stands for (its family and advisor). */
 function placedKind(s: Store, task: Row, kind: string, act: Act, reason?: string, extra: { pending?: string } = {}): Row {
-  const result = enforcePlacement(s, { act, role: kind, task, subject: kindSubject(kind), ...extra }, reason);
+  let tier: ModelTier | undefined;
+  if (act === 'read') {
+    if (isModelTier(task.needs) && task.ui === 'final-look' && task.work_type !== 'review') tier = 'tier-1';
+  } else if (isModelTier(task.needs)) {
+    tier = task.needs;
+  } else if (task.scope === 'architecture' || task.scope === 'business') {
+    tier = 'tier-1';
+  }
+  const subject = tier ? tierKindSubject(s, kind, tier) : kindSubject(kind);
+  const result = enforcePlacement(s, { act, role: kind, task, subject, ...extra }, reason);
   return result ? { placement: result } : {};
 }
 /** T4155 D5: the slots of a kind named by role, each asked what context it brings; --context needs one of them. */
@@ -489,14 +499,21 @@ function notAwaitingReview(row: Row, actor: string): string {
   const reviewer = actor === row.owner ? 'ROLE' : actor;
   return `${said} ${first}: sassato submit ${id} "summary" --reviewer ${reviewer}. Then read the new version (sassato show ${id}) and review with --expect.`;
 }
-export function reviewTask(s: Store, task: string, options: { approve: boolean; note: string; expected_version: number; placementReason?: string }): Row {
+export function reviewTask(s: Store, task: string, options: { approve: boolean; note: string; expected_version: number; placementReason?: string; shadowCommit?: string; shadowEffort?: string }): Row {
   return s.tx(() => {
     const row = s.task(task), actor = s.requireActor(); workOnly(row); text(options.note, 'review explanation');
     const expected = integer(options.expected_version, 'expected version', 1);
     check(row.version === expected, 'Task changed; reload it and review the current version', 4);
     check(row.status === 'review', notAwaitingReview(row, actor), 4);
     check(human(s) || actor !== row.owner, 'The owner cannot approve or reject their own review', 3);
-    const detail = withModel(s, { note: options.note, ...placed(s, row, actor, 'read', options.placementReason) }), claim = human(s) ? undefined : kindRead(s, row, actor);
+    const { shadowCommit, shadowEffort } = options;
+    let shadow: Row = {};
+    if (shadowCommit !== undefined || shadowEffort !== undefined) {
+      check(options.approve && shadowCommit && /^[0-9a-f]{40}$/i.test(shadowCommit) && shadowEffort,
+        'Shadow credit requires an approval with --commit FULL_SHA and --effort LEVEL', 2);
+      shadow = { shadow_commit: shadowCommit.toLowerCase(), shadow_effort: shadowEffort === 'ultra' ? shadowEffort : effortValue(shadowEffort) };
+    }
+    const detail = withModel(s, { note: options.note, ...shadow, ...placed(s, row, actor, 'read', options.placementReason) }), claim = human(s) ? undefined : kindRead(s, row, actor);
     if (claim) s.event('task', task, 'review-kind-claimed', claim);
     if (options.approve) { unblocked(s, row); return change(s, row, { reviewed_by: actor, review_note: options.note }, 'review-approved', detail); }
     const result = change(s, row, { status: 'doing', lease_until: row.owner ? lease() : null, reviewed_by: null, review_note: options.note }, 'review-rejected', detail);
@@ -664,7 +681,25 @@ export function resolveBlocker(s: Store, blockerId: string, note: string): Row {
     return resolve(s, blocker, note);
   });
 }
+/**
+ * T3482: an open blocker whose exact target is a task that is done or dropped is marked for its owner to triage
+ * (`stale` says which, `triage` is the held task's owner). Nothing is resolved: that stays a person's call.
+ */
+function flagStale(s: Store, rows: Row[]): Row[] {
+  return rows.map((b) => {
+    if (b.kind === 'dependency' || b.status !== 'open') return b;
+    const targetId = Number(String(b.waiting_on).slice(1));
+    if (!Number.isSafeInteger(targetId) || targetId < 1 || b.waiting_on !== `T${targetId}`) return b;
+    const target = s.get('SELECT status FROM tasks WHERE workspace_id=? AND id=?', s.ws, targetId);
+    if (!target || !['done', 'dropped'].includes(target.status)) return b;
+    const held = s.get('SELECT owner FROM tasks WHERE workspace_id=? AND id=?', s.ws, Number(String(b.task_id).slice(1)));
+    return { ...b, stale: `${b.waiting_on} is ${target.status}`, triage: held?.owner ?? null };
+  });
+}
 export function listBlockers(s: Store, options: { task?: string; chain?: string; open?: boolean; limit?: number } = {}): Row[] {
+  return flagStale(s, listBlockerRows(s, options));
+}
+function listBlockerRows(s: Store, options: { task?: string; chain?: string; open?: boolean; limit?: number } = {}): Row[] {
   const limit = integer(options.limit ?? 100, 'limit', 1, 1000);
   if (options.chain) {
     const row = s.task(options.chain);

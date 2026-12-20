@@ -218,6 +218,13 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
     const { waitingFor: _w, expectMinutes: _e, armNotice: _a, ...wait } = options;
     result = await retryBusy(() => waitWithManagedObservation(s, { ...wait, since, nudge: true, onPoll, kindMail: 'claim' }));
     onPoll();
+    // An owner may have issued a reminder and lost the wake before committing.
+    // A relay can deliver other work but cannot advance the owner's cursor past it.
+    if (s.relay && result.reason !== 'stop') {
+      const due = s.get(`SELECT id FROM events WHERE workspace_id=? AND entity='reminder' AND entity_id=?
+        AND action='due' AND id>? AND id<=? ORDER BY id LIMIT 1`, s.ws, actor, before.cursor, result.cursor);
+      if (due) result.cursor = due.id - 1;
+    }
   } catch (error) {
     // A waiter that failed is not left looking armed.
     dropBeat(s, actor);
@@ -272,10 +279,14 @@ function waitCause(s: Store, actor: string): { text: string; source: string } | 
   return blocks ? { text: blocks, source: 'block' } : undefined;
 }
 
-/** The role's open blocks that are not parked work. */
-function openBlocks(s: Store, actor: string): string {
+/**
+ * The role's open blocks that are not parked work. A block waiting on exactly one task (T1773) that is done or dropped in
+ * this workspace names nothing the role waits for (T3482): it is left out here, and `blockers` marks it for triage.
+ */
+export function openBlocks(s: Store, actor: string): string {
   return s.all(`SELECT b.task_id,b.kind,b.waiting_on FROM blockers b JOIN tasks t ON t.workspace_id=b.workspace_id AND t.id=b.task_id
-    WHERE b.workspace_id=? AND b.status='open' AND b.kind!='other' AND t.owner=? AND t.status NOT IN ('done','dropped') ORDER BY b.id DESC LIMIT 5`, s.ws, actor)
+    WHERE b.workspace_id=? AND b.status='open' AND b.kind!='other' AND t.owner=? AND t.status NOT IN ('done','dropped')
+    AND NOT EXISTS (SELECT 1 FROM tasks w WHERE w.workspace_id=b.workspace_id AND b.waiting_on='T'||w.id AND w.status IN ('done','dropped')) ORDER BY b.id DESC LIMIT 5`, s.ws, actor)
     .map((b) => `T${b.task_id} on ${b.waiting_on ?? b.kind}`).join(', ');
 }
 

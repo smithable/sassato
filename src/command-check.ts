@@ -23,25 +23,33 @@ export interface CommandReader {
   global: string[];
 }
 
+// Only known command and option names may appear in a diagnostic. Parser
+// exceptions can include the entire argument, including a value after '='.
+export function commandProblem({ v, positionals }: ReturnType<CommandReader['read']>, reader: CommandReader): string | undefined {
+  if (!positionals.length) return 'missing command';
+  const { command, rest } = reader.split(positionals);
+  if (!Object.hasOwn(reader.allowed, command)) return 'unknown command in this build';
+  const stray = Object.keys(v).filter(key => !reader.global.includes(key) && !reader.allowed[command].includes(key));
+  if (stray.length) return `--${stray.join(', --')} does not apply to ${command}`;
+  const needs = COMMAND_NEEDS[command];
+  if (!needs) return;
+  const last = needs.words.length - 1, empty = needs.text && rest.length >= needs.words.length && rest.slice(last).join(' ').trim().length === 0;
+  const missing = [...needs.words.slice(empty ? last : rest.length), ...(needs.flags ?? []).filter(flag => typeof v[flag] !== 'string' || v[flag].trim() === '').map(flag => `--${flag}`)];
+  if (missing.length) return `${command} also needs its ${missing.join(' and ')}`;
+}
+
 /** What would stop each sassato command in the text from running as written; empty when nothing does. */
 export function commandProblems(source: string, reader: CommandReader): string[] {
   const problems: string[] = [];
-  for (const [program, ...argv] of shellCommands(source)) {
+  for (const [index, [program, ...argv]] of shellCommands(source).entries()) {
     if (program !== 'sas' && program !== 'sassato') continue;
-    const shown = [program, ...argv].join(' ');
+    const label = `Command ${index + 1}`;
     try {
-      const { v, positionals } = reader.read(argv);
-      if (!positionals.length) continue;
-      const { command, rest } = reader.split(positionals);
-      if (!(command in reader.allowed)) { problems.push(`${shown}: unknown command ${command}`); continue; }
-      const stray = Object.keys(v).filter(key => !reader.global.includes(key) && !reader.allowed[command].includes(key));
-      if (stray.length) { problems.push(`${shown}: --${stray.join(', --')} does not apply to ${command}`); continue; }
-      const needs = COMMAND_NEEDS[command];
-      if (!needs) continue;
-      const last = needs.words.length - 1, empty = needs.text && rest.length >= needs.words.length && rest.slice(last).join(' ').trim().length === 0;
-      const missing = [...needs.words.slice(empty ? last : rest.length), ...(needs.flags ?? []).filter(flag => typeof v[flag] !== 'string' || v[flag].trim() === '').map(flag => `--${flag}`)];
-      if (missing.length) problems.push(`${shown}: ${command} also needs its ${missing.join(' and ')}`);
-    } catch (error) { problems.push(`${shown}: ${(error as Error).message.replace(/^sassato: /, '')}`); }
+      const parsed = reader.read(argv);
+      if (!parsed.positionals.length) continue;
+      const problem = commandProblem(parsed, reader);
+      if (problem) problems.push(`${label}: ${problem}`);
+    } catch { problems.push(`${label}: this build cannot read the command options. Check for unsupported flags or missing values`); }
   }
   return problems;
 }

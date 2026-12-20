@@ -396,6 +396,13 @@ function tellFrozen(s: Store, now: number): void {
   }
 }
 
+// Task stalls need a placement decision. Put the orchestrator first for this report
+// only, including when an unacknowledged report follows the escalation chain.
+function reportChain(settings: WorkspaceSettings, key: string): string[] {
+  const chain = nudgeChain(settings), first = settings.orchestrator;
+  return first && /^supervisor:[^:]+:stalled$/.test(key) ? [first, ...chain.filter(r => r !== first)] : chain;
+}
+
 /** One report of the supervisor service (T2228), told like a stall: once a day per key, to the first role in the chain that is
  * not its subject or the reporter (the ordinary stall look forwards an unacknowledged one, forwardUnacked). Returns who was told; nobody in a STOP, quiet hours or
  * when the key was told within a day. */
@@ -403,7 +410,7 @@ export function reportStall(s: Store, now: number, stall: Stall): string | undef
   const actor = s.requireActor();
   return s.tx(() => {
     if (s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, actor)) return;
-    const settings = workspaceSettings(s), subject = subjectOf(stall), to = nudgeChain(settings).find((r) => r !== subject && r !== actor);
+    const settings = workspaceSettings(s), subject = subjectOf(stall), to = reportChain(settings, stall.key).find((r) => r !== subject && r !== actor);
     if (!to || s.get("SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL", s.ws, to) || quietAt(settings.quiet_hours)(now) || !untold(s, now, [stall]).length) return;
     const mail = send(s, [to], `Standing still (1):\n- ${stall.text}`, { watcher: true });
     s.event("stall", stall.key, "told", { to, mail: Number(mail.id.slice(1)) });
@@ -419,8 +426,8 @@ export function reportStall(s: Store, now: number, stall: Stall): string | undef
 function forwardUnacked(s: Store, now: number, actor: string): void {
   type Out = { mail: number; to: string; next: string; keys: string[]; body: string };
   const pending = (): Out[] => {
-    const settings = workspaceSettings(s), pace = nudgePace(settings), chain = nudgeChain(settings), quiet = quietAt(settings.quiet_hours);
-    if (!pace.minutes || chain.length < 2 || quiet(now)) return [];
+    const settings = workspaceSettings(s), pace = nudgePace(settings), quiet = quietAt(settings.quiet_hours);
+    if (!pace.minutes || nudgeChain(settings).length + (settings.orchestrator ? 1 : 0) < 2 || quiet(now)) return [];
     const window = pace.minutes * (pace.nudges + 1) * MINUTE;
     // A report older than the window is still looked at, however long the pace makes the window (T2227 review).
     const reports = s.all(`SELECT entity,entity_id,detail FROM events WHERE workspace_id=? AND created_at>? AND
@@ -436,14 +443,14 @@ function forwardUnacked(s: Store, now: number, actor: string): void {
     }
     const out: Out[] = [], reserved = new Set<string>(), retired = new Date(now - RETIRED_DAYS * DAY).toISOString();
     for (const [mail, { to, keys }] of byMail) {
-      const at = chain.indexOf(to);
-      if (at < 0) continue;
       const sent = s.get("SELECT m.created_at,m.body,r.state FROM messages m JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id AND r.recipient=? WHERE m.workspace_id=? AND m.id=?", to, s.ws, mail);
       if (!sent || sent.state === "done" || !lasted(Date.parse(sent.created_at), now, window, quiet)) continue;
       if (s.get(`SELECT 1 FROM events WHERE workspace_id=? AND actor=? AND created_at>? AND ${OWN_WRITE} LIMIT 1`, s.ws, to, sent.created_at)) continue;
       // Each key goes to the next role after this one that it is not about; one hop per key a week, reserved as the list is built.
       const nexts = new Map<string, string[]>();
       for (const key of keys) {
+        const chain = reportChain(settings, key), at = chain.indexOf(to);
+        if (at < 0) continue;
         const subject = subjectOfKey(key), next = chain.slice(at + 1).find((role) => role !== subject);
         if (!next || next === actor || reserved.has(`${key}>${next}`)) continue;
         if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='escalation' AND entity_id=? AND action='forwarded' AND json_extract(detail,'$.to')=? AND created_at>?", s.ws, key, next, retired)) continue;

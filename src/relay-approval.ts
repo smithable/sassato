@@ -30,11 +30,17 @@ function commandTarget(s: Store, { name, args, options }: Command): { target: st
 type ReadArgv = (argv: string[]) => { v: Record<string, string | boolean | undefined>; positionals: string[] };
 
 /** The commands written in a text, as words: one per line, `&&` or `;`. One that needs a shell for anything else is left out. */
-export function shellCommands(source: string): string[][] {
+export function shellCommands(source: string, onSkipped?: () => void): string[][] {
   const out: string[][] = [];
   let words: string[] = [], word: string | null = null, quote = '', plain = true;
   const end = (): void => { if (word !== null) words.push(word); word = null; };
-  const close = (): void => { end(); if (plain && !quote && words.length) out.push(words); words = []; plain = true; };
+  const close = (): void => {
+    end();
+    if (!plain || quote) onSkipped?.();
+    else if (words.length) out.push(words);
+    words = [];
+    plain = true;
+  };
   for (let i = 0; i < source.length; i++) {
     const c = source[i];
     if (quote) {
@@ -66,10 +72,15 @@ function meaning(argv: string[], read: ReadArgv): string | null {
 }
 
 /** The sassato commands in a text, each with what it does. One for another database or workspace is not one of them. */
-function sassatoCommands(s: Store, source: string, read: ReadArgv): Map<string | null, string[]> {
+function sassatoCommands(s: Store, source: string, read: ReadArgv, origin: string): Map<string | null, string[]> {
   const here = s.get('SELECT name FROM workspaces WHERE id=?', s.ws)!.name, found = new Map<string | null, string[]>();
-  for (const [program, ...argv] of shellCommands(source)) {
-    const does = program === 'sas' || program === 'sassato' ? meaning(argv, read) : null, v = does === null ? {} : read(argv).v;
+  // Non-command text in a question grants nothing. Every part of --approves
+  // must be readable, including a shell expression next to a valid command.
+  for (const [program, ...argv] of shellCommands(source, () => found.set(null, []))) {
+    if (program !== 'sas' && program !== 'sassato') { found.set(null, argv); continue; }
+    const does = meaning(argv, read);
+    check(does !== null, `This build cannot read a Sassato command ${origin}. Check command and flag support before recording approval.`, 4);
+    const v = read(argv).v;
     found.set(v.db === undefined && (v.workspace === undefined || v.workspace === here) ? does : null, argv);
   }
   return found;
@@ -95,8 +106,9 @@ export function answerApproval(s: Store, question: string, words: string, said: 
   const whole = oneLine(entry.text), given = oneLine(words);
   check(whole && given.startsWith(whole) && /^( ?-- meaning:.*)?$/.test(given.slice(whole.length)), `With --approves the answer is the whole message #${entry.id}, unchanged; only "-- meaning: …" may follow it`, 4);
   check(asked.command, `${question} was asked without --command, so it approves no command of its own`, 4);
-  const named = sassatoCommands(s, asked.command, read), wanted = sassatoCommands(s, approves, read);
-  check(wanted.size && [...wanted.keys()].every(does => does !== null && named.has(does)), `--approves takes only commands that ${question} named with --command: ${oneLine(asked.command)}`, 4);
+  const named = sassatoCommands(s, asked.command, read, `recorded on ${question} with --command`);
+  const wanted = sassatoCommands(s, approves, read, 'given with --approves');
+  check(wanted.size && [...wanted.keys()].every(does => does !== null && named.has(does)), `--approves takes only commands that ${question} named with --command. The supplied commands do not match`, 4);
   const commands = [...wanted.values()];
   safe(commands);
   return () => s.event('question', question, 'approves', { entry: Number(entry.id), human, relay, commands });
@@ -151,7 +163,7 @@ export function beginRelayAction(s: Store, reference: string, command: Command, 
     const question = /^H[0-9]+/.exec(reference)?.[0];
     const covered = question ? approvedCommands(s, question, entry, read) : new Map<string | null, string[]>(), does = meaning(command.argv, read);
     if (covered.size) {
-      check(does !== null && covered.has(does), `The answer to ${question} approves another command: ${[...covered.values()].map(argv => ['sassato', ...argv].join(' ')).join(' · ')}. Run it as written there; for anything else ask with the command in the question (ask-human --command)`, 4);
+      check(does !== null && covered.has(does), `The answer to ${question} approves another command. Check the recorded command or ask again with ask-human --command`, 4);
       const before = s.all("SELECT command,exit_code FROM relay_actions WHERE workspace_id=? AND (entry=? OR json_extract(action,'$[4]')=?)", s.ws, entry.id, question!);
       // An earlier command that cannot be read, or whose outcome is not recorded, may have done the same.
       check(before.every(previous => { const did = meaning(JSON.parse(previous.command), read); return did !== null && (did !== does || previous.exit_code !== null && previous.exit_code !== 0); }),

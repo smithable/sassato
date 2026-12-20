@@ -52,6 +52,14 @@ export function runningWaiter(s: Store, role: string): { pid: number; started: s
   if (beat && beat.pid !== process.pid) return { pid: beat.pid, started: beat.started };
 }
 
+/**
+ * T4322: whether a waiter armed for the role can still be running: a live beat (any process, this one too). A store
+ * with no file has no beats to read, so it is taken to be alive: nothing is known against it.
+ */
+export function waiterAlive(s: Store, role: string): boolean {
+  return beatFile(s, role) === undefined || liveBeat(s, role) !== undefined;
+}
+
 /** A waiter that ends takes its own beat away, so the next one is never refused for it. Another process's beat stays. */
 export function dropBeat(s: Store, role: string): void {
   const file = beatFile(s, role);

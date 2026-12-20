@@ -4,7 +4,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Store, type Row } from './storage.js';
+import { databasePath, Store, type Row } from './storage.js';
 import { check } from './errors.js';
 import { processIdentity } from './coordination.js';
 import { grantManagedWatch } from './launch-admission.js';
@@ -91,9 +91,9 @@ export function walWriter(db: string): number | undefined {
 async function main(): Promise<void> {
   const env = process.env, thread = env.SASSATO_CODEX_THREAD, endpoint = env.SASSATO_CODEX_ENDPOINT, codex = env.SASSATO_CODEX_EXECUTABLE;
   check(thread && endpoint && codex && env.SASSATO_WORKER_GENERATION && env.SASSATO_WORKER_TOKEN, 'The sidecar is started only by the bootstrap of a supervised Codex generation', 4);
-  const log = supervisorLog();
-  const s = new Store(env.SASSATO_DB!, env.SASSATO_ROLE, {
-    onBusy: attempt => log({ event: 'codex-generation', role: env.SASSATO_ROLE, thread, step: 'waiting for database', attempt, writer_pid: walWriter(env.SASSATO_DB!) })
+  const log = supervisorLog(), db = databasePath(env.SASSATO_DB);
+  const s = new Store(db, env.SASSATO_ROLE, {
+    onBusy: attempt => log({ event: 'codex-generation', role: env.SASSATO_ROLE, thread, step: 'waiting for database', attempt, writer_pid: walWriter(db) })
   });
   s.use(env.SASSATO_WORKSPACE);
   try { process.exitCode = await sidecar(s, { thread: thread!, endpoint: endpoint!, codex: codex!, server: Number(env.SASSATO_CODEX_SERVER_PID), window: process.ppid, cwd: process.cwd() }, log, { generation: env.SASSATO_WORKER_GENERATION!, token: env.SASSATO_WORKER_TOKEN! }); }
