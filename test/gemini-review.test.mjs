@@ -297,6 +297,18 @@ test('live mode refuses a direct user credential or a different impersonation ta
   }
 });
 
+test('worktree mode is explicit and bound to the approved profile digest',linux,async t => {
+  const f=fixture(t);
+  const defaultDigest=f.write();
+  f.profile.runtimeMode='worktree';
+  f.write();
+  await assert.rejects(geminiReview(f.s,f.profile.role,f.path,defaultDigest),/profile digest differs/);
+  f.profile.runtimeMode='unconfined';
+  await assert.rejects(f.start(),/Invalid offline Gemini review profile/);
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='gemini-review'").n,0);
+  f.clean();
+});
+
 test('native live command scopes matching impersonated ADC and returns only the advisory', {skip:!namespaces}, t => {
   const f=fixture(t,liveCli), original=withVertex(f);
   const launched=spawnSync(process.execPath,launchArgs(f,'--gemini-live-review'),{
@@ -308,6 +320,30 @@ test('native live command scopes matching impersonated ADC and returns only the 
     role:f.profile.role,task:f.profile.task,provider:'gemini',status:'review-completed',modelResponse:true,advisory:liveAdvisory,
   });
   assert.equal(launched.stderr,'');
+  assert.equal(readFileSync(f.profile.vertex.adc,'utf8'),original);
+  f.clean();
+});
+
+const worktreeChecks=`
+const mounts=readFileSync('/proc/self/mountinfo','utf8').trim().split('\\n').map(line=>line.split(' '));
+for (const [target,leaf] of [['/','root'],['/scratch','scratch']]) {
+  const mount=mounts.find(fields=>fields[4]===target);
+  assert.ok(mount[3].includes('/.gemini-review-') && mount[3].endsWith('/'+leaf));
+}
+assert.throws(() => writeFileSync('/outside-scratch','test'), {code:'EROFS'});
+assert.throws(() => writeFileSync('/bundle/gemini.js','test'), {code:'EROFS'});
+assert.throws(() => writeFileSync('/policy/settings.json','test'), {code:'EROFS'});
+assert.match(readFileSync('/proc/self/limits','utf8'),/^Max file size\\s+33554432\\s+33554432\\s+bytes/m);
+`;
+
+test('the worktree runtime keeps read-only input, scoped credentials, hooks and private scratch', {skip:!namespaces}, async t => {
+  const f=fixture(t,liveCli.replace(liveSuccess,worktreeChecks+liveSuccess));
+  const original=withVertex(f);
+  f.profile.runtimeMode='worktree';
+  assert.deepEqual((await f.start(true)).advisory,liveAdvisory);
+  const used=f.s.get("SELECT detail FROM events WHERE entity='gemini-review' AND action='consumed'");
+  assert.equal(JSON.parse(used.detail).runtime_mode,'worktree');
+  await assert.rejects(f.start(true),/already consumed/);
   assert.equal(readFileSync(f.profile.vertex.adc,'utf8'),original);
   f.clean();
 });
@@ -345,27 +381,31 @@ test('live review reports fixed failure stages without child details', {skip:!na
 });
 
 test('mid-run STOP terminates the dummy live CLI and releases the role lock', {skip:!namespaces}, async t => {
-  const f=fixture(t,liveCli.replace(liveSuccess,'setInterval(()=>{},1000);'));
-  const original=withVertex(f), pending=assert.rejects(f.start(true), {message:'Gemini review stopped because launch admission changed',code:4});
-  const deadline=Date.now()+5_000;
-  try {
-    while (!readdirSync(f.lockPath).some(name => {
-      const hook=join(f.lockPath,name,'hook');
-      return name.startsWith('.gemini-review-') && existsSync(hook) && readFileSync(hook,'utf8')==='ready';
-    })) {
-      assert.ok(Date.now()<deadline, 'waiting for the disposable live CLI');
-      await delay(20);
+  for (const runtimeMode of [undefined, 'worktree']) {
+    const f=fixture(t,liveCli.replace(liveSuccess,'setInterval(()=>{},1000);'));
+    if (runtimeMode) f.profile.runtimeMode=runtimeMode;
+    const original=withVertex(f), pending=assert.rejects(f.start(true), {message:'Gemini review stopped because launch admission changed',code:4});
+    const deadline=Date.now()+5_000;
+    try {
+      while (!readdirSync(f.lockPath).some(name => {
+        const hook=join(f.lockPath,name,'hook');
+        return name.startsWith('.gemini-review-') && existsSync(hook) && readFileSync(hook,'utf8')==='ready';
+      })) {
+        assert.ok(Date.now()<deadline, 'waiting for the disposable live CLI');
+        await delay(20);
+      }
+    } finally {
+      requestStop(f.s,[f.profile.role]);
+      await pending;
     }
-  } finally {
-    requestStop(f.s,[f.profile.role]);
-    await pending;
+    assert.equal(readFileSync(f.profile.vertex.adc,'utf8'),original);
+    f.clean();
   }
-  assert.equal(readFileSync(f.profile.vertex.adc,'utf8'),original);
-  f.clean();
 });
 
-test('pinned Vertex CLI reaches its startup hook with a synthetic ADC in an isolated network', {skip:!namespaces || !pinnedRuntime}, async t => {
+for (const runtimeMode of [undefined, 'worktree']) test(`pinned Vertex CLI reaches its startup hook with a synthetic ADC (${runtimeMode ?? 'default'})`, {skip:!namespaces || !pinnedRuntime}, async t => {
   const f=fixture(t);
+  if (runtimeMode) f.profile.runtimeMode=runtimeMode;
   withVertex(f);
   usePinnedRuntime(f.profile);
   const child=spawn('/usr/bin/unshare',['--user','--map-root-user','--net','--',process.execPath,...launchArgs(f,'--gemini-live-review')],{
@@ -544,6 +584,27 @@ test('failed human Gemini launch restores an unchanged named open task', {skip:!
   assert.equal(open.history[0].action,'gemini-review-claim-released');
   assert.equal(open.history[0].actor,'human');
   f.refuses(/current open named review/,...f.args(profile));
+});
+
+test('worktree failure releases the claim, discards scratch and reports numeric exit 144', {skip:!namespaces}, t => {
+  const exit=`writeFileSync('/scratch/transcript','synthetic private transcript');
+    console.error(adc.source_credentials.client_secret);process.exit(144);`;
+  const f=humanAdvisory(t,liveCli.replace(liveSuccess,worktreeChecks+exit));
+  const created=f.okay('add','Failing worktree advisory','--type','review','--needs','tier-2');
+  f.okay('handoff',created.id,f.role,'Route the synthetic advisory');
+  const task=f.okay('show',created.id);
+  const profile={...f.profile(task),runtimeMode:'worktree'};
+  const failed=spawnSync(process.execPath,f.argv(f.args(profile)),{encoding:'utf8'});
+  assert.equal(failed.status,4,failed.stderr);
+  assert.equal(failed.stdout,'');
+  assert.deepEqual(JSON.parse(failed.stderr),{code:4,error:'Gemini review child exited with code 144 after the startup hook'});
+  const restored=f.okay('show',task.id);
+  assert.equal(restored.status,'open');
+  assert.equal(restored.owner,f.role);
+  assert.equal(restored.lease_until,null);
+  assert.equal(restored.version,task.version+2);
+  f.refuses(/current open named review/,...f.args(profile));
+  assert.deepEqual(readdirSync(f.lockPath),[]);
 });
 
 test('failed operator launch preserves a concurrent task edit', {skip:!namespaces}, async t => {

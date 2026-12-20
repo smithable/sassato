@@ -22,6 +22,7 @@ interface ReviewProfile {
   workspace: string; role: string; task: string; taskVersion: number; worktree: string; checkout: string;
   model: string; expiresAt: number; input: string; inputDigest: string;
   runtime: string; bundleDigest: string; vertex?: VertexProfile; claimOpen?: true; guards: { path: string; digest: string }[];
+  runtimeMode?: 'worktree';
 }
 
 function profile(body: Buffer, live: boolean): ReviewProfile {
@@ -29,6 +30,7 @@ function profile(body: Buffer, live: boolean): ReviewProfile {
   const keys = ['version','workspace','role','task','taskVersion','worktree','checkout','model','expiresAt','input','inputDigest','runtime','bundleDigest','guards'];
   if (live) keys.push('vertex');
   if (live && value?.claimOpen === true) keys.push('claimOpen');
+  if (value?.runtimeMode === 'worktree') keys.push('runtimeMode');
   check(value && typeof value === 'object' && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key)) &&
     value.version === 1, live ? 'Invalid live Gemini review profile' : 'Invalid offline Gemini review profile', 4);
   name(value.workspace); name(value.role); id(value.task, 'T');
@@ -217,6 +219,7 @@ export async function launchGeminiReview(store: Store, role: string, path: strin
       const claim = p.claimOpen ? claimGeminiReview(store, p.task, role, p.taskVersion) : undefined;
       store.event('gemini-review', expected, 'consumed', {
         role, task: p.task, version: p.taskVersion, mode: live ? 'vertex' : 'offline',
+        ...(p.runtimeMode ? { runtime_mode: p.runtimeMode } : {}),
         ...(claim ? { claim_version: claim.version } : {}),
       });
       return claim;

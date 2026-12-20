@@ -1325,6 +1325,20 @@ the approved ADC, the read-only review packet and disposable scratch space.
 The result contains only the bounded advisory fields `covered`,
 `unproven` and `improvement`. CLI diagnostics are withheld.
 
+When a review needs the approved worktree fallback, add `"runtimeMode":"worktree"`
+to a fresh profile and approve the digest of those exact bytes. Use the same
+human `launch` command and a fresh registered worktree for the assignment. The
+default profile omits `runtimeMode` and uses private tmpfs mounts. Worktree mode
+uses the launch staging filesystem for the runtime root and scratch.
+It still requires Linux user, mount and PID namespaces and the same startup and
+tool-denial hooks. The CLI sees the staged packet read-only and can write in its
+dedicated scratch. Worktree mode limits individual scratch files to 32 MiB. Its
+staging filesystem supplies the aggregate capacity.
+The launcher removes scratch on success, refusal and handled interruption. On
+failure it returns the bounded failure message. An abrupt launcher crash can
+leave the owner-only staging directory for recovery. A numeric child exit code
+alone does not identify a signal or its cause.
+
 Resume: a role resumes its registered provider session. A Codex session registers no ID, so for a Codex role launch
 resumes the newest saved Codex session (CODEX_HOME or ~/.codex, sessions/) that has the role's working directory and
 whose launch prompt names the role, searching the newest 200; so a plain `launch` of a Codex role now resumes where it
