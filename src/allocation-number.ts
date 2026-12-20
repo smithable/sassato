@@ -12,7 +12,7 @@ export interface NumberRange {
 // aliases and legacy history. Reuse requires separate evidence and authority.
 export function firstUnusedAlias(range: NumberRange, inventory: readonly string[]): string | null {
   const { provider, model, advisor, first, last } = range;
-  check((provider === 'codex' && (model === 'astra' || model === 'sol') && advisor === null) ||
+  check((provider === 'codex' && (model === 'astra' || model === 'sol' || model === 'terra') && advisor === null) ||
     (provider === 'claude' && (model === 'sonnet' || model === 'opus') &&
       (advisor === null || advisor === 'opus' || advisor === 'sonnet')), 'Unsupported worker profile');
   check(Number.isSafeInteger(first) && first > 0 && Number.isSafeInteger(last) && last >= first,
