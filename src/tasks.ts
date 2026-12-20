@@ -671,7 +671,23 @@ export function resolveBlocker(s: Store, blockerId: string, note: string): Row {
     return resolve(s, blocker, note);
   });
 }
+/**
+ * T3482: an open blocker whose exact target is a task that is done or dropped is marked for its owner to triage
+ * (`stale` says which, `triage` is the held task's owner). Nothing is resolved: that stays a person's call.
+ */
+function flagStale(s: Store, rows: Row[]): Row[] {
+  return rows.map((b) => {
+    if (b.kind === 'dependency' || b.status !== 'open' || !/^T\d+$/.test(String(b.waiting_on ?? ''))) return b;
+    const target = s.get('SELECT status FROM tasks WHERE workspace_id=? AND id=?', s.ws, Number(String(b.waiting_on).slice(1)));
+    if (!target || !['done', 'dropped'].includes(target.status)) return b;
+    const held = s.get('SELECT owner FROM tasks WHERE workspace_id=? AND id=?', s.ws, Number(String(b.task_id).slice(1)));
+    return { ...b, stale: `${b.waiting_on} is ${target.status}`, triage: held?.owner ?? null };
+  });
+}
 export function listBlockers(s: Store, options: { task?: string; chain?: string; open?: boolean; limit?: number } = {}): Row[] {
+  return flagStale(s, listBlockerRows(s, options));
+}
+function listBlockerRows(s: Store, options: { task?: string; chain?: string; open?: boolean; limit?: number } = {}): Row[] {
   const limit = integer(options.limit ?? 100, 'limit', 1, 1000);
   if (options.chain) {
     const row = s.task(options.chain);
