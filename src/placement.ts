@@ -261,7 +261,9 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
     if (act !== 'read' && modelTier(provider ?? null, me.family, me.advisor_family) !== task.needs) {
       out.push({ level: 'refuse', rule: 'model-tier', text: `${role} (${me.family ?? 'unknown'}${me.advisor_family ? ` with ${me.advisor_family}` : ''}) does not fit ${task.needs}` });
     }
-    if ((task.ui === 'final-look' || (task.ui === 'draft' && act !== 'read')) && (provider !== 'codex' || me.family !== 'astra')) {
+    const astraUi = (task.ui === 'draft' && act !== 'read') ||
+      (task.ui === 'final-look' && (task.work_type === 'review' ? act !== 'read' : act === 'read'));
+    if (astraUi && (provider !== 'codex' || me.family !== 'astra')) {
       out.push({ level: 'refuse', rule: 'tier-ui', text: 'UI drafts and final look are reserved for Astra' });
     }
   }

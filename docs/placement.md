@@ -45,6 +45,7 @@ A human target, such as a human-only task, gets no placement findings.
     while any rule asks about building.
   - `--ui draft|change|complex-change|final-look`.
   - `--scope single-file`.
+  - `--scope architecture|business` explicitly names a decision reserved for Fable.
   - `--critical` (only a human clears it). A task is critical when it carries this mark, has
     category sassato, or needs core. A required review alone does not make it critical.
 - **Authors**, kept apart from holders and earlier readers:
@@ -60,6 +61,20 @@ A human target, such as a human-only task, gets no placement findings.
   is `alpha`). There is no ranking between families.
 
 ## Built-in checks
+
+With an explicit cross-provider `--needs` tier, `pick` and the supervisor use the same model and advisor match:
+
+| Tier | Eligible families |
+| --- | --- |
+| `tier-1` | Astra or Fable |
+| `tier-2` | Sol or Opus |
+| `tier-3` | Terra or Sonnet configured with an Opus advisor |
+
+Tier-tagged UI drafts go to Astra, and Astra does the final look. A dedicated final-look review task
+goes to Astra as its worker. Independence checks still apply when that task itself is reviewed.
+Legacy classes and the unset Opus default remain valid. The schema migration keeps all task values
+and references. `sassato placement tier-map` lists retagging candidates without changing records,
+and leaves named, active, human-only and ambiguous work for manual placement.
 
 - **Own work** (refuse, at read):
   - A reader in the same session that contributed is refused, whatever it runs now.

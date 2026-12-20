@@ -140,8 +140,8 @@ function placedFor(s: Store, row: Row, role: string | undefined): Finding[] | un
   const kind = row.for_kind && !row.owner ? String(row.for_kind) : undefined;
   if (role) { if (kind && kindRefusal(s, row, role)) return undefined; const f = placementCheck(s, { act: 'take', role, task: row }); return refused(f) ? undefined : f; }
   if (kind) {
-    if (isModelTier(row.needs) && !slotsOf(s, kind).slots.some(name =>
-      roleClasses(s, name).includes(row.needs) && !refused(placementCheck(s, { act: 'take', role: name, task: row })))) return undefined;
+    if (isModelTier(row.needs)) return slotsOf(s, kind).slots.map(name => placementCheck(s, { act: 'take', role: name, task: row }))
+      .find(findings => !refused(findings));
     const f = placementCheck(s, { act: 'take', role: 'new worker', task: row, subject: kindSubject(kind) });
     return refused(f) ? undefined : f;
   }

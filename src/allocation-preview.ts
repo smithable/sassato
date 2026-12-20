@@ -16,7 +16,7 @@ export interface AllocationSnapshot {
   task: {
     workspace: string; ready: boolean; humanOnly: boolean; owner: string | null;
     target: string | null; kind: string | null; held: boolean; heavy: boolean;
-    needs: string; category: string; ui?: string; scope?: string;
+    needs: string; category: string; ui?: string; scope?: string; workType?: string;
   };
   stopped: boolean;
   candidates: readonly Candidate[];
@@ -115,7 +115,7 @@ export function previewAllocation(s: AllocationSnapshot): Decision {
   if (!(tier ? modelTier(provider, model, advisor) === task.needs : fits(model, task.needs)) || provider !== providerOfFamily(model) ||
       (advisor !== null && (provider !== 'claude' || !['opus', 'sonnet'].includes(advisor))))
     return refuse('unsupported model, advisor or task class');
-  if (tier && (task.ui === 'draft' || task.ui === 'final-look') && model !== 'astra') return refuse('UI drafts and final look are reserved for Astra');
+  if (tier && (task.ui === 'draft' || (task.ui === 'final-look' && task.workType === 'review')) && model !== 'astra') return refuse('UI drafts and final look are reserved for Astra');
   if ((task.scope === 'architecture' || task.scope === 'business') && model !== 'fable') return refuse('decision is reserved for Fable');
   const prefix = advisor === null ? model : model + '-' + advisor;
   if (task.kind !== null && task.kind !== prefix + '-*') return refuse('preserve kind route');
