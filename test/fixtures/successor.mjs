@@ -14,8 +14,10 @@ import { lookAt } from '../../dist/supervisor-service.js';
 import { providerConfigurationNow } from '../../dist/provider-configuration.js';
 import { supervisorDigest } from '../../dist/supervisor-snapshot.js';
 
-const runtime=mkdtempSync(join(tmpdir(),'sassato-runtime-'));process.env.XDG_RUNTIME_DIR=runtime;
-process.on('exit',()=>rmSync(runtime,{recursive:true,force:true}));
+// Each test process gets its own hand-over directory without using the host runtime.
+export const successorRuntime=mkdtempSync(join(tmpdir(),'sassato-runtime-'));
+process.env.XDG_RUNTIME_DIR=successorRuntime;
+process.on('exit',()=>rmSync(successorRuntime,{recursive:true,force:true}));
 export const parentOf=pid=>{try{const stat=readFileSync(`/proc/${pid}/stat`,'utf8');return Number(stat.slice(stat.lastIndexOf(')')+2).split(' ')[1]);}catch{return 0;}};
 const tree=root=>[root,...readdirSync('/proc').filter(name=>/^\d+$/.test(name)).map(Number).filter(pid=>parentOf(pid)===root).flatMap(tree)];
 /** Units without systemd: each is one child started with no environment at all, in a control group of its own. */

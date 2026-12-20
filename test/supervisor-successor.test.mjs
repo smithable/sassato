@@ -36,14 +36,11 @@ import { positivelyGone } from '../dist/supervisor-monitor.js';
 import { captureFixtureConfiguration,supervisorDigest } from '../dist/supervisor-snapshot.js';
 import { providerConfigurationNow } from '../dist/provider-configuration.js';
 import { FixtureController } from '../dist/fixture-controller.js';
-import { asHuman,fakeUnits,json,parentOf,refused,successorKit } from './fixtures/successor.mjs';
-
-// The hand-over goes to a runtime directory of the tests' own; no test asks the machine's systemd.
-const runtime=mkdtempSync(join(tmpdir(),'sassato-runtime-'));process.env.XDG_RUNTIME_DIR=runtime;
-process.on('exit',()=>rmSync(runtime,{recursive:true,force:true}));
+import { asHuman,fakeUnits,json,parentOf,refused,successorKit,successorRuntime } from './fixtures/successor.mjs';
 // The role builder's steps, shared with the kinds round (T4241).
 const {worker,readyGeneration,launched,drained,service,supervise,successor,handingOver}=successorKit('builder');
-const handedOver=()=>existsSync(join(runtime,'sassato-units'))?readdirSync(join(runtime,'sassato-units')):[];
+const handoverDir=join(successorRuntime,'sassato-units');
+const handedOver=()=>existsSync(handoverDir)?readdirSync(handoverDir):[];
 
 
 function look(f){
