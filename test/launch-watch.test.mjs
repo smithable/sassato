@@ -205,7 +205,11 @@ for (const [scenario, lateBy] of [
 
       if (lateBy === null) {
         at(pace);
-        assert.equal(round().verdict, 'pending');
+        // The task is now 31 minutes old. Its separate progress check can
+        // report a stall even though the ping itself is still within grace.
+        const boundary = look();
+        assert.equal(boundary.stalled_task, task.id);
+        assert.equal(boundary.ping, 'pending');
         at(pace + 1);
         assert.equal(round().verdict, 'unanswered');
         assert.equal(reports().length, 1);
