@@ -1644,7 +1644,9 @@ A blocker is lifted with `sas resolve B1 "reason"`; there is no `unblock`. The t
 blocker (also after the task went to another role or to nobody), the role it waits on and a human may lift it; a hold a
 human placed only the role it waits on and a human.
 `resolve` prints where the task stands afterwards: back in doing and held by you (no take needed), still blocked by the
-blockers left, or open to take. A `take` refused for an open blocker names who may resolve it, or the question to answer when a human question holds it. `handoff` resolves the
+blockers left, or open to take. When the lease expired during the hold, the task reopens with its owner but
+without a lease. The owner must run `sas take T1` again before resuming work or completing the task.
+Resolving the blocker or adding a note does not renew the claim. A `take` refused for an open blocker names who may resolve it, or the question to answer when a human question holds it. `handoff` resolves the
 blockers its assigner made on itself (waiting on the assigner), so the next holder's `take` is not refused; a hold on
 anybody else stays, and an external one always does.
 

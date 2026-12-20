@@ -439,9 +439,14 @@ function humanOutput(value: unknown, command?: string): string {
     return `${mail.id} sent to ${mail.recipients.join(', ')} · ${mail.urgency} points${mail.now?' · immediate':''}\n${mail.id}`;
   }
   if(value && typeof value==='object' && command==='resolve') {
-    const blocker=value as Row;
-    const now = blocker.still_blocked_by?.length ? `${blocker.task_id} is still blocked by ${blocker.still_blocked_by.join(', ')}.` : blocker.task_status === 'doing' ? `${blocker.task_id} is back in doing, held by ${blocker.held_by_you ? 'you' : blocker.task_owner}; no take needed.` : blocker.task_status === 'open' ? `${blocker.task_id} is open: sas take ${blocker.task_id} claims it.` : `${blocker.task_id} is ${blocker.task_status}.`;
-    return `${blocker.id} resolved for ${blocker.task_id}. ${now}`;
+    const { id, task_id: task, task_status: status, task_owner: owner, held_by_you: mine, still_blocked_by: left } = value as Row;
+    const prefix = `${id} resolved for ${task}. ${task}`;
+    if (left?.length) return `${prefix} is still blocked by ${left.join(', ')}.`;
+    if (status === 'doing') return `${prefix} is back in doing, held by ${mine ? 'you' : owner}; no take needed.`;
+    if (status !== 'open') return `${prefix} is ${status}.`;
+    if (!owner) return `${prefix} is open: sas take ${task} claims it.`;
+    if (!mine) return `${prefix} is open without a lease. Its owner ${owner} must reclaim it before continuing.`;
+    return `${prefix} is open without a lease. Run sas take ${task} before continuing.`;
   }
   // The attended runner's result also has role and reason; it is not a wait event.
   if(value && typeof value==='object' && command==='supervise attended') {

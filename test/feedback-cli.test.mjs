@@ -1,5 +1,6 @@
 import { fixtureConfig } from './fixtures/team.mjs';
 import test from 'node:test';
+import {DatabaseSync} from 'node:sqlite';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -66,6 +67,34 @@ test('resolve and done give concise terminal success while JSON keeps full recor
  const json=run(['resolve',held.id,'Done','--as','b']);assert.equal(json.id,held.id);assert.equal(json.task_id,another.id);assert.equal(json.status,'resolved');assert.equal(json.body,'Wait');
  run(['note',another.id,'No evidence: a test of the JSON output','--as','a']);const done=run(['done',another.id,'--as','a']);assert.equal(done.id,another.id);assert.equal(done.status,'done');assert.equal(done.title,'JSON unchanged');assert.ok(done.completed_at);
 });
+test('resolve directs only the owner to reclaim an open task after the last blocker',t=>{
+ const {args,run,raw}=fixture(t);
+ const task=run(['add','Wait past the lease','--as','a']).id;
+ const block=()=>run(['block',task,'Wait','--kind','agent','--waits-on','b','--as','a']).id;
+ const lift=(id,role)=>{
+  const reply=raw(['resolve',id,'Ready','--as',role]);
+  assert.equal(reply.status,0,reply.stderr);
+  return reply.stdout;
+ };
+ const unowned=block();
+ assert.equal(lift(unowned,'b'),`${unowned} resolved for ${task}. ${task} is open: sas take ${task} claims it.\n`);
+ run(['take',task,'--as','a']);
+ const first=block(),last=block();
+ const db=new DatabaseSync(args[1]);
+ try { db.prepare('UPDATE tasks SET lease_until=? WHERE id=?').run('2000-01-01T00:00:00.000Z',Number(task.slice(1))); }
+ finally { db.close(); }
+ assert.equal(lift(first,'a'),`${first} resolved for ${task}. ${task} is still blocked by ${last}.\n`);
+ assert.equal(lift(last,'a'),`${last} resolved for ${task}. ${task} is open without a lease. Run sas take ${task} before continuing.\n`);
+ const reopened=run(['show',task,'--as','a']);
+ assert.equal(reopened.status,'open');assert.equal(reopened.owner,'a');assert.equal(reopened.lease_until,null);
+ const other=block();
+ assert.equal(lift(other,'b'),`${other} resolved for ${task}. ${task} is open without a lease. Its owner a must reclaim it before continuing.\n`);
+ const json=run(['resolve',block(),'Ready','--as','a']);
+ assert.equal(json.status,'resolved');assert.equal(json.task_status,'open');assert.equal(json.task_owner,'a');
+ assert.equal(json.held_by_you,true);assert.deepEqual(json.still_blocked_by,[]);
+ assert.equal(run(['take',task,'--as','a']).status,'doing');
+});
+
 test('wip get shows the version; a non-number --expect says where the version is',t=>{
  const {run,raw}=fixture(t);run(['wip','set','--current','Start','--as','a']);
  assert.equal(run(['wip','get','--as','a']).version,1);
