@@ -46,11 +46,11 @@ function setup(f) {
   return f.as('hassist', () => review.recordReviewShortage(f.s, { provider: 'claude', expires_at: '2026-12-20T08:10:00Z', evidence: 'Verified provider usage shortage' }, at('01'))).notice;
 }
 
-function reservation(f, task, notice, pull = 12) {
-  const target = { repository: 'example/app', pull, task, base: BASE, head: HEAD };
+function reservation(f, task, notice, pull = 12, head = HEAD) {
+  const target = { repository: 'example/app', pull, task, base: BASE, head };
   const policy = { provider: 'claude', author_model: 'gpt-6.2-sol', requirement: 'ordinary-independent', eligibility: good() };
   const raw = { ...target, ...policy, notice, responsible: 'author', reason: 'Provider shortage governed by H637' };
-  return { target, raw, live: { ...target, ...policy, ci: { state: 'green', head: HEAD } },
+  return { target, raw, live: { ...target, ...policy, ci: { state: 'green', head } },
     reserve: () => f.as('orchestrator', () => review.reserveDeferredReview(f.s, raw, at('02'))) };
 }
 
@@ -178,6 +178,49 @@ test('independent database connections cannot duplicate a reservation; cancellat
   assert.equal(as('orchestrator', () => review.listDeferredReviews(s)).reviews.length, 0);
   assert.equal(as('orchestrator', () => review.listDeferredReviews(s, { id: first.id })).history.at(-1).action, 'cancelled');
   assert.throws(() => s.run('DELETE FROM deferred_review_audit WHERE workspace_id=?', s.ws), /append-only/);
+});
+
+test('a task-linked merge prevents cancellation across a crash until the merged head is reconciled', t => {
+  const f = fixture(t), { s, as } = f, notice = setup(f), task = f.task('Recover an interrupted merge');
+  const old = reservation(f, task, notice), actual = reservation(f, task, notice, 12, 'd'.repeat(40));
+  const oldId = old.reserve().id, actualId = actual.reserve().id;
+  const orchestrator = new Store(f.db, 'orchestrator');
+  orchestrator.use('team');
+  t.after(() => orchestrator.close());
+  as('author', () => recordMerge(s, 'example/app#12', { commit: MERGE, tasks: [task], mergedAt: at('03').toISOString() }));
+
+  for (const id of [oldId, actualId]) {
+    assert.throws(() => review.cancelDeferredReview(orchestrator, id, 'Assumed abandoned after expiry', at('12')), /pending reconciliation/);
+    assert.equal(review.listDeferredReviews(orchestrator, { id }).item.state, 'reserved');
+  }
+  assert.throws(() => as('author', () => review.reconcileDeferredMerge(s, actualId, {
+    ...old.target, merge: MERGE, evidence: 'Wrong head',
+  }, at('12'))), /subject or commit changed/);
+  assert.equal(record(f, actual.target, actualId).state, 'merged');
+  assert.equal(review.cancelDeferredReview(orchestrator, oldId, 'Reconciled the replacement head', at('12')).state, 'cancelled');
+  assert.throws(() => review.cancelDeferredReview(orchestrator, actualId, 'Attempt to cancel the debt', at('12')), /without a recorded merge/);
+  assert.deepEqual(review.listDeferredReviews(orchestrator).reviews.map(item => item.id), [actualId]);
+  assert.equal(review.assignDeferredReview(orchestrator, 'claude', 'reviewer', 'Capacity returned', at('12')).id, actualId);
+});
+
+test('reconciliation restores the debt after a valid cancellation that preceded a late ledger write', t => {
+  const f = fixture(t), { s, as } = f, notice = setup(f), r = reservation(f, f.task('Ledger write was delayed'), notice);
+  const { id } = r.reserve();
+  as('orchestrator', () => review.cancelDeferredReview(s, id, 'No merge recorded at cancellation', at('04')));
+  assert.deepEqual(as('orchestrator', () => review.listDeferredReviews(s)).reviews, []);
+  assert.equal(record(f, r.target, id).state, 'merged');
+  assert.deepEqual(as('hassist', () => review.listDeferredReviews(s)).reviews.map(row => row.id), [id]);
+});
+
+test('the default queue lists every outstanding entry after expiry, even beyond an explicit limit', t => {
+  const f = fixture(t), { s, as } = f, notice = setup(f), task = f.task('Long-running queue');
+  const ids = Array.from({ length: 205 }, (_, i) => reservation(f, task, notice, i + 1).reserve().id);
+  as('orchestrator', () => review.cancelDeferredReview(s, ids[0], 'Abandoned after expiry', at('12')));
+  const list = (role, options) => as(role, () => review.listDeferredReviews(s, options)).reviews.map(row => row.id);
+  assert.deepEqual(list('hassist'), ids.slice(1));
+  assert.deepEqual(list('orchestrator', { all: true }), ids);
+  assert.deepEqual(list('author', { limit: 200 }), ids.slice(1, 201));
+  assert.deepEqual(list('other'), []);
 });
 
 test('the private commands migrate an older workspace and refuse cross-role listing', t => {

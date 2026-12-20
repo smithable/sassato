@@ -2001,8 +2001,10 @@ task may have several merges. PULL is `owner/repo#12`, a `pull_repositories` nam
 
 `sassato deferred-review list [DR1] [--all] [--limit N]` shows the private queue. The workspace
 orchestrator and `hassist` see all entries and the current mode and shortage notices. Other agents
-see entries they wrote, own for follow-up, or have been assigned to review. A specific ID includes
-its audit history. Closed and cancelled entries stay in the database and appear with `--all`.
+see entries they wrote, own for follow-up, or have been assigned to review. The default listing
+returns every visible outstanding entry in queue order. Use `--limit N` (1–200) to request a
+bounded preview. A specific ID includes its audit history. Closed and cancelled entries stay in
+the database and appear with `--all`.
 
 The exception starts disabled. A human with current evidence of beta and fast mode records both
 using `deferred-review mode FILE`. The JSON fields are `beta`, `fast_mode`, `expires_at` and
@@ -2064,9 +2066,12 @@ and requests the merge against that exact head. The CLI has no command to perfor
 After the merge, the merge tool verifies the actual merge result, records it in the existing
 task-linked merge ledger and calls `deferred-review reconcile DR1 FILE --json`. The JSON fields are
 `repository`, `pull`, `task`, `base`, `head`, `merge` (the full merge SHA), and `evidence`.
-Reconciliation is idempotent and can recover a merge after a crash or after expiry. It records
-the outstanding read on the exact merge without authorizing one retroactively. A coordinator
+Reconciliation is idempotent and can recover a merge after a crash, expiry or cancellation. It
+records the outstanding read on the exact merge without authorizing one retroactively. A coordinator
 cancels a reservation for an abandoned or replaced head with `deferred-review cancel DR1 REASON`.
+If the merge ledger already has a task-linked merge from the reservation's lifetime, reconcile
+the verified merged head first. If reconciliation identifies a replacement head, the coordinator
+can then cancel the obsolete reservation.
 
 #### Catchup and migration
 
