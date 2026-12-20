@@ -581,7 +581,7 @@ sas unafter T2 T1
 sas block T1 'Need callback endpoint' --kind agent --waits-on b
 sas block T3 'Parked until the hardening pass' --kind other --waits-on fable  # parking: wakes nobody
 sas block T2 --on T1                  # same as after: e.g. T1 is the human-only task holding the decision
-sas blockers                         # explicit and derived open blockers
+sas blockers                         # explicit and derived open blockers; one waiting on a task that is done or dropped carries stale and triage (its holder) for manual resolve (T3482)
 sas blockers --task T1
 sas blockers --chain T1               # root causes across dependencies
 sas resolve B1 'Endpoint confirmed'
@@ -1740,7 +1740,7 @@ A wake is then: one `sas wake`; the handling; one command with the writes (notes
 Each `wake` records two events of the role's own, `waiter armed` and `waiter ended`; they are bookkeeping,
 never activity (they do not restart an idle period, count as changes since a checkpoint, or show in search).
 `armed` says what the wait is for: `--waiting-for TEXT` (at most 300 characters), else the role's open blocks
-(`T12 on fable`), and `--expect-minutes N` how long it should take. With `--expect-minutes 10` or more and
+(`T12 on fable`; a block waiting on one task that is done or dropped is left out, T3482), and `--expect-minutes N` how long it should take. With `--expect-minutes 10` or more and
 work ready for the role, `wake` says so at once on stderr (`Waiting is not idle: T15 is ready for you …`).
 
 After `nudge_minutes` without a work write (15 by default), the waiter or launcher checks for
