@@ -212,6 +212,79 @@ test('reconciliation restores the debt after a valid cancellation that preceded 
   assert.deepEqual(as('hassist', () => review.listDeferredReviews(s)).reviews.map(row => row.id), [id]);
 });
 
+test('a whole-second merge prevents cancellation and can reconcile a reservation from that second', t => {
+  const f = fixture(t), { s, as } = f, notice = setup(f), task = f.task('Merge in the reservation second');
+  const r = reservation(f, task, notice), reservedAt = new Date('2026-12-20T08:02:00.250Z');
+  const { id } = as('orchestrator', () => review.reserveDeferredReview(s, r.raw, reservedAt));
+  const pull = 'example/app#12', mergedAt = '2026-12-20T08:02:00Z';
+  const reconcile = merge => as('author', () => review.reconcileDeferredMerge(s, id, {
+    ...r.target, merge, evidence: 'Exact GitHub merge verified',
+  }, at('12')));
+  const cancel = () => as('orchestrator', () => review.cancelDeferredReview(s, id, 'Assumed abandoned', at('12')));
+  as('author', () => recordMerge(s, pull, { commit: MERGE, mergedAt }));
+  assert.throws(cancel, /pending reconciliation/);
+  assert.throws(() => reconcile(MERGE), /exact task-linked merge ledger/);
+  as('author', () => recordMerge(s, pull, { commit: MERGE, mergedAt, tasks: [task] }));
+  assert.throws(cancel, /pending reconciliation/);
+  assert.throws(() => reconcile('d'.repeat(40)), /exact task-linked merge ledger/);
+  assert.equal(reconcile(MERGE).state, 'merged');
+});
+
+test('a merge before the reservation blocks cancellation and cannot be reconciled as that debt', t => {
+  const f = fixture(t), { s, as } = f, notice = setup(f);
+  const reservedAt = new Date('2026-12-20T08:02:00.250Z');
+  for (const [i, mergedAt] of ['2026-12-20T08:01:59Z', '2026-12-20T08:02:00.200Z'].entries()) {
+    const task = f.task(`Earlier merge ${i + 1}`), r = reservation(f, task, notice, 20 + i);
+    as('author', () => recordMerge(s, `example/app#${r.target.pull}`, { commit: String(i + 1).repeat(40), mergedAt, tasks: [task] }));
+    const { id } = as('orchestrator', () => review.reserveDeferredReview(s, r.raw, reservedAt));
+    assert.throws(() => as('orchestrator', () => review.cancelDeferredReview(s, id, 'Assumed abandoned', at('12'))),
+      /pending reconciliation/);
+    assert.throws(() => as('author', () => review.reconcileDeferredMerge(s, id, {
+      ...r.target, merge: String(i + 1).repeat(40), evidence: 'Earlier GitHub merge',
+    }, at('12'))), /exact task-linked merge ledger/);
+  }
+});
+
+test('a different merge base becomes outstanding debt and requires review of the actual diff', t => {
+  const f = fixture(t), { s, as } = f, notice = setup(f), task = f.task('Merge outside the reserved base');
+  const r = reservation(f, task, notice), { id } = r.reserve(), actualBase = 'd'.repeat(40);
+  const input = {
+    ...r.target, merge: MERGE, evidence: 'Exact GitHub merge parents observed', actual_base: actualBase, actual_head: HEAD,
+  };
+  assert.throws(() => as('author', () => review.reconcileDeferredMerge(s, id, input, at('12'))), /ledger record/);
+  as('author', () => recordMerge(s, 'example/app#12', { commit: MERGE, mergedAt: at('03').toISOString() }));
+  assert.throws(() => as('orchestrator', () => review.cancelDeferredReview(s, id, 'Assumed abandoned', at('12'))), /pending reconciliation/);
+  assert.throws(() => as('author', () => review.reconcileDeferredMerge(s, id, input, at('12'))), /ledger record/);
+  as('author', () => recordMerge(s, 'example/app#12', { commit: MERGE, tasks: [task], mergedAt: at('03').toISOString() }));
+  const reconciled = { id, state: 'merged', merge: MERGE, mismatch: true, base: actualBase, head: HEAD };
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(as('author', () => review.reconcileDeferredMerge(s, id, input, at('12'))), reconciled);
+  }
+  assert.throws(() => as('author', () => review.reconcileDeferredMerge(s, id, { ...input, actual_base: BASE }, at('12'))),
+    /different merge or parent/);
+  const { item, history } = as('hassist', () => review.listDeferredReviews(s, { id }));
+  assert.equal(item.base_sha, BASE);
+  assert.equal(item.merged_base_sha, actualBase);
+  assert.deepEqual(history.map(event => event.action), ['reserved', 'merge-mismatch']);
+  assert.equal(s.get("SELECT count(*) AS n FROM messages WHERE workspace_id=? AND urgent=1 AND body LIKE ?",
+    s.ws, `${id} on example/app#12 merged with a different base%`).n, 1);
+  assert.throws(() => as('orchestrator', () => review.cancelDeferredReview(s, id, 'Try to cancel the debt', at('12'))), /without a recorded merge/);
+  assert.equal(as('orchestrator', () => review.assignDeferredReview(s, 'claude', 'reviewer', 'Capacity returned', at('12'))).base, actualBase);
+  const reading = { base: BASE, head: HEAD, merge: MERGE, verdict: 'none', evidence: 'Independent diff read' };
+  assert.throws(() => as('reviewer', () => review.recordDeferredVerdict(s, id, reading, at('13'))), /recorded diff/);
+  assert.equal(as('reviewer', () => review.recordDeferredVerdict(s, id, { ...reading, base: actualBase }, at('13'))).state, 'reviewed');
+});
+
+test('a replaced head with its own reservation is reconciled there instead of creating duplicate debt', t => {
+  const f = fixture(t), { s, as } = f, notice = setup(f), task = f.task('A new reserved head');
+  const old = reservation(f, task, notice), newHead = 'f'.repeat(40), actual = reservation(f, task, notice, 12, newHead);
+  const oldId = old.reserve().id, actualId = actual.reserve().id;
+  assert.equal(record(f, actual.target, actualId).state, 'merged');
+  const input = { ...old.target, merge: MERGE, evidence: 'The other head merged', actual_base: BASE, actual_head: newHead };
+  assert.throws(() => as('author', () => review.reconcileDeferredMerge(s, oldId, input, at('12'))), /different reservation is authoritative/);
+  assert.equal(as('orchestrator', () => review.cancelDeferredReview(s, oldId, 'Recorded the replacement head', at('12'))).state, 'cancelled');
+});
+
 test('the default queue lists every outstanding entry after expiry, even beyond an explicit limit', t => {
   const f = fixture(t), { s, as } = f, notice = setup(f), task = f.task('Long-running queue');
   const ids = Array.from({ length: 205 }, (_, i) => reservation(f, task, notice, i + 1).reserve().id);
@@ -221,6 +294,21 @@ test('the default queue lists every outstanding entry after expiry, even beyond 
   assert.deepEqual(list('orchestrator', { all: true }), ids);
   assert.deepEqual(list('author', { limit: 200 }), ids.slice(1, 201));
   assert.deepEqual(list('other'), []);
+});
+
+test('a schema 52 debt keeps its original diff through migration', t => {
+  const f = fixture(t), { s, db } = f, notice = setup(f);
+  const r = reservation(f, f.task('Debt recorded before actual parents'), notice), { id } = r.reserve();
+  record(f, r.target, id);
+  s.db.exec(`ALTER TABLE deferred_reviews DROP COLUMN merged_base_sha;
+    ALTER TABLE deferred_reviews DROP COLUMN merged_head_sha;
+    DELETE FROM schema_migrations WHERE version=53;
+    PRAGMA user_version=52;`);
+  const migrated = new Store(db, 'orchestrator');
+  migrated.use('team');
+  t.after(() => migrated.close());
+  const assigned = review.assignDeferredReview(migrated, 'claude', 'reviewer', 'Capacity returned', at('12'));
+  assert.deepEqual([assigned.id, assigned.base, assigned.head, assigned.merge], [id, BASE, HEAD, MERGE]);
 });
 
 test('the private commands migrate an older workspace and refuse cross-role listing', t => {

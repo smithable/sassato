@@ -172,8 +172,9 @@ export function reserveDeferredReview(s: Store, raw: unknown, now = new Date()):
     check(author.model === model, 'The recorded author does not match the task holder', 4);
     const requirement = match(input.requirement, /^[a-z0-9][a-z0-9._:-]{0,79}$/, 'review requirement');
     const reason = text(input.reason, 'deferral reason', 2000), proof = eligibility(input.eligibility, now), at = now.toISOString();
-    check(!s.get(`SELECT 1 FROM deferred_reviews WHERE workspace_id=? AND repository=? AND pull=? AND head_sha=? AND state<>'cancelled'`,
-      s.ws, target.repository, target.pull, target.head_sha), 'That head already has a deferred read', 4);
+    check(!s.get(`SELECT 1 FROM deferred_reviews WHERE workspace_id=? AND repository=? AND pull=?
+      AND (head_sha=? OR merged_head_sha=?) AND state<>'cancelled'`,
+      s.ws, target.repository, target.pull, target.head_sha, target.head_sha), 'That head already has a deferred read', 4);
     const key = s.run(`INSERT INTO deferred_reviews(workspace_id,shortage_id,provider,repository,pull,task_id,base_sha,head_sha,author_role,
       author_model,author_identity,requirement,responsible,reason,alternatives_evidence,reserved_by,reserved_at,state)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'reserved')`, s.ws, notice, provider, target.repository, target.pull, target.task_id,
@@ -216,21 +217,22 @@ export function verifyDeferredReview(s: Store, value: string, raw: unknown, now 
   });
 }
 
-function taskLinkedMerge(s: Store, row: Row): Row | undefined {
-  return s.get(`SELECT g.commit_sha,g.merged_at FROM merges g JOIN merge_tasks t ON t.merge_id=g.id AND t.workspace_id=g.workspace_id
-    WHERE g.workspace_id=? AND g.repository=? AND g.number=? AND t.task_id=? AND g.merged_at>=?`,
-  s.ws, row.repository, row.pull, row.task_id, row.reserved_at);
+function pullMerge(s: Store, row: Row): Row | undefined {
+  return s.get(`SELECT g.commit_sha,g.merged_at,EXISTS(SELECT 1 FROM merge_tasks t
+    WHERE t.merge_id=g.id AND t.workspace_id=g.workspace_id AND t.task_id=?) AS task_linked
+    FROM merges g WHERE g.workspace_id=? AND g.repository=? AND g.number=?`,
+  row.task_id, s.ws, row.repository, row.pull);
 }
 
 export function cancelDeferredReview(s: Store, value: string, why: string, now = new Date()): Row {
   return s.tx(() => {
     const actor = orchestrator(s), row = entryOf(s, value), reason = text(why, 'cancellation reason', 2000);
     check(row.state === 'reserved', 'Only a reservation without a recorded merge can be cancelled', 4);
-    const merge = taskLinkedMerge(s, row);
+    const merge = pullMerge(s, row);
     // The ledger identifies a merge, but only reconciliation binds it to a deferred head.
     check(!merge || s.get(`SELECT 1 FROM deferred_reviews WHERE workspace_id=? AND repository=? AND pull=?
-      AND task_id=? AND head_sha<>? AND merge_sha=?`, s.ws, row.repository, row.pull, row.task_id, row.head_sha, merge.commit_sha),
-    'A task-linked merge is pending reconciliation; reconcile the exact merged head before cancellation', 4);
+      AND task_id=? AND coalesce(merged_head_sha,head_sha)<>? AND merge_sha=?`, s.ws, row.repository, row.pull, row.task_id, row.head_sha, merge.commit_sha),
+    'A pull request merge is pending reconciliation; reconcile the exact merged head before cancellation', 4);
     s.run("UPDATE deferred_reviews SET state='cancelled' WHERE workspace_id=? AND id=?", s.ws, row.id);
     audit(s, 'review', row.id, 'cancelled', actor, now.toISOString(), { reason });
     return { id: value, state: 'cancelled' };
@@ -241,22 +243,41 @@ export function cancelDeferredReview(s: Store, value: string, why: string, now =
 export function reconcileDeferredMerge(s: Store, value: string, raw: unknown, now = new Date()): Row {
   return s.tx(() => {
     const row = entryOf(s, value), actor = mergeActor(s, row);
-    const input = exact(raw, [...SUBJECT_FIELDS, 'merge', 'evidence']);
+    const parents = raw && typeof raw === 'object' && (Object.hasOwn(raw, 'actual_base') || Object.hasOwn(raw, 'actual_head'));
+    const input = exact(raw, [...SUBJECT_FIELDS, 'merge', 'evidence', ...(parents ? ['actual_base', 'actual_head'] : [])]);
     sameSubject(row, input);
     const commit = sha(input.merge), evidence = text(input.evidence, 'merge evidence', 2000);
+    const base = parents ? sha(input.actual_base) : row.base_sha, head = parents ? sha(input.actual_head) : row.head_sha;
+    check(base !== head && base !== commit && head !== commit, 'The merge and its parents must name different commits', 4);
+    const mismatch = base !== row.base_sha || head !== row.head_sha;
+    const result = (state: string) => ({ id: value, state, merge: commit, ...(mismatch ? { mismatch, base, head } : {}) });
     if (row.merge_sha) {
-      check(row.merge_sha === commit, 'A different merge is already recorded', 4);
-      return { id: value, state: row.state, merge: commit };
+      check(row.merge_sha === commit && (row.merged_base_sha ?? row.base_sha) === base && (row.merged_head_sha ?? row.head_sha) === head,
+        'A different merge or parent is already recorded', 4);
+      return result(row.state);
     }
-    const merge = taskLinkedMerge(s, row);
-    check(merge?.commit_sha === commit && merge.merged_at <= now.toISOString(), 'The exact task-linked merge ledger record is required', 4);
-    check(!s.get(`SELECT 1 FROM deferred_reviews WHERE workspace_id=? AND repository=? AND pull=? AND head_sha=? AND requirement=? AND id<>? AND state<>'cancelled'`,
-      s.ws, row.repository, row.pull, row.head_sha, row.requirement, row.id), 'A different reservation is authoritative for that head', 4);
-    s.run("UPDATE deferred_reviews SET state='merged',merge_sha=?,merged_at=?,merge_evidence=? WHERE workspace_id=? AND id=?",
-      commit, merge.merged_at, evidence, s.ws, row.id);
-    audit(s, 'review', row.id, 'merge-recorded', actor, now.toISOString(), { previous_state: row.state, base: row.base_sha, head: row.head_sha,
-      merge: commit, merged_at: merge.merged_at, evidence });
-    return { id: value, state: 'merged', merge: commit };
+    const merge = pullMerge(s, row);
+    const mergedAt = Date.parse(merge?.merged_at), reservedAt = Date.parse(row.reserved_at);
+    // GitHub reports whole seconds, which the merge ledger stores with zero milliseconds.
+    const sameReportedSecond = mergedAt % 1000 === 0 && Math.floor(reservedAt / 1000) === mergedAt / 1000;
+    check(merge?.commit_sha === commit && merge.task_linked === 1 && mergedAt <= now.getTime() &&
+      (mergedAt >= reservedAt || sameReportedSecond),
+      'The exact task-linked merge ledger record is required', 4);
+    check(!s.get(`SELECT 1 FROM deferred_reviews WHERE workspace_id=? AND repository=? AND pull=?
+      AND (head_sha=? OR merge_sha=?) AND requirement=? AND id<>? AND state<>'cancelled'`,
+      s.ws, row.repository, row.pull, head, commit, row.requirement, row.id), 'A different reservation is authoritative for that head or merge', 4);
+    s.run("UPDATE deferred_reviews SET state='merged',merge_sha=?,merged_at=?,merge_evidence=?,merged_base_sha=?,merged_head_sha=? WHERE workspace_id=? AND id=?",
+      commit, merge.merged_at, evidence, base, head, s.ws, row.id);
+    audit(s, 'review', row.id, mismatch ? 'merge-mismatch' : 'merge-recorded', actor, now.toISOString(), {
+      previous_state: row.state, reserved_base: row.base_sha, reserved_head: row.head_sha, base, head,
+      merge: commit, merged_at: merge.merged_at, evidence,
+    });
+    if (mismatch) {
+      const recipients = [...new Set([row.author_role, 'hassist', workspaceSettings(s).orchestrator].filter(role => role && role !== actor))];
+      send(s, recipients, `${value} on ${repoNumber(row)} merged with a different base or head. The actual diff is outstanding review debt. See the private record.`,
+        { task: `T${row.task_id}`, urgent: true });
+    }
+    return result('merged');
   });
 }
 
@@ -281,7 +302,8 @@ export function assignDeferredReview(s: Store, provider: string, role: string, w
     'The assigned reviewer has an active usage restriction', 4);
     s.run('UPDATE deferred_reviews SET reviewer=?,reviewer_identity=? WHERE workspace_id=? AND id=?', role, JSON.stringify(reader), s.ws, row.id);
     audit(s, 'review', row.id, 'assigned', actor, at, { reviewer: reader, evidence: available });
-    return { id: `DR${row.id}`, reviewer: role, repository: row.repository, pull: row.pull, base: row.base_sha, head: row.head_sha, merge: row.merge_sha };
+    return { id: `DR${row.id}`, reviewer: role, repository: row.repository, pull: row.pull,
+      base: row.merged_base_sha ?? row.base_sha, head: row.merged_head_sha ?? row.head_sha, merge: row.merge_sha };
   });
 }
 
@@ -303,12 +325,13 @@ export function recordDeferredVerdict(s: Store, value: string, raw: unknown, now
     check(reader.model === assigned.model && reader.advisor === assigned.advisor && reader.provider === assigned.provider,
       'The assigned reviewer identity changed', 4);
     const input = exact(raw, ['base', 'head', 'merge', 'verdict', 'evidence']);
-    check(sha(input.base) === row.base_sha && sha(input.head) === row.head_sha && sha(input.merge) === row.merge_sha,
+    const base = row.merged_base_sha ?? row.base_sha, head = row.merged_head_sha ?? row.head_sha;
+    check(sha(input.base) === base && sha(input.head) === head && sha(input.merge) === row.merge_sha,
       'The read must cover the recorded diff and merged result', 4);
     const verdict = input.verdict, evidence = text(input.evidence, 'review evidence', 2000);
     check(typeof verdict === 'string' && VERDICTS.includes(verdict), 'Invalid deferred-review verdict', 2);
     s.run("UPDATE deferred_reviews SET state='reviewed',verdict=?,read_evidence=? WHERE workspace_id=? AND id=?", verdict, evidence, s.ws, row.id);
-    audit(s, 'review', row.id, 'verdict', actor, now.toISOString(), { reviewer: reader, base: row.base_sha, head: row.head_sha, merge: row.merge_sha, verdict, evidence });
+    audit(s, 'review', row.id, 'verdict', actor, now.toISOString(), { reviewer: reader, base, head, merge: row.merge_sha, verdict, evidence });
     if (verdict !== 'none') {
       const recipients = [...new Set([row.author_role, workspaceSettings(s).orchestrator].filter(role => role && role !== actor))];
       if (recipients.length) send(s, recipients, `${value} has a ${verdict} finding on ${repoNumber(row)}. Read the private deferred-review record.`,
@@ -390,7 +413,7 @@ export function listDeferredReviews(s: Store, options: { all?: boolean; id?: str
       return { item: { ...row, id: options.id }, history };
     }
     const limit = options.limit === undefined ? -1 : integer(options.limit, 'limit', 1, 200);
-    const reviews = s.all(`SELECT id,repository,pull,task_id,base_sha,head_sha,provider,requirement,state,responsible,reviewer,reserved_at,merged_at,merge_sha
+    const reviews = s.all(`SELECT id,repository,pull,task_id,base_sha,head_sha,provider,requirement,state,responsible,reviewer,reserved_at,merged_at,merge_sha,merged_base_sha,merged_head_sha
       FROM deferred_reviews WHERE workspace_id=? AND ${visible} AND (? OR state NOT IN ('cancelled','closed'))
       ORDER BY coalesce(merged_at,reserved_at),id LIMIT ?`, s.ws, ...params, Number(!!options.all), limit).map(row => ({ ...row, id: `DR${row.id}` }));
     if (!coordinator) return { reviews };
