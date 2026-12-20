@@ -303,6 +303,18 @@ writeFileSync(process.env.HOME+'/fixture','private scratch');
 ${liveSuccess}
 `;
 
+test('offline review refuses plain mode before profile consumption or staging',linux,t => {
+  const f=fixture(t);
+  f.profile.runtimeMode='plain';
+  const result=spawnSync(process.execPath,launchArgs(f),{encoding:'utf8'});
+  assert.equal(result.status,4);
+  assert.equal(result.stdout,'');
+  assert.deepEqual(JSON.parse(result.stderr),{error:'Invalid offline Gemini review profile',code:4});
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='gemini-review'").n,0);
+  assert.ok(!readdirSync(f.profile.worktree).some(name=>name.startsWith('.gemini-review-')));
+  f.clean();
+});
+
 test('plain review uses the registered worktree, fresh environment and guarded tools',linux,async t => {
   const f=fixture(t,plainCli), original=withVertex(f);
   f.profile.runtimeMode='plain';

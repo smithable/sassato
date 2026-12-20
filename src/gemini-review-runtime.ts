@@ -223,22 +223,23 @@ function copyBundle(source: string, target: string): string {
 
 export function stageGeminiReview(directory: string, p: RuntimeProfile, input: Buffer): ReviewFiles {
   const library = { x64: 'x86_64-linux-gnu', arm64: 'aarch64-linux-gnu' }[process.arch as 'x64' | 'arm64'];
-  const plain = p.runtimeMode === 'plain';
-  if (!plain) check(library && lstatSync('/usr/lib/'+library).isDirectory(), 'Gemini review needs a supported Linux runtime layout', 4);
+  const plainVertex = p.runtimeMode === 'plain' ? p.vertex : undefined;
+  check(p.runtimeMode !== 'plain' || plainVertex, 'Plain Gemini review requires a live Vertex profile', 4);
+  if (!plainVertex) check(library && lstatSync('/usr/lib/'+library).isDirectory(), 'Gemini review needs a supported Linux runtime layout', 4);
   const bundle = join(directory, 'bundle'), policy = join(directory, 'policy');
   const marker = join(directory, 'hook'), scratch = join(directory, 'scratch');
-  for (const room of ['bundle','policy','task',plain ? 'scratch' : 'root']) mkdirSync(join(directory, room), { mode: 0o700 });
-  const taskDir = plain ? join(directory, 'task') : '/task';
-  const settingsDir = plain ? join(scratch,'.gemini') : policy;
-  if (plain) {
+  for (const room of ['bundle','policy','task',plainVertex ? 'scratch' : 'root']) mkdirSync(join(directory, room), { mode: 0o700 });
+  const taskDir = plainVertex ? join(directory, 'task') : '/task';
+  const settingsDir = plainVertex ? join(scratch,'.gemini') : policy;
+  if (plainVertex) {
     mkdirSync(settingsDir, { mode: 0o700 });
     // The pinned CLI takes the first workspace .gemini/.env even with ignoreLocalEnv set.
     mkdirSync(join(taskDir,'.gemini'), { mode: 0o700 });
     writeFileSync(join(taskDir,'.gemini','.env'), '', { mode: 0o400 });
   }
-  const policyDir = plain ? policy : '/policy';
-  const node = plain ? process.execPath : '/runtime/node';
-  const hookCommand = (phase: string) => plain
+  const policyDir = plainVertex ? policy : '/policy';
+  const node = plainVertex ? process.execPath : '/runtime/node';
+  const hookCommand = (phase: string) => plainVertex
     ? `/usr/bin/env -i HOME=${shellQuote(scratch)} PATH=/usr/bin:/bin LANG=C.UTF-8 ${shellQuote(node)} ${shellQuote(join(policy,'hook.mjs'))} ${phase} 3<&-`
     : `${node} ${policyDir}/hook.mjs ${phase}`;
   const metadata = JSON.parse(readGeminiFile(join(p.runtime,'package.json'), 64 * 1024).toString('utf8'));
@@ -263,7 +264,7 @@ export function stageGeminiReview(directory: string, p: RuntimeProfile, input: B
     // headless startup hook runs before the final, credential-free auth refusal.
     security: { folderTrust: { enabled: true }, auth: p.vertex ? { selectedType: 'vertex-ai', enforcedType: 'vertex-ai' } : { useExternal: true } },
     advanced: { ignoreLocalEnv: true },
-    ...(plain ? { context: { memoryBoundaryMarkers: [], discoveryMaxDirs: 0 } } : {}),
+    ...(plainVertex ? { context: { memoryBoundaryMarkers: [], discoveryMaxDirs: 0 } } : {}),
     general: { enableAutoUpdate: false }, telemetry: { enabled: false }, privacy: { usageStatisticsEnabled: false },
     tools: { core: [], exclude: ['run_shell_command','read_file','write_file','replace','web_fetch','google_web_search'] },
     hooksConfig: { enabled: true },
@@ -274,8 +275,8 @@ export function stageGeminiReview(directory: string, p: RuntimeProfile, input: B
   }, settingsDir);
   json('trust.json', { [taskDir]: 'TRUST_FOLDER' });
   json('guards.json', names);
-  writeFileSync(join(policy,'hook.mjs'), hook(taskDir, plain ? marker : '/policy-result', policyDir, node), { mode: 0o400 });
-  if (p.vertex && !plain) {
+  writeFileSync(join(policy,'hook.mjs'), hook(taskDir, plainVertex ? marker : '/policy-result', policyDir, node), { mode: 0o400 });
+  if (p.vertex && !plainVertex) {
     writeFileSync(join(policy,'resolv.conf'), readGeminiFile(realpathSync('/etc/resolv.conf'), 16 * 1024), { mode: 0o400 });
     writeFileSync(join(policy,'verify-adc.mjs'), `import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
@@ -290,14 +291,13 @@ if (statSync(path).size > 16384 ||
     try { return readGeminiFile(marker, 5).toString('utf8') === 'ready'; }
     catch { return false; }
   };
-  if (plain) {
+  if (plainVertex) {
     const preload = join(policy, 'plain-adc.mjs');
-    if (p.vertex) writeFileSync(preload, pinCredentialDescriptor(p.vertex.adcDigest), { mode: 0o400 });
-    const prompt = 'Review the supplied read-only advisory packet.' + (p.vertex
-      ? ' Reply with just a JSON object with covered and unproven arrays of short strings, and one short improvement string.' : '');
+    writeFileSync(preload, pinCredentialDescriptor(plainVertex.adcDigest), { mode: 0o400 });
+    const prompt = 'Review the supplied read-only advisory packet. Reply with just a JSON object with covered and unproven arrays of short strings, and one short improvement string.';
     return {
       directory, executable: node, hookRan,
-      args: [...(p.vertex ? ['--import', preload] : []), join(bundle,'gemini.js'), '--approval-mode','default',
+      args: ['--import', preload, join(bundle,'gemini.js'), '--approval-mode','default',
         '--model',p.model,'--output-format','json','--prompt',prompt],
       plain: { cwd: taskDir, input: packet, env: {
         PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', HOME: scratch, TMPDIR: scratch,
@@ -305,8 +305,8 @@ if (statSync(path).size > 16384 ||
         GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(policy,'settings.json'),
         GEMINI_CLI_SYSTEM_DEFAULTS_PATH: join(policy,'system-defaults.json'),
         GEMINI_CLI_TRUSTED_FOLDERS_PATH: join(policy,'trust.json'),
-        ...(p.vertex ? { GOOGLE_GENAI_USE_VERTEXAI: 'true', GOOGLE_CLOUD_PROJECT: p.vertex.project,
-          GOOGLE_CLOUD_LOCATION: p.vertex.location, GOOGLE_APPLICATION_CREDENTIALS: descriptorPath } : {}),
+        GOOGLE_GENAI_USE_VERTEXAI: 'true', GOOGLE_CLOUD_PROJECT: plainVertex.project,
+        GOOGLE_CLOUD_LOCATION: plainVertex.location, GOOGLE_APPLICATION_CREDENTIALS: descriptorPath,
       } },
     };
   }

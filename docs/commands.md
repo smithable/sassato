@@ -1325,10 +1325,11 @@ the approved ADC, the read-only review packet and disposable scratch space.
 The result contains only the bounded advisory fields `covered`,
 `unproven` and `improvement`. CLI diagnostics are withheld.
 
-For an approved plain worktree review, add `"runtimeMode":"plain"` to the
-fresh profile and approve the SHA-256 of those exact bytes. Use the same
-human `launch` command. The launcher stages the review in a private directory
-inside the registered assignment worktree and starts the pinned CLI under the
+For an approved plain live Vertex review, add `"runtimeMode":"plain"` to the
+fresh profile and approve the SHA-256 of those exact bytes. Use the human
+`launch ROLE --gemini-live-review` entry. The offline `--gemini-review` entry
+requires an isolated network namespace. The plain launcher stages the review
+in a private directory inside the registered assignment worktree and starts the pinned CLI under the
 launcher account. It uses a fresh home and settings, a read-only packet,
 disabled tools, and the launcher-controlled startup and tool-denial hooks.
 It supplies the approved Vertex ADC through its verified read-only descriptor.

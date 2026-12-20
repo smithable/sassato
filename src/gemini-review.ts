@@ -30,7 +30,7 @@ function profile(body: Buffer, live: boolean): ReviewProfile {
   const keys = ['version','workspace','role','task','taskVersion','worktree','checkout','model','expiresAt','input','inputDigest','runtime','bundleDigest','guards'];
   if (live) keys.push('vertex');
   if (live && value?.claimOpen === true) keys.push('claimOpen');
-  if (value?.runtimeMode === 'plain') keys.push('runtimeMode');
+  if (live && value?.runtimeMode === 'plain') keys.push('runtimeMode');
   check(value && typeof value === 'object' && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key)) &&
     value.version === 1, live ? 'Invalid live Gemini review profile' : 'Invalid offline Gemini review profile', 4);
   name(value.workspace); name(value.role); id(value.task, 'T');
