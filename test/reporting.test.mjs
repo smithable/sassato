@@ -5,12 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { initWorkspace } from '../dist/admin.js';
+import { confirmCloses, LIVE_WRITE_MINUTES, rejectClose } from '../dist/close-confirm.js';
 import { registerSession } from '../dist/coordination.js';
 import { recordMerge } from '../dist/merges.js';
 import { importReportingEvidence, reportingStats } from '../dist/reporting.js';
 import { taskStats } from '../dist/stats.js';
 import { Store } from '../dist/storage.js';
 import { addTask, doneTask, reopenTask, reviewTask, submitTask, takeTask } from '../dist/tasks.js';
+import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { fixtureConfig } from './fixtures/team.mjs';
 
 const HEAD_A = 'a'.repeat(40), HEAD_B = 'b'.repeat(40);
@@ -92,6 +94,77 @@ test('explicit verdicts, close disposition and observed effort keep independent 
   const second = reportingStats(s, window()).tasks.find(row => row.task === task);
   assert.deepEqual(second.executions, []);
   assert.deepEqual(second.verdicts, []);
+});
+
+test('execution evidence resumes under the same claim after a close is rejected', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-20T08:00:00Z') });
+  const { s } = fixture(t);
+  registerSession(s, { provider: 'claude', external_id: 'synthetic-resumed-session' });
+  s.actor = 'human';
+  setWorkspaceSettings(s, { close_confirmers: ['b', 'c'] });
+  const original = claim(s, 'Work returned to its holder'), { task } = original;
+  const observation = (run, observed_at = new Date().toISOString()) => ({
+    ...original, source: 'provider-run-summary', run, observed_at, effort: 'medium',
+  });
+  t.mock.timers.tick(1000);
+  const proposed = doneTask(s, task);
+  assert.equal(proposed.status, 'closing');
+  t.mock.timers.tick(1000);
+  const gap = observation('pending-close');
+  s.actor = 'human';
+  assert.throws(() => importReportingEvidence(s, file([gap])), /outside the claim/);
+  t.mock.timers.tick(1000);
+  s.actor = 'b';
+  assert.equal(rejectClose(s, `${task}@${proposed.version}`, 'Resume this work').status, 'doing');
+  t.mock.timers.tick(1000);
+  const resumed = observation('resumed');
+  s.actor = 'human';
+  assert.throws(() => importReportingEvidence(s, file([gap])), /outside the claim/);
+  assert.equal(importReportingEvidence(s, file([resumed])).executions_added, 1);
+  assert.equal(importReportingEvidence(s, file([resumed])).executions_added, 0);
+  assert.throws(() => importReportingEvidence(s, file([{ ...resumed, effort: 'high' }])), /Conflicting observation/);
+
+  t.mock.timers.tick(1000);
+  s.actor = 'a';
+  const final = doneTask(s, task, { disposition: 'work' });
+  t.mock.timers.tick(1000);
+  s.actor = 'b';
+  confirmCloses(s, [`${task}@${final.version}`]);
+  s.actor = 'human';
+  assert.throws(() => importReportingEvidence(s, file([observation('after-confirm')])), /outside the claim/);
+  assert.equal(importReportingEvidence(s, file([observation('before-close', original.observed_at)])).executions_added, 1);
+  assert.deepEqual(reportingStats(s, window()).tasks[0].executions.map(e => e.run), ['resumed', 'before-close']);
+});
+
+test('a rejected close left open ends the old claim even if the same role takes it again', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-20T08:00:00Z') });
+  const { s } = fixture(t);
+  registerSession(s, { provider: 'claude', external_id: 'synthetic-open-session' });
+  s.actor = 'human';
+  setWorkspaceSettings(s, { close_confirmers: ['b', 'c'] });
+  const { task, claim: original } = claim(s, 'Work left open for the pick');
+  t.mock.timers.tick(1000);
+  const proposed = doneTask(s, task);
+  t.mock.timers.tick((LIVE_WRITE_MINUTES + 1) * 60_000);
+  s.actor = 'b';
+  assert.equal(rejectClose(s, `${task}@${proposed.version}`, 'Return this to the pick').status, 'open');
+  const observation = (run, claim = original) => ({
+    source: 'provider-run-summary', task, claim, run, observed_at: new Date().toISOString(), effort: 'medium',
+  });
+  s.actor = 'human';
+  assert.throws(() => importReportingEvidence(s, file([observation('left-open')])), /outside the claim/);
+  t.mock.timers.tick(1000);
+  s.actor = 'a';
+  takeTask(s, task);
+  const current = s.get("SELECT id FROM events WHERE workspace_id=? AND entity_id=? AND entity='task' AND action='claimed' ORDER BY id DESC LIMIT 1", s.ws, task);
+  s.actor = 'human';
+  assert.throws(() => importReportingEvidence(s, file([observation('old-claim')])), /outside the claim/);
+  assert.equal(importReportingEvidence(s, file([observation('new-claim', `E${current.id}`)])).executions_added, 1);
+  t.mock.timers.tick(1000);
+  s.actor = 'a';
+  registerSession(s, { provider: 'claude', external_id: 'replacement-session', replace: true });
+  s.actor = 'human';
+  assert.throws(() => importReportingEvidence(s, file([observation('new-session', `E${current.id}`)])), /outside the claimed session/);
 });
 
 test('CI retries retain each attempt and head and indicate missing observations', t => {

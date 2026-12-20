@@ -45,11 +45,25 @@ function recordExecution(s: Store, raw: unknown): boolean {
     'The session or provider execution effort is unknown', 4);
   check(at >= origin.created_at && at >= session.started_at && at <= new Date().toISOString() && (!session.ended_at || at < session.ended_at),
     'The execution falls outside the claimed session', 4);
-  const interrupted = s.get(`SELECT 1 FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND id>? AND created_at<=?
-    AND (action IN ('claimed','released','completed','reopened','dropped') OR (json_valid(detail) AND
-      json_type(detail,'$.after.owner') IS NOT NULL AND json_extract(detail,'$.after.owner') IS NOT ?)) LIMIT 1`,
+  const transitions = s.all(`SELECT action,CASE WHEN json_valid(detail) THEN detail END AS detail FROM events_all
+    WHERE workspace_id=? AND entity='task' AND entity_id=? AND id>? AND created_at<=?
+    AND (action IN ('claimed','released','completed','close-rejected','close-confirmed','reopened','dropped') OR
+      CASE WHEN json_valid(detail) THEN json_type(detail,'$.after.owner') IS NOT NULL AND json_extract(detail,'$.after.owner') IS NOT ? END)
+    ORDER BY id`,
     s.ws, task, origin.id, at, origin.actor);
-  check(!interrupted, 'The execution falls outside the claim', 4);
+  let pendingClose = false;
+  for (const transition of transitions) {
+    const change = data(transition);
+    if (transition.action === 'completed' && !pendingClose && change?.closing === true) {
+      pendingClose = true;
+    } else if (transition.action === 'close-rejected' && pendingClose && change?.before?.owner === origin.actor &&
+      change.after?.owner === origin.actor && change.after.status === 'doing') {
+      pendingClose = false;
+    } else {
+      check(false, 'The execution falls outside the claim', 4);
+    }
+  }
+  check(!pendingClose, 'The execution falls outside the claim', 4);
   const detail = { source: EXECUTION_SOURCE, claim, session: sessionId, provider: session.provider, role: origin.actor, run, observed_at: at, effort };
   const prior = s.get(`SELECT entity_id,detail FROM events_all WHERE workspace_id=? AND entity='execution-effort' AND action='observed'
     AND json_valid(detail) AND json_extract(detail,'$.session')=? AND json_extract(detail,'$.run')=? LIMIT 1`, s.ws, sessionId, run);
