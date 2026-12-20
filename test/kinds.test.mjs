@@ -316,6 +316,7 @@ test('the retirement round itself: startNext holds the picked kind work, the lau
   const taken = byGeneration(path, 'opus-1', made, own => takeTask(own, row.id));
   assert.deepEqual([taken.owner, taken.status], ['opus-1', 'doing']);
   assert.equal(currentReservation(s, s.task(row.id)), undefined);
+  as(s, 'human', () => s.event('supervisor-start', 'opus-1', 'started', { request: start.id }));
   // A hold whose start was refused before its generation took it goes back at the role's next round.
   s.run("DELETE FROM managed_transitions WHERE worker_id IN (SELECT id FROM managed_workers WHERE role='opus-1')"); s.run("DELETE FROM managed_workers WHERE role='opus-1'");
   s.run("UPDATE tasks SET status='done' WHERE id=?", Number(row.id.slice(1)));

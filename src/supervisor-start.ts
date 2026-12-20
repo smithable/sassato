@@ -1,5 +1,7 @@
 // A role's first supervised generation (T2228 slice 3c): a human asks once, the service acts once. The request and its
 // outcome are sassato events; nothing else holds them.
+import { activeStop } from './control.js';
+import { getSupervisorPolicy } from './supervisor-policy.js';
 import { providerHold } from './usage-readings.js';
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
@@ -57,6 +59,32 @@ export function usedStartSeats(s: Store): number {
   return Number(row!.n);
 }
 
+// Role names and checkout IDs are machine-wide. Task numbers and policy limits belong to one workspace.
+export function startConflict(s: Store, role: string, checkout: string, task?: string): string | undefined {
+  const policy = getSupervisorPolicy(s);
+  const roles = new Set([role, s.requireActor()]);
+  if (policy) roles.add(policy.controller_role);
+  if (activeStop(s, [...roles])) return 'A STOP is active';
+  if (s.get(`SELECT 1 FROM events WHERE id IN (SELECT max(id) FROM events WHERE entity=? GROUP BY workspace_id,entity_id)
+    AND action='requested' AND (entity_id=? OR json_extract(detail,'$.checkout')=?
+      OR (workspace_id=? AND json_extract(detail,'$.task')=?)) LIMIT 1`, START, role, checkout, s.ws, task ?? null))
+    return 'A pending start reserves this role, checkout or task';
+  if (s.get('SELECT 1 FROM checkout_bindings WHERE released_at IS NULL AND (role=? OR checkout_id=?)', role, checkout)
+    || s.get('SELECT 1 FROM managed_workers WHERE role=? OR checkout_id=?', role, checkout))
+    return `${role}'s checkout is bound or reserved by a launch`;
+  const maximum = Math.min(16, policy?.maximum_workers ?? 16);
+  if (usedStartSeats(s) >= maximum) return `the policy's ${maximum} workers are all in use or asked for`;
+  return undefined;
+}
+
+export function recordStartRequest(s: Store, role: string, detail: Row): number {
+  return s.tx(() => {
+    const conflict = startConflict(s, role, detail.checkout, detail.task);
+    check(!conflict, conflict ?? 'Start reservation refused', 4);
+    return s.event(START, role, 'requested', detail);
+  });
+}
+
 type StartCheck = (condition: string, verify: () => void, fix: string) => void;
 
 /** A start still stops at the first refusal. The diagnostic can read the remaining predicates. */
@@ -107,7 +135,7 @@ export function requestStart(s: Store, role: string, task: string, checkout: str
     name(role);
     check(!openStart(s, role), 'A start is asked for already and has no outcome yet', 4);
     startable(s, role, task, checkout);
-    s.event(START, role, 'requested', { task, checkout });
+    recordStartRequest(s, role, { task, checkout });
     return { role, task, checkout, asked: true, instruction: 'The supervisor service acts on this at its next round and records the outcome in its log.' };
   });
 }
