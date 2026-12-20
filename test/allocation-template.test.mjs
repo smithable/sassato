@@ -1,3 +1,11 @@
+import { Worker } from 'node:worker_threads';
+import { once } from 'node:events';
+import { reserveSynthetic } from '../dist/allocation-reserve.js';
+import { requestStop } from '../dist/control.js';
+import { readyRows } from '../dist/pick.js';
+import { change } from '../dist/tasks.js';
+import { recordStartRequest, usedStartSeats } from '../dist/supervisor-start.js';
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -137,4 +145,117 @@ test('template replacement fences prior authority and stale revocations cannot c
   assert.throws(() => allocationAuthority(s,'test',false), /superseded/);
   assert.throws(() => revokeControl(s,'test','allocation',0), /Stale control/);
   revokeControl(s,'test','allocation',g);
+});
+
+function reservationFixture(t, bounds = {}) {
+  const {s,input} = fixture(t);
+  const template = approveTemplate(s,'test',input,0);
+  const budget = approveBudget(s,'test',template,{...limits,...bounds},0);
+  const gate = enableCapability(s,'test','allocation',template,budget,0);
+  const io = { synthetic:true, epoch:'fixture', singleHost:true, memoryMB:8000, highLoad:false, providerReady:true, cleanCheckouts:['a'] };
+  s.run("INSERT INTO managed_controllers VALUES(?,1,'controller','/controller',NULL,NULL,?)", input.controller,io.epoch);
+  for (const title of ['First','Next'])
+    s.run("INSERT INTO tasks(workspace_id,title,creator,created_at,updated_at,needs) VALUES(1,?,'human','now','now','tier-3')",title);
+  s.actor = 'controller';
+  return {s,io,gate, reserve:(patch = {},task = 'T1') => reserveSynthetic(s,'test',task,1,{...io,...patch})};
+}
+
+test('one synthetic intent holds its task, number, seat and checkout across start paths without enrolling a role', t => {
+  const {s,reserve,gate} = reservationFixture(t);
+  s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(2,'sonnet-opus-01','agent')");
+  s.event('checkpoint','sonnet-opus-2','saved',{});
+  const r = reserve();
+  assert.equal(r.alias,'sonnet-opus-3');
+  assert.equal(r.seat,1);
+  assert.equal(r.revisions.allocation,gate);
+  assert.equal(s.get('SELECT role_key FROM role_principals WHERE principal_id=?',r.id).role_key,'@'+r.id);
+  assert.deepEqual(readyRows(s).rows.map(x => x.id),[2]);
+  assert.throws(() => change(s,s.task('T1'),{owner:'astra-1'},'assigned'), /held for a numbered/);
+  assert.throws(() => recordStartRequest(s,'astra-1',{task:'T2',checkout:'a'}),/numbered allocation/);
+  assert.throws(() => recordStartRequest(s,'astra-1',{task:'T1',checkout:'another'}),/numbered allocation/);
+  assert.throws(() => reserve({},'T2'),/budget exhausted/);
+  s.actor = 'human';
+  revokeControl(s,'test','allocation',gate);
+  s.actor = 'controller';
+  assert.throws(() => reserve({},'T2'),/disabled/);
+  assert.equal(usedStartSeats(s),1);
+  assert.equal(s.get("SELECT count(*) n FROM events WHERE entity='supervisor-start'").n,0);
+  assert.equal(s.get("SELECT count(*) n FROM roles WHERE name GLOB '@*'").n,0);
+});
+
+test('reservation rechecks authority, STOP, capacity and demand inside the writer', t => {
+  const {s,reserve} = reservationFixture(t);
+  for (const patch of [{epoch:'old'},{singleHost:false},{synthetic:false},{memoryMB:2999},{providerReady:false},{cleanCheckouts:[]}])
+    assert.throws(() => reserve(patch));
+  s.run("UPDATE tasks SET for_role='astra-1' WHERE id=1");
+  assert.throws(() => reserve(), /named/);
+  s.run("UPDATE tasks SET for_role=NULL,version=2 WHERE id=1");
+  assert.throws(() => reserve(), /Stale task/);
+  s.actor = 'human';
+  requestStop(s,['controller']);
+  s.actor = 'controller';
+  assert.throws(() => reserve({},'T2'), /STOP/);
+  assert.equal(usedStartSeats(s),0);
+  assert.equal(s.get('SELECT count(*) n FROM role_principals WHERE incarnation>0').n,0);
+});
+
+test('an unanswered manual start consumes the last seat and resolved requests still consume rate', t => {
+  const {s,reserve} = reservationFixture(t,{starts:1});
+  const request = recordStartRequest(s,'astra-1',{task:'T2',checkout:'a'});
+  assert.throws(() => reserve(),/controller budget/);
+  s.event('supervisor-start','astra-1','refused',{request});
+  assert.equal(usedStartSeats(s),0);
+  assert.throws(() => reserve(),/Start rate/);
+});
+
+test('concurrent controllers racing for the last seat leave exactly one intent and principal', async t => {
+  const {s,io} = reservationFixture(t);
+  const runners = ['T1','T2'].map(task => new Worker(`
+    const {parentPort,workerData:d} = require('node:worker_threads');
+    Promise.all([import(d.storage), import(d.allocation)]).then(([{Store},{reserveSynthetic}]) => {
+      const conn = new Store(d.path,'controller');
+      conn.use('fiction');
+      parentPort.once('message', () => {
+        try { parentPort.postMessage(reserveSynthetic(conn,'test',d.task,1,d.io).task); }
+        catch (e) { parentPort.postMessage(e.message); }
+        finally { conn.close(); }
+      });
+      parentPort.postMessage('ready');
+    });
+  `, {eval:true, workerData:{task,io,path:s.path,storage:new URL('../dist/storage.js',import.meta.url).href,
+    allocation:new URL('../dist/allocation-reserve.js',import.meta.url).href}}));
+  t.after(() => Promise.all(runners.map(r => r.terminate())));
+  await Promise.all(runners.map(r => once(r,'message')));
+  const outcomes = runners.map(r => once(r,'message'));
+  const exits = runners.map(r => once(r,'exit'));
+  for (const r of runners) r.postMessage('reserve');
+  const results = (await Promise.all(outcomes)).flat();
+  await Promise.all(exits);
+  assert.equal(results.filter(r => /^T[12]$/.test(r)).length,1,JSON.stringify(results));
+  assert.ok(results.includes('Workspace or controller budget exhausted'));
+  assert.equal(usedStartSeats(s),1);
+  assert.equal(s.get('SELECT count(*) n FROM role_principals WHERE incarnation>0').n,1);
+  assert.equal(readyRows(s).rows.length,1);
+});
+
+test('failed audit rolls back the alias and leaves the task available', t => {
+  const {s,reserve} = reservationFixture(t);
+  s.db.exec("CREATE TRIGGER fail_intent BEFORE INSERT ON events WHEN NEW.entity='allocation-reservation' BEGIN SELECT RAISE(ABORT,'audit failed'); END");
+  assert.throws(() => reserve(), /audit failed/);
+  assert.equal(usedStartSeats(s),0);
+  assert.equal(s.get('SELECT count(*) n FROM role_principals WHERE incarnation>0').n,0);
+  assert.equal(readyRows(s).rows.length,2);
+});
+
+test('eligible workers, provider holds and unsafe historical suffixes prevent new allocations', t => {
+  const {s,reserve} = reservationFixture(t);
+  s.run("UPDATE roles SET provider='claude',model='claude-sonnet-5-5' WHERE name='astra-1'");
+  s.event('workspace','fiction','settings-updated',{settings:{advisor:{'astra-1':'claude-opus-5-5'}}});
+  assert.throws(() => reserve(), /Existing worker/);
+  s.run("UPDATE roles SET provider='codex',model='gpt-6-astra' WHERE name='astra-1'");
+  s.event('checkpoint','sonnet-opus-9007199254740992','saved',{});
+  assert.throws(() => reserve(), /Unsafe worker number/);
+  s.event('usage-reading','claude','read',{out:true,resets_at:Date.now()/1000+3600,read_at:new Date().toISOString()});
+  assert.throws(() => reserve(), /Provider unavailable/);
+  assert.equal(usedStartSeats(s),0);
 });

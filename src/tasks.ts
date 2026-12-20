@@ -1,3 +1,4 @@
+import { heldForAllocation } from './allocation-holds.js';
 import { mayHoldSecret, plain } from './withhold.js';
 import { similarQuestions } from './similar.js';
 import { markWork, openTopicsOf, requireWordsCleared } from './words.js';
@@ -83,6 +84,7 @@ function active(row: Row): void { check(!terminal(row), 'Task is closed; reopen 
 function executable(s: Store, row: Row): void { check(!row.human_only || human(s), 'Human-only work cannot be claimed or completed by an agent', 3); }
 function indexTask(s: Store, row: Row): void { s.index('task', taskId(row), row.title, row.body, { role: row.owner ?? row.for_role, status: row.status, updated_at: row.updated_at }); }
 export function change(s: Store, row: Row, patch: Row, action: string, detail: Row = {}): Row {
+  if (patch.owner || patch.for_role) check(!heldForAllocation(s, taskId(row)), 'Task held for a numbered allocation', 4);
   safe(patch); safe(detail);
   const values = { ...patch, version: row.version + 1, updated_at: now() };
   const keys = Object.keys(values);

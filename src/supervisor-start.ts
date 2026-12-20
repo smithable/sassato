@@ -1,5 +1,6 @@
 // A role's first supervised generation (T2228 slice 3c): a human asks once, the service acts once. The request and its
 // outcome are sassato events; nothing else holds them.
+import { occupiedSeats, reservations } from './allocation-holds.js';
 import { activeStop } from './control.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { providerHold } from './usage-readings.js';
@@ -51,12 +52,7 @@ export const rolesAsked = (s: Store): string[] =>
 
 /** A launch may already hold its seat while the request awaits an outcome. Require proof of the same launch. */
 export function usedStartSeats(s: Store): number {
-  const row = s.get(`WITH pending AS (${pendingStarts}), workers AS
-    (SELECT id,role,generation FROM managed_workers WHERE workspace_id=?)
-    SELECT (SELECT count(*) FROM workers) + count(*) n FROM pending p
-    WHERE NOT EXISTS (SELECT 1 FROM workers w JOIN managed_transitions t ON t.worker_id=w.id
-      WHERE w.role=p.role AND t.generation=w.generation AND t.idempotency_key='start-' || p.id)`, s.ws, START, s.ws);
-  return Number(row!.n);
+  return occupiedSeats(s).filter(seat => seat.workspace_id === s.ws).length;
 }
 
 // Role names and checkout IDs are machine-wide. Task numbers and policy limits belong to one workspace.
@@ -65,6 +61,14 @@ export function startConflict(s: Store, role: string, checkout: string, task?: s
   const roles = new Set([role, s.requireActor()]);
   if (policy) roles.add(policy.controller_role);
   if (activeStop(s, [...roles])) return 'A STOP is active';
+  return resourceConflict(s, role, checkout, task);
+}
+
+// Dynamic aliases do not have a role record. Their controller checks STOP before reserving.
+export function resourceConflict(s: Store, role: string, checkout: string, task?: string): string | undefined {
+  if (s.get(`SELECT 1 FROM (${reservations}) WHERE json_extract(detail,'$.alias')=? OR json_extract(detail,'$.checkout')=?
+    OR (workspace_id=? AND json_extract(detail,'$.task')=?) LIMIT 1`, role, checkout, s.ws, task ?? null))
+    return 'A numbered allocation reserves this role, checkout or task';
   if (s.get(`SELECT 1 FROM events WHERE id IN (SELECT max(id) FROM events WHERE entity=? GROUP BY workspace_id,entity_id)
     AND action='requested' AND (entity_id=? OR json_extract(detail,'$.checkout')=?
       OR (workspace_id=? AND json_extract(detail,'$.task')=?)) LIMIT 1`, START, role, checkout, s.ws, task ?? null))
@@ -72,7 +76,7 @@ export function startConflict(s: Store, role: string, checkout: string, task?: s
   if (s.get('SELECT 1 FROM checkout_bindings WHERE released_at IS NULL AND (role=? OR checkout_id=?)', role, checkout)
     || s.get('SELECT 1 FROM managed_workers WHERE role=? OR checkout_id=?', role, checkout))
     return `${role}'s checkout is bound or reserved by a launch`;
-  const maximum = Math.min(16, policy?.maximum_workers ?? 16);
+  const maximum = Math.min(16, getSupervisorPolicy(s)?.maximum_workers ?? 16);
   if (usedStartSeats(s) >= maximum) return `the policy's ${maximum} workers are all in use or asked for`;
   return undefined;
 }
