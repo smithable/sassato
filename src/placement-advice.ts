@@ -2,6 +2,7 @@ import { activeStop } from './control.js';
 import { holdActive, holdReason } from './install-hold.js';
 import { barredRoles, pick, type PickOptions } from './pick.js';
 import { familyOf, newWorkerKinds, placementCheck, roleClasses } from './placement.js';
+import { recommend } from './model-recommendation.js';
 import { providerOfFamily } from './model-needs.js';
 import type { Row, Store } from './storage.js';
 import { liveWorker, startAskedFor } from './supervisor-placement.js';
@@ -79,7 +80,9 @@ export function pickWithAdvice(s: Store, options: PickOptions = {}, now = Date.n
             ...(alternate ? { alternate: { role: alternate.name, provider: alternate.provider, model: alternate.model } } : {}),
           };
         };
-        return { ...line, usage_advice: advice() };
+        const usage_advice = advice();
+        const recommendation = usage_advice.state === 'preserve' ? undefined : recommend(s, task, roles, settings, usage, now);
+        return { ...line, usage_advice, ...(recommendation ? { recommendation } : {}) };
       }),
     };
   });

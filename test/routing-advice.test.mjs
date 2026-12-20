@@ -1,3 +1,6 @@
+import { proposeRule } from '../dist/rules.js';
+import { preference } from '../dist/model-recommendation.js';
+import { keepReading } from '../dist/usage-readings.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -5,11 +8,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { initWorkspace } from '../dist/admin.js';
 import { setRole } from '../dist/coordination.js';
-import { pick } from '../dist/pick.js';
+import { pick, renderPick } from '../dist/pick.js';
 import { pickWithAdvice, providersAvailable } from '../dist/placement-advice.js';
 import { reviewAdvice, scoreReview } from '../dist/review-advice.js';
 import { Store } from '../dist/storage.js';
-import { addTask, reviewTask, submitTask, takeTask, updateTask } from '../dist/tasks.js';
+import { addTask, answerQuestion, releaseTask, reviewTask, submitTask, takeTask, updateTask } from '../dist/tasks.js';
 import { advisoryUsageStatus, keepUsageSample } from '../dist/usage-advisory.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { fixtureConfig } from './fixtures/team.mjs';
@@ -167,4 +170,145 @@ test('a Sassato submission needs exact-head top evidence even without a named to
   assert.equal(score.product, 6);
   assert.equal(score.missing_top_reader, false);
   assert.equal(score.meets_shadow_target, true);
+});
+
+test('v3 model preferences cover every structured category and size', () => {
+  const cases = {
+    engine: 'opus/sonnet opus/opus+ opus/opus+',
+    studio: 'sonnet/opus opus/sonnet opus/opus+',
+    service: 'sonnet/opus opus/sonnet opus/opus+',
+    scripts: 'sonnet/opus opus/sol opus/sol+',
+    sassato: 'sol/opus opus/sol opus/sol+',
+    docs: 'sonnet/opus sonnet/opus opus/sonnet',
+    'review-claude': 'sol/astra astra/sol astra/sol+',
+    'review-codex': 'opus/fable opus/fable opus/fable+',
+    diagnosis: 'sol/astra sol/astra astra/sol+',
+    research: 'sol/astra astra/sol astra/sol+',
+    design: 'astra/opus astra/opus astra/opus+',
+  };
+  for (const [category, cells] of Object.entries(cases)) {
+    for (const [i, size] of ['small', 'medium', 'large'].entries()) {
+      const expected = cells.split(' ')[i];
+      const { models, effort } = preference(category, size);
+      assert.equal(models.join('/'), expected.replace('+', ''), category + size);
+      assert.equal(effort, expected.endsWith('+') ? 'high' : 'medium');
+    }
+  }
+});
+
+test('pick explains explicit needs and effort without changing the picks or reserving work', t => {
+  const { s } = fixture(t);
+  const fields = { category: 'sassato', size: 'small' };
+  const ordinary = addTask(s, { ...fields, title: 'Implicit' });
+  addTask(s, { ...fields, title: 'Pinned', needs: 'opus', effort: 'high' });
+  addTask(s, { ...fields, title: 'Tier', needs: 'tier-2' });
+  addTask(s, { title: 'No size', category: 'scripts' });
+  const before = s.get('SELECT count(*) n FROM events').n;
+  const advised = pickWithAdvice(s, room, now);
+  const [plain, pinned, tier, missing] = advised.picked;
+  assert.deepEqual(advised.picked.map(({ usage_advice, recommendation, ...line }) => line), pick(s, room).picked);
+  assert.equal(plain.needs, 'opus');
+  assert.equal(plain.effort, null);
+  assert.equal(plain.recommendation.explicit_needs, null);
+  assert.equal(plain.recommendation.explicit_effort, null);
+  assert.equal(plain.recommendation.first.model, 'sol');
+  assert.equal(plain.recommendation.alternate.model, 'opus');
+  assert.equal(pinned.recommendation.first.model, 'opus');
+  assert.equal(pinned.recommendation.alternate, null);
+  assert.equal(pinned.recommendation.explicit_effort, 'high');
+  assert.equal(tier.recommendation.explicit_needs, 'tier-2');
+  assert.equal(tier.recommendation.first.model, 'sol');
+  assert.equal('recommendation' in missing, false);
+  assert.match(renderPick(advised), /recommendation v3: first sol \(usage unknown\), alternate opus .*effort medium .*sassato small/);
+  assert.match(renderPick(advised), /no eligible alternate, --needs opus, --effort high/);
+  assert.equal(s.get('SELECT count(*) n FROM events').n, before);
+  assert.equal(s.task(ordinary.id).owner, null);
+  assert.deepEqual(pickWithAdvice(s, { ...room, mem: 10 }).picked, []);
+  assert.deepEqual(pickWithAdvice(s, { ...room, load: 10000 }).picked, []);
+});
+
+test('specialists, advisor, repeated models, and reserved routes', t => {
+  const { s } = fixture(t);
+  setRole(s, 'coordinator', { provider: 'claude', model: 'claude-sonnet-5-5' });
+  const one = (title, fields) => addTask(s, { title, size: 'small', category: 'studio', ...fields });
+  one('UI', { ui: 'draft', needs: 'tier-1' });
+  one('Decision', { scope: 'business', needs: 'tier-1' });
+  one('Own', { forRole: 'a' });
+  one('Docs', { category: 'docs' });
+  one('Risk', { critical: true });
+  const choices = () => pickWithAdvice(s, { ...room, slots: 8 }, now).picked.map(p => p.recommendation);
+  const [ui, decision, named, docs, risk] = choices();
+  assert.equal(ui.first.model, 'astra');
+  assert.equal(decision.first.model, 'fable');
+  assert.equal(named, undefined);
+  assert.equal(docs.first.model, 'opus');
+  assert.equal(risk.first.model, 'opus');
+  assert.equal(risk.alternate, null);
+  setWorkspaceSettings(s, { advisor: { coordinator: 'claude-opus-5-5' } });
+  assert.deepEqual(choices()[3].first, { model: 'sonnet', advisor: 'opus', usage: 'unknown' });
+  setRole(s, 'second', { provider: 'claude', model: 'claude-opus-5-5' });
+  assert.equal(choices()[4].alternate.model, 'opus');
+});
+
+test('new work respects provider holds and known headroom, with no route changes', t => {
+  const { s } = fixture(t);
+  addTask(s, { title: 'Both', category: 'scripts', size: 'medium', needs: 'tier-2' });
+  const plan = () => pickWithAdvice(s, room, now).picked[0].recommendation;
+  quota(s, 'claude', 90);
+  quota(s, 'codex', 20);
+  assert.equal(plan().first.model, 'sol');
+  assert.equal(plan().alternate.usage, 'prefer-other');
+  for (const provider of ['codex', 'claude']) {
+    keepReading(s, { provider, out: true, used_percent: 100, resets_at: now / 1000 + 300, read_at: new Date(now).toISOString() });
+    assert.equal(plan().alternate, null);
+    assert.equal(plan().first?.model, provider === 'codex' ? 'opus' : undefined);
+  }
+  assert.match(plan().reason, /wait/);
+});
+
+test('review advice waits for authorship and excludes weaker readers and authors', t => {
+  const { s } = fixture(t);
+  const task = addTask(s, { title: 'Review', category: 'review', size: 'small' });
+  const plan = () => pickWithAdvice(s, room, now).picked[0].recommendation;
+  assert.equal(plan().first, null);
+  s.actor = 'lead';
+  takeTask(s, task.id);
+  submitTask(s, task.id, 'Ready for review');
+  releaseTask(s, task.id, 'Return to open work');
+  s.actor = 'human';
+  assert.equal(plan().first.model, 'fable');
+  assert.equal(plan().alternate, null);
+});
+
+test('advice honors placement refusals, effort limits, affinity, heavy slots and STOP', t => {
+  const { s, dir } = fixture(t);
+  const fields = { category: 'scripts', size: 'medium' };
+  const held = addTask(s, { ...fields, area: 'studio', title: 'Held work' });
+  s.actor = 'a';
+  takeTask(s, held.id);
+  s.actor = 'lead';
+  const proposal = proposeRule(s, 'placement.no-sol', JSON.stringify({
+    act: 'take', level: 'refuse', match: { category: ['scripts'] }, deny: ['sol'],
+  }));
+  s.actor = 'human';
+  answerQuestion(s, proposal.question_id, 'approve');
+  addTask(s, { ...fields, area: 'studio', title: 'Same area' });
+  addTask(s, { ...fields, needs: 'tier-2', title: 'Filtered' });
+  addTask(s, { ...fields, effort: 'low', title: 'Below floor' });
+  addTask(s, { ...fields, effort: 'xhigh', title: 'No matching effort' });
+  for (const title of ['First heavy', 'Second heavy']) addTask(s, { ...fields, heavy: true, title });
+  const result = () => pickWithAdvice(s, { ...room, slots: 8 }, now).picked;
+  const [near, filtered, low, high, heavy, extra] = result();
+  assert.equal(near.to, 'to a');
+  assert.equal(near.recommendation, undefined);
+  assert.equal(filtered.recommendation.first.model, 'opus');
+  assert.equal(filtered.recommendation.alternate, null);
+  assert.equal(low.recommendation.first, null);
+  assert.equal(high.recommendation.first, null);
+  assert.ok(heavy.heavy);
+  assert.equal(extra, undefined);
+  const stop = join(dir, 'stop');
+  setWorkspaceSettings(s, { stop_file: stop });
+  writeFileSync(stop, 'STOP');
+  assert.ok(result().every(line => line.recommendation === undefined));
 });
