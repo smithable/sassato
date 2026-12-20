@@ -22,7 +22,7 @@ interface WindowState {
   heldUntil?: number;
 }
 
-interface Snapshot {
+export interface Snapshot {
   at: number;
   windows: Record<Window, WindowState>;
   refusal?: { severity: number; retryAt?: number; recoveryAt?: number };
@@ -129,25 +129,27 @@ function windowStatus(state: WindowState | undefined, now: number) {
   };
 }
 
+/** Evaluate what the advice could know at one recorded observation time. */
+export function describeUsageSnapshot(provider: Provider, snapshot: Snapshot | undefined, now: number) {
+  const reports = { short: windowStatus(snapshot?.windows.short, now), weekly: windowStatus(snapshot?.windows.weekly, now) };
+  const headroom = Object.values(reports).flatMap(report => report.headroom ? [report.headroom.left_percent] : []);
+  const complete = headroom.length === windows.length;
+  const refusal = snapshot?.refusal;
+  const refusalTier = refusal && (refusal.severity === 3 || headroom.length) ? tiers[refusal.severity] : undefined;
+  const placement = [...tiers].reverse().find(tier => tier === refusalTier || windows.some(window => reports[window].placement === tier));
+  const displayed: Tier | 'unknown' = placement && (complete || placement !== 'normal') ? placement : 'unknown';
+  return {
+    provider,
+    windows: reports,
+    placement: displayed,
+    complete,
+    // The review trial is keyed to actual fresh headroom, independent of placement hysteresis.
+    review: headroom.some(left => left <= 10) ? 'compare' : complete ? 'ordinary' : 'unknown',
+    quota_refusal: refusal?.severity === 3 ? { retry_at: refusal.retryAt === undefined ? undefined : new Date(refusal.retryAt).toISOString() } : undefined,
+  };
+}
+
 /** Advisory only. A missing window cannot qualify a provider as healthy for new work. */
 export function advisoryUsageStatus(s: Store, now = Date.now()) {
-  return providers.map(provider => {
-    const snapshot = latest(s, provider);
-    const reports = { short: windowStatus(snapshot?.windows.short, now), weekly: windowStatus(snapshot?.windows.weekly, now) };
-    const headroom = Object.values(reports).flatMap(report => report.headroom ? [report.headroom.left_percent] : []);
-    const complete = headroom.length === windows.length;
-    const refusal = snapshot?.refusal;
-    const refusalTier = refusal && (refusal.severity === 3 || headroom.length) ? tiers[refusal.severity] : undefined;
-    const placement = [...tiers].reverse().find(tier => tier === refusalTier || windows.some(window => reports[window].placement === tier));
-    const displayed: Tier | 'unknown' = placement && (complete || placement !== 'normal') ? placement : 'unknown';
-    return {
-      provider,
-      windows: reports,
-      placement: displayed,
-      complete,
-      // The review trial is keyed to actual fresh headroom, independent of placement hysteresis.
-      review: headroom.some(left => left <= 10) ? 'compare' : complete ? 'ordinary' : 'unknown',
-      quota_refusal: refusal?.severity === 3 ? { retry_at: refusal.retryAt === undefined ? undefined : new Date(refusal.retryAt).toISOString() } : undefined,
-    };
-  });
+  return providers.map(provider => describeUsageSnapshot(provider, latest(s, provider), now));
 }
