@@ -127,6 +127,15 @@ function advisoryResult(output: string, secrets: string[]): Advisory {
   }
 }
 
+const reviewAbort = {
+  admission: 'Gemini review stopped because launch admission changed',
+  timeout: 'Gemini review stopped at its time limit',
+  signal: 'Gemini review was interrupted',
+  output: 'Gemini review stopped at its output limit',
+  spawn: 'Gemini review child could not start',
+} as const;
+type ReviewAbort = keyof typeof reviewAbort;
+
 async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credential?: ReviewCredential, claimVersion?: number): Promise<Advisory | undefined> {
   const child = store.tx(() => {
     allowed(store, p, p.role, claimVersion);
@@ -135,41 +144,48 @@ async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credenti
       detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe', ...(credential ? [credential.fd] : [])],
     });
   });
-  const result = await new Promise<{ code: number | null; stopped: boolean; output: string; diagnostics: string }>(resolve => {
-    let count = 0, stopped = false;
+  const result = await new Promise<{ code: number | null; aborted?: ReviewAbort; output: string; diagnostics: string }>(resolve => {
+    let count = 0, aborted: ReviewAbort | undefined;
     const output: Buffer[] = [], diagnostics: Buffer[] = [];
-    function abort() {
-      if (stopped) return;
-      stopped = true;
+    function abort(reason: ReviewAbort) {
+      if (aborted) return;
+      aborted = reason;
       if (child.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch { /* Already closed. */ }
     }
     const timer = setInterval(() => {
-      try { allowed(store, p, p.role, claimVersion); } catch { abort(); }
+      try { allowed(store, p, p.role, claimVersion); } catch { abort('admission'); }
     }, 100);
-    const deadline = setTimeout(abort, 60_000);
-    process.on('SIGINT', abort); process.on('SIGTERM', abort);
+    const deadline = setTimeout(() => abort('timeout'), 60_000);
+    const interrupt = () => abort('signal');
+    process.on('SIGINT', interrupt); process.on('SIGTERM', interrupt);
     function collect(target: Buffer[], chunk: Buffer) {
       count += chunk.length;
-      if (count > maxOutput) { abort(); return; }
+      if (count > maxOutput) { abort('output'); return; }
       target.push(chunk);
     }
     child.stdout!.on('data', (chunk: Buffer) => collect(output, chunk));
     child.stderr!.on('data', (chunk: Buffer) => collect(diagnostics, chunk));
-    child.on('error', abort);
+    child.once('error', () => abort('spawn'));
     child.once('close', code => {
       clearInterval(timer); clearTimeout(deadline);
-      process.off('SIGINT', abort); process.off('SIGTERM', abort);
-      resolve({ code, stopped, output: Buffer.concat(output).toString('utf8'),
+      process.off('SIGINT', interrupt); process.off('SIGTERM', interrupt);
+      resolve({ code, aborted, output: Buffer.concat(output).toString('utf8'),
         diagnostics: Buffer.concat(diagnostics).toString('utf8') });
     });
   });
   if (credential) {
-    check(!result.stopped && result.code === 0 && staged.hookRan() && !result.diagnostics.includes('Invalid configuration in '),
-      'Gemini review stopped or did not complete', 4);
+    if (result.aborted) check(false, reviewAbort[result.aborted], 4);
+    check(!result.diagnostics.includes('Invalid configuration in '), 'Gemini review CLI configuration was rejected', 4);
+    const startup = staged.hookRan();
+    if (result.code !== 0) {
+      const how = result.code === null ? 'ended by signal' : `exited with code ${result.code}`;
+      check(false, `Gemini review child ${how} ${startup ? 'after' : 'before'} the startup hook`, 4);
+    }
+    check(startup, 'Gemini review did not verify its startup hook', 4);
     allowed(store, p, p.role, claimVersion);
     return advisoryResult(result.output, credential.secrets);
   }
-  check(!result.stopped && result.code === noAuthExit && !result.output.trim() &&
+  check(!result.aborted && result.code === noAuthExit && !result.output.trim() &&
     reachedAuthBoundary(result.diagnostics) && staged.hookRan(),
     'Offline Gemini preflight stopped or did not verify startup and the no-auth boundary', 4);
   allowed(store, p, p.role, claimVersion);
