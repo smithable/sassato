@@ -2066,12 +2066,15 @@ and requests the merge against that exact head. The CLI has no command to perfor
 After the merge, the merge tool verifies the actual merge result, records it in the existing
 task-linked merge ledger and calls `deferred-review reconcile DR1 FILE --json`. The JSON fields are
 `repository`, `pull`, `task`, `base`, `head`, `merge` (the full merge SHA), and `evidence`.
-Reconciliation is idempotent and can recover a merge after a crash, expiry or cancellation. It
-records the outstanding read on the exact merge without authorizing one retroactively. A coordinator
-cancels a reservation for an abandoned or replaced head with `deferred-review cancel DR1 REASON`.
-If the merge ledger already has a task-linked merge from the reservation's lifetime, reconcile
-the verified merged head first. If reconciliation identifies a replacement head, the coordinator
-can then cancel the obsolete reservation.
+Reconciliation is idempotent and can recover a merge after a crash, expiry or cancellation. If
+the actual merge used different parents, the tool also supplies both full `actual_base` and
+`actual_head` SHAs from GitHub. Sassato retains the reservation's original commits, records the
+actual diff as review debt, and alerts the orchestrator and `hassist`. Assignments and verdicts
+use the actual merge parents. An existing reservation for the actual head takes precedence.
+A coordinator cancels a reservation for an abandoned or replaced head with `deferred-review cancel DR1 REASON`.
+If the merge ledger already has a pull request merge from the reservation's lifetime, verify its
+task link and reconcile the merged head first. If reconciliation identifies a replacement head,
+the coordinator can then cancel the obsolete reservation.
 
 #### Catchup and migration
 

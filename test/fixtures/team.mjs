@@ -21,7 +21,7 @@ DROP TABLE deferred_review_audit;
 DROP TABLE deferred_reviews;
 DROP TABLE deferred_review_shortages;
 DROP TABLE deferred_review_modes;
-DELETE FROM schema_migrations WHERE version=52;
+DELETE FROM schema_migrations WHERE version IN (52,53);
 `;
 export const stripTierNeedsSql = stripDeferredReviewSql + `
 ALTER TABLE tasks RENAME COLUMN needs TO needs_after_tiers;

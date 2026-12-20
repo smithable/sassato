@@ -42,3 +42,10 @@ BEGIN SELECT RAISE(ABORT,'Deferred review audit is append-only'); END;
 INSERT INTO schema_migrations VALUES(52,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=52;
 `;
+
+export const DEFERRED_MERGE_PARENT_MIGRATION = `
+ALTER TABLE deferred_reviews ADD COLUMN merged_base_sha TEXT;
+ALTER TABLE deferred_reviews ADD COLUMN merged_head_sha TEXT;
+INSERT INTO schema_migrations VALUES(53,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=53;
+`;
