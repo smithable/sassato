@@ -1126,12 +1126,12 @@ A task carries the model class it needs and whether it leads to a heavy job. Bot
 
 - `--needs tier-1|tier-2|tier-3|sonnet|opus|core|review`: the [cross-provider tiers](placement.md#built-in-checks) are opt-in. The legacy `core` is Opus with Fable's read before merge. Unset reads as `opus`;
   `update T1 --needs none` clears it.
-- `--effort low|medium|high|xhigh|max` (T2848): the effort level the task's start should use. Unset means the model's own default, and `update T1 --effort none` clears it. Who may set it is the same as for `--needs` (whoever may update the task). `show` and `tasks --json` print `effort` (null when unset). Nothing else reads it yet: no workspace map, no change to role rows, the supervisor or a resume.
+- `--effort low|medium|high|xhigh|max` (T2848): the effort level the task's start should use. Unset means the model's own default, and `update T1 --effort none` clears it. Who may set it is the same as for `--needs` (whoever may update the task). `show` and `tasks --json` print `effort` (null when unset). The recommendation below respects explicit effort. It leaves role settings and resumes unchanged.
 - `--heavy` / `--no-heavy`: the task leads to a gate, a benchmark or container tests.
 - `--category engine|studio|service|scripts|sassato|docs|review|diagnosis|research|design` and `--size small|medium|large` (T3033): what kind of work the task is and how big, for `stats tasks`. Both optional, one value each, `none` clears; an unknown value is refused with the list. Task JSON carries `category` and `size` (null when unset). They sit beside `--area` and `--type` (T2634) and the task's own `kind` (work or topic), which are unchanged.
 
 `sassato pick [--slots N] [--load X] [--mem MB] [--json]` is read-only: it starts no session and changes no
-task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heavy] new worker|to ROLE: TITLE (why)`; the effort is printed only when the task names one, and `--json` carries `effort` (null when unset).
+task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heavy] new worker|to ROLE: TITLE (why)`; the prefix includes effort only when the task names one, and `--json` carries `effort` (null when unset).
 
 - Candidates: open work tasks, not blocked, with no pending question, not human-only, not spare, with every
   `after` dependency done, and not owned by or for a human role or a role outside `open_work_roles` (when it
@@ -1143,6 +1143,42 @@ task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heav
   load is at or above the core count, only a task whose category is research, review, design or docs and that is
   not heavy is given (T3220): a first line says the load limited the pick, and each line's why says so; with none
   such eligible task, one line says nothing is picked and why. During an install hold nothing is given, whatever the load. `--load` and `--mem` override the readings, as `job run` does.
+
+### Model recommendations (T3550)
+
+When an unreserved new-worker pick has both a category and a size, the line also shows a recommendation.
+In JSON, `recommendation` carries `version` (3), `first`, `alternate`, `effort`, `reason`, `explicit_needs`
+and `explicit_effort`. Each choice gives a model family, advisor and usage state. A null first choice means
+wait. A null alternate means there is no eligible fallback. A repeated family needs two different workers.
+
+An unset needs field still prints as `opus` in the pick. The advice distinguishes that default
+(`explicit_needs: null`) from an explicit class or tier, which filters both choices. Explicit effort
+overrides the suggested effort. A conflict with the medium minimum leaves both choices empty.
+Advice does not retag work, change the route or authorize a start. Named assignments, existing holders,
+kind routes, reserved work and tasks missing either field keep their usual output.
+
+The ordered preferences are provisional. Each cell gives the first choice followed by the fallback.
+Effort is medium except for large tasks outside docs and medium engine work, which use high.
+Sonnet always requires an Opus advisor.
+
+| Category | Small | Medium | Large |
+| --- | --- | --- | --- |
+| Engine | Opus / Sonnet | Opus / Opus | Opus / Opus |
+| Studio or service | Sonnet / Opus | Opus / Sonnet | Opus / Opus |
+| Scripts | Sonnet / Opus | Opus / Sol | Opus / Sol |
+| Sassato | Sol / Opus | Opus / Sol | Opus / Sol |
+| Docs | Sonnet / Opus | Sonnet / Opus | Opus / Sonnet |
+| Review of Claude work | Sol / Astra | Astra / Sol | Astra / Sol |
+| Review of Codex work | Opus / Fable | Opus / Fable | Opus / Fable |
+| Diagnosis | Sol / Astra | Sol / Astra | Astra / Sol |
+| Research | Sol / Astra | Astra / Sol | Astra / Sol |
+| Design | Astra / Opus | Astra / Opus | Astra / Opus |
+
+Architecture and business decisions require Fable. UI drafts and dedicated final looks require Astra.
+An explicit critical implementation uses Opus. A critical review requires Astra, or Fable for Astra's work.
+Review advice waits when the author pairing cannot be verified. Placement rules, worker and provider
+holds and advisor availability still apply. The existing usage signals can favor a healthy alternative.
+Missing readings stay unknown. The advice sets no new threshold.
 
 ### What is already there for a task (T3835)
 
@@ -1158,12 +1194,6 @@ task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heav
   (five at most, the rest counted in `pulls_unchecked_omitted`; at most 16 repositories are asked): a take or a pick never fails for it.
 - `take` says each on stderr, and `pick` ends the task's line with `ALREADY OPEN: PR owner/repo#12`. The supervisor's own
   pick does not ask.
-
-Later (not in this cut):
-
-- Plan usage: weigh the providers' remaining usage before picking.
-- Starting or ending a session for a picked task.
-- Worker roles made per run.
 
 ## Search, migration and launch
 
