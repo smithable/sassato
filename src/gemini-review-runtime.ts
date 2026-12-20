@@ -5,7 +5,10 @@ import { check } from './errors.js';
 
 interface Guard { path: string; digest: string }
 export interface VertexProfile { project: string; location: string; serviceAccount: string; adc: string; adcDigest: string }
-interface RuntimeProfile { model: string; runtime: string; bundleDigest: string; guards: Guard[]; vertex?: VertexProfile }
+interface RuntimeProfile {
+  model: string; runtime: string; bundleDigest: string; guards: Guard[]; vertex?: VertexProfile;
+  runtimeMode?: 'worktree';
+}
 export interface ReviewCredential { fd: number; secrets: string[] }
 export interface ReviewFiles { directory: string; executable: string; args: string[]; hookRan(): boolean }
 
@@ -71,7 +74,11 @@ base=$1
 model=$2
 root=$base/root
 ulimit -c 0
-mount -t tmpfs -o size=32m,mode=755,nosuid,nodev tmpfs "$root"
+if [ "$8" = worktree ]; then
+  mount --bind "$root" "$root"
+else
+  mount -t tmpfs -o size=32m,mode=755,nosuid,nodev tmpfs "$root"
+fi
 mkdir -p "$root/usr/bin" "$root/usr/lib" "$root/usr/lib64" "$root/proc" "$root/dev" "$root/task" "$root/scratch" "$root/runtime" "$root/policy" "$root/old"
 ln -s usr/bin "$root/bin"
 ln -s usr/lib "$root/lib"
@@ -106,7 +113,13 @@ for folder in task policy bundle; do
   mount --bind "$base/$folder" "$root/$folder"
   mount -o remount,bind,ro,nosuid,nodev "$root/$folder"
 done
-mount -t tmpfs -o size=32m,nosuid,nodev,noexec tmpfs "$root/scratch"
+if [ "$8" = worktree ]; then
+  mount --bind "$base/scratch" "$root/scratch"
+  mount -o remount,bind,rw,nosuid,nodev,noexec "$root/scratch"
+  ulimit -f 65536
+else
+  mount -t tmpfs -o size=32m,nosuid,nodev,noexec tmpfs "$root/scratch"
+fi
 touch "$base/hook"
 touch "$root/policy-result"
 mount --bind "$base/hook" "$root/policy-result"
@@ -188,6 +201,7 @@ export function stageGeminiReview(directory: string, p: RuntimeProfile, input: B
   check(library && lstatSync('/usr/lib/'+library).isDirectory(), 'Gemini review needs a supported Linux runtime layout', 4);
   const bundle = join(directory, 'bundle'), policy = join(directory, 'policy');
   for (const room of ['bundle','policy','task','root']) mkdirSync(join(directory, room), { mode: 0o700 });
+  if (p.runtimeMode === 'worktree') mkdirSync(join(directory, 'scratch'), { mode: 0o700 });
   const metadata = JSON.parse(readGeminiFile(join(p.runtime,'package.json'), 64 * 1024).toString('utf8'));
   check(metadata.name === '@google/gemini-cli' && metadata.version === '0.74.1' &&
     copyBundle(join(p.runtime,'bundle'), bundle) === p.bundleDigest &&
@@ -235,7 +249,7 @@ if (statSync(path).size > 16384 ||
     directory, executable: '/usr/bin/unshare',
     args: ['--user','--map-root-user','--mount','--propagation','private','--pid','--fork','--kill-child',
       ...(p.vertex ? [] : ['--net']),'/bin/sh','-c',shell,'review',directory,p.model,process.execPath,library,
-      p.vertex?.project ?? '', p.vertex?.location ?? '', p.vertex?.adcDigest ?? ''],
+      p.vertex?.project ?? '', p.vertex?.location ?? '', p.vertex?.adcDigest ?? '', p.runtimeMode ?? ''],
     hookRan: () => {
       try { return readFileSync(join(directory,'hook'),'utf8') === 'ready'; }
       catch { return false; }
