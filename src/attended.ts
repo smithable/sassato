@@ -1,4 +1,6 @@
+import { getSupervisorPolicy } from './supervisor-policy.js';
 // Cooperative attended controller. This never enables the enforced fixture path.
+import { localSeats, reservationConflict } from './allocation-holds.js';
 import { randomBytes,randomUUID } from 'node:crypto';
 import { spawn,spawnSync } from 'node:child_process';
 import { existsSync,mkdirSync,realpathSync,statSync } from 'node:fs';
@@ -245,6 +247,9 @@ function intent(s:Store,p:Row,snapshot:Row,previous?:Row):{w:Row;t:Row;token:str
       check(!s.get('SELECT id FROM checkout_bindings WHERE released_at IS NULL AND (role=? OR checkout_id=?)',p.role,p.checkout),'Checkout is already bound',4);
       check(!s.get('SELECT id FROM managed_workers WHERE checkout_id=?',p.checkout),'Checkout has a durable managed reservation',4);
       check(s.all('SELECT * FROM sessions WHERE role=?',p.role).every(row=>row.pid && row.process_start && ['ended','stale'].includes(sessionState(row))),'Existing live or unknown sessions are observe-only',4);
+      const conflict=reservationConflict(s,p.role,p.checkout,p.task);
+      check(!conflict,conflict ?? 'Start reserved',4);
+      check(localSeats(s)<Math.min(16,getSupervisorPolicy(s)?.maximum_workers ?? 16),'Human worker limit reached',4);
       s.run('INSERT INTO managed_workers(id,workspace_id,role,controller_id,generation,token_hash,state,provider,configuration_digest,updated_at,context,checkout_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',workerId,s.ws,p.role,p.controller_id,generation,workerTokenHash(token),'starting',snapshot.configuration.provider,snapshot.configuration_digest,now(),JSON.stringify({...snapshot,launch_id:launchId,terminal}),p.checkout);
     }else s.run("UPDATE managed_workers SET generation=?,token_hash=?,state='starting',pid=NULL,process_start=NULL,configuration_digest=?,context=?,updated_at=? WHERE id=?",generation,workerTokenHash(token),snapshot.configuration_digest,JSON.stringify({...snapshot,launch_id:launchId,terminal}),now(),workerId);
     const prior=previous?latest(s,previous):null;

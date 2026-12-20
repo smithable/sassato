@@ -119,3 +119,11 @@ test('release cannot hide another live role process behind the exited bound sess
   const exit=once(child,'exit');child.kill();await exit;
   assert.ok(releaseCheckout(s).released_at);
 });
+
+test('ordinary binding cannot take a checkout reserved by a numbered worker', async t => {
+  const {root,s,task} = await fixture(t);
+  const checkout = registerCheckout(s,root).checkout_id, id = task('builder');
+  s.event('allocation-reservation','fixture','reserved',{checkout,alias:'sonnet-1',task:'T99'});
+  assert.throws(() => bindCheckout(s,{checkout,directory:root,task:id,provider:'claude',session:'first'}), /numbered allocation/);
+  assert.equal(s.get('SELECT count(*) n FROM checkout_bindings').n,0);
+});

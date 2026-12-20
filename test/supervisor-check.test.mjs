@@ -57,4 +57,8 @@ test('supervise check finds a ready Codex role and never starts the provider',t=
   assert.ok(result.checks.every(row=>row.state==='met'));
   assert.equal(eventCount(f.s),before);
   assert.equal(f.s.get('SELECT count(*) n FROM managed_workers').n,0);
+  f.s.event('allocation-reservation','fixture','reserved',{checkout:f.checkout.checkout_id,task:'T99',alias:'sonnet-1'});
+  const reserved=checkFirstStart(f.s,'builder',{},host);
+  assert.equal(reserved.ready,false);
+  assert.equal(reserved.checks.find(c=>c.condition==='checkout-reservation').state,'unmet');
 });

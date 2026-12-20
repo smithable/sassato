@@ -25,3 +25,18 @@ export function occupiedSeats(s: Store): { workspace_id: number; provider: strin
     UNION ALL SELECT workspace_id,json_extract(detail,'$.provider') FROM (${reservations})`)
     .map(r => ({ workspace_id: r.workspace_id, provider: r.provider }));
 }
+
+export function reservationConflict(s: Store, role: string, checkout: string, task?: string, consuming = 0): string | undefined {
+  if (s.get(`SELECT 1 FROM (${reservations}) WHERE json_extract(detail,'$.alias')=? OR json_extract(detail,'$.checkout')=?
+    OR (workspace_id=? AND json_extract(detail,'$.task')=?) LIMIT 1`, role, checkout, s.ws, task ?? null))
+    return 'A numbered allocation reserves this role, checkout or task';
+  if (s.get(`SELECT 1 FROM events WHERE id IN (SELECT max(id) FROM events WHERE entity='supervisor-start' GROUP BY workspace_id,entity_id)
+    AND action='requested' AND id<>? AND (entity_id=? OR json_extract(detail,'$.checkout')=?
+      OR (workspace_id=? AND json_extract(detail,'$.task')=?)) LIMIT 1`, consuming, role, checkout, s.ws, task ?? null))
+    return 'A pending start reserves this role, checkout or task';
+  return undefined;
+}
+
+export function localSeats(s: Store): number {
+  return occupiedSeats(s).filter(seat => seat.workspace_id === s.ws).length;
+}

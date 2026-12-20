@@ -1,6 +1,6 @@
 // A role's first supervised generation (T2228 slice 3c): a human asks once, the service acts once. The request and its
 // outcome are sassato events; nothing else holds them.
-import { occupiedSeats, reservations } from './allocation-holds.js';
+import { localSeats, reservationConflict } from './allocation-holds.js';
 import { activeStop } from './control.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { providerHold } from './usage-readings.js';
@@ -52,7 +52,7 @@ export const rolesAsked = (s: Store): string[] =>
 
 /** A launch may already hold its seat while the request awaits an outcome. Require proof of the same launch. */
 export function usedStartSeats(s: Store): number {
-  return occupiedSeats(s).filter(seat => seat.workspace_id === s.ws).length;
+  return localSeats(s);
 }
 
 // Role names and checkout IDs are machine-wide. Task numbers and policy limits belong to one workspace.
@@ -66,13 +66,8 @@ export function startConflict(s: Store, role: string, checkout: string, task?: s
 
 // Dynamic aliases do not have a role record. Their controller checks STOP before reserving.
 export function resourceConflict(s: Store, role: string, checkout: string, task?: string): string | undefined {
-  if (s.get(`SELECT 1 FROM (${reservations}) WHERE json_extract(detail,'$.alias')=? OR json_extract(detail,'$.checkout')=?
-    OR (workspace_id=? AND json_extract(detail,'$.task')=?) LIMIT 1`, role, checkout, s.ws, task ?? null))
-    return 'A numbered allocation reserves this role, checkout or task';
-  if (s.get(`SELECT 1 FROM events WHERE id IN (SELECT max(id) FROM events WHERE entity=? GROUP BY workspace_id,entity_id)
-    AND action='requested' AND (entity_id=? OR json_extract(detail,'$.checkout')=?
-      OR (workspace_id=? AND json_extract(detail,'$.task')=?)) LIMIT 1`, START, role, checkout, s.ws, task ?? null))
-    return 'A pending start reserves this role, checkout or task';
+  const conflict = reservationConflict(s, role, checkout, task);
+  if (conflict) return conflict;
   if (s.get('SELECT 1 FROM checkout_bindings WHERE released_at IS NULL AND (role=? OR checkout_id=?)', role, checkout)
     || s.get('SELECT 1 FROM managed_workers WHERE role=? OR checkout_id=?', role, checkout))
     return `${role}'s checkout is bound or reserved by a launch`;

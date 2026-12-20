@@ -1,4 +1,5 @@
 // A read-only view of the first-start gates. The actual request and round recheck them.
+import { localSeats, reservationConflict } from './allocation-holds.js';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Store } from './storage.js';
@@ -87,7 +88,7 @@ export function checkFirstStart(s: Store, target: string, input: { task?: string
       check(checkout && directory, 'The role directory and registered checkout are required.');
       inspectCheckout(s, checkout, directory);
     }, 'Use the checkout that contains the role working directory and verify its registered identity.');
-    need('checkout-reservation', () => checkout && !s.get('SELECT id FROM checkout_bindings WHERE released_at IS NULL AND (role=? OR checkout_id=?)', role, checkout)
+    need('checkout-reservation', () => checkout && !reservationConflict(s, role, checkout, task) && !s.get('SELECT id FROM checkout_bindings WHERE released_at IS NULL AND (role=? OR checkout_id=?)', role, checkout)
       && !s.get('SELECT id FROM managed_workers WHERE checkout_id=?', checkout), 'A checkout is missing or already reserved.', 'Select a free registered checkout and reconcile any old reservation.');
     verify('ordinary-launcher', () => assertNoOrdinaryLauncher(s, role), 'Let the ordinary launcher finish or have its owner reconcile it.');
     need('start-request', () => !openStart(s, role), 'A first-start request is already open.', 'Wait for the recorded start outcome before asking again.');
@@ -105,7 +106,7 @@ export function checkFirstStart(s: Store, target: string, input: { task?: string
     need('runtime-directory', () => host.runtime && statSync(host.runtime).isDirectory(), 'XDG_RUNTIME_DIR does not name an existing directory in this CLI environment.', 'Check the runtime directory in the supervisor user environment.');
     need('policy-role', () => policy?.worker_roles.includes(role), 'The supervisor policy does not include this role.', 'Have a human configure the supervisor policy or add this worker role.');
     need('policy-repository', () => policy && checkout && policy.repository_ids.includes(registeredCheckout(s, checkout).repository_id), 'The supervisor policy does not include the checkout repository.', 'Have a human check the repository IDs in the supervisor policy.');
-    need('policy-capacity', () => policy && Number(s.get("SELECT count(*) n FROM managed_workers WHERE controller_id=? AND state NOT IN ('exited','stopped')", policy.controller_id)!.n) < policy.maximum_workers,
+    need('policy-capacity', () => policy && localSeats(s) < Math.min(16, policy.maximum_workers),
       'The policy is missing or its worker limit has been reached.', 'Check the supervisor policy and wait for a worker slot.');
     let cursorSaved = false;
     verify('notification-cursor', () => {
