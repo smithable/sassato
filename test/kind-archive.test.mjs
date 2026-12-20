@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Store, SCHEMA_VERSION } from '../dist/storage.js';
 import { initWorkspace, backupDatabase, restoreDatabase, showRecord } from '../dist/admin.js';
 import { setRole, send, acknowledgeMany } from '../dist/coordination.js';
@@ -116,6 +117,23 @@ test('a copy that fails moves nothing, and a claim is not deleted alone', async 
   assert.equal(liveIds(s, 'kind_mail').length, 6); assert.equal(s.get('SELECT count(*) n FROM archive_kind_claims').n, 0);
   assert.equal(s.get('SELECT count(*) n FROM archive_runs').n, 0);
   assert.throws(() => s.run('DELETE FROM kind_claims WHERE message_id=?', num(m.kindOnly)), /moved only by archive/);
+});
+
+test('the backup must hold the kind mail row even when its message and claims are present', async t => {
+  const { s, dir } = fixture(t);
+  const m = mailOfEveryState(s);
+  const unrelated = as(s, 'opus-1', () => send(s, ['astra-1'], 'named mail')).id;
+  const file = await backup(s, dir);
+  // Model an incomplete copy that kept the message and claim IDs but lacks the kind routing row.
+  const copy = new DatabaseSync(file, { enableForeignKeyConstraints: false });
+  try {
+    copy.prepare('UPDATE kind_mail SET message_id=? WHERE workspace_id=? AND message_id=?')
+      .run(num(unrelated), s.ws, num(m.kindOnly));
+  } finally { copy.close(); }
+
+  assert.throws(() => as(s, 'human', () => runArchive(s, { backup: file })), /backup does not hold every kind_mail row/);
+  assert.ok(liveIds(s, 'kind_mail').includes(m.kindOnly));
+  assert.equal(s.get('SELECT count(*) n FROM archive_runs').n, 0);
 });
 
 test('restore from the backup brings the kind mail and its claims back exactly, and done mail is not offered again', async t => {

@@ -708,6 +708,7 @@ PRAGMA user_version=47;
 `;
 // T4245 (T4155 slice 2): mail to a kind. The message names one kind; one slot claims it, and only its open claim holds a
 // receipt. A claim ends done (acknowledged) or released, with its reason; at most one claim per message is not released.
+// A migration that adds a kind_claims column must also rebuild kind_claims_delete_needs_copy (introduced in migration 49).
 const MIGRATION_48 = `
 CREATE TABLE kind_mail(workspace_id INTEGER NOT NULL, message_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind GLOB '[a-z]*-[*]'),
   PRIMARY KEY(workspace_id,message_id), FOREIGN KEY(workspace_id,message_id) REFERENCES messages(workspace_id,id));

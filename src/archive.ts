@@ -16,7 +16,6 @@ export interface ArchivePlan {
   held_pending_wake: string[]; waiters_armed: string[];
   /** T2766: scored_wake_delivery rows that point at an event the run would move. Such a row (a role without a cursor can leave one) stops the run on the foreign key before anything moves; named here so the stop is explained. */
   scored_wake_rows: { count: number; events: string[] };
-  /** T4245: mail to a kind stays live until T4251 moves it; how much there is, by where its claim stands. */
   /** T4251: mail to a kind the run leaves live, by where its claim stands (done: claimed and acknowledged, not yet old enough). */
   kind_mail_kept: { unclaimed: number; active: number; done: number };
   counts: { events: number; messages: number; receipts: number; kind_mail: number; kind_claims: number };
@@ -149,8 +148,12 @@ function checkBackup(s: Store, file: string): void {
 function backupHasRows(s: Store, file: string): void {
   const copy = new DatabaseSync(file, { readOnly: true });
   try {
-    for (const [name, sql, ids] of [['events', 'SELECT count(*) AS n FROM events WHERE id IN', s.all('SELECT id FROM temp.cand_events') as Row[]], ['messages', 'SELECT count(*) AS n FROM messages WHERE id IN', s.all('SELECT id FROM temp.cand_messages') as Row[]],
-      ['kind_claims', 'SELECT count(*) AS n FROM kind_claims WHERE id IN', s.all('SELECT id FROM temp.cand_kind_claims') as Row[]]] as const)
+    for (const [name, sql, ids] of [
+      ['events', 'SELECT count(*) AS n FROM events WHERE id IN', s.all('SELECT id FROM temp.cand_events') as Row[]],
+      ['messages', 'SELECT count(*) AS n FROM messages WHERE id IN', s.all('SELECT id FROM temp.cand_messages') as Row[]],
+      ['kind_mail', `SELECT count(*) AS n FROM kind_mail WHERE workspace_id=${Number(s.ws)} AND message_id IN`, s.all('SELECT message_id AS id FROM temp.cand_kind_mail') as Row[]],
+      ['kind_claims', 'SELECT count(*) AS n FROM kind_claims WHERE id IN', s.all('SELECT id FROM temp.cand_kind_claims') as Row[]],
+    ] as const)
       for (let i = 0; i < ids.length; i += 500) {
         const part = ids.slice(i, i + 500).map(r => Number(r.id));
         check(Number((copy.prepare(`${sql} (${part.map(() => '?').join(',')})`).get(...part) as Row).n) === part.length, `The backup does not hold every ${name} row to move; make a new one`, 2);
