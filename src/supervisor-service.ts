@@ -14,7 +14,7 @@ import { check, fail } from './errors.js';
 import { send, sessions, sessionState } from './coordination.js';
 import { getCheckpoint } from './checkpoints.js';
 import { activeStop } from './control.js';
-import { nudgeWork, OWN_WRITE, stalledTask } from './mail-wait.js';
+import { nudgeWork, OWN_WRITE, stalledWork, type StalledWork } from './mail-wait.js';
 import { lasted, quietAt, reportStall } from './stalls.js';
 import { observeWake, requestSupervisorPing, PING_DEADLINE_MS } from './supervisor-monitor.js';
 import { nudgePace, roleNudged, workspaceSettings } from './workspace-settings.js';
@@ -28,12 +28,11 @@ const MINUTE = 60_000;
 export const CHECKPOINT_ASK_MINUTES = 60;
 export const LOG_CAP_BYTES = 5 * 1024 * 1024;
 
-export interface Look {
+export interface Look extends StalledWork {
   role: string; at: string;
   session: 'running' | 'stale' | 'ended' | 'unknown' | 'none'; pid: number | null;
   waiter: 'boot-cleanup' | 'armed' | 'ended' | 'gone' | 'unknown' | 'none';
   last_write: string | null; checkpoint_minutes: number | null;
-  stalled_task?: string;
   tasks: number; unread: number; ready: number; jobs: number;
   ping: 'none' | 'pending' | 'overdue' | 'acknowledged' | 'late';
   nudged: boolean; stop: boolean; quiet: boolean; silent_enough: boolean; locks: string[];
@@ -60,6 +59,10 @@ export function decide(look: Look, nudgeMinutes: number): Decision {
 function decideSession(look: Look): Decision {
   // Unassigned picks and ordinary mail must not trigger the wrong kind of intervention.
   const ready = look.session === 'running' ? look.ready : look.tasks + look.unread;
+  if (look.dropped_dependency && look.session === 'running' && !look.jobs && !look.quiet && look.ping !== 'overdue') {
+    const { task, prerequisite } = look.dropped_dependency;
+    return { verdict: 'stalled', reason: `${task} still blocked by dropped prerequisite ${prerequisite}, reconcile before proceeding`, acts: ['report'] };
+  }
   if (!ready) return { verdict: 'ok', reason: 'no ready work', acts: [] };
   if (look.session === 'stale')
     return { verdict: 'dead', reason: `the recorded process is gone (session ${look.session}) with ${ready} waiting item(s)`, acts: ['report'] };
@@ -109,7 +112,7 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
     waiter: waiter.state,
     last_write: write?.created_at ?? null,
     checkpoint_minutes: checkpoint ? Math.floor((now - Date.parse(checkpoint.saved_at)) / MINUTE) : null,
-    stalled_task: stalledTask(s, role, now),
+    ...stalledWork(s, role, now),
     tasks: count("SELECT count(*) n FROM tasks WHERE workspace_id=? AND human_only=0 AND ((owner=? AND status='doing') OR (owner IS NULL AND status='open' AND for_role=?))", s.ws, role, role),
     unread: Number(mail.total),
     ready: (nudgeWork(s, role)?.tasks.length ?? 0) + Number(mail.actionable),

@@ -95,10 +95,59 @@ test('a stalled wake names only the task ID and asks for work in this turn, neve
   assert.equal((await run).reason, 'stopped');
   const [wake, stop] = f.calls().map(args => args[args.indexOf('--message') + 1]);
   assert.match(wake, new RegExp(task.id + ' and continue work in this turn'));
+  assert.match(wake, /record the blocker and run sas pick/);
   assert.doesNotMatch(wake, /Private/);
   assert.match(stop, /Check Sassato STOP/);
   assert.doesNotMatch(stop, /continue work/);
 });
+test('a wake asks for reconciliation of a dropped dependency without offering the blocked task (T3672)', async t => {
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-04T10:00:00Z') });
+  t.after(() => mock.timers.reset());
+  const f = await fixture(t);
+  const { addDependency, addTask, dropTask, takeTask } = await import('../dist/tasks.js');
+  const held = takeTask(f.worker, addTask(f.operator, { title: 'Private work', forRole: 'b' }).id);
+  const prior = addTask(f.operator, { title: 'Private prerequisite' });
+  addDependency(f.worker, held.id, prior.id);
+  dropTask(f.operator, prior.id, 'Cancelled');
+  mock.timers.tick(31 * 60_000);
+  f.worker.event('supervisor-ping', 'b', 'acknowledged');
+  send(f.operator, ['b'], 'Private message', { now: true });
+  const run = launchWatch(f.operator, 'b', f.remote, thread);
+  run.catch(() => {});
+  await until(() => f.calls().length === 1);
+  requestStop(f.operator, ['b']);
+  assert.equal((await run).reason, 'stopped');
+  const [wake, stop] = f.calls().map(args => args[args.indexOf('--message') + 1]);
+  assert.ok(wake.includes('check ' + held.id + '. Dropped prerequisite ' + prior.id));
+  assert.doesNotMatch(wake, /Private|continue work/);
+  assert.doesNotMatch(stop, /prerequisite|sas pick/);
+});
+
+test('a failed optional task lookup leaves the pending wake and STOP deliverable (T3672)', async t => {
+  const f = await fixture(t);
+  const get = Store.prototype.get;
+  let attempts = 0;
+  t.mock.method(Store.prototype, 'get', function (sql, ...args) {
+    if (sql.startsWith('SELECT provider,started_at,ended_at FROM sessions')) {
+      attempts++;
+      throw Error('Private lookup failed');
+    }
+    return get.call(this, sql, ...args);
+  });
+  send(f.operator, ['b'], 'Private message', { now: true });
+  const run = launchWatch(f.operator, 'b', f.remote, thread);
+  run.catch(() => {});
+  await until(() => f.calls().length === 1);
+  assert.equal(attempts, 1);
+  assert.match(f.calls()[0].join(' '), /Run sas wake --pending/);
+  assert.match(f.cli('wake', '--pending').stdout, /Private message/);
+  requestStop(f.operator, ['b']);
+  assert.equal((await run).reason, 'stopped');
+  assert.equal(attempts, 1, 'STOP bypasses the optional read');
+  assert.match(f.calls()[1].join(' '), /Check Sassato STOP/);
+  assert.doesNotMatch(JSON.stringify(f.calls()), /Private/);
+});
+
 test('warning despite exit zero suspends, preserves pending work, explicit close allows replay',async t=>{
   const f=await fixture(t,'warning');
   send(f.operator,['b'],'Deliver once',{now:true});

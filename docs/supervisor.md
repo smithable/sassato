@@ -635,6 +635,22 @@ handed over, this task is another one, nothing of the role is in flight and its 
 resume when the same deliverable continues, when the earlier task is still the role's, when the checkpoint is stale
 (resume and repair it), when anything is in flight (reconcile first), and whenever a condition cannot be read.
 
+### Responsive workers with stalled tasks
+
+For a running Codex worker holding work, the supervisor checks for 30 minutes without task
+progress outside quiet hours. Sending mail shows a response but leaves the task clock running.
+A checkpoint can show local progress through a changed Git head on the same branch in the
+same checkout, a new validation result or a new artifact in reported evidence. The check compares
+up to 32 saved checkpoints in the current session. It ignores changes to prose, wake cursors
+and timestamps. Record a task note for work that leaves no structured evidence.
+
+The supervisor sends a stalled report to the configured orchestrator first, then uses the
+usual escalation chain. A normal wake can name the next ready assignment. If it only waits,
+record the blocker and run `sas pick`. When no assignment is ready and a dropped prerequisite
+still blocks held work, the supervisor reports the dependency for reconciliation without
+requesting a ping. A failed hint lookup leaves the normal wake intact. STOP carries no hint.
+A stalled report never authorizes ending or replacing a session.
+
 ### Start at service start, and the runbook for hand-started Codex roles (T2426)
 
 When `supervise run` starts (boot, a WSL restart, its own restart) it asks, once, for every Claude or Codex role that is in all four of `--supervised`, `--replace-roles`, `--actuate-roles` and `--real-roles` and has no managed generation. It writes the same request a human's `supervise start` writes (marked `by: service-start`) and the round acts on it under every check of a first start (STOP, protected locks, jobs, the switch). The role is left alone, with the reason in the log line `start-all`, when: its checkpoint is missing or not current; it has multiple tasks doing or in review, or, with none active, it lacks a unique owned, unblocked open task; no registered checkout matches its working directory; its record, a start, or a block is open; a session of it may still be alive; Codex or its settings are unusable. It never guesses a task, a checkout or a checkpoint. Known limits: a request refused before its intent for a passing reason (a lock, a job, the controller not taken, older than 15 minutes because one role is acted on per round) is not asked again until the service restarts or a human asks; the controller role of the policy must be the supervisor's actor, or nothing is asked.
