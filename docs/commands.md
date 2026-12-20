@@ -408,6 +408,36 @@ not to a Git commit: `done --ref` is recorded evidence, not verified artifact id
 `task add`, `task take`, etc. are accepted aliases of their top-level task verbs. Use
 `tasks --status done --limit 20` for a bounded completed-work view; task list ordering is priority/ID.
 
+### Changing a list of task tiers
+
+Run `sassato tier-batch --workspace team T8@2:tier-3 T4@1:tier-2` to preview a list.
+Each word gives the task ID, expected version and destination tier. The read-only
+preview shows the workspace, expected and actual versions, old and new needs, and
+any exclusion. Only open, unowned, unrouted work with legacy `opus` needs (including
+the unset default) qualifies. Human-only work and pending handoffs are excluded.
+Duplicates, wildcards, files and extra fields are invalid. An excluded row leaves
+`command` null. Review the reasons and preview a new list before requesting approval.
+
+For an eligible list the preview returns one command in numeric task order, for example
+
+```sh
+sassato tier-batch --apply --workspace team T4@1:tier-2 T8@2:tier-3
+```
+
+Use the entire returned string as the sole `ask-human --command` on a separate
+coordination task. The command must fit the 10,000-character question limit.
+Only on clear approval, the named relay records the answer with the whole fresh
+chat-hook message, `--said N` and that same command as `--approves`. In its own
+session the relay runs the returned command with `--as HUMAN --approved-by-human H1`
+using the actual human and question. A bare message number, a later link or a
+previously used entry cannot authorize this operation. Use a dedicated message.
+
+Every version and destination is part of the approval. Apply checks the entire
+list again under the write lock. A change to one task requires a new preview and
+approval. The approval, all updates and each task's history commit together.
+Each `updated` event names the same `relay_action`. A failure rolls them all back.
+The ordinary single-task `update` command keeps its existing rules.
+
 ### Spare work (T1102)
 
 A spare task is work worth doing when a role has nothing else: it is never ready work. `context`, `tasks
