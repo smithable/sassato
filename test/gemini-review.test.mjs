@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,6 +14,9 @@ import { requestStop } from '../dist/control.js';
 import { geminiReview } from '../dist/launch.js';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
+const noAuth = `console.error(JSON.stringify({ session_id:'fixture-session',
+  error:{ type:'Error', code:41, message:'Please set an Auth method in your fixture settings' } }));
+process.exit(41);`;
 const cli = `import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -30,14 +33,18 @@ writeFileSync('/scratch/fixture', 'writable');
 const settings = JSON.parse(readFileSync(process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH,'utf8'));
 assert.deepEqual(settings.tools.core, []);
 assert.ok(settings.tools.exclude.includes('run_shell_command'));
-const start=spawnSync('/bin/sh',['-c',settings.hooks.SessionStart[0].hooks[0].command], {encoding:'utf8'});
+assert.equal(settings.hooksConfig.enabled,true);
+assert.equal(settings.security.auth.useExternal,true);
+const start=spawnSync('/bin/bash',['-c',settings.hooks.SessionStart[0].hooks[0].command], {
+  encoding:'utf8',input:JSON.stringify({hook_event_name:'SessionStart',source:'startup',cwd:'/task'}),
+});
 assert.equal(start.status,0);
 const before=spawnSync('/bin/sh',['-c',settings.hooks.BeforeTool[0].hooks[0].command], {
   encoding:'utf8',input:JSON.stringify({tool_name:'run_shell_command',tool_input:{command:'fixture'}}),
 });
 assert.equal(JSON.parse(before.stdout).decision,'deny');
 assert.equal(readFileSync('/scratch/guard','utf8'),'Bash');
-console.log(JSON.stringify({response:'synthetic advisory'}));
+${noAuth}
 `;
 
 const namespaces = process.platform === 'linux' && spawnSync('/usr/bin/unshare', [
@@ -114,20 +121,23 @@ test('offline CLI receives read-only input, scoped scratch and guarded permissio
   const f=fixture(t);
   const first=f.start();
   await assert.rejects(f.start(),/Launch lock exists/);
-  assert.equal((await first).status,'offline-verified');
+  assert.equal((await first).status,'offline-preflight-verified');
   await assert.rejects(f.start(),/already consumed/);
   f.clean();
 });
 
 test('mid-run STOP and a lost STOP reader abort and clean up', {skip:!namespaces}, async t => {
-  const script=cli.replace("console.log(JSON.stringify({response:'synthetic advisory'}));","setInterval(()=>{},1000);");
+  const script=cli.replace(noAuth,'setInterval(()=>{},1000);');
   for (const loseReader of [false,true]) {
     const f=fixture(t,script);
     const first=f.start();
     const refused=assert.rejects(first,/stopped|STOP/);
     const deadline=Date.now()+5_000;
     try {
-      while (!readdirSync(f.lockPath).some(name => name.startsWith('.gemini-review-') && existsSync(join(f.lockPath,name,'hook')))) {
+      while (!readdirSync(f.lockPath).some(name => {
+        const hook=join(f.lockPath,name,'hook');
+        return name.startsWith('.gemini-review-') && existsSync(hook) && readFileSync(hook,'utf8')==='ready';
+      })) {
         assert.ok(Date.now()<deadline, 'waiting for the disposable CLI namespace');
         await delay(20);
       }
@@ -146,17 +156,17 @@ test('mid-run STOP and a lost STOP reader abort and clean up', {skip:!namespaces
   }
 });
 
-test('an absent startup hook is refused even when the CLI reports success', {skip:!namespaces}, async t => {
-  const f=fixture(t,"console.log(JSON.stringify({response:'synthetic advisory'}));");
-  await assert.rejects(f.start(),/could not verify/);
-  f.clean();
+test('requires a startup hook and the no-auth boundary instead of a model response', {skip:!namespaces}, async t => {
+  for (const script of [noAuth, cli.replace(noAuth,"console.log(JSON.stringify({response:'synthetic advisory'}));")]) {
+    const f=fixture(t,script);
+    await assert.rejects(f.start(),/did not verify startup and the no-auth boundary/);
+    f.clean();
+  }
 });
 
 test('normal launch CLI dispatches the offline review and rejects watched options', {skip:!namespaces}, t => {
   const f=fixture(t);
-  const digest=f.write();
-  const args=[resolve('bin/sassato.js'),'launch',f.profile.role,'--gemini-review',f.path,'--profile-digest',digest,
-    '--db',f.s.path,'--workspace',f.profile.workspace,'--as','human','--json'];
+  const args=launchArgs(f);
   const watched=spawnSync(process.execPath,[...args,'--watched'],{encoding:'utf8'});
   assert.notEqual(watched.status,0);
   assert.match(watched.stderr,/fresh offline native launch only/);
@@ -164,7 +174,40 @@ test('normal launch CLI dispatches the offline review and rejects watched option
     encoding:'utf8',env:{...process.env,GEMINI_API_KEY:'synthetic-do-not-forward',GOOGLE_APPLICATION_CREDENTIALS:'/synthetic/credential.json'},
   });
   assert.equal(offline.status,0,offline.stderr);
-  assert.equal(JSON.parse(offline.stdout).status,'offline-verified');
-  assert.doesNotMatch(offline.stdout,/synthetic advisory/);
+  assert.deepEqual(JSON.parse(offline.stdout),{
+    role:f.profile.role,task:f.profile.task,provider:'gemini',status:'offline-preflight-verified',modelResponse:false,
+  });
+  assert.doesNotMatch(offline.stdout,/fixture settings/);
+  f.clean();
+});
+
+function launchArgs(f) {
+  return [resolve('bin/sassato.js'),'launch',f.profile.role,'--gemini-review',f.path,'--profile-digest',f.write(),
+    '--db',f.s.path,'--workspace',f.profile.workspace,'--as','human','--json'];
+}
+
+const pinnedRuntime = process.env.SASSATO_TEST_GEMINI_RUNTIME;
+test('installed pinned Gemini CLI reaches the offline boundary through launch', {skip:!namespaces || !pinnedRuntime}, t => {
+  const f=fixture(t), hash=createHash('sha256');
+  const bundle=join(pinnedRuntime,'bundle');
+  function walk(prefix) {
+    for (const entry of readdirSync(join(bundle,prefix),{withFileTypes:true}).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)) {
+      const file=join(prefix,entry.name);
+      if (entry.isDirectory()) walk(file);
+      else {
+        assert.ok(entry.isFile());
+        hash.update(JSON.stringify([file,sha(readFileSync(join(bundle,file)))])+'\n');
+      }
+    }
+  }
+  walk('');
+  f.profile.runtime=pinnedRuntime;
+  f.profile.bundleDigest=hash.digest('hex');
+  const launched=spawnSync(process.execPath,launchArgs(f),{encoding:'utf8',timeout:70_000});
+  assert.equal(launched.status,0,launched.stderr);
+  assert.deepEqual(JSON.parse(launched.stdout),{
+    role:f.profile.role,task:f.profile.task,provider:'gemini',status:'offline-preflight-verified',modelResponse:false,
+  });
+  assert.equal(launched.stderr,'');
   f.clean();
 });

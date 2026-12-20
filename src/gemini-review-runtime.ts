@@ -41,7 +41,7 @@ for path in "/usr/lib/$4" /usr/lib64; do
   mount --bind "$path" "$root$path"
   mount -o remount,bind,ro,nosuid,nodev "$root$path"
 done
-for binary in sh env umount setpriv; do
+for binary in sh bash env umount setpriv; do
   touch "$root/usr/bin/$binary"
   mount --bind "/usr/bin/$binary" "$root/usr/bin/$binary"
   mount -o remount,bind,ro,nosuid,nodev "$root/usr/bin/$binary"
@@ -78,6 +78,9 @@ const hook = `import { readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 const phase = process.argv[2];
 if (phase === 'start') {
+  const event = JSON.parse(readFileSync(0,'utf8'));
+  if (event.hook_event_name !== 'SessionStart' || event.source !== 'startup' || event.cwd !== '/task')
+    process.exit(2);
   writeFileSync('/policy-result','ready');
   process.stdout.write('{}');
 } else {
@@ -143,11 +146,14 @@ export function stageGeminiReview(directory: string, p: RuntimeProfile, input: B
     writeFileSync(join(policy,name), JSON.stringify(value), { mode: 0o400 });
   }
   json('settings.json', {
-    security: { folderTrust: { enabled: true } }, advanced: { ignoreLocalEnv: true },
+    // The pinned CLI skips early auth validation with useExternal. Its
+    // headless startup hook runs before the final, credential-free auth refusal.
+    security: { folderTrust: { enabled: true }, auth: { useExternal: true } },
+    advanced: { ignoreLocalEnv: true },
     general: { enableAutoUpdate: false }, telemetry: { enabled: false }, privacy: { usageStatisticsEnabled: false },
     tools: { core: [], exclude: ['run_shell_command','read_file','write_file','replace','web_fetch','google_web_search'] },
+    hooksConfig: { enabled: true },
     hooks: {
-      enabled: true,
       SessionStart: [{ hooks: [{ name: 'review-start', type: 'command', command: '/runtime/node /policy/hook.mjs start' }] }],
       BeforeTool: [{ matcher: '.*', hooks: [{ name: 'review-deny', type: 'command', command: '/runtime/node /policy/hook.mjs tool' }] }],
     },

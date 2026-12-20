@@ -1250,12 +1250,15 @@ launch itself and recorded as a `launch-lock` event; a lock whose launcher died 
 `launch-unlock`, and launch says so. See [provider and hook setup](integrations.md).
 
 `launch ROLE --gemini-review PROFILE --profile-digest SHA256` runs a one-use offline
-Gemini review verification from a human terminal. The Linux launcher uses the
+Gemini review preflight from a human terminal. The Linux launcher uses the
 normal role lock, checks STOP before and during the run, and gives the CLI only
 the approved read-only advisory packet and disposable scratch space. It uses
 Gemini CLI 0.74.1 with the default approval mode, excluded tools and the approved
-worker guard scripts. It reports verification status without the CLI transcript.
-The network namespace has no provider route or credentials.
+worker guard scripts. The preflight requires the CLI's actual startup hook and
+its expected credential-free exit before provider authentication. It returns
+`offline-preflight-verified` with `modelResponse: false`. The network namespace
+has no provider route or credentials. A live review requires a separately approved
+provider profile and independent readiness verification.
 
 The locally prepared JSON profile includes `version` (1), `workspace`, `role`,
 `task`, `taskVersion`, `checkout` (a registered checkout ID), `worktree`,

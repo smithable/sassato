@@ -74,17 +74,32 @@ function allowed(store: Store, p: ReviewProfile, role: string): void {
     'Gemini review conflicts with an existing session, start or checkout binding', 4);
 }
 
+// With no configured or inherited auth, Gemini CLI 0.74.1 reports this
+// error after SessionStart and before refreshing auth or dispatching a request.
+const noAuthExit = 41;
+function reachedAuthBoundary(log: string): boolean {
+  if (log.includes('Invalid configuration in ')) return false;
+  const start = log.lastIndexOf('\n{') + 1;
+  try {
+    const report = JSON.parse(log.slice(start));
+    return typeof report.session_id === 'string' && !Object.hasOwn(report, 'response') &&
+      report.error?.code === noAuthExit && report.error.type === 'Error' &&
+      typeof report.error.message === 'string' &&
+      report.error.message.startsWith('Please set an Auth method in your ');
+  } catch { return false; }
+}
+
 async function run(store: Store, p: ReviewProfile, staged: ReviewFiles): Promise<void> {
   const child = store.tx(() => {
     allowed(store, p, p.role);
     return spawn(staged.executable, staged.args, {
       cwd: staged.directory, env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' },
-      detached: true, shell: false, stdio: ['ignore', 'pipe', 'ignore'],
+      detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
     });
   });
   const result = await new Promise<{ code: number | null; stopped: boolean; verified: boolean }>(resolve => {
     let count = 0, stopped = false;
-    const output: Buffer[] = [];
+    const output: Buffer[] = [], diagnostics: Buffer[] = [];
     function abort() {
       if (stopped) return;
       stopped = true;
@@ -95,25 +110,24 @@ async function run(store: Store, p: ReviewProfile, staged: ReviewFiles): Promise
     }, 100);
     const deadline = setTimeout(abort, 60_000);
     process.on('SIGINT', abort); process.on('SIGTERM', abort);
-    child.stdout.on('data', (chunk: Buffer) => {
+    function collect(target: Buffer[], chunk: Buffer) {
       count += chunk.length;
       if (count > maxOutput) { abort(); return; }
-      output.push(chunk);
-    });
+      target.push(chunk);
+    }
+    child.stdout.on('data', (chunk: Buffer) => collect(output, chunk));
+    child.stderr.on('data', (chunk: Buffer) => collect(diagnostics, chunk));
     child.on('error', abort);
     child.once('close', code => {
       clearInterval(timer); clearTimeout(deadline);
       process.off('SIGINT', abort); process.off('SIGTERM', abort);
-      let verified = false;
-      try {
-        const response = JSON.parse(Buffer.concat(output).toString('utf8'));
-        verified = typeof response.response === 'string' && !response.error;
-      } catch { /* The raw CLI output is never returned. */ }
+      const verified = !Buffer.concat(output).toString('utf8').trim() &&
+        reachedAuthBoundary(Buffer.concat(diagnostics).toString('utf8'));
       resolve({ code, stopped, verified });
     });
   });
-  check(!result.stopped && result.code === 0 && result.verified && staged.hookRan(),
-    'Offline Gemini review stopped or could not verify its CLI result and hook', 4);
+  check(!result.stopped && result.code === noAuthExit && result.verified && staged.hookRan(),
+    'Offline Gemini preflight stopped or did not verify startup and the no-auth boundary', 4);
   allowed(store, p, p.role);
 }
 
@@ -142,7 +156,7 @@ export async function launchGeminiReview(store: Store, role: string, path: strin
       store.event('gemini-review', expected, 'consumed', { role, task: p.task, version: p.taskVersion });
     });
     await run(store, p, staged);
-    return { role, task: p.task, provider: 'gemini', status: 'offline-verified' };
+    return { role, task: p.task, provider: 'gemini', status: 'offline-preflight-verified', modelResponse: false };
   } finally {
     try { if (directory) rmSync(directory, { recursive: true, force: true }); }
     finally { release(); }
