@@ -1124,7 +1124,7 @@ with the needs asked for, the estimates given, and what the next run will ask fo
 A task carries the model class it needs and whether it leads to a heavy job. Both are set on `add` and
 `update`, and `show` and `tasks --json` print them:
 
-- `--needs sonnet|opus|core|review`: `core` is Opus with Fable's read before merge. Unset reads as `opus`;
+- `--needs tier-1|tier-2|tier-3|sonnet|opus|core|review`: the [cross-provider tiers](placement.md#built-in-checks) are opt-in. The legacy `core` is Opus with Fable's read before merge. Unset reads as `opus`;
   `update T1 --needs none` clears it.
 - `--effort low|medium|high|xhigh|max` (T2848): the effort level the task's start should use. Unset means the model's own default, and `update T1 --effort none` clears it. Who may set it is the same as for `--needs` (whoever may update the task). `show` and `tasks --json` print `effort` (null when unset). Nothing else reads it yet: no workspace map, no change to role rows, the supervisor or a resume.
 - `--heavy` / `--no-heavy`: the task leads to a gate, a benchmark or container tests.

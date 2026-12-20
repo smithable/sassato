@@ -12,6 +12,8 @@ import { isOwnedUnblockedOpenTask, registeredCheckout } from './checkouts.js';
 import { attendedConfiguration } from './attended.js';
 import { checkCodexVersion, workspaceSettings } from './workspace-settings.js';
 import { SUPERVISED } from './supervisor-kind.js';
+import { isModelTier } from './model-needs.js';
+import { placementCheck } from './placement.js';
 
 export const START = 'supervisor-start';
 
@@ -71,6 +73,10 @@ export function startable(s: Store, role: string, task: string | undefined, chec
     const t = s.task(task);
     check(t.owner === role && ['open', 'doing', 'review'].includes(t.status) && !t.human_only, 'The task must be assigned to the role and open, doing or in review', 4);
     if (t.status === 'open') check(isOwnedUnblockedOpenTask(s, t, role), 'The open task has an unresolved blocker', 4);
+    if (isModelTier(t.needs) || t.scope === 'architecture' || t.scope === 'business') {
+      const refusal = placementCheck(s, { act: 'take', role, task: t }).find(f => f.level === 'refuse');
+      check(!refusal, `Placement refuses ${role} for ${task}: ${refusal?.text}`, 4);
+    }
   }, 'Assign the role an eligible task, resolve its blockers, and use --task to select it if needed.');
   verify('registered-checkout', () => {
     check(checkout, 'Choose a registered checkout with --checkout');

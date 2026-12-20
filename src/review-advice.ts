@@ -1,7 +1,8 @@
 import { check } from './errors.js';
 import { slotsOf } from './kinds.js';
 import { authorsOf, familyOf, isCritical, placementCheck, snapshotOf } from './placement.js';
-import { adviceStop, providerOfFamily, providersAvailable } from './placement-advice.js';
+import { adviceStop, providersAvailable } from './placement-advice.js';
+import { providerOfFamily } from './model-needs.js';
 import type { Row, Store } from './storage.js';
 import { EFFORTS } from './tasks.js';
 import { advisoryUsageStatus } from './usage-advisory.js';

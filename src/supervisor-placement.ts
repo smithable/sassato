@@ -9,8 +9,9 @@ import type { Row, Store } from './storage.js';
 import { activeStop } from './control.js';
 import { send } from './coordination.js';
 import { holdActive, holdReason } from './install-hold.js';
-import { placementCheck } from './placement.js';
-import { barredRoles, classesFor, LIGHT_CATEGORIES, pick, PICK_MIN_MB, placementWarning, readyRows, type PickOptions } from './pick.js';
+import { placementCheck, roleClasses } from './placement.js';
+import { isModelTier } from './model-needs.js';
+import { barredRoles, LIGHT_CATEGORIES, pick, PICK_MIN_MB, placementWarning, readyRows, type PickOptions } from './pick.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { openStart, rolesAsked, START, startable } from './supervisor-start.js';
@@ -97,13 +98,13 @@ function unfit(s: Store, role: string, row: Row, barred: string[]): string | und
   if (barred.includes(role)) return `${role} is a human, a coordinator or outside open_work_roles`;
   if (activeStop(s, [role])) return `a STOP is active for ${role}`;
   const r = s.role(role), needs = row.needs ?? 'opus';
-  if (!classesFor(r.provider, r.model).includes(needs)) return `${role} (${r.provider} ${r.model ?? 'no model'}) does not do ${needs}`;
+  if (!roleClasses(s, role).includes(needs)) return `${role} (${r.provider} ${r.model ?? 'no model'}) does not do ${needs}`;
   const refused = placementCheck(s, { act: 'take', role, task: row }).find((f) => f.level === 'refuse');
   return refused ? `placement refuses ${role}: ${refused.text}` : undefined;
 }
 
 /** The order of fit: the task's class earlier in the role's own classes first, then the role name. */
-const fitRank = (s: Store, role: string, needs: string): number => { const r = s.role(role); return classesFor(r.provider, r.model).indexOf(needs); };
+const fitRank = (s: Store, role: string, needs: string): number => isModelTier(needs) ? 0 : roleClasses(s, role).indexOf(needs);
 
 /** Whether this wait was said already for this task version and reason, at any time (A, B, A says A once). */
 const saidWait = (s: Store, task: string, version: number, reason: string): boolean =>
@@ -424,7 +425,7 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
     const no = startBlock(role);
     if (no) return no;
     const policy = getSupervisorPolicy(s)!, used = Number(s.get('SELECT count(*) n FROM managed_workers WHERE workspace_id=?', s.ws)!.n) + rolesAsked(s).length;
-    const r = s.role(role), room = pick(s, { ...io.room, slots: policy.maximum_workers - used, needs: classesFor(r.provider, r.model), noKinds: true });
+    const room = pick(s, { ...io.room, slots: policy.maximum_workers - used, needs: roleClasses(s, role), noKinds: true });
     return room.picked.some((p) => p.task === task && p.to === 'new worker') ? undefined : `no room: ${room.reason ?? 'the pick does not give it to a new worker now'}`;
   };
   // T4240: a kind task's start is counted by the round itself, not by pick (which leaves kinds out): only a start actually
