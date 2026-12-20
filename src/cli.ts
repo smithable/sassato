@@ -53,6 +53,7 @@ import * as placement from './placement.js';
 import * as st from './stats.js';
 import { formatReportingStats, importReportingEvidence, reportingStats } from './reporting.js';
 import * as mg from './merges.js';
+import * as deferred from './deferred-review.js';
 import { timeTable, formatTimeTable } from './stats-time.js';
 import * as m from './migration.js';
 import * as l from './launch.js';
@@ -207,6 +208,11 @@ Merges:     merge record PULL --commit SHA [--task T1,T2] [--model MODEL[,MODEL]
             merge show PULL|COMMIT (read-only: its tasks, who wrote and read it, the bugs it caused) | merge remove PULL REASON (its recorder or a human)
             merge fill --repo NAME [--limit N] [--apply] (older merged pull requests, through gh; a preview without --apply)
             add and update take --caused-by PULL on a bug's task (update: none clears)
+Deferred reviews: deferred-review list [DR1] [--all] [--limit N]
+            deferred-review mode FILE | deferred-review shortage FILE | deferred-review recover DS1 EVIDENCE
+            deferred-review reserve FILE | deferred-review verify DR1 FILE | deferred-review reconcile DR1 FILE
+            deferred-review cancel DR1 REASON | deferred-review assign PROVIDER ROLE EVIDENCE | deferred-review unassign DR1 REASON
+            deferred-review verdict DR1 FILE | deferred-review verify-fix DR1 FILE | deferred-review close DR1 FILE
 Rules:      rule propose KEY (--file PATH | TEXT) [--scope all|ROLE] [--kind always|step] [--for HUMAN]
             (asks the human; the answer 1 approve or 2 reject decides; relays: workspace set --rule-relays)
             rule retire KEY REASON [--for HUMAN] | rule withdraw P1 REASON (its proposer or a human)
@@ -350,8 +356,11 @@ export const globalFlags = ['db','workspace','as','json','help','approved-by-hum
 const settled=(s:Store):void=>{try{hold.settleHold(s);}catch(error){process.stderr.write(`sassato: an install hold that ended could not be recorded: ${String((error as Error).message??error).slice(0,300)}\n`);}};
 /** All a viewer role may run; said page also needs a human to have named it in --said-viewers (T3649), pending-questions in --question-viewers (T3787), changes-page in --changes-viewers (T3798), stats-page in --stats-viewers (T3799). */
 const VIEWER_READS=['supervise status','supervise check','checkpoint show','tasks','said page','pending-questions','changes-page','stats-page'],VIEWER_REFUSED='A viewer role may only run supervise status, supervise check, checkpoint show, tasks and, when a human allows it, said page, pending-questions, changes-page and stats-page';
-export const commandGroups = ['mail','placement','workspace','role','role-notes','remote','fact','rule','feedback','topic','schedule','reminder','session','job','hold','checkout','brief','index','codex','said','words','merge'];
+export const commandGroups = ['mail','placement','workspace','role','role-notes','remote','fact','rule','feedback','topic','schedule','reminder','session','job','hold','checkout','brief','index','codex','said','words','merge','deferred-review'];
 export const allowed: Record<string,string[]> = {
+  'deferred-review list':['all','limit'],'deferred-review mode':[],'deferred-review shortage':[],'deferred-review recover':[],
+  'deferred-review reserve':[],'deferred-review verify':[],'deferred-review reconcile':[],'deferred-review cancel':[],
+  'deferred-review assign':[],'deferred-review unassign':[],'deferred-review verdict':[],'deferred-review verify-fix':[],'deferred-review close':[],
   'index build':['repo','cache'],'index update':['repo','cache','diff'],'index find':['repo','cache','limit','tests'],'index show':['repo','cache','limit','tests'],
   'relay-actions':['limit'], init:['config','humans','interactive','no-interactive','launch','dry-run','fresh','resume','no-prompt','terminal','distro','window','stop-file','new-window'], 'workspace attach':[], 'workspace settings':[], 'workspace wake-audit':['limit'], 'workspace set':['default-human','import-timezone','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','orchestrator','open-work-roles','digest-skip','wake-mode','speed','wake-roles','spare-work','spare-providers','feedback-closers','close-confirmers','rule-relays','guard-relays','said-relays','said-viewers','question-viewers','changes-viewers','stats-viewers','release-evidence','said-importers','session-role-grant','human-relays','pull-repositories','nudge-minutes','nudge-escalate','urgent-confirm-seconds','busy-cap-minutes','free-nudge-minutes','free-nudge-repeat-minutes','supervised','replace-roles','actuate-roles','real-roles','finish-roles','pick-start-roles','placement-roles','placement-start-roles','restart-roles','end-silent-roles','handover-askers','replace-tells','pace-setters','quiet-hours','checks','named-roles','slot-context'],'workspace pace':[],checks:['since','role'],explain:[],report:[],'said list':['since','search','limit','unlinked'], 'said remove':[], 'said browse':[],'said show':[], 'said link':['nothing'],'said reply':['with','unanswered','answered'],'said replies':['from-transcript','role','dry-run'],'said page':['search','questions','repeated','page','limit'],roles:[], 'role set':['provider','model','effort','permission-mode','sandbox','approval','dir','kind','viewer','autocompact','advisor','nudge'],
   add:['title','body','for','owner','priority','human-only','review-required','spare','johan-feedback','area','type','needs','effort','heavy','category','size','caused-by','topic','from-words','said','seen-tasks','ui','scope','critical','placement-reason','context'],tasks:['status','owner','for','available','limit','after','spare','kind','area','type','uncategorised','closed-since','closing','line-length','johan-feedback'],confirm:['reject'],topics:['all'],'topic add':['body','keeper','link'],'topic from':[],'topic suggest':['limit'],'topic link':['label'],'topic unlink':[],'topic close':['into','reason','acknowledged'],'schedule add':['once','daily','weekly','at','tz','every','anchor','body','for','human-only'],'schedule list':['due','all'],'schedule show':['limit'],'schedule preview':['count'],'schedule edit':['expect','title','body','for','human-only','agent-allowed','once','daily','weekly','at','tz','every','anchor'],'schedule pause':['expect','reason'],'schedule resume':['expect'],'schedule archive':['expect','reason'],'schedule tick':[],show:['limit','before-event'],
@@ -701,14 +710,14 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     else if(command==='restore') {const source=arg('backup');empty();check(str('db'),'Restore requires explicit --db NEW_FILE');result=await a.restoreDatabase(source,db,{force:bool('force'),actor});}
     else if(command==='machine') {empty();result=a.machine();}
     else {
-      const reads=['kinds','placement tier-map','placement review-advice','placement check','placement overrides','relay-actions','archive check','schedule list','schedule show','schedule preview','reminder list','reminder show','watch-status','supervise assignment','supervise status','supervise check','supervise log','role-notes show','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','stats reporting','merge show','tasks','topics','topic suggest','show','blockers','humans','pending-questions','changes-page','stats-page','session-roles','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','said page','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
+      const reads=['kinds','placement tier-map','placement review-advice','placement check','placement overrides','relay-actions','archive check','schedule list','schedule show','schedule preview','reminder list','reminder show','watch-status','supervise assignment','supervise status','supervise check','supervise log','role-notes show','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','stats reporting','merge show','deferred-review list','deferred-review verify','tasks','topics','topic suggest','show','blockers','humans','pending-questions','changes-page','stats-page','session-roles','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','said page','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
       const readonly=reads.includes(command)||['archive run','said replies'].includes(command)&&bool('dry-run')||['tier-batch','retitle','merge fill'].includes(command)&&!bool('apply')||command==='inbox'&&bool('peek')||['launch','import'].includes(command)&&bool('dry-run');
       store=new Store(db,actor,{readonly,managedWriteMode:command==='supervise reconcile'?'reconcile':command==='supervise ack'?'normal':command==='stopped'?'stop-ack':'normal'});
       const s=store;
       if(command!=='migrate') s.use(workspace);
       // Viewer commands have a read-only store and a restricted command list.
       if(command!=='migrate'&&actor&&s.get('SELECT 1 AS v FROM roles WHERE workspace_id=? AND name=? AND viewer=1',s.ws,actor)) check(readonly&&VIEWER_READS.includes(command),VIEWER_REFUSED,3);
-      if((!readonly||command==='relay-actions')&&command!=='migrate') {
+      if((!readonly||command==='relay-actions'||command.startsWith('deferred-review '))&&command!=='migrate') {
         // These observations use the existing writable-store path but do not act as the selected role.
         const observes=['doctor','hold show','issues'].includes(command)||command==='supervise policy'&&str('file')===undefined;
         const explicit=process.env.SASSATO_ROLE||undefined,own=explicit||(observes?undefined:origin.parentRole());
@@ -1080,6 +1089,19 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'merge remove': {const pull=arg('pull request');result=mg.removeMerge(s,pull,rest('reason'));break;}
         case 'merge fill': empty();result=mg.fillMerges(s,{repo:need('repo'),limit:num('limit'),apply:bool('apply')});break;
         case 'stats tasks': empty();result=st.taskStats(s,{since:str('since')});break;
+        case 'deferred-review list': {const id=p.shift();empty();result=deferred.listDeferredReviews(s,{id,all:bool('all'),limit:num('limit')});break;}
+        case 'deferred-review mode': {const file=arg('file');empty();result=deferred.recordReviewMode(s,readEvidenceJson(file));break;}
+        case 'deferred-review shortage': {const file=arg('file');empty();result=deferred.recordReviewShortage(s,readEvidenceJson(file));break;}
+        case 'deferred-review recover': {const notice=arg('shortage notice');result=deferred.recoverReviewProvider(s,notice,rest('recovery evidence'));break;}
+        case 'deferred-review reserve': {const file=arg('file');empty();result=deferred.reserveDeferredReview(s,readEvidenceJson(file));break;}
+        case 'deferred-review verify': {const id=arg('deferred review'),file=arg('file');empty();result=deferred.verifyDeferredReview(s,id,readEvidenceJson(file));break;}
+        case 'deferred-review reconcile': {const id=arg('deferred review'),file=arg('file');empty();result=deferred.reconcileDeferredMerge(s,id,readEvidenceJson(file));break;}
+        case 'deferred-review cancel': {const id=arg('deferred review');result=deferred.cancelDeferredReview(s,id,rest('reason'));break;}
+        case 'deferred-review assign': {const provider=arg('provider'),role=arg('reviewer');result=deferred.assignDeferredReview(s,provider,role,rest('availability evidence'));break;}
+        case 'deferred-review unassign': {const id=arg('deferred review');result=deferred.unassignDeferredReview(s,id,rest('reason'));break;}
+        case 'deferred-review verdict': {const id=arg('deferred review'),file=arg('file');empty();result=deferred.recordDeferredVerdict(s,id,readEvidenceJson(file));break;}
+        case 'deferred-review verify-fix': {const id=arg('deferred review'),file=arg('file');empty();result=deferred.verifyDeferredFix(s,id,readEvidenceJson(file));break;}
+        case 'deferred-review close': {const id=arg('deferred review'),file=arg('file');empty();result=deferred.closeDeferredReview(s,id,readEvidenceJson(file));break;}
         case 'stats reporting': empty();result=reportingStats(s,{since:str('since'),until:str('until')});break;
         case 'stats import-evidence': {const file=arg('file');empty();s.requireHuman();result=importReportingEvidence(s,readEvidenceJson(file,1024*1024));break;}
         case 'stats import-tokens': {const file=arg('file');empty();const fd=openSync(file,'r');let body:string;try{check(fstatSync(fd).size<=16*1024*1024,'The token file is larger than 16 MiB');body=readFileSync(fd,'utf8');}finally{closeSync(fd);}result=st.importTokens(s,body);break;}
