@@ -1325,6 +1325,22 @@ the approved ADC, the read-only review packet and disposable scratch space.
 The result contains only the bounded advisory fields `covered`,
 `unproven` and `improvement`. CLI diagnostics are withheld.
 
+For an approved plain worktree review, add `"runtimeMode":"plain"` to the
+fresh profile and approve the SHA-256 of those exact bytes. Use the same
+human `launch` command. The launcher stages the review in a private directory
+inside the registered assignment worktree and starts the pinned CLI under the
+launcher account. It uses a fresh home and settings, a read-only packet,
+disabled tools, and the launcher-controlled startup and tool-denial hooks.
+It supplies the approved Vertex ADC through its verified read-only descriptor.
+The hooks start without the provider environment or descriptor.
+
+Plain mode uses the launcher's ordinary Unix permissions. Native runtime code
+can access files available to that account. The application policy applies to
+the pinned CLI and its review tools. The launcher removes its private staging
+after a handled launch and emits a bounded failure message on failure. An abrupt
+launcher crash can leave that private directory for recovery. Omit `runtimeMode`
+for the default namespace launch.
+
 Resume: a role resumes its registered provider session. A Codex session registers no ID, so for a Codex role launch
 resumes the newest saved Codex session (CODEX_HOME or ~/.codex, sessions/) that has the role's working directory and
 whose launch prompt names the role, searching the newest 200; so a plain `launch` of a Codex role now resumes where it
