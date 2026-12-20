@@ -2,7 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { allocationAuthority } from './allocation-template.js';
 import { firstUnusedAlias } from './allocation-number.js';
-import { occupiedSeats, RESERVATION, reservations } from './allocation-holds.js';
+import { occupiedSeats, RESERVATION, reservations, sharedSeatConflict } from './allocation-holds.js';
 import { activeStop } from './control.js';
 import { check } from './errors.js';
 import { holdActive } from './install-hold.js';
@@ -39,10 +39,12 @@ function inventory(s: Store): string[] {
 function capacity(s: Store, key: string, authority: ReturnType<typeof allocationAuthority>, now: number) {
   const { bounds, input } = authority;
   const seats = occupiedSeats(s);
+  const conflict = sharedSeatConflict(seats, input.provider);
+  check(!conflict, conflict ?? 'Shared limit reached', 4);
   check(seats.length < bounds.host, 'Host budget exhausted', 4);
   check(seats.filter(r => !r.provider || r.provider === input.provider).length < bounds.provider, 'Provider budget exhausted', 4);
   const local = seats.filter(r => r.workspace_id === s.ws).length;
-  check(local < Math.min(bounds.workspace, bounds.controller), 'Workspace or controller budget exhausted', 4);
+  check(local < Math.min(16, bounds.workspace, bounds.controller), 'Workspace or controller budget exhausted', 4);
   const holds = s.all(`SELECT detail FROM (${reservations}) WHERE workspace_id=? AND json_extract(detail,'$.template')=?`, s.ws, key);
   check(holds.length < bounds.lifetime, 'Lifetime budget exhausted', 4);
   check(holds.length < bounds.template, 'Template budget exhausted', 4);
@@ -119,6 +121,7 @@ export function reserveSynthetic(s: Store, key: string, task: string, version: n
     check(selected, 'No clean unreserved checkout or task', 4);
     const id = randomBytes(16).toString('hex');
     const detail = { alias, incarnation: 1, seat, template: key, revisions, digest, task, version, heavy: row.heavy,
+      hostLimit: authority.bounds.host, providerLimit: authority.bounds.provider,
       controller: policy.controller_id, epoch: io.epoch, provider: input.provider, checkout: selected.checkout, repository: selected.repository };
     s.run('INSERT INTO role_principals(principal_id,workspace_id,role_key,alias,incarnation) VALUES(?,?,?,?,1)', id, s.ws, '@'+id, alias);
     check(!activeStop(s), 'STOP', 4);

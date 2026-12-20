@@ -1,5 +1,5 @@
 // A read-only view of the first-start gates. The actual request and round recheck them.
-import { localSeats, reservationConflict } from './allocation-holds.js';
+import { reservationConflict, startSeatConflict } from './allocation-holds.js';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Store } from './storage.js';
@@ -106,8 +106,8 @@ export function checkFirstStart(s: Store, target: string, input: { task?: string
     need('runtime-directory', () => host.runtime && statSync(host.runtime).isDirectory(), 'XDG_RUNTIME_DIR does not name an existing directory in this CLI environment.', 'Check the runtime directory in the supervisor user environment.');
     need('policy-role', () => policy?.worker_roles.includes(role), 'The supervisor policy does not include this role.', 'Have a human configure the supervisor policy or add this worker role.');
     need('policy-repository', () => policy && checkout && policy.repository_ids.includes(registeredCheckout(s, checkout).repository_id), 'The supervisor policy does not include the checkout repository.', 'Have a human check the repository IDs in the supervisor policy.');
-    need('policy-capacity', () => policy && localSeats(s) < Math.min(16, policy.maximum_workers),
-      'The policy is missing or its worker limit has been reached.', 'Check the supervisor policy and wait for a worker slot.');
+    need('policy-capacity', () => policy && !startSeatConflict(s, config.provider),
+      'The policy is missing or a worker limit has been reached.', 'Check policy and shared capacity before requesting another start.');
     let cursorSaved = false;
     verify('notification-cursor', () => {
       cursorSaved = Boolean(getNotificationProgress(s, role));

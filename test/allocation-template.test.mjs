@@ -12,7 +12,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
-import { setSupervisorPolicy } from '../dist/supervisor-policy.js';
+import { getSupervisorPolicy, setSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { approveTemplate, readTemplate, revokeTemplate, approveBudget, enableCapability, revokeControl, allocationAuthority } from '../dist/allocation-template.js';
 
 function fixture(t) {
@@ -96,6 +96,17 @@ test('template seats share enrollment limits and replacement does not count twic
   const terra = {...input,provider:'codex',model:'gpt-6.3-terra',advisor:null};
   const revision = approveTemplate(s,'second',terra,0);
   assert.equal(readTemplate(s,'second',revision).range.model,'terra');
+});
+
+test('one template seat fits 31 policy roles but a second would exceed 32', t => {
+  const {s,input} = fixture(t);
+  const workers = Array.from({length:31}, (_,i) => 'astra-' + (i+1));
+  for (const role of workers.slice(1))
+    s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(1,?,'agent')",role);
+  setSupervisorPolicy(s,{...getSupervisorPolicy(s),worker_roles:workers});
+  approveTemplate(s,'first',input,0);
+  assert.throws(() => approveTemplate(s,'second',input,0), /enrollment/);
+  assert.equal(getSupervisorPolicy(s).maximum_workers,1);
 });
 
 const limits = { template:1, provider:2, workspace:2, controller:1, host:3, starts:2, windowSeconds:60, lifetime:10 };
@@ -223,6 +234,79 @@ test('an unanswered manual start consumes the last seat and resolved requests st
   s.event('supervisor-start','astra-1','refused',{request});
   assert.equal(usedStartSeats(s),0);
   assert.throws(() => reserve(),/Start rate/);
+});
+
+for (const [label,provider,bounds,checkout,reason] of [
+  ['host','codex',{host:1},'b',/Host budget/],
+  ['shared provider','claude',{provider:1},'b',/Provider budget/],
+  ['unknown provider',null,{provider:1},'b',/Provider budget/],
+  ['checkout','codex',{},'a',/No clean/],
+  ['other provider','codex',{provider:1},'b',null],
+]) test(`cross-workspace pending manual request respects ${label} limits`, t => {
+  const {s,reserve} = reservationFixture(t,bounds);
+  s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(2,'controller','agent')");
+  s.run("INSERT INTO roles(workspace_id,name,kind,provider) VALUES(2,'worker','agent',?)",provider);
+  s.use('other');
+  recordStartRequest(s,'worker',{task:'T1',checkout});
+  s.use('fiction');
+  assert.equal(usedStartSeats(s),0);
+  if (reason) {
+    assert.throws(() => reserve(),reason);
+    assert.equal(usedStartSeats(s),0);
+  } else {
+    assert.equal(reserve().task,'T1');
+    assert.equal(usedStartSeats(s),1);
+  }
+});
+
+test('allocation off leaves unrelated manual starts available even with zero template capacity', t => {
+  const {s,input} = fixture(t);
+  const revision = approveTemplate(s,'test',input,0);
+  approveBudget(s,'test',revision,{...limits,template:0,provider:0,host:0},0);
+  assert.throws(() => allocationAuthority(s,'test',false), /No capacity/);
+  recordStartRequest(s,'astra-1',{task:'T1',checkout:'a'});
+  assert.equal(usedStartSeats(s),1);
+});
+
+test('a refused start follows demand to a new slot', t => {
+  const {s,reserve} = reservationFixture(t);
+  const request = recordStartRequest(s,'astra-1',{task:'T1',checkout:'a'});
+  s.event('supervisor-start','astra-1','refused',{request});
+  assert.throws(() => reserve(), /Prior start refusal/);
+  assert.equal(usedStartSeats(s),0);
+  assert.equal(reserve({},'T2').task,'T2');
+});
+
+for (const [label,provider,bounds,reason] of [
+  ['last host seat','codex',{host:1},/Shared host/],
+  ['last provider seat','claude',{provider:1},/Shared provider/],
+  ['uncertain provider',null,{provider:1},/Shared provider/],
+  ['different provider','codex',{provider:1},null],
+]) test(`numbered reservation precedes a foreign manual request for the ${label}`, t => {
+  const {s,reserve,gate} = reservationFixture(t,bounds);
+  reserve();
+  s.actor = 'human';
+  revokeControl(s,'test','allocation',gate);
+  s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(2,'human','human')");
+  s.run("INSERT INTO roles(workspace_id,name,kind,provider) VALUES(2,'worker','agent',?)",provider);
+  s.use('other');
+  const request = () => recordStartRequest(s,'worker',{task:'T2',checkout:'b'});
+  if (reason) assert.throws(request,reason);
+  else request();
+  assert.equal(usedStartSeats(s),reason ? 0 : 1);
+});
+
+test('heavy demand respects load and a reservation in a different workspace', t => {
+  const {s,reserve} = reservationFixture(t);
+  s.run("UPDATE tasks SET heavy=1 WHERE id=1");
+  assert.throws(() => reserve({highLoad:true}), /Machine capacity/);
+  s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(2,'controller','agent')");
+  s.use('other');
+  s.event('allocation-reservation','foreign','reserved',
+    {task:'T9',alias:'sonnet-9',checkout:'b',provider:'claude',heavy:1});
+  s.use('fiction');
+  assert.throws(() => reserve(), /Heavy work/);
+  assert.equal(reserve({},'T2').task,'T2');
 });
 
 test('concurrent controllers racing for the last seat leave exactly one intent and principal', async t => {

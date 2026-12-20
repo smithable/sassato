@@ -1,6 +1,6 @@
 // A role's first supervised generation (T2228 slice 3c): a human asks once, the service acts once. The request and its
 // outcome are sassato events; nothing else holds them.
-import { localSeats, reservationConflict } from './allocation-holds.js';
+import { localSeats, reservationConflict, startSeatConflict } from './allocation-holds.js';
 import { activeStop } from './control.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { providerHold } from './usage-readings.js';
@@ -61,7 +61,7 @@ export function startConflict(s: Store, role: string, checkout: string, task?: s
   const roles = new Set([role, s.requireActor()]);
   if (policy) roles.add(policy.controller_role);
   if (activeStop(s, [...roles])) return 'A STOP is active';
-  return resourceConflict(s, role, checkout, task);
+  return resourceConflict(s, role, checkout, task) ?? startSeatConflict(s, s.role(role).provider);
 }
 
 // Dynamic aliases do not have a role record. Their controller checks STOP before reserving.
@@ -71,8 +71,6 @@ export function resourceConflict(s: Store, role: string, checkout: string, task?
   if (s.get('SELECT 1 FROM checkout_bindings WHERE released_at IS NULL AND (role=? OR checkout_id=?)', role, checkout)
     || s.get('SELECT 1 FROM managed_workers WHERE role=? OR checkout_id=?', role, checkout))
     return `${role}'s checkout is bound or reserved by a launch`;
-  const maximum = Math.min(16, getSupervisorPolicy(s)?.maximum_workers ?? 16);
-  if (usedStartSeats(s) >= maximum) return `the policy's ${maximum} workers are all in use or asked for`;
   return undefined;
 }
 

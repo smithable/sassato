@@ -1,6 +1,6 @@
 // Experimental fixture protocol only. No CLI path supplies a real-provider
 // adapter here; production providers remain observe-only until independently gated.
-import { localSeats, reservationConflict } from './allocation-holds.js';
+import { reservationConflict, startSeatConflict } from './allocation-holds.js';
 import { randomBytes,randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { basename,dirname,resolve } from 'node:path';
@@ -237,9 +237,10 @@ export class FixtureController {
       const request = openStart(this.s,input.role);
       const consumes = start && kind===SUPERVISED && request && request.id===input.start_request &&
         input.idempotency_key==='start-'+request.id && request.task===input.task && request.checkout===input.checkout;
-      const conflict = reservationConflict(this.s,input.role,input.checkout,input.task,consumes ? request.id : 0);
+      const consuming = consumes ? request.id : 0;
+      const conflict = reservationConflict(this.s,input.role,input.checkout,input.task,consuming) ??
+        startSeatConflict(this.s,input.configuration.provider,consuming);
       check(!conflict,conflict ?? 'Start reserved',4);
-      check(localSeats(this.s) - (consumes ? 1 : 0) < Math.min(16,this.policy.maximum_workers),'Human worker limit reached',4);
       if(!context){
         const fresh=this.s.task(input.task);
         check(fresh.owner===input.role && fresh.status===task.status && !fresh.human_only,'Launch assignment changed during idle checks',4);
