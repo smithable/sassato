@@ -70,17 +70,30 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
     const heavy = row.heavy === 1;
     // T4155: work for a kind goes to a fresh slot of it, never to a holder of the same area.
     const kind = row.for_kind && !row.owner ? String(row.for_kind) : undefined;
-    const mine = areas(row), near = !kind && mine.length ? doing.find(d => eligible(d.owner) && !given.has(d.owner) && (!target || d.owner === target) && areas(d).some(a => mine.includes(a))) : undefined;
-    const holder = near ?? (target ? { owner: target, area: '' } : undefined);
-    if (holder && given.has(holder.owner)) continue;
+    const mine = areas(row), checkAffinity = !target && isModelTier(row.needs);
+    let near: Row | undefined, findings: Finding[] | undefined;
+    if (!kind && mine.length) {
+      for (const held of doing) {
+        const role = held.owner;
+        if (!eligible(role) || given.has(role) || (target && role !== target) || !areas(held).some(a => mine.includes(a))) continue;
+        if (checkAffinity) {
+          findings = placedFor(s, row, role);
+          if (!findings) continue;
+        }
+        near = held;
+        break;
+      }
+    }
+    const holder = near?.owner ?? target;
+    if (holder && given.has(holder)) continue;
     // T4154: placement first, so a refused task takes no slot and no heavy place: a line to a role is checked
     // for that role; a new worker for the role asking (offeredTask), or else for every kind of worker of the
     // task's class, and dropped only when none of them fits. Its warnings are said.
-    const findings = placedFor(s, row, holder?.owner ?? options.candidate);
+    findings ??= placedFor(s, row, holder ?? options.candidate);
     if (!findings) continue;
     if (heavy && heavyShown) continue;
     if (!holder && used >= slots) continue;
-    if (holder) given.add(holder.owner);
+    if (holder) given.add(holder);
     const why = [`priority ${row.priority}`, `open since ${String(row.created_at).slice(0, 10)}`];
     if (near) why.push(`${near.owner} holds work in ${areas(near).filter(a => mine.includes(a)).join(',')}`);
     else if (target) why.push(`routed to ${target}`);
@@ -89,7 +102,7 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
     for (const f of findings) if (!['not-running', 'stale', 'busy', 'usage'].includes(f.rule)) why.push(`placement: ${f.text}`);
     if (high) why.push(`given at one-minute load ${load} on ${cores} cores because it is ${row.category} and not heavy`);
     if (kind) why.push(`for ${kind}${slotsOf(s, kind).slots.some(r => fresh(s, r)) ? '' : `: no fresh ${kind} slot is live; one starts when a person asks (supervise start) or a finishing slot in pick_start_roles restarts`}`);
-    picked.push({ task: `T${row.id}`, title: row.title, needs: row.needs ?? 'opus', effort: row.effort ?? null, heavy, to: holder ? `to ${holder.owner}` : 'new worker', why: why.join('; '), ...(kind ? { kind } : {}) });
+    picked.push({ task: `T${row.id}`, title: row.title, needs: row.needs ?? 'opus', effort: row.effort ?? null, heavy, to: holder ? `to ${holder}` : 'new worker', why: why.join('; '), ...(kind ? { kind } : {}) });
   }
   if (high) return { ...base, picked, reason: picked.length ? `one-minute load ${load} is at or above ${cores} cores: only a task that is research, review, design or docs and not heavy is given` : `nothing picked: one-minute load ${load} is at or above ${cores} cores, and no eligible task is research, review, design or docs and not heavy` };
   return { ...base, picked, reason: picked.length ? null : 'nothing picked: no open task fits' };

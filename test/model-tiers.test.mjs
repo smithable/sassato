@@ -9,7 +9,7 @@ import { initWorkspace } from '../dist/admin.js';
 import { processIdentity, setRole } from '../dist/coordination.js';
 import { classesFor, placementCheck, roleClasses, tierMap } from '../dist/placement.js';
 import { pickWithAdvice } from '../dist/placement-advice.js';
-import { pick } from '../dist/pick.js';
+import { offeredTask, pick } from '../dist/pick.js';
 import { Store, SCHEMA_VERSION } from '../dist/storage.js';
 import { addTask, takeTask, updateTask } from '../dist/tasks.js';
 import { keepUsageSample } from '../dist/usage-advisory.js';
@@ -113,6 +113,31 @@ test('kind routes and pick require a slot with the configured provider and advis
   s.actor = 'human';
   setWorkspaceSettings(s, { advisor: {} });
   assert.equal(picked(), false);
+});
+
+test('pick and offers skip ineligible tier affinity and prefer the next eligible holder', (t) => {
+  const { s } = fixture(t);
+  setRole(s, 'a', sol);
+  setRole(s, 'b', fable);
+  setRole(s, 'c', astra);
+  const area = 'studio', room = { load: 0, mem: 8000 };
+  const work = ['tier-2', 'tier-1', 'tier-1'].map((needs, index) => addTask(s, { title: `Existing work ${index}`, area, needs }));
+  for (const [index, role] of ['a', 'b'].entries()) {
+    s.actor = role;
+    takeTask(s, work[index].id);
+  }
+  s.actor = 'human';
+  const draft = addTask(s, { title: 'UI draft', needs: 'tier-1', ui: 'draft', area, priority: 60 });
+  const named = addTask(s, { title: 'Named UI draft', needs: 'tier-1', ui: 'draft', area, forRole: 'a', priority: 70 });
+  const destination = () => pick(s, { ...room, slots: 4 }).picked.find(line => line.task === draft.id)?.to;
+  assert.equal(destination(), 'new worker');
+  assert.equal(offeredTask(s, 'c', room), draft.id);
+  assert.notEqual(offeredTask(s, 'b', room), draft.id);
+  assert.ok(!pick(s, { ...room, slots: 4 }).picked.some(line => line.task === named.id));
+  s.actor = 'c';
+  takeTask(s, work[2].id);
+  assert.equal(destination(), 'to c');
+  assert.equal(offeredTask(s, 'c', room), draft.id);
 });
 
 test('schema 50 upgrade retains task identity, links, legacy values and the unset default', (t) => {

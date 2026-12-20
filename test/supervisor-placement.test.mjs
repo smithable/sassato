@@ -144,6 +144,24 @@ test('no room, or every worker in use counting pending starts, makes the task wa
   assert.equal(f.s.task(id).owner, 'a');
 });
 
+test('tier affinity for an ineligible holder does not hide a draft from the fresh-start room check', (t) => {
+  const f = fixture(t, { start: ['b'], maximum: 2 });
+  setRole(f.s, 'b', { provider: 'codex', model: 'gpt-6.3-astra' });
+  const held = f.task('Tier-2 build', { area: 'studio', needs: 'tier-2' });
+  f.as('a', () => takeTask(f.s, held));
+  f.live('a', held);
+  f.retired('b');
+  const draft = f.task('Tier-1 UI draft', { area: 'studio', needs: 'tier-1', ui: 'draft' });
+  const [low] = f.round({ load: 0, mem: 100 });
+  assert.equal(low.outcome, 'waiting');
+  assert.match(low.reason, /no room/);
+  const [placed] = f.round();
+  assert.equal(placed.outcome, 'fresh-start', JSON.stringify(f.log));
+  assert.equal(placed.role, 'b');
+  assert.equal(openStart(f.s, 'b').task, draft);
+  assert.equal(f.s.task(held).owner, 'a');
+});
+
 test('a start whose permission is withdrawn before actuation is refused, and a STOP keeps a role out (T4227)', (t) => {
   const f = fixture(t, { start: ['a'] });
   f.retired('a');
