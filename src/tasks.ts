@@ -677,8 +677,10 @@ export function resolveBlocker(s: Store, blockerId: string, note: string): Row {
  */
 function flagStale(s: Store, rows: Row[]): Row[] {
   return rows.map((b) => {
-    if (b.kind === 'dependency' || b.status !== 'open' || !/^T\d+$/.test(String(b.waiting_on ?? ''))) return b;
-    const target = s.get('SELECT status FROM tasks WHERE workspace_id=? AND id=?', s.ws, Number(String(b.waiting_on).slice(1)));
+    if (b.kind === 'dependency' || b.status !== 'open') return b;
+    const targetId = Number(String(b.waiting_on).slice(1));
+    if (!Number.isSafeInteger(targetId) || targetId < 1 || b.waiting_on !== `T${targetId}`) return b;
+    const target = s.get('SELECT status FROM tasks WHERE workspace_id=? AND id=?', s.ws, targetId);
     if (!target || !['done', 'dropped'].includes(target.status)) return b;
     const held = s.get('SELECT owner FROM tasks WHERE workspace_id=? AND id=?', s.ws, Number(String(b.task_id).slice(1)));
     return { ...b, stale: `${b.waiting_on} is ${target.status}`, triage: held?.owner ?? null };
