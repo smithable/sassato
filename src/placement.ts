@@ -7,7 +7,7 @@
 import { currentPrincipal } from './principal-history.js';
 import { AppError, check } from './errors.js';
 import { modelKey } from './merges.js';
-import { isModelTier, modelTier, providerOfFamily, TASK_SCOPES } from './model-needs.js';
+import { isModelTier, modelTier, TASK_SCOPES } from './model-needs.js';
 import { type Row, type Store } from './storage.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { CATEGORIES, NEEDS, TYPES } from './tasks.js';
@@ -256,7 +256,7 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   const families = [...new Set(authors.flatMap(a => [a.family, a.advisor_family]).filter((x): x is string => !!x))];
   const f: Facts = { task, build: isBuild(task), critical: isCritical(task), authors, families, mixed: primary.size > 1, unknown: act === 'read' && (!authors.length || authors.some(a => !a.family || a.advisor_unknown)) };
   const me = input.subject ? { ...input.subject, session: null, model: null, advisor: null } : snapshotOf(s, role), who = { role, family: me.family, advisor_family: me.advisor_family };
-  const provider = input.subject ? input.subject.provider ?? providerOfFamily(me.family) : r.provider;
+  const provider = input.subject ? input.subject.provider : r.provider;
   if (isModelTier(task.needs)) {
     if (act !== 'read' && modelTier(provider ?? null, me.family, me.advisor_family) !== task.needs) {
       out.push({ level: 'refuse', rule: 'model-tier', text: `${role} (${me.family ?? 'unknown'}${me.advisor_family ? ` with ${me.advisor_family}` : ''}) does not fit ${task.needs}` });

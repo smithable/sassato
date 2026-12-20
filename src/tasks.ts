@@ -13,9 +13,9 @@ import { isRelay } from './said.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
 import { recordClosing } from './stats.js';
 import { mergesOf, pullRef } from './merges.js';
-import { TASK_NEEDS } from './model-needs.js';
+import { isModelTier, TASK_NEEDS, type ModelTier } from './model-needs.js';
 import { enforcePlacement, snapshotOf, SCOPES, UI_STAGES, type Act } from './placement.js';
-import { currentReservation, holdOf, isKind, kindRefusal, kindSubject, kindValue, launchedBy, namedSlot, requireSlots, slotOf } from './kinds.js';
+import { currentReservation, holdOf, isKind, kindRefusal, kindSubject, kindValue, launchedBy, namedSlot, requireSlots, slotOf, tierKindSubject } from './kinds.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { verifyAnswerAssertion, type AnswerAssertion, type AnswerCredential } from './page-answer-proof.js';
 
@@ -176,7 +176,16 @@ function placedTargets(s: Store, task: Row, reason?: string): Row {
 }
 /** T4155: a kind is checked as the would-be worker it stands for (its family and advisor). */
 function placedKind(s: Store, task: Row, kind: string, act: Act, reason?: string, extra: { pending?: string } = {}): Row {
-  const result = enforcePlacement(s, { act, role: kind, task, subject: kindSubject(kind), ...extra }, reason);
+  let tier: ModelTier | undefined;
+  if (act === 'read') {
+    if (isModelTier(task.needs) && task.ui === 'final-look' && task.work_type !== 'review') tier = 'tier-1';
+  } else if (isModelTier(task.needs)) {
+    tier = task.needs;
+  } else if (task.scope === 'architecture' || task.scope === 'business') {
+    tier = 'tier-1';
+  }
+  const subject = tier ? tierKindSubject(s, kind, tier) : kindSubject(kind);
+  const result = enforcePlacement(s, { act, role: kind, task, subject, ...extra }, reason);
   return result ? { placement: result } : {};
 }
 /** T4155 D5: the slots of a kind named by role, each asked what context it brings; --context needs one of them. */

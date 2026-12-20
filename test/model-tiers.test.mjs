@@ -9,6 +9,7 @@ import { initWorkspace } from '../dist/admin.js';
 import { processIdentity, setRole } from '../dist/coordination.js';
 import { classesFor, placementCheck, roleClasses, tierMap } from '../dist/placement.js';
 import { pickWithAdvice } from '../dist/placement-advice.js';
+import { pick } from '../dist/pick.js';
 import { Store, SCHEMA_VERSION } from '../dist/storage.js';
 import { addTask, takeTask, updateTask } from '../dist/tasks.js';
 import { keepUsageSample } from '../dist/usage-advisory.js';
@@ -89,6 +90,29 @@ test('retagging preview leaves old explicit needs, defaults and named work intac
   assert.equal(s.task(named.id).for_role, 'a');
   assert.equal(s.get('SELECT count(*) n FROM events').n, cnt);
   assert.equal(updateTask(s, opusTask.id, { version: opusTask.version, needs: 'tier-2' }).needs, 'tier-2');
+});
+
+test('kind routes and pick require a slot with the configured provider and advisor', (t) => {
+  const { s } = fixture(t);
+  setRole(s, 'sonnet-1', { ...sonnet, provider: 'codex' });
+  setWorkspaceSettings(s, { advisor: { 'sonnet-1': opus.model } });
+  const work = { title: 'Advised slot work', forRole: 'sonnet-*', needs: 'tier-3' };
+  s.actor = 'lead';
+  assert.throws(() => addTask(s, work), /does not fit tier-3/);
+  s.actor = 'human';
+  setRole(s, 'sonnet-1', sonnet);
+  setWorkspaceSettings(s, { advisor: {} });
+  s.actor = 'lead';
+  assert.throws(() => addTask(s, work), /does not fit tier-3/);
+  s.actor = 'human';
+  setWorkspaceSettings(s, { advisor: { 'sonnet-1': opus.model } });
+  s.actor = 'lead';
+  const task = addTask(s, work);
+  const picked = () => pick(s, { load: 0, mem: 8000 }).picked.some(line => line.task === task.id);
+  assert.equal(picked(), true);
+  s.actor = 'human';
+  setWorkspaceSettings(s, { advisor: {} });
+  assert.equal(picked(), false);
 });
 
 test('schema 50 upgrade retains task identity, links, legacy values and the unset default', (t) => {
