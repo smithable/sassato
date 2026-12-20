@@ -111,3 +111,83 @@ export function readTemplate(s: Store, key: string, expected: number) {
   checkCapacity(s, key, input.seats);
   return { input, ...validated };
 }
+
+type Capability = 'allocation' | 'reuse';
+type Control = Capability | 'budget';
+
+function control(s: Store, key: string, kind: Control) {
+  check(kind === 'budget' || kind === 'allocation' || kind === 'reuse', 'Unknown template control');
+  const row = s.get('SELECT id,action,detail FROM events_all WHERE workspace_id=? AND entity=? AND entity_id=? ORDER BY id DESC LIMIT 1',
+    s.ws, 'template-' + kind, name(key));
+  return row ? { revision: row.id as number, enabled: row.action === 'approved', detail: JSON.parse(row.detail) }
+    : { revision: 0, enabled: false, detail: null };
+}
+
+function changeControl(s: Store, key: string, kind: Control, expected: number, approval: (() => Row) | null) {
+  directHuman(s);
+  return s.tx(() => {
+    directHuman(s);
+    const current = control(s, key, kind);
+    check(current.revision === expected, 'Stale control revision', 4);
+    check(approval || current.enabled, 'Control already disabled', 4);
+    // Revocation must work even when the template has expired or the registry has drifted.
+    return s.event('template-' + kind, key, approval ? 'approved' : 'revoked',
+      { previous: expected, ...approval?.() });
+  });
+}
+
+const limits = ['template', 'provider', 'workspace', 'controller', 'host', 'starts', 'windowSeconds', 'lifetime'] as const;
+type Budget = Record<typeof limits[number], number>;
+
+export function approveBudget(s: Store, key: string, template: number, input: unknown, expected: number) {
+  return changeControl(s, key, 'budget', expected, () => {
+    const { input: config } = readTemplate(s, key, template);
+    fields(input, [...limits]);
+    const budget = {} as Budget;
+    for (const field of limits) {
+      const n = input[field];
+      check(Number.isSafeInteger(n) && n >= 0, 'Invalid budget limit');
+      budget[field] = n;
+    }
+    check(budget.windowSeconds > 0 && Number.isSafeInteger(budget.windowSeconds * 1000), 'Invalid start window');
+    check(budget.template <= config.seats && budget.controller <= getSupervisorPolicy(s)!.maximum_workers,
+      'Budget exceeds configured capacity');
+    return { template, budget };
+  });
+}
+
+export function enableCapability(s: Store, key: string, kind: Capability, template: number, budget: number, expected: number) {
+  check(kind === 'allocation' || kind === 'reuse', 'Unknown capability');
+  return changeControl(s, key, kind, expected, () => {
+    readTemplate(s, key, template);
+    const active = control(s, key, 'budget');
+    check(active.enabled && active.revision === budget && active.detail.template === template, 'Missing or stale budget', 4);
+    return { template, budget };
+  });
+}
+
+export function revokeControl(s: Store, key: string, kind: Control, expected: number) {
+  return changeControl(s, key, kind, expected, null);
+}
+
+// A missing approval grants zero capacity. A new approval never revives older starts.
+// Compare the returned revisions to the recorded hold again before launch.
+export function allocationAuthority(s: Store, key: string, reuse: boolean) {
+  return s.snapshot(() => {
+    check(typeof reuse === 'boolean', 'Specify whether the number is reused');
+    const budget = control(s, key, 'budget');
+    check(budget.enabled, 'Missing budget', 4);
+    const { template, budget: bounds } = budget.detail as { template: number; budget: Budget };
+    check(limits.every(field => Number.isSafeInteger(bounds[field]) && bounds[field] > 0), 'No capacity', 4);
+    const config = readTemplate(s, key, template);
+    function required(kind: Capability) {
+      const gate = control(s, key, kind);
+      check(gate.enabled && gate.detail.template === template && gate.detail.budget === budget.revision,
+        kind + ' disabled or stale', 4);
+      return gate.revision;
+    }
+    const revisions = { template, budget: budget.revision, allocation: required('allocation'),
+      reuse: reuse ? required('reuse') : null };
+    return { ...config, bounds, revisions };
+  });
+}

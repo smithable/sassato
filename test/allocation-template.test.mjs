@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
 import { setSupervisorPolicy } from '../dist/supervisor-policy.js';
-import { approveTemplate, readTemplate, revokeTemplate } from '../dist/allocation-template.js';
+import { approveTemplate, readTemplate, revokeTemplate, approveBudget, enableCapability, revokeControl, allocationAuthority } from '../dist/allocation-template.js';
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'template-'));
@@ -88,4 +88,53 @@ test('template seats share enrollment limits and replacement does not count twic
   const terra = {...input,provider:'codex',model:'gpt-6.3-terra',advisor:null};
   const revision = approveTemplate(s,'second',terra,0);
   assert.equal(readTemplate(s,'second',revision).range.model,'terra');
+});
+
+const limits = { template:1, provider:2, workspace:2, controller:1, host:3, starts:2, windowSeconds:60, lifetime:10 };
+
+test('separate approvals default off and reuse revocation leaves fresh allocation intact', t => {
+  const {s,input} = fixture(t);
+  const a = approveTemplate(s,'test',input,0);
+  assert.throws(() => allocationAuthority(s,'test',false), /Missing budget/);
+  const b = approveBudget(s,'test',a,limits,0);
+  const r = enableCapability(s,'test','reuse',a,b,0);
+  assert.throws(() => allocationAuthority(s,'test',true), /allocation disabled/);
+  const g = enableCapability(s,'test','allocation',a,b,0);
+  assert.deepEqual(allocationAuthority(s,'test',true).revisions,{template:a,budget:b,allocation:g,reuse:r});
+  revokeControl(s,'test','reuse',r);
+  assert.throws(() => allocationAuthority(s,'test',true), /reuse disabled/);
+  assert.equal(allocationAuthority(s,'test',false).revisions.allocation,g);
+  const next = approveBudget(s,'test',a,limits,b);
+  assert.throws(() => allocationAuthority(s,'test',false), /allocation disabled or stale/);
+  assert.throws(() => enableCapability(s,'test','allocation',a,b,g), /stale budget/);
+  enableCapability(s,'test','allocation',a,next,g);
+  revokeControl(s,'test','budget',next);
+  assert.throws(() => allocationAuthority(s,'test',false), /Missing budget/);
+});
+
+test('budget limits and control changes fail closed for bad inputs and agent writes', t => {
+  const {s,input} = fixture(t);
+  const a = approveTemplate(s,'test',input,0);
+  for (const patch of [{template:2},{controller:2},{host:-1},{provider:1.5},{starts:undefined},
+    {windowSeconds:0},{lifetime:2**53},{restart:true}])
+    assert.throws(() => approveBudget(s,'test',a,{...limits,...patch},0));
+  const b = approveBudget(s,'test',a,{...limits,host:0},0);
+  const g = enableCapability(s,'test','allocation',a,b,0);
+  assert.throws(() => allocationAuthority(s,'test',false), /No capacity/);
+  assert.throws(() => enableCapability(s,'test','budget',a,b,0), /Unknown capability/);
+  s.actor = 'astra-1';
+  assert.throws(() => approveBudget(s,'test',a,limits,b), /human/);
+  assert.throws(() => enableCapability(s,'test','reuse',a,b,0), /human/);
+  assert.throws(() => revokeControl(s,'test','allocation',g), /human/);
+});
+
+test('template replacement fences prior authority and stale revocations cannot change it', t => {
+  const {s,input} = fixture(t);
+  const a = approveTemplate(s,'test',input,0);
+  const b = approveBudget(s,'test',a,limits,0);
+  const g = enableCapability(s,'test','allocation',a,b,0);
+  approveTemplate(s,'test',input,a);
+  assert.throws(() => allocationAuthority(s,'test',false), /superseded/);
+  assert.throws(() => revokeControl(s,'test','allocation',0), /Stale control/);
+  revokeControl(s,'test','allocation',g);
 });
