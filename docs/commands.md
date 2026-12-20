@@ -2022,6 +2022,39 @@ It also prints the merged pull requests per model (merged since the date) and th
 (dropped tasks are not counted). One that two models wrote counts for both; one with no known author is under `unknown`; bugs whose
 pull request is not recorded are counted apart. See [Merged pull requests](#merged-pull-requests).
 
+`sas stats reporting [--since DATE] [--until DATE] [--json]` counts confirmed closes in the time window.
+The end is exclusive and defaults to the current time. The start defaults to seven days before the end.
+The report includes counts and coverage for closing snapshots, effort, verdict severity and CI. The JSON
+lists the underlying task and pull request observations with audit event IDs. CI attempts are grouped by
+pull request and head. A merge commit is never used as the pull request head. CI coverage counts known
+attempts and cannot establish how many unrecorded attempts ran.
+
+Use `review --severity none|low|medium|high|critical` to record the highest severity for that verdict.
+Use `done --disposition work|administrative` to classify a close. An omitted value remains unknown.
+Only explicit `work` closes enter the linked-work comparison. Requested and configured effort are the
+values stored at close. Verified execution effort comes from a separate observation tied to a claim and
+its registered provider session. Launch flags and role configuration alone cannot supply that observation.
+
+`sas stats import-evidence FILE --as HUMAN` records a human operator's verified metadata summary in the
+workspace audit log. Supply only the fields in this version 1 example. Use the provider's recorded execution
+ID and timestamp, the task's claim event and the effort observed for that execution. Omit an execution if
+the provider only reports its startup settings. For GitHub Actions use the full head SHA, workflow run ID,
+attempt number and final conclusion. Use `null` for a pending conclusion. A later observation may add the
+conclusion. A repeated observation is idempotent and a conflicting identity or conclusion rejects the batch.
+The import reads the supplied JSON summary. Do not include transcripts, provider payloads or workflow logs.
+
+```json
+{
+  "version": 1,
+  "executions": [
+    {"source":"provider-run-summary","task":"T123","claim":"E456","run":"fixture-run-1","observed_at":"2026-12-20T08:30:00Z","effort":"medium"}
+  ],
+  "ci": [
+    {"source":"github-actions","repository":"example/project","pull":12,"head":"0123456789abcdef0123456789abcdef01234567","run":1234,"attempt":2,"conclusion":"success"}
+  ]
+}
+```
+
 `sas stats import-tokens FILE` reads token figures a helper outside sassato writes: one line per session span,
 `role session-id from to input output cached`, tab or space separated, times in ISO form; an empty line or one that
 starts with # is skipped. A bad line refuses the whole file with its line number; the same span (role, session, from,
