@@ -1257,8 +1257,8 @@ Gemini CLI 0.74.1 with the default approval mode, excluded tools and the approve
 worker guard scripts. The preflight requires the CLI's actual startup hook and
 its expected credential-free exit before provider authentication. It returns
 `offline-preflight-verified` with `modelResponse: false`. The network namespace
-has no provider route or credentials. A live review requires a separately approved
-provider profile and independent readiness verification.
+has no provider route or credentials. The live Vertex AI entry has its own
+profile and operator requirements.
 
 The locally prepared JSON profile includes `version` (1), `workspace`, `role`,
 `task`, `taskVersion`, `checkout` (a registered checkout ID), `worktree`,
@@ -1269,6 +1269,26 @@ lowercase SHA-256. The bundle digest hashes an LF-terminated stream of JSON
 `[relativePath, fileDigest]` pairs with sorted names at each directory
 level in the package's `bundle` directory. The profile digest covers the exact
 JSON file bytes. Keep profiles and packet content outside source control.
+
+`launch ROLE --gemini-live-review PROFILE --profile-digest SHA256` is the
+separate live Vertex AI command for an approved human operator. Use an installed
+and reviewed Sassato build, a fresh named Gemini assignment with its own
+registered worktree, and a Gemini CLI 0.74.1 bundle that matches the approved
+digest. Add a `vertex` object to the local review profile. Set `project`
+and `location` to the approved Vertex AI project and model location. Set
+`adc` to the absolute path of the approved private Google user ADC file
+and `adcDigest` to its SHA-256. The file must belong to the launcher user
+and have no group or other permissions. If it names a quota project, use
+the same Vertex AI project. The launcher binds this file read-only without
+copying it into the review worktree.
+
+Use the live command only after provider access, usage and the assignment
+are ready, and with an approved packet digest. Run from a human terminal
+with `--as HUMAN` and `--workspace WORKSPACE`. The CLI uses the
+standard Vertex AI route and host DNS and network. The sandbox exposes
+the approved ADC, the read-only review packet and disposable scratch space.
+The result contains only the bounded advisory fields `covered`,
+`unproven` and `improvement`. CLI diagnostics are withheld.
 
 Resume: a role resumes its registered provider session. A Codex session registers no ID, so for a Codex role launch
 resumes the newest saved Codex session (CODEX_HOME or ~/.codex, sessions/) that has the role's working directory and

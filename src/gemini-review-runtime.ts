@@ -1,28 +1,55 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { check } from './errors.js';
 
 interface Guard { path: string; digest: string }
-interface RuntimeProfile { model: string; runtime: string; bundleDigest: string; guards: Guard[] }
+export interface VertexProfile { project: string; location: string; adc: string; adcDigest: string }
+interface RuntimeProfile { model: string; runtime: string; bundleDigest: string; guards: Guard[]; vertex?: VertexProfile }
+export interface ReviewCredential { fd: number; secrets: string[] }
 export interface ReviewFiles { directory: string; executable: string; args: string[]; hookRan(): boolean }
 
 export function readGeminiFile(path: string, limit: number): Buffer {
   check(isAbsolute(path), 'Gemini review input paths must be absolute', 4);
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try { return readBounded(fd, limit); }
+  finally { closeSync(fd); }
+}
+
+function readBounded(fd: number, limit: number): Buffer {
+  const stat = fstatSync(fd);
+  check(stat.isFile() && stat.size <= limit, 'Gemini review input is not a bounded regular file', 4);
+  const bytes = Buffer.alloc(stat.size + 1);
+  let offset = 0;
+  while (offset < bytes.length) {
+    const count = readSync(fd, bytes, offset, bytes.length - offset, null);
+    if (!count) break;
+    offset += count;
+  }
+  check(offset === stat.size, 'Gemini review input changed while reading', 4);
+  return bytes.subarray(0, offset);
+}
+
+export function openReviewCredential(vertex: VertexProfile): ReviewCredential {
+  let fd: number | undefined;
   try {
+    fd = openSync(vertex.adc, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const stat = fstatSync(fd);
-    check(stat.isFile() && stat.size <= limit, 'Gemini review input is not a bounded regular file', 4);
-    const bytes = Buffer.alloc(stat.size + 1);
-    let offset = 0;
-    while (offset < bytes.length) {
-      const count = readSync(fd, bytes, offset, bytes.length - offset, null);
-      if (!count) break;
-      offset += count;
-    }
-    check(offset === stat.size, 'Gemini review input changed while reading', 4);
-    return bytes.subarray(0, offset);
-  } finally { closeSync(fd); }
+    check(stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0, 'Private ADC file permissions required');
+    const bytes = readBounded(fd, 16 * 1024);
+    check(createHash('sha256').update(bytes).digest('hex') === vertex.adcDigest, 'ADC digest changed');
+    const adc = JSON.parse(bytes.toString('utf8'));
+    check(adc.type === 'authorized_user' && typeof adc.refresh_token === 'string' && adc.refresh_token.length >= 16 &&
+      typeof adc.client_secret === 'string' && adc.client_secret.length >= 16 && typeof adc.client_id === 'string' && adc.client_id.length > 0 &&
+      Object.keys(adc).every(key => ['type','refresh_token','client_secret','client_id','quota_project_id','universe_domain','account'].includes(key)) &&
+      (adc.universe_domain === undefined || adc.universe_domain === 'googleapis.com') &&
+      (adc.quota_project_id === undefined || adc.quota_project_id === vertex.project),
+      'Approved Google user ADC required');
+    return { fd, secrets: [adc.refresh_token, adc.client_secret] };
+  } catch {
+    if (fd !== undefined) closeSync(fd);
+    check(false, 'Could not verify the private Google user ADC file against the review profile', 4);
+  }
 }
 
 const shell = String.raw`set -eu
@@ -49,6 +76,15 @@ done
 touch "$root/runtime/node" "$root/dev/null"
 mount --bind "$3" "$root/runtime/node"
 mount -o remount,bind,ro,nosuid,nodev "$root/runtime/node"
+if [ -n "$5" ]; then
+  mkdir "$root/etc"
+  touch "$root/etc/resolv.conf" "$root/runtime/adc.json"
+  mount --bind "$base/policy/resolv.conf" "$root/etc/resolv.conf"
+  mount -o remount,bind,ro,nosuid,nodev,noexec "$root/etc/resolv.conf"
+  mount --bind /proc/self/fd/3 "$root/runtime/adc.json"
+  mount -o remount,bind,ro,nosuid,nodev,noexec "$root/runtime/adc.json"
+  exec 3<&-
+fi
 mount --bind /dev/null "$root/dev/null"
 mount -t proc -o ro,nosuid,nodev,noexec proc "$root/proc"
 for folder in task policy bundle; do
@@ -66,12 +102,21 @@ cd "$root"
 cd /
 /usr/bin/umount -l /old
 cd /task
+prompt="Review the supplied read-only advisory packet."
+if [ -n "$5" ]; then
+  /usr/bin/setpriv --no-new-privs --securebits=+noroot,+noroot_locked --inh-caps=-all --ambient-caps=-all --bounding-set=-all \
+    /runtime/node /policy/verify-adc.mjs "$7"
+  prompt="$prompt Reply with just a JSON object with covered and unproven arrays of short strings, and one short improvement string."
+  set -- GOOGLE_GENAI_USE_VERTEXAI=true "GOOGLE_CLOUD_PROJECT=$5" "GOOGLE_CLOUD_LOCATION=$6" GOOGLE_APPLICATION_CREDENTIALS=/runtime/adc.json
+else
+  set --
+fi
 exec /usr/bin/setpriv --no-new-privs --securebits=+noroot,+noroot_locked --inh-caps=-all --ambient-caps=-all --bounding-set=-all \
   /usr/bin/env -i HOME=/scratch TMPDIR=/scratch PATH=/usr/bin LANG=C.UTF-8 GEMINI_CLI_HOME=/scratch GEMINI_CLI_NO_RELAUNCH=1 \
   GEMINI_CLI_SYSTEM_SETTINGS_PATH=/policy/settings.json \
-  GEMINI_CLI_TRUSTED_FOLDERS_PATH=/policy/trust.json \
+  GEMINI_CLI_TRUSTED_FOLDERS_PATH=/policy/trust.json "$@" \
   /runtime/node /bundle/gemini.js --approval-mode default --model "$model" --output-format json \
-  --prompt "Review the supplied read-only advisory packet." < /task/review.txt
+  --prompt "$prompt" < /task/review.txt
 `;
 
 const hook = `import { readFileSync, writeFileSync } from 'node:fs';
@@ -89,8 +134,9 @@ if (phase === 'start') {
     if (event.tool_name === 'run_shell_command') {
       const input = JSON.stringify({ ...event, hook_event_name: 'PreToolUse', tool_name: 'Bash' });
       const guards = JSON.parse(readFileSync('/policy/guards.json','utf8'));
+      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GOOGLE_')));
       for (const guard of guards) spawnSync('/runtime/node', ['/policy/guards/'+guard], {
-        input, stdio: ['pipe','ignore','ignore'], timeout: 500, shell: false
+        input, stdio: ['pipe','ignore','ignore'], timeout: 500, shell: false, env
       });
     }
   } finally {
@@ -148,7 +194,7 @@ export function stageGeminiReview(directory: string, p: RuntimeProfile, input: B
   json('settings.json', {
     // The pinned CLI skips early auth validation with useExternal. Its
     // headless startup hook runs before the final, credential-free auth refusal.
-    security: { folderTrust: { enabled: true }, auth: { useExternal: true } },
+    security: { folderTrust: { enabled: true }, auth: p.vertex ? { selectedType: 'vertex-ai', enforcedType: 'vertex-ai' } : { useExternal: true } },
     advanced: { ignoreLocalEnv: true },
     general: { enableAutoUpdate: false }, telemetry: { enabled: false }, privacy: { usageStatisticsEnabled: false },
     tools: { core: [], exclude: ['run_shell_command','read_file','write_file','replace','web_fetch','google_web_search'] },
@@ -161,10 +207,21 @@ export function stageGeminiReview(directory: string, p: RuntimeProfile, input: B
   json('trust.json', { '/task': 'TRUST_FOLDER' });
   json('guards.json', names);
   writeFileSync(join(policy,'hook.mjs'), hook, { mode: 0o400 });
+  if (p.vertex) {
+    writeFileSync(join(policy,'resolv.conf'), readGeminiFile(realpathSync('/etc/resolv.conf'), 16 * 1024), { mode: 0o400 });
+    writeFileSync(join(policy,'verify-adc.mjs'), `import { createHash } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
+const path = '/runtime/adc.json';
+if (statSync(path).size > 16384 ||
+    createHash('sha256').update(readFileSync(path)).digest('hex') !== process.argv[2]) process.exit(1);
+`, { mode: 0o400 });
+  }
   writeFileSync(join(directory,'task','review.txt'), input, { mode: 0o400 });
   return {
     directory, executable: '/usr/bin/unshare',
-    args: ['--user','--map-root-user','--mount','--propagation','private','--pid','--fork','--kill-child','--net','/bin/sh','-c',shell,'review',directory,p.model,process.execPath,library],
+    args: ['--user','--map-root-user','--mount','--propagation','private','--pid','--fork','--kill-child',
+      ...(p.vertex ? [] : ['--net']),'/bin/sh','-c',shell,'review',directory,p.model,process.execPath,library,
+      p.vertex?.project ?? '', p.vertex?.location ?? '', p.vertex?.adcDigest ?? ''],
     hookRan: () => {
       try { return readFileSync(join(directory,'hook'),'utf8') === 'ready'; }
       catch { return false; }
