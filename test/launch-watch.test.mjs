@@ -10,7 +10,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
 import { Store } from '../dist/storage.js';
 import { initWorkspace,status,renderStatus } from '../dist/admin.js';
-import { registerSession,send } from '../dist/coordination.js';
+import { acknowledge,registerSession,send,setRole } from '../dist/coordination.js';
+import { readPendingWake } from '../dist/pending-wake.js';
+import { acknowledgeSupervisorPing, supervisorStatus } from '../dist/supervisor-monitor.js';
+import { lookAt, runRound } from '../dist/supervisor-service.js';
 import { requestStop } from '../dist/control.js';
 import { saveNotificationProgress,getNotificationProgress } from '../dist/notification-progress.js';
 import { launchWatch,reconcileWatch,handedOver } from '../dist/launch-watch.js';
@@ -134,6 +137,121 @@ test('a turn longer than the deadline keeps the one queued wake: one alert, rece
   assert.equal((await run).reason,'stopped');
   assert.equal(f.worker.all("SELECT id FROM messages WHERE sender='b' AND body LIKE '%no receipt for five minutes%'").length,1);
 });
+// T3509. Replay the three observed deadline-to-ack intervals. A turn is
+// still working on wake A while the launcher queues the ping as wake B.
+for (const [scenario, lateBy] of [
+  ['T3501', 10_000], ['T3659', 109_225], ['T3711', 264_935],
+  ['qualifying write', 10_000], ['silence', null],
+]) {
+  test('queued ping during a prior turn: ' + scenario, async t => {
+    const { addTask, takeTask, noteTask } = await import('../dist/tasks.js');
+    const start = Date.parse('2026-12-15T07:19:36Z');
+    const pace = 15 * 60_000;
+    t.mock.timers.enable({ apis: ['Date'], now: start - pace - 60_000 });
+    const at = ms => t.mock.timers.tick(start + ms - Date.now());
+    const f = await fixture(t);
+    const { operator, worker } = f;
+    setRole(operator, 'lead', { kind: 'agent', provider: 'claude' });
+    setWorkspaceSettings(operator, { supervised_roles: ['b'], nudge_minutes: 15, nudge_escalate: 'lead' });
+    const task = takeTask(worker, addTask(operator, { title: 'Held work', forRole: 'b' }).id);
+    const round = (now = Date.now()) => runRound(operator, now, { locks: [], log() {} })[0].decision;
+    const monitor = () => supervisorStatus(operator).workers.find(w => w.role === 'b').responsiveness;
+    const look = () => lookAt(operator, 'b', Date.now(), []);
+    const confirmed = () => worker.all(`SELECT created_at FROM events WHERE entity='watch-dispatch'
+      AND action='returned' AND json_extract(detail,'$.confirmed')=1 ORDER BY id`);
+    const reports = () => worker.all("SELECT body FROM messages WHERE body LIKE 'Standing still%'");
+
+    at(-5000);
+    const first = send(operator, ['b'], 'Start the previous turn', { now: true });
+    let observed;
+    const run = launchWatch(operator, 'b', f.remote, thread, () => (observed = Date.now()));
+    run.catch(() => {});
+    try {
+      await until(() => confirmed().length === 1);
+      at(2000);
+      const wakeA = readPendingWake(worker, thread);
+      assert.equal(wakeA.result.message.id, first.id);
+      assert.ok(wakeA.commit([]).saved);
+      acknowledge(worker, first.id);
+      worker.event('session', 'b', 'busy');
+      const before = getNotificationProgress(worker);
+
+      // The service stamps the request with its earlier round time.
+      at(9000);
+      assert.equal(round(start).verdict, 'nudge');
+      const ping = monitor().ping;
+      assert.equal(Date.parse(ping.requested_at), start);
+      assert.equal(Date.parse(ping.deadline), start + 120_000);
+      const event = worker.get("SELECT created_at FROM events WHERE entity='supervisor-ping' AND action='requested'");
+      assert.equal(Date.parse(event.created_at), start + 9000);
+      at(10_000);
+      await until(() => confirmed().length === 2);
+      assert.equal(Date.parse(confirmed()[1].created_at), start + 10_000);
+      const wrote = scenario === 'qualifying write';
+      if (wrote) {
+        at(102_000);
+        noteTask(worker, task.id, 'Progress during the previous turn');
+      }
+      at(121_000);
+      // Let the launcher observe the outstanding delivery while the prior
+      // turn is busy. Poll scheduling uses real timers, elapsed time does not.
+      await until(() => observed === Date.now());
+      assert.equal(monitor().state, 'overdue');
+      assert.equal(look().ping, wrote ? 'none' : 'pending');
+      assert.equal(round().verdict, wrote ? 'ok' : 'pending');
+      assert.equal(monitor().ping.acknowledged_at, null);
+      assert.deepEqual(getNotificationProgress(worker), before);
+      assert.deepEqual(reports(), []);
+
+      if (lateBy === null) {
+        at(pace);
+        // The task is now 31 minutes old. Its separate progress check can
+        // report a stall even though the ping itself is still within grace.
+        const boundary = look();
+        assert.equal(boundary.stalled_task, task.id);
+        assert.equal(boundary.ping, 'pending');
+        at(pace + 1);
+        assert.equal(round().verdict, 'unanswered');
+        assert.equal(reports().length, 1);
+        assert.equal(monitor().ping.acknowledged_at, null);
+      } else {
+        at(120_000 + lateBy - 5000);
+        // The longest turn also crosses the launcher's receipt warning.
+        if (scenario === 'T3711') {
+          await until(() => worker.get("SELECT id FROM events WHERE entity='watch-dispatch' AND action='overdue'"));
+          assert.equal(round().verdict, 'pending');
+        }
+        worker.event('session', 'b', 'free');
+        const wake = readPendingWake(worker, thread);
+        assert.equal(wake.result.nonce, ping.nonce);
+        assert.ok(wake.commit([]).saved);
+        assert.throws(() => wake.commit([]), /already consumed/);
+        const after = getNotificationProgress(worker);
+        assert.equal(after.version, before.version + 1);
+        assert.equal(after.cursor, wake.result.cursor);
+        assert.ok(after.cursor > before.cursor);
+        assert.equal(monitor().ping.acknowledged_at, null);
+        at(120_000 + lateBy);
+        const ack = acknowledgeSupervisorPing(worker, wake.result.nonce, wake.result.generation);
+        assert.equal(Date.parse(ack.acknowledged_at) - Date.parse(ping.deadline), lateBy);
+        assert.equal(monitor().state, 'late');
+        assert.equal(look().ping, wrote ? 'none' : 'acknowledged');
+        assert.equal(round().verdict, 'ok');
+        assert.deepEqual(getNotificationProgress(worker), after);
+        assert.deepEqual(reports(), []);
+      }
+      assert.equal(f.calls().length, 2);
+      assert.equal(worker.get("SELECT count(*) n FROM events WHERE entity='wake-delivery' AND action='pending'").n, 2);
+      assert.equal(worker.get('SELECT count(*) n FROM supervisor_pings').n, 1);
+      assert.equal(worker.get("SELECT count(*) n FROM events WHERE entity='supervisor-restart'").n, 0);
+      assert.equal(f.child.exitCode, null);
+    } finally {
+      requestStop(operator, ['b']);
+      assert.equal((await run).reason, 'stopped');
+    }
+  });
+}
+
 test('a wake waiting for its receipt ends the watch when the app server is gone, saying so',async t=>{
   const f=await fixture(t);
   send(f.operator,['b'],'Work',{now:true});
