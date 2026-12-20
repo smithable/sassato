@@ -34,12 +34,17 @@ function latest(s: Store, w: Row): Row {
   check(t, 'Generation has no durable transition', 4);
   return t;
 }
-/** The human's switch, STOP, and nothing of the role's own still running: read before and again inside each write. */
+/** Assignment reads and lifecycle writes both require supervision to be enabled and STOP clear. */
 function permitted(s: Store, w: Row): void {
   check(allowedKind(s, w.role, JSON.parse(w.context)), 'Real provider management is disabled', 4);
   const controller = getSupervisorPolicy(s)?.controller_role;
   check(controller, 'No supervisor policy', 4);
   check(!activeStop(s, [w.role, controller]), 'STOP prevents supervised lifecycle work', 4);
+}
+
+/** Only transitions require settled jobs and waiters. Check before and again inside each write. */
+function permittedWrite(s: Store, w: Row): void {
+  permitted(s, w);
   settled(s, w.role);
 }
 
@@ -59,7 +64,7 @@ export function supervisedAssignment(s: Store): Row {
 export function reconcileSupervised(s: Store, externalId: string): Row {
   const w = worker(s, s.requireActor()), t = latest(s, w), snapshot = JSON.parse(w.context) as Row;
   ownCaller(s, w, worker);
-  permitted(s, w);
+  permittedWrite(s, w);
   check(w.state === 'reconciling' && t.state === 'reconciling' && t.bootstrap_released_at, 'Bootstrap is not released for reconciliation', 4);
   text(externalId, 'provider conversation identity', 200);
   check(externalId !== w.external_id, 'A distinct conversation identity is required', 4);
@@ -70,7 +75,7 @@ export function reconcileSupervised(s: Store, externalId: string): Row {
   // Read recovery inputs without consuming receipts or advancing progress.
   const initial = context(s), mail = inbox(s, { peek: true, limit: 100 });
   return s.tx(() => {
-    permitted(s, w);
+    permittedWrite(s, w);
     assertSupervisorReservation(s, w.role, snapshot);
     sameWorker(s, w, worker);
     check(digest(latest(s, w)) === digest(t), 'Generation transition changed', 4);
@@ -130,7 +135,7 @@ function refuseUnfitHeld(s: Store, w: Row): void {
 export function readySupervised(s: Store, report: unknown, expected: number): Row {
   const w = worker(s, s.requireActor()), launched = JSON.parse(w.context) as Row, reported = validateBriefInput(report);
   ownCaller(s, w, worker);
-  permitted(s, w);
+  permittedWrite(s, w);
   check(w.state === 'running', 'Worker must be running before handover', 4);
   refuseWithdrawnReady(s, w);
   refuseUnfitHeld(s, w);
@@ -147,7 +152,7 @@ export function readySupervised(s: Store, report: unknown, expected: number): Ro
   const body = { version: 1, reported, observed: { ...snapshot, worker_generation: w.generation, binding_id: binding.id }, readiness: 'supervised; the worker declares every tool and background job ended; no enforced barrier or containment' };
   check(Buffer.byteLength(JSON.stringify(body)) <= 32768, 'Complete brief exceeds 32768 bytes');
   return s.tx(() => {
-    permitted(s, w);
+    permittedWrite(s, w);
     assertSupervisorReservation(s, w.role, snapshot);
     sameWorker(s, w, worker);
     refuseWithdrawnReady(s, w);
