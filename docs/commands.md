@@ -1312,7 +1312,10 @@ the launcher restores the prior named open assignment. The profile remains
 consumed and the task version advances. To retry, inspect the task and approve
 a new profile for its current version. A concurrent task update keeps its own
 state. Leave `claimOpen` out when launching a review that already has an
-active claim.
+active claim. When the live launch fails, Sassato reports a fixed reason for
+cancellation, rejected CLI configuration, child exit, an unverified startup
+hook or an invalid advisory. A child exit names its exit code when available
+and whether the startup hook was observed.
 
 Use the live command only after provider access, usage and the assignment
 are ready, and with an approved packet digest. Run from a human terminal

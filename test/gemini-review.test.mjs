@@ -187,8 +187,8 @@ function launchArgs(f, mode='--gemini-review') {
 }
 
 const pinnedRuntime = process.env.SASSATO_TEST_GEMINI_RUNTIME;
-test('installed pinned Gemini CLI reaches the offline boundary through launch', {skip:!namespaces || !pinnedRuntime}, t => {
-  const f=fixture(t), hash=createHash('sha256');
+function usePinnedRuntime(profile) {
+  const hash=createHash('sha256');
   const bundle=join(pinnedRuntime,'bundle');
   function walk(prefix) {
     for (const entry of readdirSync(join(bundle,prefix),{withFileTypes:true}).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)) {
@@ -201,8 +201,13 @@ test('installed pinned Gemini CLI reaches the offline boundary through launch', 
     }
   }
   walk('');
-  f.profile.runtime=pinnedRuntime;
-  f.profile.bundleDigest=hash.digest('hex');
+  profile.runtime=pinnedRuntime;
+  profile.bundleDigest=hash.digest('hex');
+}
+
+test('installed pinned Gemini CLI reaches the offline boundary through launch', {skip:!namespaces || !pinnedRuntime}, t => {
+  const f=fixture(t);
+  usePinnedRuntime(f.profile);
   const launched=spawnSync(process.execPath,launchArgs(f),{encoding:'utf8',timeout:70_000});
   assert.equal(launched.status,0,launched.stderr);
   assert.deepEqual(JSON.parse(launched.stdout),{
@@ -309,7 +314,7 @@ test('native live command scopes matching impersonated ADC and returns only the 
 
 test('live review discards failing diagnostics and refuses a credential in the advisory', {skip:!namespaces}, async t => {
   for (const [ending,reason] of [
-    ["console.error(adc.source_credentials.client_secret);process.exit(9);",/did not complete/],
+    ["console.error(adc.source_credentials.client_secret);process.exit(9);",/^Gemini review child exited with code 9 after the startup hook$/],
     ["console.log(JSON.stringify({response:JSON.stringify({covered:[adc.source_credentials.refresh_token],unproven:[],improvement:'Review'})}));",/publishable advisory/],
     ["console.log(JSON.stringify({response:JSON.stringify({covered:[],unproven:[],improvement:adc.source_credentials.client_secret})}));",/publishable advisory/],
   ]) {
@@ -324,9 +329,24 @@ test('live review discards failing diagnostics and refuses a credential in the a
   }
 });
 
+test('live review reports fixed failure stages without child details', {skip:!namespaces}, async t => {
+  for (const [script, message] of [
+    [`console.error('Invalid configuration in ' + ${JSON.stringify(dummySecret)}); process.exit(1);`,
+      'Gemini review CLI configuration was rejected'],
+    [`console.error(${JSON.stringify(dummySecret)}); process.exit(9);`,
+      'Gemini review child exited with code 9 before the startup hook'],
+    [`${liveSuccess}`, 'Gemini review did not verify its startup hook'],
+  ]) {
+    const f=fixture(t,script);
+    withVertex(f);
+    await assert.rejects(f.start(true), {message,code:4});
+    f.clean();
+  }
+});
+
 test('mid-run STOP terminates the dummy live CLI and releases the role lock', {skip:!namespaces}, async t => {
   const f=fixture(t,liveCli.replace(liveSuccess,'setInterval(()=>{},1000);'));
-  const original=withVertex(f), pending=assert.rejects(f.start(true),/stopped/);
+  const original=withVertex(f), pending=assert.rejects(f.start(true), {message:'Gemini review stopped because launch admission changed',code:4});
   const deadline=Date.now()+5_000;
   try {
     while (!readdirSync(f.lockPath).some(name => {
@@ -342,6 +362,38 @@ test('mid-run STOP terminates the dummy live CLI and releases the role lock', {s
   }
   assert.equal(readFileSync(f.profile.vertex.adc,'utf8'),original);
   f.clean();
+});
+
+test('pinned Vertex CLI reaches its startup hook with a synthetic ADC in an isolated network', {skip:!namespaces || !pinnedRuntime}, async t => {
+  const f=fixture(t);
+  withVertex(f);
+  usePinnedRuntime(f.profile);
+  const child=spawn('/usr/bin/unshare',['--user','--map-root-user','--net','--',process.execPath,...launchArgs(f,'--gemini-live-review')],{
+    env:{PATH:process.env.PATH,LANG:'C.UTF-8'},stdio:['ignore','pipe','pipe'],
+  });
+  let output='',error='';
+  child.stdout.setEncoding('utf8').on('data',data=>{output+=data;});
+  child.stderr.setEncoding('utf8').on('data',data=>{error+=data;});
+  const done=new Promise((res,rej)=>{child.once('close',res);child.once('error',rej);});
+  const deadline=Date.now()+25_000;
+  try {
+    while (!existsSync(f.lockPath) || !readdirSync(f.lockPath).some(name=>{
+      const hook=join(f.lockPath,name,'hook');
+      return name.startsWith('.gemini-review-') && existsSync(hook) && readFileSync(hook,'utf8')==='ready';
+    })) {
+      assert.equal(child.exitCode,null,error);
+      assert.ok(Date.now()<deadline,'waiting for the network-isolated pinned CLI startup hook');
+      await delay(20);
+    }
+    requestStop(f.s,[f.profile.role]);
+    assert.equal(await done,4,error);
+    assert.equal(output,'');
+    assert.deepEqual(JSON.parse(error),{error:'Gemini review stopped because launch admission changed',code:4});
+    f.clean();
+  } finally {
+    if (child.exitCode===null && child.signalCode===null) child.kill('SIGTERM');
+    await done;
+  }
 });
 
 function humanAdvisory(t, script=liveCli) {
@@ -482,7 +534,7 @@ test('failed human Gemini launch restores an unchanged named open task', {skip:!
   const f=humanAdvisory(t,liveCli.replace(liveSuccess,'process.exit(9);'));
   const task=f.okay('add','Failing Gemini advisory','--for',f.role,'--type','review');
   const profile=f.profile(task);
-  f.refuses(/did not complete/,...f.args(profile));
+  f.refuses(/child exited with code 9 after the startup hook/,...f.args(profile));
   const open=f.okay('show',task.id);
   assert.equal(open.status,'open');
   assert.equal(open.owner,task.owner);
@@ -512,6 +564,7 @@ test('failed operator launch preserves a concurrent task edit', {skip:!namespace
     }
     const noted=f.okay('note',task.id,'Concurrent operator note.');
     assert.equal(await done,4,error);
+    assert.match(error,/Gemini review stopped because launch admission changed/);
     const current=f.okay('show',task.id);
     assert.equal(current.status,'doing');
     assert.equal(current.owner,f.role);
