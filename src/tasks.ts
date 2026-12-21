@@ -1,4 +1,4 @@
-import { apiRequest, apiScope, checkApiApproval, verifyApiVerdict } from './api-review.js';
+import { preparedRequest, apiScope, checkApiApproval, verifyApiVerdict } from './api-review.js';
 import { mayHoldSecret, plain } from './withhold.js';
 import { similarQuestions } from './similar.js';
 import { markWork, openTopicsOf, requireWordsCleared } from './words.js';
@@ -561,7 +561,7 @@ export function reviewTask(s: Store, task: string, options: ReviewOptions): Row 
 
 export function recordApiReview(s: Store, task: string, expected: number, reviewer: string, scope: unknown, proof: unknown, install?: Row): Row {
   return s.tx(() => {
-    const request = apiRequest(s,task,expected,reviewer,scope,install);
+    const request = preparedRequest(s,task,expected,reviewer,scope,install);
     const verdict = verifyApiVerdict(s,request,proof);
     return applyReview(s,task,{ approve:verdict.decision === 'approve', note:verdict.note,
       severity:verdict.severity, expected_version:expected }, { ...request, verdict, recorder:s.requireActor() });

@@ -29,13 +29,14 @@ function fixture(t, submitted=scope) {
   ]});
   s.use('fixture');
   const keys=generateKeyPairSync('ed25519');
-  const profile={provider,model,toolDigest:sha('fixture-only'),install:true,
+  const profile={provider,model,recorder:'second',toolDigest:sha('fixture-only'),install:true,
     publicKey:keys.publicKey.export({format:'der',type:'spki'}).toString('base64')};
   setApiTool(s,'reader',profile);
   const {id}=addTask(s,{title:'Fixture only',forRole:'builder',reviewRequired:true});
   s.actor='builder';
   takeTask(s,id);
   const {version}=submitTask(s,id,'Synthetic diff',['reader'],{apiScope:submitted});
+  s.actor='second';
   const request=(input=scope,install)=>apiRequest(s,id,version,'reader',input,install);
   const record=(proof,input=scope,install)=>recordApiReview(s,id,version,'reader',input,proof,install);
   function attest(request, patch={}) {
@@ -49,7 +50,7 @@ function fixture(t, submitted=scope) {
 test('CLI rehearsal: no live reviewer, actor distinct, immutable verdict and no replay',t=>{
   const {s,dir,id,version,attest}=fixture(t);
   const cli=(...args)=>spawnSync(process.execPath,['bin/sassato.js','api-review',...args,'--db',s.path,
-    '--workspace','fixture','--as','builder','--expect',String(version),'--json'],{encoding:'utf8'});
+    '--workspace','fixture','--as','second','--expect',String(version),'--json'],{encoding:'utf8'});
   const input=join(dir,'scope.json'), proof=join(dir,'proof.json');
   writeFileSync(input,JSON.stringify(scope));
   const prepare=cli('prepare',id,'reader',input);
@@ -61,11 +62,11 @@ test('CLI rehearsal: no live reviewer, actor distinct, immutable verdict and no 
   assert.equal(s.task(id).reviewed_by,'reader');
   const event=s.get("SELECT actor,detail FROM events WHERE action='review-approved'");
   const detail=JSON.parse(event.detail);
-  assert.equal(event.actor,'builder');
+  assert.equal(event.actor,'second');
   assert.equal(detail.api_review.reviewer,'reader');
   assert.equal(detail.actor_model.session,null);
   assert.equal(detail.actor_model.family,'fable');
-  assert.equal(detail.recorder_model.family,'astra');
+  assert.equal(detail.recorder_model.family,'fable');
   assert.notEqual(run().status,0);
   assert.equal(s.task(id).version,version+1);
   assert.equal(s.get('SELECT count(*) n FROM standing_install_reviews').n,0);
@@ -76,16 +77,20 @@ test('reject, require a new submission and bind the prior rejection to the rerea
   const proof=attest(request(),{decision:'reject',severity:'high',unresolved:true,reread:true});
   assert.equal(record(proof).status,'doing');
   assert.throws(()=>record(proof));
+  s.actor='builder';
   const {version}=submitTask(s,id,'Fixed fixture',['reader'],{apiScope:scope});
+  s.actor='second';
   const next=apiRequest(s,id,version,'reader',scope);
   assert.ok(next.rejection);
   assert.throws(()=>recordApiReview(s,id,version,'reader',scope,proof),/signature/);
   assert.equal(recordApiReview(s,id,version,'reader',scope,attest(next)).reviewed_by,'reader');
 });
 
-test('unknown, altered and unresolved evidence fail closed, even for the human recorder',t=>{
+test('unknown, altered and unresolved evidence fail closed, for the enrolled recorder',t=>{
   const {s,id,version,request,record,attest,profile}=fixture(t);
   const challenge=request(), proof=attest(challenge);
+  assert.throws(()=>request(),/already requested/);
+  assert.throws(()=>record(attest({...challenge,nonce:'changed'})),/signature/);
   assert.throws(()=>request({...scope,inputDigest:sha('other input')}),/scope/);
   assert.throws(()=>setApiTool(s,'reader',profile),/human/);
   assert.throws(()=>apiRequest(s,id,version,'second',scope),/absent/);
@@ -111,8 +116,11 @@ test('revocation, rotation, competing review and STOP invalidate pending evidenc
   setApiTool(s,'reader');
   assert.throws(()=>record(proof),/revoked/);
   setApiTool(s,'reader',profile);
+  s.actor='second';
   assert.throws(()=>record(proof),/signature/);
-  const fresh=attest(request());
+  assert.throws(()=>request(),/already requested/);
+  const fresh=proof;
+  s.actor='human';
   requestStop(s,['reader']);
   assert.throws(()=>record(fresh),/STOP/);
   assert.equal(s.task(id).version,version);
@@ -121,7 +129,7 @@ test('revocation, rotation, competing review and STOP invalidate pending evidenc
 test('a concurrent verdict supersedes the signed version',t=>{
   const {s,id,version,request,record,attest}=fixture(t);
   const proof=attest(request());
-  const other=new Store(s.path,'second',{managedCredentials:{}});
+  const other=new Store(s.path,'reader',{managedCredentials:{}});
   try {
     other.use('fixture');
     reviewTask(other,id,{expected_version:version,approve:false,note:'Needs revision'});
@@ -146,11 +154,30 @@ test('install scope, replay and baseline are atomic with the review, revocation 
   assert.throws(()=>record(proof,input,{...evidence,replayBuild:'f'.repeat(16)}),/signature/);
   assert.throws(()=>apply(proof,evidence,{...baseline,build:'f'.repeat(16)}),/baseline/);
   const bad={...evidence,replayConfig:'f'.repeat(64)};
-  assert.throws(()=>apply(attest(request(input,bad)),bad,baseline),/fingerprint/);
+  assert.throws(()=>apply(proof,bad,baseline),/scope/);
+  const other=fixture(t,input);
+  const invalid=other.attest(other.request(input,bad));
+  assert.throws(()=>other.s.tx(()=>{other.record(invalid,input,bad);recordInstallReview(other.s,other.id,bad,baseline);}),/fingerprint/);
   assert.equal(s.task(id).version,version);
   assert.equal(apply(proof,evidence,baseline).receipt,'IR1');
   assert.equal(s.get('SELECT reviewer FROM standing_install_reviews').reviewer,'reader');
   s.actor='human';
   setApiTool(s,'reader');
   assert.throws(()=>checkApiApproval(s,id),/revoked/);
+});
+
+test('an author cannot solicit or suppress a verdict as recorder, even if enrolled',t=>{
+  const {s,id,profile,request,record,attest}=fixture(t);
+  const proof=attest(request());
+  for(const role of ['builder','same','human','reader']) {
+    s.actor=role;
+    assert.throws(()=>request(),/recorder/);
+    assert.throws(()=>record(proof),/recorder/);
+  }
+  s.actor='human';
+  setApiTool(s,'reader',{...profile,recorder:'builder'});
+  s.actor='builder';
+  assert.throws(()=>request(),/recorder/);
+  assert.throws(()=>record(proof),/recorder/);
+  assert.equal(s.task(id).reviewed_by,null);
 });

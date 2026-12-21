@@ -890,11 +890,13 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           const evidence=str('install-evidence')===undefined?undefined:parseInstallReview(readEvidenceJson(need('install-evidence')));
           const proof=command==='api-review record'?readEvidenceJson(arg('verdict')):undefined;
           empty();
+          const installed=evidence&&proof!==undefined&&(proof as Row)?.decision==='approve'?installedSassato():undefined;
           result=s.tx(()=>{
             if(proof===undefined)return apiRequest(s,task,version,role,scope,evidence);
             const reviewed=t.recordApiReview(s,task,version,role,scope,proof,evidence);
             if(!evidence||!reviewed.reviewed_by)return reviewed;
-            return {...reviewed,installReceipt:recordInstallReview(s,task,evidence,installedSassato())};
+            check(installed,'Missing installation baseline');
+            return {...reviewed,installReceipt:recordInstallReview(s,task,evidence,installed)};
           });break;
         }
         case 'review': {

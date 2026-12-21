@@ -42,12 +42,14 @@ export function setApiTool(s: Store, reviewer: string, raw?: unknown): Row {
     name(reviewer);
     if (raw === undefined) return { revoked:s.event('api-review-tool',reviewer,'revoked') };
     check(!activeStop(s),'STOP prevents API review enrollment',4);
-    const config = fields(raw,'publicKey toolDigest model provider install');
+    const config = fields(raw,'publicKey toolDigest model provider install recorder');
     keyOf(config.publicKey);
     const profile = identity(s,reviewer);
+    const recorder = name(config.recorder);
+    check(recorder !== reviewer && s.workRole(recorder).kind === 'agent','Expected a separate recording agent',3);
     check(config.model === profile.model && config.provider === profile.provider && typeof config.install === 'boolean'
       && (!config.install || profile.tier === 'tier-1'), 'API tool does not match reviewer or install eligibility',3);
-    const tool = { ...profile, publicKey:config.publicKey, toolDigest:digest(config.toolDigest),
+    const tool = { ...profile, recorder, publicKey:config.publicKey, toolDigest:digest(config.toolDigest),
       install:config.install, epoch:randomUUID() };
     return { registered:s.event('api-review-tool',reviewer,'registered',tool), ...profile };
   });
@@ -93,13 +95,15 @@ export function apiScope(raw: unknown) {
   return { inputDigest:digest(scope.inputDigest), pull:pull && {repository:pull.repository,number:pull.number,head:pull.head,tree:pull.tree} };
 }
 
-export function apiRequest(s: Store, task: string, version: number, reviewer: string, raw: unknown, install?: Row): Row {
+function requestFields(s: Store, task: string, version: number, reviewer: string, raw: unknown, install?: Row): Row {
   const row = s.task(task), recorder = s.requireActor();
   check(!s.relay && !s.role(recorder).viewer && !activeStop(s),'STOP, relay or viewer prevents API review',3);
   check(row.version === version && row.status === 'review' && !row.human_only && !row.reviewed_by,
     'Need a pending review at the exact task version',4);
   const tool = trusted(s,reviewer);
   const authors = eligible(s,row,reviewer);
+  check(tool.recorder === recorder && recorder !== row.owner && authors.every(a => a.role !== recorder)
+    && s.workRole(recorder).kind === 'agent','Only the enrolled non-author recorder may request or deliver a decision',3);
   const scope = apiScope(raw), pull = scope.pull;
   check(!isCritical(row) || tool.tier === 'tier-1','Critical work requires a top-tier API reviewer',3);
   if (install) check(tool.install && pull?.repository === SASSATO_INSTALL_REPOSITORY && pull.number === install.pull &&
@@ -117,10 +121,38 @@ export function apiRequest(s: Store, task: string, version: number, reviewer: st
       (!prior || prior.model === tool.model), 'A rejection requires resubmission and the original reviewer',4);
   }
   return { protocol:'sassato-api-review-v1', database:coordinationIdentity(s.path), workspace:s.workspace,
-    task, version, submission:sub.id, submissionDigest:createHash('sha256').update(sub.detail).digest('hex'),
+    task, version, recorder, submission:sub.id, submissionDigest:createHash('sha256').update(sub.detail).digest('hex'),
     rejection:rejection?.id ?? null, authors, ...identity(s,reviewer), epoch:tool.epoch, toolDigest:tool.toolDigest,
     ...scope,
     install:install ?? null };
+}
+
+// One challenge per submission. Only the independent recorder receives it.
+// The approved service must deliver its first decision directly and idempotently.
+export function apiRequest(s: Store, task: string, version: number, reviewer: string, raw: unknown, install?: Row): Row {
+  return s.tx(() => {
+    const request = requestFields(s,task,version,reviewer,raw,install);
+    check(!pendingChallenge(s,task,request.submission),'API review already requested for this submission',4);
+    const nonce = randomUUID();
+    s.event('api-review',task,'prepared',{nonce, digest:requestDigest(request)});
+    return {...request,nonce};
+  });
+}
+
+function requestDigest(request: Row) {
+  return createHash('sha256').update(JSON.stringify(request)).digest('hex');
+}
+
+function pendingChallenge(s: Store, task: string, submission: number) {
+  return s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='api-review' AND entity_id=? AND action='prepared' AND id>? ORDER BY id DESC LIMIT 1",s.ws,task,submission);
+}
+
+export function preparedRequest(s: Store, task: string, version: number, reviewer: string, raw: unknown, install?: Row): Row {
+  const request = requestFields(s,task,version,reviewer,raw,install);
+  const event = pendingChallenge(s,task,request.submission);
+  const challenge = event && JSON.parse(event.detail);
+  check(challenge && challenge.digest === requestDigest(request),'Missing challenge or changed API signature scope',4);
+  return {...request,nonce:challenge.nonce};
 }
 
 export function verifyApiVerdict(s: Store, request: Row, raw: unknown): Row {

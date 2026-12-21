@@ -2572,7 +2572,7 @@ variables can be exported directly. Compare the estimated counts with
 
 ## Signed API reviews
 
-A task owner can record a decision produced by an independently operated review tool.
+An enrolled recording agent delivers decisions directly from an independent review tool.
 No reviewer session is needed. There are no trusted issuers by default. Existing submissions,
 free-text reviews and merge ledgers cannot be imported. Human enrollment is separate from
 provider access, and none of these commands contacts a provider.
@@ -2583,6 +2583,10 @@ A human verifies the tool build, review policy, exact model and public key out o
 Use a dedicated Ed25519 key held by the approved review service, inaccessible to authors,
 recorders, model prompts, checkouts and Sassato. The service must construct its own verdict
 from the authenticated provider response. It must never offer a generic signing endpoint.
+It must accept requests only from the enrolled recorder over an authenticated channel,
+verify the challenge against Sassato and persist the first decision per submission before
+returning it. Retries must deliver that same decision, including rejections, directly to
+the recorder. Never let an author select, discard or rerun a verdict.
 It must verify the requested tool digest, actual provider and model, permitted scope,
 complete reviewed input bytes and required rereads before signing. Keep provider credentials
 and raw responses in the service. A signature authenticates the service's attestation.
@@ -2591,12 +2595,15 @@ tool that cannot enforce this contract.
 
 Run `sas api-review trust reader profile.json` directly as a human. The profile contains
 only `publicKey` (base64 DER SPKI), `toolDigest` (lowercase SHA-256), `provider`, `model`
-and `install` (boolean). Use an existing agent role with the exact model and no advisor.
+`recorder` (a separate agent role) and `install` (boolean). The recorder must be distinct
+from every author, the owner and the reviewer. Use an existing reviewer with the exact
+model and no advisor.
 The workspace determines family, tier and placement. Critical work and installation
 require tier 1. Set install to false unless explicitly approved. Registration replaces
 the previous trust epoch. A human can run `sas api-review revoke reader` even during STOP.
 Rotation or revocation invalidates outstanding signatures and unconsumed approvals.
-Neither operation rewrites the audit history.
+Even human completion requires a fresh review after invalidation. Neither operation
+rewrites the audit history.
 
 ### Recording a decision
 
@@ -2608,12 +2615,16 @@ packet against that repository and revision. Never include secrets or personal d
 
 ```sh
 sas submit T1 "Ready for review" --reviewer reader --api-scope scope.json
+# Switch to the independent recorder for both commands below.
 sas api-review prepare T1 reader scope.json --expect 3 --json > request.json
-# The approved service reads the request and packet and returns verdict.json.
+# The approved service delivers verdict.json directly to the enrolled recorder.
 sas api-review record T1 reader scope.json verdict.json --expect 3
 ```
 
-Use the version returned by submit. The recorder uses their own role. The request binds
+Use the version returned by submit. Preparation records one challenge per submission.
+A second prepare is refused. Retain the request for delivery retries. If delivery fails,
+resolve any outstanding decision with the independent service before resubmitting.
+The request binds the single-use nonce, recorder,
 the database, workspace, task, submission, reviewer, authors, trust epoch and scope.
 Use the request object in the field order emitted by prepare. The service signs the UTF-8
 bytes of ECMAScript `JSON.stringify({request,decision,note,severity,unresolved,reread})`
@@ -2623,7 +2634,7 @@ Use a nonempty sanitized note of at most 8192 characters, a review severity and 
 booleans. A required further read, unresolved finding or severity above low precludes
 approval. Return a rejection for blocking findings. A rejection returns work to its
 owner. A new API read must cover the rejection on a new submission with the original
-reviewer. An intervening task edit or competing decision invalidates a prepared request.
+reviewer. This includes the latest rejection even across reopening. An intervening task edit or competing decision invalidates a prepared request.
 Use the ordinary review path if the submission no longer qualifies.
 
 For installation, pass the same `--install-evidence FILE` to prepare and record, using
