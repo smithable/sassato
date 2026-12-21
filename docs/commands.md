@@ -1315,6 +1315,13 @@ Both need a clean linked worktree at the specified commit. The result reports th
 assignment and required source access mode. The dry run starts no worker and
 leaves the worktree and launch reservations untouched.
 
+A profile may also include `toolPolicy` with `directory` (an existing private
+launcher directory outside the worktree) and `guards` (one or more approved
+modules with an absolute `path` and a SHA-256 `digest`). The complete profile
+digest covers this policy. When supplied, the dry run checks the directory and
+the guard bytes without running or staging the guards. The internal worker file
+transport requires a policy from the approved profile.
+
 `launch ROLE --gemini-review PROFILE --profile-digest SHA256` runs a one-use offline
 Gemini review preflight from a human terminal. The Linux launcher uses the
 normal role lock, checks STOP before and during the run, and gives the CLI only

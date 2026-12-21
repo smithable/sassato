@@ -33,22 +33,28 @@ function allows(stdout: string): boolean {
     message(hook.permissionDecisionReason) && message(hook.additionalContext);
 }
 
-/** Prepare guards inside a launcher-owned directory that neither file-tool root exposes. */
-export function stageGeminiWorkerGuards(options: GuardOptions) {
-  const { policyRoot, worktree, scratch, guards } = options;
-  check([policyRoot, worktree, scratch].every(path => isAbsolute(path) && realpathSync(path) === path),
+export function checkGeminiWorkerGuards({ policyRoot, worktree, guards }: Omit<GuardOptions, 'scratch'>) {
+  check([policyRoot, worktree].every(path => isAbsolute(path) && realpathSync(path) === path),
     'Gemini worker guard directories must be absolute physical paths', 4);
   const policy = lstatSync(policyRoot);
   check(policy.isDirectory() && policy.uid === process.getuid?.() && (policy.mode & 0o077) === 0 &&
-    ![worktree, scratch].some(root => insideCheckout(root, policyRoot)),
+    !insideCheckout(worktree, policyRoot),
     'Gemini worker guards require a private launcher directory outside tool roots', 4);
   const names = guards.map(guard => basename(guard.path));
   check(names.length >= 1 && names.length <= 16 && new Set(names).size === names.length &&
     names.every(name => /^[a-z0-9][a-z0-9-]*\.mjs$/.test(name)),
     'Gemini worker guards require unique approved module files', 4);
-  const approved = guards.map((guard, index) => ({
+  return guards.map((guard, index) => ({
     name: names[index], digest: guard.digest, bytes: readApprovedGeminiGuard(guard),
   }));
+}
+
+/** Prepare guards inside a launcher-owned directory that neither file-tool root exposes. */
+export function stageGeminiWorkerGuards(options: GuardOptions) {
+  const { policyRoot, worktree, scratch } = options;
+  check(isAbsolute(scratch) && realpathSync(scratch) === scratch && !insideCheckout(scratch, policyRoot),
+    'Gemini worker guards require a private launcher directory outside tool roots', 4);
+  const approved = checkGeminiWorkerGuards(options);
   const directory = mkdtempSync(join(policyRoot, 'guards-'));
   const staged = approved.map(({ name, digest }) => ({ path: join(directory, name), digest }));
   try {

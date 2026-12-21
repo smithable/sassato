@@ -5,14 +5,20 @@ import { inspectCheckout } from './checkouts.js';
 import { dirtyManifest } from './dirty-manifest.js';
 import { check, id, name } from './errors.js';
 import { checkGeminiLaunchContext, checkGeminiLaunchReservations } from './gemini-launch-admission.js';
-import { readGeminiFile } from './gemini-review-runtime.js';
+import { readGeminiFile, type GeminiGuard } from './gemini-review-runtime.js';
+import { checkGeminiWorkerGuards } from './gemini-worker-guards.js';
 import { slotOf } from './kinds.js';
 import { launchLockPath } from './launch-admission.js';
 import { authorsOf, placementCheck } from './placement.js';
 import type { Row, Store } from './storage.js';
 import { listBlockers, pendingHandoff } from './tasks.js';
 
-interface WorkerProfile {
+interface WorkerToolPolicy {
+  readonly directory: string;
+  readonly guards: readonly Readonly<GeminiGuard>[];
+}
+
+export interface WorkerProfile {
   version: 1;
   purpose: 'builder' | 'reviewer';
   workspace: string;
@@ -25,6 +31,22 @@ interface WorkerProfile {
   model: string;
   expiresAt: number;
   runtimeMode: 'sandbox' | 'plain';
+  toolPolicy?: WorkerToolPolicy;
+}
+
+const approvedProfiles = new WeakSet<Readonly<WorkerProfile>>();
+
+function parseToolPolicy(input: unknown): WorkerToolPolicy {
+  const policy = input as Partial<WorkerToolPolicy> | null;
+  check(policy && typeof policy === 'object' && Object.keys(policy).length === 2 &&
+    typeof policy.directory === 'string' && isAbsolute(policy.directory) && !policy.directory.includes('\0') &&
+    Array.isArray(policy.guards) && policy.guards.length >= 1 && policy.guards.length <= 16 &&
+    policy.guards.every(guard => guard && typeof guard === 'object' && Object.keys(guard).length === 2 &&
+      typeof guard.path === 'string' && isAbsolute(guard.path) && !guard.path.includes('\0') &&
+      typeof guard.digest === 'string' && /^[a-f0-9]{64}$/.test(guard.digest)), 'Invalid Gemini worker tool policy', 4);
+  return Object.freeze({ directory: policy.directory, guards: Object.freeze(policy.guards.map(guard => Object.freeze({
+    path: guard.path, digest: guard.digest,
+  }))) });
 }
 
 function parseProfile(body: Buffer): WorkerProfile {
@@ -32,6 +54,7 @@ function parseProfile(body: Buffer): WorkerProfile {
   try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)); }
   catch { check(false, 'Invalid Gemini worker profile JSON', 4); }
   const keys = ['version','purpose','workspace','role','task','taskVersion','worktree','checkout','head','model','expiresAt','runtimeMode'];
+  if (value && Object.hasOwn(value, 'toolPolicy')) keys.push('toolPolicy');
   check(value && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key)) &&
     value.version === 1 && (value.purpose === 'builder' || value.purpose === 'reviewer') &&
     (value.runtimeMode === 'sandbox' || value.runtimeMode === 'plain'), 'Invalid Gemini worker profile', 4);
@@ -43,6 +66,7 @@ function parseProfile(body: Buffer): WorkerProfile {
     typeof value.head === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.head) &&
     typeof value.model === 'string' && /^[a-z0-9][a-z0-9.-]{0,99}$/.test(value.model),
     'Invalid Gemini worker checkout, commit or model', 4);
+  if (Object.hasOwn(value, 'toolPolicy')) value.toolPolicy = parseToolPolicy(value.toolPolicy);
   return value;
 }
 
@@ -69,7 +93,13 @@ export function readGeminiWorkerProfile(store: Store, file: string, digest: stri
   check(process.platform === 'linux' && store.path !== ':memory:', 'Gemini worker requires persistent Linux launch admission', 4);
   const body = readGeminiFile(file, 16 * 1024);
   check(createHash('sha256').update(body).digest('hex') === digest, 'Gemini worker profile digest differs from the supplied digest', 4);
-  return Object.freeze(parseProfile(body));
+  const profile = Object.freeze(parseProfile(body));
+  approvedProfiles.add(profile);
+  return profile;
+}
+
+export function requireApprovedGeminiWorkerProfile(profile: Readonly<WorkerProfile>): void {
+  check(approvedProfiles.has(profile), 'Gemini worker profile was not loaded from operator-approved bytes', 4);
 }
 
 /** A launcher repeats these checks under the role lock and a database transaction before starting a process. */
@@ -104,9 +134,13 @@ export function previewGeminiWorker(store: Store, role: string, file: string, di
     checkGeminiWorkerAssignment(store, role, profile);
     check(!lstatSync(launchLockPath(store, role), { throwIfNoEntry: false }), 'A launch lock already exists for the Gemini role', 4);
     checkGeminiWorkerCheckout(store, profile);
+    if (profile.toolPolicy) {
+      checkGeminiWorkerGuards({ policyRoot: profile.toolPolicy.directory, worktree: profile.worktree, guards: profile.toolPolicy.guards });
+    }
 
     return { status: 'profile-checked', provider: 'gemini', role, task: profile.task, taskVersion: profile.taskVersion,
       purpose: profile.purpose, head: profile.head, runtimeMode: profile.runtimeMode,
-      requiredAccess: profile.purpose === 'reviewer' ? 'read-only' : 'worktree-write' };
+      requiredAccess: profile.purpose === 'reviewer' ? 'read-only' : 'worktree-write',
+      ...(profile.toolPolicy ? { toolPolicy: 'verified' } : {}) };
   });
 }

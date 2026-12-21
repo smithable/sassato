@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -11,6 +11,7 @@ import { registerCheckout } from '../dist/checkouts.js';
 import { requestStop } from '../dist/control.js';
 import { checkGeminiWorkerAssignment, checkGeminiWorkerCheckout, previewGeminiWorker,
   readGeminiWorkerProfile } from '../dist/gemini-worker-profile.js';
+import { stageGeminiWorkerTools } from '../dist/gemini-worker-tools.js';
 import { acquireLaunchLock } from '../dist/launch.js';
 import { Store } from '../dist/storage.js';
 import { addTask, noteTask, submitTask } from '../dist/tasks.js';
@@ -70,7 +71,14 @@ function fixture(t) {
     return spawnSync(process.execPath, [cli, 'launch', 'gemini-worker', '--gemini-worker-profile', file,
       '--profile-digest', digest, '--db', s.path, '--as', 'human', '--workspace', 'fixture', '--json', ...args], { encoding: 'utf8' });
   }
-  return { s, head, worktree, leased, review, write, preview, launch };
+  function toolPolicy(script) {
+    const directory = join(dir, 'tool-policy');
+    const path = join(dir, 'file-guard.mjs');
+    mkdirSync(directory, { mode: 0o700 });
+    writeFileSync(path, script);
+    return { directory, guards: [{ path, digest: createHash('sha256').update(script).digest('hex') }] };
+  }
+  return { s, head, worktree, leased, review, write, preview, launch, toolPolicy };
 }
 
 test('previews leased builders and submitted reviewers without starting or reserving a worker', linux, t => {
@@ -171,4 +179,74 @@ test('checks builder and reviewer state again under the role lock', linux, t => 
     requestStop(operator, [role]);
     assert.throws(() => f.s.tx(() => checkGeminiWorkerAssignment(f.s, role, profile)), /STOP or an install hold/);
   } finally { release(); }
+});
+
+test('binds immutable guard digests and the policy directory to the operator-approved profile', linux, t => {
+  const f = fixture(t);
+  const task = f.leased('gemini-worker');
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const reference = f.write(task, { toolPolicy });
+  const approved = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  assert.deepEqual(approved.toolPolicy, toolPolicy);
+  assert(Object.isFrozen(approved.toolPolicy));
+  assert(Object.isFrozen(approved.toolPolicy.guards));
+  assert(Object.isFrozen(approved.toolPolicy.guards[0]));
+  assert.throws(() => stageGeminiWorkerTools({ ...approved }, '/usr/bin/python3'), /not loaded from operator-approved bytes/);
+  const preview = f.launch(task, { toolPolicy });
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.equal(JSON.parse(preview.stdout).toolPolicy, 'verified');
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+
+  const changed = f.write(task, { toolPolicy: { ...toolPolicy, directory: f.worktree } });
+  assert.throws(() => readGeminiWorkerProfile(f.s, changed.file, reference.digest), /profile digest differs/);
+  assert.throws(() => f.preview(task, { toolPolicy: { ...toolPolicy, directory: f.worktree } }), /private launcher directory/);
+  writeFileSync(toolPolicy.guards[0].path, 'process.exit(2)');
+  assert.throws(() => f.preview(task, { toolPolicy }), /guard changed/);
+  assert.throws(() => stageGeminiWorkerTools(approved, '/usr/bin/python3'), /guard changed/);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+test('file tools use the profile guards and close their disposable state', linux, t => {
+  const f = fixture(t);
+  const toolPolicy = f.toolPolicy(`
+import { readFileSync } from 'node:fs';
+const event = JSON.parse(readFileSync(0, 'utf8'));
+if (event.tool_input.file_path.endsWith('/denied.txt')) process.exit(2);
+`);
+  const builder = f.leased('gemini-worker');
+  const review = f.review();
+  const previewOnly = f.write(builder);
+  const unguarded = readGeminiWorkerProfile(f.s, previewOnly.file, previewOnly.digest);
+  assert.throws(() => stageGeminiWorkerTools(unguarded, '/usr/bin/python3'), /approved tool policy/);
+
+  for (const [task, purpose] of [[review, 'reviewer'], [builder, 'builder']]) {
+    const reference = f.write(task, { purpose, toolPolicy });
+    const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+    const session = stageGeminiWorkerTools(profile, '/usr/bin/python3');
+    try {
+      assert.equal(session.run({ operation: 'read', path: 'sample.txt', root: 'worktree' }).text, 'fixture\n');
+      assert.deepEqual(session.run({ operation: 'create', path: 'notes.txt', root: 'scratch', text: 'fixture' }), { status: 'ok' });
+      assert.deepEqual(session.run({ operation: 'create', path: 'denied.txt', root: 'scratch', text: 'fixture' }), { status: 'denied' });
+      const expected = purpose === 'builder' ? 'ok' : 'denied';
+      assert.deepEqual(session.run({ operation: 'create', path: 'change.txt', root: 'worktree', text: 'fixture' }), { status: expected });
+    } finally { session.close(); }
+    assert.deepEqual(session.run({ operation: 'read', path: 'sample.txt', root: 'worktree' }), { status: 'unavailable' });
+    assert.deepEqual(readdirSync(toolPolicy.directory), []);
+  }
+  assert.equal(readFileSync(join(f.worktree, 'change.txt'), 'utf8'), 'fixture');
+});
+
+test('a staged session refuses a worktree moved after descriptors were opened', linux, t => {
+  const f = fixture(t);
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  const session = stageGeminiWorkerTools(profile, '/usr/bin/python3');
+  try {
+    renameSync(f.worktree, f.worktree + '-moved');
+    mkdirSync(f.worktree);
+    assert.deepEqual(session.run({ operation: 'create', path: 'change.txt', root: 'worktree', text: 'fixture' }), { status: 'denied' });
+    assert.deepEqual(readdirSync(f.worktree), []);
+    assert(!existsSync(join(f.worktree + '-moved', 'change.txt')));
+  } finally { session.close(); }
 });
