@@ -167,6 +167,10 @@ export function beginRelayAction(s: Store, reference: string, command: Command, 
         'Issuing a standing grant through a relay requires the exact preview issue command approved on its question and answer', 4);
       check(!s.get('SELECT 1 FROM relay_actions WHERE entry=?', entry.id), 'Issuing a standing grant needs an unused approval entry', 4);
     }
+    if (command.name === 'gemini-review reconcile') {
+      check(question && does && covered.has(does),
+        'Reconciling a Gemini claim through a relay requires the exact command approved on its question and answer', 4);
+    }
     if (command.name === 'tier-batch') {
       // A batch needs a dedicated, unused message and a single explicit command
       // on both the question and its answer. A bare entry or a later link cannot bind a list.

@@ -360,14 +360,15 @@ export function claimGeminiReview(s: Store, task: string, role: string, version:
     const claimed = change(s, row, claimPatch(role), 'gemini-review-claimed', { role, placement });
     return {
       version: Number(claimed.version),
-      release: () => s.tx(() => {
+      release: (advisoryEvent?: string) => s.tx(() => {
         s.requireHuman(authorizeStanding !== undefined);
         const current = s.task(task);
         if (current.version !== claimed.version || current.status !== 'doing' || current.owner !== role) return;
         change(s, current, {
           owner: row.owner, status: 'open', lease_until: null,
           reviewed_by: row.reviewed_by, review_note: row.review_note,
-        }, 'gemini-review-claim-released', { role, claimed_version: claimed.version });
+        }, 'gemini-review-claim-released', { role, claimed_version: claimed.version,
+          ...(advisoryEvent ? { advisory_event: advisoryEvent } : {}) });
       }),
     };
   });
@@ -587,31 +588,64 @@ function kindRead(s: Store, row: Row, actor: string): Row | undefined {
   check(!given, given ? `The ${kind} read of this submission was given by ${JSON.parse(String(given.detail)).slot} (E${given.id}); a new submission asks again` : '', 4);
   return { submission: Number(sub.id), kind, slot: actor };
 }
-function completeTask(s: Store, row: Row, options: { ref?: string; evidence?: boolean; disposition?: string }, allowOpen: boolean): Row {
+interface CompletionOptions { ref?: string; evidence?: boolean; disposition?: string }
+interface AdvisoryCompletion { role: string; claimVersion: number; event: string }
+
+function checkCompletion(s: Store, row: Row, options: CompletionOptions, allowOpen: boolean, advisory = false): void {
   // Every way to finish work (done, answer --close) refuses a topic: it closes with topic close.
-  workOnly(row); writable(s, row); executable(s, row);
+  workOnly(row);
+  if (!advisory) writable(s, row);
+  executable(s, row);
   check(row.status === 'doing' || row.status === 'review' || (allowOpen && row.status === 'open' && !row.lease_until), row.status === 'blocked' ? `Cannot complete: ${notWorkable(s, row, 'take it and complete it')}` : row.status === 'done' || row.status === 'dropped' ? `Cannot complete: ${taskId(row)} is already ${row.status}` : 'Claim the task before completing it, or reconcile eligible imported/human-only work', 4);
   unblocked(s, row);
-  // A human may always close.
-  if (!human(s)) requireWordsCleared(s, row);
+  if (advisory || !human(s)) requireWordsCleared(s, row);
   // T2436: Johan's feedback is closed with a line that says where he can check it. T2835: beside it, an agent's own closing
   // note holds an Evidence or No evidence line (asked by the done command). A human is never refused.
-  if (!human(s)) requireLines(taskId(row), {
-    evidence: Boolean(options.evidence) && !evidenceOf(closingNotes(s, taskId(row), s.requireActor())),
+  if (advisory || !human(s)) requireLines(taskId(row), {
+    evidence: !advisory && Boolean(options.evidence) && !evidenceOf(closingNotes(s, taskId(row), s.requireActor())),
     verify: Boolean(row.johan_feedback) && !verifyOf(closingNotes(s, taskId(row))),
   });
   check(!row.review_required || row.reviewed_by, 'This task needs an approved review before completion', 4);
   if (options.ref !== undefined) text(options.ref, 'reference', 1000);
   check(options.disposition === undefined || CLOSE_DISPOSITIONS.includes(options.disposition), `--disposition takes ${CLOSE_DISPOSITIONS.join(' or ')}`, 2);
+}
+
+function writeCompletion(s: Store, row: Row, options: CompletionOptions, advisory?: AdvisoryCompletion): Row {
   // T3105: with close confirmers named, an agent's done is a proposal: the task is done (its role is free, the tasks
   // after it are released) and closing until a second session confirms it. A human's done is the close itself.
-  const at = now(), proposed = workspaceSettings(s).close_confirmers.length > 0 && !human(s);
-  const done = change(s, row, { status: 'done', lease_until: null, completed_at: at, closing_since: proposed ? at : null, closed_by: s.requireActor(), confirmed_at: null }, 'completed', {
+  const at = now(), proposed = workspaceSettings(s).close_confirmers.length > 0 && (advisory || !human(s));
+  const done = change(s, row, { status: 'done', lease_until: null, completed_at: at, closing_since: proposed ? at : null, closed_by: advisory?.role ?? s.requireActor(), confirmed_at: null }, 'completed', {
     ref: options.ref ?? null, ...(proposed ? { closing: true } : {}), ...(options.disposition === undefined ? {} : { disposition: options.disposition }),
+    ...(advisory ? { advisory_event: advisory.event, claimed_version: advisory.claimVersion, role: advisory.role } : {}),
   });
   // T3033: the figures of this closing, in the same transaction as the done itself.
   recordClosing(s, s.task(taskId(row)));
   return done;
+}
+
+function completeTask(s: Store, row: Row, options: CompletionOptions, allowOpen: boolean): Row {
+  checkCompletion(s, row, options, allowOpen);
+  return writeCompletion(s, row, options);
+}
+
+/** Called under the writer lock after the launcher or reconciler verifies acceptance for this claim. */
+export function completeGeminiReviewClaim(s: Store, task: string, advisory: AdvisoryCompletion, followUp?: string, allowRelease = false): Row | undefined {
+  const row = s.task(task);
+  check(row.version === advisory.claimVersion && row.status === 'doing' && row.owner === advisory.role &&
+    row.for_role === advisory.role && row.lease_until && row.work_type === 'review' && !row.human_only &&
+    !pendingHandoff(s, row), 'Gemini advisory claim changed; inspect the task', 4);
+  const options = { ref: followUp ?? advisory.event, disposition: 'work' };
+  try { checkCompletion(s, row, options, false, true); }
+  catch (error) {
+    if (allowRelease && error instanceof AppError && error.code === 4) return;
+    throw error;
+  }
+  // Keep the operator as the audit actor and the Gemini worker as the closer for confirmation.
+  change(s, row, {}, 'note', { note: closingNote({
+    result: followUp ? `Gemini advisory completed for ${followUp}.` : 'Gemini advisory completed.',
+    evidence: `Accepted Gemini advisory recorded in ${advisory.event}.`,
+  }) });
+  return writeCompletion(s, s.task(task), options, advisory);
 }
 /** T2835: the warnings of the Evidence line a done task was closed with: paths in it that are not on disk. */
 export function evidenceWarnings(s: Store, task: string): string[] {

@@ -1366,19 +1366,32 @@ are ready. The task must have type `review`.
    approving its digest.
 3. Run `launch ROLE --gemini-live-review PROFILE --profile-digest SHA256`.
    The launcher claims the review and consumes the profile under the same lock,
-   using the normal task rules and placement checks. On success the Gemini role
-   holds the lease. Use `note TASK "…"` to record the advisory and `done TASK`
-   to complete it.
+   using the normal task rules and placement checks. When it accepts the verified
+   advisory, it records the evidence and completes its own unchanged claim.
+   The close goes to the workspace's usual confirmer when configured. If ordinary
+   closure requires further work, the launcher returns the claim to its prior open
+   assignment and links the accepted advisory in the release event.
 
 If execution fails and the task is unchanged since the launcher claimed it,
 the launcher restores the prior named open assignment. The profile remains
 consumed and the task version advances. To retry, inspect the task and approve
 a new profile for its current version. A concurrent task update keeps its own
 state. Leave `claimOpen` out when launching a review that already has an
-active claim. When the live launch fails, Sassato reports a fixed reason for
+active claim. The holder manages that claim through the ordinary task commands.
+When the live launch fails, Sassato reports a fixed reason for
 cancellation, rejected CLI configuration, child exit, an unverified startup
 hook or an invalid advisory. A child exit names its exit code when available
 and whether the startup hook was observed.
+
+For an older accepted result whose launcher-owned claim is still doing, use
+`gemini-review reconcile ROLE TASK VERIFIED_EVENT --expect CLAIM_VERSION --ref FOLLOW_UP_TASK`.
+Run it as a human or through an exact recorded approval. Use the
+`advisory-verified` event ID, the unchanged claim's version, and the task that
+received the advice. Sassato matches the verified event to the consumed live
+profile and the original claim. The claim must have expired, and a live or
+unreconciled reservation, withheld result, task edit, STOP, or install hold
+blocks reconciliation. The follow-up task is linked in the completion record.
+Repeating the exact reconciliation returns the existing close.
 
 Use the live command only after provider access, usage and the assignment
 are ready, and with an approved packet digest. Run from a human terminal
