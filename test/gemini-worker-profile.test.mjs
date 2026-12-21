@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough, Readable, Writable } from 'node:stream';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { initWorkspace } from '../dist/admin.js';
@@ -12,6 +13,7 @@ import { requestStop } from '../dist/control.js';
 import { checkGeminiWorkerAssignment, checkGeminiWorkerCheckout, previewGeminiWorker,
   readGeminiWorkerProfile } from '../dist/gemini-worker-profile.js';
 import { stageGeminiWorkerTools } from '../dist/gemini-worker-tools.js';
+import { serveGeminiWorkerMcp } from '../dist/gemini-worker-mcp.js';
 import { acquireLaunchLock } from '../dist/launch.js';
 import { Store } from '../dist/storage.js';
 import { addTask, noteTask, submitTask } from '../dist/tasks.js';
@@ -249,4 +251,91 @@ test('a staged session refuses a worktree moved after descriptors were opened', 
     assert.deepEqual(readdirSync(f.worktree), []);
     assert(!existsSync(join(f.worktree + '-moved', 'change.txt')));
   } finally { session.close(); }
+});
+
+const rpc = (id, method, params) => ({ jsonrpc: '2.0', id, method, params });
+const initialize = rpc(2, 'initialize', { protocolVersion: '2025-11-25', capabilities: {},
+  clientInfo: { name: 'inert-gemini', version: '0.74.1' } });
+const initialized = { jsonrpc: '2.0', method: 'notifications/initialized' };
+const call = (id, name, args) => rpc(id, 'tools/call', { name, arguments: args });
+
+test('an inert Gemini MCP client reaches only the approved file tools', linux, async t => {
+  const f = fixture(t);
+  const toolPolicy = f.toolPolicy(`
+import { readFileSync } from 'node:fs';
+const request = JSON.parse(readFileSync(0, 'utf8'));
+if (request.tool_input.file_path.endsWith('/policy-denied.txt')) process.exit(2);
+`);
+  for (const [task, purpose] of [[f.review(), 'reviewer'], [f.leased('gemini-worker'), 'builder']]) {
+    const ref = f.write(task, { purpose, toolPolicy });
+    const profile = readGeminiWorkerProfile(f.s, ref.file, ref.digest);
+    const requests = [
+      initialized, call(1, 'create_file', { root: 'worktree', path: 'too-early.txt', text: 'fixture' }),
+      initialize, rpc(3, 'tools/list'), initialized, rpc(4, 'tools/list'),
+      call(5, 'read_file', { root: 'worktree', path: 'sample.txt' }),
+      call(6, 'create_file', { root: 'worktree', path: 'change.txt', text: 'fixture café' }),
+      call(7, 'create_file', { root: 'scratch', path: 'notes.txt', text: 'fixture' }),
+      call(8, 'create_file', { root: 'scratch', path: 'policy-denied.txt', text: 'fixture' }),
+      call(9, 'run_shell_command', { command: 'fixture' }),
+      call(10, 'read_file', { root: 'worktree', path: 'sample.txt', operation: 'create' }),
+      call(11, 'create_file', { root: 'scratch', path: 'after-stop.txt', text: 'fixture' }),
+    ];
+    const bytes = Buffer.from(requests.map(request => JSON.stringify(request)).join('\n') + '\n{\n');
+    const split = bytes.indexOf(Buffer.from('é')) + 1;
+    const output = [];
+    let gateCalls = 0;
+    await serveGeminiWorkerMcp(profile, '/usr/bin/python3', {
+      input: Readable.from([bytes.subarray(0, split), bytes.subarray(split)]),
+      output: new Writable({ write(chunk, _encoding, done) { output.push(chunk); done(); } }),
+      signal: new AbortController().signal, canRun: () => ++gateCalls < 5,
+    });
+    const replies = new Map(Buffer.concat(output).toString('utf8').trim().split('\n').map(line => {
+      const envelope = JSON.parse(line);
+      return [envelope.id, envelope];
+    }));
+    assert.equal(replies.size, 12);
+    assert.equal(replies.get(null).error.code, -32700);
+    assert.equal(replies.get(1).error.code, -32002);
+    assert.equal(replies.get(2).result.protocolVersion, '2025-11-25');
+    assert.equal(replies.get(3).error.code, -32002);
+    const listed = replies.get(4).result.tools;
+    assert.deepEqual(listed.map(tool => tool.name), ['read_file', 'create_file', 'replace_file']);
+    assert.deepEqual(listed[1].inputSchema.properties.root.enum, purpose === 'builder' ? ['worktree', 'scratch'] : ['scratch']);
+    assert.equal(JSON.parse(replies.get(5).result.content[0].text).text, 'fixture\n');
+    assert.equal(replies.get(6).result.isError, purpose === 'reviewer');
+    assert.equal(replies.get(7).result.isError, false);
+    assert.equal(replies.get(8).result.isError, true);
+    assert.equal(replies.get(9).error.code, -32602);
+    assert.equal(replies.get(10).error.code, -32602);
+    assert.equal(JSON.parse(replies.get(11).result.content[0].text).status, 'denied');
+    assert.equal(gateCalls, 5);
+    assert(!existsSync(join(f.worktree, 'too-early.txt')));
+    assert.deepEqual(readdirSync(toolPolicy.directory), []);
+  }
+  assert.equal(readFileSync(join(f.worktree, 'change.txt'), 'utf8'), 'fixture café');
+});
+
+test('the MCP channel bounds frames and disposes tools on abort', linux, async t => {
+  const f = fixture(t);
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  const output = new Writable({ write(_chunk, _encoding, done) { done(); } });
+  await assert.rejects(serveGeminiWorkerMcp(profile, '/usr/bin/python3', {
+    input: Readable.from([Buffer.alloc(512 * 1024 + 1, 120)]), output,
+    signal: new AbortController().signal, canRun: () => true,
+  }), /message is too large/);
+  assert(output.destroyed);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+
+  const controller = new AbortController();
+  const input = new PassThrough();
+  const stopped = assert.rejects(serveGeminiWorkerMcp(profile, '/usr/bin/python3', {
+    input, output: new PassThrough(), signal: controller.signal, canRun: () => true,
+  }), { name: 'AbortError' });
+  assert.equal(readdirSync(toolPolicy.directory).length, 1);
+  controller.abort();
+  await stopped;
+  assert(input.destroyed);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
 });
