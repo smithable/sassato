@@ -53,7 +53,10 @@ first start and gives a fix for each unmet condition. Any role can run it. It
 uses the role's single owned candidate task and its registered working directory
 when each can be identified. With `--json`, `ready` means the diagnostic found
 no unmet conditions. The service rechecks conditions when it acts. The command
-reads the service executable path, current locks and job records, and reports
+checks the service PID, loaded release and both bootstrap files against this
+CLI. An installed CLI refuses a first start without matching evidence. After
+an upgrade follow [the supervisor restart procedure](supervisor.md#finishing-a-supervisor-upgrade).
+The checklist also reads current locks and job records and reports
 when a configured busy command needs a service-side check.
 
 `supervise log [--since 2h|DATE] [--role ROLE] [--limit N] [--log PATH]` (T2425; read-only) prints what the service did: its log's lines (round, look, decision, replacement, action, stand-down, start, end, error) from the log file and its rotated copy, oldest first, the last 200 by default. `--since` is a date or a time back (`30m`, `2h`, `1d`), `--role` keeps one role's lines and the rounds that list it. It reads the file `supervise run --log` writes (default `~/.local/state/sassato/supervisor.log`); the events table already holds each change of decision and each stand-down.

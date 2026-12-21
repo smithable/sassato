@@ -1,3 +1,4 @@
+import { awaitingVerification, installedRelease, supervisorUnit, verifyRelease } from './supervisor-release.js';
 import { reservations, type Observation } from './supervisor-isolation.js';
 // A read-only view of the first-start gates. The actual request and round recheck them.
 import { readFileSync, realpathSync, statSync } from 'node:fs';
@@ -22,13 +23,13 @@ import { workspaceSettings } from './workspace-settings.js';
 interface ServiceObservation { matchingExecutable: boolean; locks: string[]; role?: string; workspace?: string }
 interface CheckHost extends Observation { service: () => ServiceObservation; runtime: string | undefined }
 
-function runningService(): ServiceObservation {
-  const unit = systemdUnits.show('sassato-supervisor.service');
+export function serviceProcess() {
+  const unit = systemdUnits.show(supervisorUnit);
   const pid = unit.mainPid, identity = processIdentity(pid);
   check(unit.active === 'active' && identity, 'The supervisor service has no verified running process');
   const argv = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
   const command = argv.findIndex((arg, index) => arg === 'supervise' && argv[index + 1] === 'run');
-  check(command > 0, 'The supervisor process command could not be verified');
+  check(command === 2 && realpathSync('/proc/'+pid+'/exe') === realpathSync(process.execPath), 'The supervisor process command could not be verified');
   const executable = realpathSync(resolve(realpathSync(`/proc/${pid}/cwd`), argv[command - 1]));
   check(identity === processIdentity(pid), 'The supervisor process changed during the check');
   const args = argv.slice(command + 2);
@@ -38,17 +39,32 @@ function runningService(): ServiceObservation {
     return arg === flag ? args[index + 1] : arg?.slice(flag.length + 1);
   };
   return {
-    matchingExecutable: executable === realpathSync(process.argv[1]),
+    pid, identity, executable, unit,
     locks: (option('--locks') ?? '').split(',').filter(Boolean),
     role: option('--as'), workspace: option('--workspace'),
   };
+}
+
+function runningService(s: Store): ServiceObservation {
+  const service = serviceProcess();
+  check(!awaitingVerification(s,service.role ?? ''), 'Supervisor post-install verification is pending', 4);
+  verifyRelease(s, service.pid, service.identity, service.role ?? '', service.executable);
+  return { ...service, matchingExecutable: service.executable === realpathSync(process.argv[1]) };
+}
+
+/** A human request sent to an older daemon would otherwise be consumed before it can check itself. */
+export function checkInstalledService(s: Store): void {
+  if (!installedRelease()) return;
+  const service = runningService(s);
+  check(service.matchingExecutable && service.role === getSupervisorPolicy(s)?.controller_role && service.workspace === s.workspace,
+    'The running supervisor differs from the installed controller or workspace', 4);
 }
 
 interface Condition { condition: string; state: 'met' | 'unmet' | 'warning'; reason?: string; fix?: string }
 interface FirstStartCheck { role: string; task: string | null; checkout: string | null; ready: boolean; checks: Condition[] }
 
 export function checkFirstStart(s: Store, target: string, input: { task?: string; checkout?: string },
-  host: CheckHost = { service: runningService, runtime: process.env.XDG_RUNTIME_DIR }): FirstStartCheck {
+  host: CheckHost = { service: () => runningService(s), runtime: process.env.XDG_RUNTIME_DIR }): FirstStartCheck {
   const role = name(target);
   return s.snapshot(() => {
     const config = s.role(role), settings = workspaceSettings(s), policy = getSupervisorPolicy(s), checks: Condition[] = [];
@@ -123,7 +139,7 @@ export function checkFirstStart(s: Store, target: string, input: { task?: string
     verify('supervisor-executable', () => {
       service = host.service();
       check(service.matchingExecutable, 'The supervisor service runs from a different executable path than this CLI.');
-    }, 'Check that the supervisor user service runs the installed CLI and have its operator restart it if needed.');
+    }, 'Have the operator verify the running release and both bootstraps using the supervisor post-install procedure.');
     need('supervisor-controller', () => policy && service?.role === policy.controller_role && service.workspace === s.workspace,
       'The service controller role or workspace is missing or differs from the policy.', 'Check the running service --as and --workspace options against the policy.');
     need('supervisor-locks', () => service?.locks.length && !heldLocks(service.locks, '/proc/locks', true).length,

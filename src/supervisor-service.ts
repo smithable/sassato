@@ -1,5 +1,7 @@
+import { publishRelease, releaseWait } from './supervisor-release.js';
 import { currentPing } from './supervisor-notices.js';
-// T2228 step 1: the local supervisor service, observation only. It keeps no database and no state file of its own:
+import { ownBuildInfo } from './install-hold.js';
+// The observer keeps no lifecycle state. An acting service publishes its loaded release for separate readers.
 // every round rebuilds its picture from sassato and process information, decides, acts through sassato's own writes
 // (a ping, a mail, a stall report that travels the nudge chain) and writes what it saw and did to a log that is output
 // only and never read back. It starts, ends and replaces no session; its protected-job locks are read, never taken.
@@ -328,17 +330,26 @@ export const defaultLogPath = (): string => join(process.env.XDG_STATE_HOME ?? j
 
 export async function runService(s: Store, opts: { intervalSeconds: number; once: boolean; logPath?: string; lockPaths: string[]; act?: (s: Store, now: number, io: RoundIo) => Promise<void> }): Promise<void> {
   check(Number.isInteger(opts.intervalSeconds) && opts.intervalSeconds >= 10 && opts.intervalSeconds <= 3600, 'The interval is 10 to 3600 seconds');
+  const close = opts.act ? publishRelease(s, process.argv[1], ownBuildInfo()?.build) : undefined;
+  try { await serviceLoop(s, opts); } finally { close?.(); }
+}
+
+async function serviceLoop(s: Store, opts: Parameters<typeof runService>[1]): Promise<void> {
   const log = openLog(opts.logPath ?? defaultLogPath()), stop = new AbortController();
   for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => stop.abort());
   log({ event: 'start', actor: s.actor, pid: process.pid, interval_seconds: opts.intervalSeconds, locks: opts.lockPaths, observation_only: !workspaceSettings(s).actuate_roles?.length });
   const io = { log, locks: opts.lockPaths, clock: { previous: Date.now(), interval: opts.intervalSeconds * 1000 } };
   while (!stop.signal.aborted) {
-    try { usageRound(s, Date.now(), log); } catch (error) { log({ event: 'error', error: `usage reading: ${String((error as Error).message ?? error)}` }); }
-    try {
-      const now = Date.now();
-      runRound(s, now, io);
-      if (Date.now() - now < PING_DEADLINE_MS) await opts.act?.(s, now, io);
-    } catch (error) { log({ event: 'error', error: String((error as Error).message ?? error) }); }
+    const waits = releaseWait(s);
+    if (waits) log({ event: 'install-hold', waits });
+    else {
+      try { usageRound(s, Date.now(), log); } catch (error) { log({ event: 'error', error: `usage reading: ${String((error as Error).message ?? error)}` }); }
+      try {
+        const now = Date.now();
+        runRound(s, now, io);
+        if (Date.now() - now < PING_DEADLINE_MS) await opts.act?.(s, now, io);
+      } catch (error) { log({ event: 'error', error: String((error as Error).message ?? error) }); }
+    }
     if (opts.once) break;
     try { await delay(opts.intervalSeconds * 1000, undefined, { signal: stop.signal }); } catch { break; }
   }
