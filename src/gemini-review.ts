@@ -1,17 +1,12 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, constants, mkdtempSync, openSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { closeSync, constants, mkdtempSync, openSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Store } from './storage.js';
 import { AppError, check, name, safe } from './errors.js';
-import { launchDirectory, assertOrdinaryLaunchAllowed } from './launch-admission.js';
-import { activeStop } from './control.js';
-import { holdActive } from './install-hold.js';
-import { providerHold } from './usage-readings.js';
-import { sessionsGone } from './supervisor-sessions.js';
+import { launchDirectory } from './launch-admission.js';
+import { checkGeminiLaunchContext, checkGeminiLaunchReservations } from './gemini-launch-admission.js';
 import { checkGeminiReviewClaim, claimGeminiReview, pendingHandoff } from './tasks.js';
-import { registeredCheckout } from './checkouts.js';
-import { assertPhysicalIdentity } from './repository-identity.js';
 import { openReviewCredential, readGeminiFile, stageGeminiReview, type ReviewCredential, type ReviewFiles } from './gemini-review-runtime.js';
 import { parseReviewProfile, type ReviewProfile } from './gemini-review-profile.js';
 import { checkRunningStandingUse, checkStandingGrant, finishStandingUse, recordStandingRefusal, reserveStandingUse, startStandingUse, type EffectiveAction } from './standing-grants.js';
@@ -25,34 +20,14 @@ function requireFreshProfile(p: ReviewProfile): void {
 }
 
 function allowed(store: Store, p: ReviewProfile, role: string, claimVersion?: number, authorizeStanding?: () => void): void {
-  check(p.workspace === store.workspace && p.role === role,
-    'Gemini review profile belongs to a different role or workspace', 4);
-  check(!activeStop(store, [role]) && !holdActive(store), 'STOP or an install hold prevents Gemini review', 4);
-  if (p.vertex) check(!providerHold(store, 'gemini'), 'Gemini provider usage is on hold', 4);
-  assertOrdinaryLaunchAllowed(store, role);
-  const config = store.role(role);
-  const checkout = registeredCheckout(store, p.checkout);
-  assertPhysicalIdentity(JSON.parse(checkout.identity));
-  check(config.kind === 'agent' && !config.viewer && config.provider === 'gemini' && config.model === p.model &&
-    config.working_dir === p.worktree && checkout.root === p.worktree && realpathSync(p.worktree) === p.worktree && statSync(p.worktree).isDirectory(),
-    'Gemini role configuration or worktree differs from the review profile', 4);
+  checkGeminiLaunchContext(store, p, role, 'review', p.vertex !== undefined);
   const row = store.task(p.task);
   if (p.claimOpen && claimVersion === undefined) checkGeminiReviewClaim(store, row, role, p.taskVersion, authorizeStanding);
   else check(row.version === (claimVersion ?? p.taskVersion) && row.owner === role && row.for_role === role && row.status === 'doing' &&
     Date.parse(row.lease_until) > Date.now() && !row.human_only && !pendingHandoff(store, row) &&
     !store.get("SELECT id FROM blockers WHERE workspace_id=? AND task_id=? AND status='open'", store.ws, row.id),
     'Gemini review requires the current, unblocked named assignment', 4);
-  check(sessionsGone(store, role) &&
-    !store.get(`SELECT 1 FROM events WHERE id IN (SELECT max(id) FROM events
-      WHERE entity='supervisor-start' GROUP BY workspace_id,entity_id) AND action='requested'
-      AND (entity_id=? OR json_extract(detail,'$.checkout')=? OR (workspace_id=? AND json_extract(detail,'$.task')=?)) LIMIT 1`,
-      role, p.checkout, store.ws, p.task) &&
-    !store.get(`SELECT 1 FROM events_all WHERE entity='allocation-reservation' AND action='reserved'
-      AND (json_extract(detail,'$.alias')=? OR json_extract(detail,'$.checkout')=? OR
-        (workspace_id=? AND json_extract(detail,'$.task')=?)) LIMIT 1`, role, p.checkout, store.ws, p.task) &&
-    !store.get('SELECT id FROM checkout_bindings WHERE released_at IS NULL AND (checkout_id=? OR role=? OR (workspace_id=? AND task_id=?))',
-      p.checkout, role, store.ws, row.id),
-    'Gemini review conflicts with an existing session, start or checkout binding', 4);
+  checkGeminiLaunchReservations(store, p, 'review');
 }
 
 // With no configured or inherited auth, Gemini CLI 0.74.1 reports this
