@@ -1,16 +1,17 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { userInfo } from 'node:os';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { check } from './errors.js';
 
 export const SASSATO_INSTALL_REPOSITORY = 'smithable/sassato';
 export const INSTALL_COMMIT = /^[a-f0-9]{40}$/;
 export const INSTALL_BUILD = /^[a-f0-9]{16}$/;
-export const installerEnvironment = (): NodeJS.ProcessEnv => ({
-  HOME: homedir(), PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), LANG: 'C.UTF-8',
-});
+export function installerEnvironment(): NodeJS.ProcessEnv {
+  const home = userInfo().homedir;
+  return { HOME: home, PATH: [dirname(process.execPath), '/usr/bin', '/bin', join(home,'.local','bin')].join(delimiter), LANG: 'C.UTF-8' };
+}
 
 export function coordinationIdentity(file: string): string {
   const canonical = realpathSync(file), stat = statSync(canonical,{bigint:true});
