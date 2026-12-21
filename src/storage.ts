@@ -33,7 +33,7 @@ export class Store {
   /** T2950: the agent role whose session writes as a human actor (a named relay); null otherwise. */
   relay: string | null = null;
   /** One CLI invocation's reserved approval. It is not carried into other stores or identities. */
-  relayApproval: { workspace: number; human: string; relay: string; entry: number; words: string; stop?: string; question?: string } | null = null;
+  relayApproval: { workspace: number; human: string; relay: string; entry: number; words: string; stop?: string; question?: string; setupGrant?: string } | null = null;
   /** Whether this role can exercise human authority in the current invocation. */
   acts(role: string): boolean { return this.role(role).kind === 'human' && (!this.relay || role !== this.actor || !!this.approvedRelay()); }
   approvedRelay(): typeof this.relayApproval {

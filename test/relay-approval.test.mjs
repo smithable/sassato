@@ -500,7 +500,7 @@ test('a named relay can answer and close human-only work with linked, explicit a
 // T4403. The approval is for a whole list, never a loop of separately approved updates.
 const rows = ['T1@1:tier-2', 'T2@1:tier-1'];
 const apply = ['tier-batch', '--apply', ...rows];
-function batchFixture(t, approve = true) {
+function batchFixture(t, approve = true, spendFirst = false) {
   const f = fixture(t);
   addTask(f.s, { title: 'First task', needs: 'opus' }, { creator: 'worker' });
   addTask(f.s, { title: 'Implicit legacy default' }, { creator: 'worker' });
@@ -511,6 +511,7 @@ function batchFixture(t, approve = true) {
     before: 'opus', after: word.split(':')[1], excluded: null })));
   const h = ask(f, 'Change these two task tiers?', preview.command);
   const words = 'Yes to the two listed changes.', entry = f.said({ words });
+  if (spendFirst) ok(f.approved(setModel, entry));
   ok(answering(f, h, entry, words, approve ? preview.command : undefined));
   return { ...f, h, entry };
 }
@@ -578,8 +579,7 @@ test('tier-batch rechecks routing and relay stops without spending approval', t 
 });
 
 test('an entry already spent on an unrelated action cannot authorize a tier batch', t => {
-  const f = batchFixture(t);
-  ok(f.approved(setModel, f.entry));
+  const f = batchFixture(t, true, true);
   assert.match(f.approved(apply, f.h).stderr, /unused approval entry/);
   assert.equal(f.audit().length, 1);
   assert.equal(f.s.task('T1').version, 1);
@@ -623,5 +623,60 @@ test('two competing tier batches commit once with both individual task audits', 
     assert.equal(audit.after.needs, rows[i].split(':')[1]);
     assert.equal(task.needs, audit.after.needs);
     assert.equal(task.version, 2);
+  }
+});
+
+test('repeated commands, explicit exclusions and per-command consumption share one audit trail', t => {
+  const f = fixture(t), words = 'First and last only.';
+  const [a,b,c] = ['worker','relay','other-relay'].map(role => line(model(role)));
+  const h = ask(f, 'Make the selected changes?', a, ['--command', b, '--command', c]);
+  const entry = f.said({ words });
+  const reply = ['answer', h, words, '--said', String(entry), '--approves', a, '--approves', c, '--exclude'];
+  for (const invalid of [a, line(model('other-relay', 'unasked'))]) {
+    assert.equal(f.run([...reply, invalid]).status, 4);
+    assert.equal(status(f, h), 'pending');
+  }
+  assert.equal(ok(f.run([...reply, b])).command, [a,b,c].join('\n'));
+  const detail = JSON.parse(f.s.get("SELECT detail FROM events WHERE action='approves'").detail);
+  assert.deepEqual(detail.commands.map(argv => argv[2]), ['worker','other-relay']);
+  assert.deepEqual(detail.excluded.map(argv => argv[2]), ['relay']);
+  for (const ref of [entry, h, h + '#' + entry]) assert.equal(f.approved(model('relay'), ref).status, 4);
+  ok(f.approved(model('other-relay'), h));
+  assert.equal(f.approved(model('other-relay'), h).status, 4);
+  ok(f.approved(model('worker'), h));
+  assert.deepEqual(f.audit().map(row => row.entry), [entry,entry]);
+});
+
+test('only the asker can fill missing commands once, and a prior yes cannot approve them', t => {
+  const f = fixture(t), a = line(model('worker')), b = line(model('relay'));
+  const h = ask(f, 'Change the settings?'), old = f.said({ words: 'yes' });
+  const attach = ['question-command', h, '--command', a, '--command', b];
+  assert.equal(f.run(attach, { role: 'worker', as: 'worker' }).status, 3);
+  assert.equal(f.run([...attach, '--command', 'sas drop T1'], relayRole).status, 2);
+  assert.equal(ok(f.run(attach, relayRole)).command, a + '\n' + b);
+  assert.equal(f.run(attach, relayRole).status, 4);
+  assert.equal(answering(f,h,old,'yes',a).status, 4);
+  const words = 'yes to both', fresh = f.said({ words });
+  ok(answering(f,h,fresh,words,a + ' && ' + b));
+  assert.equal(f.run(attach, relayRole).status, 4);
+  ok(f.approved(model('worker'),h));
+  requestStop(f.s, ['relay']);
+  assert.match(f.approved(model('relay'),h).stderr, /Stop requested/);
+  assert.equal(f.audit().length, 1);
+});
+
+test('a late question must quote the entire explicit instruction and match the actual command', t => {
+  const f = fixture(t), a = line(model('worker')), b = line(model('relay'));
+  const words = 'Approve: ' + a, entry = f.said({ words });
+  const h = ask(f, 'Recorded instruction\n' + words, a + '\n' + b);
+  assert.equal(answering(f,h,entry,words,b).status, 4);
+  ok(answering(f,h,entry,words,a));
+  ok(f.approved(model('worker'),h));
+  for (const [message, quote] of [['yes', 'yes'], [words, words + '!'], ['Do not run: ' + a, 'Do not run: ' + a],
+    [words + '\nOnly if checked', words + '\nOnly if checked']]) {
+    const other = fixture(t), prior = other.said({ words: message });
+    const later = ask(other, 'Instruction\n' + quote, a);
+    assert.equal(answering(other,later,prior,message,a).status, 4);
+    assert.equal(status(other,later), 'pending');
   }
 });

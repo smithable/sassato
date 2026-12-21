@@ -959,7 +959,7 @@ looping prompt, is kept as if it were typed**, since the hook's input does not s
     sassato role set builder --model MODEL --as alice --approved-by-human H1
     sassato relay-actions --limit 20 --as alice
 
-**By the entry (`'#123'`).** The message approves one action, as described below.
+**By the entry (`'#123'`).** Without an explicit command selection the existing one-action rule applies. After a selection use its H number. The entry alone still works for one unambiguous ordinary command and cannot grant an excluded step.
 
 **By a question it answered (`H1`, T3751).** One message that answers several questions can approve the commands of each.
 The relay says so for each question while it records the answer, with the whole message:
@@ -968,6 +968,18 @@ The relay says so for each question while it records the answer, with the whole 
     sassato answer H1 "yes to both, thanks" --said 123 --approves "sassato role set builder --model MODEL" --as alice
     sassato role set builder --model MODEL --as alice --approved-by-human H1
 
+Repeat each flag for multiple steps. Show the complete list before asking for a decision.
+
+    sassato ask-human T2 "Change both models?" --for alice --as bob \
+      --command "sas role set builder --model A" --command "sas role set reader --model B"
+    sassato answer H2 "Only change the builder" --as alice --said 124 \
+      --approves "sas role set builder --model A" --exclude "sas role set reader --model B"
+
+- Each `--exclude` records a named exception. Leave unapproved commands out of `--approves`.
+  Overlapping selections or a conflicting exception on the same message are refused.
+- The original asker can fill a missing command list once on a pending question with
+  `sassato question-command H2 --command "sas role set builder --model A" --as bob`.
+  This records a new disclosure time. Show the updated question before requesting approval.
 - `--approves` takes only commands the question named with `--command`, several on lines of their own or after `&&`. A
   command in the question's text does not count. Leave out those the human did not say yes to, and the flag itself when
   the answer is no, has a condition or is unclear: ask again.
@@ -978,7 +990,12 @@ The relay says so for each question while it records the answer, with the whole 
   When recording an approval, the running build checks the recorded commands again, including
   questions from older builds. Errors distinguish an unsupported recorded command, unsupported
   `--approves` input and a mismatch. A refusal leaves the question pending and grants no approval.
-- The question must have been asked before the message was written, and the answer must be the whole message, unchanged;
+- A general yes must follow disclosure of the commands. For earlier, explicit instructions,
+  quote the complete hook message on its own lines in the question. Each message line must
+  be a directive such as `Approve: sas role set builder --model A` or `Run sas role set reader --model B`.
+  Repeat those commands with `--command` and select them with `--approves` as usual.
+  A partial quote, a condition or an earlier generic yes grants no later command.
+- The answer must be the whole message, unchanged;
   only `-- meaning: …` may follow it. The approval is written with the answer and cannot be added later: an answer without
   it, or a message linked afterwards with `said link`, approves no more than the entry itself does.
 - Each command runs once. `--as`, `--json`, `--db`, `--workspace` and the version after `--expect` do not make it another
@@ -994,7 +1011,11 @@ The flag accepts the said entry number or a linked question or fact reference. T
 and prints the exact command to issue it. A human can issue that preview from their own terminal. For a chat approval,
 the named relay puts that exact issue command on the question and records the explicit answer with `--approves`.
 Only one issue command can be approved in that answer. If the human chooses among prepared bundles with different
-exclusions, record only the issue command they chose.
+exclusions, record only the issue command they chose. A changed preview ID requires a fresh decision.
+When a preview lists a required directory change under `prerequisites`, show that exact command too.
+Name it separately with another `--command` and, if approved, another `--approves`.
+Run the two selected commands with the same H number in either order. The grant itself never
+authorizes role edits. Revocation or STOP prevents unused setup steps.
 
 ```json
 {

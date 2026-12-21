@@ -1,5 +1,7 @@
 import { check, integer, now, safe } from './errors.js';
 import { type Row, type Store } from './storage.js';
+import { previewSteps } from './standing-grants.js';
+import { activeStop, assertWorkAllowed } from './control.js';
 import { permitsSaidLink } from './said.js';
 import { workspaceSettings } from './workspace-settings.js';
 
@@ -88,12 +90,49 @@ function sassatoCommands(s: Store, source: string, read: ReadArgv, origin: strin
 
 const oneLine = (value: unknown): string => String(value).replace(/\s+/g, ' ').trim();
 
-/**
- * What an answer approves (T3751): the relay states it with --approves while it records the answer, and it is kept as an
- * event of the same transaction. Nothing is concluded from the words, from a question's text or from a link made later.
- * Everything is checked here, before the answer is written; the function returned writes the event after it.
- */
-export function answerApproval(s: Store, question: string, words: string, said: string | undefined, approves: string, read: ReadArgv): () => void {
+// No natural-language inference for a message that predates disclosure.
+// Require the whole hook message quoted on its own lines in the question,
+// with an explicit instruction on every line, each naming just one command.
+function priorCommands(s: Store, question: string, message: string, human: string, read: ReadArgv): Set<string> {
+  const commands = new Set<string>();
+  if (!(`\n${question}\n`).includes(`\n${message}\n`)) return commands;
+  for (const line of message.split('\n')) {
+    const source = /^(?:I approve|Approve|Run):? (.+)$/i.exec(line)?.[1];
+    if (!source || shellCommands(source).length !== 1) return new Set();
+    const parts = sassatoCommands(s, source, read, 'quoted in the question');
+    const [key] = parts.keys();
+    if (parts.size !== 1 || !key) return new Set();
+    const flags = read(parts.get(key)!).v;
+    if (flags['approved-by-human'] !== undefined || flags.as !== undefined && flags.as !== human) return new Set();
+    commands.add(key);
+  }
+  return commands;
+}
+
+interface Decision { question: string; commands: string[][]; excluded: string[][] }
+function decisions(s: Store, entry: Row): Decision[] {
+  return s.all(`SELECT entity_id,detail FROM events_all WHERE workspace_id=? AND entity='question' AND action='approves'
+    AND json_extract(detail,'$.entry')=? AND json_extract(detail,'$.human')=? AND json_extract(detail,'$.relay')=?`,
+    s.ws, entry.id, entry.human, entry.relayed_by).map(row => {
+      const { commands, excluded = [] } = JSON.parse(row.detail);
+      return { question: row.entity_id, commands, excluded };
+    });
+}
+
+const issueId = (argv: string[], read: ReadArgv): string | undefined => {
+  const [noun, verb, grant] = read(argv).positionals;
+  return noun === 'grant' && verb === 'issue' ? grant : undefined;
+};
+
+function checkPreview(s: Store, grant: string, entry: Row, keys: (string | null)[], read: ReadArgv): void {
+  const steps = previewSteps(s, grant, entry.human, entry.relayed_by, entry.id);
+  const allowed = sassatoCommands(s, [`sassato grant issue ${grant}`, ...steps].join('\n'), read, 'in the grant preview');
+  check(keys.every(key => key && allowed.has(key)), 'Only the exact issue command and disclosed preview prerequisites may be combined', 4);
+}
+
+// Validate before answering and append the decision in the same transaction.
+export function answerApproval(s: Store, question: string, words: string, said: string | undefined, approves: string,
+  read: ReadArgv, exclude?: string): () => void {
   const human = s.requireHuman(true), relay = s.relay;
   check(relay, 'Only a named relay in its own session may record what an answer approves', 3);
   check(/^H[1-9][0-9]{0,11}$/.test(question), '--approves goes with one question, by its H number');
@@ -102,23 +141,41 @@ export function answerApproval(s: Store, question: string, words: string, said: 
   check(asked, 'Question not found in this workspace', 3);
   const entry = s.get('SELECT * FROM said WHERE workspace_id=? AND id=?', s.ws, Number(said.trim().replace('#', '')));
   check(entry && permitsSaidLink(entry) && entry.human === human && entry.relayed_by === relay && entry.from_hook === 1 && entry.removed_at === null, '--approves needs an unremoved chat-hook entry of this human and this relay', 3);
-  check(Date.parse(asked.created_at) <= Date.parse(entry.said_at), `${question} was asked after entry #${entry.id} was written, so that message cannot approve its command`, 4);
+  const added = s.get(`SELECT created_at FROM events_all WHERE workspace_id=? AND entity='question'
+    AND entity_id=? AND action='command-added'`, s.ws, question);
+  const disclosed = added?.created_at ?? asked.created_at;
+  const prior = !(Date.parse(disclosed) <= Date.parse(entry.said_at));
   const whole = oneLine(entry.text), given = oneLine(words);
   check(whole && given.startsWith(whole) && /^( ?-- meaning:.*)?$/.test(given.slice(whole.length)), `With --approves the answer is the whole message #${entry.id}, unchanged; only "-- meaning: …" may follow it`, 4);
   check(asked.command, `${question} was asked without --command, so it approves no command of its own`, 4);
   const named = sassatoCommands(s, asked.command, read, `recorded on ${question} with --command`);
   const wanted = sassatoCommands(s, approves, read, 'given with --approves');
   check(wanted.size && [...wanted.keys()].every(does => does !== null && named.has(does)), `--approves takes only commands that ${question} named with --command. The supplied commands do not match`, 4);
-  const commands = [...wanted.values()];
-  safe(commands);
-  return () => s.event('question', question, 'approves', { entry: Number(entry.id), human, relay, commands });
-}
-
-/** The commands an answer approves through this very entry; none when the answer did not say so as it was recorded. */
-function approvedCommands(s: Store, question: string, entry: Row, read: ReadArgv): Map<string | null, string[]> {
-  const row = s.get(`SELECT detail FROM events WHERE workspace_id=? AND entity='question' AND entity_id=? AND action='approves'
-    AND json_extract(detail,'$.entry')=? AND json_extract(detail,'$.human')=? AND json_extract(detail,'$.relay')=?`, s.ws, question, entry.id, entry.human, entry.relayed_by);
-  return new Map((row ? JSON.parse(row.detail).commands as string[][] : []).map(argv => [meaning(argv, read), argv]));
+  const omitted = exclude === undefined ? new Map() : sassatoCommands(s, exclude, read, 'given with --exclude');
+  check((exclude === undefined || omitted.size) && [...omitted.keys()].every(key => key && named.has(key) && !wanted.has(key)),
+    '--exclude must name separate commands on this question', 4);
+  if (prior) {
+    const explicit = priorCommands(s, asked.question, entry.text, human, read);
+    check([...wanted.keys()].every(key => key && explicit.has(key)),
+      `${question} or its commands were asked after entry #${entry.id}. Quote the exact earlier explicit command authorization or get a new answer`, 4);
+  }
+  const commands = [...wanted.values()], excluded = [...omitted.values()];
+  const previous = decisions(s, entry);
+  check(previous.every(d => d.excluded.every(argv => !wanted.has(meaning(argv, read))) &&
+    d.commands.every(argv => !omitted.has(meaning(argv, read)))), 'Conflicting exclusion on this message', 4);
+  const issues = commands.flatMap(argv => issueId(argv, read) ?? []);
+  if (issues.length) {
+    check(issues.length === 1 && !previous.some(d => d.commands.some(argv => issueId(argv, read))),
+      'Choose only one exact standing grant preview per message', 4);
+    checkPreview(s, issues[0], entry, [...wanted.keys()], read);
+    const preview = s.get(`SELECT previewed_at FROM standing_grants WHERE workspace_id=? AND ('G' || id)=? AND human=? AND relay=?`,
+      s.ws, issues[0], human, relay);
+    check(preview && preview.previewed_at <= disclosed && preview.previewed_at <= entry.said_at,
+      'The exact grant preview must precede disclosure and the answer', 4);
+  }
+  const detail = { entry: Number(entry.id), human, relay, commands, excluded, disclosed, prior };
+  safe(detail);
+  return () => s.event('question', question, 'approves', detail);
 }
 
 function approvalRows(s: Store, reference: string): Row[] {
@@ -160,12 +217,32 @@ export function beginRelayAction(s: Store, reference: string, command: Command, 
     const action = JSON.stringify([process.cwd(), command.name, target === null ? command.args : [], flags]);
     const words = String(entry.text);
     // T3751: an answer that says it approves commands approves each of them once, whatever else its message approved.
-    const question = /^H[0-9]+/.exec(reference)?.[0];
-    const covered = question ? approvedCommands(s, question, entry, read) : new Map<string | null, string[]>(), does = meaning(command.argv, read);
+    let question = /^H[0-9]+/.exec(reference)?.[0];
+    const recorded = decisions(s, entry), does = meaning(command.argv, read);
+    // A bare entry or a later link cannot sidestep an explicit selection.
+    // Preserve the single-command shorthand only for an unambiguous match.
+    if (!question && recorded.length === 1 && command.name !== 'grant issue' && command.name !== 'tier-batch'
+      && recorded[0].commands.length === 1 && meaning(recorded[0].commands[0], read) === does) question = recorded[0].question;
+    const decision = recorded.find(d => d.question === question);
+    const covered = new Map((decision?.commands ?? []).map(argv => [meaning(argv, read), argv]));
+    if (question && !decision) check(!s.get(`SELECT 1 FROM events_all WHERE workspace_id=? AND entity='question'
+      AND entity_id=? AND action='approves'`, s.ws, question), 'Use the original approval entry for this question', 4);
+    check(!recorded.length || decision, 'This message has explicit approvals. Use the approving question and selected command', 4);
+    if (decision) {
+      check(!s.get('SELECT 1 FROM removals WHERE workspace_id=? AND ref=?', s.ws, question!), 'Approval was withdrawn', 4);
+      if (!['resume-work','stop','stopped','grant revoke'].includes(command.name)) {
+        assertWorkAllowed(s, relay);
+        check(!activeStop(s, [relay]), 'STOP requested', 4);
+      }
+    }
+    const grant = decision?.commands.map(argv => issueId(argv, read)).find(Boolean);
+    if (grant && command.name !== 'grant issue') checkPreview(s, grant, entry, [does], read);
     if (command.name === 'grant issue') {
-      check(question && does && covered.size === 1 && covered.has(does),
+      if (grant) checkPreview(s, grant, entry, [], read);
+      check(question && does && covered.has(does),
         'Issuing a standing grant through a relay requires the exact preview issue command approved on its question and answer', 4);
-      check(!s.get('SELECT 1 FROM relay_actions WHERE entry=?', entry.id), 'Issuing a standing grant needs an unused approval entry', 4);
+      check(!s.get(`SELECT 1 FROM relay_actions WHERE entry=? AND json_extract(action,'$[4]') IS NOT ?`, entry.id, question),
+        'Standing grant issuance requires the same approval question for earlier steps', 4);
     }
     if (command.name === 'tier-batch') {
       // A batch needs a dedicated, unused message and a single explicit command
@@ -196,7 +273,7 @@ export function beginRelayAction(s: Store, reference: string, command: Command, 
     const attempt = s.run(`INSERT INTO relay_actions(entry,workspace_id,human,relay,command,action,target,invoked_at)
       VALUES(?,?,?,?,?,?,?,?)`, entry.id, s.ws, human, relay, JSON.stringify(command.argv), covered.size ? JSON.stringify([...JSON.parse(action), question]) : action, target, at);
     return { id: Number(attempt.lastInsertRowid), workspace: s.ws, human, relay, entry: Number(entry.id), words, stop,
-      question: covered.size ? question : undefined };
+      question: covered.size ? question : undefined, setupGrant: command.name === 'role set' ? grant : undefined };
   });
   s.relayApproval = approval;
   return approval.id;

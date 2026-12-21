@@ -36,8 +36,8 @@ import { pendingQuestions, renderPendingQuestions } from './pending-questions.js
 import { changesPage, disclose, renderChangesPage } from './changes-page.js';
 import { renderStatsPage, statsPage } from './stats-page.js';
 import { parseSessionRoleGrant, sessionRoles } from './session-roles.js';
-import { beginRelayAction, endRelayAction, relayActions, renderRelayActions, answerApproval } from './relay-approval.js';
-import { endStandingGrantBeta, isStandingGrant, issueStandingGrant, listStandingGrants, previewStandingGrant, reconcileStandingUse, recordStandingRefusal, renderStandingGrants, revokeStandingGrant, showStandingGrant } from './standing-grants.js';
+import { beginRelayAction, endRelayAction, relayActions, renderRelayActions, answerApproval, shellCommands } from './relay-approval.js';
+import { checkPreviewDirectory, endStandingGrantBeta, isStandingGrant, issueStandingGrant, listStandingGrants, previewStandingGrant, reconcileStandingUse, recordStandingRefusal, renderStandingGrants, revokeStandingGrant, showStandingGrant } from './standing-grants.js';
 import { authorizeStandingInstallSwitch, installReplayConfiguration, parseInstallReview, recordInstallReview, runStandingInstall } from './standing-install.js';
 import { installedSassato } from './standing-install-identity.js';
 import { removeText, renderTextRemoved } from './remove-text.js';
@@ -140,7 +140,7 @@ Setup:      init (interactive in a terminal) | init --workspace NAME
             relay-actions [--limit N] (a human reads actions relayed in their name)
             Workspace writes can carry --approved-by-human SAID_OR_LINK (a named human relay).
             One message approves one action; with H1, each command its answer was recorded to approve:
-            answer H1 WHOLE_MESSAGE --said N --approves COMMAND (a command the question named with ask-human --command)
+            answer H1 WHOLE_MESSAGE --said N --approves COMMAND [--exclude COMMAND] (repeat for commands named with ask-human --command)
             grant preview FILE | grant issue G1 | grant list | grant show G1 | grant revoke G1
             grant reconcile G1 GU1 failed|succeeded | grant beta-end
             grant install IR1 CHECKOUT COMMIT CI_RUN --approved-by-human G1 (the named HA relay)
@@ -182,9 +182,10 @@ Tasks:      add TITLE [--body TEXT] [--for ROLE] [--owner ROLE] [--human-only] [
             after T1 T2 | unafter T1 T2
 Blockers:   block T1 TEXT --kind agent|human|external|other --waits-on NAME
             blockers [--task T1 | --chain T1] | resolve B1 REASON
-Decisions:  ask-human T1 QUESTION (or ask-human --new TITLE QUESTION) [--for HUMAN] [--options 'one|two'] [--recommend TEXT] [--then TEXT] [--seen H1,H2] [--seen-pr N,N] [--seen-facts KEY,KEY] [--seen-notes]
+Decisions:  ask-human T1 QUESTION (or ask-human --new TITLE QUESTION) [--for HUMAN] [--options 'one|two'] [--recommend TEXT] [--then TEXT] [--seen H1,H2] [--seen-pr N,N] [--seen-facts KEY,KEY] [--seen-notes] [--command TEXT ...]
+            question-command H1 --command COMMAND (repeatable, only if missing, before answer)
             question-next H1 --then TEXT --expect VERSION (the agent asker only; empty TEXT clears it)
-            [--command TEXT] | humans [--for HUMAN] [--untouched] [--brief] | answer H1 ANSWER (or answer T1 ANSWER, or answer --asked QUESTION --on T1|--new TITLE ANSWER) [--close] [--relayed-by ROLE]
+            humans [--for HUMAN] [--untouched] [--brief] | answer H1 ANSWER (or answer T1 ANSWER, or answer --asked QUESTION --on T1|--new TITLE ANSWER) [--close] [--relayed-by ROLE]
             withdraw H1 REASON (the asker, the task's creator or a human)
 Mail:       send ROLE[,ROLE]|all TEXT [--re T1] [--urgency 0..10] [--reason TEXT] [--urgent | --now] [--no-confirm]
             send … --ledger-read (a read of work from outside that no session here submits; else an urgent or --needs-reply mail that asks for the review of a task not in review is not sent)
@@ -322,7 +323,7 @@ select workspace when not explicit. Writes require --as; human actions require a
 Lists default to bounded results; --limit N. Context never consumes inbox receipts.
 Exit codes: 0 success/no matches; 1 storage/runtime; 2 input; 3 identity/access; 4 conflict; 5 mail-wait timeout.
 `;
-export const strings = ['install-evidence','gemini-live-review','gemini-review','profile-digest','severity','disposition','named-roles','slot-context','context','ui','act','placement-reason','orchestrator','approved-by-human','result','no-evidence','verify','approves','commit','reader','merged-at','caused-by','category','size','slots','roles','maximum','needs','effort','older-than','backup','manifest','area','cost','to','checkout','said','nothing','by','topic','from-words','search','supervised','replace-roles','actuate-roles','real-roles','finish-roles','pick-start-roles','placement-roles','placement-start-roles','restart-roles','end-silent-roles','handover-askers','replace-tells','interval','log','locks','closed-since','once','weekly','at','tz','every','anchor','count','keeper','link','label','into','acknowledged','expires','section','days','reviewer','feedback-closers','close-confirmers','nudge-minutes','nudge-escalate','urgent-confirm-seconds','busy-cap-minutes','free-nudge-minutes','free-nudge-repeat-minutes','waiting-for','expect-minutes','author','fact','dropped','spare-work','spare-providers','new','asked','seen','remote','epoch','role','line-length','settle','settle-max','generation','seen-tasks','repo','cache','diff','brief-file','mode','file','job-version','open-work-roles','load','mem','db','workspace','as','config','default-human','import-timezone','humans','launch','provider','model','effort','permission-mode','sandbox','approval','dir','kind','body','title','for','owner','priority','status','limit','hours','expect','ref','note','waits-on','task','chain','options','recommend','command','re','state','source','checked-at','current','next','notes','session-id','pid','until','since','type','backlog','wip','actions','sessions','confirm','terminal','distro','window','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','timeout','before-event','after','evidence','cursor','relayed-by','on','answers','idle-minutes','digest-skip','ack','autocompact','advisor','wake-mode','speed','wake-roles','urgency','reason','scored-receipt','idle-receipt','day','rule-relays','scope','nudge','then','seen-pr','seen-facts','guard','guard-relays','said-relays','said-viewers','question-viewers','changes-viewers','stats-viewers','release-evidence','said-importers','session-role-grant','from-transcript','with','unanswered','page','human-relays','pull-repositories','pace-setters','quiet-hours','checks'];
+export const strings = ['install-evidence','gemini-live-review','gemini-review','profile-digest','severity','disposition','named-roles','slot-context','context','ui','act','placement-reason','orchestrator','approved-by-human','result','no-evidence','verify','approves','exclude','commit','reader','merged-at','caused-by','category','size','slots','roles','maximum','needs','effort','older-than','backup','manifest','area','cost','to','checkout','said','nothing','by','topic','from-words','search','supervised','replace-roles','actuate-roles','real-roles','finish-roles','pick-start-roles','placement-roles','placement-start-roles','restart-roles','end-silent-roles','handover-askers','replace-tells','interval','log','locks','closed-since','once','weekly','at','tz','every','anchor','count','keeper','link','label','into','acknowledged','expires','section','days','reviewer','feedback-closers','close-confirmers','nudge-minutes','nudge-escalate','urgent-confirm-seconds','busy-cap-minutes','free-nudge-minutes','free-nudge-repeat-minutes','waiting-for','expect-minutes','author','fact','dropped','spare-work','spare-providers','new','asked','seen','remote','epoch','role','line-length','settle','settle-max','generation','seen-tasks','repo','cache','diff','brief-file','mode','file','job-version','open-work-roles','load','mem','db','workspace','as','config','default-human','import-timezone','humans','launch','provider','model','effort','permission-mode','sandbox','approval','dir','kind','body','title','for','owner','priority','status','limit','hours','expect','ref','note','waits-on','task','chain','options','recommend','command','re','state','source','checked-at','current','next','notes','session-id','pid','until','since','type','backlog','wip','actions','sessions','confirm','terminal','distro','window','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','timeout','before-event','after','evidence','cursor','relayed-by','on','answers','idle-minutes','digest-skip','ack','autocompact','advisor','wake-mode','speed','wake-roles','urgency','reason','scored-receipt','idle-receipt','day','rule-relays','scope','nudge','then','seen-pr','seen-facts','guard','guard-relays','said-relays','said-viewers','question-viewers','changes-viewers','stats-viewers','release-evidence','said-importers','session-role-grant','from-transcript','with','unanswered','page','human-relays','pull-repositories','pace-setters','quiet-hours','checks'];
 export const booleans = ['claims','critical','no-critical','answered','questions','repeated','closing','handover','ledger-read','seen-session','while-running','archived','uncategorised','no-confirm','viewer','johan-feedback','no-johan-feedback','unlinked','undo','words','seen-head','seen-closed','seen-notes','one-round','daily','due','watched','close-stale','spare','no-spare','pending','untouched','unread','attended','now','json','help','version','human-only','agent-allowed','review-required','no-review','available','heavy','no-heavy','approve','reject','peek','replace','brief','phrase','prefix','dry-run','fresh','resume','all','no-prompt','new-window','force','no-wait','wait','keep','urgent','needs-reply','close','repair','interactive','no-interactive','quiet','apply','tests'];
 /** The options and words of a command line, as every command is read; throws on an option sassato does not have. */
 /** The command a line names (a group's word and a subcommand joined) and the words left after it. */
@@ -354,9 +355,19 @@ export function readArgv(argv: string[]): {v:Record<string,string|boolean|undefi
     (closedIds??=[]).push(given);
   }
   const {values,positionals}=parseArgs({args,options:opts,allowPositionals:true,strict:true});
-  // A repeated --ack or --seen-pr adds to the list (T1545, T2591); any other option given twice keeps its last value, as before.
+  // Each repeated command is a separate line in the existing command-list format.
   const v:Record<string,string|boolean|undefined>={};
-  for (const [key,value] of Object.entries(values)) v[key]=!Array.isArray(value)?value:key==='ack'||key==='seen-pr'?value.join(','):value.at(-1);
+  for (const [key,value] of Object.entries(values)) {
+    if (!Array.isArray(value)) v[key]=value;
+    else if (['command','approves','exclude'].includes(key)) {
+      check(value.every(part=>typeof part==='string' && part.trim()),`--${key} needs a nonempty command`);
+      if (value.length > 1) {
+        for (const part of value) check(shellCommands(String(part), () => check(false, `Invalid repeated --${key} command`)).length,
+          `Each --${key} must name a command`);
+      }
+      v[key]=value.join('\n');
+    } else v[key]=key==='ack'||key==='seen-pr'?value.join(','):value.at(-1);
+  }
   if (closedIds&&v['seen-closed']!==true) v['seen-closed']=closedIds.join(',');
   return {v,positionals};
 }
@@ -380,7 +391,7 @@ export const allowed: Record<string,string[]> = {
   'reminder add':['at'], 'reminder list':['limit'], 'reminder show':[], 'reminder cancel':[],
   'merge record':['commit','task','model','effort','reader','merged-at'],'merge show':[],'merge remove':[],'merge fill':['repo','limit','apply'],
   'remote export':['repo'],'remote import':['repo'],
-  'pending-questions':['for'],'changes-page':['since'],'stats-page':['days'],'session-roles':['day'],disclose:[],'ask-human':['for','options','recommend','then','command','new','seen','seen-pr','seen-facts','seen-notes','topic','said'],'question-next':['then','expect'],answer:['close','relayed-by','asked','on','new','said','approves'],withdraw:[],humans:['for','limit','untouched','brief','line-length'],send:['re','ledger-read','urgent','handover','seen-session','needs-reply','now','no-confirm','urgency','reason','seen-facts','seen-pr','seen-closed','seen-head','seen-tasks'],wait:['urgent','timeout','stop-file','since','idle-minutes','settle','settle-max'],inbox:['peek','state','limit','unread'],wake:['pending','since','ack','timeout','stop-file','idle-minutes','settle','settle-max','waiting-for','expect-minutes'],'idle-reason':['hours'],busy:[],free:[],outbox:['limit','claims'],sent:['limit','claims'],'mail release':['reason'],'tier-batch':['apply'],retitle:['owner','apply'],ack:[],
+  'pending-questions':['for'],'changes-page':['since'],'stats-page':['days'],'session-roles':['day'],disclose:[],'ask-human':['for','options','recommend','then','command','new','seen','seen-pr','seen-facts','seen-notes','topic','said'],'question-command':['command'],'question-next':['then','expect'],answer:['close','relayed-by','asked','on','new','said','approves','exclude'],withdraw:[],humans:['for','limit','untouched','brief','line-length'],send:['re','ledger-read','urgent','handover','seen-session','needs-reply','now','no-confirm','urgency','reason','seen-facts','seen-pr','seen-closed','seen-head','seen-tasks'],wait:['urgent','timeout','stop-file','since','idle-minutes','settle','settle-max'],inbox:['peek','state','limit','unread'],wake:['pending','since','ack','timeout','stop-file','idle-minutes','settle','settle-max','waiting-for','expect-minutes'],'idle-reason':['hours'],busy:[],free:[],outbox:['limit','claims'],sent:['limit','claims'],'mail release':['reason'],'tier-batch':['apply'],retitle:['owner','apply'],ack:[],
   issue:['re','cost','to'],issues:['since'],'fact set':['source','checked-at','expect','answers','expires','guard','topic','words','said'],prune:['days','section','line-length'],forgotten:['days','section','limit','line-length'],'feedback add':['re'],'feedback list':['kind','author','all','limit','after'],'feedback close':['task','fact','dropped'],'fact get':[],'fact history':[],'codex accept':['replace'],'codex versions':[],'codex round':['force','model','keep'],facts:['limit'],'rule propose':['file','scope','kind','for'],'rule retire':['for'],'rule withdraw':[],'rule get':[],'rule list':['for','pending'],'placement check':['act'],'placement review-advice':['commit'],'placement tier-map':['limit'],kinds:[],'placement overrides':['since','limit'],'rule diff':[],'rule export':['force'],'rule loaded':[],
   'archive run':['older-than','backup','manifest','dry-run','while-running'],'archive check':[],'archive vacuum':['while-running'],
   'role-notes show':[], 'role-notes set':['file','expect'],
@@ -393,6 +404,10 @@ export const allowed: Record<string,string[]> = {
   import:['backlog','wip','actions','sessions','dry-run','confirm','repair'],export:[],launch:['gemini-live-review','gemini-review','profile-digest','fresh','resume','dry-run','no-prompt','terminal','distro','window','stop-file','all','new-window','watched','close-stale'],'launch-watch':['remote','session-id'],'watch-roles':[],'watch-status':[],'watch-close':['epoch'],'launch-unlock':[],migrate:[],doctor:[],backup:[],restore:['force'],machine:[]
 };
 const commandReader = { read: readArgv, split: (words: string[]) => splitCommand(words, false), allowed, global: globalFlags };
+function checkAskedCommands(source: string): void {
+  const problems = commandProblems(source,commandReader);
+  check(problems.length===0,`--command would not run as written: ${problems.join('; ')}. Write the command with what it needs, so a yes can be carried out as asked`);
+}
 function readApprovalArgv(argv: string[]) {
   const parsed = readArgv(argv);
   check(!commandProblem(parsed, commandReader), 'Unsupported approval command');
@@ -856,7 +871,13 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           if(advisorValue!==undefined)check(advisorValue==='off'||validAdvisor(advisorValue),'--advisor takes a model name such as opus or claude-opus-5-5, or off');
           // Refused before the role is saved, so --provider codex --advisor opus changes nothing (T1224).
           if(advisorValue!==undefined&&advisorValue!=='off')check((str('provider')??s.get('SELECT provider FROM roles WHERE workspace_id=? AND name=?',s.ws,role)?.provider)==='claude',`advisor is for Claude roles; ${role} would not be one`);
-          result=c.setRole(s,role,{provider:str('provider'),model:str('model'),reasoning_effort:str('effort'),permission_mode:str('permission-mode'),sandbox_mode:str('sandbox'),approval_policy:str('approval'),working_dir:str('dir'),viewer:bool('viewer')||undefined,kind:str('kind') as 'agent'|'human'|undefined});
+          result=s.tx(()=>{
+            const approval=s.approvedRelay();
+            if (approval?.setupGrant) checkPreviewDirectory(s,approval.setupGrant,role,need('dir'));
+            const updated=c.setRole(s,role,{provider:str('provider'),model:str('model'),reasoning_effort:str('effort'),permission_mode:str('permission-mode'),sandbox_mode:str('sandbox'),approval_policy:str('approval'),working_dir:str('dir'),viewer:bool('viewer')||undefined,kind:str('kind') as 'agent'|'human'|undefined});
+            if (approval?.setupGrant) check(updated.working_dir===str('dir'),'Preview directory changed',4);
+            return updated;
+          });
           if(compactValue!==undefined)result={...(result as Row),autocompact:setRoleAutocompact(s,role,compactValue)};
           if(advisorValue!==undefined)result={...(result as Row),advisor:setRoleAdvisor(s,role,advisorValue)};
           if(nudgeValue!==undefined)result={...(result as Row),nudge:setRoleNudge(s,role,nudgeValue)};
@@ -895,7 +916,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           const task=title===undefined?arg('task'):undefined,question=rest('question');
           const seenPulls=str('seen-pr')?.split(',').map(value=>{check(/^#?[0-9]{1,7}$/.test(value.trim()),'--seen-pr takes pull request numbers separated by commas');return Number(value.trim().replace('#',''));});
           const ask={guard:true,seenNotes:bool('seen-notes'),seen:str('seen')?.split(','),seenPulls,seenFacts:str('seen-facts')?.split(',').map(v=>v.trim()),question,forRole:str('for'),options:str('options')?.split('|'),recommendation:str('recommend'),command:str('command'),nextSteps:str('then')};
-          if(ask.command!==undefined){const problems=commandProblems(ask.command,commandReader);check(problems.length===0,`--command would not run as written: ${problems.join('; ')}. Write the command with what it needs, so a yes can be carried out as asked`);}
+          if(ask.command!==undefined) checkAskedCommands(ask.command);
           t.checkAsk(s,task,ask,title);
           // Looked up here, before the transaction that records the question.
           const text=[task===undefined?title:taskText(s,s.task(task)),question].join('\n');
@@ -910,9 +931,15 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           result=withWarnings(result,states.map(pull=>`${pullName(pull)} is ${pull.state}${pull.date?` ${pull.date}`:''}.`));
           break;
         } catch(e) {c.markRefusedAsk(s);t.recordRefusal(s,'ask-human',asksOn,e);throw e;}}
+        case 'question-command': {
+          const question=arg('question'), commands=need('command'); empty();
+          checkAskedCommands(commands);
+          result=t.addQuestionCommand(s,question,commands);
+          break;
+        }
         case 'question-next': {const question=arg('question');empty();result=updateQuestionNextSteps(s,question,need('then'),need('expect'));break;}
         case 'withdraw': {const question=arg('question');result=t.withdrawQuestion(s,question,rest('reason'));break;}
-        case 'answer': {const asked=str('asked'),approves=str('approves');if(asked!==undefined){check(approves===undefined,'--approves needs a question asked before the message: it does not go with --asked');const relayedBy=str('relayed-by');check(relayedBy!==undefined,'--asked records a question nobody recorded: say who heard it with --relayed-by ROLE');const heard=rest('answer');result=withSaid(s,str('said'),'H',()=>t.recordAnswered(s,{question:asked,task:str('on'),title:str('new'),answer:heard,relayedBy,close:bool('close')}));result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}check(str('on')===undefined&&str('new')===undefined,'--on and --new go with --asked');const question=arg('question or task');const words=rest('answer');result=withSaid(s,str('said'),'H',()=>{const record=approves===undefined?undefined:answerApproval(s,question,words,str('said'),approves,readApprovalArgv),answered=t.answerQuestion(s,question,words,{close:bool('close'),relayedBy:str('relayed-by')});record?.();return answered;});result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}
+        case 'answer': {const asked=str('asked'),approves=str('approves');check(str('exclude')===undefined||approves!==undefined,'--exclude requires --approves');if(asked!==undefined){check(approves===undefined,'--approves needs a question asked before the message: it does not go with --asked');const relayedBy=str('relayed-by');check(relayedBy!==undefined,'--asked records a question nobody recorded: say who heard it with --relayed-by ROLE');const heard=rest('answer');result=withSaid(s,str('said'),'H',()=>t.recordAnswered(s,{question:asked,task:str('on'),title:str('new'),answer:heard,relayedBy,close:bool('close')}));result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}check(str('on')===undefined&&str('new')===undefined,'--on and --new go with --asked');const question=arg('question or task');const words=rest('answer');result=withSaid(s,str('said'),'H',()=>{const record=approves===undefined?undefined:answerApproval(s,question,words,str('said'),approves,readApprovalArgv,str('exclude')),answered=t.answerQuestion(s,question,words,{close:bool('close'),relayedBy:str('relayed-by')});record?.();return answered;});result=withWarnings(result,mootWarnings(s,(result as Row).id));break;}
         case 'changes-page': empty();result=changesPage(s,need('since'));break;
         case 'session-roles': empty();result=sessionRoles(s,str('day')??'');break;
         case 'stats-page': empty();result=statsPage(s,num('days')??0);break;

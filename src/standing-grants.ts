@@ -1,3 +1,6 @@
+import { assertPhysicalIdentity } from './repository-identity.js';
+import { registeredCheckout } from './checkouts.js';
+import { activeStop } from './control.js';
 import { existsSync } from 'node:fs';
 import { check, id, integer, name, now } from './errors.js';
 import { processIdentity } from './coordination.js';
@@ -18,6 +21,7 @@ const UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 
 interface GeminiAction {
   kind: 'gemini-review'; role: string; task: number; checkout: string; model: string;
+  directory?: string;
   mode: 'plain' | 'namespace'; inputDigest: string; bundleDigest: string; profileScope: string; maxProfileMinutes: number;
 }
 interface InstallAction { kind: 'reviewed-install'; repository: string; checkout: string }
@@ -87,7 +91,10 @@ function parseAction(s: Store, raw: unknown, relay: string): Action {
   const current = s.task(p.task);
   check(current.work_type === 'review' && current.for_role === p.role && s.role(p.role).provider === 'gemini',
     'Gemini grant needs a named Gemini review target', 4);
-  return { kind: 'gemini-review', role: p.role, task: id(p.task, 'T'), checkout: p.checkout, model: p.model,
+  const directory = s.role(p.role).working_dir === p.worktree ? undefined : p.worktree;
+  if (directory) check(!/[\p{Cc}\p{Cf}]/u.test(directory) && registeredCheckout(s, p.checkout).root === directory,
+    'The preview directory must match the registered checkout', 4);
+  return { kind: 'gemini-review', directory, role: p.role, task: id(p.task, 'T'), checkout: p.checkout, model: p.model,
     mode: p.runtimeMode ?? 'namespace', inputDigest: p.inputDigest, bundleDigest: p.bundleDigest,
     profileScope: profileScopeDigest(p), maxProfileMinutes: integer(item.maxProfileMinutes, 'profile lifetime in minutes', 1, 1440) };
 }
@@ -172,9 +179,12 @@ export function issueStandingGrant(s: Store, value: string): Row {
     check(scope.database === coordinationIdentity(s.path), 'Standing grant preview belongs to a different coordination database', 4);
     check(!scope.expiresAt || scope.expiresAt > at, 'Standing grant expired before issuance', 4);
     check(!scope.actions.some(action => action.kind === 'reviewed-install') || !betaEnded(s), 'Beta installation grants already ended', 4);
+    if (approval) previewSteps(s, value, human, approval.relay, approval.entry);
     const source = approval?.entry ?? null, question = approval?.question ? id(approval.question, 'H') : null;
     check(validSource(s, { ...row, source_entry: source, source_question: question }), 'The human approval source was withdrawn', 4);
-    check(question === null || s.get('SELECT 1 FROM questions WHERE workspace_id=? AND id=? AND created_at>=?', s.ws, question, row.previewed_at),
+    check(question === null || s.get(`SELECT 1 FROM questions q WHERE workspace_id=? AND id=?
+      AND (created_at>=? OR EXISTS(SELECT 1 FROM events_all WHERE workspace_id=q.workspace_id AND entity='question'
+        AND entity_id='H'||q.id AND action='command-added' AND created_at>=?))`, s.ws, question, row.previewed_at, row.previewed_at),
       'The approval question must follow the grant preview', 4);
     check(source === null || !s.get('SELECT 1 FROM standing_grants WHERE source_entry=?', source), 'This decision already issued a standing grant', 4);
     s.run('UPDATE standing_grants SET issued_at=?,source_entry=?,source_question=? WHERE id=?', at, source, question, row.id);
@@ -212,6 +222,51 @@ function actionEnded(s: Store, row: Row, action: Action, index: number): boolean
       AND json_extract(detail,'$.task')=? AND json_extract(detail,'$.role')=?`,s.ws,`T${action.task}`,action.role);
 }
 
+// Freeze any missing directory in the preview. It is a separate, one-use
+// command, never an ambient permission of the issued standing grant.
+function prerequisites(s: Store, row: Row, scope: Scope): string[] {
+  const commands = new Set<string>();
+  for (const [index, action] of scope.actions.entries()) {
+    if (action.kind !== 'gemini-review' || !action.directory || actionEnded(s, row, action, index)) continue;
+    if (scope.exclusions.some(e => e.kind === action.kind && e.role === action.role && e.task === action.task)) continue;
+    const directory = action.directory.replaceAll("'", "'\\''");
+    commands.add(`sassato role set ${action.role} --dir '${directory}' --as ${row.human} --workspace ${s.workspace}`);
+  }
+  return [...commands];
+}
+
+export function previewSteps(s: Store, grant: string, human: string, relay: string, entry: number): string[] {
+  const row = grantRow(s, grant), scope = JSON.parse(row.scope) as Scope;
+  const state = grantState(s, row, scope);
+  check(row.human === human && row.relay === relay && (state === 'preview' || state === 'issued' && row.source_entry === entry)
+    && (!scope.expiresAt || scope.expiresAt > now()), 'The selected preview is unavailable or revoked', 4);
+  const roles = scope.actions.flatMap(a => a.kind === 'gemini-review' ? [a.role] : []);
+  check(!activeStop(s, [...new Set([relay, ...roles])]), 'STOP requested for the relay or preview target', 4);
+  return prerequisites(s, row, scope);
+}
+
+// The reservation and role write are separate transactions. Recheck the
+// source, STOP and checkout inside the write, including setup before issue.
+export function checkPreviewDirectory(s: Store, grant: string, role: string, directory: string): void {
+  const approval = s.approvedRelay();
+  check(approval?.question && approval.setupGrant === grant, 'Missing setup approval', 4);
+  const row = grantRow(s, grant), scope = JSON.parse(row.scope) as Scope;
+  previewSteps(s, grant, approval.human, approval.relay, approval.entry);
+  matchRelay(s, approval.human, approval.relay);
+  check(validSource(s, { ...row, source_entry: approval.entry, source_question: id(approval.question, 'H') }),
+    'The human approval source was withdrawn', 4);
+  const eligible = scope.actions.some((action, index) => {
+    if (action.kind !== 'gemini-review' || action.directory !== directory || action.role !== role ||
+        scope.exclusions.some(e => e.kind === action.kind && e.role === role && e.task === action.task) ||
+        actionEnded(s, row, action, index)) return false;
+    const checkout = registeredCheckout(s, action.checkout), target = s.task(`T${action.task}`);
+    assertPhysicalIdentity(JSON.parse(checkout.identity));
+    return checkout.root === directory && target.status === 'open' && target.for_role === role
+      && target.work_type === 'review' && s.role(role).provider === 'gemini' && s.role(role).model === action.model;
+  });
+  check(eligible, 'The preview target or checkout changed', 4);
+}
+
 function grantView(s: Store, row: Row): Row {
   const scope = JSON.parse(row.scope) as Scope, grant = `G${row.id}`;
   let state = grantState(s, row, scope);
@@ -225,7 +280,7 @@ function grantView(s: Store, row: Row): Row {
       outcome: use.outcome ?? (processIdentity(use.pid) === use.process_identity ? 'in-flight' : 'unknown'),
     }));
   return { grant, state, human: row.human, relay: row.relay, expiresAt: scope.expiresAt, actions, exclusions: scope.exclusions,
-    ...(state === 'preview' ? { issue: `sassato grant issue ${grant} --as ${row.human} --workspace ${s.workspace}` } : {}), uses };
+    ...(state === 'preview' ? { prerequisites: prerequisites(s, row, scope), issue: `sassato grant issue ${grant} --as ${row.human} --workspace ${s.workspace}` } : {}), uses };
 }
 
 export function listStandingGrants(s: Store): Row[] {
@@ -258,6 +313,7 @@ export function renderStandingGrants(result: Row | Row[]): string {
   for (const exclusion of result.exclusions as Exclusion[]) {
     lines.push(exclusion.kind === 'gemini-review' ? `Excludes ${exclusion.role} on T${exclusion.task}` : `Excludes ${exclusion.repository} commit ${exclusion.commit}`);
   }
+  for (const command of result.prerequisites ?? []) lines.push(`Separate approval required for setup · ${command}`);
   if (result.issue) lines.push(`Approve this exact preview by issuing ${result.issue}`);
   for (const use of result.uses as Row[]) lines.push(`${use.id} · ${use.target} · ${use.outcome}`);
   for (const event of result.history ?? []) if (event.action === 'refused') lines.push(`Refused ${event.at} · ${event.reason}`);
