@@ -331,6 +331,25 @@ The runtime directory check observes this CLI's environment. Configured busy
 commands and the Codex app-server settings probe run at start time. The checklist
 does not start a provider session, acquire locks, or write a request.
 
+**A blocked first start on another role.** The checklist and a new human request
+inspect the controller's other reservations. An unregistered generation normally
+prevents takeover. One narrow case can remain blocked in place. Its only first
+launch must be explicitly cancelled before registration and release, with the
+launch token revoked and a matching replacement block. The service requires
+the same process, unit and control group exit evidence as retirement. It checks
+sessions, waiters, jobs, STOP, pending starts, launch locks, tasks and physical
+checkout separation. Every retained worker counts toward the limit.
+
+A fresh human request records which reservations it saw. Under both locks the
+service checks those reservations again during recovery and before launch.
+A stale or automatic request cannot use this exception. No operation on the
+other worker is authorized. Its worker, block, transition, task, lease and
+checkout stay reserved. The recovery audit names the retained generation.
+If separation fails, the service records the incident once for that generation.
+Check the named role and generation before requesting another start. A human
+who wants to release its reservation must separately verify exit and decide
+whether to retire it. Retirement clears its block.
+
 **A supervised worker's own steps.** The generation's first words tell it to read `supervise assignment` and its saved
 state, then `supervise reconcile --session-id ID`; every other write is refused until then. It works as any worker
 does, and hands over only when urgent mail from a human, the supervisor policy's controller role or the first role of the

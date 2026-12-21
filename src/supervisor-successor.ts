@@ -1,3 +1,4 @@
+import { RecoveryBlocked, verifyReservations } from './supervisor-isolation.js';
 // T2228 step 2b-ii: acting on "would replace", planned replacements of fixture generations only. Off until a human
 // names the role in actuate_roles. The service keeps no state of its own: what it did, and what blocks a role, are
 // sassato events; process facts are read from /proc each time. One actuation per round. Anything unknown stops it,
@@ -522,7 +523,11 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     io.log({ event: 'effort', role, task: asked.task, effort: effort.effort, source: effort.source });
     // Read again after the waits above, from what is launched: the provider must still match the request.
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider) && configuration.role_settings?.provider === restartProvider, 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
-    secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}`, start_request: asked.id }, maintenance, true, () => assertFinishStart(s, role, asked));
+    const confirmed = verifyReservations(s, role, asked, io);
+    secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}`, start_request: asked.id }, maintenance, true, () => {
+      verifyReservations(s, role, asked, io, confirmed);
+      assertFinishStart(s, role, asked);
+    });
   } catch (error) { return outcome('refused', { reason: String((error as Error).message ?? error).slice(0, 1500) }); }
   record(s, role, 'started', { worker_id: secret.worker_id, generation: secret.generation, transition: secret.transition_id });
   recordEffort(s, role, secret, effort);
@@ -756,11 +761,13 @@ function blockHung(s: Store, io: RoundIo, role: string, marker: string): void {
 }
 
 /** A restarted service takes over only through the controller's own recovery, which refuses anything uncertain. */
-async function takeController(s: Store, policy: SupervisorPolicy, lock: SupervisorLease, maintenance: SupervisorLease, io: RoundIo, target?: string): Promise<FixtureController> {
+async function takeController(s: Store, policy: SupervisorPolicy, lock: SupervisorLease, maintenance: SupervisorLease, io: RoundIo, target?: string, request?: Asked): Promise<FixtureController> {
   const prior = s.get('SELECT pid,process_start FROM managed_controllers WHERE id=?', policy.controller_id);
   const controller = new FixtureController(s, lock);
   if (prior && (prior.pid !== process.pid || prior.process_start !== processIdentity(process.pid))) {
-    for (const worker of await controller.reconcileController(maintenance)) {
+    const first = target && request ? { role: target, request, io } : undefined;
+    for (const worker of await controller.reconcileController(maintenance, undefined, first)) {
+      if (worker.reserved) io.log({ event: 'actuation', role: worker.role, generation: worker.generation, step: 'reserved', reason: 'Cancelled first start verified inactive. Keep blocked for human reconciliation.' });
       if (worker.stopped) io.log({ event: 'actuation', role: worker.role, step: 'recovery-skipped', reason: 'a STOP is active' });
     }
   }
@@ -873,8 +880,15 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
           const asked = openStart(s, role);
           if (!asked || installTransition(s, now)) return;
           let controller: FixtureController;
-          try { controller = await takeController(s, policy, lock, maintenance, io, role); }
-          catch (error) { giveUpStart(s, role, now, io, asked, error); throw error; }
+          try {
+            verifyReservations(s, role, asked, io);
+            controller = await takeController(s, policy, lock, maintenance, io, role, asked);
+          } catch (error) {
+            if (error instanceof RecoveryBlocked && !asked.by && !intentOf(s, role, asked) && !activeStop(s,[role,actor,error.role]))
+              startOutcome(s,role,io,asked,'refused',{reason:error.message});
+            else giveUpStart(s, role, now, io, asked, error);
+            throw error;
+          }
           await startFirst(s, role, now, io, controller, maintenance, asked);
         });
         return;
@@ -888,6 +902,15 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
       await attempt(s, role, now, io);
       return;
     } catch (error) {
+      if (error instanceof RecoveryBlocked) {
+        const incident = scopeMarker(error.worker, error.generation);
+        const first = s.tx(() => {
+          if (activeStop(s, [actor, role, error.role]) || s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor-recovery' AND entity_id=?", s.ws, incident)) return false;
+          s.event('supervisor-recovery', incident, 'reserved', { role: error.role, generation: error.generation, reason: error.message, target: role });
+          return true;
+        });
+        if (!first) continue;
+      }
       io.log({ event: 'actuation', role, step: 'stand-down', reason: String((error as Error).message ?? error) });
     }
   }

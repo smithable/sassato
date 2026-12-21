@@ -1,3 +1,5 @@
+import { verifyReservations, type Observation } from './supervisor-isolation.js';
+import type { Asked } from './supervisor-start.js';
 // Experimental fixture protocol only. No CLI path supplies a real-provider
 // adapter here; production providers remain observe-only until independently gated.
 import { randomBytes,randomUUID } from 'node:crypto';
@@ -84,13 +86,14 @@ export class FixtureController {
     check(!this.recoveryPending || recovery,'Controller recovery must reconcile existing generations before lifecycle work',4);
     if(maintenance) {requireSupervisorLease(maintenance,'exclusive');check(maintenance.path===canonicalLock(this.policy.maintenance_lock),'Maintenance lock differs from human policy',4);}
   }
-  async reconcileController(maintenance:SupervisorLease,resumedRole?:string):Promise<Row[]> {
+  async reconcileController(maintenance:SupervisorLease,resumedRole?:string,first?:{role:string;request:Asked;io:Observation}):Promise<Row[]> {
     const takeover=resumedRole===undefined;
     this.authorize(maintenance,takeover);
     const actor=this.s.requireActor();
     check(!activeStop(this.s,[actor]),`STOP covers the controller ${actor}`,4);
     const workers=this.s.all('SELECT * FROM managed_workers WHERE workspace_id=? AND controller_id=? AND (? IS NULL OR role=?) ORDER BY role',this.s.ws,this.policy.controller_id,resumedRole??null,resumedRole??null);
     check(workers.length<=this.policy.maximum_workers,'Existing worker count exceeds human policy',4);
+    const reserved=first && takeover ? verifyReservations(this.s,first.role,first.request,first.io) : [];
     const observations:Row[]=[];
     const stopped=new Set<string>();
     const skipStopped=(role:string):boolean=>{
@@ -102,6 +105,7 @@ export class FixtureController {
       check(this.policy.worker_roles.includes(worker.role),'Existing role is outside human policy',4);
       // Its role and checkout stay reserved. Recovery for other roles must leave this generation alone.
       if(skipStopped(worker.role))continue;
+      if(reserved.some(r=>r.worker===worker.id))continue;
       const transition=this.s.get('SELECT * FROM managed_transitions WHERE worker_id=? AND generation=? ORDER BY created_at DESC,rowid DESC LIMIT 1',worker.id,worker.generation);
       check(transition,'Generation has no durable transition; ownership is unproven',4);
       const payload=JSON.parse(transition.payload),effectiveState=payload.suspended_from??worker.state;
@@ -171,8 +175,9 @@ export class FixtureController {
         const {context,...rest}=observation;
         recovered.push(rest);
       }
-      const workers=[...recovered,...Array.from(stopped,role=>({role,stopped:true}))];
-      const evidence_kind=recovered.every(o=>o.evidence_kind===FIXTURE)?FIXTURE:SUPERVISED;
+      if(first && takeover)verifyReservations(this.s,first.role,first.request,first.io,reserved);
+      const workers=[...recovered,...reserved.map(r=>({...r,reserved:true})), ...Array.from(stopped,role=>({role,stopped:true}))];
+      const evidence_kind=!reserved.length && recovered.every(o=>o.evidence_kind===FIXTURE)?FIXTURE:SUPERVISED;
       if(takeover){
         this.s.run('UPDATE managed_controllers SET pid=?,process_start=? WHERE id=?',process.pid,processIdentity(process.pid),this.policy.controller_id);
         this.s.event('managed-controller',this.policy.controller_id,'fixture-reconciled',{workers,evidence_kind});

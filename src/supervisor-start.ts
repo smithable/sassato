@@ -1,3 +1,4 @@
+import { reservations, type Reservation, type Observation } from './supervisor-isolation.js';
 // A role's first supervised generation (T2228 slice 3c): a human asks once, the service acts once. The request and its
 // outcome are sassato events; nothing else holds them.
 import { providerHold } from './usage-readings.js';
@@ -35,7 +36,7 @@ export async function codexReady(s: Store, role: string): Promise<void> {
 }
 /** A request the service could not act on for this long is refused: it must not start a session long after it was made. */
 export const START_FRESH_MS = 15 * 60_000;
-export interface Asked { by?: string; provider?: string; id: number; at: string; task: string; checkout: string }
+export interface Asked { reservations?: Reservation[]; by?: string; provider?: string; id: number; at: string; task: string; checkout: string }
 
 /** The role's request that has no outcome yet. */
 export function openStart(s: Store, role: string): Asked | undefined {
@@ -89,13 +90,17 @@ export function startable(s: Store, role: string, task: string | undefined, chec
 export const startConfiguration = (s: Store, role: string): Row =>
   ({ evidence_kind: SUPERVISED, ...attendedConfiguration(s, role), role_settings: s.role(role) });
 
-export function requestStart(s: Store, role: string, task: string, checkout: string): Row {
+export function requestStart(s: Store, role: string, task: string, checkout: string, io: Observation = {}): Row {
+  s.requireHuman(true);
+  name(role);
+  const proof = reservations(s,role,checkout,task,io);
   return s.tx(() => {
     s.requireHuman(true);
     name(role);
     check(!openStart(s, role), 'A start is asked for already and has no outcome yet', 4);
     startable(s, role, task, checkout);
-    s.event(START, role, 'requested', { task, checkout });
+    const held = reservations(s,role,checkout,task,io,proof);
+    s.event(START, role, 'requested', { task, checkout, ...(held.length ? { reservations: held } : {}) });
     return { role, task, checkout, asked: true, instruction: 'The supervisor service acts on this at its next round and records the outcome in its log.' };
   });
 }
