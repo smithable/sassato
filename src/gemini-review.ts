@@ -66,6 +66,20 @@ function reachedAuthBoundary(log: string): boolean {
   } catch { return false; }
 }
 
+function reportedVertex400(diagnostics: string): boolean {
+  const start = diagnostics.search(/^\{/m);
+  if (start < 0) return false;
+  try {
+    const report = JSON.parse(diagnostics.slice(start));
+    const error = report?.error;
+    return report && Object.keys(report).length === 2 &&
+      typeof report.session_id === 'string' &&
+      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(report.session_id) &&
+      error && Object.keys(error).length === 3 && error.type === 'Error' &&
+      typeof error.message === 'string' && error.code === 400;
+  } catch { return false; }
+}
+
 export interface Advisory { covered: string[]; unproven: string[]; improvement: string }
 function advisoryResult(output: string, secrets: string[]): Advisory {
   try {
@@ -155,6 +169,10 @@ async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credenti
     check(!result.diagnostics.includes('Invalid configuration in '), 'Gemini review CLI configuration was rejected', 4);
     const startup = staged.hookRan();
     if (result.code !== 0) {
+      // POSIX keeps the low byte of a numeric exit, so 144 alone proves no HTTP status.
+      if (startup && result.code === (400 & 0xff) && !result.output.trim() && reportedVertex400(result.diagnostics)) {
+        check(false, 'Gemini review reported structured Vertex status 400 after the startup hook', 4);
+      }
       const how = result.code === null ? 'ended by signal' : `exited with code ${result.code}`;
       check(false, `Gemini review child ${how} ${startup ? 'after' : 'before'} the startup hook`, 4);
     }

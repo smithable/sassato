@@ -499,6 +499,66 @@ test('live review reports fixed failure stages without child details', {skip:!na
   }
 });
 
+test('only the pinned stderr error shape distinguishes Vertex status 400 from exit 144',linux,async t => {
+  const report = { session_id:'01ab0123-4567-89ab-cdef-0123456789ab',
+    error:{ type:'Error', message:dummySecret, code:400 } };
+  const json = JSON.stringify(report);
+  const diagnostic = (stderr, stdout = '', code = 144) =>
+    `console.error(${JSON.stringify(stderr)}); console.log(${JSON.stringify(stdout)}); process.exit(${code});`;
+  const generic = 'Gemini review child exited with code 144 after the startup hook';
+  for (const [ending, message] of [
+    [diagnostic(`Synthetic preamble\n${json}`), 'Gemini review reported structured Vertex status 400 after the startup hook'],
+    [diagnostic('Unstructured status 400'), generic],
+    [diagnostic(json, json), generic],
+    [diagnostic(`${json}\n${json}`), generic],
+    [diagnostic(JSON.stringify({ ...report, session_id:'forged' })), generic],
+    [diagnostic(JSON.stringify({ ...report, error:{ ...report.error, code:'400' } })), generic],
+    [diagnostic(json, '', 9), 'Gemini review child exited with code 9 after the startup hook'],
+  ]) {
+    const f=fixture(t,plainCli.replace(liveSuccess,ending));
+    withVertex(f);
+    f.profile.runtimeMode='plain';
+    await assert.rejects(f.start(true), {message,code:4});
+    assert.ok(!readdirSync(f.profile.worktree).some(name=>name.startsWith('.gemini-review-')));
+    f.clean();
+  }
+});
+
+test('Vertex request policy removes only the scoped empty Tool placeholder',linux,t => {
+  const f=fixture(t);
+  withVertex(f);
+  const stage=mkdtempSync(join(f.dir,'vertex-request-'));
+  stageGeminiReview(stage,{...f.profile,runtimeMode:'plain'},Buffer.from('test packet'));
+  const test = `import assert from 'node:assert/strict';
+const calls = [];
+globalThis.fetch = (input, init) => { calls.push({ input, init }); };
+await import(process.argv[1]);
+const method = 'POST';
+const address = 'https://aiplatform.googleapis.com/v1/projects/fixture-project/locations/global/publishers/google/models/gemini-fixture:streamGenerateContent?alt=sse';
+const headers = { 'content-length':'100', 'x-fixture':'preserved' };
+const empty = { contents:[], generationConfig:{ topK:64 }, tools:[{ functionDeclarations:[] }] };
+const declared = { ...empty, tools:[{ functionDeclarations:[{ name:'test' }] }] };
+const otherTool = { ...empty, tools:[{ functionDeclarations:[], googleSearch:{} }] };
+const configured = { ...empty, toolConfig:{} };
+const init = { method, headers, body:JSON.stringify(empty) };
+fetch(new URL(address), init);
+assert.deepEqual(JSON.parse(calls.at(-1).init.body), { contents:[], generationConfig:{ topK:64 } });
+assert.equal(calls.at(-1).init.headers.get('x-fixture'),'preserved');
+assert.equal(calls.at(-1).init.headers.has('content-length'),false);
+for (const packet of [declared, otherTool, configured]) {
+  const unchanged = { ...init, body:JSON.stringify(packet) };
+  fetch(address, unchanged);
+  assert.equal(calls.at(-1).init, unchanged);
+}
+fetch(address.replace('fixture-project','other-project'), init);
+assert.equal(calls.at(-1).init,init);
+fetch(address.replace('aiplatform.googleapis.com','other.invalid'),init);
+assert.equal(calls.at(-1).init,init);
+`;
+  const result=spawnSync(process.execPath,['--input-type=module','-e',test,join(stage,'policy','vertex-request.mjs')],{encoding:'utf8'});
+  assert.equal(result.status,0,result.stderr);
+});
+
 for (const mode of [undefined,'plain']) test(`mid-run STOP terminates the dummy live CLI (${mode ?? 'default'})`, {skip:mode ? process.platform!=='linux' : !namespaces}, async t => {
   const f=fixture(t,(mode ? plainCli : liveCli).replace(liveSuccess,'setInterval(()=>{},1000);'));
   if (mode) f.profile.runtimeMode=mode;
