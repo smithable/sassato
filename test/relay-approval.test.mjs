@@ -680,3 +680,15 @@ test('a late question must quote the entire explicit instruction and match the a
     assert.equal(status(other,later), 'pending');
   }
 });
+
+test('command aliases share one selection and cannot override an exclusion', t => {
+  const f = fixture(t), a = line(model('worker')), b = line(model('relay')), words = 'Only the worker.';
+  const h = ask(f, 'Select one model?', a, ['--command', b]), entry = f.said({ words });
+  const reply = ['answer', h, words, '--said', String(entry), '--approves', a, '--exclude'];
+  assert.equal(f.run([...reply, a.replace('role set', 'task role set')]).status, 4);
+  ok(f.run([...reply, b]));
+  ok(f.approved(['task', ...model('worker')], h));
+  assert.equal(f.approved(model('worker'), h).status, 4);
+  assert.equal(f.approved(['role set', ...model('worker').slice(2)], h).status, 4);
+  assert.equal(f.audit().length, 1);
+});

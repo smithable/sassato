@@ -1,3 +1,4 @@
+import { splitCommand } from './command-name.js';
 import { check, integer, now, safe } from './errors.js';
 import { type Row, type Store } from './storage.js';
 import { previewSteps } from './standing-grants.js';
@@ -69,7 +70,10 @@ function meaning(argv: string[], read: ReadArgv): string | null {
   try {
     const { v, positionals } = read(argv);
     const options = Object.keys(v).filter(key => !RELAY_FLAGS.has(key)).sort().map(key => [key, key === 'expect' ? true : v[key]]);
-    return JSON.stringify([positionals, options]);
+    // Use the same command boundary and aliases as dispatch. The task
+    // prefix and quoting a two-word verb cannot mint another use.
+    const { command, rest } = splitCommand(positionals, v.attended === true);
+    return JSON.stringify([command, rest, options]);
   } catch { return null; }
 }
 
@@ -83,7 +87,8 @@ function sassatoCommands(s: Store, source: string, read: ReadArgv, origin: strin
     const does = meaning(argv, read);
     check(does !== null, `This build cannot read a Sassato command ${origin}. Check command and flag support before recording approval.`, 4);
     const v = read(argv).v;
-    found.set(v.db === undefined && (v.workspace === undefined || v.workspace === here) ? does : null, argv);
+    found.set(v.db === undefined && (v.workspace === undefined || v.workspace === here) &&
+      (v.as === undefined || v.as === s.actor) && v['approved-by-human'] === undefined ? does : null, argv);
   }
   return found;
 }
@@ -93,7 +98,7 @@ const oneLine = (value: unknown): string => String(value).replace(/\s+/g, ' ').t
 // No natural-language inference for a message that predates disclosure.
 // Require the whole hook message quoted on its own lines in the question,
 // with an explicit instruction on every line, each naming just one command.
-function priorCommands(s: Store, question: string, message: string, human: string, read: ReadArgv): Set<string> {
+function priorCommands(s: Store, question: string, message: string, read: ReadArgv): Set<string> {
   const commands = new Set<string>();
   if (!(`\n${question}\n`).includes(`\n${message}\n`)) return commands;
   for (const line of message.split('\n')) {
@@ -102,8 +107,6 @@ function priorCommands(s: Store, question: string, message: string, human: strin
     const parts = sassatoCommands(s, source, read, 'quoted in the question');
     const [key] = parts.keys();
     if (parts.size !== 1 || !key) return new Set();
-    const flags = read(parts.get(key)!).v;
-    if (flags['approved-by-human'] !== undefined || flags.as !== undefined && flags.as !== human) return new Set();
     commands.add(key);
   }
   return commands;
@@ -120,8 +123,10 @@ function decisions(s: Store, entry: Row): Decision[] {
 }
 
 const issueId = (argv: string[], read: ReadArgv): string | undefined => {
-  const [noun, verb, grant] = read(argv).positionals;
-  return noun === 'grant' && verb === 'issue' ? grant : undefined;
+  const { command, rest } = splitCommand(read(argv).positionals, false);
+  if (command !== 'grant issue') return;
+  check(rest.length === 1 && /^G[1-9]\d{0,11}$/.test(rest[0]), 'Name the exact grant preview to issue', 4);
+  return rest[0];
 };
 
 function checkPreview(s: Store, grant: string, entry: Row, keys: (string | null)[], read: ReadArgv): void {
@@ -144,18 +149,19 @@ export function answerApproval(s: Store, question: string, words: string, said: 
   const added = s.get(`SELECT created_at FROM events_all WHERE workspace_id=? AND entity='question'
     AND entity_id=? AND action='command-added'`, s.ws, question);
   const disclosed = added?.created_at ?? asked.created_at;
-  const prior = !(Date.parse(disclosed) <= Date.parse(entry.said_at));
+  const prior = Date.parse(disclosed) > Date.parse(entry.said_at);
+  check(Number.isFinite(Date.parse(disclosed)) && Number.isFinite(Date.parse(entry.said_at)), 'Invalid disclosure time', 4);
   const whole = oneLine(entry.text), given = oneLine(words);
   check(whole && given.startsWith(whole) && /^( ?-- meaning:.*)?$/.test(given.slice(whole.length)), `With --approves the answer is the whole message #${entry.id}, unchanged; only "-- meaning: …" may follow it`, 4);
   check(asked.command, `${question} was asked without --command, so it approves no command of its own`, 4);
   const named = sassatoCommands(s, asked.command, read, `recorded on ${question} with --command`);
   const wanted = sassatoCommands(s, approves, read, 'given with --approves');
   check(wanted.size && [...wanted.keys()].every(does => does !== null && named.has(does)), `--approves takes only commands that ${question} named with --command. The supplied commands do not match`, 4);
-  const omitted = exclude === undefined ? new Map() : sassatoCommands(s, exclude, read, 'given with --exclude');
+  const omitted = exclude === undefined ? new Map<string | null, string[]>() : sassatoCommands(s, exclude, read, 'given with --exclude');
   check((exclude === undefined || omitted.size) && [...omitted.keys()].every(key => key && named.has(key) && !wanted.has(key)),
     '--exclude must name separate commands on this question', 4);
   if (prior) {
-    const explicit = priorCommands(s, asked.question, entry.text, human, read);
+    const explicit = priorCommands(s, asked.question, entry.text, read);
     check([...wanted.keys()].every(key => key && explicit.has(key)),
       `${question} or its commands were asked after entry #${entry.id}. Quote the exact earlier explicit command authorization or get a new answer`, 4);
   }

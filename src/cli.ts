@@ -1,3 +1,5 @@
+import { splitCommand } from './command-name.js';
+export { commandGroups, splitCommand } from './command-name.js';
 import { guardReviewRequest } from './review-request.js';
 import { guardSameWork } from './same-work.js';
 import {guardWrongHead} from './head-guard.js';
@@ -326,19 +328,6 @@ Exit codes: 0 success/no matches; 1 storage/runtime; 2 input; 3 identity/access;
 export const strings = ['install-evidence','gemini-live-review','gemini-review','profile-digest','severity','disposition','named-roles','slot-context','context','ui','act','placement-reason','orchestrator','approved-by-human','result','no-evidence','verify','approves','exclude','commit','reader','merged-at','caused-by','category','size','slots','roles','maximum','needs','effort','older-than','backup','manifest','area','cost','to','checkout','said','nothing','by','topic','from-words','search','supervised','replace-roles','actuate-roles','real-roles','finish-roles','pick-start-roles','placement-roles','placement-start-roles','restart-roles','end-silent-roles','handover-askers','replace-tells','interval','log','locks','closed-since','once','weekly','at','tz','every','anchor','count','keeper','link','label','into','acknowledged','expires','section','days','reviewer','feedback-closers','close-confirmers','nudge-minutes','nudge-escalate','urgent-confirm-seconds','busy-cap-minutes','free-nudge-minutes','free-nudge-repeat-minutes','waiting-for','expect-minutes','author','fact','dropped','spare-work','spare-providers','new','asked','seen','remote','epoch','role','line-length','settle','settle-max','generation','seen-tasks','repo','cache','diff','brief-file','mode','file','job-version','open-work-roles','load','mem','db','workspace','as','config','default-human','import-timezone','humans','launch','provider','model','effort','permission-mode','sandbox','approval','dir','kind','body','title','for','owner','priority','status','limit','hours','expect','ref','note','waits-on','task','chain','options','recommend','command','re','state','source','checked-at','current','next','notes','session-id','pid','until','since','type','backlog','wip','actions','sessions','confirm','terminal','distro','window','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','timeout','before-event','after','evidence','cursor','relayed-by','on','answers','idle-minutes','digest-skip','ack','autocompact','advisor','wake-mode','speed','wake-roles','urgency','reason','scored-receipt','idle-receipt','day','rule-relays','scope','nudge','then','seen-pr','seen-facts','guard','guard-relays','said-relays','said-viewers','question-viewers','changes-viewers','stats-viewers','release-evidence','said-importers','session-role-grant','from-transcript','with','unanswered','page','human-relays','pull-repositories','pace-setters','quiet-hours','checks'];
 export const booleans = ['claims','critical','no-critical','answered','questions','repeated','closing','handover','ledger-read','seen-session','while-running','archived','uncategorised','no-confirm','viewer','johan-feedback','no-johan-feedback','unlinked','undo','words','seen-head','seen-closed','seen-notes','one-round','daily','due','watched','close-stale','spare','no-spare','pending','untouched','unread','attended','now','json','help','version','human-only','agent-allowed','review-required','no-review','available','heavy','no-heavy','approve','reject','peek','replace','brief','phrase','prefix','dry-run','fresh','resume','all','no-prompt','new-window','force','no-wait','wait','keep','urgent','needs-reply','close','repair','interactive','no-interactive','quiet','apply','tests'];
 /** The options and words of a command line, as every command is read; throws on an option sassato does not have. */
-/** The command a line names (a group's word and a subcommand joined) and the words left after it. */
-export function splitCommand(positionals:string[],attended:boolean):{command:string;rest:string[]} {
-  const p=[...positionals];let command=p.shift()!;
-  if (command==='task') command=p.shift()??'tasks';
-  if (command==='archive') command+=' '+(['check','vacuum'].includes(p[0])?p.shift():'run');
-  if (commandGroups.includes(command)) command+=' '+(p.shift()??'');
-  if (command==='supervise') command+=' '+(p.shift()??(attended?'attended':'status'));
-  if (command==='stats' && ['tasks','import-tokens','reporting','import-evidence'].includes(p[0])) command+=' '+p.shift();
-  if (command==='checkpoint' || command==='progress') command+=' '+(p.shift()??'show');
-  // wip get is an alias of wip show, which prints the version that wip set --expect takes.
-  if (command==='wip') command+=' '+(p[0]==='show'||p[0]==='set'?p.shift():p[0]==='get'?(p.shift(),'show'):'show');
-  return {command,rest:p};
-}
 export function readArgv(argv: string[]): {v:Record<string,string|boolean|undefined>;positionals:string[]} {
   const opts: Record<string,{type:'string'|'boolean';short?:string;multiple?:boolean}> = {};
   for (const name of strings) opts[name]={type:'string',multiple:true};
@@ -372,12 +361,10 @@ export function readArgv(argv: string[]): {v:Record<string,string|boolean|undefi
   return {v,positionals};
 }
 export const globalFlags = ['db','workspace','as','json','help','approved-by-human'];
-/** Commands named by two words, the second read from the next positional. */
 /** T3102: records an install hold that ended by itself before a command that reads it; a refused write changes nothing. */
 const settled=(s:Store):void=>{try{hold.settleHold(s);}catch(error){process.stderr.write(`sassato: an install hold that ended could not be recorded: ${String((error as Error).message??error).slice(0,300)}\n`);}};
 /** All a viewer role may run; said page also needs a human to have named it in --said-viewers (T3649), pending-questions in --question-viewers (T3787), changes-page in --changes-viewers (T3798), stats-page in --stats-viewers (T3799). */
 const VIEWER_READS=['supervise status','supervise check','checkpoint show','tasks','said page','pending-questions','changes-page','stats-page'],VIEWER_REFUSED='A viewer role may only run supervise status, supervise check, checkpoint show, tasks and, when a human allows it, said page, pending-questions, changes-page and stats-page';
-export const commandGroups = ['mail','placement','workspace','role','role-notes','remote','fact','rule','feedback','topic','schedule','reminder','session','job','hold','checkout','brief','index','codex','said','words','merge','deferred-review','grant'];
 export const allowed: Record<string,string[]> = {
   'grant preview':[],'grant issue':[],'grant list':[],'grant show':[],'grant revoke':[],'grant reconcile':[],'grant beta-end':[],
   'grant install':[],'grant install-switch':[],'grant install-config':[],
