@@ -143,7 +143,8 @@ export function readyRows(s: Store, filters: { heavyRunning?: boolean; high?: bo
   // Every exclusion is in SQL and there is no row cap, so skipped rows never hide eligible work.
   const rows = s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=0 AND ${WAKEABLE_TASK_SQL} AND t.human_only=0${heavyRunning || high ? ' AND t.heavy=0' : ''}${high ? ` AND t.category IN (${light})` : ''}
     AND (t.owner IS NULL OR t.owner NOT IN (${out})) AND (t.for_role IS NULL OR t.for_role NOT IN (${out})) AND (t.owner IS NULL OR t.for_role IS NULL OR t.owner=t.for_role)
-    AND 'T'||t.id NOT IN (SELECT json_extract(detail,'$.task') FROM (${reservations}) WHERE workspace_id=?)
+    AND 'T'||t.id NOT IN (SELECT json_extract(detail,'$.task') FROM (${reservations})
+      WHERE workspace_id=? AND json_extract(detail,'$.task') IS NOT NULL)
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
     AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
     AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')

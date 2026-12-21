@@ -4,6 +4,7 @@ import { reserveSynthetic } from '../dist/allocation-reserve.js';
 import { requestStop } from '../dist/control.js';
 import { readyRows } from '../dist/pick.js';
 import { change } from '../dist/tasks.js';
+import { setRole } from '../dist/coordination.js';
 import { recordStartRequest, usedStartSeats } from '../dist/supervisor-start.js';
 
 import test from 'node:test';
@@ -170,6 +171,38 @@ function reservationFixture(t, bounds = {}) {
   s.actor = 'controller';
   return {s,io,gate, reserve:(patch = {},task = 'T1') => reserveSynthetic(s,'test',task,1,{...io,...patch})};
 }
+
+test('a reservation with no task does not hide unrelated ready work or release the held task', t => {
+  const {s,reserve} = reservationFixture(t);
+  reserve();
+  s.event('allocation-reservation','missing','reserved',{});
+  s.event('allocation-reservation','null','reserved',{task:null});
+  assert.deepEqual(readyRows(s).rows.map(row=>row.id),[2]);
+});
+
+test('a reserved number blocks later static registration in the same or another workspace', t => {
+  const {s,reserve} = reservationFixture(t);
+  const {alias}=reserve();
+  s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(2,'human','human')");
+  s.actor='human';
+  for (const workspace of ['fiction','other']) {
+    s.use(workspace);
+    assert.throws(()=>setRole(s,alias,{kind:'agent'}),/overlap/);
+    assert.throws(()=>setRole(s,alias.replace(/-1$/,'-01'),{kind:'agent'}),/overlap/);
+    assert.equal(s.get('SELECT count(*) n FROM roles WHERE name=?',alias).n,0);
+    assert.equal(s.get('SELECT count(*) n FROM role_principals WHERE alias=?',alias).n,1);
+  }
+});
+
+for (const state of ['exited','stopped']) test('worker in state '+state+' still holds the last seat until retirement', t => {
+  const {s}=reservationFixture(t);
+  s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(1,'prior','agent')");
+  s.run(`INSERT INTO managed_workers(id,workspace_id,role,controller_id,generation,token_hash,state,provider,configuration_digest,updated_at)
+    VALUES('prior',1,'prior',?,1,'fixture',?,'claude','fixture','now')`,getSupervisorPolicy(s).controller_id,state);
+  assert.equal(usedStartSeats(s),1);
+  assert.throws(()=>recordStartRequest(s,'astra-1',{task:'T1',checkout:'a'}),/all in use/);
+  assert.equal(s.all("SELECT * FROM events WHERE entity='supervisor-start'").length,0);
+});
 
 test('one synthetic intent holds its task, number, seat and checkout across start paths without enrolling a role', t => {
   const {s,reserve,gate} = reservationFixture(t);

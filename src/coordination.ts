@@ -62,6 +62,12 @@ export function setRole(s: Store, roleName: string, input: RoleInput): Row {
   return s.tx(() => {
     const old = s.get('SELECT * FROM roles WHERE workspace_id=? AND name=?', s.ws, role);
     if (actor !== role || !old || (input.kind !== undefined && input.kind !== old.kind)) s.requireHuman();
+    // The database reserves the exact alias. Match the allocator's treatment
+    // of leading zeroes when a static role is added after a reservation.
+    const canonical = role.replace(/-0+([1-9][0-9]*)$/, '-$1');
+    if (!old && canonical !== role)
+      check(!s.get('SELECT 1 FROM role_principals WHERE alias=? AND incarnation>0',canonical),
+        'Legacy and allocated names cannot overlap',4);
     const kind = input.kind ?? old?.kind ?? 'agent';
     check(kind === 'human' || kind === 'agent', 'Role kind must be human or agent');
     // A viewer (T2496) is made by a human, as a new role, and never changes into another kind or back: it reads, it never writes.

@@ -11,6 +11,8 @@ import { addTask,takeTask } from '../dist/tasks.js';
 import { registerCheckout } from '../dist/checkouts.js';
 import { saveNotificationProgress } from '../dist/notification-progress.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
+import { setSupervisorPolicy } from '../dist/supervisor-policy.js';
+import { recordStartRequest } from '../dist/supervisor-start.js';
 import { randomUUID } from 'node:crypto';
 import { enrollAttended,enrollment } from '../dist/attended.js';
 import { attendedDriver,attendedPython,cleanAttended,recordedHolderRunning } from './fixtures/attended-processes.mjs';
@@ -65,6 +67,19 @@ test('a live provider helper blocks retirement, with no exemption',t=>{
 });
 test('STOP after Enter blocks signaling and generation advance',t=>{
   const f=fixture(t),result=f.drive('stop-after-enter');assert.notEqual(result.code,0);assert.match(result.output,/STOP/);assert.equal(f.s.get("SELECT count(*) n FROM events WHERE action='attended-retirement-requested'").n,0);assert.equal(f.s.get('SELECT generation FROM managed_workers').generation,1);
+});
+test('an attended first launch cannot take the last seat from a pending manual start',t=>{
+  const f=fixture(t), {s,dir}=f;
+  setRole(s,'other',{kind:'agent',provider:'codex'});
+  setSupervisorPolicy(s,{version:1,controller_id:randomUUID(),controller_role:'controller',
+    worker_roles:['other'],repository_ids:[],controller_lock:join(dir,'other.lock'),
+    maintenance_lock:join(dir,'other-maintenance.lock'),maximum_workers:1});
+  recordStartRequest(s,'other',{task:'T2',checkout:'other'});
+  const result=f.drive('capacity');
+  assert.notEqual(result.code,0);
+  assert.match(result.output,/all in use or asked for/);
+  assert.equal(s.get('SELECT count(*) n FROM managed_workers').n,0);
+  assert.equal(s.get("SELECT count(*) n FROM events WHERE action='attended-launch-intent'").n,0);
 });
 test('pre-existing stop file launches no worker',t=>{
   const f=fixture(t);writeFileSync(join(f.dir,'STOP'),'fixture stop');const result=f.drive('stop-before');assert.notEqual(result.code,0);assert.match(result.output,/STOP/);assert.equal(f.s.get('SELECT count(*) n FROM managed_workers').n,0);

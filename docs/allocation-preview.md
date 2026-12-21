@@ -82,7 +82,10 @@ start requests, including service startup, check shared task, role, checkout
 and local seat availability before recording an intent. An outstanding
 numbered reservation carries its shared host and provider ceilings until
 release, including after revocation. An unused template budget alone has
-no effect on ordinary starts.
+no effect on ordinary starts. A first attended launch shares the workspace
+limit with manual starts. An exited or stopped worker still occupies a seat
+until retirement removes its record. A static role cannot take a reserved
+number in another workspace or disguise it with leading zeroes.
 
 The fixture supplies the controller epoch, single-host assertion, clean
 checkout IDs, available memory, load and provider readiness. These inputs
