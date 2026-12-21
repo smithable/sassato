@@ -174,13 +174,18 @@ export async function launchGeminiReview(store: Store, role: string, path: strin
     name(role);
     check(process.platform === 'linux' && store.path !== ':memory:', 'Gemini review requires persistent Linux launch admission', 4);
     check(!grant || live, 'Standing review grants require live Vertex review', 4);
-    release = lock(store, role);
+    if (!grant) release = lock(store, role);
     const body = readGeminiFile(path, 16 * 1024);
     check(digest(body) === expected, 'Gemini review profile digest differs from the human-approved digest', 4);
     const p = parseReviewProfile(body, live);
     check(!grant || p.claimOpen, 'Standing review grants require a named open claim', 4);
     const action = { kind: 'gemini-review', profile: p } as const;
     const authorizeStanding = grant ? () => checkStandingGrant(store, grant, action) : undefined;
+    if (authorizeStanding) {
+      check(p.role === role, 'Gemini review profile names a different role', 4);
+      authorizeStanding();
+      release = lock(store,role);
+    }
     allowed(store, p, role, undefined, authorizeStanding);
     const input = readGeminiFile(p.input, 32 * 1024);
     check(digest(input) === p.inputDigest && input.length > 0, 'Gemini review input differs from its profile', 4);
@@ -190,13 +195,14 @@ export async function launchGeminiReview(store: Store, role: string, path: strin
     const base = p.runtimeMode === 'plain' ? p.worktree : launchDirectory(store.path, store.workspace);
     directory = mkdtempSync(join(base, '.gemini-review-'));
     const staged = stageGeminiReview(directory, p, input);
-    if (p.vertex) credential = openReviewCredential(p.vertex);
+    if (p.vertex && !grant) credential = openReviewCredential(p.vertex);
     const { claim, use } = store.tx(() => {
       allowed(store, p, role, undefined, authorizeStanding);
       check(!store.get("SELECT id FROM events_all WHERE workspace_id=? AND entity='gemini-review' AND entity_id=? AND action='consumed'", store.ws, expected),
         'Gemini review profile was already consumed', 4);
       const claim = p.claimOpen ? claimGeminiReview(store, p.task, role, p.taskVersion, authorizeStanding) : undefined;
       const use = grant ? reserveStandingUse(store, grant, action, expected) : undefined;
+      if (p.vertex && grant) credential = openReviewCredential(p.vertex);
       store.event('gemini-review', expected, 'consumed', {
         role, task: p.task, version: p.taskVersion, mode: live ? 'vertex' : 'offline',
         ...(p.runtimeMode ? { runtime_mode: p.runtimeMode } : {}),
