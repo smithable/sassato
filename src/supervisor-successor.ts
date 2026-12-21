@@ -528,11 +528,15 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}`, start_request: asked.id }, maintenance, true, () => {
       const confirmed = verifyReservations(s, role, asked, io);
       return () => {
+        check(!holdActive(s) && !installTransition(s, now), 'An install interrupted first-start admission', 4);
         verifyReservations(s, role, asked, io, confirmed);
         assertFinishStart(s, role, asked);
       };
     });
-  } catch (error) { return outcome('refused', { reason: String((error as Error).message ?? error).slice(0, 1500) }); }
+  } catch (error) {
+    if (holdActive(s) || installTransition(s, now)) return;
+    return outcome('refused', { reason: String((error as Error).message ?? error).slice(0, 1500) });
+  }
   record(s, role, 'started', { worker_id: secret.worker_id, generation: secret.generation, transition: secret.transition_id });
   recordEffort(s, role, secret, effort);
   // Read after the intent, outside the refusals above: a failure from here on is never "changes nothing".
@@ -860,7 +864,10 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
   for (const role of roles) {
     try {
       if (activeStop(s, [role, actor])) { io.log({ event: 'actuation', role, step: 'none', reason: 'a STOP is active' }); continue; }
-      if (openStart(s, role)) closeStale(s, role, now, io);
+      if (openStart(s, role)) {
+        if (installTransition(s, now)) return;
+        closeStale(s, role, now, io);
+      }
       const long = reportLong(s, role, now);
       if (long) io.log({ event: 'actuation', role, step: 'long-running', to: long });
       if (pendingRecovery.has(role)) continue;
@@ -892,11 +899,13 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
             verifyReservations(s, role, asked, io);
             controller = await takeController(s, policy, lock, maintenance, io, role, asked);
           } catch (error) {
+            if (installTransition(s, now)) return;
             if (error instanceof RecoveryBlocked && !asked.by && !intentOf(s, role, asked) && !activeStop(s,[role,actor,error.role]))
               startOutcome(s,role,io,asked,'refused',{reason:error.message});
             else giveUpStart(s, role, now, io, asked, error);
             throw error;
           }
+          if (installTransition(s, now)) return;
           await startFirst(s, role, now, io, controller, maintenance, asked);
         });
         return;

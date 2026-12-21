@@ -1,3 +1,4 @@
+import { releaseWait } from './supervisor-release.js';
 import { verifyReservations, type Observation } from './supervisor-isolation.js';
 import type { Asked } from './supervisor-start.js';
 // Experimental fixture protocol only. No CLI path supplies a real-provider
@@ -396,6 +397,7 @@ export class FixtureController {
     await this.assertIdle(worker.role,maintenance);
     return this.s.tx(()=>{
       this.authorize(maintenance);const fresh=this.transition(id),current=this.worker(worker.id);this.permitted(worker.role,context.checkout_id);permittedKind();
+      check(!releaseWait(this.s),'Supervisor build changed before generation advance',4);
       check(fresh.state===transition.state && current.state===worker.state && fresh.retry_count===transition.retry_count && fresh.bootstrap_released_at===transition.bootstrap_released_at,'Transition changed before generation advance',4);
       check(retry?fresh.bootstrap_pid && fresh.bootstrap_start && positivelyGone(fresh.bootstrap_pid,fresh.bootstrap_start):current.pid && current.process_start && positivelyGone(current.pid,current.process_start),'Old process exit is no longer conclusive',4);
       assertSupervisorReservation(this.s,worker.role,context);
@@ -414,6 +416,7 @@ export class FixtureController {
     assertSupervisorSnapshot(this.s,worker.role,payload.context);await this.assertIdle(worker.role,maintenance);
     return this.s.tx(()=>{
       this.authorize(maintenance);const fresh=this.transition(transitionId);
+      check(!releaseWait(this.s),'Supervisor build changed before bootstrap release',4);
       assertSupervisorReservation(this.s,worker.role,payload.context);
       check(allowedKind(this.s,worker.role,payload.context),'Real provider release is disabled',4);
       check(fresh.state==='starting' && fresh.bootstrap_pid && fresh.bootstrap_start && processIdentity(fresh.bootstrap_pid)===fresh.bootstrap_start,'Bootstrap self-registration is missing or uncertain; do not spawn another',4);

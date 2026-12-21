@@ -15,6 +15,7 @@
     "bin",
     "dist",
     "scripts/install.sh",
+    "scripts/finish-supervisor-install.mjs",
     "docs/commands.md",
     "docs/session-checks.md",
     "docs/session-hooks.md",

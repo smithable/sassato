@@ -1,3 +1,4 @@
+import { awaitingVerification } from './supervisor-release.js';
 import { guardReviewRequest } from './review-request.js';
 import { guardSameWork } from './same-work.js';
 import {guardWrongHead} from './head-guard.js';
@@ -86,13 +87,13 @@ import * as attended from './attended.js';
 import { addSupervisorRoles, getSupervisorPolicy, setSupervisorPolicy } from './supervisor-policy.js';
 import * as supervised from './supervised.js';
 import * as supervisorService from './supervisor-service.js';
-import { clearReplacementBlock } from './supervisor-successor.js';
+import { clearReplacementBlock, successorRound } from './supervisor-successor.js';
 import { withdrawHandover } from './supervisor-handover.js';
 import { actWithStartAll } from './supervisor-startall.js';
 import { usageStatus } from './usage-readings.js';
 import { advisoryUsageStatus } from './usage-advisory.js';
 import { hasControllingTerminal, parentRole } from './write-origin.js';
-import { checkFirstStart, renderFirstStartCheck } from './supervisor-check.js';
+import { checkFirstStart, checkInstalledService, renderFirstStartCheck } from './supervisor-check.js';
 import { roleStatus } from './supervisor-rolestatus.js';
 import { retireGeneration } from './supervisor-retire.js';
 import { commandProblem, commandProblems } from './command-check.js';
@@ -1073,14 +1074,14 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'supervise assignment': empty();result=supervised.isSupervised(s)?supervised.supervisedAssignment(s):attended.attendedAssignment(s);break;
         case 'supervise reconcile': empty();result=(supervised.isSupervised(s)?supervised.reconcileSupervised:attended.reconcileAttended)(s,need('session-id'));break;
         case 'supervise ready': empty();result=(supervised.isSupervised(s)?supervised.readySupervised:attended.readyAttended)(s,readEvidenceJson(need('file')),expectNum());break;
-        case 'supervise run': empty();await supervisorService.runService(s,{act:actWithStartAll(),intervalSeconds:integer(str('interval')??'60','interval'),once:bool('one-round'),logPath:supervisorService.logDestination(str('log')),lockPaths:(str('locks')??'').split(',').filter(Boolean)});return;
+        case 'supervise run': empty();await supervisorService.runService(s,{act:awaitingVerification(s,s.requireActor())?successorRound:actWithStartAll(),intervalSeconds:integer(str('interval')??'60','interval'),once:bool('one-round'),logPath:supervisorService.logDestination(str('log')),lockPaths:(str('locks')??'').split(',').filter(Boolean)});return;
         case 'supervise unblock': {const role=arg('worker role');empty();result=clearReplacementBlock(s,role,need('reason'));break;}
         case 'supervise withdraw': {const role=arg('worker role');empty();result=withdrawHandover(s,role,need('reason'));break;}
         case 'supervise add-roles': {empty();const roles=str('roles');check(roles!==undefined,'--roles ROLE,ROLE is needed');result=addSupervisorRoles(s,roles!.split(',').map(r=>r.trim()).filter(Boolean),num('maximum'),supervisorService.openLog(supervisorService.logDestination(str('log'))));break;}
         case 'supervise policy': {empty();const file=str('file');if(file===undefined){result=getSupervisorPolicy(s);break;}const fd=openSync(file,'r');let body:string;try{check(fstatSync(fd).isFile(),'--file must be a regular file');const buffer=Buffer.alloc(65537),n=readSync(fd,buffer,0,65537,0);check(n<=65536,'--file is larger than 64 KiB');body=buffer.toString('utf8',0,n);}finally{closeSync(fd);}let policy:unknown;try{policy=JSON.parse(body);}catch{check(false,'--file must hold valid JSON');}result=setSupervisorPolicy(s,policy);break;}
         case 'supervise retire': {const role=arg('worker role');empty();result=retireGeneration(s,role,need('reason'),{log:supervisorService.openLog(supervisorService.logDestination(str('log')))});break;}
         case 'supervise check': {const role=arg('worker role');empty();result=checkFirstStart(s,role,{task:str('task'),checkout:str('checkout')});break;}
-        case 'supervise start': {const role=arg('worker role');empty();result=requestStart(s,role,need('task'),need('checkout'));break;}
+        case 'supervise start': {const role=arg('worker role');empty();s.requireHuman(true);checkInstalledService(s);result=requestStart(s,role,need('task'),need('checkout'));break;}
         case 'supervise log': {empty();const skipped={count:0};result=supervisorService.readLog(supervisorService.logDestination(str('log')),{since:str('since'),role:str('role'),limit:str('limit')===undefined?undefined:integer(str('limit')!,'limit'),skipped});if(skipped.count)process.stderr.write(`sassato: ${skipped.count} log line(s) with no readable time or not JSON were left out\n`);break;}
         case 'supervise status': {
           empty();
