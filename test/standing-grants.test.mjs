@@ -427,3 +427,29 @@ test('revocation during inert installation preparation prevents the switch', lin
   assert.match(switchRefusal.message,/not active/);
   assert.equal(ok(f.run(['grant','show',grant])).state,'revoked');
 });
+
+test('one preview answer permits its disclosed directory and issue in either order, once each', linux, t => {
+  for (const order of ['issue','directory','revoke','exclude']) {
+    const f = fixture(t), relay = { as:'hassist', caller:'hassist' };
+    ok(f.run(['role','set','gemini-reviewer','--dir',f.profile.runtime]));
+    const draft = f.preview(), [setup] = draft.prerequisites;
+    assert.ok(setup.includes(f.profile.worktree));
+    const requested = ok(f.run(['add','Standing decision'],relay));
+    const q = ok(f.run(['ask-human',requested.id,'Approve the displayed commands?', '--for','human',
+      '--command',draft.issue,'--command',setup],relay));
+    const words = order === 'exclude' ? 'Issue only.' : 'Yes to the displayed steps.';
+    const entry = f.said(words), proof = ['--approved-by-human', q.id];
+    ok(f.run(['answer',q.id,words,'--said',String(entry),'--approves',draft.issue,
+      order === 'exclude' ? '--exclude' : '--approves',setup],remote));
+    const issue = () => f.run(['grant','issue',draft.grant,...proof],remote);
+    const set = (path = f.profile.worktree) => f.run(['role','set','gemini-reviewer','--dir',path,...proof],remote);
+    refused(set(f.profile.runtime), /another command|disclosed/);
+    if (order === 'directory') ok(set());
+    ok(issue());
+    if (order === 'revoke') ok(f.run(['grant','revoke',draft.grant]));
+    if (order === 'issue') ok(set());
+    refused(set(), /already been run|revoked|another command/);
+    refused(issue(), /already been run|revoked/);
+    assert.equal(f.s.role('gemini-reviewer').working_dir, ['revoke','exclude'].includes(order) ? f.profile.runtime : f.profile.worktree);
+  }
+});
