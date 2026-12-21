@@ -10,7 +10,7 @@ import { recordMerge } from '../dist/merges.js';
 import { SCHEMA_VERSION, Store } from '../dist/storage.js';
 import { addTask, reviewTask, submitTask, takeTask } from '../dist/tasks.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
-import { stripDeferredReviewSql } from './fixtures/team.mjs';
+import { stripDeferredReviewSql, stripStandingGrantsSql } from './fixtures/team.mjs';
 
 const BASE = 'a'.repeat(40), HEAD = 'b'.repeat(40), MERGE = 'c'.repeat(40);
 const at = value => new Date(`2026-12-20T08:${value}:00Z`);
@@ -300,7 +300,7 @@ test('a schema 52 debt keeps its original diff through migration', t => {
   const f = fixture(t), { s, db } = f, notice = setup(f);
   const r = reservation(f, f.task('Debt recorded before actual parents'), notice), { id } = r.reserve();
   record(f, r.target, id);
-  s.db.exec(`ALTER TABLE deferred_reviews DROP COLUMN merged_base_sha;
+  s.db.exec(`${stripStandingGrantsSql}ALTER TABLE deferred_reviews DROP COLUMN merged_base_sha;
     ALTER TABLE deferred_reviews DROP COLUMN merged_head_sha;
     DELETE FROM schema_migrations WHERE version=53;
     PRAGMA user_version=52;`);
