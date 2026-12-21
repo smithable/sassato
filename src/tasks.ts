@@ -1,3 +1,4 @@
+import { apiRequest, apiScope, checkApiApproval, verifyApiVerdict } from './api-review.js';
 import { mayHoldSecret, plain } from './withhold.js';
 import { similarQuestions } from './similar.js';
 import { markWork, openTopicsOf, requireWordsCleared } from './words.js';
@@ -523,12 +524,14 @@ export function releaseTask(s: Store, task: string, note: string): Row {
 }
 /** Submits work for review. reviewers names the roles a review is asked of (their waiters wake);
  *  without it the task's creator is asked, or every role when the owner created it. */
-export function submitTask(s: Store, task: string, note: string, reviewers?: string[], options: { placementReason?: string; context?: string } = {}): Row {
+export function submitTask(s: Store, task: string, note: string, reviewers?: string[], options: { apiScope?: unknown; placementReason?: string; context?: string } = {}): Row {
   return s.tx(() => {
     const row = s.task(task); workOnly(row); writable(s, row); executable(s, row); text(note, 'submission summary');
     check(row.status === 'doing', 'Only doing work can be submitted for review', 4); unblocked(s, row);
     requireWordsCleared(s, row);
     const all = [...new Set((reviewers ?? []).map(r => r.trim()).filter(Boolean))], kinds = all.filter(isKind).map(kindValue), asked = all.filter(r => !isKind(r));
+    const scope = options.apiScope === undefined ? undefined : apiScope(options.apiScope);
+    if (scope) check(asked.length > 0, 'API review needs a named reviewer');
     // T4155: a kind's read is given by one slot of it per submission (reviewTask).
     for (const k of kinds) requireSlots(s, k);
     for (const r of asked) { s.role(r); check(r !== row.owner || s.acts(r), `${r} owns ${task} and cannot review it`, 3); }
@@ -536,7 +539,7 @@ export function submitTask(s: Store, task: string, note: string, reviewers?: str
     check(options.placementReason === undefined || all.length > 0, '--placement-reason applies only when a role is checked', 2);
     const checks = [...asked.map(r => placed(s, row, r, 'read', options.placementReason, { pending: s.requireActor() }).placement), ...kinds.map(k => placedKind(s, row, k, 'read', options.placementReason, { pending: s.requireActor() }).placement)].filter(Boolean);
     const placement = checks.length ? { placement: checks } : {};
-    return change(s, row, { status: 'review', lease_until: null, reviewed_by: null, review_note: null }, 'submitted', withModel(s, { note, ...(asked.length ? { reviewers: asked } : {}), ...(kinds.length ? { reviewer_kinds: kinds } : {}), ...placement, ...contextOf(s, row, asked, options.context, 'submit') }));
+    return change(s, row, { status: 'review', lease_until: null, reviewed_by: null, review_note: null }, 'submitted', withModel(s, { note, ...(scope ? { api_scope:scope } : {}), ...(asked.length ? { reviewers: asked } : {}), ...(kinds.length ? { reviewer_kinds: kinds } : {}), ...placement, ...contextOf(s, row, asked, options.context, 'submit') }));
   });
 }
 /** A refused review says what has to happen before the verdict can be recorded (and by whom). */
@@ -550,9 +553,24 @@ function notAwaitingReview(row: Row, actor: string): string {
 export const REVIEW_SEVERITIES = ['none', 'low', 'medium', 'high', 'critical'];
 export const CLOSE_DISPOSITIONS = ['work', 'administrative'];
 
-export function reviewTask(s: Store, task: string, options: { approve: boolean; note: string; expected_version: number; placementReason?: string; shadowCommit?: string; shadowEffort?: string; severity?: string }): Row {
+type ReviewOptions = { approve: boolean; note: string; expected_version: number; placementReason?: string; shadowCommit?: string; shadowEffort?: string; severity?: string };
+
+export function reviewTask(s: Store, task: string, options: ReviewOptions): Row {
+  return applyReview(s,task,options);
+}
+
+export function recordApiReview(s: Store, task: string, expected: number, reviewer: string, scope: unknown, proof: unknown, install?: Row): Row {
   return s.tx(() => {
-    const row = s.task(task), actor = s.requireActor(); workOnly(row); text(options.note, 'review explanation');
+    const request = apiRequest(s,task,expected,reviewer,scope,install);
+    const verdict = verifyApiVerdict(s,request,proof);
+    return applyReview(s,task,{ approve:verdict.decision === 'approve', note:verdict.note,
+      severity:verdict.severity, expected_version:expected }, { ...request, verdict, recorder:s.requireActor() });
+  });
+}
+
+function applyReview(s: Store, task: string, options: ReviewOptions, api?: Row): Row {
+  return s.tx(() => {
+    const row = s.task(task), actor = api?.reviewer ?? s.requireActor(); workOnly(row); text(options.note, 'review explanation');
     const expected = integer(options.expected_version, 'expected version', 1);
     check(row.version === expected, 'Task changed; reload it and review the current version', 4);
     check(row.status === 'review', notAwaitingReview(row, actor), 4);
@@ -566,7 +584,13 @@ export function reviewTask(s: Store, task: string, options: { approve: boolean; 
     }
     check(options.severity === undefined || REVIEW_SEVERITIES.includes(options.severity), `--severity takes ${REVIEW_SEVERITIES.join(', ')}`, 2);
     const detail = withModel(s, { note: options.note, ...(options.severity === undefined ? {} : { severity: options.severity }),
-      ...shadow, ...placed(s, row, actor, 'read', options.placementReason) }), claim = human(s) ? undefined : kindRead(s, row, actor);
+      ...shadow, ...placed(s, row, actor, 'read', options.placementReason) });
+    if (api) {
+      detail.api_review = api;
+      detail.recorder_model = detail.actor_model;
+      detail.actor_model = { ...snapshotOf(s,actor), session:null };
+    }
+    const claim = !api && human(s) ? undefined : kindRead(s, row, actor);
     if (claim) s.event('task', task, 'review-kind-claimed', claim);
     if (options.approve) { unblocked(s, row); return change(s, row, { reviewed_by: actor, review_note: options.note }, 'review-approved', detail); }
     const result = change(s, row, { status: 'doing', lease_until: row.owner ? lease() : null, reviewed_by: null, review_note: options.note }, 'review-rejected', detail);
@@ -600,6 +624,7 @@ function completeTask(s: Store, row: Row, options: { ref?: string; evidence?: bo
     evidence: Boolean(options.evidence) && !evidenceOf(closingNotes(s, taskId(row), s.requireActor())),
     verify: Boolean(row.johan_feedback) && !verifyOf(closingNotes(s, taskId(row))),
   });
+  if (row.reviewed_by) checkApiApproval(s,taskId(row));
   check(!row.review_required || row.reviewed_by, 'This task needs an approved review before completion', 4);
   if (options.ref !== undefined) text(options.ref, 'reference', 1000);
   check(options.disposition === undefined || CLOSE_DISPOSITIONS.includes(options.disposition), `--disposition takes ${CLOSE_DISPOSITIONS.join(' or ')}`, 2);

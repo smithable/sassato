@@ -100,7 +100,7 @@ export function reviewAdvice(s: Store, task: string, head: string, now = Date.no
     const authors = authorsOf(s, row);
     const latest = new Map<string, Row>();
     for (const event of s.all("SELECT actor,action,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND id>? AND action IN ('review-approved','review-rejected') ORDER BY id", s.ws, task, submitted.id)) {
-      latest.set(event.actor, event);
+      latest.set(eventDetail(event).api_review?.reviewer ?? event.actor, event);
     }
     const reads: ReadEvidence[] = [];
     for (const [role, event] of latest) {

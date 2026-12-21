@@ -1,3 +1,4 @@
+import { checkApiApproval } from './api-review.js';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
@@ -55,14 +56,20 @@ export function parseInstallReview(raw: unknown): ReviewEvidence {
 /** Record the exact pre-install evidence during the same transaction as the eligible task review. */
 export function recordInstallReview(s: Store, task: string, evidence: ReviewEvidence, installed: InstalledSassato): Row {
   return s.tx(() => {
-    const reviewer = s.requireActor(), role = s.role(reviewer), row = s.task(task);
+    const review = s.get(`SELECT id,actor,action,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=?
+      AND action IN ('submitted','review-approved','review-rejected') ORDER BY id DESC LIMIT 1`, s.ws, task);
+    const api = review && JSON.parse(review.detail).api_review;
+    const reviewer = api?.reviewer ?? s.requireActor(), role = s.role(reviewer), row = s.task(task);
+    if (api) {
+      checkApiApproval(s,task);
+      check(api.recorder === s.caller && JSON.stringify(api.install) === JSON.stringify(evidence),
+        'Signed install evidence differs from the requested receipt',4);
+    }
     const family = familyOf(role.model);
-    check(s.caller === reviewer && role.kind === 'agent' && !role.viewer && modelTier(role.provider, family) === 'tier-1'
+    check(s.caller === (api?.recorder ?? reviewer) && role.kind === 'agent' && !role.viewer && modelTier(role.provider, family) === 'tier-1'
       && row.owner && row.owner !== reviewer && familyOf(s.role(row.owner).model) !== family,
     'Install evidence requires the eligible independent top-model reviewer', 3);
-    const review = s.get(`SELECT id,actor,action FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=?
-      AND action IN ('submitted','review-approved','review-rejected') ORDER BY id DESC LIMIT 1`, s.ws, task);
-    check(row.status === 'review' && row.reviewed_by === reviewer && review?.actor === reviewer && review.action === 'review-approved',
+    check(row.status === 'review' && row.reviewed_by === reviewer && review?.actor === s.caller && review.action === 'review-approved',
       'Install evidence needs the exact independent approval being recorded', 4);
     check(installed.commit === evidence.baselineCommit && installed.build === evidence.baselineBuild,
       'Install review baseline differs from the installed Sassato', 4);
@@ -82,6 +89,7 @@ function installReview(s: Store, receipt: string | number): Row {
   const row = s.get('SELECT * FROM standing_install_reviews WHERE id=? AND workspace_id=?', number, s.ws);
   check(row, 'Standing installation review receipt not found', 4);
   const task = s.task(`T${row.task}`);
+  checkApiApproval(s,`T${row.task}`);
   const review = s.get(`SELECT id FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=?
     AND action IN ('submitted','review-approved','review-rejected') ORDER BY id DESC LIMIT 1`, s.ws, `T${row.task}`);
   check(review?.id === row.review_event && task.reviewed_by === row.reviewer && (task.status === 'review' || task.status === 'done'),
