@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, mkdtempSync, openSync, realpathSync, rmSync, statSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
 import type { Store } from './storage.js';
-import { check, id, integer, name, safe } from './errors.js';
+import { AppError, check, name, safe } from './errors.js';
 import { launchDirectory, assertOrdinaryLaunchAllowed } from './launch-admission.js';
 import { activeStop } from './control.js';
 import { holdActive } from './install-hold.js';
@@ -12,56 +12,15 @@ import { sessionsGone } from './supervisor-sessions.js';
 import { checkGeminiReviewClaim, claimGeminiReview, pendingHandoff } from './tasks.js';
 import { registeredCheckout } from './checkouts.js';
 import { assertPhysicalIdentity } from './repository-identity.js';
-import { openReviewCredential, readGeminiFile, stageGeminiReview, type ReviewCredential, type ReviewFiles, type VertexProfile } from './gemini-review-runtime.js';
+import { openReviewCredential, readGeminiFile, stageGeminiReview, type ReviewCredential, type ReviewFiles } from './gemini-review-runtime.js';
+import { parseReviewProfile, type ReviewProfile } from './gemini-review-profile.js';
+import { checkRunningStandingUse, checkStandingGrant, finishStandingUse, recordStandingRefusal, reserveStandingUse, startStandingUse, type EffectiveAction } from './standing-grants.js';
 
 const digest = (body: Buffer | string) => createHash('sha256').update(body).digest('hex');
 const maxOutput = 64 * 1024;
 type Release = (store: Store, role: string) => () => void;
 
-interface ReviewProfile {
-  workspace: string; role: string; task: string; taskVersion: number; worktree: string; checkout: string;
-  model: string; expiresAt: number; input: string; inputDigest: string;
-  runtime: string; bundleDigest: string; vertex?: VertexProfile; claimOpen?: true; guards: { path: string; digest: string }[];
-  runtimeMode?: 'plain';
-}
-
-function profile(body: Buffer, live: boolean): ReviewProfile {
-  const value = JSON.parse(body.toString('utf8'));
-  const keys = ['version','workspace','role','task','taskVersion','worktree','checkout','model','expiresAt','input','inputDigest','runtime','bundleDigest','guards'];
-  if (live) keys.push('vertex');
-  if (live && value?.claimOpen === true) keys.push('claimOpen');
-  if (live && value?.runtimeMode === 'plain') keys.push('runtimeMode');
-  check(value && typeof value === 'object' && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key)) &&
-    value.version === 1, live ? 'Invalid live Gemini review profile' : 'Invalid offline Gemini review profile', 4);
-  name(value.workspace); name(value.role); id(value.task, 'T');
-  integer(value.taskVersion, 'task version', 1);
-  check(typeof value.checkout === 'string' && /^[a-f0-9-]{36}$/.test(value.checkout), 'Invalid Gemini review checkout', 4);
-  integer(value.expiresAt, 'profile expiry', 1);
-  check(typeof value.model === 'string' && /^[a-z0-9][a-z0-9.-]{0,99}$/.test(value.model), 'Invalid Gemini review model', 4);
-  for (const key of ['worktree','input','runtime'])
-    check(typeof value[key] === 'string' && isAbsolute(value[key]), 'Gemini review paths must be absolute', 4);
-  for (const key of ['inputDigest','bundleDigest'])
-    check(typeof value[key] === 'string' && /^[0-9a-f]{64}$/.test(value[key]), 'Invalid Gemini review digest', 4);
-  check(Array.isArray(value.guards) && value.guards.length >= 1 && value.guards.length <= 16 &&
-    value.guards.every((guard: { path?: string; digest?: string }) => guard && Object.keys(guard).length === 2 &&
-      typeof guard.path === 'string' && isAbsolute(guard.path) && typeof guard.digest === 'string' &&
-      /^[0-9a-f]{64}$/.test(guard.digest)) && new Set(value.guards.map((guard: { path: string }) => guard.path)).size === value.guards.length,
-    'Gemini review requires the approved guard scripts', 4);
-  if (live) {
-    const vertex = value.vertex;
-    check(vertex && Object.keys(vertex).length === 5 &&
-      typeof vertex.project === 'string' && /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(vertex.project) &&
-      typeof vertex.location === 'string' && /^(?:global|[a-z]+-[a-z]+[0-9])$/.test(vertex.location) &&
-      typeof vertex.serviceAccount === 'string' &&
-      /^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/.test(vertex.serviceAccount) &&
-      typeof vertex.adc === 'string' && isAbsolute(vertex.adc) &&
-      typeof vertex.adcDigest === 'string' && /^[0-9a-f]{64}$/.test(vertex.adcDigest),
-      'Invalid private Vertex AI review profile', 4);
-  }
-  return value;
-}
-
-function allowed(store: Store, p: ReviewProfile, role: string, claimVersion?: number): void {
+function allowed(store: Store, p: ReviewProfile, role: string, claimVersion?: number, authorizeStanding?: () => void): void {
   check(p.workspace === store.workspace && p.role === role && Date.now() < p.expiresAt,
     'Gemini review profile is expired or belongs to a different role or workspace', 4);
   check(!activeStop(store, [role]) && !holdActive(store), 'STOP or an install hold prevents Gemini review', 4);
@@ -74,7 +33,7 @@ function allowed(store: Store, p: ReviewProfile, role: string, claimVersion?: nu
     config.working_dir === p.worktree && checkout.root === p.worktree && realpathSync(p.worktree) === p.worktree && statSync(p.worktree).isDirectory(),
     'Gemini role configuration or worktree differs from the review profile', 4);
   const row = store.task(p.task);
-  if (p.claimOpen && claimVersion === undefined) checkGeminiReviewClaim(store, row, role, p.taskVersion);
+  if (p.claimOpen && claimVersion === undefined) checkGeminiReviewClaim(store, row, role, p.taskVersion, authorizeStanding);
   else check(row.version === (claimVersion ?? p.taskVersion) && row.owner === role && row.for_role === role && row.status === 'doing' &&
     Date.parse(row.lease_until) > Date.now() && !row.human_only && !pendingHandoff(store, row) &&
     !store.get("SELECT id FROM blockers WHERE workspace_id=? AND task_id=? AND status='open'", store.ws, row.id),
@@ -138,11 +97,17 @@ const reviewAbort = {
 } as const;
 type ReviewAbort = keyof typeof reviewAbort;
 
-async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credential?: ReviewCredential, claimVersion?: number): Promise<Advisory | undefined> {
+interface StandingLaunch { grant: string; use: number; action: EffectiveAction; started: boolean; closed: boolean }
+
+async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credential?: ReviewCredential, claimVersion?: number, standing?: StandingLaunch): Promise<Advisory | undefined> {
   const child = store.tx(() => {
     allowed(store, p, p.role, claimVersion);
     const input = staged.plain && openSync(staged.plain.input, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
+      if (standing) {
+        startStandingUse(store, standing.grant, standing.use, standing.action);
+        standing.started = true;
+      }
       return spawn(staged.executable, staged.args, {
         cwd: staged.plain?.cwd ?? staged.directory,
         env: staged.plain?.env ?? { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' },
@@ -159,7 +124,10 @@ async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credenti
       if (child.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch { /* Already closed. */ }
     }
     const timer = setInterval(() => {
-      try { allowed(store, p, p.role, claimVersion); } catch { abort('admission'); }
+      try {
+        allowed(store, p, p.role, claimVersion);
+        if (standing) checkRunningStandingUse(store, standing.grant, standing.use, standing.action);
+      } catch { abort('admission'); }
     }, 100);
     const deadline = setTimeout(() => abort('timeout'), 60_000);
     const interrupt = () => abort('signal');
@@ -173,6 +141,7 @@ async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credenti
     child.stderr!.on('data', (chunk: Buffer) => collect(diagnostics, chunk));
     child.once('error', () => abort('spawn'));
     child.once('close', code => {
+      if (standing) standing.closed = true;
       clearInterval(timer); clearTimeout(deadline);
       process.off('SIGINT', interrupt); process.off('SIGTERM', interrupt);
       resolve({ code, aborted, output: Buffer.concat(output).toString('utf8'),
@@ -197,17 +166,22 @@ async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credenti
   allowed(store, p, p.role, claimVersion);
 }
 
-export async function launchGeminiReview(store: Store, role: string, path: string, expected: string, lock: Release, live: boolean) {
-  store.requireHuman();
-  name(role);
-  check(process.platform === 'linux' && store.path !== ':memory:', 'Gemini review requires persistent Linux launch admission', 4);
-  const release = lock(store, role);
+export async function launchGeminiReview(store: Store, role: string, path: string, expected: string, lock: Release, live: boolean, grant?: string) {
+  let release: (() => void) | undefined, standing: StandingLaunch | undefined;
   let directory: string | undefined, credential: ReviewCredential | undefined;
   try {
+    store.requireHuman(grant !== undefined);
+    name(role);
+    check(process.platform === 'linux' && store.path !== ':memory:', 'Gemini review requires persistent Linux launch admission', 4);
+    check(!grant || live, 'Standing review grants require live Vertex review', 4);
+    release = lock(store, role);
     const body = readGeminiFile(path, 16 * 1024);
     check(digest(body) === expected, 'Gemini review profile digest differs from the human-approved digest', 4);
-    const p = profile(body, live);
-    allowed(store, p, role);
+    const p = parseReviewProfile(body, live);
+    check(!grant || p.claimOpen, 'Standing review grants require a named open claim', 4);
+    const action = { kind: 'gemini-review', profile: p } as const;
+    const authorizeStanding = grant ? () => checkStandingGrant(store, grant, action) : undefined;
+    allowed(store, p, role, undefined, authorizeStanding);
     const input = readGeminiFile(p.input, 32 * 1024);
     check(digest(input) === p.inputDigest && input.length > 0, 'Gemini review input differs from its profile', 4);
     const prompt = new TextDecoder('utf-8', { fatal: true }).decode(input);
@@ -217,35 +191,48 @@ export async function launchGeminiReview(store: Store, role: string, path: strin
     directory = mkdtempSync(join(base, '.gemini-review-'));
     const staged = stageGeminiReview(directory, p, input);
     if (p.vertex) credential = openReviewCredential(p.vertex);
-    const claim = store.tx(() => {
-      allowed(store, p, role);
+    const { claim, use } = store.tx(() => {
+      allowed(store, p, role, undefined, authorizeStanding);
       check(!store.get("SELECT id FROM events_all WHERE workspace_id=? AND entity='gemini-review' AND entity_id=? AND action='consumed'", store.ws, expected),
         'Gemini review profile was already consumed', 4);
-      const claim = p.claimOpen ? claimGeminiReview(store, p.task, role, p.taskVersion) : undefined;
+      const claim = p.claimOpen ? claimGeminiReview(store, p.task, role, p.taskVersion, authorizeStanding) : undefined;
+      const use = grant ? reserveStandingUse(store, grant, action, expected) : undefined;
       store.event('gemini-review', expected, 'consumed', {
         role, task: p.task, version: p.taskVersion, mode: live ? 'vertex' : 'offline',
         ...(p.runtimeMode ? { runtime_mode: p.runtimeMode } : {}),
         ...(claim ? { claim_version: claim.version } : {}),
       });
-      return claim;
+      return { claim, use };
     });
+    if (grant && use !== undefined) standing = { grant, use, action, started: false, closed: false };
     let advisory: Advisory | undefined;
     try {
-      advisory = await run(store, p, staged, credential, claim?.version);
+      advisory = await run(store, p, staged, credential, claim?.version, standing);
     } catch (error) {
+      if (standing?.started && !standing.closed) throw error;
       try { claim?.release(); }
       catch { check(false, 'Gemini review failed and its claim could not be released; inspect the task before retrying', 4); }
+      if (standing) finishStandingUse(store, standing.grant, standing.use, 'failed');
       throw error;
     }
+    if (advisory) store.tx(() => {
+      store.event('gemini-review', expected, 'advisory-verified', { role, task: p.task, profile_version: p.taskVersion });
+      if (standing) finishStandingUse(store, standing.grant, standing.use, 'succeeded');
+    });
     return advisory
       ? { role, task: p.task, provider: 'gemini', status: 'review-completed', modelResponse: true, advisory }
       : { role, task: p.task, provider: 'gemini', status: 'offline-preflight-verified', modelResponse: false };
+  } catch (error) {
+    if (grant && !standing) recordStandingRefusal(store, grant, 'admission', error instanceof AppError ? error.code : 1);
+    throw error;
   } finally {
     try {
       if (credential) closeSync(credential.fd);
     } finally {
-      try { if (directory) rmSync(directory, { recursive: true, force: true }); }
-      finally { release(); }
+      if (!standing?.started || standing.closed) {
+        try { if (directory) rmSync(directory, { recursive: true, force: true }); }
+        finally { release?.(); }
+      }
     }
   }
 }

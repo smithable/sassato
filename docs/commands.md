@@ -988,6 +988,59 @@ The relay says so for each question while it records the answer, with the whole 
 
 The flag accepts the said entry number or a linked question or fact reference. The list shows attempts in that human's name, newest first. It includes the relay, command, source words, the question when one approved it, and exit code when recorded. The same action can be retried after a recorded failure with a refreshed `--expect` version. The same role change, supervisor unblock, schedule change or stop clearance can cover multiple targets when the approval names each target in full. An unrecorded outcome prevents reuse. To resume a human-ordered stop, the approval must name its exact `R` number. See the [relay trust limits](permissions.md).
 
+### Standing approvals
+
+`sassato grant preview FILE` shows a bundle's typed actions, exclusions and end conditions. The preview has a `G` ID
+and prints the exact command to issue it. A human can issue that preview from their own terminal. For a chat approval,
+the named relay puts that exact issue command on the question and records the explicit answer with `--approves`.
+Only one issue command can be approved in that answer. If the human chooses among prepared bundles with different
+exclusions, record only the issue command they chose.
+
+```json
+{
+  "human": "alice",
+  "relay": "hassist",
+  "expiresAt": null,
+  "actions": [
+    { "kind": "gemini-review", "profile": "/private/review-template.json", "maxProfileMinutes": 20 },
+    { "kind": "reviewed-install", "repository": "smithable/sassato", "checkout": "00000000-0000-0000-0000-000000000001" }
+  ],
+  "exclusions": [
+    { "kind": "reviewed-install", "repository": "smithable/sassato", "commit": "0000000000000000000000000000000000000002" }
+  ]
+}
+```
+
+Use a UTC timestamp for `expiresAt` to end the whole grant at that time. The review action ends after the first
+verified advisory for its named role and task. A Gemini exclusion names a full role and task, such as
+`{"kind":"gemini-review","role":"gemini-1","task":"T17"}`. Install exclusions name an exact repository and merge commit.
+The human's `grant beta-end` permanently ends the beta installation actions in the workspace.
+
+For a live Vertex review, pass `--approved-by-human G1` to the existing `launch ROLE --gemini-live-review`
+command. The grant binds the checkout and all effective profile fields except the current task version and profile
+expiry. The new expiry must fit the previewed profile lifetime and the grant's deadline, when one is set. Use a fresh
+profile and its newly computed digest on each attempt. The approval is evaluated against the parsed file before a
+task or a profile is consumed.
+
+For a reviewed Sassato installation, the eligible independent reviewer attaches `--install-evidence FILE` to the
+normal `review --approve` command. The JSON file supplies `pull`, `head`, `tree`, `baselineCommit`, `baselineBuild`,
+`replayBuild` and `replayConfig`. Run `grant install-config --json` to get the sanitized F484 configuration and its
+`configurationFingerprint`. The receipt binds that proof to the recorded independent review. It prints an `IR` ID.
+The HA relay uses `sassato grant install IR1 CHECKOUT MERGE_COMMIT CI_RUN --approved-by-human G1 --as alice`.
+The command verifies the reviewed merge tree, exact passing Sassato main CI run, current installed baseline and
+current configuration. It runs the installer from the installed baseline with its fixed arguments and rechecks
+approval and STOP immediately before the installer changes builds. The standard installer registers its own
+coordination database at install time. Standing grants apply only to that database for installations.
+
+`grant list` and `grant show G1` report status and use history. One use can be in flight for a grant at a time.
+The approving human can revoke with `grant revoke G1`. Revocation stops an active Gemini review and prevents
+an installer that has yet to reach its switch from starting the switch. Withdrawing a relayed approval source
+also prevents reuse.
+A database copy preserves the audit and its grants cannot execute from the copy. If the launcher died without a
+recorded outcome, the human checks the actual result, releases any abandoned launch lock or claim through the
+existing recovery procedure, and records the verified outcome with `grant reconcile G1 GU1 failed` or `succeeded`.
+The original one-shot approval commands continue to use their existing references and checks.
+
 ## One-time reminders
 
 Use `sassato reminder add TEXT --at INSTANT` to leave a dated reminder for your
