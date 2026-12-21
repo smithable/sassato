@@ -1,17 +1,20 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { check } from './errors.js';
+import { AppError, check } from './errors.js';
 import { stagePinnedGeminiBundle } from './gemini-review-runtime.js';
 import { checkGeminiWorkerGuards } from './gemini-worker-guards.js';
 import { openGeminiWorkerMcpChannel } from './gemini-worker-mcp-channel.js';
 import { geminiWorkerMcpName, geminiWorkerMcpTools } from './gemini-worker-mcp.js';
-import { requireApprovedGeminiWorkerProfile, type WorkerProfile } from './gemini-worker-profile.js';
+import { checkGeminiWorkerAuthority, type WorkerProfile } from './gemini-worker-profile.js';
+import type { Store } from './storage.js';
 
 /** Prepare a credential-free CLI environment with only the profile-bound MCP file tools. */
-export async function stageGeminiWorkerRuntime(profile: Readonly<WorkerProfile>, python: string, canRun: () => boolean) {
-  requireApprovedGeminiWorkerProfile(profile);
+export async function stageGeminiWorkerRuntime(store: Store, profile: Readonly<WorkerProfile>, python: string,
+  ownsProcess: () => boolean) {
+  const checkAuthority = () => store.snapshot(() => checkGeminiWorkerAuthority(store, profile.role, profile));
+  checkAuthority();
   const { toolPolicy, worktree } = profile;
-  check(toolPolicy?.cli && Date.now() < profile.expiresAt, 'Gemini worker needs a current profile with a pinned CLI bundle', 4);
+  check(toolPolicy?.cli, 'Gemini worker needs a pinned CLI bundle', 4);
   checkGeminiWorkerGuards({ policyRoot: toolPolicy.directory, worktree, guards: toolPolicy.guards });
   const directory = mkdtempSync(join(toolPolicy.directory, 'runtime-'));
   const bundle = join(directory, 'bundle'), cwd = join(directory, 'workspace'), home = join(directory, 'home');
@@ -31,7 +34,12 @@ export async function stageGeminiWorkerRuntime(profile: Readonly<WorkerProfile>,
     for (const path of [bundle, cwd, home, join(home, '.gemini'), join(cwd, '.gemini')]) mkdirSync(path, { mode: 0o700 });
     writeFileSync(join(cwd, '.gemini', '.env'), '', { mode: 0o400, flag: 'wx' });
     const entrypoint = stagePinnedGeminiBundle(bundle, toolPolicy.cli, 'worker');
-    const mcp = channel = await openGeminiWorkerMcpChannel(profile, python, canRun);
+    const mcp = channel = await openGeminiWorkerMcpChannel(profile, python, () => {
+      if (ownsProcess() !== true) return false;
+      try { checkAuthority(); }
+      catch (error) { if (error instanceof AppError) return false; throw error; }
+      return true;
+    });
     const json = (file: string, value: unknown) => writeFileSync(file, JSON.stringify(value), { mode: 0o400, flag: 'wx' });
     json(settings, {
       security: { folderTrust: { enabled: true }, auth: { useExternal: true } },

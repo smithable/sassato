@@ -110,8 +110,8 @@ export function requireApprovedGeminiWorkerProfile(profile: Readonly<WorkerProfi
   check(approvedProfiles.has(profile), 'Gemini worker profile was not loaded from operator-approved bytes', 4);
 }
 
-/** A launcher repeats these checks under the role lock and a database transaction before starting a process. */
-export function checkGeminiWorkerAssignment(store: Store, role: string, profile: Readonly<WorkerProfile>): void {
+export function checkGeminiWorkerAuthority(store: Store, role: string, profile: Readonly<WorkerProfile>): void {
+  requireApprovedGeminiWorkerProfile(profile);
   check(Date.now() < profile.expiresAt, 'Gemini worker profile is expired', 4);
   checkGeminiLaunchContext(store, profile, role, 'worker', true);
   const task = store.task(profile.task);
@@ -122,10 +122,14 @@ export function checkGeminiWorkerAssignment(store: Store, role: string, profile:
   else check(task.status === 'doing' && task.owner === role && (!task.for_role || task.for_role === role) &&
     task.work_type !== 'review' && Date.parse(task.lease_until) > Date.now(),
     'Gemini builder requires the current leased build assignment', 4);
+}
 
+/** A launcher repeats these checks under the role lock and a database transaction before starting a process. */
+export function checkGeminiWorkerAssignment(store: Store, role: string, profile: Readonly<WorkerProfile>): void {
+  checkGeminiWorkerAuthority(store, role, profile);
   checkGeminiLaunchReservations(store, profile, 'worker');
   check(!store.get(`SELECT 1 FROM checkout_bindings WHERE checkout_id=?
-    AND (workspace_id<>? OR task_id<>? OR role<>?) LIMIT 1`, profile.checkout, store.ws, task.id, role),
+    AND (workspace_id<>? OR task_id<>? OR role<>?) LIMIT 1`, profile.checkout, store.ws, id(profile.task, 'T'), role),
     'Gemini worker worktree was bound to a different assignment', 4);
 }
 
