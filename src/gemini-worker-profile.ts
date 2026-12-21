@@ -1,0 +1,98 @@
+import { createHash } from 'node:crypto';
+import { lstatSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
+import { inspectCheckout } from './checkouts.js';
+import { dirtyManifest } from './dirty-manifest.js';
+import { check, id, name } from './errors.js';
+import { checkGeminiLaunchContext, checkGeminiLaunchReservations } from './gemini-launch-admission.js';
+import { readGeminiFile } from './gemini-review-runtime.js';
+import { slotOf } from './kinds.js';
+import { launchLockPath } from './launch-admission.js';
+import { authorsOf, placementCheck } from './placement.js';
+import type { Row, Store } from './storage.js';
+import { listBlockers, pendingHandoff } from './tasks.js';
+
+interface WorkerProfile {
+  version: 1;
+  purpose: 'builder' | 'reviewer';
+  workspace: string;
+  role: string;
+  task: string;
+  taskVersion: number;
+  worktree: string;
+  checkout: string;
+  head: string;
+  model: string;
+  expiresAt: number;
+  runtimeMode: 'sandbox' | 'plain';
+}
+
+function parseProfile(body: Buffer): WorkerProfile {
+  let value: WorkerProfile;
+  try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)); }
+  catch { check(false, 'Invalid Gemini worker profile JSON', 4); }
+  const keys = ['version','purpose','workspace','role','task','taskVersion','worktree','checkout','head','model','expiresAt','runtimeMode'];
+  check(value && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key)) &&
+    value.version === 1 && (value.purpose === 'builder' || value.purpose === 'reviewer') &&
+    (value.runtimeMode === 'sandbox' || value.runtimeMode === 'plain'), 'Invalid Gemini worker profile', 4);
+  name(value.workspace); name(value.role); id(value.task, 'T');
+  check(Number.isSafeInteger(value.taskVersion) && value.taskVersion > 0 && Number.isSafeInteger(value.expiresAt),
+    'Invalid Gemini worker task version or expiry', 4);
+  check(typeof value.worktree === 'string' && isAbsolute(value.worktree) && !value.worktree.includes('\0') &&
+    typeof value.checkout === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value.checkout) &&
+    typeof value.head === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.head) &&
+    typeof value.model === 'string' && /^[a-z0-9][a-z0-9.-]{0,99}$/.test(value.model),
+    'Invalid Gemini worker checkout, commit or model', 4);
+  return value;
+}
+
+function checkReviewer(store: Store, profile: WorkerProfile, task: Row): void {
+  check(task.status === 'review' && task.owner && task.owner !== profile.role,
+    'Gemini reviewer requires a submitted task owned by another role', 4);
+  const submission = store.get(`SELECT detail FROM events_all WHERE workspace_id=? AND entity='task'
+    AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1`, store.ws, profile.task);
+  check(submission, 'Gemini reviewer requires a recorded submission', 4);
+  const { reviewers = [], reviewer_kinds = [] } = JSON.parse(submission.detail) as {
+    reviewers?: string[]; reviewer_kinds?: string[];
+  };
+  check(!(reviewers.length || reviewer_kinds.length) || reviewers.includes(profile.role) ||
+    reviewer_kinds.some(kind => slotOf(store, profile.role, kind)),
+    'Gemini reviewer is outside the submitted review assignment', 4);
+  check(!authorsOf(store, task).some(author => author.role === profile.role || author.family === 'gemini'),
+    'Gemini workers cannot review their own work', 4);
+  const refused = placementCheck(store, { act: 'read', role: profile.role, task }).filter(item => item.level === 'refuse');
+  check(!refused.length, 'Gemini worker review placement is refused', 4);
+}
+
+export function previewGeminiWorker(store: Store, role: string, file: string, digest: string) {
+  store.requireHuman();
+  check(process.platform === 'linux' && store.path !== ':memory:', 'Gemini worker requires persistent Linux launch admission', 4);
+  const body = readGeminiFile(file, 16 * 1024);
+  check(createHash('sha256').update(body).digest('hex') === digest, 'Gemini worker profile digest differs from the supplied digest', 4);
+  const profile = parseProfile(body);
+  return store.snapshot(() => {
+    check(Date.now() < profile.expiresAt, 'Gemini worker profile is expired', 4);
+    checkGeminiLaunchContext(store, profile, role, 'worker', true);
+    const task = store.task(profile.task);
+    check(task.version === profile.taskVersion && task.kind === 'work' && !task.human_only &&
+      !pendingHandoff(store, task) && !listBlockers(store, { task: profile.task, limit: 1 }).length,
+      'Gemini worker requires the current, unblocked task assignment', 4);
+    if (profile.purpose === 'reviewer') checkReviewer(store, profile, task);
+    else check(task.status === 'doing' && task.owner === role && (!task.for_role || task.for_role === role) &&
+      task.work_type !== 'review' && Date.parse(task.lease_until) > Date.now(),
+      'Gemini builder requires the current leased build assignment', 4);
+
+    checkGeminiLaunchReservations(store, profile, 'worker');
+    check(!lstatSync(launchLockPath(store, role), { throwIfNoEntry: false }), 'A launch lock already exists for the Gemini role', 4);
+    check(!store.get(`SELECT 1 FROM checkout_bindings WHERE checkout_id=?
+      AND (workspace_id<>? OR task_id<>? OR role<>?) LIMIT 1`, profile.checkout, store.ws, task.id, role),
+      'Gemini worker worktree was bound to a different assignment', 4);
+    const checkout = inspectCheckout(store, profile.checkout, profile.worktree);
+    check(checkout.git_dir !== checkout.git_common_dir && checkout.head === profile.head &&
+      dirtyManifest(profile.worktree).length === 0, 'Gemini worker requires a clean linked worktree at the profiled commit', 4);
+
+    return { status: 'profile-checked', provider: 'gemini', role, task: profile.task, taskVersion: profile.taskVersion,
+      purpose: profile.purpose, head: profile.head, runtimeMode: profile.runtimeMode,
+      requiredAccess: profile.purpose === 'reviewer' ? 'read-only' : 'worktree-write' };
+  });
+}

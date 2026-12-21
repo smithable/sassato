@@ -1304,6 +1304,17 @@ locks. A lock written before the machine last booted (a WSL restart ends every l
 launch itself and recorded as a `launch-lock` event; a lock whose launcher died in the current boot still needs
 `launch-unlock`, and launch says so. See [provider and hook setup](integrations.md).
 
+`launch ROLE --gemini-worker-profile PROFILE --profile-digest SHA256 --dry-run` checks
+a Gemini worker assignment as a human operator. The version 1 profile records
+`purpose` (`builder` or `reviewer`), `workspace`, `role`, `task`, `taskVersion`,
+`worktree` (absolute path), `checkout` (registered ID), `head` (full commit), `model`,
+`expiresAt` (Unix milliseconds), and `runtimeMode` (`sandbox` or `plain`). Use the
+SHA-256 of the complete profile file. The builder needs a current lease. The
+reviewer needs a current submission and must pass ordinary review placement.
+Both need a clean linked worktree at the specified commit. The result reports the
+assignment and required source access mode. The dry run starts no worker and
+leaves the worktree and launch reservations untouched.
+
 `launch ROLE --gemini-review PROFILE --profile-digest SHA256` runs a one-use offline
 Gemini review preflight from a human terminal. The Linux launcher uses the
 normal role lock, checks STOP before and during the run, and gives the CLI only
