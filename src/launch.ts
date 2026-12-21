@@ -445,8 +445,8 @@ async function runNative(store:Store,plan:LaunchPlan,options:LaunchOptions,runti
     },failed);
   }
 }
-export function geminiReview(store:Store, role:string, file:string, digest:string, live=false) {
-  return launchGeminiReview(store, role, file, digest, acquireLaunchLock, live);
+export function geminiReview(store:Store, role:string, file:string, digest:string, live=false, grant?:string) {
+  return launchGeminiReview(store, role, file, digest, acquireLaunchLock, live, grant);
 }
 export async function launch(store:Store,roles:string[],options:LaunchOptions={}):Promise<LaunchPlan[]> {return launchInternal(store,roles,options);}
 async function launchInternal(store:Store,roles:string[],options:LaunchOptions,runtime?:LaunchRuntime):Promise<LaunchPlan[]> {

@@ -162,6 +162,11 @@ export function beginRelayAction(s: Store, reference: string, command: Command, 
     // T3751: an answer that says it approves commands approves each of them once, whatever else its message approved.
     const question = /^H[0-9]+/.exec(reference)?.[0];
     const covered = question ? approvedCommands(s, question, entry, read) : new Map<string | null, string[]>(), does = meaning(command.argv, read);
+    if (command.name === 'grant issue') {
+      check(question && does && covered.size === 1 && covered.has(does),
+        'Issuing a standing grant through a relay requires the exact preview issue command approved on its question and answer', 4);
+      check(!s.get('SELECT 1 FROM relay_actions WHERE entry=?', entry.id), 'Issuing a standing grant needs an unused approval entry', 4);
+    }
     if (command.name === 'tier-batch') {
       // A batch needs a dedicated, unused message and a single explicit command
       // on both the question and its answer. A bare entry or a later link cannot bind a list.
@@ -190,7 +195,8 @@ export function beginRelayAction(s: Store, reference: string, command: Command, 
     safe(command.argv);
     const attempt = s.run(`INSERT INTO relay_actions(entry,workspace_id,human,relay,command,action,target,invoked_at)
       VALUES(?,?,?,?,?,?,?,?)`, entry.id, s.ws, human, relay, JSON.stringify(command.argv), covered.size ? JSON.stringify([...JSON.parse(action), question]) : action, target, at);
-    return { id: Number(attempt.lastInsertRowid), workspace: s.ws, human, relay, entry: Number(entry.id), words, stop };
+    return { id: Number(attempt.lastInsertRowid), workspace: s.ws, human, relay, entry: Number(entry.id), words, stop,
+      question: covered.size ? question : undefined };
   });
   s.relayApproval = approval;
   return approval.id;

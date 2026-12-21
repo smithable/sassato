@@ -23,6 +23,7 @@ set -euo pipefail
 umask 077   # the export and the database copy hold the whole workspace: owner only
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"; ref=origin/main; into=""; dry=0; ws="${SASSATO_WORKSPACE:-}"; armed=0
+standing_use=""; standing_human=""
 unset SASSATO_WORKSPACE   # only the sassato commands below get it, and only through onws
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -31,11 +32,16 @@ while [ $# -gt 0 ]; do
     --repo) repo="${2:?--repo needs a folder}"; shift 2 ;;
     --workspace) ws="${2:?--workspace needs a name}"; shift 2 ;;
     --dry-run) dry=1; shift ;;
+    --standing-use) standing_use="${2:?--standing-use needs a grant use ID}"; shift 2 ;;
+    --standing-human) standing_human="${2:?--standing-human needs a human role}"; shift 2 ;;
     *) echo "install.sh: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 die() { echo "install.sh: $*" >&2; exit 1; }
 onws() { if [ -n "$ws" ]; then env SASSATO_WORKSPACE="$ws" "$@"; else "$@"; fi; }
+if [ -n "$standing_use" ] || [ -n "$standing_human" ]; then
+  [[ "$standing_use" =~ ^GU[1-9][0-9]*$ && "$standing_human" =~ ^[a-z][a-z0-9_-]*$ && "$dry" = 0 && -z "$into" ]] || die "invalid standing install invocation"
+fi
 
 git -C "$repo" fetch -q origin main || die "could not fetch origin main"
 sha=$(git -C "$repo" rev-parse --verify "$ref^{commit}") || die "no such commit: $ref"
@@ -192,6 +198,12 @@ assert.equal(required.size, 0, 'missing production dependencies: ' + [...require
 VERIFY
 rm "$into/runtime-lock.json"
 printf '%s\n' "$sha" > INSTALLED_COMMIT
+"$node_bin" -e '
+  const { realpathSync, statSync } = require("node:fs"), { createHash } = require("node:crypto");
+  const path = realpathSync(process.argv[1]), stat = statSync(path, { bigint: true });
+  if (!stat.isFile()) process.exit(1);
+  process.stdout.write(createHash("sha256").update(JSON.stringify([path,String(stat.dev),String(stat.ino)])).digest("hex")+"\n");
+' "$db" > INSTALLED_COORDINATION || die "could not identify the live coordination database"
 new_build=$(env -i HOME="$into" PATH="$PATH" SASSATO_DB="$into/none.db" "$node_bin" --no-global-search-paths bin/sassato.js --version --json | "$node_bin" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).build)') || die "staged CLI failed to report its build; nothing was installed"
 [ -n "$new_build" ] || die "the new build reports no build id; nothing was installed"
 
@@ -210,6 +222,10 @@ if ! SASSATO_DB="$into/proof.db" onws "$node_bin" "$old/bin/sassato.js" doctor >
 rm -f "$into"/proof.db*
 if [ "$dry" = 1 ]; then : > "$into/done"; armed=0; echo "dry run: the proof passed for $sha ($new_build); nothing was installed"; exit 0; fi
 
+if [ -n "$standing_use" ]; then
+  standing_ci=$(ci_green) || die "standing installation requires green main CI at switch time"
+  onws "$node_bin" "$old/bin/sassato.js" grant install-switch "$standing_use" "$sha" "$new_build" "$standing_ci" --as "$standing_human" --json >/dev/null || die "standing installation switch was refused"
+fi
 echo "== switch the global link"
 : > "$into/switched"; armed=0   # from here the folder holds the old build and the database copy: never removed by a later run
 migrated=0

@@ -329,8 +329,9 @@ export function takeTask(s: Store, task: string, options: { hours?: number; plac
     return change(s, row, patch, 'claimed', withModel(s, placed(s, { ...row, ...patch }, actor, 'take', options.placementReason)));
   });
 }
-export function checkGeminiReviewClaim(s: Store, row: Row, role: string, version: number) {
-  s.requireHuman();
+export function checkGeminiReviewClaim(s: Store, row: Row, role: string, version: number, authorizeStanding?: () => void) {
+  s.requireHuman(authorizeStanding !== undefined);
+  authorizeStanding?.();
   const worker = s.workRole(role);
   check(worker.kind === 'agent' && worker.provider === 'gemini', 'The advisory must name a Gemini worker', 3);
   assertWorkAllowed(s, role);
@@ -352,15 +353,15 @@ export function checkGeminiReviewClaim(s: Store, row: Row, role: string, version
 
 // The audit actor remains the human operator. A failed launch can return only
 // the claim it created, and only while no later task write has superseded it.
-export function claimGeminiReview(s: Store, task: string, role: string, version: number) {
+export function claimGeminiReview(s: Store, task: string, role: string, version: number, authorizeStanding?: () => void) {
   return s.tx(() => {
     const row = s.task(task);
-    const placement = checkGeminiReviewClaim(s, row, role, version);
+    const placement = checkGeminiReviewClaim(s, row, role, version, authorizeStanding);
     const claimed = change(s, row, claimPatch(role), 'gemini-review-claimed', { role, placement });
     return {
       version: Number(claimed.version),
       release: () => s.tx(() => {
-        s.requireHuman();
+        s.requireHuman(authorizeStanding !== undefined);
         const current = s.task(task);
         if (current.version !== claimed.version || current.status !== 'doing' || current.owner !== role) return;
         change(s, current, {
