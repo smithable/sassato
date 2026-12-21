@@ -123,3 +123,48 @@ test('same-role retirement requires positive evidence, then a fresh request and 
   assert.equal(units.started.length,1);
   assert.notEqual(s.get('SELECT id FROM managed_workers').id,secret.worker_id);
 });
+
+for(const released of [false,true]) test('interrupted reserved start at full capacity closes once, released='+released,async t=>{
+  const {s,io,units,ask,held,log}=await setup(t), before=held();
+  ask();
+  const event=s.event.bind(s);
+  s.event=(entity,id,action,detail)=>{
+    if(released ? entity===START : entity==='supervisor-replace'||action==='refused')throw new Error('inert cut');
+    return event(entity,id,action,detail);
+  };
+  await successorRound(s,Date.now(),io);
+  s.event=event;
+  assert.equal(s.get('SELECT count(*) n FROM managed_workers').n,2,JSON.stringify(log));
+  assert.ok(openStart(s,'builder'));
+  await successorRound(s,Date.now(),io);
+  assert.equal(openStart(s,'builder'),undefined,JSON.stringify(log));
+  assert.equal(s.get("SELECT action FROM events WHERE entity='supervisor-start' ORDER BY id DESC LIMIT 1").action,released?'started':'refused');
+  if(!released) assert.ok(log.some(e=>e.phase==='found half way'));
+  assert.equal(units.started.length,released?1:0);
+  assert.deepEqual(held(),before);
+});
+
+test('partial takeover does not authorize the next controller in the same process',async t=>{
+  const {FixtureController}=await import('../dist/fixture-controller.js');
+  const {s,io,ask,f}=await setup(t);
+  ask();await successorRound(s,Date.now(),io);
+  const lock=acquireSupervisorLock(f.controllerPath,'exclusive'), maintenance=acquireSupervisorLock(f.maintenancePath,'exclusive');
+  try {
+    const next=new FixtureController(s,lock);
+    assert.equal(next.needsRecovery,true);
+    await assert.rejects(next.reconcileController(maintenance));
+    assert.equal(next.needsRecovery,true);
+  } finally {maintenance.close();lock.close();}
+});
+
+test('the same reservation reports a new reason when its unit becomes occupied',async t=>{
+  const {s,io,units,f}=await setup(t);
+  const legacy=()=>asHuman(f,()=>s.event(START,'builder','requested',{task:f.task.id,checkout:f.checkout.checkout_id}));
+  legacy();await successorRound(s,Date.now(),io);
+  units.members=()=>[42];
+  legacy();await successorRound(s,Date.now(),io);
+  const reasons=s.all("SELECT detail FROM events WHERE entity='supervisor-recovery' ORDER BY id").map(r=>JSON.parse(r.detail).reason);
+  assert.equal(reasons.length,2);
+  assert.match(reasons[0],/Request predates/);
+  assert.match(reasons[1],/left in the unit/);
+});

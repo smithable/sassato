@@ -45,6 +45,7 @@ export function pendingStoppedRecovery(s:Store,controller:string):string[] {
 export class FixtureController {
   private readonly policy:SupervisorPolicy;
   private recoveryPending=false;
+  get needsRecovery():boolean { return this.recoveryPending; }
   private existingIntent(transition:Row):FixtureLaunchSecret {
     return {worker_id:transition.worker_id,transition_id:transition.id,generation:transition.generation,new_intent:false};
   }
@@ -73,6 +74,12 @@ export class FixtureController {
       if(prior && (prior.pid!==process.pid || prior.process_start!==processIdentity(process.pid))) {
         check(prior.pid && prior.process_start && positivelyGone(prior.pid,prior.process_start),'Previous controller identity is live or uncertain; the OS lock alone does not grant takeover',4);
         this.recoveryPending=!!s.get("SELECT id FROM managed_workers WHERE controller_id=? LIMIT 1",policy.controller_id);
+      }
+      // A partial recovery belongs to just the first start under these leases. The next
+      // controller, even in this process, must reconcile again before any lifecycle work.
+      if(prior && !this.recoveryPending){
+        const last=s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='managed-controller' AND entity_id=? AND action='fixture-reconciled' ORDER BY id DESC LIMIT 1",s.ws,policy.controller_id);
+        this.recoveryPending=!!last && JSON.parse(last.detail).workers.some((worker:Row)=>worker.reserved);
       }
       if(!prior)s.run('INSERT INTO managed_controllers(id,workspace_id,role,lock_path,pid,process_start,created_at) VALUES(?,?,?,?,?,?,?)',policy.controller_id,s.ws,s.requireActor(),controllerLease.path,process.pid,processIdentity(process.pid),now());
       else if(!this.recoveryPending)s.run('UPDATE managed_controllers SET pid=?,process_start=? WHERE id=?',process.pid,processIdentity(process.pid),policy.controller_id);
@@ -203,8 +210,8 @@ export class FixtureController {
     check(!activeStop(this.s,[role,this.s.requireActor()]),'STOP prevents fixture lifecycle work',4);
   }
   /** `start` is the human start command: without it only a fixture generation is ever launched first. */
-  /** `still`: the caller's own conditions, read in the transaction that writes the intent; it throws to refuse. */
-  async beginLaunch(input:FixtureLaunch,maintenance:SupervisorLease,start=false,still?:()=>void):Promise<FixtureLaunchSecret> {
+  /** Observe after the final await, then validate inside the intent transaction. */
+  async beginLaunch(input:FixtureLaunch,maintenance:SupervisorLease,start=false,observe?:()=>()=>void):Promise<FixtureLaunchSecret> {
     this.authorize(maintenance);this.permitted(input.role,input.checkout);text(input.idempotency_key,'idempotency key',200);
     const kind=input.configuration.evidence_kind,permittedKind=()=>check(kind===FIXTURE || start && allowedKind(this.s,input.role,{evidence_kind:kind,configuration:input.configuration}),'Real providers have no enabled management adapter',4);
     permittedKind();
@@ -220,6 +227,7 @@ export class FixtureController {
     const needsSeed=humanStart() && !getNotificationProgress(this.s,input.role) && !this.s.get('SELECT 1 FROM sessions WHERE role=? LIMIT 1',input.role);
     let context=needsSeed?null:capture();
     await this.assertIdle(input.role,maintenance);
+    const still=observe?.();
     return this.s.tx(()=>{
       this.authorize(maintenance);this.permitted(input.role,input.checkout);permittedKind();still?.();
       if(context)assertSupervisorReservation(this.s,input.role,context);

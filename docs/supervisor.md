@@ -345,7 +345,10 @@ service checks those reservations again during recovery and before launch.
 A stale or automatic request cannot use this exception. No operation on the
 other worker is authorized. Its worker, block, transition, task, lease and
 checkout stay reserved. The recovery audit names the retained generation.
-If separation fails, the service records the incident once for that generation.
+Partial recovery applies only to this request. A later controller must reconcile
+again, even in the same process. An interrupted intent is closed from its own
+evidence without requesting another slot or spawning anything. The service
+records a new incident when the reason changes for that generation.
 Check the named role and generation before requesting another start. A human
 who wants to release its reservation must separately verify exit and decide
 whether to retire it. Retirement clears its block.

@@ -480,6 +480,13 @@ function giveUpStart(s: Store, role: string, now: number, io: RoundIo, asked: As
   startOutcome(s, role, io, asked, 'refused', { reason: 'it was cut off; the role is blocked', transition: made.id });
 }
 
+/** Closing an existing intent needs no spare slot. A partial takeover cannot authorize a suspension. */
+function closeInterrupted(s: Store, role: string, io: RoundIo, asked: Asked, cut: Row, hold?: Hold): void {
+  if (onlyUnrecorded(s, role, cut)) return startOutcome(s,role,io,asked,'started',{worker_id:cut.worker_id});
+  blockRole(s,io,role,'found half way','an earlier first start did not finish',{transition:cut.id},hold);
+  startOutcome(s,role,io,asked,'refused',{reason:'it was cut off; the role is blocked',transition:cut.id});
+}
+
 /**
  * A first start a human asked for: tried once, its outcome recorded, never again by itself. One that was cut off after
  * its launch intent is found by the intent's key and blocks the role.
@@ -487,12 +494,7 @@ function giveUpStart(s: Store, role: string, now: number, io: RoundIo, asked: As
 async function startFirst(s: Store, role: string, now: number, io: RoundIo, controller: FixtureController, maintenance: SupervisorLease, asked: Asked): Promise<void> {
   const outcome = (action: 'started' | 'refused', detail: Record<string, unknown>): void => startOutcome(s, role, io, asked, action, detail);
   const cut = intentOf(s, role, asked);
-  if (cut) {
-    // Released and recorded as such, it only lacks its outcome. Anything less was cut off on the way.
-    if (onlyUnrecorded(s, role, cut)) return outcome('started', { worker_id: cut.worker_id });
-    blockRole(s, io, role, 'found half way', 'an earlier first start did not finish', { transition: cut.id }, { controller: () => controller, maintenance });
-    return outcome('refused', { reason: 'it was cut off; the role is blocked', transition: cut.id });
-  }
+  if (cut) return closeInterrupted(s,role,io,asked,cut,{controller:()=>controller,maintenance});
   let secret: FixtureLaunchSecret, effort: StartEffort;
   try {
     check(!tooOld(asked, now), TOO_OLD, 4);
@@ -523,10 +525,12 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     io.log({ event: 'effort', role, task: asked.task, effort: effort.effort, source: effort.source });
     // Read again after the waits above, from what is launched: the provider must still match the request.
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider) && configuration.role_settings?.provider === restartProvider, 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
-    const confirmed = verifyReservations(s, role, asked, io);
     secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}`, start_request: asked.id }, maintenance, true, () => {
-      verifyReservations(s, role, asked, io, confirmed);
-      assertFinishStart(s, role, asked);
+      const confirmed = verifyReservations(s, role, asked, io);
+      return () => {
+        verifyReservations(s, role, asked, io, confirmed);
+        assertFinishStart(s, role, asked);
+      };
     });
   } catch (error) { return outcome('refused', { reason: String((error as Error).message ?? error).slice(0, 1500) }); }
   record(s, role, 'started', { worker_id: secret.worker_id, generation: secret.generation, transition: secret.transition_id });
@@ -762,9 +766,8 @@ function blockHung(s: Store, io: RoundIo, role: string, marker: string): void {
 
 /** A restarted service takes over only through the controller's own recovery, which refuses anything uncertain. */
 async function takeController(s: Store, policy: SupervisorPolicy, lock: SupervisorLease, maintenance: SupervisorLease, io: RoundIo, target?: string, request?: Asked): Promise<FixtureController> {
-  const prior = s.get('SELECT pid,process_start FROM managed_controllers WHERE id=?', policy.controller_id);
   const controller = new FixtureController(s, lock);
-  if (prior && (prior.pid !== process.pid || prior.process_start !== processIdentity(process.pid))) {
+  if (controller.needsRecovery) {
     const first = target && request ? { role: target, request, io } : undefined;
     for (const worker of await controller.reconcileController(maintenance, undefined, first)) {
       if (worker.reserved) io.log({ event: 'actuation', role: worker.role, generation: worker.generation, step: 'reserved', reason: 'Cancelled first start verified inactive. Keep blocked for human reconciliation.' });
@@ -879,6 +882,11 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
         await underLocks(s, async (lock, maintenance, policy) => {
           const asked = openStart(s, role);
           if (!asked || installTransition(s, now)) return;
+          const cut = asked.reservations?.length && intentOf(s, role, asked);
+          if (cut) {
+            if (!activeStop(s,[actor,role])) closeInterrupted(s,role,io,asked,cut);
+            return;
+          }
           let controller: FixtureController;
           try {
             verifyReservations(s, role, asked, io);
@@ -905,7 +913,9 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
       if (error instanceof RecoveryBlocked) {
         const incident = scopeMarker(error.worker, error.generation);
         const first = s.tx(() => {
-          if (activeStop(s, [actor, role, error.role]) || s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor-recovery' AND entity_id=?", s.ws, incident)) return false;
+          if (activeStop(s, [actor, role, error.role])) return true; // log only during STOP
+          const last = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-recovery' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, incident);
+          if (last && JSON.parse(last.detail).reason === error.message) return false;
           s.event('supervisor-recovery', incident, 'reserved', { role: error.role, generation: error.generation, reason: error.message, target: role });
           return true;
         });
