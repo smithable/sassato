@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -10,9 +10,10 @@ import { createInterface } from 'node:readline';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { initWorkspace } from '../dist/admin.js';
 import { registerCheckout } from '../dist/checkouts.js';
+import { processIdentity } from '../dist/coordination.js';
 import { requestStop } from '../dist/control.js';
 import { checkGeminiWorkerAssignment, checkGeminiWorkerCheckout, previewGeminiWorker,
   readGeminiWorkerProfile } from '../dist/gemini-worker-profile.js';
@@ -20,6 +21,7 @@ import { stageGeminiWorkerTools } from '../dist/gemini-worker-tools.js';
 import { serveGeminiWorkerMcp } from '../dist/gemini-worker-mcp.js';
 import { openGeminiWorkerMcpChannel } from '../dist/gemini-worker-mcp-channel.js';
 import { stageGeminiWorkerRuntime } from '../dist/gemini-worker-runtime.js';
+import { preflightGeminiWorker } from '../dist/gemini-worker-preflight.js';
 import { acquireLaunchLock } from '../dist/launch.js';
 import { Store } from '../dist/storage.js';
 import { addTask, noteTask, submitTask } from '../dist/tasks.js';
@@ -424,12 +426,17 @@ function cliPin(runtime) {
   return { runtime, bundleDigest: hash.digest('hex') };
 }
 
-test('stages the pinned CLI bundle and rechecks worker authority on each tool call', { ...linux, timeout: 15_000 }, async t => {
-  const f = fixture(t);
-  const runtime = join(f.dir, 'fixture-runtime');
+function fixtureRuntime(dir, source = 'process.exit(0)') {
+  const runtime = join(dir, 'fixture-runtime');
   mkdirSync(join(runtime, 'bundle'), { recursive: true });
   writeFileSync(join(runtime, 'package.json'), JSON.stringify({ name: '@google/gemini-cli', version: '0.74.1' }));
-  writeFileSync(join(runtime, 'bundle', 'gemini.js'), 'process.exit(0)');
+  writeFileSync(join(runtime, 'bundle', 'gemini.js'), source);
+  return runtime;
+}
+
+test('stages the pinned CLI bundle and rechecks worker authority on each tool call', { ...linux, timeout: 15_000 }, async t => {
+  const f = fixture(t);
+  const runtime = fixtureRuntime(f.dir);
   const task = f.leased('gemini-worker');
   const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(runtime) };
   const reference = f.write(task, { toolPolicy });
@@ -482,10 +489,7 @@ test('stages the pinned CLI bundle and rechecks worker authority on each tool ca
 
 test('rejects a changed worker CLI bundle before opening the relay', linux, async t => {
   const f = fixture(t);
-  const runtime = join(f.dir, 'fixture-runtime');
-  mkdirSync(join(runtime, 'bundle'), { recursive: true });
-  writeFileSync(join(runtime, 'package.json'), JSON.stringify({ name: '@google/gemini-cli', version: '0.74.1' }));
-  writeFileSync(join(runtime, 'bundle', 'gemini.js'), 'process.exit(0)');
+  const runtime = fixtureRuntime(f.dir);
   const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(runtime) };
   const reference = f.write(f.leased('gemini-worker'), { toolPolicy });
   const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
@@ -494,20 +498,72 @@ test('rejects a changed worker CLI bundle before opening the relay', linux, asyn
   assert.deepEqual(readdirSync(toolPolicy.directory), []);
 });
 
+const namespaces = !linux.skip && spawnSync('/usr/bin/unshare', [
+  '--user', '--map-root-user', '--net', '--pid', '--fork', '--kill-child=SIGKILL', '--', '/usr/bin/true',
+]).status === 0;
+const stayingWorker = `
+import { spawn } from 'node:child_process';
+import { readFileSync, readlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+const settings = JSON.parse(readFileSync(join(process.env.HOME, '.gemini', 'settings.json')));
+const { command, args } = settings.mcpServers['sassato-worker-files'];
+const relay = spawn(command, args, { stdio: ['pipe', 'pipe', 'ignore'] });
+const requests = ${JSON.stringify([initialize, initialized, call(3, 'read_file', { root: 'worktree', path: 'sample.txt' })])};
+relay.stdin.write(requests.map(request => JSON.stringify(request)).join('\\n') + '\\n');
+for await (const line of createInterface({ input: relay.stdout })) {
+  const reply = JSON.parse(line);
+  if (reply.id !== 3) continue;
+  const result = JSON.parse(reply.result.content[0].text);
+  if (result.status !== 'ok' || result.text !== 'fixture\\n') process.exit(1);
+  writeFileSync(join(process.env.HOME, 'ready'), readlinkSync('/proc/self'));
+}
+`;
+
+for (const purpose of ['builder', 'reviewer']) {
+  test(`offline worker preflight reaps the ${purpose} on ${purpose === 'builder' ? 'lease expiry' : 'STOP'}`,
+    { skip: !namespaces, timeout: 15_000 }, async t => {
+      const f = fixture(t);
+      const role = 'gemini-worker';
+      const task = purpose === 'builder' ? f.leased(role) : f.review();
+      const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, stayingWorker)) };
+      const reference = f.write(task, { purpose, toolPolicy });
+      const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+      const run = preflightGeminiWorker(f.s, profile, python);
+      void run.catch(() => {});
+      let cliPid;
+      try {
+        const deadline = Date.now() + 8_000;
+        while (!cliPid) {
+          const stage = readdirSync(toolPolicy.directory).find(name => name.startsWith('runtime-'));
+          const marker = stage && join(toolPolicy.directory, stage, 'home', 'ready');
+          if (marker && existsSync(marker)) cliPid = Number(readFileSync(marker, 'utf8'));
+          assert.ok(Date.now() < deadline, 'waiting for an authorized file read from the isolated child');
+          if (!cliPid) await delay(20);
+        }
+        assert.ok(processIdentity(cliPid));
+        assert.throws(() => acquireLaunchLock(f.s, role), /Launch lock exists/);
+      } finally {
+        if (purpose === 'builder') f.s.run('UPDATE tasks SET lease_until=? WHERE workspace_id=? AND id=?',
+          new Date(0).toISOString(), f.s.ws, f.s.task(task).id);
+        else requestStop(f.s, [role]);
+        await assert.rejects(run, /preflight stopped because admission changed/);
+      }
+      assert.equal(processIdentity(cliPid), null);
+      assert.equal(existsSync(join(f.s.path + '.launch', 'fixture', role + '.lock')), false);
+      assert.deepEqual(readdirSync(toolPolicy.directory), []);
+      assert.equal(f.s.get('SELECT count(*) n FROM sessions').n, 0);
+    });
+}
+
 const installedRuntime = process.env.SASSATO_TEST_GEMINI_RUNTIME;
-test('pinned Gemini CLI connects to the private worker relay offline', { skip: linux.skip || !installedRuntime }, async t => {
+test('pinned Gemini CLI connects to the private worker relay offline', { skip: !namespaces || !installedRuntime }, async t => {
   const f = fixture(t);
   const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(installedRuntime) };
   const reference = f.write(f.leased('gemini-worker'), { toolPolicy });
   const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
-  const cli = await stageGeminiWorkerRuntime(f.s, profile, python, () => false);
-  try {
-    const { stdout, stderr } = await promisify(execFile)('/usr/bin/unshare', [
-      '--user', '--map-root-user', '--net', '--', cli.executable, ...cli.args, 'mcp', 'list',
-    ], { cwd: cli.cwd, env: cli.env, timeout: 20_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
-    assert.equal(cli.authenticated(), true, stdout + stderr);
-    assert.match(stdout + stderr, /sassato-worker-files:.* - Connected/);
-    assert.deepEqual(readdirSync(f.worktree), ['.git', 'sample.txt']);
-  } finally { await cli.close(); }
+  await preflightGeminiWorker(f.s, profile, python);
+  assert.deepEqual(readdirSync(f.worktree), ['.git', 'sample.txt']);
+  assert.equal(existsSync(join(f.s.path + '.launch', 'fixture', 'gemini-worker.lock')), false);
   assert.deepEqual(readdirSync(toolPolicy.directory), []);
 });

@@ -1327,6 +1327,9 @@ advisory launcher). Runtime staging verifies this pin before opening the relay.
 Before each file operation, the staged runtime checks the launcher's process
 authorization and rechecks the approved assignment, including STOP and the
 builder's lease.
+The internal offline preflight holds the role lock while the pinned CLI lists
+its MCP servers in a network and PID namespace. It checks relay discovery and
+disposes the child and staging when admission changes.
 
 `launch ROLE --gemini-review PROFILE --profile-digest SHA256` runs a one-use offline
 Gemini review preflight from a human terminal. The Linux launcher uses the
