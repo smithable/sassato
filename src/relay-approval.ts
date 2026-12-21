@@ -156,15 +156,15 @@ export function answerApproval(s: Store, question: string, words: string, said: 
   check(asked.command, `${question} was asked without --command, so it approves no command of its own`, 4);
   const named = sassatoCommands(s, asked.command, read, `recorded on ${question} with --command`);
   const wanted = sassatoCommands(s, approves, read, 'given with --approves');
-  check(wanted.size && [...wanted.keys()].every(does => does !== null && named.has(does)), `--approves takes only commands that ${question} named with --command. The supplied commands do not match`, 4);
-  const omitted = exclude === undefined ? new Map<string | null, string[]>() : sassatoCommands(s, exclude, read, 'given with --exclude');
-  check((exclude === undefined || omitted.size) && [...omitted.keys()].every(key => key && named.has(key) && !wanted.has(key)),
-    '--exclude must name separate commands on this question', 4);
   if (prior) {
     const explicit = priorCommands(s, asked.question, entry.text, read);
     check([...wanted.keys()].every(key => key && explicit.has(key)),
       `${question} or its commands were asked after entry #${entry.id}. Quote the exact earlier explicit command authorization or get a new answer`, 4);
   }
+  check(wanted.size && [...wanted.keys()].every(does => does !== null && named.has(does)), `--approves takes only commands that ${question} named with --command. The supplied commands do not match`, 4);
+  const omitted = exclude === undefined ? new Map<string | null, string[]>() : sassatoCommands(s, exclude, read, 'given with --exclude');
+  check((exclude === undefined || omitted.size) && [...omitted.keys()].every(key => key && named.has(key) && !wanted.has(key)),
+    '--exclude must name separate commands on this question', 4);
   const commands = [...wanted.values()], excluded = [...omitted.values()];
   const previous = decisions(s, entry);
   check(previous.every(d => d.excluded.every(argv => !wanted.has(meaning(argv, read))) &&
