@@ -264,13 +264,14 @@ export function renderStandingGrants(result: Row | Row[]): string {
   return lines.join('\n');
 }
 
-function covered(scope: Scope, requested: EffectiveAction, at: string): number {
+function covered(scope: Scope, requested: EffectiveAction, profileAdmissionTime?: number): number {
   if (requested.kind === 'gemini-review') {
     const p = requested.profile, task = id(p.task, 'T'), profileScope = profileScopeDigest(p);
     check(!scope.exclusions.some(exclusion => exclusion.kind === 'gemini-review' && exclusion.role === p.role && exclusion.task === task),
       'Gemini review is explicitly excluded by the standing grant', 4);
     return scope.actions.findIndex(action => action.kind === 'gemini-review' && action.role === p.role && action.task === task
-      && action.profileScope === profileScope && p.expiresAt > Date.parse(at) && p.expiresAt <= Date.parse(at) + action.maxProfileMinutes * 60_000
+      && action.profileScope === profileScope && (profileAdmissionTime === undefined ||
+        p.expiresAt > profileAdmissionTime && p.expiresAt <= profileAdmissionTime + action.maxProfileMinutes * 60_000)
       && (!scope.expiresAt || p.expiresAt <= Date.parse(scope.expiresAt)));
   }
   check(!scope.exclusions.some(exclusion => exclusion.kind === 'reviewed-install' && exclusion.repository === requested.repository && exclusion.commit === requested.commit),
@@ -278,13 +279,13 @@ function covered(scope: Scope, requested: EffectiveAction, at: string): number {
   return scope.actions.findIndex(action => action.kind === 'reviewed-install' && action.repository === requested.repository && action.checkout === requested.checkout);
 }
 
-function admit(s: Store, value: string, requested: EffectiveAction): { row: Row; index: number } {
+function admit(s: Store, value: string, requested: EffectiveAction, phase: 'launch' | 'running' = 'launch'): { row: Row; index: number } {
   const human = s.requireHuman(true), row = grantRow(s, value), scope = JSON.parse(row.scope) as Scope, at = now();
   check(row.human === human && s.relay && row.relay === s.relay && s.relay === process.env.SASSATO_ROLE,
     'Only the named relay in its own session can use this standing grant', 3);
   matchRelay(s, human, s.relay);
   check(grantState(s, row, scope, at) === 'issued', 'Standing grant is not active', 4);
-  const index = covered(scope, requested, at);
+  const index = covered(scope, requested, phase === 'launch' ? Date.parse(at) : undefined);
   check(index >= 0, 'Effective action is outside the standing grant', 4);
   check(!actionEnded(s, row, scope.actions[index], index), 'Standing grant action has reached its terminal condition', 4);
   return { row, index };
@@ -321,7 +322,7 @@ export function startStandingUse(s: Store, value: string, use: number, requested
 }
 
 export function checkRunningStandingUse(s: Store, value: string, use: number, requested: EffectiveAction): void {
-  const { row, index } = admit(s,value,requested);
+  const { row, index } = admit(s, value, requested, 'running');
   check(s.get(`SELECT 1 FROM standing_grant_uses WHERE id=? AND grant_id=? AND action_index=? AND pid=? AND process_identity=?
     AND started_at IS NOT NULL AND finished_at IS NULL`,use,row.id,index,process.pid,processIdentity(process.pid)),
   'Standing grant use is no longer active',4);

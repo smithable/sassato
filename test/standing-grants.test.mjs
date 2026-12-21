@@ -13,7 +13,7 @@ import { requestStop } from '../dist/control.js';
 import { Store } from '../dist/storage.js';
 import { addTask, reviewTask, submitTask, takeTask } from '../dist/tasks.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
-import { checkStandingGrant, endStandingGrantBeta, issueStandingGrant, previewStandingGrant, recordStandingRefusal, revokeStandingGrant, showStandingGrant } from '../dist/standing-grants.js';
+import { checkRunningStandingUse, checkStandingGrant, endStandingGrantBeta, finishStandingUse, issueStandingGrant, previewStandingGrant, recordStandingRefusal, reserveStandingUse, revokeStandingGrant, showStandingGrant, startStandingUse } from '../dist/standing-grants.js';
 import { authorizeStandingInstallSwitch, installReplayConfiguration, recordInstallReview, runStandingInstall, verifyReviewedMerge } from '../dist/standing-install.js';
 import { stripStandingGrantsSql } from './fixtures/team.mjs';
 import { coordinationIdentity } from '../dist/standing-install-identity.js';
@@ -196,6 +196,36 @@ test('beta end closes install actions independently of advisory actions', linux,
   process.env.SASSATO_ROLE = 'hassist';
   try { assert.throws(()=>checkStandingGrant(f.s,draft.grant,{ ...install,commit:'a'.repeat(40) }),/terminal condition/); }
   finally { if (prior===undefined) delete process.env.SASSATO_ROLE; else process.env.SASSATO_ROLE=prior; }
+});
+
+test('a started review can outlive profile freshness but not standing consent', linux, t => {
+  const f = fixture(t), start = Date.now();
+  const grant = f.preview({ expiresAt:new Date(start+420_000).toISOString() }).grant;
+  ok(f.run(['grant','issue',grant]));
+  const action = { kind:'gemini-review', profile:{ ...f.profile, expiresAt:start+30_000 } };
+  const previous = process.env.SASSATO_ROLE;
+  process.env.SASSATO_ROLE = 'hassist';
+  f.s.relay = 'hassist';
+  t.mock.timers.enable({ apis:['Date'], now:start });
+  try {
+    const queued = reserveStandingUse(f.s,grant,action,'queued');
+    t.mock.timers.tick(30_000);
+    assert.throws(()=>startStandingUse(f.s,grant,queued,action),/outside the standing grant/);
+    finishStandingUse(f.s,grant,queued,'failed');
+
+    t.mock.timers.setTime(start);
+    const running = reserveStandingUse(f.s,grant,action,'running');
+    startStandingUse(f.s,grant,running,action);
+    t.mock.timers.tick(361_000);
+    assert.doesNotThrow(()=>checkRunningStandingUse(f.s,grant,running,action));
+    t.mock.timers.tick(59_000);
+    assert.throws(()=>checkRunningStandingUse(f.s,grant,running,action),/not active/);
+    finishStandingUse(f.s,grant,running,'failed');
+  } finally {
+    f.s.relay = undefined;
+    if (previous===undefined) delete process.env.SASSATO_ROLE;
+    else process.env.SASSATO_ROLE = previous;
+  }
 });
 
 test('revocation cancels a running Gemini use and restores its claim', linux, async t => {

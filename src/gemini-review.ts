@@ -20,9 +20,13 @@ const digest = (body: Buffer | string) => createHash('sha256').update(body).dige
 const maxOutput = 64 * 1024;
 type Release = (store: Store, role: string) => () => void;
 
+function requireFreshProfile(p: ReviewProfile): void {
+  check(Date.now() < p.expiresAt, 'Gemini review profile is expired', 4);
+}
+
 function allowed(store: Store, p: ReviewProfile, role: string, claimVersion?: number, authorizeStanding?: () => void): void {
-  check(p.workspace === store.workspace && p.role === role && Date.now() < p.expiresAt,
-    'Gemini review profile is expired or belongs to a different role or workspace', 4);
+  check(p.workspace === store.workspace && p.role === role,
+    'Gemini review profile belongs to a different role or workspace', 4);
   check(!activeStop(store, [role]) && !holdActive(store), 'STOP or an install hold prevents Gemini review', 4);
   if (p.vertex) check(!providerHold(store, 'gemini'), 'Gemini provider usage is on hold', 4);
   assertOrdinaryLaunchAllowed(store, role);
@@ -104,7 +108,6 @@ function advisoryResult(output: string, secrets: string[]): Advisory {
 
 const reviewAbort = {
   admission: 'Gemini review stopped because launch admission changed',
-  timeout: 'Gemini review stopped at its time limit',
   signal: 'Gemini review was interrupted',
   output: 'Gemini review stopped at its output limit',
   spawn: 'Gemini review child could not start',
@@ -119,10 +122,9 @@ async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credenti
     allowed(store, p, p.role, claimVersion);
     const input = staged.plain && openSync(staged.plain.input, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
-      if (standing) {
-        startStandingUse(store, standing.grant, standing.use, standing.action);
-        standing.started = true;
-      }
+      if (standing) startStandingUse(store, standing.grant, standing.use, standing.action);
+      requireFreshProfile(p);
+      if (standing) standing.started = true;
       return spawn(staged.executable, staged.args, {
         cwd: staged.plain?.cwd ?? staged.directory,
         env: staged.plain?.env ?? { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' },
@@ -144,7 +146,6 @@ async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credenti
         if (standing) checkRunningStandingUse(store, standing.grant, standing.use, standing.action);
       } catch { abort('admission'); }
     }, 100);
-    const deadline = setTimeout(() => abort('timeout'), 60_000);
     const interrupt = () => abort('signal');
     process.on('SIGINT', interrupt); process.on('SIGTERM', interrupt);
     function collect(target: Buffer[], chunk: Buffer) {
@@ -157,7 +158,7 @@ async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credenti
     child.once('error', () => abort('spawn'));
     child.once('close', code => {
       if (standing) standing.closed = true;
-      clearInterval(timer); clearTimeout(deadline);
+      clearInterval(timer);
       process.off('SIGINT', interrupt); process.off('SIGTERM', interrupt);
       resolve({ code, aborted, output: Buffer.concat(output).toString('utf8'),
         diagnostics: Buffer.concat(diagnostics).toString('utf8') });
@@ -198,6 +199,7 @@ export async function launchGeminiReview(store: Store, role: string, path: strin
     const body = readGeminiFile(path, 16 * 1024);
     check(digest(body) === expected, 'Gemini review profile digest differs from the human-approved digest', 4);
     const p = parseReviewProfile(body, live);
+    requireFreshProfile(p);
     check(!grant || p.claimOpen, 'Standing review grants require a named open claim', 4);
     const action = { kind: 'gemini-review', profile: p } as const;
     const authorizeStanding = grant ? () => checkStandingGrant(store, grant, action) : undefined;
@@ -217,6 +219,7 @@ export async function launchGeminiReview(store: Store, role: string, path: strin
     const staged = stageGeminiReview(directory, p, input);
     if (p.vertex && !grant) credential = openReviewCredential(p.vertex);
     const { claim, use } = store.tx(() => {
+      requireFreshProfile(p);
       allowed(store, p, role, undefined, authorizeStanding);
       check(!store.get("SELECT id FROM events_all WHERE workspace_id=? AND entity='gemini-review' AND entity_id=? AND action='consumed'", store.ws, expected),
         'Gemini review profile was already consumed', 4);

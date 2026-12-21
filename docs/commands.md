@@ -1341,6 +1341,11 @@ The file must belong to the launcher user and have no group or other permissions
 The launcher binds the original file read-only without copying it into the
 review worktree.
 
+The profile's `expiresAt` sets the latest time to start either review mode.
+Once started, the child can run until it finishes or loses task admission.
+The launcher still checks STOP, the task claim and lease, and standing grant
+expiry or revocation during the run. Failed reviews require an operator to retry.
+
 To place a tier-2 advisory by hand, use a role configured with
 `role set ROLE --provider gemini --model gemini-helium --dir WORKTREE`.
 If `open_work_roles` is a list and the role should appear in `pick`, add it
