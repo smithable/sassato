@@ -13,7 +13,8 @@ import { serviceProcess } from './supervisor-check.js';
 import { acquireSupervisorLock } from './supervisor-locks.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { getSupervisorPolicy, type SupervisorPolicy } from './supervisor-policy.js';
-import { fenced, installFence, readRelease, supervisorUnit, verifyRelease } from './supervisor-release.js';
+import { fenced, installFence, readRelease, recordVerification, replaceRecord, supervisorUnit, verifyRelease } from './supervisor-release.js';
+import { coordinationIdentity, INSTALL_BUILD, INSTALL_COMMIT } from './standing-install-identity.js';
 import { heldLocks } from './supervisor-service.js';
 import { rolesAsked } from './supervisor-start.js';
 import { systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
@@ -42,7 +43,7 @@ const operator: InstallHost = {
   },
 };
 
-function inventory(s: Store, policy: SupervisorPolicy, proc: Service, io: InstallHost) {
+function inventory(s: Store, policy: SupervisorPolicy, proc: Service, io: InstallHost, recovering: boolean) {
   check(JSON.stringify(getSupervisorPolicy(s)) === JSON.stringify(policy), 'Controller policy changed', 4);
   check(workspaceSettings(s).stop_file && !activeStop(s,[policy.controller_role,...policy.worker_roles]), 'STOP or missing stop file', 4);
   check(!holdActive(s) && !rolesAsked(s).length, 'Install hold or pending start', 4);
@@ -59,8 +60,15 @@ function inventory(s: Store, policy: SupervisorPolicy, proc: Service, io: Instal
     check(t && group !== proc.unit.cgroup,'Missing transition or shared supervisor group',4);
     if (w.state === 'running') {
       check(t.state === 'complete' && t.bootstrap_released_at && t.bootstrap_pid === w.pid && t.bootstrap_start === w.process_start &&
-        w.process_start && io.identity(w.pid) === w.process_start && state.active === 'active' && state.cgroup === group &&
-        io.units.cgroupOf(w.pid) === group && io.units.members(group).includes(w.pid), 'Running worker identity or separation uncertain',4);
+        Number.isSafeInteger(w.pid) && w.pid > 0 && w.process_start, 'Uncertain worker identity',4);
+      // Only a previously inventoried generation may have exited during the fence.
+      // Leave its record and reservation intact for normal controller reconciliation.
+      const live = io.identity(w.pid) === w.process_start;
+      check(live ? state.active === 'active' && state.cgroup === group &&
+        io.units.cgroupOf(w.pid) === group && io.units.members(group).includes(w.pid)
+        : recovering && io.gone(w.pid,w.process_start) && ['inactive','failed'].includes(state.active) &&
+          state.mainPid === 0 && (state.cgroup === '' || state.cgroup === group) && !io.units.members(group).length,
+      'Running worker identity or separation uncertain',4);
     } else {
       const payload = JSON.parse(t.payload);
       check(w.state === 'blocked' && t.state === 'blocked' && payload.cancelled === true && payload.suspended_from === 'starting' &&
@@ -74,15 +82,15 @@ function inventory(s: Store, policy: SupervisorPolicy, proc: Service, io: Instal
 
 /** With both leases, restart only the supervisor. Failure leaves a durable inhibition for explicit recovery.
  * A service starting under that inhibition skips the boot-time automatic start sweep. */
-export async function finishSupervisorInstall(s: Store, intended: Intended, action: 'restart' | 'verify', io: InstallHost = operator) {
-  check(action === 'restart' || action === 'verify','Unknown supervisor install action',4);
+export async function finishSupervisorInstall(s: Store, intended: Intended, action: 'restart' | 'verify' | 'recover', io: InstallHost = operator) {
+  check(action === 'restart' || action === 'verify' || action === 'recover','Unknown supervisor install action',4);
   const policy = getSupervisorPolicy(s);
   check(policy,'Supervisor policy is missing',4);
   const lock = acquireSupervisorLock(policy.controller_lock,'exclusive');
   try {
     const maintenance = acquireSupervisorLock(policy.maintenance_lock,'exclusive');
     try {
-      const observe = () => {
+      const observe = (recovering: boolean) => {
         lock.assertHeld(); maintenance.assertHeld();
         const release = readRelease(intended.root), proc = io.service();
         check(release.commit === intended.commit && release.build === intended.build && proc.executable === join(intended.root,'bin/sassato.js'),
@@ -93,28 +101,46 @@ export async function finishSupervisorInstall(s: Store, intended: Intended, acti
         check(proc.unit.cgroup.endsWith('/'+supervisorUnit) && members.length === 1 && members[0] === proc.pid &&
           io.units.cgroupOf(proc.pid) === proc.unit.cgroup && io.identity(proc.pid) === proc.identity,
           'Supervisor is not alone in its verified service group',4);
-        const workers = s.snapshot(() => inventory(s,policy,proc,io));
+        const workers = s.snapshot(() => inventory(s,policy,proc,io,recovering));
         return {proc,workers};
       };
       const path = installFence(s);
       const busy = workspaceSettings(s).busy_checks;
       check(!activeStop(s,[policy.controller_role,...policy.worker_roles]),'STOP prevents supervisor maintenance',4);
       check(busy.length && (await observeBusyChecks(busy)).every(check => check.state === 'idle'),'Busy or unknown protected job',4);
+      const scope = {db:coordinationIdentity(s.path),workspace:s.workspace,controller:policy.controller_id,role:policy.controller_role};
       if (!fenced(s)) {
         check(action === 'restart','No pending supervisor restart to verify',4);
-        const old = observe();
-        writeFileSync(path,JSON.stringify({intended,pid:old.proc.pid,start:old.proc.identity,workers:old.workers}),{flag:'wx',mode:0o600});
+        const old = observe(false);
+        writeFileSync(path,JSON.stringify({scope,intended,pid:old.proc.pid,start:old.proc.identity,workers:old.workers}),{flag:'wx',mode:0o600});
       }
-      const stat = lstatSync(path);
+      let stat = lstatSync(path);
       check(stat.isFile() && stat.uid === process.getuid?.() && !(stat.mode & 0o077) && stat.size < 65536,'Invalid supervisor install record',4);
-      const prior = JSON.parse(readFileSync(path,'utf8'));
-      check(JSON.stringify(prior.intended) === JSON.stringify(intended),'Pending verification is for a different build',4);
+      let prior = JSON.parse(readFileSync(path,'utf8'));
+      check(JSON.stringify(prior.scope) === JSON.stringify(scope) && Number.isSafeInteger(prior.pid) && prior.pid > 0 &&
+        typeof prior.start === 'string' && prior.start && INSTALL_COMMIT.test(prior.intended?.commit) &&
+        INSTALL_BUILD.test(prior.intended?.build) && typeof prior.intended.root === 'string' && prior.intended.root.startsWith('/'),
+      'Invalid supervisor install identity',4);
+      const same = JSON.stringify(prior.intended) === JSON.stringify(intended);
+      if (action === 'recover') check(!same,'Use restart or verify for the same build',4);
+      else check(same,'Pending verification is for a different build',4);
       const stable = () => {
-        const {proc,workers} = observe();
+        const {proc,workers} = observe(true);
+        const current = lstatSync(path);
+        check(current.dev === stat.dev && current.ino === stat.ino,'Supervisor install record changed',4);
         check(JSON.stringify(workers) === JSON.stringify(prior.workers),'Worker inventory changed during restart',4);
         return proc;
       };
-      if (action === 'restart') {
+      if (action === 'recover') {
+        const proc = stable();
+        check((proc.pid === prior.pid && proc.identity === prior.start) || io.gone(prior.pid,prior.start),
+          'Original supervisor exit is uncertain',4);
+        // Retarget atomically. A failed restart always leaves a complete fence.
+        prior = {scope,intended,pid:proc.pid,start:proc.identity,workers:prior.workers};
+        replaceRecord(path,prior);
+        stat = lstatSync(path);
+      }
+      if (action !== 'verify') {
         const proc = stable();
         check(proc.pid === prior.pid && proc.identity === prior.start,'Supervisor changed. Verify the replacement instead of restarting it again',4);
         io.restart();
@@ -134,6 +160,7 @@ export async function finishSupervisorInstall(s: Store, intended: Intended, acti
         const last = stable(), current = lstatSync(path);
         check(last.pid === proc.pid && last.identity === proc.identity && current.dev === stat.dev && current.ino === stat.ino,
           'Supervisor or install record changed during verification',4);
+        recordVerification(s,policy.controller_role,release);
         unlinkSync(path);
         return { unit:supervisorUnit, pid:proc.pid, ...release, workers:prior.workers.length };
       }

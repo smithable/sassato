@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { fixture } from './fixtures/controller.mjs';
 import { processIdentity } from '../dist/coordination.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
-import { fenced, publishRelease, readRelease, releaseWait, supervisorUnit, verifyRelease } from '../dist/supervisor-release.js';
+import { awaitingVerification, fenced, publishRelease, readRelease, releaseWait, supervisorUnit, verifyRelease } from '../dist/supervisor-release.js';
 import { finishSupervisorInstall } from '../dist/supervisor-install.js';
 import { successorRound } from '../dist/supervisor-successor.js';
 import { START, openStart } from '../dist/supervisor-start.js';
@@ -40,6 +40,7 @@ test('repointing the CLI after load leaves a pending request untouched even with
   const {s,dir}=fixture(t), link=join(dir,'sassato'), cli=resolve('bin/sassato.js');
   symlinkSync(cli,link);
   assert.throws(()=>publishRelease(s,link,'wrong'),/Restart/);
+  writeFileSync(s.path+'.supervisor-'+process.pid+'.tmp','stale');
   const close=publishRelease(s,link,readRelease(process.cwd()).build);
   try {
     const start=processIdentity(process.pid);
@@ -62,11 +63,48 @@ test('repointing the CLI after load leaves a pending request untouched even with
 
 test('operator verifies changed PID, build and both bootstraps, then removes inhibition',async t=>{
   const {s,finish,release,restarts}=setup(t);
+  assert.equal(fenced(s),false);
+  assert.equal(awaitingVerification(s,'reviewer',release),true);
   const result=await finish();
   assert.equal(result.pid,101);assert.equal(result.build,release.build);
   assert.deepEqual(result.bootstrap,release.bootstrap);
   assert.equal(restarts(),1);assert.equal(fenced(s),false);
+  assert.equal(awaitingVerification(s,'reviewer',release),false);
+  assert.equal(awaitingVerification(s,'other',release),true);
+  for (const change of [{root:'/other'},{build:'b'.repeat(16)},{commit:'b'.repeat(40)},{bootstrap:{}}])
+    assert.equal(awaitingVerification(s,'reviewer',{...release,...change}),true);
+  writeFileSync(s.path+'.supervisor-verified','invalid');
+  assert.equal(awaitingVerification(s,'reviewer',release),true);
   await assert.rejects(finish('verify'),/No pending/);
+});
+
+test('only explicit recovery can retarget an interrupted install, without an unfenced gap',async t=>{
+  const {s,io,root,stop,finish,restarts}=setup(t), restart=io.restart;
+  const fail=()=>{assert.equal(fenced(s),true);throw new Error('inert failure');};
+  io.restart=fail;
+  await assert.rejects(finish(),/inert failure/);
+  await assert.rejects(finish('recover'),/same build/);
+  const commit='b'.repeat(40);
+  writeFileSync(join(root,'INSTALLED_COMMIT'),commit);
+  const release=readRelease(root);
+  const run=action=>finishSupervisorInstall(s,{root,commit,build:release.build},action,io);
+  await assert.rejects(run('verify'),/different build/);
+  await assert.rejects(run('restart'),/different build/);
+  writeFileSync(stop,'STOP');
+  await assert.rejects(run('recover'),/STOP/);
+  unlinkSync(stop);
+  restart(); // The service came back by itself while still inhibited.
+  const gone=io.gone;io.gone=(p,start)=>p!==100 && gone(p,start);
+  await assert.rejects(run('recover'),/exit is uncertain/);
+  io.gone=gone;
+  await assert.rejects(run('recover'),/inert failure/);
+  assert.equal(fenced(s),true);
+  assert.equal(awaitingVerification(s,'reviewer',release),true);
+  io.restart=restart;
+  io.verify=()=>release;
+  await run('restart');
+  assert.equal(restarts(),2);
+  assert.equal(awaitingVerification(s,'reviewer',release),false);
 });
 
 test('failed restart stays inhibited, explicit recovery restarts only the verified original',async t=>{
@@ -111,7 +149,7 @@ async function pending({f}) {
     } finally {maintenance.close();lock.close();}
 }
 
-test('restart preserves a running worker in its own generation unit',async t=>{
+async function runningWorker(t) {
   const r=setup(t), {s,io}=r;
   const {transition_id}=await pending(r);
   s.run("UPDATE managed_workers SET state='running',pid=42,process_start='boot:42'");
@@ -122,11 +160,37 @@ test('restart preserves a running worker in its own generation unit',async t=>{
   io.units.members=g=>g===group?[42]:members(g);
   io.units.show=()=>({active:'active',cgroup:group});
   io.units.cgroupOf=p=>p===42?group:supervisor;
+  return {...r,before,supervisor,group};
+}
+
+test('restart preserves a running worker in its own generation unit',async t=>{
+  const r=await runningWorker(t), {s,io,before,supervisor}=r;
   assert.equal((await r.finish()).workers,1);
   assert.deepEqual(s.get('SELECT * FROM managed_workers'),before);
   io.units.cgroupOf=()=>supervisor;
   await assert.rejects(r.finish(),/separation uncertain/);
   assert.equal(r.restarts(),1);
+});
+
+test('exit during restart requires positive process and empty unit evidence, preserving the reservation',async t=>{
+  const {s,io,before,finish,restarts,group}=await runningWorker(t);
+  const restart=io.restart, identity=io.identity, members=io.units.members, gone=io.gone;
+  io.restart=()=>{
+    restart();
+    io.identity=p=>p===42?null:identity(p);
+    io.units.show=()=>({active:'inactive',mainPid:0,cgroup:''});
+  };
+  await assert.rejects(finish(),/separation uncertain/);
+  io.units.members=g=>g===group?[]:members(g);
+  io.gone=(p,start)=>p!==42 && gone(p,start);
+  await assert.rejects(finish('verify'),/separation uncertain/);
+  assert.equal(fenced(s),true);
+  io.gone=gone;
+  assert.equal((await finish('verify')).workers,1);
+  assert.equal(restarts(),1);
+  assert.deepEqual(s.get('SELECT * FROM managed_workers'),before);
+  assert.equal(fenced(s),false);
+  await assert.rejects(finish(),/separation uncertain/);
 });
 
 test('STOP during supervisor restart leaves verification pending',async t=>{

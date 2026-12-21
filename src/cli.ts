@@ -1,4 +1,4 @@
-import { fenced } from './supervisor-release.js';
+import { awaitingVerification } from './supervisor-release.js';
 import { guardReviewRequest } from './review-request.js';
 import { guardSameWork } from './same-work.js';
 import {guardWrongHead} from './head-guard.js';
@@ -1074,7 +1074,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'supervise assignment': empty();result=supervised.isSupervised(s)?supervised.supervisedAssignment(s):attended.attendedAssignment(s);break;
         case 'supervise reconcile': empty();result=(supervised.isSupervised(s)?supervised.reconcileSupervised:attended.reconcileAttended)(s,need('session-id'));break;
         case 'supervise ready': empty();result=(supervised.isSupervised(s)?supervised.readySupervised:attended.readyAttended)(s,readEvidenceJson(need('file')),expectNum());break;
-        case 'supervise run': empty();await supervisorService.runService(s,{act:fenced(s)?successorRound:actWithStartAll(),intervalSeconds:integer(str('interval')??'60','interval'),once:bool('one-round'),logPath:supervisorService.logDestination(str('log')),lockPaths:(str('locks')??'').split(',').filter(Boolean)});return;
+        case 'supervise run': empty();await supervisorService.runService(s,{act:awaitingVerification(s,s.requireActor())?successorRound:actWithStartAll(),intervalSeconds:integer(str('interval')??'60','interval'),once:bool('one-round'),logPath:supervisorService.logDestination(str('log')),lockPaths:(str('locks')??'').split(',').filter(Boolean)});return;
         case 'supervise unblock': {const role=arg('worker role');empty();result=clearReplacementBlock(s,role,need('reason'));break;}
         case 'supervise withdraw': {const role=arg('worker role');empty();result=withdrawHandover(s,role,need('reason'));break;}
         case 'supervise add-roles': {empty();const roles=str('roles');check(roles!==undefined,'--roles ROLE,ROLE is needed');result=addSupervisorRoles(s,roles!.split(',').map(r=>r.trim()).filter(Boolean),num('maximum'),supervisorService.openLog(supervisorService.logDestination(str('log'))));break;}

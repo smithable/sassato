@@ -721,6 +721,13 @@ are no pending starts, transitions, STOPs or protected jobs. Keep requests pause
 through verification, especially when upgrading an older service that cannot
 read the new inhibition file.
 
+Before the install check the service runs Node directly with the global CLI
+followed by `supervise run`, the controller, workspace and protected locks.
+Check the CLI beside Node resolves to the same entry point as the global npm
+package. The unit must have empty `ConsistsOf`, `BoundBy`, `PropagatesStopTo`,
+`RequiredBy` and `RequisiteOf`. The installer must record the coordination
+database identity. Keep the pause in place if any of these checks fail.
+
 Run the supervisor step only after a successful live install has exited and
 released its lock. Both operator paths require it. Choose the applicable path
 with the reviewed `sha` and `build`, the configured `workspace`, and the approved
@@ -756,16 +763,33 @@ the service records its PID, boot identity and start ticks, workspace, controlle
 database identity, release directory, commit, build and the digests of both
 bootstrap programs. Verification checks the old process exited, the new service
 matches the intended release and the worker inventory is unchanged before
-removing inhibition. Keep the returned JSON with the install record. A successful
+removing inhibition. It records the verified release, workspace, controller role
+and database identity beside the database. An installed service that starts
+before this step, even automatically before the restart script runs, skips
+the startup sweep and waits for verification before taking any round. An
+ordinary reboot of the same verified installation retains the startup sweep.
+Keep the returned JSON with the install record. A successful
 check gives no permission to start, retire or unblock a worker.
 
 On any failure keep starts paused. Inspect the unit and the reported condition.
 If the original service still runs, an authorized retry of
 `finish_supervisor_install restart` checks it again. If a replacement is running,
 use `finish_supervisor_install verify` for the same reviewed build. This never
-restarts a second time. An absent service, changed workers, changed release or
-uncertain ownership requires operator reconciliation. Leave the inhibition
-file in place. A legacy daemon cannot enforce this file. Never use a cleared
+restarts a second time. If a previously inventoried worker exits, verification
+requires proof of exit and an empty inactive or failed generation unit. Its
+unchanged reservation stays with the controller for reconciliation.
+
+If a separately authorized installation or rollback changes the target while
+verification is pending, use the newly reviewed script with the new commit and
+build and explicit authorization for `finish_supervisor_install recover`. It
+requires the original database and controller, unchanged worker records and
+proof that the original supervisor is still current or has exited. It replaces
+the inhibition record under all three locks before restarting and verifying
+the current installation. After retargeting, use the normal retry or verify
+step for that target. An absent service, changed workers, a build without
+this recovery mechanism or uncertain ownership requires operator reconciliation.
+Never remove the inhibition file by hand or restart the unit directly.
+A legacy daemon cannot enforce this file. Never use a cleared
 hold or a changed symlink as evidence of recovery.
 
 **Delayed starts after an install (T3884)**

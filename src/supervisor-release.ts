@@ -1,6 +1,6 @@
 // A service started through a symlink keeps the old JS after an atomic install.
 // Resolving argv again is necessary, but it cannot say what that process loaded.
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,13 +41,39 @@ const proof = (s: Store, pid: number, start: string, role: string, release: Rele
   ({ pid, start, role, workspace: s.workspace, db: coordinationIdentity(s.path), release });
 const running = new WeakMap<Store, { release: Release; path: string }>();
 
+export function replaceRecord(file: string, value: unknown): void {
+  const tmp = file + '.' + randomUUID() + '.tmp';
+  writeFileSync(tmp, JSON.stringify(value), { mode: 0o600, flag: 'wx' });
+  try { renameSync(tmp, file); } catch (error) { unlinkSync(tmp); throw error; }
+}
+
+// Unlike the process receipt this persists across ordinary reboots, only for the
+// verified installation and database. A new service cannot certify itself.
+const verified = (s: Store) => realpathSync(s.path) + '.supervisor-verified';
+const stamp = (s: Store, role: string, release: Release) =>
+  ({ role, workspace:s.workspace, db:coordinationIdentity(s.path), release });
+
+export function recordVerification(s: Store, role: string, release: Release): void {
+  check(fenced(s) && release.commit, 'Verification requires a pending installed build', 4);
+  replaceRecord(verified(s), stamp(s,role,release));
+}
+
+export function awaitingVerification(s: Store, role: string, release = readRelease(root)): boolean {
+  if (fenced(s)) return true;
+  if (!release.commit) return false;
+  try {
+    const file = verified(s), stat = lstatSync(file);
+    return !stat.isFile() || stat.uid !== process.getuid?.() || !!(stat.mode & 0o077) || stat.size > 8192 ||
+      !matches(JSON.parse(readFileSync(file,'utf8')), stamp(s,role,release));
+  } catch { return true; }
+}
+
 /** One receipt per process, never an authorization. A PID reused after a crash must match boot and start ticks too. */
 export function publishRelease(s: Store, path: string, loadedBuild: string | undefined): () => void {
   const release = readRelease(root), start = processIdentity(process.pid);
   check(start && loadedBuild === release.build && entry(path), mismatch, 4);
-  const file = receipt(s, process.pid), tmp = file + '.tmp';
-  writeFileSync(tmp, JSON.stringify(proof(s, process.pid, start, s.requireActor(), release)), { mode: 0o600, flag: 'wx' });
-  renameSync(tmp, file);
+  const file = receipt(s, process.pid);
+  replaceRecord(file, proof(s, process.pid, start, s.requireActor(), release));
   running.set(s, { release, path });
   return () => { running.delete(s); unlinkSync(file); };
 }
@@ -56,7 +82,8 @@ export function publishRelease(s: Store, path: string, loadedBuild: string | und
 export function releaseWait(s: Store): string | undefined {
   const current = running.get(s);
   try {
-    if (fenced(s)) return 'Supervisor post-install verification is pending';
+    if (current ? awaitingVerification(s,s.requireActor(),current.release) : fenced(s))
+      return 'Supervisor post-install verification is pending';
     if (current && (!entry(current.path) || !matches(current.release, readRelease(root)))) return mismatch;
   } catch { return mismatch; }
 }

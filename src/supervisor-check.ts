@@ -1,4 +1,4 @@
-import { fenced, installedRelease, supervisorUnit, verifyRelease } from './supervisor-release.js';
+import { awaitingVerification, installedRelease, supervisorUnit, verifyRelease } from './supervisor-release.js';
 import { reservations, type Observation } from './supervisor-isolation.js';
 // A read-only view of the first-start gates. The actual request and round recheck them.
 import { readFileSync, realpathSync, statSync } from 'node:fs';
@@ -47,7 +47,7 @@ export function serviceProcess() {
 
 function runningService(s: Store): ServiceObservation {
   const service = serviceProcess();
-  check(!fenced(s), 'Supervisor post-install verification is pending', 4);
+  check(!awaitingVerification(s,service.role ?? ''), 'Supervisor post-install verification is pending', 4);
   verifyRelease(s, service.pid, service.identity, service.role ?? '', service.executable);
   return { ...service, matchingExecutable: service.executable === realpathSync(process.argv[1]) };
 }
