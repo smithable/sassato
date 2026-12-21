@@ -3,10 +3,10 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFi
 import { basename, isAbsolute, join } from 'node:path';
 import { check } from './errors.js';
 
-interface Guard { path: string; digest: string }
+export interface GeminiGuard { path: string; digest: string }
 export interface VertexProfile { project: string; location: string; serviceAccount: string; adc: string; adcDigest: string }
 interface RuntimeProfile {
-  model: string; runtime: string; bundleDigest: string; guards: Guard[]; vertex?: VertexProfile;
+  model: string; runtime: string; bundleDigest: string; guards: GeminiGuard[]; vertex?: VertexProfile;
   runtimeMode?: 'plain';
 }
 export interface ReviewCredential { fd: number; secrets: string[] }
@@ -20,6 +20,12 @@ export function readGeminiFile(path: string, limit: number): Buffer {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try { return readBounded(fd, limit); }
   finally { closeSync(fd); }
+}
+
+export function readApprovedGeminiGuard(guard: GeminiGuard): Buffer {
+  const bytes = readGeminiFile(guard.path, 64 * 1024);
+  check(createHash('sha256').update(bytes).digest('hex') === guard.digest, 'Gemini worker guard changed', 4);
+  return bytes;
 }
 
 function readBounded(fd: number, limit: number): Buffer {
@@ -282,9 +288,7 @@ export function stageGeminiReview(directory: string, p: RuntimeProfile, input: B
     'Gemini worker guards require unique module file names', 4);
   mkdirSync(join(policy,'guards'), { mode: 0o700 });
   for (const [index, guard] of p.guards.entries()) {
-    const bytes = readGeminiFile(guard.path, 64 * 1024);
-    check(createHash('sha256').update(bytes).digest('hex') === guard.digest, 'Gemini worker guard changed', 4);
-    writeFileSync(join(policy,'guards',names[index]), bytes, { mode: 0o400, flag: 'wx' });
+    writeFileSync(join(policy,'guards',names[index]), readApprovedGeminiGuard(guard), { mode: 0o400, flag: 'wx' });
   }
   function json(name: string, value: unknown, folder = policy) {
     writeFileSync(join(folder,name), JSON.stringify(value), { mode: 0o400 });

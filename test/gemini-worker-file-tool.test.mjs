@@ -3,17 +3,18 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { chmodSync, closeSync, constants, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync,
-  readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+  readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { runGeminiWorkerFileTool } from '../dist/gemini-worker-file-tool.js';
+import { stageGeminiWorkerGuards } from '../dist/gemini-worker-guards.js';
 
 const python = '/usr/bin/python3';
 const linux = { skip: process.platform !== 'linux' || !existsSync(python) || !['x64', 'arm64'].includes(process.arch) };
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'sassato-worker-file-tool-'));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'sassato-worker-file-tool-')));
   const worktree = join(root, 'worktree'), scratch = join(root, 'scratch');
   mkdirSync(worktree);
   mkdirSync(scratch);
@@ -34,6 +35,20 @@ const replace = (tool, path, text, expectedSha256, root = 'worktree') =>
 const digest = text => createHash('sha256').update(text).digest('hex');
 const content = text => ({ status: 'ok', text, sha256: digest(text) });
 const denied = { status: 'denied' };
+
+function guardFixture(t) {
+  const base = fixture(t);
+  const policyRoot = join(base.root, 'policy');
+  mkdirSync(policyRoot, { mode: 0o700 });
+  return {
+    ...base, policyRoot,
+    guard(name, script) {
+      const path = join(base.root, `${name}.mjs`);
+      writeFileSync(path, script);
+      return { path, digest: digest(script) };
+    },
+  };
+}
 
 test('transports scoped reads and exclusive creation for builders and reviewers', linux, t => {
   const { worktree, scratch, tool } = fixture(t);
@@ -167,4 +182,67 @@ os.execv(${JSON.stringify(python)}, [${JSON.stringify(python)}, *sys.argv[1:]])
   t.after(() => { delete process.env[variable]; });
   writeFileSync(join(worktree, 'source.txt'), 'fixture source');
   assert.deepEqual(read({ ...tool, python: wrapper }, 'source.txt'), content('fixture source'));
+});
+
+test('runs digest-approved Read and Write guards before file transport', linux, t => {
+  const f = guardFixture(t);
+  const variable = 'SASSATO_FIXTURE_GUARD_LAUNCHER_TOKEN';
+  process.env[variable] = 'synthetic-fixture';
+  t.after(() => { delete process.env[variable]; });
+  const guard = f.guard('file-check', `
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+const event = JSON.parse(readFileSync(0, 'utf8'));
+assert.equal(event.hook_event_name, 'PreToolUse');
+assert.equal(event.cwd, ${JSON.stringify(f.worktree)});
+assert.equal(process.cwd(), event.cwd);
+assert.equal(process.env.${variable}, undefined);
+assert.equal(dirname(event.tool_input.file_path), event.cwd);
+if (event.tool_name === 'Write') assert.equal(event.tool_input.content, 'fixture content');
+else assert.equal(event.tool_name, 'Read');
+const permissionDecision = event.tool_input.file_path.endsWith('/denied.txt') ? 'deny' : 'allow';
+console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision } }));
+`);
+  const policy = stageGeminiWorkerGuards({ ...f, guards: [guard] });
+  const tool = { ...f.tool, authorize: policy.authorize };
+  assert.deepEqual(create(tool, 'denied.txt', 'fixture content'), denied);
+  assert.deepEqual(create(tool, 'allowed.txt', 'fixture content'), { status: 'ok' });
+  assert.deepEqual(read(tool, 'allowed.txt'), content('fixture content'));
+  assert.deepEqual(replace(tool, 'allowed.txt', 'fixture content', digest('fixture content')), { status: 'ok' });
+  assert.deepEqual(readdirSync(f.worktree), ['allowed.txt']);
+});
+
+test('fails closed on guard block, escalation, rewritten input and process failure', linux, t => {
+  const f = guardFixture(t);
+  const allow = f.guard('allow', 'process.exit(0)');
+  const cases = [
+    ['blocks', 'console.log(JSON.stringify({ decision: "block" }))'],
+    ['asks', 'console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask" } }))'],
+    ['rewrites', 'console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: {} } }))'],
+    ['malformed', 'console.log("{incomplete")'],
+    ['stops', 'console.log(JSON.stringify({ continue: false }))'],
+    ['refuses', 'console.log(JSON.stringify({ decision: "approve" })); process.exit(2)'],
+    ['crashes', 'throw new Error("fixture guard failure")'],
+    ['times-out', 'setTimeout(() => {}, 4000)'],
+  ];
+  for (const [name, script] of cases) {
+    const policy = stageGeminiWorkerGuards({ ...f, guards: [allow, f.guard(name, script)] });
+    assert.deepEqual(create({ ...f.tool, authorize: policy.authorize }, `${name}.txt`, 'fixture'), denied, name);
+  }
+  assert.deepEqual(readdirSync(f.worktree), []);
+});
+
+test('refuses changed guards and guard staging inside a tool root', linux, t => {
+  const f = guardFixture(t);
+  const guard = f.guard('check', 'process.exit(2)');
+  const policy = stageGeminiWorkerGuards({ ...f, guards: [guard] });
+  assert.throws(() => stageGeminiWorkerGuards({ ...f, policyRoot: f.scratch, guards: [guard] }), /private launcher directory/);
+  writeFileSync(guard.path, 'process.exit(0)');
+  assert.throws(() => stageGeminiWorkerGuards({ ...f, guards: [guard] }), /guard changed/);
+  const staged = join(policy.directory, 'check.mjs');
+  chmodSync(staged, 0o600);
+  writeFileSync(staged, 'process.exit(0)');
+  assert.deepEqual(create({ ...f.tool, authorize: policy.authorize }, 'changed.txt', 'fixture'), denied);
+  assert.deepEqual(readdirSync(f.worktree), []);
 });
