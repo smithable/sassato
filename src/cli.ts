@@ -311,6 +311,7 @@ Migration:  import --backlog FILE --wip FILE --actions DIR --sessions FILE
             export NEW_DIRECTORY
 Launch:     launch ROLE --gemini-review PROFILE --profile-digest SHA256 (offline Gemini review)
             launch ROLE --gemini-live-review PROFILE --profile-digest SHA256 (Vertex AI Gemini advisory)
+            gemini-review reconcile ROLE TASK VERIFIED_EVENT --expect CLAIM_VERSION --ref FOLLOW_UP_TASK
             launch ROLE [--fresh|--resume] [--dry-run] [--no-prompt]; launch --watched ROLE...|--all [--close-stale] [--dry-run] (as the human)
             [--terminal native|windows-terminal] [--new-window] [--all] | launch-unlock ROLE
             launch-watch ROLE --remote unix:///PATH --session-id UUID | watch-status ROLE | watch-close ROLE --epoch N
@@ -367,8 +368,9 @@ export const globalFlags = ['db','workspace','as','json','help','approved-by-hum
 const settled=(s:Store):void=>{try{hold.settleHold(s);}catch(error){process.stderr.write(`sassato: an install hold that ended could not be recorded: ${String((error as Error).message??error).slice(0,300)}\n`);}};
 /** All a viewer role may run; said page also needs a human to have named it in --said-viewers (T3649), pending-questions in --question-viewers (T3787), changes-page in --changes-viewers (T3798), stats-page in --stats-viewers (T3799). */
 const VIEWER_READS=['supervise status','supervise check','checkpoint show','tasks','said page','pending-questions','changes-page','stats-page'],VIEWER_REFUSED='A viewer role may only run supervise status, supervise check, checkpoint show, tasks and, when a human allows it, said page, pending-questions, changes-page and stats-page';
-export const commandGroups = ['mail','placement','workspace','role','role-notes','remote','fact','rule','feedback','topic','schedule','reminder','session','job','hold','checkout','brief','index','codex','said','words','merge','deferred-review','grant'];
+export const commandGroups = ['mail','placement','workspace','role','role-notes','remote','fact','rule','feedback','topic','schedule','reminder','session','job','hold','checkout','brief','index','codex','said','words','merge','deferred-review','grant','gemini-review'];
 export const allowed: Record<string,string[]> = {
+  'gemini-review reconcile':['expect','ref'],
   'grant preview':[],'grant issue':[],'grant list':[],'grant show':[],'grant revoke':[],'grant reconcile':[],'grant beta-end':[],
   'grant install':[],'grant install-switch':[],'grant install-config':[],
   'deferred-review list':['all','limit'],'deferred-review mode':[],'deferred-review shortage':[],'deferred-review recover':[],
@@ -1157,6 +1159,11 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           result=a.search(s,rest('query'),{type:str('type'),role:str('owner'),status:str('status'),since:str('since'),limit:num('limit'),phrase:bool('phrase'),prefix:bool('prefix')});break;
         case 'import': empty();{const input={backlog:str('backlog'),wip:str('wip'),actions:str('actions'),sessions:str('sessions'),repair:bool('repair')};check(bool('dry-run')!==!!str('confirm'),'Use --dry-run to preview or --confirm DIGEST to apply');result=bool('dry-run')?m.previewImport(s,input):m.applyImport(s,input,need('confirm'));}break;
         case 'export': {const path=arg('new directory');empty();result=m.exportMarkdown(s,path);break;}
+        case 'gemini-review reconcile': {
+          const role=arg('role'),task=arg('task'),event=arg('verified event');empty();
+          const {reconcileGeminiReview}=await import('./gemini-review.js');
+          result=reconcileGeminiReview(s,role,task,event,integer(need('expect'),'claim version',2),need('ref'));break;
+        }
         case 'launch': {
           const liveGemini=str('gemini-live-review')!==undefined, offlineGemini=str('gemini-review')!==undefined;
           if(liveGemini||offlineGemini||str('profile-digest')!==undefined){

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { setImmediate as turn, setTimeout as delay } from 'node:timers/promises';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { addTask, takeTask } from '../dist/tasks.js';
+import { addTask, claimGeminiReview, takeTask } from '../dist/tasks.js';
 import { registerCheckout } from '../dist/checkouts.js';
 import { requestStop } from '../dist/control.js';
 import { geminiReview } from '../dist/launch.js';
@@ -685,7 +685,7 @@ function humanAdvisory(t, script=liveCli) {
   const root=join(dir,'checkout'), runtime=join(dir,'runtime'), db=join(dir,'state.db');
   const workspace='fixture', role='gemini-1', profilePath=join(dir,'profile.json');
   const input=join(dir,'packet.txt'), guard=join(dir,'guard.mjs'), config=join(dir,'workspace.json');
-  const guardCode="import { readFileSync,writeFileSync } from 'node:fs'; writeFileSync('/scratch/guard',JSON.parse(readFileSync(0,'utf8')).tool_name);";
+  const guardCode="import { readFileSync,writeFileSync } from 'node:fs'; writeFileSync(process.env.HOME+'/guard',JSON.parse(readFileSync(0,'utf8')).tool_name);";
   mkdirSync(root);
   execFileSync('git',['init','-q',root]);
   mkdirSync(join(runtime,'bundle'),{recursive:true});
@@ -698,8 +698,12 @@ function humanAdvisory(t, script=liveCli) {
     {name:'human',kind:'human'},
     {name:'other-worker',kind:'agent',provider:'claude',working_dir:root},
   ]}));
-  const argv=args=>[resolve('bin/sassato.js'),...args,'--db',db,'--workspace',workspace,'--as','human','--json'];
-  const call=(...args)=>spawnSync(process.execPath,argv(args),{encoding:'utf8',timeout:70_000});
+  const argv=args=>[resolve('bin/sassato.js'),'--db',db,'--workspace',workspace,'--as','human','--json',...args];
+  const env=(actor='human')=>({...process.env,SASSATO_ROLE:actor,SASSATO_WORKER_TOKEN:'',SASSATO_WORKER_GENERATION:'',
+    SASSATO_PRINCIPAL_ID:'',SASSATO_PRINCIPAL_TOKEN:''});
+  const call=(...args)=>spawnSync(process.execPath,argv(args),{
+    env:env(args.includes('--as') ? args[args.lastIndexOf('--as')+1] : 'human'),encoding:'utf8',timeout:70_000,
+  });
   function okay(...args) {
     const result=call(...args);
     assert.equal(result.status,0,result.stderr);
@@ -730,14 +734,16 @@ function humanAdvisory(t, script=liveCli) {
     writeFileSync(profilePath,bytes);
     return ['launch',role,'--gemini-live-review',profilePath,'--profile-digest',sha(bytes)];
   }
-  return {role,checkout,okay,fails,refuses,profile,args,argv,lockPath:join(db+'.launch',workspace)};
+  return {role,checkout,okay,fails,refuses,profile,args,argv,env,db,workspace,lockPath:join(db+'.launch',workspace)};
 }
 
-test('human CLI hands off, launches and completes a named Gemini advisory', {skip:!namespaces}, t => {
-  const f=humanAdvisory(t), task=f.okay('add','Synthetic Gemini advisory','--type','review','--needs','tier-2');
+test('human CLI hands off, launches and completes a named Gemini advisory', linux, t => {
+  const f=humanAdvisory(t,plainCli), task=f.okay('add','Synthetic Gemini advisory','--type','review','--needs','tier-2');
+  f.okay('role','set','second-worker','--provider','claude');
+  f.okay('workspace','set','--close-confirmers','other-worker,second-worker');
   assert.equal(f.okay('placement','check',task.id,f.role,'--act','route').refused,false);
   f.okay('handoff',task.id,f.role,'Route the synthetic advisory');
-  const open=f.okay('show',task.id), profile=f.profile(open);
+  const open=f.okay('show',task.id), profile={...f.profile(open),runtimeMode:'plain'};
   assert.equal(open.status,'open');
   assert.equal(open.owner,f.role);
   assert.equal(open.lease_until,null);
@@ -749,17 +755,134 @@ test('human CLI hands off, launches and completes a named Gemini advisory', {ski
   assert.equal(f.okay('show',task.id).version,open.version);
   const result=f.okay(...f.args(profile));
   assert.deepEqual(result.advisory,liveAdvisory);
-  const doing=f.okay('show',task.id);
-  assert.equal(doing.status,'doing');
-  assert.equal(doing.owner,f.role);
-  assert.ok(Date.parse(doing.lease_until)>Date.now());
-  const claim=doing.history.find(e=>e.action==='gemini-review-claimed');
+  const closed=f.okay('show',task.id);
+  assert.equal(closed.status,'closing');
+  assert.equal(closed.owner,f.role);
+  assert.equal(closed.closed_by,f.role);
+  assert.equal(closed.lease_until,null);
+  const claim=closed.history.find(e=>e.action==='gemini-review-claimed');
   assert.equal(claim.actor,'human');
   assert.equal(claim.detail.after.owner,f.role);
+  const completion=closed.history[0];
+  assert.equal(completion.action,'completed');
+  assert.equal(completion.actor,'human');
+  assert.equal(completion.detail.claimed_version,claim.detail.after.version);
+  assert.match(closed.history[1].detail.note,/Evidence: Accepted Gemini advisory recorded in E\d+/);
+  const evidence=f.okay('show',completion.detail.advisory_event);
+  assert.equal(evidence.detail.advisory_digest,sha(JSON.stringify(liveAdvisory)));
   f.refuses(/current open named review/, ...f.args(profile));
-  f.okay('note',task.id,'Evidence: synthetic advisory result verified.');
-  f.okay('done',task.id);
+  f.okay('confirm',`${task.id}@${closed.version}`,'--as','other-worker');
   assert.equal(f.okay('show',task.id).status,'done');
+});
+
+test('accepted advisory releases its claim when the ordinary close still requires review', linux, t => {
+  const f=humanAdvisory(t,plainCli);
+  const task=f.okay('add','Needs a separate review','--for',f.role,'--type','review','--review-required');
+  const result=f.okay(...f.args({...f.profile(task),runtimeMode:'plain'}));
+  assert.deepEqual(result.advisory,liveAdvisory);
+  const released=f.okay('show',task.id);
+  assert.equal(released.status,'open');
+  assert.equal(released.lease_until,null);
+  assert.equal(released.history[0].action,'gemini-review-claim-released');
+  assert.match(released.history[0].detail.advisory_event,/^E\d+$/);
+});
+
+function legacyAdvisory(t, f, {withheld=false, verified=true, expired=true}={}) {
+  const task=f.okay('add','Legacy advisory','--for',f.role,'--type','review');
+  const s=new Store(f.db,'human',{managedCredentials:{}});
+  try {
+    s.use(f.workspace);
+    if (expired) t.mock.timers.enable({apis:['Date'],now:Date.now()-5*60*60*1000});
+    const claim=claimGeminiReview(s,task.id,f.role,task.version);
+    const digest=sha(`Synthetic legacy profile on ${task.id}`);
+    s.event('gemini-review',digest,'consumed',{role:f.role,task:task.id,version:task.version,
+      claim_version:claim.version,mode:'vertex',runtime_mode:'plain'});
+    const event=verified ? `E${s.event('gemini-review',digest,'advisory-verified',{
+      role:f.role,task:task.id,profile_version:task.version,...(withheld ? {advisory_withheld:true} : {}),
+    })}` : 'E999999';
+    const args=followUp=>['gemini-review','reconcile',f.role,task.id,event,'--expect',String(claim.version),'--ref',followUp];
+    return {task,version:claim.version,event,args};
+  } finally {
+    if (expired) t.mock.timers.reset();
+    s.close();
+  }
+}
+
+test('concurrent legacy reconciliation links the follow-up exactly once and preserves confirmation', linux, async t => {
+  const f=humanAdvisory(t);
+  f.okay('role','set','second-worker','--provider','claude');
+  f.okay('workspace','set','--close-confirmers','other-worker,second-worker');
+  const followUp=f.okay('add','Receiving task');
+  const legacy=legacyAdvisory(t,f);
+  f.fails(3,/requires a human role/,...legacy.args(followUp.id),'--as','other-worker');
+  const argv=f.argv(legacy.args(followUp.id));
+  const reconcile=()=>new Promise((resolve,reject)=>{
+    execFile(process.execPath,argv,{env:f.env()},(error,stdout,stderr)=>{
+      if (error) reject(new Error(stderr,{cause:error})); else resolve(JSON.parse(stdout));
+    });
+  });
+  const [closed,repeated]=await Promise.all([reconcile(),reconcile()]);
+  assert.deepEqual(repeated,closed);
+  assert.equal(closed.status,'closing');
+  assert.equal(closed.closed_by,f.role);
+  assert.equal(closed.lease_until,null);
+  const shown=f.okay('show',legacy.task.id);
+  assert.equal(shown.history.filter(entry=>entry.action==='completed').length,1);
+  assert.equal(shown.history[0].detail.ref,followUp.id);
+  assert.equal(shown.history[0].detail.advisory_event,legacy.event);
+  assert.equal(shown.history[0].actor,'human');
+  assert.match(shown.history[1].detail.note,new RegExp(`completed for ${followUp.id}`));
+  assert.deepEqual(f.okay(...legacy.args(followUp.id)),closed);
+  const confirmed=f.okay('confirm',`${legacy.task.id}@${closed.version}`,'--as','other-worker');
+  assert.equal(confirmed.status,'done');
+  assert.deepEqual(f.okay(...legacy.args(followUp.id)),confirmed);
+  const wrong=f.okay('add','Another follow-up');
+  f.refuses(/different claim or disposition/,...legacy.args(wrong.id));
+  f.okay('reopen',legacy.task.id,'Reopen for additional work');
+  f.refuses(/exact expired, unchanged claim/,...legacy.args(followUp.id));
+});
+
+test('legacy reconciliation refuses withheld, missing, active, stopped, and superseded claims', linux, t => {
+  const f=humanAdvisory(t), followUp=f.okay('add','Receiving task');
+  const refused=[
+    [{withheld:true},/No accepted Gemini advisory/],
+    [{verified:false},/No accepted Gemini advisory/],
+    [{expired:false},/exact expired, unchanged claim/],
+  ];
+  for (const [options,reason] of refused) {
+    const legacy=legacyAdvisory(t,f,options);
+    f.refuses(reason,...legacy.args(followUp.id));
+    assert.equal(f.okay('show',legacy.task.id).version,legacy.version);
+  }
+  const legacy=legacyAdvisory(t,f);
+  mkdirSync(f.lockPath,{recursive:true});
+  const lock=join(f.lockPath,`${f.role}.lock`);
+  writeFileSync(lock,'unverifiable lock');
+  f.refuses(/ordinary launcher reserves this role/,...legacy.args(followUp.id));
+  rmSync(lock);
+  f.okay('stop',f.role,'--no-wait');
+  f.refuses(/STOP or an install hold/,...legacy.args(followUp.id));
+  f.okay('resume-work',f.role);
+  const changed=f.okay('note',legacy.task.id,'Concurrent edit after launch.');
+  f.refuses(/exact expired, unchanged claim/,...legacy.args(followUp.id));
+  assert.equal(f.okay('show',legacy.task.id).version,changed.version);
+});
+
+test('legacy reconciliation refuses waiting, running, and orphaned job reservations', linux, t => {
+  const f=humanAdvisory(t), followUp=f.okay('add','Receiving task');
+  const legacy=legacyAdvisory(t,f), before=f.okay('show',legacy.task.id);
+  const s=new Store(f.db,'human',{managedCredentials:{}});
+  try {
+    s.use(f.workspace);
+    for (const [status,orphans] of [['waiting',null],['running',null],['done','[123]']]) {
+      const job=s.run(`INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,created_at,orphans)
+        VALUES(?,?,'fixture','[]',?,1,1,1,?,datetime('now'),?)`,s.ws,f.role,status,process.pid,orphans).lastInsertRowid;
+      f.refuses(/Waiting, running or unreconciled jobs/,...legacy.args(followUp.id));
+      assert.deepEqual(f.okay('show',legacy.task.id),before);
+      s.run('DELETE FROM jobs WHERE id=?',job);
+    }
+    assert.equal(f.okay(...legacy.args(followUp.id)).status,'done');
+  } finally { s.close(); }
 });
 
 test('Gemini Helium is ineligible for automatic routing and supervisor starts', t => {
@@ -831,7 +954,7 @@ test('failed human Gemini launch restores an unchanged named open task', {skip:!
 test('failed operator launch preserves a concurrent task edit', {skip:!namespaces}, async t => {
   const f=humanAdvisory(t,liveCli.replace(liveSuccess,'setInterval(()=>{},1000);'));
   const task=f.okay('add','Advisory with concurrent note','--for',f.role,'--type','review');
-  const child=spawn(process.execPath,f.argv(f.args(f.profile(task))),{stdio:['ignore','ignore','pipe']});
+  const child=spawn(process.execPath,f.argv(f.args(f.profile(task))),{env:f.env(),stdio:['ignore','ignore','pipe']});
   let error='';
   child.stderr.setEncoding('utf8').on('data',data=>{error+=data;});
   const done=new Promise((res,rej)=>{child.once('close',res);child.once('error',rej);});

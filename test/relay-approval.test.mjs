@@ -347,6 +347,23 @@ test('an answer approves some of several commands, and a failed one may be tried
   assert.deepEqual(f.audit().map(row => row.exit_code), [4, 0, 0]);
 });
 
+test('a Gemini reconciliation approval binds the claim version on the question, answer and invocation', t => {
+  const f = fixture(t), words = 'Approve the fixture claim reconciliation.';
+  const reconcile = version => ['gemini-review', 'reconcile', 'worker', 'T81', 'E91', '--expect', version, '--ref', 'T82'];
+  const exact = line(reconcile('3')), other = reconcile('4');
+  const question = ask(f, 'Reconcile the synthetic claim?', exact), entry = f.said({ words });
+  const answer = answering(f, question, entry, words, line(other));
+  assert.equal(answer.status, 4);
+  assert.match(answer.stderr, /only commands that H1 named/);
+  assert.equal(status(f, question), 'pending');
+  assert.deepEqual(f.s.all('SELECT * FROM said_links'), []);
+  ok(answering(f, question, entry, words, exact));
+  const action = f.approved(other, question);
+  assert.equal(action.status, 4);
+  assert.match(action.stderr, /requires the exact command approved/);
+  assert.deepEqual(f.audit(), []);
+});
+
 test('an answer that says nothing of approval, or a message linked later, approves no more than the entry (T3751)', t => {
   const f = fixture(t), roles = ['worker', 'other-relay', 'relay'];
   const [no, silent, old] = roles.map(role => ask(f, `Change ${role}?`, line(model(role)))), entry = f.said({ words: 'no to the first, the second maybe' });
