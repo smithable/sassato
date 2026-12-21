@@ -562,7 +562,10 @@ test('pinned Gemini CLI connects to the private worker relay offline', { skip: !
   const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(installedRuntime) };
   const reference = f.write(f.leased('gemini-worker'), { toolPolicy });
   const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
-  await preflightGeminiWorker(f.s, profile, python);
+  const provider = await preflightGeminiWorker(f.s, profile, python);
+  assert.notEqual(provider.pid, process.pid);
+  assert.match(provider.start, /^[a-f0-9-]+:\d+$/);
+  assert.equal(processIdentity(provider.pid), null);
   assert.deepEqual(readdirSync(f.worktree), ['.git', 'sample.txt']);
   assert.equal(existsSync(join(f.s.path + '.launch', 'fixture', 'gemini-worker.lock')), false);
   assert.deepEqual(readdirSync(toolPolicy.directory), []);
