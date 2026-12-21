@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Readable, Writable } from 'node:stream';
@@ -14,6 +16,7 @@ import { checkGeminiWorkerAssignment, checkGeminiWorkerCheckout, previewGeminiWo
   readGeminiWorkerProfile } from '../dist/gemini-worker-profile.js';
 import { stageGeminiWorkerTools } from '../dist/gemini-worker-tools.js';
 import { serveGeminiWorkerMcp } from '../dist/gemini-worker-mcp.js';
+import { openGeminiWorkerMcpChannel } from '../dist/gemini-worker-mcp-channel.js';
 import { acquireLaunchLock } from '../dist/launch.js';
 import { Store } from '../dist/storage.js';
 import { addTask, noteTask, submitTask } from '../dist/tasks.js';
@@ -337,5 +340,66 @@ test('the MCP channel bounds frames and disposes tools on abort', linux, async t
   controller.abort();
   await stopped;
   assert(input.destroyed);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+test('a configured MCP relay consumes one private launcher ticket', linux, async t => {
+  const f = fixture(t);
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  const channel = await openGeminiWorkerMcpChannel(profile, '/usr/bin/python3', () => true);
+  try {
+    const { command, args } = channel.config;
+    const [address, ticket] = args.slice(-2);
+    assert.equal(statSync(address).mode & 0o777, 0o600);
+    assert.equal(statSync(ticket).mode & 0o777, 0o400);
+    assert.equal(statSync(ticket).size, 32);
+    assert.equal(args[0], '-i');
+
+    const wrong = readFileSync(ticket);
+    wrong[0] ^= 1;
+    const rejected = createConnection(address);
+    const rejectedClose = once(rejected, 'close');
+    const rejectedOutput = [];
+    rejected.on('data', chunk => rejectedOutput.push(chunk));
+    await once(rejected, 'connect');
+    rejected.end(wrong);
+    await rejectedClose;
+    assert.deepEqual(rejectedOutput, []);
+    assert(existsSync(ticket));
+
+    const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { GEMINI_API_KEY: 'synthetic-fixture' },
+      timeout: 12_000, killSignal: 'SIGKILL' });
+    const output = [], diagnostics = [];
+    child.stdout.on('data', chunk => output.push(chunk));
+    child.stderr.on('data', chunk => diagnostics.push(chunk));
+    child.stdin.end([initialize, initialized, rpc(4, 'tools/list'),
+      call(5, 'read_file', { root: 'worktree', path: 'sample.txt' })].map(value => JSON.stringify(value)).join('\n') + '\n');
+    const [code] = await once(child, 'close');
+    assert.equal(code, 0, Buffer.concat(diagnostics).toString('utf8'));
+    const replies = Buffer.concat(output).toString('utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(replies.map(value => value.id), [2, 4, 5]);
+    assert.equal(JSON.parse(replies[2].result.content[0].text).text, 'fixture\n');
+    assert.equal(existsSync(ticket), false);
+
+    const replay = spawn(command, args, { stdio: ['ignore', 'ignore', 'ignore'], timeout: 12_000, killSignal: 'SIGKILL' });
+    const [replayCode] = await once(replay, 'close');
+    assert.equal(replayCode, 1);
+  } finally { await channel.close(); }
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+test('closing a worker MCP channel disposes an unused ticket and listener', linux, async t => {
+  const f = fixture(t);
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  const channel = await openGeminiWorkerMcpChannel(profile, '/usr/bin/python3', () => true);
+  const [address, ticket] = channel.config.args.slice(-2);
+  await channel.close();
+  await channel.close();
+  assert.equal(existsSync(address), false);
+  assert.equal(existsSync(ticket), false);
   assert.deepEqual(readdirSync(toolPolicy.directory), []);
 });
