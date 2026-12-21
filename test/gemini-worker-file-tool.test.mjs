@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { closeSync, constants, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync,
-  readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { chmodSync, closeSync, constants, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+  readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -27,6 +29,10 @@ function fixture(t) {
 
 const read = (tool, path, root = 'worktree') => runGeminiWorkerFileTool(tool, { operation: 'read', path, root });
 const create = (tool, path, text, root = 'worktree') => runGeminiWorkerFileTool(tool, { operation: 'create', path, text, root });
+const replace = (tool, path, text, expectedSha256, root = 'worktree') =>
+  runGeminiWorkerFileTool(tool, { operation: 'replace', path, text, expectedSha256, root });
+const digest = text => createHash('sha256').update(text).digest('hex');
+const content = text => ({ status: 'ok', text, sha256: digest(text) });
 const denied = { status: 'denied' };
 
 test('transports scoped reads and exclusive creation for builders and reviewers', linux, t => {
@@ -35,7 +41,7 @@ test('transports scoped reads and exclusive creation for builders and reviewers'
   writeFileSync(join(worktree, 'sub', 'source.txt'), 'fixture source\n');
   for (const purpose of ['builder', 'reviewer']) {
     const worker = { ...tool, purpose };
-    assert.deepEqual(read(worker, 'sub/source.txt'), { status: 'ok', text: 'fixture source\n' });
+    assert.deepEqual(read(worker, 'sub/source.txt'), content('fixture source\n'));
     assert.deepEqual(create(worker, `${purpose}.txt`, 'scratch data', 'scratch'), { status: 'ok' });
     assert.deepEqual(create(worker, `sub/${purpose}.txt`, 'worktree data'), purpose === 'builder' ? { status: 'ok' } : denied);
   }
@@ -43,6 +49,50 @@ test('transports scoped reads and exclusive creation for builders and reviewers'
   assert.equal(readFileSync(join(worktree, 'sub', 'builder.txt'), 'utf8'), 'worktree data');
   assert.deepEqual(readdirSync(join(worktree, 'sub')).sort(), ['builder.txt', 'source.txt']);
   assert.deepEqual(readdirSync(scratch).sort(), ['builder.txt', 'reviewer.txt']);
+});
+
+test('replaces an existing file only at the expected content and preserves its mode', linux, t => {
+  const { worktree, scratch, tool } = fixture(t);
+  const source = join(worktree, 'run.sh');
+  writeFileSync(source, 'old content\n');
+  chmodSync(source, 0o750);
+  const initial = read(tool, 'run.sh');
+  assert.deepEqual(initial, content('old content\n'));
+  assert.deepEqual(replace(tool, 'run.sh', 'new content\n', initial.sha256), { status: 'ok' });
+  assert.deepEqual(replace(tool, 'run.sh', 'late edit\n', initial.sha256), { status: 'stale' });
+  assert.deepEqual(replace(tool, 'run.sh', 'invalid edit\n', 'invalid'), denied);
+  const reviewer = { ...tool, purpose: 'reviewer' };
+  assert.deepEqual(replace(reviewer, 'run.sh', 'review edit\n', digest('new content\n')), denied);
+  writeFileSync(join(scratch, 'notes.txt'), 'old notes\n');
+  assert.deepEqual(replace(reviewer, 'notes.txt', 'new notes\n', digest('old notes\n'), 'scratch'), { status: 'ok' });
+  assert.equal(readFileSync(source, 'utf8'), 'new content\n');
+  assert.equal(statSync(source).mode & 0o777, 0o750);
+  assert.deepEqual(readdirSync(worktree), ['run.sh']);
+});
+
+test('a concurrent root lock blocks both edits and creation without changing files', linux, async t => {
+  const { worktree, tool } = fixture(t);
+  writeFileSync(join(worktree, 'source.txt'), 'initial');
+  const holder = spawn(python, ['-I', '-c', `
+import fcntl, os, sys
+fd = os.open('/proc/self/fd/3', os.O_RDONLY | os.O_DIRECTORY)
+fcntl.flock(fd, fcntl.LOCK_EX)
+print('ready', flush=True)
+sys.stdin.read()
+`], { stdio: ['pipe', 'pipe', 'ignore', tool.worktreeFd] });
+  const exited = once(holder, 'exit');
+  try {
+    const [ready] = await Promise.race([once(holder.stdout, 'data'), exited]);
+    assert.equal(String(ready).trim(), 'ready');
+    assert.deepEqual(replace(tool, 'source.txt', 'new', digest('initial')), { status: 'busy' });
+    assert.deepEqual(create(tool, 'extra.txt', 'new'), { status: 'busy' });
+    assert.equal(readFileSync(join(worktree, 'source.txt'), 'utf8'), 'initial');
+    assert.deepEqual(readdirSync(worktree), ['source.txt']);
+  } finally {
+    holder.stdin.end();
+    await exited;
+  }
+  assert.deepEqual(replace(tool, 'source.txt', 'new', digest('initial')), { status: 'ok' });
 });
 
 test('fails closed on guard denial, guard failure and unavailable transport', linux, t => {
@@ -116,5 +166,5 @@ os.execv(${JSON.stringify(python)}, [${JSON.stringify(python)}, *sys.argv[1:]])
   process.env[variable] = 'synthetic-fixture';
   t.after(() => { delete process.env[variable]; });
   writeFileSync(join(worktree, 'source.txt'), 'fixture source');
-  assert.deepEqual(read({ ...tool, python: wrapper }, 'source.txt'), { status: 'ok', text: 'fixture source' });
+  assert.deepEqual(read({ ...tool, python: wrapper }, 'source.txt'), content('fixture source'));
 });
