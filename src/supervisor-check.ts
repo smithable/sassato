@@ -1,3 +1,4 @@
+import { reservations, type Observation } from './supervisor-isolation.js';
 // A read-only view of the first-start gates. The actual request and round recheck them.
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -19,7 +20,7 @@ import { systemdUnits } from './supervisor-unit.js';
 import { workspaceSettings } from './workspace-settings.js';
 
 interface ServiceObservation { matchingExecutable: boolean; locks: string[]; role?: string; workspace?: string }
-interface CheckHost { service: () => ServiceObservation; runtime: string | undefined }
+interface CheckHost extends Observation { service: () => ServiceObservation; runtime: string | undefined }
 
 function runningService(): ServiceObservation {
   const unit = systemdUnits.show('sassato-supervisor.service');
@@ -107,6 +108,9 @@ export function checkFirstStart(s: Store, target: string, input: { task?: string
     need('policy-repository', () => policy && checkout && policy.repository_ids.includes(registeredCheckout(s, checkout).repository_id), 'The supervisor policy does not include the checkout repository.', 'Have a human check the repository IDs in the supervisor policy.');
     need('policy-capacity', () => policy && Number(s.get("SELECT count(*) n FROM managed_workers WHERE controller_id=? AND state NOT IN ('exited','stopped')", policy.controller_id)!.n) < policy.maximum_workers,
       'The policy is missing or its worker limit has been reached.', 'Check the supervisor policy and wait for a worker slot.');
+    if (policy && checkout && task) verify('controller-reservations', () => {
+      reservations(s, role, checkout!, task, host);
+    }, 'Keep blocked workers reserved and have the operator verify process exit and checkout separation.');
     let cursorSaved = false;
     verify('notification-cursor', () => {
       cursorSaved = Boolean(getNotificationProgress(s, role));

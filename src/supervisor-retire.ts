@@ -45,7 +45,7 @@ function goneProcess(pid: unknown, start: unknown, what: string): void {
 }
 
 /** Every generation of the record: its recorded processes, its unit and control group, and its inherited marker. */
-function proveGone(worker: Row, transitions: Row[], units: UnitHost, read?: (path: string) => string): void {
+export function proveGone(worker: Row, transitions: Row[], units: UnitHost, read?: (path: string) => string): void {
   goneProcess(worker.pid, worker.process_start, 'The recorded worker');
   check(transitions.some((t) => t.generation === worker.generation), 'The generation has no launch intent on record; nothing proves what it started', 4);
   for (const t of transitions) {
