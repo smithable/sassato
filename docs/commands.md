@@ -1388,9 +1388,10 @@ For an older accepted result whose launcher-owned claim is still doing, use
 Run it as a human or through an exact recorded approval. Use the
 `advisory-verified` event ID, the unchanged claim's version, and the task that
 received the advice. Sassato matches the verified event to the consumed live
-profile and the original claim. The claim must have expired, and a live or
-unreconciled reservation, withheld result, task edit, STOP, or install hold
-blocks reconciliation. The follow-up task is linked in the completion record.
+profile and the original claim. The claim must have expired. A live or
+unreconciled reservation, including one for a job, blocks reconciliation,
+as does a withheld result, task edit, STOP, or install hold. The follow-up
+task is linked in the completion record.
 Repeating the exact reconciliation returns the existing close.
 
 Use the live command only after provider access, usage and the assignment

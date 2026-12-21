@@ -11,6 +11,7 @@ import { providerHold } from './usage-readings.js';
 import { sessionsGone } from './supervisor-sessions.js';
 import { checkGeminiReviewClaim, claimGeminiReview, completeGeminiReviewClaim, pendingHandoff, taskView, workOnly } from './tasks.js';
 import { registeredCheckout } from './checkouts.js';
+import { countBusyJobs } from './jobs.js';
 import { runningWaiter } from './waiter-beat.js';
 import { assertPhysicalIdentity } from './repository-identity.js';
 import { openReviewCredential, readGeminiFile, stageGeminiReview, type ReviewCredential, type ReviewFiles } from './gemini-review-runtime.js';
@@ -137,6 +138,7 @@ export function reconcileGeminiReview(store: Store, role: string, task: string, 
     assertNoOrdinaryLauncher(store, role);
     assertUnboundReview(store, role, task, checkout.id);
     check(!runningWaiter(store, role), 'A waiter is still active for the Gemini role', 4);
+    check(countBusyJobs(store, role) === 0, 'Waiting, running or unreconciled jobs block Gemini reconciliation', 4);
     check(!store.get(`SELECT 1 FROM tasks WHERE owner=? AND status IN ('doing','review') AND lease_until>?
       AND (workspace_id!=? OR id!=?) LIMIT 1`, role, now(), store.ws, row.id), 'The Gemini role has another active claim', 4);
     assertSettledReviewUse(store, role, task, evidence, checkout.id);

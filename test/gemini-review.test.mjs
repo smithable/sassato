@@ -868,6 +868,23 @@ test('legacy reconciliation refuses withheld, missing, active, stopped, and supe
   assert.equal(f.okay('show',legacy.task.id).version,changed.version);
 });
 
+test('legacy reconciliation refuses waiting, running, and orphaned job reservations', linux, t => {
+  const f=humanAdvisory(t), followUp=f.okay('add','Receiving task');
+  const legacy=legacyAdvisory(t,f), before=f.okay('show',legacy.task.id);
+  const s=new Store(f.db,'human',{managedCredentials:{}});
+  try {
+    s.use(f.workspace);
+    for (const [status,orphans] of [['waiting',null],['running',null],['done','[123]']]) {
+      const job=s.run(`INSERT INTO jobs(workspace_id,role,kind,command,status,need_mb,cpu_need,margin,pid,created_at,orphans)
+        VALUES(?,?,'fixture','[]',?,1,1,1,?,datetime('now'),?)`,s.ws,f.role,status,process.pid,orphans).lastInsertRowid;
+      f.refuses(/Waiting, running or unreconciled jobs/,...legacy.args(followUp.id));
+      assert.deepEqual(f.okay('show',legacy.task.id),before);
+      s.run('DELETE FROM jobs WHERE id=?',job);
+    }
+    assert.equal(f.okay(...legacy.args(followUp.id)).status,'done');
+  } finally { s.close(); }
+});
+
 test('Gemini Helium is ineligible for automatic routing and supervisor starts', t => {
   const f=humanAdvisory(t);
   const task=f.okay('add','Unassigned advisory','--type','review','--needs','tier-2');
