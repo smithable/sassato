@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as turn, setTimeout as delay } from 'node:timers/promises';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask, takeTask } from '../dist/tasks.js';
@@ -580,6 +580,70 @@ for (const mode of [undefined,'plain']) test(`mid-run STOP terminates the dummy 
   assert.equal(readFileSync(f.profile.vertex.adc,'utf8'),original);
   assert.ok(!readdirSync(stageParent).some(name=>name.startsWith('.gemini-review-')));
   f.clean();
+});
+
+test('review children outlive profile freshness but still respect STOP and the task lease',linux,async t => {
+  const untilReleased = success => `
+const fallback = setTimeout(()=>process.exit(94), 15_000);
+const wait = setInterval(() => {
+  try { readFileSync('finish-fixture'); } catch { return; }
+  clearTimeout(fallback);
+  clearInterval(wait);
+  ${success}
+}, 10);
+`;
+  const admission = 'Gemini review stopped because launch admission changed';
+  const cases = [
+    { name:'live advisory succeeds after five minutes and profile expiry', finish:'result' },
+    { name:'offline preflight succeeds after five minutes and profile expiry', offline:true, finish:'result' },
+    { name:'STOP still cancels after five minutes', finish:'stop', message:admission },
+    { name:'expiry of the actual task lease stops a hung child', finish:'lease', message:admission },
+  ];
+  for (const scenario of cases) await t.test(scenario.name, {skip:scenario.offline && !namespaces}, async sub => {
+    const live = !scenario.offline;
+    const f = fixture(sub, live ? plainCli.replace(liveSuccess,untilReleased(liveSuccess)) : cli.replace(noAuth,untilReleased(noAuth)));
+    if (live) { withVertex(f); f.profile.runtimeMode = 'plain'; }
+    sub.mock.timers.enable({ apis:['Date','setTimeout'], now:Date.now() });
+    const kill = sub.mock.method(process,'kill');
+    const groupKilled = () => kill.mock.calls.some(({ arguments:args }) => args[0]<0 && args[1]==='SIGKILL');
+    f.profile.expiresAt = Date.now() + 30_000;
+    if (scenario.finish === 'lease') {
+      f.s.run('UPDATE tasks SET lease_until=? WHERE workspace_id=? AND id=?',
+        new Date(Date.now()+360_000).toISOString(), f.s.ws, Number(f.task.id.slice(1)));
+    }
+    let finished = false;
+    const outcome = f.start(live).then(value => ({ value }), error => ({ error })).finally(() => { finished = true; });
+    const parent = live ? f.profile.worktree : f.lockPath;
+    const until = performance.now() + 10_000;
+    let stage;
+    try {
+      while (!stage) {
+        assert.ok(!finished && performance.now()<until, 'fixture did not reach its startup hook');
+        stage = readdirSync(parent).find(name => {
+          const hook = join(parent,name,'hook');
+          return name.startsWith('.gemini-review-') && existsSync(hook) && readFileSync(hook,'utf8')==='ready';
+        });
+        if (!stage) await turn();
+      }
+      sub.mock.timers.tick(61_000);
+      assert.equal(groupKilled(),false,'no private one-minute deadline');
+      sub.mock.timers.tick(300_000);
+      assert.equal(groupKilled(),false,'no private five-minute deadline');
+      if (scenario.finish === 'result') writeFileSync(join(parent,stage,'task','finish-fixture'),'complete');
+      if (scenario.finish === 'stop') requestStop(f.s,[f.profile.role]);
+      const { error, value } = await outcome;
+      if (scenario.message) {
+        assert.deepEqual({ message:error?.message, code:error?.code }, { message:scenario.message, code:4 });
+        assert.equal(groupKilled(),true);
+      } else if (live) assert.deepEqual(value?.advisory,liveAdvisory,error?.message);
+      else assert.equal(value?.status,'offline-preflight-verified',error?.message);
+    } finally {
+      if (!finished) requestStop(f.s,[f.profile.role]);
+      await outcome;
+    }
+    assert.ok(!readdirSync(parent).some(name=>name.startsWith('.gemini-review-')));
+    f.clean();
+  });
 });
 
 test('pinned Vertex CLI reaches its startup hook with a synthetic ADC in an isolated network', {skip:!namespaces || !pinnedRuntime}, async t => {
