@@ -83,6 +83,7 @@ export async function openGeminiWorkerMcpChannel(profile: Readonly<WorkerProfile
     chmodSync(socketPath, 0o600);
     return {
       config: { command: '/usr/bin/env', args: ['-i', 'PATH=/usr/bin:/bin', 'LANG=C.UTF-8', process.execPath, relay, socketPath, ticketFile] },
+      authenticated: () => accepted,
       close,
     };
   } catch (failure) {

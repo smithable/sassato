@@ -5,8 +5,9 @@ import { check } from './errors.js';
 
 export interface GeminiGuard { path: string; digest: string }
 export interface VertexProfile { project: string; location: string; serviceAccount: string; adc: string; adcDigest: string }
-interface RuntimeProfile {
-  model: string; runtime: string; bundleDigest: string; guards: GeminiGuard[]; vertex?: VertexProfile;
+export interface PinnedGeminiRuntime { runtime: string; bundleDigest: string }
+interface RuntimeProfile extends PinnedGeminiRuntime {
+  model: string; guards: GeminiGuard[]; vertex?: VertexProfile;
   runtimeMode?: 'plain';
 }
 export interface ReviewCredential { fd: number; secrets: string[] }
@@ -257,6 +258,16 @@ function copyBundle(source: string, target: string): string {
   return hash.digest('hex');
 }
 
+export function stagePinnedGeminiBundle(bundle: string, p: PinnedGeminiRuntime, purpose: 'review' | 'worker'): string {
+  const metadata = JSON.parse(readGeminiFile(join(p.runtime,'package.json'), 64 * 1024).toString('utf8'));
+  const entrypoint = join(bundle, 'gemini.js');
+  check(metadata.name === '@google/gemini-cli' && metadata.version === '0.74.1' &&
+    copyBundle(join(p.runtime,'bundle'), bundle) === p.bundleDigest &&
+    lstatSync(entrypoint).isFile(), `Gemini ${purpose} requires the approved 0.74.1 runtime bundle`, 4);
+  writeFileSync(join(bundle,'package.json'), JSON.stringify({ type: 'module', name: metadata.name, version: metadata.version }), { mode: 0o400, flag: 'wx' });
+  return entrypoint;
+}
+
 export function stageGeminiReview(directory: string, p: RuntimeProfile, input: Buffer): ReviewFiles {
   const library = { x64: 'x86_64-linux-gnu', arm64: 'aarch64-linux-gnu' }[process.arch as 'x64' | 'arm64'];
   const plainVertex = p.runtimeMode === 'plain' ? p.vertex : undefined;
@@ -278,11 +289,7 @@ export function stageGeminiReview(directory: string, p: RuntimeProfile, input: B
   const hookCommand = (phase: string) => plainVertex
     ? `/usr/bin/env -i HOME=${shellQuote(scratch)} PATH=/usr/bin:/bin LANG=C.UTF-8 ${shellQuote(node)} ${shellQuote(join(policy,'hook.mjs'))} ${phase} 3<&-`
     : `${node} ${policyDir}/hook.mjs ${phase}`;
-  const metadata = JSON.parse(readGeminiFile(join(p.runtime,'package.json'), 64 * 1024).toString('utf8'));
-  check(metadata.name === '@google/gemini-cli' && metadata.version === '0.74.1' &&
-    copyBundle(join(p.runtime,'bundle'), bundle) === p.bundleDigest &&
-    lstatSync(join(bundle,'gemini.js')).isFile(), 'Gemini review requires the approved 0.74.1 runtime bundle', 4);
-  writeFileSync(join(bundle,'package.json'), JSON.stringify({ type: 'module', name: metadata.name, version: metadata.version }), { mode: 0o400, flag: 'wx' });
+  stagePinnedGeminiBundle(bundle, p, 'review');
   const names = p.guards.map(guard => basename(guard.path));
   check(new Set(names).size === names.length && names.every(name => /^[a-z0-9][a-z0-9-]*\.mjs$/.test(name)),
     'Gemini worker guards require unique module file names', 4);

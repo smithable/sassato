@@ -5,6 +5,7 @@ import type { WorkerProfile } from './gemini-worker-profile.js';
 import { stageGeminiWorkerTools } from './gemini-worker-tools.js';
 
 const protocolVersion = '2025-11-25';
+export const geminiWorkerMcpName = 'sassato-worker-files';
 const maxFrame = 512 * 1024;
 type RequestId = string | number | null;
 type ToolSession = ReturnType<typeof stageGeminiWorkerTools>;
@@ -24,6 +25,7 @@ const error = (id: RequestId, code: number, message: string) => ({ jsonrpc: '2.0
 const operations = new Map<string, 'read' | 'create' | 'replace'>([
   ['read_file', 'read'], ['create_file', 'create'], ['replace_file', 'replace'],
 ]);
+export const geminiWorkerMcpTools = Object.freeze([...operations.keys()]);
 
 function fileTools(purpose: WorkerProfile['purpose']) {
   return Array.from(operations, ([name, operation]) => {
@@ -68,7 +70,7 @@ function protocol(profile: Readonly<WorkerProfile>, session: ToolSession, channe
         return error(id, -32602, 'Invalid initialization');
       }
       state = 'initializing';
-      return reply(id, { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'sassato-worker-files', version: '1' } });
+      return reply(id, { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: geminiWorkerMcpName, version: '1' } });
     }
     if (state !== 'ready') return error(id, -32002, 'Tool session is not initialized');
     if (method === 'tools/list') return reply(id, { tools });

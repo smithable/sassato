@@ -5,7 +5,7 @@ import { inspectCheckout } from './checkouts.js';
 import { dirtyManifest } from './dirty-manifest.js';
 import { check, id, name } from './errors.js';
 import { checkGeminiLaunchContext, checkGeminiLaunchReservations } from './gemini-launch-admission.js';
-import { readGeminiFile, type GeminiGuard } from './gemini-review-runtime.js';
+import { readGeminiFile, type GeminiGuard, type PinnedGeminiRuntime } from './gemini-review-runtime.js';
 import { checkGeminiWorkerGuards } from './gemini-worker-guards.js';
 import { slotOf } from './kinds.js';
 import { launchLockPath } from './launch-admission.js';
@@ -16,6 +16,7 @@ import { listBlockers, pendingHandoff } from './tasks.js';
 interface WorkerToolPolicy {
   readonly directory: string;
   readonly guards: readonly Readonly<GeminiGuard>[];
+  readonly cli?: Readonly<PinnedGeminiRuntime>;
 }
 
 export interface WorkerProfile {
@@ -38,15 +39,22 @@ const approvedProfiles = new WeakSet<Readonly<WorkerProfile>>();
 
 function parseToolPolicy(input: unknown): WorkerToolPolicy {
   const policy = input as Partial<WorkerToolPolicy> | null;
-  check(policy && typeof policy === 'object' && Object.keys(policy).length === 2 &&
+  check(policy && typeof policy === 'object' && Object.keys(policy).length === (Object.hasOwn(policy, 'cli') ? 3 : 2) &&
     typeof policy.directory === 'string' && isAbsolute(policy.directory) && !policy.directory.includes('\0') &&
     Array.isArray(policy.guards) && policy.guards.length >= 1 && policy.guards.length <= 16 &&
     policy.guards.every(guard => guard && typeof guard === 'object' && Object.keys(guard).length === 2 &&
       typeof guard.path === 'string' && isAbsolute(guard.path) && !guard.path.includes('\0') &&
       typeof guard.digest === 'string' && /^[a-f0-9]{64}$/.test(guard.digest)), 'Invalid Gemini worker tool policy', 4);
-  return Object.freeze({ directory: policy.directory, guards: Object.freeze(policy.guards.map(guard => Object.freeze({
-    path: guard.path, digest: guard.digest,
-  }))) });
+  const cli = policy.cli;
+  if (Object.hasOwn(policy, 'cli')) {
+    check(cli && typeof cli === 'object' && Object.keys(cli).length === 2 &&
+      typeof cli.runtime === 'string' && isAbsolute(cli.runtime) && !cli.runtime.includes('\0') &&
+      typeof cli.bundleDigest === 'string' && /^[a-f0-9]{64}$/.test(cli.bundleDigest),
+      'Invalid Gemini worker CLI pin', 4);
+  }
+  const guards = Object.freeze(policy.guards.map(guard => Object.freeze({ path: guard.path, digest: guard.digest })));
+  return Object.freeze({ directory: policy.directory, guards,
+    ...(cli ? { cli: Object.freeze({ runtime: cli.runtime, bundleDigest: cli.bundleDigest }) } : {}) });
 }
 
 function parseProfile(body: Buffer): WorkerProfile {

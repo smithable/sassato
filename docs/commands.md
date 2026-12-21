@@ -1321,6 +1321,9 @@ modules with an absolute `path` and a SHA-256 `digest`). The complete profile
 digest covers this policy. When supplied, the dry run checks the directory and
 the guard bytes without running or staging the guards. The internal worker file
 transport requires a policy from the approved profile.
+The tool policy can pin the CLI with `cli.runtime` (absolute Gemini CLI package
+directory) and `cli.bundleDigest` (SHA-256 of the bundle manifest used by the
+advisory launcher). Runtime staging verifies this pin before opening the relay.
 
 `launch ROLE --gemini-review PROFILE --profile-digest SHA256` runs a one-use offline
 Gemini review preflight from a human terminal. The Linux launcher uses the

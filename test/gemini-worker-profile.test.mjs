@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { initWorkspace } from '../dist/admin.js';
 import { registerCheckout } from '../dist/checkouts.js';
 import { requestStop } from '../dist/control.js';
@@ -17,11 +18,13 @@ import { checkGeminiWorkerAssignment, checkGeminiWorkerCheckout, previewGeminiWo
 import { stageGeminiWorkerTools } from '../dist/gemini-worker-tools.js';
 import { serveGeminiWorkerMcp } from '../dist/gemini-worker-mcp.js';
 import { openGeminiWorkerMcpChannel } from '../dist/gemini-worker-mcp-channel.js';
+import { stageGeminiWorkerRuntime } from '../dist/gemini-worker-runtime.js';
 import { acquireLaunchLock } from '../dist/launch.js';
 import { Store } from '../dist/storage.js';
 import { addTask, noteTask, submitTask } from '../dist/tasks.js';
 
 const linux = { skip: process.platform !== 'linux' };
+const python = '/usr/bin/python3';
 const cli = fileURLToPath(new URL('../bin/sassato.js', import.meta.url));
 
 function fixture(t) {
@@ -83,7 +86,7 @@ function fixture(t) {
     writeFileSync(path, script);
     return { directory, guards: [{ path, digest: createHash('sha256').update(script).digest('hex') }] };
   }
-  return { s, head, worktree, leased, review, write, preview, launch, toolPolicy };
+  return { s, dir, head, worktree, leased, review, write, preview, launch, toolPolicy };
 }
 
 test('previews leased builders and submitted reviewers without starting or reserving a worker', linux, t => {
@@ -401,5 +404,66 @@ test('closing a worker MCP channel disposes an unused ticket and listener', linu
   await channel.close();
   assert.equal(existsSync(address), false);
   assert.equal(existsSync(ticket), false);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+function cliPin(runtime) {
+  const hash = createHash('sha256');
+  const bundle = join(runtime, 'bundle');
+  function walk(prefix) {
+    for (const name of readdirSync(join(bundle, prefix)).sort()) {
+      const file = join(prefix, name);
+      const absolute = join(bundle, file);
+      const info = statSync(absolute);
+      if (info.isDirectory()) walk(file);
+      else hash.update(JSON.stringify([file, createHash('sha256').update(readFileSync(absolute)).digest('hex')]) + '\n');
+    }
+  }
+  walk('');
+  return { runtime, bundleDigest: hash.digest('hex') };
+}
+
+test('stages only the profile-pinned CLI bundle and guarded MCP configuration', linux, async t => {
+  const f = fixture(t);
+  const runtime = join(f.dir, 'fixture-runtime');
+  mkdirSync(join(runtime, 'bundle'), { recursive: true });
+  writeFileSync(join(runtime, 'package.json'), JSON.stringify({ name: '@google/gemini-cli', version: '0.74.1' }));
+  writeFileSync(join(runtime, 'bundle', 'gemini.js'), 'process.exit(0)');
+  const task = f.leased('gemini-worker');
+  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(runtime) };
+  const reference = f.write(task, { toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  const cli = await stageGeminiWorkerRuntime(profile, python, () => false);
+  try {
+    const settings = JSON.parse(readFileSync(join(cli.env.HOME, '.gemini', 'settings.json'), 'utf8'));
+    assert.deepEqual(settings.tools, { core: [], allowed: ['read_file', 'create_file', 'replace_file']
+      .map(name => `mcp_sassato-worker-files_${name}`) });
+    assert.deepEqual(settings.mcp, { allowed: ['sassato-worker-files'] });
+    assert.deepEqual(settings.mcpServers['sassato-worker-files'].includeTools, ['read_file', 'create_file', 'replace_file']);
+    assert.deepEqual(Object.keys(settings.mcpServers), ['sassato-worker-files']);
+    for (const name of ['GOOGLE_APPLICATION_CREDENTIALS', 'GEMINI_API_KEY', 'GOOGLE_API_KEY']) assert(!Object.hasOwn(cli.env, name));
+    assert.deepEqual(JSON.parse(readFileSync(cli.env.GEMINI_CLI_TRUSTED_FOLDERS_PATH, 'utf8')), { [cli.cwd]: 'TRUST_FOLDER' });
+    assert.equal(cli.authenticated(), false);
+  } finally { await cli.close(); }
+  writeFileSync(join(runtime, 'bundle', 'gemini.js'), 'process.exit(1)');
+  await assert.rejects(stageGeminiWorkerRuntime(profile, python, () => false), /approved 0.74.1 runtime bundle/);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+const installedRuntime = process.env.SASSATO_TEST_GEMINI_RUNTIME;
+test('pinned Gemini CLI connects to the private worker relay offline', { skip: linux.skip || !installedRuntime }, async t => {
+  const f = fixture(t);
+  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(installedRuntime) };
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  const cli = await stageGeminiWorkerRuntime(profile, python, () => false);
+  try {
+    const { stdout, stderr } = await promisify(execFile)('/usr/bin/unshare', [
+      '--user', '--map-root-user', '--net', '--', cli.executable, ...cli.args, 'mcp', 'list',
+    ], { cwd: cli.cwd, env: cli.env, timeout: 20_000, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' });
+    assert.equal(cli.authenticated(), true, stdout + stderr);
+    assert.match(stdout + stderr, /sassato-worker-files:.* - Connected/);
+    assert.deepEqual(readdirSync(f.worktree), ['.git', 'sample.txt']);
+  } finally { await cli.close(); }
   assert.deepEqual(readdirSync(toolPolicy.directory), []);
 });
