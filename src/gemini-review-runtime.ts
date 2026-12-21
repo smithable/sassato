@@ -127,15 +127,16 @@ if [ -n "$5" ]; then
   /usr/bin/setpriv --no-new-privs --securebits=+noroot,+noroot_locked --inh-caps=-all --ambient-caps=-all --bounding-set=-all \
     /runtime/node /policy/verify-adc.mjs "$7"
   prompt="$prompt Reply with just a JSON object with covered and unproven arrays of short strings, and one short improvement string."
-  set -- GOOGLE_GENAI_USE_VERTEXAI=true "GOOGLE_CLOUD_PROJECT=$5" "GOOGLE_CLOUD_LOCATION=$6" GOOGLE_APPLICATION_CREDENTIALS=/runtime/adc.json
+  set -- GOOGLE_GENAI_USE_VERTEXAI=true "GOOGLE_CLOUD_PROJECT=$5" "GOOGLE_CLOUD_LOCATION=$6" \
+    GOOGLE_APPLICATION_CREDENTIALS=/runtime/adc.json /runtime/node --import /policy/vertex-request.mjs
 else
-  set --
+  set -- /runtime/node
 fi
 exec /usr/bin/setpriv --no-new-privs --securebits=+noroot,+noroot_locked --inh-caps=-all --ambient-caps=-all --bounding-set=-all \
   /usr/bin/env -i HOME=/scratch TMPDIR=/scratch PATH=/usr/bin LANG=C.UTF-8 GEMINI_CLI_HOME=/scratch GEMINI_CLI_NO_RELAUNCH=1 \
   GEMINI_CLI_SYSTEM_SETTINGS_PATH=/policy/settings.json \
   GEMINI_CLI_TRUSTED_FOLDERS_PATH=/policy/trust.json "$@" \
-  /runtime/node /bundle/gemini.js --approval-mode default --model "$model" --output-format json \
+  /bundle/gemini.js --approval-mode default --model "$model" --output-format json \
   --prompt "$prompt" < /task/review.txt
 `;
 
@@ -167,6 +168,35 @@ if (phase === 'start') {
 }`;
 
 const descriptorPath = '/proc/self/fd/3';
+const vertexRequest = (profile: VertexProfile, model: string) => {
+  const { project, location } = profile;
+  const host = location === 'global' ? 'aiplatform.googleapis.com' : `${location}-aiplatform.googleapis.com`;
+  const path = `/projects/${project}/locations/${location}/publishers/google/models/${model}:streamGenerateContent`;
+  // The pinned CLI emits an empty FunctionDeclarations Tool even when its registry is empty.
+  // Vertex expects a tool type in every Tool object, so omit only this empty placeholder.
+  return `const send = globalThis.fetch;
+const origin = ${JSON.stringify(`https://${host}`)};
+const path = ${JSON.stringify(path)};
+globalThis.fetch = (input, init) => {
+  const address = input instanceof URL ? input.href : input;
+  if (typeof address !== 'string' || !address.startsWith(origin + '/') ||
+      init?.method !== 'POST' || typeof init.body !== 'string') return send(input, init);
+  const { pathname } = new URL(address);
+  if (pathname !== '/v1' + path && pathname !== '/v1beta1' + path) return send(input, init);
+  let packet;
+  try { packet = JSON.parse(init.body); } catch { return send(input, init); }
+  const tools = packet?.tools;
+  if (!Array.isArray(tools) || tools.length !== 1 || !tools[0] || Object.keys(tools[0]).length !== 1 ||
+      !Array.isArray(tools[0].functionDeclarations) || tools[0].functionDeclarations.length !== 0 ||
+      Object.hasOwn(packet, 'toolConfig')) return send(input, init);
+  delete packet.tools;
+  const headers = new Headers(init.headers);
+  headers.delete('content-length');
+  return send(input, { ...init, headers, body: JSON.stringify(packet) });
+};
+`;
+};
+
 const pinCredentialDescriptor = (digest: string) => `import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
@@ -276,6 +306,8 @@ export function stageGeminiReview(directory: string, p: RuntimeProfile, input: B
   json('trust.json', { [taskDir]: 'TRUST_FOLDER' });
   json('guards.json', names);
   writeFileSync(join(policy,'hook.mjs'), hook(taskDir, plainVertex ? marker : '/policy-result', policyDir, node), { mode: 0o400 });
+  const requestPolicy = join(policy, 'vertex-request.mjs');
+  if (p.vertex) writeFileSync(requestPolicy, vertexRequest(p.vertex, p.model), { mode: 0o400 });
   if (p.vertex && !plainVertex) {
     writeFileSync(join(policy,'resolv.conf'), readGeminiFile(realpathSync('/etc/resolv.conf'), 16 * 1024), { mode: 0o400 });
     writeFileSync(join(policy,'verify-adc.mjs'), `import { createHash } from 'node:crypto';
@@ -297,7 +329,7 @@ if (statSync(path).size > 16384 ||
     const prompt = 'Review the supplied read-only advisory packet. Reply with just a JSON object with covered and unproven arrays of short strings, and one short improvement string.';
     return {
       directory, executable: node, hookRan,
-      args: ['--import', preload, join(bundle,'gemini.js'), '--approval-mode','default',
+      args: ['--import', preload, '--import', requestPolicy, join(bundle,'gemini.js'), '--approval-mode','default',
         '--model',p.model,'--output-format','json','--prompt',prompt],
       plain: { cwd: taskDir, input: packet, env: {
         PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', HOME: scratch, TMPDIR: scratch,
