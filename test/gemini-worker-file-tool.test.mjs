@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { closeSync, constants, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+  readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { runGeminiWorkerFileTool } from '../dist/gemini-worker-file-tool.js';
+
+const python = '/usr/bin/python3';
+const linux = { skip: process.platform !== 'linux' || !existsSync(python) || !['x64', 'arm64'].includes(process.arch) };
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'sassato-worker-file-tool-'));
+  const worktree = join(root, 'worktree'), scratch = join(root, 'scratch');
+  mkdirSync(worktree);
+  mkdirSync(scratch);
+  const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+  const worktreeFd = openSync(worktree, flags), scratchFd = openSync(scratch, flags);
+  t.after(() => {
+    closeSync(worktreeFd);
+    closeSync(scratchFd);
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { root, worktree, scratch, tool: { python, worktreeFd, scratchFd, purpose: 'builder', authorize: () => true } };
+}
+
+const read = (tool, path, root = 'worktree') => runGeminiWorkerFileTool(tool, { operation: 'read', path, root });
+const create = (tool, path, text, root = 'worktree') => runGeminiWorkerFileTool(tool, { operation: 'create', path, text, root });
+const denied = { status: 'denied' };
+
+test('transports scoped reads and exclusive creation for builders and reviewers', linux, t => {
+  const { worktree, scratch, tool } = fixture(t);
+  mkdirSync(join(worktree, 'sub'));
+  writeFileSync(join(worktree, 'sub', 'source.txt'), 'fixture source\n');
+  for (const purpose of ['builder', 'reviewer']) {
+    const worker = { ...tool, purpose };
+    assert.deepEqual(read(worker, 'sub/source.txt'), { status: 'ok', text: 'fixture source\n' });
+    assert.deepEqual(create(worker, `${purpose}.txt`, 'scratch data', 'scratch'), { status: 'ok' });
+    assert.deepEqual(create(worker, `sub/${purpose}.txt`, 'worktree data'), purpose === 'builder' ? { status: 'ok' } : denied);
+  }
+  assert.deepEqual(create(tool, 'sub/builder.txt', 'overwrite data'), denied);
+  assert.equal(readFileSync(join(worktree, 'sub', 'builder.txt'), 'utf8'), 'worktree data');
+  assert.deepEqual(readdirSync(join(worktree, 'sub')).sort(), ['builder.txt', 'source.txt']);
+  assert.deepEqual(readdirSync(scratch).sort(), ['builder.txt', 'reviewer.txt']);
+});
+
+test('fails closed on guard denial, guard failure and unavailable transport', linux, t => {
+  const { worktree, tool } = fixture(t);
+  let called = 0;
+  assert.deepEqual(create({ ...tool, authorize(request) {
+    called++;
+    assert(Object.isFrozen(request));
+    assert.deepEqual(request, { operation: 'create', path: 'denied.txt', root: 'worktree', text: 'content' });
+    return false;
+  } }, 'denied.txt', 'content'), denied);
+  assert.deepEqual(create({ ...tool, authorize() { throw new Error('test guard failure'); } }, 'failed.txt', 'content'), denied);
+  assert.deepEqual(create({ ...tool, python: join(worktree, 'absent') }, 'unavailable.txt', 'content'), { status: 'unavailable' });
+  assert.equal(called, 1);
+  assert.deepEqual(readdirSync(worktree), []);
+});
+
+test('rejects scratch that aliases or sits inside reviewer source', linux, t => {
+  const { worktree, tool } = fixture(t);
+  const nested = join(worktree, 'nested');
+  mkdirSync(nested);
+  const nestedFd = openSync(nested, constants.O_RDONLY | constants.O_DIRECTORY);
+  t.after(() => closeSync(nestedFd));
+  for (const scratchFd of [tool.worktreeFd, nestedFd]) {
+    assert.deepEqual(create({ ...tool, purpose: 'reviewer', scratchFd }, 'unexpected.txt', 'content', 'scratch'), denied);
+  }
+  assert.deepEqual(readdirSync(nested), []);
+  assert.deepEqual(readdirSync(worktree), ['nested']);
+});
+
+test('protects paths, file types and bounded text before returning results', linux, t => {
+  const { root, worktree, tool } = fixture(t);
+  const outside = join(root, 'synthetic-credential');
+  writeFileSync(outside, 'fixture outside scope');
+  symlinkSync(outside, join(worktree, 'link'));
+  symlinkSync(root, join(worktree, 'dirlink'));
+  linkSync(outside, join(worktree, 'hardlink'));
+  execFileSync('/usr/bin/mkfifo', [join(worktree, 'pipe')]);
+  writeFileSync(join(worktree, '.env'), 'fixture protected name');
+  writeFileSync(join(worktree, 'output.txt'), 'api_key=synthetic_fixture_value_0000000000000');
+  writeFileSync(join(worktree, 'large.txt'), 'a'.repeat(65_537));
+  for (const path of [outside, '../synthetic-credential', 'link', 'hardlink', 'dirlink/synthetic-credential',
+    '.git/config', '.env', 'pipe', 'output.txt', 'large.txt']) assert.deepEqual(read(tool, path), denied, path);
+  assert.deepEqual(create(tool, 'dirlink/unexpected.txt', 'content'), denied);
+  assert.deepEqual(create(tool, 'large-output.txt', 'a'.repeat(65_537)), denied);
+  assert.deepEqual(runGeminiWorkerFileTool(tool, { operation: 'shell', root: 'worktree', path: 'irrelevant' }), denied);
+  assert.equal(existsSync(join(root, 'unexpected.txt')), false);
+  assert.equal(readFileSync(outside, 'utf8'), 'fixture outside scope');
+});
+
+test('starts the child without launcher credential environment or descriptors', linux, t => {
+  const { root, worktree, tool } = fixture(t);
+  const fakeCredential = join(root, 'launcher-credential');
+  writeFileSync(fakeCredential, 'fixture credential');
+  const credentialFd = openSync(fakeCredential, 'r');
+  t.after(() => closeSync(credentialFd));
+  const wrapper = join(root, 'verify-file-tool');
+  writeFileSync(wrapper, `#!${python} -I
+import os, stat, sys
+assert set(os.environ) == {'PATH', 'LANG'}
+assert all(stat.S_ISDIR(os.fstat(fd).st_mode) for fd in (3, 4))
+for name in os.listdir('/proc/self/fd'):
+    try:
+        target = os.readlink('/proc/self/fd/' + name)
+    except FileNotFoundError:
+        continue
+    assert not target.endswith('/launcher-credential')
+os.execv(${JSON.stringify(python)}, [${JSON.stringify(python)}, *sys.argv[1:]])
+`, { mode: 0o700 });
+  const variable = 'SASSATO_FIXTURE_LAUNCHER_TOKEN';
+  process.env[variable] = 'synthetic-fixture';
+  t.after(() => { delete process.env[variable]; });
+  writeFileSync(join(worktree, 'source.txt'), 'fixture source');
+  assert.deepEqual(read({ ...tool, python: wrapper }, 'source.txt'), { status: 'ok', text: 'fixture source' });
+});
