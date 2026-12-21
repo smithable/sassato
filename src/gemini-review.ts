@@ -98,8 +98,9 @@ const reviewAbort = {
 type ReviewAbort = keyof typeof reviewAbort;
 
 interface StandingLaunch { grant: string; use: number; action: EffectiveAction; started: boolean; closed: boolean }
+interface VerifiedAdvisory { advisory: Advisory; admissionStopped: boolean }
 
-async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credential?: ReviewCredential, claimVersion?: number, standing?: StandingLaunch): Promise<Advisory | undefined> {
+async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credential?: ReviewCredential, claimVersion?: number, standing?: StandingLaunch): Promise<VerifiedAdvisory | undefined> {
   const child = store.tx(() => {
     allowed(store, p, p.role, claimVersion);
     const input = staged.plain && openSync(staged.plain.input, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -149,7 +150,8 @@ async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credenti
     });
   });
   if (credential) {
-    if (result.aborted) check(false, reviewAbort[result.aborted], 4);
+    const admissionStopped = !!standing && result.aborted === 'admission' && result.code === 0;
+    if (result.aborted && !admissionStopped) check(false, reviewAbort[result.aborted], 4);
     check(!result.diagnostics.includes('Invalid configuration in '), 'Gemini review CLI configuration was rejected', 4);
     const startup = staged.hookRan();
     if (result.code !== 0) {
@@ -157,8 +159,8 @@ async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credenti
       check(false, `Gemini review child ${how} ${startup ? 'after' : 'before'} the startup hook`, 4);
     }
     check(startup, 'Gemini review did not verify its startup hook', 4);
-    allowed(store, p, p.role, claimVersion);
-    return advisoryResult(result.output, credential.secrets);
+    if (!standing) allowed(store, p, p.role, claimVersion);
+    return { advisory: advisoryResult(result.output, credential.secrets), admissionStopped };
   }
   check(!result.aborted && result.code === noAuthExit && !result.output.trim() &&
     reachedAuthBoundary(result.diagnostics) && staged.hookRan(),
@@ -184,7 +186,7 @@ export async function launchGeminiReview(store: Store, role: string, path: strin
     if (authorizeStanding) {
       check(p.role === role, 'Gemini review profile names a different role', 4);
       authorizeStanding();
-      release = lock(store,role);
+      release = lock(store, role);
     }
     allowed(store, p, role, undefined, authorizeStanding);
     const input = readGeminiFile(p.input, 32 * 1024);
@@ -211,9 +213,9 @@ export async function launchGeminiReview(store: Store, role: string, path: strin
       return { claim, use };
     });
     if (grant && use !== undefined) standing = { grant, use, action, started: false, closed: false };
-    let advisory: Advisory | undefined;
+    let verified: VerifiedAdvisory | undefined;
     try {
-      advisory = await run(store, p, staged, credential, claim?.version, standing);
+      verified = await run(store, p, staged, credential, claim?.version, standing);
     } catch (error) {
       if (standing?.started && !standing.closed) throw error;
       try { claim?.release(); }
@@ -221,13 +223,33 @@ export async function launchGeminiReview(store: Store, role: string, path: strin
       if (standing) finishStandingUse(store, standing.grant, standing.use, 'failed');
       throw error;
     }
-    if (advisory) store.tx(() => {
-      store.event('gemini-review', expected, 'advisory-verified', { role, task: p.task, profile_version: p.taskVersion });
-      if (standing) finishStandingUse(store, standing.grant, standing.use, 'succeeded');
+    if (!verified) return { role, task: p.task, provider: 'gemini', status: 'offline-preflight-verified', modelResponse: false };
+    const { advisory, admissionStopped } = verified;
+    const denied = store.tx(() => {
+      let denied: AppError | undefined;
+      if (standing) {
+        try {
+          check(!admissionStopped, reviewAbort.admission, 4);
+          allowed(store, p, role, claim?.version);
+          checkRunningStandingUse(store, standing.grant, standing.use, standing.action);
+        } catch (error) {
+          if (!(error instanceof AppError)) throw error;
+          denied = error;
+        }
+        // A verified provider result ends the action even if release is denied.
+        finishStandingUse(store, standing.grant, standing.use, 'succeeded');
+        if (denied) {
+          claim?.release();
+          recordStandingRefusal(store, standing.grant, 'admission', denied.code);
+        }
+      }
+      store.event('gemini-review', expected, 'advisory-verified', {
+        role, task: p.task, profile_version: p.taskVersion, ...(denied ? { advisory_withheld: true } : {}),
+      });
+      return denied;
     });
-    return advisory
-      ? { role, task: p.task, provider: 'gemini', status: 'review-completed', modelResponse: true, advisory }
-      : { role, task: p.task, provider: 'gemini', status: 'offline-preflight-verified', modelResponse: false };
+    if (denied) check(false, 'Gemini advisory withheld because authorization changed before acceptance', denied.code);
+    return { role, task: p.task, provider: 'gemini', status: 'review-completed', modelResponse: true, advisory };
   } catch (error) {
     if (grant && !standing) recordStandingRefusal(store, grant, 'admission', error instanceof AppError ? error.code : 1);
     throw error;

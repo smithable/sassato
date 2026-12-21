@@ -1035,7 +1035,9 @@ coordination database at install time. Standing grants apply only to that databa
 `grant list` and `grant show G1` report status and use history. One use can be in flight for a grant at a time.
 The approving human can revoke with `grant revoke G1`. Revocation stops an active Gemini review and prevents
 an installer that has yet to reach its switch from starting the switch. Withdrawing a relayed approval source
-also prevents reuse.
+also prevents reuse. Gemini rechecks the grant and task admission before accepting a verified advisory. If
+authority has changed, it withholds the advisory and records the verified provider result as ending the review
+action.
 A database copy preserves the audit and its grants cannot execute from the copy. If the launcher died without a
 recorded outcome, the human checks the actual result, releases any abandoned launch lock or claim through the
 existing recovery procedure, and records the verified outcome with `grant reconcile G1 GU1 failed` or `succeeded`.

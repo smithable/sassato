@@ -221,6 +221,48 @@ test('revocation cancels a running Gemini use and restores its claim', linux, as
   assert.equal(ok(f.run(['grant','show',grant])).uses[0].outcome,'failed');
 });
 
+test('a verified advisory is withheld at completion if the grant or task admission changed', linux, async t => {
+  for (const change of ['revocation', 'STOP']) await t.test(change, sub => {
+    const f = fixture(sub), grant = f.issue();
+    f.allowSuccess();
+    const preload = join(f.profile.worktree, 'change-admission-on-close.mjs');
+    const command = change === 'revocation' ? ['grant', 'revoke', grant] : ['stop', 'gemini-reviewer', '--no-wait'];
+    writeFileSync(preload, `import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+const spawn = childProcess.spawn;
+childProcess.spawn = (...args) => {
+  const child = spawn(...args);
+  child.prependOnceListener('close', code => {
+    if (code !== 0) throw new Error('Expected the inert provider to succeed');
+    const result = childProcess.spawnSync(process.execPath, ${JSON.stringify(f.args(command, 'human'))}, {
+      env: { ...process.env, SASSATO_ROLE: 'human' }, encoding: 'utf8', timeout: 10_000,
+    });
+    if (result.status !== 0) throw new Error(result.stderr || 'Could not change fixture admission');
+  });
+  return child;
+};
+syncBuiltinESMExports();
+`);
+    const digest = f.writeProfile();
+    const commandArgs = f.args(['launch', 'gemini-reviewer', '--gemini-live-review', f.file,
+      '--profile-digest', digest, '--approved-by-human', grant], 'human');
+    const result = spawnSync(process.execPath, ['--import', preload, ...commandArgs], {
+      env: f.environment('hassist'), encoding: 'utf8', timeout: 20_000,
+    });
+    assert.equal(result.status, 4, result.stderr);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /advisory withheld because authorization changed/);
+    const shown = ok(f.run(['grant','show',grant]));
+    assert.equal(shown.actions[0].ended, true);
+    assert.equal(shown.uses[0].outcome, 'succeeded');
+    assert.ok(shown.history.some(event => event.action === 'refused' && event.reason === 'admission'));
+    const event = f.s.get("SELECT detail FROM events WHERE entity='gemini-review' AND entity_id=? AND action='advisory-verified'", digest);
+    assert.equal(JSON.parse(event.detail).advisory_withheld, true);
+    assert.equal(f.s.task(f.task.id).status, 'open');
+    if (change === 'revocation') refused(f.start(f.issue()), /terminal condition/);
+  });
+});
+
 test('one reservation wins a race and survives process exit until human reconciliation', linux, async t => {
   const f = fixture(t), grant = f.issue();
   const code=`import {readFileSync} from 'node:fs';
