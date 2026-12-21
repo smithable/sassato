@@ -2569,3 +2569,78 @@ its ISO time, event kind and stable ID, followed by an optional numeric
 weight. The approved design replay's `start`, `end`, `paused` and `trace`
 variables can be exported directly. Compare the estimated counts with
 `scored_score` in successful notification-progress events from the trial.
+
+## Signed API reviews
+
+An enrolled recording agent delivers decisions directly from an independent review tool.
+No reviewer session is needed. There are no trusted issuers by default. Existing submissions,
+free-text reviews and merge ledgers cannot be imported. Human enrollment is separate from
+provider access, and none of these commands contacts a provider.
+
+### Trust boundary
+
+A human verifies the tool build, review policy, exact model and public key out of band.
+Use a dedicated Ed25519 key held by the approved review service, inaccessible to authors,
+recorders, model prompts, checkouts and Sassato. The service must construct its own verdict
+from the authenticated provider response. It must never offer a generic signing endpoint.
+It must accept requests only from the enrolled recorder over an authenticated channel,
+verify the challenge against Sassato and persist the first decision per submission before
+returning it. Retries must deliver that same decision, including rejections, directly to
+the recorder. Never let an author select, discard or rerun a verdict.
+It must verify the requested tool digest, actual provider and model, permitted scope,
+complete reviewed input bytes and required rereads before signing. Keep provider credentials
+and raw responses in the service. A signature authenticates the service's attestation.
+It cannot establish that a compromised service ran the intended model. Do not enroll a
+tool that cannot enforce this contract.
+
+Run `sas api-review trust reader profile.json` directly as a human. The profile contains
+only `publicKey` (base64 DER SPKI), `toolDigest` (lowercase SHA-256), `provider`, `model`
+`recorder` (a separate agent role) and `install` (boolean). The recorder must be distinct
+from every author, the owner and the reviewer. Use an existing reviewer with the exact
+model and no advisor.
+The workspace determines family, tier and placement. Critical work and installation
+require tier 1. Set install to false unless explicitly approved. Registration replaces
+the previous trust epoch. A human can run `sas api-review revoke reader` even during STOP.
+Rotation or revocation invalidates outstanding signatures and unconsumed approvals.
+Even human completion requires a fresh review after invalidation. Neither operation
+rewrites the audit history.
+
+### Recording a decision
+
+Create a scope file with `inputDigest` set to the lowercase SHA-256 of the exact sanitized
+review packet, including the review question, and `pull` set to null for a standalone
+document or to an object containing `repository` (owner/name), `number`, `head` and `tree`
+(full lowercase Git object IDs). For a pull, the service must independently verify the
+packet against that repository and revision. Never include secrets or personal data.
+
+```sh
+sas submit T1 "Ready for review" --reviewer reader --api-scope scope.json
+# Switch to the independent recorder for both commands below.
+sas api-review prepare T1 reader scope.json --expect 3 --json > request.json
+# The approved service delivers verdict.json directly to the enrolled recorder.
+sas api-review record T1 reader scope.json verdict.json --expect 3
+```
+
+Use the version returned by submit. Preparation records one challenge per submission.
+A second prepare is refused. Retain the request for delivery retries. If delivery fails,
+resolve any outstanding decision with the independent service before resubmitting.
+The request binds the single-use nonce, recorder,
+the database, workspace, task, submission, reviewer, authors, trust epoch and scope.
+Use the request object in the field order emitted by prepare. The service signs the UTF-8
+bytes of ECMAScript `JSON.stringify({request,decision,note,severity,unresolved,reread})`
+without whitespace or a trailing newline. Return just the five verdict fields in that
+object plus `signature` (standard padded base64). The decision is `approve` or `reject`.
+Use a nonempty sanitized note of at most 8192 characters, a review severity and two
+booleans. A required further read, unresolved finding or severity above low precludes
+approval. Return a rejection for blocking findings. A rejection returns work to its
+owner. A new API read must cover the rejection on a new submission with the original
+reviewer. This includes the latest rejection even across reopening. An intervening task edit or competing decision invalidates a prepared request.
+Use the ordinary review path if the submission no longer qualifies.
+
+For installation, pass the same `--install-evidence FILE` to prepare and record, using
+the fields documented for `review`. The pull must be for the Sassato repository.
+An approved record and its installation receipt commit together or neither does.
+Rejection records no install receipt. The event actor is the recorder. The signed
+decision, reviewer identity and recorder are in `detail.api_review`. A receipt confers
+no merge, provider or installation rights. The normal standing grant, baseline,
+configuration, rehearsal build, merged tree, main CI and switch checks still apply.
