@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { closeSync, constants, mkdtempSync, openSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import type { Store } from './storage.js';
 import { check, id, integer, name, safe } from './errors.js';
@@ -22,6 +22,7 @@ interface ReviewProfile {
   workspace: string; role: string; task: string; taskVersion: number; worktree: string; checkout: string;
   model: string; expiresAt: number; input: string; inputDigest: string;
   runtime: string; bundleDigest: string; vertex?: VertexProfile; claimOpen?: true; guards: { path: string; digest: string }[];
+  runtimeMode?: 'plain';
 }
 
 function profile(body: Buffer, live: boolean): ReviewProfile {
@@ -29,6 +30,7 @@ function profile(body: Buffer, live: boolean): ReviewProfile {
   const keys = ['version','workspace','role','task','taskVersion','worktree','checkout','model','expiresAt','input','inputDigest','runtime','bundleDigest','guards'];
   if (live) keys.push('vertex');
   if (live && value?.claimOpen === true) keys.push('claimOpen');
+  if (live && value?.runtimeMode === 'plain') keys.push('runtimeMode');
   check(value && typeof value === 'object' && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key)) &&
     value.version === 1, live ? 'Invalid live Gemini review profile' : 'Invalid offline Gemini review profile', 4);
   name(value.workspace); name(value.role); id(value.task, 'T');
@@ -139,10 +141,14 @@ type ReviewAbort = keyof typeof reviewAbort;
 async function run(store: Store, p: ReviewProfile, staged: ReviewFiles, credential?: ReviewCredential, claimVersion?: number): Promise<Advisory | undefined> {
   const child = store.tx(() => {
     allowed(store, p, p.role, claimVersion);
-    return spawn(staged.executable, staged.args, {
-      cwd: staged.directory, env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' },
-      detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe', ...(credential ? [credential.fd] : [])],
-    });
+    const input = staged.plain && openSync(staged.plain.input, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      return spawn(staged.executable, staged.args, {
+        cwd: staged.plain?.cwd ?? staged.directory,
+        env: staged.plain?.env ?? { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' },
+        detached: true, shell: false, stdio: [input ?? 'ignore', 'pipe', 'pipe', ...(credential ? [credential.fd] : [])],
+      });
+    } finally { if (input !== undefined) closeSync(input); }
   });
   const result = await new Promise<{ code: number | null; aborted?: ReviewAbort; output: string; diagnostics: string }>(resolve => {
     let count = 0, aborted: ReviewAbort | undefined;
@@ -207,7 +213,8 @@ export async function launchGeminiReview(store: Store, role: string, path: strin
     const prompt = new TextDecoder('utf-8', { fatal: true }).decode(input);
     check(!prompt.includes('\0'), 'Gemini review input must be UTF-8 text', 4);
     safe(prompt);
-    directory = mkdtempSync(join(launchDirectory(store.path, store.workspace), '.gemini-review-'));
+    const base = p.runtimeMode === 'plain' ? p.worktree : launchDirectory(store.path, store.workspace);
+    directory = mkdtempSync(join(base, '.gemini-review-'));
     const staged = stageGeminiReview(directory, p, input);
     if (p.vertex) credential = openReviewCredential(p.vertex);
     const claim = store.tx(() => {
@@ -217,6 +224,7 @@ export async function launchGeminiReview(store: Store, role: string, path: strin
       const claim = p.claimOpen ? claimGeminiReview(store, p.task, role, p.taskVersion) : undefined;
       store.event('gemini-review', expected, 'consumed', {
         role, task: p.task, version: p.taskVersion, mode: live ? 'vertex' : 'offline',
+        ...(p.runtimeMode ? { runtime_mode: p.runtimeMode } : {}),
         ...(claim ? { claim_version: claim.version } : {}),
       });
       return claim;

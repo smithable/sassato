@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -12,6 +12,7 @@ import { addTask, takeTask } from '../dist/tasks.js';
 import { registerCheckout } from '../dist/checkouts.js';
 import { requestStop } from '../dist/control.js';
 import { geminiReview } from '../dist/launch.js';
+import { openReviewCredential, stageGeminiReview } from '../dist/gemini-review-runtime.js';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
 const noAuth = `console.error(JSON.stringify({ session_id:'fixture-session',
@@ -64,7 +65,10 @@ function fixture(t, script = cli) {
   const task = addTask(s,{ title:'Review the approved packet', forRole:'gemini-reviewer' });
   s.actor = 'gemini-reviewer'; takeTask(s, task.id); s.actor = 'human';
   const input = join(dir,'packet.txt'), guard = join(dir,'guard.mjs'), path = join(dir,'profile.json');
-  const guardCode = "import { readFileSync,writeFileSync } from 'node:fs'; if(process.env.GOOGLE_APPLICATION_CREDENTIALS)process.exit(3); writeFileSync('/scratch/guard',JSON.parse(readFileSync(0,'utf8')).tool_name);";
+  const guardCode = `import { readFileSync,readlinkSync,writeFileSync } from 'node:fs';
+if (Object.keys(process.env).some(key=>key.startsWith('GOOGLE_')) || process.env.NODE_OPTIONS || process.execArgv.length) process.exit(3);
+try { if (readlinkSync('/proc/self/fd/3').includes('private-adc')) process.exit(3); } catch {}
+writeFileSync(process.env.HOME+'/guard',JSON.parse(readFileSync(0,'utf8')).tool_name);`;
   writeFileSync(input,'Offline review input'); writeFileSync(guard,guardCode);
   writeFileSync(join(runtime,'package.json'), JSON.stringify({name:'@google/gemini-cli',version:'0.74.1'}));
   writeFileSync(join(bundle,'gemini.js'), script);
@@ -264,6 +268,157 @@ function withVertex(f, credential=impersonatedCredential) {
   return bytes;
 }
 
+const plainCli=String.raw`
+import assert from 'node:assert/strict';
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+assert.deepEqual(process.argv.slice(2,8),['--approval-mode','default','--model','gemini-fixture','--output-format','json']);
+assert.match(process.cwd(), /\/checkout\/\.gemini-review-[^/]+\/task$/);
+assert.equal(process.env.HOME,process.cwd().replace(/\/task$/,'/scratch'));
+assert.equal(process.env.GEMINI_CLI_HOME,process.env.HOME);
+assert.equal(readFileSync('.gemini/.env','utf8'),'');
+assert.equal(readFileSync(0,'utf8'),'Offline review input');
+assert.equal(statSync('review.txt').mode & 0o777,0o400);
+assert.equal(process.env.CLOUDSDK_CONFIG,undefined);
+assert.equal(process.env.GEMINI_API_KEY,undefined);
+assert.equal(process.env.HTTPS_PROXY,undefined);
+assert.equal(process.env.NODE_OPTIONS,undefined);
+assert.equal(process.env.GOOGLE_GENAI_USE_VERTEXAI,'true');
+assert.equal(process.env.GOOGLE_CLOUD_PROJECT,'fixture-project');
+assert.equal(process.env.GOOGLE_CLOUD_LOCATION,'global');
+assert.equal(process.env.GOOGLE_APPLICATION_CREDENTIALS,'/proc/self/fd/3');
+const adc=JSON.parse(readFileSync(process.env.GOOGLE_APPLICATION_CREDENTIALS,'utf8'));
+assert.equal(adc.source_credentials.refresh_token,${JSON.stringify(dummyRefresh)});
+const settings=JSON.parse(readFileSync(process.env.HOME+'/.gemini/settings.json','utf8'));
+assert.deepEqual(settings.tools.core,[]);
+assert.deepEqual(settings.context,{memoryBoundaryMarkers:[],discoveryMaxDirs:0});
+assert.deepEqual(settings.security.auth,{selectedType:'vertex-ai',enforcedType:'vertex-ai'});
+const hook=(command,input)=>spawnSync('/bin/sh',['-c',command],{input:JSON.stringify(input),encoding:'utf8'});
+const start=hook(settings.hooks.SessionStart[0].hooks[0].command,{hook_event_name:'SessionStart',source:'startup',cwd:process.cwd()});
+assert.equal(start.status,0);
+const before=hook(settings.hooks.BeforeTool[0].hooks[0].command,{tool_name:'run_shell_command',tool_input:{command:'fixture'}});
+assert.equal(JSON.parse(before.stdout).decision,'deny');
+assert.equal(readFileSync(process.env.HOME+'/guard','utf8'),'Bash');
+writeFileSync(process.env.HOME+'/fixture','private scratch');
+${liveSuccess}
+`;
+
+test('offline review refuses plain mode before profile consumption or staging',linux,t => {
+  const f=fixture(t);
+  f.profile.runtimeMode='plain';
+  const result=spawnSync(process.execPath,launchArgs(f),{encoding:'utf8'});
+  assert.equal(result.status,4);
+  assert.equal(result.stdout,'');
+  assert.deepEqual(JSON.parse(result.stderr),{error:'Invalid offline Gemini review profile',code:4});
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='gemini-review'").n,0);
+  assert.ok(!readdirSync(f.profile.worktree).some(name=>name.startsWith('.gemini-review-')));
+  f.clean();
+});
+
+test('plain review uses the registered worktree, fresh environment and guarded tools',linux,async t => {
+  const f=fixture(t,plainCli), original=withVertex(f);
+  f.profile.runtimeMode='plain';
+  const result=spawnSync(process.execPath,launchArgs(f,'--gemini-live-review'),{
+    encoding:'utf8',env:{...process.env,CLOUDSDK_CONFIG:'/synthetic/unrelated',GEMINI_API_KEY:'synthetic-unrelated-key'},
+  });
+  assert.equal(result.status,0,result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).advisory,liveAdvisory);
+  assert.equal(result.stderr,'');
+  assert.equal(readFileSync(f.profile.vertex.adc,'utf8'),original);
+  assert.ok(!readdirSync(f.profile.worktree).some(name=>name.startsWith('.gemini-review-')));
+  await assert.rejects(f.start(true),/already consumed/);
+  f.clean();
+});
+
+test('plain review refuses altered inputs and removes scratch after a sanitized failure',linux,async t => {
+  const f=fixture(t,plainCli.replace(liveSuccess,`console.error(adc.source_credentials.client_secret);process.exit(9);`));
+  withVertex(f);
+  f.profile.runtimeMode='plain';
+  writeFileSync(f.input,'Changed packet');
+  await assert.rejects(f.start(true),/review input differs/);
+  writeFileSync(f.input,'Offline review input');
+  await assert.rejects(f.start(true),{message:'Gemini review child exited with code 9 after the startup hook',code:4});
+  assert.ok(!readdirSync(f.profile.worktree).some(name=>name.startsWith('.gemini-review-')));
+  f.clean();
+});
+
+test('plain auth reads the verified descriptor after the source pathname is replaced',linux,t => {
+  const f=fixture(t), original=withVertex(f), directory=join(f.dir,'plain-stage');
+  mkdirSync(directory);
+  const staged=stageGeminiReview(directory,{...f.profile,runtimeMode:'plain'},Buffer.from('test packet'));
+  const credential=openReviewCredential(f.profile.vertex);
+  t.after(()=>closeSync(credential.fd));
+  renameSync(f.profile.vertex.adc,join(f.dir,'private-adc-original.json'));
+  writeFileSync(f.profile.vertex.adc,'synthetic replacement canary',{mode:0o600});
+  const probe=`import {createReadStream,lstatSync,readFileSync,realpathSync} from 'node:fs';
+const approved=realpathSync(process.env.GOOGLE_APPLICATION_CREDENTIALS);
+if (approved !== '/proc/self/fd/3' || !lstatSync(approved).isFile()) process.exit(10);
+let bytes=''; for await (const chunk of createReadStream(approved)) bytes+=chunk;
+if (bytes !== ${JSON.stringify(original)}) process.exit(11);
+if (readFileSync(realpathSync(${JSON.stringify(f.profile.vertex.adc)}),'utf8') !== 'synthetic replacement canary') process.exit(12);
+`;
+  const call=fd=>spawnSync(staged.executable,[...staged.args.slice(0,2),'--input-type=module','-e',probe],{
+    stdio:['ignore','pipe','pipe',...(fd===undefined?[]:[fd])],env:staged.plain.env,encoding:'utf8',
+  });
+  assert.equal(call(credential.fd).status,0);
+  assert.notEqual(call(undefined).status,0);
+  const wrong=openReviewCredential({...f.profile.vertex,adc:join(f.dir,'private-adc-original.json')});
+  try {
+    writeFileSync(join(f.dir,'private-adc-original.json'),'synthetic changed descriptor content');
+    assert.equal(call(wrong.fd).status,2);
+  } finally { closeSync(wrong.fd); }
+});
+
+test('pinned plain CLI reads only the approved synthetic ADC after pathname replacement', {skip:!namespaces || !pinnedRuntime}, t => {
+  const f=fixture(t), original=withVertex(f);
+  usePinnedRuntime(f.profile);
+  mkdirSync(join(f.profile.worktree,'.gemini'));
+  writeFileSync(join(f.profile.worktree,'.gemini','.env'),'GEMINI_FIXTURE_AMBIENT=loaded\n');
+  const directory=mkdtempSync(join(f.profile.worktree,'.gemini-review-'));
+  const staged=stageGeminiReview(directory,{...f.profile,runtimeMode:'plain'},Buffer.from('test packet'));
+  const credential=openReviewCredential(f.profile.vertex);
+  t.after(()=>closeSync(credential.fd));
+  renameSync(f.profile.vertex.adc,join(f.dir,'private-adc-original.json'));
+  writeFileSync(f.profile.vertex.adc,'synthetic replacement canary',{mode:0o600});
+
+  const observe=join(f.dir,'observe-pinned-adc.mjs');
+  writeFileSync(observe,`import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
+if (fs.readFileSync('/proc/net/route','utf8').trim().split('\\n').length !== 1) process.exit(91);
+const open = fs.createReadStream;
+fs.createReadStream = (path,...args) => {
+  const stream=open(path,...args);
+  if (path === '/proc/self/fd/3') {
+    const hash=createHash('sha256');
+    stream.on('data',chunk=>hash.update(chunk));
+    stream.on('end',()=> {
+      if (hash.digest('hex') !== ${JSON.stringify(sha(original))} || process.env.GEMINI_FIXTURE_AMBIENT) process.exit(92);
+      setInterval(()=>{
+        try { if (fs.readFileSync(${JSON.stringify(join(directory,'hook'))},'utf8') === 'ready') process.exit(77); } catch {}
+      },20);
+    });
+  }
+  return stream;
+};
+syncBuiltinESMExports();
+`);
+  const [flag,loader,...cliArgs]=staged.args;
+  const launched=spawnSync('/usr/bin/unshare',['--user','--map-root-user','--net','--',
+    staged.executable,flag,loader,'--import',observe,...cliArgs],{
+    cwd:staged.plain.cwd,env:staged.plain.env,stdio:['pipe','pipe','pipe',credential.fd],
+    input:'test packet',encoding:'utf8',timeout:15_000,
+  });
+  const stage = {
+    hook:staged.hookRan(), trust:/trust/i.test(launched.stderr), auth:/auth/i.test(launched.stderr),
+    refusedSettings:/Skipping.*system settings|Invalid configuration/i.test(launched.stderr), model:/model/i.test(launched.stderr),
+  };
+  assert.equal(launched.status,77,`pinned CLI did not stream the approved ADC (${JSON.stringify(stage)})`);
+  assert.equal(launched.stdout,'');
+  assert.ok(!launched.stderr.includes(dummyRefresh) && !launched.stderr.includes(dummySecret));
+  assert.equal(staged.hookRan(),true);
+});
+
 test('live mode needs an exact private Vertex profile and respects provider usage holds',linux,async t => {
   const f=fixture(t);
   withVertex(f);
@@ -344,13 +499,15 @@ test('live review reports fixed failure stages without child details', {skip:!na
   }
 });
 
-test('mid-run STOP terminates the dummy live CLI and releases the role lock', {skip:!namespaces}, async t => {
-  const f=fixture(t,liveCli.replace(liveSuccess,'setInterval(()=>{},1000);'));
+for (const mode of [undefined,'plain']) test(`mid-run STOP terminates the dummy live CLI (${mode ?? 'default'})`, {skip:mode ? process.platform!=='linux' : !namespaces}, async t => {
+  const f=fixture(t,(mode ? plainCli : liveCli).replace(liveSuccess,'setInterval(()=>{},1000);'));
+  if (mode) f.profile.runtimeMode=mode;
   const original=withVertex(f), pending=assert.rejects(f.start(true), {message:'Gemini review stopped because launch admission changed',code:4});
+  const stageParent=mode ? f.profile.worktree : f.lockPath;
   const deadline=Date.now()+5_000;
   try {
-    while (!readdirSync(f.lockPath).some(name => {
-      const hook=join(f.lockPath,name,'hook');
+    while (!readdirSync(stageParent).some(name => {
+      const hook=join(stageParent,name,'hook');
       return name.startsWith('.gemini-review-') && existsSync(hook) && readFileSync(hook,'utf8')==='ready';
     })) {
       assert.ok(Date.now()<deadline, 'waiting for the disposable live CLI');
@@ -361,6 +518,7 @@ test('mid-run STOP terminates the dummy live CLI and releases the role lock', {s
     await pending;
   }
   assert.equal(readFileSync(f.profile.vertex.adc,'utf8'),original);
+  assert.ok(!readdirSync(stageParent).some(name=>name.startsWith('.gemini-review-')));
   f.clean();
 });
 

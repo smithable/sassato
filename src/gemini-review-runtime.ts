@@ -5,9 +5,15 @@ import { check } from './errors.js';
 
 interface Guard { path: string; digest: string }
 export interface VertexProfile { project: string; location: string; serviceAccount: string; adc: string; adcDigest: string }
-interface RuntimeProfile { model: string; runtime: string; bundleDigest: string; guards: Guard[]; vertex?: VertexProfile }
+interface RuntimeProfile {
+  model: string; runtime: string; bundleDigest: string; guards: Guard[]; vertex?: VertexProfile;
+  runtimeMode?: 'plain';
+}
 export interface ReviewCredential { fd: number; secrets: string[] }
-export interface ReviewFiles { directory: string; executable: string; args: string[]; hookRan(): boolean }
+export interface ReviewFiles {
+  directory: string; executable: string; args: string[]; hookRan(): boolean;
+  plain?: { cwd: string; input: string; env: NodeJS.ProcessEnv };
+}
 
 export function readGeminiFile(path: string, limit: number): Buffer {
   check(isAbsolute(path), 'Gemini review input paths must be absolute', 4);
@@ -133,23 +139,25 @@ exec /usr/bin/setpriv --no-new-privs --securebits=+noroot,+noroot_locked --inh-c
   --prompt "$prompt" < /task/review.txt
 `;
 
-const hook = `import { readFileSync, writeFileSync } from 'node:fs';
+const hook = (task: string, marker: string, policy: string, node: string) => `import { readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+const policy = ${JSON.stringify(policy)};
 const phase = process.argv[2];
 if (phase === 'start') {
   const event = JSON.parse(readFileSync(0,'utf8'));
-  if (event.hook_event_name !== 'SessionStart' || event.source !== 'startup' || event.cwd !== '/task')
+  if (event.hook_event_name !== 'SessionStart' || event.source !== 'startup' || event.cwd !== ${JSON.stringify(task)})
     process.exit(2);
-  writeFileSync('/policy-result','ready');
+  writeFileSync(${JSON.stringify(marker)},'ready');
   process.stdout.write('{}');
 } else {
   try {
     const event = JSON.parse(readFileSync(0,'utf8'));
     if (event.tool_name === 'run_shell_command') {
       const input = JSON.stringify({ ...event, hook_event_name: 'PreToolUse', tool_name: 'Bash' });
-      const guards = JSON.parse(readFileSync('/policy/guards.json','utf8'));
+      const guards = JSON.parse(readFileSync(join(policy,'guards.json'),'utf8'));
       const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GOOGLE_')));
-      for (const guard of guards) spawnSync('/runtime/node', ['/policy/guards/'+guard], {
+      for (const guard of guards) spawnSync(${JSON.stringify(node)}, [join(policy,'guards',guard)], {
         input, stdio: ['pipe','ignore','ignore'], timeout: 500, shell: false, env
       });
     }
@@ -157,6 +165,36 @@ if (phase === 'start') {
     process.stdout.write(JSON.stringify({ decision: 'deny', reason: 'Tools are disabled for this advisory review' }));
   }
 }`;
+
+const descriptorPath = '/proc/self/fd/3';
+const pinCredentialDescriptor = (digest: string) => `import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
+import { Readable } from 'node:stream';
+const descriptor = ${JSON.stringify(descriptorPath)};
+const stat = fs.fstatSync(3);
+if (process.env.GOOGLE_APPLICATION_CREDENTIALS !== descriptor || !stat.isFile() || stat.size > 16384) process.exit(2);
+const bytes = Buffer.alloc(stat.size + 1);
+let offset = 0;
+while (offset < bytes.length) {
+  const count = fs.readSync(3, bytes, offset, bytes.length - offset, offset);
+  if (!count) break;
+  offset += count;
+}
+const credential = bytes.subarray(0, offset);
+if (offset !== stat.size || createHash('sha256').update(credential).digest('hex') !== ${JSON.stringify(digest)}) process.exit(2);
+// The pinned Google auth library normalizes, stats and then streams this path.
+// Serve the verified descriptor bytes instead of reopening its original filename.
+const realpath = fs.realpathSync;
+const lstat = fs.lstatSync;
+const readStream = fs.createReadStream;
+fs.realpathSync = Object.assign((path, ...args) => path === descriptor ? descriptor : realpath(path, ...args), realpath);
+fs.lstatSync = (path, ...args) => path === descriptor ? fs.fstatSync(3, ...args) : lstat(path, ...args);
+fs.createReadStream = (path, ...args) => path === descriptor ? Readable.from([credential], {objectMode:false}) : readStream(path, ...args);
+syncBuiltinESMExports();
+`;
+
+const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
 function copyBundle(source: string, target: string): string {
   const hash = createHash('sha256');
@@ -185,9 +223,25 @@ function copyBundle(source: string, target: string): string {
 
 export function stageGeminiReview(directory: string, p: RuntimeProfile, input: Buffer): ReviewFiles {
   const library = { x64: 'x86_64-linux-gnu', arm64: 'aarch64-linux-gnu' }[process.arch as 'x64' | 'arm64'];
-  check(library && lstatSync('/usr/lib/'+library).isDirectory(), 'Gemini review needs a supported Linux runtime layout', 4);
+  const plainVertex = p.runtimeMode === 'plain' ? p.vertex : undefined;
+  check(p.runtimeMode !== 'plain' || plainVertex, 'Plain Gemini review requires a live Vertex profile', 4);
+  if (!plainVertex) check(library && lstatSync('/usr/lib/'+library).isDirectory(), 'Gemini review needs a supported Linux runtime layout', 4);
   const bundle = join(directory, 'bundle'), policy = join(directory, 'policy');
-  for (const room of ['bundle','policy','task','root']) mkdirSync(join(directory, room), { mode: 0o700 });
+  const marker = join(directory, 'hook'), scratch = join(directory, 'scratch');
+  for (const room of ['bundle','policy','task',plainVertex ? 'scratch' : 'root']) mkdirSync(join(directory, room), { mode: 0o700 });
+  const taskDir = plainVertex ? join(directory, 'task') : '/task';
+  const settingsDir = plainVertex ? join(scratch,'.gemini') : policy;
+  if (plainVertex) {
+    mkdirSync(settingsDir, { mode: 0o700 });
+    // The pinned CLI takes the first workspace .gemini/.env even with ignoreLocalEnv set.
+    mkdirSync(join(taskDir,'.gemini'), { mode: 0o700 });
+    writeFileSync(join(taskDir,'.gemini','.env'), '', { mode: 0o400 });
+  }
+  const policyDir = plainVertex ? policy : '/policy';
+  const node = plainVertex ? process.execPath : '/runtime/node';
+  const hookCommand = (phase: string) => plainVertex
+    ? `/usr/bin/env -i HOME=${shellQuote(scratch)} PATH=/usr/bin:/bin LANG=C.UTF-8 ${shellQuote(node)} ${shellQuote(join(policy,'hook.mjs'))} ${phase} 3<&-`
+    : `${node} ${policyDir}/hook.mjs ${phase}`;
   const metadata = JSON.parse(readGeminiFile(join(p.runtime,'package.json'), 64 * 1024).toString('utf8'));
   check(metadata.name === '@google/gemini-cli' && metadata.version === '0.74.1' &&
     copyBundle(join(p.runtime,'bundle'), bundle) === p.bundleDigest &&
@@ -202,26 +256,27 @@ export function stageGeminiReview(directory: string, p: RuntimeProfile, input: B
     check(createHash('sha256').update(bytes).digest('hex') === guard.digest, 'Gemini worker guard changed', 4);
     writeFileSync(join(policy,'guards',names[index]), bytes, { mode: 0o400, flag: 'wx' });
   }
-  function json(name: string, value: unknown) {
-    writeFileSync(join(policy,name), JSON.stringify(value), { mode: 0o400 });
+  function json(name: string, value: unknown, folder = policy) {
+    writeFileSync(join(folder,name), JSON.stringify(value), { mode: 0o400 });
   }
   json('settings.json', {
     // The pinned CLI skips early auth validation with useExternal. Its
     // headless startup hook runs before the final, credential-free auth refusal.
     security: { folderTrust: { enabled: true }, auth: p.vertex ? { selectedType: 'vertex-ai', enforcedType: 'vertex-ai' } : { useExternal: true } },
     advanced: { ignoreLocalEnv: true },
+    ...(plainVertex ? { context: { memoryBoundaryMarkers: [], discoveryMaxDirs: 0 } } : {}),
     general: { enableAutoUpdate: false }, telemetry: { enabled: false }, privacy: { usageStatisticsEnabled: false },
     tools: { core: [], exclude: ['run_shell_command','read_file','write_file','replace','web_fetch','google_web_search'] },
     hooksConfig: { enabled: true },
     hooks: {
-      SessionStart: [{ hooks: [{ name: 'review-start', type: 'command', command: '/runtime/node /policy/hook.mjs start' }] }],
-      BeforeTool: [{ matcher: '.*', hooks: [{ name: 'review-deny', type: 'command', command: '/runtime/node /policy/hook.mjs tool' }] }],
+      SessionStart: [{ hooks: [{ name: 'review-start', type: 'command', command: hookCommand('start') }] }],
+      BeforeTool: [{ matcher: '.*', hooks: [{ name: 'review-deny', type: 'command', command: hookCommand('tool') }] }],
     },
-  });
-  json('trust.json', { '/task': 'TRUST_FOLDER' });
+  }, settingsDir);
+  json('trust.json', { [taskDir]: 'TRUST_FOLDER' });
   json('guards.json', names);
-  writeFileSync(join(policy,'hook.mjs'), hook, { mode: 0o400 });
-  if (p.vertex) {
+  writeFileSync(join(policy,'hook.mjs'), hook(taskDir, plainVertex ? marker : '/policy-result', policyDir, node), { mode: 0o400 });
+  if (p.vertex && !plainVertex) {
     writeFileSync(join(policy,'resolv.conf'), readGeminiFile(realpathSync('/etc/resolv.conf'), 16 * 1024), { mode: 0o400 });
     writeFileSync(join(policy,'verify-adc.mjs'), `import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
@@ -230,15 +285,35 @@ if (statSync(path).size > 16384 ||
     createHash('sha256').update(readFileSync(path)).digest('hex') !== process.argv[2]) process.exit(1);
 `, { mode: 0o400 });
   }
-  writeFileSync(join(directory,'task','review.txt'), input, { mode: 0o400 });
+  const packet = join(directory,'task','review.txt');
+  writeFileSync(packet, input, { mode: 0o400 });
+  const hookRan = () => {
+    try { return readGeminiFile(marker, 5).toString('utf8') === 'ready'; }
+    catch { return false; }
+  };
+  if (plainVertex) {
+    const preload = join(policy, 'plain-adc.mjs');
+    writeFileSync(preload, pinCredentialDescriptor(plainVertex.adcDigest), { mode: 0o400 });
+    const prompt = 'Review the supplied read-only advisory packet. Reply with just a JSON object with covered and unproven arrays of short strings, and one short improvement string.';
+    return {
+      directory, executable: node, hookRan,
+      args: ['--import', preload, join(bundle,'gemini.js'), '--approval-mode','default',
+        '--model',p.model,'--output-format','json','--prompt',prompt],
+      plain: { cwd: taskDir, input: packet, env: {
+        PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', HOME: scratch, TMPDIR: scratch,
+        GEMINI_CLI_HOME: scratch, GEMINI_CLI_NO_RELAUNCH: '1',
+        GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(policy,'settings.json'),
+        GEMINI_CLI_SYSTEM_DEFAULTS_PATH: join(policy,'system-defaults.json'),
+        GEMINI_CLI_TRUSTED_FOLDERS_PATH: join(policy,'trust.json'),
+        GOOGLE_GENAI_USE_VERTEXAI: 'true', GOOGLE_CLOUD_PROJECT: plainVertex.project,
+        GOOGLE_CLOUD_LOCATION: plainVertex.location, GOOGLE_APPLICATION_CREDENTIALS: descriptorPath,
+      } },
+    };
+  }
   return {
-    directory, executable: '/usr/bin/unshare',
+    directory, executable: '/usr/bin/unshare', hookRan,
     args: ['--user','--map-root-user','--mount','--propagation','private','--pid','--fork','--kill-child',
       ...(p.vertex ? [] : ['--net']),'/bin/sh','-c',shell,'review',directory,p.model,process.execPath,library,
       p.vertex?.project ?? '', p.vertex?.location ?? '', p.vertex?.adcDigest ?? ''],
-    hookRan: () => {
-      try { return readFileSync(join(directory,'hook'),'utf8') === 'ready'; }
-      catch { return false; }
-    },
   };
 }
