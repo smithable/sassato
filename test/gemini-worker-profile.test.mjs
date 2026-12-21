@@ -9,9 +9,11 @@ import { fileURLToPath } from 'node:url';
 import { initWorkspace } from '../dist/admin.js';
 import { registerCheckout } from '../dist/checkouts.js';
 import { requestStop } from '../dist/control.js';
-import { previewGeminiWorker } from '../dist/gemini-worker-profile.js';
+import { checkGeminiWorkerAssignment, checkGeminiWorkerCheckout, previewGeminiWorker,
+  readGeminiWorkerProfile } from '../dist/gemini-worker-profile.js';
+import { acquireLaunchLock } from '../dist/launch.js';
 import { Store } from '../dist/storage.js';
-import { addTask, submitTask } from '../dist/tasks.js';
+import { addTask, noteTask, submitTask } from '../dist/tasks.js';
 
 const linux = { skip: process.platform !== 'linux' };
 const cli = fileURLToPath(new URL('../bin/sassato.js', import.meta.url));
@@ -139,4 +141,34 @@ test('refuses an occupied launch lock or checkout reservation', linux, t => {
   rmSync(lock);
   f.s.event('supervisor-start', 'gemini-worker', 'requested', { task });
   assert.throws(() => f.preview(task), /existing session, start or checkout binding/);
+});
+
+test('checks builder and reviewer state again under the role lock', linux, t => {
+  const f = fixture(t);
+  const role = 'gemini-worker';
+  const operator = new Store(f.s.path, 'human');
+  t.after(() => operator.close());
+  operator.use('fixture');
+
+  for (const [task, purpose] of [[f.leased(role), 'builder'], [f.review(), 'reviewer']]) {
+    const { file, digest } = f.write(task, { purpose });
+    const profile = readGeminiWorkerProfile(f.s, file, digest);
+    const release = acquireLaunchLock(f.s, role);
+    try {
+      assert.equal(Object.isFrozen(profile), true);
+      checkGeminiWorkerCheckout(f.s, profile);
+      f.s.tx(() => checkGeminiWorkerAssignment(f.s, role, profile));
+      noteTask(operator, task, 'Change after profile approval');
+      assert.throws(() => f.s.tx(() => checkGeminiWorkerAssignment(f.s, role, profile)), /current, unblocked task/);
+    } finally { release(); }
+  }
+
+  const { file, digest } = f.write(f.leased(role));
+  const profile = readGeminiWorkerProfile(f.s, file, digest);
+  const release = acquireLaunchLock(f.s, role);
+  try {
+    checkGeminiWorkerCheckout(f.s, profile);
+    requestStop(operator, [role]);
+    assert.throws(() => f.s.tx(() => checkGeminiWorkerAssignment(f.s, role, profile)), /STOP or an install hold/);
+  } finally { release(); }
 });

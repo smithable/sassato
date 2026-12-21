@@ -46,7 +46,7 @@ function parseProfile(body: Buffer): WorkerProfile {
   return value;
 }
 
-function checkReviewer(store: Store, profile: WorkerProfile, task: Row): void {
+function checkReviewer(store: Store, profile: Readonly<WorkerProfile>, task: Row): void {
   check(task.status === 'review' && task.owner && task.owner !== profile.role,
     'Gemini reviewer requires a submitted task owned by another role', 4);
   const submission = store.get(`SELECT detail FROM events_all WHERE workspace_id=? AND entity='task'
@@ -64,32 +64,46 @@ function checkReviewer(store: Store, profile: WorkerProfile, task: Row): void {
   check(!refused.length, 'Gemini worker review placement is refused', 4);
 }
 
-export function previewGeminiWorker(store: Store, role: string, file: string, digest: string) {
+export function readGeminiWorkerProfile(store: Store, file: string, digest: string): Readonly<WorkerProfile> {
   store.requireHuman();
   check(process.platform === 'linux' && store.path !== ':memory:', 'Gemini worker requires persistent Linux launch admission', 4);
   const body = readGeminiFile(file, 16 * 1024);
   check(createHash('sha256').update(body).digest('hex') === digest, 'Gemini worker profile digest differs from the supplied digest', 4);
-  const profile = parseProfile(body);
-  return store.snapshot(() => {
-    check(Date.now() < profile.expiresAt, 'Gemini worker profile is expired', 4);
-    checkGeminiLaunchContext(store, profile, role, 'worker', true);
-    const task = store.task(profile.task);
-    check(task.version === profile.taskVersion && task.kind === 'work' && !task.human_only &&
-      !pendingHandoff(store, task) && !listBlockers(store, { task: profile.task, limit: 1 }).length,
-      'Gemini worker requires the current, unblocked task assignment', 4);
-    if (profile.purpose === 'reviewer') checkReviewer(store, profile, task);
-    else check(task.status === 'doing' && task.owner === role && (!task.for_role || task.for_role === role) &&
-      task.work_type !== 'review' && Date.parse(task.lease_until) > Date.now(),
-      'Gemini builder requires the current leased build assignment', 4);
+  return Object.freeze(parseProfile(body));
+}
 
-    checkGeminiLaunchReservations(store, profile, 'worker');
+/** A launcher repeats these checks under the role lock and a database transaction before starting a process. */
+export function checkGeminiWorkerAssignment(store: Store, role: string, profile: Readonly<WorkerProfile>): void {
+  check(Date.now() < profile.expiresAt, 'Gemini worker profile is expired', 4);
+  checkGeminiLaunchContext(store, profile, role, 'worker', true);
+  const task = store.task(profile.task);
+  check(task.version === profile.taskVersion && task.kind === 'work' && !task.human_only &&
+    !pendingHandoff(store, task) && !listBlockers(store, { task: profile.task, limit: 1 }).length,
+    'Gemini worker requires the current, unblocked task assignment', 4);
+  if (profile.purpose === 'reviewer') checkReviewer(store, profile, task);
+  else check(task.status === 'doing' && task.owner === role && (!task.for_role || task.for_role === role) &&
+    task.work_type !== 'review' && Date.parse(task.lease_until) > Date.now(),
+    'Gemini builder requires the current leased build assignment', 4);
+
+  checkGeminiLaunchReservations(store, profile, 'worker');
+  check(!store.get(`SELECT 1 FROM checkout_bindings WHERE checkout_id=?
+    AND (workspace_id<>? OR task_id<>? OR role<>?) LIMIT 1`, profile.checkout, store.ws, task.id, role),
+    'Gemini worker worktree was bound to a different assignment', 4);
+}
+
+/** The Git probe can run under the role lock before taking SQLite's writer lock. */
+export function checkGeminiWorkerCheckout(store: Store, profile: Readonly<WorkerProfile>): void {
+  const checkout = inspectCheckout(store, profile.checkout, profile.worktree);
+  check(checkout.git_dir !== checkout.git_common_dir && checkout.head === profile.head &&
+    dirtyManifest(profile.worktree).length === 0, 'Gemini worker requires a clean linked worktree at the profiled commit', 4);
+}
+
+export function previewGeminiWorker(store: Store, role: string, file: string, digest: string) {
+  const profile = readGeminiWorkerProfile(store, file, digest);
+  return store.snapshot(() => {
+    checkGeminiWorkerAssignment(store, role, profile);
     check(!lstatSync(launchLockPath(store, role), { throwIfNoEntry: false }), 'A launch lock already exists for the Gemini role', 4);
-    check(!store.get(`SELECT 1 FROM checkout_bindings WHERE checkout_id=?
-      AND (workspace_id<>? OR task_id<>? OR role<>?) LIMIT 1`, profile.checkout, store.ws, task.id, role),
-      'Gemini worker worktree was bound to a different assignment', 4);
-    const checkout = inspectCheckout(store, profile.checkout, profile.worktree);
-    check(checkout.git_dir !== checkout.git_common_dir && checkout.head === profile.head &&
-      dirtyManifest(profile.worktree).length === 0, 'Gemini worker requires a clean linked worktree at the profiled commit', 4);
+    checkGeminiWorkerCheckout(store, profile);
 
     return { status: 'profile-checked', provider: 'gemini', role, task: profile.task, taskVersion: profile.taskVersion,
       purpose: profile.purpose, head: profile.head, runtimeMode: profile.runtimeMode,

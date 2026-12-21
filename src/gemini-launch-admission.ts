@@ -20,7 +20,7 @@ interface GeminiLaunchProfile {
 
 type LaunchPurpose = 'review' | 'worker';
 
-// The caller holds the role lock and checks the task rules for its own launch purpose.
+// Launchers hold the role lock and check the task rules for their own purpose. A preview only checks eligibility.
 export function checkGeminiLaunchContext(store: Store, profile: GeminiLaunchProfile, role: string,
   purpose: LaunchPurpose, usesProvider: boolean): void {
   check(profile.workspace === store.workspace && profile.role === role,
