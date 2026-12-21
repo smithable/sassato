@@ -904,6 +904,27 @@ export function checkAsk(s: Store, task: string | undefined, options: AskOptions
   seenQuestions(s, options.seen);
   return { row, actor, choices, recipient };
 }
+// A missing command can be disclosed once. Preserve the original question and
+// its time, and record a separate cutoff for the later disclosure.
+export function addQuestionCommand(s: Store, ref: string, command: string): Row {
+  const number = id(ref, 'H'), actor = s.requireActor();
+  text(command, 'command', 10_000);
+  return s.tx(() => {
+    const row = s.get(`SELECT q.*,b.waiting_on FROM questions q JOIN blockers b ON b.id=q.blocker_id AND b.workspace_id=q.workspace_id
+      WHERE q.workspace_id=? AND q.id=?`, s.ws, number);
+    check(row && row.asked_by === actor && !s.relay, 'Only the original asker may supply missing commands', 3);
+    check(row.status === 'pending' && row.command === null, 'A pending question without commands is required', 4);
+    active(s.task(`T${row.task_id}`));
+    const at = now();
+    s.run('UPDATE questions SET command=? WHERE workspace_id=? AND id=?', command, s.ws, number);
+    s.event('question', ref, 'command-added', { command }, at);
+    s.index('question', ref, row.question, JSON.stringify({ options: JSON.parse(row.options), recommendation: row.recommendation, command }),
+      { role: row.waiting_on, status: 'pending', updated_at: at });
+    notify(s, [row.waiting_on], `${ref} now has commands. Review them before answering.`, s.task(`T${row.task_id}`));
+    return { id: ref, command, disclosed_at: at };
+  });
+}
+
 export function askHuman(s: Store, task: string, options: AskOptions, askedBy?: string): Row {
   return s.tx(() => {
     const checked = checkAsk(s, task, options), row = checked.row!, { actor, choices, recipient } = checked;
