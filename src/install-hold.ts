@@ -1,3 +1,4 @@
+import { releaseWait } from './supervisor-release.js';
 // T3102 (Johan H416, Fable's decision): an install hold. While a new sassato build is installed, the pick and new
 // heavy jobs are refused, the supervisor starts no worker, and the live roles are told to pause builds, lints and
 // tests. Running jobs, jobs already waiting and processes are left alone. The hold is its own audit record: events on
@@ -96,6 +97,10 @@ export function holdActive(s: Store, at = Date.now()): Hold | undefined {
  * The clearing round waits, and a process still running the old code must leave launches to a fresh build.
  * Scope the check to the last hold so a later manual clear (e.g. a rollback) still takes effect. */
 export function installWait(s: Store, roundStart?: number): string | undefined {
+  if (roundStart !== undefined) {
+    const waits = releaseWait(s);
+    if (waits) return waits;
+  }
   const last = newestHoldEvent(s);
   if (!last) return;
   const clear = last.action === 'cleared' ? JSON.parse(last.detail) : undefined;

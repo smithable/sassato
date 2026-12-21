@@ -326,7 +326,8 @@ and provider settings, assignment, checkout, reservations, sessions, STOP and
 holds, job and lock checks, policy membership, handled notification cursor and
 running supervisor executable path. If the role has never had a session, a
 verified first start can seed a missing cursor at zero. The executable check
-compares the path of the running `sassato-supervisor.service` to the current CLI.
+requires the running service to match this CLI and the release it loaded.
+An npm link can change while the old process continues to run.
 The runtime directory check observes this CLI's environment. Configured busy
 commands and the Codex app-server settings probe run at start time. The checklist
 does not start a provider session, acquire locks, or write a request.
@@ -683,7 +684,7 @@ A stalled report never authorizes ending or replacing a session.
 
 ### Start at service start, and the runbook for hand-started Codex roles (T2426)
 
-When `supervise run` starts (boot, a WSL restart, its own restart) it asks, once, for every Claude or Codex role that is in all four of `--supervised`, `--replace-roles`, `--actuate-roles` and `--real-roles` and has no managed generation. It writes the same request a human's `supervise start` writes (marked `by: service-start`) and the round acts on it under every check of a first start (STOP, protected locks, jobs, the switch). The role is left alone, with the reason in the log line `start-all`, when: its checkpoint is missing or not current; it has multiple tasks doing or in review, or, with none active, it lacks a unique owned, unblocked open task; no registered checkout matches its working directory; its record, a start, or a block is open; a session of it may still be alive; Codex or its settings are unusable. It never guesses a task, a checkout or a checkpoint. Known limits: a request refused before its intent for a passing reason (a lock, a job, the controller not taken, older than 15 minutes because one role is acted on per round) is not asked again until the service restarts or a human asks; the controller role of the policy must be the supervisor's actor, or nothing is asked.
+Except during the maintenance restart below, when `supervise run` starts (boot, a WSL restart, its own restart) it asks, once, for every Claude or Codex role that is in all four of `--supervised`, `--replace-roles`, `--actuate-roles` and `--real-roles` and has no managed generation. It writes the same request a human's `supervise start` writes (marked `by: service-start`) and the round acts on it under every check of a first start (STOP, protected locks, jobs, the switch). The role is left alone, with the reason in the log line `start-all`, when: its checkpoint is missing or not current; it has multiple tasks doing or in review, or, with none active, it lacks a unique owned, unblocked open task; no registered checkout matches its working directory; its record, a start, or a block is open; a session of it may still be alive; Codex or its settings are unusable. It never guesses a task, a checkout or a checkpoint. Known limits: a request refused before its intent for a passing reason (a lock, a job, the controller not taken, older than 15 minutes because one role is acted on per round) is not asked again until the service restarts or a human asks; the controller role of the policy must be the supervisor's actor, or nothing is asked.
 
 `supervise status [--log PATH]` adds `supervised_roles`: per role the generation and its state, the process and its state, the last heartbeat, the last supervisor action, whether a start is asked or the role is blocked, and the log path.
 
@@ -710,6 +711,63 @@ Without matching evidence an approval contributes a neutral factor of 1. Critica
 5 in the shadow comparison and include a qualifying top reader and any other required readers.
 The existing review, findings, CI and merge rules govern every merge.
 
+### Finishing a supervisor upgrade
+
+A successful migration and doctor check cover the installed CLI. Before declaring
+the supervisor healthy, the authorized operator must also restart and verify
+`sassato-supervisor.service`. Use the stable global CLI path in the unit. Record
+the reviewed full commit and build ID **before** the install. Confirm that there
+are no pending starts, transitions, STOPs or protected jobs. Keep requests paused
+through verification, especially when upgrading an older service that cannot
+read the new inhibition file.
+
+Run the supervisor step only after a successful live install has exited and
+released its lock. Both operator paths require it. Choose the applicable path
+with the reviewed `sha` and `build`, the configured `workspace`, and the approved
+installer directory `ops`. The backup wrapper takes its scheduled time as the
+second argument. Use the same Node installation and coordination database for
+both steps.
+
+```sh
+finish_supervisor_install() {
+  node "$(npm prefix -g)/lib/node_modules/sassato/scripts/finish-supervisor-install.mjs" \
+    "$1" "$workspace" "$sha" "$build"
+}
+
+# Scheduled path
+"$ops/install-after-backup.sh" "$sha" "$not_before" && finish_supervisor_install restart
+
+# Direct path, as a separate alternative
+"$ops/install-repo.sh" --repo "$repo" --commit "$sha" --workspace "$workspace" &&
+  finish_supervisor_install restart
+```
+
+A dry run, a failed install or an unattended installation grant never authorizes
+this action. The script opens the database read-only and takes the installer,
+controller and maintenance locks. It refuses an uncertain controller, a shared
+service group, stop propagation to other units, a busy or unknown check, an
+active hold, pending starts or unsettled transitions. Running workers must be
+in separate generation units. A cancelled, blocked and unregistered start must
+have an empty inactive unit and remains reserved.
+
+The script writes an inhibition file beside the database before restarting the
+supervisor alone. The replacement skips the boot-time start sweep. At startup
+the service records its PID, boot identity and start ticks, workspace, controller,
+database identity, release directory, commit, build and the digests of both
+bootstrap programs. Verification checks the old process exited, the new service
+matches the intended release and the worker inventory is unchanged before
+removing inhibition. Keep the returned JSON with the install record. A successful
+check gives no permission to start, retire or unblock a worker.
+
+On any failure keep starts paused. Inspect the unit and the reported condition.
+If the original service still runs, an authorized retry of
+`finish_supervisor_install restart` checks it again. If a replacement is running,
+use `finish_supervisor_install verify` for the same reviewed build. This never
+restarts a second time. An absent service, changed workers, changed release or
+uncertain ownership requires operator reconciliation. Leave the inhibition
+file in place. A legacy daemon cannot enforce this file. Never use a cleared
+hold or a changed symlink as evidence of recovery.
+
 **Delayed starts after an install (T3884)**
 
 When a new build ended the latest install hold, `supervise status` includes `install_advice`. This describes
@@ -719,7 +777,7 @@ a separate process. Check `sassato supervise log --since 30m` without a role fil
 
 - `fresh supervisor round after install` means the clearing round deferred starts. Let the next round run.
 - `Restart the supervisor on the new build to resume starts` means the running service cannot establish
-  that it has loaded the new build. An operator should restart the supervisor on the installed build.
+  that it has loaded the new build. Follow the supervisor upgrade procedure above.
   A cleared hold alone does not update a running process.
 
 If the install intervenes after a first launch intent but before spawn, the start is refused with

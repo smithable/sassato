@@ -1,0 +1,147 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { copyFileSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fixture } from './fixtures/controller.mjs';
+import { processIdentity } from '../dist/coordination.js';
+import { setWorkspaceSettings } from '../dist/workspace-settings.js';
+import { fenced, publishRelease, readRelease, releaseWait, supervisorUnit, verifyRelease } from '../dist/supervisor-release.js';
+import { finishSupervisorInstall } from '../dist/supervisor-install.js';
+import { successorRound } from '../dist/supervisor-successor.js';
+import { START, openStart } from '../dist/supervisor-start.js';
+
+function setup(t) {
+  const f=fixture(t), {s,dir}=f;
+  f.lock.close(); f.maintenance.close();
+  const stop=join(dir,'STOP'), lock=join(dir,'protected.lock');
+  writeFileSync(lock,'');
+  s.actor='human';
+  setWorkspaceSettings(s,{stop_file:stop,busy_checks:[{name:'protected',type:'flock',path:lock}]});
+  s.actor='reviewer';
+  const root=join(dir,'release'), commit='a'.repeat(40);
+  mkdirSync(join(root,'dist'),{recursive:true});
+  for(const name of ['build-info.json','supervised-bootstrap.js','supervisor-unit-bootstrap.js'])
+    copyFileSync(join('dist',name),join(root,'dist',name));
+  writeFileSync(join(root,'INSTALLED_COMMIT'),commit);
+  const release=readRelease(root);
+  let pid=100, restarts=0;
+  const group='/fixture/'+supervisorUnit;
+  const io={
+    identity:p=>'boot:'+p, gone:p=>p!==pid, retries:0,
+    service:()=>({pid,identity:'boot:'+pid,role:'reviewer',workspace:'demo',locks:[lock],executable:join(root,'bin/sassato.js'),unit:{active:'active',mainPid:pid,cgroup:group}}),
+    units:{members:g=>g===group?[pid]:[],cgroupOf:()=>group,cgroup:u=>'/fixture/'+u,show:()=>({active:'inactive'})},
+    verify:()=>release, restart:()=>{restarts++;pid++;},
+  };
+  const finish=(action='restart')=>finishSupervisorInstall(s,{root,commit,build:release.build},action,io);
+  return {f,s,root,stop,io,release,finish,restarts:()=>restarts};
+}
+
+test('repointing the CLI after load leaves a pending request untouched even with no install hold', async t=>{
+  const {s,dir}=fixture(t), link=join(dir,'sassato'), cli=resolve('bin/sassato.js');
+  symlinkSync(cli,link);
+  assert.throws(()=>publishRelease(s,link,'wrong'),/Restart/);
+  const close=publishRelease(s,link,readRelease(process.cwd()).build);
+  try {
+    const start=processIdentity(process.pid);
+    assert.equal(verifyRelease(s,process.pid,start,s.actor,link).build,readRelease(process.cwd()).build);
+    assert.throws(()=>verifyRelease(s,process.pid,start+'0',s.actor,link),/Restart/);
+    assert.throws(()=>verifyRelease(s,process.pid,start,'other',link),/Restart/);
+    s.event(START,'builder','requested',{task:'T1',checkout:'fixture'});
+    const before=openStart(s,'builder');
+    unlinkSync(link); symlinkSync(resolve('package.json'),link);
+    assert.match(releaseWait(s),/Restart/);
+    const log=[];
+    await successorRound(s,Date.now()+3600000,{locks:[],log:e=>log.push(e)});
+    assert.match(log[0].waits,/Restart/);
+    assert.deepEqual(openStart(s,'builder'),before);
+    unlinkSync(link);
+    assert.match(releaseWait(s),/Restart/);
+  } finally {close();}
+  assert.throws(()=>verifyRelease(s,process.pid,processIdentity(process.pid),s.actor,cli),/Restart/);
+});
+
+test('operator verifies changed PID, build and both bootstraps, then removes inhibition',async t=>{
+  const {s,finish,release,restarts}=setup(t);
+  const result=await finish();
+  assert.equal(result.pid,101);assert.equal(result.build,release.build);
+  assert.deepEqual(result.bootstrap,release.bootstrap);
+  assert.equal(restarts(),1);assert.equal(fenced(s),false);
+  await assert.rejects(finish('verify'),/No pending/);
+});
+
+test('failed restart stays inhibited, explicit recovery restarts only the verified original',async t=>{
+  const {s,io,finish,restarts}=setup(t), restart=io.restart;
+  io.restart=()=>{throw new Error('inert failure');};
+  await assert.rejects(finish(),/inert failure/);
+  assert.match(releaseWait(s),/pending/);
+  await assert.rejects(finish('verify'),/Previous supervisor/);
+  io.restart=restart;
+  await finish();assert.equal(restarts(),1);assert.equal(fenced(s),false);
+});
+
+test('wrong loaded build after restart requires verify instead of a second restart',async t=>{
+  const {s,io,finish,release,restarts}=setup(t);
+  io.verify=()=>({...release,build:'b'.repeat(16)});
+  await assert.rejects(finish(),/different release/);
+  assert.equal(fenced(s),true);
+  await assert.rejects(finish(),/changed/);
+  io.verify=()=>release;await finish('verify');
+  assert.equal(fenced(s),false);assert.equal(restarts(),1);
+});
+
+for (const [label,change,reason] of [
+  ['STOP',r=>writeFileSync(r.stop,''),/STOP/],
+  ['new request',r=>r.s.event(START,'builder','requested',{task:'T1'}),/pending start/],
+  ['shared service group',r=>{r.io.units.members=()=>[100,200];},/not alone/],
+  ['changed bootstrap',r=>writeFileSync(join(r.root,'dist/supervised-bootstrap.js'),'wrong'),/bootstrap differs/],
+  ['different commit',r=>writeFileSync(join(r.root,'INSTALLED_COMMIT'),'b'.repeat(40)),/intended release/],
+  ['unknown prior controller',r=>{r.io.gone=()=>false;},/ownership uncertain/],
+  ['pending launch',pending,/Pending or uncertain/],
+]) test('no supervisor restart on '+label,async t=>{
+  const r=setup(t);await change(r);
+  await assert.rejects(r.finish(),reason);assert.equal(r.restarts(),0);
+});
+
+async function pending({f}) {
+    const {acquireSupervisorLock}=await import('../dist/supervisor-locks.js');
+    const {FixtureController}=await import('../dist/fixture-controller.js');
+    const lock=acquireSupervisorLock(f.controllerPath,'exclusive'), maintenance=acquireSupervisorLock(f.maintenancePath,'exclusive');
+    try {
+      return await new FixtureController(f.s,lock).beginLaunch({role:'builder',task:f.task.id,checkout:f.checkout.checkout_id,directory:f.root,configuration:f.configuration,idempotency_key:'pending'},maintenance);
+    } finally {maintenance.close();lock.close();}
+}
+
+test('restart preserves a running worker in its own generation unit',async t=>{
+  const r=setup(t), {s,io}=r;
+  const {transition_id}=await pending(r);
+  s.run("UPDATE managed_workers SET state='running',pid=42,process_start='boot:42'");
+  s.run("UPDATE managed_transitions SET state='complete',bootstrap_pid=42,bootstrap_start='boot:42',bootstrap_released_at=?,launch_token_hash=NULL WHERE id=?",new Date().toISOString(),transition_id);
+  const before=s.get('SELECT * FROM managed_workers');
+  const group=io.units.cgroup('sassato-gen-'+before.id+'-1.service');
+  const supervisor=io.service().unit.cgroup, members=io.units.members;
+  io.units.members=g=>g===group?[42]:members(g);
+  io.units.show=()=>({active:'active',cgroup:group});
+  io.units.cgroupOf=p=>p===42?group:supervisor;
+  assert.equal((await r.finish()).workers,1);
+  assert.deepEqual(s.get('SELECT * FROM managed_workers'),before);
+  io.units.cgroupOf=()=>supervisor;
+  await assert.rejects(r.finish(),/separation uncertain/);
+  assert.equal(r.restarts(),1);
+});
+
+test('STOP during supervisor restart leaves verification pending',async t=>{
+  const {s,io,stop,finish,restarts}=setup(t), restart=io.restart;
+  io.restart=()=>{restart();writeFileSync(stop,'');};
+  await assert.rejects(finish(),/STOP/);
+  assert.equal(fenced(s),true);
+  unlinkSync(stop);
+  await finish('verify');
+  assert.equal(restarts(),1);
+});
+
+test('missing release receipt after restart leaves verification pending',async t=>{
+  const {s,io,finish}=setup(t);
+  io.verify=()=>{throw new Error('receipt missing');};
+  await assert.rejects(finish(),/receipt missing/);
+  assert.equal(fenced(s),true);
+});
