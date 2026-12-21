@@ -755,10 +755,17 @@ controller and maintenance locks. It refuses an uncertain controller, a shared
 service group, stop propagation to other units, a busy or unknown check, an
 active hold, pending starts or unsettled transitions. Running workers must be
 in separate generation units. A cancelled, blocked and unregistered start must
-have an empty inactive unit and remains reserved.
+have an empty inactive unit and remains reserved. The operator script checks
+for a human terminal or an inherited install assistant role. This helps prevent
+accidental use. Same-user processes can imitate the origin and write files.
+The verification record checks consistency only. Separate authorization is
+required for each operator action.
 
-The script writes an inhibition file beside the database before restarting the
-supervisor alone. The replacement skips the boot-time start sweep. At startup
+The script checks stop propagation before publishing the inhibition file
+and again before restarting the supervisor alone. It flushes a complete
+record before publishing it exclusively beside the database. An unreadable
+record stops recovery and requires separate operator investigation.
+The replacement skips the boot-time start sweep. At startup
 the service records its PID, boot identity and start ticks, workspace, controller,
 database identity, release directory, commit, build and the digests of both
 bootstrap programs. Verification checks the old process exited, the new service
@@ -775,9 +782,19 @@ On any failure keep starts paused. Inspect the unit and the reported condition.
 If the original service still runs, an authorized retry of
 `finish_supervisor_install restart` checks it again. If a replacement is running,
 use `finish_supervisor_install verify` for the same reviewed build. This never
-restarts a second time. If a previously inventoried worker exits, verification
+restarts a second time. If a worker exits before or during this step, verification
 requires proof of exit and an empty inactive or failed generation unit. Its
 unchanged reservation stays with the controller for reconciliation.
+
+If restart stopped the supervisor but the replacement failed to start, keep
+requests paused. Confirm the unit still runs the reviewed entry point with
+the recorded controller, workspace and protected locks. With separate
+authorization use `finish_supervisor_install start` for the same target.
+This requires a pending inhibition record, an inactive or failed unit, a
+zero main PID, an empty supervisor group and proof that the original process
+exited. The script starts only that unit under the locks and checks the new
+process, release and workers before lifting inhibition. A failed check leaves
+the guard in place. If the service has since started, use `verify` instead.
 
 If a separately authorized installation or rollback changes the target while
 verification is pending, use the newly reviewed script with the new commit and
@@ -786,7 +803,7 @@ requires the original database and controller, unchanged worker records and
 proof that the original supervisor is still current or has exited. It replaces
 the inhibition record under all three locks before restarting and verifying
 the current installation. After retargeting, use the normal retry or verify
-step for that target. An absent service, changed workers, a build without
+step for that target. A missing unit definition, changed workers, a build without
 this recovery mechanism or uncertain ownership requires operator reconciliation.
 Never remove the inhibition file by hand or restart the unit directly.
 A legacy daemon cannot enforce this file. Never use a cleared

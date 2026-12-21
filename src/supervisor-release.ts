@@ -1,7 +1,7 @@
 // A service started through a symlink keeps the old JS after an atomic install.
 // Resolving argv again is necessary, but it cannot say what that process loaded.
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { processIdentity } from './coordination.js';
@@ -41,10 +41,15 @@ const proof = (s: Store, pid: number, start: string, role: string, release: Rele
   ({ pid, start, role, workspace: s.workspace, db: coordinationIdentity(s.path), release });
 const running = new WeakMap<Store, { release: Release; path: string }>();
 
-export function replaceRecord(file: string, value: unknown): void {
+export function publishRecord(file: string, value: unknown, exclusive = false): void {
   const tmp = file + '.' + randomUUID() + '.tmp';
-  writeFileSync(tmp, JSON.stringify(value), { mode: 0o600, flag: 'wx' });
-  try { renameSync(tmp, file); } catch (error) { unlinkSync(tmp); throw error; }
+  const fd = openSync(tmp,'wx',0o600);
+  try {
+    try { writeFileSync(fd,JSON.stringify(value)); fsyncSync(fd); }
+    finally { closeSync(fd); }
+    if (exclusive) linkSync(tmp,file);
+    else renameSync(tmp,file);
+  } finally { if (lstatSync(tmp,{throwIfNoEntry:false})) unlinkSync(tmp); }
 }
 
 // Unlike the process receipt this persists across ordinary reboots, only for the
@@ -55,7 +60,7 @@ const stamp = (s: Store, role: string, release: Release) =>
 
 export function recordVerification(s: Store, role: string, release: Release): void {
   check(fenced(s) && release.commit, 'Verification requires a pending installed build', 4);
-  replaceRecord(verified(s), stamp(s,role,release));
+  publishRecord(verified(s), stamp(s,role,release));
 }
 
 export function awaitingVerification(s: Store, role: string, release = readRelease(root)): boolean {
@@ -73,7 +78,7 @@ export function publishRelease(s: Store, path: string, loadedBuild: string | und
   const release = readRelease(root), start = processIdentity(process.pid);
   check(start && loadedBuild === release.build && entry(path), mismatch, 4);
   const file = receipt(s, process.pid);
-  replaceRecord(file, proof(s, process.pid, start, s.requireActor(), release));
+  publishRecord(file, proof(s, process.pid, start, s.requireActor(), release));
   running.set(s, { release, path });
   return () => { running.delete(s); unlinkSync(file); };
 }

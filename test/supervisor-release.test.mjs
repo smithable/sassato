@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fixture } from './fixtures/controller.mjs';
 import { processIdentity } from '../dist/coordination.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
-import { awaitingVerification, fenced, publishRelease, readRelease, releaseWait, supervisorUnit, verifyRelease } from '../dist/supervisor-release.js';
-import { finishSupervisorInstall } from '../dist/supervisor-install.js';
+import { awaitingVerification, fenced, installFence, publishRecord, publishRelease, readRelease, releaseWait, supervisorUnit, verifyRelease } from '../dist/supervisor-release.js';
+import { checkInstallOperator, finishSupervisorInstall } from '../dist/supervisor-install.js';
 import { successorRound } from '../dist/supervisor-successor.js';
 import { START, openStart } from '../dist/supervisor-start.js';
 
@@ -27,6 +27,7 @@ function setup(t) {
   let pid=100, restarts=0;
   const group='/fixture/'+supervisorUnit;
   const io={
+    preflight(){}, start(){assert.fail('unexpected start');},
     identity:p=>'boot:'+p, gone:p=>p!==pid, retries:0,
     service:()=>({pid,identity:'boot:'+pid,role:'reviewer',workspace:'demo',locks:[lock],executable:join(root,'bin/sassato.js'),unit:{active:'active',mainPid:pid,cgroup:group}}),
     units:{members:g=>g===group?[pid]:[],cgroupOf:()=>group,cgroup:u=>'/fixture/'+u,show:()=>({active:'inactive'})},
@@ -105,6 +106,60 @@ test('only explicit recovery can retarget an interrupted install, without an unf
   await run('restart');
   assert.equal(restarts(),2);
   assert.equal(awaitingVerification(s,'reviewer',release),false);
+});
+
+test('operator origin excludes unattended callers, self-declared assistants and ordinary workers',t=>{
+  const {s}=setup(t);
+  s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,'hassist','agent')",s.ws);
+  assert.throws(()=>checkInstallOperator(s,undefined,undefined,false),/terminal/);
+  assert.throws(()=>checkInstallOperator(s,'builder','hassist',true),/Conflicting/);
+  assert.throws(()=>checkInstallOperator(s,'builder',undefined,true),/human terminal/);
+  assert.throws(()=>checkInstallOperator(s,undefined,'hassist',false),/human terminal/);
+  checkInstallOperator(s,'hassist','hassist',false);
+  checkInstallOperator(s,undefined,undefined,true);
+});
+
+test('dependency checks precede publication and repeat before restarting',async t=>{
+  const {s,io,finish,restarts}=setup(t);
+  io.preflight=()=>{throw new Error('propagation unknown');};
+  await assert.rejects(finish(),/propagation/);
+  assert.equal(fenced(s),false);
+  io.preflight=()=>{if(fenced(s))throw new Error('relations changed');};
+  await assert.rejects(finish(),/relations changed/);
+  assert.equal(fenced(s),true);
+  assert.equal(restarts(),0);
+});
+
+test('an exclusive record never publishes partial data or overwrites another fence',t=>{
+  const {s}=setup(t), file=installFence(s);
+  assert.throws(()=>publishRecord(file,{bad:1n},true),/BigInt/);
+  assert.equal(fenced(s),false);
+  publishRecord(file,{first:true},true);
+  assert.throws(()=>publishRecord(file,{second:true},true),/EEXIST/);
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),{first:true});
+});
+
+test('an explicit start recovers a failed restart only under the existing fence and positive absence',async t=>{
+  const {s,io,finish,stop,restarts}=setup(t);
+  const original=io.service(), restart=io.restart, members=io.units.members;
+  await assert.rejects(finish('start'),/No pending/);
+  io.restart=()=>{throw new Error('failed after stop');};
+  await assert.rejects(finish(),/failed after stop/);
+  io.units.show=()=>({active:'failed',mainPid:0,cgroup:''});
+  await assert.rejects(finish('start'),/No proof/);
+  io.units.members=()=>[];
+  await assert.rejects(finish('start'),/No proof/);
+  io.gone=()=>true;
+  io.units.show=()=>({active:'activating',mainPid:0,cgroup:''});
+  await assert.rejects(finish('start'),/No proof/);
+  io.units.show=()=>({active:'inactive',mainPid:0,cgroup:''});
+  writeFileSync(stop,'STOP');
+  await assert.rejects(finish('start'),/STOP/);
+  unlinkSync(stop);
+  io.start=()=>{assert.equal(fenced(s),true);io.units.members=members;restart();};
+  assert.equal((await finish('start')).pid,original.pid+1);
+  assert.equal(fenced(s),false);
+  assert.equal(restarts(),1);
 });
 
 test('failed restart stays inhibited, explicit recovery restarts only the verified original',async t=>{
@@ -190,7 +245,12 @@ test('exit during restart requires positive process and empty unit evidence, pre
   assert.equal(restarts(),1);
   assert.deepEqual(s.get('SELECT * FROM managed_workers'),before);
   assert.equal(fenced(s),false);
+  io.gone=(p,start)=>p!==42 && gone(p,start);
   await assert.rejects(finish(),/separation uncertain/);
+  assert.equal(fenced(s),false);
+  io.gone=gone;
+  assert.equal((await finish()).workers,1);
+  assert.deepEqual(s.get('SELECT * FROM managed_workers'),before);
 });
 
 test('STOP during supervisor restart leaves verification pending',async t=>{
