@@ -1316,11 +1316,18 @@ for(const [label,arrange,checkpoint,reason] of [
   ['the task is not the role\'s',f=>f.s.run("UPDATE tasks SET owner='reviewer'"),()=>current,/no eligible owned task/],
   ['a STOP is active',f=>writeFileSync(workspaceSettings(f.s).stop_file,''),()=>current,/STOP/],
   ['the role is blocked',f=>f.s.event('supervisor-replace','builder','blocked',{phase:'t',reason:'t'}),()=>current,/blocked/],
+  ['a numbered worker holds the checkout',f=>f.s.event('allocation-reservation','fixture','reserved',
+    {alias:'sonnet-2',task:'T999',checkout:f.checkout.checkout_id}),()=>current,/numbered allocation/],
+  ['a pending start holds the task',f=>f.s.event('supervisor-start','another','requested',
+    {task:f.task.id,checkout:'another'}),()=>current,/pending start/],
+  ['another request holds the last seat',f=>f.s.event('supervisor-start','another','requested',
+    {task:'T999',checkout:'another'}),()=>current,/all in use or asked for/],
 ])test(`start-all leaves a role alone and says why when ${label} (T2426)`,t=>{
   const {f,io,outcome}=unstarted(t);arrange(f);
+  const before=outcome();
   const out=startAll(f.s,io,['claude'],checkpoint);
   assert.equal(out[0].started,false,JSON.stringify(out));assert.match(out[0].reason,reason);
-  assert.deepEqual(outcome(),[]);
+  assert.deepEqual(outcome(),before);
 });
 test('start-all respects a provider filter and discovers an owned open Claude task by default',t=>{
   const {f,io,outcome}=unstarted(t);

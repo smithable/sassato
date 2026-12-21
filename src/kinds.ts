@@ -30,7 +30,7 @@ export function slotsOf(s: Store, kind: string): Slots {
   kindValue(kind);
   const prefix = kind.slice(0, -2), [family, advisor, ...more] = prefix.split('-'), settings = workspaceSettings(s), out = keptOut(s);
   const policy = getSupervisorPolicy(s), number = (r: string) => Number(r.slice(prefix.length + 1));
-  const names = policy ? policy.worker_roles : s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0", s.ws).map(r => String(r.name));
+  const names = policy ? policy.worker_roles : s.all("SELECT name FROM roles WHERE workspace_id=? AND name NOT GLOB '@*' AND kind='agent' AND viewer=0", s.ws).map(r => String(r.name));
   const result: Slots = { kind, slots: [], left: [] };
   for (const role of names.filter(n => n.startsWith(`${prefix}-`) && /^[0-9]+$/.test(n.slice(prefix.length + 1))).sort((a, b) => number(a) - number(b))) {
     const r = s.get('SELECT kind,provider,model FROM roles WHERE workspace_id=? AND name=?', s.ws, role);

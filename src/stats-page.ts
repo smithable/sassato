@@ -41,7 +41,7 @@ export function statsPage(s: Store, days: number, now = new Date()): Row {
     check(s.role(reader).viewer === 1 && (workspaceSettings(s).stats_viewers ?? []).includes(reader), 'The statistics are read only by a viewer role a human named with workspace set --stats-viewers', 3);
     check(DAYS.includes(days), '--days is 1 (today), 7 or 30', 2);
     const from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days + 1).getTime(), to = now.getTime(), since = new Date(from).toISOString();
-    const roles = s.all("SELECT name,model FROM roles WHERE workspace_id=? AND kind='agent' AND viewer IS NOT 1 ORDER BY name", s.ws);
+    const roles = s.all("SELECT name,model FROM roles WHERE workspace_id=? AND name NOT GLOB '@*' AND kind='agent' AND viewer IS NOT 1 ORDER BY name", s.ws);
     // Minutes before the first event that is still kept were not measured; nor are those whose events were archived in part.
     const first = s.get('SELECT created_at FROM events WHERE workspace_id=? ORDER BY id LIMIT 1', s.ws)?.created_at, timeFrom = Math.max(from, first ? Math.floor(Date.parse(first) / MINUTE) * MINUTE : to);
     const archived = Boolean(s.get('SELECT 1 FROM archive_events WHERE workspace_id=? AND id>=? AND created_at>=? LIMIT 1', s.ws, firstIdFrom(s, since), since));

@@ -17,7 +17,7 @@ import { registerCheckout } from '../dist/checkouts.js';
 import { placementRound, PLACEMENT } from '../dist/supervisor-placement.js';
 import { idleBlocker, idleAlreadyAsked, IDLE_RETRY_MS } from '../dist/supervisor-idle.js';
 import { offerSameFiles, startNext, assertFinishStart, returnPicked } from '../dist/supervisor-next.js';
-import { openStart } from '../dist/supervisor-start.js';
+import { openStart, requestStart, startConflict } from '../dist/supervisor-start.js';
 import { placementWarning } from '../dist/pick.js';
 
 // T4227: the placement step, in synthetic rounds. Workers are managed records whose recorded process is this test's own,
@@ -352,6 +352,41 @@ test('review round 2: a task no longer ready at the write is not placed, though 
   assert.deepEqual(f.round().filter((p) => p.task === id), []);
   f.s.tx = real;
   assert.equal(f.s.task(id).owner, null);
+});
+
+test('manual starts reserve checkout, task and seat before placement and obey STOP (T4288)', (t) => {
+  const f = fixture(t, { start: ['b'] });
+  const task = f.task('Manual', { owner: 'a' });
+  requestStart(f.s, 'a', task, f.checkout);
+  assert.match(startConflict(f.s, 'b', 'another-checkout', task), /pending start/);
+  f.retired('b');
+  const next = f.task('Fresh');
+  assert.equal(f.round()[0].outcome, 'waiting');
+  assert.equal(f.s.task(next).owner, null);
+  assert.equal(openStart(f.s, 'b'), undefined);
+  const g = fixture(t, { maximum: 1 });
+  const manual = g.task('Manual', { owner: 'a' });
+  requestStop(g.s, ['lead']);
+  assert.throws(() => requestStart(g.s, 'a', manual, g.checkout), /STOP/);
+  assert.equal(openStart(g.s, 'a'), undefined);
+  const h = fixture(t, { maximum: 1 });
+  h.live('c');
+  const full = h.task('Full', { owner: 'a' });
+  assert.throws(() => requestStart(h.s, 'a', full, h.checkout), /all in use/);
+  assert.equal(openStart(h.s, 'a'), undefined);
+});
+
+test('only a matching managed launch and pending start share a seat (T4288)', (t) => {
+  const f = fixture(t, { start: ['a'], placement: ['a'], maximum: 2 });
+  f.retired('a');
+  const other = f.task('For c', { owner: 'c', needs: 'sonnet' });
+  const request = f.s.event('supervisor-start', 'c', 'requested', { task: other, checkout: 'other-checkout' });
+  f.live('c', other);
+  const task = f.task('Needs a slot', { area: 'docs' });
+  assert.equal(f.round()[0].outcome, 'waiting', 'an unrelated generation still occupies a seat');
+  f.s.run('UPDATE managed_transitions SET idempotency_key=? WHERE worker_id=?', `start-${request}`, 'w-c');
+  f.round();
+  assert.equal(openStart(f.s, 'a')?.task, task);
 });
 
 test('review round 2: every start asked for counts against maximum_workers, whoever asked (T4227)', (t) => {

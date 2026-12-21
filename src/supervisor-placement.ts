@@ -14,7 +14,7 @@ import { isModelTier } from './model-needs.js';
 import { barredRoles, LIGHT_CATEGORIES, pick, PICK_MIN_MB, placementWarning, readyRows, type PickOptions } from './pick.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { positivelyGone } from './supervisor-monitor.js';
-import { openStart, rolesAsked, START, startable } from './supervisor-start.js';
+import { openStart, recordStartRequest, START, startable, startConflict, usedStartSeats } from './supervisor-start.js';
 import { loadavg } from 'node:os';
 import { machine } from './jobs.js';
 import { change, pendingHandoff } from './tasks.js';
@@ -346,7 +346,7 @@ function apply(s: Store, row: Row, plan: Plan, again: () => Plan, ready = true):
     if (plan.kind && plan.outcome === 'fresh-start') {
       // startNext's hold: the request first, the task held for it, only the generation launched for it may take it.
       const { provider, model } = s.role(role);
-      const request = s.event(START, role, 'requested', { task, checkout: plan.checkout, by: PLACEMENT_BY, picked: true, provider, model, reserved: { kind: plan.kind, retired: lastRetired(s, role) } });
+      const request = recordStartRequest(s, role, { task, checkout: plan.checkout, by: PLACEMENT_BY, picked: true, provider, model, reserved: { kind: plan.kind, retired: lastRetired(s, role) } });
       change(s, current, { owner: role }, 'assigned', { note: `Held for ${role}'s fresh start by the supervisor's placement: ${plan.reason}`, reservation: { request, kind: plan.kind, slot: role } });
       const placed = { ...base, request, kind: plan.kind };
       s.event(PLACEMENT, task, 'fresh-start', placed);
@@ -362,7 +362,7 @@ function apply(s: Store, row: Row, plan: Plan, again: () => Plan, ready = true):
     if (plan.outcome === 'fresh-start') {
       change(s, current, { owner: role, for_role: role }, 'assigned', { note: `Given to ${role} by the supervisor's placement for a fresh start: ${plan.reason}` });
       const { provider, model } = s.role(role);
-      const request = s.event(START, role, 'requested', { task, checkout: plan.checkout, by: PLACEMENT_BY, picked: true, provider, model });
+      const request = recordStartRequest(s, role, { task, checkout: plan.checkout, by: PLACEMENT_BY, picked: true, provider, model });
       const placed = { ...base, request };
       s.event(PLACEMENT, task, 'fresh-start', placed);
       return placed;
@@ -409,13 +409,12 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
     if (s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)) return `${role} has a generation already`;
     if (openStart(s, role)) return `${role} has a start asked for already`;
     // Every start asked for and not answered counts, whoever asked for it.
-    const used = Number(s.get('SELECT count(*) n FROM managed_workers WHERE workspace_id=?', s.ws)!.n) + rolesAsked(s).length;
+    const used = usedStartSeats(s);
     if (used >= policy.maximum_workers) return `the policy's ${policy.maximum_workers} workers are all in use or asked for`;
     const checkout = lastCheckout(s, role);
     if (!checkout) return `no checkout is known for ${role}`;
-    // T4268: the launch's own reservation check (supervisor-check's checkout-reservation), which startable does not make.
-    if (s.get('SELECT 1 FROM checkout_bindings WHERE released_at IS NULL AND (role=? OR checkout_id=?)', role, checkout)
-      || s.get('SELECT 1 FROM managed_workers WHERE checkout_id=?', checkout)) return `${role}'s checkout is bound or reserved by a launch`;
+    const conflict = startConflict(s, role, checkout);
+    if (conflict) return conflict;
     try { startable(s, role, undefined, checkout, true, (condition, verify) => { if (condition !== 'task') verify(); }); }
     catch (error) { return `${role} cannot be started: ${String((error as Error).message ?? error).slice(0, 300)}`; }
     return undefined;
@@ -424,7 +423,7 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
     if (round.heavyGiven && s.task(task).heavy === 1) return 'no room: a heavy task was given already this round';
     const no = startBlock(role);
     if (no) return no;
-    const policy = getSupervisorPolicy(s)!, used = Number(s.get('SELECT count(*) n FROM managed_workers WHERE workspace_id=?', s.ws)!.n) + rolesAsked(s).length;
+    const policy = getSupervisorPolicy(s)!, used = usedStartSeats(s);
     const room = pick(s, { ...io.room, slots: policy.maximum_workers - used, needs: roleClasses(s, role), noKinds: true });
     return room.picked.some((p) => p.task === task && p.to === 'new worker') ? undefined : `no room: ${room.reason ?? 'the pick does not give it to a new worker now'}`;
   };

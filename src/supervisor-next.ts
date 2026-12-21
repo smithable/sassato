@@ -8,7 +8,7 @@ import { activeStop } from './control.js';
 import { send } from './coordination.js';
 import { isOwnedUnblockedOpenTask } from './checkouts.js';
 import { holdActive, holdReason } from './install-hold.js';
-import { openStart, startable, START, type Asked } from './supervisor-start.js';
+import { openStart, recordStartRequest, startable, startConflict, type Asked } from './supervisor-start.js';
 import { change, pendingHandoff } from './tasks.js';
 import { currentReservation, holdOf, liveFor, slotOf } from './kinds.js';
 import { placementCheck, roleClasses } from './placement.js';
@@ -91,14 +91,16 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
     }
   } catch (error) { return { reason: String((error as Error).message ?? error).slice(0, 1000) }; }
   const task = `T${row.id}`, { provider, model } = s.role(role);
+  const conflict = startConflict(s, role, checkout, task);
+  if (conflict) return { reason: conflict };
   if (row.for_kind && !row.owner) {
     // T4155: work for a kind is held for this start, its request written first and kept the role's last START event.
-    const request = s.event(START, role, 'requested', { task, checkout, by: FINISH, picked, provider, model, reserved: { kind: row.for_kind, retired: retiring ?? null } });
+    const request = recordStartRequest(s, role, { task, checkout, by: FINISH, picked, provider, model, reserved: { kind: row.for_kind, retired: retiring ?? null } });
     change(s, row, { owner: role }, 'assigned', { note: `Held for ${role}'s fresh start by the supervisor: ${reason}`, reservation: { request, kind: row.for_kind, slot: role } });
     return { task, reason };
   }
   if (row.owner !== role) change(s, row, { owner: role, for_role: role }, 'assigned', { note: `Given to ${role} by the supervisor for a fresh start: ${reason}` });
-  s.event(START, role, 'requested', { task, checkout, by: FINISH, picked, provider, model });
+  recordStartRequest(s, role, { task, checkout, by: FINISH, picked, provider, model });
   return { task, reason };
 }
 

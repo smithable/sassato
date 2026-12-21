@@ -115,7 +115,7 @@ export function supervisorStatus(s:Store,clock=Date.now()):Row {
     const runtime=sessions(s), settings=workspaceSettings(s);
     const management_roles=(settings.supervised_roles??[]).filter(role=>
       settings.replace_roles?.includes(role) && settings.actuate_roles?.includes(role) && settings.real_roles?.includes(role)).sort();
-    const workers=s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND viewer IS NOT 1 ORDER BY name LIMIT 100",s.ws).map(({name:role})=>{
+    const workers=s.all("SELECT name FROM roles WHERE workspace_id=? AND name NOT GLOB '@*' AND kind='agent' AND viewer IS NOT 1 ORDER BY name LIMIT 100",s.ws).map(({name:role})=>{
       const worker=s.get("SELECT id,generation,state,controller_id,ping_epoch,json_extract(context,'$.evidence_kind') AS mode FROM managed_workers WHERE workspace_id=? AND role=?",s.ws,role);
       const prior=s.get('SELECT * FROM supervisor_pings WHERE workspace_id=? AND role=? AND generation=? ORDER BY rowid DESC LIMIT 1',s.ws,role,worker?.generation??0);
       const ping=currentPing(s,role);

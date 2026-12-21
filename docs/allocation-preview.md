@@ -57,6 +57,41 @@ Inventory at 789e6ec1. These are boundaries a later identity migration must cove
 | Approval and archives | `relay-approval.ts` matches human and relay names. `archive.ts` reads role cursors, retains recent checkpoints and copies receipts by message and recipient. | Keep historical approvals, event identities, archive keys and restore checks separate across incarnations. |
 | Hooks and tools | `examples/claude-hook.mjs` registers sessions and heartbeats using the role environment. `scripts/wake-loop-demo.sh` demonstrates name-based wake and progress. External worktree, job and merge scripts use session names for paths, queue labels or attribution. | Require identity-aware clients and isolate directories, logs and provider state. A label alone cannot authorize an action. |
 
+## Synthetic reservations
+
+The separate T4288 fixture exercises `reserveSynthetic` against a temporary
+database. Run `npm test -- test/allocation-template.test.mjs` to check it.
+There is no CLI or supervisor service entry point for numbered allocation.
+
+Only a direct human actor can approve a template, its budget, allocation or
+reuse. Each control has its own revision. A replacement template needs fresh
+approvals. A missing or zero limit prevents reservation. Revocation blocks new
+use and leaves existing reservations charged. Neither switch starts enabled.
+
+The fixture treats any matching work class in the relevant worker pool as a
+reason to defer to ordinary placement. It never interprets a busy worker as
+proof that another number is needed. A recent refused start or two failed
+task holds in the last day block the same demand across numbers.
+
+One database transaction checks the task version, STOP, controller, template,
+capacity and checkout, then records a permanent principal and a reservation.
+Pending requests and managed workers share a seat only when the transition
+identifies that request and generation. All workspaces contribute to host and
+provider counts. An unknown provider counts against every provider. Static
+start requests, including service startup, check shared task, role, checkout
+and local seat availability before recording an intent. An outstanding
+numbered reservation carries its shared host and provider ceilings until
+release, including after revocation. An unused template budget alone has
+no effect on ordinary starts. A first attended launch shares the workspace
+limit with manual starts. An exited or stopped worker still occupies a seat
+until retirement removes its record. A static role cannot take a reserved
+number in another workspace or disguise it with leading zeroes.
+
+The fixture supplies the controller epoch, single-host assertion, clean
+checkout IDs, available memory, load and provider readiness. These inputs
+cannot establish live host state. The fixture has no spawn, activation,
+release or recycling operation. A reservation never grants access.
+
 ## Decisions still outstanding
 
 Separate human decisions are needed for the exact local rule, each template and
@@ -105,3 +140,19 @@ boundary. Schema upgrades are transactional. For rollback, keep the identity
 ledger and disable allocation and reuse. Never downgrade a database containing
 allocated history to a name-only writer. A restore requires a new controller
 epoch and host reconciliation before any allocated worker could resume.
+
+### Backup and workspace boundaries
+
+The backup command marks copied generations for reconciliation before publishing
+the file. Opening that backup directly therefore gives no worker authority.
+Restore also marks generations, including those from older backups. Keep using
+the restore command for recovery. Copying a live database by hand does not run
+either safeguard.
+
+A managed worker authenticates only in its own workspace. The separate check
+for a global reservation prevents a missing local binding from falling back to
+an unmanaged identity. Numbered aliases and legacy history reserve names across
+all workspaces in the database, even if the historical role has been deleted.
+This can leave a number unavailable in another workspace. It prevents two
+workspaces from claiming the same host identity. Internal keys stay out of
+ordinary role lists, launch selections and kind pools.

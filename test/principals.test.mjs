@@ -8,7 +8,7 @@ import { Store, SCHEMA_VERSION } from '../dist/storage.js';
 import { currentPrincipal } from '../dist/principal-history.js';
 import { stripPrincipalsSql } from './fixtures/team.mjs';
 import { workerTokenHash } from '../dist/managed-generation.js';
-import { getWip, setWip, send, inbox, acknowledge } from '../dist/coordination.js';
+import { roles, getWip, setWip, send, inbox, acknowledge } from '../dist/coordination.js';
 import { getNotificationProgress, saveNotificationProgress } from '../dist/notification-progress.js';
 import { backupDatabase, restoreDatabase } from '../dist/admin.js';
 import { addTask } from '../dist/tasks.js';
@@ -207,6 +207,7 @@ test('restore preserves the identity ledger but quarantines backed-up credential
   const s = fixture(t), credentials = provision(s,oldId,1);
   s.run("UPDATE roles SET kind='human' WHERE name='opus-1'");
   await backupDatabase(s,s.path+'.backup');
+  assert.throws(() => connect(t,s.path+'.backup',credentials),/reconciliation/);
   await restoreDatabase(s.path+'.backup',s.path+'.restored');
   assert.throws(() => connect(t,s.path+'.restored',credentials),/reconciliation/);
   const restored = new Store(s.path+'.restored');
@@ -284,4 +285,22 @@ test('an orphan cursor blocks allocation even without a current role row', t => 
   s.event('notification-progress','astra-7','saved',{cursor:0,version:1});
   assert.throws(() => allocate(s,oldId,1), /Ambiguous legacy/);
   assert.equal(s.get('SELECT count(*) n FROM role_principals WHERE incarnation>0').n,0);
+});
+
+import { slotsOf } from '../dist/kinds.js';
+
+test('ordinary lists and kind slots never include allocated identities', t => {
+  const s = fixture(t);
+  provision(s,oldId,1);
+  assert.deepEqual(roles(s).map(r=>r.name),['opus-1']);
+  assert.deepEqual(slotsOf(s,'astra-*').slots,[]);
+  assert.throws(() => allocate(s,newId,2,2), /reserved/);
+});
+
+test('legacy history reserves aliases across workspaces', t => {
+  const s=fixture(t);
+  s.use('second');
+  s.event('role','astra-7','created');
+  s.use('first');
+  assert.throws(() => allocate(s,oldId,1), /Ambiguous legacy/);
 });

@@ -1,3 +1,4 @@
+import { reservationConflict } from './allocation-holds.js';
 import { randomUUID } from 'node:crypto';
 import { realpathSync,statSync } from 'node:fs';
 import { isAbsolute,resolve } from 'node:path';
@@ -70,6 +71,10 @@ export function bindCheckout(s:Store,input:BindCheckoutInput,admission?:'first-s
     check(!managed || managed.role===actor && managed.workspace_id===s.ws,'Checkout is reserved by a durable managed launch, including uncertain or cancelled startup',4);
     const ownManaged=s.get('SELECT checkout_id FROM managed_workers WHERE role=?',actor);
     check(!ownManaged || ownManaged.checkout_id===input.checkout,'Managed worker must retain its reserved checkout',4);
+    if(!ownManaged){
+      const conflict=reservationConflict(s,actor,input.checkout,input.task);
+      check(!conflict,conflict ?? 'Checkout reserved',4);
+    }
     const runtime=s.get('SELECT * FROM sessions WHERE workspace_id=? AND role=? AND provider=? AND external_id=? AND ended_at IS NULL',s.ws,actor,provider,session);
     check(runtime && runtime.pid && runtime.process_start && sessionState(runtime)==='running','Binding requires the current verified provider session with PID/start identity; register it first',4);
     const cwd=statSync(identity.working_dir,{bigint:true});

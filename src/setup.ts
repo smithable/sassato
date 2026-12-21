@@ -21,7 +21,7 @@ function preview(options: SetupOptions): Row {
       existing=new Store(options.database,options.actor,{readonly:true});
       if(existing.get('SELECT id FROM workspaces WHERE name=?',options.workspace)) {
         existing.use(options.workspace);state=existing;
-        result={workspace:options.workspace,created:false,roles:existing.all('SELECT * FROM roles WHERE workspace_id=? ORDER BY name',existing.ws)};
+        result={workspace:options.workspace,created:false,roles:existing.all("SELECT * FROM roles WHERE workspace_id=? AND name NOT GLOB '@*' ORDER BY name",existing.ws)};
       }
     }
     if(options.launchRoles && !options.dryRun) state.requireHuman();
