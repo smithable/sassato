@@ -118,3 +118,12 @@ test('a STOP is said before a model problem', async t => {
   writeFileSync(stop, '');
   await assert.rejects(launch(f.s, ['a'], { fresh: true, noPrompt: true, stopFile: stop }), /Stop signal exists/);
 });
+
+test('a role whose Claude Code lacks an option stops every role of the launch before any starts', async t => {
+  const f = fixture(t);
+  f.s.run('INSERT INTO roles(workspace_id,name,kind,provider,working_dir,model,reasoning_effort) VALUES(?,?,?,?,?,?,?)', f.s.ws, 'b', 'agent', 'claude', f.dir, 'claude-opus-5-6', 'high');
+  f.s.run('UPDATE roles SET reasoning_effort=NULL WHERE workspace_id=? AND name=?', f.s.ws, 'a');
+  const started = fakeClaude(t, f.dir, []);
+  await assert.rejects(launch(f.s, ['a', 'b'], { fresh: true, noPrompt: true, terminal: 'windows-terminal', distro: 'Test', stopFile: join(f.dir, 'no-stop') }), /does not take --effort/);
+  assert(!existsSync(started), 'nothing was started');
+});

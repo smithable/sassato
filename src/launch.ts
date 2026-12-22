@@ -358,12 +358,14 @@ function verifyExecutable(plan:LaunchPlan,env:NodeJS.ProcessEnv):void {
   check(!result.error&&result.status===0,`Cannot run ${executable}. Install it or use launch --dry-run. ${result.error?.message??''}`,3);
   // A Codex role starts on any version from the floor up, silently; an older one is refused (T664, T1193).
   if(plan.provider==='codex')checkCodexVersion(String(result.stdout));
-  // A Claude Code that does not list an option the launch passes would not run what was asked (T4624).
-  if(plan.provider==='claude'&&(plan.args.includes('--advisor')||plan.args.includes('--effort'))) {
-    const help=spawnSync(executable,['--help'],{encoding:'utf8',timeout:VERSION_PROBE_MS,killSignal:'SIGKILL',stdio:['ignore','pipe','pipe'],shell:false,env:{...env,NO_COLOR:'1',FORCE_COLOR:'0'}});
-    check(!help.error&&help.status===0,`Cannot read the options of ${executable}. ${help.error?.message??String(help.stderr??'').trim().slice(0,300)}`,3);
-    checkClaudeOptions(String(help.stdout),plan.args);
-  }
+  verifyClaudeOptions(plan,executable,env);
+}
+/** A Claude Code that does not list an option the launch passes would not run what was asked (T4624). */
+function verifyClaudeOptions(plan:LaunchPlan,executable:string,env:NodeJS.ProcessEnv):void {
+  if(plan.provider!=='claude'||!(plan.args.includes('--advisor')||plan.args.includes('--effort')))return;
+  const help=spawnSync(executable,['--help'],{encoding:'utf8',timeout:VERSION_PROBE_MS,killSignal:'SIGKILL',stdio:['ignore','pipe','pipe'],shell:false,env:{...env,NO_COLOR:'1',FORCE_COLOR:'0'}});
+  check(!help.error&&help.status===0,`Cannot read the options of ${executable}. ${help.error?.message??String(help.stderr??'').trim().slice(0,300)}`,3);
+  checkClaudeOptions(String(help.stdout),plan.args);
 }
 async function terminateUnconfirmed(child:ReturnType<typeof spawn>,exited:Promise<unknown>):Promise<void> {
   child.kill('SIGTERM');
@@ -466,11 +468,14 @@ async function launchInternal(store:Store,roles:string[],options:LaunchOptions,r
   const plans=planLaunch(store,roles,options);
   if(options.dryRun)return plans;
   store.requireHuman(true);
-  // Before anything starts (T4624): a STOP first, then no role of the launch may leave its model to Claude Code.
+  // Before anything starts (T4624): a STOP first, then no role of the launch may leave its model to Claude Code
+  // or pass an option its Claude Code does not take. Each role's own start checks them again.
   for(const plan of plans) if(plan.status!=='already-running') {
     check(!plan.stopFile||!existsSync(plan.stopFile),`Stop signal exists at ${plan.stopFile}; the launcher never removes it`,4);
     check(!plan.effective?.problems.length,plan.effective?.problems.join(' ')??'',4);
   }
+  for(const plan of plans) if(plan.status!=='already-running')
+    verifyClaudeOptions(plan,resolveExecutable(runtime?.executable??plan.executable,true),process.env);
   for(const plan of plans) {
     if(plan.status==='already-running'){notifyStartup(runtime,startedResponse(store,plan.role,'already-running'));continue;}
     check(!plan.stopFile||!existsSync(plan.stopFile),`Stop signal exists at ${plan.stopFile}; the launcher never removes it`,4);
