@@ -1359,6 +1359,9 @@ request and rebuilds the response as bounded JSON server-sent events. It drops
 upstream headers and diagnostics, refuses events containing the credential, and
 checks authorization throughout the stream. The public worker preview does not
 open a provider transport.
+The internal inference channel uses a private Unix socket and a per-worker
+ticket. It gives the worker filtered events or a fixed failure response, and
+disposes the ticket and aborts active inference when the launcher closes it.
 
 `launch ROLE --gemini-review PROFILE --profile-digest SHA256` runs a one-use offline
 Gemini review preflight from a human terminal. The Linux launcher uses the

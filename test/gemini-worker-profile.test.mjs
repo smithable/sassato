@@ -3,6 +3,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { request as requestHttp } from 'node:http';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,6 +21,7 @@ import { checkGeminiWorkerAssignment, checkGeminiWorkerCheckout, previewGeminiWo
 import { stageGeminiWorkerTools } from '../dist/gemini-worker-tools.js';
 import { serveGeminiWorkerMcp } from '../dist/gemini-worker-mcp.js';
 import { openGeminiWorkerMcpChannel } from '../dist/gemini-worker-mcp-channel.js';
+import { geminiWorkerVertexTicketHeader, openGeminiWorkerVertexChannel } from '../dist/gemini-worker-vertex-channel.js';
 import { stageGeminiWorkerRuntime } from '../dist/gemini-worker-runtime.js';
 import { preflightGeminiWorker, rehearseGeminiWorkerCompletion } from '../dist/gemini-worker-preflight.js';
 import { reconcileGeminiWorkerCompletion } from '../dist/gemini-worker-completion.js';
@@ -421,6 +423,102 @@ test('closing a worker MCP channel disposes an unused ticket and listener', linu
   await channel.close();
   assert.equal(existsSync(address), false);
   assert.equal(existsSync(ticket), false);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+const vertexScope = { project: 'fixture-project', location: 'global' };
+const inferencePath = '/v1/projects/fixture-project/locations/global/publishers/google/models/gemini-helium:streamGenerateContent?alt=sse';
+const inferenceBody = JSON.stringify({ contents: [{ parts: [{ text: 'Read the fixture.' }] }] });
+
+function requestInference(channel, proof, path = inferencePath, extraHeaders = {}) {
+  return new Promise((resolve, reject) => {
+    const request = requestHttp({
+      socketPath: channel.socketPath, path, method: 'POST', agent: false,
+      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(inferenceBody),
+        ...(proof ? { [geminiWorkerVertexTicketHeader]: proof } : {}), ...extraHeaders },
+    }, response => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('error', reject);
+      response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks).toString() }));
+    });
+    request.on('error', reject);
+    request.end(inferenceBody);
+  });
+}
+
+test('private Vertex inference channel authenticates each scoped request and hides upstream credentials', linux, async t => {
+  const f = fixture(t);
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  const syntheticCredential = 'synthetic_launcher_fixture';
+  const outgoing = [];
+  let tokenReads = 0, allowed = true;
+  const channel = await openGeminiWorkerVertexChannel(profile, vertexScope, {
+    canRun: () => allowed,
+    accessToken: async () => { tokenReads++; return syntheticCredential; },
+    send: async (target, init) => {
+      outgoing.push({ target, init });
+      return new Response('data: {"fixture":true}\n\n', {
+        headers: { 'content-type': 'text/event-stream', 'x-private-fixture': syntheticCredential },
+      });
+    },
+  });
+  t.after(() => channel.close());
+  const proof = readFileSync(channel.ticketFile).toString('hex');
+  assert.equal(statSync(channel.socketPath).mode & 0o777, 0o600);
+  assert.equal(statSync(channel.ticketFile).mode & 0o777, 0o400);
+  assert.equal((await requestInference(channel)).status, 403);
+  const wrong = (proof[0] === '0' ? '1' : '0') + proof.slice(1);
+  assert.equal((await requestInference(channel, wrong)).status, 403);
+  assert.equal((await requestInference(channel, proof, inferencePath + '&wrong=true')).status, 502);
+  assert.equal((await requestInference(channel, proof, inferencePath, { 'content-length': 512 * 1024 + 1 })).status, 413);
+  assert.equal(tokenReads, 0);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await requestInference(channel, proof, inferencePath, { authorization: 'worker supplied' });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers['content-type'], 'text/event-stream');
+    assert.equal(response.headers['x-private-fixture'], undefined);
+    assert.equal(response.body, 'data: {"fixture":true}\n\n');
+  }
+  assert.equal(tokenReads, 2);
+  assert.equal(outgoing.length, 2);
+  assert.equal(outgoing[0].target.href, 'https://aiplatform.googleapis.com' + inferencePath);
+  assert.equal(outgoing[0].init.headers.authorization, 'Bearer ' + syntheticCredential);
+  assert.equal(outgoing[0].init.headers[geminiWorkerVertexTicketHeader], undefined);
+  allowed = false;
+  assert.equal((await requestInference(channel, proof)).status, 403);
+  assert.equal(tokenReads, 2);
+  await channel.close();
+  await channel.close();
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+test('closing a private Vertex inference channel aborts the active request', { ...linux, timeout: 15_000 }, async t => {
+  const f = fixture(t);
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  let accepted, aborted = false;
+  const started = new Promise(resolve => { accepted = resolve; });
+  const channel = await openGeminiWorkerVertexChannel(profile, vertexScope, {
+    canRun: () => true,
+    accessToken: async () => 'synthetic_launcher_fixture',
+    send: (_target, { signal }) => new Promise((_resolve, reject) => {
+      const stop = () => { aborted = true; reject(new Error('Synthetic upstream aborted')); };
+      if (signal.aborted) stop();
+      else signal.addEventListener('abort', stop, { once: true });
+      accepted();
+    }),
+  });
+  t.after(() => channel.close());
+  const request = requestInference(channel, readFileSync(channel.ticketFile).toString('hex'))
+    .then(result => result.status >= 400, () => true);
+  await started;
+  await channel.close();
+  assert.equal(await request, true);
+  assert.equal(aborted, true);
   assert.deepEqual(readdirSync(toolPolicy.directory), []);
 });
 

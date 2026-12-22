@@ -2,9 +2,9 @@ import { check } from './errors.js';
 import { geminiWorkerMcpName, geminiWorkerMcpTools } from './gemini-worker-mcp.js';
 import { filterGeminiVertexEvents } from './gemini-worker-vertex-stream.js';
 
-interface VertexWorkerScope { project: string; location: string; model: string }
+export interface VertexWorkerScope { project: string; location: string; model: string }
 interface VertexInferenceRequest { method: string; path: string; body: string }
-interface VertexLauncherTransport {
+export interface VertexLauncherTransport {
   canRun(): boolean;
   accessToken(signal: AbortSignal): Promise<string>;
   send(url: URL, init: RequestInit): Promise<Response>;
@@ -13,11 +13,11 @@ interface VertexLauncherTransport {
 const requestFields = new Set(['contents', 'systemInstruction', 'generationConfig', 'safetySettings', 'tools', 'toolConfig', 'labels']);
 const binaryOrProviderCode = new Set(['fileData', 'inlineData', 'executableCode', 'codeExecutionResult']);
 const workerFunctions = new Set(geminiWorkerMcpTools.map(name => `mcp_${geminiWorkerMcpName}_${name}`));
-const maxRequestBytes = 512 * 1024;
+export const maxVertexInferenceRequestBytes = 512 * 1024;
 const invalidBody = 'Invalid Gemini worker Vertex inference payload';
 
 function requestBody(body: string): string {
-  check(typeof body === 'string' && Buffer.byteLength(body) <= maxRequestBytes, invalidBody, 4);
+  check(typeof body === 'string' && Buffer.byteLength(body) <= maxVertexInferenceRequestBytes, invalidBody, 4);
   let packet: Record<string, unknown> | null;
   try { packet = JSON.parse(body); }
   catch { check(false, invalidBody, 4); }
