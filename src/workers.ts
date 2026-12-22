@@ -2,6 +2,7 @@
 // MODEL[+ADVISOR]=N. This file reads it, counts the places taken per model and says what the setting would decide at a task
 // boundary. It decides nothing: every function but setWorkers only reads, and nothing that acts asks it.
 import type { Row, Store } from './storage.js';
+import { CLAUDE_MODEL_ID } from './claude-model.js';
 import { activeStop } from './control.js';
 import { check } from './errors.js';
 import { holdActive } from './install-hold.js';
@@ -32,7 +33,7 @@ function keyOf(value: unknown): string | null {
 export function parseModel(value: string): Model {
   const [model, advisor = null, ...rest] = value.split('+').map(keyOf);
   check(model && !rest.length && (advisor || !value.includes('+')), `${value} is not MODEL or MODEL+ADVISOR`);
-  for (const name of [model, advisor]) check(name === null || familyOf(name) && /\d/.test(name), `${name} is not an exact model; write it as claude-opus-5-6`);
+  for (const name of [model, advisor]) check(name === null || CLAUDE_MODEL_ID.test(name) || /^gpt-\d/.test(name) && !!familyOf(name), `${name} is not an exact model; write it as claude-opus-5-6`);
   const provider = providerOfFamily(familyOf(model));
   check(provider === 'claude' || provider === 'codex', `${model}: only Claude and Codex workers run under the supervisor`);
   check(!advisor || provider === 'claude' && providerOfFamily(familyOf(advisor)) === 'claude', 'Only a Claude model has an advisor, a Claude model too');

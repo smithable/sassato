@@ -61,7 +61,7 @@ test('the list is exact models in an order, each once, with a number from 0 to 3
   assert.deepEqual(parseWorkers(`${NEW}=4, ${PAIR}=2,Claude Opus 5.5=0`), [
     { model: NEW, advisor: null, number: 4 }, { model: 'claude-sonnet-5-6', advisor: NEW, number: 2 }, { model: OLD, advisor: null, number: 0 }]);
   for (const [bad, why] of [['opus=1', /exact model/], [`${NEW}+opus=1`, /exact model/], [`${NEW}=33`, /0 to 32/], [`${NEW}=-1`, /0 to 32/], [NEW, /=N/], [`${NEW}=1,`, /empty entry/i],
-    ['claude-sonnet-5-6=1', undefined], ['claude-haiku-5-5=1', /no class of task/], [`${SOL}+${NEW}=1`, /Only a Claude model/], [`${NEW}+=1`, /MODEL\+ADVISOR/], [`${NEW}+${NEW}+${NEW}=1`, /MODEL\+ADVISOR/], ['gemini-helium=1', /exact model/]])
+    ['claude-sonnet-5-6=1', undefined], ['claude-haiku-5-5=1', /no class of task/], [`${SOL}+${NEW}=1`, /Only a Claude model/], [`${NEW}+=1`, /MODEL\+ADVISOR/], [`${NEW}+${NEW}+${NEW}=1`, /MODEL\+ADVISOR/], ['gemini-helium=1', /exact model/], ['astra=1', /exact model/], [`${NEW}-x=1`, /exact model/]])
     if (why) assert.throws(() => parseWorkers(bad), why, bad); else assert.equal(parseWorkers(bad).length, 1, 'the older sonnet class needs no advisor');
   const f = fixture(t);
   assert.throws(() => setWorkspaceSettings(f.s, { workers: parseWorkers(`${NEW}=1,${NEW}=2`) }), /each model once/);
