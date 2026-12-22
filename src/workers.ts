@@ -11,8 +11,8 @@ import { modelKey } from './merges.js';
 import { isModelTier, providerOfFamily } from './model-needs.js';
 import { classesFor, familyOf, placementCheck } from './placement.js';
 import { readyRows } from './pick.js';
-import { idleBlocker, workBlocker } from './supervisor-idle.js';
-import { areasClosedLast, releasedAt, said, SAME_FILES_MS } from './supervisor-next.js';
+import { idleBlocker, requestIdleShutdown, workBlocker } from './supervisor-idle.js';
+import { areasClosedLast, releasedAt, said, SAME_FILES_MS, sendOffer } from './supervisor-next.js';
 import { liveWorker, noRoomNow, PLACEMENT, placementRoles, type Room } from './supervisor-placement.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { openStart, placesTaken, rolesAsked } from './supervisor-start.js';
@@ -94,16 +94,16 @@ const countOf = (places: Place[], model: Model): number => places.filter((p) => 
 
 /** What the setting would decide for one worker or task. `key` names the decision without figures that move each round. */
 export interface Would { kind: 'finished' | 'ready'; id: string; version?: number; needs?: string; worker?: Row; setting: string; reason: string; key: string }
-interface Io { now?: number; room?: Room }
+interface Io { now?: number; room?: Room; /** T4727: decide for the names under the setting only, to act on it */ acting?: boolean }
 
 /**
  * What the setting would decide now, for every worker at a task boundary and every ready task with no worker. Read only.
  * Undefined with no setting, during a STOP of the caller and during an install hold: nothing starts or ends then.
  * No name is chosen: which names stand under the setting comes with build step 4.
  */
-export function wouldDecide(s: Store, { now = Date.now(), room }: Io = {}): Would[] | undefined {
-  const entries = workspaceSettings(s).workers;
-  if (!entries?.length || activeStop(s, [s.requireActor()]) || holdActive(s)) return undefined;
+export function wouldDecide(s: Store, { now = Date.now(), room, acting = false }: Io = {}): Would[] | undefined {
+  const { workers: entries = [], workers_names: names = [] } = workspaceSettings(s);
+  if (!(acting ? names : entries).length || activeStop(s, [s.requireActor()]) || holdActive(s)) return undefined;
   const places = placesOf(s), rows = readyRows(s).rows, out: Would[] = [], given = new Set<number>();
   const started: Model[] = [], policy = getSupervisorPolicy(s);
   // A heavy task given in this same look counts as the round counts it: one at a time.
@@ -116,7 +116,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room }: Io = {}): Woul
   // A worker that finished: above its number it ends; else a task on the same files within eight hours; else it ends.
   for (const place of places) {
     const w = place.state === 'running' ? liveWorker(s, place.role) : undefined;
-    if (!w || workBlocker(s, w) || activeStop(s, [place.role])) continue;
+    if (!w || acting && !names.includes(place.role) || workBlocker(s, w) || activeStop(s, [place.role])) continue;
     const say = (setting: string, reason: string, key: string): void => { out.push({ kind: 'finished', id: place.role, worker: w, setting, reason: `${label(place)}: ${reason}`, key }); };
     const count = countOf(places, place), number = numberOf(place);
     if (count > number) { say('retire', `${count} of ${number}, above its number`, 'above'); continue; }
@@ -170,6 +170,19 @@ export function wouldDecide(s: Store, { now = Date.now(), room }: Io = {}): Woul
     } else out.push({ ...base, setting: 'wait', reason: `${needs}: ${waits.map((x) => x.text).join(', ') || 'no model in workers does it'}`, key: waits.map((x) => x.key).join(' ') || 'none' });
   }
   return out;
+}
+
+/**
+ * T4727: a finished worker whose name is under the setting, in the transaction that asks it: above its number it is asked
+ * to finish; else it is offered a ready task on the same files; else it is asked to finish. The caller has checked that
+ * the generation may be acted on. Nothing is ended here, and nothing is asked of a worker that holds work.
+ */
+export function finishBySetting(s: Store, w: Row, io: Io = {}): Would | undefined {
+  const x = wouldDecide(s, { ...io, acting: true })?.find((d) => d.kind === 'finished' && d.id === w.role && d.worker!.id === w.id && d.worker!.generation === w.generation);
+  if (!x) return undefined;
+  if (x.key === 'offer') sendOffer(s, w, x.setting.slice('offer '.length));
+  else requestIdleShutdown(s, w);
+  return x;
 }
 
 /** Why this model may not do the task: its class or kind (`rule` false: another kind of work), or a placement rule. Work

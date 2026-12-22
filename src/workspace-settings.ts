@@ -392,6 +392,10 @@ export function saveWorkers(s:Store,workers:WorkerEntry[]):void {
   check(s.acts(actor)||(before.workers_setters??[]).includes(actor),'Only a human or a role in workers_setters sets a number of workers',3);
   s.event('workspace',s.workspace,'settings-updated',{before,settings:validateSettings(s,{...before,workers})});
 }
+/** T4727: whether a human has moved this name under the workers setting: it then leaves finish_roles, pick_start_roles,
+ * placement_roles and placement_start_roles, wherever they are read, and the setting decides in their place. The lists
+ * that let the supervisor act on a role at all (supervised, replace, actuate, real) and its restart lists still hold. */
+export const underWorkers=(s:Store,role:string):boolean=>!!workspaceSettings(s).workers_names?.includes(role);
 /** The roles told, in order (T2227): nudge_chain, else the one in nudge_escalate. */
 export const nudgeChain=(settings:WorkspaceSettings):string[]=>settings.nudge_chain??(settings.nudge_escalate?[settings.nudge_escalate]:[]);
 /** Who hears of `subject` standing still: the first role in the chain that is not the subject (T2227). */

@@ -41,8 +41,8 @@ import { allowedKind,SUPERVISED } from './supervisor-kind.js';
 import { supervisedLaunch,supervisedRuntime, parentOf } from './supervised-launch.js';
 import { decide, heldLocks, lookAt, type RoundIo } from './supervisor-service.js';
 import { handOver, mainOfService, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
-import { workersAfter, workersBefore } from './workers.js';
-import { nudgeChain, nudgePace, workspaceSettings } from './workspace-settings.js';
+import { finishBySetting, workersAfter, workersBefore } from './workers.js';
+import { nudgeChain, nudgePace, underWorkers, workspaceSettings } from './workspace-settings.js';
 
 const MARKER = 'SASSATO_SCOPE_MARKER';
 export const scopeMarker = (workerId: string, generation: number): string => `${workerId}:${generation}`;
@@ -838,7 +838,12 @@ const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void
     s.tx(() => {
       const w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?',s.ws,role);
       if (w && scopeMarker(w.id,w.generation) === found.marker && enrolled(s,role) && allowedKind(s,role,JSON.parse(w.context))
-          && !activeStop(s,[role,s.requireActor()]) && !holdActive(s) && idleWorkFinished(s,w) && !offerSameFiles(s,w,now,io.room)) requestIdleShutdown(s,w);
+          && !activeStop(s,[role,s.requireActor()]) && !holdActive(s) && idleWorkFinished(s,w)) {
+        // T4727: for a name under the workers setting that setting decides, else today's offer.
+        const by = underWorkers(s, role) ? finishBySetting(s,w,{now,room:io.room}) : undefined;
+        if (by) io.log({ event:'workers', acted:true, finished:role, generation:w.generation, setting:by.setting, reason:by.reason });
+        else if (!underWorkers(s, role) && !offerSameFiles(s,w,now,io.room)) requestIdleShutdown(s,w);
+      }
     });
   } else if (found?.kind === 'dead') {
     // T2425 slice 3: for a role in restart_roles the dead generation is retired and started again, at most three times.

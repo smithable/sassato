@@ -631,6 +631,31 @@ test('a refused start leaves a task that was handed to the role since, and frees
   });
 });
 
+test('a name under the workers setting is finished by it, in none of the lists of today, with parked work left to the name (T4727)',async t=>{
+  let parked;
+  const arrange=({f})=>{
+    asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[],pick_start_roles:[],workers_names:['builder'],workers:[{model:'claude-opus-5-5',advisor:null,number:0}]}));
+    parked=newTask(f,'Parked',{owner:'builder'});f.s.run("UPDATE tasks SET status='blocked' WHERE id=?",Number(parked.slice(1)));
+    return newTask(f,'Next work');
+  };
+  const {f,made,log,retire}=await finished(t,arrange);
+  await retire();
+  assert.equal(worker(f),undefined,JSON.stringify(log));
+  assert.deepEqual(starts(f),[],'the retirement asks for no start by the pick');
+  assert.deepEqual([f.s.task(parked).owner,f.s.task(parked).status,f.s.task(made).owner],['builder','blocked',null]);
+});
+
+test('a parked task keeps the generation of a name outside the workers setting, as today (T4727)',async t=>{
+  const started=await successor(t,'claude-opus-5-5'),{f,io}=started;await (await handingOver(started,2)).endWaiter();
+  f.s.run("UPDATE receipts SET state='done' WHERE recipient='builder'");f.s.run("UPDATE tasks SET status='done' WHERE id=?",Number(f.task.id.slice(1)));
+  pickStart(started);const parked=newTask(f,'Parked',{owner:'builder'});f.s.run("UPDATE tasks SET status='blocked' WHERE id=?",Number(parked.slice(1)));
+  asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),workers:[{model:'claude-opus-5-5',advisor:null,number:0}]}));
+  const asked=()=>f.s.get("SELECT count(*) n FROM messages WHERE handover=1 AND body LIKE '%assigned work is complete%'").n;
+  await successorRound(f.s,Date.now(),io);assert.equal(asked(),0);
+  asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),workers_names:['builder']}));
+  await successorRound(f.s,Date.now(),io);assert.equal(asked(),1,'moved under the setting, it is let go');
+});
+
 test('a finished worker under eight hours is offered a task on the same files once, an older one is asked to finish (T3577)',async t=>{
   const offers=f=>f.s.all("SELECT detail FROM events WHERE entity='supervisor-idle' AND action='offered'").map(e=>JSON.parse(e.detail).task);
   const asked=f=>f.s.get("SELECT count(*) n FROM messages WHERE handover=1 AND body LIKE '%assigned work is complete%'").n;

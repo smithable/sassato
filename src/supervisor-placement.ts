@@ -21,7 +21,7 @@ import { change, pendingHandoff } from './tasks.js';
 import { endReservation } from './supervisor-next.js';
 import { fresh as kindFresh, holdOf, liveFor, slotOf, slotsOf } from './kinds.js';
 import { idleBlocker } from './supervisor-idle.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { underWorkers, workspaceSettings } from './workspace-settings.js';
 
 export const PLACEMENT = 'supervisor-placement';
 /** The start request's `by` for a start the placement step asked for. */
@@ -38,8 +38,9 @@ export type Outcome = 'queued-next' | 'assigned' | 'offered' | 'fresh-start' | '
 export interface Placed { task: string; version: number; outcome: Outcome; reason: string; role?: string; worker_id?: string; generation?: number; request?: number; evidence?: Row }
 export interface PlacementIo { log: (entry: Row) => void; room?: Room; now?: number; /** roles in recovery: their holds are kept */ recovering?: Set<string> }
 
-export const placementRoles = (s: Store): string[] => workspaceSettings(s).placement_roles ?? [];
-const startRoles = (s: Store): string[] => workspaceSettings(s).placement_start_roles ?? [];
+/** T4727: a name under the workers setting is in neither list, whatever they say. */
+export const placementRoles = (s: Store): string[] => (workspaceSettings(s).placement_roles ?? []).filter((role) => !underWorkers(s, role));
+const startRoles = (s: Store): string[] => (workspaceSettings(s).placement_start_roles ?? []).filter((role) => !underWorkers(s, role));
 
 /** The role's managed generation, when it is running and its recorded process is there. */
 export function liveWorker(s: Store, role: string): Row | undefined {
@@ -184,7 +185,7 @@ function offerLapsed(s: Store, o: Row, now: number): string | undefined {
     return 'a STOP of the slot came after it';
   // Opted out (or named apart) at any point since the offer ends it, even when opted in again before a round saw it.
   const optedOut = s.all(`SELECT detail FROM events WHERE workspace_id=? AND entity='workspace' AND action='settings-updated' AND id>?`, s.ws, Number(o.event))
-    .some((e) => { const set = JSON.parse(String(e.detail)).settings ?? {}; return !(set.placement_roles ?? []).includes(o.role) || (set.named_roles ?? []).includes(o.role); });
+    .some((e) => { const set = JSON.parse(String(e.detail)).settings ?? {}; return !(set.placement_roles ?? []).includes(o.role) || (set.named_roles ?? []).includes(o.role) || (set.workers_names ?? []).includes(o.role); });
   if (optedOut) return 'the slot was opted out of placement since';
   const row = s.get('SELECT for_kind FROM tasks WHERE workspace_id=? AND id=?', s.ws, Number(String(o.task).slice(1)));
   if (row?.for_kind !== o.kind) return 'the task is no longer for this kind';

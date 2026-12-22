@@ -13,7 +13,7 @@ import { change, pendingHandoff } from './tasks.js';
 import { currentReservation, holdOf, liveFor, slotOf } from './kinds.js';
 import { placementCheck, roleClasses } from './placement.js';
 import { isModelTier } from './model-needs.js';
-import { nudgeChain, workspaceSettings } from './workspace-settings.js';
+import { nudgeChain, underWorkers, workspaceSettings } from './workspace-settings.js';
 
 /** A generation older than this is not offered the same files again: at its next task boundary it ends (astra-2, M15123). */
 export const SAME_FILES_MS = 8 * 3_600_000;
@@ -25,9 +25,10 @@ const IDLE = 'supervisor-idle';
 /** The machine's readings, given by a test; read from the machine otherwise. */
 export type Room = Pick<PickOptions, 'load' | 'mem'>;
 
-const enabled = (s: Store, role: string): boolean => !!workspaceSettings(s).pick_start_roles?.includes(role);
+/** T4727: a name under the workers setting is in neither list, whatever they say: that setting gives it its next work. */
+const enabled = (s: Store, role: string): boolean => !underWorkers(s, role) && !!workspaceSettings(s).pick_start_roles?.includes(role);
 /** T4227: a role in placement_roles gets its next work from the placement step, never also from the legacy offer or pick here. */
-const placementRole = (s: Store, role: string): boolean => !!workspaceSettings(s).placement_roles?.includes(role);
+const placementRole = (s: Store, role: string): boolean => !underWorkers(s, role) && !!workspaceSettings(s).placement_roles?.includes(role);
 
 /** The pick's tasks for a new worker that this role's model does, in the pick's order, and the pick's reason for none. */
 function free(s: Store, role: string, room: Room): { lines: PickLine[]; reason: string } {
@@ -59,9 +60,14 @@ export function offerSameFiles(s: Store, w: Row, now: number, room: Room = {}): 
   if (!last.length) return false;
   const next = free(s, w.role, room).lines.find((p) => areas(s.task(p.task)).some((a) => last.includes(a)) && !said(s, w, 'offered', p.task));
   if (!next) return false;
-  const mail = send(s, [w.role], `Your task is done, and ${next.task} (${next.title}) is on the same files. If you go on with it, take it before you acknowledge this mail: sassato take ${next.task}. If not, acknowledge this mail; a fresh worker gets it.`, {});
-  s.event(IDLE, w.role, 'offered', { worker_id: w.id, generation: w.generation, task: next.task, message: mail.id, for_kind: s.task(next.task).for_kind ?? null });
+  sendOffer(s, w, next.task);
   return true;
+}
+/** The offer itself: a mail the worker answers by taking the task or acknowledging. Nothing is assigned. */
+export function sendOffer(s: Store, w: Row, task: string): void {
+  const row = s.task(task);
+  const mail = send(s, [w.role], `Your task is done, and ${task} (${row.title}) is on the same files. If you go on with it, take it before you acknowledge this mail: sassato take ${task}. If not, acknowledge this mail; a fresh worker gets it.`, {});
+  s.event(IDLE, w.role, 'offered', { worker_id: w.id, generation: w.generation, task, message: mail.id, for_kind: row.for_kind ?? null });
 }
 
 /**
@@ -204,7 +210,7 @@ export function endEndedHolds(s: Store, which: (role: string) => boolean = () =>
 export function reportLong(s: Store, role: string, now: number): string | undefined {
   return s.tx(() => {
     const w = s.get("SELECT * FROM managed_workers WHERE workspace_id=? AND role=? AND state='running'", s.ws, role), settings = workspaceSettings(s);
-    if (!w || !settings.finish_roles?.includes(role) || !(now - releasedAt(s, w) >= LONG_MS) || said(s, w, 'long')) return undefined;
+    if (!w || !(underWorkers(s, role) || settings.finish_roles?.includes(role)) || !(now - releasedAt(s, w) >= LONG_MS) || said(s, w, 'long')) return undefined;
     const held = s.all("SELECT id FROM tasks WHERE workspace_id=? AND owner=? AND status IN ('doing','review') ORDER BY id", s.ws, role).map((t) => `T${t.id}`);
     const to = (settings.replace_tells ?? nudgeChain(settings)).find((r) => r !== role && r !== s.actor);
     if (!held.length || !to) return undefined;

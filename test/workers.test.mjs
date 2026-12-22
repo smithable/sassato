@@ -22,7 +22,9 @@ import { startAll } from '../dist/supervisor-startall.js';
 import { startNext } from '../dist/supervisor-next.js';
 import { registerCheckout } from '../dist/checkouts.js';
 import { successorRound } from '../dist/supervisor-successor.js';
-import { parseWorkers, placesOf, setWorkers, wouldDecide, workersReport } from '../dist/workers.js';
+import { idleBlocker } from '../dist/supervisor-idle.js';
+import { placementRoles } from '../dist/supervisor-placement.js';
+import { finishBySetting, parseWorkers, placesOf, setWorkers, wouldDecide, workersReport } from '../dist/workers.js';
 
 const NEW = 'claude-opus-5-6', OLD = 'claude-opus-5-5', PAIR = 'claude-sonnet-5-6+claude-opus-5-6', SOL = 'gpt-6.2-sol';
 const cli = new URL('../bin/sassato.js', import.meta.url).pathname, ROOM = { load: 0, mem: 64_000 };
@@ -323,4 +325,77 @@ test('only a human moves names under the setting, and only workers can be moved 
   for (const [names, why] of [[['human'], /only workers/], [['nobody'], /nobody/], [['opus-1', 'opus-1'], /distinct/], ['opus-1', /distinct/]]) assert.throws(() => setWorkspaceSettings(f.s, { workers_names: names }), why);
   assert.throws(() => setWorkspaceSettings(f.s, { named_roles: ['opus-1'] }), /only workers; opus-1/, 'a name kept apart is taken out first');
   assert.throws(() => setWorkspaceSettings(f.s, { orchestrator: 'opus-2' }), /only workers; opus-2/);
+});
+
+const asked = (f, role) => f.s.all("SELECT action,json_extract(detail,'$.task') task FROM events WHERE entity='supervisor-idle' AND entity_id=? ORDER BY id", role).map((e) => e.task ? `${e.action} ${e.task}` : e.action);
+const worker = (f, role) => f.s.get('SELECT * FROM managed_workers WHERE role=?', role);
+const finish = (f, role) => f.as('lead', () => f.s.tx(() => finishBySetting(f.s, worker(f, role), { room: ROOM })))?.setting;
+
+test('a finished worker whose name is under the setting is ended above its number, offered the same files, or ended (T4727)', (t) => {
+  const f = fixture(t, { workers: `${NEW}=3,${OLD}=0` });
+  // In none of today's finish, pick or placement lists: the setting alone decides for them. opus-3 is not moved.
+  setWorkspaceSettings(f.s, { finish_roles: [], workers_names: ['opus-1', 'opus-2', 'sol-1'] });
+  for (const role of ['opus-1', 'opus-2', 'opus-3', 'sol-1']) f.done(role, 'studio');
+  f.live('opus-1', { model: OLD }); f.live('opus-2', { model: NEW }); f.live('opus-3', { model: NEW }); f.live('sol-1', { model: SOL });
+  const near = f.task('Same files', { area: 'studio' });
+  assert.equal(finish(f, 'opus-1'), 'retire'); assert.deepEqual(asked(f, 'opus-1'), ['requested']);
+  assert.equal(finish(f, 'opus-2'), `offer ${near}`); assert.deepEqual(asked(f, 'opus-2'), [`offered ${near}`]);
+  assert.equal(finish(f, 'sol-1'), 'retire', 'a model that is not listed has the number 0');
+  assert.equal(finish(f, 'opus-3'), undefined, 'a name that is not moved is not decided here'); assert.deepEqual(asked(f, 'opus-3'), []);
+  assert.equal(f.s.task(near).owner, null, 'nothing is assigned');
+  // The offer acknowledged and not taken: nothing else is on the same files, so it ends.
+  assert.equal(finish(f, 'opus-2'), undefined, 'its mail is not done');
+  f.s.run("UPDATE receipts SET state='done'");
+  assert.equal(finish(f, 'opus-2'), 'retire');
+});
+
+test('with no number set at all, a moved name has the number 0; a STOP or an install hold decides nothing (T4727)', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { workers_names: ['opus-1'] }); f.done('opus-1', 'studio'); f.live('opus-1', { model: NEW });
+  requestStop(f.s, ['lead']);
+  assert.equal(finish(f, 'opus-1'), undefined);
+  resumeWork(f.s, ['lead']); setHold(f.s, 'install', 'a new build');
+  assert.equal(finish(f, 'opus-1'), undefined);
+  const g = fixture(t);
+  setWorkspaceSettings(g.s, { workers_names: ['opus-1'] }); g.done('opus-1', 'studio'); g.live('opus-1', { model: NEW });
+  assert.equal(finish(g, 'opus-1'), 'retire');
+});
+
+test('work in progress is never cut off when the number goes to 0 (T4727)', (t) => {
+  const f = fixture(t, { workers: `${NEW}=1` });
+  setWorkspaceSettings(f.s, { workers_names: ['opus-1'] });
+  const [doing, next] = [f.task('In progress'), f.task('Named for it', { owner: 'opus-1' })];
+  f.as('opus-1', () => takeTask(f.s, doing)); f.live('opus-1', { model: NEW });
+  setWorkers(f.s, NEW, '0');
+  assert.equal(finish(f, 'opus-1'), undefined);
+  f.s.run("UPDATE tasks SET status='done' WHERE id=?", Number(doing.slice(1)));
+  assert.equal(finish(f, 'opus-1'), undefined, 'a task assigned to it by name is finished first');
+  f.s.run("UPDATE tasks SET status='done' WHERE id=?", Number(next.slice(1)));
+  assert.equal(finish(f, 'opus-1'), 'retire');
+});
+
+test('a parked task keeps the generation of every name but one under the setting (T4727)', (t) => {
+  const f = fixture(t, { workers: `${NEW}=2` });
+  for (const role of ['opus-1', 'opus-2']) {
+    const id = f.task(`Parked by ${role}`); f.as(role, () => takeTask(f.s, id)); f.live(role, { model: NEW, launch: id });
+    f.s.run("UPDATE tasks SET status='blocked' WHERE id=?", Number(id.slice(1)));
+  }
+  assert.match(idleBlocker(f.s, worker(f, 'opus-1')), /launch task T\d+ is not finished/);
+  setWorkspaceSettings(f.s, { workers_names: ['opus-1'] });
+  assert.equal(idleBlocker(f.s, worker(f, 'opus-1')), undefined);
+  assert.match(idleBlocker(f.s, worker(f, 'opus-2')), /launch task T\d+ is not finished/, 'the other name keeps the rule of today');
+  // Only parked work lets it go: open, doing or in review, the task still keeps it.
+  for (const status of ['open', 'doing', 'review']) {
+    f.s.run("UPDATE tasks SET status=? WHERE owner='opus-1' AND status!='done'", status);
+    assert.match(idleBlocker(f.s, worker(f, 'opus-1')), new RegExp(`holds T\\d+ \\(${status}\\)`));
+  }
+});
+
+test('a name under the setting is in none of the lists it replaces, and a name that is not keeps them (T4727)', async (t) => {
+  const f = fixture(t, { workers: `${NEW}=1`, placement: ['opus-1', 'opus-2'] });
+  setWorkspaceSettings(f.s, { placement_start_roles: ['opus-1', 'opus-2'], pick_start_roles: ['opus-1', 'opus-2', 'opus-3'], workers_names: ['opus-1', 'opus-3'] });
+  assert.deepEqual(placementRoles(f.s), ['opus-2']);
+  f.task('Ready'); setWorkspaceSettings(f.s, { placement_roles: [], placement_start_roles: [] });
+  assert.equal(f.as('lead', () => startNext(f.s, 'opus-3', f.checkout, ROOM)), undefined, 'its retirement asks for no start by the pick');
+  assert.ok(f.as('lead', () => startNext(f.s, 'opus-2', f.checkout, ROOM)), 'the other name still does');
 });
