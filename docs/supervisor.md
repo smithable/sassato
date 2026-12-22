@@ -482,6 +482,27 @@ checkpoint intact. It writes no ready transition or brief and requests no new wo
    “Retiring a record”). Respect any refusal. This command starts nothing. A new start
    requires separate authorization and the usual launch checks.
 
+### Another model at the next start (T4672)
+
+`role set` on a role whose supervised generation is running changes the role under it, and the hand-over is then refused
+(above). To move such a role to another model, advisor or effort without ending its session, store the change:
+
+`sassato role set ROLE --model MODEL [--advisor MODEL|off] [--effort LEVEL] --at-next-start --as HUMAN`
+
+- **Who.** A human, or a relay with an approved question that names this command, `--at-next-start` included. An approval
+  of a plain `role set` does not cover it. It is refused for a role without a supervised generation: use plain `role set`.
+- **Until then** the role is unchanged. The running generation keeps its model, still matches its record and can declare
+  ready. Nothing asks it to end: it takes effect at its next hand-over (`send ROLE --handover`) or idle finish.
+- **When it takes effect.** In the transaction that makes the next generation, after every check of the hand-over was made
+  with the role as it was; or in the one that retires the record (an idle finish, a restart of a dead generation, a human's
+  `supervise retire`), before the next task is picked, so that the pick is for the new model. The successor's recorded
+  launch arguments get the new model, advisor and effort, and nothing else in them moves. A task's own effort still wins.
+- **What still refuses.** Every other difference, a STOP and all guards. The change then stays stored.
+- **Seeing it.** `roles` shows `at_next_start`. The log line `settings` (or `retired`) and the events
+  `role-next applied` and `fixture-replacement-intent` name the values before and after.
+- **Changing one's mind.** A second change joins the first. A human's plain `role set` of the same option is the newer
+  word and takes it out; a role that sets its own model takes nothing out. `role set ROLE --cancel-next-start --as HUMAN` drops it all. A change is dropped if the provider differs.
+
 ### The next start after a finish (T3577)
 
 `sassato workspace set --pick-start-roles ROLE --as HUMAN` (human only, a subset of `finish_roles`, empty by default) lets

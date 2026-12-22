@@ -12,8 +12,8 @@ const FLOOR = RANK.indexOf('medium');
 export interface StartEffort { effort: string | null; source: string }
 
 /** The effort for a start of `role` on `task` (the task it holds at that moment), and where it came from. */
-export function startEffort(s: Store, role: string, task: string | null | undefined): StartEffort {
-  const r = s.role(role), own: string | null = r.reasoning_effort ?? null;
+export function startEffort(s: Store, role: string, task: string | null | undefined, r = s.role(role)): StartEffort {
+  const own: string | null = r.reasoning_effort ?? null;
   const t = task ? s.task(task) : undefined, wanted: string | null = t?.effort ?? null, id = t ? `T${t.id}` : '';
   if (!wanted) return own ? { effort: own, source: 'role' } : { effort: null, source: 'none' };
   const known = PROVIDER_EFFORTS[r.provider as string] ?? [];
