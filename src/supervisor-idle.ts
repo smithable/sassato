@@ -6,6 +6,7 @@ import { underWorkers, workspaceSettings } from './workspace-settings.js';
 import { terminal } from './tasks.js';
 import { send } from './coordination.js';
 import { openStart } from './supervisor-start.js';
+import { readHeld } from './supervisor-reads.js';
 
 /** After a request the worker withdrew, a new one waits this long (T4227). */
 export const IDLE_RETRY_MS = 3_600_000;
@@ -39,7 +40,8 @@ export function idleBlocker(s: Store, w: Row): string | undefined {
 export function workBlocker(s: Store, w: Row): string | undefined {
   const context = JSON.parse(w.context);
   if (context.evidence_kind !== 'supervised') return 'not a supervised generation';
-  if (!placed(s, w.role)) {
+  // T4727: a reader never owned its launch task, so that task says nothing of what it still has to do.
+  if (!placed(s, w.role) && !context.read) {
     const launch = s.task(context.task_id);
     // A handoff moves both fields. A blocker, a pending handoff or a release alone does not.
     const transferred = launch.owner && launch.owner !== w.role && launch.for_role === launch.owner
@@ -52,6 +54,8 @@ export function workBlocker(s: Store, w: Row): string | undefined {
   const parked = underWorkers(s, w.role) ? 'blocked' : 'done';
   const held = s.get("SELECT id,status FROM tasks WHERE workspace_id=? AND (owner=? OR (owner IS NULL AND for_role=?)) AND status NOT IN ('done','dropped',?) ORDER BY id LIMIT 1", s.ws,w.role,w.role,parked);
   if (held) return `holds T${held.id} (${held.status})`;
+  const read = readHeld(s, w.role);
+  if (read) return `has the read of ${read} to give`;
   if (s.get("SELECT 1 FROM receipts WHERE workspace_id=? AND recipient=? AND state!='done' LIMIT 1", s.ws,w.role)) return 'has mail not done';
   if (s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running') LIMIT 1", s.ws,w.role)) return 'has a job waiting or running';
   if (placed(s, w.role) && openStart(s, w.role)) return 'has a start asked for';

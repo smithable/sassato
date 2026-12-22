@@ -14,6 +14,7 @@ import { barredRoles } from './pick.js';
 import { WORKERS_BY } from './supervisor-next.js';
 import { bound, lastCheckout, lastRetired, noRoomNow, standingOfferOf, startAskedFor, startBlock, type Room } from './supervisor-placement.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
+import { assertRead } from './supervisor-reads.js';
 import { askStart, START, type Asked } from './supervisor-start.js';
 import { change, pendingHandoff } from './tasks.js';
 import { countOf, label, nameFits, placesOf, same, unfit, wouldDecide, type Model, type Would } from './workers.js';
@@ -24,7 +25,7 @@ export interface WorkersIo { log: (entry: Row) => void; room?: Room; now?: numbe
 const number = (role: string): number => Number(/\d+$/.exec(role)?.[0] ?? 0);
 
 /** The lowest free name for a start of this model, or why there is none. A name in any uncertain state is not free. */
-function freeName(s: Store, m: Model, row: Row, target: string | null, io: WorkersIo): { role: string } | { why: string } {
+function freeName(s: Store, m: Model, kind: string | null, target: string | null, io: WorkersIo): { role: string } | { why: string } {
   const provider = providerOfFamily(familyOf(m.model)), barred = barredRoles(s), family = [familyOf(m.model), ...(m.advisor ? [familyOf(m.advisor)] : [])].join('-');
   const names = (workspaceSettings(s).workers_names ?? []).filter((role) => target ? role === target : nameFits(role, m)).sort((a, b) => number(a) - number(b) || a.localeCompare(b));
   if (!names.length) return { why: `has no ${family} name under the setting` };
@@ -34,7 +35,7 @@ function freeName(s: Store, m: Model, row: Row, target: string | null, io: Worke
       : activeStop(s, [role]) ? `a STOP is active for ${role}`
       : io.blocked(role) ? `${role} is blocked or in recovery`
       : s.role(role).provider !== provider ? `${role} is a ${s.role(role).provider ?? 'providerless'} role`
-      : row.for_kind && !target && !slotOf(s, role, String(row.for_kind)) ? `${role} is no slot of ${row.for_kind}`
+      : kind && !target && !slotOf(s, role, kind) ? `${role} is no slot of ${kind}`
       : startBlock(s, role);
     if (!why) return { role };
     reasons.push(why);
@@ -64,6 +65,11 @@ function start(s: Store, x: Would): Row {
   writeChosen(s, role, { model: x.start!.model, advisor: x.start!.advisor });
   const note = `Given to ${role} by the supervisor for a fresh start on ${label(x.start!)}, by the workers setting`;
   let request: number;
+  // A read: the task stays its author's, and the request names the submission instead.
+  if (x.read) {
+    assertRead(s, role, x.id, x.read, x.start!);
+    return { task: x.id, role, model: label(x.start!), read: x.read.submission, request: askStart(s, role, { task: x.id, checkout, by: WORKERS_BY, read: x.read }) };
+  }
   if (row.for_kind && !named) {
     // The hold of today for work for a kind: the request first, and only the generation launched for it may take the task.
     request = askStart(s, role, { task: x.id, checkout, by: WORKERS_BY, picked: true, reserved: { kind: row.for_kind, retired: lastRetired(s, role) } });
@@ -75,7 +81,7 @@ function start(s: Store, x: Would): Row {
   return { task: x.id, role, model: label(x.start!), request };
 }
 
-/** One round of the setting for ready tasks: each start is decided and asked for in one transaction, so a place is never given twice. */
+/** One round of the setting, the reads asked for first and then the ready tasks: each start is decided and asked for in one transaction, so a place is never given twice. */
 export function workersRound(s: Store, io: WorkersIo): Row[] {
   const asked: Row[] = [], now = io.now ?? Date.now();
   if (!workspaceSettings(s).workers_names?.length) return asked;
@@ -83,9 +89,9 @@ export function workersRound(s: Store, io: WorkersIo): Row[] {
   while (asked.length < MAX_WORKERS) {
     const got = s.tx(() => {
       const skip = (row: Row): boolean => startAskedFor(s, `T${row.id}`) || pendingHandoff(s, row) || bound(s, row) || onOffer(s, row, now) || refusedTwice(s, `T${row.id}`, now);
-      const x = wouldDecide(s, { now, room: io.room, acting: true, heavyGiven, skip, nameOf: (m, row, target) => freeName(s, m, row, target, io) })?.find((d) => d.kind === 'ready' && d.role);
+      const x = wouldDecide(s, { now, room: io.room, acting: true, heavyGiven, skip, nameOf: (m, kind, target) => freeName(s, m, kind, target, io) })?.find((d) => d.kind !== 'finished' && d.start);
       if (!x) return undefined;
-      const heavy = s.task(x.id).heavy === 1;
+      const heavy = !x.read && s.task(x.id).heavy === 1;
       return { heavy, ...start(s, x), reason: x.reason };
     });
     if (!got) break;
@@ -99,7 +105,7 @@ export function workersRound(s: Store, io: WorkersIo): Row[] {
 
 /** Why a start the setting asked for waits before it is claimed: the machine has no room for its task now. */
 export const waitsForRoom = (s: Store, asked: Asked, room: Room | undefined): string | undefined =>
-  asked.by === WORKERS_BY ? noRoomNow(s, s.task(asked.task), room) : undefined;
+  asked.by === WORKERS_BY ? noRoomNow(s, { ...s.task(asked.task), ...(asked.read ? { category: 'review', heavy: 0 } : {}) }, room) : undefined;
 
 /**
  * At the claim of a start the setting asked for, and again in the transaction of its launch intent: the name is still under
@@ -112,6 +118,7 @@ export function assertBySetting(s: Store, role: string, asked: Asked): void {
   check(names.includes(role), `A start by the workers setting is asked for ${role}, which is no longer under it`, 4);
   const m: Model = { model: String(asked.model), advisor: asked.advisor ?? null }, entry = workers.find((e) => same(e, m)), count = countOf(placesOf(s), m);
   check(entry && count <= entry.number, `${label(m)} has ${count} places taken of ${entry?.number ?? 0}, this start's among them: its number was lowered since`, 4);
+  if (asked.read) return assertRead(s, role, asked.task, asked.read, m);
   check(!entry.reviews_only, `${label(m)} is for reviews only now`, 4);
   const row = s.task(asked.task), why = unfit(s, row, m, !(asked as Asked & { picked?: boolean }).picked);
   check(!why, `${label(m)} ${why?.text} (${asked.task})`, 4);

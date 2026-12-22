@@ -11,6 +11,7 @@ import { check,now,text } from './errors.js';
 import { activeStop,stopStatus } from './control.js';
 import { processIdentity,sessionState } from './coordination.js';
 import { isOwnedUnblockedOpenTask, registeredCheckout } from './checkouts.js';
+import { assertRead, type ReadRef } from './supervisor-reads.js';
 import { workerTokenHash } from './managed-generation.js';
 import { getSupervisorPolicy,type SupervisorPolicy } from './supervisor-policy.js';
 import { requireSupervisorLease,type SupervisorLease } from './supervisor-locks.js';
@@ -27,7 +28,7 @@ import { noPlace, openStart } from './supervisor-start.js';
 import { applyNext,configurationWith } from './role-next.js';
 
 const canonicalLock=(path:string)=>resolve(realpathSync(dirname(path)),basename(path));
-export interface FixtureLaunch {role:string;task:string;checkout:string;directory:string;configuration:Row;idempotency_key:string;start_request?:number}
+export interface FixtureLaunch {role:string;task:string;checkout:string;directory:string;configuration:Row;idempotency_key:string;start_request?:number;/** T4727: the read this start is for, as its request has it */read?:ReadRef}
 export interface FixtureLaunchSecret {worker_id:string;transition_id:string;generation:number;new_intent:boolean;worker_token?:string;launch_token?:string}
 // Supplied only by a deterministic fixture adapter. This is never real-provider
 // containment evidence and cannot enable a production adapter or signaling path.
@@ -58,6 +59,8 @@ export class FixtureController {
   }
   /** What moved a live generation's assignment from under it, if anything: its task closed, handed on or made human-only. */
   private assignmentMoved(worker:Row,context:Row):string|undefined {
+    // T4727: a reader's assignment is a submission, which its author's later steps on the task do not move.
+    if(context.read)return undefined;
     const task=this.s.task(context.task_id);
     if(task.owner===worker.role && ['doing','review'].includes(task.status) && !task.human_only)return undefined;
     return `${worker.role}'s task T${task.id} is ${task.status}${task.owner===worker.role?'':`, owned by ${task.owner??'nobody'}`}${task.human_only?', human-only':''}`;
@@ -65,7 +68,7 @@ export class FixtureController {
   private refreshActiveContext(worker:Row,context:Row):Row {
     const moved=this.assignmentMoved(worker,context);
     check(!moved,`Active assignment changed (${moved}); human reconciliation is required: once the role's session has ended, a human runs 'sassato supervise retire ${worker.role} --reason TEXT'`,4);
-    return {...captureHandoverSnapshot(this.s,worker.role,context,'handover').snapshot,task_id:context.task_id,evidence_kind:context.evidence_kind};
+    return {...captureHandoverSnapshot(this.s,worker.role,context,'handover').snapshot,task_id:context.task_id,evidence_kind:context.evidence_kind,...(context.read?{read:context.read}:{})};
   }
   constructor(private readonly s:Store,private readonly controllerLease:SupervisorLease) {
     const policy=getSupervisorPolicy(s);check(policy,'A human must configure bounded supervisor policy first',3);this.policy=policy;
@@ -218,14 +221,20 @@ export class FixtureController {
     const kind=input.configuration.evidence_kind,permittedKind=()=>check(kind===FIXTURE || start && allowedKind(this.s,input.role,{evidence_kind:kind,configuration:input.configuration}),'Real providers have no enabled management adapter',4);
     permittedKind();
     const task=this.s.task(input.task),open=start && kind===SUPERVISED && isOwnedUnblockedOpenTask(this.s,task,input.role);
-    check(open || task.owner===input.role && ['doing','review'].includes(task.status) && !task.human_only,'Launch must preserve an existing agent-owned assignment',3);
+    // T4727: a read is started on the request that names its submission, never on the ownership of the task.
+    const reading=()=>{
+      const request=start && kind===SUPERVISED && input.read?openStart(this.s,input.role):undefined;
+      if(!request?.read || request.id!==input.start_request || request.task!==input.task || request.read.submission!==input.read!.submission || request.read.kind!==input.read!.kind)return false;
+      assertRead(this.s,input.role,input.task,request.read,{model:request.model??null,advisor:request.advisor??null});return true;
+    };
+    check(input.read?reading():open || task.owner===input.role && ['doing','review'].includes(task.status) && !task.human_only,'Launch must preserve an existing agent-owned assignment',3);
     const humanStart=()=>{
       if(!start || kind!==SUPERVISED || input.start_request===undefined)return false;
       const request=openStart(this.s,input.role);
       return request?.id===input.start_request && request.task===input.task && request.checkout===input.checkout &&
         !!this.s.get("SELECT 1 FROM events e JOIN roles r ON r.workspace_id=e.workspace_id AND r.name=e.actor WHERE e.workspace_id=? AND e.id=? AND r.kind='human'",this.s.ws,request.id);
     };
-    const capture=():Row=>({...captureSupervisorSnapshot(this.s,input.role,input.checkout,input.directory,input.configuration),task_id:input.task,evidence_kind:kind});
+    const capture=():Row=>({...captureSupervisorSnapshot(this.s,input.role,input.checkout,input.directory,input.configuration),task_id:input.task,evidence_kind:kind,...(input.read?{read:input.read}:{})});
     const needsSeed=humanStart() && !getNotificationProgress(this.s,input.role) && !this.s.get('SELECT 1 FROM sessions WHERE role=? LIMIT 1',input.role);
     let context=needsSeed?null:capture();
     await this.assertIdle(input.role,maintenance);
@@ -233,7 +242,8 @@ export class FixtureController {
     return this.s.tx(()=>{
       this.authorize(maintenance);this.permitted(input.role,input.checkout);permittedKind();still?.();
       if(context)assertSupervisorReservation(this.s,input.role,context);
-      if(open)check(isOwnedUnblockedOpenTask(this.s,this.s.task(input.task),input.role),'The open task is no longer available for first launch',4);
+      if(input.read)check(reading(),'The read this start was asked for is no longer the one requested',4);
+      else if(open)check(isOwnedUnblockedOpenTask(this.s,this.s.task(input.task),input.role),'The open task is no longer available for first launch',4);
       const existing=this.s.get('SELECT * FROM managed_workers WHERE role=?',input.role);
       if(existing){
         const prior=this.s.get('SELECT * FROM managed_transitions WHERE worker_id=? AND idempotency_key=?',existing.id,input.idempotency_key);

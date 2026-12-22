@@ -506,7 +506,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     check(settings.stop_file !== null, 'A stop file must be configured before the supervisor starts anything', 4);
     check(settings.busy_checks.length > 0, 'Protected-job checks must be configured', 4);
     check(process.env.XDG_RUNTIME_DIR, 'XDG_RUNTIME_DIR is not set: a successor could not be handed its environment', 4);
-    startable(s, role, asked.task, asked.checkout);
+    startable(s, role, asked.task, asked.checkout, false, undefined, asked);
     // Older restart requests were written only for Codex. Keep the provider bound across retirement.
     const restartProvider = asked.provider ?? 'codex';
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider), 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
@@ -534,7 +534,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     assertRunsOn(s, role, asked, launchesOn(configuration, effort.effort));
     // Read again after the waits above, from what is launched: the provider must still match the request.
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider) && configuration.role_settings?.provider === restartProvider, 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
-    secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}`, start_request: asked.id }, maintenance, true, () => {
+    secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}`, start_request: asked.id, ...(asked.read ? { read: asked.read } : {}) }, maintenance, true, () => {
       const confirmed = verifyReservations(s, role, asked, io);
       return () => {
         check(!holdActive(s) && !installTransition(s, now), 'An install interrupted first-start admission', 4);

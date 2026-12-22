@@ -52,15 +52,18 @@ export interface BindCheckoutInput {checkout:string;directory:string;task:string
 export function isOwnedUnblockedOpenTask(s:Store,task:Row,role:string):boolean {
   return task.status==='open' && task.owner===role && !task.human_only && !listBlockers(s,{task:taskId(task),limit:1}).length;
 }
-/** The optional exception is for the verified first supervised reconciliation. */
-export function bindCheckout(s:Store,input:BindCheckoutInput,admission?:'first-supervised-reconcile'):Row {
+/** The optional exceptions are for the verified first supervised reconciliation, and for a reader (T4727): it binds its own
+ * checkout for the read its launch record names, and never the task, which stays its author's. */
+export function bindCheckout(s:Store,input:BindCheckoutInput,admission?:'first-supervised-reconcile'|'supervised-read'):Row {
   const actor=s.requireActor(),provider=name(input.provider),session=text(input.session,'provider session id',200),mode=input.mode??'coding';
   check(['coding','review'].includes(mode),'Binding mode must be coding or review');
   const identity=inspectCheckout(s,input.checkout,input.directory);
   return s.tx(()=>{
     assertWorkAllowed(s,actor);
     const task=s.task(input.task);
-    check(task.owner===actor && ['doing','review'].includes(task.status) ||
+    const launched=admission==='supervised-read'?s.get('SELECT context FROM managed_workers WHERE workspace_id=? AND role=? AND checkout_id=?',s.ws,actor,input.checkout):undefined;
+    const reads=!!launched && mode==='review' && ((c:Row)=>!!c.read && c.task_id===taskId(task))(JSON.parse(launched.context));
+    check(reads || task.owner===actor && ['doing','review'].includes(task.status) ||
       admission==='first-supervised-reconcile' && isOwnedUnblockedOpenTask(s,task,actor),'Only the current active task owner can bind its checkout',3);
     check(!task.human_only || s.acts(actor),'Human-only work cannot be bound by an agent',3);
     const configured=s.role(actor).provider;

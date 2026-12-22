@@ -12,7 +12,9 @@ import { once } from 'node:events';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { processIdentity, setRole } from '../dist/coordination.js';
-import { addTask, takeTask } from '../dist/tasks.js';
+import { addTask, reviewTask, submitTask, takeTask } from '../dist/tasks.js';
+import { readHeld } from '../dist/supervisor-reads.js';
+import { startable } from '../dist/supervisor-start.js';
 import { requestStop, resumeWork } from '../dist/control.js';
 import { setHold } from '../dist/install-hold.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
@@ -516,4 +518,94 @@ test('a change stored for the next start is refused for a name under the setting
   const f = moved(t, `${NEW}=1`, ['opus-1']); f.live('opus-1', { model: NEW }); f.live('opus-2', { model: NEW });
   assert.throws(() => storeNext(f.s, 'opus-1', { model: OLD }), /workers set MODEL N/);
   assert.equal(storeNext(f.s, 'opus-2', { model: OLD }).at_next_start.model, OLD);
+});
+
+/** Work by `author`, submitted for review. */
+function submitted(f, author, reviewers, more = {}) {
+  const id = f.task(`Work of ${author}`, more); f.as(author, () => { takeTask(f.s, id); submitTask(f.s, id, 'ready to read', reviewers); }); return id;
+}
+/** A write of a role whose made-up record has no token to write with. */
+const unheld = (f, role, fn) => {
+  f.s.run("UPDATE managed_workers SET role='lead' WHERE role=?", role);
+  try { return f.as(role, fn); } finally { f.s.run("UPDATE managed_workers SET role=? WHERE role='lead'", role); }
+};
+const verdict = (f, role, id, approve) => unheld(f, role, () => reviewTask(f.s, id, { approve, note: 'read it', expected_version: f.s.task(id).version }));
+const setModels = (f, workers) => setWorkspaceSettings(f.s, { workers: parseWorkers(workers) });
+
+test('a requested read starts its reader before a task to do, on an entry for reviews only too, and its task stays its author\'s (T4727)', (t) => {
+  const f = moved(t, `${NEW}=1,${SOL}=1:reviews-only`, ['opus-1', 'opus-2', 'sol-1', 'sol-2']);
+  const build = f.task('To do', { priority: 9 }), read = submitted(f, 'opus-3', ['sol-2']);
+  const version = f.s.task(read).version;
+  assert.deepEqual([...f.round()], [`${read} sol-2 ${SOL}`, `${build} opus-1 ${NEW}`], 'the reader asked for, not the lowest free name');
+  const { by, task, read: ref, model: on, picked } = openStart(f.s, 'sol-2');
+  assert.deepEqual({ by, task, on, picked }, { by: 'workers', task: read, on: SOL, picked: undefined });
+  assert.equal(ref.submission, f.s.get("SELECT max(id) id FROM events WHERE entity='task' AND action='submitted'").id);
+  assert.deepEqual([f.s.task(read).owner, f.s.task(read).version], ['opus-3', version]);
+  assert.deepEqual([...f.round()], [], 'asked once');
+  // One place for both: the read takes it.
+  const g = moved(t, `${SOL}=1`, ['sol-1', 'sol-2']); g.task('To do', { priority: 9 }); const only = submitted(g, 'opus-3', ['sol-*']);
+  assert.deepEqual([...g.round()], [`${only} sol-1 ${SOL}`]); assert.equal(openStart(g.s, 'sol-1').read.kind, 'sol-*');
+});
+
+test('a read is never given to its author\'s model, checked on the request at the claim and the commit (T4727)', (t) => {
+  // The name was of another model when it was asked; the setting would now start it on the author's.
+  const f = moved(t, `${NEW}=2`, ['opus-1']); model(f, 'opus-1', SOL); f.s.run("UPDATE roles SET provider='codex' WHERE name='opus-1'");
+  const id = submitted(f, 'opus-3', ['opus-1']); f.s.run("UPDATE roles SET provider='claude' WHERE name='opus-1'");
+  assert.deepEqual([...f.round()], []);
+  assert.match(f.waits().join(), new RegExp(`${id} asked of opus-1: ${NEW} may not read it`));
+  for (const [name, alter, why] of [
+    ['a verdict', (g, x) => verdict(g, 'opus-1', x, false), /no longer in review at submission/],
+    ['a new submission', (g, x) => { verdict(g, 'opus-1', x, false); g.as('sol-2', () => submitTask(g.s, x, 'again', ['opus-1'])); }, /no longer in review at submission/],
+    ['the name taken out', (g) => setWorkspaceSettings(g.s, { workers_names: ['opus-2'] }), /no longer under it/],
+    ['a lower number', (g) => setWorkers(g.s, NEW, '0'), /1 places taken of 0/],
+    ['the author\'s model on the request', (g, x, asked) => { asked.model = SOL; setModels(g, `${NEW}=1,${SOL}=1`); }, /may not read/],
+  ]) {
+    const g = moved(t, `${NEW}=1`, ['opus-1', 'opus-2']), x = submitted(g, 'sol-2', ['opus-1']);
+    assert.deepEqual([...g.round()], [`${x} opus-1 ${NEW}`], name);
+    const asked = openStart(g.s, 'opus-1'), check = () => g.as('lead', () => assertBySetting(g.s, 'opus-1', asked));
+    check(); alter(g, x, asked); assert.throws(check, why, name);
+  }
+});
+
+test('a name that is not moved gets no start for a read, and one asked for it is refused as today (T4727)', (t) => {
+  const f = moved(t, `${NEW}=2,${SOL}=2`, ['opus-1']), id = submitted(f, 'opus-3', ['sol-1', 'sol-*']);
+  assert.deepEqual([...f.round()], []);
+  const read = { submission: f.s.get("SELECT max(id) id FROM events WHERE action='submitted'").id };
+  assert.throws(() => startable(f.s, 'sol-1', id, f.checkout, true, (c, run) => { if (c === 'task') run(); }, { read, model: SOL }), /only for a name under the workers setting/);
+  assert.throws(() => startable(f.s, 'sol-1', id, f.checkout, true, (c, run) => { if (c === 'task') run(); }), /must be assigned to the role/);
+  f.live('sol-1', { model: SOL }); assert.equal(readHeld(f.s, 'sol-1'), undefined, 'and its live generation is not kept for one');
+  assert.equal(idleBlocker(f.s, worker(f, 'sol-1')), 'not in finish_roles');
+});
+
+test('a reread goes on with the live reader, at number 0 too, while it may still read the author; then it ends and is offered nothing (T4727)', (t) => {
+  const f = moved(t, `${NEW}=1,${SOL}=1`, ['opus-1', 'opus-2', 'sol-1']), id = submitted(f, 'sol-2', ['opus-*'], { area: 'studio' });
+  f.round(); f.live('opus-1', { model: NEW, launch: id });
+  const context = JSON.parse(worker(f, 'opus-1').context); context.read = openStart(f.s, 'opus-1').read;
+  f.s.run("UPDATE managed_workers SET context=? WHERE role='opus-1'", JSON.stringify(context)); f.s.event('supervisor-start', 'opus-1', 'started', {});
+  setModels(f, `${NEW}=0,${SOL}=1`);
+  assert.equal(idleBlocker(f.s, worker(f, 'opus-1')), `has the read of ${id} to give`);
+  assert.equal(finish(f, 'opus-1'), undefined, 'nothing is asked of it while the read waits');
+  verdict(f, 'opus-1', id, false);
+  assert.equal(idleBlocker(f.s, worker(f, 'opus-1')), undefined, 'the verdict ends its work');
+  f.as('sol-2', () => submitTask(f.s, id, 'fixed', ['opus-*']));
+  assert.equal(readHeld(f.s, 'opus-1'), id); setModels(f, `${NEW}=2`); assert.deepEqual([...f.round()], [], 'and no second reader is started');
+  // It counts the author's model as its own now: it is not its read any more.
+  f.s.run("UPDATE roles SET model=? WHERE name='opus-1'", SOL);
+  assert.equal(readHeld(f.s, 'opus-1'), undefined);
+  f.task('Same files', { area: 'studio' }); setModels(f, `${NEW}=2`);
+  assert.equal(finish(f, 'opus-1'), 'retire');
+});
+
+test('a read of a kind goes to a live slot with no work before a start, not to one above its number, and is started twice at most (T4727)', (t) => {
+  const f = moved(t, `${NEW}=2`, ['opus-1', 'opus-2']); f.live('opus-1', { model: NEW });
+  const id = submitted(f, 'sol-2', ['opus-*']);
+  assert.deepEqual([...f.round()], []); assert.equal(readHeld(f.s, 'opus-1'), id);
+  const busy = f.task('Busy'); unheld(f, 'opus-1', () => takeTask(f.s, busy));
+  assert.deepEqual([...f.round()], [`${id} opus-2 ${NEW}`]);
+  f.s.event('supervisor-start', 'opus-2', 'refused', { reason: 'test' }); assert.equal(f.round().length, 1);
+  f.s.event('supervisor-start', 'opus-2', 'refused', { reason: 'test' }); assert.deepEqual([...f.round()], []);
+  assert.match(f.waits().join(), /started twice for this submission/);
+  const g = moved(t, `${NEW}=0,${OLD}=1`, ['opus-1', 'opus-2']); g.live('opus-1', { model: NEW });
+  const other = submitted(g, 'sol-2', ['opus-*']);
+  assert.equal(readHeld(g.s, 'opus-1'), undefined); assert.deepEqual([...g.round()], [`${other} opus-2 ${OLD}`]);
 });
