@@ -1,6 +1,7 @@
 // T4725: workers per model (docs/workers-per-model.md), step 1. The setting `workers` is an ordered list of
 // MODEL[+ADVISOR]=N. This file reads it, counts the places taken per model and says what the setting would decide at a task
-// boundary. It decides nothing: every function but setWorkers only reads, and nothing that acts asks it.
+// boundary. It acts only for the names a human has moved under it (T4727, workers_names): finishBySetting here for a finished
+// worker, supervisor-workers.ts for a ready task and a requested read. For every other name it is a report.
 import type { Row, Store } from './storage.js';
 import { CLAUDE_MODEL_ID } from './claude-model.js';
 import { activeStop } from './control.js';
@@ -107,7 +108,7 @@ export function aboveNumber(s: Store, role: string): boolean {
 
 /** What the setting would decide for one worker or task. `key` names the decision without figures that move each round. */
 export interface Would { kind: 'finished' | 'read' | 'ready'; id: string; version?: number; needs?: string; worker?: Row; /** what is read */ read?: ReadRef; /** the entry that starts, and on which name when it is acted on */ start?: WorkerEntry; role?: string; setting: string; reason: string; key: string }
-interface Io { now?: number; room?: Room; /** T4727: decide for the names under the setting only, to act on it */ acting?: boolean; /** when acting: the free name for a start of this model, or why there is none */ nameOf?: (m: Model, kind: string | null, target: string | null) => { role: string } | { why: string }; /** when acting: a task that is not to be started now */ skip?: (row: Row) => boolean; heavyGiven?: boolean }
+interface Io { now?: number; room?: Room; /** T4727: decide for the names under the setting only, to act on it */ acting?: boolean; /** when acting: the free name for a start of this model, or why there is none */ nameOf?: (m: Model, kind: string | null, target: string | null) => { role: string } | { why: string }; /** when acting: a task that is not to be started now */ skip?: (row: Row, read: boolean) => boolean; heavyGiven?: boolean }
 
 /**
  * What the setting would decide now, for every worker at a task boundary and every ready task with no worker. Read only.
@@ -147,6 +148,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
   // T4727: then the reads asked of names under the setting, before any task to do: the first entry in order that may read
   // that author and has a free place. An entry for reviews only counts here like any other.
   for (const read of readsToPlace(s)) {
+    if (skip?.(read.row, true)) continue;
     const { role: target = null, kind = null } = read, waits: { key: string; text: string }[] = [], light = { ...read.row, category: 'review', heavy: 0 };
     let chosen: WorkerEntry | undefined, role = target ?? undefined;
     if (startedTwice(s, read, target ?? undefined, kind ?? undefined)) waits.push({ key: 'twice', text: 'started twice for this submission without a verdict' });
@@ -173,7 +175,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
 
   // A ready task with no worker: the first entry that may do it and has a free place starts fresh; else it waits.
   for (const row of rows) {
-    if (given.has(row.id) || skip?.(row)) continue;
+    if (given.has(row.id) || skip?.(row, false)) continue;
     const target = (row.owner ?? row.for_role) as string | null, needs = String(row.needs ?? 'opus');
     let models: WorkerEntry[] = entries;
     if (target && acting && !names.includes(target)) continue;
@@ -305,7 +307,7 @@ const failed = (log: Log, error: unknown): void => log({ event: 'workers', step:
 /** `sassato workers`: each entry with its number and the sessions on it, and what the setting would decide beside today. */
 export function workersReport(s: Store, limit = 50, io: Io = {}): Row {
   return s.snapshot(() => {
-    const { workers, workers_setters = [] } = workspaceSettings(s), places = placesOf(s), entries = workers ?? [];
+    const { workers, workers_setters = [], workers_names = [] } = workspaceSettings(s), places = placesOf(s), entries = workers ?? [];
     const on = (m: Model) => places.filter((p) => same(p, m)).map(({ role, state }) => ({ role, state }));
     const others = [...new Map(places.filter((p) => !entries.some((e) => same(e, p))).map((p) => [label(p), p])).values()];
     const would = wouldDecide(s, io), lines = (would ?? []).map((x) => ({ ...(x.kind === 'finished' ? { finished: x.id } : x.kind === 'read' ? { read: x.id } : { ready: x.id, needs: x.needs }), setting: x.setting, reason: x.reason, today: today(s, x).text }));
@@ -314,7 +316,7 @@ export function workersReport(s: Store, limit = 50, io: Io = {}): Row {
       workers: entries.map((e) => ({ model: label(e), number: e.number, ...(e.reviews_only ? { reviews_only: true } : {}), taken: on(e).length, on: on(e) })),
       not_listed: others.map((m) => ({ model: label(m), number: 0, taken: on(m).length, on: on(m) })),
       sum, maximum_workers: maximum, workers_setters,
-      acts: false,
+      acts: workers_names.length > 0, workers_names,
       ...(would ? { decisions: lines.slice(0, limit), omitted: Math.max(0, lines.length - limit) } : { decisions: [], none: !entries.length ? 'no number is set' : 'a STOP or an install hold stands: nothing starts or ends' }),
     };
   });
@@ -325,7 +327,7 @@ export function renderWorkers(r: Row): string {
   const who = (e: Row) => e.on.map((x: Row) => x.state === 'running' ? x.role : `${x.role} (${x.state})`).join(', ');
   const line = (e: Row) => `  ${e.model}  ${e.taken} of ${e.number}${e.reviews_only ? ', reviews only' : ''}${e.on.length ? `: ${who(e)}` : ''}`;
   return [
-    'Workers per model (places taken of the number). A report: the setting decides nothing yet.',
+    `Workers per model (places taken of the number). ${r.acts ? `The setting decides for ${r.workers_names.join(', ')}; for every other name it is a report.` : 'A report: no name is under the setting, so it decides nothing.'}`,
     ...(r.workers.length ? r.workers.map(line) : ['  no number is set']),
     ...(r.not_listed.length ? ['Not listed, so the number is 0:', ...r.not_listed.map(line)] : []),
     ...(r.maximum_workers !== null ? [`The numbers add up to ${r.sum}; the policy allows ${r.maximum_workers} workers.`] : []),

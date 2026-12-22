@@ -85,20 +85,29 @@ function start(s: Store, x: Would): Row {
 export function workersRound(s: Store, io: WorkersIo): Row[] {
   const asked: Row[] = [], now = io.now ?? Date.now();
   if (!workspaceSettings(s).workers_names?.length) return asked;
-  let heavyGiven = false;
+  // A start that fails is logged, leaves the others alone and takes no place from them.
+  const failed = new Set<string>();
+  const skip = (row: Row, read: boolean): boolean => failed.has(`T${row.id}`) || !read && (startAskedFor(s, `T${row.id}`) || pendingHandoff(s, row) || bound(s, row) || onOffer(s, row, now) || refusedTwice(s, `T${row.id}`, now));
+  let heavyGiven = false, at: string | undefined;
   while (asked.length < MAX_WORKERS) {
-    const got = s.tx(() => {
-      const skip = (row: Row): boolean => startAskedFor(s, `T${row.id}`) || pendingHandoff(s, row) || bound(s, row) || onOffer(s, row, now) || refusedTwice(s, `T${row.id}`, now);
-      const x = wouldDecide(s, { now, room: io.room, acting: true, heavyGiven, skip, nameOf: (m, kind, target) => freeName(s, m, kind, target, io) })?.find((d) => d.kind !== 'finished' && d.start);
-      if (!x) return undefined;
-      const heavy = !x.read && s.task(x.id).heavy === 1;
-      return { heavy, ...start(s, x), reason: x.reason };
-    });
-    if (!got) break;
-    const { heavy, ...line } = got;
-    if (heavy) heavyGiven = true;
-    asked.push(line);
-    io.log({ event: 'workers', acted: true, step: 'start-asked', ...line });
+    at = undefined;
+    try {
+      const line = s.tx(() => {
+        const x = wouldDecide(s, { now, room: io.room, acting: true, heavyGiven, skip, nameOf: (m, kind, target) => freeName(s, m, kind, target, io) })?.find((d) => d.kind !== 'finished' && d.start);
+        if (!x) return undefined;
+        at = x.id;
+        const heavy = !x.read && s.task(x.id).heavy === 1, made = start(s, x);
+        heavyGiven ||= heavy;
+        return { ...made, reason: x.reason };
+      });
+      if (!line) break;
+      asked.push(line);
+      io.log({ event: 'workers', acted: true, step: 'start-asked', ...line });
+    } catch (error) {
+      if (!at) throw error;
+      failed.add(at);
+      io.log({ event: 'workers', step: 'stand-down', task: at, reason: String((error as Error).message ?? error).slice(0, 500) });
+    }
   }
   return asked;
 }

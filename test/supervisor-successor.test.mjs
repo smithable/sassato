@@ -645,6 +645,20 @@ test('a name under the workers setting is finished by it, in none of the lists o
   assert.deepEqual([f.s.task(parked).owner,f.s.task(parked).status,f.s.task(made).owner],['builder','blocked',null]);
 });
 
+test('a hand-over under the workers setting still refuses a parked task, and a parked launch task lets the finish go (T4727)',async t=>{
+  const moved=f=>asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[],pick_start_roles:[],workers_names:['builder'],workers:[{model:'claude-opus-5-5',advisor:null,number:0}]}));
+  const run=await successor(t,'claude-opus-5-5'),{f,fake,io,log}=run,{ready,endWaiter}=await handingOver(run,2);await endWaiter();moved(f);
+  const held=newTask(f,'Parked',{owner:'builder'});f.s.run("UPDATE tasks SET status='blocked' WHERE id=?",Number(held.slice(1)));
+  // Its launch task is in progress: this is a replacement, whose next generation would take the parked task over.
+  refused(await ready(),new RegExp(`Not ready: ${held} is blocked`));
+  f.s.run("UPDATE tasks SET status='blocked' WHERE id=?",Number(f.task.id.slice(1)));f.s.run("UPDATE receipts SET state='done' WHERE recipient='builder'");
+  await successorRound(f.s,Date.now(),io);
+  json(await fake.ask(2,'ack','M'+f.s.get('SELECT max(id) id FROM messages WHERE handover=1').id));json(await ready());
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f),undefined,JSON.stringify(log));
+  assert.deepEqual([f.s.task(f.task.id).owner,f.s.task(f.task.id).status],['builder','blocked']);
+});
+
 test('a parked task keeps the generation of a name outside the workers setting, as today (T4727)',async t=>{
   const started=await successor(t,'claude-opus-5-5'),{f,io}=started;await (await handingOver(started,2)).endWaiter();
   f.s.run("UPDATE receipts SET state='done' WHERE recipient='builder'");f.s.run("UPDATE tasks SET status='done' WHERE id=?",Number(f.task.id.slice(1)));

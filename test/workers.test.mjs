@@ -609,3 +609,26 @@ test('a read of a kind goes to a live slot with no work before a start, not to o
   const other = submitted(g, 'sol-2', ['opus-*']);
   assert.equal(readHeld(g.s, 'opus-1'), undefined); assert.deepEqual([...g.round()], [`${other} opus-2 ${OLD}`]);
 });
+
+test('the report and the pick name what the setting decides for the names under it, a read among them (T4727)', (t) => {
+  const f = moved(t, `${NEW}=0,${SOL}=0:reviews-only`, ['opus-1', 'sol-1']);
+  // A document: the pick reads this machine's own load, and gives light work at any.
+  const build = f.task('To do', { category: 'docs' }), read = submitted(f, 'opus-3', ['sol-1']), report = workersReport(f.s, 50, { room: ROOM });
+  assert.deepEqual([report.acts, report.workers_names], [true, ['opus-1', 'sol-1']]);
+  const text = f.run(['workers']).stdout;
+  assert.match(text, /The setting decides for opus-1, sol-1; for every other name it is a report/);
+  assert.match(text, new RegExp(`${read} to read: wait \\(asked of sol-1: ${SOL} 0 of 0\\)`));
+  assert.match(f.run(['pick']).stdout, new RegExp(`${build} [^]*the workers setting starts none now: tier-2: ${NEW} 0 of 0`));
+  setWorkspaceSettings(f.s, { workers_names: [] });
+  assert.doesNotMatch(f.run(['pick']).stdout, /workers setting/);
+  assert.match(f.run(['workers']).stdout, /no name is under the setting, so it decides nothing/);
+});
+
+test('a start that fails is logged once a round and takes no place from the next task (T4727)', (t) => {
+  const f = moved(t, `${NEW}=1`, ['opus-1']), [a, b] = [f.task('A'), f.task('B')];
+  f.s.run(`CREATE TRIGGER no_a BEFORE UPDATE ON tasks WHEN OLD.id=${a.slice(1)} BEGIN SELECT raise(ABORT,'a broken row'); END`);
+  const got = f.round();
+  assert.deepEqual([...got], [`${b} opus-1 ${NEW}`]);
+  assert.deepEqual(got.log.filter((e) => e.step === 'stand-down').map((e) => [e.task, /a broken row/.test(e.reason)]), [[a, true]]);
+  assert.equal(f.s.task(a).owner, null);
+});
