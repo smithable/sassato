@@ -1,0 +1,269 @@
+// T4725: workers per model (docs/workers-per-model.md), step 1. The setting `workers` is an ordered list of
+// MODEL[+ADVISOR]=N. This file reads it, counts the places taken per model and says what the setting would decide at a task
+// boundary. It decides nothing: every function but setWorkers only reads, and nothing that acts asks it.
+import type { Row, Store } from './storage.js';
+import { activeStop } from './control.js';
+import { check } from './errors.js';
+import { holdActive } from './install-hold.js';
+import { kindSubject } from './kinds.js';
+import { modelKey } from './merges.js';
+import { isModelTier, providerOfFamily } from './model-needs.js';
+import { classesFor, familyOf, placementCheck } from './placement.js';
+import { readyRows } from './pick.js';
+import { idleBlocker, workBlocker } from './supervisor-idle.js';
+import { areasClosedLast, releasedAt, said, SAME_FILES_MS } from './supervisor-next.js';
+import { liveWorker, noRoomNow, PLACEMENT, placementRoles, type Room } from './supervisor-placement.js';
+import { getSupervisorPolicy } from './supervisor-policy.js';
+import { openStart, rolesAsked } from './supervisor-start.js';
+import { providerHold } from './usage-readings.js';
+import { coordinators, MAX_WORKERS, roleAdvisor, saveWorkers, workspaceSettings, type WorkerEntry } from './workspace-settings.js';
+
+type Model = Pick<WorkerEntry, 'model' | 'advisor'>;
+export const label = ({ model, advisor }: Model): string => advisor ? `${model}+${advisor}` : model;
+
+/** One spelling per model; a context suffix ([1m]) names the same model. A name that cannot be read stands as it is. */
+function keyOf(value: unknown): string | null {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const plain = value.trim().replace(/\[[^\]]*\]$/, '');
+  try { return modelKey(plain); } catch { return plain; }
+}
+
+/** MODEL[+ADVISOR], each an exact version: an alias such as opus moves by itself, so no number can hold for it. */
+export function parseModel(value: string): Model {
+  const [model, advisor = null, ...rest] = value.split('+').map(keyOf);
+  check(model && !rest.length && (advisor || !value.includes('+')), `${value} is not MODEL or MODEL+ADVISOR`);
+  for (const name of [model, advisor]) check(name === null || familyOf(name) && /\d/.test(name), `${name} is not an exact model; write it as claude-opus-5-6`);
+  const provider = providerOfFamily(familyOf(model));
+  check(provider === 'claude' || provider === 'codex', `${model}: only Claude and Codex workers run under the supervisor`);
+  check(!advisor || provider === 'claude' && providerOfFamily(familyOf(advisor)) === 'claude', 'Only a Claude model has an advisor, a Claude model too');
+  check(classesFor(provider, model, advisor).length, `${label({ model, advisor })} does no class of task`);
+  return { model, advisor };
+}
+export function parseNumber(value: string): number {
+  check(/^\d{1,2}$/.test(value) && Number(value) <= MAX_WORKERS, `The number is a whole number from 0 to ${MAX_WORKERS}`);
+  return Number(value);
+}
+/** MODEL[+ADVISOR]=N,…: the whole list in its order, as a human sets it. */
+export function parseWorkers(value: string): WorkerEntry[] {
+  return value.split(',').map((part) => {
+    const [model, number, ...rest] = part.trim().split('=');
+    check(model && number !== undefined && !rest.length, `${part.trim() || 'An empty entry'} is not MODEL[+ADVISOR]=N`);
+    return { ...parseModel(model), number: parseNumber(number) };
+  });
+}
+
+const same = (a: Model, b: Model): boolean => a.model === b.model && a.advisor === b.advisor;
+
+/** One number, by a human or a role in workers_setters. A model not listed yet goes last. Nothing that runs changes. */
+export function setWorkers(s: Store, value: string, number: string): Row {
+  const model = parseModel(value), n = parseNumber(number);
+  return s.tx(() => {
+    const before = workspaceSettings(s).workers ?? [], was = before.find((e) => same(e, model))?.number ?? null;
+    const after = was === null ? [...before, { ...model, number: n }] : before.map((e) => same(e, model) ? { ...e, number: n } : e);
+    saveWorkers(s, after);
+    return { model: label(model), was, number: n, taken: countOf(placesOf(s), model) };
+  });
+}
+
+export interface Place extends Model { role: string; state: string }
+/**
+ * The places taken: every managed record of a worker, whatever its state, and every start asked for with no outcome.
+ * A record goes only when the retirement is verified, and a replacement keeps its record, so it takes no second place.
+ * The controller, the orchestrator and the other coordinators are not workers.
+ */
+export function placesOf(s: Store): Place[] {
+  const settings = workspaceSettings(s), out = new Set([...coordinators(settings.orchestrator), getSupervisorPolicy(s)?.controller_role]);
+  const at = (role: string): Model => ({ model: keyOf(s.role(role).model) ?? 'unknown', advisor: keyOf(roleAdvisor(settings, role)) });
+  const places: Place[] = s.all('SELECT role,state,context FROM managed_workers WHERE workspace_id=? ORDER BY role', s.ws).map((w) => ({ role: String(w.role), state: String(w.state), ...recorded(w) ?? at(w.role) }));
+  const held = new Set(places.map((p) => p.role));
+  for (const role of rolesAsked(s)) if (!held.has(role)) {
+    const asked = openStart(s, role) as { model?: string | null } | undefined;
+    places.push({ role, state: 'start asked for', ...at(role), ...(asked?.model ? { model: keyOf(asked.model)! } : {}) });
+  }
+  return places.filter((p) => !out.has(p.role));
+}
+/** What a generation runs on, from its own launch record: the role may have been changed under it since. */
+function recorded(w: Row): Model | undefined {
+  const configuration = JSON.parse(String(w.context)).configuration as Row | undefined, model = keyOf(configuration?.model);
+  if (!model) return undefined;
+  const args: unknown[] = Array.isArray(configuration!.argv_template) ? configuration!.argv_template : [], i = args.indexOf('--advisor');
+  return { model, advisor: i < 0 ? null : keyOf(args[i + 1]) };
+}
+const countOf = (places: Place[], model: Model): number => places.filter((p) => same(p, model)).length;
+
+/** What the setting would decide for one worker or task. `key` names the decision without figures that move each round. */
+export interface Would { kind: 'finished' | 'ready'; id: string; version?: number; needs?: string; worker?: Row; setting: string; reason: string; key: string }
+interface Io { now?: number; room?: Room }
+
+/**
+ * What the setting would decide now, for every worker at a task boundary and every ready task with no worker. Read only.
+ * Undefined with no setting, during a STOP of the caller and during an install hold: nothing starts or ends then.
+ * No name is chosen: which names stand under the setting comes with build step 4.
+ */
+export function wouldDecide(s: Store, { now = Date.now(), room }: Io = {}): Would[] | undefined {
+  const entries = workspaceSettings(s).workers;
+  if (!entries?.length || activeStop(s, [s.requireActor()]) || holdActive(s)) return undefined;
+  const places = placesOf(s), rows = readyRows(s).rows, out: Would[] = [], given = new Set<number>();
+  const started: Model[] = [], policy = getSupervisorPolicy(s);
+  // A heavy task given in this same look counts as the round counts it: one at a time.
+  let heavyGiven = false;
+  const give = (row: Row): void => { given.add(row.id); if (row.heavy === 1) heavyGiven = true; };
+  const numberOf = (m: Model): number => entries.find((e) => same(e, m))?.number ?? 0;
+  const taken = (m: Model): number => countOf(places, m) + started.filter((x) => same(x, m)).length;
+
+  // A worker that finished: above its number it ends; else a task on the same files within eight hours; else it ends.
+  for (const place of places) {
+    const w = place.state === 'running' ? liveWorker(s, place.role) : undefined;
+    if (!w || workBlocker(s, w) || activeStop(s, [place.role])) continue;
+    const say = (setting: string, reason: string, key: string): void => { out.push({ kind: 'finished', id: place.role, worker: w, setting, reason: `${label(place)}: ${reason}`, key }); };
+    const count = countOf(places, place), number = numberOf(place);
+    if (count > number) { say('retire', `${count} of ${number}, above its number`, 'above'); continue; }
+    if (!(now - releasedAt(s, w) < SAME_FILES_MS)) { say('retire', 'eight hours old or more', 'old'); continue; }
+    const last = areasClosedLast(s, place.role);
+    const next = rows.find((row) => !given.has(row.id) && !row.owner && !row.for_role && String(row.area ?? '').split(',').some((a) => a && last.includes(a))
+      && !said(s, w, 'offered', `T${row.id}`) && !unfit(s, row, place) && !noRoomNow(s, row, room, heavyGiven));
+    if (!next) { say('retire', 'no ready task on the same files', 'none'); continue; }
+    give(next);
+    say(`offer T${next.id}`, 'on the same files', 'offer');
+  }
+
+  // A ready task with no worker: the first entry that may do it and has a free place starts fresh; else it waits.
+  for (const row of rows) {
+    if (given.has(row.id)) continue;
+    const target = (row.owner ?? row.for_role) as string | null, needs = String(row.needs ?? 'opus');
+    let models: WorkerEntry[] = entries;
+    if (target) {
+      // Named work is for that name's model. A name the supervisor does not run, or one that is there, is no concern here.
+      if (!policy?.worker_roles.includes(target) || s.role(target).kind !== 'agent' || coordinators(workspaceSettings(s).orchestrator).includes(target)
+        || s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, target) || openStart(s, target)
+        || s.get('SELECT 1 FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, target)) continue;
+      const m = { model: keyOf(s.role(target).model) ?? 'unknown', advisor: keyOf(roleAdvisor(workspaceSettings(s), target)) };
+      models = [{ ...m, number: numberOf(m) }];
+    }
+    const waits: { key: string; text: string }[] = [];
+    let chosen: WorkerEntry | undefined;
+    if (target && activeStop(s, [target])) { waits.push({ key: 'stop', text: `a STOP is active for ${target}` }); models = []; }
+    for (const entry of models) {
+      const why = unfit(s, row, entry, !!target);
+      if (why) { if (why.rule || target) waits.push({ key: `unfit:${label(entry)}`, text: `${label(entry)} ${why.text}` }); continue; }
+      const count = taken(entry), held = providerHold(s, providerOfFamily(familyOf(entry.model))!, now);
+      if (count >= entry.number) waits.push({ key: `full:${label(entry)}`, text: `${label(entry)} ${count} of ${entry.number}` });
+      else if (held) waits.push({ key: `held:${label(entry)}`, text: `${label(entry)} held, ${held}` });
+      else { chosen = entry; break; }
+    }
+    if (chosen) {
+      // The human's ceiling counts every place, coordinators' too, as today's start check does.
+      const used = Number(s.get('SELECT count(*) n FROM managed_workers WHERE workspace_id=?', s.ws)!.n) + rolesAsked(s).length + started.length;
+      const full = policy && used >= policy.maximum_workers ? `the policy's ${policy.maximum_workers} workers are all in use or asked for` : undefined;
+      const no = full ?? noRoomNow(s, row, room, heavyGiven);
+      if (no) { waits.push({ key: full ? 'ceiling' : 'room', text: no }); chosen = undefined; }
+    }
+    const base = { kind: 'ready' as const, id: `T${row.id}`, version: Number(row.version), needs };
+    if (chosen) {
+      const count = taken(chosen);
+      out.push({ ...base, setting: `start ${label(chosen)}${target ? ` as ${target}` : ''}`, reason: `${count} of ${chosen.number} taken`, key: 'start' });
+      started.push(chosen); give(row);
+    } else out.push({ ...base, setting: 'wait', reason: `${needs}: ${waits.map((x) => x.text).join(', ') || 'no model in workers does it'}`, key: waits.map((x) => x.key).join(' ') || 'none' });
+  }
+  return out;
+}
+
+/** Why this model may not do the task: its class or kind (`rule` false: another kind of work), or a placement rule. Work
+ * named for a role keeps an older class or a kind that does not fit: whoever named it chose so. A tier always holds. */
+function unfit(s: Store, row: Row, m: Model, named = false): { rule: boolean; text: string } | undefined {
+  const family = familyOf(m.model), advisor_family = familyOf(m.advisor), provider = providerOfFamily(family) ?? null, needs = String(row.needs ?? 'opus');
+  if ((!named || isModelTier(needs)) && !classesFor(provider, m.model, m.advisor).includes(needs)) return { rule: false, text: `does not do ${needs}` };
+  if (row.for_kind && !named) {
+    const kind = kindSubject(String(row.for_kind));
+    if (kind.family !== family || kind.advisor_family && kind.advisor_family !== advisor_family) return { rule: false, text: `is not ${row.for_kind}` };
+  }
+  const refused = placementCheck(s, { act: 'take', role: 'new worker', task: row, subject: { provider, family, advisor_family } }).find((f) => f.level === 'refuse');
+  return refused ? { rule: true, text: `refused: ${refused.text}` } : undefined;
+}
+
+/** What is decided today for the same worker or task, read from the records after the round. */
+function today(s: Store, x: Would): { text: string; key: string } {
+  const as = (text: string, key = text) => ({ text, key });
+  if (x.kind === 'finished') {
+    const w = x.worker!, start = openStart(s, x.id), now = s.get('SELECT generation FROM managed_workers WHERE id=?', w.id);
+    if (!now) return as(start ? `retired, and a start asked for ${start.task}` : 'retired');
+    if (now.generation !== w.generation) return as('replaced');
+    // The latest word on this generation: an offer on the same files, or the request to finish.
+    const last = s.get(`SELECT action,detail FROM events WHERE workspace_id=? AND entity='supervisor-idle' AND entity_id=? AND action IN ('offered','requested')
+      AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? ORDER BY id DESC LIMIT 1`, s.ws, x.id, w.id, w.generation);
+    if (last) return as(last.action === 'offered' ? `offered ${JSON.parse(last.detail).task}` : 'asked to finish');
+    const why = idleBlocker(s, w);
+    return as(why ? `kept: ${why}` : 'not asked yet');
+  }
+  const start = s.get(`SELECT entity_id role FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity='supervisor-start' GROUP BY entity_id)
+    AND action='requested' AND json_extract(detail,'$.task')=? LIMIT 1`, s.ws, x.id);
+  if (start) return as(`a start asked for ${start.role} (${label(placesOf(s).find((p) => p.role === start.role) ?? { model: 'not a worker', advisor: null })})`, `start ${start.role}`);
+  const placed = s.get(`SELECT action,detail FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action IN ('waiting','assigned','queued-next','offered','fresh-start')
+    AND json_extract(detail,'$.version')=? ORDER BY id DESC LIMIT 1`, s.ws, PLACEMENT, x.id, x.version ?? null);
+  if (placed) {
+    const { role, reason } = JSON.parse(placed.detail);
+    return placed.action === 'waiting' ? as(`waits: ${reason}`, 'waits') : as(`${placed.action} ${role}`);
+  }
+  const row = s.task(x.id), named = row.owner ?? row.for_role;
+  if (named) return as(`stays with ${named}`);
+  return as(placementRoles(s).length ? 'not placed' : 'left to the pick: placement_roles is empty', 'none');
+}
+
+/** What was said by this log, so that each thing is said once while the supervisor runs. */
+const saidBy = new WeakMap<object, Map<string, Set<string>>>();
+type Log = (entry: Row) => void;
+
+/** Before the round's own decisions. A failure is logged and leaves the round alone. */
+export function workersBefore(s: Store, now: number, io: { log: Log; room?: Room }): Would[] {
+  try { return s.snapshot(() => wouldDecide(s, { now, room: io.room })) ?? []; } catch (error) { failed(io.log, error); return []; }
+}
+/** After them: a line per worker or task with both decisions, once for each pair while the task's version stands. */
+export function workersAfter(s: Store, would: Would[], io: { log: Log }): void {
+  if (!would.length) return;
+  try {
+    const before = saidBy.get(io.log) ?? new Map<string, Set<string>>(), kept = new Map<string, Set<string>>();
+    for (const x of would) {
+      const now = today(s, x), subject = `${x.kind} ${x.id} ${x.version ?? `${x.worker!.id}/${x.worker!.generation}`}`, key = `${x.setting}|${x.key}|${now.key}`;
+      const lines = before.get(subject) ?? new Set<string>();
+      kept.set(subject, lines);
+      if (lines.has(key)) continue;
+      lines.add(key);
+      io.log({ event: 'workers', acted: false, ...(x.kind === 'finished' ? { finished: x.id, generation: x.worker!.generation } : { ready: x.id, needs: x.needs }), setting: x.setting, reason: x.reason, today: now.text });
+    }
+    saidBy.set(io.log, kept);
+  } catch (error) { failed(io.log, error); }
+}
+const failed = (log: Log, error: unknown): void => log({ event: 'workers', step: 'skipped', reason: String((error as Error).message ?? error).slice(0, 500) });
+
+/** `sassato workers`: each entry with its number and the sessions on it, and what the setting would decide beside today. */
+export function workersReport(s: Store, limit = 50, io: Io = {}): Row {
+  return s.snapshot(() => {
+    const { workers, workers_setters = [] } = workspaceSettings(s), places = placesOf(s), entries = workers ?? [];
+    const on = (m: Model) => places.filter((p) => same(p, m)).map(({ role, state }) => ({ role, state }));
+    const others = [...new Map(places.filter((p) => !entries.some((e) => same(e, p))).map((p) => [label(p), p])).values()];
+    const would = wouldDecide(s, io), lines = (would ?? []).map((x) => ({ ...(x.kind === 'finished' ? { finished: x.id } : { ready: x.id, needs: x.needs }), setting: x.setting, reason: x.reason, today: today(s, x).text }));
+    const maximum = getSupervisorPolicy(s)?.maximum_workers ?? null, sum = entries.reduce((n, e) => n + e.number, 0);
+    return {
+      workers: entries.map((e) => ({ model: label(e), number: e.number, taken: on(e).length, on: on(e) })),
+      not_listed: others.map((m) => ({ model: label(m), number: 0, taken: on(m).length, on: on(m) })),
+      sum, maximum_workers: maximum, workers_setters,
+      acts: false,
+      ...(would ? { decisions: lines.slice(0, limit), omitted: Math.max(0, lines.length - limit) } : { decisions: [], none: !entries.length ? 'no number is set' : 'a STOP or an install hold stands: nothing starts or ends' }),
+    };
+  });
+}
+
+/** For a reader at a terminal; --json has the same. */
+export function renderWorkers(r: Row): string {
+  const who = (e: Row) => e.on.map((x: Row) => x.state === 'running' ? x.role : `${x.role} (${x.state})`).join(', ');
+  const line = (e: Row) => `  ${e.model}  ${e.taken} of ${e.number}${e.on.length ? `: ${who(e)}` : ''}`;
+  return [
+    'Workers per model (places taken of the number). A report: the setting decides nothing yet.',
+    ...(r.workers.length ? r.workers.map(line) : ['  no number is set']),
+    ...(r.not_listed.length ? ['Not listed, so the number is 0:', ...r.not_listed.map(line)] : []),
+    ...(r.maximum_workers !== null ? [`The numbers add up to ${r.sum}; the policy allows ${r.maximum_workers} workers.`] : []),
+    ...(r.none && r.workers.length ? [`No decision to show: ${r.none}.`] : []),
+    ...(r.decisions.length ? ['What the setting would decide, and what is decided today:', ...r.decisions.map((d: Row) => `  ${d.finished ? `${d.finished} finished` : d.ready}: ${d.setting} (${d.reason}). Today: ${d.today}`)] : []),
+    ...(r.omitted ? [`  and ${r.omitted} more (--limit)`] : []),
+  ].join('\n');
+}

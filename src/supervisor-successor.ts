@@ -40,6 +40,7 @@ import { allowedKind,SUPERVISED } from './supervisor-kind.js';
 import { supervisedLaunch,supervisedRuntime, parentOf } from './supervised-launch.js';
 import { decide, heldLocks, lookAt, type RoundIo } from './supervisor-service.js';
 import { handOver, mainOfService, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
+import { workersAfter, workersBefore } from './workers.js';
 import { nudgeChain, nudgePace, workspaceSettings } from './workspace-settings.js';
 
 const MARKER = 'SASSATO_SCOPE_MARKER';
@@ -848,8 +849,15 @@ const unfinished = (s: Store): string[] =>
     return lastStep(s, role) === 'started' || !!unsuspended(s, role) || (block?.action === 'blocked' && !since(s, role, 'told', block.id));
   });
 
-/** After the observation round: at most one role is acted on. */
+/** The acting round, with what the workers setting would have decided logged beside it (T4725); the round never reads that. */
 export async function successorRound(s: Store, now: number, io: RoundIo): Promise<void> {
+  const would = workersBefore(s, now, io);
+  try { await actingRound(s, now, io); }
+  finally { workersAfter(s, would, io); }
+}
+
+/** After the observation round: at most one role is acted on. */
+async function actingRound(s: Store, now: number, io: RoundIo): Promise<void> {
   // T3102: a hold that ended by itself is recorded here once, with the mail; one in force starts no worker below.
   try { const ended = settleHold(s); if (ended) io.log({ event: 'install-hold', cleared: ended.how }); }
   catch (error) { io.log({ event: 'install-hold', error: String((error as Error).message ?? error).slice(0, 500) }); }

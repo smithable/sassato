@@ -1,0 +1,221 @@
+// T4725: workers per model, step 1. The places are counted against made-up requests and generations, and the setting only
+// reports: a round with numbers set records what a round without them does. No provider runs.
+import { fixtureConfig } from './fixtures/team.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { Store } from '../dist/storage.js';
+import { initWorkspace } from '../dist/admin.js';
+import { processIdentity, setRole } from '../dist/coordination.js';
+import { addTask, takeTask } from '../dist/tasks.js';
+import { requestStop, resumeWork } from '../dist/control.js';
+import { setHold } from '../dist/install-hold.js';
+import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
+import { setSupervisorPolicy } from '../dist/supervisor-policy.js';
+import { registerCheckout } from '../dist/checkouts.js';
+import { successorRound } from '../dist/supervisor-successor.js';
+import { parseWorkers, placesOf, setWorkers, wouldDecide, workersReport } from '../dist/workers.js';
+
+const NEW = 'claude-opus-5-6', OLD = 'claude-opus-5-5', PAIR = 'claude-sonnet-5-6+claude-opus-5-6', SOL = 'gpt-6.2-sol';
+const cli = new URL('../bin/sassato.js', import.meta.url).pathname, ROOM = { load: 0, mem: 64_000 };
+const HOURS = 3_600_000;
+
+function fixture(t, { workers, maximum = 6, placement = [] } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-workers-')), db = join(dir, 'state.db');
+  const s = new Store(db, 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
+  t.after(() => { if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
+  const as = (role, fn) => { const before = s.actor; s.actor = role; try { return fn(); } finally { s.actor = before; } };
+  const roles = ['opus-1', 'opus-2', 'opus-3', 'sonnet-opus-1', 'sol-1', 'sol-2'];
+  for (const role of roles) setRole(s, role, role.startsWith('sol') ? { kind: 'agent', provider: 'codex', model: SOL } : { kind: 'agent', provider: 'claude', model: role.startsWith('sonnet') ? 'claude-sonnet-5-6' : NEW });
+  setWorkspaceSettings(s, { advisor: { 'sonnet-opus-1': NEW }, supervised_roles: roles, replace_roles: roles, actuate_roles: roles, real_roles: roles, finish_roles: roles, placement_roles: placement, ...(workers ? { workers: parseWorkers(workers) } : {}) });
+  const repo = join(dir, 'repo'); spawnSync('git', ['init', '-q', repo]);
+  const checkout = registerCheckout(s, repo).checkout_id, controller = randomUUID();
+  setSupervisorPolicy(s, { version: 1, controller_id: controller, controller_role: 'lead', worker_roles: roles, repository_ids: [], controller_lock: join(dir, 'c.lock'), maintenance_lock: join(dir, 'm.lock'), maximum_workers: maximum });
+  s.run('INSERT INTO managed_controllers VALUES(?,?,?,?,?,?,?)', controller, s.ws, 'lead', join(dir, 'c.lock'), null, null, new Date().toISOString());
+  /** A managed record; its process is this test's own, so it counts as live. `model` is what its launch record says. */
+  const live = (role, { state = 'running', model, advisor, generation = 1, age = HOURS, launch = 'T1' } = {}) => {
+    const born = new Date(Date.now() - age).toISOString();
+    s.run(`INSERT INTO managed_workers(id,workspace_id,role,controller_id,generation,token_hash,state,provider,pid,process_start,configuration_digest,updated_at,context)
+      VALUES(?,?,?,?,?,?,?,'claude',?,?,?,?,?)`, `w-${role}`, s.ws, role, controller, generation, '0'.repeat(64), state, process.pid, processIdentity(process.pid), '0'.repeat(64), born,
+    JSON.stringify({ evidence_kind: 'supervised', task_id: launch, ...(model ? { configuration: { model, argv_template: ['--model', model, ...(advisor ? ['--advisor', advisor] : [])] } } : {}) }));
+    s.run(`INSERT INTO managed_transitions(id,worker_id,generation,idempotency_key,state,expected_task_versions,created_at,updated_at,bootstrap_released_at) VALUES(?,?,?,?,'complete','{}',?,?,?)`,
+      `tr-${role}`, `w-${role}`, generation, `k-${role}`, born, born, born);
+  };
+  const asked = (role, detail = {}) => s.event('supervisor-start', role, 'requested', { task: 'T1', checkout, ...detail });
+  const task = (title, more = {}) => addTask(s, { title, needs: 'tier-2', ...more }).id;
+  const done = (role, area) => { const id = task(`Done by ${role}`, { area }); as(role, () => takeTask(s, id)); s.run("UPDATE tasks SET status='done' WHERE id=?", Number(id.slice(1))); return id; };
+  const would = (io = {}) => as('lead', () => wouldDecide(s, { room: ROOM, ...io }));
+  const says = (io) => Object.fromEntries((would(io) ?? []).map((x) => [x.id, `${x.setting}: ${x.reason}`]));
+  const run = (args, actor = 'human') => spawnSync(process.execPath, [cli, ...args, '--db', db, '--workspace', 'team', '--as', actor], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir } });
+  // The launch task of every record, done, so that it is ready work in no test.
+  done('opus-3', 'docs');
+  return { s, as, live, asked, task, done, would, says, run, checkout, dir };
+}
+const count = (f) => Object.fromEntries(workersReport(f.s).workers.concat(workersReport(f.s).not_listed).map((e) => [e.model, `${e.taken} of ${e.number}`]));
+
+test('the list is exact models in an order, each once, with a number from 0 to 32', (t) => {
+  assert.deepEqual(parseWorkers(`${NEW}=4, ${PAIR}=2,Claude Opus 5.5=0`), [
+    { model: NEW, advisor: null, number: 4 }, { model: 'claude-sonnet-5-6', advisor: NEW, number: 2 }, { model: OLD, advisor: null, number: 0 }]);
+  for (const [bad, why] of [['opus=1', /exact model/], [`${NEW}+opus=1`, /exact model/], [`${NEW}=33`, /0 to 32/], [`${NEW}=-1`, /0 to 32/], [NEW, /=N/], [`${NEW}=1,`, /empty entry/i],
+    ['claude-sonnet-5-6=1', undefined], ['claude-haiku-5-5=1', /no class of task/], [`${SOL}+${NEW}=1`, /Only a Claude model/], [`${NEW}+=1`, /MODEL\+ADVISOR/], [`${NEW}+${NEW}+${NEW}=1`, /MODEL\+ADVISOR/], ['gemini-helium=1', /exact model/]])
+    if (why) assert.throws(() => parseWorkers(bad), why, bad); else assert.equal(parseWorkers(bad).length, 1, 'the older sonnet class needs no advisor');
+  const f = fixture(t);
+  assert.throws(() => setWorkspaceSettings(f.s, { workers: parseWorkers(`${NEW}=1,${NEW}=2`) }), /each model once/);
+});
+
+test('a human or a role in workers_setters changes one number; only a human names the setters, the list and its order', (t) => {
+  const f = fixture(t, { workers: `${NEW}=4,${OLD}=2` });
+  const before = workspaceSettings(f.s);
+  assert.throws(() => f.as('lead', () => setWorkers(f.s, NEW, '1')), /Only a human or a role in workers_setters/);
+  setWorkspaceSettings(f.s, { workers_setters: ['lead'] });
+  for (const role of ['lead', 'opus-1']) for (const patch of [{ workers_setters: ['opus-1'] }, { workers: [] }]) assert.throws(() => f.as(role, () => setWorkspaceSettings(f.s, patch)), /human/i);
+  assert.throws(() => f.as('opus-1', () => setWorkers(f.s, NEW, '1')), /workers_setters/);
+  assert.deepEqual(f.as('lead', () => setWorkers(f.s, OLD, '0')), { model: OLD, was: 2, number: 0, taken: 0 });
+  assert.equal(setWorkers(f.s, PAIR, '2').was, null);
+  assert.deepEqual(workspaceSettings(f.s), { ...before, workers_setters: ['lead'], workers: parseWorkers(`${NEW}=4,${OLD}=0,${PAIR}=2`) }, 'the order stands, a new model goes last, and nothing else moves');
+  assert.equal(f.s.get("SELECT actor FROM events WHERE action='settings-updated' ORDER BY id DESC LIMIT 1 OFFSET 1").actor, 'lead');
+  assert.throws(() => setWorkspaceSettings(f.s, { workers_setters: ['nobody'] }), /nobody/);
+});
+
+test('a place is taken by a record in any state and by a start asked for, and given back by a refusal or a removed record', (t) => {
+  const f = fixture(t, { workers: `${NEW}=3,${OLD}=0,${PAIR}=1` });
+  // The launch record counts, not the role: opus-1 was set to the new model while its generation runs the old one.
+  f.live('opus-1', { model: OLD });
+  f.live('opus-2', { model: `${NEW}[1m]`, state: 'stopped' });
+  f.live('sonnet-opus-1', { model: 'claude-sonnet-5-6', advisor: NEW, generation: 2 });
+  assert.deepEqual(count(f), { [NEW]: '1 of 3', [OLD]: '1 of 0', [PAIR]: '1 of 1' }, 'an uncertain state holds its place, a replacement takes one');
+  // A start by a human names no model and by the supervisor names one; both take a place.
+  f.asked('opus-3'); f.asked('sol-1', { by: 'finish', provider: 'codex', model: SOL });
+  assert.deepEqual(count(f), { [NEW]: '2 of 3', [OLD]: '1 of 0', [PAIR]: '1 of 1', [SOL]: '1 of 0' });
+  // The record of a start whose outcome is not written yet is the same place.
+  f.live('opus-3', { model: NEW, state: 'starting' });
+  assert.equal(count(f)[NEW], '2 of 3');
+  f.s.event('supervisor-start', 'sol-1', 'refused', { reason: 'no' });
+  assert.equal(count(f)[SOL], undefined, 'a refusal gives it back');
+  f.s.run("DELETE FROM managed_transitions WHERE worker_id='w-opus-1'"); f.s.run("DELETE FROM managed_workers WHERE role='opus-1'");
+  assert.equal(count(f)[OLD], '0 of 0', 'a verified retirement removes the record');
+});
+
+test('the orchestrator, the coordinators and the controller take no place', (t) => {
+  const f = fixture(t, { workers: `${NEW}=3` });
+  f.live('opus-1', { model: NEW }); f.live('opus-2', { model: NEW }); f.live('lead', { model: NEW });
+  assert.deepEqual(placesOf(f.s).map((p) => p.role), ['opus-1', 'opus-2']);
+  setWorkspaceSettings(f.s, { orchestrator: 'opus-2' });
+  assert.deepEqual(placesOf(f.s).map((p) => p.role), ['opus-1']);
+});
+
+test('a ready task starts on the first entry with a free place, falls to the next of its tier, and else waits with the reason per model', (t) => {
+  const f = fixture(t, { workers: `${NEW}=1,${SOL}=1,${PAIR}=1,${OLD}=0`, maximum: 6 });
+  const [a, b, c, d, e] = [f.task('A'), f.task('B'), f.task('C'), f.task('D', { needs: 'tier-3' }), f.task('E', { needs: 'tier-1' })];
+  assert.deepEqual(f.says(), {
+    [a]: `start ${NEW}: 0 of 1 taken`, [b]: `start ${SOL}: 0 of 1 taken`,
+    [c]: `wait: tier-2: ${NEW} 1 of 1, ${SOL} 1 of 1, ${OLD} 0 of 0`,
+    [d]: `start ${PAIR}: 0 of 1 taken`, [e]: 'wait: tier-1: no model in workers does it',
+  });
+  // Rotation: the order is the preference, and the places taken by the old model do not count for the new one.
+  setWorkspaceSettings(f.s, { workers: parseWorkers(`${SOL}=1,${NEW}=2,${OLD}=0`) });
+  f.live('opus-1', { model: OLD }); f.live('opus-2', { model: NEW });
+  f.s.run("UPDATE tasks SET owner='opus-1',status='doing' WHERE id=?", Number(d.slice(1))); f.s.run("UPDATE tasks SET owner='opus-2',status='doing' WHERE id=?", Number(e.slice(1)));
+  assert.deepEqual(f.says(), { [a]: `start ${SOL}: 0 of 1 taken`, [b]: `start ${NEW}: 1 of 2 taken`, [c]: `wait: tier-2: ${SOL} 1 of 1, ${NEW} 2 of 2, ${OLD} 1 of 0` });
+});
+
+test('older classes, a kind, a named role, the ceiling and the room are read as a start reads them', (t) => {
+  const f = fixture(t, { workers: `${NEW}=2,${SOL}=2`, maximum: 2 });
+  const core = f.task('Core', { needs: 'core' });
+  const kind = f.task('For a kind', { forRole: 'sol-*' }), named = f.task('Named', { forRole: 'sonnet-opus-1' });
+  assert.deepEqual(f.says(), { [core]: `start ${NEW}: 0 of 2 taken`, [kind]: `start ${SOL}: 0 of 2 taken`, [named]: `wait: tier-2: ${PAIR} does not do tier-2` });
+  setWorkers(f.s, NEW, '0');
+  const mine = f.task('Mine', { forRole: 'opus-3' });
+  assert.equal(f.says()[mine], `wait: tier-2: ${NEW} 0 of 0`, 'a name with no session waits for a place of its own model');
+  requestStop(f.s, ['opus-3']);
+  assert.equal(f.says()[mine], 'wait: tier-2: a STOP is active for opus-3');
+  resumeWork(f.s, ['opus-3']);
+  f.asked('opus-3');
+  assert.equal(f.says()[mine], undefined, 'a name with a start asked for has its worker');
+  f.live('opus-1', { model: NEW });
+  assert.match(f.says()[kind], /wait: tier-2: the policy's 2 workers are all in use or asked for/);
+  const g = fixture(t, { workers: `${NEW}=2` }), heavy = [g.task('Heavy', { heavy: true }), g.task('Heavy too', { heavy: true })];
+  assert.deepEqual(g.says(), { [heavy[0]]: `start ${NEW}: 0 of 2 taken`, [heavy[1]]: 'wait: tier-2: a heavy task was given already this round' });
+  assert.match(g.says({ room: { load: 0, mem: 100 } })[heavy[0]], /wait: tier-2: 100 MB available/);
+});
+
+test('a finished worker above its number ends; else it is offered a task on the same files within eight hours; else it ends', (t) => {
+  const f = fixture(t, { workers: `${NEW}=2,${OLD}=0` });
+  f.done('opus-1', 'studio'); f.done('opus-2', 'studio'); f.done('opus-3', 'studio');
+  f.live('opus-1', { model: OLD }); f.live('opus-2', { model: NEW }); f.live('opus-3', { model: NEW, age: 9 * HOURS });
+  const other = f.task('Other files', { area: 'spec' }), near = f.task('Same files', { area: 'studio' });
+  assert.deepEqual(f.says(), {
+    'opus-1': `retire: ${OLD}: 1 of 0, above its number`, 'opus-2': `offer ${near}: ${NEW}: on the same files`, 'opus-3': `retire: ${NEW}: eight hours old or more`,
+    [other]: `wait: tier-2: ${NEW} 2 of 2, ${OLD} 1 of 0`,
+  });
+  // One that holds work is at no boundary, whatever its number.
+  for (const [role, id] of [['opus-1', other], ['opus-2', near]]) f.s.run("UPDATE tasks SET owner=?,status='doing' WHERE id=?", role, Number(id.slice(1)));
+  assert.deepEqual(Object.keys(f.says()), ['opus-3']);
+});
+
+test('nothing is said with no number set, during a STOP of the supervisor or during an install hold', (t) => {
+  const none = fixture(t); none.task('Ready');
+  assert.equal(none.would(), undefined);
+  assert.equal(workersReport(none.s).none, 'no number is set');
+  const f = fixture(t, { workers: `${NEW}=1` }); f.task('Ready');
+  assert.equal(f.would().length, 1);
+  setHold(f.s, 'install', 'a new build');
+  assert.equal(f.would(), undefined);
+  const g = fixture(t, { workers: `${NEW}=1` }); g.task('Ready');
+  requestStop(g.s, ['lead']);
+  assert.equal(g.would(), undefined);
+});
+
+test('a round with numbers set records what a round without them records, and logs both decisions once', async (t) => {
+  const seen = [];
+  for (const workers of [undefined, `${NEW}=1,${OLD}=0`]) {
+    const f = fixture(t, { workers, placement: ['opus-1', 'opus-2'] });
+    f.done('opus-1', 'studio'); f.live('opus-1', { model: OLD });
+    f.task('Same files', { area: 'studio' }); f.task('Other files', { area: 'spec' });
+    const from = f.s.get('SELECT max(id) id FROM events').id, log = [], io = { log: (e) => log.push(e), locks: [], room: ROOM };
+    for (let i = 0; i < 3; i++) await f.as('lead', () => successorRound(f.s, Date.now(), io)).finally(() => { f.s.actor = 'human'; });
+    const events = f.s.all('SELECT actor,entity,entity_id,action FROM events WHERE id>? ORDER BY id', from);
+    seen.push({ events, tasks: f.s.all('SELECT id,owner,for_role,status,version FROM tasks ORDER BY id'), rest: log.filter((e) => e.event !== 'workers').map(({ event, step, task, outcome, role }) => ({ event, step, task, outcome, role })), said: log.filter((e) => e.event === 'workers') });
+  }
+  const [without, withNumbers] = seen;
+  assert.ok(without.events.length, 'the rounds did something');
+  for (const key of ['events', 'tasks', 'rest']) assert.deepEqual(withNumbers[key], without[key], key);
+  assert.deepEqual(without.said, []);
+  const first = withNumbers.said.map(({ finished, ready, setting, today, acted }) => ({ id: finished ?? ready, setting, today, acted }));
+  assert.deepEqual(first.find((x) => x.id === 'opus-1'), { id: 'opus-1', setting: 'retire', today: 'kept: holds T3 (open)', acted: false });
+  assert.deepEqual(first.find((x) => x.id === 'T3'), { id: 'T3', setting: `start ${NEW}`, today: 'assigned opus-1', acted: false });
+  assert.equal(new Set(first.map((x) => JSON.stringify(x))).size, first.length, 'nothing is said twice');
+});
+
+test('a report that fails is logged and the round goes on', async (t) => {
+  const f = fixture(t, { workers: `${NEW}=1`, placement: ['opus-1'] });
+  f.live('opus-1', { model: NEW }); f.s.run("UPDATE managed_workers SET context='{' WHERE role='opus-1'");
+  const log = [];
+  await f.as('lead', () => successorRound(f.s, Date.now(), { log: (e) => log.push(e), locks: [], room: ROOM })).catch(() => {}).finally(() => { f.s.actor = 'human'; });
+  assert.equal(log.filter((e) => e.event === 'workers' && e.step === 'skipped').length, 1);
+  assert.ok(log.some((e) => e.event !== 'workers'), 'the round ran');
+});
+
+test('the commands: the report for a reader and as JSON, a number set by a named role, and refusals', (t) => {
+  const f = fixture(t, { workers: `${NEW}=4,${OLD}=0` });
+  f.live('opus-1', { model: OLD }); f.task('Ready');
+  assert.equal(f.run(['workers', 'set', NEW, '3'], 'lead').status, 3);
+  assert.equal(f.run(['workspace', 'set', '--workers-setters', 'lead']).status, 0);
+  const set = f.run(['workers', 'set', NEW, '3', '--json'], 'lead');
+  assert.deepEqual(JSON.parse(set.stdout), { model: NEW, was: 4, number: 3, taken: 0 }, set.stderr);
+  assert.equal(f.run(['workers', 'set', 'opus', '3'], 'lead').status, 2);
+  assert.equal(f.run(['workspace', 'set', '--workers', `${NEW}=1`], 'lead').status, 3);
+  const last = f.s.get('SELECT max(id) id FROM events').id, text = f.run(['workers'], 'opus-2').stdout;
+  assert.match(text, new RegExp(`${NEW}  0 of 3\\n  ${OLD}  1 of 0: opus-1\\n`));
+  // The command reads this machine's own load and memory, so it may also wait for room.
+  assert.match(text, /T2: (start claude-opus-5-6 \(0 of 3 taken\)|wait \(tier-2: .*\))\. Today: left to the pick/);
+  const json = JSON.parse(f.run(['workers', '--json', '--limit', '1'], 'opus-2').stdout);
+  assert.equal(json.acts, false); assert.equal(json.decisions.length, 1);
+  assert.equal(f.s.get('SELECT max(id) id FROM events').id, last, 'the report writes nothing');
+  assert.equal(f.run(['workspace', 'set', '--workers', 'none']).status, 0);
+  assert.equal(workspaceSettings(f.s).workers, undefined);
+});
