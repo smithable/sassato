@@ -12,6 +12,7 @@ import { placementRound } from './supervisor-placement.js';
 import { byFinish, assertFinishStart, endEndedHolds, offerSameFiles, reportLong, returnPicked, startNext } from './supervisor-next.js';
 import { holdActive, holdReason, installTransition, installWait, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
+import { changeOf, roleAtNextStart } from './role-next.js';
 import { providerHold } from './usage-readings.js';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -571,7 +572,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   // T3133: the successor's effort, from the task the worker holds now; one the provider does not know refuses before the signal.
   const idle = !!idleRequest(s,w);
   if (idle) check(idleWorkFinished(s,w), 'Work arrived after the idle handover request', 4);
-  const effort = idle ? undefined : startEffort(s, role, context.task_id as string);
+  let effort = idle ? undefined : startEffort(s, role, context.task_id as string, roleAtNextStart(s, role));
   if (effort) io.log({ event: 'effort', role, task: context.task_id, generation: old.generation + 1, effort: effort.effort, source: effort.source });
   // A runtime directory or interpreter that cannot be used is found now, not after the predecessor is gone.
   if (supervised && !idle) supervisedRuntime(s.path, old.id, old.generation + 1);
@@ -615,9 +616,16 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     mustStillHold(s, role, now, io, context, old);
     const secret = await controller.startReplacement(drain.id, maintenance);
     phase = 'starting';
+    // T4672: what the new generation was recorded with, which differs where a change was stored for it.
+    const own = JSON.parse(s.get('SELECT context FROM managed_workers WHERE id=?', w.id)!.context as string) as Row;
+    const changed = changeOf(s, role, w.id as string, secret.generation);
+    if (changed) {
+      io.log({ event: 'actuation', role, step: 'settings', generation: secret.generation, ...changed });
+      effort = startEffort(s, role, context.task_id as string);
+    }
     recordEffort(s, role, secret, effort);
     check(enrolled(s, role), SWITCHED_OFF, 4);
-    const { unit, pid } = await bringUp(s, role, now, io, controller, maintenance, drain.id, secret, context, () => mustStillHold(s, role, now, io, context, old));
+    const { unit, pid } = await bringUp(s, role, now, io, controller, maintenance, drain.id, secret, own, () => mustStillHold(s, role, now, io, own, old));
     phase = 'released';
     record(s, role, 'replaced', { worker_id: w.id, generation: secret.generation, pid, unit });
     io.log({ event: 'actuation', role, step: 'released', generation: secret.generation, pid });

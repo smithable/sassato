@@ -24,6 +24,7 @@ import { positivelyGone } from './supervisor-monitor.js';
 import { assertNoOrdinaryLauncher } from './launch-admission.js';
 import { getNotificationProgress,seedFirstLaunchProgress } from './notification-progress.js';
 import { openStart } from './supervisor-start.js';
+import { applyNext,configurationWith } from './role-next.js';
 
 const canonicalLock=(path:string)=>resolve(realpathSync(dirname(path)),basename(path));
 export interface FixtureLaunch {role:string;task:string;checkout:string;directory:string;configuration:Row;idempotency_key:string;start_request?:number}
@@ -401,11 +402,17 @@ export class FixtureController {
       check(fresh.state===transition.state && current.state===worker.state && fresh.retry_count===transition.retry_count && fresh.bootstrap_released_at===transition.bootstrap_released_at,'Transition changed before generation advance',4);
       check(retry?fresh.bootstrap_pid && fresh.bootstrap_start && positivelyGone(fresh.bootstrap_pid,fresh.bootstrap_start):current.pid && current.process_start && positivelyGone(current.pid,current.process_start),'Old process exit is no longer conclusive',4);
       assertSupervisorReservation(this.s,worker.role,context);
+      // T4672: a change a human stored for the next start. Every check above was made with the role as it was.
+      const settings=retry?undefined:applyNext(this.s,worker.role,{worker_id:worker.id,generation:worker.generation+1});
+      if(settings){
+        const configuration=configurationWith(this.s,worker.role,context.configuration,settings);
+        context={...context,configuration,configuration_digest:supervisorDigest(configuration)};
+      }
       const secret={worker_id:worker.id,transition_id:id,generation:worker.generation+1,new_intent:true,worker_token:randomBytes(32).toString('hex'),launch_token:randomBytes(32).toString('hex')},at=now();
       this.s.run("UPDATE managed_workers SET generation=?,token_hash=?,state='starting',pid=NULL,process_start=NULL,context=?,configuration_digest=?,updated_at=? WHERE id=?",secret.generation,workerTokenHash(secret.worker_token),JSON.stringify(context),context.configuration_digest,at,worker.id);
       const {ready_context,ready_barrier,ready_declaration,exit_observation,drain_nonce,holder_pid,holder_start,...rest}=payload;
       this.s.run("UPDATE managed_transitions SET generation=?,state='starting',launch_token_hash=?,bootstrap_pid=NULL,bootstrap_start=NULL,bootstrap_released_at=NULL,retry_count=?,payload=?,updated_at=? WHERE id=?",secret.generation,workerTokenHash(secret.launch_token),retry?1:0,JSON.stringify({...rest,context,previous_handoff:payload.previous_handoff??(ready_context?{ready_context,ready_barrier,ready_declaration,exit_observation,drain_nonce}:undefined),bootstrap_deadline:new Date(Date.now()+120000).toISOString(),previous_generation:worker.generation}),at,id);
-      this.s.event('managed-transition',id,retry?'fixture-startup-retry-intent':'fixture-replacement-intent',{generation:secret.generation,previous_generation:worker.generation,provider_update:update,evidence_kind:context.evidence_kind});return secret;
+      this.s.event('managed-transition',id,retry?'fixture-startup-retry-intent':'fixture-replacement-intent',{generation:secret.generation,previous_generation:worker.generation,provider_update:update,...(settings?{settings:{from:settings.from,to:settings.to}}:{}),evidence_kind:context.evidence_kind});return secret;
     });
   }
   async releaseBootstrap(transitionId:string,maintenance:SupervisorLease):Promise<Row> {
