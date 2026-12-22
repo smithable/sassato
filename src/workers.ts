@@ -44,12 +44,12 @@ export function parseNumber(value: string): number {
   check(/^\d{1,2}$/.test(value) && Number(value) <= MAX_WORKERS, `The number is a whole number from 0 to ${MAX_WORKERS}`);
   return Number(value);
 }
-/** MODEL[+ADVISOR]=N,…: the whole list in its order, as a human sets it. */
+/** MODEL[+ADVISOR]=N[:reviews-only],…: the whole list in its order, as a human sets it. */
 export function parseWorkers(value: string): WorkerEntry[] {
   return value.split(',').map((part) => {
-    const [model, number, ...rest] = part.trim().split('=');
-    check(model && number !== undefined && !rest.length, `${part.trim() || 'An empty entry'} is not MODEL[+ADVISOR]=N`);
-    return { ...parseModel(model), number: parseNumber(number) };
+    const [, model, number, only] = /^([^=]+)=([^=:]*)(:reviews-only)?$/.exec(part.trim()) ?? [];
+    check(model && number !== undefined, `${part.trim() || 'An empty entry'} is not MODEL[+ADVISOR]=N or MODEL[+ADVISOR]=N:reviews-only`);
+    return { ...parseModel(model), number: parseNumber(number), ...(only ? { reviews_only: true as const } : {}) };
   });
 }
 
@@ -110,6 +110,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room }: Io = {}): Woul
   let heavyGiven = false;
   const give = (row: Row): void => { given.add(row.id); if (row.heavy === 1) heavyGiven = true; };
   const numberOf = (m: Model): number => entries.find((e) => same(e, m))?.number ?? 0;
+  const readsOnly = (m: Model): boolean => !!entries.find((e) => same(e, m))?.reviews_only;
   const taken = (m: Model): number => countOf(places, m) + started.filter((x) => same(x, m)).length;
 
   // A worker that finished: above its number it ends; else a task on the same files within eight hours; else it ends.
@@ -122,7 +123,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room }: Io = {}): Woul
     if (!(now - releasedAt(s, w) < SAME_FILES_MS)) { say('retire', 'eight hours old or more', 'old'); continue; }
     const last = areasClosedLast(s, place.role);
     const next = rows.find((row) => !given.has(row.id) && !row.owner && !row.for_role && String(row.area ?? '').split(',').some((a) => a && last.includes(a))
-      && !said(s, w, 'offered', `T${row.id}`) && !unfit(s, row, place) && !noRoomNow(s, row, room, heavyGiven));
+      && !said(s, w, 'offered', `T${row.id}`) && !readsOnly(place) && !unfit(s, row, place) && !noRoomNow(s, row, room, heavyGiven));
     if (!next) { say('retire', 'no ready task on the same files', 'none'); continue; }
     give(next);
     say(`offer T${next.id}`, 'on the same files', 'offer');
@@ -139,7 +140,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room }: Io = {}): Woul
         || s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, target) || openStart(s, target)
         || s.get('SELECT 1 FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, target)) continue;
       const m = { model: keyOf(s.role(target).model) ?? 'unknown', advisor: keyOf(roleAdvisor(workspaceSettings(s), target)) };
-      models = [{ ...m, number: numberOf(m) }];
+      models = [entries.find((e) => same(e, m)) ?? { ...m, number: 0 }];
     }
     const waits: { key: string; text: string }[] = [];
     let chosen: WorkerEntry | undefined;
@@ -147,6 +148,8 @@ export function wouldDecide(s: Store, { now = Date.now(), room }: Io = {}): Woul
     for (const entry of models) {
       const why = unfit(s, row, entry, !!target);
       if (why) { if (why.rule || target) waits.push({ key: `unfit:${label(entry)}`, text: `${label(entry)} ${why.text}` }); continue; }
+      // T4727: what is ready here is a task to do, never a read of someone's work.
+      if (entry.reviews_only) { waits.push({ key: `reads:${label(entry)}`, text: `${label(entry)} reviews only` }); continue; }
       const count = taken(entry), held = providerHold(s, providerOfFamily(familyOf(entry.model))!, now);
       if (count >= entry.number) waits.push({ key: `full:${label(entry)}`, text: `${label(entry)} ${count} of ${entry.number}` });
       else if (held) waits.push({ key: `held:${label(entry)}`, text: `${label(entry)} held, ${held}` });
@@ -245,7 +248,7 @@ export function workersReport(s: Store, limit = 50, io: Io = {}): Row {
     const would = wouldDecide(s, io), lines = (would ?? []).map((x) => ({ ...(x.kind === 'finished' ? { finished: x.id } : { ready: x.id, needs: x.needs }), setting: x.setting, reason: x.reason, today: today(s, x).text }));
     const maximum = getSupervisorPolicy(s)?.maximum_workers ?? null, sum = entries.reduce((n, e) => n + e.number, 0);
     return {
-      workers: entries.map((e) => ({ model: label(e), number: e.number, taken: on(e).length, on: on(e) })),
+      workers: entries.map((e) => ({ model: label(e), number: e.number, ...(e.reviews_only ? { reviews_only: true } : {}), taken: on(e).length, on: on(e) })),
       not_listed: others.map((m) => ({ model: label(m), number: 0, taken: on(m).length, on: on(m) })),
       sum, maximum_workers: maximum, workers_setters,
       acts: false,
@@ -257,7 +260,7 @@ export function workersReport(s: Store, limit = 50, io: Io = {}): Row {
 /** For a reader at a terminal; --json has the same. */
 export function renderWorkers(r: Row): string {
   const who = (e: Row) => e.on.map((x: Row) => x.state === 'running' ? x.role : `${x.role} (${x.state})`).join(', ');
-  const line = (e: Row) => `  ${e.model}  ${e.taken} of ${e.number}${e.on.length ? `: ${who(e)}` : ''}`;
+  const line = (e: Row) => `  ${e.model}  ${e.taken} of ${e.number}${e.reviews_only ? ', reviews only' : ''}${e.on.length ? `: ${who(e)}` : ''}`;
   return [
     'Workers per model (places taken of the number). A report: the setting decides nothing yet.',
     ...(r.workers.length ? r.workers.map(line) : ['  no number is set']),

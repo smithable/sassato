@@ -295,3 +295,32 @@ test('a number lowered under the places taken ends nothing and takes back no req
   assert.ok(openStart(f.s, 'opus-2')); assert.equal(getSupervisorPolicy(f.s).maximum_workers, 6);
   assert.equal(noPlace(f.s, 'opus-3'), undefined, 'the number decides nothing yet: the ceiling does');
 });
+
+test('an entry for reviews only is passed over for a task and keeps its flag when its number changes (T4727)', (t) => {
+  const f = fixture(t, { workers: `${SOL}=2:reviews-only,${NEW}=1` });
+  assert.deepEqual(workspaceSettings(f.s).workers, [{ model: SOL, advisor: null, number: 2, reviews_only: true }, { model: NEW, advisor: null, number: 1 }]);
+  const first = f.task('First'), second = f.task('Second');
+  assert.deepEqual(f.says(), { [first]: `start ${NEW}: 0 of 1 taken`, [second]: `wait: tier-2: ${SOL} reviews only, ${NEW} 1 of 1` });
+  setWorkspaceSettings(f.s, { workers_setters: ['lead'] });
+  f.as('lead', () => setWorkers(f.s, SOL, '1'));
+  assert.deepEqual(workspaceSettings(f.s).workers[0], { model: SOL, advisor: null, number: 1, reviews_only: true });
+  assert.match(f.run(['workers']).stdout, new RegExp(`${SOL}  0 of 1, reviews only`));
+  // Named for a worker of that model, a task waits too; a worker of it that finished is offered none.
+  const named = f.task('Named', { owner: 'sol-1' });
+  assert.equal(f.says()[named], `wait: tier-2: ${SOL} reviews only`);
+  f.done('sol-2', 'service'); f.live('sol-2'); f.task('Same files', { area: 'service' });
+  assert.match(f.says()['sol-2'], /^retire: .*no ready task on the same files/);
+  for (const bad of [`${SOL}=2:reads`, `${SOL}=2:`, `${SOL}:reviews-only`]) assert.throws(() => parseWorkers(bad), /reviews-only/, bad);
+});
+
+test('only a human moves names under the setting, and only workers can be moved (T4727)', (t) => {
+  const f = fixture(t, { workers: `${NEW}=1` });
+  assert.equal('workers_names' in workspaceSettings(f.s), false, 'empty until a human names one');
+  assert.throws(() => f.as('lead', () => setWorkspaceSettings(f.s, { workers_names: ['opus-1'] })), /human/i);
+  setWorkspaceSettings(f.s, { workers_setters: ['lead'], workers_names: ['opus-1', 'opus-2'] });
+  f.as('lead', () => setWorkers(f.s, NEW, '2'));
+  assert.deepEqual(workspaceSettings(f.s).workers_names, ['opus-1', 'opus-2'], 'a number moves no name');
+  for (const [names, why] of [[['human'], /only workers/], [['nobody'], /nobody/], [['opus-1', 'opus-1'], /distinct/], ['opus-1', /distinct/]]) assert.throws(() => setWorkspaceSettings(f.s, { workers_names: names }), why);
+  assert.throws(() => setWorkspaceSettings(f.s, { named_roles: ['opus-1'] }), /only workers; opus-1/, 'a name kept apart is taken out first');
+  assert.throws(() => setWorkspaceSettings(f.s, { orchestrator: 'opus-2' }), /only workers; opus-2/);
+});
