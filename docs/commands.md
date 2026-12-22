@@ -1337,6 +1337,10 @@ transaction before allowing file operations. The reviewer binding requires the
 current eligible review assignment and allows only reads from its worktree.
 The preflight ends the session and releases the binding together after the
 provider exits.
+After the relay closes, the staged runtime exposes the confirmed relative paths
+of successful file calls. It lists files and their containing directories by
+root and separates reads from changes. Repeated paths are deduplicated and the
+report marks truncation at its size limit.
 
 `launch ROLE --gemini-review PROFILE --profile-digest SHA256` runs a one-use offline
 Gemini review preflight from a human terminal. The Linux launcher uses the

@@ -2,7 +2,7 @@ import { addAbortSignal, type Readable, type Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { check } from './errors.js';
 import type { WorkerProfile } from './gemini-worker-profile.js';
-import { stageGeminiWorkerTools } from './gemini-worker-tools.js';
+import { stageGeminiWorkerTools, type GeminiWorkerFileActivity } from './gemini-worker-tools.js';
 
 const protocolVersion = '2025-11-25';
 export const geminiWorkerMcpName = 'sassato-worker-files';
@@ -15,6 +15,7 @@ interface Channel {
   output: Writable;
   signal: AbortSignal;
   canRun(): boolean;
+  reportActivity?(activity: GeminiWorkerFileActivity): void;
 }
 
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -130,5 +131,8 @@ export async function serveGeminiWorkerMcp(profile: Readonly<WorkerProfile>, pyt
       output.destroy();
       throw failure;
     }
-  } finally { session.close(); }
+  } finally {
+    try { session.close(); }
+    finally { channel.reportActivity?.(session.activity()); }
+  }
 }

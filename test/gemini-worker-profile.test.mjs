@@ -270,6 +270,8 @@ const call = (id, name, args) => rpc(id, 'tools/call', { name, arguments: args }
 
 test('an inert Gemini MCP client reaches only the approved file tools', linux, async t => {
   const f = fixture(t);
+  mkdirSync(join(f.worktree, 'nested'));
+  writeFileSync(join(f.worktree, 'nested', 'sample.txt'), 'fixture\n');
   const toolPolicy = f.toolPolicy(`
 import { readFileSync } from 'node:fs';
 const request = JSON.parse(readFileSync(0, 'utf8'));
@@ -281,7 +283,7 @@ if (request.tool_input.file_path.endsWith('/policy-denied.txt')) process.exit(2)
     const requests = [
       initialized, call(1, 'create_file', { root: 'worktree', path: 'too-early.txt', text: 'fixture' }),
       initialize, rpc(3, 'tools/list'), initialized, rpc(4, 'tools/list'),
-      call(5, 'read_file', { root: 'worktree', path: 'sample.txt' }),
+      call(5, 'read_file', { root: 'worktree', path: 'nested/sample.txt' }),
       call(6, 'create_file', { root: 'worktree', path: 'change.txt', text: 'fixture café' }),
       call(7, 'create_file', { root: 'scratch', path: 'notes.txt', text: 'fixture' }),
       call(8, 'create_file', { root: 'scratch', path: 'policy-denied.txt', text: 'fixture' }),
@@ -292,11 +294,13 @@ if (request.tool_input.file_path.endsWith('/policy-denied.txt')) process.exit(2)
     const bytes = Buffer.from(requests.map(request => JSON.stringify(request)).join('\n') + '\n{\n');
     const split = bytes.indexOf(Buffer.from('é')) + 1;
     const output = [];
+    let activity;
     let gateCalls = 0;
     await serveGeminiWorkerMcp(profile, '/usr/bin/python3', {
       input: Readable.from([bytes.subarray(0, split), bytes.subarray(split)]),
       output: new Writable({ write(chunk, _encoding, done) { output.push(chunk); done(); } }),
       signal: new AbortController().signal, canRun: () => ++gateCalls < 5,
+      reportActivity: report => { activity = report; },
     });
     const replies = new Map(Buffer.concat(output).toString('utf8').trim().split('\n').map(line => {
       const envelope = JSON.parse(line);
@@ -318,6 +322,15 @@ if (request.tool_input.file_path.endsWith('/policy-denied.txt')) process.exit(2)
     assert.equal(replies.get(10).error.code, -32602);
     assert.equal(JSON.parse(replies.get(11).result.content[0].text).status, 'denied');
     assert.equal(gateCalls, 5);
+    const empty = { files: [], directories: [] };
+    assert.deepEqual(activity, {
+      worktree: {
+        read: { files: ['nested/sample.txt'], directories: ['nested'] },
+        changed: purpose === 'builder' ? { files: ['change.txt'], directories: ['.'] } : empty,
+      },
+      scratch: { read: empty, changed: { files: ['notes.txt'], directories: ['.'] } },
+      truncated: false,
+    });
     assert(!existsSync(join(f.worktree, 'too-early.txt')));
     assert.deepEqual(readdirSync(toolPolicy.directory), []);
   }
@@ -484,6 +497,12 @@ test('stages the pinned CLI bundle and rechecks worker authority on each tool ca
     assert.equal(existsSync(join(f.worktree, 'denied.txt')), false);
     client.end();
   } finally { await cli.close(); }
+  const empty = { files: [], directories: [] };
+  assert.deepEqual(cli.activity(), {
+    worktree: { read: { files: ['sample.txt'], directories: ['.'] }, changed: empty },
+    scratch: { read: empty, changed: empty },
+    truncated: false,
+  });
   assert.deepEqual(readdirSync(toolPolicy.directory), []);
 });
 

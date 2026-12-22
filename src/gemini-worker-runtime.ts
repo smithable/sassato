@@ -57,7 +57,7 @@ export async function stageGeminiWorkerRuntime(store: Store, profile: Readonly<W
         GEMINI_CLI_HOME: home, GEMINI_CLI_NO_RELAUNCH: '1',
         GEMINI_CLI_TRUSTED_FOLDERS_PATH: trust,
       },
-      authenticated: mcp.authenticated, close,
+      authenticated: mcp.authenticated, activity: mcp.activity, close,
     };
   } catch (failure) {
     await close();

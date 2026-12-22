@@ -7,6 +7,7 @@ import { check } from './errors.js';
 import { checkGeminiWorkerGuards } from './gemini-worker-guards.js';
 import { serveGeminiWorkerMcp } from './gemini-worker-mcp.js';
 import { requireApprovedGeminiWorkerProfile, type WorkerProfile } from './gemini-worker-profile.js';
+import type { GeminiWorkerFileActivity } from './gemini-worker-tools.js';
 
 const relay = fileURLToPath(new URL('./gemini-worker-mcp-relay.js', import.meta.url));
 const ticketBytes = 32;
@@ -24,6 +25,7 @@ export async function openGeminiWorkerMcpChannel(profile: Readonly<WorkerProfile
   const sockets = new Set<Socket>();
   let serving: Promise<void> | undefined;
   let accepted = false;
+  let activity: GeminiWorkerFileActivity | undefined;
   let closeTask: Promise<void> | undefined;
 
   const listener = createServer({ allowHalfOpen: true }, socket => {
@@ -50,7 +52,10 @@ export async function openGeminiWorkerMcpChannel(profile: Readonly<WorkerProfile
       for (const other of sockets) if (other !== socket) other.destroy();
       try { unlinkSync(ticketFile); }
       catch { socket.destroy(); return; }
-      serving = serveGeminiWorkerMcp(profile, python, { input: socket, output: socket, signal: controller.signal, canRun });
+      serving = serveGeminiWorkerMcp(profile, python, {
+        input: socket, output: socket, signal: controller.signal, canRun,
+        reportActivity: report => { activity = report; },
+      });
       void serving.catch(() => { socket.destroy(); });
     }
     socket.on('readable', verify);
@@ -84,6 +89,7 @@ export async function openGeminiWorkerMcpChannel(profile: Readonly<WorkerProfile
     return {
       config: { command: '/usr/bin/env', args: ['-i', 'PATH=/usr/bin:/bin', 'LANG=C.UTF-8', process.execPath, relay, socketPath, ticketFile] },
       authenticated: () => accepted,
+      activity: () => activity,
       close,
     };
   } catch (failure) {
