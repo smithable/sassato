@@ -12,7 +12,7 @@ import { activeStop } from './control.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { blockedRole, successorRound } from './supervisor-successor.js';
-import { codexCommand, openStart, startable, START } from './supervisor-start.js';
+import { askStart, codexCommand, noPlace, openStart, startable } from './supervisor-start.js';
 import type { RoundIo } from './supervisor-service.js';
 
 /** Providers supported by supervised first start. */
@@ -61,9 +61,10 @@ export function startAll(s: Store, io: RoundIo, providers: readonly string[] = S
       if (provider === 'codex' && codexRefusal) { out.push({ role, started: false, reason: codexRefusal }); continue; }
       // Checked and written in one transaction: a human's ask cannot slip in between and make two requests.
       out.push(s.tx(() => {
-        const plan = planStart(s, role, checkpointOf, provider === 'codex');
+        const plan = planStart(s, role, checkpointOf, provider === 'codex'), full = noPlace(s, role);
         if (typeof plan === 'string') return { role, started: false, reason: plan };
-        s.event(START, role, 'requested', { ...plan, by: 'service-start' });
+        if (full) return { role, started: false, reason: full };
+        askStart(s, role, { ...plan, by: 'service-start' });
         return { role, started: true, ...plan };
       }));
     } catch (error) { out.push({ role, started: false, reason: String((error as Error).message ?? error).slice(0, 500) }); }

@@ -23,7 +23,7 @@ import { firstBusyJob,settleOrphans } from './jobs.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { assertNoOrdinaryLauncher } from './launch-admission.js';
 import { getNotificationProgress,seedFirstLaunchProgress } from './notification-progress.js';
-import { openStart } from './supervisor-start.js';
+import { noPlace, openStart } from './supervisor-start.js';
 import { applyNext,configurationWith } from './role-next.js';
 
 const canonicalLock=(path:string)=>resolve(realpathSync(dirname(path)),basename(path));
@@ -247,7 +247,7 @@ export class FixtureController {
       assertNoOrdinaryLauncher(this.s,input.role);
       const sessions=this.s.all('SELECT * FROM sessions WHERE role=?',input.role);
       check(sessions.every(row=>row.pid && row.process_start && ['ended','stale'].includes(sessionState(row))),'Existing live or unknown terminals are observe-only',4);
-      check(Number(this.s.get("SELECT count(*) n FROM managed_workers WHERE controller_id=? AND state NOT IN ('exited','stopped')",this.policy.controller_id)!.n)<this.policy.maximum_workers,'Human worker limit reached',4);
+      const full=noPlace(this.s,input.role);check(!full,`Human worker limit reached: ${full}`,4);
       if(!context){
         const fresh=this.s.task(input.task);
         check(fresh.owner===input.role && fresh.status===task.status && !fresh.human_only,'Launch assignment changed during idle checks',4);

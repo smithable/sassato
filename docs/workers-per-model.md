@@ -1,7 +1,7 @@
 # Workers per model (design, T4702)
 
-Status: a design. Step 1 is built (T4725, [supervisor.md](supervisor.md)): the setting and the report. The other build
-steps at the end are separate tasks, each read by a top model before it is merged and installed.
+Status: a design. Steps 1 (T4725, the setting and the report) and 2 (T4726, places and the model on the request) are
+built: [supervisor.md](supervisor.md). The other build steps at the end are separate tasks, each read by a top model before it is merged and installed.
 
 ## The problem
 

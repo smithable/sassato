@@ -11,10 +11,12 @@ import { check, name } from './errors.js';
 import { sessionsGone } from './supervisor-sessions.js';
 import { isOwnedUnblockedOpenTask, registeredCheckout } from './checkouts.js';
 import { attendedConfiguration } from './attended.js';
-import { checkCodexVersion, workspaceSettings } from './workspace-settings.js';
+import { checkCodexVersion, roleAdvisor, workspaceSettings } from './workspace-settings.js';
 import { SUPERVISED } from './supervisor-kind.js';
 import { isModelTier } from './model-needs.js';
 import { placementCheck } from './placement.js';
+import { startEffort } from './task-effort.js';
+import { getSupervisorPolicy } from './supervisor-policy.js';
 
 export const START = 'supervisor-start';
 
@@ -36,7 +38,34 @@ export async function codexReady(s: Store, role: string): Promise<void> {
 }
 /** A request the service could not act on for this long is refused: it must not start a session long after it was made. */
 export const START_FRESH_MS = 15 * 60_000;
-export interface Asked { reservations?: Reservation[]; by?: string; provider?: string; id: number; at: string; task: string; checkout: string }
+export interface Asked extends Partial<RunsOn> { reservations?: Reservation[]; by?: string; id: number; at: string; task: string; checkout: string }
+
+/** What a start runs on (T4726). No effort here: the task's is one the provider does not know, which the start refuses. */
+export interface RunsOn { provider: string; model: string | null; advisor: string | null; effort?: string | null }
+export function runsOn(s: Store, role: string, task: string): RunsOn {
+  const { provider, model } = s.role(role);
+  let effort: string | null | undefined;
+  try { effort = startEffort(s, role, task).effort; } catch { /* said by the start itself, with its reason */ }
+  return { provider, model: model ?? null, advisor: roleAdvisor(workspaceSettings(s), role), ...(effort === undefined ? {} : { effort }) };
+}
+
+/** The one writer of a request, for every route that asks for a start: inside the caller's transaction. Returns its id. */
+export const askStart = (s: Store, role: string, detail: Row & { task: string; checkout: string }): number =>
+  s.event(START, role, 'requested', { ...detail, ...runsOn(s, role, detail.task) });
+
+/** What a captured configuration and the effort chosen for it really launch: a later read of the role says nothing of them. */
+export function launchesOn(configuration: Row, effort: string | null): RunsOn {
+  const args = configuration.argv_template as string[], at = args.indexOf('--advisor');
+  return { provider: configuration.provider, model: configuration.model ?? null, advisor: at < 0 ? null : args[at + 1], effort };
+}
+
+/** The start runs on what its request says, or it is refused: by the records, or by what was captured. A request of an older
+ * build does not say. */
+export function assertRunsOn(s: Store, role: string, asked: Asked, now = runsOn(s, role, asked.task)): void {
+  if (asked.advisor === undefined) return;
+  for (const key of ['provider', 'model', 'advisor', 'effort'] as const)
+    check(now[key] === asked[key], `The start was asked for with ${key} ${asked[key] ?? 'not set'}, and ${role} would now run with ${now[key] ?? 'not set'}: ask again`, 4);
+}
 
 /** The role's request that has no outcome yet. */
 export function openStart(s: Store, role: string): Asked | undefined {
@@ -45,6 +74,21 @@ export function openStart(s: Store, role: string): Asked | undefined {
 }
 export const rolesAsked = (s: Store): string[] =>
   s.all("SELECT entity_id role FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity=? GROUP BY entity_id) AND action='requested' ORDER BY id", s.ws, START).map((r) => r.role as string);
+
+/**
+ * The roles that hold a place (T4726): a managed record in any state, or a start asked for with no outcome. One place a
+ * role, so a start being made is not counted twice. It is given back when the refusal is recorded or the record is retired.
+ */
+export function placesTaken(s: Store): Set<string> {
+  const records = s.all('SELECT role FROM managed_workers WHERE workspace_id=? OR controller_id=?', s.ws, getSupervisorPolicy(s)?.controller_id ?? '');
+  return new Set([...records.map((r) => r.role as string), ...rolesAsked(s)]);
+}
+/** Why `role` can have no place now; its own does not count. Asked in the transaction that writes, so that two never get the last. */
+export function noPlace(s: Store, role: string): string | undefined {
+  const policy = getSupervisorPolicy(s), others = placesTaken(s);
+  others.delete(role);
+  return policy && others.size >= policy.maximum_workers ? `the policy's ${policy.maximum_workers} workers are all in use or asked for` : undefined;
+}
 
 type StartCheck = (condition: string, verify: () => void, fix: string) => void;
 
@@ -99,8 +143,10 @@ export function requestStart(s: Store, role: string, task: string, checkout: str
     name(role);
     check(!openStart(s, role), 'A start is asked for already and has no outcome yet', 4);
     startable(s, role, task, checkout);
+    const full = noPlace(s, role);
+    check(!full, `No place for ${role}: ${full}`, 4);
     const held = reservations(s,role,checkout,task,io,proof);
-    s.event(START, role, 'requested', { task, checkout, ...(held.length ? { reservations: held } : {}) });
+    askStart(s, role, { task, checkout, ...(held.length ? { reservations: held } : {}) });
     return { role, task, checkout, asked: true, instruction: 'The supervisor service acts on this at its next round and records the outcome in its log.' };
   });
 }
