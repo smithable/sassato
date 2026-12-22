@@ -7,7 +7,7 @@ import { check } from './errors.js';
  * A full Claude model id: claude-opus-5-6, a dated snapshot (claude-sonnet-4-5-20250929, claude-opus-4-20250514),
  * each with the long-context suffix [1m] or without it.
  */
-export const CLAUDE_MODEL_ID = /^claude-(?:opus|sonnet|haiku|fable)-\d+(?:-\d{1,2})?(?:-\d{8})?(?:\[1m\])?$/;
+export const CLAUDE_MODEL_ID = /^claude-(?:opus|sonnet|haiku|fable)-\d{1,2}(?:-\d{1,2})?(?:-\d{8})?(?:\[1m\])?$/;
 
 export interface Effective {
   model: { value: string | null; source: 'role' | 'none' };
@@ -22,8 +22,8 @@ const CURRENT: Record<string, string> = { opus: 'claude-opus-5-6', sonnet: 'clau
 /** The value to set: a family word's current id, its [1m] kept ('sonnet[1m]' is claude-sonnet-5-6[1m]). */
 const expected = (value: string | null, fallback: string) => {
   const [, family = '', long = ''] = /^([a-z]+)(\[1m\])?$/i.exec(value ?? '') ?? [];
-  const id = CURRENT[family.toLowerCase()];
-  return id ? id + long : fallback;
+  const id = Object.hasOwn(CURRENT, family.toLowerCase()) ? CURRENT[family.toLowerCase()] : undefined;
+  return id ? id + long.toLowerCase() : fallback;
 };
 
 export function effectiveClaude(role: string, config: { model?: unknown; reasoning_effort?: unknown }, advisor: string | null): Effective {
@@ -55,7 +55,7 @@ export function effectiveClaude(role: string, config: { model?: unknown; reasoni
 export function unsupportedOptions(help: string, args: readonly string[]): string[] {
   const plain = help.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '');
   return ['--advisor', '--effort'].filter(option =>
-    args.includes(option) && !new RegExp(`^\\s*(?:-[A-Za-z],\\s*)?${option}(?![\\w-])`, 'm').test(plain));
+    args.includes(option) && !new RegExp(`^\\s*(?:-[A-Za-z],\\s*)?${option}(?:[=[<,]| [<[]| {2,}|$)`, 'm').test(plain));
 }
 
 export function checkClaudeOptions(help: string, args: readonly string[]): void {

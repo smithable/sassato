@@ -88,6 +88,9 @@ test('full ids include dated snapshots and the [1m] suffix; a family word keeps 
   for (const word of ['opus', 'sonnet[1m]', 'claude-opus', 'claude-opus-5-6-latest'])
     assert.equal(effectiveClaude('a', { model: word }, null).problems.length, 1, word);
   assert.match(effectiveClaude('a', { model: 'sonnet[1m]' }, null).problems[0], /--model claude-sonnet-5-6\[1m\]\)/);
+  assert.match(effectiveClaude('a', { model: 'opus[1M]' }, null).problems[0], /--model claude-opus-5-6\[1m\]\)/);
+  assert.match(effectiveClaude('a', { model: 'constructor' }, null).problems[0], /--model claude-opus-5-6\)/);
+  assert.equal(effectiveClaude('a', { model: 'claude-opus-20250514' }, null).problems.length, 1);
   assert.match(effectiveClaude('a', { model: 'opus[1m]' }, 'opus[1m]').problems[1], /--advisor claude-opus-5-6\[1m\]\)/);
 });
 
@@ -97,6 +100,8 @@ test('only a declared option counts: colour codes are read through, a mention in
   assert.deepEqual(unsupportedOptions('  --model <m>  Use --advisor with newer versions', ['--advisor', 'x']), ['--advisor']);
   assert.deepEqual(unsupportedOptions('  --advisor-mode <m>', ['--advisor', 'x']), ['--advisor']);
   assert.deepEqual(unsupportedOptions('  --effort[=<level>]', ['--effort', 'high']), []);
+  assert.deepEqual(unsupportedOptions('  --model <m>  Cannot be combined with\n                --advisor on older versions', ['--advisor', 'x']), ['--advisor']);
+  assert.deepEqual(unsupportedOptions('  --advisor\n  --effort  How hard', ['--advisor', 'x', '--effort', 'high']), []);
 });
 
 test('one role of a launch that leaves its model to Claude Code stops every role before any starts; fixed, it launches at once', async t => {
