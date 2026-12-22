@@ -24,6 +24,7 @@ import { stageGeminiWorkerTools } from '../dist/gemini-worker-tools.js';
 import { serveGeminiWorkerMcp } from '../dist/gemini-worker-mcp.js';
 import { openGeminiWorkerMcpChannel } from '../dist/gemini-worker-mcp-channel.js';
 import { geminiWorkerVertexTicketHeader, openGeminiWorkerVertexChannel } from '../dist/gemini-worker-vertex-channel.js';
+import { createGeminiWorkerVertexAuthorization } from '../dist/gemini-worker-vertex-auth.js';
 import { stageGeminiWorkerRuntime } from '../dist/gemini-worker-runtime.js';
 import { preflightGeminiWorker, rehearseGeminiWorkerCompletion } from '../dist/gemini-worker-preflight.js';
 import { reconcileGeminiWorkerCompletion } from '../dist/gemini-worker-completion.js';
@@ -439,6 +440,13 @@ function vertexFixture(dir) {
 const adcSource = {
   clientId: 'fixture-client', clientSecret: 'synthetic_client_secret_fixture', refreshToken: 'synthetic_refresh_token_fixture',
 };
+const userAccessToken = 'synthetic_oauth_user_fixture';
+const vertexAccessToken = 'synthetic_launcher_fixture';
+const refreshedFixture = { token_type: 'Bearer', access_token: userAccessToken };
+
+function issuedFixture() {
+  return { accessToken: vertexAccessToken, expireTime: new Date(Date.now() + 300_000).toISOString() };
+}
 
 function vertexCredentialFixture(dir) {
   const vertex = vertexFixture(dir);
@@ -464,6 +472,51 @@ test('launcher reads only the pinned private Vertex ADC source', linux, t => {
   }
   chmodSync(vertex.adc, 0o644);
   assert.throws(() => readGeminiAdcSource(vertex), /Could not verify the private impersonated Google ADC/);
+});
+
+test('Vertex token exchange refuses revoked, invalid and interrupted authorization', linux, async t => {
+  const f = fixture(t);
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const vertex = vertexCredentialFixture(f.dir);
+  const { file, digest } = f.write(f.leased('gemini-worker'), { toolPolicy, vertex });
+  const profile = readGeminiWorkerProfile(f.s, file, digest);
+  const refused = /^Gemini worker Vertex authorization was refused or unavailable$/;
+  for (const response of [
+    () => new Response(null, { status: 302, headers: { location: 'https://outside.invalid' } }),
+    () => Response.json({ error: adcSource.refreshToken }, { status: 400 }),
+    () => Response.json({ ...refreshedFixture, padding: 'x'.repeat(16 * 1024) }),
+    () => Response.json({ ...refreshedFixture, access_token: adcSource.refreshToken }),
+  ]) {
+    let sent = 0;
+    const authorize = createGeminiWorkerVertexAuthorization(profile, () => true, async (_target, init) => {
+      sent++;
+      assert.equal(init.redirect, 'error');
+      return response();
+    });
+    await assert.rejects(authorize(new AbortController().signal), { message: refused });
+    assert.equal(sent, 1);
+  }
+  let allowed = true, sent = 0;
+  const revoked = createGeminiWorkerVertexAuthorization(profile, () => allowed, async () => {
+    sent++;
+    allowed = false;
+    return Response.json(refreshedFixture);
+  });
+  await assert.rejects(revoked(new AbortController().signal), { message: refused });
+  await assert.rejects(revoked(new AbortController().signal), { message: refused });
+  assert.equal(sent, 1);
+  const abort = new AbortController();
+  const canceled = createGeminiWorkerVertexAuthorization(profile, () => true, async (_target, init) => {
+    assert.equal(init.signal, abort.signal);
+    abort.abort();
+    return Response.json(refreshedFixture);
+  });
+  await assert.rejects(canceled(abort.signal), { message: refused });
+  let issued = 0;
+  const expired = createGeminiWorkerVertexAuthorization(profile, () => true, async () =>
+    Response.json(issued++ === 0 ? refreshedFixture : { ...issuedFixture(), expireTime: new Date(0).toISOString() }));
+  await assert.rejects(expired(new AbortController().signal), { message: refused });
+  assert.equal(issued, 2);
 });
 
 test('Vertex inference requires a scope and credential descriptor pinned in the worker profile', linux, async t => {
@@ -828,7 +881,6 @@ for (const [url, method] of [
   const unexpected = async () => { upstreamCalls++; throw new Error('Unexpected upstream call'); };
   const result = await rehearseGeminiWorkerCompletion(f.s, profile, python, {
     canRun: () => true,
-    accessToken: unexpected,
     send: unexpected,
   });
   assert.equal(result.status, 'matched');
@@ -967,16 +1019,31 @@ test('pinned Gemini CLI uses the private Vertex channel with a synthetic upstrea
     scratch: { read: none, changed: none } };
   const tool = 'mcp_sassato-worker-files_read_file';
   const forwarded = [];
-  let sawRead = false, credentialReads = 0;
+  const hops = [];
+  let sawRead = false;
   const result = await rehearseGeminiWorkerCompletion(f.s, profile, python, {
     canRun: () => true,
-    accessToken: async (source, signal) => {
-      assert.deepEqual(source, adcSource);
-      assert.equal(signal.aborted, false);
-      credentialReads++;
-      return 'synthetic_launcher_fixture';
-    },
     send: async (target, init) => {
+      assert.equal(init.method, 'POST');
+      assert.equal(init.redirect, 'error');
+      assert.equal(init.signal.aborted, false);
+      if (target.href === 'https://oauth2.googleapis.com/token') {
+        hops.push('refresh');
+        assert.deepEqual(Object.fromEntries(new URLSearchParams(String(init.body))), {
+          client_id: adcSource.clientId, client_secret: adcSource.clientSecret,
+          refresh_token: adcSource.refreshToken, grant_type: 'refresh_token',
+        });
+        return Response.json(refreshedFixture);
+      }
+      if (target.href === 'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/' +
+        vertex.serviceAccount + ':generateAccessToken') {
+        hops.push('impersonate');
+        assert.equal(init.headers.authorization, 'Bearer ' + userAccessToken);
+        assert.equal(init.headers['x-goog-user-project'], vertex.project);
+        assert.deepEqual(JSON.parse(init.body), { scope: ['https://www.googleapis.com/auth/aiplatform'], lifetime: '300s' });
+        return Response.json(issuedFixture());
+      }
+      hops.push('inference');
       forwarded.push({ target, init });
       const parts = JSON.parse(init.body).contents.flatMap(content => content.parts);
       const read = parts.find(part => part.functionResponse?.name === tool);
@@ -993,13 +1060,13 @@ test('pinned Gemini CLI uses the private Vertex channel with a synthetic upstrea
   assert.equal(result.status, 'matched');
   assert.equal(result.outcome, 'completed');
   assert.equal(sawRead, true);
-  assert.equal(credentialReads, forwarded.length);
+  assert.deepEqual(hops, forwarded.flatMap(() => ['refresh', 'impersonate', 'inference']));
   assert.deepEqual(result.paths.worktree.read.files, ['sample.txt']);
   for (const { target, init } of forwarded) {
     assert.equal(target.href, 'https://aiplatform.googleapis.com' + inferencePath.replace('/v1/', '/v1beta1/'));
-    assert.equal(init.headers.authorization, 'Bearer synthetic_launcher_fixture');
-    assert.doesNotMatch(init.body, /synthetic_launcher_fixture|sassato-local-inference-mode/);
-    for (const descriptor of [vertex.adc, vertex.adcDigest, vertex.serviceAccount, ...Object.values(adcSource)]) {
+    assert.equal(init.headers.authorization, 'Bearer ' + vertexAccessToken);
+    for (const descriptor of [vertex.adc, vertex.adcDigest, vertex.serviceAccount, ...Object.values(adcSource),
+      userAccessToken, vertexAccessToken, 'sassato-local-inference-mode']) {
       assert.equal(init.body.includes(descriptor), false);
     }
   }

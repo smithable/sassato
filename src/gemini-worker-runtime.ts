@@ -10,13 +10,14 @@ import { openGeminiWorkerMcpChannel } from './gemini-worker-mcp-channel.js';
 import { geminiWorkerMcpName, geminiWorkerMcpTools } from './gemini-worker-mcp.js';
 import { checkGeminiWorkerAuthority, checkGeminiWorkerCheckout, type WorkerProfile } from './gemini-worker-profile.js';
 import { stageGeminiWorkerVertexAdapter } from './gemini-worker-vertex-adapter.js';
+import { createGeminiWorkerVertexAuthorization } from './gemini-worker-vertex-auth.js';
 import { openGeminiWorkerVertexChannel } from './gemini-worker-vertex-channel.js';
 import type { VertexLauncherTransport } from './gemini-worker-vertex.js';
 import type { Store } from './storage.js';
 
 /** Prepare a CLI environment with only the profile-bound tools and no provider credentials. */
 export async function stageGeminiWorkerRuntime(store: Store, profile: Readonly<WorkerProfile>, python: string,
-  ownsProcess: () => boolean, transport?: VertexLauncherTransport) {
+  ownsProcess: () => boolean, transport?: Pick<VertexLauncherTransport, 'canRun' | 'send'>) {
   const checkAuthority = () => store.snapshot(() => checkGeminiWorkerAuthority(store, profile.role, profile));
   checkAuthority();
   const { toolPolicy, worktree } = profile;
@@ -63,9 +64,10 @@ export async function stageGeminiWorkerRuntime(store: Store, profile: Readonly<W
     const mcp = channel = await openGeminiWorkerMcpChannel(profile, python, canRun);
     let adapter: NodeJS.ProcessEnv | undefined;
     if (transport) {
+      const authorized = () => canRun() && transport.canRun() === true;
+      const send: VertexLauncherTransport['send'] = (url, init) => transport.send(url, init);
       inference = await openGeminiWorkerVertexChannel(profile, {
-        canRun: () => canRun() && transport.canRun() === true,
-        accessToken: signal => transport.accessToken(signal), send: (url, init) => transport.send(url, init),
+        canRun: authorized, accessToken: createGeminiWorkerVertexAuthorization(profile, authorized, send), send,
       });
       adapter = stageGeminiWorkerVertexAdapter(directory, inference.scope, inference);
     }

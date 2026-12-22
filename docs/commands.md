@@ -1357,9 +1357,11 @@ To approve the inference scope, include `vertex` alongside `toolPolicy`.
 The profile digest pins `vertex.project`, `vertex.location`, the impersonated
 `vertex.serviceAccount`, the absolute launcher ADC path `vertex.adc` and its
 SHA-256 `vertex.adcDigest`. The Vertex rehearsal uses a synthetic descriptor
-and authorization callback. After an admitted inference request, the launcher
-verifies the private file and closes its descriptor before passing the validated
-source to that callback. The file and source stay on the launcher side. The
+and synthetic HTTP responses. After admitting an inference request, the launcher
+verifies the file, closes its descriptor, and exchanges the verified source at
+Google's OAuth endpoint. It uses that result only at Google's IAM endpoint for
+the profiled service account. It checks worker authority throughout both
+exchanges and supplies the short-lived IAM token to Vertex inference. The
 internal Vertex transport accepts a
 stream inference POST for the profile project, region and model. The launcher
 supplies authorization to that request and rebuilds the response as bounded

@@ -16,6 +16,10 @@ const workerFunctions = new Set(geminiWorkerMcpTools.map(name => `mcp_${geminiWo
 export const maxVertexInferenceRequestBytes = 512 * 1024;
 const invalidBody = 'Invalid Gemini worker Vertex inference payload';
 
+export function isVertexBearerToken(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9._~+\/=-]{1,4096}$/.test(value);
+}
+
 function requestBody(body: string): string {
   check(typeof body === 'string' && Buffer.byteLength(body) <= maxVertexInferenceRequestBytes, invalidBody, 4);
   let packet: Record<string, unknown> | null;
@@ -60,8 +64,8 @@ export function createGeminiWorkerVertexInference(scope: Readonly<VertexWorkerSc
     try {
       check(!requestSignal.aborted && transport.canRun() === true, 'Worker authorization ended');
       const token = await transport.accessToken(requestSignal);
-      check(!requestSignal.aborted && transport.canRun() === true && typeof token === 'string' &&
-        /^[A-Za-z0-9._~+\/=-]{1,4096}$/.test(token), 'Worker authorization or Vertex token unavailable');
+      check(!requestSignal.aborted && transport.canRun() === true && isVertexBearerToken(token),
+        'Worker authorization or Vertex token unavailable');
       const response = await transport.send(new URL(path, origin), {
         method: 'POST', redirect: 'error', body, signal: requestSignal,
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'text/event-stream' },
