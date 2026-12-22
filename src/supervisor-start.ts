@@ -11,7 +11,7 @@ import { check, name } from './errors.js';
 import { sessionsGone } from './supervisor-sessions.js';
 import { isOwnedUnblockedOpenTask, registeredCheckout } from './checkouts.js';
 import { attendedConfiguration } from './attended.js';
-import { checkCodexVersion, roleAdvisor, workspaceSettings } from './workspace-settings.js';
+import { checkCodexVersion, coordinators, roleAdvisor, workspaceSettings } from './workspace-settings.js';
 import { SUPERVISED } from './supervisor-kind.js';
 import { isModelTier } from './model-needs.js';
 import { placementCheck } from './placement.js';
@@ -82,13 +82,15 @@ export const rolesAsked = (s: Store): string[] =>
  */
 export function placesTaken(s: Store): Set<string> {
   const records = s.all('SELECT role FROM managed_workers WHERE workspace_id=? OR controller_id=?', s.ws, getSupervisorPolicy(s)?.controller_id ?? '');
-  return new Set([...records.map((r) => r.role as string), ...rolesAsked(s)]);
+  // T4728: the orchestrator and the coordinators are not workers: they take no place, and wait for none.
+  const out = coordinators(workspaceSettings(s).orchestrator);
+  return new Set([...records.map((r) => r.role as string), ...rolesAsked(s)].filter((role) => !out.includes(role)));
 }
 /** Why `role` can have no place now; its own does not count. Asked in the transaction that writes, so that two never get the last. */
 export function noPlace(s: Store, role: string): string | undefined {
   const policy = getSupervisorPolicy(s), others = placesTaken(s);
   others.delete(role);
-  return policy && others.size >= policy.maximum_workers ? `the policy's ${policy.maximum_workers} workers are all in use or asked for` : undefined;
+  return policy && !coordinators(workspaceSettings(s).orchestrator).includes(role) && others.size >= policy.maximum_workers ? `the policy's ${policy.maximum_workers} workers are all in use or asked for` : undefined;
 }
 
 type StartCheck = (condition: string, verify: () => void, fix: string) => void;

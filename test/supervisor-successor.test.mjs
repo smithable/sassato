@@ -1892,3 +1892,14 @@ test('resume between sleep observation and actuation cannot end a stopped genera
   assert.equal(worker(f).state,'running');
   assert.ok(!log.some(e=>e.step==='signal'));
 });
+
+test('a dead orchestrator that holds no task is blocked and told, never retired in silence (T4728)',async t=>{
+  const {f,log,io,outcome,id}=await deadGeneration(t);done(f);
+  asHuman(f,()=>setWorkspaceSettings(f.s,{orchestrator:'builder'}));
+  const mails=toldOf(f),asks=outcome().length;
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f)?.id,id,JSON.stringify(log));assert.equal(outcome().length,asks);
+  assert.equal(blockedRole(f.s,'builder'),true);assert.equal(toldOf(f),mails+2,'the first two of the chain, as any block');
+  assert.match(JSON.stringify(log),/holds no task to be started on/);
+  await successorRound(f.s,Date.now(),io);assert.equal(toldOf(f),mails+2,'once');
+});

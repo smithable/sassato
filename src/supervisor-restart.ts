@@ -8,7 +8,7 @@ import { getCheckpoint } from './checkpoints.js';
 import { SUPERVISED } from './supervisor-kind.js';
 import { askStart, openStart } from './supervisor-start.js';
 import { retireHeld, type RetireIo } from './supervisor-retire.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { coordinators, workspaceSettings } from './workspace-settings.js';
 import { activeStop } from './control.js';
 import { check } from './errors.js';
 import { inspectCheckout, isOwnedUnblockedOpenTask } from './checkouts.js';
@@ -86,6 +86,11 @@ export function restartDead(s: Store, w: Row, now: number, io: RestartIo): void 
     io.log({ event: 'restart', ...base, step: 'tries-reset', lived_minutes: Math.floor(lived_ms / 60_000) });
   }
   const launched = context.task_id as string, task = heldTask(s, role, launched), checkout = context.checkout_id as string;
+  // T4728: a worker that holds nothing is free for its next task; the orchestrator without one would be gone with nobody told.
+  if (!task && coordinators(workspaceSettings(s).orchestrator).includes(role)) {
+    io.log({ event: 'restart', ...base, step: 'stand-down', reason: 'the orchestrator holds no task' });
+    return io.block('restart refused', 'the generation is dead and the role holds no task to be started on: give it its standing task and start it again', { dead: `${w.id}:${generation}` });
+  }
   if (task && tries >= RESTART_TRIES) {
     // The block first: cut off between the two, the role stays blocked, never back to a fresh budget.
     io.block('restart gave up', `the generation died ${tries + 1} times; ${tries} restarts did not hold`, { dead: `${w.id}:${generation}` });

@@ -2,7 +2,7 @@
 // T4227: for a role in placement_roles a generation that holds nothing is idle whatever its launch task is, and a request
 // it withdrew lets a new one go out an hour later. Every other guard stays, for every role.
 import type { Row, Store } from './storage.js';
-import { underWorkers, workspaceSettings } from './workspace-settings.js';
+import { coordinators, underWorkers, workspaceSettings } from './workspace-settings.js';
 import { terminal } from './tasks.js';
 import { send } from './coordination.js';
 import { openStart } from './supervisor-start.js';
@@ -14,7 +14,7 @@ export const IDLE_RETRY_MS = 3_600_000;
 const placed = (s: Store, role: string): boolean => underWorkers(s, role) || !!workspaceSettings(s).placement_roles?.includes(role);
 
 export function idleRequest(s: Store, w: Row): Row | undefined {
-  return s.get(`SELECT e.id FROM events e
+  return s.get(`SELECT e.id,json_extract(e.detail,'$.message') message FROM events e
     WHERE e.workspace_id=? AND e.entity='supervisor-idle' AND e.entity_id=? AND e.action='requested'
       AND json_extract(e.detail,'$.worker_id')=? AND json_extract(e.detail,'$.generation')=?
       AND NOT EXISTS (SELECT 1 FROM events x WHERE x.workspace_id=e.workspace_id AND x.entity='message'
@@ -33,6 +33,8 @@ function gaveToKind(s: Store, task: string, role: string): boolean {
 }
 
 export function idleBlocker(s: Store, w: Row): string | undefined {
+  // T4728: the one session that may run long is never ended at a task boundary, whatever list it is in; a hand-over replaces it.
+  if (coordinators(workspaceSettings(s).orchestrator).includes(w.role)) return 'the orchestrator and the coordinators run long';
   if (!underWorkers(s, w.role) && !workspaceSettings(s).finish_roles?.includes(w.role)) return 'not in finish_roles';
   return workBlocker(s, w);
 }
