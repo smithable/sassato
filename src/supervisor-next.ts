@@ -21,6 +21,8 @@ export const LONG_MS = 24 * 3_600_000;
 const FINISH = 'finish';
 /** T4227: a start the placement step asked for (supervisor-placement.ts). */
 const PLACEMENT_BY = 'placement';
+/** T4727: a start the workers setting asked for (supervisor-workers.ts), for a name a human moved under it. */
+export const WORKERS_BY = 'workers';
 const IDLE = 'supervisor-idle';
 /** The machine's readings, given by a test; read from the machine otherwise. */
 export type Room = Pick<PickOptions, 'load' | 'mem'>;
@@ -115,7 +117,7 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
 
 type Finish = Asked & { picked?: boolean; model?: string | null; reserved?: { kind: string; retired?: { worker_id: string; generation: number } | null } };
 /** A start asked for by a finish: it may wait for a lock or a job. */
-export const byFinish = (asked: Asked): boolean => asked.by === FINISH || asked.by === PLACEMENT_BY;
+export const byFinish = (asked: Asked): boolean => asked.by === FINISH || asked.by === PLACEMENT_BY || asked.by === WORKERS_BY;
 
 /**
  * Refuses a start after a finish that would no longer be asked for. Read before the waits and again in the transaction
@@ -124,7 +126,8 @@ export const byFinish = (asked: Asked): boolean => asked.by === FINISH || asked.
 export function assertFinishStart(s: Store, role: string, asked: Finish): void {
   if (!byFinish(asked)) return;
   if (asked.by === PLACEMENT_BY) check(!!workspaceSettings(s).placement_start_roles?.includes(role), 'A start the placement step asked for is for a role no longer in placement_start_roles', 4);
-  else {
+  // Whether the setting still allows its own start is asked beside this (assertBySetting).
+  else if (asked.by !== WORKERS_BY) {
     check(enabled(s, role), 'A start after a finish is asked for a role no longer in pick_start_roles', 4);
     // T4227: a role that entered placement_roles since is started only under placement_start_roles.
     check(!placementRole(s, role), 'A start after a finish is asked for a role now in placement_roles; only the placement step starts it', 4);

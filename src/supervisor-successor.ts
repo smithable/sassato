@@ -41,6 +41,7 @@ import { allowedKind,SUPERVISED } from './supervisor-kind.js';
 import { supervisedLaunch,supervisedRuntime, parentOf } from './supervised-launch.js';
 import { decide, heldLocks, lookAt, type RoundIo } from './supervisor-service.js';
 import { handOver, mainOfService, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
+import { assertBySetting, waitsForRoom, workersRound } from './supervisor-workers.js';
 import { finishBySetting, workersAfter, workersBefore } from './workers.js';
 import { nudgeChain, nudgePace, underWorkers, workspaceSettings } from './workspace-settings.js';
 
@@ -510,6 +511,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     const restartProvider = asked.provider ?? 'codex';
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider), 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
     assertFinishStart(s, role, asked);
+    assertBySetting(s, role, asked);
     assertRunsOn(s, role, asked);
     await codexReady(s, role);
     supervisedRuntime(s.path, randomUUID(), 1);
@@ -538,6 +540,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
         check(!holdActive(s) && !installTransition(s, now), 'An install interrupted first-start admission', 4);
         verifyReservations(s, role, asked, io, confirmed);
         assertFinishStart(s, role, asked);
+        assertBySetting(s, role, asked);
         assertRunsOn(s, role, asked);
       };
     });
@@ -892,6 +895,9 @@ async function actingRound(s: Store, now: number, io: RoundIo): Promise<void> {
   // T4227: ready work is placed before any role is looked at, so a worker given work this round is not asked to finish.
   try { placementRound(s, { log: io.log, room: io.room, now, recovering: pendingRecovery }); }
   catch (error) { io.log({ event: 'placement', step: 'stand-down', reason: String((error as Error).message ?? error).slice(0, 500) }); }
+  // T4727: then the names under the workers setting, by that setting.
+  try { workersRound(s, { log: io.log, room: io.room, now, blocked: (role) => blockedRole(s, role) || pendingRecovery.has(role) }); }
+  catch (error) { io.log({ event: 'workers', step: 'stand-down', reason: String((error as Error).message ?? error).slice(0, 500) }); }
   const settings = workspaceSettings(s), roles = new Set([...(settings.actuate_roles ?? []).filter((r) => settings.replace_roles?.includes(r)), ...unfinished(s), ...rolesAsked(s)]);
   if (!roles.size) return;
   const actor = s.requireActor();
@@ -916,7 +922,7 @@ async function actingRound(s: Store, now: number, io: RoundIo): Promise<void> {
       // T3577: nobody is there to ask again for a start after a finish, so it waits for a lock or a job, 15 minutes at most.
       const waiting = openStart(s, role);
       if (waiting && byFinish(waiting) && !intentOf(s, role, waiting)) {
-        try { startClear(s, role, now, io); }
+        try { startClear(s, role, now, io); const full = waitsForRoom(s, waiting, io.room); check(!full, `no room: ${full}`, 4); }
         catch (error) { io.log({ event: 'actuation', role, step: 'waiting', reason: String((error as Error).message ?? error) }); continue; }
       }
       if (waiting) {

@@ -23,6 +23,9 @@ import { startNext } from '../dist/supervisor-next.js';
 import { registerCheckout } from '../dist/checkouts.js';
 import { successorRound } from '../dist/supervisor-successor.js';
 import { idleBlocker } from '../dist/supervisor-idle.js';
+import { assertBySetting, waitsForRoom, workersRound } from '../dist/supervisor-workers.js';
+import { assertFinishStart, returnPicked } from '../dist/supervisor-next.js';
+import { storeNext } from '../dist/role-next.js';
 import { placementRoles } from '../dist/supervisor-placement.js';
 import { finishBySetting, parseWorkers, placesOf, setWorkers, wouldDecide, workersReport } from '../dist/workers.js';
 
@@ -398,4 +401,119 @@ test('a name under the setting is in none of the lists it replaces, and a name t
   f.task('Ready'); setWorkspaceSettings(f.s, { placement_roles: [], placement_start_roles: [] });
   assert.equal(f.as('lead', () => startNext(f.s, 'opus-3', f.checkout, ROOM)), undefined, 'its retirement asks for no start by the pick');
   assert.ok(f.as('lead', () => startNext(f.s, 'opus-2', f.checkout, ROOM)), 'the other name still does');
+});
+
+/** Names moved under the setting, each with a checkout its last generation left. */
+function moved(t, workers, names, more = {}) {
+  const f = fixture(t, { workers, ...more });
+  setWorkspaceSettings(f.s, { finish_roles: [], workers_names: names });
+  f.checkouts = {};
+  for (const role of names) {
+    const repo = join(f.dir, `repo-${role}`); spawnSync('git', ['init', '-q', repo]);
+    f.checkouts[role] = registerCheckout(f.s, repo).checkout_id;
+    f.s.event('supervisor-replace', role, 'retired', { reason: 'test', worker_id: `old-${role}`, generation: 1, checkout_id: f.checkouts[role] });
+  }
+  f.round = (io = {}) => { const log = []; const got = f.as('lead', () => workersRound(f.s, { log: (e) => log.push(e), room: ROOM, blocked: () => false, ...io })); return Object.assign(got.map((x) => `${x.task} ${x.role} ${x.model}`), { log }); };
+  f.waits = (io = {}) => f.as('lead', () => wouldDecide(f.s, { room: ROOM, ...io })).filter((x) => x.setting === 'wait').map((x) => `${x.id} ${x.reason}`);
+  return f;
+}
+const model = (f, role, value) => f.s.run('UPDATE roles SET model=? WHERE name=?', value, role);
+
+test('a ready task gets a fresh start of the first model with a free place, on the lowest free name, with the model written on it (T4727)', (t) => {
+  const f = moved(t, `${NEW}=2,${SOL}=1,${OLD}=0`, ['opus-3', 'opus-2', 'opus-1', 'sol-1', 'sonnet-opus-1']);
+  for (const role of ['opus-1', 'opus-2', 'opus-3']) model(f, role, OLD);
+  // The old model at 0 with work in progress: it keeps its place and its task, and takes nothing from the new one.
+  const held = f.task('In progress'); f.as('opus-1', () => takeTask(f.s, held)); f.live('opus-1', { model: OLD, launch: held });
+  const [a, b, c, d] = ['A', 'B', 'C', 'D'].map((x) => f.task(x));
+  assert.deepEqual([...f.round()], [`${a} opus-2 ${NEW}`, `${b} opus-3 ${NEW}`, `${c} sol-1 ${SOL}`]);
+  assert.deepEqual([f.s.role('opus-2').model, f.s.role('opus-1').model], [NEW, OLD], 'written on the name that starts, and on no other');
+  const { by, task, checkout, provider, model: on, advisor } = openStart(f.s, 'opus-2');
+  assert.deepEqual({ by, task, checkout, provider, on, advisor }, { by: 'workers', task: a, checkout: f.checkouts['opus-2'], provider: 'claude', on: NEW, advisor: null });
+  assert.deepEqual([f.s.task(a).owner, f.s.task(d).owner, f.s.task(held).owner, worker(f, 'opus-1').state], ['opus-2', null, 'opus-1', 'running']);
+  assert.deepEqual([...f.round()], [], 'every place is taken, so the last task waits');
+  assert.deepEqual(f.waits(), [`${d} tier-2: ${NEW} 2 of 2, ${SOL} 1 of 1, ${OLD} 1 of 0`]);
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='role' AND action='updated' AND json_extract(detail,'$.by_workers') IS NOT NULL").n, 2, 'a model that is right already is not written again');
+});
+
+test('with no name moved nothing is started, and a name that is not moved is never used (T4727)', (t) => {
+  const f = fixture(t, { workers: `${NEW}=4` }); f.task('Ready'); f.task('Named', { owner: 'opus-2' });
+  const before = f.s.get('SELECT max(id) id FROM events').id;
+  assert.deepEqual(f.as('lead', () => workersRound(f.s, { log() {}, room: ROOM, blocked: () => false })), []);
+  assert.equal(f.s.get('SELECT max(id) id FROM events').id, before, 'nothing is written');
+  const g = moved(t, `${NEW}=4`, ['opus-1']);
+  const [a, , named] = [g.task('A'), g.task('B'), g.task('Named', { owner: 'opus-2' })];
+  assert.deepEqual([...g.round()], [`${a} opus-1 ${NEW}`]);
+  assert.equal(openStart(g.s, 'opus-2'), undefined); assert.equal(g.s.task(named).version, 1);
+});
+
+test('a task named for a moved name starts it on the entry of its family with a free place, or waits (T4727)', (t) => {
+  const f = moved(t, `${SOL}=1,${NEW}=1,${OLD}=0`, ['opus-1', 'opus-2', 'sol-1']);
+  model(f, 'opus-2', OLD);
+  const named = f.task('Named', { owner: 'opus-2' }), routed = f.task('Routed', { forRole: 'opus-1' });
+  assert.deepEqual([...f.round()], [`${named} opus-2 ${NEW}`], 'not on another family, and not on the model it had');
+  assert.equal(openStart(f.s, 'opus-2').picked, false);
+  assert.equal(f.s.task(routed).owner, null); assert.deepEqual([...f.round()], []);
+});
+
+test('a start is not asked for during a STOP or an install hold, on a name that is blocked, stopped or in use, or for a task on offer (T4727)', (t) => {
+  const f = moved(t, `${NEW}=3`, ['opus-1', 'opus-2', 'opus-3']), a = f.task('A');
+  assert.deepEqual([...f.round({ blocked: () => true })], []);
+  requestStop(f.s, ['opus-1']);
+  assert.deepEqual([...f.round({ blocked: (role) => role === 'opus-2' })], [`${a} opus-3 ${NEW}`]);
+  const g = moved(t, `${NEW}=1`, ['opus-1']); g.task('A'); requestStop(g.s, ['lead']); assert.deepEqual([...g.round()], []);
+  const h = moved(t, `${NEW}=1`, ['opus-1']); h.task('A'); setHold(h.s, 'install', 'a new build'); assert.deepEqual([...h.round()], []);
+  // On offer to the worker that finished on the same files: held until it answers.
+  const o = moved(t, `${NEW}=2`, ['opus-1', 'opus-2']); o.done('opus-1', 'studio'); o.live('opus-1', { model: NEW });
+  const near = o.task('Same files', { area: 'studio' });
+  assert.equal(finish(o, 'opus-1'), `offer ${near}`);
+  assert.deepEqual([...o.round()], []);
+  o.s.run("UPDATE receipts SET state='done'");
+  assert.deepEqual([...o.round()], [`${near} opus-2 ${NEW}`]);
+});
+
+test('work for a kind is held for the start as today, and one heavy task is started in a round (T4727)', (t) => {
+  const f = moved(t, `${SOL}=1,${NEW}=2`, ['sol-1', 'opus-1', 'opus-2']);
+  const kind = f.task('For the kind', { forRole: 'opus-*' });
+  assert.deepEqual([...f.round()], [`${kind} opus-1 ${NEW}`]);
+  assert.deepEqual([openStart(f.s, 'opus-1').reserved.kind, f.s.task(kind).owner, f.s.task(kind).for_kind], ['opus-*', 'opus-1', 'opus-*']);
+  const [x, y] = [f.task('Heavy', { heavy: true }), f.task('Heavy too', { heavy: true })];
+  assert.deepEqual([...f.round()], [`${x} sol-1 ${SOL}`]);
+  assert.equal(f.s.task(y).owner, null);
+});
+
+test('the setting is asked again at the claim and at the commit of its start, and a refusal frees the task and the place (T4727)', (t) => {
+  for (const [name, alter, why] of [
+    ['a lower number', (f) => setWorkers(f.s, NEW, '0'), /1 places taken of 0/],
+    ['the name taken out', (f) => setWorkspaceSettings(f.s, { workers_names: ['opus-2'] }), /no longer under it/],
+    ['reviews only', (f) => setWorkspaceSettings(f.s, { workers: parseWorkers(`${NEW}=1:reviews-only`) }), /for reviews only now/],
+    ['the task\'s tier', (f, id) => f.s.run("UPDATE tasks SET needs='tier-1' WHERE id=?", Number(id.slice(1))), /tier-1, which opus-1 .* does not do/],
+  ]) {
+    const f = moved(t, `${NEW}=1`, ['opus-1', 'opus-2']), id = f.task('A');
+    f.round();
+    const asked = openStart(f.s, 'opus-1'), check = () => f.as('lead', () => { assertFinishStart(f.s, 'opus-1', asked); assertBySetting(f.s, 'opus-1', asked); });
+    check(); alter(f, id);
+    assert.throws(check, why, name);
+    f.as('lead', () => f.s.tx(() => { f.s.event('supervisor-start', 'opus-1', 'refused', { request: asked.id, reason: name }); returnPicked(f.s, 'opus-1', asked, name); }));
+    assert.equal(f.s.task(id).owner, null, name); assert.equal(placesTaken(f.s).size, 0, name);
+  }
+});
+
+test('a start waits for room on the machine, and a task whose starts were refused twice is not started a third time (T4727)', (t) => {
+  const f = moved(t, `${NEW}=1`, ['opus-1']), id = f.task('A', { category: 'engine' });
+  assert.deepEqual([...f.round({ room: { load: 999, mem: 64_000 } })], []);
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual([...f.round()], [`${id} opus-1 ${NEW}`]);
+    const asked = openStart(f.s, 'opus-1');
+    assert.match(waitsForRoom(f.s, asked, { load: 999, mem: 64_000 }), /load is high/); assert.equal(waitsForRoom(f.s, asked, ROOM), undefined);
+    f.as('lead', () => f.s.tx(() => { f.s.event('supervisor-start', 'opus-1', 'refused', { request: asked.id, reason: 'test' }); returnPicked(f.s, 'opus-1', asked, 'test'); }));
+  }
+  assert.deepEqual([...f.round()], []);
+  setWorkspaceSettings(f.s, { workers_setters: ['lead'] });
+  assert.equal(f.round().length, 1, 'a changed setting tries again');
+});
+
+test('a change stored for the next start is refused for a name under the setting (T4727)', (t) => {
+  const f = moved(t, `${NEW}=1`, ['opus-1']); f.live('opus-1', { model: NEW }); f.live('opus-2', { model: NEW });
+  assert.throws(() => storeNext(f.s, 'opus-1', { model: OLD }), /workers set MODEL N/);
+  assert.equal(storeNext(f.s, 'opus-2', { model: OLD }).at_next_start.model, OLD);
 });
