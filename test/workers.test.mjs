@@ -713,3 +713,28 @@ test('the report says that no name is free, or that a task is on offer, as the r
   const near = g.task('Same files', { area: 'studio' }); finish(g, 'opus-1');
   assert.deepEqual([...g.round()], []); assert.deepEqual(g.waits(), [`${near} tier-2: it is on offer to a worker that has not answered`]);
 });
+
+test('a slot started for one read is given no other task\'s, with a spare slot or without (T4727)', (t) => {
+  const f = moved(t, `${NEW}=3`, ['opus-1', 'opus-2', 'opus-3']), told = () => f.s.all("SELECT entity_id role,detail FROM events WHERE entity='supervisor-read' ORDER BY id").map((e) => `${JSON.parse(e.detail).task} ${e.role}`);
+  // It once gave the last verdict on the other task too, as an earlier generation.
+  const b = f.task('B', { needs: 'tier-2' }); f.as('sol-2', () => { takeTask(f.s, b); submitTask(f.s, b, 'ready', ['opus-1']); }); verdict(f, 'opus-1', b, false);
+  const a = submitted(f, 'sol-2', ['opus-*']), submission = f.s.get("SELECT max(id) id FROM events WHERE action='submitted'").id;
+  f.live('opus-1', { model: NEW }); f.s.run('UPDATE managed_workers SET context=? WHERE role=?', JSON.stringify({ task_id: a, read: { submission, kind: 'opus-*' } }), 'opus-1');
+  f.as('sol-2', () => submitTask(f.s, b, 'fixed', ['opus-*']));
+  // No spare slot: a reader is started for B.
+  assert.deepEqual([...f.round()], [`${b} opus-2 ${NEW}`]); assert.deepEqual(told(), []); assert.equal(readHeld(f.s, 'opus-1'), a);
+  f.s.event('supervisor-start', 'opus-2', 'refused', { reason: 'test' });
+  // A spare slot: B is its.
+  f.live('opus-3', { model: NEW }); assert.deepEqual([...f.round()], []); assert.deepEqual(told(), [`${b} opus-3`]);
+  assert.throws(() => verdict(f, 'opus-1', b, true), /is opus-3's/);
+  verdict(f, 'opus-1', a, true); assert.equal(readHeld(f.s, 'opus-1'), undefined, 'it ends after its verdict'); assert.equal(readHeld(f.s, 'opus-3'), b);
+});
+
+test('two reads of one round go to two free slots, a third waits for a free name, and a slot waited for by name is not free (T4727)', (t) => {
+  const f = moved(t, `${NEW}=4`, ['opus-1', 'opus-2', 'opus-3']), told = () => f.s.all("SELECT entity_id role,detail FROM events WHERE entity='supervisor-read' ORDER BY id").map((e) => `${JSON.parse(e.detail).task} ${e.role}`);
+  for (const role of ['opus-1', 'opus-2', 'opus-3']) f.live(role, { model: NEW });
+  const named = submitted(f, 'sol-2', ['opus-1']), [a, b, c] = [1, 2, 3].map(() => submitted(f, 'sol-2', ['opus-*']));
+  assert.deepEqual([...f.round()], []); assert.match(f.waits().join(), new RegExp(`^${c} .*no free name`)); assert.deepEqual(told(), [`${a} opus-2`, `${b} opus-3`]);
+  assert.deepEqual(['opus-1', 'opus-2', 'opus-3'].map((role) => readHeld(f.s, role)), [named, a, b]);
+  verdict(f, 'opus-3', b, true); verdict(f, 'opus-2', a, true); verdict(f, 'opus-1', named, true);
+});

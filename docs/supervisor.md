@@ -673,7 +673,8 @@ stand before the setting as they do before the lists.
     its generation while a read is asked of it, at number 0 too, so a reread goes on with it while the rules still let it read
     that author. Then it is asked to finish and is offered no task; it is never ended by age.
   - *A kind's read* has one reader: the slot started for it or told of it, else the one that gave the task's last verdict,
-    else one with no work whose model is not above its number; only with none of these is a reader started. Among names under
+    else one with no work and no other read to give, whose model is not above its number; only with none of these is a reader
+    started. A slot started for one read gets no other task's, and ends after its verdict. Among names under
     the setting only that one is woken by the submission, and a verdict of another is refused with the reader's name. A slot
     that is only free is told by one mail in the supervisor's round (event `supervisor-read`), since it may be chosen long
     after the submission. A slot outside the setting is woken and heard as before.

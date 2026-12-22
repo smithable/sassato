@@ -54,18 +54,29 @@ export interface Reader { role: string; /** started or told for it; gave the tas
 /**
  * The slot a kind's read belongs to, so that no second one is started, woken or heard for it: the one a start is asked for, or
  * that was started or told for it; else the one that gave the task's last verdict (a reread goes on with it, also at number
- * 0); else one that is there with no work.
+ * 0); else one that is there with no work and no other read to give. A slot started for one read is given no other task's.
  */
 export function readerOf(s: Store, read: OpenRead, kind: string): Reader | undefined {
+  const chosen = chosenReader(s, read, kind);
+  if (chosen) return chosen;
+  const others = openReads(s).filter((r) => r.task !== read.task);
+  const reads = (role: string): boolean => others.some((r) => r.named.includes(role) || r.kinds.some((k) => slotOf(s, role, k) && chosenReader(s, r, k)?.role === role));
+  const free = readers(s, read, kind).find((role) => !s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND (owner=? OR owner IS NULL AND for_role=?) AND status NOT IN ('done','dropped','blocked') LIMIT 1", s.ws, role, role) && takesNew(s, role) && !reads(role));
+  return free === undefined ? undefined : { role: free, how: 'free' };
+}
+/** The slots that are there and may give the read. */
+const readers = (s: Store, read: OpenRead, kind: string): string[] => slotsOf(s, kind).slots.filter((role) => {
+  const w = live(s, role), own = w && readOf(w)?.task;
+  return (w || attended(s, role)) && (!own || own === read.task) && mayGive(s, read, role);
+});
+function chosenReader(s: Store, read: OpenRead, kind: string): Reader | undefined {
   const asked = requests(s, read, undefined, kind).find((e) => pending(s, e));
   if (asked) return { role: String(asked.role), how: 'its own' };
-  const slots = slotsOf(s, kind).slots.filter((role) => (live(s, role) || attended(s, role)) && mayGive(s, read, role));
-  const own = slots.find((role) => { const w = live(s, role); return w && readOf(w)?.task === read.task || told(s, read, role); });
+  const slots = readers(s, read, kind);
+  const own = slots.find((role) => { const w = live(s, role); return w && readOf(w) || told(s, read, role); });
   if (own) return { role: own, how: 'its own' };
   const last = s.get("SELECT actor FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('review-approved','review-rejected') ORDER BY id DESC LIMIT 1", s.ws, read.task)?.actor;
-  if (slots.includes(String(last))) return { role: String(last), how: 'last verdict' };
-  const free = slots.find((role) => !s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND (owner=? OR owner IS NULL AND for_role=?) AND status NOT IN ('done','dropped','blocked') LIMIT 1", s.ws, role, role) && takesNew(s, role));
-  return free === undefined ? undefined : { role: free, how: 'free' };
+  return slots.includes(String(last)) ? { role: String(last), how: 'last verdict' } : undefined;
 }
 const told = (s: Store, read: OpenRead, role: string): boolean => {
   const w = live(s, role);
