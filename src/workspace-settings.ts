@@ -265,7 +265,7 @@ export const roleNudged=(settings:WorkspaceSettings,role:string):boolean=>!(sett
 export const validAdvisor=(model:unknown):boolean=>typeof model==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,199}$/.test(model);
 /** A Claude role's advisor model (T1224): a model name, or 'off' to clear it. A human sets it. */
 export function setRoleAdvisor(s:Store,role:string,value:string):string|null {
-  check(value==='off'||validAdvisor(value),'--advisor takes a full model id such as claude-opus-5-6, or off');
+  check(value==='off'||validAdvisor(value),'--advisor takes a model name such as claude-opus-5-6 (a launch needs a full id), or off');
   const model=value==='off'?null:value;
   return s.tx(()=>{
     s.requireHuman();

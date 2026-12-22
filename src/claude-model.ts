@@ -3,8 +3,11 @@
 // all lets the CLI pick the version, and nobody can tell which ran: such a role is refused, never let through.
 import { check } from './errors.js';
 
-/** A full Claude model id, such as claude-opus-5-6 or claude-sonnet-5-6[1m]. */
-export const CLAUDE_MODEL_ID = /^claude-(?:opus|sonnet|haiku|fable)-\d+-\d+(?:\[1m\])?$/;
+/**
+ * A full Claude model id: claude-opus-5-6, a dated snapshot (claude-sonnet-4-5-20250929, claude-opus-4-20250514),
+ * each with the long-context suffix [1m] or without it.
+ */
+export const CLAUDE_MODEL_ID = /^claude-(?:opus|sonnet|haiku|fable)-\d+(?:-\d{1,2})?(?:-\d{8})?(?:\[1m\])?$/;
 
 export interface Effective {
   model: { value: string | null; source: 'role' | 'none' };
@@ -16,7 +19,12 @@ export interface Effective {
 
 /** The full id a family word stands for now (F731: the 5.6 models), said in a refusal as the value to set. */
 const CURRENT: Record<string, string> = { opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6', haiku: 'claude-haiku-5-5', fable: 'claude-fable-5-2' };
-const expected = (value: string | null, fallback: string) => CURRENT[(value ?? '').toLowerCase()] ?? fallback;
+/** The value to set: a family word's current id, its [1m] kept ('sonnet[1m]' is claude-sonnet-5-6[1m]). */
+const expected = (value: string | null, fallback: string) => {
+  const [, family = '', long = ''] = /^([a-z]+)(\[1m\])?$/i.exec(value ?? '') ?? [];
+  const id = CURRENT[family.toLowerCase()];
+  return id ? id + long : fallback;
+};
 
 export function effectiveClaude(role: string, config: { model?: unknown; reasoning_effort?: unknown }, advisor: string | null): Effective {
   const model = typeof config.model === 'string' && config.model ? config.model : null;
@@ -39,9 +47,15 @@ export function effectiveClaude(role: string, config: { model?: unknown; reasoni
   };
 }
 
-/** The newer options a launch passes that this Claude Code does not list in its help: none may be dropped silently. */
+/**
+ * The newer options a launch passes that this Claude Code does not declare in its help: none may be dropped silently.
+ * Only a declaration counts (a line that starts with the option, after a short form), never a mention in prose;
+ * colour codes are taken out first.
+ */
 export function unsupportedOptions(help: string, args: readonly string[]): string[] {
-  return ['--advisor', '--effort'].filter(option => args.includes(option) && !new RegExp(`(^|\\s)${option}[\\s,=<]`, 'm').test(help));
+  const plain = help.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '');
+  return ['--advisor', '--effort'].filter(option =>
+    args.includes(option) && !new RegExp(`^\\s*(?:-[A-Za-z],\\s*)?${option}(?![\\w-])`, 'm').test(plain));
 }
 
 export function checkClaudeOptions(help: string, args: readonly string[]): void {

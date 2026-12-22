@@ -360,8 +360,8 @@ function verifyExecutable(plan:LaunchPlan,env:NodeJS.ProcessEnv):void {
   if(plan.provider==='codex')checkCodexVersion(String(result.stdout));
   // A Claude Code that does not list an option the launch passes would not run what was asked (T4624).
   if(plan.provider==='claude'&&(plan.args.includes('--advisor')||plan.args.includes('--effort'))) {
-    const help=spawnSync(executable,['--help'],{encoding:'utf8',timeout:VERSION_PROBE_MS,killSignal:'SIGKILL',stdio:['ignore','pipe','pipe'],shell:false,env});
-    check(!help.error&&help.status===0,`Cannot read the options of ${executable}. ${help.error?.message??''}`,3);
+    const help=spawnSync(executable,['--help'],{encoding:'utf8',timeout:VERSION_PROBE_MS,killSignal:'SIGKILL',stdio:['ignore','pipe','pipe'],shell:false,env:{...env,NO_COLOR:'1',FORCE_COLOR:'0'}});
+    check(!help.error&&help.status===0,`Cannot read the options of ${executable}. ${help.error?.message??String(help.stderr??'').trim().slice(0,300)}`,3);
     checkClaudeOptions(String(help.stdout),plan.args);
   }
 }
@@ -385,6 +385,8 @@ async function runNative(store:Store,plan:LaunchPlan,options:LaunchOptions,runti
     // (Codex's are found in its own saved sessions). Only this spawn gets it: previews and templates stay without.
     if(fresh.provider==='claude'&&fresh.mode==='fresh'){fresh.sessionId=randomUUID();fresh.args.unshift('--session-id',fresh.sessionId);}
     if(fresh.status==='already-running') {plan.status='already-running';notifyStartup(runtime,startedResponse(store,plan.role,'already-running'));return;}
+    // The role as it is under the lock: a model changed since the preview is checked again (T4624).
+    check(!fresh.effective?.problems.length,fresh.effective?.problems.join(' ')??'',4);
     if(runtime?.startup)checkStartup(runtime.startup);
     check(!runtime||runtime.provider===fresh.provider,'Provider configuration changed during launch; retry the preview',4);
     fresh.executable=resolveExecutable(runtime?.executable??fresh.executable,true);plan.executable=fresh.executable;
@@ -464,11 +466,14 @@ async function launchInternal(store:Store,roles:string[],options:LaunchOptions,r
   const plans=planLaunch(store,roles,options);
   if(options.dryRun)return plans;
   store.requireHuman(true);
+  // Before anything starts (T4624): a STOP first, then no role of the launch may leave its model to Claude Code.
+  for(const plan of plans) if(plan.status!=='already-running') {
+    check(!plan.stopFile||!existsSync(plan.stopFile),`Stop signal exists at ${plan.stopFile}; the launcher never removes it`,4);
+    check(!plan.effective?.problems.length,plan.effective?.problems.join(' ')??'',4);
+  }
   for(const plan of plans) {
     if(plan.status==='already-running'){notifyStartup(runtime,startedResponse(store,plan.role,'already-running'));continue;}
     check(!plan.stopFile||!existsSync(plan.stopFile),`Stop signal exists at ${plan.stopFile}; the launcher never removes it`,4);
-    // No launch leaves the model to Claude Code (T4624): the dry run shows why, the launch refuses.
-    check(!plan.effective?.problems.length,plan.effective?.problems.join(' ')??'',4);
     if(plan.terminal==='native') await runNative(store,plan,options,runtime);
     else {
       check(process.platform==='linux'&&!!process.env.WSL_DISTRO_NAME,'Windows Terminal launch must run inside WSL',3);

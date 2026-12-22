@@ -81,3 +81,40 @@ test('a Claude Code that does not take --advisor or --effort is refused before a
   assert.deepEqual(unsupportedOptions('  --model <m>\n  --advisor <m>\n  --effort <level>', ['--advisor', 'x', '--effort', 'high']), []);
   assert.deepEqual(unsupportedOptions('  --model <m>', ['--model', 'x']), [], 'an old option is not probed');
 });
+
+test('full ids include dated snapshots and the [1m] suffix; a family word keeps its [1m] in the value to set', () => {
+  for (const id of ['claude-opus-5-6', 'claude-sonnet-5-6[1m]', 'claude-sonnet-4-5-20250929', 'claude-opus-4-20250514', 'claude-haiku-4-5-20251001[1m]'])
+    assert.deepEqual(effectiveClaude('a', { model: id }, null).problems, [], id);
+  for (const word of ['opus', 'sonnet[1m]', 'claude-opus', 'claude-opus-5-6-latest'])
+    assert.equal(effectiveClaude('a', { model: word }, null).problems.length, 1, word);
+  assert.match(effectiveClaude('a', { model: 'sonnet[1m]' }, null).problems[0], /--model claude-sonnet-5-6\[1m\]\)/);
+  assert.match(effectiveClaude('a', { model: 'opus[1m]' }, 'opus[1m]').problems[1], /--advisor claude-opus-5-6\[1m\]\)/);
+});
+
+test('only a declared option counts: colour codes are read through, a mention in prose is not support', () => {
+  const coloured = '\u001b[1m  --advisor\u001b[22m <model>\n  -e, --effort <level>  How hard to think';
+  assert.deepEqual(unsupportedOptions(coloured, ['--advisor', 'x', '--effort', 'high']), []);
+  assert.deepEqual(unsupportedOptions('  --model <m>  Use --advisor with newer versions', ['--advisor', 'x']), ['--advisor']);
+  assert.deepEqual(unsupportedOptions('  --advisor-mode <m>', ['--advisor', 'x']), ['--advisor']);
+  assert.deepEqual(unsupportedOptions('  --effort[=<level>]', ['--effort', 'high']), []);
+});
+
+test('one role of a launch that leaves its model to Claude Code stops every role before any starts; fixed, it launches at once', async t => {
+  const f = fixture(t);
+  f.s.run('INSERT INTO roles(workspace_id,name,kind,provider,working_dir,model) VALUES(?,?,?,?,?,?)', f.s.ws, 'b', 'agent', 'claude', f.dir, 'opus');
+  const started = fakeClaude(t, f.dir, ['--advisor', '--effort']);
+  await assert.rejects(launch(f.s, ['a', 'b'], { fresh: true, noPrompt: true, terminal: 'windows-terminal', distro: 'Test', stopFile: join(f.dir, 'no-stop') }), /^AppError: b: model is "opus"|b: model is "opus"/);
+  assert(!existsSync(started), 'nothing was started');
+  // Nothing was left behind: with the model set, the role launches with no unlock.
+  f.s.run('UPDATE roles SET model=? WHERE workspace_id=? AND name=?', 'claude-opus-5-6', f.s.ws, 'b');
+  const [plan] = await launch(f.s, ['b'], { fresh: true, noPrompt: true, stopFile: join(f.dir, 'no-stop') });
+  assert.equal(plan.status, 'exited');
+  assert(existsSync(started));
+});
+
+test('a STOP is said before a model problem', async t => {
+  const f = fixture(t, 'opus');
+  const stop = join(f.dir, 'stop');
+  writeFileSync(stop, '');
+  await assert.rejects(launch(f.s, ['a'], { fresh: true, noPrompt: true, stopFile: stop }), /Stop signal exists/);
+});
