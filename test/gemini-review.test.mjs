@@ -330,6 +330,38 @@ test('plain review uses the registered worktree, fresh environment and guarded t
   f.clean();
 });
 
+test('a guard that takes longer than half a second still runs before the tool is denied (T4602)',linux,async t => {
+  const f=fixture(t,plainCli);
+  // Its imports come first; then it waits as Node's own start does on a loaded machine.
+  const code=readFileSync(f.guard,'utf8').replace(';\n',';\nAtomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,800);\n');
+  withVertex(f);
+  f.profile.runtimeMode='plain';
+  writeFileSync(f.guard,code);
+  f.profile.guards[0].digest=sha(code);
+  assert.deepEqual((await f.start(true)).advisory,liveAdvisory);
+  f.clean();
+});
+
+test('guards that hang end within one budget for them all, and the tool is still denied (T4655)',linux,t => {
+  const f=fixture(t);
+  withVertex(f);
+  // It takes no notice of a polite end.
+  const code="process.on('SIGTERM',()=>{}); setInterval(()=>{},1000);";
+  writeFileSync(f.guard,code);
+  f.profile.guards=Array.from({length:16},(_,i)=>{const path=join(f.dir,`hangs-${i}.mjs`);writeFileSync(path,code);return {path,digest:sha(code)};});
+  const stage=mkdtempSync(join(f.dir,'guard-budget-'));
+  stageGeminiReview(stage,{...f.profile,runtimeMode:'plain'},Buffer.from('test packet'));
+  const hook=readFileSync(join(stage,'policy','hook.mjs'),'utf8'), budget='performance.now() + 20000';
+  assert.ok(hook.includes(budget),'a third of the minute the CLI gives a hook');
+  const quick=join(f.dir,'quick-hook.mjs');
+  writeFileSync(quick,hook.replace(budget,'performance.now() + 1500'));
+  const result=spawnSync(process.execPath,[quick,'tool'],{input:JSON.stringify({tool_name:'run_shell_command',tool_input:{command:'fixture'}}),encoding:'utf8',timeout:30_000});
+  // One guard alone has five seconds: had each its own, sixteen would take eighty.
+  assert.equal(result.error,undefined);
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(JSON.parse(result.stdout).decision,'deny');
+});
+
 test('plain review refuses altered inputs and removes scratch after a sanitized failure',linux,async t => {
   const f=fixture(t,plainCli.replace(liveSuccess,`console.error(adc.source_credentials.client_secret);process.exit(9);`));
   withVertex(f);

@@ -1,7 +1,7 @@
 // A supervised worker under the real fixture controller and successor rounds, for a role of the test's choosing.
 // test/supervisor-successor.test.mjs uses them for the role builder; no model calls.
 import assert from 'node:assert/strict';
-import { existsSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync } from 'node:fs';
+import { existsSync,mkdtempSync,readFileSync,readdirSync,renameSync,rmSync,writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -72,7 +72,7 @@ export function successorKit(role){
     writeFileSync(join(bin,'claude'),`#!${process.execPath}
 if(process.argv[2]==='--version'){console.log('1.0');process.exit(0);}
 if(process.argv[2]==='--help'){console.log('  --effort <level>  Effort level for the current session');process.exit(0);}
-const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(seen)},JSON.stringify({env:process.env,argv:process.argv.slice(2),tty:process.stdin.isTTY===true}));
+const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(seen+'.tmp')},JSON.stringify({env:process.env,argv:process.argv.slice(2),tty:process.stdin.isTTY===true}));fs.renameSync(${JSON.stringify(seen+'.tmp')},${JSON.stringify(seen)});
 const taken=new Set(),box=${JSON.stringify(bin)};
 setInterval(()=>{for(const name of fs.readdirSync(box)){const m=/^(\\d+-\\d+)\\.cmd$/.exec(name);if(!m||taken.has(name)||!m[1].startsWith(process.env.SASSATO_WORKER_GENERATION+'-'))continue;taken.add(name);
   require('node:child_process').execFile('sassato',JSON.parse(fs.readFileSync(box+'/'+name,'utf8')),(error,out,err)=>{fs.writeFileSync(box+'/'+m[1]+'.tmp',JSON.stringify({code:error?error.code:0,out,err}));fs.renameSync(box+'/'+m[1]+'.tmp',box+'/'+m[1]+'.out');});}},20);
@@ -89,7 +89,8 @@ setInterval(()=>{for(const name of fs.readdirSync(box)){const m=/^(\\d+-\\d+)\\.
       f.s.run('UPDATE managed_workers SET context=?,configuration_digest=? WHERE role=?',JSON.stringify(payload.context),digest,role);
     }
     let count=0;
-    const start=(generation,args)=>{const id=`${generation}-${++count}`;writeFileSync(join(bin,id+'.cmd'),JSON.stringify([...args,'--json']));
+    // Renamed into place: the stand-in polls the folder, and one that reads half a command ends (T4745).
+    const start=(generation,args)=>{const id=`${generation}-${++count}`,cmd=join(bin,id+'.cmd');writeFileSync(cmd+'.tmp',JSON.stringify([...args,'--json']));renameSync(cmd+'.tmp',cmd);
       return async()=>{const out=join(bin,id+'.out');await until(()=>existsSync(out),'sassato '+args.join(' '));return JSON.parse(readFileSync(out,'utf8'));};};
     const ask=(generation,...args)=>start(generation,args)();
     return {bin,seen,configuration,start,ask,real(){asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),real_roles:[role]}));}};
