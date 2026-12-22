@@ -500,8 +500,8 @@ checkpoint intact. It writes no ready transition or brief and requests no new wo
 - **What still refuses.** Every other difference, a STOP and all guards. The change then stays stored.
 - **Seeing it.** `roles` shows `at_next_start`. The log line `settings` (or `retired`) and the events
   `role-next applied` and `fixture-replacement-intent` name the values before and after.
-- **Changing one's mind.** A second change joins the first. A plain `role set` of the same option is the newer word and
-  takes it out. `role set ROLE --cancel-next-start --as HUMAN` drops it all. A change is dropped if the provider differs.
+- **Changing one's mind.** A second change joins the first. A human's plain `role set` of the same option is the newer
+  word and takes it out; a role that sets its own model takes nothing out. `role set ROLE --cancel-next-start --as HUMAN` drops it all. A change is dropped if the provider differs.
 
 ### The next start after a finish (T3577)
 

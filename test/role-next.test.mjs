@@ -134,7 +134,10 @@ test('a later change joins the stored one, what is set directly is taken out of 
   const { f } = await successor(t, OLD);
   store(f, { model: NEW }); store(f, { advisor: NEW, effort: 'high' });
   assert.deepEqual(nextSettings(f.s, 'builder').change, { model: NEW, advisor: NEW, effort: 'high' });
-  forgetNext(f.s, 'builder', ['effort']);
+  // A role may set its own model, which takes nothing out of a human's change.
+  forgetNext(f.s, 'builder', ['model', 'effort']);
+  assert.deepEqual(nextSettings(f.s, 'builder').change, { model: NEW, advisor: NEW, effort: 'high' });
+  asHuman(f, () => forgetNext(f.s, 'builder', ['effort']));
   assert.deepEqual(nextSettings(f.s, 'builder').change, { model: NEW, advisor: NEW });
   assert.deepEqual(asHuman(f, () => cancelNext(f.s, 'builder')).cancelled, { model: NEW, advisor: NEW });
   assert.equal(nextSettings(f.s, 'builder'), undefined);

@@ -55,11 +55,12 @@ export function cancelNext(s: Store, roleName: string): Row {
   });
 }
 
-/** What was set on the role directly is the newer word: it is no longer changed at the next start. */
+/** What a human sets on the role directly is the newer word: it is no longer changed at the next start. A role may set its own
+ * model too, but that takes nothing out of what a human stored. */
 export function forgetNext(s: Store, role: string, keys: Key[]): void {
   s.tx(() => {
     const stored = nextSettings(s, role);
-    if (!stored || !keys.some((key) => key in stored.change)) return;
+    if (s.role(s.requireActor()).kind !== 'human' || !stored || !keys.some((key) => key in stored.change)) return;
     const change = Object.fromEntries(Object.entries(stored.change).filter(([key]) => !keys.includes(key as Key)));
     s.event(NEXT, role, Object.keys(change).length ? 'stored' : 'cancelled', { request: stored.id, provider: stored.provider, change, set_directly: keys });
   });
