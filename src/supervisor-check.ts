@@ -12,13 +12,14 @@ import { activeStop } from './control.js';
 import { holdActive } from './install-hold.js';
 import { assertNoOrdinaryLauncher } from './launch-admission.js';
 import { resolveExecutable } from './launch.js';
+import { effectiveClaude } from './claude-model.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { heldLocks } from './supervisor-service.js';
 import { openStart, startable } from './supervisor-start.js';
 import { blockedRole } from './supervisor-successor.js';
 import { systemdUnits } from './supervisor-unit.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { roleAdvisor, workspaceSettings } from './workspace-settings.js';
 
 interface ServiceObservation { matchingExecutable: boolean; locks: string[]; role?: string; workspace?: string }
 interface CheckHost extends Observation { service: () => ServiceObservation; runtime: string | undefined }
@@ -96,6 +97,11 @@ export function checkFirstStart(s: Store, target: string, input: { task?: string
       need('approval', () => config.approval_policy, 'Codex approval policy is missing.', 'Set the approval policy with role set --approval.');
       need('default-human', () => settings.default_human && s.role(settings.default_human).kind === 'human', 'Codex supervision needs a default human.', 'Have a human configure the workspace default human.');
     }
+    // A Claude role starts only on full model ids it names itself (T4624): never on Claude Code's own pick.
+    if (config.provider === 'claude') verify('model-id', () => {
+      const problems = effectiveClaude(role, config, roleAdvisor(settings, role) ?? null).problems;
+      check(!problems.length, problems.join(' '));
+    }, 'Have a human set full model ids with role set --model and --advisor.');
     if (config.provider === 'claude') checks.push(config.permission_mode
       ? { condition: 'permission-mode', state: 'met' }
       : { condition: 'permission-mode', state: 'warning', reason: 'Claude will use its default permission mode.', fix: 'Set an explicit mode with role set --permission-mode if needed.' });

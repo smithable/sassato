@@ -33,14 +33,15 @@ export function fixture(t,extraWorker=false,{withProgress=true,role='builder'}={
   writeFileSync(join(root,'file.txt'),'preserved dirty file');
   const program=join(dir,'claude.mjs');copyFileSync(resolve('test/fixtures/managed-bootstrap.mjs'),program);
   const s=new Store(db,role,{create:true});initWorkspace(s,'demo');
-  if(role!=='builder'){s.actor='human';setRole(s,role,{kind:'agent',provider:'claude'});s.actor=role;} // the demo workspace knows builder only
+  if(role!=='builder'){s.actor='human';setRole(s,role,{kind:'agent',provider:'claude',model:'claude-opus-5-6'});s.actor=role;} // the demo workspace knows builder only
+  s.run("UPDATE roles SET model='claude-opus-5-6' WHERE workspace_id=? AND provider='claude' AND kind='agent' AND model IS NULL",s.ws); // a Claude start needs a full model id (T4624)
   const task=addTask(s,{title:'Preserve worker objective'});takeTask(s,task.id);
   const checkout=registerCheckout(s,root),cursor=s.get('SELECT max(id) n FROM events').n;
   const progress=withProgress?saveNotificationProgress(s,{cursor,expected_version:0}):null,configuration=captureFixtureConfiguration(s,role,program);
   s.actor='human';setWorkspaceSettings(s,{busy_checks:[{name:'fixture-protected-jobs',type:'command',argv:[process.execPath,'-e','process.exit(1)'],cwd:dir,timeout_ms:10000}]}); // a node start passes 1 s on a loaded machine; the check's time is not what these tests read (T3109)
   let extraTask;
   if(extraWorker){
-    setRole(s,'other-worker',{kind:'agent',provider:'claude'});s.actor='other-worker';extraTask=addTask(s,{title:'Independent competing work'});takeTask(s,extraTask.id);saveNotificationProgress(s,{cursor:s.get('SELECT max(id) n FROM events').n,expected_version:0});s.actor='human';
+    setRole(s,'other-worker',{kind:'agent',provider:'claude',model:'claude-opus-5-6'});s.actor='other-worker';extraTask=addTask(s,{title:'Independent competing work'});takeTask(s,extraTask.id);saveNotificationProgress(s,{cursor:s.get('SELECT max(id) n FROM events').n,expected_version:0});s.actor='human';
   }
   const controllerPath=join(dir,'controller.lock'),maintenancePath=join(dir,'maintenance.lock');
   setSupervisorPolicy(s,{version:1,controller_id:randomUUID(),controller_role:'reviewer',worker_roles:extraWorker?[role,'other-worker']:[role],repository_ids:[checkout.repository_id],controller_lock:controllerPath,maintenance_lock:maintenancePath,maximum_workers:extraWorker?2:1});s.actor='reviewer';
