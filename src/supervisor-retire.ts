@@ -13,6 +13,7 @@ import { getSupervisorPolicy } from './supervisor-policy.js';
 import { openStart, START } from './supervisor-start.js';
 import { blockedRole, scanScope, scopeMarker } from './supervisor-successor.js';
 import { FIXTURE, SUPERVISED } from './supervisor-kind.js';
+import { applyNext, type Applied } from './role-next.js';
 import { mainOfService, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
 
 /** Linux reports process start times to user space in hundredths of a second. */
@@ -103,6 +104,7 @@ export function retireHeld(s: Store, role: string, reason: string, io: RetireIo,
   check([FIXTURE, SUPERVISED].includes(JSON.parse(seen.worker.context).evidence_kind), 'Only a supervised generation is retired here; an attended one has its own commands', 4);
   // Outside the transaction: asking the user manager and reading /proc take time that no other writer should wait.
   proveGone(seen.worker, seen.transitions, io.units ?? systemdUnits, io.read);
+  let settings: Applied | undefined;
   const removed = s.tx(() => {
     const { worker, transitions } = look();
     check(JSON.stringify({ worker, transitions }) === JSON.stringify(seen), 'The record changed while it was being looked at; ask again', 4);
@@ -140,11 +142,13 @@ export function retireHeld(s: Store, role: string, reason: string, io: RetireIo,
     if (blockedRole(s, role)) s.event('supervisor-replace', role, 'cleared', { reason });
     // Also the role's last step now, so that a replacement begun and never answered is no longer one.
     s.event('supervisor-replace', role, 'retired', { reason, ...(by ? { by } : {}), ...record });
+    // T4672: before the caller's writes, so that the next task is picked for the model the next start has.
+    settings = applyNext(s, role, { worker_id: worker.id, retired_generation: worker.generation });
     // The caller's own writes, in the same transaction: a restart's new request is never lost between the two (T2425).
     also?.();
     return record;
   });
-  const entry = { event: 'retired', role, worker_id: removed.worker_id, generation: removed.generation, state: removed.state, ...(by ? { by } : {}) };
+  const entry = { event: 'retired', role, worker_id: removed.worker_id, generation: removed.generation, state: removed.state, ...(by ? { by } : {}), ...(settings ? { settings: { from: settings.from, to: settings.to } } : {}) };
   io.log(entry);
   return { ...entry, reason };
 }

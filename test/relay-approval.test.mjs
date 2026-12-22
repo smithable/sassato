@@ -381,6 +381,19 @@ test('an answer that says nothing of approval, or a message linked later, approv
   ok(f.approved(model('relay'), `${old}#${then}`));
 });
 
+test('an approval of a plain role set does not cover the one for the next start, nor the other way round (T4672)', t => {
+  const f = fixture(t), plain = model('worker'), later = [...plain, '--at-next-start'], words = 'Yes, that one.';
+  for (const [asked, other] of [[plain, later], [later, plain]]) {
+    const h = ask(f, `Run it (${asked.length})?`, line(asked)), entry = f.said({ words });
+    ok(answering(f, h, entry, words, line(asked)));
+    const result = f.approved(other, h);
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.doesNotMatch(result.stderr, /no supervised generation/);
+    assert.equal(f.s.role('worker').model, null);
+    if (asked === later) assert.match(f.approved(later, h).stderr, /no supervised generation/, 'the approval is taken, the command then finds nothing to wait for');
+  }
+});
+
 test('--approves is refused, and the question stays open, when anything about it is unclear (T3751)', t => {
   const f = fixture(t), command = line(model('worker')), h = ask(f, 'Change the worker? Not `sassato role set relay --model x`.', command);
   const prose = ask(f, `Permission for tonight, please:\n${line(model('relay'))}`, undefined, ['--seen', h]), entry = f.said({ words: 'yes to both' }), say = 'yes to both';

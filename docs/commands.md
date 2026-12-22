@@ -2368,6 +2368,17 @@ as `autocompact` (null when unset). It is kept in the workspace settings, so it 
 by default: nothing changes until it is set. In the session, `/autocompact` shows the window in force. Claude
 Code raises a conversation's window by itself when what loads with every request fills more than half of it.
 
+## Another model at a supervised role's next start (T4672)
+
+```sh
+sas role set builder --model claude-opus-5-6 --at-next-start --as alice   # also --advisor, --effort
+sas role set builder --cancel-next-start --as alice                       # keep what it has after all
+```
+
+For a role whose supervised generation is running. It keeps its own model and can still hand over; its successor, or the
+start after an idle finish, has the new. A human sets it; an approval names the command with `--at-next-start`. `sas roles`
+shows it as `at_next_start`. How and when: [supervisor.md](supervisor.md), "Another model at the next start".
+
 ## Advisor model per Claude role (T1224)
 
 ```sh

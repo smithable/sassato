@@ -270,11 +270,15 @@ export function setRoleAdvisor(s:Store,role:string,value:string):string|null {
   return s.tx(()=>{
     s.requireHuman();
     check(model===null||s.role(name(role)).provider==='claude',`advisor is for Claude roles; ${role} is not one`);
-    const advisor={...(workspaceSettings(s).advisor??{})};
-    if(model===null)delete advisor[role];else advisor[role]=model;
-    setWorkspaceSettings(s,{advisor});
+    writeRoleAdvisor(s,role,model);
     return model;
   });
+}
+/** For setRoleAdvisor, and for a change a human stored for the role's next start (role-next.ts). */
+export function writeRoleAdvisor(s:Store,role:string,model:string|null):void {
+  const advisor={...(workspaceSettings(s).advisor??{})};
+  if(model===null)delete advisor[role];else advisor[role]=model;
+  saveSettings(s,{advisor});
 }
 export const roleAdvisor=(settings:WorkspaceSettings,role:string):string|null=>settings.advisor&&Object.hasOwn(settings.advisor,role)?settings.advisor[role]:null;
 /** Own entries only: a role named like an Object property never inherits a value. */
@@ -341,15 +345,17 @@ export function workspaceSettings(s: Store): WorkspaceSettings {
   return {default_human:human,import_timezone:'UTC',stop_file:null,...defaults()};
 }
 export function setWorkspaceSettings(s: Store, patch: Partial<WorkspaceSettings>): WorkspaceSettings {
-  return s.tx(()=>{
-    s.requireHuman();check(Object.keys(patch).length,'Provide a workspace setting');
+  return s.tx(()=>{s.requireHuman();return saveSettings(s,patch);});
+}
+/** The write itself. Its caller has a human's word for it and is in a transaction. */
+function saveSettings(s: Store, patch: Partial<WorkspaceSettings>): WorkspaceSettings {
+    check(Object.keys(patch).length,'Provide a workspace setting');
     const before=workspaceSettings(s),merged:Partial<WorkspaceSettings>&Record<string,unknown>={...before,...patch};
     // The chain and its first role are one setting: whichever the patch names decides the other (T2227).
     if("nudge_chain" in patch&&!("nudge_escalate" in patch))merged.nudge_escalate=patch.nudge_chain?.[0]??null;
     if("nudge_escalate" in patch&&!("nudge_chain" in patch))delete merged.nudge_chain;
     const settings=validateSettings(s,merged);
     s.event('workspace',s.workspace,'settings-updated',{before,settings});return settings;
-  });
 }
 
 /** The pace, by a human or one of the roles a human named in pace_setters. */
