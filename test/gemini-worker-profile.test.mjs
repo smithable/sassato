@@ -426,9 +426,42 @@ test('closing a worker MCP channel disposes an unused ticket and listener', linu
   assert.deepEqual(readdirSync(toolPolicy.directory), []);
 });
 
-const vertexScope = { project: 'fixture-project', location: 'global' };
 const inferencePath = '/v1/projects/fixture-project/locations/global/publishers/google/models/gemini-helium:streamGenerateContent?alt=sse';
 const inferenceBody = JSON.stringify({ contents: [{ parts: [{ text: 'Read the fixture.' }] }] });
+
+function vertexFixture(dir) {
+  return { project: 'fixture-project', location: 'global', serviceAccount: 'fixture-account@fixture-project.iam.gserviceaccount.com',
+    adc: join(dir, 'launcher-credential.json'), adcDigest: 'a'.repeat(64) };
+}
+
+test('Vertex inference requires a scope and credential descriptor pinned in the worker profile', linux, async t => {
+  const f = fixture(t);
+  const task = f.leased('gemini-worker');
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const vertex = vertexFixture(f.dir);
+  assert.throws(() => f.preview(task, { vertex }), /Invalid private Vertex AI worker profile/);
+  for (const change of [{ project: '../project' }, { location: 'evil.example' },
+    { serviceAccount: 'other@example.invalid' }, { adc: 'relative.json' },
+    { adc: join(f.dir, 'invalid\0name') }, { adcDigest: 'bad' }, { extra: true }]) {
+    assert.throws(() => f.preview(task, { toolPolicy, vertex: { ...vertex, ...change } }), /Invalid private Vertex AI worker profile/);
+  }
+  const missingScope = f.write(task, { toolPolicy });
+  const offline = readGeminiWorkerProfile(f.s, missingScope.file, missingScope.digest);
+  const unexpected = () => assert.fail('an unapproved channel must not consult the transport');
+  await assert.rejects(openGeminiWorkerVertexChannel(offline, {
+    canRun: unexpected, accessToken: unexpected, send: unexpected,
+  }), /needs an approved Vertex scope/);
+  const expiresAt = Date.now() + 60_000;
+  const { file, digest } = f.write(task, { toolPolicy, vertex, expiresAt });
+  const profile = readGeminiWorkerProfile(f.s, file, digest);
+  assert.deepEqual(profile.vertex, vertex);
+  assert(Object.isFrozen(profile.vertex));
+  assert.equal(f.preview(task, { toolPolicy, vertex }).status, 'profile-checked');
+  f.write(task, { toolPolicy, vertex: { ...vertex, adcDigest: 'b'.repeat(64) }, expiresAt });
+  assert.throws(() => readGeminiWorkerProfile(f.s, file, digest), /profile digest differs/);
+  assert.equal(existsSync(vertex.adc), false);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
 
 function requestInference(channel, proof, path = inferencePath, extraHeaders = {}) {
   return new Promise((resolve, reject) => {
@@ -450,12 +483,12 @@ function requestInference(channel, proof, path = inferencePath, extraHeaders = {
 test('private Vertex inference channel authenticates each scoped request and hides upstream credentials', linux, async t => {
   const f = fixture(t);
   const toolPolicy = f.toolPolicy('process.exit(0)');
-  const reference = f.write(f.leased('gemini-worker'), { toolPolicy });
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy, vertex: vertexFixture(f.dir) });
   const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
   const syntheticCredential = 'synthetic_launcher_fixture';
   const outgoing = [];
   let tokenReads = 0, allowed = true;
-  const channel = await openGeminiWorkerVertexChannel(profile, vertexScope, {
+  const channel = await openGeminiWorkerVertexChannel(profile, {
     canRun: () => allowed,
     accessToken: async () => { tokenReads++; return syntheticCredential; },
     send: async (target, init) => {
@@ -473,6 +506,7 @@ test('private Vertex inference channel authenticates each scoped request and hid
   const wrong = (proof[0] === '0' ? '1' : '0') + proof.slice(1);
   assert.equal((await requestInference(channel, wrong)).status, 403);
   assert.equal((await requestInference(channel, proof, inferencePath + '&wrong=true')).status, 502);
+  assert.equal((await requestInference(channel, proof, inferencePath.replace('/fixture-project/', '/other-project/'))).status, 502);
   assert.equal((await requestInference(channel, proof, inferencePath, { 'content-length': 512 * 1024 + 1 })).status, 413);
   assert.equal(tokenReads, 0);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -498,11 +532,11 @@ test('private Vertex inference channel authenticates each scoped request and hid
 test('closing a private Vertex inference channel aborts the active request', { ...linux, timeout: 15_000 }, async t => {
   const f = fixture(t);
   const toolPolicy = f.toolPolicy('process.exit(0)');
-  const reference = f.write(f.leased('gemini-worker'), { toolPolicy });
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy, vertex: vertexFixture(f.dir) });
   const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
   let accepted, aborted = false;
   const started = new Promise(resolve => { accepted = resolve; });
-  const channel = await openGeminiWorkerVertexChannel(profile, vertexScope, {
+  const channel = await openGeminiWorkerVertexChannel(profile, {
     canRun: () => true,
     accessToken: async () => 'synthetic_launcher_fixture',
     send: (_target, { signal }) => new Promise((_resolve, reject) => {
@@ -755,17 +789,17 @@ for (const [url, method] of [
 ` + completingWorker('reviewer');
   const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, script)) };
   const assignment = assignmentFixture(f.dir);
-  const reference = f.write(f.review(), { purpose: 'reviewer', toolPolicy, assignment });
+  const reference = f.write(f.review(), { purpose: 'reviewer', toolPolicy, assignment, vertex: vertexFixture(f.dir) });
   const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  let upstreamCalls = 0;
+  const unexpected = async () => { upstreamCalls++; throw new Error('Unexpected upstream call'); };
   const result = await rehearseGeminiWorkerCompletion(f.s, profile, python, {
-    scope: vertexScope,
-    transport: {
-      canRun: () => true,
-      accessToken: async () => assert.fail('invalid SDK requests may not fetch credentials'),
-      send: async () => assert.fail('invalid SDK requests may not reach upstream'),
-    },
+    canRun: () => true,
+    accessToken: unexpected,
+    send: unexpected,
   });
   assert.equal(result.status, 'matched');
+  assert.equal(upstreamCalls, 0);
   assert.deepEqual(readdirSync(toolPolicy.directory), []);
 });
 
@@ -891,7 +925,8 @@ test('pinned Gemini CLI uses the private Vertex channel with a synthetic upstrea
   const f = fixture(t);
   const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(installedRuntime) };
   const assignment = assignmentFixture(f.dir);
-  const reference = f.write(f.leased('gemini-worker'), { toolPolicy, assignment });
+  const vertex = vertexFixture(f.dir);
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy, assignment, vertex });
   const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
   const none = { files: 'none', directories: 'none' };
   const report = { outcome: 'completed', validation: 'not-run',
@@ -901,23 +936,20 @@ test('pinned Gemini CLI uses the private Vertex channel with a synthetic upstrea
   const forwarded = [];
   let sawRead = false;
   const result = await rehearseGeminiWorkerCompletion(f.s, profile, python, {
-    scope: vertexScope,
-    transport: {
-      canRun: () => true,
-      accessToken: async () => 'synthetic_launcher_fixture',
-      send: async (target, init) => {
-        forwarded.push({ target, init });
-        const parts = JSON.parse(init.body).contents.flatMap(content => content.parts);
-        const read = parts.find(part => part.functionResponse?.name === tool);
-        sawRead ||= Boolean(read && JSON.stringify(read.functionResponse.response).includes('fixture'));
-        const reply = sawRead ? { text: JSON.stringify(report) } : { functionCall: { name: tool,
-          args: { root: 'worktree', path: 'sample.txt' } } };
-        const chunk = { candidates: [{ content: { role: 'model', parts: [reply] }, finishReason: 'STOP' }],
-          usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 2, totalTokenCount: 4 } };
-        return new Response('data: ' + JSON.stringify(chunk) + '\n\n', {
-          headers: { 'content-type': 'text/event-stream' },
-        });
-      },
+    canRun: () => true,
+    accessToken: async () => 'synthetic_launcher_fixture',
+    send: async (target, init) => {
+      forwarded.push({ target, init });
+      const parts = JSON.parse(init.body).contents.flatMap(content => content.parts);
+      const read = parts.find(part => part.functionResponse?.name === tool);
+      sawRead ||= Boolean(read && JSON.stringify(read.functionResponse.response).includes('fixture'));
+      const reply = sawRead ? { text: JSON.stringify(report) } : { functionCall: { name: tool,
+        args: { root: 'worktree', path: 'sample.txt' } } };
+      const chunk = { candidates: [{ content: { role: 'model', parts: [reply] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 2, totalTokenCount: 4 } };
+      return new Response('data: ' + JSON.stringify(chunk) + '\n\n', {
+        headers: { 'content-type': 'text/event-stream' },
+      });
     },
   });
   assert.equal(result.status, 'matched');
@@ -928,6 +960,9 @@ test('pinned Gemini CLI uses the private Vertex channel with a synthetic upstrea
     assert.equal(target.href, 'https://aiplatform.googleapis.com' + inferencePath.replace('/v1/', '/v1beta1/'));
     assert.equal(init.headers.authorization, 'Bearer synthetic_launcher_fixture');
     assert.doesNotMatch(init.body, /synthetic_launcher_fixture|sassato-local-inference-mode/);
+    for (const descriptor of [vertex.adc, vertex.adcDigest, vertex.serviceAccount]) {
+      assert.equal(init.body.includes(descriptor), false);
+    }
   }
   assert.deepEqual(readdirSync(f.worktree), ['.git', 'sample.txt']);
   assert.deepEqual(readdirSync(toolPolicy.directory), []);

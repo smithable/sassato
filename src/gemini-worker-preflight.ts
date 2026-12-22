@@ -7,7 +7,8 @@ import { check } from './errors.js';
 import type { GeminiWorkerCompletion } from './gemini-worker-completion.js';
 import { checkGeminiWorkerAssignment, checkGeminiWorkerAuthority,
   readGeminiWorkerAssignment, requireApprovedGeminiWorkerProfile, type WorkerProfile } from './gemini-worker-profile.js';
-import { stageGeminiWorkerRuntime, type GeminiWorkerVertexRehearsal } from './gemini-worker-runtime.js';
+import { stageGeminiWorkerRuntime } from './gemini-worker-runtime.js';
+import type { VertexLauncherTransport } from './gemini-worker-vertex.js';
 import { acquireLaunchLock } from './launch.js';
 import type { Store } from './storage.js';
 
@@ -44,7 +45,7 @@ export function preflightGeminiWorker(store: Store, profile: Readonly<WorkerProf
 
 /** Rehearse the headless completion protocol with the offline launcher and synthetic authorization. */
 export function rehearseGeminiWorkerCompletion(store: Store, profile: Readonly<WorkerProfile>, python: string,
-  vertex?: GeminiWorkerVertexRehearsal): Promise<GeminiWorkerCompletion> {
+  transport?: VertexLauncherTransport): Promise<GeminiWorkerCompletion> {
   return runGeminiWorkerOffline(store, profile, python, staged => ({
     args: ['--approval-mode', 'default', '--model', profile.model, '--output-format', 'json',
       '--prompt', 'Work on the approved assignment provided on standard input.\n\n' + staged.completionInstructions],
@@ -58,13 +59,13 @@ export function rehearseGeminiWorkerCompletion(store: Store, profile: Readonly<W
       'Invalid Gemini worker CLI completion envelope', 4);
     await staged.close();
     return staged.reconcileCompletion(envelope.response);
-  }, vertex);
+  }, transport);
 }
 
 async function runGeminiWorkerOffline<T>(store: Store, profile: Readonly<WorkerProfile>, python: string,
   prepare: (staged: StagedRuntime) => OfflineCommand,
   finish: (staged: StagedRuntime, output: OfflineOutput, provider: WorkerProcess) => T | Promise<T>,
-  vertex?: GeminiWorkerVertexRehearsal): Promise<T> {
+  transport?: VertexLauncherTransport): Promise<T> {
   requireApprovedGeminiWorkerProfile(profile);
   const operator = store.requireHuman();
   const release = acquireLaunchLock(store, profile.role);
@@ -126,7 +127,7 @@ async function runGeminiWorkerOffline<T>(store: Store, profile: Readonly<WorkerP
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', interrupt);
   try {
-    const staged = runtime = await stageGeminiWorkerRuntime(store, profile, python, ownsProcess, vertex);
+    const staged = runtime = await stageGeminiWorkerRuntime(store, profile, python, ownsProcess, transport);
     const invocation = prepare(staged);
     const argv = [staged.executable, ...staged.args, ...invocation.args];
     const command = Buffer.from(argv.join('\0') + '\0');

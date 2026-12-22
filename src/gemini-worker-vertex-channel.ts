@@ -8,7 +8,7 @@ import { check } from './errors.js';
 import { checkGeminiWorkerGuards } from './gemini-worker-guards.js';
 import { requireApprovedGeminiWorkerProfile, type WorkerProfile } from './gemini-worker-profile.js';
 import { createGeminiWorkerVertexInference, maxVertexInferenceRequestBytes,
-  type VertexLauncherTransport, type VertexWorkerScope } from './gemini-worker-vertex.js';
+  type VertexLauncherTransport } from './gemini-worker-vertex.js';
 
 export const geminiWorkerVertexTicketHeader = 'x-sassato-inference-ticket';
 const failure = '{"error":"Gemini worker inference was refused or unavailable"}\n';
@@ -51,14 +51,16 @@ async function* streamBody(body: ReadableStream<Uint8Array>, signal: AbortSignal
 
 /** Give one admitted worker a local capability for scoped streaming inference. */
 export async function openGeminiWorkerVertexChannel(profile: Readonly<WorkerProfile>,
-  scope: Readonly<Omit<VertexWorkerScope, 'model'>>, transport: VertexLauncherTransport) {
+  transport: VertexLauncherTransport) {
   requireApprovedGeminiWorkerProfile(profile);
-  const { toolPolicy, worktree } = profile;
+  const { toolPolicy, worktree, vertex } = profile;
   check(toolPolicy && Date.now() < profile.expiresAt, 'Gemini worker inference needs a current approved tool policy', 4);
+  check(vertex, 'Gemini worker inference needs an approved Vertex scope', 4);
+  const scope = Object.freeze({ project: vertex.project, location: vertex.location, model: profile.model });
   checkGeminiWorkerGuards({ policyRoot: toolPolicy.directory, worktree, guards: toolPolicy.guards });
   const lifetime = new AbortController();
   const canRun = () => !lifetime.signal.aborted && Date.now() < profile.expiresAt && transport.canRun() === true;
-  const infer = createGeminiWorkerVertexInference({ ...scope, model: profile.model }, {
+  const infer = createGeminiWorkerVertexInference(scope, {
     canRun, accessToken: signal => transport.accessToken(signal), send: (url, init) => transport.send(url, init),
   });
   const directory = mkdtempSync(join(toolPolicy.directory, 'vx-'));
@@ -144,7 +146,7 @@ export async function openGeminiWorkerVertexChannel(profile: Readonly<WorkerProf
     });
     server.on('error', () => { void close().catch(() => {}); });
     chmodSync(socketPath, 0o600);
-    return { socketPath, ticketFile, close };
+    return { socketPath, ticketFile, scope, close };
   } catch (error) {
     await close();
     throw error;

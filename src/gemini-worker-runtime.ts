@@ -11,17 +11,12 @@ import { geminiWorkerMcpName, geminiWorkerMcpTools } from './gemini-worker-mcp.j
 import { checkGeminiWorkerAuthority, checkGeminiWorkerCheckout, type WorkerProfile } from './gemini-worker-profile.js';
 import { stageGeminiWorkerVertexAdapter } from './gemini-worker-vertex-adapter.js';
 import { openGeminiWorkerVertexChannel } from './gemini-worker-vertex-channel.js';
-import type { VertexLauncherTransport, VertexWorkerScope } from './gemini-worker-vertex.js';
+import type { VertexLauncherTransport } from './gemini-worker-vertex.js';
 import type { Store } from './storage.js';
-
-export interface GeminiWorkerVertexRehearsal {
-  readonly scope: Readonly<Omit<VertexWorkerScope, 'model'>>;
-  readonly transport: VertexLauncherTransport;
-}
 
 /** Prepare a CLI environment with only the profile-bound tools and no provider credentials. */
 export async function stageGeminiWorkerRuntime(store: Store, profile: Readonly<WorkerProfile>, python: string,
-  ownsProcess: () => boolean, vertex?: GeminiWorkerVertexRehearsal) {
+  ownsProcess: () => boolean, transport?: VertexLauncherTransport) {
   const checkAuthority = () => store.snapshot(() => checkGeminiWorkerAuthority(store, profile.role, profile));
   checkAuthority();
   const { toolPolicy, worktree } = profile;
@@ -67,18 +62,16 @@ export async function stageGeminiWorkerRuntime(store: Store, profile: Readonly<W
     checkGeminiWorkerCheckout(store, profile);
     const mcp = channel = await openGeminiWorkerMcpChannel(profile, python, canRun);
     let adapter: NodeJS.ProcessEnv | undefined;
-    if (vertex) {
-      const transport = vertex.transport;
-      const scope = { project: vertex.scope.project, location: vertex.scope.location };
-      inference = await openGeminiWorkerVertexChannel(profile, scope, {
+    if (transport) {
+      inference = await openGeminiWorkerVertexChannel(profile, {
         canRun: () => canRun() && transport.canRun() === true,
         accessToken: signal => transport.accessToken(signal), send: (url, init) => transport.send(url, init),
       });
-      adapter = stageGeminiWorkerVertexAdapter(directory, { ...scope, model: profile.model }, inference);
+      adapter = stageGeminiWorkerVertexAdapter(directory, inference.scope, inference);
     }
     const json = (file: string, value: unknown) => writeFileSync(file, JSON.stringify(value), { mode: 0o400, flag: 'wx' });
     json(settings, {
-      security: { folderTrust: { enabled: true }, auth: vertex ?
+      security: { folderTrust: { enabled: true }, auth: adapter ?
         { selectedType: 'vertex-ai', enforcedType: 'vertex-ai' } : { useExternal: true } },
       advanced: { ignoreLocalEnv: true }, context: { memoryBoundaryMarkers: [], discoveryMaxDirs: 0 },
       general: { enableAutoUpdate: false }, telemetry: { enabled: false }, privacy: { usageStatisticsEnabled: false },

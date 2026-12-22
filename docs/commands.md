@@ -1353,9 +1353,14 @@ It requires `"none"` for each empty list. After relay closure it reconciles the
 declaration with confirmed tool paths and Git-visible changes at the approved
 commit. It flags absent or truncated evidence and differences, and keeps
 unverified path strings out of the result.
-The internal Vertex transport accepts a stream inference POST for the selected
-project, region and model. The launcher supplies authorization to that
-request and rebuilds the response as bounded JSON server-sent events. It drops
+To approve the inference scope, include `vertex` alongside `toolPolicy`.
+The profile digest pins `vertex.project`, `vertex.location`, the impersonated
+`vertex.serviceAccount`, the absolute launcher ADC path `vertex.adc` and its
+SHA-256 `vertex.adcDigest`. The rehearsal uses a synthetic transport without
+reading or staging the ADC file. The internal Vertex transport accepts a
+stream inference POST for the profile project, region and model. The launcher
+supplies authorization to that request and rebuilds the response as bounded
+JSON server-sent events. It drops
 upstream headers and diagnostics, refuses events containing the credential, and
 checks authorization throughout the stream. The public worker preview does not
 open a provider transport.

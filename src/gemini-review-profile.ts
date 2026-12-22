@@ -10,6 +10,17 @@ export interface ReviewProfile {
   runtimeMode?: 'plain';
 }
 
+export function isGeminiVertexProfile(input: unknown): input is VertexProfile {
+  const vertex = input as Partial<VertexProfile> | null;
+  return Boolean(vertex && Object.keys(vertex).length === 5 &&
+    typeof vertex.project === 'string' && /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(vertex.project) &&
+    typeof vertex.location === 'string' && /^(?:global|[a-z]+-[a-z]+[0-9])$/.test(vertex.location) &&
+    typeof vertex.serviceAccount === 'string' &&
+    /^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/.test(vertex.serviceAccount) &&
+    typeof vertex.adc === 'string' && isAbsolute(vertex.adc) &&
+    typeof vertex.adcDigest === 'string' && /^[0-9a-f]{64}$/.test(vertex.adcDigest));
+}
+
 export function parseReviewProfile(body: Buffer, live: boolean): ReviewProfile {
   const value = JSON.parse(body.toString('utf8'));
   const keys = ['version','workspace','role','task','taskVersion','worktree','checkout','model','expiresAt','input','inputDigest','runtime','bundleDigest','guards'];
@@ -32,17 +43,7 @@ export function parseReviewProfile(body: Buffer, live: boolean): ReviewProfile {
       typeof guard.path === 'string' && isAbsolute(guard.path) && typeof guard.digest === 'string' &&
       /^[0-9a-f]{64}$/.test(guard.digest)) && new Set(value.guards.map((guard: { path: string }) => guard.path)).size === value.guards.length,
     'Gemini review requires the approved guard scripts', 4);
-  if (live) {
-    const vertex = value.vertex;
-    check(vertex && Object.keys(vertex).length === 5 &&
-      typeof vertex.project === 'string' && /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(vertex.project) &&
-      typeof vertex.location === 'string' && /^(?:global|[a-z]+-[a-z]+[0-9])$/.test(vertex.location) &&
-      typeof vertex.serviceAccount === 'string' &&
-      /^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/.test(vertex.serviceAccount) &&
-      typeof vertex.adc === 'string' && isAbsolute(vertex.adc) &&
-      typeof vertex.adcDigest === 'string' && /^[0-9a-f]{64}$/.test(vertex.adcDigest),
-      'Invalid private Vertex AI review profile', 4);
-  }
+  if (live) check(isGeminiVertexProfile(value.vertex), 'Invalid private Vertex AI review profile', 4);
   return value;
 }
 

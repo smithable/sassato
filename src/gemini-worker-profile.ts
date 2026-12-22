@@ -5,7 +5,8 @@ import { inspectCheckout } from './checkouts.js';
 import { dirtyManifest } from './dirty-manifest.js';
 import { check, id, name, safe } from './errors.js';
 import { checkGeminiLaunchContext, checkGeminiLaunchReservations } from './gemini-launch-admission.js';
-import { readGeminiFile, type GeminiGuard, type PinnedGeminiRuntime } from './gemini-review-runtime.js';
+import { isGeminiVertexProfile } from './gemini-review-profile.js';
+import { readGeminiFile, type GeminiGuard, type PinnedGeminiRuntime, type VertexProfile } from './gemini-review-runtime.js';
 import { checkGeminiWorkerGuards } from './gemini-worker-guards.js';
 import { checkGeminiWorkerReviewer, checkGeminiWorkerTask } from './gemini-worker-task-admission.js';
 import { launchLockPath } from './launch-admission.js';
@@ -32,6 +33,7 @@ export interface WorkerProfile {
   runtimeMode: 'sandbox' | 'plain';
   toolPolicy?: WorkerToolPolicy;
   assignment?: Readonly<{ path: string; digest: string }>;
+  vertex?: Readonly<VertexProfile>;
 }
 
 const approvedProfiles = new WeakSet<Readonly<WorkerProfile>>();
@@ -63,6 +65,7 @@ function parseProfile(body: Buffer): WorkerProfile {
   const keys = ['version','purpose','workspace','role','task','taskVersion','worktree','checkout','head','model','expiresAt','runtimeMode'];
   if (value && Object.hasOwn(value, 'toolPolicy')) keys.push('toolPolicy');
   if (value && Object.hasOwn(value, 'assignment')) keys.push('assignment');
+  if (value && Object.hasOwn(value, 'vertex')) keys.push('vertex');
   check(value && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key)) &&
     value.version === 1 && (value.purpose === 'builder' || value.purpose === 'reviewer') &&
     (value.runtimeMode === 'sandbox' || value.runtimeMode === 'plain'), 'Invalid Gemini worker profile', 4);
@@ -81,6 +84,12 @@ function parseProfile(body: Buffer): WorkerProfile {
       typeof assignment.path === 'string' && isAbsolute(assignment.path) && !assignment.path.includes('\0') &&
       typeof assignment.digest === 'string' && /^[a-f0-9]{64}$/.test(assignment.digest), 'Invalid Gemini worker assignment input', 4);
     value.assignment = Object.freeze({ path: assignment.path, digest: assignment.digest });
+  }
+  if (Object.hasOwn(value, 'vertex')) {
+    const vertex = value.vertex;
+    check(value.toolPolicy && isGeminiVertexProfile(vertex) && !vertex.adc.includes('\0'),
+      'Invalid private Vertex AI worker profile', 4);
+    value.vertex = Object.freeze(vertex);
   }
   return value;
 }
