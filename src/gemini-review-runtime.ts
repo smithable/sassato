@@ -158,8 +158,10 @@ if (phase === 'start') {
       const input = JSON.stringify({ ...event, hook_event_name: 'PreToolUse', tool_name: 'Bash' });
       const guards = JSON.parse(readFileSync(join(policy,'guards.json'),'utf8'));
       const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GOOGLE_')));
+      // The tool is denied whatever a guard says; the limit only ends one that hangs. Node alone may
+      // take half a second to start on a loaded machine (T4602).
       for (const guard of guards) spawnSync(${JSON.stringify(node)}, [join(policy,'guards',guard)], {
-        input, stdio: ['pipe','ignore','ignore'], timeout: 500, shell: false, env
+        input, stdio: ['pipe','ignore','ignore'], timeout: 5000, shell: false, env
       });
     }
   } finally {

@@ -330,6 +330,18 @@ test('plain review uses the registered worktree, fresh environment and guarded t
   f.clean();
 });
 
+test('a guard that takes longer than half a second still runs before the tool is denied (T4602)',linux,async t => {
+  const f=fixture(t,plainCli);
+  // Its imports come first; then it waits as Node's own start does on a loaded machine.
+  const code=readFileSync(f.guard,'utf8').replace(';\n',';\nAtomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,800);\n');
+  withVertex(f);
+  f.profile.runtimeMode='plain';
+  writeFileSync(f.guard,code);
+  f.profile.guards[0].digest=sha(code);
+  assert.deepEqual((await f.start(true)).advisory,liveAdvisory);
+  f.clean();
+});
+
 test('plain review refuses altered inputs and removes scratch after a sanitized failure',linux,async t => {
   const f=fixture(t,plainCli.replace(liveSuccess,`console.error(adc.source_credentials.client_secret);process.exit(9);`));
   withVertex(f);
