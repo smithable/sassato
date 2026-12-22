@@ -592,7 +592,7 @@ const sonnet=f=>f.s.run("UPDATE roles SET model='claude-sonnet-5-5' WHERE name='
 
 test('a picked start is refused, and its task freed, when the role or the task changed while it waited (T3577)',async t=>{
   for(const [name,alter,reason] of [
-    ['the model',sonnet,/was picked for claude claude-opus-5-6, and builder is now claude claude-sonnet-5-5/],
+    ['the model',sonnet,/was picked for claude claude-opus-5-5, and builder is now claude claude-sonnet-5-5/],
     ['the class',(f,id)=>taskSet(f,id,'needs','sonnet'),/now needs sonnet/],
   ])await t.test(name,async t=>{
     const {f,io,units,made,retire}=await finished(t,({f})=>newTask(f,'Next work'));await retire();
@@ -606,7 +606,7 @@ test('a change during the last idle checks stops the launch intent itself (T3577
   const real=FixtureController.prototype.assertIdle;t.after(()=>{FixtureController.prototype.assertIdle=real;});
   for(const [name,alter,reason] of [
     ['the list',off,/no longer in pick_start_roles/],
-    ['the model',sonnet,/was picked for claude claude-opus-5-6/],
+    ['the model',sonnet,/was picked for claude claude-opus-5-5/],
     ['the class',(f,id)=>taskSet(f,id,'needs','sonnet'),/now needs sonnet/],
     ['a STOP',f=>writeFileSync(workspaceSettings(f.s).stop_file,''),/STOP/],
   ])await t.test(name,async t=>{
@@ -1365,6 +1365,7 @@ test('from an empty workspace, only CLI commands reach a started first generatio
   const cli=(args,as='human')=>{const r=spawnSync(process.execPath,[resolve('bin/sassato.js'),...args,'--as',as,'--workspace','demo','--json'],{env:{...process.env,SASSATO_DB:db},encoding:'utf8'});return {code:r.status,out:r.stdout,err:r.stderr};};
   const registered=json(cli(['checkout','register','--dir',root]));
   json(cli(['role','set','supervisor']));
+  json(cli(['role','set','builder','--model','claude-opus-5-6'])); // a Claude start needs a full model id (T4624)
   const policyFile=join(dir,'policy.json');
   writeFileSync(policyFile,JSON.stringify({version:1,controller_id:randomUUID(),controller_role:'supervisor',worker_roles:['builder'],repository_ids:[registered.repository_id],controller_lock:join(dir,'controller.lock'),maintenance_lock:join(dir,'maintenance.lock'),maximum_workers:1}));
   json(cli(['supervise','policy','--file',policyFile]));assert.equal(json(cli(['supervise','policy'])).controller_role,'supervisor');
