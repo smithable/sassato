@@ -1,5 +1,6 @@
 import { check } from './errors.js';
 import { geminiWorkerMcpName, geminiWorkerMcpTools } from './gemini-worker-mcp.js';
+import { filterGeminiVertexEvents } from './gemini-worker-vertex-stream.js';
 
 interface VertexWorkerScope { project: string; location: string; model: string }
 interface VertexInferenceRequest { method: string; path: string; body: string }
@@ -41,7 +42,7 @@ function requestBody(body: string): string {
   catch { check(false, invalidBody, 4); }
 }
 
-/** The launcher adds its own authorization to one Vertex model. The response remains launcher-side. */
+/** The launcher attaches authorization to one Vertex model and exposes only filtered events. */
 export function createGeminiWorkerVertexInference(scope: Readonly<VertexWorkerScope>, transport: VertexLauncherTransport) {
   const { project, location, model } = scope;
   check(typeof project === 'string' && /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project) &&
@@ -66,11 +67,14 @@ export function createGeminiWorkerVertexInference(scope: Readonly<VertexWorkerSc
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'text/event-stream' },
       });
       const format = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
-      if (requestSignal.aborted || transport.canRun() !== true || !response.ok || response.redirected || format !== 'text/event-stream') {
+      if (requestSignal.aborted || transport.canRun() !== true || !response.ok || response.redirected ||
+        format !== 'text/event-stream' || !response.body) {
         await response.body?.cancel();
         check(false, 'Vertex inference did not return an event stream');
       }
-      return response;
+      return new Response(filterGeminiVertexEvents(response.body, token, () => !requestSignal.aborted && transport.canRun() === true), {
+        headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store' },
+      });
     } catch { check(false, 'Gemini worker Vertex inference was refused or unavailable', 4); }
   };
 }

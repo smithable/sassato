@@ -83,3 +83,76 @@ test('Vertex inference accepts local function declarations and returns a fixed e
     error => !error.message.includes(fixtureToken) && error.message === 'Gemini worker Vertex inference was refused or unavailable');
   assert.equal(target?.host, 'aiplatform.googleapis.com');
 });
+
+function eventResponse(chunks, headers = {}) {
+  const bytes = chunks.map(chunk => Buffer.from(chunk));
+  return new Response(new ReadableStream({
+    pull(controller) {
+      if (bytes.length) controller.enqueue(bytes.shift());
+      else controller.close();
+    },
+  }), { headers: { 'content-type': 'text/event-stream', ...headers } });
+}
+
+test('Vertex inference streams only rebuilt event data and discards upstream headers', async () => {
+  const content = Buffer.from('data: {\r\ndata: "value": "fîxture"}\r\n\r');
+  const split = content.indexOf(Buffer.from('î')) + 1;
+  const forward = createGeminiWorkerVertexInference(scope, {
+    canRun: () => true,
+    accessToken: async () => fixtureToken,
+    send: async () => eventResponse([
+      ': comment\r', '\n\r\n', content.subarray(0, split), content.subarray(split), '\ndata: [DONE]\n\n',
+    ], { 'x-upstream-diagnostic': fixtureToken, 'set-cookie': 'fixture=' + fixtureToken }),
+  });
+  const response = await forward(request, signal);
+  assert.equal(await response.text(), 'data: {"value":"fîxture"}\n\ndata: [DONE]\n\n');
+  assert.deepEqual(Object.fromEntries(response.headers), {
+    'cache-control': 'no-store', 'content-type': 'text/event-stream',
+  });
+});
+
+test('Vertex inference refuses to emit a credential split across chunks or escaped in JSON', async () => {
+  for (const suffix of [fixtureToken.slice(10), '\\u' + fixtureToken.charCodeAt(10).toString(16).padStart(4, '0') + fixtureToken.slice(11)]) {
+    const forward = createGeminiWorkerVertexInference(scope, {
+      canRun: () => true,
+      accessToken: async () => fixtureToken,
+      send: async () => eventResponse(['data: {"visible":true}\n\n', 'data: {"value":"' + fixtureToken.slice(0, 10), suffix + '"}\n\n']),
+    });
+    const response = await forward(request, signal);
+    const reader = response.body.getReader();
+    assert.equal(Buffer.from((await reader.read()).value).toString(), 'data: {"visible":true}\n\n');
+    await assert.rejects(reader.read(), error =>
+      error.message === 'Gemini worker Vertex event stream was refused or unavailable' && !error.message.includes(fixtureToken));
+  }
+});
+
+test('Vertex inference replaces upstream stream errors and rechecks authorization on reads', async () => {
+  const eventError = () => new Response(new ReadableStream({
+    pull(controller) { controller.error(new Error('upstream fixture ' + fixtureToken)); },
+  }), { headers: { 'content-type': 'text/event-stream' } });
+  for (const revoke of [false, true]) {
+    let allowed = true;
+    const upstream = revoke ? stream() : eventError();
+    const forward = createGeminiWorkerVertexInference(scope, {
+      canRun: () => allowed,
+      accessToken: async () => fixtureToken,
+      send: async () => upstream,
+    });
+    const response = await forward(request, signal);
+    if (revoke) allowed = false;
+    await assert.rejects(response.text(), error =>
+      error.message === 'Gemini worker Vertex event stream was refused or unavailable' && !error.message.includes(fixtureToken));
+  }
+});
+
+test('Vertex inference refuses oversized and incomplete events', async () => {
+  for (const payload of ['data: {}\n', 'data: "' + 'x'.repeat(1024 * 1024) + '"\n\n']) {
+    const forward = createGeminiWorkerVertexInference(scope, {
+      canRun: () => true,
+      accessToken: async () => fixtureToken,
+      send: async () => eventResponse([payload]),
+    });
+    const response = await forward(request, signal);
+    await assert.rejects(response.text(), /event stream was refused or unavailable/);
+  }
+});

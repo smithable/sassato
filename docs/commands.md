@@ -1355,7 +1355,9 @@ commit. It flags absent or truncated evidence and differences, and keeps
 unverified path strings out of the result.
 The internal Vertex transport accepts a stream inference POST for the selected
 project, region and model. The launcher supplies authorization to that
-request and retains the upstream response. The public worker preview does not
+request and rebuilds the response as bounded JSON server-sent events. It drops
+upstream headers and diagnostics, refuses events containing the credential, and
+checks authorization throughout the stream. The public worker preview does not
 open a provider transport.
 
 `launch ROLE --gemini-review PROFILE --profile-digest SHA256` runs a one-use offline
