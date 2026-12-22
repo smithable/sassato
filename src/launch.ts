@@ -362,10 +362,13 @@ function verifyExecutable(plan:LaunchPlan,env:NodeJS.ProcessEnv):void {
 }
 const needsClaudeOptions=(plan:LaunchPlan)=>plan.provider==='claude'&&(plan.args.includes('--advisor')||plan.args.includes('--effort'));
 /** A Claude Code that does not list an option the launch passes would not run what was asked (T4624). */
-function verifyClaudeOptions(plan:LaunchPlan,executable:string,env:NodeJS.ProcessEnv):void {
+function verifyClaudeOptions(plan:LaunchPlan,executable:string,env:NodeJS.ProcessEnv,helps?:Map<string,string>):void {
   if(!needsClaudeOptions(plan))return;
+  const known=helps?.get(executable);
+  if(known!==undefined){checkClaudeOptions(known,plan.args);return;}
   const help=spawnSync(executable,['--help'],{encoding:'utf8',timeout:VERSION_PROBE_MS,killSignal:'SIGKILL',stdio:['ignore','pipe','pipe'],shell:false,env:{...env,NO_COLOR:'1',FORCE_COLOR:'0'}});
   check(!help.error&&help.status===0,`Cannot read the options of ${executable}. ${help.error?.message??String(help.stderr??'').trim().slice(0,300)}`,3);
+  helps?.set(executable,String(help.stdout));
   checkClaudeOptions(String(help.stdout),plan.args);
 }
 async function terminateUnconfirmed(child:ReturnType<typeof spawn>,exited:Promise<unknown>):Promise<void> {
@@ -476,13 +479,9 @@ async function launchInternal(store:Store,roles:string[],options:LaunchOptions,r
     check(!plan.effective?.problems.length,plan.effective?.problems.join(' ')??'',4);
   }
   // Under the launcher's own PATH; a provider changed since the preview is left to the role's start, which refuses it.
-  const probed=new Set<string>();
-  for(const plan of plans) if(plan.status!=='already-running'&&needsClaudeOptions(plan)&&(!runtime||runtime.provider===plan.provider)) {
-    const executable=resolveExecutable(runtime?.executable??plan.executable,true),key=`${executable}\0${plan.args.includes('--advisor')}\0${plan.args.includes('--effort')}`;
-    if(probed.has(key))continue;
-    probed.add(key);
-    verifyClaudeOptions(plan,executable,{...process.env,PATH:runtime?.path??process.env.PATH});
-  }
+  const helps=new Map<string,string>();
+  for(const plan of plans) if(plan.status!=='already-running'&&needsClaudeOptions(plan)&&(!runtime||runtime.provider===plan.provider))
+    verifyClaudeOptions(plan,resolveExecutable(runtime?.executable??plan.executable,true),{...process.env,PATH:runtime?.path??process.env.PATH},helps);
   for(const plan of plans) {
     if(plan.status==='already-running'){notifyStartup(runtime,startedResponse(store,plan.role,'already-running'));continue;}
     check(!plan.stopFile||!existsSync(plan.stopFile),`Stop signal exists at ${plan.stopFile}; the launcher never removes it`,4);

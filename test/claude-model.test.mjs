@@ -102,6 +102,8 @@ test('only a declared option counts: colour codes are read through, a mention in
   assert.deepEqual(unsupportedOptions('  --effort[=<level>]', ['--effort', 'high']), []);
   assert.deepEqual(unsupportedOptions('  --model <m>  Cannot be combined with\n                --advisor on older versions', ['--advisor', 'x']), ['--advisor']);
   assert.deepEqual(unsupportedOptions('  --advisor\n  --effort  How hard', ['--advisor', 'x', '--effort', 'high']), []);
+  assert.deepEqual(unsupportedOptions('  --model <m>  Cannot be combined with\n                --advisor, which requires a newer version', ['--advisor', 'x']), ['--advisor']);
+  assert.deepEqual(unsupportedOptions('  --advisor, -a <model>', ['--advisor', 'x']), []);
 });
 
 test('one role of a launch that leaves its model to Claude Code stops every role before any starts; fixed, it launches at once', async t => {

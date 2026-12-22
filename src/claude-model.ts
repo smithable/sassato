@@ -55,7 +55,7 @@ export function effectiveClaude(role: string, config: { model?: unknown; reasoni
 export function unsupportedOptions(help: string, args: readonly string[]): string[] {
   const plain = help.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '');
   return ['--advisor', '--effort'].filter(option =>
-    args.includes(option) && !new RegExp(`^\\s*(?:-[A-Za-z],\\s*)?${option}(?:[=[<,]| [<[]| {2,}|$)`, 'm').test(plain));
+    args.includes(option) && !new RegExp(`^\\s*(?:-[A-Za-z],\\s*)?${option}(?:[=[<]|,\\s*-| [<[]| {2,}|$)`, 'm').test(plain));
 }
 
 export function checkClaudeOptions(help: string, args: readonly string[]): void {
