@@ -48,6 +48,7 @@ import * as km from './kind-mail.js';
 import * as c from './coordination.js';
 import * as fb from './feedback.js';
 import { startUrgentConfirmation } from './urgent-confirm.js';
+import { hookInput, ranBy, recordRan } from './model-ran.js';
 import { markBusy } from './busy.js';
 import { issueLine, listIssues } from './issues.js';
 import * as tp from './topics.js';
@@ -1067,7 +1068,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         }
         case 'wip show': {const role=p.shift();empty();result=c.getWip(s,role);break;}
         case 'wip set': empty();{const warnings=humanWaits(s,{current:str('current'),next:str('next'),notes:str('notes')});result=withWarnings(c.setWip(s,{current:str('current'),next:str('next'),notes:str('notes'),expected_version:num('expect')}),warnings);}break;
-        case 'sessions': empty();result=c.sessions(s);break;
+        case 'sessions': empty();result=c.sessions(s).map(row=>{const ran=ranBy(s,Number(String(row.id).slice(1)));return ran?{...row,ran}:row;});break;
         case 'session register': empty();result=c.registerSession(s,{provider:need('provider'),external_id:str('session-id'),pid:num('pid'),replace:bool('replace')});break;
         case 'session heartbeat': case 'session end': empty();result=(command==='session heartbeat'?c.heartbeat:c.endSession)(s,str('session-id'));break;
         case 'stop': {
@@ -1086,7 +1087,9 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           if(bool('quiet')) {process.exitCode=control.activeStop(s,p.splice(0),str('stop-file'))?4:0;return;}
           result=control.stopStatus(s,p.splice(0));break;
         }
-        case 'busy': case 'free': empty();result=markBusy(s,command);break;
+        case 'busy': empty();result=markBusy(s,command);break;
+        // The mark first: what the hook's input says of the model never delays or loses it (T4733).
+        case 'free': {empty();result=markBusy(s,command);const ran=recordRan(s,await hookInput());if(ran)result={...result as Row,ran};break;}
         case 'idle-reason': result=idleReason(s,rest('reason'),num('hours'));break;
         case 'explain': {const ask=arg('ask');result=explain(s,ask,rest('explanation'));break;}
         case 'checks': empty();result=listChecks(s,{since:str('since'),role:str('role')});break;

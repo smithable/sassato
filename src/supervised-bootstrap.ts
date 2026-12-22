@@ -10,6 +10,7 @@ import { activeStop } from './control.js';
 import { supervisedPrompt } from './supervised.js';
 import { allowedKind, SUPERVISED } from './supervisor-kind.js';
 import { settings, windowArgs } from './launch-watched.js';
+import { askedEnvironment } from './model-ran.js';
 import { launchEffort, withEffort } from './task-effort.js';
 import { runtimeDirectory } from './supervised-launch.js';
 import { compileCacheFolder } from './compile-cache.js';
@@ -90,7 +91,8 @@ async function main(): Promise<void> {
         process.execve(configuration.executable, [configuration.executable, ...windowArgs(children.endpoint, thread!)], environment);
       }
       s.close();
-      process.execve(configuration.executable, [configuration.executable, ...withEffort('claude', configuration.argv_template, effort.effort), prompt], environment);
+      const args = withEffort('claude', configuration.argv_template, effort.effort);
+      process.execve(configuration.executable, [configuration.executable, ...args, prompt], { ...environment, ...askedEnvironment(args) });
     }
     check(Date.now() < deadline, 'Bootstrap release deadline elapsed; no provider launched', 4);
     await new Promise((resolve) => setTimeout(resolve, 50));

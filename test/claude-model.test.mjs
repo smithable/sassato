@@ -28,7 +28,7 @@ function fakeClaude(t, dir, options, raw = false) {
   writeFileSync(join(bin, 'claude'), `#!/usr/bin/env node
 if (process.argv.includes('--version')) { console.log('fake 1'); process.exit(0); }
 if (process.argv.includes('--help')) { require('node:fs').appendFileSync(${JSON.stringify(join(dir, 'helps'))}, 'h'); console.log(${JSON.stringify(options.map(o => raw ? `  ${o}` : `  ${o} <value>`).join('\n'))}); process.exit(0); }
-require('node:fs').writeFileSync(${JSON.stringify(log)}, 'started');
+require('node:fs').writeFileSync(${JSON.stringify(log)}, JSON.stringify([process.env.SASSATO_ASKED_MODEL, process.env.SASSATO_ASKED_EFFORT]));
 `, { mode: 0o755 });
   const previous = process.env.PATH;
   process.env.PATH = `${bin}:${previous}`;
@@ -118,6 +118,12 @@ test('one role of a launch that leaves its model to Claude Code stops every role
   const [plan] = await launch(f.s, ['b'], { fresh: true, noPrompt: true, stopFile: join(f.dir, 'no-stop') });
   assert.equal(plan.status, 'exited');
   assert(existsSync(started));
+});
+
+test('a launched session is told the model and effort its launch asked for (T4733)', async t => {
+  const f = fixture(t), started = fakeClaude(t, f.dir, ['--effort']);
+  await launch(f.s, ['a'], { fresh: true, noPrompt: true, stopFile: join(f.dir, 'no-stop') });
+  assert.deepEqual(JSON.parse(readFileSync(started, 'utf8')), ['claude-opus-5-6', 'medium']);
 });
 
 test('a STOP is said before a model problem', async t => {
