@@ -706,13 +706,15 @@ nothing and is open to every role. No list is changed, so a name moved back is r
   a task a person gave the name stays the name's. With `--back`, the setting's request to finish, when the name is not in
   `finish_roles`; a hand-over someone else asked for stands.
 - **What goes on.** The session and its work: a name is touched at its next task boundary only. A start whose launch intent is
-  written. A start that goes on with work in progress (after a dead generation, or at the service's start), which has its own switches.
+  written. A start after a dead generation or at the service's start on a task in progress or in review, which has its own
+  switches; the same start on a task that is only assigned is new work and is cancelled, and the task stays assigned.
 - **A start that is being made.** The transaction of the launch intent asks that the request still has no outcome, so a start
   cancelled between its claim and its intent launches nothing, and its outcome is written once.
 
 **The orchestrator** (`--orchestrator`) can run under the supervisor as the one session that runs long, and with it the other
 coordinators. It is never asked to finish, in whatever list it is, and the 24-hour report leaves it out. It takes no place of
-`maximum_workers` and waits for none. It is started, replaced by a hand-over and, in `restart_roles`, started again when it is
+`maximum_workers` and waits for none, wherever that limit is asked: a start, a reservation kept beside it, the controller's
+takeover and an install's inventory. Its record is checked there like any other. It is started, replaced by a hand-over and, in `restart_roles`, started again when it is
 dead, by the rules of any supervised role, so it needs a standing task that stays in progress. When it is dead and holds no
 task, its role is blocked and the chain told, where a worker's record would be retired in silence. A hand-over when its
 context fills is asked for as today, by one who may ask (`--handover-askers`).

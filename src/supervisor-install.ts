@@ -16,7 +16,7 @@ import { getSupervisorPolicy, type SupervisorPolicy } from './supervisor-policy.
 import { fenced, installFence, publishRecord, readRelease, recordVerification, supervisorUnit, verifyRelease } from './supervisor-release.js';
 import { coordinationIdentity, INSTALL_BUILD, INSTALL_COMMIT } from './standing-install-identity.js';
 import { heldLocks } from './supervisor-service.js';
-import { rolesAsked } from './supervisor-start.js';
+import { rolesAsked, takesPlace } from './supervisor-start.js';
 import { systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
 import { workspaceSettings } from './workspace-settings.js';
 
@@ -68,7 +68,7 @@ function inventory(s: Store, policy: SupervisorPolicy, groupOfService: string, i
   if (c) check(c.workspace_id === s.ws && c.role === policy.controller_role && c.lock_path === realpathSync(policy.controller_lock) &&
     c.pid && c.process_start && ((proc && c.pid === proc.pid && c.process_start === proc.identity) || io.gone(c.pid,c.process_start)), 'Controller ownership uncertain', 4);
   const workers = s.all('SELECT * FROM managed_workers WHERE workspace_id=? OR controller_id=? ORDER BY role',s.ws,policy.controller_id);
-  check(!workers.length || c && workers.length <= policy.maximum_workers,'Missing controller or inconsistent capacity',4);
+  check(!workers.length || c && workers.map(w => w.role as string).filter(takesPlace(s)).length <= policy.maximum_workers,'Missing controller or inconsistent capacity',4);
   return workers.map(w => {
     check(w.workspace_id === s.ws && w.controller_id === policy.controller_id && policy.worker_roles.includes(w.role),'Unrecognized worker',4);
     const unit = unitName(w.id,w.generation), state = io.units.show(unit), group = io.units.cgroup(unit);

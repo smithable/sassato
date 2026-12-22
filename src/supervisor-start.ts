@@ -77,20 +77,27 @@ export const rolesAsked = (s: Store): string[] =>
   s.all("SELECT entity_id role FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity=? GROUP BY entity_id) AND action='requested' ORDER BY id", s.ws, START).map((r) => r.role as string);
 
 /**
+ * T4728: the orchestrator and the coordinators are not workers: they take no place of `maximum_workers` and wait for none.
+ * Every count against that ceiling asks this one; whether a record is sound is asked of every record all the same.
+ */
+export function takesPlace(s: Store): (role: string) => boolean {
+  const out = coordinators(workspaceSettings(s).orchestrator);
+  return (role) => !out.includes(role);
+}
+
+/**
  * The roles that hold a place (T4726): a managed record in any state, or a start asked for with no outcome. One place a
  * role, so a start being made is not counted twice. It is given back when the refusal is recorded or the record is retired.
  */
 export function placesTaken(s: Store): Set<string> {
   const records = s.all('SELECT role FROM managed_workers WHERE workspace_id=? OR controller_id=?', s.ws, getSupervisorPolicy(s)?.controller_id ?? '');
-  // T4728: the orchestrator and the coordinators are not workers: they take no place, and wait for none.
-  const out = coordinators(workspaceSettings(s).orchestrator);
-  return new Set([...records.map((r) => r.role as string), ...rolesAsked(s)].filter((role) => !out.includes(role)));
+  return new Set([...records.map((r) => r.role as string), ...rolesAsked(s)].filter(takesPlace(s)));
 }
 /** Why `role` can have no place now; its own does not count. Asked in the transaction that writes, so that two never get the last. */
 export function noPlace(s: Store, role: string): string | undefined {
   const policy = getSupervisorPolicy(s), others = placesTaken(s);
   others.delete(role);
-  return policy && !coordinators(workspaceSettings(s).orchestrator).includes(role) && others.size >= policy.maximum_workers ? `the policy's ${policy.maximum_workers} workers are all in use or asked for` : undefined;
+  return policy && takesPlace(s)(role) && others.size >= policy.maximum_workers ? `the policy's ${policy.maximum_workers} workers are all in use or asked for` : undefined;
 }
 
 type StartCheck = (condition: string, verify: () => void, fix: string) => void;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fixture } from './fixtures/controller.mjs';
-import { processIdentity } from '../dist/coordination.js';
+import { processIdentity, setRole } from '../dist/coordination.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { awaitingVerification, fenced, installFence, publishRecord, publishRelease, readRelease, releaseWait, supervisorUnit, verifyRelease } from '../dist/supervisor-release.js';
 import { checkInstallOperator, finishSupervisorInstall } from '../dist/supervisor-install.js';
@@ -268,4 +268,21 @@ test('missing release receipt after restart leaves verification pending',async t
   io.verify=()=>{throw new Error('receipt missing');};
   await assert.rejects(finish(),/receipt missing/);
   assert.equal(fenced(s),true);
+});
+
+test('an install\'s inventory counts workers only, and still checks the orchestrator\'s record (T4728)',async t=>{
+  const r=await runningWorker(t),{s,io,before,group}=r,human=fn=>{const actor=s.actor;s.actor='human';try{return fn();}finally{s.actor=actor;}};
+  // A second generation, of the orchestrator, beside the one worker the policy allows.
+  human(()=>setRole(s,'lead',{kind:'agent',provider:'claude'}));
+  const copy=(table,change,where)=>{const row={...s.get(`SELECT * FROM ${table} WHERE ${where}`),...change},keys=Object.keys(row);s.run(`INSERT INTO ${table}(${keys.join(',')}) VALUES(${keys.map(()=>'?').join(',')})`,...Object.values(row));};
+  copy('managed_workers',{id:'lead-worker',role:'lead',pid:43,process_start:'boot:43',checkout_id:null,binding_id:null},`id='${before.id}'`);
+  copy('managed_transitions',{id:'lead-transition',worker_id:'lead-worker',idempotency_key:'lead',bootstrap_pid:43,bootstrap_start:'boot:43'},`worker_id='${before.id}'`);
+  const row=s.get("SELECT entity_id,detail FROM events WHERE entity='supervisor-policy'"),{policy}=JSON.parse(row.detail);
+  s.event('supervisor-policy',row.entity_id,'configured',{policy:{...policy,maximum_workers:1,worker_roles:['builder','lead']}});
+  const lead=io.units.cgroup('sassato-gen-lead-worker-1.service'),{members,cgroupOf}=io.units;
+  io.units.members=g=>g===lead?[43]:members(g);io.units.cgroupOf=p=>p===43?lead:cgroupOf(p);io.units.show=u=>({active:'active',cgroup:u.includes('lead-worker')?lead:group});
+  await assert.rejects(r.finish(),/inconsistent capacity/);
+  human(()=>setWorkspaceSettings(s,{orchestrator:'lead'}));
+  io.units.cgroupOf=p=>p===43?group:cgroupOf(p);await assert.rejects(r.finish(),/separation uncertain/,'its record is checked');io.units.cgroupOf=p=>p===43?lead:cgroupOf(p);
+  assert.equal((await r.finish()).workers,2);
 });

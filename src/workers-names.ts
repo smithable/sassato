@@ -12,8 +12,10 @@ import { intentOf } from './supervisor-successor.js';
 import { countOf, keyOf, label, nameFits, placesOf, same, type Model } from './workers.js';
 import { roleAdvisor, setWorkspaceSettings, underWorkers, validateSettings, workspaceSettings, type WorkspaceSettings } from './workspace-settings.js';
 
-/** Starts that go on with work a session left when it died or the service stopped: they have their own switches, on both sides. */
-const GOES_ON = ['restart', 'service-start'];
+/** A start that goes on with work a session left when it died or the service stopped has its own switch, on both sides. The same
+ * routes also start a name on a task that is only assigned to it: that is new work, which the move takes back. */
+const goesOn = (s: Store, asked: Asked & { by?: string }): boolean =>
+  ['restart', 'service-start'].includes(asked.by ?? '') && ['doing', 'review'].includes(s.task(asked.task).status);
 const flag = (key: string): string => `--${{ supervised_roles: 'supervised' }[key] ?? key.replaceAll('_', '-')}`;
 const RUN = ['supervised_roles', 'replace_roles', 'actuate_roles', 'real_roles'] as const;
 
@@ -54,7 +56,7 @@ function describe(s: Store, role: string, under: boolean): Moved & { start?: Ask
   let start: Asked | undefined, finish: string | undefined;
   if (asked) {
     const what = `the start asked for ${asked.task} (E${asked.id})`;
-    if (GOES_ON.includes(asked.by ?? '')) kept.push(`${what}: it goes on with work in progress, which has its own switch`);
+    if (goesOn(s, asked)) kept.push(`${what}: it goes on with work in progress, which has its own switch`);
     else if (intentOf(s, role, asked)) kept.push(`${what}: it is being made already`);
     else { start = asked; cancelled.push(what); }
   }

@@ -771,17 +771,27 @@ test('names that cannot be moved are refused, and then none is (T4728)', (t) => 
 
 const outcomes = (f, role) => f.s.all("SELECT action,detail FROM events WHERE entity='supervisor-start' AND entity_id=? ORDER BY id", role).map((e) => ({ action: e.action, ...JSON.parse(e.detail) }));
 test('moving a name under the setting cancels what was stored or asked for it, and leaves a restart alone (T4728)', (t) => {
-  const f = fixture(t, { workers: `${NEW}=2` }), free = f.task('Free'), named = f.task('Named', { forRole: 'opus-3' });
+  const f = fixture(t, { workers: `${NEW}=2` }), free = f.task('Free'), named = f.task('Named', { forRole: 'opus-3' }), started = f.task('Started', { needs: 'tier-3' }); f.as('sonnet-opus-1', () => takeTask(f.s, started));
   f.live('opus-1', { model: NEW }); storeNext(f.s, 'opus-1', { model: OLD });
   // What today's finish asks for: a free task given to the name, with the request that picked it.
   f.s.run("UPDATE tasks SET owner='opus-2',for_role='opus-2' WHERE id=?", Number(free.slice(1))); f.asked('opus-2', { task: free, by: 'finish', picked: true });
-  f.asked('opus-3', { task: named }); f.asked('sonnet-opus-1', { by: 'restart' });
+  f.asked('opus-3', { task: named }); f.asked('sonnet-opus-1', { task: started, by: 'restart' });
   const [one, two, three, four] = moveNames(f.s, 'opus-1,opus-2,opus-3,sonnet-opus-1').names;
   assert.deepEqual(one.cancelled, [`the change stored for its next start: model ${OLD}`]); assert.equal(nextSettings(f.s, 'opus-1'), undefined);
   assert.match(two.cancelled[0], new RegExp(`the start asked for ${free}`)); assert.match(three.cancelled[0], new RegExp(named));
   for (const role of ['opus-2', 'opus-3']) { assert.equal(openStart(f.s, role), undefined); assert.equal(outcomes(f, role).at(-1).cancelled, true); }
   assert.equal(f.s.task(free).owner, null, 'the task it picked is free again'); assert.equal(f.s.task(named).for_role, 'opus-3', 'work named for it stays');
   assert.deepEqual(four.cancelled, []); assert.match(four.kept[0], /goes on with work in progress/); assert.ok(openStart(f.s, 'sonnet-opus-1'));
+});
+
+test('a start after a death or at the service\'s start is left alone for work in progress and cancelled for a task only assigned, both ways (T4728)', (t) => {
+  for (const back of [false, true]) for (const by of ['restart', 'service-start']) for (const status of ['open', 'doing', 'review']) {
+    const f = fixture(t, { workers: `${NEW}=0` }), id = f.task('Its own', { forRole: 'opus-1' }), what = `${by} ${status} ${back ? 'back' : 'under'}`;
+    f.s.run("UPDATE tasks SET owner='opus-1',status=? WHERE id=?", status, Number(id.slice(1)));
+    if (back) moveNames(f.s, 'opus-1'); f.asked('opus-1', { task: id, by });
+    const [row] = moveNames(f.s, 'opus-1', { back }).names, row2 = f.s.task(id);
+    assert.equal(!!openStart(f.s, 'opus-1'), status !== 'open', what); assert.deepEqual([row.cancelled.length, row2.owner, row2.status], [status === 'open' ? 1 : 0, 'opus-1', status], what);
+  }
 });
 
 test('moving a name back cancels the start the setting asked for, frees its task and place, and starts nothing on it again (T4728)', (t) => {
