@@ -30,7 +30,7 @@ test('a named relay can run the seven session commands and each command audits t
   f.maintenance.close();
   f.s.actor = 'human';
   setRole(f.s, 'relay', { kind: 'agent' });
-  setRole(f.s, 'extra', { kind: 'agent', provider: 'claude', working_dir: f.root });
+  setRole(f.s, 'extra', { kind: 'agent', provider: 'claude', model: 'claude-opus-5-6', working_dir: f.root });
   setRole(f.s, 'builder', { provider: 'claude' });
   setWorkspaceSettings(f.s, {
     human_relays: { human: ['relay'] },

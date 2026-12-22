@@ -15,6 +15,7 @@ import { validateRoleOptions } from './role-options.js';
 import { assertWorkAllowed } from './control.js';
 import { workspaceSettings, roleAutocompact, roleAdvisor, validAdvisor, checkCodexVersion } from './workspace-settings.js';
 import { launchGeminiReview } from './gemini-review.js';
+import { checkClaudeOptions, effectiveClaude, type Effective } from './claude-model.js';
 import { assertOrdinaryLaunchAllowed,launchLockPath,launchDirectory,type ManagedWatchGrant } from './launch-admission.js';
 
 export interface LaunchOptions {
@@ -30,6 +31,8 @@ export interface LaunchPlan {
   mode:'fresh'|'resume'; sessionId:string|null; status:'ready'|'already-running'|'started'|'dispatched'|'exited';
   runtimeSessionId?:string; pid?:number;
   terminal:'native'|'windows-terminal'; window:string|null; stopFile:string|null; workspace:string;
+  /** A Claude role's model, advisor and effort as the launch asks for them, and where each comes from (T4624). */
+  effective?:Effective;
 }
 interface StartupRequest { directory:string; token:string; responded?:boolean }
 interface LaunchRuntime { provider:'claude'|'codex'; executable:string; path:string; startup?:StartupRequest }
@@ -72,6 +75,7 @@ export function planLaunch(store:Store, selected:string[], options:LaunchOptions
     if(sessionId) check(uuid.test(sessionId),`Stored session ID for ${role} is invalid; use --fresh after checking the old session`,4);
     check(!options.resume||sessionId,`No usable saved ${provider} session for ${role}; use --fresh`,4);
     const args:string[]=[];
+    let effective:Effective|undefined;
     if(sessionId) args.push(...(provider==='claude'?['--resume',sessionId]:['resume',sessionId]));
     validateRoleOptions(provider,config);
     check(!options.watched||provider==='codex',`--watched applies to Codex roles only; ${role} is a ${provider} role`);
@@ -82,6 +86,7 @@ export function planLaunch(store:Store, selected:string[], options:LaunchOptions
       // The advisor model set for this role (workspace settings, T1224); unset passes nothing.
       const advisor=roleAdvisor(workspaceSettings(store),role);
       if(advisor) {check(validAdvisor(advisor),`The stored advisor for ${role} is not a model name; set it again with role set --advisor`);args.push('--advisor',advisor);}
+      effective=effectiveClaude(role,config,advisor??null);
       if(config.reasoning_effort) args.push('--effort',config.reasoning_effort);
       if(config.permission_mode) args.push('--permission-mode',config.permission_mode);
       // The auto-compact window set for this role (workspace settings, T980); unset leaves Claude Code's default.
@@ -100,7 +105,7 @@ export function planLaunch(store:Store, selected:string[], options:LaunchOptions
       const notes = roleNotesStartup(store,role,!sessionId);
       args.push(notes ? `${startup}\n${notes}` : startup);
     }
-    return {role,provider,cwd,executable:resolveExecutable(provider,false),args,mode:sessionId?'resume':'fresh',sessionId,status:state==='running'?'already-running':'ready',terminal,window:terminal==='windows-terminal'?(options.newWindow?'new':options.window??store.workspace):null,stopFile:stopPath(store,options),workspace:store.workspace};
+    return {role,provider,cwd,executable:resolveExecutable(provider,false),args,mode:sessionId?'resume':'fresh',sessionId,status:state==='running'?'already-running':'ready',terminal,window:terminal==='windows-terminal'?(options.newWindow?'new':options.window??store.workspace):null,stopFile:stopPath(store,options),workspace:store.workspace,...(effective?{effective}:{})};
   });
 }
 /**
@@ -353,6 +358,12 @@ function verifyExecutable(plan:LaunchPlan,env:NodeJS.ProcessEnv):void {
   check(!result.error&&result.status===0,`Cannot run ${executable}. Install it or use launch --dry-run. ${result.error?.message??''}`,3);
   // A Codex role starts on any version from the floor up, silently; an older one is refused (T664, T1193).
   if(plan.provider==='codex')checkCodexVersion(String(result.stdout));
+  // A Claude Code that does not list an option the launch passes would not run what was asked (T4624).
+  if(plan.provider==='claude'&&(plan.args.includes('--advisor')||plan.args.includes('--effort'))) {
+    const help=spawnSync(executable,['--help'],{encoding:'utf8',timeout:VERSION_PROBE_MS,killSignal:'SIGKILL',stdio:['ignore','pipe','pipe'],shell:false,env});
+    check(!help.error&&help.status===0,`Cannot read the options of ${executable}. ${help.error?.message??''}`,3);
+    checkClaudeOptions(String(help.stdout),plan.args);
+  }
 }
 async function terminateUnconfirmed(child:ReturnType<typeof spawn>,exited:Promise<unknown>):Promise<void> {
   child.kill('SIGTERM');
@@ -456,6 +467,8 @@ async function launchInternal(store:Store,roles:string[],options:LaunchOptions,r
   for(const plan of plans) {
     if(plan.status==='already-running'){notifyStartup(runtime,startedResponse(store,plan.role,'already-running'));continue;}
     check(!plan.stopFile||!existsSync(plan.stopFile),`Stop signal exists at ${plan.stopFile}; the launcher never removes it`,4);
+    // No launch leaves the model to Claude Code (T4624): the dry run shows why, the launch refuses.
+    check(!plan.effective?.problems.length,plan.effective?.problems.join(' ')??'',4);
     if(plan.terminal==='native') await runNative(store,plan,options,runtime);
     else {
       check(process.platform==='linux'&&!!process.env.WSL_DISTRO_NAME,'Windows Terminal launch must run inside WSL',3);

@@ -95,7 +95,7 @@ export function validateSettings(s: Store, input: Row): WorkspaceSettings {
   const advisor:Record<string,string>={};
   for(const [role,model] of Object.entries(advice)) {
     if(!claude.has(role))continue;
-    check(validAdvisor(model),`advisor.${role} must be a model name such as opus or claude-opus-5-5`);
+    check(validAdvisor(model),`advisor.${role} must be a model name such as claude-opus-5-6`);
     advisor[role]=model as string;
   }
   // codex_versions (T1098): the Codex CLI versions a human has marked tested; a record only since T1193.
@@ -265,7 +265,7 @@ export const roleNudged=(settings:WorkspaceSettings,role:string):boolean=>!(sett
 export const validAdvisor=(model:unknown):boolean=>typeof model==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,199}$/.test(model);
 /** A Claude role's advisor model (T1224): a model name, or 'off' to clear it. A human sets it. */
 export function setRoleAdvisor(s:Store,role:string,value:string):string|null {
-  check(value==='off'||validAdvisor(value),'--advisor takes a model name such as opus or claude-opus-5-5, or off');
+  check(value==='off'||validAdvisor(value),'--advisor takes a full model id such as claude-opus-5-6, or off');
   const model=value==='off'?null:value;
   return s.tx(()=>{
     s.requireHuman();
