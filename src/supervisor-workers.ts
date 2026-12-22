@@ -14,7 +14,8 @@ import { barredRoles } from './pick.js';
 import { WORKERS_BY } from './supervisor-next.js';
 import { bound, lastCheckout, lastRetired, noRoomNow, standingOfferOf, startAskedFor, startBlock, type Room } from './supervisor-placement.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
-import { assertRead } from './supervisor-reads.js';
+import { assertRead, tellReaders } from './supervisor-reads.js';
+import { blockedRole } from './supervisor-successor.js';
 import { askStart, START, type Asked } from './supervisor-start.js';
 import { change, pendingHandoff } from './tasks.js';
 import { countOf, label, nameFits, placesOf, same, unfit, wouldDecide, type Model, type Would } from './workers.js';
@@ -25,7 +26,7 @@ export interface WorkersIo { log: (entry: Row) => void; room?: Room; now?: numbe
 const number = (role: string): number => Number(/\d+$/.exec(role)?.[0] ?? 0);
 
 /** The lowest free name for a start of this model, or why there is none. A name in any uncertain state is not free. */
-function freeName(s: Store, m: Model, kind: string | null, target: string | null, io: WorkersIo): { role: string } | { why: string } {
+export function freeName(s: Store, m: Model, kind: string | null, target: string | null, blocked = (role: string): boolean => blockedRole(s, role)): { role: string } | { why: string } {
   const provider = providerOfFamily(familyOf(m.model)), barred = barredRoles(s), family = [familyOf(m.model), ...(m.advisor ? [familyOf(m.advisor)] : [])].join('-');
   const names = (workspaceSettings(s).workers_names ?? []).filter((role) => target ? role === target : nameFits(role, m)).sort((a, b) => number(a) - number(b) || a.localeCompare(b));
   if (!names.length) return { why: `has no ${family} name under the setting` };
@@ -33,7 +34,7 @@ function freeName(s: Store, m: Model, kind: string | null, target: string | null
   for (const role of names) {
     const why = barred.includes(role) ? `${role} is a human, a coordinator or outside open_work_roles`
       : activeStop(s, [role]) ? `a STOP is active for ${role}`
-      : io.blocked(role) ? `${role} is blocked or in recovery`
+      : blocked(role) ? `${role} is blocked or in recovery`
       : s.role(role).provider !== provider ? `${role} is a ${s.role(role).provider ?? 'providerless'} role`
       : kind && !target && !slotOf(s, role, kind) ? `${role} is no slot of ${kind}`
       : startBlock(s, role);
@@ -44,19 +45,26 @@ function freeName(s: Store, m: Model, kind: string | null, target: string | null
 }
 
 /** The task is on offer to a worker that has not answered yet: on the same files, or as a fresh slot of its kind. */
-const onOffer = (s: Store, row: Row, now: number): boolean => !!standingOfferOf(s, `T${row.id}`, now)
+export const onOffer = (s: Store, row: Row, now: number): boolean => !!standingOfferOf(s, `T${row.id}`, now)
   || s.all("SELECT * FROM managed_workers WHERE workspace_id=? AND state='running'", s.ws).some((w) => standingOffer(s, row, String(w.role), w));
 
 /** Two starts for the task that were refused since the task or the settings last changed, in a day: no third (T4268's rule). */
 function refusedTwice(s: Store, task: string, now: number): boolean {
   const since = Math.max(...[
-    s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND actor NOT IN (?,?)", s.ws, task, s.requireActor(), getSupervisorPolicy(s)?.controller_role ?? s.requireActor()),
+    s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND actor<>?", s.ws, task, getSupervisorPolicy(s)?.controller_role ?? s.requireActor()),
     s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='workspace' AND action='settings-updated'", s.ws),
   ].map((e) => Number(e?.id ?? 0)));
   return Number(s.get(`SELECT count(*) n FROM events r JOIN events q ON q.id=json_extract(r.detail,'$.request') AND q.workspace_id=r.workspace_id
     WHERE r.workspace_id=? AND r.entity=? AND r.action='refused' AND json_extract(q.detail,'$.by')=? AND json_extract(q.detail,'$.task')=? AND r.id>? AND r.created_at>=?`,
   s.ws, START, WORKERS_BY, task, since, new Date(now - 86_400_000).toISOString())!.n) >= 2;
 }
+
+/** Why a ready task is left alone, whatever places are free. */
+export const taskHeld = (s: Store, row: Row, now: number): string | undefined => {
+  const id = `T${row.id}`;
+  return startAskedFor(s, id) ? 'a start is asked for it' : pendingHandoff(s, row) ? 'a hand-over of it is open' : bound(s, row) ? 'a checkout is bound to it'
+    : onOffer(s, row, now) ? 'it is on offer to a worker that has not answered' : refusedTwice(s, id, now) ? 'its start was refused twice in a day' : undefined;
+};
 
 /** Asks for one start, in the transaction that decided it: the model on the name, the task given to it, the request. */
 function start(s: Store, x: Would): Row {
@@ -85,15 +93,16 @@ function start(s: Store, x: Would): Row {
 export function workersRound(s: Store, io: WorkersIo): Row[] {
   const asked: Row[] = [], now = io.now ?? Date.now();
   if (!workspaceSettings(s).workers_names?.length) return asked;
+  for (const told of s.tx(() => tellReaders(s))) io.log({ event: 'workers', acted: true, step: 'read-given', ...told });
   // A start that fails is logged, leaves the others alone and takes no place from them.
   const failed = new Set<string>();
-  const skip = (row: Row, read: boolean): boolean => failed.has(`T${row.id}`) || !read && (startAskedFor(s, `T${row.id}`) || pendingHandoff(s, row) || bound(s, row) || onOffer(s, row, now) || refusedTwice(s, `T${row.id}`, now));
+  const skip = (row: Row): boolean => failed.has(`T${row.id}`);
   let heavyGiven = false, at: string | undefined;
   while (asked.length < MAX_WORKERS) {
     at = undefined;
     try {
       const line = s.tx(() => {
-        const x = wouldDecide(s, { now, room: io.room, acting: true, heavyGiven, skip, nameOf: (m, kind, target) => freeName(s, m, kind, target, io) })?.find((d) => d.kind !== 'finished' && d.start);
+        const x = wouldDecide(s, { now, room: io.room, acting: true, heavyGiven, skip, nameOf: (m, kind, target) => freeName(s, m, kind, target, io.blocked) })?.find((d) => d.kind !== 'finished' && d.start);
         if (!x) return undefined;
         at = x.id;
         const heavy = !x.read && s.task(x.id).heavy === 1, made = start(s, x);

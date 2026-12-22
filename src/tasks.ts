@@ -1,3 +1,5 @@
+import { readIsOf } from './supervisor-reads.js';
+import { settingRefusal } from './workers.js';
 import { mayHoldSecret, plain } from './withhold.js';
 import { similarQuestions } from './similar.js';
 import { markWork, openTopicsOf, requireWordsCleared } from './words.js';
@@ -324,6 +326,7 @@ export function takeTask(s: Store, task: string, options: { hours?: number; plac
         check(slotOf(s, actor, r!.kind), `${task} is for ${r!.kind}, and ${actor} is no longer a slot of it; the supervisor gives it back`, 4);
       } else if (row.owner !== actor) { const why = kindRefusal(s, row, actor); check(!why, why ?? '', 3); }
     }
+    if (!row.owner && !row.for_role && !human(s)) { const why = settingRefusal(s, actor); check(!why, why ?? '', 4); }
     unblocked(s, row);
     const patch = claimPatch(actor, options.hours);
     return change(s, row, patch, 'claimed', withModel(s, placed(s, { ...row, ...patch }, actor, 'take', options.placementReason)));
@@ -584,6 +587,9 @@ function kindRead(s: Store, row: Row, actor: string): Row | undefined {
   const d = JSON.parse(String(sub.detail)), named: string[] = Array.isArray(d.reviewers) ? d.reviewers : [];
   const kind = (Array.isArray(d.reviewer_kinds) ? d.reviewer_kinds as string[] : []).find(k => slotOf(s, actor, k));
   if (!kind || named.includes(actor)) return undefined;
+  // T4727: among names under the workers setting the read has one reader.
+  const reader = readIsOf(s, `T${row.id}`, actor);
+  check(!reader, `The ${kind} read of T${row.id} is ${reader}'s: its reader is chosen by the workers setting`, 4);
   const given = s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='review-kind-claimed' AND json_extract(detail,'$.submission')=? AND json_extract(detail,'$.kind')=? LIMIT 1", s.ws, taskId(row), Number(sub.id), kind);
   check(!given, given ? `The ${kind} read of this submission was given by ${JSON.parse(String(given.detail)).slot} (E${given.id}); a new submission asks again` : '', 4);
   return { submission: Number(sub.id), kind, slot: actor };

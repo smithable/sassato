@@ -20,7 +20,8 @@ import { readOf, readRefused, readsToPlace, startedTwice, type ReadRef } from '.
 import { sessionsGone } from './supervisor-sessions.js';
 import { openStart, placesTaken, rolesAsked } from './supervisor-start.js';
 import { providerHold } from './usage-readings.js';
-import { coordinators, MAX_WORKERS, roleAdvisor, saveWorkers, workspaceSettings, type WorkerEntry } from './workspace-settings.js';
+import { freeName, onOffer, taskHeld } from './supervisor-workers.js';
+import { coordinators, MAX_WORKERS, roleAdvisor, saveWorkers, underWorkers, workspaceSettings, type WorkerEntry } from './workspace-settings.js';
 
 export type Model = Pick<WorkerEntry, 'model' | 'advisor'>;
 export const label = ({ model, advisor }: Model): string => advisor ? `${model}+${advisor}` : model;
@@ -106,9 +107,20 @@ export function aboveNumber(s: Store, role: string): boolean {
   return !!mine && countOf(places, mine) > ((workspaceSettings(s).workers ?? []).find((e) => same(e, mine))?.number ?? 0);
 }
 
+/** T4727: why a name under the setting takes no open task now, an offered one included: the setting may have changed since the
+ * offer. Work that names the role is not asked: it goes on with what is its own. */
+export function settingRefusal(s: Store, role: string): string | undefined {
+  if (!underWorkers(s, role)) return undefined;
+  const w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role), mine = placesOf(s).find((p) => p.role === role);
+  const why = !w || !mine ? undefined : readOf(w) ? `${role} was started for a review`
+    : aboveNumber(s, role) ? `${label(mine)} has more workers than its number`
+    : (workspaceSettings(s).workers ?? []).find((e) => same(e, mine))?.reviews_only ? `${label(mine)} is for reviews only` : undefined;
+  return why && `${why}, so it takes no open task (sassato workers). Acknowledge the offer, if there was one; a worker with a free place gets the task`;
+}
+
 /** What the setting would decide for one worker or task. `key` names the decision without figures that move each round. */
 export interface Would { kind: 'finished' | 'read' | 'ready'; id: string; version?: number; needs?: string; worker?: Row; /** what is read */ read?: ReadRef; /** the entry that starts, and on which name when it is acted on */ start?: WorkerEntry; role?: string; setting: string; reason: string; key: string }
-interface Io { now?: number; room?: Room; /** T4727: decide for the names under the setting only, to act on it */ acting?: boolean; /** when acting: the free name for a start of this model, or why there is none */ nameOf?: (m: Model, kind: string | null, target: string | null) => { role: string } | { why: string }; /** when acting: a task that is not to be started now */ skip?: (row: Row, read: boolean) => boolean; heavyGiven?: boolean }
+interface Io { now?: number; room?: Room; /** T4727: decide for the names under the setting only, to act on it */ acting?: boolean; /** when acting: the free name for a start of this model, or why there is none */ nameOf?: (m: Model, kind: string | null, target: string | null) => { role: string } | { why: string }; /** when acting: a task that is not to be started now */ skip?: (row: Row) => boolean; heavyGiven?: boolean }
 
 /**
  * What the setting would decide now, for every worker at a task boundary and every ready task with no worker. Read only.
@@ -118,6 +130,8 @@ interface Io { now?: number; room?: Room; /** T4727: decide for the names under 
 export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip, heavyGiven: heavyBefore = false }: Io = {}): Would[] | undefined {
   const { workers: entries = [], workers_names: names = [] } = workspaceSettings(s);
   if (!(acting ? names : entries).length || activeStop(s, [s.requireActor()]) || holdActive(s)) return undefined;
+  // With names under the setting a start needs a free one of them, in a report as in a round (which knows of a recovery too).
+  if (names.length) nameOf ??= (m, kind, target) => target && !names.includes(target) ? { role: target } : freeName(s, m, kind, target);
   const places = placesOf(s), rows = readyRows(s).rows, out: Would[] = [], given = new Set<number>();
   const started: Model[] = [], policy = getSupervisorPolicy(s);
   // A heavy task given in this same look counts as the round counts it: one at a time.
@@ -138,7 +152,8 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
     // A reader ends with its verdict, or when its submission was superseded: it is offered no task.
     if (readOf(w)) { say('retire', 'its read is given, or no longer asked of it', 'read'); continue; }
     const last = areasClosedLast(s, place.role);
-    const next = rows.find((row) => !given.has(row.id) && !row.owner && !row.for_role && String(row.area ?? '').split(',').some((a) => a && last.includes(a))
+    // Not one that is on offer already: that worker has not answered yet.
+    const next = rows.find((row) => !given.has(row.id) && !onOffer(s, row, now) && !row.owner && !row.for_role && String(row.area ?? '').split(',').some((a) => a && last.includes(a))
       && !said(s, w, 'offered', `T${row.id}`) && !readsOnly(place) && !unfit(s, row, place) && !noRoomNow(s, row, room, heavyGiven));
     if (!next) { say('retire', 'no ready task on the same files', 'none'); continue; }
     give(next);
@@ -148,7 +163,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
   // T4727: then the reads asked of names under the setting, before any task to do: the first entry in order that may read
   // that author and has a free place. An entry for reviews only counts here like any other.
   for (const read of readsToPlace(s)) {
-    if (skip?.(read.row, true)) continue;
+    if (skip?.(read.row)) continue;
     const { role: target = null, kind = null } = read, waits: { key: string; text: string }[] = [], light = { ...read.row, category: 'review', heavy: 0 };
     let chosen: WorkerEntry | undefined, role = target ?? undefined;
     if (startedTwice(s, read, target ?? undefined, kind ?? undefined)) waits.push({ key: 'twice', text: 'started twice for this submission without a verdict' });
@@ -175,7 +190,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
 
   // A ready task with no worker: the first entry that may do it and has a free place starts fresh; else it waits.
   for (const row of rows) {
-    if (given.has(row.id) || skip?.(row, false)) continue;
+    if (given.has(row.id) || skip?.(row)) continue;
     const target = (row.owner ?? row.for_role) as string | null, needs = String(row.needs ?? 'opus');
     let models: WorkerEntry[] = entries;
     if (target && acting && !names.includes(target)) continue;
@@ -191,6 +206,8 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
     }
     const waits: { key: string; text: string }[] = [];
     let chosen: WorkerEntry | undefined, role: string | undefined;
+    const kept = names.length && (!target || names.includes(target)) ? taskHeld(s, row, now) : undefined;
+    if (kept) { waits.push({ key: 'kept', text: kept }); models = []; }
     if (target && activeStop(s, [target])) { waits.push({ key: 'stop', text: `a STOP is active for ${target}` }); models = []; }
     for (const entry of models) {
       const why = unfit(s, row, entry, !!target);

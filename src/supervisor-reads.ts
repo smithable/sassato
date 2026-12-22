@@ -2,7 +2,10 @@
 // a task in review at its latest submission with no verdict, asked of a role by name or of a slot of a kind. Its reader never
 // owns the task, so a start for it is checked against the submission in place of the ownership: here, and nowhere else.
 import type { Row, Store } from './storage.js';
+import { send } from './coordination.js';
+import { activeStop } from './control.js';
 import { check } from './errors.js';
+import { holdActive } from './install-hold.js';
 import { slotOf, slotsOf } from './kinds.js';
 import { providerOfFamily } from './model-needs.js';
 import { familyOf, placementCheck } from './placement.js';
@@ -47,36 +50,73 @@ export const readOf = (w: Row): (ReadRef & { task: string }) | undefined => {
   return context.read ? { ...context.read, task: context.task_id } : undefined;
 };
 
+export interface Reader { role: string; /** started or told for it; gave the task's last verdict; or there with no work */ how: 'its own' | 'last verdict' | 'free' }
 /**
- * The live slot a kind's read belongs to, so that no second one is started for it: the one started for the task, else the one
- * that gave the task's last verdict (a reread goes on with it, also at number 0), else one that is there with no work.
+ * The slot a kind's read belongs to, so that no second one is started, woken or heard for it: the one a start is asked for, or
+ * that was started or told for it; else the one that gave the task's last verdict (a reread goes on with it, also at number
+ * 0); else one that is there with no work.
  */
-export function slotFor(s: Store, read: OpenRead, kind: string): string | undefined {
+export function readerOf(s: Store, read: OpenRead, kind: string): Reader | undefined {
+  const asked = requests(s, read, undefined, kind).find((e) => pending(s, e));
+  if (asked) return { role: String(asked.role), how: 'its own' };
   const slots = slotsOf(s, kind).slots.filter((role) => (live(s, role) || attended(s, role)) && mayGive(s, read, role));
-  const launched = slots.find((role) => { const w = live(s, role); return w && readOf(w)?.task === read.task; });
-  if (launched) return launched;
+  const own = slots.find((role) => { const w = live(s, role); return w && readOf(w)?.task === read.task || told(s, read, role); });
+  if (own) return { role: own, how: 'its own' };
   const last = s.get("SELECT actor FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('review-approved','review-rejected') ORDER BY id DESC LIMIT 1", s.ws, read.task)?.actor;
-  if (slots.includes(String(last))) return String(last);
-  return slots.find((role) => !s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND (owner=? OR owner IS NULL AND for_role=?) AND status NOT IN ('done','dropped','blocked') LIMIT 1", s.ws, role, role)
-    && takesNew(s, role));
+  if (slots.includes(String(last))) return { role: String(last), how: 'last verdict' };
+  const free = slots.find((role) => !s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND (owner=? OR owner IS NULL AND for_role=?) AND status NOT IN ('done','dropped','blocked') LIMIT 1", s.ws, role, role) && takesNew(s, role));
+  return free === undefined ? undefined : { role: free, how: 'free' };
 }
+const told = (s: Store, read: OpenRead, role: string): boolean => {
+  const w = live(s, role);
+  return !!s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor-read' AND entity_id=? AND action='given' AND json_extract(detail,'$.submission')=?
+    AND json_extract(detail,'$.worker_id') IS ? AND json_extract(detail,'$.generation') IS ? LIMIT 1`, s.ws, role, read.submission, w?.id ?? null, w?.generation ?? null);
+};
+
+/**
+ * Whose a read asked of a kind is, when that is not `role`: a name under the setting is then neither woken for it nor heard.
+ * Undefined for a role the read names, for a name outside the setting (today's rule: the first slot gives it) and while the
+ * read has no reader. `waking`: a slot that is only free is told by mail (tellReaders), when it is chosen.
+ */
+export function readIsOf(s: Store, task: string, role: string, waking = false): string | undefined {
+  if (!underWorkers(s, role)) return undefined;
+  const read = openReads(s).find((r) => r.task === task);
+  if (!read || read.named.includes(role)) return undefined;
+  const readers = read.kinds.filter((kind) => slotOf(s, role, kind)).map((kind) => readerOf(s, read, kind));
+  if (!readers.length || readers.some((r) => r?.role === role && !(waking && r.how === 'free'))) return undefined;
+  return readers.find((r) => r)?.role ?? (waking ? 'a reader still to be chosen' : undefined);
+}
+
+/** Tells a live slot that a kind's read is its own, once: it was free when it was chosen, which may be long after the submission. */
+export function tellReaders(s: Store): { task: string; role: string; message: string }[] {
+  if (!workspaceSettings(s).workers_names?.length || activeStop(s, [s.requireActor()]) || holdActive(s)) return [];
+  return openReads(s).flatMap((read) => read.kinds.flatMap((kind) => {
+    const reader = readerOf(s, read, kind);
+    if (reader?.how !== 'free' || !underWorkers(s, reader.role)) return [];
+    const { role } = reader, w = live(s, role);
+    const mail = send(s, [role], `The review of ${read.task} (${read.row.title}), asked of ${kind}, is yours: read what was submitted and record your verdict with sassato review ${read.task} --approve or --reject --expect ${read.row.version} --note TEXT. The task stays its author's.`, {});
+    s.event('supervisor-read', role, 'given', { task: read.task, submission: read.submission, kind, worker_id: w?.id ?? null, generation: w?.generation ?? null, message: mail.id });
+    return [{ task: read.task, role, message: String(mail.id) }];
+  }));
+}
+
 /** Not one that is asked to finish, or above its model's number: such a worker takes no new read, only a reread. */
 const takesNew = (s: Store, role: string): boolean => {
   const w = live(s, role);
-  return !w || w.state === 'running' && !idleRequest(s, w) && !(underWorkers(s, role) && aboveNumber(s, role));
+  return !activeStop(s, [role]) && (!w || w.state === 'running' && !idleRequest(s, w) && !(underWorkers(s, role) && aboveNumber(s, role)));
 };
 
 /** The read a live worker under the setting still has to give. It keeps its generation, at number 0 too. */
 export const readHeld = (s: Store, role: string): string | undefined => !underWorkers(s, role) ? undefined
-  : openReads(s).find((read) => read.named.includes(role) ? mayGive(s, read, role) : read.kinds.some((kind) => slotFor(s, read, kind) === role))?.task;
+  : openReads(s).find((read) => read.named.includes(role) ? mayGive(s, read, role) : read.kinds.some((kind) => readerOf(s, read, kind)?.role === role))?.task;
 
 /** The reads with no reader: `role` for one asked by name, `kind` for one asked of a kind. Only names under the setting. */
 export function readsToPlace(s: Store): (OpenRead & { role?: string; kind?: string })[] {
   const names = workspaceSettings(s).workers_names ?? [], out: (OpenRead & { role?: string; kind?: string })[] = [];
   if (!names.length) return out;
   for (const read of openReads(s)) {
-    for (const role of read.named) if (names.includes(role) && !live(s, role) && !attended(s, role) && !started(s, read, role)) out.push({ ...read, role });
-    for (const kind of read.kinds) if (names.some((role) => slotOf(s, role, kind)) && !slotFor(s, read, kind) && !started(s, read, undefined, kind)) out.push({ ...read, kind });
+    for (const role of read.named) if (names.includes(role) && !live(s, role) && !attended(s, role) && !requests(s, read, role).some((e) => pending(s, e))) out.push({ ...read, role });
+    for (const kind of read.kinds) if (names.some((role) => slotOf(s, role, kind)) && !readerOf(s, read, kind)) out.push({ ...read, kind });
   }
   return out;
 }
@@ -84,8 +124,7 @@ const requests = (s: Store, read: OpenRead, role?: string, kind?: string): Row[]
   s.all(`SELECT id,entity_id role FROM events WHERE workspace_id=? AND entity='supervisor-start' AND action='requested' AND json_extract(detail,'$.read.submission')=?
     AND ${kind ? "json_extract(detail,'$.read.kind')=?" : 'entity_id=?'} ORDER BY id`, s.ws, read.submission, kind ?? role ?? '');
 /** A start asked for this read has no outcome yet. */
-const started = (s: Store, read: OpenRead, role?: string, kind?: string): boolean => requests(s, read, role, kind)
-  .some((e) => s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='supervisor-start' AND entity_id=?", s.ws, e.role)!.id === e.id);
+const pending = (s: Store, e: Row): boolean => s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='supervisor-start' AND entity_id=?", s.ws, e.role)!.id === e.id;
 /** Two starts for one submission since the settings last changed, refused or ended with no verdict: no third (T4268's rule). */
 export function startedTwice(s: Store, read: OpenRead, role?: string, kind?: string): boolean {
   const since = Number(s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='workspace' AND action='settings-updated'", s.ws)?.id ?? 0);

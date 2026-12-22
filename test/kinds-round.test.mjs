@@ -125,9 +125,12 @@ test('a requested read launches its reader, which binds and judges the task with
   const context=JSON.parse(k.worker(f).context);assert.deepEqual([context.task_id,context.read],[id,asked.read]);
   await until(()=>k.worker(f)?.generation===1&&k.worker(f).state==='reconciling','the launched generation');
   f.task=f.s.task(id);f.task.id=id;
-  const {ready,endWaiter}=await k.handingOver(run,1);
+  const {assignment,ready,endWaiter}=await k.handingOver(run,1);
   assert.match(JSON.parse(readFileSync(fake.seen,'utf8')).argv.at(-1),new RegExp(`for the review of ${id}[^]*do not take it`));
   assert.deepEqual({...f.s.get('SELECT mode,task_id FROM checkout_bindings WHERE role=? AND released_at IS NULL',ROLE)},{mode:'review',task_id:Number(id.slice(1))});
+  // Its first wait delivers the submission it was started for; it waits on from there.
+  const woken=json(await fake.ask(1,'wake','--since',String(assignment.handled_cursor),'--idle-minutes','50','--settle','0'));
+  assert.deepEqual([woken.reason,woken.task],['review-submitted',id]);assignment.handled_cursor=woken.cursor;
   await endWaiter();f.s.run("UPDATE receipts SET state='done' WHERE recipient=?",ROLE);
   const requests=()=>f.s.get("SELECT count(*) n FROM events WHERE entity='supervisor-idle' AND entity_id=? AND action='requested' AND json_extract(detail,'$.worker_id')=?",ROLE,k.worker(f).id).n;
   await successorRound(f.s,Date.now(),run.io);assert.equal(requests(),0,'kept while the read waits');

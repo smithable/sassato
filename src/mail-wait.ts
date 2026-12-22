@@ -1,3 +1,4 @@
+import { readIsOf } from './supervisor-reads.js';
 import { claimable, claimedAsSent, claimKindMail, kindDue, noticeUnclaimed, offerKey, sweepClaims, unclaimedNotice } from './kind-mail.js';
 import { kindsOf } from './kinds.js';
 import { WAKEABLE_TASK_SQL, offeredTask } from './pick.js';
@@ -190,7 +191,7 @@ function workflow(s:Store,actor:string,event:Row):WaitResult|undefined {
       // when someone other than its owner created it, else every eligible role as before.
       const reviewers=asked(s,id,task);
       if(task.status==='review'&&task.reviewed_by===null&&(task.owner!==actor||s.role(actor).kind==='human')&&
-        (!reviewers.length||reviewers.includes(actor)))
+        (!reviewers.length||reviewers.includes(actor))&&!readIsOf(s,event.entity_id,actor,true))
         return {...base,reason:'review-submitted',task:event.entity_id,version};
       // The owner still needs its blocker/answer notification below, even though
       // an agent owner is not an eligible reviewer of the restored submission.

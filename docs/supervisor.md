@@ -657,7 +657,9 @@ command sets it yet, and with it empty nothing below is reached. For a name in i
 stand before the setting as they do before the lists.
 
 - **A finished worker** is asked to finish when its model has more places taken than its number, else offered a ready task on
-  the same files as before, else asked to finish. A worker is never asked while it holds work. A **parked task does not keep
+  the same files as before, else asked to finish. A task on offer to one worker is offered to no other. When a worker under
+  the setting takes a task that names no role, the setting is asked again: above its number, on an entry for reviews only,
+  or started for a read, it is refused; work that names it goes on. A worker is never asked while it holds work. A **parked task does not keep
   its generation**: the task stays the name's, and `ready`, the replacement's read and the check before the signal let it pass
   for this finish only. A hand-over to a new generation, and every name outside the setting, keep the rule of T3664 and T3779.
 - **A requested read** comes before any task to do. It is a task in review at its latest submission with no verdict, asked of a
@@ -670,8 +672,11 @@ stand before the setting as they do before the lists.
   - *The reader* binds its own checkout in the mode `review` and is told to give its verdict and take nothing else. It keeps
     its generation while a read is asked of it, at number 0 too, so a reread goes on with it while the rules still let it read
     that author. Then it is asked to finish and is offered no task; it is never ended by age.
-  - *A kind's read* belongs to the live slot started for it, else to the one that gave the task's last verdict, else to one
-    with no work whose model is not above its number; only with none of these is a reader started.
+  - *A kind's read* has one reader: the slot started for it or told of it, else the one that gave the task's last verdict,
+    else one with no work whose model is not above its number; only with none of these is a reader started. Among names under
+    the setting only that one is woken by the submission, and a verdict of another is refused with the reader's name. A slot
+    that is only free is told by one mail in the supervisor's round (event `supervisor-read`), since it may be chosen long
+    after the submission. A slot outside the setting is woken and heard as before.
   - Two starts for one submission that brought no verdict are followed by no third until the settings change.
 - **A ready task with no worker** starts on the first entry in order that may do it and has a free place, on the lowest free
   name of the entry's family (`opus-2`; `sonnet-opus-1` with an advisor). The entry's model and advisor are written on that
@@ -681,7 +686,9 @@ stand before the setting as they do before the lists.
   refused twice in a day since it or the settings changed is left alone.
 - `role set --at-next-start` is refused for a name under the setting: the numbers choose its model.
 - **The log** has `workers` with `acted: true`: `finished` with what was decided, or `step: start-asked` with the task, the
-  role, the model and, for a read, the submission. `sassato workers` and `pick` give the reason a task waits.
+  role, the model and, for a read, the submission. `sassato workers` and `pick` ask the same questions
+  as the round, free names and standing offers included, and give the reason a task waits. Only a recovery in progress is
+  known to the round alone.
 
 ### Restarting a dead generation (T2425 slice 3)
 
