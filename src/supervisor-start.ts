@@ -53,10 +53,16 @@ export function runsOn(s: Store, role: string, task: string): RunsOn {
 export const askStart = (s: Store, role: string, detail: Row & { task: string; checkout: string }): number =>
   s.event(START, role, 'requested', { ...detail, ...runsOn(s, role, detail.task) });
 
-/** At the commit: the start runs on what its request says, or it is refused. A request of an older build does not say. */
-export function assertRunsOn(s: Store, role: string, asked: Asked): void {
+/** What a captured configuration and the effort chosen for it really launch: a later read of the role says nothing of them. */
+export function launchesOn(configuration: Row, effort: string | null): RunsOn {
+  const args = configuration.argv_template as string[], at = args.indexOf('--advisor');
+  return { provider: configuration.provider, model: configuration.model ?? null, advisor: at < 0 ? null : args[at + 1], effort };
+}
+
+/** The start runs on what its request says, or it is refused: by the records, or by what was captured. A request of an older
+ * build does not say. */
+export function assertRunsOn(s: Store, role: string, asked: Asked, now = runsOn(s, role, asked.task)): void {
   if (asked.advisor === undefined) return;
-  const now = runsOn(s, role, asked.task);
   for (const key of ['provider', 'model', 'advisor', 'effort'] as const)
     check(now[key] === asked[key], `The start was asked for with ${key} ${asked[key] ?? 'not set'}, and ${role} would now run with ${now[key] ?? 'not set'}: ask again`, 4);
 }

@@ -641,8 +641,8 @@ policy's `maximum_workers`.
 - **What keeps its place.** A replacement keeps its record. A restart of a dead generation takes over that generation's
   place in the transaction that retires it, and is held to the limit at its launch intent, as before. An offer takes none.
 - **What the start runs on** is on the request: `provider`, `model`, `advisor` and `effort` (the task's, else the role's).
-  They are compared with the role and the task before the checks and again in the transaction of the launch intent; a
-  difference refuses the start and gives its place and its picked task back. A request an older build wrote has no `advisor`
+  They are compared with the role and the task before the checks and again in the transaction of the launch intent, and in
+  between with the configuration and the effort the launch captured; a difference refuses the start and gives its place and its picked task back. A request an older build wrote has no `advisor`
   and is not compared.
 - The attended probe is a person at a terminal: its record takes a place, and it is not held to the limit.
 

@@ -32,7 +32,7 @@ import { FixtureController, pendingStoppedRecovery, type FixtureLaunchSecret } f
 import { positivelyGone } from './supervisor-monitor.js';
 import { acquireSupervisorLock, type SupervisorLease } from './supervisor-locks.js';
 import { getSupervisorPolicy, type SupervisorPolicy } from './supervisor-policy.js';
-import { assertRunsOn, codexReady, openStart, rolesAsked, startable, startConfiguration, START, START_FRESH_MS, type Asked } from './supervisor-start.js';
+import { assertRunsOn, codexReady, launchesOn, openStart, rolesAsked, startable, startConfiguration, START, START_FRESH_MS, type Asked } from './supervisor-start.js';
 import { decideStartMode, readStartEvidence } from './supervisor-startmode.js';
 import { RESTART, restartable, restartDead, restartStillAllowed } from './supervisor-restart.js';
 import { getNotificationProgress } from './notification-progress.js';
@@ -528,6 +528,8 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     effort = startEffort(s, role, asked.task);
     io.log({ event: 'effort', role, task: asked.task, effort: effort.effort, source: effort.source });
     verifySupervisedOptions(configuration, effort.effort);
+    // What was captured, not the records again: a change made and undone between the two reads is seen only here.
+    assertRunsOn(s, role, asked, launchesOn(configuration, effort.effort));
     // Read again after the waits above, from what is launched: the provider must still match the request.
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider) && configuration.role_settings?.provider === restartProvider, 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
     secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}`, start_request: asked.id }, maintenance, true, () => {

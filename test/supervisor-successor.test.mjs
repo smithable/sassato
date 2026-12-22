@@ -1121,6 +1121,23 @@ test('a start is refused, and its place given back, when what it runs on changed
   });
 });
 
+test('a start is refused when what it captured is not what was asked for, though the records say so again (T4726)',async t=>{
+  const settings=(f,advisor)=>asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),advisor}));
+  for(const [name,set,reason] of [
+    ['the task\'s effort',(f,away)=>f.s.run('UPDATE tasks SET effort=? WHERE id=?',away?'medium':'high',f.s.task(f.task.id).id),/asked for with effort high, and builder would now run with medium/],
+    ['the advisor',(f,away)=>settings(f,away?{builder:'claude-opus-5-6'}:{}),/asked for with advisor not set, and builder would now run with claude-opus-5-6/],
+    ['the model',(f,away)=>f.s.run("UPDATE roles SET model=? WHERE name='builder'",away?'claude-opus-5-5':'claude-opus-5-6'),/asked for with model claude-opus-5-6, and builder would now run with claude-opus-5-5/],
+  ])await t.test(name,async t=>{
+    const {f,log,units,io,ask,outcome}=unstarted(t);set(f,false);json(ask());
+    // Changed after the first check, and back before the launch intent's.
+    const plain=io.log;let seen=0;
+    io.log=e=>{plain(e);if(e.event==='start-mode'){seen++;set(f,true);}if(e.event==='effort'){seen++;set(f,false);}};
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(seen,2);assert.deepEqual(outcome().map(row=>row.action),['requested','refused'],JSON.stringify(log));assert.match(outcome()[1].reason,reason);
+    assert.equal(worker(f),undefined);assert.equal(units.started.length,0);assert.equal(placesTaken(f.s).size,0);
+  });
+});
+
 test('a request is as old as the clock says, also where the round began long before',async t=>{
   const {f,units,io,ask,outcome}=unstarted(t);json(ask());
   f.s.run('DROP TRIGGER immutable_events_update');
