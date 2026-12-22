@@ -32,7 +32,7 @@ import { FixtureController, pendingStoppedRecovery, type FixtureLaunchSecret } f
 import { positivelyGone } from './supervisor-monitor.js';
 import { acquireSupervisorLock, type SupervisorLease } from './supervisor-locks.js';
 import { getSupervisorPolicy, type SupervisorPolicy } from './supervisor-policy.js';
-import { codexReady, openStart, rolesAsked, startable, startConfiguration, START, START_FRESH_MS, type Asked } from './supervisor-start.js';
+import { assertRunsOn, codexReady, openStart, rolesAsked, startable, startConfiguration, START, START_FRESH_MS, type Asked } from './supervisor-start.js';
 import { decideStartMode, readStartEvidence } from './supervisor-startmode.js';
 import { RESTART, restartable, restartDead, restartStillAllowed } from './supervisor-restart.js';
 import { getNotificationProgress } from './notification-progress.js';
@@ -510,6 +510,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     const restartProvider = asked.provider ?? 'codex';
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider), 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
     assertFinishStart(s, role, asked);
+    assertRunsOn(s, role, asked);
     await codexReady(s, role);
     supervisedRuntime(s.path, randomUUID(), 1);
     startClear(s, role, now, io);
@@ -535,6 +536,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
         check(!holdActive(s) && !installTransition(s, now), 'An install interrupted first-start admission', 4);
         verifyReservations(s, role, asked, io, confirmed);
         assertFinishStart(s, role, asked);
+        assertRunsOn(s, role, asked);
       };
     });
   } catch (error) {

@@ -8,7 +8,7 @@ import { activeStop } from './control.js';
 import { send } from './coordination.js';
 import { isOwnedUnblockedOpenTask } from './checkouts.js';
 import { holdActive, holdReason } from './install-hold.js';
-import { openStart, startable, START, type Asked } from './supervisor-start.js';
+import { askStart, noPlace, openStart, startable, type Asked } from './supervisor-start.js';
 import { change, pendingHandoff } from './tasks.js';
 import { currentReservation, holdOf, liveFor, slotOf } from './kinds.js';
 import { placementCheck, roleClasses } from './placement.js';
@@ -81,6 +81,8 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
     if (placementRole(s, role)) return { reason: 'the placement step gives this role its next work' };
     const held = holdActive(s);
     if (held) return { reason: holdReason(held) };
+    const full = noPlace(s, role);
+    if (full) return { reason: full };
     startable(s, role, undefined, checkout, true, (condition, verify) => { if (condition !== 'task') verify(); });
     // Work that came for the role after the last guard goes first: there is no session left to see it.
     const arrived = s.get("SELECT * FROM tasks WHERE workspace_id=? AND (owner=? OR (owner IS NULL AND for_role=?)) AND status NOT IN ('done','dropped') ORDER BY priority DESC,id LIMIT 1", s.ws, role, role);
@@ -93,15 +95,15 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
       row = s.task(lines[0].task); reason = lines[0].why;
     }
   } catch (error) { return { reason: String((error as Error).message ?? error).slice(0, 1000) }; }
-  const task = `T${row.id}`, { provider, model } = s.role(role);
+  const task = `T${row.id}`;
   if (row.for_kind && !row.owner) {
     // T4155: work for a kind is held for this start, its request written first and kept the role's last START event.
-    const request = s.event(START, role, 'requested', { task, checkout, by: FINISH, picked, provider, model, reserved: { kind: row.for_kind, retired: retiring ?? null } });
+    const request = askStart(s, role, { task, checkout, by: FINISH, picked, reserved: { kind: row.for_kind, retired: retiring ?? null } });
     change(s, row, { owner: role }, 'assigned', { note: `Held for ${role}'s fresh start by the supervisor: ${reason}`, reservation: { request, kind: row.for_kind, slot: role } });
     return { task, reason };
   }
   if (row.owner !== role) change(s, row, { owner: role, for_role: role }, 'assigned', { note: `Given to ${role} by the supervisor for a fresh start: ${reason}` });
-  s.event(START, role, 'requested', { task, checkout, by: FINISH, picked, provider, model });
+  askStart(s, role, { task, checkout, by: FINISH, picked });
   return { task, reason };
 }
 

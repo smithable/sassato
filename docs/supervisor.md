@@ -629,6 +629,23 @@ the supervisor logs what it would decide beside what it decided, and `sassato wo
   pair of decisions while the task's version (or the generation) stands and the service runs. With no number set, during
   a STOP of the supervisor or during an install hold there is none. A failure is logged as `skipped` and the round goes on.
 
+### A start's place, and what it runs on (T4726)
+
+The second step of [workers-per-model.md](workers-per-model.md). The numbers per model still decide nothing: the limit is the
+policy's `maximum_workers`.
+
+- **The place is taken in the transaction that asks.** `supervise start`, start-all, the start after a finish and the
+  placement step all count there, so of two requests for the last place one is refused, at once and with the reason. The count
+  is one place a role: a managed record in any state, `exited` and `stopped` included, or a start asked for with no outcome.
+  The launch intent counts the same way. A refusal or a verified retirement gives the place back.
+- **What keeps its place.** A replacement keeps its record. A restart of a dead generation takes over that generation's
+  place in the transaction that retires it, and is held to the limit at its launch intent, as before. An offer takes none.
+- **What the start runs on** is on the request: `provider`, `model`, `advisor` and `effort` (the task's, else the role's).
+  They are compared with the role and the task before the checks and again in the transaction of the launch intent; a
+  difference refuses the start and gives its place and its picked task back. A request an older build wrote has no `advisor`
+  and is not compared.
+- The attended probe is a person at a terminal: its record takes a place, and it is not held to the limit.
+
 ### Restarting a dead generation (T2425 slice 3)
 
 `sassato workspace set --restart-roles ROLE --as HUMAN` (human only, a subset of `real_roles`, empty by default) is the

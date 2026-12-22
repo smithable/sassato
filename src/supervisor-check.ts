@@ -16,7 +16,7 @@ import { effectiveClaude } from './claude-model.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { heldLocks } from './supervisor-service.js';
-import { openStart, startable } from './supervisor-start.js';
+import { noPlace, openStart, startable } from './supervisor-start.js';
 import { blockedRole } from './supervisor-successor.js';
 import { systemdUnits } from './supervisor-unit.js';
 import { roleAdvisor, workspaceSettings } from './workspace-settings.js';
@@ -128,7 +128,7 @@ export function checkFirstStart(s: Store, target: string, input: { task?: string
     need('runtime-directory', () => host.runtime && statSync(host.runtime).isDirectory(), 'XDG_RUNTIME_DIR does not name an existing directory in this CLI environment.', 'Check the runtime directory in the supervisor user environment.');
     need('policy-role', () => policy?.worker_roles.includes(role), 'The supervisor policy does not include this role.', 'Have a human configure the supervisor policy or add this worker role.');
     need('policy-repository', () => policy && checkout && policy.repository_ids.includes(registeredCheckout(s, checkout).repository_id), 'The supervisor policy does not include the checkout repository.', 'Have a human check the repository IDs in the supervisor policy.');
-    need('policy-capacity', () => policy && Number(s.get("SELECT count(*) n FROM managed_workers WHERE controller_id=? AND state NOT IN ('exited','stopped')", policy.controller_id)!.n) < policy.maximum_workers,
+    need('policy-capacity', () => policy && !noPlace(s, role),
       'The policy is missing or its worker limit has been reached.', 'Check the supervisor policy and wait for a worker slot.');
     if (policy && checkout && task) verify('controller-reservations', () => {
       reservations(s, role, checkout!, task, host);

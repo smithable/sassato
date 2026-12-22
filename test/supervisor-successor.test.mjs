@@ -1,7 +1,7 @@
 import { setHold, settleHold } from '../dist/install-hold.js';
 import { reportLong,startNext } from '../dist/supervisor-next.js';
 import { withdrawHandover } from '../dist/supervisor-handover.js';
-import { openStart } from '../dist/supervisor-start.js';
+import { openStart,placesTaken } from '../dist/supervisor-start.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask,answerQuestion,askHuman,handoffTask,takeTask,noteTask,updateTask } from '../dist/tasks.js';
@@ -1097,10 +1097,28 @@ test('a first start cut off before its outcome was written is closed from what w
   f.s.run("CREATE TRIGGER no_outcome BEFORE INSERT ON events WHEN NEW.entity='supervisor-start' AND NEW.action!='requested' BEGIN SELECT RAISE(ABORT,'cut off'); END");
   await successorRound(f.s,Date.now(),io);
   assert.deepEqual(outcome().map(row=>row.action),['requested'],JSON.stringify(log));
+  assert.deepEqual([...placesTaken(f.s)],['builder'],'its record and its open request are one place (T4726)');
   f.s.run('DROP TRIGGER no_outcome');
   await successorRound(f.s,Date.now(),io);
   assert.deepEqual(outcome().map(row=>row.action),['requested','started'],JSON.stringify(log));
   assert.equal(units.started.length,1);assert.equal(mailTo(f,'first').length,0);
+});
+
+test('a start is refused, and its place given back, when what it runs on changed since it was asked for (T4726)',async t=>{
+  const real=FixtureController.prototype.assertIdle;t.after(()=>{FixtureController.prototype.assertIdle=real;});
+  const effort=f=>f.s.run("UPDATE roles SET reasoning_effort='max' WHERE name='builder'");
+  const advisor=f=>asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),advisor:{builder:'claude-opus-5-6'}}));
+  for(const [name,alter,late,reason] of [
+    ['the effort',effort,false,/asked for with effort .*, and builder would now run with max/],
+    ['the advisor',advisor,false,/asked for with advisor not set, and builder would now run with claude-opus-5-6/],
+    ['the advisor, during the last idle checks',advisor,true,/asked for with advisor not set/],
+  ])await t.test(name,async t=>{
+    const {f,log,units,io,ask,outcome}=unstarted(t);json(ask());let altered=0;
+    if(late)FixtureController.prototype.assertIdle=async function(...args){await real.apply(this,args);if(!altered++)alter(f);};else alter(f);
+    await successorRound(f.s,Date.now(),io);FixtureController.prototype.assertIdle=real;
+    assert.deepEqual(outcome().map(row=>row.action),['requested','refused'],JSON.stringify(log));assert.match(outcome()[1].reason,reason);
+    assert.equal(worker(f),undefined);assert.equal(units.started.length,0);assert.equal(placesTaken(f.s).size,0);
+  });
 });
 
 test('a request is as old as the clock says, also where the round began long before',async t=>{
@@ -1474,6 +1492,7 @@ test('an enrolled dead Claude worker starts again with the same provider',async 
   assert.equal(request.by,'restart');
   assert.equal(request.provider,'claude');
   assert.equal(request.task,f.task.id);
+  assert.deepEqual([...placesTaken(f.s)],['builder'],'the restart has the place of the dead generation (T4726)');
 
   await successorRound(f.s,Date.now(),io);
   assert.equal(outcome().at(-1).action,'started',JSON.stringify(outcome()));

@@ -7,7 +7,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { processIdentity, setRole } from '../dist/coordination.js';
@@ -15,7 +16,10 @@ import { addTask, takeTask } from '../dist/tasks.js';
 import { requestStop, resumeWork } from '../dist/control.js';
 import { setHold } from '../dist/install-hold.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
-import { setSupervisorPolicy } from '../dist/supervisor-policy.js';
+import { getSupervisorPolicy, setSupervisorPolicy } from '../dist/supervisor-policy.js';
+import { noPlace, openStart, placesTaken, requestStart } from '../dist/supervisor-start.js';
+import { startAll } from '../dist/supervisor-startall.js';
+import { startNext } from '../dist/supervisor-next.js';
 import { registerCheckout } from '../dist/checkouts.js';
 import { successorRound } from '../dist/supervisor-successor.js';
 import { parseWorkers, placesOf, setWorkers, wouldDecide, workersReport } from '../dist/workers.js';
@@ -218,4 +222,76 @@ test('the commands: the report for a reader and as JSON, a number set by a named
   assert.equal(f.s.get('SELECT max(id) id FROM events').id, last, 'the report writes nothing');
   assert.equal(f.run(['workspace', 'set', '--workers', 'none']).status, 0);
   assert.equal(workspaceSettings(f.s).workers, undefined);
+});
+
+// T4726, step 2: a place is taken in the transaction that asks, and the request says what the start runs on.
+const own = (f, role, more = {}) => { const id = f.task(`For ${role}`, { needs: 'opus', ...more }); f.as(role, () => takeTask(f.s, id)); return id; };
+const FULL = /workers are all in use or asked for/;
+
+test('of two starts asked for at once, one takes the last place and the other is refused (T4726)', async (t) => {
+  const f = fixture(t, { maximum: 2 });
+  f.live('opus-3', { model: NEW });
+  const url = (file) => JSON.stringify(new URL(`../dist/${file}.js`, import.meta.url).href);
+  // Each has read that a place is free, and says so, before either writes.
+  const ask = (role) => spawn(process.execPath, ['--input-type=module', '-e', `
+    import { Store } from ${url('storage')}; import { noPlace, requestStart } from ${url('supervisor-start')};
+    const s = new Store(${JSON.stringify(f.s.path)}, 'human'); s.use('team');
+    console.log(noPlace(s, '${role}') ?? 'free');
+    process.stdin.once('data', () => { try { requestStart(s, '${role}', '${own(f, role)}', '${f.checkout}'); console.log('asked'); } catch (e) { console.log(e.message); } s.close(); process.exit(0); });`], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const children = ['opus-1', 'opus-2'].map(ask), out = children.map(() => '');
+  children.forEach((c, i) => c.stdout.on('data', (d) => { out[i] += d; }));
+  await Promise.all(children.map((c) => once(c.stdout, 'data')));
+  assert.deepEqual(out.map((x) => x.trim()), ['free', 'free']);
+  const ended = children.map((c) => once(c, 'close'));
+  for (const c of children) c.stdin.write('go\n');
+  await Promise.all(ended);
+  const said = out.map((x) => x.trim().split('\n')[1]).sort((a, b) => (a === 'asked' ? -1 : 1));
+  assert.equal(said[0], 'asked'); assert.match(said[1], FULL);
+  assert.equal(placesTaken(f.s).size, 2);
+});
+
+test('every route that asks for a start is held to the ceiling, and a refusal or a removed record gives the place back (T4726)', (t) => {
+  const f = fixture(t, { maximum: 1 });
+  setWorkspaceSettings(f.s, { pick_start_roles: ['opus-2'] });
+  const one = own(f, 'opus-1'), room = { load: 0, mem: 64_000 };
+  f.task('Next work', { needs: 'opus' });
+  const requests = () => f.s.get("SELECT count(*) n FROM events WHERE entity='supervisor-start' AND action='requested'").n;
+  const routes = () => ({
+    human: (() => { try { requestStart(f.s, 'opus-1', one, f.checkout); return 'asked'; } catch (e) { return e.message; } })(),
+    finish: f.as('lead', () => f.s.tx(() => startNext(f.s, 'opus-2', f.checkout, room))).reason,
+    service: f.as('lead', () => startAll(f.s, { log() {} }, ['claude'], () => ({ state: 'current' }))).find((x) => x.role === 'opus-1').reason,
+  });
+  f.asked('sol-1');
+  const before = requests(), full = routes();
+  assert.match(full.human, FULL); assert.match(full.finish, FULL);
+  assert.equal(requests(), before, 'nothing is asked for');
+  assert.equal(f.s.get("SELECT count(*) n FROM tasks WHERE owner='opus-2'").n, 0, 'and no task is given');
+  f.s.event('supervisor-start', 'sol-1', 'refused', { reason: 'no' });
+  assert.equal(noPlace(f.s, 'opus-1'), undefined);
+  f.live('sol-2', { state: 'blocked' });
+  assert.match(noPlace(f.s, 'opus-1'), FULL, 'a record in an uncertain state holds its place');
+  assert.equal(noPlace(f.s, 'sol-2'), undefined, 'its own place is no hindrance to it');
+  f.s.run("DELETE FROM managed_transitions WHERE worker_id='w-sol-2'"); f.s.run("DELETE FROM managed_workers WHERE role='sol-2'");
+  assert.equal(routes().human, 'asked');
+});
+
+test('a request says what the start runs on, and its place is that model\'s until its outcome (T4726)', (t) => {
+  const f = fixture(t, { workers: `${PAIR}=1,${OLD}=0` });
+  requestStart(f.s, 'sonnet-opus-1', own(f, 'sonnet-opus-1', { needs: 'sonnet', effort: 'high' }), f.checkout);
+  const { provider, model, advisor, effort } = openStart(f.s, 'sonnet-opus-1');
+  assert.deepEqual({ provider, model, advisor, effort }, { provider: 'claude', model: 'claude-sonnet-5-6', advisor: NEW, effort: 'high' });
+  setRole(f.s, 'sonnet-opus-1', { model: OLD }); setWorkspaceSettings(f.s, { advisor: {} });
+  assert.deepEqual(count(f), { [PAIR]: '1 of 1', [OLD]: '0 of 0' });
+  // The record made for it, its outcome not written yet, is the same place.
+  f.live('sonnet-opus-1', { state: 'starting', model: 'claude-sonnet-5-6', advisor: NEW });
+  assert.equal(placesTaken(f.s).size, 1); assert.equal(count(f)[PAIR], '1 of 1');
+});
+
+test('a number lowered under the places taken ends nothing and takes back no request (T4726)', (t) => {
+  const f = fixture(t, { workers: `${NEW}=2` });
+  f.live('opus-1', { model: NEW }); requestStart(f.s, 'opus-2', own(f, 'opus-2'), f.checkout);
+  setWorkers(f.s, NEW, '0');
+  assert.deepEqual(count(f), { [NEW]: '2 of 0' });
+  assert.ok(openStart(f.s, 'opus-2')); assert.equal(getSupervisorPolicy(f.s).maximum_workers, 6);
+  assert.equal(noPlace(f.s, 'opus-3'), undefined, 'the number decides nothing yet: the ceiling does');
 });

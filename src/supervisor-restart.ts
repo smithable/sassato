@@ -6,7 +6,7 @@
 import type { Row, Store } from './storage.js';
 import { getCheckpoint } from './checkpoints.js';
 import { SUPERVISED } from './supervisor-kind.js';
-import { openStart, START } from './supervisor-start.js';
+import { askStart, openStart } from './supervisor-start.js';
 import { retireHeld, type RetireIo } from './supervisor-retire.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { activeStop } from './control.js';
@@ -116,7 +116,8 @@ export function restartDead(s: Store, w: Row, now: number, io: RestartIo): void 
     check(!moved, 'The tasks of the role changed while the generation was looked at', 4);
     if (!task) return void s.event(RESTART, role, 'retired-idle', { ...base, reason });
     const ending = s.get("SELECT id,action FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action IN ('ending-silent','back-to-running') AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? ORDER BY id DESC LIMIT 1", s.ws, RESTART, role, w.id, generation);
-    s.event(START, role, 'requested', { task, checkout, by: 'restart', provider: w.provider, try: tries + 1, ...(ending?.action === 'ending-silent' ? { silent_record: ending.id } : {}) });
+    // No place is asked for: the dead generation's goes over to its restart in this transaction (T4726).
+    askStart(s, role, { task, checkout, by: 'restart', try: tries + 1, ...(ending?.action === 'ending-silent' ? { silent_record: ending.id } : {}) });
     s.event(RESTART, role, 'asked', { ...base, try: tries + 1, task, checkout, reason });
   };
   try { retireHeld(s, role, reason, io, 'restart', ask); }

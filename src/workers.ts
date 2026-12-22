@@ -15,7 +15,7 @@ import { idleBlocker, workBlocker } from './supervisor-idle.js';
 import { areasClosedLast, releasedAt, said, SAME_FILES_MS } from './supervisor-next.js';
 import { liveWorker, noRoomNow, PLACEMENT, placementRoles, type Room } from './supervisor-placement.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
-import { openStart, rolesAsked } from './supervisor-start.js';
+import { openStart, placesTaken, rolesAsked } from './supervisor-start.js';
 import { providerHold } from './usage-readings.js';
 import { coordinators, MAX_WORKERS, roleAdvisor, saveWorkers, workspaceSettings, type WorkerEntry } from './workspace-settings.js';
 
@@ -78,8 +78,8 @@ export function placesOf(s: Store): Place[] {
   const places: Place[] = s.all('SELECT role,state,context FROM managed_workers WHERE workspace_id=? ORDER BY role', s.ws).map((w) => ({ role: String(w.role), state: String(w.state), ...recorded(w) ?? at(w.role) }));
   const held = new Set(places.map((p) => p.role));
   for (const role of rolesAsked(s)) if (!held.has(role)) {
-    const asked = openStart(s, role) as { model?: string | null } | undefined;
-    places.push({ role, state: 'start asked for', ...at(role), ...(asked?.model ? { model: keyOf(asked.model)! } : {}) });
+    const asked = openStart(s, role)!;
+    places.push({ role, state: 'start asked for', ...at(role), ...(asked.model ? { model: keyOf(asked.model)! } : {}), ...(asked.advisor === undefined ? {} : { advisor: keyOf(asked.advisor) }) });
   }
   return places.filter((p) => !out.has(p.role));
 }
@@ -154,7 +154,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room }: Io = {}): Woul
     }
     if (chosen) {
       // The human's ceiling counts every place, coordinators' too, as today's start check does.
-      const used = Number(s.get('SELECT count(*) n FROM managed_workers WHERE workspace_id=?', s.ws)!.n) + rolesAsked(s).length + started.length;
+      const used = placesTaken(s).size + started.length;
       const full = policy && used >= policy.maximum_workers ? `the policy's ${policy.maximum_workers} workers are all in use or asked for` : undefined;
       const no = full ?? noRoomNow(s, row, room, heavyGiven);
       if (no) { waits.push({ key: full ? 'ceiling' : 'room', text: no }); chosen = undefined; }
