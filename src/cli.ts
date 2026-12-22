@@ -871,11 +871,15 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           if(advisorValue!==undefined)check(advisorValue==='off'||validAdvisor(advisorValue),'--advisor takes a model name such as opus or claude-opus-5-5, or off');
           // Refused before the role is saved, so --provider codex --advisor opus changes nothing (T1224).
           if(advisorValue!==undefined&&advisorValue!=='off')check((str('provider')??s.get('SELECT provider FROM roles WHERE workspace_id=? AND name=?',s.ws,role)?.provider)==='claude',`advisor is for Claude roles; ${role} would not be one`);
-          result=c.setRole(s,role,{provider:str('provider'),model:str('model'),reasoning_effort:str('effort'),permission_mode:str('permission-mode'),sandbox_mode:str('sandbox'),approval_policy:str('approval'),working_dir:str('dir'),viewer:bool('viewer')||undefined,kind:str('kind') as 'agent'|'human'|undefined});
-          if(compactValue!==undefined)result={...(result as Row),autocompact:setRoleAutocompact(s,role,compactValue)};
-          if(advisorValue!==undefined)result={...(result as Row),advisor:setRoleAdvisor(s,role,advisorValue)};
-          if(nudgeValue!==undefined)result={...(result as Row),nudge:setRoleNudge(s,role,nudgeValue)};
-          forgetNext(s,role,(['model','advisor','effort'] as const).filter(key=>v[key]!==undefined));
+          // One transaction: a generation that ends between the setting and the clearing would apply the older stored change over it.
+          result=s.tx(()=>{
+            let set:Row=c.setRole(s,role,{provider:str('provider'),model:str('model'),reasoning_effort:str('effort'),permission_mode:str('permission-mode'),sandbox_mode:str('sandbox'),approval_policy:str('approval'),working_dir:str('dir'),viewer:bool('viewer')||undefined,kind:str('kind') as 'agent'|'human'|undefined});
+            if(compactValue!==undefined)set={...set,autocompact:setRoleAutocompact(s,role,compactValue)};
+            if(advisorValue!==undefined)set={...set,advisor:setRoleAdvisor(s,role,advisorValue)};
+            if(nudgeValue!==undefined)set={...set,nudge:setRoleNudge(s,role,nudgeValue)};
+            forgetNext(s,role,(['model','advisor','effort'] as const).filter(key=>v[key]!==undefined));
+            return set;
+          });
           break;}
         case 'add': {const title=str('title')??rest('title');empty();try{const handed=str('owner')??str('for');if(handed!==undefined)guardSameWork(s,{refused:'Not added',text:`${title}\n${str('body')??''}`,recipients:isKind(handed)?slotsOf(s,handed).slots:[handed],seen:str('seen-tasks')});result=withSaid(s,str('said'),'T',()=>rel.addRelated(s,{title,body:str('body'),owner:str('owner'),forRole:str('for'),priority:num('priority'),humanOnly:bool('human-only'),reviewRequired:bool('review-required'),spare:bool('spare')||undefined,johanFeedback:bool('johan-feedback')||undefined,area:str('area'),type:str('type'),needs:str('needs'),effort:str('effort'),heavy:bool('heavy')||undefined,category:str('category'),size:str('size'),causedBy:str('caused-by'),ui:str('ui'),scope:str('scope'),critical:bool('critical')||undefined,placementReason:str('placement-reason'),context:str('context')},{topic:str('topic'),fromWords:str('from-words')}));}catch(e){t.recordRefusal(s,'add',null,e);throw e;}break;}
         case 'confirm': {if(bool('reject')){const task=arg('task');result=rejectClose(s,task,rest('reason'));}else{const tasks=[arg('task'),...p.splice(0)];const rows=confirmCloses(s,tasks);result=tasks.length===1?rows[0]:rows;}break;}

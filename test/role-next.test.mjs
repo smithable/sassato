@@ -156,6 +156,21 @@ test('the command: stored, shown, taken back by a direct setting, and refused wi
   assert.equal(json(cli('roles')).find((r) => r.name === 'builder').at_next_start, undefined);
 });
 
+test('a direct setting and what it takes out of the stored change are one transaction', async (t) => {
+  const { f } = await successor(t, OLD), direct = ['role', 'set', 'builder', '--model', 'claude-opus-5-7', '--advisor', NEW, '--as', 'human'];
+  store(f, { model: NEW });
+  f.s.db.exec("CREATE TRIGGER fail_clearing BEFORE INSERT ON events WHEN NEW.entity='role-next' BEGIN SELECT RAISE(ABORT,'cut off here'); END");
+  refused(runCli(f, ...direct), /cut off here/);
+  assert.equal(f.s.role('builder').model, OLD, 'the setting is undone with the clearing');
+  assert.equal(advisorOf(f), null);
+  assert.deepEqual(nextSettings(f.s, 'builder').change, { model: NEW });
+  f.s.db.exec('DROP TRIGGER fail_clearing');
+  json(runCli(f, ...direct));
+  assert.equal(f.s.role('builder').model, 'claude-opus-5-7');
+  assert.equal(advisorOf(f), NEW);
+  assert.equal(nextSettings(f.s, 'builder'), undefined);
+});
+
 test('only the three options move in the recorded arguments, for either provider', (t) => {
   const f = fixture(t), base = (provider, argv_template) => ({ evidence_kind: 'supervised', provider, model: 'a', effort: 'low', sandbox: 's', argv_template });
   const to = (model, advisor, effort) => ({ request: 1, from: {}, to: { model, advisor, effort } });
