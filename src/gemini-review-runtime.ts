@@ -158,11 +158,17 @@ if (phase === 'start') {
       const input = JSON.stringify({ ...event, hook_event_name: 'PreToolUse', tool_name: 'Bash' });
       const guards = JSON.parse(readFileSync(join(policy,'guards.json'),'utf8'));
       const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GOOGLE_')));
-      // The tool is denied whatever a guard says; the limit only ends one that hangs. Node alone may
-      // take half a second to start on a loaded machine (T4602).
-      for (const guard of guards) spawnSync(${JSON.stringify(node)}, [join(policy,'guards',guard)], {
-        input, stdio: ['pipe','ignore','ignore'], timeout: 5000, shell: false, env
-      });
+      // The tool is denied whatever a guard says; the limits only end one that hangs. Node alone may
+      // take half a second to start on a loaded machine (T4602). All of them together stay well
+      // within the minute the CLI gives a hook, so the denial below is always in time.
+      const end = performance.now() + 20000;
+      for (const guard of guards) {
+        const left = Math.floor(end - performance.now());
+        if (left <= 0) break;
+        spawnSync(${JSON.stringify(node)}, [join(policy,'guards',guard)], {
+          input, stdio: ['pipe','ignore','ignore'], timeout: Math.min(5000, left), killSignal: 'SIGKILL', shell: false, env
+        });
+      }
     }
   } finally {
     process.stdout.write(JSON.stringify({ decision: 'deny', reason: 'Tools are disabled for this advisory review' }));
