@@ -859,6 +859,10 @@ test('a human\'s start brings up a first supervised generation, once, which take
   assert.ok(f.s.get("SELECT 1 FROM events WHERE entity='supervisor-replace' AND entity_id='builder' AND action='effort'"),'the effort is kept for the generation');
   const chosen=log.filter(e=>e.event==='start-mode');assert.equal(chosen.length,1,'the choice is logged once');assert.deepEqual([chosen[0].role,chosen[0].mode,chosen[0].conditions.task],['builder','clean',f.task.id]);assert.match(chosen[0].reason,/no earlier session/);
   await until(()=>existsSync(fake.seen),'the provider started');
+  // T4733: told in its environment exactly what its own arguments ask for.
+  const born=JSON.parse(readFileSync(fake.seen,'utf8')),given=name=>born.argv.includes(name)?born.argv[born.argv.indexOf(name)+1]:'';
+  assert.equal(given('--model'),'claude-opus-5-6');
+  assert.deepEqual([born.env.SASSATO_ASKED_MODEL,born.env.SASSATO_ASKED_EFFORT],[given('--model'),given('--effort')]);
   log.length=0;await successorRound(f.s,Date.now(),io);
   assert.equal(units.started.length,1,JSON.stringify(log));
   refused(ask(),/managed generation already/);
