@@ -16,6 +16,7 @@ import { validateRoleOptions } from './role-options.js';
 import { assertWorkAllowed } from './control.js';
 import { workspaceSettings, roleAutocompact, roleAdvisor, validAdvisor, checkCodexVersion } from './workspace-settings.js';
 import { launchGeminiReview } from './gemini-review.js';
+import { askedEnvironment } from './model-ran.js';
 import { checkClaudeOptions, effectiveClaude, type Effective } from './claude-model.js';
 import { assertOrdinaryLaunchAllowed,launchLockPath,launchDirectory,type ManagedWatchGrant } from './launch-admission.js';
 
@@ -414,7 +415,7 @@ async function runNative(store:Store,plan:LaunchPlan,options:LaunchOptions,runti
       assertOrdinaryLaunchAllowed(store,fresh.role);
       if(runtime?.startup)checkStartup(runtime.startup);
       if(store.relay)store.event('launch',fresh.role,'requested',{terminal:'native'});
-      return spawn(fresh.executable,fresh.args,{cwd:fresh.cwd,stdio:'inherit',shell:false,env:environment!.env});
+      return spawn(fresh.executable,fresh.args,{cwd:fresh.cwd,stdio:'inherit',shell:false,env:{...environment!.env,...(fresh.provider==='claude'?askedEnvironment(fresh.args):{})}});
     });
     const exited=new Promise<{code:number|null;error?:Error}>(resolveExit=>{
       child.once('exit',code=>resolveExit({code}));child.once('error',error=>resolveExit({code:null,error}));
