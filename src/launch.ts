@@ -360,7 +360,8 @@ function verifyExecutable(plan:LaunchPlan,env:NodeJS.ProcessEnv):void {
   if(plan.provider==='codex')checkCodexVersion(String(result.stdout));
   verifyClaudeOptions(plan,executable,env);
 }
-const needsClaudeOptions=(plan:LaunchPlan)=>plan.provider==='claude'&&(plan.args.includes('--advisor')||plan.args.includes('--effort'));
+// --effort only: Claude Code 2.1.355 takes --advisor without listing it in its help, so the help cannot show it (T4624).
+const needsClaudeOptions=(plan:LaunchPlan)=>plan.provider==='claude'&&plan.args.includes('--effort');
 /** A Claude Code that does not list an option the launch passes would not run what was asked (T4624). */
 function verifyClaudeOptions(plan:LaunchPlan,executable:string,env:NodeJS.ProcessEnv,helps?:Map<string,string>):void {
   if(!needsClaudeOptions(plan))return;

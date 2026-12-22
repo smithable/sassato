@@ -176,8 +176,11 @@ test('only the three options move in the recorded arguments, for either provider
   const to = (model, advisor, effort) => ({ request: 1, from: {}, to: { model, advisor, effort } });
   const args = (configuration, change) => configurationWith(f.s, 'builder', configuration, change).argv_template;
   const claude = base('claude', ['--model', 'a', '--name', 'builder', '--advisor', 'b', '--effort', 'low', '--permission-mode', 'auto', '--autocompact', '200000']);
-  assert.deepEqual(args(claude, to('n', 'm', 'high')), ['--model', 'n', '--name', 'builder', '--advisor', 'm', '--effort', 'high', '--permission-mode', 'auto', '--autocompact', '200000']);
-  assert.deepEqual(args(claude, to(null, null, null)), ['--name', 'builder', '--permission-mode', 'auto', '--autocompact', '200000']);
+  assert.deepEqual(args(claude, to('claude-sonnet-5-6', 'claude-opus-5-6', 'high')), ['--model', 'claude-sonnet-5-6', '--name', 'builder', '--advisor', 'claude-opus-5-6', '--effort', 'high', '--permission-mode', 'auto', '--autocompact', '200000']);
+  assert.deepEqual(args(claude, to('claude-sonnet-5-6', null, null)), ['--model', 'claude-sonnet-5-6', '--name', 'builder', '--permission-mode', 'auto', '--autocompact', '200000']);
+  // A Claude generation with no model, or a family word, would leave the version to Claude Code (T4624).
+  assert.throws(() => args(claude, to(null, null, null)), /builder: model is not set/);
+  assert.throws(() => args(claude, to('claude-sonnet-5-6', 'opus', null)), /builder: advisor is "opus"/);
   const codex = base('codex', ['--model', 'a', '--config', 'other=1', '--config', 'model_reasoning_effort="low"', '--sandbox', 's', '--no-daemon']);
   assert.deepEqual(args(codex, to('n', null, 'high')), ['--model', 'n', '--config', 'other=1', '--config', 'model_reasoning_effort="high"', '--sandbox', 's', '--no-daemon']);
   const { model, effort, sandbox } = configurationWith(f.s, 'builder', codex, to('n', null, 'high'));

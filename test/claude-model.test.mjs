@@ -22,12 +22,12 @@ function fixture(t, model = 'claude-opus-5-6') {
   return { dir, s };
 }
 /** A Claude Code on PATH whose help lists the given options; it records being started. */
-function fakeClaude(t, dir, options) {
+function fakeClaude(t, dir, options, raw = false) {
   const bin = join(dir, 'bin'), log = join(dir, 'started');
   mkdirSync(bin);
   writeFileSync(join(bin, 'claude'), `#!/usr/bin/env node
 if (process.argv.includes('--version')) { console.log('fake 1'); process.exit(0); }
-if (process.argv.includes('--help')) { require('node:fs').appendFileSync(${JSON.stringify(join(dir, 'helps'))}, 'h'); console.log(${JSON.stringify(options.map(o => `  ${o} <value>`).join('\n'))}); process.exit(0); }
+if (process.argv.includes('--help')) { require('node:fs').appendFileSync(${JSON.stringify(join(dir, 'helps'))}, 'h'); console.log(${JSON.stringify(options.map(o => raw ? `  ${o}` : `  ${o} <value>`).join('\n'))}); process.exit(0); }
 require('node:fs').writeFileSync(${JSON.stringify(log)}, 'started');
 `, { mode: 0o755 });
   const previous = process.env.PATH;
@@ -72,13 +72,12 @@ test('a family word as model or advisor, or no model, is shown by the dry run an
   assert.equal(effectiveClaude('b', {}, null).effort.source, 'Claude Code default');
 });
 
-test('a Claude Code that does not take --advisor or --effort is refused before anything starts', async t => {
+test('a Claude Code that does not take --effort is refused before anything starts', async t => {
   const f = fixture(t);
-  setRoleAdvisor(f.s, 'a', 'claude-opus-5-6');
-  const started = fakeClaude(t, f.dir, ['--model', '--effort']);
-  await assert.rejects(launch(f.s, ['a'], { fresh: true, noPrompt: true, stopFile: join(f.dir, 'no-stop') }), /does not take --advisor/);
+  const started = fakeClaude(t, f.dir, ['--model']);
+  await assert.rejects(launch(f.s, ['a'], { fresh: true, noPrompt: true, stopFile: join(f.dir, 'no-stop') }), /does not take --effort/);
   assert(!existsSync(started), 'nothing was started');
-  assert.deepEqual(unsupportedOptions('  --model <m>\n  --advisor <m>\n  --effort <level>', ['--advisor', 'x', '--effort', 'high']), []);
+  assert.deepEqual(unsupportedOptions('  --model <m>\n  --effort <level>', ['--advisor', 'x', '--effort', 'high']), []);
   assert.deepEqual(unsupportedOptions('  --model <m>', ['--model', 'x']), [], 'an old option is not probed');
 });
 
@@ -97,15 +96,15 @@ test('full ids include dated snapshots and the [1m] suffix; a family word keeps 
 test('only a declared option counts: colour codes are read through, a mention in prose is not support', () => {
   const coloured = '\u001b[1m  --advisor\u001b[22m <model>\n  -e, --effort <level>  How hard to think';
   assert.deepEqual(unsupportedOptions(coloured, ['--advisor', 'x', '--effort', 'high']), []);
-  assert.deepEqual(unsupportedOptions('  --model <m>  Use --advisor with newer versions', ['--advisor', 'x']), ['--advisor']);
-  assert.deepEqual(unsupportedOptions('  --advisor-mode <m>', ['--advisor', 'x']), ['--advisor']);
+  assert.deepEqual(unsupportedOptions('  --model <m>  Use --effort with newer versions', ['--effort', 'high']), ['--effort']);
+  assert.deepEqual(unsupportedOptions('  --effort-mode <m>', ['--effort', 'high']), ['--effort']);
   assert.deepEqual(unsupportedOptions('  --effort[=<level>]', ['--effort', 'high']), []);
-  assert.deepEqual(unsupportedOptions('  --model <m>  Cannot be combined with\n                --advisor on older versions', ['--advisor', 'x']), ['--advisor']);
+  assert.deepEqual(unsupportedOptions('  --model <m>  Cannot be combined with\n                --effort on older versions', ['--effort', 'high']), ['--effort']);
   assert.deepEqual(unsupportedOptions('  --advisor\n  --effort  How hard', ['--advisor', 'x', '--effort', 'high']), []);
-  assert.deepEqual(unsupportedOptions('  --model <m>  Cannot be combined with\n                --advisor, which requires a newer version', ['--advisor', 'x']), ['--advisor']);
-  assert.deepEqual(unsupportedOptions('  --advisor, -a <model>', ['--advisor', 'x']), []);
-  assert.deepEqual(unsupportedOptions('  --model <m>  Use\n                --advisor, --effort and other newer options', ['--advisor', 'x']), ['--advisor']);
-  assert.deepEqual(unsupportedOptions('  --model <m>  Use\n                --advisor,\n-a', ['--advisor', 'x']), ['--advisor']);
+  assert.deepEqual(unsupportedOptions('  --model <m>  Cannot be combined with\n                --effort, which requires a newer version', ['--effort', 'high']), ['--effort']);
+  assert.deepEqual(unsupportedOptions('  --effort, -a <model>', ['--effort', 'high']), []);
+  assert.deepEqual(unsupportedOptions('  --model <m>  Use\n                --effort, --effort and other newer options', ['--effort', 'high']), ['--effort']);
+  assert.deepEqual(unsupportedOptions('  --model <m>  Use\n                --effort,\n-a', ['--effort', 'high']), ['--effort']);
 });
 
 test('one role of a launch that leaves its model to Claude Code stops every role before any starts; fixed, it launches at once', async t => {
@@ -128,13 +127,39 @@ test('a STOP is said before a model problem', async t => {
   await assert.rejects(launch(f.s, ['a'], { fresh: true, noPrompt: true, stopFile: stop }), /Stop signal exists/);
 });
 
+// Claude Code 2.1.355 takes --advisor without listing it: its help has --effort (line 89) and --model, nothing on advisors.
+const REAL_HELP = ['--effort <level>                      Effort level for the current session', '--model <model>                       Model for the current session. Use an'];
+test('--advisor is never asked of the help, which does not list it; --effort is, in the real help\'s form', async t => {
+  const f = fixture(t);
+  setRoleAdvisor(f.s, 'a', 'claude-opus-5-6');
+  const started = fakeClaude(t, f.dir, REAL_HELP, true);
+  const [plan] = await launch(f.s, ['a'], { fresh: true, noPrompt: true, stopFile: join(f.dir, 'no-stop') });
+  assert.equal(plan.status, 'exited');
+  assert(existsSync(started));
+  assert(plan.args.includes('--advisor'));
+});
+
 test('a role whose Claude Code lacks an option stops every role of the launch before any starts', async t => {
   const f = fixture(t);
   f.s.run('INSERT INTO roles(workspace_id,name,kind,provider,working_dir,model,reasoning_effort) VALUES(?,?,?,?,?,?,?)', f.s.ws, 'b', 'agent', 'claude', f.dir, 'claude-opus-5-6', 'high');
-  // a passes only --effort, which this Claude Code takes; b also passes --advisor, which it does not.
-  setRoleAdvisor(f.s, 'b', 'claude-opus-5-6');
-  const started = fakeClaude(t, f.dir, ['--effort']);
-  await assert.rejects(launch(f.s, ['a', 'b'], { fresh: true, noPrompt: true, terminal: 'windows-terminal', distro: 'Test', stopFile: join(f.dir, 'no-stop') }), /does not take --advisor/);
+  // a passes no --effort, so its help is not asked; b passes --effort, which this Claude Code does not take.
+  f.s.run('UPDATE roles SET reasoning_effort=NULL WHERE workspace_id=? AND name=?', f.s.ws, 'a');
+  const started = fakeClaude(t, f.dir, ['--model']);
+  await assert.rejects(launch(f.s, ['a', 'b'], { fresh: true, noPrompt: true, terminal: 'windows-terminal', distro: 'Test', stopFile: join(f.dir, 'no-stop') }), /does not take --effort/);
   assert(!existsSync(started), 'nothing was started');
-  assert.equal(readFileSync(join(f.dir, 'helps'), 'utf8'), 'h', 'the help was read once for both roles');
+  assert.equal(readFileSync(join(f.dir, 'helps'), 'utf8'), 'h', 'the help was read once, for b');
+});
+
+test('a supervised start and an applied next-start change are refused on a family word too', async t => {
+  const { attendedConfiguration } = await import('../dist/attended.js');
+  const { configurationWith } = await import('../dist/role-next.js');
+  const { SUPERVISED } = await import('../dist/supervisor-kind.js');
+  const f = fixture(t, 'opus');
+  // Refused before the provider is resolved or asked anything.
+  assert.throws(() => attendedConfiguration(f.s, 'a'), /a: model is "opus".*role set a --model claude-opus-5-6\)/);
+  const recorded = { evidence_kind: SUPERVISED, provider: 'claude', argv_template: ['--model', 'claude-opus-5-6'] };
+  assert.throws(() => configurationWith(f.s, 'a', recorded, { to: { model: 'claude-sonnet-5-6', advisor: 'opus' } }), /a: advisor is "opus".*--advisor claude-opus-5-6\)/);
+  assert.throws(() => configurationWith(f.s, 'a', recorded, { to: { model: 'sonnet' } }), /a: model is "sonnet"/);
+  const next = configurationWith(f.s, 'a', recorded, { to: { model: 'claude-sonnet-5-6', advisor: 'claude-opus-5-6' } });
+  assert.deepEqual(next.argv_template, ['--advisor', 'claude-opus-5-6', '--model', 'claude-sonnet-5-6']);
 });

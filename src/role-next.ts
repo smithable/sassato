@@ -6,6 +6,7 @@ import { check, name } from './errors.js';
 import { normalizeOption, validateRoleOptions } from './role-options.js';
 import { FIXTURE, SUPERVISED } from './supervisor-kind.js';
 import { roleAdvisor, validAdvisor, workspaceSettings, writeRoleAdvisor } from './workspace-settings.js';
+import { effectiveClaude } from './claude-model.js';
 
 const NEXT = 'role-next';
 /** null clears the value: no model, advisor or effort is passed. An absent key stays as the role has it. */
@@ -116,6 +117,9 @@ function withOption(args: string[], flag: string, value: string | null, own: (va
 export function configurationWith(s: Store, role: string, configuration: Row, { to }: Applied): Row {
   const next: Row = { ...configuration, role_settings: s.role(role) };
   if (configuration.evidence_kind !== SUPERVISED) return next;
+  // The next generation's model is held to the same full ids as any Claude start (T4624).
+  const problems = configuration.provider === 'claude' ? effectiveClaude(role, { model: to.model ?? null }, to.advisor ?? null).problems : [];
+  check(!problems.length, problems.join(' '), 4);
   const effort = to.effort ?? null, key = 'model_reasoning_effort=';
   let args = withOption(configuration.argv_template as string[], '--model', to.model ?? null);
   if (configuration.provider === 'claude') args = withOption(withOption(args, '--advisor', to.advisor ?? null), '--effort', effort);

@@ -1310,8 +1310,9 @@ For a Claude role, the dry run's `effective` shows the model, advisor and effort
 comes from (the role, the workspace setting, or Claude Code's default effort), and `problems`. A Claude role launches
 only on full model ids (`claude-opus-5-6`, never `opus` or no model, which leave the version to Claude Code): otherwise
 the launch is refused with the role, the field, what it holds and the value to set, and `supervise check` reports the
-same as its `model-id` condition. A Claude Code whose help does not list `--advisor` or `--effort`, when the launch
-passes it, is refused before anything starts (T4624).
+same as its `model-id` condition. A supervised start, and a stored next-start change when it is applied, are
+refused the same way. A Claude Code whose help does not list `--effort`, when the launch passes it, is refused before
+anything starts; `--advisor` is not checked so, since Claude Code takes it without listing it in its help (T4624).
 
 `launch ROLE --gemini-review PROFILE --profile-digest SHA256` runs a one-use offline
 Gemini review preflight from a human terminal. The Linux launcher uses the
