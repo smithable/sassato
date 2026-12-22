@@ -1353,6 +1353,10 @@ It requires `"none"` for each empty list. After relay closure it reconciles the
 declaration with confirmed tool paths and Git-visible changes at the approved
 commit. It flags absent or truncated evidence and differences, and keeps
 unverified path strings out of the result.
+The internal Vertex transport accepts a stream inference POST for the selected
+project, region and model. The launcher supplies authorization to that
+request and retains the upstream response. The public worker preview does not
+open a provider transport.
 
 `launch ROLE --gemini-review PROFILE --profile-digest SHA256` runs a one-use offline
 Gemini review preflight from a human terminal. The Linux launcher uses the
