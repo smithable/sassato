@@ -24,7 +24,7 @@ import { firstBusyJob,settleOrphans } from './jobs.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { assertNoOrdinaryLauncher } from './launch-admission.js';
 import { getNotificationProgress,seedFirstLaunchProgress } from './notification-progress.js';
-import { noPlace, openStart } from './supervisor-start.js';
+import { noPlace, openStart, takesPlace } from './supervisor-start.js';
 import { applyNext,configurationWith } from './role-next.js';
 
 const canonicalLock=(path:string)=>resolve(realpathSync(dirname(path)),basename(path));
@@ -104,7 +104,7 @@ export class FixtureController {
     const actor=this.s.requireActor();
     check(!activeStop(this.s,[actor]),`STOP covers the controller ${actor}`,4);
     const workers=this.s.all('SELECT * FROM managed_workers WHERE workspace_id=? AND controller_id=? AND (? IS NULL OR role=?) ORDER BY role',this.s.ws,this.policy.controller_id,resumedRole??null,resumedRole??null);
-    check(workers.length<=this.policy.maximum_workers,'Existing worker count exceeds human policy',4);
+    check(workers.map(w=>w.role as string).filter(takesPlace(this.s)).length<=this.policy.maximum_workers,'Existing worker count exceeds human policy',4);
     const reserved=first && takeover ? verifyReservations(this.s,first.role,first.request,first.io) : [];
     const observations:Row[]=[];
     const stopped=new Set<string>();

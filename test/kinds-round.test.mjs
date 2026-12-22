@@ -8,6 +8,8 @@ import { setRole } from '../dist/coordination.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { successorRound } from '../dist/supervisor-successor.js';
 import { wouldDecide } from '../dist/workers.js';
+import { moveNames } from '../dist/workers-names.js';
+import { requestStart } from '../dist/supervisor-start.js';
 import { lookAt } from '../dist/supervisor-service.js';
 import { unitName } from '../dist/supervisor-unit.js';
 import { retireGeneration } from '../dist/supervisor-retire.js';
@@ -161,4 +163,19 @@ test('a ready task launches a worker by the setting, and a read superseded befor
   assert.equal(JSON.parse(k.worker(f).context).task_id,build);assert.equal(JSON.parse(k.worker(f).context).read,undefined);
   await running(run);
   assert.equal(json(await run.fake.ask(1,'take',build)).status,'doing');
+});
+
+test('a start cancelled by a move while the supervisor is making it launches nothing, and has one outcome (T4728)',async t=>{
+  const run=await k.finished(t),{f,io,log,units}=run;await run.retire();
+  const task=asHuman(f,()=>addTask(f.s,{title:'Asked by a person',needs:'tier-2',forRole:ROLE})).id;
+  f.s.run('UPDATE tasks SET owner=? WHERE id=?',ROLE,Number(task.slice(1)));
+  asHuman(f,()=>{setWorkspaceSettings(f.s,{finish_roles:[],pick_start_roles:[]});requestStart(f.s,ROLE,task,f.checkout.checkout_id);});
+  const asked=starts(f).at(-1);assert.deepEqual([asked.action,asked.task],['requested',task]);
+  // Read, claimed and checked by the round; the move comes before its launch intent is written.
+  const show=units.show;let moved=0;
+  units.show=(...args)=>{if(!moved++)asHuman(f,()=>moveNames(f.s,ROLE));return show.apply(units,args);};
+  log.length=0;await successorRound(f.s,Date.now(),io);units.show=show;
+  assert.ok(moved,JSON.stringify(log));assert.equal(k.worker(f),undefined,JSON.stringify(log));
+  assert.deepEqual(starts(f).filter(e=>e.id>asked.id).map(e=>[e.action,e.request,e.cancelled]),[['refused',asked.id,true]]);
+  assert.match(log.find(e=>e.step==='start-refused').reason,/cancelled or refused while the start was made/);
 });

@@ -27,7 +27,7 @@ export type Model = Pick<WorkerEntry, 'model' | 'advisor'>;
 export const label = ({ model, advisor }: Model): string => advisor ? `${model}+${advisor}` : model;
 
 /** One spelling per model; a context suffix ([1m]) names the same model. A name that cannot be read stands as it is. */
-function keyOf(value: unknown): string | null {
+export function keyOf(value: unknown): string | null {
   if (typeof value !== 'string' || !value.trim()) return null;
   const plain = value.trim().replace(/\[[^\]]*\]$/, '');
   try { return modelKey(plain); } catch { return plain; }
@@ -125,7 +125,7 @@ interface Io { now?: number; room?: Room; /** T4727: decide for the names under 
 /**
  * What the setting would decide now, for every worker at a task boundary and every ready task with no worker. Read only.
  * Undefined with no setting, during a STOP of the caller and during an install hold: nothing starts or ends then.
- * No name is chosen: which names stand under the setting comes with build step 4.
+ * Which names stand under the setting is a human's list (workers-names.ts).
  */
 export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip, heavyGiven: heavyBefore = false }: Io = {}): Would[] | undefined {
   const { workers: entries = [], workers_names: names = [] } = workspaceSettings(s);

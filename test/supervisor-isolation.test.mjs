@@ -12,6 +12,8 @@ import { captureFixtureConfiguration } from '../dist/supervisor-snapshot.js';
 import { checkFirstStart } from '../dist/supervisor-check.js';
 import { retireGeneration } from '../dist/supervisor-retire.js';
 import { requestStop } from '../dist/control.js';
+import { setRole } from '../dist/coordination.js';
+import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { acquireSupervisorLock } from '../dist/supervisor-locks.js';
 
 const other = 'other-worker';
@@ -167,4 +169,19 @@ test('the same reservation reports a new reason when its unit becomes occupied',
   assert.equal(reasons.length,2);
   assert.match(reasons[0],/Request predates/);
   assert.match(reasons[1],/left in the unit/);
+});
+
+/** The human's ceiling, as it is once more roles run than it allows: written past the check that a policy is set with. */
+const ceiling=(s,maximum_workers)=>{const row=s.get("SELECT entity_id,detail FROM events WHERE entity='supervisor-policy' ORDER BY id DESC LIMIT 1"),{policy}=JSON.parse(row.detail);s.event('supervisor-policy',row.entity_id,'configured',{policy:{...policy,maximum_workers}});};
+
+test('a reservation kept beside a start counts workers only: not the orchestrator\'s record, nor its start (T4728)',async t=>{
+  const r=await setup(t),{f,s,io,log,units,ask}=r;
+  ceiling(s,1);assert.throws(ask,/spare capacity/);
+  asHuman(f,()=>setWorkspaceSettings(s,{orchestrator:other}));
+  assert.equal(preflight(r).state,'met');ask();await successorRound(s,Date.now(),io);
+  assert.equal(units.started.length,1,JSON.stringify(log));
+  // The other way round: the worker is the one reserved, and the orchestrator's start is asked for beside it.
+  const q=await setup(t);asHuman(q.f,()=>{setRole(q.s,'lead',{kind:'agent',provider:'claude'});q.s.event(START,'lead','requested',{task:'T1',checkout:'elsewhere'});});
+  assert.throws(q.ask,/spare capacity/);
+  asHuman(q.f,()=>setWorkspaceSettings(q.s,{orchestrator:'lead'}));q.ask();assert.ok(openStart(q.s,'builder'));
 });

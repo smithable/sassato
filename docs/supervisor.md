@@ -427,7 +427,7 @@ scrubbed its environment is not seen.
 ### Cooperative idle shutdown
 
 Only a human can enable idle shutdown with `workspace set --finish-roles ROLE[,ROLE]`.
-This subset of `real_roles` defaults to empty. Omit persistent roles such as the orchestrator.
+This subset of `real_roles` defaults to empty. The orchestrator and the coordinators are never asked, listed or not (T4728).
 Use `--finish-roles none` to disable it independently of restart policy.
 
 A supervised worker on this list can finish when its launch task is done, dropped, or has
@@ -650,8 +650,8 @@ policy's `maximum_workers` alone.
 ### The setting decides for the names under it (T4727)
 
 The third step of [workers-per-model.md](workers-per-model.md). `workers_names` lists the names a human has moved under the
-setting: distinct agent roles, never a coordinator or a named role, only a human's to change. It is empty by default and no
-command sets it yet, and with it empty nothing below is reached. For a name in it the setting takes the place of
+setting: distinct agent roles, never a coordinator or a named role, only a human's to change (`workers move`, below). It is
+empty by default, and with it empty nothing below is reached. For a name in it the setting takes the place of
 `finish_roles`, `pick_start_roles`, `placement_roles` and `placement_start_roles`; `supervised_roles`, `replace_roles`,
 `actuate_roles`, `real_roles` and the restart lists still have to hold it. STOP, an install hold, a block and a recovery
 stand before the setting as they do before the lists.
@@ -690,6 +690,34 @@ stand before the setting as they do before the lists.
   role, the model and, for a read, the submission. `sassato workers` and `pick` ask the same questions
   as the round, free names and standing offers included, and give the reason a task waits. Only a recovery in progress is
   known to the round alone.
+
+### Moving names under the setting and back (T4728)
+
+The fourth step of [workers-per-model.md](workers-per-model.md). `sassato workers move ROLE[,ROLE] --as HUMAN` puts names
+under the setting and `--back` takes them out, all of them or none, in one transaction. `--dry-run` says the same, writes
+nothing and is open to every role. No list is changed, so a name moved back is run by its lists again.
+
+- **What it says**, for each name: its model and session, what the supervisor may do with it by the rules it leaves, what by
+  the rules it comes under with the numbers as they are now, what is cancelled and what goes on. A name outside
+  `supervised_roles`, `replace_roles`, `actuate_roles` or `real_roles` is said not to be started, with the list it lacks: the
+  move adds it to none.
+- **What it cancels.** A change stored for the name's next start (`role set --at-next-start`). A start asked for and not yet
+  made, whoever asked: its outcome is `refused` with `cancelled: true`, a task the supervisor picked for it is free again, and
+  a task a person gave the name stays the name's. With `--back`, the setting's request to finish, when the name is not in
+  `finish_roles`; a hand-over someone else asked for stands.
+- **What goes on.** The session and its work: a name is touched at its next task boundary only. A start whose launch intent is
+  written. A start after a dead generation or at the service's start on a task in progress or in review, which has its own
+  switches; the same start on a task that is only assigned is new work and is cancelled, and the task stays assigned.
+- **A start that is being made.** The transaction of the launch intent asks that the request still has no outcome, so a start
+  cancelled between its claim and its intent launches nothing, and its outcome is written once.
+
+**The orchestrator** (`--orchestrator`) can run under the supervisor as the one session that runs long, and with it the other
+coordinators. It is never asked to finish, in whatever list it is, and the 24-hour report leaves it out. It takes no place of
+`maximum_workers` and waits for none, wherever that limit is asked: a start, a reservation kept beside it, the controller's
+takeover and an install's inventory. Its record is checked there like any other. It is started, replaced by a hand-over and, in `restart_roles`, started again when it is
+dead, by the rules of any supervised role, so it needs a standing task that stays in progress. When it is dead and holds no
+task, its role is blocked and the chain told, where a worker's record would be retired in silence. A hand-over when its
+context fills is asked for as today, by one who may ask (`--handover-askers`).
 
 ### Restarting a dead generation (T2425 slice 3)
 

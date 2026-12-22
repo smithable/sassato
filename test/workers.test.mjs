@@ -11,7 +11,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { processIdentity, setRole } from '../dist/coordination.js';
+import { processIdentity, send, setRole } from '../dist/coordination.js';
 import { addTask, reviewTask, submitTask, takeTask } from '../dist/tasks.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
 import { readHeld } from '../dist/supervisor-reads.js';
@@ -25,11 +25,12 @@ import { noPlace, openStart, placesTaken, requestStart } from '../dist/superviso
 import { startAll } from '../dist/supervisor-startall.js';
 import { startNext } from '../dist/supervisor-next.js';
 import { registerCheckout } from '../dist/checkouts.js';
-import { successorRound } from '../dist/supervisor-successor.js';
-import { idleBlocker } from '../dist/supervisor-idle.js';
+import { startOutcome, successorRound } from '../dist/supervisor-successor.js';
+import { idleBlocker, idleRequest } from '../dist/supervisor-idle.js';
 import { assertBySetting, waitsForRoom, workersRound } from '../dist/supervisor-workers.js';
-import { assertFinishStart, returnPicked } from '../dist/supervisor-next.js';
-import { storeNext } from '../dist/role-next.js';
+import { assertFinishStart, reportLong, returnPicked } from '../dist/supervisor-next.js';
+import { nextSettings, storeNext } from '../dist/role-next.js';
+import { moveNames } from '../dist/workers-names.js';
 import { placementRoles } from '../dist/supervisor-placement.js';
 import { finishBySetting, parseWorkers, placesOf, setWorkers, settingRefusal, wouldDecide, workersReport } from '../dist/workers.js';
 
@@ -737,4 +738,106 @@ test('two reads of one round go to two free slots, a third waits for a free name
   assert.deepEqual([...f.round()], []); assert.match(f.waits().join(), new RegExp(`^${c} .*no free name`)); assert.deepEqual(told(), [`${a} opus-2`, `${b} opus-3`]);
   assert.deepEqual(['opus-1', 'opus-2', 'opus-3'].map((role) => readHeld(f.s, role)), [named, a, b]);
   verdict(f, 'opus-3', b, true); verdict(f, 'opus-2', a, true); verdict(f, 'opus-1', named, true);
+});
+
+test('a human moves names under the setting and back; a dry run says the same and writes nothing (T4728)', (t) => {
+  const f = fixture(t, { workers: `${NEW}=1`, placement: ['opus-2'] });
+  const events = () => f.s.get('SELECT max(id) id FROM events').id, names = () => workspaceSettings(f.s).workers_names ?? [], lists = () => { const { workers_names, ...rest } = workspaceSettings(f.s); return rest; };
+  f.live('opus-1', { model: OLD });
+  const before = lists(), at = events(), dry = f.as('lead', () => moveNames(f.s, 'opus-1, opus-2,sol-1', { dryRun: true }));
+  assert.equal(events(), at); assert.deepEqual([names(), dry.dry_run, dry.workers_names], [[], true, ['opus-1', 'opus-2', 'sol-1']]);
+  assert.throws(() => f.as('lead', () => moveNames(f.s, 'opus-1')), /human/i);
+  const { dry_run, ...said } = dry; assert.deepEqual(moveNames(f.s, 'opus-1,opus-2,sol-1'), said);
+  assert.deepEqual(names(), ['opus-1', 'opus-2', 'sol-1']); assert.deepEqual(lists(), before, 'no list is changed');
+  const [one, two, sol] = said.names, text = (lines) => lines.join('\n');
+  assert.deepEqual([one.model, one.session, two.session], [OLD, 'running', null]);
+  assert.match(text(one.today), /ended when it has no work left[^]*given no ready task/); assert.match(text(two.today), /offered ready tasks \(--placement-roles\), not started for one/);
+  assert.match(text(one.then), new RegExp(`${NEW} 0 of 1[^]*ends at its next task boundary: ${OLD} has 1 places taken of 0`)); assert.match(text(sol.then), /started for nothing: no entry of the setting fits its name/);
+  const back = moveNames(f.s, 'opus-2', { back: true });
+  assert.deepEqual([names(), back.moved], [['opus-1', 'sol-1'], 'back']); assert.match(text(back.names[0].then), /--placement-roles[^]*keeps claude-opus-5-6/);
+  setWorkspaceSettings(f.s, { real_roles: ['opus-1'], finish_roles: [], placement_roles: [] });
+  assert.match(text(moveNames(f.s, 'opus-3').names[0].then), /not started or replaced by the supervisor at all: not in --real-roles/);
+});
+
+test('names that cannot be moved are refused, and then none is (T4728)', (t) => {
+  const f = fixture(t, { workers: `${NEW}=1` }); moveNames(f.s, 'opus-1');
+  setWorkspaceSettings(f.s, { orchestrator: 'sol-1', named_roles: ['sol-2'] });
+  for (const [given, back, why] of [['opus-2,opus-1', false, /opus-1 is under the workers setting already/], ['opus-1,opus-2', true, /opus-2 is not under/], ['opus-2,opus-2', false, /once/], ['opus-2,nobody', false, /nobody/],
+    ['opus-2,sol-1', false, /only workers; sol-1/], ['opus-2,sol-2', false, /only workers; sol-2/], ['opus-2,human', false, /only workers; human/]]) {
+    for (const dryRun of [true, false]) assert.throws(() => moveNames(f.s, given, { back, dryRun }), why, given);
+    assert.deepEqual(workspaceSettings(f.s).workers_names, ['opus-1'], given);
+  }
+});
+
+const outcomes = (f, role) => f.s.all("SELECT action,detail FROM events WHERE entity='supervisor-start' AND entity_id=? ORDER BY id", role).map((e) => ({ action: e.action, ...JSON.parse(e.detail) }));
+test('moving a name under the setting cancels what was stored or asked for it, and leaves a restart alone (T4728)', (t) => {
+  const f = fixture(t, { workers: `${NEW}=2` }), free = f.task('Free'), named = f.task('Named', { forRole: 'opus-3' }), started = f.task('Started', { needs: 'tier-3' }); f.as('sonnet-opus-1', () => takeTask(f.s, started));
+  f.live('opus-1', { model: NEW }); storeNext(f.s, 'opus-1', { model: OLD });
+  // What today's finish asks for: a free task given to the name, with the request that picked it.
+  f.s.run("UPDATE tasks SET owner='opus-2',for_role='opus-2' WHERE id=?", Number(free.slice(1))); f.asked('opus-2', { task: free, by: 'finish', picked: true });
+  f.asked('opus-3', { task: named }); f.asked('sonnet-opus-1', { task: started, by: 'restart' });
+  const [one, two, three, four] = moveNames(f.s, 'opus-1,opus-2,opus-3,sonnet-opus-1').names;
+  assert.deepEqual(one.cancelled, [`the change stored for its next start: model ${OLD}`]); assert.equal(nextSettings(f.s, 'opus-1'), undefined);
+  assert.match(two.cancelled[0], new RegExp(`the start asked for ${free}`)); assert.match(three.cancelled[0], new RegExp(named));
+  for (const role of ['opus-2', 'opus-3']) { assert.equal(openStart(f.s, role), undefined); assert.equal(outcomes(f, role).at(-1).cancelled, true); }
+  assert.equal(f.s.task(free).owner, null, 'the task it picked is free again'); assert.equal(f.s.task(named).for_role, 'opus-3', 'work named for it stays');
+  assert.deepEqual(four.cancelled, []); assert.match(four.kept[0], /goes on with work in progress/); assert.ok(openStart(f.s, 'sonnet-opus-1'));
+});
+
+test('a start after a death or at the service\'s start is left alone for work in progress and cancelled for a task only assigned, both ways (T4728)', (t) => {
+  for (const back of [false, true]) for (const by of ['restart', 'service-start']) for (const status of ['open', 'doing', 'review']) {
+    const f = fixture(t, { workers: `${NEW}=0` }), id = f.task('Its own', { forRole: 'opus-1' }), what = `${by} ${status} ${back ? 'back' : 'under'}`;
+    f.s.run("UPDATE tasks SET owner='opus-1',status=? WHERE id=?", status, Number(id.slice(1)));
+    if (back) moveNames(f.s, 'opus-1'); f.asked('opus-1', { task: id, by });
+    const [row] = moveNames(f.s, 'opus-1', { back }).names, row2 = f.s.task(id);
+    assert.equal(!!openStart(f.s, 'opus-1'), status !== 'open', what); assert.deepEqual([row.cancelled.length, row2.owner, row2.status], [status === 'open' ? 1 : 0, 'opus-1', status], what);
+  }
+});
+
+test('moving a name back cancels the start the setting asked for, frees its task and place, and starts nothing on it again (T4728)', (t) => {
+  const f = moved(t, `${NEW}=1`, ['opus-1']), id = f.task('A'); f.round(); assert.equal(f.s.task(id).owner, 'opus-1');
+  const asked = openStart(f.s, 'opus-1'), [row] = moveNames(f.s, 'opus-1', { back: true }).names;
+  assert.match(row.cancelled[0], new RegExp(id)); assert.equal(f.s.task(id).owner, null); assert.equal(placesTaken(f.s).size, 0);
+  // The supervisor that had read the request before says nothing twice, and frees nothing of a later holder.
+  f.s.run("UPDATE tasks SET owner='opus-1' WHERE id=?", Number(id.slice(1)));
+  f.as('lead', () => startOutcome(f.s, 'opus-1', { log() {} }, asked, 'refused', { reason: 'late' }));
+  assert.deepEqual(outcomes(f, 'opus-1').map((e) => e.action), ['requested', 'refused']);
+  f.s.run('UPDATE tasks SET owner=NULL WHERE id=?', Number(id.slice(1)));
+  assert.equal(f.round().length, 0); assert.equal(openStart(f.s, 'opus-1'), undefined);
+  moveNames(f.s, 'opus-1'); assert.equal(f.round().length, 1, 'under it again it is started: a cancelled start is no failed one');
+});
+
+test('a finish the setting asked for is withdrawn with the move back, unless the lists end the name too; other requests stand (T4728)', (t) => {
+  for (const listed of [false, true]) {
+    const f = moved(t, `${NEW}=0`, ['opus-1']); f.done('opus-1'); f.live('opus-1', { model: NEW });
+    if (listed) setWorkspaceSettings(f.s, { finish_roles: ['opus-1'] });
+    f.s.event('managed-transition', 'tr-opus-1', 'launch-intent', { worker_id: 'w-opus-1', generation: 1 });
+    const other = send(f.s, ['opus-1'], 'Replace yourself now', { handover: true }); f.s.run("UPDATE receipts SET state='done'");
+    assert.equal(finish(f, 'opus-1'), 'retire'); const withdrawn = () => f.s.all("SELECT entity_id id FROM events WHERE action='handover-withdrawn'").map((e) => e.id);
+    const [row] = moveNames(f.s, 'opus-1', { back: true }).names;
+    assert.equal(withdrawn().length, listed ? 0 : 1); assert.equal(withdrawn().includes(other.id), false);
+    assert.equal(row.cancelled.some((x) => x.includes('request to finish')), !listed);
+    assert.equal(!!idleRequest(f.s, worker(f, 'opus-1')), listed);
+  }
+});
+
+test('the orchestrator is never ended at a task boundary, takes no place and waits for none (T4728)', (t) => {
+  const f = fixture(t, { maximum: 1 }); f.done('sol-1'); const id = f.task('Goes on for days'); f.live('sol-1', { model: SOL, age: 30 * HOURS });
+  assert.equal(idleBlocker(f.s, worker(f, 'sol-1')), undefined, 'a worker in finish_roles is ended'); assert.match(noPlace(f.s, 'opus-1'), /all in use/);
+  setWorkspaceSettings(f.s, { orchestrator: 'sol-1' });
+  assert.match(idleBlocker(f.s, worker(f, 'sol-1')), /run long/); assert.equal(noPlace(f.s, 'opus-1'), undefined);
+  f.live('opus-1', { model: NEW }); assert.equal(noPlace(f.s, 'sol-1'), undefined, 'a full house keeps no orchestrator out'); assert.match(noPlace(f.s, 'opus-2'), /all in use/);
+  f.s.run("UPDATE tasks SET owner='sol-1',status='doing' WHERE id=?", Number(id.slice(1)));
+  const long = (role) => f.as('lead', () => reportLong(f.s, role, Date.now()));
+  setWorkspaceSettings(f.s, { replace_tells: ['human'] }); assert.equal(long('sol-1'), undefined); setWorkspaceSettings(f.s, { orchestrator: null }); assert.equal(long('sol-1'), 'human');
+});
+
+test('the command that moves names: its text, JSON, the dry run for any role, and refusals (T4728)', (t) => {
+  const f = fixture(t, { workers: `${NEW}=1` }), ok = (r) => { assert.equal(r.status, 0, r.stderr); return r.stdout; };
+  assert.match(ok(f.run(['workers', 'move', 'opus-1', '--dry-run'], 'lead')), /^Nothing is changed\. Moving under the workers setting would mean:\nopus-1 \(claude-opus-5-6, no session\)\n  today\n/);
+  assert.equal(JSON.parse(ok(f.run(['workers', '--json']))).acts, false);
+  const refused = f.run(['workers', 'move', 'opus-1'], 'lead'); assert.notEqual(refused.status, 0); assert.match(refused.stderr, /human/i);
+  assert.match(ok(f.run(['workers', 'move', 'opus-1,opus-2'])), /^Moved under the workers setting:[^]*Under the setting: opus-1, opus-2\n$/);
+  assert.deepEqual(JSON.parse(ok(f.run(['workers', 'move', 'opus-1', '--back', '--json']))).workers_names, ['opus-2']);
+  assert.notEqual(f.run(['workers', 'move']).status, 0);
 });

@@ -11,7 +11,7 @@ import { proveGone, type RetireIo } from './supervisor-retire.js';
 import { sessionsGone } from './supervisor-sessions.js';
 import { systemdUnits } from './supervisor-unit.js';
 import { allowedKind } from './supervisor-kind.js';
-import { openStart, rolesAsked, type Asked } from './supervisor-start.js';
+import { openStart, rolesAsked, takesPlace, type Asked } from './supervisor-start.js';
 
 export interface Reservation { role: string; worker: string; generation: number; transition: string; block: number }
 export type Observation = Pick<RetireIo, 'units' | 'read'>;
@@ -76,7 +76,7 @@ export function reservations(s: Store, target: string, checkout: string, task: s
       if (starting ? t.bootstrap_pid && t.bootstrap_start : w.pid && w.process_start) continue;
       held.push(inspect(s,w,t,target,checkout,task,io,confirmed));
       const pending = rolesAsked(s).filter(role => role !== target && !workers.some(worker => worker.role === role));
-      check(workers.length + pending.length < policy.maximum_workers,'No spare capacity counting every reserved generation',4);
+      check(!takesPlace(s)(target) || [...workers.map(worker => worker.role as string), ...pending].filter(takesPlace(s)).length < policy.maximum_workers,'No spare capacity counting every reserved generation',4);
       check(!pending.some(role => openStart(s,role)?.checkout === checkout), 'Another pending start reserves this checkout', 4);
       check(!activeStop(s,[policy.controller_role]),'Controller STOP',4);
     } catch (error) {

@@ -1,7 +1,7 @@
 # Workers per model (design, T4702)
 
-Status: a design. Steps 1 (T4725, the setting and the report), 2 (T4726, places and the model on the request) and 3
-(T4727, the decision, for no name yet) are built: [supervisor.md](supervisor.md). The last build step is a separate task, read by a top model before it is merged and installed.
+Status: built. Steps 1 (T4725, the setting and the report), 2 (T4726, places and the model on the request), 3 (T4727, the
+decision) and 4 (T4728, the command that moves names, and the orchestrator): [supervisor.md](supervisor.md). It decides for no name until a human moves one.
 
 ## The problem
 

@@ -418,14 +418,14 @@ function startClear(s: Store, role: string, now: number, io: RoundIo, context?: 
 }
 
 /** The transition a request's launch intent recorded, if it got that far. */
-const intentOf = (s: Store, role: string, asked: Asked): Row | undefined =>
+export const intentOf = (s: Store, role: string, asked: Asked): Row | undefined =>
   s.get('SELECT t.id,t.worker_id,t.bootstrap_released_at FROM managed_transitions t JOIN managed_workers w ON w.id=t.worker_id WHERE w.workspace_id=? AND w.role=? AND t.idempotency_key=?', s.ws, role, `start-${asked.id}`);
 
 export function startOutcome(s: Store, role: string, io: RoundIo, asked: Asked, action: 'started' | 'refused', detail: Record<string, unknown>): void {
   const report = s.tx(() => {
-    // Never after a newer open request: that one would no longer be read.
+    // Never after a newer open request: that one would no longer be read. Nor twice: a human may have cancelled it (T4728).
     const open = openStart(s, role);
-    if (!open || open.id === asked.id) s.event(START, role, action, { request: asked.id, ...detail });
+    if (open?.id === asked.id) s.event(START, role, action, { request: asked.id, ...detail });
     if (action === 'refused' && !detail.transition) returnPicked(s, role, asked, String(detail.reason ?? 'no reason'));
     return action === 'started' && open?.id === asked.id ? open : undefined;
   });
@@ -539,6 +539,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
       return () => {
         check(!holdActive(s) && !installTransition(s, now), 'An install interrupted first-start admission', 4);
         verifyReservations(s, role, asked, io, confirmed);
+        check(openStart(s, role)?.id === asked.id, 'The request was cancelled or refused while the start was made', 4);
         assertFinishStart(s, role, asked);
         assertBySetting(s, role, asked);
         assertRunsOn(s, role, asked);
