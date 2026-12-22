@@ -12,7 +12,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { initWorkspace } from '../dist/admin.js';
-import { registerCheckout } from '../dist/checkouts.js';
+import { bindCheckout, registerCheckout } from '../dist/checkouts.js';
 import { processIdentity } from '../dist/coordination.js';
 import { requestStop } from '../dist/control.js';
 import { checkGeminiWorkerAssignment, checkGeminiWorkerCheckout, previewGeminiWorker,
@@ -501,7 +501,10 @@ test('rejects a changed worker CLI bundle before opening the relay', linux, asyn
 const namespaces = !linux.skip && spawnSync('/usr/bin/unshare', [
   '--user', '--map-root-user', '--net', '--pid', '--fork', '--kill-child=SIGKILL', '--', '/usr/bin/true',
 ]).status === 0;
-const stayingWorker = `
+function stayingWorker(purpose = 'builder') {
+  const requests = [initialize, initialized, call(3, 'read_file', { root: 'worktree', path: 'sample.txt' })];
+  if (purpose === 'reviewer') requests.push(call(4, 'create_file', { root: 'worktree', path: 'forbidden.txt', text: 'fixture' }));
+  return `
 import { spawn } from 'node:child_process';
 import { readFileSync, readlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -509,16 +512,18 @@ import { createInterface } from 'node:readline';
 const settings = JSON.parse(readFileSync(join(process.env.HOME, '.gemini', 'settings.json')));
 const { command, args } = settings.mcpServers['sassato-worker-files'];
 const relay = spawn(command, args, { stdio: ['pipe', 'pipe', 'ignore'] });
-const requests = ${JSON.stringify([initialize, initialized, call(3, 'read_file', { root: 'worktree', path: 'sample.txt' })])};
+const requests = ${JSON.stringify(requests)};
 relay.stdin.write(requests.map(request => JSON.stringify(request)).join('\\n') + '\\n');
 for await (const line of createInterface({ input: relay.stdout })) {
   const reply = JSON.parse(line);
-  if (reply.id !== 3) continue;
+  if (reply.id !== 3 && reply.id !== 4) continue;
   const result = JSON.parse(reply.result.content[0].text);
-  if (result.status !== 'ok' || result.text !== 'fixture\\n') process.exit(1);
-  writeFileSync(join(process.env.HOME, 'ready'), readlinkSync('/proc/self'));
+  if (reply.id === 3 && (result.status !== 'ok' || result.text !== 'fixture\\n')) process.exit(1);
+  if (reply.id === 4 && result.status !== 'denied') process.exit(1);
+  if (reply.id === requests.at(-1).id) writeFileSync(join(process.env.HOME, 'ready'), readlinkSync('/proc/self'));
 }
 `;
+}
 
 for (const purpose of ['builder', 'reviewer']) {
   test(`offline worker preflight reaps the ${purpose} on ${purpose === 'builder' ? 'lease expiry' : 'STOP'}`,
@@ -526,7 +531,7 @@ for (const purpose of ['builder', 'reviewer']) {
       const f = fixture(t);
       const role = 'gemini-worker';
       const task = purpose === 'builder' ? f.leased(role) : f.review();
-      const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, stayingWorker)) };
+      const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, stayingWorker(purpose))) };
       const reference = f.write(task, { purpose, toolPolicy });
       const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
       const run = preflightGeminiWorker(f.s, profile, python);
@@ -545,12 +550,21 @@ for (const purpose of ['builder', 'reviewer']) {
         assert.throws(() => acquireLaunchLock(f.s, role), /Launch lock exists/);
         const bound = f.s.get(`SELECT s.pid,s.process_start,s.ended_at,b.mode,b.checkout_id,b.task_id,b.released_at
           FROM sessions s JOIN checkout_bindings b ON b.session_row_id=s.id WHERE s.role=?`, role);
-        if (purpose === 'builder') {
-          assert.deepEqual({ ...bound }, {
-            pid: cliPid, process_start: processIdentity(cliPid), ended_at: null, mode: 'coding',
-            checkout_id: profile.checkout, task_id: f.s.task(task).id, released_at: null,
-          });
-        } else assert.equal(bound, undefined);
+        assert.deepEqual({ ...bound }, {
+          pid: cliPid, process_start: processIdentity(cliPid), ended_at: null,
+          mode: purpose === 'builder' ? 'coding' : 'review',
+          checkout_id: profile.checkout, task_id: f.s.task(task).id, released_at: null,
+        });
+        if (purpose === 'reviewer') {
+          assert.equal(f.s.task(task).owner, 'author');
+          assert.equal(existsSync(join(f.worktree, 'forbidden.txt')), false);
+          const session = f.s.get('SELECT external_id FROM sessions WHERE workspace_id=? AND role=?', f.s.ws, role).external_id;
+          f.s.actor = role;
+          try {
+            assert.throws(() => bindCheckout(f.s, { checkout: profile.checkout, directory: f.worktree,
+              task, provider: 'gemini', session, mode: 'review' }), /Only the current active task owner/);
+          } finally { f.s.actor = 'human'; }
+        }
       } finally {
         if (purpose === 'builder') f.s.run('UPDATE tasks SET lease_until=? WHERE workspace_id=? AND id=?',
           new Date(0).toISOString(), f.s.ws, f.s.task(task).id);
@@ -561,18 +575,16 @@ for (const purpose of ['builder', 'reviewer']) {
       assert.equal(existsSync(join(f.s.path + '.launch', 'fixture', role + '.lock')), false);
       assert.deepEqual(readdirSync(toolPolicy.directory), []);
       assert.equal(f.s.actor, 'human');
-      if (purpose === 'builder') {
-        const ended = f.s.get(`SELECT s.ended_at,b.released_at FROM sessions s
-          JOIN checkout_bindings b ON b.session_row_id=s.id WHERE s.role=?`, role);
-        assert.ok(ended?.ended_at && ended?.released_at);
-      } else assert.equal(f.s.get('SELECT count(*) n FROM sessions').n, 0);
+      const ended = f.s.get(`SELECT s.ended_at,b.released_at FROM sessions s
+        JOIN checkout_bindings b ON b.session_row_id=s.id WHERE s.role=?`, role);
+      assert.ok(ended?.ended_at && ended?.released_at);
     });
 }
 
 test('a checkout reservation failure rolls back builder session registration', { skip: !namespaces, timeout: 15_000 }, async t => {
   const f = fixture(t);
   const role = 'gemini-worker';
-  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, stayingWorker)) };
+  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, stayingWorker())) };
   const reference = f.write(f.leased(role), { toolPolicy });
   const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
   f.s.run(`CREATE TRIGGER refuse_worker_checkout BEFORE INSERT ON checkout_bindings

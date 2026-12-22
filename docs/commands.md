@@ -1332,9 +1332,11 @@ its MCP servers in a network and PID namespace. It verifies the CLI child
 separately from the namespace launcher using its executable, exact arguments
 and process start identity. It checks relay discovery and disposes the child
 and staging when admission changes.
-The builder preflight creates its provider session and checkout binding in one
-transaction before allowing file operations. It ends the session and releases
-the binding together after the provider exits.
+The preflight creates the provider session and checkout binding in one
+transaction before allowing file operations. The reviewer binding requires the
+current eligible review assignment and allows only reads from its worktree.
+The preflight ends the session and releases the binding together after the
+provider exits.
 
 `launch ROLE --gemini-review PROFILE --profile-digest SHA256` runs a one-use offline
 Gemini review preflight from a human terminal. The Linux launcher uses the
