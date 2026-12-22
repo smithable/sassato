@@ -1315,6 +1315,12 @@ Both need a clean linked worktree at the specified commit. The result reports th
 assignment and required source access mode. The dry run starts no worker and
 leaves the worktree and launch reservations untouched.
 
+For the internal headless completion rehearsal, the profile includes
+`assignment.path` (absolute UTF-8 input file) and `assignment.digest` (SHA-256).
+The launcher verifies the approved bytes before spawning the CLI and delivers
+them on standard input. The rehearsal runs without provider credentials in the
+offline namespace and reconciles only the CLI's JSON response field.
+
 A profile may also include `toolPolicy` with `directory` (an existing private
 launcher directory outside the worktree) and `guards` (one or more approved
 modules with an absolute `path` and a SHA-256 `digest`). The complete profile

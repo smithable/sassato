@@ -21,7 +21,7 @@ import { stageGeminiWorkerTools } from '../dist/gemini-worker-tools.js';
 import { serveGeminiWorkerMcp } from '../dist/gemini-worker-mcp.js';
 import { openGeminiWorkerMcpChannel } from '../dist/gemini-worker-mcp-channel.js';
 import { stageGeminiWorkerRuntime } from '../dist/gemini-worker-runtime.js';
-import { preflightGeminiWorker } from '../dist/gemini-worker-preflight.js';
+import { preflightGeminiWorker, rehearseGeminiWorkerCompletion } from '../dist/gemini-worker-preflight.js';
 import { reconcileGeminiWorkerCompletion } from '../dist/gemini-worker-completion.js';
 import { acquireLaunchLock } from '../dist/launch.js';
 import { Store } from '../dist/storage.js';
@@ -557,6 +557,91 @@ test('rejects a changed worker CLI bundle before opening the relay', linux, asyn
 const namespaces = !linux.skip && spawnSync('/usr/bin/unshare', [
   '--user', '--map-root-user', '--net', '--pid', '--fork', '--kill-child=SIGKILL', '--', '/usr/bin/true',
 ]).status === 0;
+const fixtureAssignment = 'Read the fixture file and report the paths touched.\n';
+
+function assignmentFixture(dir) {
+  const path = join(dir, 'assignment.txt');
+  writeFileSync(path, fixtureAssignment);
+  return { path, digest: createHash('sha256').update(fixtureAssignment).digest('hex') };
+}
+
+function completingWorker(purpose) {
+  const none = { files: 'none', directories: 'none' };
+  const requests = [initialize, initialized, call(3, 'read_file', { root: 'worktree', path: 'sample.txt' })];
+  if (purpose === 'builder') requests.push(call(4, 'create_file', { root: 'worktree', path: 'result.txt', text: 'fixture result' }));
+  const response = {
+    outcome: 'completed', validation: 'passed',
+    worktree: {
+      read: { files: ['sample.txt'], directories: ['.'] },
+      changed: purpose === 'builder' ? { files: ['result.txt'], directories: ['.'] } : none,
+    },
+    scratch: { read: none, changed: none },
+  };
+  return `
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+const argv = process.argv.slice(2);
+const assignment = readFileSync(0, 'utf8');
+if (assignment !== ${JSON.stringify(fixtureAssignment)} || argv.some(arg => arg.includes(assignment.trim()))) process.exit(1);
+if (argv[argv.indexOf('--output-format') + 1] !== 'json' || argv[argv.indexOf('--approval-mode') + 1] !== 'default' ||
+    !argv[argv.indexOf('--prompt') + 1]?.includes('"none" for an empty list')) process.exit(1);
+const settings = JSON.parse(readFileSync(join(process.env.HOME, '.gemini', 'settings.json')));
+const { command, args } = settings.mcpServers['sassato-worker-files'];
+const relay = spawn(command, args, { stdio: ['pipe', 'pipe', 'ignore'] });
+const closed = once(relay, 'close');
+const requests = ${JSON.stringify(requests)};
+relay.stdin.end(requests.map(request => JSON.stringify(request)).join('\\n') + '\\n');
+const confirmed = [];
+for await (const line of createInterface({ input: relay.stdout })) {
+  const reply = JSON.parse(line);
+  if (reply.id >= 3 && JSON.parse(reply.result.content[0].text).status === 'ok') confirmed.push(reply.id);
+}
+const [exit] = await closed;
+if (exit !== 0 || confirmed.length !== requests.length - 2) process.exit(1);
+console.log(JSON.stringify({ session_id: 'fixture', response: ${JSON.stringify(JSON.stringify(response))}, stats: {} }));
+`;
+}
+
+for (const purpose of ['builder', 'reviewer']) {
+  test(`offline ${purpose} completion uses approved stdin and reconciles the CLI response`, { skip: !namespaces, timeout: 15_000 }, async t => {
+    const f = fixture(t);
+    const role = 'gemini-worker';
+    const task = purpose === 'builder' ? f.leased(role) : f.review();
+    const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, completingWorker(purpose))) };
+    const assignment = assignmentFixture(f.dir);
+    const ref = f.write(task, { purpose, toolPolicy, assignment });
+    const profile = readGeminiWorkerProfile(f.s, ref.file, ref.digest);
+    const result = await rehearseGeminiWorkerCompletion(f.s, profile, python);
+    assert.equal(result.task, task);
+    assert.equal(result.status, 'matched');
+    assert.equal(result.outcome, 'completed');
+    assert.deepEqual(result.paths.worktree.read.files, ['sample.txt']);
+    assert.deepEqual(result.paths.worktree.changed.files, purpose === 'builder' ? ['result.txt'] : []);
+    assert.deepEqual(result.checkoutChangesWithoutToolEvidence, []);
+    const retired = f.s.get('SELECT s.ended_at,b.released_at FROM sessions s JOIN checkout_bindings b ON b.session_row_id=s.id WHERE s.role=?', role);
+    assert.ok(retired?.ended_at && retired?.released_at);
+    assert.deepEqual(readdirSync(toolPolicy.directory), []);
+  });
+}
+
+test('worker completion refuses assignment bytes changed after profile approval', linux, async t => {
+  const f = fixture(t);
+  const task = f.leased('gemini-worker');
+  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir)) };
+  const assignment = assignmentFixture(f.dir);
+  const ref = f.write(task, { toolPolicy, assignment });
+  const profile = readGeminiWorkerProfile(f.s, ref.file, ref.digest);
+  assert(Object.isFrozen(profile.assignment));
+  writeFileSync(assignment.path, 'Different fixture assignment');
+  await assert.rejects(rehearseGeminiWorkerCompletion(f.s, profile, python), /assignment input differs from its profile/);
+  assert.equal(f.s.get('SELECT count(*) n FROM sessions').n, 0);
+  assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings').n, 0);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
 function stayingWorker(purpose = 'builder') {
   const requests = [initialize, initialized, call(3, 'read_file', { root: 'worktree', path: 'sample.txt' })];
   if (purpose === 'reviewer') requests.push(call(4, 'create_file', { root: 'worktree', path: 'forbidden.txt', text: 'fixture' }));
