@@ -71,13 +71,14 @@ export function successorKit(role){
     const bin=mkdtempSync(join(tmpdir(),'sassato-provider-')),seen=join(bin,'seen.json'),path=process.env.PATH;
     writeFileSync(join(bin,'claude'),`#!${process.execPath}
 if(process.argv[2]==='--version'){console.log('1.0');process.exit(0);}
+if(process.argv[2]==='--help'){console.log('  --effort <level>  Effort level for the current session');process.exit(0);}
 const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(seen)},JSON.stringify({env:process.env,argv:process.argv.slice(2),tty:process.stdin.isTTY===true}));
 const taken=new Set(),box=${JSON.stringify(bin)};
 setInterval(()=>{for(const name of fs.readdirSync(box)){const m=/^(\\d+-\\d+)\\.cmd$/.exec(name);if(!m||taken.has(name)||!m[1].startsWith(process.env.SASSATO_WORKER_GENERATION+'-'))continue;taken.add(name);
   require('node:child_process').execFile('sassato',JSON.parse(fs.readFileSync(box+'/'+name,'utf8')),(error,out,err)=>{fs.writeFileSync(box+'/'+m[1]+'.tmp',JSON.stringify({code:error?error.code:0,out,err}));fs.renameSync(box+'/'+m[1]+'.tmp',box+'/'+m[1]+'.out');});}},20);
 `,{mode:0o755});
     process.env.PATH=`${bin}:${path}`;t.after(()=>{process.env.PATH=path;rmSync(bin,{recursive:true,force:true});});
-    const actor=f.s.actor;f.s.actor='human';setRole(f.s,role,{kind:'agent',provider:'claude',model:'claude-opus-5-6',working_dir:f.root});f.s.actor=actor;
+    const actor=f.s.actor;f.s.actor='human';setRole(f.s,role,{kind:'agent',provider:'claude',working_dir:f.root});f.s.actor=actor;
     const configuration={...providerConfigurationNow(f.s,role,{evidence_kind:'supervised',argv_template:['--fake']}),role_settings:f.s.role(role)};
     const digest=supervisorDigest(configuration);
     for(const row of f.s.all("SELECT id,payload FROM managed_transitions WHERE state='ready'")){

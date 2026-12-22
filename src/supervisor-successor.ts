@@ -13,7 +13,7 @@ import { placementRound } from './supervisor-placement.js';
 import { byFinish, assertFinishStart, endEndedHolds, offerSameFiles, reportLong, returnPicked, startNext } from './supervisor-next.js';
 import { holdActive, holdReason, installTransition, installWait, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
-import { changeOf, roleAtNextStart } from './role-next.js';
+import { changeOf, nextStartProblems, roleAtNextStart } from './role-next.js';
 import { providerHold } from './usage-readings.js';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -578,8 +578,13 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   if (effort) io.log({ event: 'effort', role, task: context.task_id, generation: old.generation + 1, effort: effort.effort, source: effort.source });
   // A runtime directory or interpreter that cannot be used is found now, not after the predecessor is gone.
   if (supervised && !idle) supervisedRuntime(s.path, old.id, old.generation + 1);
-  // T4624: the successor's Claude Code must take the --effort it would be given, checked before the signal.
-  if (supervised && !idle) verifySupervisedOptions(context.configuration, effort?.effort);
+  // T4624: before the signal, while the generation still runs: the successor's model and advisor, a stored change
+  // included, must be full ids, and its Claude Code must take the --effort it would be given.
+  if (supervised && !idle) {
+    const problems = nextStartProblems(s, role);
+    check(!problems.length, problems.join(' '), 4);
+    verifySupervisedOptions(context.configuration, effort?.effort);
+  }
   const units = unitsOf(io), holder = holderOf(s, old), codex = codexHelpers(s, w, context), before = ownTree(scanTree(s, units, old, holder), w, codex);
   check(before.leader && !before.others.length && !before.unknown.length,
     `The generation's process tree is not known to be the recorded process alone (marked leader ${before.leader}, others ${before.others.join(',') || 'none'}, unreadable ${before.unknown.join(',') || 'none'})`, 4);

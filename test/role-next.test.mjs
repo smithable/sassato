@@ -186,3 +186,22 @@ test('only the three options move in the recorded arguments, for either provider
   const { model, effort, sandbox } = configurationWith(f.s, 'builder', codex, to('n', null, 'high'));
   assert.deepEqual([model, effort, sandbox], ['n', 'high', 's']);
 });
+
+test('a change that would leave the model to Claude Code is refused when stored, and nothing is stored (T4624)', async (t) => {
+  const { f } = await successor(t, OLD);
+  for (const [change, why] of [[{ model: 'opus' }, /builder: model is "opus".*--model claude-opus-5-6\)/], [{ advisor: 'opus' }, /builder: advisor is "opus".*--advisor claude-opus-5-6\)/], [{ model: null }, /builder: model is not set/]])
+    assert.throws(() => store(f, change), why);
+  assert.equal(nextSettings(f.s, 'builder'), undefined);
+});
+
+test('a bad change stored before T4624 stands the replacement down before the signal, with the generation still running', async (t) => {
+  const run = await successor(t, OLD), { f, io } = run;
+  const { ready, endWaiter } = await handingOver(run, 2);
+  asHuman(f, () => f.s.tx(() => f.s.event('role-next', 'builder', 'stored', { provider: 'claude', change: { advisor: 'opus' } })));
+  await endWaiter(); json(await ready());
+  await successorRound(f.s, Date.now(), io);
+  assert.equal(worker(f).generation, 2);
+  assert.equal(f.s.role('builder').model, OLD);
+  assert.equal(events(f, 'applied').length, 0);
+  assert.deepEqual(nextSettings(f.s, 'builder').change, { advisor: 'opus' });
+});

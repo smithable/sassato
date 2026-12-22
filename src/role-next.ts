@@ -40,6 +40,9 @@ export function storeNext(s: Store, roleName: string, change: NextSettings): Row
     check(given.advisor == null || provider === 'claude' && validAdvisor(given.advisor), `--advisor takes a model name or off, for a Claude role; ${role} is a ${provider} role`);
     validateRoleOptions(provider, { reasoning_effort: given.effort });
     const stored = { provider, change: { ...nextSettings(s, role)?.change, ...given } };
+    // T4624: refused here, where the human who types it sees it and nothing is lost, not when the generation has ended.
+    const problems = claudeProblems(s, role, provider, stored.change);
+    check(!problems.length, problems.join(' '), 4);
     s.event(NEXT, role, 'stored', stored);
     return { role, generation: worker.generation, now: current(s, role), at_next_start: stored.change };
   });
@@ -65,6 +68,19 @@ export function forgetNext(s: Store, role: string, keys: Key[]): void {
     const change = Object.fromEntries(Object.entries(stored.change).filter(([key]) => !keys.includes(key as Key)));
     s.event(NEXT, role, Object.keys(change).length ? 'stored' : 'cancelled', { request: stored.id, provider: stored.provider, change, set_directly: keys });
   });
+}
+
+/** What a Claude role would start on with `change`: a model or advisor that leaves the version to Claude Code (T4624). */
+function claudeProblems(s: Store, role: string, provider: string, change: NextSettings | undefined): string[] {
+  if (provider !== 'claude') return [];
+  const { model, advisor } = { ...current(s, role), ...change };
+  return effectiveClaude(role, { model }, advisor).problems;
+}
+
+/** The problems the next generation would start with, the stored change included; for a change stored before T4624. */
+export function nextStartProblems(s: Store, role: string): string[] {
+  const provider = s.role(role).provider as string, stored = nextSettings(s, role);
+  return claudeProblems(s, role, provider, stored?.provider === provider ? stored.change : undefined);
 }
 
 /** The role as its next generation will have it. */
