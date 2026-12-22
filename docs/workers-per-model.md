@@ -166,7 +166,7 @@ first exists already as a built-in check: UI drafts go to Astra, and Astra does 
    replacement, a lapsed offer.
 3. **The decision, reads first.** The `reviews only` flag and the author check on the request's
    model come first in this step, then the finish and the placing of ready work follow the setting.
-   A name must still be in the lists it is in today. Tests: rotation with the old model at 0 and work
+   It acts only on names a human has moved under the setting (step 4), and none is moved yet. Tests: rotation with the old model at 0 and work
    in progress (nothing is cut off), a full model falls to the next of the tier, no model free waits
    with its reason, STOP starts nothing, a read before a build, a reread to the last reader at number
    0, and the paths of today unchanged: a task for a name, for a kind, with an older class, and the
@@ -175,5 +175,7 @@ first exists already as a built-in check: UI drafts go to Astra, and Astra does 
    showing for each what it may do today and what changes, and cancelling what is stored or asked for.
    The orchestrator runs under the supervisor as the long-running exception.
 
-Each step is installed alone, with its read before the install. After step 3 the setting decides
-only for names that are also in today's lists. Step 4 changes nothing until a human moves a name.
+Each step is installed alone, with its read before the install. Step 3 decides nothing for any name
+until a human has moved that name under the setting with step 4's command: with no name moved, every
+decision is the one of today, also for names in today's lists, and a test holds that. A reread to a
+live reader at number 0 is a continuation, and the reader must still be allowed to read that author.
