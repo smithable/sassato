@@ -592,7 +592,7 @@ const sonnet=f=>f.s.run("UPDATE roles SET model='claude-sonnet-5-5' WHERE name='
 
 test('a picked start is refused, and its task freed, when the role or the task changed while it waited (T3577)',async t=>{
   for(const [name,alter,reason] of [
-    ['the model',sonnet,/was picked for claude claude-opus-5-5, and builder is now claude claude-sonnet-5-5/],
+    ['the model',sonnet,/was picked for claude claude-opus-5-6, and builder is now claude claude-sonnet-5-5/],
     ['the class',(f,id)=>taskSet(f,id,'needs','sonnet'),/now needs sonnet/],
   ])await t.test(name,async t=>{
     const {f,io,units,made,retire}=await finished(t,({f})=>newTask(f,'Next work'));await retire();
@@ -606,7 +606,7 @@ test('a change during the last idle checks stops the launch intent itself (T3577
   const real=FixtureController.prototype.assertIdle;t.after(()=>{FixtureController.prototype.assertIdle=real;});
   for(const [name,alter,reason] of [
     ['the list',off,/no longer in pick_start_roles/],
-    ['the model',sonnet,/was picked for claude claude-opus-5-5/],
+    ['the model',sonnet,/was picked for claude claude-opus-5-6/],
     ['the class',(f,id)=>taskSet(f,id,'needs','sonnet'),/now needs sonnet/],
     ['a STOP',f=>writeFileSync(workspaceSettings(f.s).stop_file,''),/STOP/],
   ])await t.test(name,async t=>{

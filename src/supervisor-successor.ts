@@ -3,6 +3,7 @@ import { RecoveryBlocked, verifyReservations } from './supervisor-isolation.js';
 // names the role in actuate_roles. The service keeps no state of its own: what it did, and what blocks a role, are
 // sassato events; process facts are read from /proc each time. One actuation per round. Anything unknown stops it,
 // and a replacement that stops half way blocks the role until a human clears it.
+import { verifySupervisedOptions } from './launch.js';
 import { sweepClaims } from './kind-mail.js';
 import { silentEvidence, reportSilentRestart } from './supervisor-silence.js';
 import { OWN_WRITE } from './mail-wait.js';
@@ -524,6 +525,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     // T3133: the effort this start passes, decided now so that one the provider does not know refuses before any intent.
     effort = startEffort(s, role, asked.task);
     io.log({ event: 'effort', role, task: asked.task, effort: effort.effort, source: effort.source });
+    verifySupervisedOptions(configuration, effort.effort);
     // Read again after the waits above, from what is launched: the provider must still match the request.
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider) && configuration.role_settings?.provider === restartProvider, 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
     secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}`, start_request: asked.id }, maintenance, true, () => {
@@ -576,6 +578,8 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   if (effort) io.log({ event: 'effort', role, task: context.task_id, generation: old.generation + 1, effort: effort.effort, source: effort.source });
   // A runtime directory or interpreter that cannot be used is found now, not after the predecessor is gone.
   if (supervised && !idle) supervisedRuntime(s.path, old.id, old.generation + 1);
+  // T4624: the successor's Claude Code must take the --effort it would be given, checked before the signal.
+  if (supervised && !idle) verifySupervisedOptions(context.configuration, effort?.effort);
   const units = unitsOf(io), holder = holderOf(s, old), codex = codexHelpers(s, w, context), before = ownTree(scanTree(s, units, old, holder), w, codex);
   check(before.leader && !before.others.length && !before.unknown.length,
     `The generation's process tree is not known to be the recorded process alone (marked leader ${before.leader}, others ${before.others.join(',') || 'none'}, unreadable ${before.unknown.join(',') || 'none'})`, 4);

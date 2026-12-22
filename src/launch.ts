@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { withEffort } from './task-effort.js';
 import { randomUUID } from 'node:crypto';
 import { accessSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -362,6 +363,15 @@ function verifyExecutable(plan:LaunchPlan,env:NodeJS.ProcessEnv):void {
 }
 // --effort only: Claude Code 2.1.355 takes --advisor without listing it in its help, so the help cannot show it (T4624).
 const needsClaudeOptions=(plan:LaunchPlan)=>plan.provider==='claude'&&plan.args.includes('--effort');
+/**
+ * A supervised start's final arguments, with the effort decided for it, against its recorded Claude Code (T4624):
+ * one that does not take --effort is refused before the start is begun or the predecessor signalled.
+ */
+export function verifySupervisedOptions(configuration:{provider?:unknown;executable?:unknown;argv_template?:unknown},effort:string|null|undefined):void {
+  if(configuration.provider!=='claude')return;
+  const args=withEffort('claude',(configuration.argv_template??[]) as string[],effort??null);
+  verifyClaudeOptions({provider:'claude',args} as LaunchPlan,String(configuration.executable),process.env);
+}
 /** A Claude Code that does not list an option the launch passes would not run what was asked (T4624). */
 function verifyClaudeOptions(plan:LaunchPlan,executable:string,env:NodeJS.ProcessEnv,helps?:Map<string,string>):void {
   if(!needsClaudeOptions(plan))return;

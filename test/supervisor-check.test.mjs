@@ -22,12 +22,13 @@ test('supervise check collects independent blockers for a viewer without writing
   const f=fixture(t);
   f.s.actor='human';
   setRole(f.s,'observer',{kind:'agent',viewer:true});
+  f.s.run('UPDATE roles SET model=NULL WHERE workspace_id=? AND name=?',f.s.ws,'builder'); // the fixture gives it one (T4624)
   const before=eventCount(f.s);
   const run=command(f,'observer',['builder','--task','T999','--checkout','missing','--json']);
   assert.equal(run.status,0,run.stderr);
   const result=JSON.parse(run.stdout),conditions=states(result);
   assert.equal(result.ready,false);
-  for(const name of ['supervised','replace-roles','real-roles','actuate-roles','model','task','registered-checkout','stop-file','supervisor-executable'])
+  for(const name of ['supervised','replace-roles','real-roles','actuate-roles','model','model-id','task','registered-checkout','stop-file','supervisor-executable'])
     assert.equal(conditions[name],'unmet',name);
   assert.equal(conditions['notification-cursor'],'met');
   assert.equal(conditions.sessions,'met');

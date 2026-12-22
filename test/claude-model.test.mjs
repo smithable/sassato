@@ -163,3 +163,24 @@ test('a supervised start and an applied next-start change are refused on a famil
   const next = configurationWith(f.s, 'a', recorded, { to: { model: 'claude-sonnet-5-6', advisor: 'claude-opus-5-6' } });
   assert.deepEqual(next.argv_template, ['--advisor', 'claude-opus-5-6', '--model', 'claude-sonnet-5-6']);
 });
+
+test('a supervised start is refused when its Claude Code does not take the --effort it would be given', async t => {
+  const { verifySupervisedOptions } = await import('../dist/launch.js');
+  const f = fixture(t);
+  fakeClaude(t, f.dir, ['--model']);
+  const executable = join(f.dir, 'bin', 'claude'), recorded = { provider: 'claude', executable, argv_template: ['--model', 'claude-opus-5-6'] };
+  // No effort in the template and none decided: the help is not asked.
+  verifySupervisedOptions(recorded, null);
+  assert(!existsSync(join(f.dir, 'helps')));
+  // An effort decided for the start, or one already in the recorded arguments, is checked.
+  assert.throws(() => verifySupervisedOptions(recorded, 'high'), /does not take --effort/);
+  assert.throws(() => verifySupervisedOptions({ ...recorded, argv_template: ['--effort', 'low'] }, null), /does not take --effort/);
+  verifySupervisedOptions({ ...recorded, provider: 'codex' }, 'high');
+});
+
+test('a supervised start goes on when its Claude Code takes --effort, in the real help\'s form', async t => {
+  const { verifySupervisedOptions } = await import('../dist/launch.js');
+  const f = fixture(t);
+  fakeClaude(t, f.dir, REAL_HELP, true);
+  verifySupervisedOptions({ provider: 'claude', executable: join(f.dir, 'bin', 'claude'), argv_template: ['--advisor', 'claude-opus-5-6'] }, 'high');
+});

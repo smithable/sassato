@@ -62,7 +62,7 @@ export function successorKit(role){
   /** The service's side of a fixture: the test's own leases given up, the human switches set, a log to read. */
   function service(t,f,{actuate=true,stopFile=true,keepLocks=false}={}){
     const protectedLock=join(f.dir,'protected.lock');writeFileSync(protectedLock,'');
-    f.s.actor='human';setRole(f.s,'first',{kind:'agent',provider:'claude'});setRole(f.s,'second',{kind:'agent',provider:'claude'});
+    f.s.actor='human';setRole(f.s,'first',{kind:'agent',provider:'claude',model:'claude-opus-5-6'});setRole(f.s,'second',{kind:'agent',provider:'claude',model:'claude-opus-5-6'});
     setWorkspaceSettings(f.s,{supervised_roles:[role],replace_roles:[role],...(actuate?{actuate_roles:[role]}:{}),nudge_chain:['first','second'],...(stopFile?{stop_file:join(f.dir,'stop')}:{})});f.s.actor='reviewer';
     if(!keepLocks){f.maintenance.close();f.lock.close();}
     const log=[],units=fakeUnits(t);return {log,units,io:{log:entry=>log.push(entry),locks:[protectedLock],units}};
@@ -77,7 +77,7 @@ setInterval(()=>{for(const name of fs.readdirSync(box)){const m=/^(\\d+-\\d+)\\.
   require('node:child_process').execFile('sassato',JSON.parse(fs.readFileSync(box+'/'+name,'utf8')),(error,out,err)=>{fs.writeFileSync(box+'/'+m[1]+'.tmp',JSON.stringify({code:error?error.code:0,out,err}));fs.renameSync(box+'/'+m[1]+'.tmp',box+'/'+m[1]+'.out');});}},20);
 `,{mode:0o755});
     process.env.PATH=`${bin}:${path}`;t.after(()=>{process.env.PATH=path;rmSync(bin,{recursive:true,force:true});});
-    const actor=f.s.actor;f.s.actor='human';setRole(f.s,role,{kind:'agent',provider:'claude',working_dir:f.root});f.s.actor=actor;
+    const actor=f.s.actor;f.s.actor='human';setRole(f.s,role,{kind:'agent',provider:'claude',model:'claude-opus-5-6',working_dir:f.root});f.s.actor=actor;
     const configuration={...providerConfigurationNow(f.s,role,{evidence_kind:'supervised',argv_template:['--fake']}),role_settings:f.s.role(role)};
     const digest=supervisorDigest(configuration);
     for(const row of f.s.all("SELECT id,payload FROM managed_transitions WHERE state='ready'")){
