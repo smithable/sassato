@@ -34,9 +34,18 @@ One workspace setting, `workers`: an ordered list of entries `MODEL[+ADVISOR]=N`
 - The policy's `maximum_workers` stays as the human's ceiling on the sum, and the machine's free
   memory, its load and the one-heavy-job rule stay as the real limit at each start, as today.
 
-**The count** of a model is the supervised generations that are released and not retired, whose
-recorded model and advisor are that entry's. The controller and the orchestrator are not workers and
-are not counted.
+**The count** of a model is its places taken. A place is taken in the transaction that asks for a
+start, by every route that can ask for one, so two requests can never both take the last place. It is
+held through the bootstrap and through any uncertain state, and is given back only when the start's
+refusal is recorded or the generation's retirement is verified. A replacement of a generation keeps
+its place and takes no second one. The controller and the orchestrator are not workers and are not
+counted.
+
+**What a start runs on** is written on the start request before its checks and its digest: provider,
+model, advisor and effort. When the start is committed they must be what was written, or the start
+is refused and its place given back. STOP, the number, the room on the machine and whether the model
+may do the task are checked again when a start is claimed, when an offer is taken and when the
+generation is released.
 
 ## The one decision
 
@@ -49,6 +58,11 @@ worker. Never in the middle of a task, and nothing is ended that holds work.
 2. Otherwise, a ready task shares an area with the one it closed, its tier fits the worker's model, and
    the generation is under eight hours old: the task is offered to it (the same-files offer of today).
 3. Otherwise it is retired. The next task starts a fresh worker.
+
+An offer takes no new place: the worker has its place already. An offer that lapses ends in the
+worker's retirement, which gives the place back. A worker above its number that still has tasks
+assigned to it by name finishes those and gets nothing else. A task assigned by name to a name with
+no session starts only when the model has a free place, and waits with the reason otherwise.
 
 **A ready task with no worker:**
 
@@ -67,15 +81,26 @@ A name (`opus-2`, `sonnet-opus-1`, `astra-1`) is an address for mail and a holde
 two tasks on the same files. Nothing else hangs on it.
 
 - A fresh start takes the lowest free name whose first word is the model's family (and whose second
-  word is the advisor's family), from the policy's `worker_roles`, and writes the entry's model and
+  word is the advisor's family), from the names a human put under the setting, and writes the entry's model and
   advisor on the role's row in the transaction that makes the generation. This is the path T4672 built
   for a stored change; the supervisor now uses it itself.
 - Effort is not in the setting. It stays on the role's row, and a task's own effort still wins.
 - No name is created by the supervisor. A human adds names (`supervise add-roles`), as today. When
   every name of a family is in use the task waits and says so.
-- The eight lists stop being read for these names: a numbered worker name in `worker_roles` is under
-  the setting, and that is the whole rule. Named roles outside the pattern keep the lists until they
-  are retired.
+- Which names are under the setting is a human's list, never a pattern: a name is moved under it by
+  a human's command (build step 4), one name or several, and taken out the same way. Taking a name
+  out cancels a start that is asked for and not yet made, and nothing new starts on it. A name a
+  human has not moved keeps the eight lists exactly as they are, so no name gains a real start or a
+  finish it does not have today. Named roles and the coordinator stay outside whatever they are called.
+- Restarting a dead generation and ending a silent one keep their own human switches. The setting
+  decides fresh starts and task boundaries only.
+- A name is used again only after its last session is verified gone with nothing left of it (process,
+  lease, job, worktree, binding, hand-over). Age never proves that. A new session on a name starts
+  with fresh state and inherits no grants. A name in an uncertain state stays out of use until a
+  human resolves it.
+- A change a human stored for a name's next start (T4672) is for names outside the setting. For a
+  name under it the command is refused with the command to use instead (`workers set`), and moving a
+  name under the setting lists and cancels a change stored for it.
 
 Review independence, own-work refusals and the placement rules read the model on the generation's
 record, as they already do, so they do not depend on what a name ran before.
@@ -87,7 +112,12 @@ that the review rules allow for that author (another family, the level rules), u
 Two things keep a finished change from waiting behind builds:
 
 - at a free place, a waiting read is placed before a build task;
-- a reread goes to the reader that gave the last verdict while its generation is alive.
+- a reread goes to the reader that gave the last verdict while its generation is alive, also when
+  its model's number is 0 by then: it has its place and takes no new one. When that reader is gone
+  the reread is placed like any read, under the numbers.
+
+The reader is never the author's model: the review rules are checked against the model written on
+the start request, before the start and again at its commit.
 
 A provider that is limited to reviews for a time is one flag on its entries (`reviews only`): its
 workers are started for reads and never for build tasks.
@@ -126,17 +156,24 @@ first exists already as a built-in check: UI drafts go to Astra, and Astra does 
 ## Build steps
 
 1. **The setting and the report.** `workers`, `workers_setters`, `sassato workers` and `workers set`,
-   the count per model, and a line in the supervisor's log at each boundary saying what the setting
-   would decide. No behaviour changes. Tests: the count against made-up generations; who may set.
-2. **The decision.** The finish and the placing of ready work follow the setting: over the number
-   retires with no next task; a fresh start chooses the model by tier and count and writes it at the
-   start; a waiting task says why. Every check of a first start stays. Tests: rotation with the old
-   model at 0 and work in progress (nothing is cut off), a full model falls to the next of the tier,
-   no model free waits with its reason, STOP starts nothing.
-3. **Reviews by the same numbers.** A read before a build at a free place, a reread to the last
-   reader, the `reviews only` flag.
-4. **The lists.** Numbered worker names stop reading the eight lists; the setters say so. The
-   orchestrator runs under the supervisor as the long-running exception.
+   the places taken per model, and a line in the supervisor's log at each boundary saying what the
+   setting would decide. No behaviour changes, and the line stays in the later steps. Tests: places
+   against made-up requests and generations; who may set.
+2. **Places and the model on the request.** A place is taken with the start request and given back
+   on refusal or verified retirement; the request carries what the start runs on, checked again at
+   its commit. Still no decision by the setting. Tests: two starts asked for at once for the last
+   place, a number lowered under the places taken, a supervisor restart in the middle of a start, a
+   replacement, a lapsed offer.
+3. **The decision, reads first.** The `reviews only` flag and the author check on the request's
+   model come first in this step, then the finish and the placing of ready work follow the setting.
+   A name must still be in the lists it is in today. Tests: rotation with the old model at 0 and work
+   in progress (nothing is cut off), a full model falls to the next of the tier, no model free waits
+   with its reason, STOP starts nothing, a read before a build, a reread to the last reader at number
+   0, and the paths of today unchanged: a task for a name, for a kind, with an older class, and the
+   same-files offer.
+4. **Moving names under the setting.** A human's command moves names under the setting and back,
+   showing for each what it may do today and what changes, and cancelling what is stored or asked for.
+   The orchestrator runs under the supervisor as the long-running exception.
 
-Each step is installed alone, and step 2 first runs beside the lists (a name must be in both) for one
-day before step 4 removes them.
+Each step is installed alone, with its read before the install. After step 3 the setting decides
+only for names that are also in today's lists. Step 4 changes nothing until a human moves a name.
