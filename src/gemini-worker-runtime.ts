@@ -1,11 +1,14 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { inspectCheckout } from './checkouts.js';
+import { dirtyManifest } from './dirty-manifest.js';
 import { AppError, check } from './errors.js';
 import { stagePinnedGeminiBundle } from './gemini-review-runtime.js';
+import { geminiWorkerCompletionInstructions, reconcileGeminiWorkerCompletion } from './gemini-worker-completion.js';
 import { checkGeminiWorkerGuards } from './gemini-worker-guards.js';
 import { openGeminiWorkerMcpChannel } from './gemini-worker-mcp-channel.js';
 import { geminiWorkerMcpName, geminiWorkerMcpTools } from './gemini-worker-mcp.js';
-import { checkGeminiWorkerAuthority, type WorkerProfile } from './gemini-worker-profile.js';
+import { checkGeminiWorkerAuthority, checkGeminiWorkerCheckout, type WorkerProfile } from './gemini-worker-profile.js';
 import type { Store } from './storage.js';
 
 /** Prepare a credential-free CLI environment with only the profile-bound MCP file tools. */
@@ -30,10 +33,19 @@ export async function stageGeminiWorkerRuntime(store: Store, profile: Readonly<W
     })();
   }
 
+  function checkoutChanges(): string[] | undefined {
+    try {
+      if (inspectCheckout(store, profile.checkout, worktree).head !== profile.head) return;
+      const entries = dirtyManifest(worktree);
+      if (inspectCheckout(store, profile.checkout, worktree).head === profile.head) return entries.map(entry => entry.path);
+    } catch { /* Missing checkout evidence is reported as incomplete. */ }
+  }
+
   try {
     for (const path of [bundle, cwd, home, join(home, '.gemini'), join(cwd, '.gemini')]) mkdirSync(path, { mode: 0o700 });
     writeFileSync(join(cwd, '.gemini', '.env'), '', { mode: 0o400, flag: 'wx' });
     const entrypoint = stagePinnedGeminiBundle(bundle, toolPolicy.cli, 'worker');
+    checkGeminiWorkerCheckout(store, profile);
     const mcp = channel = await openGeminiWorkerMcpChannel(profile, python, () => {
       if (ownsProcess() !== true) return false;
       try { checkAuthority(); }
@@ -58,6 +70,12 @@ export async function stageGeminiWorkerRuntime(store: Store, profile: Readonly<W
         GEMINI_CLI_TRUSTED_FOLDERS_PATH: trust,
       },
       authenticated: mcp.authenticated, activity: mcp.activity, close,
+      completionInstructions: geminiWorkerCompletionInstructions,
+      async reconcileCompletion(text: string) {
+        check(closed, 'Close the Gemini worker relay before reconciling its completion report', 4);
+        const activity = await closed.then(mcp.activity, () => undefined);
+        return reconcileGeminiWorkerCompletion(profile.task, text, activity, checkoutChanges());
+      },
     };
   } catch (failure) {
     await close();

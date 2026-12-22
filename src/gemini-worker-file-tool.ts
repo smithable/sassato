@@ -21,13 +21,16 @@ interface FileTool {
   authorize(request: Readonly<GeminiFileRequest>): boolean;
 }
 
+export function isGeminiWorkerPath(path: unknown): path is string {
+  return typeof path === 'string' && path.length <= 4096 && !/[\x00-\x1f\x7f\\]/.test(path) &&
+    path.split('/').every(part => part && !['.', '..', '.git'].includes(part.toLowerCase()) &&
+      !part.startsWith('.sassato-file-edit-')) && !sensitivePath(path);
+}
+
 function parseRequest(input: unknown): Readonly<GeminiFileRequest> | undefined {
   if (!input || typeof input !== 'object') return;
   const { operation, root, path, text, expectedSha256 } = input as Record<string, unknown>;
-  if ((root !== 'worktree' && root !== 'scratch') || typeof path !== 'string' || path.length > 4096 ||
-    /[\x00-\x1f\x7f\\]/.test(path) || path.split('/').some(part => !part ||
-      ['.', '..', '.git'].includes(part.toLowerCase()) || part.startsWith('.sassato-file-edit-')) ||
-    sensitivePath(path)) return;
+  if ((root !== 'worktree' && root !== 'scratch') || !isGeminiWorkerPath(path)) return;
   if (operation === 'read' && Object.keys(input).length === 3) return Object.freeze({ operation, root, path });
   if (typeof text !== 'string' || Buffer.byteLength(text) > fileLimit || !safeSource(text)) return;
   if (operation === 'create' && Object.keys(input).length === 4) return Object.freeze({ operation, root, path, text });

@@ -4,7 +4,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { bindCheckout, bindGeminiReviewerCheckout, currentBinding, releaseCheckout } from './checkouts.js';
 import { endSession, processIdentity, registerSession } from './coordination.js';
 import { check } from './errors.js';
-import { checkGeminiWorkerAssignment, checkGeminiWorkerAuthority, checkGeminiWorkerCheckout,
+import { checkGeminiWorkerAssignment, checkGeminiWorkerAuthority,
   requireApprovedGeminiWorkerProfile, type WorkerProfile } from './gemini-worker-profile.js';
 import { stageGeminiWorkerRuntime } from './gemini-worker-runtime.js';
 import { acquireLaunchLock } from './launch.js';
@@ -93,7 +93,6 @@ export async function preflightGeminiWorker(store: Store, profile: Readonly<Work
   process.on('SIGTERM', interrupt);
   try {
     const staged = runtime = await stageGeminiWorkerRuntime(store, profile, python, ownsProcess);
-    checkGeminiWorkerCheckout(store, profile);
     const argv = [staged.executable, ...staged.args, 'mcp', 'list'];
     const command = Buffer.from(argv.join('\0') + '\0');
     const executable = statSync(staged.executable, { bigint: true });

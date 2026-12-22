@@ -22,6 +22,7 @@ import { serveGeminiWorkerMcp } from '../dist/gemini-worker-mcp.js';
 import { openGeminiWorkerMcpChannel } from '../dist/gemini-worker-mcp-channel.js';
 import { stageGeminiWorkerRuntime } from '../dist/gemini-worker-runtime.js';
 import { preflightGeminiWorker } from '../dist/gemini-worker-preflight.js';
+import { reconcileGeminiWorkerCompletion } from '../dist/gemini-worker-completion.js';
 import { acquireLaunchLock } from '../dist/launch.js';
 import { Store } from '../dist/storage.js';
 import { addTask, noteTask, submitTask } from '../dist/tasks.js';
@@ -457,6 +458,8 @@ test('stages the pinned CLI bundle and rechecks worker authority on each tool ca
   let processIsCurrent = true;
   const cli = await stageGeminiWorkerRuntime(f.s, profile, python, () => processIsCurrent);
   try {
+    assert.match(cli.completionInstructions, /"none" for an empty list/);
+    await assert.rejects(cli.reconcileCompletion('{}'), /Close the Gemini worker relay/);
     const settings = JSON.parse(readFileSync(join(cli.env.HOME, '.gemini', 'settings.json'), 'utf8'));
     assert.deepEqual(settings.tools, { core: [], allowed: ['read_file', 'create_file', 'replace_file']
       .map(name => `mcp_sassato-worker-files_${name}`) });
@@ -503,7 +506,41 @@ test('stages the pinned CLI bundle and rechecks worker authority on each tool ca
     scratch: { read: empty, changed: empty },
     truncated: false,
   });
+  const none = { files: 'none', directories: 'none' };
+  const declared = {
+    outcome: 'completed', validation: 'passed',
+    worktree: { read: { files: ['sample.txt'], directories: ['.'] }, changed: none },
+    scratch: { read: none, changed: none },
+  };
+  const matched = await cli.reconcileCompletion(JSON.stringify(declared));
+  assert.equal(matched.status, 'matched');
+  assert.deepEqual(matched.paths.worktree.read, { files: ['sample.txt'], directories: ['.'] });
+  writeFileSync(join(f.worktree, 'outside-relay.txt'), 'fixture');
+  declared.worktree.changed = { files: ['unverified.txt'], directories: ['.'] };
+  const mismatched = await cli.reconcileCompletion(JSON.stringify(declared));
+  assert.equal(mismatched.status, 'discrepant');
+  assert.deepEqual(mismatched.checkoutChangesWithoutToolEvidence, ['outside-relay.txt']);
+  assert.deepEqual(mismatched.differences, [{
+    root: 'worktree', action: 'changed', kind: 'files', omitted: ['outside-relay.txt'], unverifiedCount: 1,
+  }]);
+  assert.doesNotMatch(JSON.stringify(mismatched), /unverified\.txt/);
   assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+test('worker completion distinguishes explicit none, incomplete evidence and unsafe declarations', () => {
+  const none = { files: 'none', directories: 'none' };
+  const empty = { files: [], directories: [] };
+  const report = { outcome: 'blocked', validation: 'not-run', worktree: { read: none, changed: none }, scratch: { read: none, changed: none } };
+  const observed = { worktree: { read: empty, changed: empty }, scratch: { read: empty, changed: empty }, truncated: false };
+  const text = JSON.stringify(report);
+  assert.equal(reconcileGeminiWorkerCompletion('T1', text, observed, []).status, 'matched');
+  assert.deepEqual(reconcileGeminiWorkerCompletion('T1', text).evidence, { relay: 'unavailable', checkout: 'unavailable' });
+  assert.equal(reconcileGeminiWorkerCompletion('T1', text, { ...observed, truncated: true }, []).status, 'incomplete');
+  const sensitiveCheckout = reconcileGeminiWorkerCompletion('T1', text, observed, ['.env']);
+  assert.equal(sensitiveCheckout.status, 'incomplete');
+  assert.doesNotMatch(JSON.stringify(sensitiveCheckout), /\.env/);
+  report.worktree.read = { files: ['.git/config'], directories: ['.git'] };
+  assert.throws(() => reconcileGeminiWorkerCompletion('T1', JSON.stringify(report)), /Invalid Gemini worker completion report/);
 });
 
 test('rejects a changed worker CLI bundle before opening the relay', linux, async t => {

@@ -1341,6 +1341,12 @@ After the relay closes, the staged runtime exposes the confirmed relative paths
 of successful file calls. It lists files and their containing directories by
 root and separates reads from changes. Repeated paths are deduplicated and the
 report marks truncation at its size limit.
+The staged launcher also provides completion instructions for a JSON report
+with outcome, validation, and separate read and changed files and directories.
+It requires `"none"` for each empty list. After relay closure it reconciles the
+declaration with confirmed tool paths and Git-visible changes at the approved
+commit. It flags absent or truncated evidence and differences, and keeps
+unverified path strings out of the result.
 
 `launch ROLE --gemini-review PROFILE --profile-digest SHA256` runs a one-use offline
 Gemini review preflight from a human terminal. The Linux launcher uses the
