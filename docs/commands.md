@@ -1306,6 +1306,13 @@ is supported. Native launch allows one role. Windows Terminal is opt-in and wait
 locks. A lock written before the machine last booted (a WSL restart ends every launcher) is cleared by the next
 launch itself and recorded as a `launch-lock` event; a lock whose launcher died in the current boot still needs
 `launch-unlock`, and launch says so. See [provider and hook setup](integrations.md).
+For a Claude role, the dry run's `effective` shows the model, advisor and effort the launch asks for, each with where it
+comes from (the role, the workspace setting, or Claude Code's default effort), and `problems`. A Claude role launches
+only on full model ids (`claude-opus-5-6`, never `opus` or no model, which leave the version to Claude Code): otherwise
+the launch is refused with the role, the field, what it holds and the value to set, and `supervise check` reports the
+same as its `model-id` condition. A supervised start, and a stored next-start change when it is applied, are
+refused the same way. A Claude Code whose help does not list `--effort`, when the launch passes it, is refused before
+anything starts; `--advisor` is not checked so, since Claude Code takes it without listing it in its help (T4624).
 
 `launch ROLE --gemini-review PROFILE --profile-digest SHA256` runs a one-use offline
 Gemini review preflight from a human terminal. The Linux launcher uses the

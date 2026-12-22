@@ -176,10 +176,32 @@ test('only the three options move in the recorded arguments, for either provider
   const to = (model, advisor, effort) => ({ request: 1, from: {}, to: { model, advisor, effort } });
   const args = (configuration, change) => configurationWith(f.s, 'builder', configuration, change).argv_template;
   const claude = base('claude', ['--model', 'a', '--name', 'builder', '--advisor', 'b', '--effort', 'low', '--permission-mode', 'auto', '--autocompact', '200000']);
-  assert.deepEqual(args(claude, to('n', 'm', 'high')), ['--model', 'n', '--name', 'builder', '--advisor', 'm', '--effort', 'high', '--permission-mode', 'auto', '--autocompact', '200000']);
-  assert.deepEqual(args(claude, to(null, null, null)), ['--name', 'builder', '--permission-mode', 'auto', '--autocompact', '200000']);
+  assert.deepEqual(args(claude, to('claude-sonnet-5-6', 'claude-opus-5-6', 'high')), ['--model', 'claude-sonnet-5-6', '--name', 'builder', '--advisor', 'claude-opus-5-6', '--effort', 'high', '--permission-mode', 'auto', '--autocompact', '200000']);
+  assert.deepEqual(args(claude, to('claude-sonnet-5-6', null, null)), ['--model', 'claude-sonnet-5-6', '--name', 'builder', '--permission-mode', 'auto', '--autocompact', '200000']);
+  // A Claude generation with no model, or a family word, would leave the version to Claude Code (T4624).
+  assert.throws(() => args(claude, to(null, null, null)), /builder: model is not set/);
+  assert.throws(() => args(claude, to('claude-sonnet-5-6', 'opus', null)), /builder: advisor is "opus"/);
   const codex = base('codex', ['--model', 'a', '--config', 'other=1', '--config', 'model_reasoning_effort="low"', '--sandbox', 's', '--no-daemon']);
   assert.deepEqual(args(codex, to('n', null, 'high')), ['--model', 'n', '--config', 'other=1', '--config', 'model_reasoning_effort="high"', '--sandbox', 's', '--no-daemon']);
   const { model, effort, sandbox } = configurationWith(f.s, 'builder', codex, to('n', null, 'high'));
   assert.deepEqual([model, effort, sandbox], ['n', 'high', 's']);
+});
+
+test('a change that would leave the model to Claude Code is refused when stored, and nothing is stored (T4624)', async (t) => {
+  const { f } = await successor(t, OLD);
+  for (const [change, why] of [[{ model: 'opus' }, /builder: model is "opus".*--model claude-opus-5-6\)/], [{ advisor: 'opus' }, /builder: advisor is "opus".*--advisor claude-opus-5-6\)/], [{ model: null }, /builder: model is not set/]])
+    assert.throws(() => store(f, change), why);
+  assert.equal(nextSettings(f.s, 'builder'), undefined);
+});
+
+test('a bad change stored before T4624 stands the replacement down before the signal, with the generation still running', async (t) => {
+  const run = await successor(t, OLD), { f, io } = run;
+  const { ready, endWaiter } = await handingOver(run, 2);
+  asHuman(f, () => f.s.tx(() => f.s.event('role-next', 'builder', 'stored', { provider: 'claude', change: { advisor: 'opus' } })));
+  await endWaiter(); json(await ready());
+  await successorRound(f.s, Date.now(), io);
+  assert.equal(worker(f).generation, 2);
+  assert.equal(f.s.role('builder').model, OLD);
+  assert.equal(events(f, 'applied').length, 0);
+  assert.deepEqual(nextSettings(f.s, 'builder').change, { advisor: 'opus' });
 });

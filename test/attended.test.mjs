@@ -22,7 +22,8 @@ function fixture(t,provider='codex') {
   copyFileSync(resolve('test/fixtures/attended-provider.py'),join(bin,provider));chmodSync(join(bin,provider),0o700);for(const name of ['sassato','sas'])symlinkSync(resolve('bin/sassato.js'),join(bin,name)); // the launcher's PATH starts at the build under test, as the runtime links now follow PATH (T2695)
   const python=attendedPython(bin);
   const s=new Store(db,'human',{create:true});initWorkspace(s,'demo');
-  setRole(s,'builder',{kind:'agent',provider,working_dir:repo});setRole(s,'controller',{kind:'agent'});
+  // A Claude start needs a full model id (T4624).
+  setRole(s,'builder',{kind:'agent',provider,working_dir:repo,...(provider==='claude'?{model:'claude-opus-5-6'}:{})});setRole(s,'controller',{kind:'agent'});
   setWorkspaceSettings(s,{busy_checks:[{name:'fixture-protected-work',type:'command',argv:['/usr/bin/false'],cwd:dir,timeout_ms:10000},{name:'late-fixture-guard',type:'command',argv:['python3','-c','import pathlib,sys;sys.exit(0 if pathlib.Path(sys.argv[1]).exists() else 1)',join(dir,'late-busy')],cwd:dir,timeout_ms:10000}],stop_file:join(dir,'STOP')});
   const task=addTask(s,{title:'Disposable attended fixture',forRole:'builder',owner:'builder'});s.actor='builder';takeTask(s,task.id);saveNotificationProgress(s,{cursor:0,expected_version:0});s.actor='human';
   const registered=registerCheckout(s,repo);const enrollment={checkout:registered.checkout_id,task:task.id,controller_role:'controller',controller_lock:join(dir,'controller.lock'),maintenance_lock:join(dir,'maintenance.lock')};enrollAttended(s,'builder',enrollment);

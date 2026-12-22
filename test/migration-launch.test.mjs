@@ -18,7 +18,7 @@ function fixture(t) {
   process.env.CODEX_HOME=join(dir,'codex-home'); // never this machine's own Codex sessions
   s.run('INSERT INTO workspaces(name,created_at) VALUES(?,?)','test',now());
   const ws=s.get('SELECT id FROM workspaces WHERE name=?','test').id;
-  for(const role of ['human','a','b','c','lead']) s.run('INSERT INTO roles(workspace_id,name,kind,provider,working_dir) VALUES(?,?,?,?,?)',ws,role,role==='human'?'human':'agent',role==='c'?'codex':'claude',dir);
+  for(const role of ['human','a','b','c','lead']) s.run('INSERT INTO roles(workspace_id,name,kind,provider,working_dir,model) VALUES(?,?,?,?,?,?)',ws,role,role==='human'?'human':'agent',role==='c'?'codex':'claude',dir,role==='human'||role==='c'?null:'claude-opus-5-6');
   s.use('test');
   t.after(async()=>{
     const base=join(`${s.path}.launch`,'test');
@@ -155,12 +155,12 @@ test('native fake-provider lifecycle preserves hook session ID and records exit'
 
 test('a fresh Claude launch names its conversation, records the ID, and the next --resume uses it (T995)',async t=>{
   const f=fixture(t),fake=fakeProvider(f,t,{delay:220});
-  const preview=planLaunch(f.s,['a'],{fresh:true,noPrompt:true})[0];assert.equal(preview.sessionId,null);assert.deepEqual(preview.args,['--name','a'],'a Claude start names the session by its role (T2613)');
+  const preview=planLaunch(f.s,['a'],{fresh:true,noPrompt:true})[0];assert.equal(preview.sessionId,null);assert.deepEqual(preview.args,['--model','claude-opus-5-6','--name','a'],'a Claude start names the session by its role (T2613)');
   const plans=await launch(f.s,['a'],{fresh:true,noPrompt:true,stopFile:join(f.dir,'no-stop')});
   assert.equal(plans[0].status,'exited');
   const [flag,given]=JSON.parse(readFileSync(fake.log,'utf8').trim());assert.equal(flag,'--session-id');assert.match(given,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   const row=f.s.get('SELECT * FROM sessions WHERE role=? ORDER BY id DESC LIMIT 1','a');assert.equal(row.external_id,given);assert(row.ended_at);
-  const resume=planLaunch(f.s,['a'],{resume:true,noPrompt:true})[0];assert.equal(resume.mode,'resume');assert.deepEqual(resume.args,['--resume',given,'--name','a']);
+  const resume=planLaunch(f.s,['a'],{resume:true,noPrompt:true})[0];assert.equal(resume.mode,'resume');assert.deepEqual(resume.args,['--resume',given,'--model','claude-opus-5-6','--name','a']);
   await launch(f.s,['a'],{fresh:true,noPrompt:true,stopFile:join(f.dir,'no-stop')});
   const second=JSON.parse(readFileSync(fake.log,'utf8').trim().split('\n')[1]);assert.equal(second[0],'--session-id');assert.notEqual(second[1],given);
 });
@@ -410,7 +410,7 @@ test('Codex bootstrap remains pull-based and no-prompt omits all startup instruc
   assert.doesNotMatch(watched,/No launcher waits/);
   assert.match(watched,/^You are the test worker role c\. /);
   assert.throws(()=>planLaunch(f.s,['a'],{fresh:true,watched:true}),/--watched applies to Codex roles only/);
-  assert.deepEqual(planLaunch(f.s,['a'],{fresh:true,noPrompt:true})[0].args,['--name','a']);
+  assert.deepEqual(planLaunch(f.s,['a'],{fresh:true,noPrompt:true})[0].args,['--model','claude-opus-5-6','--name','a']);
   assert.deepEqual(planLaunch(f.s,['c'],{fresh:true,noPrompt:true})[0].args,['--no-daemon']);
   assert.deepEqual(planLaunch(f.s,['c'],{fresh:true,noPrompt:true,watched:true})[0].args,[],'a watched role has its own app server');
   f.s.run('UPDATE roles SET model=? WHERE workspace_id=? AND name=?','opus',f.s.ws,'a');

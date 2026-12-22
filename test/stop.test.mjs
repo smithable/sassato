@@ -17,7 +17,7 @@ function fixture(t) {
   const dir=mkdtempSync(join(tmpdir(),'sassato-stop-')),s=new Store(join(dir,'state.db'),'human',{create:true});
   s.run('INSERT INTO workspaces(name,created_at) VALUES(?,?)','test',now());
   const ws=s.get('SELECT id FROM workspaces WHERE name=?','test').id;
-  for(const role of ['human','a','b']) s.run('INSERT INTO roles(workspace_id,name,kind,provider,working_dir) VALUES(?,?,?,?,?)',ws,role,role==='human'?'human':'agent','claude',dir);
+  for(const role of ['human','a','b']) s.run('INSERT INTO roles(workspace_id,name,kind,provider,working_dir,model) VALUES(?,?,?,?,?,?)',ws,role,role==='human'?'human':'agent','claude',dir,role==='human'?null:'claude-opus-5-6');
   s.use('test');t.after(()=>{s.close();rmSync(dir,{recursive:true,force:true});});
   return {dir,s};
 }

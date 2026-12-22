@@ -22,12 +22,13 @@ test('supervise check collects independent blockers for a viewer without writing
   const f=fixture(t);
   f.s.actor='human';
   setRole(f.s,'observer',{kind:'agent',viewer:true});
+  f.s.run('UPDATE roles SET model=NULL WHERE workspace_id=? AND name=?',f.s.ws,'builder'); // the fixture gives it one (T4624)
   const before=eventCount(f.s);
   const run=command(f,'observer',['builder','--task','T999','--checkout','missing','--json']);
   assert.equal(run.status,0,run.stderr);
   const result=JSON.parse(run.stdout),conditions=states(result);
   assert.equal(result.ready,false);
-  for(const name of ['supervised','replace-roles','real-roles','actuate-roles','model','task','registered-checkout','stop-file','supervisor-executable'])
+  for(const name of ['supervised','replace-roles','real-roles','actuate-roles','model','model-id','task','registered-checkout','stop-file','supervisor-executable'])
     assert.equal(conditions[name],'unmet',name);
   assert.equal(conditions['notification-cursor'],'met');
   assert.equal(conditions.sessions,'met');
@@ -57,4 +58,18 @@ test('supervise check finds a ready Codex role and never starts the provider',t=
   assert.ok(result.checks.every(row=>row.state==='met'));
   assert.equal(eventCount(f.s),before);
   assert.equal(f.s.get('SELECT count(*) n FROM managed_workers').n,0);
+});
+
+test('supervise check refuses a Claude role whose model or advisor leaves the version to Claude Code (T4624)',t=>{
+  const f=fixture(t);
+  f.s.actor='human';
+  setRole(f.s,'builder',{provider:'claude',model:'sonnet',working_dir:f.root});
+  setWorkspaceSettings(f.s,{advisor:{builder:'opus'}});
+  const host={runtime:f.dir,service:()=>({matchingExecutable:true,locks:[],role:'reviewer',workspace:'demo'})};
+  const row=checkFirstStart(f.s,'builder',{},host).checks.find(check=>check.condition==='model-id');
+  assert.equal(row.state,'unmet');
+  assert.match(row.reason,/^builder: model is "sonnet".*role set builder --model claude-sonnet-5-6\)\. builder: advisor is "opus".*role set builder --advisor claude-opus-5-6\)\.$/);
+  setRole(f.s,'builder',{provider:'claude',model:'claude-sonnet-5-6',working_dir:f.root});
+  setWorkspaceSettings(f.s,{advisor:{builder:'claude-opus-5-6'}});
+  assert.equal(states(checkFirstStart(f.s,'builder',{},host))['model-id'],'met');
 });

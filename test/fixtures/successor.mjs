@@ -62,7 +62,7 @@ export function successorKit(role){
   /** The service's side of a fixture: the test's own leases given up, the human switches set, a log to read. */
   function service(t,f,{actuate=true,stopFile=true,keepLocks=false}={}){
     const protectedLock=join(f.dir,'protected.lock');writeFileSync(protectedLock,'');
-    f.s.actor='human';setRole(f.s,'first',{kind:'agent',provider:'claude'});setRole(f.s,'second',{kind:'agent',provider:'claude'});
+    f.s.actor='human';setRole(f.s,'first',{kind:'agent',provider:'claude',model:'claude-opus-5-6'});setRole(f.s,'second',{kind:'agent',provider:'claude',model:'claude-opus-5-6'});
     setWorkspaceSettings(f.s,{supervised_roles:[role],replace_roles:[role],...(actuate?{actuate_roles:[role]}:{}),nudge_chain:['first','second'],...(stopFile?{stop_file:join(f.dir,'stop')}:{})});f.s.actor='reviewer';
     if(!keepLocks){f.maintenance.close();f.lock.close();}
     const log=[],units=fakeUnits(t);return {log,units,io:{log:entry=>log.push(entry),locks:[protectedLock],units}};
@@ -71,6 +71,7 @@ export function successorKit(role){
     const bin=mkdtempSync(join(tmpdir(),'sassato-provider-')),seen=join(bin,'seen.json'),path=process.env.PATH;
     writeFileSync(join(bin,'claude'),`#!${process.execPath}
 if(process.argv[2]==='--version'){console.log('1.0');process.exit(0);}
+if(process.argv[2]==='--help'){console.log('  --effort <level>  Effort level for the current session');process.exit(0);}
 const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(seen)},JSON.stringify({env:process.env,argv:process.argv.slice(2),tty:process.stdin.isTTY===true}));
 const taken=new Set(),box=${JSON.stringify(bin)};
 setInterval(()=>{for(const name of fs.readdirSync(box)){const m=/^(\\d+-\\d+)\\.cmd$/.exec(name);if(!m||taken.has(name)||!m[1].startsWith(process.env.SASSATO_WORKER_GENERATION+'-'))continue;taken.add(name);

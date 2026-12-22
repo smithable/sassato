@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { withEffort } from './task-effort.js';
 import { randomUUID } from 'node:crypto';
 import { accessSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -15,6 +16,7 @@ import { validateRoleOptions } from './role-options.js';
 import { assertWorkAllowed } from './control.js';
 import { workspaceSettings, roleAutocompact, roleAdvisor, validAdvisor, checkCodexVersion } from './workspace-settings.js';
 import { launchGeminiReview } from './gemini-review.js';
+import { checkClaudeOptions, effectiveClaude, type Effective } from './claude-model.js';
 import { assertOrdinaryLaunchAllowed,launchLockPath,launchDirectory,type ManagedWatchGrant } from './launch-admission.js';
 
 export interface LaunchOptions {
@@ -30,6 +32,8 @@ export interface LaunchPlan {
   mode:'fresh'|'resume'; sessionId:string|null; status:'ready'|'already-running'|'started'|'dispatched'|'exited';
   runtimeSessionId?:string; pid?:number;
   terminal:'native'|'windows-terminal'; window:string|null; stopFile:string|null; workspace:string;
+  /** A Claude role's model, advisor and effort as the launch asks for them, and where each comes from (T4624). */
+  effective?:Effective;
 }
 interface StartupRequest { directory:string; token:string; responded?:boolean }
 interface LaunchRuntime { provider:'claude'|'codex'; executable:string; path:string; startup?:StartupRequest }
@@ -72,6 +76,7 @@ export function planLaunch(store:Store, selected:string[], options:LaunchOptions
     if(sessionId) check(uuid.test(sessionId),`Stored session ID for ${role} is invalid; use --fresh after checking the old session`,4);
     check(!options.resume||sessionId,`No usable saved ${provider} session for ${role}; use --fresh`,4);
     const args:string[]=[];
+    let effective:Effective|undefined;
     if(sessionId) args.push(...(provider==='claude'?['--resume',sessionId]:['resume',sessionId]));
     validateRoleOptions(provider,config);
     check(!options.watched||provider==='codex',`--watched applies to Codex roles only; ${role} is a ${provider} role`);
@@ -82,6 +87,7 @@ export function planLaunch(store:Store, selected:string[], options:LaunchOptions
       // The advisor model set for this role (workspace settings, T1224); unset passes nothing.
       const advisor=roleAdvisor(workspaceSettings(store),role);
       if(advisor) {check(validAdvisor(advisor),`The stored advisor for ${role} is not a model name; set it again with role set --advisor`);args.push('--advisor',advisor);}
+      effective=effectiveClaude(role,config,advisor??null);
       if(config.reasoning_effort) args.push('--effort',config.reasoning_effort);
       if(config.permission_mode) args.push('--permission-mode',config.permission_mode);
       // The auto-compact window set for this role (workspace settings, T980); unset leaves Claude Code's default.
@@ -100,7 +106,7 @@ export function planLaunch(store:Store, selected:string[], options:LaunchOptions
       const notes = roleNotesStartup(store,role,!sessionId);
       args.push(notes ? `${startup}\n${notes}` : startup);
     }
-    return {role,provider,cwd,executable:resolveExecutable(provider,false),args,mode:sessionId?'resume':'fresh',sessionId,status:state==='running'?'already-running':'ready',terminal,window:terminal==='windows-terminal'?(options.newWindow?'new':options.window??store.workspace):null,stopFile:stopPath(store,options),workspace:store.workspace};
+    return {role,provider,cwd,executable:resolveExecutable(provider,false),args,mode:sessionId?'resume':'fresh',sessionId,status:state==='running'?'already-running':'ready',terminal,window:terminal==='windows-terminal'?(options.newWindow?'new':options.window??store.workspace):null,stopFile:stopPath(store,options),workspace:store.workspace,...(effective?{effective}:{})};
   });
 }
 /**
@@ -353,6 +359,28 @@ function verifyExecutable(plan:LaunchPlan,env:NodeJS.ProcessEnv):void {
   check(!result.error&&result.status===0,`Cannot run ${executable}. Install it or use launch --dry-run. ${result.error?.message??''}`,3);
   // A Codex role starts on any version from the floor up, silently; an older one is refused (T664, T1193).
   if(plan.provider==='codex')checkCodexVersion(String(result.stdout));
+  verifyClaudeOptions(plan,executable,env);
+}
+// --effort only: Claude Code 2.1.355 takes --advisor without listing it in its help, so the help cannot show it (T4624).
+const needsClaudeOptions=(plan:LaunchPlan)=>plan.provider==='claude'&&plan.args.includes('--effort');
+/**
+ * A supervised start's final arguments, with the effort decided for it, against its recorded Claude Code (T4624):
+ * one that does not take --effort is refused before the start is begun or the predecessor signalled.
+ */
+export function verifySupervisedOptions(configuration:{provider?:unknown;executable?:unknown;argv_template?:unknown},effort:string|null|undefined):void {
+  if(configuration.provider!=='claude')return;
+  const args=withEffort('claude',(configuration.argv_template??[]) as string[],effort??null);
+  verifyClaudeOptions({provider:'claude',args} as LaunchPlan,String(configuration.executable),process.env);
+}
+/** A Claude Code that does not list an option the launch passes would not run what was asked (T4624). */
+function verifyClaudeOptions(plan:LaunchPlan,executable:string,env:NodeJS.ProcessEnv,helps?:Map<string,string>):void {
+  if(!needsClaudeOptions(plan))return;
+  const known=helps?.get(executable);
+  if(known!==undefined){checkClaudeOptions(known,plan.args);return;}
+  const help=spawnSync(executable,['--help'],{encoding:'utf8',timeout:VERSION_PROBE_MS,killSignal:'SIGKILL',stdio:['ignore','pipe','pipe'],shell:false,env:{...env,NO_COLOR:'1',FORCE_COLOR:'0'}});
+  check(!help.error&&help.status===0,`Cannot read the options of ${executable}. ${help.error?.message??String(help.stderr??'').trim().slice(0,300)}`,3);
+  helps?.set(executable,String(help.stdout));
+  checkClaudeOptions(String(help.stdout),plan.args);
 }
 async function terminateUnconfirmed(child:ReturnType<typeof spawn>,exited:Promise<unknown>):Promise<void> {
   child.kill('SIGTERM');
@@ -374,6 +402,8 @@ async function runNative(store:Store,plan:LaunchPlan,options:LaunchOptions,runti
     // (Codex's are found in its own saved sessions). Only this spawn gets it: previews and templates stay without.
     if(fresh.provider==='claude'&&fresh.mode==='fresh'){fresh.sessionId=randomUUID();fresh.args.unshift('--session-id',fresh.sessionId);}
     if(fresh.status==='already-running') {plan.status='already-running';notifyStartup(runtime,startedResponse(store,plan.role,'already-running'));return;}
+    // The role as it is under the lock: a model changed since the preview is checked again (T4624).
+    check(!fresh.effective?.problems.length,fresh.effective?.problems.join(' ')??'',4);
     if(runtime?.startup)checkStartup(runtime.startup);
     check(!runtime||runtime.provider===fresh.provider,'Provider configuration changed during launch; retry the preview',4);
     fresh.executable=resolveExecutable(runtime?.executable??fresh.executable,true);plan.executable=fresh.executable;
@@ -453,6 +483,16 @@ async function launchInternal(store:Store,roles:string[],options:LaunchOptions,r
   const plans=planLaunch(store,roles,options);
   if(options.dryRun)return plans;
   store.requireHuman(true);
+  // Before anything starts (T4624): a STOP first, then no role of the launch may leave its model to Claude Code
+  // or pass an option its Claude Code does not take. Each role's own start checks them again.
+  for(const plan of plans) if(plan.status!=='already-running') {
+    check(!plan.stopFile||!existsSync(plan.stopFile),`Stop signal exists at ${plan.stopFile}; the launcher never removes it`,4);
+    check(!plan.effective?.problems.length,plan.effective?.problems.join(' ')??'',4);
+  }
+  // Under the launcher's own PATH; a provider changed since the preview is left to the role's start, which refuses it.
+  const helps=new Map<string,string>();
+  for(const plan of plans) if(plan.status!=='already-running'&&needsClaudeOptions(plan)&&(!runtime||runtime.provider===plan.provider))
+    verifyClaudeOptions(plan,resolveExecutable(runtime?.executable??plan.executable,true),{...process.env,PATH:runtime?.path??process.env.PATH},helps);
   for(const plan of plans) {
     if(plan.status==='already-running'){notifyStartup(runtime,startedResponse(store,plan.role,'already-running'));continue;}
     check(!plan.stopFile||!existsSync(plan.stopFile),`Stop signal exists at ${plan.stopFile}; the launcher never removes it`,4);
