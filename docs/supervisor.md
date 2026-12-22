@@ -606,6 +606,29 @@ released (`HOLD_TAKE_MS`) goes back to the kind. It is never ended:
 
 Holds the finish path wrote are left to the round's existing check.
 
+### Workers per model: the report (T4725)
+
+`workers` is an ordered list of `MODEL[+ADVISOR]=N`: how many workers may run on each model, in order of preference. It is
+the first step of [workers-per-model.md](workers-per-model.md), where a number per model replaces the lists of role names. **Nothing is decided by it yet:**
+the supervisor logs what it would decide beside what it decided, and `sassato workers` shows the same.
+
+- **Who sets it.** `workspace set --workers LIST|none` and `--workers-setters ROLE,ROLE|none` are a human's.
+  `workers set MODEL[+ADVISOR] N` changes one number, by a human or a role in `workers_setters`; a model not listed yet
+  goes last. Each name is an exact version (`claude-opus-5-6`): an alias such as `opus` moves by itself. A number changes
+  nothing that runs. A model that is not listed has the number 0.
+- **A place** is taken by every managed record of a worker, in any state, and by every start asked for with no outcome. A
+  refused start or a verified retirement gives it back; a replacement keeps its record and takes no second place. The model
+  is the one in the generation's launch record, not the role's. The controller, the orchestrator (`--orchestrator`) and the
+  other coordinators take none. A session outside the supervisor takes none either.
+- **A finished worker** (it holds nothing and nothing waits for it) would be retired when its model's count is above its
+  number; else offered a ready task on the same files when its generation is under eight hours old; else retired.
+- **A ready task with no worker** would start on the first entry that does its class, that the placement rules accept and
+  that has a free place, within `maximum_workers` and the room on the machine; else it waits, with the reason per model. A
+  task named for a role with no session waits for a place of that role's model. No role name is chosen for a start.
+- **The log.** An event `workers` with `acted: false`, `finished` or `ready`, `setting`, `reason` and `today`: once for each
+  pair of decisions while the task's version (or the generation) stands and the service runs. With no number set, during
+  a STOP of the supervisor or during an install hold there is none. A failure is logged as `skipped` and the round goes on.
+
 ### Restarting a dead generation (T2425 slice 3)
 
 `sassato workspace set --restart-roles ROLE --as HUMAN` (human only, a subset of `real_roles`, empty by default) is the

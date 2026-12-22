@@ -38,12 +38,15 @@ function free(s: Store, role: string, room: Room): { lines: PickLine[]; reason: 
   return { lines: got.picked.filter((p) => p.to === 'new worker' && fits(p)), reason: got.reason ?? 'no open task fits' };
 }
 
-const releasedAt = (s: Store, w: Row): number =>
+export const releasedAt = (s: Store, w: Row): number =>
   Date.parse(String(s.get('SELECT max(bootstrap_released_at) at FROM managed_transitions WHERE worker_id=? AND generation=?', w.id, w.generation)?.at));
-const said = (s: Store, w: Row, action: string, task?: string): boolean =>
+export const said = (s: Store, w: Row, action: string, task?: string): boolean =>
   !!s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action=? AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=?
     AND (? IS NULL OR json_extract(detail,'$.task')=?) LIMIT 1`, s.ws, IDLE, w.role, action, w.id, w.generation, task ?? null, task ?? null);
 const areas = (row: Row | undefined): string[] => String(row?.area ?? '').split(',').filter(Boolean);
+/** The areas of the task the role closed last. */
+export const areasClosedLast = (s: Store, role: string): string[] =>
+  areas(s.get("SELECT area FROM tasks WHERE workspace_id=? AND owner=? AND status='done' ORDER BY updated_at DESC,id DESC LIMIT 1", s.ws, role));
 
 /**
  * A finished generation's next task on the same files, offered once by mail; the worker takes it or not, nothing is
@@ -52,7 +55,7 @@ const areas = (row: Row | undefined): string[] => String(row?.area ?? '').split(
 export function offerSameFiles(s: Store, w: Row, now: number, room: Room = {}): boolean {
   // An age that cannot be read gives no offer.
   if (!enabled(s, w.role) || placementRole(s, w.role) || !(now - releasedAt(s, w) < SAME_FILES_MS)) return false;
-  const last = areas(s.get("SELECT area FROM tasks WHERE workspace_id=? AND owner=? AND status='done' ORDER BY updated_at DESC,id DESC LIMIT 1", s.ws, w.role));
+  const last = areasClosedLast(s, w.role);
   if (!last.length) return false;
   const next = free(s, w.role, room).lines.find((p) => areas(s.task(p.task)).some((a) => last.includes(a)) && !said(s, w, 'offered', p.task));
   if (!next) return false;

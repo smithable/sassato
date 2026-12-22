@@ -32,6 +32,10 @@ function gaveToKind(s: Store, task: string, role: string): boolean {
 
 export function idleBlocker(s: Store, w: Row): string | undefined {
   if (!workspaceSettings(s).finish_roles?.includes(w.role)) return 'not in finish_roles';
+  return workBlocker(s, w);
+}
+/** The same guards without the human's list: what the generation still has to do. */
+export function workBlocker(s: Store, w: Row): string | undefined {
   const context = JSON.parse(w.context);
   if (context.evidence_kind !== 'supervised') return 'not a supervised generation';
   if (!placed(s, w.role)) {

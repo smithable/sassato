@@ -2098,6 +2098,18 @@ sas workspace set --pace-setters lead --quiet-hours 02:00-08:00@Europe/Helsinki 
 sas workspace pace high --as lead
 ```
 
+### Workers per model
+
+```sh
+sas workspace set --workers claude-opus-5-6=4,claude-sonnet-5-6+claude-opus-5-6=2 --workers-setters lead --as HUMAN
+sas workers set claude-opus-5-5 0 --as lead   # one number, by a human or a role in --workers-setters
+sas workers                                   # places taken per model, and what the numbers would decide
+```
+
+A report for now: the numbers start, end and hold back nothing ([supervisor.md](supervisor.md), "Workers per model").
+`workers` lists each model with its number and the sessions on it, then each finished worker and ready task with what the
+setting would decide and what is decided today (`--limit`, 50 by default). `--workers none` clears the list.
+
 ### Session checks
 
 sassato looks in its own records for what seems off, asks the role concerned, and keeps the answer. The

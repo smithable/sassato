@@ -60,7 +60,7 @@ const queuedFor = (s: Store, role: string): Row | undefined =>
 
 /** Why a task cannot be taken up now on this machine, by the pick's own rules: heavy work beside a running job, or a
  * load at or above the cores for anything but light, not heavy work. Undefined when it can. */
-function noRoomNow(s: Store, row: Row, room: Room | undefined, heavyGiven = false): string | undefined {
+export function noRoomNow(s: Store, row: Row, room: Room | undefined, heavyGiven = false): string | undefined {
   const m = machine(), heavyRunning = !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1"), high = (room?.load ?? loadavg()[0]) >= m.cores;
   const mem = room?.mem ?? m.availableMb;
   if (mem < PICK_MIN_MB) return `${mem} MB available, under ${PICK_MIN_MB} MB`;
