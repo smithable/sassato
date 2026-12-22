@@ -609,7 +609,8 @@ Holds the finish path wrote are left to the round's existing check.
 ### Workers per model: the report (T4725)
 
 `workers` is an ordered list of `MODEL[+ADVISOR]=N`: how many workers may run on each model, in order of preference. It is
-the first step of [workers-per-model.md](workers-per-model.md), where a number per model replaces the lists of role names. **Nothing is decided by it yet:**
+the first step of [workers-per-model.md](workers-per-model.md), where a number per model replaces the lists of role names. **It decides only for the names a human has moved
+under it (T4727, below), and none is moved by default.** For every other name
 the supervisor logs what it would decide beside what it decided, and `sassato workers` shows the same.
 
 - **Who sets it.** `workspace set --workers LIST|none` and `--workers-setters ROLE,ROLE|none` are a human's.
@@ -631,8 +632,8 @@ the supervisor logs what it would decide beside what it decided, and `sassato wo
 
 ### A start's place, and what it runs on (T4726)
 
-The second step of [workers-per-model.md](workers-per-model.md). The numbers per model still decide nothing: the limit is the
-policy's `maximum_workers`.
+The second step of [workers-per-model.md](workers-per-model.md). For a name that is not under the setting the limit is the
+policy's `maximum_workers` alone.
 
 - **The place is taken in the transaction that asks.** `supervise start`, start-all, the start after a finish and the
   placement step all count there, so of two requests for the last place one is refused, at once and with the reason. The count
@@ -645,6 +646,50 @@ policy's `maximum_workers`.
   between with the configuration and the effort the launch captured; a difference refuses the start and gives its place and its picked task back. A request an older build wrote has no `advisor`
   and is not compared.
 - The attended probe is a person at a terminal: its record takes a place, and it is not held to the limit.
+
+### The setting decides for the names under it (T4727)
+
+The third step of [workers-per-model.md](workers-per-model.md). `workers_names` lists the names a human has moved under the
+setting: distinct agent roles, never a coordinator or a named role, only a human's to change. It is empty by default and no
+command sets it yet, and with it empty nothing below is reached. For a name in it the setting takes the place of
+`finish_roles`, `pick_start_roles`, `placement_roles` and `placement_start_roles`; `supervised_roles`, `replace_roles`,
+`actuate_roles`, `real_roles` and the restart lists still have to hold it. STOP, an install hold, a block and a recovery
+stand before the setting as they do before the lists.
+
+- **A finished worker** is asked to finish when its model has more places taken than its number, else offered a ready task on
+  the same files as before, else asked to finish. A task on offer to one worker is offered to no other. When a worker under
+  the setting takes a task that names no role, the setting is asked again: above its number, on an entry for reviews only,
+  or started for a read, it is refused; work that names it goes on. A worker is never asked while it holds work. A **parked task does not keep
+  its generation**: the task stays the name's, and `ready`, the replacement's read and the check before the signal let it pass
+  for this finish only. A hand-over to a new generation, and every name outside the setting, keep the rule of T3664 and T3779.
+- **A requested read** comes before any task to do. It is a task in review at its latest submission with no verdict, asked of a
+  name under the setting or of a kind that has one. The first entry in order that fits the name or the kind, that the review
+  rules let read that author, and that has a free place starts it, entries for reviews only included.
+  - *The start* has `read: {submission, kind?}` on its request and no ownership: the task stays its author's. The controller
+    accepts it in place of the ownership when the task is in review at that submission with no verdict, this role is the one
+    asked, and the review rules pass for the provider, model and advisor on the request. That is asked at the request, at the
+    claim and in the transaction of the launch intent. For any other name a start on a task it does not own is refused as before.
+  - *The reader* binds its own checkout in the mode `review` and is told to give its verdict and take nothing else. It keeps
+    its generation while a read is asked of it, at number 0 too, so a reread goes on with it while the rules still let it read
+    that author. Then it is asked to finish and is offered no task; it is never ended by age.
+  - *A kind's read* has one reader: the slot started for it or told of it, else the one that gave the task's last verdict,
+    else one with no work and no other read to give, whose model is not above its number; only with none of these is a reader
+    started. A slot started for one read gets no other task's, and ends after its verdict. Among names under
+    the setting only that one is woken by the submission, and a verdict of another is refused with the reader's name. A slot
+    that is only free is told by one mail in the supervisor's round (event `supervisor-read`), since it may be chosen long
+    after the submission. A slot outside the setting is woken and heard as before.
+  - Two starts for one submission that brought no verdict are followed by no third until the settings change.
+- **A ready task with no worker** starts on the first entry in order that may do it and has a free place, on the lowest free
+  name of the entry's family (`opus-2`; `sonnet-opus-1` with an advisor). The entry's model and advisor are written on that
+  name in the transaction that asks for the start. A task named for a name under the setting starts that name, on an entry of
+  its family. The number, the name's place under the setting and the task's needs are asked again at the claim and in the
+  transaction of the launch intent; a refusal frees the task and the place. A task on offer, with a hand-over open, or
+  refused twice in a day since it or the settings changed is left alone.
+- `role set --at-next-start` is refused for a name under the setting: the numbers choose its model.
+- **The log** has `workers` with `acted: true`: `finished` with what was decided, or `step: start-asked` with the task, the
+  role, the model and, for a read, the submission. `sassato workers` and `pick` ask the same questions
+  as the round, free names and standing offers included, and give the reason a task waits. Only a recovery in progress is
+  known to the round alone.
 
 ### Restarting a dead generation (T2425 slice 3)
 

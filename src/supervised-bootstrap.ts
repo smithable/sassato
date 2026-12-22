@@ -76,7 +76,7 @@ async function main(): Promise<void> {
       check(false, 'The app server or the sidecar has ended; no window launched', 4);
     }
     if (t.bootstrap_released_at && t.state === 'reconciling') {
-      const { configuration, task_id } = JSON.parse(t.payload).context as Row, prompt = supervisedPrompt(s, role, task_id, t.generation);
+      const { configuration, task_id, read } = JSON.parse(t.payload).context as Row, prompt = supervisedPrompt(s, role, task_id, t.generation, undefined, read);
       const environment = childEnvironment();
       check(process.execve, 'Provider exec requires Node execve on Linux', 4);
       process.chdir(configuration.cwd);

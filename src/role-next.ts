@@ -5,7 +5,7 @@ import type { Row, Store } from './storage.js';
 import { check, name } from './errors.js';
 import { normalizeOption, validateRoleOptions } from './role-options.js';
 import { FIXTURE, SUPERVISED } from './supervisor-kind.js';
-import { roleAdvisor, validAdvisor, workspaceSettings, writeRoleAdvisor } from './workspace-settings.js';
+import { roleAdvisor, underWorkers, validAdvisor, workspaceSettings, writeRoleAdvisor } from './workspace-settings.js';
 import { effectiveClaude } from './claude-model.js';
 
 const NEXT = 'role-next';
@@ -31,6 +31,7 @@ export function storeNext(s: Store, roleName: string, change: NextSettings): Row
   const role = name(roleName);
   return s.tx(() => {
     s.requireHuman();
+    check(!underWorkers(s, role), `${role} is under the workers setting, which chooses its model at each start: change the numbers instead (sassato workers set MODEL N)`, 4);
     const worker = s.get('SELECT generation,context FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
     check(worker && [FIXTURE, SUPERVISED].includes(JSON.parse(worker.context as string).evidence_kind), `${role} has no supervised generation to wait for; use role set without --at-next-start`, 3);
     const provider = s.role(role).provider as string, given: NextSettings = {};
@@ -87,6 +88,17 @@ export function nextStartProblems(s: Store, role: string): string[] {
 export function roleAtNextStart(s: Store, role: string): Row {
   const r = s.role(role), stored = nextSettings(s, role), change = stored?.provider === r.provider ? stored?.change : undefined;
   return { ...r, ...(change?.model !== undefined ? { model: change.model } : {}), ...(change?.effort !== undefined ? { reasoning_effort: change.effort } : {}) };
+}
+
+/** T4727: the model and advisor of a name with no generation, as the workers setting chose them for the start asked for in the
+ * same transaction. The human's word is the setting. Everything that reads the role then reads what the start runs on. */
+export function writeChosen(s: Store, role: string, to: { model: string; advisor: string | null }): void {
+  const was = current(s, role);
+  if (was.model === to.model && was.advisor === to.advisor) return;
+  const before = s.role(role);
+  if (was.model !== to.model) s.run('UPDATE roles SET model=? WHERE workspace_id=? AND name=?', to.model, s.ws, role);
+  if (was.advisor !== to.advisor) writeRoleAdvisor(s, role, to.advisor);
+  s.event('role', role, 'updated', { before, after: s.role(role), by_workers: { from: { model: was.model, advisor: was.advisor }, to } });
 }
 
 /**

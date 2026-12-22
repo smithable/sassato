@@ -17,6 +17,7 @@ import { isModelTier } from './model-needs.js';
 import { placementCheck } from './placement.js';
 import { startEffort } from './task-effort.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
+import { assertRead, type ReadRef } from './supervisor-reads.js';
 
 export const START = 'supervisor-start';
 
@@ -38,7 +39,7 @@ export async function codexReady(s: Store, role: string): Promise<void> {
 }
 /** A request the service could not act on for this long is refused: it must not start a session long after it was made. */
 export const START_FRESH_MS = 15 * 60_000;
-export interface Asked extends Partial<RunsOn> { reservations?: Reservation[]; by?: string; id: number; at: string; task: string; checkout: string }
+export interface Asked extends Partial<RunsOn> { /** T4727: a start for the read of `task`, which its author keeps */ read?: ReadRef; reservations?: Reservation[]; by?: string; id: number; at: string; task: string; checkout: string }
 
 /** What a start runs on (T4726). No effort here: the task's is one the provider does not know, which the start refuses. */
 export interface RunsOn { provider: string; model: string | null; advisor: string | null; effort?: string | null }
@@ -94,7 +95,7 @@ type StartCheck = (condition: string, verify: () => void, fix: string) => void;
 
 /** A start still stops at the first refusal. The diagnostic can read the remaining predicates. */
 export function startable(s: Store, role: string, task: string | undefined, checkout: string | undefined, codexChecked = false,
-  verify: StartCheck = (_condition, run) => run()): void {
+  verify: StartCheck = (_condition, run) => run(), asked?: Asked): void {
   const settings = workspaceSettings(s);
   for (const [list, flag] of [[settings.supervised_roles, 'supervised'], [settings.replace_roles, 'replace-roles'], [settings.actuate_roles, 'actuate-roles'], [settings.real_roles, 'real-roles']] as const)
     verify(flag, () => check(list?.includes(role), `The role is not in --${flag}`, 4), `Have a human add the role to workspace set --${flag}.`);
@@ -115,6 +116,7 @@ export function startable(s: Store, role: string, task: string | undefined, chec
   }, 'Once the launcher is gone, have a human close the waiter enrollment with watch-close.');
   verify('task', () => {
     check(task, 'Choose a task with --task');
+    if (asked?.read) return assertRead(s, role, task, asked.read, { model: asked.model ?? null, advisor: asked.advisor ?? null });
     const t = s.task(task);
     check(t.owner === role && ['open', 'doing', 'review'].includes(t.status) && !t.human_only, 'The task must be assigned to the role and open, doing or in review', 4);
     if (t.status === 'open') check(isOwnedUnblockedOpenTask(s, t, role), 'The open task has an unresolved blocker', 4);

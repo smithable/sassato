@@ -136,9 +136,9 @@ Setup:      init (interactive in a terminal) | init --workspace NAME
             workspace set --orchestrator ROLE|none --as HUMAN (pick exclusion, remote access and ordinary mail)
             workspace set --urgent-confirm-seconds N (0 off) | --nudge-minutes N (0 off) | --nudge-escalate ROLE|none --as HUMAN (ask a quiet role why)
             workspace pace low|normal|high (a human or a role in --pace-setters; how soon quiet work is chased)
-            workers [--limit N]: sessions per model beside the numbers set, and what the numbers would decide (a report; they decide nothing yet)
+            workers [--limit N]: sessions per model beside the numbers set, and what the numbers decide for the names under them (for every other name, a report)
             workers set MODEL[+ADVISOR] N (a human or a role in --workers-setters; nothing that runs changes)
-            workspace set --workers MODEL[+ADVISOR]=N,...|none | --workers-setters ROLE,ROLE|none --as HUMAN (the list in its order; who may change a number)
+            workspace set --workers MODEL[+ADVISOR]=N[:reviews-only],...|none | --workers-setters ROLE,ROLE|none --as HUMAN (the list in its order; who may change a number)
             workspace set --pace-setters ROLE,ROLE|none | --quiet-hours FROM-TO@ZONE|none --as HUMAN
             workspace set --checks on|off --as HUMAN (session checks: ask a role about what its records show)
             checks [--since DATE] [--role ROLE]: what the session checks asked, and what was answered or missed

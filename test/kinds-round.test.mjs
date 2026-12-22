@@ -3,8 +3,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { until } from './fixtures/controller.mjs';
 import { successorKit,json,asHuman } from './fixtures/successor.mjs';
-import { addTask } from '../dist/tasks.js';
+import { addTask, submitTask, takeTask } from '../dist/tasks.js';
+import { setRole } from '../dist/coordination.js';
+import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { successorRound } from '../dist/supervisor-successor.js';
+import { wouldDecide } from '../dist/workers.js';
+import { lookAt } from '../dist/supervisor-service.js';
 import { unitName } from '../dist/supervisor-unit.js';
 import { retireGeneration } from '../dist/supervisor-retire.js';
 import { currentReservation } from '../dist/kinds.js';
@@ -97,4 +101,64 @@ test('a start held after a retirement that is no longer the role\'s latest is re
   const back=f.s.task(made);
   assert.deepEqual([back.owner,back.for_kind,back.status],[null,'opus-*','open']);
   assert.equal(ended(f,made).length,1);
+});
+
+/** opus-1 retired with nothing to do, then moved under the workers setting with one place for its model. */
+async function movedUnder(t){
+  const run=await k.finished(t),{f}=run;await run.retire();assert.equal(k.worker(f),undefined);
+  asHuman(f,()=>{
+    setRole(f.s,'sol-1',{kind:'agent',provider:'codex',model:'gpt-6.2-sol'});
+    setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[],pick_start_roles:[],workers:[{model:'claude-opus-5-6',advisor:null,number:1}],workers_names:[ROLE]});
+  });
+  const task=(title)=>asHuman(f,()=>addTask(f.s,{title,needs:'tier-2'})).id;
+  const read=()=>{const id=task('Written by another model'),actor=f.s.actor;f.s.actor='sol-1';try{takeTask(f.s,id);submitTask(f.s,id,'ready to read',[ROLE]);}finally{f.s.actor=actor;}return id;};
+  const rounds=async(done,why)=>{for(let i=0;i<4&&!done();i++)await successorRound(f.s,Date.now(),run.io);assert.ok(done(),why+': '+JSON.stringify(run.log)+JSON.stringify(wouldDecide(f.s,{acting:true,room:run.io.room,nameOf:(m,kind,target)=>({role:target??ROLE})})));};
+  run.log.length=0;return {...run,task,read,rounds};
+}
+
+test('a requested read launches its reader, which binds and judges the task without owning it, and is retired after the verdict (T4727)',async t=>{
+  const run=await movedUnder(t),{f,fake,log,rounds}=run,id=run.read();
+  await rounds(()=>starts(f).at(-1)?.action==='started','the reader starts');
+  const asked=starts(f).find(e=>e.by==='workers');
+  assert.deepEqual([asked.task,asked.model,asked.read.submission>0],[id,'claude-opus-5-6',true]);
+  assert.equal(f.s.role(ROLE).model,'claude-opus-5-6','the setting wrote the model');
+  const context=JSON.parse(k.worker(f).context);assert.deepEqual([context.task_id,context.read],[id,asked.read]);
+  await until(()=>k.worker(f)?.generation===1&&k.worker(f).state==='reconciling','the launched generation');
+  f.task=f.s.task(id);f.task.id=id;
+  const {assignment,ready,endWaiter}=await k.handingOver(run,1);
+  assert.match(JSON.parse(readFileSync(fake.seen,'utf8')).argv.at(-1),new RegExp(`for the review of ${id}[^]*do not take it`));
+  assert.deepEqual({...f.s.get('SELECT mode,task_id FROM checkout_bindings WHERE role=? AND released_at IS NULL',ROLE)},{mode:'review',task_id:Number(id.slice(1))});
+  // Its first wait delivers the submission it was started for; it waits on from there.
+  const woken=json(await fake.ask(1,'wake','--since',String(assignment.handled_cursor),'--idle-minutes','50','--settle','0'));
+  assert.deepEqual([woken.reason,woken.task],['review-submitted',id]);assignment.handled_cursor=woken.cursor;
+  await endWaiter();f.s.run("UPDATE receipts SET state='done' WHERE recipient=?",ROLE);
+  const requests=()=>f.s.get("SELECT count(*) n FROM events WHERE entity='supervisor-idle' AND entity_id=? AND action='requested' AND json_extract(detail,'$.worker_id')=?",ROLE,k.worker(f).id).n;
+  await successorRound(f.s,Date.now(),run.io);assert.equal(requests(),0,'kept while the read waits');
+  json(await fake.ask(1,'review',id,'--reject','--expect',String(f.s.task(id).version),'--note','One thing to fix'));
+  assert.deepEqual([f.s.task(id).owner,f.s.task(id).status],['sol-1','doing']);
+  await successorRound(f.s,Date.now(),run.io);assert.equal(requests(),1,JSON.stringify(log));
+  // The author's next submission comes before it is ready: it goes on, and ends after that verdict.
+  const actor=f.s.actor;f.s.actor='sol-1';submitTask(f.s,id,'fixed',[ROLE]);f.s.actor=actor;
+  json(await fake.ask(1,'ack','M'+f.s.get('SELECT max(id) id FROM messages WHERE handover=1').id));
+  const early=await ready();assert.notEqual(early.code,0);assert.match(early.err+early.out,/New work, mail or jobs prevent idle shutdown/);
+  json(await fake.ask(1,'review',id,'--approve','--expect',String(f.s.task(id).version),'--note','Fixed'));
+  json(await ready());
+  await rounds(()=>!k.worker(f),'the reader is retired');
+  assert.equal(starts(f).filter(e=>e.by==='workers').length,1,'no second start');
+  assert.deepEqual([f.s.task(id).owner,f.s.task(id).status,f.s.task(id).reviewed_by],['sol-1','review',ROLE]);
+});
+
+test('a ready task launches a worker by the setting, and a read superseded before its launch is refused with the task untouched (T4727)',async t=>{
+  const run=await movedUnder(t),{f,rounds,io}=run,look=io.look,id=run.read();
+  // Asked for, and held back by a job until the author's submission is gone.
+  io.look=(...args)=>({...lookAt(...args),jobs:1});await successorRound(f.s,Date.now(),io);io.look=look;
+  assert.equal(starts(f).at(-1).action,'requested');
+  f.s.run("UPDATE tasks SET status='doing' WHERE id=?",Number(id.slice(1)));
+  await rounds(()=>starts(f).at(-1).action==='refused','refused');
+  assert.match(starts(f).at(-1).reason,/no longer in review at submission/);assert.equal(f.s.task(id).owner,'sol-1');assert.equal(k.worker(f),undefined);
+  const build=run.task('To do');
+  await rounds(()=>starts(f).at(-1).action==='started','the task starts');
+  assert.equal(JSON.parse(k.worker(f).context).task_id,build);assert.equal(JSON.parse(k.worker(f).context).read,undefined);
+  await running(run);
+  assert.equal(json(await run.fake.ask(1,'take',build)).status,'doing');
 });

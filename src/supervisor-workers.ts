@@ -1,0 +1,143 @@
+// T4727: workers per model (docs/workers-per-model.md), build step 3: the setting acts. Only for names a human has moved
+// under it (workers_names, empty by default): with none there nothing here does anything. A ready task with no worker gets a
+// fresh start of the first model in the setting's order that may do it and has a free place, on the lowest free name of that
+// model's family. It grants no new launch authority: the start is the existing start request, checked again at its claim and
+// in the transaction of its launch intent. What a finished worker does next is finishBySetting (workers.ts).
+import type { Row, Store } from './storage.js';
+import { activeStop } from './control.js';
+import { check } from './errors.js';
+import { slotOf, standingOffer } from './kinds.js';
+import { writeChosen } from './role-next.js';
+import { providerOfFamily } from './model-needs.js';
+import { familyOf } from './placement.js';
+import { barredRoles } from './pick.js';
+import { WORKERS_BY } from './supervisor-next.js';
+import { bound, lastCheckout, lastRetired, noRoomNow, standingOfferOf, startAskedFor, startBlock, type Room } from './supervisor-placement.js';
+import { getSupervisorPolicy } from './supervisor-policy.js';
+import { assertRead, tellReaders } from './supervisor-reads.js';
+import { blockedRole } from './supervisor-successor.js';
+import { askStart, START, type Asked } from './supervisor-start.js';
+import { change, pendingHandoff } from './tasks.js';
+import { countOf, label, nameFits, placesOf, same, unfit, wouldDecide, type Model, type Would } from './workers.js';
+import { MAX_WORKERS, workspaceSettings } from './workspace-settings.js';
+
+export interface WorkersIo { log: (entry: Row) => void; room?: Room; now?: number; /** the supervisor has blocked the role, or has it in recovery */ blocked: (role: string) => boolean }
+
+const number = (role: string): number => Number(/\d+$/.exec(role)?.[0] ?? 0);
+
+/** The lowest free name for a start of this model, or why there is none. A name in any uncertain state is not free. */
+export function freeName(s: Store, m: Model, kind: string | null, target: string | null, blocked = (role: string): boolean => blockedRole(s, role)): { role: string } | { why: string } {
+  const provider = providerOfFamily(familyOf(m.model)), barred = barredRoles(s), family = [familyOf(m.model), ...(m.advisor ? [familyOf(m.advisor)] : [])].join('-');
+  const names = (workspaceSettings(s).workers_names ?? []).filter((role) => target ? role === target : nameFits(role, m)).sort((a, b) => number(a) - number(b) || a.localeCompare(b));
+  if (!names.length) return { why: `has no ${family} name under the setting` };
+  const reasons: string[] = [];
+  for (const role of names) {
+    const why = barred.includes(role) ? `${role} is a human, a coordinator or outside open_work_roles`
+      : activeStop(s, [role]) ? `a STOP is active for ${role}`
+      : blocked(role) ? `${role} is blocked or in recovery`
+      : s.role(role).provider !== provider ? `${role} is a ${s.role(role).provider ?? 'providerless'} role`
+      : kind && !target && !slotOf(s, role, kind) ? `${role} is no slot of ${kind}`
+      : startBlock(s, role);
+    if (!why) return { role };
+    reasons.push(why);
+  }
+  return { why: `has no free name: ${reasons.join('; ')}` };
+}
+
+/** The task is on offer to a worker that has not answered yet: on the same files, or as a fresh slot of its kind. */
+export const onOffer = (s: Store, row: Row, now: number): boolean => !!standingOfferOf(s, `T${row.id}`, now)
+  || s.all("SELECT * FROM managed_workers WHERE workspace_id=? AND state='running'", s.ws).some((w) => standingOffer(s, row, String(w.role), w));
+
+/** Two starts for the task that were refused since the task or the settings last changed, in a day: no third (T4268's rule). */
+function refusedTwice(s: Store, task: string, now: number): boolean {
+  const since = Math.max(...[
+    s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND actor<>?", s.ws, task, getSupervisorPolicy(s)?.controller_role ?? s.requireActor()),
+    s.get("SELECT max(id) id FROM events WHERE workspace_id=? AND entity='workspace' AND action='settings-updated'", s.ws),
+  ].map((e) => Number(e?.id ?? 0)));
+  return Number(s.get(`SELECT count(*) n FROM events r JOIN events q ON q.id=json_extract(r.detail,'$.request') AND q.workspace_id=r.workspace_id
+    WHERE r.workspace_id=? AND r.entity=? AND r.action='refused' AND json_extract(q.detail,'$.by')=? AND json_extract(q.detail,'$.task')=? AND r.id>? AND r.created_at>=?`,
+  s.ws, START, WORKERS_BY, task, since, new Date(now - 86_400_000).toISOString())!.n) >= 2;
+}
+
+/** Why a ready task is left alone, whatever places are free. */
+export const taskHeld = (s: Store, row: Row, now: number): string | undefined => {
+  const id = `T${row.id}`;
+  return startAskedFor(s, id) ? 'a start is asked for it' : pendingHandoff(s, row) ? 'a hand-over of it is open' : bound(s, row) ? 'a checkout is bound to it'
+    : onOffer(s, row, now) ? 'it is on offer to a worker that has not answered' : refusedTwice(s, id, now) ? 'its start was refused twice in a day' : undefined;
+};
+
+/** Asks for one start, in the transaction that decided it: the model on the name, the task given to it, the request. */
+function start(s: Store, x: Would): Row {
+  const role = x.role!, row = s.task(x.id), checkout = lastCheckout(s, role)!, named = !!(row.owner ?? row.for_role);
+  // First, so that the request says what the start runs on.
+  writeChosen(s, role, { model: x.start!.model, advisor: x.start!.advisor });
+  const note = `Given to ${role} by the supervisor for a fresh start on ${label(x.start!)}, by the workers setting`;
+  let request: number;
+  // A read: the task stays its author's, and the request names the submission instead.
+  if (x.read) {
+    assertRead(s, role, x.id, x.read, x.start!);
+    return { task: x.id, role, model: label(x.start!), read: x.read.submission, request: askStart(s, role, { task: x.id, checkout, by: WORKERS_BY, read: x.read }) };
+  }
+  if (row.for_kind && !named) {
+    // The hold of today for work for a kind: the request first, and only the generation launched for it may take the task.
+    request = askStart(s, role, { task: x.id, checkout, by: WORKERS_BY, picked: true, reserved: { kind: row.for_kind, retired: lastRetired(s, role) } });
+    change(s, row, { owner: role }, 'assigned', { note, reservation: { request, kind: row.for_kind, slot: role } });
+  } else {
+    if (row.owner !== role) change(s, row, { owner: role, for_role: role }, 'assigned', { note });
+    request = askStart(s, role, { task: x.id, checkout, by: WORKERS_BY, picked: !named });
+  }
+  return { task: x.id, role, model: label(x.start!), request };
+}
+
+/** One round of the setting, the reads asked for first and then the ready tasks: each start is decided and asked for in one transaction, so a place is never given twice. */
+export function workersRound(s: Store, io: WorkersIo): Row[] {
+  const asked: Row[] = [], now = io.now ?? Date.now();
+  if (!workspaceSettings(s).workers_names?.length) return asked;
+  for (const told of s.tx(() => tellReaders(s))) io.log({ event: 'workers', acted: true, step: 'read-given', ...told });
+  // A start that fails is logged, leaves the others alone and takes no place from them.
+  const failed = new Set<string>();
+  const skip = (row: Row): boolean => failed.has(`T${row.id}`);
+  let heavyGiven = false, at: string | undefined;
+  while (asked.length < MAX_WORKERS) {
+    at = undefined;
+    try {
+      const line = s.tx(() => {
+        const x = wouldDecide(s, { now, room: io.room, acting: true, heavyGiven, skip, nameOf: (m, kind, target) => freeName(s, m, kind, target, io.blocked) })?.find((d) => d.kind !== 'finished' && d.start);
+        if (!x) return undefined;
+        at = x.id;
+        const heavy = !x.read && s.task(x.id).heavy === 1, made = start(s, x);
+        heavyGiven ||= heavy;
+        return { ...made, reason: x.reason };
+      });
+      if (!line) break;
+      asked.push(line);
+      io.log({ event: 'workers', acted: true, step: 'start-asked', ...line });
+    } catch (error) {
+      if (!at) throw error;
+      failed.add(at);
+      io.log({ event: 'workers', step: 'stand-down', task: at, reason: String((error as Error).message ?? error).slice(0, 500) });
+    }
+  }
+  return asked;
+}
+
+/** Why a start the setting asked for waits before it is claimed: the machine has no room for its task now. */
+export const waitsForRoom = (s: Store, asked: Asked, room: Room | undefined): string | undefined =>
+  asked.by === WORKERS_BY ? noRoomNow(s, { ...s.task(asked.task), ...(asked.read ? { category: 'review', heavy: 0 } : {}) }, room) : undefined;
+
+/**
+ * At the claim of a start the setting asked for, and again in the transaction of its launch intent: the name is still under
+ * the setting, the model still has the place this start holds, and it may still do the task. STOP and an install hold are
+ * asked beside this (assertFinishStart), and that the start runs on what its request says (assertRunsOn).
+ */
+export function assertBySetting(s: Store, role: string, asked: Asked): void {
+  if (asked.by !== WORKERS_BY) return;
+  const { workers = [], workers_names: names = [] } = workspaceSettings(s);
+  check(names.includes(role), `A start by the workers setting is asked for ${role}, which is no longer under it`, 4);
+  const m: Model = { model: String(asked.model), advisor: asked.advisor ?? null }, entry = workers.find((e) => same(e, m)), count = countOf(placesOf(s), m);
+  check(entry && count <= entry.number, `${label(m)} has ${count} places taken of ${entry?.number ?? 0}, this start's among them: its number was lowered since`, 4);
+  if (asked.read) return assertRead(s, role, asked.task, asked.read, m);
+  check(!entry.reviews_only, `${label(m)} is for reviews only now`, 4);
+  const row = s.task(asked.task), why = unfit(s, row, m, !(asked as Asked & { picked?: boolean }).picked);
+  check(!why, `${label(m)} ${why?.text} (${asked.task})`, 4);
+}

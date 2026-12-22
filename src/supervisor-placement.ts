@@ -18,10 +18,10 @@ import { askStart, noPlace, openStart, placesTaken, START, startable } from './s
 import { loadavg } from 'node:os';
 import { machine } from './jobs.js';
 import { change, pendingHandoff } from './tasks.js';
-import { endReservation } from './supervisor-next.js';
+import { endReservation, WORKERS_BY } from './supervisor-next.js';
 import { fresh as kindFresh, holdOf, liveFor, slotOf, slotsOf } from './kinds.js';
 import { idleBlocker } from './supervisor-idle.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { underWorkers, workspaceSettings } from './workspace-settings.js';
 
 export const PLACEMENT = 'supervisor-placement';
 /** The start request's `by` for a start the placement step asked for. */
@@ -38,8 +38,9 @@ export type Outcome = 'queued-next' | 'assigned' | 'offered' | 'fresh-start' | '
 export interface Placed { task: string; version: number; outcome: Outcome; reason: string; role?: string; worker_id?: string; generation?: number; request?: number; evidence?: Row }
 export interface PlacementIo { log: (entry: Row) => void; room?: Room; now?: number; /** roles in recovery: their holds are kept */ recovering?: Set<string> }
 
-export const placementRoles = (s: Store): string[] => workspaceSettings(s).placement_roles ?? [];
-const startRoles = (s: Store): string[] => workspaceSettings(s).placement_start_roles ?? [];
+/** T4727: a name under the workers setting is in neither list, whatever they say. */
+export const placementRoles = (s: Store): string[] => (workspaceSettings(s).placement_roles ?? []).filter((role) => !underWorkers(s, role));
+const startRoles = (s: Store): string[] => (workspaceSettings(s).placement_start_roles ?? []).filter((role) => !underWorkers(s, role));
 
 /** The role's managed generation, when it is running and its recorded process is there. */
 export function liveWorker(s: Store, role: string): Row | undefined {
@@ -112,7 +113,7 @@ const saidWait = (s: Store, task: string, version: number, reason: string): bool
     AND json_extract(detail,'$.version')=? AND json_extract(detail,'$.reason')=? LIMIT 1`, s.ws, PLACEMENT, task, version, reason);
 
 /** The checkout the role's last generation worked in: a fresh start goes back to it. */
-function lastCheckout(s: Store, role: string): string | undefined {
+export function lastCheckout(s: Store, role: string): string | undefined {
   const e = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='retired' ORDER BY id DESC LIMIT 1", s.ws, role);
   const id = e ? JSON.parse(e.detail).checkout_id : undefined;
   return typeof id === 'string' ? id : undefined;
@@ -156,7 +157,7 @@ function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: st
 }
 
 const slotNumber = (role: string): number => Number(/-([0-9]+)$/.exec(role)?.[1] ?? 0);
-const bound = (s: Store, row: Row): boolean => !!s.get('SELECT 1 FROM checkout_bindings WHERE workspace_id=? AND task_id=? AND released_at IS NULL', s.ws, row.id);
+export const bound = (s: Store, row: Row): boolean => !!s.get('SELECT 1 FROM checkout_bindings WHERE workspace_id=? AND task_id=? AND released_at IS NULL', s.ws, row.id);
 
 /** T4240: the placement offers of a task, newest first. */
 const offersOf = (s: Store, task: string): Row[] =>
@@ -184,7 +185,7 @@ function offerLapsed(s: Store, o: Row, now: number): string | undefined {
     return 'a STOP of the slot came after it';
   // Opted out (or named apart) at any point since the offer ends it, even when opted in again before a round saw it.
   const optedOut = s.all(`SELECT detail FROM events WHERE workspace_id=? AND entity='workspace' AND action='settings-updated' AND id>?`, s.ws, Number(o.event))
-    .some((e) => { const set = JSON.parse(String(e.detail)).settings ?? {}; return !(set.placement_roles ?? []).includes(o.role) || (set.named_roles ?? []).includes(o.role); });
+    .some((e) => { const set = JSON.parse(String(e.detail)).settings ?? {}; return !(set.placement_roles ?? []).includes(o.role) || (set.named_roles ?? []).includes(o.role) || (set.workers_names ?? []).includes(o.role); });
   if (optedOut) return 'the slot was opted out of placement since';
   const row = s.get('SELECT for_kind FROM tasks WHERE workspace_id=? AND id=?', s.ws, Number(String(o.task).slice(1)));
   if (row?.for_kind !== o.kind) return 'the task is no longer for this kind';
@@ -198,7 +199,7 @@ function offerLapsed(s: Store, o: Row, now: number): string | undefined {
   return undefined;
 }
 /** The offer standing for the task now, if any. */
-const standingOfferOf = (s: Store, task: string, now: number): Row | undefined => offersOf(s, task).find((o) => !offerLapsed(s, o, now));
+export const standingOfferOf = (s: Store, task: string, now: number): Row | undefined => offersOf(s, task).find((o) => !offerLapsed(s, o, now));
 
 /** B2: a fresh generation that holds a launch task, or has an offer standing for another task, gets no further offer. */
 function outstanding(s: Store, role: string, w: Row, task: string, now: number): boolean {
@@ -233,7 +234,7 @@ function failedHolds(s: Store, task: string, role: string, now: number): number 
 }
 
 /** The retirement a fresh start of the role follows, as startNext names it in a hold. */
-function lastRetired(s: Store, role: string): { worker_id: string; generation: number } | null {
+export function lastRetired(s: Store, role: string): { worker_id: string; generation: number } | null {
   const e = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='retired' ORDER BY id DESC LIMIT 1", s.ws, role);
   const d = e ? JSON.parse(String(e.detail)) : undefined;
   return d?.worker_id && Number.isSafeInteger(Number(d.generation)) ? { worker_id: String(d.worker_id), generation: Number(d.generation) } : null;
@@ -301,7 +302,7 @@ export function endUnclaimedHolds(s: Store, now: number, recovering: Set<string>
       const r = holdOf(s, s.task(task));
       if (!r || recovering.has(r.slot) || activeStop(s, [r.slot])) return false;
       const asked = s.get("SELECT detail FROM events WHERE workspace_id=? AND id=? AND entity='supervisor-start' AND action='requested'", s.ws, r.request);
-      if (!asked || JSON.parse(String(asked.detail)).by !== PLACEMENT_BY) return false;
+      if (!asked || ![PLACEMENT_BY, WORKERS_BY].includes(JSON.parse(String(asked.detail)).by)) return false;
       const w = liveFor(s, r.request);
       if (!w) return false;
       const released = s.get('SELECT max(bootstrap_released_at) at FROM managed_transitions WHERE worker_id=? AND generation=?', w.worker_id, w.generation)?.at;
@@ -379,6 +380,27 @@ function apply(s: Store, row: Row, plan: Plan, again: () => Plan, ready = true):
   });
 }
 
+/** Why the role may not be started now, before room: the policy, its list and limit (every unanswered start counts), the
+ * checkout and startable. Undefined when it may. */
+export function startBlock(s: Store, role: string): string | undefined {
+  const policy = getSupervisorPolicy(s);
+  if (!policy) return 'there is no supervisor policy';
+  if (!policy.worker_roles.includes(role)) return `${role} is not in the policy's worker_roles`;
+  if (s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)) return `${role} has a generation already`;
+  if (openStart(s, role)) return `${role} has a start asked for already`;
+  // Every start asked for and not answered counts, whoever asked for it.
+  const full = noPlace(s, role);
+  if (full) return full;
+  const checkout = lastCheckout(s, role);
+  if (!checkout) return `no checkout is known for ${role}`;
+  // T4268: the launch's own reservation check (supervisor-check's checkout-reservation), which startable does not make.
+  if (s.get('SELECT 1 FROM checkout_bindings WHERE released_at IS NULL AND (role=? OR checkout_id=?)', role, checkout)
+    || s.get('SELECT 1 FROM managed_workers WHERE checkout_id=?', checkout)) return `${role}'s checkout is bound or reserved by a launch`;
+  try { startable(s, role, undefined, checkout, true, (condition, verify) => { if (condition !== 'task') verify(); }); }
+  catch (error) { return `${role} cannot be started: ${String((error as Error).message ?? error).slice(0, 300)}`; }
+  return undefined;
+}
+
 /**
  * One placement round. Nothing happens unless placement_roles names a role. A STOP for the supervisor or an install hold
  * stands the whole step down; a STOP for a role keeps that role out.
@@ -398,29 +420,9 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
   // Room for fresh starts, from the pick's own rules (load, memory, heavy work) and the policy's worker limit; the policy is
   // read at each call, so the transaction's second reading sees a change.
   const round: Round = { room: io.room, heavyGiven: false };
-  // Whether the role may be started now, before room: the policy, its list and limit (every unanswered start counts), the
-  // checkout and startable.
-  const startBlock = (role: string): string | undefined => {
-    const policy = getSupervisorPolicy(s);
-    if (!policy) return 'there is no supervisor policy';
-    if (!policy.worker_roles.includes(role)) return `${role} is not in the policy's worker_roles`;
-    if (s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)) return `${role} has a generation already`;
-    if (openStart(s, role)) return `${role} has a start asked for already`;
-    // Every start asked for and not answered counts, whoever asked for it.
-    const full = noPlace(s, role);
-    if (full) return full;
-    const checkout = lastCheckout(s, role);
-    if (!checkout) return `no checkout is known for ${role}`;
-    // T4268: the launch's own reservation check (supervisor-check's checkout-reservation), which startable does not make.
-    if (s.get('SELECT 1 FROM checkout_bindings WHERE released_at IS NULL AND (role=? OR checkout_id=?)', role, checkout)
-      || s.get('SELECT 1 FROM managed_workers WHERE checkout_id=?', checkout)) return `${role}'s checkout is bound or reserved by a launch`;
-    try { startable(s, role, undefined, checkout, true, (condition, verify) => { if (condition !== 'task') verify(); }); }
-    catch (error) { return `${role} cannot be started: ${String((error as Error).message ?? error).slice(0, 300)}`; }
-    return undefined;
-  };
   const fresh = (role: string, task: string): string | undefined => {
     if (round.heavyGiven && s.task(task).heavy === 1) return 'no room: a heavy task was given already this round';
-    const no = startBlock(role);
+    const no = startBlock(s, role);
     if (no) return no;
     const policy = getSupervisorPolicy(s)!, used = placesTaken(s).size;
     const room = pick(s, { ...io.room, slots: policy.maximum_workers - used, needs: roleClasses(s, role), noKinds: true });
@@ -429,7 +431,7 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
   // T4240: a kind task's start is counted by the round itself, not by pick (which leaves kinds out): only a start actually
   // asked for takes a worker, so a kind task that cannot be started takes no room from the rest.
   const startKind = (role: string, row: Row): string | undefined => {
-    const no = startBlock(role);
+    const no = startBlock(s, role);
     if (no) return no;
     const full = noRoomNow(s, row, io.room, round.heavyGiven);
     return full ? `no room: ${full}` : undefined;

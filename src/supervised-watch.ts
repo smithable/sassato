@@ -37,7 +37,7 @@ async function run(s: Store, o: { thread: string; endpoint: string; codex: strin
   const w = s.get('SELECT id,generation FROM managed_workers WHERE role=?', role);
   const t = w && s.get('SELECT id,payload FROM managed_transitions WHERE worker_id=? AND generation=? ORDER BY rowid DESC LIMIT 1', w.id, w.generation);
   if (!w || !t) return stop('no managed transition');
-  const prompt = supervisedPrompt(s, role, JSON.parse(t.payload).context.task_id, w.generation, o.thread);
+  const { task_id, read } = JSON.parse(t.payload).context as Row, prompt = supervisedPrompt(s, role, task_id, w.generation, o.thread, read);
   const sent = await queueClient(o.codex, ['queue', '--thread', o.thread, '--remote', o.endpoint, '--message', prompt, '--resume'], { cwd: o.cwd, timeoutMs: QUEUE_MS });
   log({ ...base, step: 'prompt queued', code: sent.code, timed_out: !!sent.timedOut, transition: t.id });
   if (sent.code !== 0) return stop('prompt not queued');

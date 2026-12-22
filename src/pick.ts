@@ -8,6 +8,7 @@ import { more, type ExistingPull } from './existing-work.js';
 import type { Row, Store } from './storage.js';
 import { classesFor, roleClasses, newWorkerKinds, placementCheck, type Finding } from './placement.js';
 import { isModelTier } from './model-needs.js';
+import { wouldDecide } from './workers.js';
 import type { Recommendation } from './model-recommendation.js';
 import type { PlacementAdvice } from './placement-advice.js';
 import { fresh, kindRefusal, kindSubject, slotsOf } from './kinds.js';
@@ -62,6 +63,8 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
   const rows = all.filter(r => !options.needs || options.needs.includes(r.needs ?? 'opus'));
   const picked: PickLine[] = [];
   let used = 0, heavyShown = false;
+  // T4727: with names under the workers setting, why it starts no worker for a task now.
+  const waits = new Map(workspaceSettings(s).workers_names?.length ? (wouldDecide(s) ?? []).filter((x) => x.kind === 'ready' && x.setting === 'wait').map((x) => [Number(x.id.slice(1)), x.reason]) : []);
   const given = new Set<string>(); // one line per existing role: it takes one task at a time
   for (const row of rows) {
     if (ready && !ready(`T${row.id}`)) continue;
@@ -101,6 +104,7 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
     else used++;
     if (heavy) heavyShown = true;
     for (const f of findings) if (!['not-running', 'stale', 'busy', 'usage'].includes(f.rule)) why.push(`placement: ${f.text}`);
+    if (waits.has(row.id)) why.push(`the workers setting starts none now: ${waits.get(row.id)}`);
     if (high) why.push(`given at one-minute load ${load} on ${cores} cores because it is ${row.category} and not heavy`);
     if (kind) why.push(`for ${kind}${slotsOf(s, kind).slots.some(r => fresh(s, r)) ? '' : `: no fresh ${kind} slot is live; one starts when a person asks (supervise start) or a finishing slot in pick_start_roles restarts`}`);
     picked.push({ task: `T${row.id}`, title: row.title, needs: row.needs ?? 'opus', effort: row.effort ?? null, heavy, to: holder ? `to ${holder}` : 'new worker', why: why.join('; '), ...(kind ? { kind } : {}) });

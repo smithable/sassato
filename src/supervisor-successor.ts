@@ -41,8 +41,9 @@ import { allowedKind,SUPERVISED } from './supervisor-kind.js';
 import { supervisedLaunch,supervisedRuntime, parentOf } from './supervised-launch.js';
 import { decide, heldLocks, lookAt, type RoundIo } from './supervisor-service.js';
 import { handOver, mainOfService, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
-import { workersAfter, workersBefore } from './workers.js';
-import { nudgeChain, nudgePace, workspaceSettings } from './workspace-settings.js';
+import { assertBySetting, waitsForRoom, workersRound } from './supervisor-workers.js';
+import { finishBySetting, workersAfter, workersBefore } from './workers.js';
+import { nudgeChain, nudgePace, underWorkers, workspaceSettings } from './workspace-settings.js';
 
 const MARKER = 'SASSATO_SCOPE_MARKER';
 export const scopeMarker = (workerId: string, generation: number): string => `${workerId}:${generation}`;
@@ -505,11 +506,12 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     check(settings.stop_file !== null, 'A stop file must be configured before the supervisor starts anything', 4);
     check(settings.busy_checks.length > 0, 'Protected-job checks must be configured', 4);
     check(process.env.XDG_RUNTIME_DIR, 'XDG_RUNTIME_DIR is not set: a successor could not be handed its environment', 4);
-    startable(s, role, asked.task, asked.checkout);
+    startable(s, role, asked.task, asked.checkout, false, undefined, asked);
     // Older restart requests were written only for Codex. Keep the provider bound across retirement.
     const restartProvider = asked.provider ?? 'codex';
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider), 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
     assertFinishStart(s, role, asked);
+    assertBySetting(s, role, asked);
     assertRunsOn(s, role, asked);
     await codexReady(s, role);
     supervisedRuntime(s.path, randomUUID(), 1);
@@ -532,12 +534,13 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     assertRunsOn(s, role, asked, launchesOn(configuration, effort.effort));
     // Read again after the waits above, from what is launched: the provider must still match the request.
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider) && configuration.role_settings?.provider === restartProvider, 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
-    secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}`, start_request: asked.id }, maintenance, true, () => {
+    secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}`, start_request: asked.id, ...(asked.read ? { read: asked.read } : {}) }, maintenance, true, () => {
       const confirmed = verifyReservations(s, role, asked, io);
       return () => {
         check(!holdActive(s) && !installTransition(s, now), 'An install interrupted first-start admission', 4);
         verifyReservations(s, role, asked, io, confirmed);
         assertFinishStart(s, role, asked);
+        assertBySetting(s, role, asked);
         assertRunsOn(s, role, asked);
       };
     });
@@ -838,7 +841,12 @@ const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void
     s.tx(() => {
       const w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?',s.ws,role);
       if (w && scopeMarker(w.id,w.generation) === found.marker && enrolled(s,role) && allowedKind(s,role,JSON.parse(w.context))
-          && !activeStop(s,[role,s.requireActor()]) && !holdActive(s) && idleWorkFinished(s,w) && !offerSameFiles(s,w,now,io.room)) requestIdleShutdown(s,w);
+          && !activeStop(s,[role,s.requireActor()]) && !holdActive(s) && idleWorkFinished(s,w)) {
+        // T4727: for a name under the workers setting that setting decides, else today's offer.
+        const by = underWorkers(s, role) ? finishBySetting(s,w,{now,room:io.room}) : undefined;
+        if (by) io.log({ event:'workers', acted:true, finished:role, generation:w.generation, setting:by.setting, reason:by.reason });
+        else if (!underWorkers(s, role) && !offerSameFiles(s,w,now,io.room)) requestIdleShutdown(s,w);
+      }
     });
   } else if (found?.kind === 'dead') {
     // T2425 slice 3: for a role in restart_roles the dead generation is retired and started again, at most three times.
@@ -887,6 +895,9 @@ async function actingRound(s: Store, now: number, io: RoundIo): Promise<void> {
   // T4227: ready work is placed before any role is looked at, so a worker given work this round is not asked to finish.
   try { placementRound(s, { log: io.log, room: io.room, now, recovering: pendingRecovery }); }
   catch (error) { io.log({ event: 'placement', step: 'stand-down', reason: String((error as Error).message ?? error).slice(0, 500) }); }
+  // T4727: then the names under the workers setting, by that setting.
+  try { workersRound(s, { log: io.log, room: io.room, now, blocked: (role) => blockedRole(s, role) || pendingRecovery.has(role) }); }
+  catch (error) { io.log({ event: 'workers', step: 'stand-down', reason: String((error as Error).message ?? error).slice(0, 500) }); }
   const settings = workspaceSettings(s), roles = new Set([...(settings.actuate_roles ?? []).filter((r) => settings.replace_roles?.includes(r)), ...unfinished(s), ...rolesAsked(s)]);
   if (!roles.size) return;
   const actor = s.requireActor();
@@ -911,7 +922,7 @@ async function actingRound(s: Store, now: number, io: RoundIo): Promise<void> {
       // T3577: nobody is there to ask again for a start after a finish, so it waits for a lock or a job, 15 minutes at most.
       const waiting = openStart(s, role);
       if (waiting && byFinish(waiting) && !intentOf(s, role, waiting)) {
-        try { startClear(s, role, now, io); }
+        try { startClear(s, role, now, io); const full = waitsForRoom(s, waiting, io.room); check(!full, `no room: ${full}`, 4); }
         catch (error) { io.log({ event: 'actuation', role, step: 'waiting', reason: String((error as Error).message ?? error) }); continue; }
       }
       if (waiting) {

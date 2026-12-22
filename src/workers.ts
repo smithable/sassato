@@ -1,6 +1,7 @@
 // T4725: workers per model (docs/workers-per-model.md), step 1. The setting `workers` is an ordered list of
 // MODEL[+ADVISOR]=N. This file reads it, counts the places taken per model and says what the setting would decide at a task
-// boundary. It decides nothing: every function but setWorkers only reads, and nothing that acts asks it.
+// boundary. It acts only for the names a human has moved under it (T4727, workers_names): finishBySetting here for a finished
+// worker, supervisor-workers.ts for a ready task and a requested read. For every other name it is a report.
 import type { Row, Store } from './storage.js';
 import { CLAUDE_MODEL_ID } from './claude-model.js';
 import { activeStop } from './control.js';
@@ -11,15 +12,18 @@ import { modelKey } from './merges.js';
 import { isModelTier, providerOfFamily } from './model-needs.js';
 import { classesFor, familyOf, placementCheck } from './placement.js';
 import { readyRows } from './pick.js';
-import { idleBlocker, workBlocker } from './supervisor-idle.js';
-import { areasClosedLast, releasedAt, said, SAME_FILES_MS } from './supervisor-next.js';
+import { idleBlocker, requestIdleShutdown, workBlocker } from './supervisor-idle.js';
+import { areasClosedLast, releasedAt, said, SAME_FILES_MS, sendOffer } from './supervisor-next.js';
 import { liveWorker, noRoomNow, PLACEMENT, placementRoles, type Room } from './supervisor-placement.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
+import { readOf, readRefused, readsToPlace, startedTwice, type ReadRef } from './supervisor-reads.js';
+import { sessionsGone } from './supervisor-sessions.js';
 import { openStart, placesTaken, rolesAsked } from './supervisor-start.js';
 import { providerHold } from './usage-readings.js';
-import { coordinators, MAX_WORKERS, roleAdvisor, saveWorkers, workspaceSettings, type WorkerEntry } from './workspace-settings.js';
+import { freeName, onOffer, taskHeld } from './supervisor-workers.js';
+import { coordinators, MAX_WORKERS, roleAdvisor, saveWorkers, underWorkers, workspaceSettings, type WorkerEntry } from './workspace-settings.js';
 
-type Model = Pick<WorkerEntry, 'model' | 'advisor'>;
+export type Model = Pick<WorkerEntry, 'model' | 'advisor'>;
 export const label = ({ model, advisor }: Model): string => advisor ? `${model}+${advisor}` : model;
 
 /** One spelling per model; a context suffix ([1m]) names the same model. A name that cannot be read stands as it is. */
@@ -44,16 +48,16 @@ export function parseNumber(value: string): number {
   check(/^\d{1,2}$/.test(value) && Number(value) <= MAX_WORKERS, `The number is a whole number from 0 to ${MAX_WORKERS}`);
   return Number(value);
 }
-/** MODEL[+ADVISOR]=N,…: the whole list in its order, as a human sets it. */
+/** MODEL[+ADVISOR]=N[:reviews-only],…: the whole list in its order, as a human sets it. */
 export function parseWorkers(value: string): WorkerEntry[] {
   return value.split(',').map((part) => {
-    const [model, number, ...rest] = part.trim().split('=');
-    check(model && number !== undefined && !rest.length, `${part.trim() || 'An empty entry'} is not MODEL[+ADVISOR]=N`);
-    return { ...parseModel(model), number: parseNumber(number) };
+    const [, model, number, only] = /^([^=]+)=([^=:]*)(:reviews-only)?$/.exec(part.trim()) ?? [];
+    check(model && number !== undefined, `${part.trim() || 'An empty entry'} is not MODEL[+ADVISOR]=N or MODEL[+ADVISOR]=N:reviews-only`);
+    return { ...parseModel(model), number: parseNumber(number), ...(only ? { reviews_only: true as const } : {}) };
   });
 }
 
-const same = (a: Model, b: Model): boolean => a.model === b.model && a.advisor === b.advisor;
+export const same = (a: Model, b: Model): boolean => a.model === b.model && a.advisor === b.advisor;
 
 /** One number, by a human or a role in workers_setters. A model not listed yet goes last. Nothing that runs changes. */
 export function setWorkers(s: Store, value: string, number: string): Row {
@@ -90,67 +94,134 @@ function recorded(w: Row): Model | undefined {
   const args: unknown[] = Array.isArray(configuration!.argv_template) ? configuration!.argv_template : [], i = args.indexOf('--advisor');
   return { model, advisor: i < 0 ? null : keyOf(args[i + 1]) };
 }
-const countOf = (places: Place[], model: Model): number => places.filter((p) => same(p, model)).length;
+/** T4727: a name such as opus-2 or sonnet-opus-1 is for the models of its family, with an advisor of its second word. */
+export function nameFits(role: string, m: Model): boolean {
+  const [, family, advisor = null] = /^([a-z]+)(?:-([a-z]+))?-\d+$/.exec(role) ?? [];
+  return family === familyOf(m.model) && advisor === (m.advisor === null ? null : familyOf(m.advisor));
+}
+export const countOf = (places: Place[], model: Model): number => places.filter((p) => same(p, model)).length;
+
+/** T4727: more places are taken of the role's model than its number, so its worker takes nothing new. */
+export function aboveNumber(s: Store, role: string): boolean {
+  const places = placesOf(s), mine = places.find((p) => p.role === role);
+  return !!mine && countOf(places, mine) > ((workspaceSettings(s).workers ?? []).find((e) => same(e, mine))?.number ?? 0);
+}
+
+/** T4727: why a name under the setting takes no open task now, an offered one included: the setting may have changed since the
+ * offer. Work that names the role is not asked: it goes on with what is its own. */
+export function settingRefusal(s: Store, role: string): string | undefined {
+  if (!underWorkers(s, role)) return undefined;
+  const w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role), mine = placesOf(s).find((p) => p.role === role);
+  const why = !w || !mine ? undefined : readOf(w) ? `${role} was started for a review`
+    : aboveNumber(s, role) ? `${label(mine)} has more workers than its number`
+    : (workspaceSettings(s).workers ?? []).find((e) => same(e, mine))?.reviews_only ? `${label(mine)} is for reviews only` : undefined;
+  return why && `${why}, so it takes no open task (sassato workers). Acknowledge the offer, if there was one; a worker with a free place gets the task`;
+}
 
 /** What the setting would decide for one worker or task. `key` names the decision without figures that move each round. */
-export interface Would { kind: 'finished' | 'ready'; id: string; version?: number; needs?: string; worker?: Row; setting: string; reason: string; key: string }
-interface Io { now?: number; room?: Room }
+export interface Would { kind: 'finished' | 'read' | 'ready'; id: string; version?: number; needs?: string; worker?: Row; /** what is read */ read?: ReadRef; /** the entry that starts, and on which name when it is acted on */ start?: WorkerEntry; role?: string; setting: string; reason: string; key: string }
+interface Io { now?: number; room?: Room; /** T4727: decide for the names under the setting only, to act on it */ acting?: boolean; /** when acting: the free name for a start of this model, or why there is none */ nameOf?: (m: Model, kind: string | null, target: string | null) => { role: string } | { why: string }; /** when acting: a task that is not to be started now */ skip?: (row: Row) => boolean; heavyGiven?: boolean }
 
 /**
  * What the setting would decide now, for every worker at a task boundary and every ready task with no worker. Read only.
  * Undefined with no setting, during a STOP of the caller and during an install hold: nothing starts or ends then.
  * No name is chosen: which names stand under the setting comes with build step 4.
  */
-export function wouldDecide(s: Store, { now = Date.now(), room }: Io = {}): Would[] | undefined {
-  const entries = workspaceSettings(s).workers;
-  if (!entries?.length || activeStop(s, [s.requireActor()]) || holdActive(s)) return undefined;
+export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip, heavyGiven: heavyBefore = false }: Io = {}): Would[] | undefined {
+  const { workers: entries = [], workers_names: names = [] } = workspaceSettings(s);
+  if (!(acting ? names : entries).length || activeStop(s, [s.requireActor()]) || holdActive(s)) return undefined;
+  // With names under the setting a start needs a free one of them, in a report as in a round (which knows of a recovery too).
+  if (names.length) nameOf ??= (m, kind, target) => target && !names.includes(target) ? { role: target } : freeName(s, m, kind, target);
   const places = placesOf(s), rows = readyRows(s).rows, out: Would[] = [], given = new Set<number>();
   const started: Model[] = [], policy = getSupervisorPolicy(s);
   // A heavy task given in this same look counts as the round counts it: one at a time.
-  let heavyGiven = false;
+  let heavyGiven = heavyBefore;
   const give = (row: Row): void => { given.add(row.id); if (row.heavy === 1) heavyGiven = true; };
   const numberOf = (m: Model): number => entries.find((e) => same(e, m))?.number ?? 0;
+  const readsOnly = (m: Model): boolean => !!entries.find((e) => same(e, m))?.reviews_only;
   const taken = (m: Model): number => countOf(places, m) + started.filter((x) => same(x, m)).length;
 
   // A worker that finished: above its number it ends; else a task on the same files within eight hours; else it ends.
   for (const place of places) {
     const w = place.state === 'running' ? liveWorker(s, place.role) : undefined;
-    if (!w || workBlocker(s, w) || activeStop(s, [place.role])) continue;
+    if (!w || acting && !names.includes(place.role) || workBlocker(s, w) || activeStop(s, [place.role])) continue;
     const say = (setting: string, reason: string, key: string): void => { out.push({ kind: 'finished', id: place.role, worker: w, setting, reason: `${label(place)}: ${reason}`, key }); };
     const count = countOf(places, place), number = numberOf(place);
     if (count > number) { say('retire', `${count} of ${number}, above its number`, 'above'); continue; }
     if (!(now - releasedAt(s, w) < SAME_FILES_MS)) { say('retire', 'eight hours old or more', 'old'); continue; }
+    // A reader ends with its verdict, or when its submission was superseded: it is offered no task.
+    if (readOf(w)) { say('retire', 'its read is given, or no longer asked of it', 'read'); continue; }
     const last = areasClosedLast(s, place.role);
-    const next = rows.find((row) => !given.has(row.id) && !row.owner && !row.for_role && String(row.area ?? '').split(',').some((a) => a && last.includes(a))
-      && !said(s, w, 'offered', `T${row.id}`) && !unfit(s, row, place) && !noRoomNow(s, row, room, heavyGiven));
+    // Not one that is on offer already: that worker has not answered yet.
+    const next = rows.find((row) => !given.has(row.id) && !onOffer(s, row, now) && !row.owner && !row.for_role && String(row.area ?? '').split(',').some((a) => a && last.includes(a))
+      && !said(s, w, 'offered', `T${row.id}`) && !readsOnly(place) && !unfit(s, row, place) && !noRoomNow(s, row, room, heavyGiven));
     if (!next) { say('retire', 'no ready task on the same files', 'none'); continue; }
     give(next);
     say(`offer T${next.id}`, 'on the same files', 'offer');
   }
 
+  // T4727: then the reads asked of names under the setting, before any task to do: the first entry in order that may read
+  // that author and has a free place. An entry for reviews only counts here like any other.
+  for (const read of readsToPlace(s)) {
+    if (skip?.(read.row)) continue;
+    const { role: target = null, kind = null } = read, waits: { key: string; text: string }[] = [], light = { ...read.row, category: 'review', heavy: 0 };
+    let chosen: WorkerEntry | undefined, role = target ?? undefined;
+    if (startedTwice(s, read, target ?? undefined, kind ?? undefined)) waits.push({ key: 'twice', text: 'started twice for this submission without a verdict' });
+    else for (const entry of entries) {
+      const slot = kind ? kindSubject(kind) : undefined, family = familyOf(entry.model);
+      if (target ? !nameFits(target, entry) : slot!.family !== family || slot!.advisor_family && slot!.advisor_family !== familyOf(entry.advisor)) continue;
+      const why = readRefused(s, read, target ?? 'new reader', entry), count = taken(entry), held = providerHold(s, providerOfFamily(family)!, now);
+      if (why) waits.push({ key: `unfit:${label(entry)}`, text: `${label(entry)} may not read it: ${why}` });
+      else if (count >= entry.number) waits.push({ key: `full:${label(entry)}`, text: `${label(entry)} ${count} of ${entry.number}` });
+      else if (held) waits.push({ key: `held:${label(entry)}`, text: `${label(entry)} held, ${held}` });
+      else {
+        const free = nameOf?.(entry, kind, target);
+        if (free && 'why' in free) { waits.push({ key: `name:${label(entry)}`, text: `${label(entry)} ${free.why}` }); continue; }
+        chosen = entry; role = free?.role ?? role; break;
+      }
+    }
+    const no = chosen && (policy && placesTaken(s).size + started.length >= policy.maximum_workers ? `the policy's ${policy.maximum_workers} workers are all in use or asked for` : noRoomNow(s, light, room));
+    const base = { kind: 'read' as const, id: read.task, version: Number(read.row.version), read: { submission: read.submission, ...(kind ? { kind } : {}) } }, who = target ?? kind;
+    if (chosen && !no) {
+      out.push({ ...base, start: chosen, ...(role ? { role } : {}), setting: `start ${label(chosen)}${role ? ` as ${role}` : ''} to read it`, reason: `${taken(chosen)} of ${chosen.number} taken`, key: 'start' });
+      started.push(chosen);
+    } else out.push({ ...base, setting: 'wait', reason: `asked of ${who}: ${no ?? (waits.map((x) => x.text).join(', ') || 'no model in workers is one')}`, key: no ? 'room' : waits.map((x) => x.key).join(' ') || 'none' });
+  }
+
   // A ready task with no worker: the first entry that may do it and has a free place starts fresh; else it waits.
   for (const row of rows) {
-    if (given.has(row.id)) continue;
+    if (given.has(row.id) || skip?.(row)) continue;
     const target = (row.owner ?? row.for_role) as string | null, needs = String(row.needs ?? 'opus');
     let models: WorkerEntry[] = entries;
+    if (target && acting && !names.includes(target)) continue;
     if (target) {
       // Named work is for that name's model. A name the supervisor does not run, or one that is there, is no concern here.
       if (!policy?.worker_roles.includes(target) || s.role(target).kind !== 'agent' || coordinators(workspaceSettings(s).orchestrator).includes(target)
         || s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, target) || openStart(s, target)
-        || s.get('SELECT 1 FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, target)) continue;
+        || (names.includes(target) ? !sessionsGone(s, target) : s.get('SELECT 1 FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, target))) continue;
       const m = { model: keyOf(s.role(target).model) ?? 'unknown', advisor: keyOf(roleAdvisor(workspaceSettings(s), target)) };
-      models = [{ ...m, number: numberOf(m) }];
+      models = [entries.find((e) => same(e, m)) ?? { ...m, number: 0 }];
+      // T4727: a name under the setting runs on whichever entry of its family has a place, not on the model it had last.
+      if (names.includes(target)) models = entries.filter((e) => nameFits(target, e));
     }
     const waits: { key: string; text: string }[] = [];
-    let chosen: WorkerEntry | undefined;
+    let chosen: WorkerEntry | undefined, role: string | undefined;
+    const kept = names.length && (!target || names.includes(target)) ? taskHeld(s, row, now) : undefined;
+    if (kept) { waits.push({ key: 'kept', text: kept }); models = []; }
     if (target && activeStop(s, [target])) { waits.push({ key: 'stop', text: `a STOP is active for ${target}` }); models = []; }
     for (const entry of models) {
       const why = unfit(s, row, entry, !!target);
       if (why) { if (why.rule || target) waits.push({ key: `unfit:${label(entry)}`, text: `${label(entry)} ${why.text}` }); continue; }
+      // T4727: what is ready here is a task to do, never a read of someone's work.
+      if (entry.reviews_only) { waits.push({ key: `reads:${label(entry)}`, text: `${label(entry)} reviews only` }); continue; }
       const count = taken(entry), held = providerHold(s, providerOfFamily(familyOf(entry.model))!, now);
       if (count >= entry.number) waits.push({ key: `full:${label(entry)}`, text: `${label(entry)} ${count} of ${entry.number}` });
       else if (held) waits.push({ key: `held:${label(entry)}`, text: `${label(entry)} held, ${held}` });
-      else { chosen = entry; break; }
+      else {
+        const free = nameOf?.(entry, row.for_kind, target);
+        if (free && 'why' in free) { waits.push({ key: `name:${label(entry)}`, text: `${label(entry)} ${free.why}` }); continue; }
+        chosen = entry; role = free?.role; break;
+      }
     }
     if (chosen) {
       // The human's ceiling counts every place, coordinators' too, as today's start check does.
@@ -162,16 +233,29 @@ export function wouldDecide(s: Store, { now = Date.now(), room }: Io = {}): Woul
     const base = { kind: 'ready' as const, id: `T${row.id}`, version: Number(row.version), needs };
     if (chosen) {
       const count = taken(chosen);
-      out.push({ ...base, setting: `start ${label(chosen)}${target ? ` as ${target}` : ''}`, reason: `${count} of ${chosen.number} taken`, key: 'start' });
+      out.push({ ...base, start: chosen, ...(role ? { role } : {}), setting: `start ${label(chosen)}${role ?? target ? ` as ${role ?? target}` : ''}`, reason: `${count} of ${chosen.number} taken`, key: 'start' });
       started.push(chosen); give(row);
     } else out.push({ ...base, setting: 'wait', reason: `${needs}: ${waits.map((x) => x.text).join(', ') || 'no model in workers does it'}`, key: waits.map((x) => x.key).join(' ') || 'none' });
   }
   return out;
 }
 
+/**
+ * T4727: a finished worker whose name is under the setting, in the transaction that asks it: above its number it is asked
+ * to finish; else it is offered a ready task on the same files; else it is asked to finish. The caller has checked that
+ * the generation may be acted on. Nothing is ended here, and nothing is asked of a worker that holds work.
+ */
+export function finishBySetting(s: Store, w: Row, io: Io = {}): Would | undefined {
+  const x = wouldDecide(s, { ...io, acting: true })?.find((d) => d.kind === 'finished' && d.id === w.role && d.worker!.id === w.id && d.worker!.generation === w.generation);
+  if (!x) return undefined;
+  if (x.key === 'offer') sendOffer(s, w, x.setting.slice('offer '.length));
+  else requestIdleShutdown(s, w);
+  return x;
+}
+
 /** Why this model may not do the task: its class or kind (`rule` false: another kind of work), or a placement rule. Work
  * named for a role keeps an older class or a kind that does not fit: whoever named it chose so. A tier always holds. */
-function unfit(s: Store, row: Row, m: Model, named = false): { rule: boolean; text: string } | undefined {
+export function unfit(s: Store, row: Row, m: Model, named = false): { rule: boolean; text: string } | undefined {
   const family = familyOf(m.model), advisor_family = familyOf(m.advisor), provider = providerOfFamily(family) ?? null, needs = String(row.needs ?? 'opus');
   if ((!named || isModelTier(needs)) && !classesFor(provider, m.model, m.advisor).includes(needs)) return { rule: false, text: `does not do ${needs}` };
   if (row.for_kind && !named) {
@@ -199,6 +283,7 @@ function today(s: Store, x: Would): { text: string; key: string } {
   const start = s.get(`SELECT entity_id role FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity='supervisor-start' GROUP BY entity_id)
     AND action='requested' AND json_extract(detail,'$.task')=? LIMIT 1`, s.ws, x.id);
   if (start) return as(`a start asked for ${start.role} (${label(placesOf(s).find((p) => p.role === start.role) ?? { model: 'not a worker', advisor: null })})`, `start ${start.role}`);
+  if (x.kind === 'read') return as('waits for its reader', 'waits');
   const placed = s.get(`SELECT action,detail FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action IN ('waiting','assigned','queued-next','offered','fresh-start')
     AND json_extract(detail,'$.version')=? ORDER BY id DESC LIMIT 1`, s.ws, PLACEMENT, x.id, x.version ?? null);
   if (placed) {
@@ -229,7 +314,7 @@ export function workersAfter(s: Store, would: Would[], io: { log: Log }): void {
       kept.set(subject, lines);
       if (lines.has(key)) continue;
       lines.add(key);
-      io.log({ event: 'workers', acted: false, ...(x.kind === 'finished' ? { finished: x.id, generation: x.worker!.generation } : { ready: x.id, needs: x.needs }), setting: x.setting, reason: x.reason, today: now.text });
+      io.log({ event: 'workers', acted: false, ...(x.kind === 'finished' ? { finished: x.id, generation: x.worker!.generation } : x.kind === 'read' ? { read: x.id } : { ready: x.id, needs: x.needs }), setting: x.setting, reason: x.reason, today: now.text });
     }
     saidBy.set(io.log, kept);
   } catch (error) { failed(io.log, error); }
@@ -239,16 +324,16 @@ const failed = (log: Log, error: unknown): void => log({ event: 'workers', step:
 /** `sassato workers`: each entry with its number and the sessions on it, and what the setting would decide beside today. */
 export function workersReport(s: Store, limit = 50, io: Io = {}): Row {
   return s.snapshot(() => {
-    const { workers, workers_setters = [] } = workspaceSettings(s), places = placesOf(s), entries = workers ?? [];
+    const { workers, workers_setters = [], workers_names = [] } = workspaceSettings(s), places = placesOf(s), entries = workers ?? [];
     const on = (m: Model) => places.filter((p) => same(p, m)).map(({ role, state }) => ({ role, state }));
     const others = [...new Map(places.filter((p) => !entries.some((e) => same(e, p))).map((p) => [label(p), p])).values()];
-    const would = wouldDecide(s, io), lines = (would ?? []).map((x) => ({ ...(x.kind === 'finished' ? { finished: x.id } : { ready: x.id, needs: x.needs }), setting: x.setting, reason: x.reason, today: today(s, x).text }));
+    const would = wouldDecide(s, io), lines = (would ?? []).map((x) => ({ ...(x.kind === 'finished' ? { finished: x.id } : x.kind === 'read' ? { read: x.id } : { ready: x.id, needs: x.needs }), setting: x.setting, reason: x.reason, today: today(s, x).text }));
     const maximum = getSupervisorPolicy(s)?.maximum_workers ?? null, sum = entries.reduce((n, e) => n + e.number, 0);
     return {
-      workers: entries.map((e) => ({ model: label(e), number: e.number, taken: on(e).length, on: on(e) })),
+      workers: entries.map((e) => ({ model: label(e), number: e.number, ...(e.reviews_only ? { reviews_only: true } : {}), taken: on(e).length, on: on(e) })),
       not_listed: others.map((m) => ({ model: label(m), number: 0, taken: on(m).length, on: on(m) })),
       sum, maximum_workers: maximum, workers_setters,
-      acts: false,
+      acts: workers_names.length > 0, workers_names,
       ...(would ? { decisions: lines.slice(0, limit), omitted: Math.max(0, lines.length - limit) } : { decisions: [], none: !entries.length ? 'no number is set' : 'a STOP or an install hold stands: nothing starts or ends' }),
     };
   });
@@ -257,14 +342,14 @@ export function workersReport(s: Store, limit = 50, io: Io = {}): Row {
 /** For a reader at a terminal; --json has the same. */
 export function renderWorkers(r: Row): string {
   const who = (e: Row) => e.on.map((x: Row) => x.state === 'running' ? x.role : `${x.role} (${x.state})`).join(', ');
-  const line = (e: Row) => `  ${e.model}  ${e.taken} of ${e.number}${e.on.length ? `: ${who(e)}` : ''}`;
+  const line = (e: Row) => `  ${e.model}  ${e.taken} of ${e.number}${e.reviews_only ? ', reviews only' : ''}${e.on.length ? `: ${who(e)}` : ''}`;
   return [
-    'Workers per model (places taken of the number). A report: the setting decides nothing yet.',
+    `Workers per model (places taken of the number). ${r.acts ? `The setting decides for ${r.workers_names.join(', ')}; for every other name it is a report.` : 'A report: no name is under the setting, so it decides nothing.'}`,
     ...(r.workers.length ? r.workers.map(line) : ['  no number is set']),
     ...(r.not_listed.length ? ['Not listed, so the number is 0:', ...r.not_listed.map(line)] : []),
     ...(r.maximum_workers !== null ? [`The numbers add up to ${r.sum}; the policy allows ${r.maximum_workers} workers.`] : []),
     ...(r.none && r.workers.length ? [`No decision to show: ${r.none}.`] : []),
-    ...(r.decisions.length ? ['What the setting would decide, and what is decided today:', ...r.decisions.map((d: Row) => `  ${d.finished ? `${d.finished} finished` : d.ready}: ${d.setting} (${d.reason}). Today: ${d.today}`)] : []),
+    ...(r.decisions.length ? ['What the setting would decide, and what is decided today:', ...r.decisions.map((d: Row) => `  ${d.finished ? `${d.finished} finished` : d.read ? `${d.read} to read` : d.ready}: ${d.setting} (${d.reason}). Today: ${d.today}`)] : []),
     ...(r.omitted ? [`  and ${r.omitted} more (--limit)`] : []),
   ].join('\n');
 }
