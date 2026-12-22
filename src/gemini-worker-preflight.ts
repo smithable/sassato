@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
-import { processIdentity } from './coordination.js';
+import { bindCheckout, currentBinding, releaseCheckout } from './checkouts.js';
+import { endSession, processIdentity, registerSession } from './coordination.js';
 import { check } from './errors.js';
 import { checkGeminiWorkerAssignment, checkGeminiWorkerAuthority, checkGeminiWorkerCheckout,
   requireApprovedGeminiWorkerProfile, type WorkerProfile } from './gemini-worker-profile.js';
@@ -30,6 +32,7 @@ function providerChild(launcher: WorkerProcess, command: Buffer, executable: { d
 /** Exercise launcher admission and relay discovery without starting a model session. */
 export async function preflightGeminiWorker(store: Store, profile: Readonly<WorkerProfile>, python: string): Promise<WorkerProcess> {
   requireApprovedGeminiWorkerProfile(profile);
+  const operator = store.requireHuman();
   const release = acquireLaunchLock(store, profile.role);
   const abort = new AbortController();
   const interrupt = () => abort.abort();
@@ -38,11 +41,51 @@ export async function preflightGeminiWorker(store: Store, profile: Readonly<Work
   let timer: ReturnType<typeof setInterval> | undefined;
   let provider: WorkerProcess | undefined;
   let observeProvider: (() => WorkerProcess | undefined) | undefined;
+  let reservation: { binding: string; session: string } | undefined;
+  let registrationFailure: unknown;
+
+  function builderTransaction<T>(run: () => T): T {
+    store.actor = profile.role;
+    try { return store.tx(run); }
+    finally { store.actor = operator; }
+  }
+
+  function reserveBuilder(process: WorkerProcess) {
+    return builderTransaction(() => {
+      checkGeminiWorkerAssignment(store, profile.role, profile);
+      const current = observeProvider?.();
+      check(current?.pid === process.pid && current.start === process.start, 'Gemini builder process changed before registration', 4);
+      const session = randomUUID();
+      const registered = registerSession(store, { provider: 'gemini', external_id: session, pid: process.pid });
+      check(registered.process_start === process.start, 'Gemini builder session has a different process start', 4);
+      const binding = bindCheckout(store, {
+        checkout: profile.checkout, directory: profile.worktree, task: profile.task, provider: 'gemini', session,
+      });
+      return { binding: String(binding.id), session };
+    });
+  }
+
   const ownsProcess = () => {
     const observed = !abort.signal.aborted && observeProvider?.();
     if (!observed) return false;
     provider ??= observed;
-    return provider.pid === observed.pid && provider.start === observed.start;
+    if (provider.pid !== observed.pid || provider.start !== observed.start) return false;
+    if (profile.purpose === 'builder' && !reservation) {
+      try { reservation = reserveBuilder(provider); }
+      catch (error) {
+        registrationFailure = error;
+        interrupt();
+        return false;
+      }
+    }
+    if (reservation && !store.get(`SELECT 1 FROM checkout_bindings b JOIN sessions s ON s.id=b.session_row_id
+      WHERE b.id=? AND b.workspace_id=? AND b.released_at IS NULL AND s.ended_at IS NULL
+      AND s.external_id=? AND s.pid=? AND s.process_start=?`,
+      reservation.binding, store.ws, reservation.session, observed.pid, observed.start)) {
+      interrupt();
+      return false;
+    }
+    return true;
   };
   const authority = () => store.snapshot(() => checkGeminiWorkerAuthority(store, profile.role, profile));
   process.on('SIGINT', interrupt);
@@ -67,7 +110,13 @@ export async function preflightGeminiWorker(store: Store, profile: Readonly<Work
         closed = new Promise(resolveClose => child.once('close', resolveClose));
         // execFile's AbortSignal sends SIGTERM, which unshare blocks while waiting for its namespace child.
         abort.signal.addEventListener('abort', () => {
-          if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+          if (child.exitCode !== null || child.signalCode !== null) return;
+          // Keep the namespace launcher alive to reap the verified provider.
+          if (provider && processIdentity(provider.pid) === provider.start) {
+            try { process.kill(provider.pid, 'SIGKILL'); return; }
+            catch { /* The namespace launcher still owns the child. */ }
+          }
+          child.kill('SIGKILL');
         }, { once: true });
         child.stdin?.end();
         const pid = child.pid;
@@ -76,11 +125,14 @@ export async function preflightGeminiWorker(store: Store, profile: Readonly<Work
         observeProvider = () => providerChild({ pid, start }, command, executable);
       });
       timer = setInterval(() => {
-        try { authority(); }
+        try {
+          authority();
+          ownsProcess();
+        }
         catch { interrupt(); }
-        ownsProcess();
       }, 100);
     });
+    if (registrationFailure) throw registrationFailure;
     check(!abort.signal.aborted, 'Gemini worker preflight stopped because admission changed or it was interrupted', 4);
     check(provider, 'Gemini worker preflight could not verify the provider process', 4);
     check(result !== null && staged.authenticated() && /sassato-worker-files:[^\r\n]* - Connected/.test(result),
@@ -95,7 +147,23 @@ export async function preflightGeminiWorker(store: Store, profile: Readonly<Work
       process.off('SIGINT', interrupt);
       process.off('SIGTERM', interrupt);
       try { await runtime?.close(); }
-      finally { release(); }
+      finally {
+        try {
+          if (reservation) {
+            const { binding, session } = reservation;
+            builderTransaction(() => {
+              const current = currentBinding(store, profile.task);
+              check(current.id === binding && current.provider_session_id === session,
+                'Gemini builder checkout binding was replaced during launch', 4);
+              const record = store.get('SELECT ended_at FROM sessions WHERE id=? AND workspace_id=? AND external_id=?',
+                current.session_row_id, store.ws, session);
+              check(record, 'Gemini builder session was replaced during launch', 4);
+              if (!record.ended_at) endSession(store, session);
+              releaseCheckout(store);
+            });
+          }
+        } finally { release(); }
+      }
     }
   }
 }

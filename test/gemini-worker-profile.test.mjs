@@ -543,6 +543,14 @@ for (const purpose of ['builder', 'reviewer']) {
         }
         assert.ok(processIdentity(cliPid));
         assert.throws(() => acquireLaunchLock(f.s, role), /Launch lock exists/);
+        const bound = f.s.get(`SELECT s.pid,s.process_start,s.ended_at,b.mode,b.checkout_id,b.task_id,b.released_at
+          FROM sessions s JOIN checkout_bindings b ON b.session_row_id=s.id WHERE s.role=?`, role);
+        if (purpose === 'builder') {
+          assert.deepEqual({ ...bound }, {
+            pid: cliPid, process_start: processIdentity(cliPid), ended_at: null, mode: 'coding',
+            checkout_id: profile.checkout, task_id: f.s.task(task).id, released_at: null,
+          });
+        } else assert.equal(bound, undefined);
       } finally {
         if (purpose === 'builder') f.s.run('UPDATE tasks SET lease_until=? WHERE workspace_id=? AND id=?',
           new Date(0).toISOString(), f.s.ws, f.s.task(task).id);
@@ -552,9 +560,30 @@ for (const purpose of ['builder', 'reviewer']) {
       assert.equal(processIdentity(cliPid), null);
       assert.equal(existsSync(join(f.s.path + '.launch', 'fixture', role + '.lock')), false);
       assert.deepEqual(readdirSync(toolPolicy.directory), []);
-      assert.equal(f.s.get('SELECT count(*) n FROM sessions').n, 0);
+      assert.equal(f.s.actor, 'human');
+      if (purpose === 'builder') {
+        const ended = f.s.get(`SELECT s.ended_at,b.released_at FROM sessions s
+          JOIN checkout_bindings b ON b.session_row_id=s.id WHERE s.role=?`, role);
+        assert.ok(ended?.ended_at && ended?.released_at);
+      } else assert.equal(f.s.get('SELECT count(*) n FROM sessions').n, 0);
     });
 }
+
+test('a checkout reservation failure rolls back builder session registration', { skip: !namespaces, timeout: 15_000 }, async t => {
+  const f = fixture(t);
+  const role = 'gemini-worker';
+  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, stayingWorker)) };
+  const reference = f.write(f.leased(role), { toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  f.s.run(`CREATE TRIGGER refuse_worker_checkout BEFORE INSERT ON checkout_bindings
+    BEGIN SELECT RAISE(ABORT, 'fixture checkout reservation failed'); END`);
+  await assert.rejects(preflightGeminiWorker(f.s, profile, python), /fixture checkout reservation failed/);
+  assert.equal(f.s.actor, 'human');
+  assert.equal(f.s.get('SELECT count(*) n FROM sessions').n, 0);
+  assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings').n, 0);
+  assert.equal(existsSync(join(f.s.path + '.launch', 'fixture', role + '.lock')), false);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
 
 const installedRuntime = process.env.SASSATO_TEST_GEMINI_RUNTIME;
 test('pinned Gemini CLI connects to the private worker relay offline', { skip: !namespaces || !installedRuntime }, async t => {
@@ -566,6 +595,11 @@ test('pinned Gemini CLI connects to the private worker relay offline', { skip: !
   assert.notEqual(provider.pid, process.pid);
   assert.match(provider.start, /^[a-f0-9-]+:\d+$/);
   assert.equal(processIdentity(provider.pid), null);
+  const record = f.s.get(`SELECT s.pid,s.process_start,s.ended_at,b.released_at FROM sessions s
+    JOIN checkout_bindings b ON b.session_row_id=s.id WHERE s.role='gemini-worker'`);
+  assert.equal(record?.pid, provider.pid);
+  assert.equal(record?.process_start, provider.start);
+  assert.ok(record?.ended_at && record?.released_at);
   assert.deepEqual(readdirSync(f.worktree), ['.git', 'sample.txt']);
   assert.equal(existsSync(join(f.s.path + '.launch', 'fixture', 'gemini-worker.lock')), false);
   assert.deepEqual(readdirSync(toolPolicy.directory), []);
