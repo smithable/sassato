@@ -1,7 +1,7 @@
 // T4624: the model, advisor and effort a Claude launch asks for, where each comes from, and no silent fallback.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
@@ -27,7 +27,7 @@ function fakeClaude(t, dir, options) {
   mkdirSync(bin);
   writeFileSync(join(bin, 'claude'), `#!/usr/bin/env node
 if (process.argv.includes('--version')) { console.log('fake 1'); process.exit(0); }
-if (process.argv.includes('--help')) { console.log(${JSON.stringify(options.map(o => `  ${o} <value>`).join('\n'))}); process.exit(0); }
+if (process.argv.includes('--help')) { require('node:fs').appendFileSync(${JSON.stringify(join(dir, 'helps'))}, 'h'); console.log(${JSON.stringify(options.map(o => `  ${o} <value>`).join('\n'))}); process.exit(0); }
 require('node:fs').writeFileSync(${JSON.stringify(log)}, 'started');
 `, { mode: 0o755 });
   const previous = process.env.PATH;
@@ -104,6 +104,8 @@ test('only a declared option counts: colour codes are read through, a mention in
   assert.deepEqual(unsupportedOptions('  --advisor\n  --effort  How hard', ['--advisor', 'x', '--effort', 'high']), []);
   assert.deepEqual(unsupportedOptions('  --model <m>  Cannot be combined with\n                --advisor, which requires a newer version', ['--advisor', 'x']), ['--advisor']);
   assert.deepEqual(unsupportedOptions('  --advisor, -a <model>', ['--advisor', 'x']), []);
+  assert.deepEqual(unsupportedOptions('  --model <m>  Use\n                --advisor, --effort and other newer options', ['--advisor', 'x']), ['--advisor']);
+  assert.deepEqual(unsupportedOptions('  --model <m>  Use\n                --advisor,\n-a', ['--advisor', 'x']), ['--advisor']);
 });
 
 test('one role of a launch that leaves its model to Claude Code stops every role before any starts; fixed, it launches at once', async t => {
@@ -129,8 +131,10 @@ test('a STOP is said before a model problem', async t => {
 test('a role whose Claude Code lacks an option stops every role of the launch before any starts', async t => {
   const f = fixture(t);
   f.s.run('INSERT INTO roles(workspace_id,name,kind,provider,working_dir,model,reasoning_effort) VALUES(?,?,?,?,?,?,?)', f.s.ws, 'b', 'agent', 'claude', f.dir, 'claude-opus-5-6', 'high');
-  f.s.run('UPDATE roles SET reasoning_effort=NULL WHERE workspace_id=? AND name=?', f.s.ws, 'a');
-  const started = fakeClaude(t, f.dir, []);
-  await assert.rejects(launch(f.s, ['a', 'b'], { fresh: true, noPrompt: true, terminal: 'windows-terminal', distro: 'Test', stopFile: join(f.dir, 'no-stop') }), /does not take --effort/);
+  // a passes only --effort, which this Claude Code takes; b also passes --advisor, which it does not.
+  setRoleAdvisor(f.s, 'b', 'claude-opus-5-6');
+  const started = fakeClaude(t, f.dir, ['--effort']);
+  await assert.rejects(launch(f.s, ['a', 'b'], { fresh: true, noPrompt: true, terminal: 'windows-terminal', distro: 'Test', stopFile: join(f.dir, 'no-stop') }), /does not take --advisor/);
   assert(!existsSync(started), 'nothing was started');
+  assert.equal(readFileSync(join(f.dir, 'helps'), 'utf8'), 'h', 'the help was read once for both roles');
 });
