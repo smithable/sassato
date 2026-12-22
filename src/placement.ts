@@ -10,7 +10,7 @@ import { modelKey } from './merges.js';
 import { isModelTier, modelTier, TASK_SCOPES } from './model-needs.js';
 import { type Row, type Store } from './storage.js';
 import { workspaceSettings } from './workspace-settings.js';
-import { CATEGORIES, NEEDS, TYPES } from './tasks.js';
+import { assertTakes, CATEGORIES, NEEDS, TYPES } from './tasks.js';
 
 export const ACTS = ['route', 'take', 'read'] as const;
 export type Act = typeof ACTS[number];
@@ -401,8 +401,14 @@ export function newWorkerKinds(s: Store, needs: string): Who[] {
 export function checkCommand(s: Store, task: string, role: string, act: string = 'route'): Row {
   check((ACTS as readonly string[]).includes(act), `--act takes ${ACTS.join(', ')}`, 2);
   return s.snapshot(() => {
-    const row = s.task(task); s.role(role);
-    const findings = placementCheck(s, { act: act as Act, role, task: row });
+    let row = s.task(task); s.role(role);
+    // T4554: a take is refused for more than the placement rules, by the same questions here as there; the take asks them again when it writes.
+    const claim: Finding[] = [];
+    if (act === 'take') {
+      try { row = { ...row, ...assertTakes(s, row, role).patch }; }
+      catch (error) { if (!(error instanceof AppError)) throw error; claim.push({ level: 'refuse', rule: 'claim', text: error.message }); }
+    }
+    const findings = [...claim, ...placementCheck(s, { act: act as Act, role, task: row })];
     return { task, role, act, refused: findings.some(f => f.level === 'refuse'), findings };
   });
 }
