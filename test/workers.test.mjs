@@ -819,7 +819,7 @@ test('the orchestrator is never ended at a task boundary, takes no place and wai
   f.live('opus-1', { model: NEW }); assert.equal(noPlace(f.s, 'sol-1'), undefined, 'a full house keeps no orchestrator out'); assert.match(noPlace(f.s, 'opus-2'), /all in use/);
   f.s.run("UPDATE tasks SET owner='sol-1',status='doing' WHERE id=?", Number(id.slice(1)));
   const long = (role) => f.as('lead', () => reportLong(f.s, role, Date.now()));
-  assert.equal(long('sol-1'), undefined); setWorkspaceSettings(f.s, { orchestrator: null, replace_tells: ['human'] }); assert.equal(long('sol-1'), 'human');
+  setWorkspaceSettings(f.s, { replace_tells: ['human'] }); assert.equal(long('sol-1'), undefined); setWorkspaceSettings(f.s, { orchestrator: null }); assert.equal(long('sol-1'), 'human');
 });
 
 test('the command that moves names: its text, JSON, the dry run for any role, and refusals (T4728)', (t) => {
