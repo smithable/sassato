@@ -82,7 +82,7 @@ export function pendingHandoff(s:Store,row:Row):boolean {
 export const isTopic = (row: Row): boolean => row.kind === 'topic';
 export function workOnly(row: Row): void { check(!isTopic(row), `${taskId(row)} is a topic: note it, link it, or close it with sas topic close`, 4); }
 function active(row: Row): void { check(!terminal(row), 'Task is closed; reopen it before changing work state', 4); }
-function executable(s: Store, row: Row): void { check(!row.human_only || human(s), 'Human-only work cannot be claimed or completed by an agent', 3); }
+function executable(row: Row, person: boolean): void { check(!row.human_only || person, 'Human-only work cannot be claimed or completed by an agent', 3); }
 function indexTask(s: Store, row: Row): void { s.index('task', taskId(row), row.title, row.body, { role: row.owner ?? row.for_role, status: row.status, updated_at: row.updated_at }); }
 export function change(s: Store, row: Row, patch: Row, action: string, detail: Row = {}): Row {
   safe(patch); safe(detail);
@@ -306,30 +306,38 @@ const claimPatch = (role: string, hours?: number) => ({
   owner: role, status: 'doing', lease_until: lease(hours), reviewed_by: null, review_note: null,
 });
 
+/**
+ * T4554: everything a take asks of the task and the role before the placement check, the same for the take and for
+ * `placement check --act take`: it throws the take's own refusal and writes nothing. The answer is what the take would write,
+ * a renewal of the role's own lapsed claim or a claim. It reads `role`, never who asks.
+ */
+export function assertTakes(s: Store, row: Row, role: string, hours?: number): { action: 'claimed' | 'renewed'; patch: Row } {
+  const task = taskId(row), person = s.acts(role); workOnly(row); assertWorkAllowed(s, role); executable(row, person);
+  // The owner whose lease ran out takes it again: the claim is renewed, not made anew (T1915).
+  const mine = row.status === 'doing' && row.owner === role;
+  const expired = mine && taskView(row).stale;
+  check(row.status === 'open' || expired, `Task is not open for claiming: ${notWorkable(s, row, 'take it')}${mine ? ', and you already hold it' : ''}`, 4);
+  requireRulesLoaded(s, role);
+  if (expired) return { action: 'renewed', patch: { lease_until: lease(hours) } };
+  check(!row.owner || row.owner === role, 'Task is assigned to another role', 4);
+  check(!row.for_role || row.for_role === role, `Task is for ${row.for_role}. ${retarget(row, role)}`, 3);
+  if (row.for_kind && !person) {
+    if (row.owner === role && holdOf(s, row)) {
+      // T4155: a start's reservation is claimed only by the generation that start launched, while it stands; a refusal writes nothing.
+      const r = currentReservation(s, row);
+      check(r, `${task} was held for a start of ${role} that no longer stands; the supervisor gives it back to ${row.for_kind}`, 4);
+      check(launchedBy(s, role, r!.request), `${task} is held for the session that the supervisor's start request ${r!.request} launches; this session of ${role} is not it`, 4);
+      check(slotOf(s, role, r!.kind), `${task} is for ${r!.kind}, and ${role} is no longer a slot of it; the supervisor gives it back`, 4);
+    } else if (row.owner !== role) { const why = kindRefusal(s, row, role); check(!why, why ?? '', 3); }
+  }
+  if (!row.owner && !row.for_role && !person) { const why = settingRefusal(s, role); check(!why, why ?? '', 4); }
+  unblocked(s, row);
+  return { action: 'claimed', patch: claimPatch(role, hours) };
+}
 export function takeTask(s: Store, task: string, options: { hours?: number; placementReason?: string } = {}): Row {
   return s.tx(() => {
-    const row = s.task(task), actor = s.requireActor(); workOnly(row); assertWorkAllowed(s, actor); executable(s, row);
-    // The owner whose lease ran out takes it again: the claim is renewed, not made anew (T1915).
-    const mine = row.status === 'doing' && row.owner === actor;
-    const expired = mine && taskView(row).stale;
-    check(row.status === 'open' || expired, `Task is not open for claiming: ${notWorkable(s, row, 'take it')}${mine ? ', and you already hold it' : ''}`, 4);
-    requireRulesLoaded(s, actor);
-    if (expired) return change(s, row, { lease_until: lease(options.hours) }, 'renewed', withModel(s, placed(s, row, actor, 'take', options.placementReason)));
-    check(!row.owner || row.owner === actor, 'Task is assigned to another role', 4);
-    check(!row.for_role || row.for_role === actor, `Task is for ${row.for_role}. ${retarget(row, actor)}`, 3);
-    if (row.for_kind && !human(s)) {
-      if (row.owner === actor && holdOf(s, row)) {
-        // T4155: a start's reservation is claimed only by the generation that start launched, while it stands; a refusal writes nothing.
-        const r = currentReservation(s, row);
-        check(r, `${task} was held for a start of ${actor} that no longer stands; the supervisor gives it back to ${row.for_kind}`, 4);
-        check(launchedBy(s, actor, r!.request), `${task} is held for the session that the supervisor's start request ${r!.request} launches; this session of ${actor} is not it`, 4);
-        check(slotOf(s, actor, r!.kind), `${task} is for ${r!.kind}, and ${actor} is no longer a slot of it; the supervisor gives it back`, 4);
-      } else if (row.owner !== actor) { const why = kindRefusal(s, row, actor); check(!why, why ?? '', 3); }
-    }
-    if (!row.owner && !row.for_role && !human(s)) { const why = settingRefusal(s, actor); check(!why, why ?? '', 4); }
-    unblocked(s, row);
-    const patch = claimPatch(actor, options.hours);
-    return change(s, row, patch, 'claimed', withModel(s, placed(s, { ...row, ...patch }, actor, 'take', options.placementReason)));
+    const row = s.task(task), actor = s.requireActor(), { action, patch } = assertTakes(s, row, actor, options.hours);
+    return change(s, row, patch, action, withModel(s, placed(s, { ...row, ...patch }, actor, 'take', options.placementReason)));
   });
 }
 export function checkGeminiReviewClaim(s: Store, row: Row, role: string, version: number, authorizeStanding?: () => void) {
@@ -379,7 +387,7 @@ export function claimGeminiReview(s: Store, task: string, role: string, version:
 
 export function renewTask(s: Store, task: string, options: { hours?: number; placementReason?: string } = {}): Row {
   return s.tx(() => {
-    const row = s.task(task); workOnly(row); writable(s, row); executable(s, row); active(row);
+    const row = s.task(task); workOnly(row); writable(s, row); executable(row, human(s)); active(row);
     check(row.owner && row.lease_until, 'Task has no claim to renew', 4);
     return change(s, row, { lease_until: lease(options.hours) }, 'renewed', withModel(s, placed(s, row, row.owner, 'take', options.placementReason)));
   });
@@ -529,7 +537,7 @@ export function releaseTask(s: Store, task: string, note: string): Row {
  *  without it the task's creator is asked, or every role when the owner created it. */
 export function submitTask(s: Store, task: string, note: string, reviewers?: string[], options: { placementReason?: string; context?: string } = {}): Row {
   return s.tx(() => {
-    const row = s.task(task); workOnly(row); writable(s, row); executable(s, row); text(note, 'submission summary');
+    const row = s.task(task); workOnly(row); writable(s, row); executable(row, human(s)); text(note, 'submission summary');
     check(row.status === 'doing', 'Only doing work can be submitted for review', 4); unblocked(s, row);
     requireWordsCleared(s, row);
     const all = [...new Set((reviewers ?? []).map(r => r.trim()).filter(Boolean))], kinds = all.filter(isKind).map(kindValue), asked = all.filter(r => !isKind(r));
@@ -601,7 +609,7 @@ function checkCompletion(s: Store, row: Row, options: CompletionOptions, allowOp
   // Every way to finish work (done, answer --close) refuses a topic: it closes with topic close.
   workOnly(row);
   if (!advisory) writable(s, row);
-  executable(s, row);
+  executable(row, human(s));
   check(row.status === 'doing' || row.status === 'review' || (allowOpen && row.status === 'open' && !row.lease_until), row.status === 'blocked' ? `Cannot complete: ${notWorkable(s, row, 'take it and complete it')}` : row.status === 'done' || row.status === 'dropped' ? `Cannot complete: ${taskId(row)} is already ${row.status}` : 'Claim the task before completing it, or reconcile eligible imported/human-only work', 4);
   unblocked(s, row);
   if (advisory || !human(s)) requireWordsCleared(s, row);

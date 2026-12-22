@@ -13,6 +13,8 @@ import { setRoleAdvisor, setWorkspaceSettings, workspaceSettings } from '../dist
 import { pick, offeredTask } from '../dist/pick.js';
 import { slotsOf, kindsOf, fresh, currentReservation, launchedBy } from '../dist/kinds.js';
 import { waitForWork } from '../dist/mail-wait.js';
+import { checkCommand } from '../dist/placement.js';
+import { requestStop } from '../dist/control.js';
 import { wake } from '../dist/wake.js';
 import { enrollPendingWake, readPendingWake, stagePendingWake } from '../dist/pending-wake.js';
 import { getNotificationProgress, saveNotificationProgress } from '../dist/notification-progress.js';
@@ -440,4 +442,61 @@ test('a staged digest entry for two ready tasks shows only the one still takeabl
   assert.ok(!new RegExp(`${first.id} · from [^\\n]* · task-ready`).test(out.text), out.text);
   assert.match(out.text, new RegExp(`${second.id} · from [^\\n]* · task-ready`), out.text);
   assert.equal(out.commit().saved, true);
+});
+
+/**
+ * T4554: the check's answer and the take's own at the same state: refused with the take's words, or not refused and taken. The
+ * check writes nothing, and is asked by someone else than the taker.
+ */
+function agree(s, task, role, why, take = () => as(s, role, () => takeTask(s, task))) {
+  const state = () => JSON.stringify([s.get('SELECT total_changes() n').n, s.get('SELECT max(id) id FROM events').id, s.task(task)]), before = state();
+  const said = as(s, 'human', () => checkCommand(s, task, role, 'take')); assert.equal(state(), before, 'the check writes nothing');
+  const refusals = said.findings.filter(f => f.level === 'refuse');
+  if (!why) { assert.deepEqual([said.refused, refusals], [false, []]); assert.equal(take().owner, role); return; }
+  assert.equal(said.refused, true); const claim = refusals.filter(f => f.rule === 'claim'); assert.equal(claim.length, 1); assert.match(claim[0].text, why);
+  assert.throws(take, e => e.message === claim[0].text || assert.fail(e.message)); assert.equal(state(), before, 'the refused take writes nothing');
+}
+
+test('placement check --act take says what the take says: kinds, names, state, blockers, STOP (T4554)', t => {
+  const { s } = fixture(t), add = (more = {}) => as(s, 'human', () => addTask(s, { title: `Task ${Math.random()}`, ...more })).id;
+  for (const r of ['opus-1', 'opus-2', 'opus-3', 'astra-1']) live(s, r);
+  // Kept for a kind: another kind's slot, a slot with no session, one that already took work, a fresh one.
+  const kind = kindTask(s).id, earlier = add({ forRole: 'opus-2' });
+  agree(s, kind, 'astra-1', /not a slot of it/); agree(s, kind, 'opus-9', /not a slot of it/); agree(s, kind, 'sonnet-opus-1', /not a slot of it/);
+  agree(s, earlier, 'opus-2'); agree(s, kind, 'opus-2', /wants a fresh session: opus-2's took T/);
+  // Rerouted by name, it is that role's, fresh or not, and nobody else's.
+  as(s, 'human', () => updateTask(s, kind, { version: s.task(kind).version, forRole: 'opus-2', context: 'opus-2 wrote what this task changes last week' }));
+  agree(s, kind, 'opus-1', /is for opus-2/); agree(s, kind, 'opus-2'); agree(s, kind, 'opus-1', /not open for claiming/); agree(s, kind, 'opus-2', /you already hold it/);
+  const fresh = kindTask(s).id; agree(s, fresh, 'opus-1');
+  // Ordinary work, work of another role, human-only work, and one that waits on another.
+  agree(s, add(), 'opus-2'); agree(s, add({ forRole: 'opus-3' }), 'opus-1', /is for opus-3/); agree(s, add({ humanOnly: true }), 'opus-1', /Human-only/);
+  const first = add(), next = add(); as(s, 'human', () => addDependency(s, next, first)); agree(s, next, 'opus-3', /unresolved blockers: D/);
+  agree(s, kindTask(s).id, 'human');
+  // Its own lapsed claim is renewed, not refused.
+  s.run('UPDATE tasks SET lease_until=? WHERE id=?', iso(Date.now() - 1000), Number(fresh.slice(1))); agree(s, fresh, 'opus-1');
+  // A STOP on the role; the other acts are answered as before.
+  const last = add(); as(s, 'human', () => requestStop(s, ['opus-3'])); agree(s, last, 'opus-3', /Stop requested for opus-3/);
+  assert.ok(!checkCommand(s, last, 'opus-3', 'route').findings.some(f => f.rule === 'claim')); assert.ok(!checkCommand(s, last, 'opus-3', 'read').findings.some(f => f.rule === 'claim'));
+});
+
+test('placement check --act take: a start\'s reservation, a placement refusal beside the claim, and a take that asks again (T4554)', t => {
+  const { s, path } = fixture(t);
+  as(s, 'human', () => setWorkspaceSettings(s, finishing(['opus-1', 'opus-2'])));
+  const id = kindTask(s).id, n = Number(id.slice(1));
+  const asked = s.tx(() => as(s, 'human', () => {
+    const r = s.event('supervisor-start', 'opus-1', 'requested', { task: id, checkout: 'c', by: 'finish', picked: true, provider: 'claude', model: 'claude-opus-5-5', reserved: { kind: 'opus-*', retired: { worker_id: 'w-old', generation: 1 } } });
+    s.run("UPDATE tasks SET owner='opus-1',version=version+1 WHERE id=?", n);
+    s.event('task', id, 'assigned', { before: { owner: null }, after: { owner: 'opus-1' }, reservation: { request: r, kind: 'opus-*', slot: 'opus-1' } });
+    return r;
+  }));
+  live(s, 'opus-1'); live(s, 'opus-2'); agree(s, id, 'opus-2', /assigned to another role/); agree(s, id, 'opus-1', /this session of opus-1 is not it/);
+  const own = made => () => byGeneration(path, 'opus-1', made, x => takeTask(x, id));
+  agree(s, id, 'opus-1', /this session of opus-1 is not it/, own(generation(s, 'opus-1', { key: 'start-99999' })));
+  agree(s, id, 'opus-1', undefined, own(generation(s, 'opus-1', { key: `start-${asked}`, generation: 2 })));
+  // Both reasons are told; the take stops at the first.
+  const tier = as(s, 'human', () => addTask(s, { title: 'Tier', needs: 'tier-1', forRole: 'astra-2' })).id;
+  assert.deepEqual(checkCommand(s, tier, 'opus-2', 'take').findings.filter(f => f.level === 'refuse').map(f => f.rule), ['claim', 'model-tier']);
+  // An answer binds nothing: what changed since is asked again as the take writes.
+  const race = kindTask(s).id; assert.equal(checkCommand(s, race, 'opus-2', 'take').refused, false);
+  as(s, 'opus-2', () => takeTask(s, as(s, 'human', () => addTask(s, { title: 'In between', forRole: 'opus-2' })).id)); agree(s, race, 'opus-2', /wants a fresh session/);
 });

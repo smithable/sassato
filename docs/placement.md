@@ -20,6 +20,13 @@ submission.
 
 `placement check T1 ROLE [--act route|take|read]` prints the findings and writes nothing.
 
+With `--act take` it also asks what a take asks before the placement rules (T4554): whether the task is open, who it is
+assigned to or reserved for, a kind's slot and its fresh session, a start's reservation, the workers setting, blockers, a STOP
+on the role and rules it has not read. The first of these that fails is the finding `claim`, a refusal in the take's own words.
+The answer holds for the moment it was given: the take asks everything again as it writes. A placement refusal stands beside
+it. It does not tell whether the role's own session may write at all (its token, or a supervised session frozen for a
+replacement).
+
 In `pick`, the check comes before any slot or heavy place is counted, so a refused task never hides one that
 fits. A line to a role is checked for that role. A new-worker line is checked for the role asking (a waiter's
 offer), or else for each kind of worker the workspace has for the task's class (family and advisor). It is
