@@ -9,11 +9,19 @@ import { checkGeminiWorkerGuards } from './gemini-worker-guards.js';
 import { openGeminiWorkerMcpChannel } from './gemini-worker-mcp-channel.js';
 import { geminiWorkerMcpName, geminiWorkerMcpTools } from './gemini-worker-mcp.js';
 import { checkGeminiWorkerAuthority, checkGeminiWorkerCheckout, type WorkerProfile } from './gemini-worker-profile.js';
+import { stageGeminiWorkerVertexAdapter } from './gemini-worker-vertex-adapter.js';
+import { openGeminiWorkerVertexChannel } from './gemini-worker-vertex-channel.js';
+import type { VertexLauncherTransport, VertexWorkerScope } from './gemini-worker-vertex.js';
 import type { Store } from './storage.js';
 
-/** Prepare a credential-free CLI environment with only the profile-bound MCP file tools. */
+export interface GeminiWorkerVertexRehearsal {
+  readonly scope: Readonly<Omit<VertexWorkerScope, 'model'>>;
+  readonly transport: VertexLauncherTransport;
+}
+
+/** Prepare a CLI environment with only the profile-bound tools and no provider credentials. */
 export async function stageGeminiWorkerRuntime(store: Store, profile: Readonly<WorkerProfile>, python: string,
-  ownsProcess: () => boolean) {
+  ownsProcess: () => boolean, vertex?: GeminiWorkerVertexRehearsal) {
   const checkAuthority = () => store.snapshot(() => checkGeminiWorkerAuthority(store, profile.role, profile));
   checkAuthority();
   const { toolPolicy, worktree } = profile;
@@ -24,13 +32,24 @@ export async function stageGeminiWorkerRuntime(store: Store, profile: Readonly<W
   const settings = join(home, '.gemini', 'settings.json');
   const trust = join(directory, 'trust.json');
   let channel: Awaited<ReturnType<typeof openGeminiWorkerMcpChannel>> | undefined;
+  let inference: Awaited<ReturnType<typeof openGeminiWorkerVertexChannel>> | undefined;
   let closed: Promise<void> | undefined;
 
   function close() {
     return closed ??= (async () => {
-      try { await channel?.close(); }
-      finally { rmSync(directory, { recursive: true, force: true }); }
+      try { await inference?.close(); }
+      finally {
+        try { await channel?.close(); }
+        finally { rmSync(directory, { recursive: true, force: true }); }
+      }
     })();
+  }
+
+  function canRun(): boolean {
+    if (ownsProcess() !== true) return false;
+    try { checkAuthority(); }
+    catch (error) { if (error instanceof AppError) return false; throw error; }
+    return true;
   }
 
   function checkoutChanges(): string[] | undefined {
@@ -46,15 +65,21 @@ export async function stageGeminiWorkerRuntime(store: Store, profile: Readonly<W
     writeFileSync(join(cwd, '.gemini', '.env'), '', { mode: 0o400, flag: 'wx' });
     const entrypoint = stagePinnedGeminiBundle(bundle, toolPolicy.cli, 'worker');
     checkGeminiWorkerCheckout(store, profile);
-    const mcp = channel = await openGeminiWorkerMcpChannel(profile, python, () => {
-      if (ownsProcess() !== true) return false;
-      try { checkAuthority(); }
-      catch (error) { if (error instanceof AppError) return false; throw error; }
-      return true;
-    });
+    const mcp = channel = await openGeminiWorkerMcpChannel(profile, python, canRun);
+    let adapter: NodeJS.ProcessEnv | undefined;
+    if (vertex) {
+      const transport = vertex.transport;
+      const scope = { project: vertex.scope.project, location: vertex.scope.location };
+      inference = await openGeminiWorkerVertexChannel(profile, scope, {
+        canRun: () => canRun() && transport.canRun() === true,
+        accessToken: signal => transport.accessToken(signal), send: (url, init) => transport.send(url, init),
+      });
+      adapter = stageGeminiWorkerVertexAdapter(directory, { ...scope, model: profile.model }, inference);
+    }
     const json = (file: string, value: unknown) => writeFileSync(file, JSON.stringify(value), { mode: 0o400, flag: 'wx' });
     json(settings, {
-      security: { folderTrust: { enabled: true }, auth: { useExternal: true } },
+      security: { folderTrust: { enabled: true }, auth: vertex ?
+        { selectedType: 'vertex-ai', enforcedType: 'vertex-ai' } : { useExternal: true } },
       advanced: { ignoreLocalEnv: true }, context: { memoryBoundaryMarkers: [], discoveryMaxDirs: 0 },
       general: { enableAutoUpdate: false }, telemetry: { enabled: false }, privacy: { usageStatisticsEnabled: false },
       tools: { core: [], allowed: geminiWorkerMcpTools.map(name => `mcp_${geminiWorkerMcpName}_${name}`) },
@@ -68,6 +93,7 @@ export async function stageGeminiWorkerRuntime(store: Store, profile: Readonly<W
         PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', HOME: home, TMPDIR: home,
         GEMINI_CLI_HOME: home, GEMINI_CLI_NO_RELAUNCH: '1',
         GEMINI_CLI_TRUSTED_FOLDERS_PATH: trust,
+        ...adapter,
       },
       authenticated: mcp.authenticated, activity: mcp.activity, close,
       completionInstructions: geminiWorkerCompletionInstructions,

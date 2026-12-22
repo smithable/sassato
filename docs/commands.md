@@ -1362,6 +1362,10 @@ open a provider transport.
 The internal inference channel uses a private Unix socket and a per-worker
 ticket. It gives the worker filtered events or a fixed failure response, and
 disposes the ticket and aborts active inference when the launcher closes it.
+The offline headless rehearsal can stage an adapter for the pinned SDK. The
+adapter accepts only its model's scoped Vertex stream request and maps it to
+that socket. A nonsecret local marker selects the SDK mode. The upstream
+credential stays with the launcher.
 
 `launch ROLE --gemini-review PROFILE --profile-digest SHA256` runs a one-use offline
 Gemini review preflight from a human terminal. The Linux launcher uses the

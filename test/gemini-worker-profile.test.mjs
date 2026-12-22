@@ -740,6 +740,35 @@ test('worker completion refuses assignment bytes changed after profile approval'
   assert.deepEqual(readdirSync(toolPolicy.directory), []);
 });
 
+test('Vertex CLI adapter refuses requests outside its local SDK route', { skip: !namespaces, timeout: 15_000 }, async t => {
+  const f = fixture(t);
+  const script = `
+for (const [url, method] of [
+  ['https://outside.invalid/resource', 'POST'],
+  ['https://gemini-worker.invalid/v1beta1/publishers/google/models/other:streamGenerateContent?alt=sse', 'POST'],
+  ['https://gemini-worker.invalid/v1beta1/publishers/google/models/gemini-helium:streamGenerateContent?alt=sse', 'GET'],
+]) {
+  let refusal;
+  try { await fetch(url, { method, body: '{}' }); } catch (error) { refusal = error.message; }
+  if (refusal !== 'Gemini worker inference was refused or unavailable') process.exit(1);
+}
+` + completingWorker('reviewer');
+  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, script)) };
+  const assignment = assignmentFixture(f.dir);
+  const reference = f.write(f.review(), { purpose: 'reviewer', toolPolicy, assignment });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  const result = await rehearseGeminiWorkerCompletion(f.s, profile, python, {
+    scope: vertexScope,
+    transport: {
+      canRun: () => true,
+      accessToken: async () => assert.fail('invalid SDK requests may not fetch credentials'),
+      send: async () => assert.fail('invalid SDK requests may not reach upstream'),
+    },
+  });
+  assert.equal(result.status, 'matched');
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
 function stayingWorker(purpose = 'builder') {
   const requests = [initialize, initialized, call(3, 'read_file', { root: 'worktree', path: 'sample.txt' })];
   if (purpose === 'reviewer') requests.push(call(4, 'create_file', { root: 'worktree', path: 'forbidden.txt', text: 'fixture' }));
@@ -853,5 +882,53 @@ test('pinned Gemini CLI connects to the private worker relay offline', { skip: !
   assert.ok(record?.ended_at && record?.released_at);
   assert.deepEqual(readdirSync(f.worktree), ['.git', 'sample.txt']);
   assert.equal(existsSync(join(f.s.path + '.launch', 'fixture', 'gemini-worker.lock')), false);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+test('pinned Gemini CLI uses the private Vertex channel with a synthetic upstream', {
+  skip: !namespaces || !installedRuntime, timeout: 35_000,
+}, async t => {
+  const f = fixture(t);
+  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(installedRuntime) };
+  const assignment = assignmentFixture(f.dir);
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy, assignment });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  const none = { files: 'none', directories: 'none' };
+  const report = { outcome: 'completed', validation: 'not-run',
+    worktree: { read: { files: ['sample.txt'], directories: ['.'] }, changed: none },
+    scratch: { read: none, changed: none } };
+  const tool = 'mcp_sassato-worker-files_read_file';
+  const forwarded = [];
+  let sawRead = false;
+  const result = await rehearseGeminiWorkerCompletion(f.s, profile, python, {
+    scope: vertexScope,
+    transport: {
+      canRun: () => true,
+      accessToken: async () => 'synthetic_launcher_fixture',
+      send: async (target, init) => {
+        forwarded.push({ target, init });
+        const parts = JSON.parse(init.body).contents.flatMap(content => content.parts);
+        const read = parts.find(part => part.functionResponse?.name === tool);
+        sawRead ||= Boolean(read && JSON.stringify(read.functionResponse.response).includes('fixture'));
+        const reply = sawRead ? { text: JSON.stringify(report) } : { functionCall: { name: tool,
+          args: { root: 'worktree', path: 'sample.txt' } } };
+        const chunk = { candidates: [{ content: { role: 'model', parts: [reply] }, finishReason: 'STOP' }],
+          usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 2, totalTokenCount: 4 } };
+        return new Response('data: ' + JSON.stringify(chunk) + '\n\n', {
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      },
+    },
+  });
+  assert.equal(result.status, 'matched');
+  assert.equal(result.outcome, 'completed');
+  assert.equal(sawRead, true);
+  assert.deepEqual(result.paths.worktree.read.files, ['sample.txt']);
+  for (const { target, init } of forwarded) {
+    assert.equal(target.href, 'https://aiplatform.googleapis.com' + inferencePath.replace('/v1/', '/v1beta1/'));
+    assert.equal(init.headers.authorization, 'Bearer synthetic_launcher_fixture');
+    assert.doesNotMatch(init.body, /synthetic_launcher_fixture|sassato-local-inference-mode/);
+  }
+  assert.deepEqual(readdirSync(f.worktree), ['.git', 'sample.txt']);
   assert.deepEqual(readdirSync(toolPolicy.directory), []);
 });
