@@ -11,6 +11,7 @@ interface RuntimeProfile extends PinnedGeminiRuntime {
   runtimeMode?: 'plain';
 }
 export interface ReviewCredential { fd: number; secrets: string[] }
+export interface GeminiAdcSource { clientId: string; clientSecret: string; refreshToken: string }
 export interface ReviewFiles {
   directory: string; executable: string; args: string[]; hookRan(): boolean;
   plain?: { cwd: string; input: string; env: NodeJS.ProcessEnv };
@@ -43,15 +44,19 @@ function readBounded(fd: number, limit: number): Buffer {
   return bytes.subarray(0, offset);
 }
 
-export function openReviewCredential(vertex: VertexProfile): ReviewCredential {
+function openGeminiAdc(vertex: Readonly<VertexProfile>): { fd: number; source: GeminiAdcSource } {
   let fd: number | undefined;
   try {
     fd = openSync(vertex.adc, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const stat = fstatSync(fd);
     check(stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0, 'Private ADC file permissions required');
     const bytes = readBounded(fd, 16 * 1024);
-    check(createHash('sha256').update(bytes).digest('hex') === vertex.adcDigest, 'ADC digest changed');
-    const adc = JSON.parse(bytes.toString('utf8'));
+    let adc;
+    try {
+      check(createHash('sha256').update(bytes).digest('hex') === vertex.adcDigest, 'ADC digest changed');
+      adc = JSON.parse(bytes.toString('utf8'));
+    }
+    finally { bytes.fill(0); }
     const endpoint = 'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/';
     check(adc && adc.type === 'impersonated_service_account' &&
       adc.service_account_impersonation_url === endpoint + vertex.serviceAccount + ':generateAccessToken' &&
@@ -72,11 +77,23 @@ export function openReviewCredential(vertex: VertexProfile): ReviewCredential {
       (source.quota_project_id === undefined || source.quota_project_id === vertex.project) &&
       (source.token_uri === undefined || source.token_uri === 'https://oauth2.googleapis.com/token'),
       'Approved Google user ADC source required', 4);
-    return { fd, secrets: [source.refresh_token, source.client_secret] };
+    return { fd, source: { clientId: source.client_id, clientSecret: source.client_secret, refreshToken: source.refresh_token } };
   } catch {
     if (fd !== undefined) closeSync(fd);
     check(false, 'Could not verify the private impersonated Google ADC file against the review profile', 4);
   }
+}
+
+export function openReviewCredential(vertex: VertexProfile): ReviewCredential {
+  const { fd, source } = openGeminiAdc(vertex);
+  return { fd, secrets: [source.refreshToken, source.clientSecret] };
+}
+
+/** Leave only the validated source in the calling launcher, with no inherited descriptor. */
+export function readGeminiAdcSource(vertex: Readonly<VertexProfile>): GeminiAdcSource {
+  const { fd, source } = openGeminiAdc(vertex);
+  closeSync(fd);
+  return source;
 }
 
 const shell = String.raw`set -eu

@@ -1356,12 +1356,15 @@ unverified path strings out of the result.
 To approve the inference scope, include `vertex` alongside `toolPolicy`.
 The profile digest pins `vertex.project`, `vertex.location`, the impersonated
 `vertex.serviceAccount`, the absolute launcher ADC path `vertex.adc` and its
-SHA-256 `vertex.adcDigest`. The rehearsal uses a synthetic transport without
-reading or staging the ADC file. The internal Vertex transport accepts a
+SHA-256 `vertex.adcDigest`. The Vertex rehearsal uses a synthetic descriptor
+and authorization callback. After an admitted inference request, the launcher
+verifies the private file and closes its descriptor before passing the validated
+source to that callback. The file and source stay on the launcher side. The
+internal Vertex transport accepts a
 stream inference POST for the profile project, region and model. The launcher
 supplies authorization to that request and rebuilds the response as bounded
-JSON server-sent events. It drops
-upstream headers and diagnostics, refuses events containing the credential, and
+JSON server-sent events. It drops upstream headers and diagnostics, refuses
+events containing the credential, and
 checks authorization throughout the stream. The public worker preview does not
 open a provider transport.
 The internal inference channel uses a private Unix socket and a per-worker

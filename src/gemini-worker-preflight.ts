@@ -4,6 +4,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { bindCheckout, bindGeminiReviewerCheckout, currentBinding, releaseCheckout } from './checkouts.js';
 import { endSession, processIdentity, registerSession } from './coordination.js';
 import { check } from './errors.js';
+import { readGeminiAdcSource, type GeminiAdcSource } from './gemini-review-runtime.js';
 import type { GeminiWorkerCompletion } from './gemini-worker-completion.js';
 import { checkGeminiWorkerAssignment, checkGeminiWorkerAuthority,
   readGeminiWorkerAssignment, requireApprovedGeminiWorkerProfile, type WorkerProfile } from './gemini-worker-profile.js';
@@ -19,6 +20,9 @@ interface WorkerProcess {
 type StagedRuntime = Awaited<ReturnType<typeof stageGeminiWorkerRuntime>>;
 interface OfflineCommand { args: readonly string[]; input?: Buffer; maxBuffer?: number }
 interface OfflineOutput { stdout: string; stderr: string }
+interface VertexRehearsalTransport extends Omit<VertexLauncherTransport, 'accessToken'> {
+  accessToken(source: Readonly<GeminiAdcSource>, signal: AbortSignal): Promise<string>;
+}
 
 function providerChild(launcher: WorkerProcess, command: Buffer, executable: { dev: bigint; ino: bigint }): WorkerProcess | undefined {
   try {
@@ -45,7 +49,7 @@ export function preflightGeminiWorker(store: Store, profile: Readonly<WorkerProf
 
 /** Rehearse the headless completion protocol with the offline launcher and synthetic authorization. */
 export function rehearseGeminiWorkerCompletion(store: Store, profile: Readonly<WorkerProfile>, python: string,
-  transport?: VertexLauncherTransport): Promise<GeminiWorkerCompletion> {
+  transport?: VertexRehearsalTransport): Promise<GeminiWorkerCompletion> {
   return runGeminiWorkerOffline(store, profile, python, staged => ({
     args: ['--approval-mode', 'default', '--model', profile.model, '--output-format', 'json',
       '--prompt', 'Work on the approved assignment provided on standard input.\n\n' + staged.completionInstructions],
@@ -59,7 +63,14 @@ export function rehearseGeminiWorkerCompletion(store: Store, profile: Readonly<W
       'Invalid Gemini worker CLI completion envelope', 4);
     await staged.close();
     return staged.reconcileCompletion(envelope.response);
-  }, transport);
+  }, transport && {
+    canRun: () => transport.canRun(),
+    async accessToken(signal) {
+      check(profile.vertex && !signal.aborted, 'Gemini worker inference needs an approved Vertex scope', 4);
+      return transport.accessToken(readGeminiAdcSource(profile.vertex), signal);
+    },
+    send: (url, init) => transport.send(url, init),
+  });
 }
 
 async function runGeminiWorkerOffline<T>(store: Store, profile: Readonly<WorkerProfile>, python: string,

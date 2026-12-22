@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync,
+  statSync, writeFileSync } from 'node:fs';
 import { request as requestHttp } from 'node:http';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -16,6 +17,7 @@ import { initWorkspace } from '../dist/admin.js';
 import { bindCheckout, registerCheckout } from '../dist/checkouts.js';
 import { processIdentity } from '../dist/coordination.js';
 import { requestStop } from '../dist/control.js';
+import { readGeminiAdcSource } from '../dist/gemini-review-runtime.js';
 import { checkGeminiWorkerAssignment, checkGeminiWorkerCheckout, previewGeminiWorker,
   readGeminiWorkerProfile } from '../dist/gemini-worker-profile.js';
 import { stageGeminiWorkerTools } from '../dist/gemini-worker-tools.js';
@@ -434,6 +436,36 @@ function vertexFixture(dir) {
     adc: join(dir, 'launcher-credential.json'), adcDigest: 'a'.repeat(64) };
 }
 
+const adcSource = {
+  clientId: 'fixture-client', clientSecret: 'synthetic_client_secret_fixture', refreshToken: 'synthetic_refresh_token_fixture',
+};
+
+function vertexCredentialFixture(dir) {
+  const vertex = vertexFixture(dir);
+  const adc = JSON.stringify({
+    type: 'impersonated_service_account',
+    service_account_impersonation_url:
+      'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/' + vertex.serviceAccount + ':generateAccessToken',
+    quota_project_id: vertex.project,
+    source_credentials: { type: 'authorized_user', client_id: adcSource.clientId,
+      client_secret: adcSource.clientSecret, refresh_token: adcSource.refreshToken },
+  });
+  writeFileSync(vertex.adc, adc, { mode: 0o600, flag: 'wx' });
+  return { ...vertex, adcDigest: createHash('sha256').update(adc).digest('hex') };
+}
+
+test('launcher reads only the pinned private Vertex ADC source', linux, t => {
+  const f = fixture(t);
+  const vertex = vertexCredentialFixture(f.dir);
+  assert.deepEqual(readGeminiAdcSource(vertex), adcSource);
+  for (const change of [{ adcDigest: 'b'.repeat(64) }, { serviceAccount: 'other-account@fixture-project.iam.gserviceaccount.com' },
+    { project: 'other-project' }]) {
+    assert.throws(() => readGeminiAdcSource({ ...vertex, ...change }), /Could not verify the private impersonated Google ADC/);
+  }
+  chmodSync(vertex.adc, 0o644);
+  assert.throws(() => readGeminiAdcSource(vertex), /Could not verify the private impersonated Google ADC/);
+});
+
 test('Vertex inference requires a scope and credential descriptor pinned in the worker profile', linux, async t => {
   const f = fixture(t);
   const task = f.leased('gemini-worker');
@@ -777,6 +809,7 @@ test('worker completion refuses assignment bytes changed after profile approval'
 test('Vertex CLI adapter refuses requests outside its local SDK route', { skip: !namespaces, timeout: 15_000 }, async t => {
   const f = fixture(t);
   const script = `
+if (Object.hasOwn(process.env, 'GOOGLE_APPLICATION_CREDENTIALS')) process.exit(1);
 for (const [url, method] of [
   ['https://outside.invalid/resource', 'POST'],
   ['https://gemini-worker.invalid/v1beta1/publishers/google/models/other:streamGenerateContent?alt=sse', 'POST'],
@@ -789,7 +822,7 @@ for (const [url, method] of [
 ` + completingWorker('reviewer');
   const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, script)) };
   const assignment = assignmentFixture(f.dir);
-  const reference = f.write(f.review(), { purpose: 'reviewer', toolPolicy, assignment, vertex: vertexFixture(f.dir) });
+  const reference = f.write(f.review(), { purpose: 'reviewer', toolPolicy, assignment, vertex: vertexCredentialFixture(f.dir) });
   const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
   let upstreamCalls = 0;
   const unexpected = async () => { upstreamCalls++; throw new Error('Unexpected upstream call'); };
@@ -925,7 +958,7 @@ test('pinned Gemini CLI uses the private Vertex channel with a synthetic upstrea
   const f = fixture(t);
   const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(installedRuntime) };
   const assignment = assignmentFixture(f.dir);
-  const vertex = vertexFixture(f.dir);
+  const vertex = vertexCredentialFixture(f.dir);
   const reference = f.write(f.leased('gemini-worker'), { toolPolicy, assignment, vertex });
   const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
   const none = { files: 'none', directories: 'none' };
@@ -934,10 +967,15 @@ test('pinned Gemini CLI uses the private Vertex channel with a synthetic upstrea
     scratch: { read: none, changed: none } };
   const tool = 'mcp_sassato-worker-files_read_file';
   const forwarded = [];
-  let sawRead = false;
+  let sawRead = false, credentialReads = 0;
   const result = await rehearseGeminiWorkerCompletion(f.s, profile, python, {
     canRun: () => true,
-    accessToken: async () => 'synthetic_launcher_fixture',
+    accessToken: async (source, signal) => {
+      assert.deepEqual(source, adcSource);
+      assert.equal(signal.aborted, false);
+      credentialReads++;
+      return 'synthetic_launcher_fixture';
+    },
     send: async (target, init) => {
       forwarded.push({ target, init });
       const parts = JSON.parse(init.body).contents.flatMap(content => content.parts);
@@ -955,12 +993,13 @@ test('pinned Gemini CLI uses the private Vertex channel with a synthetic upstrea
   assert.equal(result.status, 'matched');
   assert.equal(result.outcome, 'completed');
   assert.equal(sawRead, true);
+  assert.equal(credentialReads, forwarded.length);
   assert.deepEqual(result.paths.worktree.read.files, ['sample.txt']);
   for (const { target, init } of forwarded) {
     assert.equal(target.href, 'https://aiplatform.googleapis.com' + inferencePath.replace('/v1/', '/v1beta1/'));
     assert.equal(init.headers.authorization, 'Bearer synthetic_launcher_fixture');
     assert.doesNotMatch(init.body, /synthetic_launcher_fixture|sassato-local-inference-mode/);
-    for (const descriptor of [vertex.adc, vertex.adcDigest, vertex.serviceAccount]) {
+    for (const descriptor of [vertex.adc, vertex.adcDigest, vertex.serviceAccount, ...Object.values(adcSource)]) {
       assert.equal(init.body.includes(descriptor), false);
     }
   }
