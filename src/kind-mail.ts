@@ -320,11 +320,15 @@ export function kindDue(s: Store, role: string, now = Date.now()): number {
   return due;
 }
 
-/** Kind mail the role sent that no slot holds now (never claimed, or released), with whether it was already noticed. */
+/**
+ * Kind mail the role sent that no slot holds now (never claimed, or released), with whether it was already noticed.
+ * CROSS JOIN keeps SQLite on the few kind mails first (T5100): left to choose, it read every message in the workspace, in
+ * every waiter and after every write.
+ */
 function unclaimedSent(s: Store, role: string): Row[] {
   return s.all(`SELECT m.id,m.created_at,m.urgent,m.reply,m.immediate,k.kind,
       EXISTS (SELECT 1 FROM events e WHERE e.workspace_id=m.workspace_id AND e.entity='message' AND e.entity_id='M'||m.id AND e.action='unclaimed') AS noticed
-    FROM kind_mail k JOIN messages m ON m.workspace_id=k.workspace_id AND m.id=k.message_id
+    FROM kind_mail k CROSS JOIN messages m ON m.workspace_id=k.workspace_id AND m.id=k.message_id
     WHERE k.workspace_id=? AND m.sender=? AND NOT EXISTS (SELECT 1 FROM kind_claims c WHERE c.workspace_id=k.workspace_id AND c.message_id=k.message_id AND c.released_at IS NULL)
     ORDER BY m.id`, s.ws, role);
 }
@@ -347,7 +351,7 @@ export function noticeUnclaimed(s: Store, sender?: string, now = Date.now()): st
 
 /** Unclaimed kind mail for coordinators' status. */
 export function unclaimedKindMail(s: Store): Row[] {
-  return s.all(`SELECT 'M'||m.id AS id,m.sender,k.kind,m.created_at FROM kind_mail k JOIN messages m ON m.workspace_id=k.workspace_id AND m.id=k.message_id
+  return s.all(`SELECT 'M'||m.id AS id,m.sender,k.kind,m.created_at FROM kind_mail k CROSS JOIN messages m ON m.workspace_id=k.workspace_id AND m.id=k.message_id
     WHERE k.workspace_id=? AND NOT EXISTS (SELECT 1 FROM kind_claims c WHERE c.workspace_id=k.workspace_id AND c.message_id=k.message_id AND c.released_at IS NULL)
       AND EXISTS (SELECT 1 FROM events e WHERE e.workspace_id=m.workspace_id AND e.entity='message' AND e.entity_id='M'||m.id AND e.action='unclaimed')
     ORDER BY m.id LIMIT 50`, s.ws);

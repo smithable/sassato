@@ -407,7 +407,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   let stallsNext=options.nudge?nextLook(clock.now()):Infinity;
   // The waiters that look for stalls issue the due schedules too (T1805), from their first look on.
   const ticks=!!options.nudge;
-  const checkRunners=runnerPoll(s,clock);
+  const checkRunners=runnerPoll(s,clock);let ticksNext=0;
   const nudgeState:NudgeState={next:nudgeMinutes?clock.now():Infinity,start:{id:latest,at:clock.now()},checked:0,answer:0};
   let freeNext=nudgeMinutes?clock.now():Infinity;
   let nudged=false,beatNext=0,seenMark='',scanned:number|undefined;
@@ -417,7 +417,9 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   for(;;) {
     options.onPoll?.();
     priority=undefined;
-    if(kindMode&&(changeMark(s)!==seenMark||clock.now()>=kindNext)) {
+    // Read once, before every other read of the pass: what is written after it, a claim of its own too, is seen by the next pass (T5100).
+    const mark=changeMark(s);
+    if(kindMode&&(mark!==seenMark||clock.now()>=kindNext)) {
       const at=clock.now(),look=s.snapshot(()=>({open:claimable(s,actor,at),due:kindDue(s,actor,at)}));
       kindNext=look.due;
       if(kindMode==='offer') {
@@ -444,7 +446,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
     observer?.inspect();
     let more=false;
     // Nothing committed since the last full pass: its reads would come out the same (T3107).
-    const mark=changeMark(s),unchanged=mark===seenMark;
+    const unchanged=mark===seenMark;
     const result=unchanged?undefined:s.snapshot(():WaitResult|undefined=>{
       const stop=s.get('SELECT id,acknowledged_at FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL',s.ws,actor);
       if(stop)return digest('immediate',{reason:'stop',role:actor,cursor,stop:{id:`R${stop.id}`,acknowledged:!!stop.acknowledged_at}});
@@ -499,7 +501,8 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
     });
     // Before the return: a waiter that wakes at each mark would otherwise never look.
     if(clock.now()>=stallsNext) {const busy=tellStalls(s,Math.floor(clock.now()))==='busy';stallsNext=busy&&nextLook(clock.now())-clock.now()>20000?clock.now()+10000:nextLook(clock.now());}
-    if(ticks){checkRunners();tickIfDue(s,Math.floor(clock.now()));}
+    // A schedule or reminder just made is seen at once; one that only came due is seen within five seconds (T5100).
+    if(ticks){checkRunners();if(!unchanged||clock.monotonic()>=ticksNext){tickIfDue(s,Math.floor(clock.now()));ticksNext=clock.monotonic()+5000;}}
     if(result)return result;
     // A pass that ran to its end has read everything up to the mark; a full page has more to read at once.
     if(!unchanged)seenMark=more?'':mark;
