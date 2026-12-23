@@ -227,6 +227,38 @@ test('one export of a task at a time: a second is refused before it sends anythi
   assert.equal(remoteExport(fable, other.id, { nowMs: nowMs + 10 * 60_000 }).issue, 2);
 });
 
+test('an export cut off while its issue was made keeps the claim, and finds that issue in the same repository later', t_ => {
+  const { as, state, file } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {}), nowMs = Date.now(), later = nowMs + 10 * 60_000;
+  const gh = args => {
+    if (args[0] === 'repo') return '{"isPrivate":true}';
+    if (args[1] === 'list') return '[]';
+    if (args[0] === 'issue') throw new Error('no answer in time');
+    return '';
+  };
+  assert.throws(() => remoteExport(fable, task.id, { gh, nowMs }), /no answer in time/);
+  // GitHub had made it all the same.
+  const st = state();
+  st.issues.push({ number: 1, title: `${task.id} Fix the parser`, body: 'x', labels: ['pc-ready'], updatedAt: new Date().toISOString(), comments: [] });
+  writeFileSync(file, JSON.stringify(st));
+  assert.throws(() => remoteExport(fable, task.id, { nowMs }), /being exported/);
+  assert.throws(() => remoteExport(fable, task.id, { nowMs: later, repo: 'other/place' }), /may have made an issue there/);
+  assert.throws(() => remoteExport(fable, task.id, { nowMs: later, queue: 'gaming-pc' }), /in the queue pc/);
+  // That refusal forgets nothing: the first request is still unanswered.
+  const last = later + 10 * 60_000;
+  assert.throws(() => remoteExport(fable, task.id, { nowMs: last, repo: 'other/place' }), /may have made an issue there/);
+  const { issue, found } = remoteExport(fable, task.id, { nowMs: last });
+  assert.deepEqual([issue, found, state().issues.length], [1, true, 1]);
+});
+
+test('an open issue counts before a closed one in the other queue', t_ => {
+  const { as, state, file } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {}), st = state(), at = new Date().toISOString(), title = `${task.id} Fix the parser`;
+  st.issues.push({ number: 1, title, state: 'CLOSED', labels: ['pc-ready'], updatedAt: at, comments: [] }, { number: 2, title, labels: ['gaming-pc-ready'], updatedAt: at, comments: [] });
+  writeFileSync(file, JSON.stringify(st));
+  assert.equal(remoteExport(fable, task.id, { queue: 'gaming-pc' }).issue, 2);
+});
+
 test('a closed issue of the task is refused, and exported once it is open again', t_ => {
   const { as, state, file } = setup(t_), fable = as('fable');
   const task = addTask(fable, {}), st = state();

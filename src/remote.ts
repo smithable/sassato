@@ -72,19 +72,28 @@ export function remoteExport(s: Store, task: string, options: { repo?: string; q
   const last = (...actions: string[]): Row | undefined => s.get(`SELECT action,detail,created_at FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN (${actions.map(() => '?').join(',')}) ORDER BY id DESC LIMIT 1`, s.ws, id, ...actions);
   // One export of a task at a time, claimed here before anything is sent: two at once could give two PCs the same task.
   const clock = options.nowMs ?? Date.now();
+  // Whether an issue may have been asked for with no answer, by this export or by the one it repeats: then a failure keeps the claim.
+  let asked = false;
   s.tx(() => {
     const before = last('remote-export');
     check(!before, `${id} is already exported (${before ? String(before.detail).slice(0, 120) : ''})`, 4);
     const claim = last('remote-export-start', 'remote-export-stopped');
-    check(claim?.action !== 'remote-export-start' || clock - Date.parse(String(claim.created_at)) >= EXPORT_MS, `${id} is being exported by another command; if that one was cut off, try again in ten minutes`, 4);
+    if (claim?.action === 'remote-export-start') {
+      check(clock - Date.parse(String(claim.created_at)) >= EXPORT_MS, `${id} is being exported by another command; if that one was cut off, try again in ten minutes`, 4);
+      // The one cut off may have made its issue: only there can it be found.
+      const { repo: earlier } = JSON.parse(String(claim.detail)) as { repo?: string };
+      check(!earlier || earlier === repo, `An export of ${id} to ${earlier} was cut off and may have made an issue there: export it to ${earlier} again`, 4);
+      asked = true;
+    }
     s.event('task', id, 'remote-export-start', { repo, queue }, new Date(clock).toISOString());
   });
+  const watched: Gh = (args, input) => { if (args[0] === 'issue' && args[1] === 'create') asked = true; return gh(args, input); };
   try {
-    const sent = publish(gh, repo, queue, id, row);
+    const sent = publish(watched, repo, queue, id, row);
     s.tx(() => { s.event('task', id, 'remote-export', { issue: sent.issue, repo, queue, ...(sent.found ? { found: true } : {}) }); });
     return { task: id, repo, queue, ...sent };
   } catch (error) {
-    s.tx(() => { s.event('task', id, 'remote-export-stopped', { repo, queue }); });
+    if (!asked) s.tx(() => { s.event('task', id, 'remote-export-stopped', { repo, queue }); });
     throw error;
   }
 }
@@ -93,12 +102,13 @@ export function remoteExport(s: Store, task: string, options: { repo?: string; q
 function publish(gh: Gh, repo: string, queue: Queue, id: string, row: Row): { issue: number; found?: true } {
   ensureLabels(gh, repo, queue);
   const found = (JSON.parse(gh(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', '1000', '--json', 'number,title,state,labels'])) as Issue[]).filter(i => i.title.startsWith(`${id} `));
+  const open = found.filter(i => i.state !== 'CLOSED');
   for (const other of queueNames) {
-    const taken = other === queue ? undefined : found.find(i => inQueue(i, other));
+    const taken = other === queue ? undefined : open.find(i => inQueue(i, other));
     check(!taken, `${id} has issue ${taken?.number} already, in the queue ${other}`, 4);
   }
   if (found.length) {
-    const open = found.filter(i => i.state !== 'CLOSED'), issue = open.find(i => inQueue(i, queue)) ?? open[0];
+    const issue = open.find(i => inQueue(i, queue)) ?? open[0];
     check(issue, `${id} has issue ${found[0]!.number} already, and it is closed: reopen it, then export again`, 4);
     if (!inQueue(issue!, queue)) gh(['issue', 'edit', String(issue!.number), '--repo', repo, '--add-label', `${queue}-ready`]);
     return { issue: issue!.number, found: true };
