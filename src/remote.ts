@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import type { Store, Row } from './storage.js';
 import { check } from './errors.js';
-import { terminal, noteTask } from './tasks.js';
+import { holdOpen, holdTask, liftHold, nameHold, terminal, noteTask } from './tasks.js';
+import { currentReservation } from './kinds.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { send } from './coordination.js';
 
@@ -66,7 +67,20 @@ function ensureLabels(gh: Gh, repo: string, queue: Queue, only?: string): void {
 }
 const inQueue = (issue: Issue, queue: Queue): boolean => labelTexts(queue).some(([name]) => issue.labels?.some(l => l.name === name));
 
-/** One issue for one task: `T12 title`, the task's body, the queue's ready label. Nothing else of the task leaves. */
+/** Work somebody here has begun, or a start is reserved for, is not given to a PC as well (T4938). */
+function notBegun(s: Store, row: Row): void {
+  const id = `T${row.id}`;
+  // A blocked task with an owner may be a claim that waits: doing before it was blocked, or in review.
+  const begun = row.status === 'review' || row.status !== 'open' && row.owner;
+  check(!begun || row.owner === s.requireActor(), `${id} is ${row.status === 'review' ? 'in review' : row.status === 'blocked' ? 'held' : 'being done'} here${row.owner ? ` by ${row.owner}` : ''}: an export would have it done twice. ${row.owner ? `Ask ${row.owner} to release it first (sassato release ${id} REASON)` : 'Settle its review first'}`, 4);
+  check(!currentReservation(s, row), `${id} is held for a start of ${row.owner}: export it once that start has ended`, 4);
+}
+
+/**
+ * One issue for one task: `T12 title`, the task's body, the queue's ready label. Nothing else of the task leaves.
+ * The task is blocked here from before anything is sent until its report is read or its issue is closed (T4938), so
+ * nobody takes it meanwhile.
+ */
 export function remoteExport(s: Store, task: string, options: { repo?: string; queue?: string; gh?: Gh; nowMs?: number } = {}): Row {
   allowed(s);
   const gh = options.gh ?? runGh, repo = repoName(options.repo), queue = queueName(options.queue);
@@ -79,22 +93,31 @@ export function remoteExport(s: Store, task: string, options: { repo?: string; q
   const clock = options.nowMs ?? Date.now();
   // Whether an issue may have been made or labelled with no answer, by this export or by the one it repeats: then a failure keeps the claim.
   let asked = false;
-  const mine = s.tx(() => {
+  const { mine, hold } = s.tx(() => {
     const before = last('remote-export');
     check(!before, `${id} is already exported (${before ? String(before.detail).slice(0, 120) : ''})`, 4);
     const claim = last('remote-export-start', 'remote-export-stopped');
     if (claim?.action === 'remote-export-start') {
       check(clock - Date.parse(String(claim.created_at)) >= EXPORT_MS, `${id} is being exported by another command; if that one was cut off, try again in ten minutes`, 4);
       // The one cut off may have made or labelled its issue, or still do so: only the same place finds it, and only the same queue gives it no second label.
-      const earlier = JSON.parse(String(claim.detail)) as { repo: string; queue: string };
+      const earlier = JSON.parse(String(claim.detail)) as { repo: string; queue: string; hold?: string };
       check(earlier.repo === repo && earlier.queue === queue, `An export of ${id} was cut off and may have made an issue: repeat it with --repo ${earlier.repo} --queue ${earlier.queue}`, 4);
       asked = true;
+      if (holdOpen(s, earlier.hold)) return { hold: earlier.hold!, mine: s.event('task', id, 'remote-export-start', { repo, queue, hold: earlier.hold }, new Date(clock).toISOString()) };
     }
-    return s.event('task', id, 'remote-export-start', { repo, queue }, new Date(clock).toISOString());
+    const fresh = s.task(id);
+    check(!terminal(fresh), 'A closed task is not exported', 4);
+    notBegun(s, fresh);
+    const hold = holdTask(s, fresh, `an export to the ${queue} queue of ${repo}`, `Exported to the ${queue} queue: a PC does it, so no session here takes it. sassato remote import lifts this once the PC's report is read, or once the issue is closed without one.`);
+    return { hold, mine: s.event('task', id, 'remote-export-start', { repo, queue, hold }, new Date(clock).toISOString()) };
   });
   // A machine that slept may wake here after another export took the claim over: then this one sends and records nothing more, and leaves the claim alone.
   const holds = (): boolean => Number(last('remote-export', 'remote-export-start', 'remote-export-stopped')?.id) === mine;
-  const stillMine = (): void => { check(holds(), `Another export of ${id} took over meanwhile; show ${id} names its issue once it is done`, 4); };
+  const stillMine = (): void => {
+    check(holds(), `Another export of ${id} took over meanwhile; show ${id} names its issue once it is done`, 4);
+    // A human may lift the block meanwhile: then somebody here may have the task, and nothing more is sent.
+    check(holdOpen(s, hold), `The block on ${id} was lifted during its export, so it is not exported; look for an issue it may have made already`, 4);
+  };
   const watched: Gh = (args, input) => {
     if (args[0] === 'issue' && args[1] !== 'list') {
       stillMine();
@@ -104,10 +127,18 @@ export function remoteExport(s: Store, task: string, options: { repo?: string; q
   };
   try {
     const sent = publish(watched, repo, queue, id, row);
-    s.tx(() => { stillMine(); s.event('task', id, 'remote-export', { issue: sent.issue, repo, queue, ...(sent.found ? { found: true } : {}) }); });
-    return { task: id, repo, queue, ...sent };
+    s.tx(() => {
+      stillMine();
+      nameHold(s, hold, `a PC's report in issue ${sent.issue} of ${repo}`);
+      s.event('task', id, 'remote-export', { issue: sent.issue, repo, queue, hold, ...(sent.found ? { found: true } : {}) });
+    });
+    return { task: id, repo, queue, hold, ...sent };
   } catch (error) {
-    if (!asked) s.tx(() => { if (holds()) s.event('task', id, 'remote-export-stopped', { repo, queue }); });
+    if (!asked) s.tx(() => {
+      if (!holds()) return;
+      s.event('task', id, 'remote-export-stopped', { repo, queue });
+      liftHold(s, hold, 'The export failed before anything was sent.');
+    });
     throw error;
   }
 }
@@ -138,6 +169,42 @@ function publish(gh: Gh, repo: string, queue: Queue, id: string, row: Row): { is
 interface Issue { number: number; title: string; state?: string; labels?: Array<{ name?: string }>; updatedAt?: string; comments?: Array<{ url?: string; id?: string; body?: string }> }
 const listIssues = (gh: Gh, repo: string, label: string): Issue[] => JSON.parse(gh(['issue', 'list', '--repo', repo, '--label', label, '--state', 'open', '--limit', '1000', '--json', 'number,title,labels,updatedAt,comments'])) as Issue[];
 
+/**
+ * Lifts the holds of the exports whose work is back (T4938): a report of the task was read, or its issue was closed
+ * without one. Never while any issue of the task still waits, is taken or has a report to read: a late request can
+ * have made a second one, and a reported issue can be put back in its queue.
+ */
+function liftHolds(s: Store, gh: Gh, repo: string, clock: number): string[] {
+  const held = new Map<string, Row & { id: number; hold: string; issue?: number }>();
+  for (const e of s.all(`SELECT e.id,e.entity_id AS task,e.action,e.created_at,e.detail FROM events_all e JOIN blockers b ON b.workspace_id=e.workspace_id AND 'B'||b.id=json_extract(e.detail,'$.hold')
+    WHERE e.workspace_id=? AND e.entity='task' AND e.action IN ('remote-export-start','remote-export') AND b.status='open' AND json_extract(e.detail,'$.repo')=? ORDER BY e.id`, s.ws, repo)) {
+    const { hold, issue } = JSON.parse(String(e.detail)) as { hold: string; issue?: number };
+    held.set(hold, { id: Number(e.id), task: e.task, action: e.action, created_at: e.created_at, hold, issue });
+  }
+  if (!held.size) return [];
+  const all = JSON.parse(gh(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', String(LOOKUP), '--json', 'number,title,state,labels'])) as Issue[];
+  // A list that may be cut short could miss an issue still at work: then nothing is lifted, as nothing is exported.
+  if (all.length >= LOOKUP) return [];
+  const released: string[] = [];
+  // A report read by an earlier build names its repository only in the comment's address.
+  const ofRepo = (d: Row): boolean => d.repo ? d.repo === repo : String(d.comment).startsWith(`https://github.com/${repo}/`);
+  for (const { id, task, action, created_at, hold, issue } of held.values()) {
+    // An export still under way, or cut off less than ten minutes ago, is left alone.
+    if (action === 'remote-export-start' && clock - Date.parse(String(created_at)) < EXPORT_MS) continue;
+    const found = all.filter(i => i.number === issue || i.title.startsWith(`${task} `));
+    const atWork = (i: Issue): boolean => i.state !== 'CLOSED' && queueNames.some(q => ['ready', 'taken', 'reported'].some(l => i.labels?.some(have => have.name === `${q}-${l}`)));
+    if (!found.length || found.some(atWork)) continue;
+    const read = s.all("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='remote-import'", s.ws, String(task))
+      .map(e => JSON.parse(String(e.detail)) as Row).find(d => ofRepo(d) && found.some(i => i.number === d.issue));
+    if (!read && !found.every(i => i.state === 'CLOSED')) continue;
+    const numbers = found.map(i => i.number).join(', ');
+    // An export repeated while GitHub was asked holds the task anew, under the same block.
+    const same = (): boolean => Number(s.get("SELECT max(id) AS id FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('remote-export-start','remote-export')", s.ws, String(task))?.id) === id;
+    if (s.tx(() => same() && liftHold(s, hold, read ? `A PC reported in issue ${read.issue}: its report is a note on this task.` : `Closed without a report: issue ${numbers}.`))) released.push(String(task));
+  }
+  return released;
+}
+
 /** Every queue's reports in as notes (once each); a taken issue left for a day is put back, or only named (QUEUES). A second run changes nothing. */
 export function remoteImport(s: Store, options: { repo?: string; gh?: Gh; nowMs?: number } = {}): Row {
   allowed(s);
@@ -159,7 +226,7 @@ export function remoteImport(s: Store, options: { repo?: string; gh?: Gh; nowMs?
       const body = String(comment.body ?? '').trim().slice(0, NOTE_CUT) || '(empty comment)';
       const isNew = s.tx(() => {
         if (seen()) return false;
-        noteTask(s, task, `${FROM_PC(issue.number)}\n${body}`); s.event('task', task, 'remote-import', { issue: issue.number, comment: key });
+        noteTask(s, task, `${FROM_PC(issue.number)}\n${body}`); s.event('task', task, 'remote-import', { issue: issue.number, repo, comment: key });
         return true;
       });
       if (isNew) {
@@ -179,5 +246,6 @@ export function remoteImport(s: Store, options: { repo?: string; gh?: Gh; nowMs?
       putBack.push(issue.number);
     }
   }
-  return { repo, noted, skipped, put_back: putBack, still_taken: [...stillTaken], at: new Date(clock).toISOString() };
+  const released = liftHolds(s, gh, repo, clock);
+  return { repo, noted, released, skipped, put_back: putBack, still_taken: [...stillTaken], at: new Date(clock).toISOString() };
 }

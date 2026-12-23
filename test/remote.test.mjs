@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import * as t from '../dist/tasks.js';
@@ -374,4 +375,231 @@ test('only a human can move remote access to the orchestrator or reset it',t_=>{
   setWorkspaceSettings(human,{orchestrator:null});
   assert.throws(()=>remoteImport(c,{}),/role fable /);
   remoteImport(fable,{});
+});
+
+// T4938: a task given to a PC was taken here as well, twice in one morning.
+const gh = (args, input) => { const r = spawnSync('gh', args, { encoding: 'utf8', input }); if (r.status !== 0) throw new Error(`gh ${args.slice(0, 2).join(' ')} failed`); return r.stdout; };
+const report = (state, file, labels, extra = {}) => { const st = state(); Object.assign(st.issues[0], { labels, ...extra }); writeFileSync(file, JSON.stringify(st)); };
+
+test('an exported task is refused to everybody here, with its issue, until the PC\'s report is read', t_ => {
+  const { human, as, state, file } = setup(t_), fable = as('fable'), c = as('c');
+  const task = addTask(fable, {});
+  const offered = () => t.listTasks(c, { available: true }).map(r => r.id);
+  assert.deepEqual(offered(), [task.id]);
+  const { hold } = remoteExport(fable, task.id, {});
+  assert.equal(human.task(task.id).status, 'blocked');
+  for (const s of [c, fable]) assert.throws(() => t.takeTask(s, task.id), new RegExp(`blocked by ${hold} \\(other, waiting on a PC's report in issue 1 of smithable/smithable-private\\)`));
+  assert.deepEqual(offered(), []);
+  assert.deepEqual(remoteImport(fable, {}).released, []);
+  report(state, file, ['pc-taken']);
+  assert.deepEqual(remoteImport(fable, {}).released, []);
+  assert.throws(() => t.takeTask(c, task.id), /issue 1/);
+  report(state, file, ['pc-reported'], { comments: [{ url: 'u1', body: 'PR opened.' }] });
+  assert.deepEqual(remoteImport(fable, {}).released, [task.id]);
+  assert.equal(t.takeTask(c, task.id).owner, 'c');
+  assert.deepEqual(remoteImport(fable, {}).released, []);
+  assert.equal(human.task(task.id).status, 'doing');
+});
+
+test('an issue closed without a report gives the task back; one of another repository does not', t_ => {
+  const { human, as, state, file } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {});
+  remoteExport(fable, task.id, {});
+  report(state, file, ['pc-taken'], { state: 'CLOSED' });
+  assert.deepEqual(remoteImport(fable, { repo: 'other/place' }).released, []);
+  assert.deepEqual(remoteImport(fable, {}).released, [task.id]);
+  assert.equal(human.task(task.id).status, 'open');
+});
+
+test('an import cut off after it had read the report lifts the hold the next time; a read label alone does not', t_ => {
+  const { human, as, state, file } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {});
+  remoteExport(fable, task.id, {});
+  report(state, file, ['pc-read'], { comments: [{ url: 'u1', body: 'PR opened.' }] });
+  assert.deepEqual(remoteImport(fable, {}).released, []);
+  report(state, file, ['pc-reported']);
+  const cut = (args, input) => {
+    if (args[0] === 'issue' && args[1] === 'list' && args.includes('all')) throw new Error('cut off');
+    return gh(args, input);
+  };
+  assert.throws(() => remoteImport(fable, { gh: cut }), /cut off/);
+  assert.deepEqual(state().issues[0].labels, ['pc-read']);
+  assert.equal(human.task(task.id).status, 'blocked');
+  assert.deepEqual(remoteImport(fable, {}).released, [task.id]);
+  assert.equal(human.task(task.id).status, 'open');
+});
+
+test('a reported issue put back in its queue meanwhile keeps the hold, and so does a second issue still at work', t_ => {
+  const { as, state, file } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {});
+  remoteExport(fable, task.id, {});
+  report(state, file, ['pc-reported'], { comments: [{ url: 'u1', body: 'Half done.' }] });
+  const requeued = (args, input) => {
+    const out = gh(args, input);
+    if (args[1] === 'edit') report(state, file, ['pc-read', 'pc-ready']);
+    return out;
+  };
+  assert.deepEqual(remoteImport(fable, { gh: requeued }).released, []);
+  const st = state();
+  Object.assign(st.issues[0], { state: 'CLOSED' });
+  st.issues.push({ number: 2, title: `${task.id} Fix the parser`, body: '', labels: ['gaming-pc-taken'], updatedAt: new Date().toISOString(), comments: [] });
+  writeFileSync(file, JSON.stringify(st));
+  assert.deepEqual(remoteImport(fable, {}).released, []);
+  const done = state(); done.issues[1].state = 'CLOSED'; writeFileSync(file, JSON.stringify(done));
+  assert.deepEqual(remoteImport(fable, {}).released, [task.id]);
+});
+
+test('a report an earlier build read counts for the repository its comment is in, and for no other', t_ => {
+  const { human, as, state, file } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {});
+  remoteExport(fable, task.id, {});
+  report(state, file, ['pc-read']);
+  const read = repo => human.tx(() => human.event('task', task.id, 'remote-import', { issue: 1, comment: `https://github.com/${repo}/issues/1#issuecomment-5` }));
+  read('other/place');
+  assert.deepEqual(remoteImport(fable, {}).released, []);
+  read('smithable/smithable-private');
+  assert.deepEqual(remoteImport(fable, {}).released, [task.id]);
+});
+
+test('a list of issues that may be cut short lifts nothing', t_ => {
+  const { as, state, file } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {});
+  remoteExport(fable, task.id, {});
+  report(state, file, ['pc-taken'], { state: 'CLOSED' });
+  const full = (args, input) => {
+    const out = gh(args, input);
+    if (args[1] !== 'list' || !args.includes('all')) return out;
+    return JSON.stringify([...JSON.parse(out), ...Array.from({ length: 4999 }, (_, n) => ({ number: n + 2, title: 'x', state: 'CLOSED', labels: [] }))]);
+  };
+  assert.deepEqual(remoteImport(fable, { gh: full }).released, []);
+  assert.deepEqual(remoteImport(fable, {}).released, [task.id]);
+});
+
+test('a cut-off export repeated while the import asks GitHub keeps its hold', t_ => {
+  const { human, as, state, file } = setup(t_), fable = as('fable'), nowMs = Date.now(), later = nowMs + 10 * 60_000;
+  const task = addTask(fable, {});
+  const lost = (args, input) => {
+    const out = gh(args, input);
+    if (args[1] === 'create' && args[0] === 'issue') throw new Error('no answer in time');
+    return out;
+  };
+  assert.throws(() => remoteExport(fable, task.id, { gh: lost, nowMs }), /no answer in time/);
+  report(state, file, ['pc-ready'], { state: 'CLOSED' });
+  const meanwhile = (args, input) => {
+    const out = gh(args, input);
+    if (args[1] === 'list' && args.includes('all')) {
+      report(state, file, ['pc-ready'], { state: 'OPEN' });
+      remoteExport(human, task.id, { nowMs: later });
+    }
+    return out;
+  };
+  assert.deepEqual(remoteImport(fable, { gh: meanwhile, nowMs: later }).released, []);
+  assert.equal(human.task(task.id).status, 'blocked');
+});
+
+test('a cut-off export whose issue was closed gives the task back after its ten minutes', t_ => {
+  const { human, as, state, file } = setup(t_), fable = as('fable'), nowMs = Date.now();
+  const task = addTask(fable, {});
+  const lost = (args, input) => {
+    const out = gh(args, input);
+    if (args[1] === 'create' && args[0] === 'issue') throw new Error('no answer in time');
+    return out;
+  };
+  assert.throws(() => remoteExport(fable, task.id, { gh: lost, nowMs }), /no answer in time/);
+  assert.deepEqual(remoteImport(fable, { nowMs: nowMs + 10 * 60_000 }).released, []);
+  report(state, file, ['pc-ready'], { state: 'CLOSED' });
+  assert.deepEqual(remoteImport(fable, { nowMs: nowMs + 9 * 60_000 }).released, []);
+  assert.deepEqual(remoteImport(fable, { nowMs: nowMs + 10 * 60_000 }).released, [task.id]);
+  assert.equal(human.task(task.id).status, 'open');
+});
+
+test('a reported issue with no report in it keeps the hold', t_ => {
+  const { human, as, state, file } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {});
+  remoteExport(fable, task.id, {});
+  report(state, file, ['pc-reported'], { comments: [{ url: 'u1', body: 'Taken by pc-1' }] });
+  assert.deepEqual(remoteImport(fable, {}).released, []);
+  assert.equal(human.task(task.id).status, 'blocked');
+});
+
+test('the task is held before anything is sent, and free again when nothing was', t_ => {
+  const { human, as } = setup(t_), fable = as('fable'), c = as('c');
+  const task = addTask(fable, {});
+  const seen = [];
+  const gh = args => {
+    if (args[0] === 'repo') return JSON.stringify({ isPrivate: true });
+    try { t.takeTask(c, task.id); } catch (e) { seen.push(e.message); }
+    throw new Error('no network');
+  };
+  assert.throws(() => remoteExport(fable, task.id, { gh }), /no network/);
+  assert.match(seen[0], /waiting on an export to the pc queue of smithable\/smithable-private/);
+  assert.equal(human.task(task.id).status, 'open');
+  assert.equal(t.takeTask(c, task.id).owner, 'c');
+});
+
+test('an export cut off after it may have sent something keeps the hold, and its repeat goes on with the same one', t_ => {
+  const { human, as } = setup(t_), fable = as('fable'), c = as('c'), nowMs = Date.now();
+  const task = addTask(fable, {});
+  const gh = args => {
+    if (args[0] === 'repo') return JSON.stringify({ isPrivate: true });
+    if (args[1] === 'create' && args[0] === 'issue') throw new Error('no answer in time');
+    return '[]';
+  };
+  assert.throws(() => remoteExport(fable, task.id, { gh, nowMs }), /no answer in time/);
+  assert.throws(() => t.takeTask(c, task.id), /blocked by B1 /);
+  const again = remoteExport(fable, task.id, { nowMs: nowMs + 10 * 60_000 });
+  assert.equal(again.hold, 'B1');
+  assert.equal(human.all("SELECT 1 FROM blockers WHERE status='open'").length, 1);
+  assert.throws(() => t.takeTask(c, task.id), /report in issue 1 /);
+});
+
+test('work somebody here is doing is not exported; the exporter\'s own is, and comes back to them', t_ => {
+  const { human, as, state, file } = setup(t_), fable = as('fable'), c = as('c');
+  const task = addTask(fable, {});
+  t.takeTask(c, task.id);
+  assert.throws(() => remoteExport(fable, task.id, {}), /being done here by c: .*sassato release T\d+ REASON/);
+  assert.deepEqual(state().issues, []);
+  t.blockTask(c, task.id, { kind: 'other', waitingOn: 'a price', body: 'ask first' });
+  assert.throws(() => remoteExport(fable, task.id, {}), /held here by c/);
+  t.resolveBlocker(c, 'B1', 'known now');
+  t.submitTask(c, task.id, 'please read');
+  assert.throws(() => remoteExport(fable, task.id, {}), /in review here by c/);
+  const own = addTask(fable, { title: 'My own' });
+  t.takeTask(fable, own.id);
+  remoteExport(fable, own.id, {});
+  assert.equal(human.task(own.id).status, 'blocked');
+  report(state, file, ['pc-taken'], { state: 'CLOSED' });
+  remoteImport(fable, {});
+  assert.equal(human.task(own.id).status, 'doing');
+  assert.equal(human.task(own.id).owner, 'fable');
+});
+
+test('no agent resolves the hold; a human may, and an export under way then sends nothing more', t_ => {
+  const { human, as, state } = setup(t_), fable = as('fable'), c = as('c');
+  const task = addTask(c, {});
+  const { hold } = remoteExport(fable, task.id, {});
+  for (const s of [fable, c]) assert.throws(() => t.resolveBlocker(s, hold, 'done here'), /is with a PC \(a PC's report in issue 1 of .*close the issue on GitHub/);
+  assert.throws(() => t.takeTask(c, task.id), /a PC has it: sas remote import lifts B1 /);
+  t.resolveBlocker(human, hold, 'the PC is away: done here');
+  assert.deepEqual(remoteImport(fable, {}).released, []);
+  assert.equal(t.takeTask(c, task.id).owner, 'c');
+  const next = addTask(fable, { title: 'Another' });
+  const lifted = (args, input) => {
+    if (args[0] === 'label' && args[1] === 'list') t.resolveBlocker(human, human.get("SELECT id FROM blockers WHERE status='open'").id === 2 ? 'B2' : 'none', 'not after all');
+    return gh(args, input);
+  };
+  assert.throws(() => remoteExport(fable, next.id, { gh: lifted }), /lifted during its export/);
+  assert.equal(state().issues.length, 1);
+  assert.equal(human.task(next.id).status, 'open');
+});
+
+test('a task that waits on more stays blocked, and its refusal names the PC first', t_ => {
+  const { human, as, state, file } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {});
+  for (const waitingOn of ['a price', 'a name', 'a key']) t.blockTask(fable, task.id, { kind: 'other', waitingOn, body: 'ask first' });
+  const { hold } = remoteExport(fable, task.id, {});
+  assert.throws(() => t.takeTask(fable, task.id), new RegExp(`blocked by ${hold} .* and 1 more`));
+  report(state, file, ['pc-taken'], { state: 'CLOSED' });
+  assert.deepEqual(remoteImport(fable, {}).released, [task.id]);
+  assert.equal(human.task(task.id).status, 'blocked');
 });

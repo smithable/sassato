@@ -104,6 +104,7 @@ function clearing(s: Store, task: Row, held: Row[]): string {
   const role = (name: string) => s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?', s.ws, name) as Row | undefined;
   const answered: string[] = [], resolvable: Row[] = [];
   for (const b of explicit) {
+    if (exportHold(s, taskId(task), b.id)) { steps.push(`a PC has it: sas remote import lifts ${b.id} once the report is read or the issue is closed`); continue; }
     const q = s.get("SELECT id FROM questions WHERE workspace_id=? AND blocker_id=? AND status='pending'", s.ws, Number(String(b.id).slice(1)));
     if (q) answered.push(`${b.id}: answer H${q.id} (sas answer H${q.id} ANSWER; resolve refuses it until then)`); else resolvable.push(b);
   }
@@ -124,7 +125,8 @@ function clearing(s: Store, task: Row, held: Row[]): string {
 function notWorkable(s: Store, row: Row, doing: string): string {
   const id = taskId(row);
   if (row.status === 'blocked') {
-    const held = blocking(s, row);
+    // A PC that has the task is named first, before the list is cut.
+    const held = blocking(s, row).sort((a, b) => Number(exportHold(s, id, b.id)) - Number(exportHold(s, id, a.id)));
     if (!held.length) return `${id} is blocked with no open blocker, which should not happen: run sas show ${id} and put its output in a sassato issue`;
     return `${id} is blocked by ${held.slice(0,3).map(b => b.kind === 'dependency' ? `${b.waiting_on} (not done)` : `${b.id} (${b.kind}, waiting on ${b.waiting_on})`).join(', ')}${held.length > 3 ? ` and ${held.length - 3} more` : ''}: ${clearing(s, row, held)}, then ${doing}`;
   }
@@ -730,6 +732,29 @@ export interface BlockOptions { kind: string; waitingOn: string; body: string }
 export function blockTask(s: Store, task: string, options: BlockOptions): Row {
   return s.tx(() => { const row = s.task(task); workOnly(row); return block(s, row, options, writable(s, row)); });
 }
+/** A hold a command puts on a task by itself, whoever may edit the task (T4938: an export to a PC). The caller checks who may run it. */
+export function holdTask(s: Store, row: Row, waitingOn: string, body: string): string {
+  workOnly(row);
+  return String(block(s, row, { kind: 'other', waitingOn, body }, s.requireActor()).id);
+}
+const openHold = (s: Store, hold: string | undefined): Row | undefined => hold ? s.get("SELECT * FROM blockers WHERE workspace_id=? AND id=? AND status='open'", s.ws, id(hold, 'B')) : undefined;
+export const holdOpen = (s: Store, hold: string | undefined): boolean => !!openHold(s, hold);
+/** Whether a blocker is an export's hold: a PC may be doing the task, so only the import or a human ends it. */
+const exportHold = (s: Store, task: string, hold: string): boolean => !!s.get("SELECT 1 FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='remote-export-start' AND json_extract(detail,'$.hold')=? LIMIT 1", s.ws, task, hold);
+/** What an open hold waits on, once that has a name of its own. */
+export function nameHold(s: Store, hold: string, waitingOn: string): void {
+  const b = openHold(s, hold);
+  if (!b) return;
+  text(waitingOn, 'waiting on', 500);
+  s.run('UPDATE blockers SET waiting_on=? WHERE workspace_id=? AND id=?', waitingOn, s.ws, b.id);
+  s.index('blocker', hold, `T${b.task_id} waits on ${waitingOn}`, b.body, { role: waitingOn, status: 'open', updated_at: now() });
+}
+/** Lifts a hold of holdTask's; false when somebody has resolved it already. */
+export function liftHold(s: Store, hold: string | undefined, note: string): boolean {
+  const b = openHold(s, hold);
+  if (b) resolve(s, b, note);
+  return !!b;
+}
 // A question on a topic keeps its blocker for the human queue, but the topic stays open (T1419).
 function block(s: Store, row: Row, options: BlockOptions, actor: string): Row {
   const task = taskId(row);
@@ -780,6 +805,7 @@ export function resolveBlocker(s: Store, blockerId: string, note: string): Row {
     // A hold a human placed is cleared by a human or the role it waits on, not by the task's holder (T2989).
     // The role that made a blocker knows what it waited for, so it may clear it after the task went on to others (T3124).
     const heldByHuman = s.role(blocker.created_by).kind === 'human';
+    check(human(s) || !exportHold(s, taskId(task), `B${blocker.id}`), `${taskId(task)} is with a PC (${blocker.waiting_on}): sassato remote import lifts this block once the report is read. To take the work back, close the issue on GitHub and have the import run; only a human may resolve it here`, 3);
     check(human(s) || blocker.waiting_on === actor || blocker.created_by === actor || (!heldByHuman && (task.owner === actor || unownedEditor(task, actor))), heldByHuman ? 'A hold a human placed is resolved by a human or the role it waits on' : 'Only a task editor, the role that made the blocker, the waiting role or a human can resolve this blocker', 3);
     check(!s.get("SELECT 1 FROM questions WHERE workspace_id=? AND blocker_id=? AND status='pending'", s.ws, blocker.id), 'Answer the linked human question instead of resolving its blocker directly', 4);
     return resolve(s, blocker, note);

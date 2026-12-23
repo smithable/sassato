@@ -263,8 +263,8 @@ Schedules:  schedule add TITLE --once INSTANT | --daily --at HH:MM --tz ZONE | -
 Reminders:  reminder add TEXT --at INSTANT | reminder list [--limit N] | reminder show N1 | reminder cancel N1
 Issues:     issue TEXT [--re T1] [--cost MINUTES] [--to ROLE] (one line: a parked task for the orchestrator, wakes nobody)
             issues --since DATE [--json] (the daily list: what was reported and what sassato saw, each once with its count; DATE is that day's start in the workspace's time zone)
-Remote:     remote export T [--queue pc|gaming-pc] [--repo OWNER/NAME] (fable or a human: one GitHub issue with the task's title and body only, label QUEUE-ready)
-            remote import [--repo OWNER/NAME] (fable or a human: every PC's reports become notes; an issue taken and idle 24 hours goes back to pc-ready, the gaming PC's is only named)
+Remote:     remote export T [--queue pc|gaming-pc] [--repo OWNER/NAME] (fable or a human: one GitHub issue with the task's title and body only, label QUEUE-ready; the task is blocked here meanwhile)
+            remote import [--repo OWNER/NAME] (fable or a human: every PC's reports become notes and lift the block, as closing the issue does; an issue taken and idle 24 hours goes back to pc-ready, the gaming PC's is only named)
 Feedback:   feedback add workflow|tokens|untested|sampleusers|sassato TEXT [--re T1] (one line; wakes nobody)
             feedback list [--kind K] [--author ROLE] [--all] [--limit N] [--after K1]
             feedback close K1 --task T1 | --fact KEY | --dropped REASON (a human, or a role in --feedback-closers)
