@@ -730,6 +730,27 @@ export interface BlockOptions { kind: string; waitingOn: string; body: string }
 export function blockTask(s: Store, task: string, options: BlockOptions): Row {
   return s.tx(() => { const row = s.task(task); workOnly(row); return block(s, row, options, writable(s, row)); });
 }
+/** A hold a command puts on a task by itself, whoever may edit the task (T4938: an export to a PC). The caller checks who may run it. */
+export function holdTask(s: Store, row: Row, waitingOn: string, body: string): string {
+  workOnly(row);
+  return String(block(s, row, { kind: 'other', waitingOn, body }, s.requireActor()).id);
+}
+const openHold = (s: Store, hold: string | undefined): Row | undefined => hold ? s.get("SELECT * FROM blockers WHERE workspace_id=? AND id=? AND status='open'", s.ws, id(hold, 'B')) : undefined;
+export const holdOpen = (s: Store, hold: string | undefined): boolean => !!openHold(s, hold);
+/** What an open hold waits on, once that has a name of its own. */
+export function nameHold(s: Store, hold: string, waitingOn: string): void {
+  const b = openHold(s, hold);
+  if (!b) return;
+  text(waitingOn, 'waiting on', 500);
+  s.run('UPDATE blockers SET waiting_on=? WHERE workspace_id=? AND id=?', waitingOn, s.ws, b.id);
+  s.index('blocker', hold, `T${b.task_id} waits on ${waitingOn}`, b.body, { role: waitingOn, status: 'open', updated_at: now() });
+}
+/** Lifts a hold of holdTask's; false when somebody has resolved it already. */
+export function liftHold(s: Store, hold: string | undefined, note: string): boolean {
+  const b = openHold(s, hold);
+  if (b) resolve(s, b, note);
+  return !!b;
+}
 // A question on a topic keeps its blocker for the human queue, but the topic stays open (T1419).
 function block(s: Store, row: Row, options: BlockOptions, actor: string): Row {
   const task = taskId(row);
