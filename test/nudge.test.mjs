@@ -7,10 +7,10 @@ import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { send, inbox, processIdentity, setRole } from '../dist/coordination.js';
-import { waitForWork } from '../dist/mail-wait.js';
-import { addTask, takeTask, noteTask, blockTask, resolveBlocker, askHuman, answerQuestion } from '../dist/tasks.js';
+import { waitForWork, idleOpenWork } from '../dist/mail-wait.js';
+import { addTask, takeTask, handoffTask, noteTask, blockTask, resolveBlocker, askHuman, answerQuestion } from '../dist/tasks.js';
 import { setWorkspaceSettings, setRoleNudge, workspaceSettings } from '../dist/workspace-settings.js';
-import { getNotificationProgress, saveNotificationProgress } from '../dist/notification-progress.js';
+import { getNotificationProgress, saveNotificationProgress, IDLE_TASK_LIMIT } from '../dist/notification-progress.js';
 import { idleReason, wake } from '../dist/wake.js';
 import { lastEvent, waiterGap } from '../dist/waiter-gap.js';
 import { spawnSync } from 'node:child_process';
@@ -427,6 +427,35 @@ test('T3737 work taken by someone else ends the unanswered run before escalation
   assert.equal(Date.now()-ready,15*60_000);
   assert.deepEqual(fresh.tasks,[next.id]);
   assert.equal(fresh.nudge.count,1);
+});
+
+test('T4527 a tier-2 task handed to a named Gemini worker is taken there and no longer offered to a Claude worker',async t=>{
+  const f=fixture(t),room={load:0,mem:5000};
+  setRole(f.s,'opus-1',{kind:'agent',provider:'claude',model:'claude-opus-5-6'});
+  setRole(f.s,'gemini-1',{kind:'agent',provider:'gemini',model:'gemini-helium'});
+  const task=addTask(f.s,{title:'Check the list',type:'review',needs:'tier-2'});
+  assert.equal(offeredTask(f.s,'opus-1',room),task.id,'open to every tier 2 worker until it is handed over');
+  assert.throws(()=>f.as('gemini-1',()=>takeTask(f.s,task.id)),/requires a named assignment/);
+  handoffTask(f.s,task.id,'gemini-1','A named manual launch');
+  assert.equal(f.s.task(task.id).for_role,'gemini-1');
+  assert.equal(offeredTask(f.s,'opus-1',room),undefined);
+  assert.deepEqual(idleOpenWork(f.s,'opus-1'),[]);
+  f.as('opus-1',()=>f.s.event('waiter','opus-1','armed',{}));
+  assert.equal((await f.wait('opus-1')).reason,'timeout');
+  assert.equal(f.nudges('opus-1').length,0,'no nudge names it');
+  assert.equal(f.as('gemini-1',()=>takeTask(f.s,task.id)).owner,'gemini-1');
+});
+
+test('T4527 work kept for a kind of worker is in the idle list of its own slots only',t=>{
+  const f=fixture(t);
+  setRole(f.s,'opus-1',{kind:'agent',provider:'claude',model:'claude-opus-5-6'});
+  setRole(f.s,'sol-1',{kind:'agent',provider:'codex',model:'gpt-6.2-sol'});
+  for(const role of ['opus-1','sol-1'])f.s.run('INSERT INTO sessions(workspace_id,role,provider,started_at,last_seen_at) VALUES(?,?,?,?,?)',
+    f.s.ws,role,'claude',new Date().toISOString(),new Date().toISOString());
+  const kept=Array.from({length:IDLE_TASK_LIMIT+1},(_,n)=>addTask(f.s,{title:`Kept ${n}`,needs:'tier-2',priority:50,forRole:'sol-*'}).id);
+  const open=addTask(f.s,{title:'Open to all',needs:'tier-2',priority:1});
+  assert.deepEqual(idleOpenWork(f.s,'opus-1'),[open.id],'the kept ones do not crowd it out either');
+  assert.deepEqual(idleOpenWork(f.s,'sol-1'),kept.slice(0,IDLE_TASK_LIMIT));
 });
 
 for (const provider of ['claude','codex']) {
