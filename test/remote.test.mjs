@@ -20,8 +20,8 @@ if(a[0]==='repo'&&a[1]==='view')out=JSON.stringify({isPrivate:st.private!==false
 else if(a[0]==='label'&&a[1]==='list')out=JSON.stringify(st.labels.map(name=>({name})));
 else if(a[0]==='label'&&a[1]==='create')st.labels.push(a[2]);
 else if(a[0]==='issue'&&a[1]==='create'){const n=st.issues.length+1;st.issues.push({number:n,title:opt('--title'),body:fs.readFileSync(0,'utf8'),labels:[opt('--label')],updatedAt:new Date().toISOString(),comments:[]});out='https://github.com/'+opt('--repo')+'/issues/'+n+'\\n';}
-else if(a[0]==='issue'&&a[1]==='list'){const l=opt('--label');out=JSON.stringify(st.issues.filter(i=>!l||i.labels.includes(l)).map(({number,title,updatedAt,comments})=>({number,title,updatedAt,comments})));}
-else if(a[0]==='issue'&&a[1]==='edit'){const i=st.issues.find(x=>x.number===Number(a[2]));i.labels=i.labels.filter(x=>x!==opt('--remove-label')).concat(opt('--add-label'));i.updatedAt=new Date().toISOString();}
+else if(a[0]==='issue'&&a[1]==='list'){const l=opt('--label');out=JSON.stringify(st.issues.filter(i=>!l||i.labels.includes(l)).map(({number,title,updatedAt,comments,labels})=>({number,title,updatedAt,comments,labels:labels.map(name=>({name}))})));}
+else if(a[0]==='issue'&&a[1]==='edit'){const i=st.issues.find(x=>x.number===Number(a[2]));if(!st.labels.includes(opt('--add-label')))process.exit(1);i.labels=i.labels.filter(x=>x!==opt('--remove-label')).concat(opt('--add-label'));i.updatedAt=new Date().toISOString();}
 else if(a[0]==='issue'&&a[1]==='comment'){st.issues.find(x=>x.number===Number(a[2])).comments.push({url:'c-'+Math.random(),body:opt('--body')});}
 else {fs.writeFileSync(f,JSON.stringify(st));process.exit(1);}
 fs.writeFileSync(f,JSON.stringify(st));process.stdout.write(out);
@@ -143,6 +143,54 @@ test('an issue taken and untouched for 24 hours goes back to pc-ready with one c
   assert.deepEqual(after.issues[1].labels, ['pc-taken']);
   assert.deepEqual(remoteImport(fable, { nowMs }).put_back, []);
   assert.equal(state().issues[0].comments.length, 1);
+});
+
+test('the gaming PC has a queue and labels of its own, and an unknown queue is refused before anything is sent', t_ => {
+  const { as, state } = setup(t_), fable = as('fable');
+  const a = addTask(fable, { title: 'A' }), b = addTask(fable, { title: 'B' });
+  assert.throws(() => remoteExport(fable, a.id, { queue: 'other' }), /pc, gaming-pc/);
+  assert.deepEqual(state().calls, []);
+  assert.equal(remoteExport(fable, a.id, { queue: 'gaming-pc' }).queue, 'gaming-pc');
+  assert.deepEqual(state().issues[0].labels, ['gaming-pc-ready']);
+  assert.deepEqual([...state().labels].sort(), ['gaming-pc-read', 'gaming-pc-ready', 'gaming-pc-reported', 'gaming-pc-taken']);
+  assert.equal(remoteExport(fable, b.id, {}).queue, 'pc');
+  assert.deepEqual(state().issues[1].labels, ['pc-ready']);
+});
+
+test('one import reads both queues, also an issue labelled by hand before its read label exists', t_ => {
+  const { human, as, state, file } = setup(t_), fable = as('fable');
+  const a = addTask(fable, { title: 'A' }), b = addTask(fable, { title: 'B' });
+  remoteExport(fable, a.id, {});
+  const st = state(), at = new Date().toISOString();
+  st.labels.push('gaming-pc-reported');
+  Object.assign(st.issues[0], { labels: ['pc-reported'], comments: [{ url: 'u1', body: 'from the work PC' }] });
+  st.issues.push({ number: 2, title: `${b.id} B`, body: 'x', labels: ['effort:high', 'gaming-pc-reported'], updatedAt: at, comments: [{ url: 'u2', body: 'from the gaming PC' }] });
+  writeFileSync(file, JSON.stringify(st));
+  assert.deepEqual(remoteImport(fable, {}).noted, [a.id, b.id]);
+  assert.deepEqual(state().issues.map(i => i.labels), [['pc-read'], ['effort:high', 'gaming-pc-read']]);
+  assert.match(human.get("SELECT detail FROM events_all WHERE entity='task' AND entity_id=? AND action='note'", b.id).detail, /from the gaming PC/);
+  assert.deepEqual(remoteImport(fable, {}).noted, []);
+});
+
+test('an issue the gaming PC has held for days is named and stays taken', t_ => {
+  const { as, state, file } = setup(t_), fable = as('fable');
+  remoteExport(fable, addTask(fable, {}).id, { queue: 'gaming-pc' });
+  const st = state(), nowMs = Date.now();
+  st.issues[0].labels = ['gaming-pc-taken']; st.issues[0].updatedAt = new Date(nowMs - 72 * 3600_000).toISOString();
+  writeFileSync(file, JSON.stringify(st));
+  const result = remoteImport(fable, { nowMs });
+  assert.deepEqual([result.put_back, result.still_taken], [[], [1]]);
+  assert.deepEqual([state().issues[0].labels, state().issues[0].comments], [['gaming-pc-taken'], []]);
+});
+
+test('an issue already in the other queue is not recorded as sent to this one', t_ => {
+  const { as, state, file } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {}), st = state();
+  st.issues.push({ number: 1, title: `${task.id} Fix the parser`, body: 'x', labels: ['gaming-pc-ready'], updatedAt: new Date().toISOString(), comments: [] });
+  writeFileSync(file, JSON.stringify(st));
+  assert.throws(() => remoteExport(fable, task.id, {}), /issue 1 already, in the queue gaming-pc/);
+  assert.equal(remoteExport(fable, task.id, { queue: 'gaming-pc' }).found, true);
+  assert.equal(state().issues.length, 1);
 });
 
 test('only a human can move remote access to the orchestrator or reset it',t_=>{
