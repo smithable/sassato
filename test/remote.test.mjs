@@ -222,7 +222,7 @@ test('one export of a task at a time: a second is refused before it sends anythi
   assert.equal(state().issues.length, 1);
   // One that ended without a word holds the task for ten minutes, no longer.
   const other = addTask(fable, { title: 'Another' });
-  fable.tx(() => { fable.event('task', other.id, 'remote-export-start', {}, new Date(nowMs).toISOString()); });
+  fable.tx(() => { fable.event('task', other.id, 'remote-export-start', { repo: 'smithable/smithable-private', queue: 'pc' }, new Date(nowMs).toISOString()); });
   assert.throws(() => remoteExport(fable, other.id, { nowMs: nowMs + 9 * 60_000 }), /being exported/);
   assert.equal(remoteExport(fable, other.id, { nowMs: nowMs + 10 * 60_000 }).issue, 2);
 });
@@ -242,11 +242,12 @@ test('an export cut off while its issue was made keeps the claim, and finds that
   st.issues.push({ number: 1, title: `${task.id} Fix the parser`, body: 'x', labels: ['pc-ready'], updatedAt: new Date().toISOString(), comments: [] });
   writeFileSync(file, JSON.stringify(st));
   assert.throws(() => remoteExport(fable, task.id, { nowMs }), /being exported/);
-  assert.throws(() => remoteExport(fable, task.id, { nowMs: later, repo: 'other/place' }), /may have made an issue there/);
-  assert.throws(() => remoteExport(fable, task.id, { nowMs: later, queue: 'gaming-pc' }), /in the queue pc/);
-  // That refusal forgets nothing: the first request is still unanswered.
+  assert.throws(() => remoteExport(fable, task.id, { nowMs: later, repo: 'other/place' }), /may have made an issue: repeat it with --repo smithable\/smithable-private --queue pc/);
+  assert.throws(() => remoteExport(fable, task.id, { nowMs: later, queue: 'gaming-pc' }), /--queue pc/);
+  assert.throws(() => remoteExport(fable, task.id, { nowMs: later, gh }), /no answer in time/);
+  // A second one without an answer forgets nothing either.
   const last = later + 10 * 60_000;
-  assert.throws(() => remoteExport(fable, task.id, { nowMs: last, repo: 'other/place' }), /may have made an issue there/);
+  assert.throws(() => remoteExport(fable, task.id, { nowMs: last, repo: 'other/place' }), /may have made an issue: repeat it with --repo smithable\/smithable-private --queue pc/);
   const { issue, found } = remoteExport(fable, task.id, { nowMs: last });
   assert.deepEqual([issue, found, state().issues.length], [1, true, 1]);
 });
@@ -262,11 +263,11 @@ test('an export that slept past its ten minutes sends nothing once another has t
     made.push(args);
     return 'https://github.com/o/r/issues/9\n';
   } });
-  const done = slept(() => remoteExport(human, task.id, { nowMs: later, queue: 'gaming-pc' }));
+  const done = slept(() => remoteExport(human, task.id, { nowMs: later }));
   assert.throws(() => remoteExport(fable, task.id, { nowMs, gh: done.gh }), /took over meanwhile/);
-  assert.deepEqual([done.made, state().issues.map(i => i.labels)], [[], [['gaming-pc-ready']]]);
+  assert.deepEqual([done.made, state().issues.map(i => i.labels)], [[], [['pc-ready']]]);
   const other = addTask(fable, { title: 'Another' });
-  const under = slept(() => { human.tx(() => { human.event('task', other.id, 'remote-export-start', { repo: 'smithable/smithable-private' }, new Date(later).toISOString()); }); });
+  const under = slept(() => { human.tx(() => { human.event('task', other.id, 'remote-export-start', { repo: 'smithable/smithable-private', queue: 'pc' }, new Date(later).toISOString()); }); });
   assert.throws(() => remoteExport(fable, other.id, { nowMs, gh: under.gh }), /took over meanwhile/);
   assert.deepEqual(under.made, []);
   assert.throws(() => remoteExport(fable, other.id, { nowMs: later }), /being exported by another command/);
@@ -278,7 +279,7 @@ test('an export that slept records nothing over the one that took over, also whe
   const gh = args => {
     if (args[0] === 'repo') return '{"isPrivate":true}';
     if (args[0] === 'label') return '[]';
-    human.tx(() => { human.event('task', task.id, 'remote-export-start', { repo: 'smithable/smithable-private' }, new Date(later).toISOString()); });
+    human.tx(() => { human.event('task', task.id, 'remote-export-start', { repo: 'smithable/smithable-private', queue: 'pc' }, new Date(later).toISOString()); });
     return JSON.stringify([{ number: 1, title: `${task.id} Fix the parser`, state: 'OPEN', labels: [{ name: 'pc-ready' }] }]);
   };
   assert.throws(() => remoteExport(fable, task.id, { nowMs, gh }), /took over meanwhile/);
@@ -296,7 +297,7 @@ test('a ready label sent with no answer keeps the claim as well', t_ => {
     return '[]';
   };
   assert.throws(() => remoteExport(fable, task.id, { gh, nowMs }), /no answer in time/);
-  assert.throws(() => remoteExport(fable, task.id, { nowMs: nowMs + 10 * 60_000, repo: 'other/place' }), /may have made an issue there/);
+  assert.throws(() => remoteExport(fable, task.id, { nowMs: nowMs + 10 * 60_000, repo: 'other/place' }), /may have made an issue: repeat it with --repo smithable\/smithable-private --queue pc/);
 });
 
 test('a list of issues that may be cut short is not trusted: nothing is made', t_ => {

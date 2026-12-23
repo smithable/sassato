@@ -82,9 +82,9 @@ export function remoteExport(s: Store, task: string, options: { repo?: string; q
     const claim = last('remote-export-start', 'remote-export-stopped');
     if (claim?.action === 'remote-export-start') {
       check(clock - Date.parse(String(claim.created_at)) >= EXPORT_MS, `${id} is being exported by another command; if that one was cut off, try again in ten minutes`, 4);
-      // The one cut off may have made its issue: only there can it be found.
-      const { repo: earlier } = JSON.parse(String(claim.detail)) as { repo?: string };
-      check(!earlier || earlier === repo, `An export of ${id} to ${earlier} was cut off and may have made an issue there: export it to ${earlier} again`, 4);
+      // The one cut off may have made or labelled its issue, or still do so: only the same place finds it, and only the same queue gives it no second label.
+      const earlier = JSON.parse(String(claim.detail)) as { repo: string; queue: string };
+      check(earlier.repo === repo && earlier.queue === queue, `An export of ${id} was cut off and may have made an issue: repeat it with --repo ${earlier.repo} --queue ${earlier.queue}`, 4);
       asked = true;
     }
     return s.event('task', id, 'remote-export-start', { repo, queue }, new Date(clock).toISOString());
