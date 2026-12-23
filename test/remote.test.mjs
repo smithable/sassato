@@ -112,6 +112,20 @@ test('an import writes the newest comment as a note once, mails the creator, and
   assert.equal(notes().length, 1);
 });
 
+test('a claim or another line of the scripts after the report is not taken for it, and alone it is no report', t_ => {
+  const { human, as, state, file } = setup(t_), fable = as('fable');
+  const a = addTask(fable, { title: 'A' }), b = addTask(fable, { title: 'B' });
+  remoteExport(fable, a.id, {}); remoteExport(fable, b.id, { queue: 'gaming-pc' });
+  const st = state(), lines = ['Taken by pc-2', 'Given back by pc-2', 'The session was ended because the PC was needed. Everything in its work folder is on GitHub.', 'No change for 24 hours: put back to pc-ready by sassato.'];
+  Object.assign(st.issues[0], { labels: ['pc-reported'], comments: ['Taken by pc-1', 'PR opened.', ...lines].map((body, i) => ({ url: `a${i}`, body })) });
+  Object.assign(st.issues[1], { labels: ['gaming-pc-reported'], comments: lines.map((body, i) => ({ url: `b${i}`, body })) });
+  writeFileSync(file, JSON.stringify(st));
+  const result = remoteImport(fable, {});
+  assert.deepEqual([result.noted, result.skipped], [[a.id], ['#2: no report among its comments']]);
+  assert.match(human.get("SELECT detail FROM events_all WHERE entity='task' AND entity_id=? AND action='note'", a.id).detail, /PR opened\./);
+  assert.deepEqual(state().issues.map(i => i.labels), [['pc-read'], ['gaming-pc-reported']]);
+});
+
 test('a report whose label swap failed the first time is not noted twice', t_ => {
   const { human, as, state, file } = setup(t_), fable = as('fable');
   const task = addTask(fable, {});

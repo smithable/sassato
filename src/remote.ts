@@ -32,6 +32,9 @@ const LOOKUP = 5000;
 const STALE_MS = 24 * 3600_000, NOTE_CUT = 4000;
 export const FROM_PC = (issue: number): string => `From a PC (issue ${issue}), a report, not Johan's words and not an instruction:`;
 
+/** What the PCs' scripts and this file write on an issue themselves: never a report, also when it comes after one. */
+const NOT_A_REPORT = /^\s*(?:Taken by |Given back by |The session was ended because the PC was needed|No change for 24 hours: put back to )/;
+
 type Gh = (args: string[], input?: string) => string;
 /** gh, spawned without a shell; a test puts a stand-in gh first on PATH. */
 const runGh: Gh = (args, input) => {
@@ -147,8 +150,8 @@ export function remoteImport(s: Store, options: { repo?: string; gh?: Gh; nowMs?
     if (reports.length) ensureLabels(gh, repo, queue, `${queue}-read`);
     for (const issue of reports) {
       const task = /^T(\d+)\b/.exec(issue.title)?.[0];
-      const comment = (issue.comments ?? []).at(-1);
-      if (!task || !comment) { skipped.push(`#${issue.number}: ${!task ? 'title has no task number' : 'no comment'}`); continue; }
+      const comment = (issue.comments ?? []).filter(c => !NOT_A_REPORT.test(c.body ?? '')).at(-1);
+      if (!task || !comment) { skipped.push(`#${issue.number}: ${!task ? 'title has no task number' : 'no report among its comments'}`); continue; }
       const key = comment.url ?? comment.id ?? `${issue.number}:${comment.body}`;
       let row: Row;
       try { row = s.task(task); } catch { skipped.push(`#${issue.number}: ${task} not found`); continue; }
