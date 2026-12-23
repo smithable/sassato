@@ -89,18 +89,19 @@ export function remoteExport(s: Store, task: string, options: { repo?: string; q
     }
     return s.event('task', id, 'remote-export-start', { repo, queue }, new Date(clock).toISOString());
   });
-  // A machine that slept may wake here after another export took the claim over: then this one sends nothing and leaves the claim alone.
+  // A machine that slept may wake here after another export took the claim over: then this one sends and records nothing more, and leaves the claim alone.
   const holds = (): boolean => Number(last('remote-export', 'remote-export-start', 'remote-export-stopped')?.id) === mine;
+  const stillMine = (): void => { check(holds(), `Another export of ${id} took over meanwhile; show ${id} names its issue once it is done`, 4); };
   const watched: Gh = (args, input) => {
     if (args[0] === 'issue' && args[1] !== 'list') {
-      check(holds(), `Another export of ${id} took over meanwhile; this one has sent nothing`, 4);
+      stillMine();
       asked = true;
     }
     return gh(args, input);
   };
   try {
     const sent = publish(watched, repo, queue, id, row);
-    s.tx(() => { s.event('task', id, 'remote-export', { issue: sent.issue, repo, queue, ...(sent.found ? { found: true } : {}) }); });
+    s.tx(() => { stillMine(); s.event('task', id, 'remote-export', { issue: sent.issue, repo, queue, ...(sent.found ? { found: true } : {}) }); });
     return { task: id, repo, queue, ...sent };
   } catch (error) {
     if (!asked) s.tx(() => { if (holds()) s.event('task', id, 'remote-export-stopped', { repo, queue }); });

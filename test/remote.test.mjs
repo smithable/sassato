@@ -272,6 +272,20 @@ test('an export that slept past its ten minutes sends nothing once another has t
   assert.throws(() => remoteExport(fable, other.id, { nowMs: later }), /being exported by another command/);
 });
 
+test('an export that slept records nothing over the one that took over, also when its earlier look had found the issue', t_ => {
+  const { human, as } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {}), nowMs = Date.now(), later = nowMs + 10 * 60_000;
+  const gh = args => {
+    if (args[0] === 'repo') return '{"isPrivate":true}';
+    if (args[0] === 'label') return '[]';
+    human.tx(() => { human.event('task', task.id, 'remote-export-start', { repo: 'smithable/smithable-private' }, new Date(later).toISOString()); });
+    return JSON.stringify([{ number: 1, title: `${task.id} Fix the parser`, state: 'OPEN', labels: [{ name: 'pc-ready' }] }]);
+  };
+  assert.throws(() => remoteExport(fable, task.id, { nowMs, gh }), /took over meanwhile/);
+  const actions = human.all("SELECT action FROM events_all WHERE entity='task' AND entity_id=? AND action LIKE 'remote-export%' ORDER BY id", task.id).map(e => e.action);
+  assert.deepEqual(actions, ['remote-export-start', 'remote-export-start']);
+});
+
 test('a ready label sent with no answer keeps the claim as well', t_ => {
   const { as } = setup(t_), fable = as('fable');
   const task = addTask(fable, {}), nowMs = Date.now();
