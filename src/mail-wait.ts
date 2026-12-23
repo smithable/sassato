@@ -87,13 +87,20 @@ export function changeMark(s:Store):string {
 }
 export function idleOpenWork(s:Store,actor:string,spare=false):string[] {
   const roles=workspaceSettings(s).open_work_roles,takesOpen=roles===null||roles.includes(actor)?1:0;
-  return s.all(`SELECT t.id FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND t.spare=?
+  const rows=s.all(`SELECT t.id,t.for_kind,t.owner,t.status FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND t.spare=?
     AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?)
     AND (t.owner IS NOT NULL OR t.for_role IS NOT NULL OR ?=1) AND (t.human_only=0 OR ?=1)
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
     AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
     AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
-    ORDER BY t.priority DESC,t.id LIMIT ?`,s.ws,spare?1:0,actor,actor,takesOpen,s.role(actor).kind==='human'?1:0,spare?SPARE_OFFER_LIMIT:IDLE_TASK_LIMIT).map(r=>`T${r.id}`);
+    ORDER BY t.priority DESC,t.id`,s.ws,spare?1:0,actor,actor,takesOpen,s.role(actor).kind==='human'?1:0);
+  // T4527: work kept for a kind is ready only for a slot that could take it now, and does not crowd out the rest.
+  const ready:string[]=[],limit=spare?SPARE_OFFER_LIMIT:IDLE_TASK_LIMIT;
+  for(const t of rows){
+    if(ready.length===limit)break;
+    if(!t.for_kind||t.owner||!kindRefusal(s,t,actor))ready.push(`T${t.id}`);
+  }
+  return ready;
 }
 // Spare work goes only to a role whose provider the human listed (any, when the list is empty), and not at all
 // while spare_work is off (T1102).
