@@ -175,28 +175,30 @@ const listIssues = (gh: Gh, repo: string, label: string): Issue[] => JSON.parse(
  * have made a second one, and a reported issue can be put back in its queue.
  */
 function liftHolds(s: Store, gh: Gh, repo: string, clock: number): string[] {
-  const held = new Map<string, Row & { hold: string; issue?: number }>();
-  for (const e of s.all(`SELECT e.entity_id AS task,e.action,e.created_at,e.detail FROM events_all e JOIN blockers b ON b.workspace_id=e.workspace_id AND 'B'||b.id=json_extract(e.detail,'$.hold')
+  const held = new Map<string, Row & { id: number; hold: string; issue?: number }>();
+  for (const e of s.all(`SELECT e.id,e.entity_id AS task,e.action,e.created_at,e.detail FROM events_all e JOIN blockers b ON b.workspace_id=e.workspace_id AND 'B'||b.id=json_extract(e.detail,'$.hold')
     WHERE e.workspace_id=? AND e.entity='task' AND e.action IN ('remote-export-start','remote-export') AND b.status='open' AND json_extract(e.detail,'$.repo')=? ORDER BY e.id`, s.ws, repo)) {
     const { hold, issue } = JSON.parse(String(e.detail)) as { hold: string; issue?: number };
-    held.set(hold, { task: e.task, action: e.action, created_at: e.created_at, hold, issue });
+    held.set(hold, { id: Number(e.id), task: e.task, action: e.action, created_at: e.created_at, hold, issue });
   }
   if (!held.size) return [];
   const all = JSON.parse(gh(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', String(LOOKUP), '--json', 'number,title,state,labels'])) as Issue[];
+  // A list that may be cut short could miss an issue still at work: then nothing is lifted, as nothing is exported.
+  if (all.length >= LOOKUP) return [];
   const released: string[] = [];
-  for (const { task, action, created_at, hold, issue } of held.values()) {
+  for (const { id, task, action, created_at, hold, issue } of held.values()) {
     // An export still under way, or cut off less than ten minutes ago, is left alone.
     if (action === 'remote-export-start' && clock - Date.parse(String(created_at)) < EXPORT_MS) continue;
     const found = all.filter(i => i.number === issue || i.title.startsWith(`${task} `));
-    // The list ends at LOOKUP: an older issue is asked for by its number.
-    if (issue && !found.some(i => i.number === issue)) found.push(JSON.parse(gh(['issue', 'view', String(issue), '--repo', repo, '--json', 'number,title,state,labels'])) as Issue);
     const atWork = (i: Issue): boolean => i.state !== 'CLOSED' && queueNames.some(q => ['ready', 'taken', 'reported'].some(l => i.labels?.some(have => have.name === `${q}-${l}`)));
     if (!found.length || found.some(atWork)) continue;
     const read = s.all("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='remote-import'", s.ws, String(task))
-      .map(e => JSON.parse(String(e.detail)) as Row).find(d => d.repo === repo && found.some(i => i.number === d.issue));
+      .map(e => JSON.parse(String(e.detail)) as Row).find(d => (d.repo ?? repo) === repo && found.some(i => i.number === d.issue));
     if (!read && !found.every(i => i.state === 'CLOSED')) continue;
     const numbers = found.map(i => i.number).join(', ');
-    if (s.tx(() => liftHold(s, hold, read ? `A PC reported in issue ${read.issue}: its report is a note on this task.` : `Closed without a report: issue ${numbers}.`))) released.push(String(task));
+    // An export repeated while GitHub was asked holds the task anew, under the same block.
+    const same = (): boolean => Number(s.get("SELECT max(id) AS id FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('remote-export-start','remote-export')", s.ws, String(task))?.id) === id;
+    if (s.tx(() => same() && liftHold(s, hold, read ? `A PC reported in issue ${read.issue}: its report is a note on this task.` : `Closed without a report: issue ${numbers}.`))) released.push(String(task));
   }
   return released;
 }

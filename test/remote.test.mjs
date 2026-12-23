@@ -22,7 +22,6 @@ else if(a[0]==='label'&&a[1]==='list')out=JSON.stringify(st.labels.map(name=>({n
 else if(a[0]==='label'&&a[1]==='create')st.labels.push(a[2]);
 else if(a[0]==='issue'&&a[1]==='create'){const n=st.issues.length+1;st.issues.push({number:n,title:opt('--title'),body:fs.readFileSync(0,'utf8'),labels:[opt('--label')],updatedAt:new Date().toISOString(),comments:[]});out='https://github.com/'+opt('--repo')+'/issues/'+n+'\\n';}
 else if(a[0]==='issue'&&a[1]==='list'){const l=opt('--label');out=JSON.stringify(st.issues.filter(i=>!l||i.labels.includes(l)).map(({number,title,updatedAt,comments,labels,state='OPEN'})=>({number,title,updatedAt,comments,state,labels:labels.map(name=>({name}))})));}
-else if(a[0]==='issue'&&a[1]==='view'){const {number,title,labels,state='OPEN'}=st.issues.find(x=>x.number===Number(a[2]));out=JSON.stringify({number,title,state,labels:labels.map(name=>({name}))});}
 else if(a[0]==='issue'&&a[1]==='edit'){const i=st.issues.find(x=>x.number===Number(a[2]));if(!st.labels.includes(opt('--add-label')))process.exit(1);i.labels=i.labels.filter(x=>x!==opt('--remove-label')).concat(opt('--add-label'));i.updatedAt=new Date().toISOString();}
 else if(a[0]==='issue'&&a[1]==='comment'){st.issues.find(x=>x.number===Number(a[2])).comments.push({url:'c-'+Math.random(),body:opt('--body')});}
 else {fs.writeFileSync(f,JSON.stringify(st));process.exit(1);}
@@ -450,13 +449,40 @@ test('a reported issue put back in its queue meanwhile keeps the hold, and so do
   assert.deepEqual(remoteImport(fable, {}).released, [task.id]);
 });
 
-test('an issue past the end of the list is asked for by its number', t_ => {
+test('a list of issues that may be cut short lifts nothing', t_ => {
   const { as, state, file } = setup(t_), fable = as('fable');
   const task = addTask(fable, {});
   remoteExport(fable, task.id, {});
   report(state, file, ['pc-taken'], { state: 'CLOSED' });
-  const short = (args, input) => args[1] === 'list' && args.includes('all') ? '[]' : gh(args, input);
-  assert.deepEqual(remoteImport(fable, { gh: short }).released, [task.id]);
+  const full = (args, input) => {
+    const out = gh(args, input);
+    if (args[1] !== 'list' || !args.includes('all')) return out;
+    return JSON.stringify([...JSON.parse(out), ...Array.from({ length: 4999 }, (_, n) => ({ number: n + 2, title: 'x', state: 'CLOSED', labels: [] }))]);
+  };
+  assert.deepEqual(remoteImport(fable, { gh: full }).released, []);
+  assert.deepEqual(remoteImport(fable, {}).released, [task.id]);
+});
+
+test('a cut-off export repeated while the import asks GitHub keeps its hold', t_ => {
+  const { human, as, state, file } = setup(t_), fable = as('fable'), nowMs = Date.now(), later = nowMs + 10 * 60_000;
+  const task = addTask(fable, {});
+  const lost = (args, input) => {
+    const out = gh(args, input);
+    if (args[1] === 'create' && args[0] === 'issue') throw new Error('no answer in time');
+    return out;
+  };
+  assert.throws(() => remoteExport(fable, task.id, { gh: lost, nowMs }), /no answer in time/);
+  report(state, file, ['pc-ready'], { state: 'CLOSED' });
+  const meanwhile = (args, input) => {
+    const out = gh(args, input);
+    if (args[1] === 'list' && args.includes('all')) {
+      report(state, file, ['pc-ready'], { state: 'OPEN' });
+      remoteExport(human, task.id, { nowMs: later });
+    }
+    return out;
+  };
+  assert.deepEqual(remoteImport(fable, { gh: meanwhile, nowMs: later }).released, []);
+  assert.equal(human.task(task.id).status, 'blocked');
 });
 
 test('a cut-off export whose issue was closed gives the task back after its ten minutes', t_ => {
