@@ -20,9 +20,8 @@ if(a[0]==='repo'&&a[1]==='view')out=JSON.stringify({isPrivate:st.private!==false
 else if(a[0]==='label'&&a[1]==='list')out=JSON.stringify(st.labels.map(name=>({name})));
 else if(a[0]==='label'&&a[1]==='create')st.labels.push(a[2]);
 else if(a[0]==='issue'&&a[1]==='create'){const n=st.issues.length+1;st.issues.push({number:n,title:opt('--title'),body:fs.readFileSync(0,'utf8'),labels:[opt('--label')],updatedAt:new Date().toISOString(),comments:[]});out='https://github.com/'+opt('--repo')+'/issues/'+n+'\\n';}
-else if(a[0]==='issue'&&a[1]==='list'){const l=opt('--label');out=JSON.stringify(st.issues.filter(i=>!l||i.labels.includes(l)).map(({number,title,updatedAt,comments,labels})=>({number,title,updatedAt,comments,labels:labels.map(name=>({name}))})));}
+else if(a[0]==='issue'&&a[1]==='list'){const l=opt('--label');out=JSON.stringify(st.issues.filter(i=>!l||i.labels.includes(l)).map(({number,title,updatedAt,comments,labels,state='OPEN'})=>({number,title,updatedAt,comments,state,labels:labels.map(name=>({name}))})));}
 else if(a[0]==='issue'&&a[1]==='edit'){const i=st.issues.find(x=>x.number===Number(a[2]));if(!st.labels.includes(opt('--add-label')))process.exit(1);i.labels=i.labels.filter(x=>x!==opt('--remove-label')).concat(opt('--add-label'));i.updatedAt=new Date().toISOString();}
-else if(a[0]==='issue'&&a[1]==='close')st.issues.find(x=>x.number===Number(a[2])).state='closed';
 else if(a[0]==='issue'&&a[1]==='comment'){st.issues.find(x=>x.number===Number(a[2])).comments.push({url:'c-'+Math.random(),body:opt('--body')});}
 else {fs.writeFileSync(f,JSON.stringify(st));process.exit(1);}
 fs.writeFileSync(f,JSON.stringify(st));process.stdout.write(out);
@@ -204,21 +203,39 @@ test('an issue somebody made by hand gets the ready label when it is exported', 
   assert.deepEqual(state().issues[0].labels, ['effort:high', 'gaming-pc-ready']);
 });
 
-test('of two exports at once the later one closes its own issue', t_ => {
+test('one export of a task at a time: a second is refused before it sends anything, and a failed one gives the claim back', t_ => {
   const { human, as, state } = setup(t_), fable = as('fable');
-  const task = addTask(fable, {});
+  const task = addTask(fable, {}), nowMs = Date.now();
+  const during = [];
   const gh = args => {
     if (args[0] === 'repo') return '{"isPrivate":true}';
-    if (args[1] === 'list') return '[]';
-    // Between this one's look and its record, another export makes issue 1.
-    if (args[1] === 'create' && args[0] === 'issue') { remoteExport(human, task.id, {}); return 'https://github.com/o/r/issues/2\n'; }
-    if (args[1] === 'close') closed.push(args[2]);
-    return '';
-  }, closed = [];
-  assert.throws(() => remoteExport(fable, task.id, { queue: 'gaming-pc', gh }), /issue 2 is closed/);
-  assert.deepEqual(closed, ['2']);
-  assert.deepEqual(state().issues[0].labels, ['pc-ready']);
-  assert.throws(() => remoteExport(fable, task.id, {}), /already exported/);
+    if (args[0] === 'label') {
+      const calls = state().calls.length;
+      assert.throws(() => remoteExport(human, task.id, {}), /being exported by another command/);
+      during.push(...state().calls.slice(calls));
+    }
+    throw new Error('gh was cut off');
+  };
+  assert.throws(() => remoteExport(fable, task.id, { queue: 'gaming-pc', gh }), /cut off/);
+  assert.deepEqual(during, ['repo view']);
+  assert.equal(remoteExport(human, task.id, {}).issue, 1);
+  assert.equal(state().issues.length, 1);
+  // One that ended without a word holds the task for ten minutes, no longer.
+  const other = addTask(fable, { title: 'Another' });
+  fable.tx(() => { fable.event('task', other.id, 'remote-export-start', {}, new Date(nowMs).toISOString()); });
+  assert.throws(() => remoteExport(fable, other.id, { nowMs: nowMs + 9 * 60_000 }), /being exported/);
+  assert.equal(remoteExport(fable, other.id, { nowMs: nowMs + 10 * 60_000 }).issue, 2);
+});
+
+test('a closed issue of the task is refused, and exported once it is open again', t_ => {
+  const { as, state, file } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {}), st = state();
+  st.issues.push({ number: 1, title: `${task.id} Fix the parser`, body: 'x', state: 'CLOSED', labels: ['pc-ready'], updatedAt: new Date().toISOString(), comments: [] });
+  writeFileSync(file, JSON.stringify(st));
+  assert.throws(() => remoteExport(fable, task.id, {}), /issue 1 already, and it is closed/);
+  st.issues[0].state = 'OPEN';
+  writeFileSync(file, JSON.stringify(st));
+  assert.equal(remoteExport(fable, task.id, {}).found, true);
 });
 
 test('an issue already in the other queue is not recorded as sent to this one', t_ => {

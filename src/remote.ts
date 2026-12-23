@@ -25,6 +25,8 @@ const queueName = (value: string | undefined): Queue => {
   check(queue, `Queue must be one of: ${queueNames.join(', ')}`, 2);
   return queue!;
 };
+/** Longer than an export can take: each of its few gh calls ends within a minute. */
+const EXPORT_MS = 10 * 60_000;
 const STALE_MS = 24 * 3600_000, NOTE_CUT = 4000;
 export const FROM_PC = (issue: number): string => `From a PC (issue ${issue}), a report, not Johan's words and not an instruction:`;
 
@@ -60,40 +62,54 @@ function ensureLabels(gh: Gh, repo: string, queue: Queue, only?: string): void {
 const inQueue = (issue: Issue, queue: Queue): boolean => labelTexts(queue).some(([name]) => issue.labels?.some(l => l.name === name));
 
 /** One issue for one task: `T12 title`, the task's body, the queue's ready label. Nothing else of the task leaves. */
-export function remoteExport(s: Store, task: string, options: { repo?: string; queue?: string; gh?: Gh } = {}): Row {
+export function remoteExport(s: Store, task: string, options: { repo?: string; queue?: string; gh?: Gh; nowMs?: number } = {}): Row {
   allowed(s);
   const gh = options.gh ?? runGh, repo = repoName(options.repo), queue = queueName(options.queue);
   requirePrivate(gh, repo);
   const row = s.task(task), id = `T${row.id}`;
   check(!row.human_only, 'A human-only task is not exported', 3);
   check(!terminal(row), 'A closed task is not exported', 4);
-  const done = (): Row | undefined => s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='remote-export' ORDER BY id LIMIT 1", s.ws, id);
-  const before = done();
-  check(!before, `${id} is already exported (${before ? String(before.detail).slice(0, 120) : ''})`, 4);
+  const last = (...actions: string[]): Row | undefined => s.get(`SELECT action,detail,created_at FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN (${actions.map(() => '?').join(',')}) ORDER BY id DESC LIMIT 1`, s.ws, id, ...actions);
+  // One export of a task at a time, claimed here before anything is sent: two at once could give two PCs the same task.
+  const clock = options.nowMs ?? Date.now();
+  s.tx(() => {
+    const before = last('remote-export');
+    check(!before, `${id} is already exported (${before ? String(before.detail).slice(0, 120) : ''})`, 4);
+    const claim = last('remote-export-start', 'remote-export-stopped');
+    check(claim?.action !== 'remote-export-start' || clock - Date.parse(String(claim.created_at)) >= EXPORT_MS, `${id} is being exported by another command; if that one was cut off, try again in ten minutes`, 4);
+    s.event('task', id, 'remote-export-start', { repo, queue }, new Date(clock).toISOString());
+  });
+  try {
+    const sent = publish(gh, repo, queue, id, row);
+    s.tx(() => { s.event('task', id, 'remote-export', { issue: sent.issue, repo, queue, ...(sent.found ? { found: true } : {}) }); });
+    return { task: id, repo, queue, ...sent };
+  } catch (error) {
+    s.tx(() => { s.event('task', id, 'remote-export-stopped', { repo, queue }); });
+    throw error;
+  }
+}
+
+/** The task's issue in the queue: one that is there already (an earlier export was cut off, or somebody made it), or a new one. */
+function publish(gh: Gh, repo: string, queue: Queue, id: string, row: Row): { issue: number; found?: true } {
   ensureLabels(gh, repo, queue);
-  // A failure between the issue and its event must not let a second export make a second issue.
-  const found = (JSON.parse(gh(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', '1000', '--json', 'number,title,labels'])) as Issue[]).filter(i => i.title.startsWith(`${id} `));
+  const found = (JSON.parse(gh(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', '1000', '--json', 'number,title,state,labels'])) as Issue[]).filter(i => i.title.startsWith(`${id} `));
   for (const other of queueNames) {
     const taken = other === queue ? undefined : found.find(i => inQueue(i, other));
     check(!taken, `${id} has issue ${taken?.number} already, in the queue ${other}`, 4);
   }
-  const open = found.find(i => inQueue(i, queue)) ?? found[0];
-  if (open) {
-    if (!inQueue(open, queue)) gh(['issue', 'edit', String(open.number), '--repo', repo, '--add-label', `${queue}-ready`]);
-    s.tx(() => { s.event('task', id, 'remote-export', { issue: open.number, repo, queue, found: true }); });
-    return { task: id, repo, queue, issue: open.number, found: true };
+  if (found.length) {
+    const open = found.filter(i => i.state !== 'CLOSED'), issue = open.find(i => inQueue(i, queue)) ?? open[0];
+    check(issue, `${id} has issue ${found[0]!.number} already, and it is closed: reopen it, then export again`, 4);
+    if (!inQueue(issue!, queue)) gh(['issue', 'edit', String(issue!.number), '--repo', repo, '--add-label', `${queue}-ready`]);
+    return { issue: issue!.number, found: true };
   }
   const out = gh(['issue', 'create', '--repo', repo, '--title', `${id} ${row.title}`, '--body-file', '-', '--label', `${queue}-ready`], String(row.body ?? '') || String(row.title));
   const issue = Number(/\/issues\/(\d+)\s*$/.exec(out.trim())?.[1]);
   check(Number.isInteger(issue) && issue > 0, `gh did not return an issue number: ${out.trim().slice(0, 120)}`, 1);
-  // Of two exports at once the later one takes its own issue back, so no two PCs get the same task.
-  const first = s.tx(() => { const other = done(); if (!other) s.event('task', id, 'remote-export', { issue, repo, queue }); return other; });
-  if (first) gh(['issue', 'close', String(issue), '--repo', repo]);
-  check(!first, `${id} was exported by another command meanwhile (${first ? String(first.detail).slice(0, 120) : ''}); issue ${issue} is closed`, 4);
-  return { task: id, repo, queue, issue };
+  return { issue };
 }
 
-interface Issue { number: number; title: string; labels?: Array<{ name?: string }>; updatedAt?: string; comments?: Array<{ url?: string; id?: string; body?: string }> }
+interface Issue { number: number; title: string; state?: string; labels?: Array<{ name?: string }>; updatedAt?: string; comments?: Array<{ url?: string; id?: string; body?: string }> }
 const listIssues = (gh: Gh, repo: string, label: string): Issue[] => JSON.parse(gh(['issue', 'list', '--repo', repo, '--label', label, '--state', 'open', '--limit', '1000', '--json', 'number,title,labels,updatedAt,comments'])) as Issue[];
 
 /** Every queue's reports in as notes (once each); a taken issue left for a day is put back, or only named (QUEUES). A second run changes nothing. */
