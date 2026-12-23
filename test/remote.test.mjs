@@ -251,6 +251,33 @@ test('an export cut off while its issue was made keeps the claim, and finds that
   assert.deepEqual([issue, found, state().issues.length], [1, true, 1]);
 });
 
+test('a ready label sent with no answer keeps the claim as well', t_ => {
+  const { as } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {}), nowMs = Date.now();
+  const gh = args => {
+    if (args[0] === 'repo') return '{"isPrivate":true}';
+    if (args[0] === 'issue' && args[1] === 'list') return JSON.stringify([{ number: 1, title: `${task.id} Fix the parser`, state: 'OPEN', labels: [] }]);
+    if (args[1] === 'edit') throw new Error('no answer in time');
+    return '[]';
+  };
+  assert.throws(() => remoteExport(fable, task.id, { gh, nowMs }), /no answer in time/);
+  assert.throws(() => remoteExport(fable, task.id, { nowMs: nowMs + 10 * 60_000, repo: 'other/place' }), /may have made an issue there/);
+});
+
+test('a list of issues that may be cut short is not trusted: nothing is made', t_ => {
+  const { as } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {}), made = [];
+  const gh = args => {
+    if (args[0] === 'repo') return '{"isPrivate":true}';
+    if (args[0] === 'label') return '[]';
+    if (args[1] === 'list') return JSON.stringify(Array.from({ length: Number(args[args.indexOf('--limit') + 1]) }, (_, i) => ({ number: i + 1, title: 'x', state: 'CLOSED', labels: [] })));
+    made.push(args);
+    return '';
+  };
+  assert.throws(() => remoteExport(fable, task.id, { gh }), /may be missed; nothing is sent/);
+  assert.deepEqual(made, []);
+});
+
 test('an open issue counts before a closed one in the other queue', t_ => {
   const { as, state, file } = setup(t_), fable = as('fable');
   const task = addTask(fable, {}), st = state(), at = new Date().toISOString(), title = `${task.id} Fix the parser`;

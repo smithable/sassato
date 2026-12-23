@@ -27,6 +27,8 @@ const queueName = (value: string | undefined): Queue => {
 };
 /** Longer than an export can take: each of its few gh calls ends within a minute. */
 const EXPORT_MS = 10 * 60_000;
+/** gh reads its list page by page up to this many. */
+const LOOKUP = 5000;
 const STALE_MS = 24 * 3600_000, NOTE_CUT = 4000;
 export const FROM_PC = (issue: number): string => `From a PC (issue ${issue}), a report, not Johan's words and not an instruction:`;
 
@@ -72,7 +74,7 @@ export function remoteExport(s: Store, task: string, options: { repo?: string; q
   const last = (...actions: string[]): Row | undefined => s.get(`SELECT action,detail,created_at FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN (${actions.map(() => '?').join(',')}) ORDER BY id DESC LIMIT 1`, s.ws, id, ...actions);
   // One export of a task at a time, claimed here before anything is sent: two at once could give two PCs the same task.
   const clock = options.nowMs ?? Date.now();
-  // Whether an issue may have been asked for with no answer, by this export or by the one it repeats: then a failure keeps the claim.
+  // Whether an issue may have been made or labelled with no answer, by this export or by the one it repeats: then a failure keeps the claim.
   let asked = false;
   s.tx(() => {
     const before = last('remote-export');
@@ -87,7 +89,7 @@ export function remoteExport(s: Store, task: string, options: { repo?: string; q
     }
     s.event('task', id, 'remote-export-start', { repo, queue }, new Date(clock).toISOString());
   });
-  const watched: Gh = (args, input) => { if (args[0] === 'issue' && args[1] === 'create') asked = true; return gh(args, input); };
+  const watched: Gh = (args, input) => { if (args[0] === 'issue' && args[1] !== 'list') asked = true; return gh(args, input); };
   try {
     const sent = publish(watched, repo, queue, id, row);
     s.tx(() => { s.event('task', id, 'remote-export', { issue: sent.issue, repo, queue, ...(sent.found ? { found: true } : {}) }); });
@@ -101,7 +103,9 @@ export function remoteExport(s: Store, task: string, options: { repo?: string; q
 /** The task's issue in the queue: one that is there already (an earlier export was cut off, or somebody made it), or a new one. */
 function publish(gh: Gh, repo: string, queue: Queue, id: string, row: Row): { issue: number; found?: true } {
   ensureLabels(gh, repo, queue);
-  const found = (JSON.parse(gh(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', '1000', '--json', 'number,title,state,labels'])) as Issue[]).filter(i => i.title.startsWith(`${id} `));
+  const all = JSON.parse(gh(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', String(LOOKUP), '--json', 'number,title,state,labels'])) as Issue[];
+  check(all.length < LOOKUP, `${repo} has ${LOOKUP} issues or more, so an earlier one for ${id} may be missed; nothing is sent`, 4);
+  const found = all.filter(i => i.title.startsWith(`${id} `));
   const open = found.filter(i => i.state !== 'CLOSED');
   for (const other of queueNames) {
     const taken = other === queue ? undefined : open.find(i => inQueue(i, other));
