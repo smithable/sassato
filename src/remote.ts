@@ -71,12 +71,12 @@ export function remoteExport(s: Store, task: string, options: { repo?: string; q
   const row = s.task(task), id = `T${row.id}`;
   check(!row.human_only, 'A human-only task is not exported', 3);
   check(!terminal(row), 'A closed task is not exported', 4);
-  const last = (...actions: string[]): Row | undefined => s.get(`SELECT action,detail,created_at FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN (${actions.map(() => '?').join(',')}) ORDER BY id DESC LIMIT 1`, s.ws, id, ...actions);
+  const last = (...actions: string[]): Row | undefined => s.get(`SELECT id,action,detail,created_at FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN (${actions.map(() => '?').join(',')}) ORDER BY id DESC LIMIT 1`, s.ws, id, ...actions);
   // One export of a task at a time, claimed here before anything is sent: two at once could give two PCs the same task.
   const clock = options.nowMs ?? Date.now();
   // Whether an issue may have been made or labelled with no answer, by this export or by the one it repeats: then a failure keeps the claim.
   let asked = false;
-  s.tx(() => {
+  const mine = s.tx(() => {
     const before = last('remote-export');
     check(!before, `${id} is already exported (${before ? String(before.detail).slice(0, 120) : ''})`, 4);
     const claim = last('remote-export-start', 'remote-export-stopped');
@@ -87,15 +87,23 @@ export function remoteExport(s: Store, task: string, options: { repo?: string; q
       check(!earlier || earlier === repo, `An export of ${id} to ${earlier} was cut off and may have made an issue there: export it to ${earlier} again`, 4);
       asked = true;
     }
-    s.event('task', id, 'remote-export-start', { repo, queue }, new Date(clock).toISOString());
+    return s.event('task', id, 'remote-export-start', { repo, queue }, new Date(clock).toISOString());
   });
-  const watched: Gh = (args, input) => { if (args[0] === 'issue' && args[1] !== 'list') asked = true; return gh(args, input); };
+  // A machine that slept may wake here after another export took the claim over: then this one sends nothing and leaves the claim alone.
+  const holds = (): boolean => Number(last('remote-export', 'remote-export-start', 'remote-export-stopped')?.id) === mine;
+  const watched: Gh = (args, input) => {
+    if (args[0] === 'issue' && args[1] !== 'list') {
+      check(holds(), `Another export of ${id} took over meanwhile; this one has sent nothing`, 4);
+      asked = true;
+    }
+    return gh(args, input);
+  };
   try {
     const sent = publish(watched, repo, queue, id, row);
     s.tx(() => { s.event('task', id, 'remote-export', { issue: sent.issue, repo, queue, ...(sent.found ? { found: true } : {}) }); });
     return { task: id, repo, queue, ...sent };
   } catch (error) {
-    if (!asked) s.tx(() => { s.event('task', id, 'remote-export-stopped', { repo, queue }); });
+    if (!asked) s.tx(() => { if (holds()) s.event('task', id, 'remote-export-stopped', { repo, queue }); });
     throw error;
   }
 }

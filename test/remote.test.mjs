@@ -251,6 +251,27 @@ test('an export cut off while its issue was made keeps the claim, and finds that
   assert.deepEqual([issue, found, state().issues.length], [1, true, 1]);
 });
 
+test('an export that slept past its ten minutes sends nothing once another has taken over', t_ => {
+  const { human, as, state } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {}), nowMs = Date.now(), later = nowMs + 10 * 60_000;
+  // It sleeps right after its look for an earlier issue; meanwhile another export does the work, or stands before its own request.
+  const slept = (meanwhile, made = []) => ({ made, gh: args => {
+    if (args[0] === 'repo') return '{"isPrivate":true}';
+    if (args[0] === 'label') return '[]';
+    if (args[1] === 'list') { meanwhile(); return '[]'; }
+    made.push(args);
+    return 'https://github.com/o/r/issues/9\n';
+  } });
+  const done = slept(() => remoteExport(human, task.id, { nowMs: later, queue: 'gaming-pc' }));
+  assert.throws(() => remoteExport(fable, task.id, { nowMs, gh: done.gh }), /took over meanwhile/);
+  assert.deepEqual([done.made, state().issues.map(i => i.labels)], [[], [['gaming-pc-ready']]]);
+  const other = addTask(fable, { title: 'Another' });
+  const under = slept(() => { human.tx(() => { human.event('task', other.id, 'remote-export-start', { repo: 'smithable/smithable-private' }, new Date(later).toISOString()); }); });
+  assert.throws(() => remoteExport(fable, other.id, { nowMs, gh: under.gh }), /took over meanwhile/);
+  assert.deepEqual(under.made, []);
+  assert.throws(() => remoteExport(fable, other.id, { nowMs: later }), /being exported by another command/);
+});
+
 test('a ready label sent with no answer keeps the claim as well', t_ => {
   const { as } = setup(t_), fable = as('fable');
   const task = addTask(fable, {}), nowMs = Date.now();
