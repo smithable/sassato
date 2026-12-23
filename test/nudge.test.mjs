@@ -450,11 +450,14 @@ test('T4527 work kept for a kind of worker is in the idle list of its own slots 
   const f=fixture(t);
   setRole(f.s,'opus-1',{kind:'agent',provider:'claude',model:'claude-opus-5-6'});
   setRole(f.s,'sol-1',{kind:'agent',provider:'codex',model:'gpt-6.2-sol'});
-  for(const role of ['opus-1','sol-1'])f.s.run('INSERT INTO sessions(workspace_id,role,provider,started_at,last_seen_at) VALUES(?,?,?,?,?)',
-    f.s.ws,role,'claude',new Date().toISOString(),new Date().toISOString());
+  const begin=(role,provider)=>f.s.run('INSERT INTO sessions(workspace_id,role,provider,started_at,last_seen_at) VALUES(?,?,?,?,?)',
+    f.s.ws,role,provider,new Date().toISOString(),new Date().toISOString());
+  begin('opus-1','claude');
   const kept=Array.from({length:IDLE_TASK_LIMIT+1},(_,n)=>addTask(f.s,{title:`Kept ${n}`,needs:'tier-2',priority:50,forRole:'sol-*'}).id);
   const open=addTask(f.s,{title:'Open to all',needs:'tier-2',priority:1});
   assert.deepEqual(idleOpenWork(f.s,'opus-1'),[open.id],'the kept ones do not crowd it out either');
+  assert.deepEqual(idleOpenWork(f.s,'sol-1'),[open.id],'a slot with no live session cannot take them');
+  begin('sol-1','codex');
   assert.deepEqual(idleOpenWork(f.s,'sol-1'),kept.slice(0,IDLE_TASK_LIMIT));
 });
 
