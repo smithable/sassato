@@ -449,6 +449,18 @@ test('a reported issue put back in its queue meanwhile keeps the hold, and so do
   assert.deepEqual(remoteImport(fable, {}).released, [task.id]);
 });
 
+test('a report an earlier build read counts for the repository its comment is in, and for no other', t_ => {
+  const { human, as, state, file } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {});
+  remoteExport(fable, task.id, {});
+  report(state, file, ['pc-read']);
+  const read = repo => human.tx(() => human.event('task', task.id, 'remote-import', { issue: 1, comment: `https://github.com/${repo}/issues/1#issuecomment-5` }));
+  read('other/place');
+  assert.deepEqual(remoteImport(fable, {}).released, []);
+  read('smithable/smithable-private');
+  assert.deepEqual(remoteImport(fable, {}).released, [task.id]);
+});
+
 test('a list of issues that may be cut short lifts nothing', t_ => {
   const { as, state, file } = setup(t_), fable = as('fable');
   const task = addTask(fable, {});

@@ -186,6 +186,8 @@ function liftHolds(s: Store, gh: Gh, repo: string, clock: number): string[] {
   // A list that may be cut short could miss an issue still at work: then nothing is lifted, as nothing is exported.
   if (all.length >= LOOKUP) return [];
   const released: string[] = [];
+  // A report read by an earlier build names its repository only in the comment's address.
+  const ofRepo = (d: Row): boolean => d.repo ? d.repo === repo : String(d.comment).startsWith(`https://github.com/${repo}/`);
   for (const { id, task, action, created_at, hold, issue } of held.values()) {
     // An export still under way, or cut off less than ten minutes ago, is left alone.
     if (action === 'remote-export-start' && clock - Date.parse(String(created_at)) < EXPORT_MS) continue;
@@ -193,7 +195,7 @@ function liftHolds(s: Store, gh: Gh, repo: string, clock: number): string[] {
     const atWork = (i: Issue): boolean => i.state !== 'CLOSED' && queueNames.some(q => ['ready', 'taken', 'reported'].some(l => i.labels?.some(have => have.name === `${q}-${l}`)));
     if (!found.length || found.some(atWork)) continue;
     const read = s.all("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='remote-import'", s.ws, String(task))
-      .map(e => JSON.parse(String(e.detail)) as Row).find(d => (d.repo ?? repo) === repo && found.some(i => i.number === d.issue));
+      .map(e => JSON.parse(String(e.detail)) as Row).find(d => ofRepo(d) && found.some(i => i.number === d.issue));
     if (!read && !found.every(i => i.state === 'CLOSED')) continue;
     const numbers = found.map(i => i.number).join(', ');
     // An export repeated while GitHub was asked holds the task anew, under the same block.
