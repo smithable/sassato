@@ -59,3 +59,26 @@ test('while nothing is committed, a pass asks only whether anything was', async 
   await waitForWork(waiter, { settle: 0, since: latest(), clock: passes(at), nudge: true, kindMail: 'claim', stopFile: join(dir, 'stop') });
   assert.deepEqual([...at.reads], [['PRAGMA data_version', 5], ['SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?', 5]]);
 });
+
+// A write between the look for kind mail and the rest of the pass must not count as looked at: the mark is read before both.
+for (const [mode, after] of [['claim', 1], ['offer', 1], ['offer', 2]])
+  test(`urgent mail to a kind sent just after look ${after} for it wakes the slot at the next pass (${mode})`, async (t) => {
+    const { s, waiter, dir, latest } = fixture(t);
+    const at = new Date().toISOString();
+    s.run('INSERT INTO sessions(workspace_id,role,provider,started_at,last_seen_at) VALUES(?,?,?,?,?)', s.ws, 'opus-2', 'claude', at, at);
+    const seen = record(waiter), snapshot = waiter.snapshot.bind(waiter);
+    let looks = 0, sent;
+    waiter.snapshot = (fn) => {
+      seen.clear();
+      const result = snapshot(fn);
+      if (!sent && [...seen.keys()].some((sql) => /FROM kind_mail/.test(sql)) && ++looks === after) sent = send(s, ['opus-*'], 'Wake.', { urgent: true });
+      return result;
+    };
+    let n = 0;
+    const clock = { ...passes({}) }, sleep = clock.sleep;
+    clock.sleep = async (ms) => { n++; await sleep(ms); };
+    const woken = await waitForWork(waiter, { settle: 0, since: latest(), timeout: 10, clock, kindMail: mode, stopFile: join(dir, 'stop') });
+    assert.ok(sent, 'the mail was sent inside the pass');
+    assert.notEqual(woken.reason, 'timeout');
+    assert.ok(n <= 2, `woken after ${n} sleeps`);
+  });

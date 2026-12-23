@@ -417,7 +417,8 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   for(;;) {
     options.onPoll?.();
     priority=undefined;
-    let mark=changeMark(s);
+    // Read once, before every other read of the pass: what is written after it, a claim of its own too, is seen by the next pass (T5100).
+    const mark=changeMark(s);
     if(kindMode&&(mark!==seenMark||clock.now()>=kindNext)) {
       const at=clock.now(),look=s.snapshot(()=>({open:claimable(s,actor,at),due:kindDue(s,actor,at)}));
       kindNext=look.due;
@@ -437,7 +438,6 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
       }
       // A due the look could not settle (a claim another waiter must sweep) is looked at again in a minute, never at once.
       if(look.due<=at||look.open.length){const next=s.snapshot(()=>kindDue(s,actor,clock.now()));kindNext=next>clock.now()?next:at+60_000;}
-      mark=changeMark(s); // a claim of its own is read in this pass
     }
     // T2664: the waiters that look for stalls leave a mark that the loop still runs.
     if(options.nudge&&clock.monotonic()>=beatNext){touchBeat(s,actor);beatNext=clock.monotonic()+BEAT_EVERY;}
