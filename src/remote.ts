@@ -52,10 +52,12 @@ function requirePrivate(gh: Gh, repo: string): void {
   check(info.isPrivate === true, `${repo} is not a private repository; nothing is sent`, 3);
 }
 
-function ensureLabels(gh: Gh, repo: string, queue: Queue): void {
-  const have = new Set((JSON.parse(gh(['label', 'list', '--repo', repo, '--limit', '200', '--json', 'name'])) as Row[]).map(l => String(l.name)));
-  for (const [name, text] of labelTexts(queue)) if (!have.has(name)) gh(['label', 'create', name, '--repo', repo, '--color', '5319e7', '--description', text]);
+/** Makes the labels of a queue that are missing, or only the one named. */
+function ensureLabels(gh: Gh, repo: string, queue: Queue, only?: string): void {
+  const have = new Set((JSON.parse(gh(['label', 'list', '--repo', repo, '--limit', '1000', '--json', 'name'])) as Row[]).map(l => String(l.name)));
+  for (const [name, text] of labelTexts(queue)) if (!have.has(name) && (!only || name === only)) gh(['label', 'create', name, '--repo', repo, '--color', '5319e7', '--description', text]);
 }
+const inQueue = (issue: Issue, queue: Queue): boolean => labelTexts(queue).some(([name]) => issue.labels?.some(l => l.name === name));
 
 /** One issue for one task: `T12 title`, the task's body, the queue's ready label. Nothing else of the task leaves. */
 export function remoteExport(s: Store, task: string, options: { repo?: string; queue?: string; gh?: Gh } = {}): Row {
@@ -70,33 +72,40 @@ export function remoteExport(s: Store, task: string, options: { repo?: string; q
   check(!before, `${id} is already exported (${before ? String(before.detail).slice(0, 120) : ''})`, 4);
   ensureLabels(gh, repo, queue);
   // A failure between the issue and its event must not let a second export make a second issue.
-  const open = (JSON.parse(gh(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', '200', '--json', 'number,title,labels'])) as Issue[]).find(i => i.title.startsWith(`${id} `));
+  const found = (JSON.parse(gh(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', '1000', '--json', 'number,title,labels'])) as Issue[]).filter(i => i.title.startsWith(`${id} `));
+  for (const other of queueNames) {
+    const taken = other === queue ? undefined : found.find(i => inQueue(i, other));
+    check(!taken, `${id} has issue ${taken?.number} already, in the queue ${other}`, 4);
+  }
+  const open = found.find(i => inQueue(i, queue)) ?? found[0];
   if (open) {
-    const other = queueNames.find(q => q !== queue && labelTexts(q).some(([name]) => open.labels?.some(l => l.name === name)));
-    check(!other, `${id} has issue ${open.number} already, in the queue ${other}`, 4);
+    if (!inQueue(open, queue)) gh(['issue', 'edit', String(open.number), '--repo', repo, '--add-label', `${queue}-ready`]);
     s.tx(() => { s.event('task', id, 'remote-export', { issue: open.number, repo, queue, found: true }); });
     return { task: id, repo, queue, issue: open.number, found: true };
   }
   const out = gh(['issue', 'create', '--repo', repo, '--title', `${id} ${row.title}`, '--body-file', '-', '--label', `${queue}-ready`], String(row.body ?? '') || String(row.title));
   const issue = Number(/\/issues\/(\d+)\s*$/.exec(out.trim())?.[1]);
   check(Number.isInteger(issue) && issue > 0, `gh did not return an issue number: ${out.trim().slice(0, 120)}`, 1);
-  s.tx(() => { s.event('task', id, 'remote-export', { issue, repo, queue }); });
+  // Of two exports at once the later one takes its own issue back, so no two PCs get the same task.
+  const first = s.tx(() => { const other = done(); if (!other) s.event('task', id, 'remote-export', { issue, repo, queue }); return other; });
+  if (first) gh(['issue', 'close', String(issue), '--repo', repo]);
+  check(!first, `${id} was exported by another command meanwhile (${first ? String(first.detail).slice(0, 120) : ''}); issue ${issue} is closed`, 4);
   return { task: id, repo, queue, issue };
 }
 
 interface Issue { number: number; title: string; labels?: Array<{ name?: string }>; updatedAt?: string; comments?: Array<{ url?: string; id?: string; body?: string }> }
-const listIssues = (gh: Gh, repo: string, label: string): Issue[] => JSON.parse(gh(['issue', 'list', '--repo', repo, '--label', label, '--state', 'open', '--limit', '100', '--json', 'number,title,updatedAt,comments'])) as Issue[];
+const listIssues = (gh: Gh, repo: string, label: string): Issue[] => JSON.parse(gh(['issue', 'list', '--repo', repo, '--label', label, '--state', 'open', '--limit', '1000', '--json', 'number,title,labels,updatedAt,comments'])) as Issue[];
 
 /** Every queue's reports in as notes (once each); a taken issue left for a day is put back, or only named (QUEUES). A second run changes nothing. */
 export function remoteImport(s: Store, options: { repo?: string; gh?: Gh; nowMs?: number } = {}): Row {
   allowed(s);
   const gh = options.gh ?? runGh, repo = repoName(options.repo), clock = options.nowMs ?? Date.now();
   requirePrivate(gh, repo);
-  const noted: string[] = [], skipped: string[] = [], putBack: number[] = [], stillTaken: number[] = [];
+  const noted: string[] = [], skipped: string[] = [], putBack: number[] = [], stillTaken = new Set<number>();
   for (const queue of queueNames) {
     const reports = listIssues(gh, repo, `${queue}-reported`);
     // An issue labelled by hand may be the queue's first, before any export made the label it gets now.
-    if (reports.length) ensureLabels(gh, repo, queue);
+    if (reports.length) ensureLabels(gh, repo, queue, `${queue}-read`);
     for (const issue of reports) {
       const task = /^T(\d+)\b/.exec(issue.title)?.[0];
       const comment = (issue.comments ?? []).at(-1);
@@ -104,10 +113,14 @@ export function remoteImport(s: Store, options: { repo?: string; gh?: Gh; nowMs?
       const key = comment.url ?? comment.id ?? `${issue.number}:${comment.body}`;
       let row: Row;
       try { row = s.task(task); } catch { skipped.push(`#${issue.number}: ${task} not found`); continue; }
-      const seen = s.all("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='remote-import'", s.ws, task).some(e => { try { return (JSON.parse(String(e.detail)) as Row).comment === key; } catch { return false; } });
-      if (!seen) {
-        const body = String(comment.body ?? '').trim().slice(0, NOTE_CUT) || '(empty comment)';
-        s.tx(() => { noteTask(s, task, `${FROM_PC(issue.number)}\n${body}`); s.event('task', task, 'remote-import', { issue: issue.number, comment: key }); });
+      const seen = (): boolean => s.all("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='remote-import'", s.ws, task).some(e => { try { return (JSON.parse(String(e.detail)) as Row).comment === key; } catch { return false; } });
+      const body = String(comment.body ?? '').trim().slice(0, NOTE_CUT) || '(empty comment)';
+      const isNew = s.tx(() => {
+        if (seen()) return false;
+        noteTask(s, task, `${FROM_PC(issue.number)}\n${body}`); s.event('task', task, 'remote-import', { issue: issue.number, comment: key });
+        return true;
+      });
+      if (isNew) {
         try { send(s, [String(row.creator)], `A PC reported on ${task} (issue ${issue.number}); the report is a note on the task.`, { task }); } catch { /* the creator may be gone; the note is written */ }
         noted.push(task);
       }
@@ -116,11 +129,13 @@ export function remoteImport(s: Store, options: { repo?: string; gh?: Gh; nowMs?
     for (const issue of listIssues(gh, repo, `${queue}-taken`)) {
       const touched = Date.parse(issue.updatedAt ?? '');
       if (!Number.isFinite(touched) || clock - touched < STALE_MS) continue;
-      if (!QUEUES[queue].putBack) { stillTaken.push(issue.number); continue; }
+      // Never while another queue's label is on it too: whoever holds it there may still be at work.
+      if (!QUEUES[queue].putBack || queueNames.some(q => q !== queue && inQueue(issue, q))) { stillTaken.add(issue.number); continue; }
+      ensureLabels(gh, repo, queue, `${queue}-ready`);
       gh(['issue', 'edit', String(issue.number), '--repo', repo, '--remove-label', `${queue}-taken`, '--add-label', `${queue}-ready`]);
       gh(['issue', 'comment', String(issue.number), '--repo', repo, '--body', `No change for 24 hours: put back to ${queue}-ready by sassato.`]);
       putBack.push(issue.number);
     }
   }
-  return { repo, noted, skipped, put_back: putBack, still_taken: stillTaken, at: new Date(clock).toISOString() };
+  return { repo, noted, skipped, put_back: putBack, still_taken: [...stillTaken], at: new Date(clock).toISOString() };
 }

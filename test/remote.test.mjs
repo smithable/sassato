@@ -22,6 +22,7 @@ else if(a[0]==='label'&&a[1]==='create')st.labels.push(a[2]);
 else if(a[0]==='issue'&&a[1]==='create'){const n=st.issues.length+1;st.issues.push({number:n,title:opt('--title'),body:fs.readFileSync(0,'utf8'),labels:[opt('--label')],updatedAt:new Date().toISOString(),comments:[]});out='https://github.com/'+opt('--repo')+'/issues/'+n+'\\n';}
 else if(a[0]==='issue'&&a[1]==='list'){const l=opt('--label');out=JSON.stringify(st.issues.filter(i=>!l||i.labels.includes(l)).map(({number,title,updatedAt,comments,labels})=>({number,title,updatedAt,comments,labels:labels.map(name=>({name}))})));}
 else if(a[0]==='issue'&&a[1]==='edit'){const i=st.issues.find(x=>x.number===Number(a[2]));if(!st.labels.includes(opt('--add-label')))process.exit(1);i.labels=i.labels.filter(x=>x!==opt('--remove-label')).concat(opt('--add-label'));i.updatedAt=new Date().toISOString();}
+else if(a[0]==='issue'&&a[1]==='close')st.issues.find(x=>x.number===Number(a[2])).state='closed';
 else if(a[0]==='issue'&&a[1]==='comment'){st.issues.find(x=>x.number===Number(a[2])).comments.push({url:'c-'+Math.random(),body:opt('--body')});}
 else {fs.writeFileSync(f,JSON.stringify(st));process.exit(1);}
 fs.writeFileSync(f,JSON.stringify(st));process.stdout.write(out);
@@ -181,6 +182,43 @@ test('an issue the gaming PC has held for days is named and stays taken', t_ => 
   const result = remoteImport(fable, { nowMs });
   assert.deepEqual([result.put_back, result.still_taken], [[], [1]]);
   assert.deepEqual([state().issues[0].labels, state().issues[0].comments], [['gaming-pc-taken'], []]);
+});
+
+test('an issue the work PC left is not put back while it also stands in the gaming PC\'s queue', t_ => {
+  const { as, state, file } = setup(t_), fable = as('fable');
+  remoteExport(fable, addTask(fable, {}).id, {});
+  const st = state(), nowMs = Date.now();
+  st.issues[0].labels = ['pc-taken', 'gaming-pc-taken']; st.issues[0].updatedAt = new Date(nowMs - 72 * 3600_000).toISOString();
+  writeFileSync(file, JSON.stringify(st));
+  const result = remoteImport(fable, { nowMs });
+  assert.deepEqual([result.put_back, result.still_taken], [[], [1]]);
+  assert.deepEqual(state().issues[0].labels, ['pc-taken', 'gaming-pc-taken']);
+});
+
+test('an issue somebody made by hand gets the ready label when it is exported', t_ => {
+  const { as, state, file } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {}), st = state();
+  st.issues.push({ number: 1, title: `${task.id} Fix the parser`, body: 'x', labels: ['effort:high'], updatedAt: new Date().toISOString(), comments: [] });
+  writeFileSync(file, JSON.stringify(st));
+  assert.equal(remoteExport(fable, task.id, { queue: 'gaming-pc' }).issue, 1);
+  assert.deepEqual(state().issues[0].labels, ['effort:high', 'gaming-pc-ready']);
+});
+
+test('of two exports at once the later one closes its own issue', t_ => {
+  const { human, as, state } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {});
+  const gh = args => {
+    if (args[0] === 'repo') return '{"isPrivate":true}';
+    if (args[1] === 'list') return '[]';
+    // Between this one's look and its record, another export makes issue 1.
+    if (args[1] === 'create' && args[0] === 'issue') { remoteExport(human, task.id, {}); return 'https://github.com/o/r/issues/2\n'; }
+    if (args[1] === 'close') closed.push(args[2]);
+    return '';
+  }, closed = [];
+  assert.throws(() => remoteExport(fable, task.id, { queue: 'gaming-pc', gh }), /issue 2 is closed/);
+  assert.deepEqual(closed, ['2']);
+  assert.deepEqual(state().issues[0].labels, ['pc-ready']);
+  assert.throws(() => remoteExport(fable, task.id, {}), /already exported/);
 });
 
 test('an issue already in the other queue is not recorded as sent to this one', t_ => {
