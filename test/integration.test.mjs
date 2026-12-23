@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { Store, SCHEMA_VERSION } from '../dist/storage.js';
-import { initWorkspace, search } from '../dist/admin.js';
+import { backupDatabase, initWorkspace, search } from '../dist/admin.js';
 import { addTask } from '../dist/tasks.js';
 const bin=resolve('bin/sassato.js');
 function fixture(t) {
@@ -77,6 +77,27 @@ test('workspace isolation, version conflicts, errors and literal FTS input',t=>{
   assert.equal(raw(['bogus']).status,2);
   assert.equal(raw(['add','credential sk-'+'x'.repeat(32),'--as','a']).status,2);
   assert.equal(raw(['add','x','--db','/mnt/c/test.db','--as','a']).status,2);
+});
+// T5100: a copy in steps starts over at every write by another process, and with sessions at work never ended.
+test('a backup ends while another process keeps writing, and is one moment of the database',{timeout:60_000},async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'sassato-backup-')),db=join(dir,'state.db'),copy=join(dir,'copy.db');
+  const s=new Store(db,'human',{create:true});initWorkspace(s,'team',fixtureConfig);s.use('team');
+  s.db.exec('CREATE TABLE filler(x); CREATE TABLE beats(n)');
+  const add=s.db.prepare('INSERT INTO filler VALUES(zeroblob(4000))');s.tx(()=>{for(let i=0;i<8000;i++)add.run();});
+  const writer=spawn(process.execPath,['-e',`const {DatabaseSync}=require('node:sqlite');const d=new DatabaseSync(process.argv[1],{timeout:10000});
+    const beat=()=>{d.exec('INSERT INTO beats VALUES(1)');setTimeout(beat,5);};beat();console.log('writing');`,db],{stdio:['ignore','pipe','ignore']});
+  t.after(()=>{writer.kill();s.close();rmSync(dir,{recursive:true,force:true});});
+  await new Promise(done=>writer.stdout.once('data',done));
+  const beats=()=>Number(s.get('SELECT count(*) n FROM beats').n),before=beats();
+  const ended=await Promise.race([backupDatabase(s,copy).then(()=>true),new Promise(done=>setTimeout(()=>done(false),20_000).unref())]);
+  assert.equal(ended,true,'the copy ended');
+  const read=new Store(copy,'human',{readonly:true});
+  try{
+    assert.equal(read.get('PRAGMA quick_check').quick_check,'ok');
+    assert.equal(read.get('SELECT count(*) n FROM filler').n,8000);
+    assert.ok(Number(read.get('SELECT count(*) n FROM beats').n)>=before);
+  }finally{read.close();}
+  const after=beats();while(beats()===after)await new Promise(done=>setTimeout(done,10));
 });
 test('backup, restore, migration reopening and immediate transaction search durability',async t=>{
   const {dir,db,run,raw}=fixture(t);
