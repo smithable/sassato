@@ -149,7 +149,9 @@ export async function backupDatabase(s: Store, output: string): Promise<Row> {
   mkdirSync(dirname(destination),{recursive:true,mode:0o700});
   // Reserve exclusively: no overwrite of an existing backup or database.
   closeSync(openSync(destination,'wx',0o600));
-  try {await backup(s.db,destination);return {path:destination,scope:'all workspaces',schema:SCHEMA_VERSION};}
+  // T5100: every page in one step, which reads one moment of the database and holds up no writer (WAL). In steps SQLite
+  // starts over whenever another process has written, so with sessions at work a copy of 100 pages a step never ended.
+  try {await backup(s.db,destination,{rate:2_147_483_647});return {path:destination,scope:'all workspaces',schema:SCHEMA_VERSION};}
   catch (error) {unlinkSync(destination);throw error;}
 }
 // A restore whose rules differ from the export beside its destination (T1276) is refused: every export
