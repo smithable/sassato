@@ -23,7 +23,8 @@ export function pendingQuestions(s: Store, human: string): Row {
         asked_by_self: row.asked_by === human,
       };
     });
-    return { for: human, questions };
+    const line = workspaceSettings(s).answer_line;
+    return { for: human, ...(line === undefined ? {} : { answer_line: line }), questions };
   });
 }
 

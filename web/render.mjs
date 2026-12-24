@@ -291,11 +291,13 @@ ${given && !item.options[index] ? `<p class="words"><strong>Recommended:</strong
 }
 
 /** Sassato gives them highest task priority first. Those recorded as asked by the human themself came from an import: folded. */
-export function questionsPage({ at, value }) {
+export function questionsPage({ at, value, line }) {
+  // How the human answers: the workspace's own line, else the terminal's.
+  const how = line ? escape(line) : "For now you answer in a terminal: <code>sassato answer</code>, with the question's number.";
   const older = value.filter((item) => item.asked_by_self);
   const open = value.filter((item) => !item.asked_by_self);
   const list = (items) => `<div class="said">${items.map(questionItem).join("\n")}</div>`;
-  return layout("/questions", "Questions for you", `<p class="lead subtle">${open.length} open. For now you answer in a terminal: <code>sassato answer</code>, with the question's number.</p>
+  return layout("/questions", "Questions for you", `<p class="lead subtle">${open.length} open. ${how}</p>
 ${open.length ? list(open) : '<p class="caption">No question waits for you.</p>'}
 ${older.length ? `<details class="older"><summary>Older questions, imported (${older.length})</summary>${list(older)}</details>` : ""}`, at);
 }
