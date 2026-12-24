@@ -22,12 +22,40 @@ git clone https://github.com/smithable/sassato.git
 cd sassato
 npm ci
 npm run build
-npm pack
-npm install --global ./sassato-0.1.2.tgz
+npm install --global "./$(npm pack --ignore-scripts --silent)"
 ```
 
 `sas` and `sassato` are the same executable. This release is prepared for source
 installation; npm registry publication is a separate step.
+
+## Update
+
+A new version may change the database format the first time it writes, and an older
+version then refuses the database. So stop the workers and take a backup with the version
+you have, before installing the new one. Run this in your checkout, with your workspace
+and your human role in place of `demo` and `alice`. Note the commit you are on first
+(`git rev-parse HEAD`), in case you want to go back:
+
+```sh
+sassato stop --workspace demo --as alice
+sassato backup "$HOME/sassato-before-update-$(date +%Y-%m-%d-%H%M%S).db" --workspace demo --as alice
+git pull
+npm ci
+npm run build
+npm install --global "./$(npm pack --ignore-scripts --silent)"
+sassato migrate
+sassato doctor --workspace demo
+sassato resume-work --workspace demo --as alice
+```
+
+One database holds every workspace, so stop each of yours before the backup. `doctor`
+should report `ok`. Then start your workers again.
+
+To go back, keep everything stopped, check out the commit you noted and run `npm ci`,
+`npm run build` and the install line again. Then move `sassato.db`, `sassato.db-wal` and
+`sassato.db-shm` aside (they are in `~/.local/share/sassato/` unless you chose another
+place) and run `sassato restore BACKUP --db ~/.local/share/sassato/sassato.db`. What was
+written after the backup is not in it.
 
 ## Five-minute example
 
@@ -44,7 +72,7 @@ sassato ask-human T1 'Which greeting?' --options 'Hello|Welcome' --as builder
 sassato humans --as alice
 sassato answer H1 2 --as alice
 sassato note T1 'Changed the greeting and verified it' --as builder
-sassato done T1 --as builder
+sassato done T1 --result 'New greeting' --evidence 'The welcome page shows it' --as builder
 sassato context --as builder --brief
 ```
 

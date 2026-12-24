@@ -149,7 +149,7 @@ function readyViews({ human, asking, at }) {
   return [
     ["working", "Being worked on", (task) => task.status === "doing" || task.status === "review"],
     ["waiting", `Waiting on ${name}`, (task) => unfinished(task) && (theirs(task) || asking?.has(task.id)), byPriority],
-    ["feedback", "Johan’s feedback still open", (task) => unfinished(task) && task.feedback],
+    ["feedback", "Feedback still open", (task) => unfinished(task) && task.feedback],
     ["next", "Next in the queue", (task) => task.status === "open" && !task.owner && !theirs(task), byPriority],
     ["finished", "Finished today", (task) => task.status === "done" && task.finished && day(task.finished) === day(at), (a, b) => b.finished.localeCompare(a.finished)],
   ].map(([id, label, keep, order]) => ({ id, label, keep, order }));
@@ -185,7 +185,7 @@ ${view?.id === "waiting" && !asking ? `<p class="caption lead subtle">Tasks with
 <label class="search">Search<input name="q" value="${escape(search)}" placeholder="Task title or ID" maxlength="200"></label>
 <label>Status<select name="status">${options([["", "All statuses"], ...statuses.map((x) => [x, x])], status)}</select></label>
 <label>Owner<select name="owner">${options([["", "All owners"], ["-", "Unassigned"], ...owners.map((x) => [x, x])], owner)}</select></label>
-<label>Label<select name="feedback">${options([["", "All tasks"], ["1", "Johan’s feedback"]], feedback ? "1" : "")}</select></label>
+<label>Label<select name="feedback">${options([["", "All tasks"], ["1", "Feedback"]], feedback ? "1" : "")}</select></label>
 <button type="submit">Filter</button></form>`;
   if (!records.length) return layout("/tasks", "Tasks", form + '<p class="subtle">No matching tasks.</p>', at);
   const pageLink = (page, label) => {
@@ -195,7 +195,7 @@ ${view?.id === "waiting" && !asking ? `<p class="caption lead subtle">Tasks with
   return layout("/tasks", "Tasks", `${form}<div class="table"><table><thead><tr>
 <th scope="col">ID</th><th scope="col">Task</th><th scope="col">Status</th><th scope="col">Owner</th><th scope="col">Updated</th>
 </tr></thead><tbody>${records.map((task) => `<tr><td>${escape(task.id)}</td><td>${escape(task.title)}
-${task.feedback ? '<br><span class="badge">Johan’s feedback</span>' : ""}</td><td><span class="badge">${escape(task.status)}</span></td>
+${task.feedback ? '<br><span class="badge">Feedback</span>' : ""}</td><td><span class="badge">${escape(task.status)}</span></td>
 <td>${escape(task.owner ?? (task.forRole ? `for ${task.forRole}` : "—"))}</td><td>${time(task.updated)}</td></tr>`).join("")}</tbody></table></div>
 <p class="caption subtle">${filtered.length} matching · Page ${position} of ${pages}</p>
 ${pages > 1 ? `<div class="pager">${position > 1 ? pageLink(position - 1, "Previous") : ""}
@@ -295,7 +295,7 @@ export function questionsPage({ at, value }) {
   const older = value.filter((item) => item.asked_by_self);
   const open = value.filter((item) => !item.asked_by_self);
   const list = (items) => `<div class="said">${items.map(questionItem).join("\n")}</div>`;
-  return layout("/questions", "Questions for you", `<p class="lead subtle">${open.length} open. For now you answer in HA's chat, with the question's number.</p>
+  return layout("/questions", "Questions for you", `<p class="lead subtle">${open.length} open. For now you answer in a terminal: <code>sassato answer</code>, with the question's number.</p>
 ${open.length ? list(open) : '<p class="caption">No question waits for you.</p>'}
 ${older.length ? `<details class="older"><summary>Older questions, imported (${older.length})</summary>${list(older)}</details>` : ""}`, at);
 }
@@ -314,13 +314,13 @@ function verifyParts(line) {
 }
 
 const marks = {
-  released: ["On the beta now", " good"],
+  released: ["Released now", " good"],
   waiting: ["In the next release", " stale"],
-  elsewhere: ["Not part of the beta", ""],
-  unknown: ["Not known if the beta has it", ""],
+  elsewhere: ["Not part of the release", ""],
+  unknown: ["Not known if it is released", ""],
 };
 
-/** What can be looked at on the beta now: it is released, and its closing note says where. */
+/** What can be looked at now: it is released, and its closing note says where. */
 const onBeta = (change) => change.release === "released" && change.tasks.some((task) => verifyParts(task.verify).where);
 
 function changeItem(change) {
@@ -330,27 +330,27 @@ function changeItem(change) {
   const [label, look] = marks[change.release] ?? marks.unknown;
   const inside = change.release !== "elsewhere" && seen.every((part) => part.nothing);
   return `<article class="card change">${change.tasks.map((task, index) => `<div class="task"><h3>${task.title === null ? "Title not shown: it may hold a password or key" : escape(task.title)}</h3>
-<p class="subtle"><a href="/tasks?q=${encodeURIComponent(task.id)}">${escape(task.id)}</a>${task.feedback ? ' <span class="badge">Johan’s feedback</span>' : ""}</p>
+<p class="subtle"><a href="/tasks?q=${encodeURIComponent(task.id)}">${escape(task.id)}</a>${task.feedback ? ' <span class="badge">Feedback</span>' : ""}</p>
 ${seen[index].where ? `<p class="words"><strong>Where to look:</strong> ${linked(seen[index].where)}</p>` : ""}${seen[index].here ? `<p class="words subtle">On this computer: ${escape(seen[index].here)}</p>` : ""}${seen[index].nothing ? `<p class="words subtle">Nothing to see: ${escape(seen[index].nothing)}</p>` : ""}</div>`).join("")}
 <div class="marks"><span class="badge${look}">${label}</span>${inside ? '<span class="badge">Nothing one sees there</span>' : ""}</div><p class="caption subtle">${pull} · ${time(change.merged_at)}</p></article>`;
 }
 
 /** Newest first, by day. Sassato has already held back what may not be described; those tasks are bare numbers here too, without a link. */
 export function changesPage({ at, value: { changes, withheld, evidence, more } }, query, days) {
-  const shows = [["", "All", () => true], ["beta", "To see on the beta", onBeta], ["feedback", "Johan’s feedback", (change) => change.tasks.some((task) => task.feedback)]];
+  const shows = [["", "All", () => true], ["beta", "To see now", onBeta], ["feedback", "Feedback", (change) => change.tasks.some((task) => task.feedback)]];
   const show = shows.find(([id]) => id === query.get("show")) ?? shows[0];
   const address = (id, range) => `/changes?${escape(new URLSearchParams(Object.entries({ show: id, days: String(range) }).filter(([, each]) => each)).toString())}`;
   const listed = changes.filter(show[2]);
   const groups = Map.groupBy(listed, (change) => day(change.merged_at));
   const proven = evidence.state === "current"
-    ? `What the beta runs was looked up ${time(evidence.checked_at)}.`
-    : `<strong>What the beta runs is not known just now</strong>${evidence.checked_at ? `: the last look was ${time(evidence.checked_at)}` : ""}. So nothing is marked as being there.`;
+    ? `What is released was looked up ${time(evidence.checked_at)}.`
+    : `<strong>What is released is not known just now</strong>${evidence.checked_at ? `: the last look was ${time(evidence.checked_at)}` : ""}. So nothing is marked as being there.`;
   return layout("/changes", "What changed", `<nav class="views" aria-label="Time">${[1, 7, 30].map((range) => `<a href="${address(show[0], range)}"${range === days ? ' aria-current="page"' : ""}>${rangeName(range)}</a>`).join("")}</nav>
 <nav class="views" aria-label="Show">${shows.map(([id, label, keep]) => `<a href="${address(id, days)}"${id === show[0] ? ' aria-current="page"' : ""}>${label} <span class="badge">${changes.filter(keep).length}</span></a>`).join("")}</nav>
 <p class="lead subtle">${proven}</p>
 ${[...groups.values()].map((items) => `<h2 class="day">${escape(dayName.format(new Date(items[0].merged_at)))}</h2>${items.map(changeItem).join("\n")}`).join("\n") || '<p class="caption">Nothing to show here.</p>'}
 ${more ? '<p class="caption subtle">There are more changes than fit on this page: choose a shorter time.</p>' : ""}
-${withheld.length ? `<details class="older"><summary>Not described yet (${withheld.length})</summary><p class="caption subtle">Until the beta has them, or someone has read them as safe to show: ${withheld.map(escape).join(", ")}</p></details>` : ""}`, at);
+${withheld.length ? `<details class="older"><summary>Not described yet (${withheld.length})</summary><p class="caption subtle">Until they are released, or someone has read them as safe to show: ${withheld.map(escape).join(", ")}</p></details>` : ""}`, at);
 }
 
 const waits = { merge_lock: " for the merge lock", ci: " for CI", gate: " for a gate", review: " for a review", human: " for a person", another_role: " for another session", not_named: ", no reason given", unconfirmed: ", perhaps for a blocked task", other: " for something else" };

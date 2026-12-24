@@ -4,7 +4,7 @@ Status: contract for foundations, cooperative attended replacement (release 1),
 and enforced unattended replacement (release 2). Ordinary
 Sassato commands remain standalone, deterministic and usable without a supervisor
 or model calls. This document authorizes no installation or live-session takeover.
-Existing [provider probes](provider-capabilities.md) do not prove production handoff.
+Existing [provider probes](https://github.com/smithable/sassato/blob/main/docs/provider-capabilities.md) do not prove production handoff.
 
 ### Current source implementation
 

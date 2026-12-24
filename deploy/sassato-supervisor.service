@@ -7,7 +7,7 @@ After=default.target
 [Service]
 # --as names a role of its own, made by a human at install and in no chain (a report skips its reporter, so a chain
 # member as the service would leave a report about the first member with nobody to tell).
-ExecStart=%h/repos/sassato/bin/sassato supervise run --as supervisor --workspace smithable --interval 60 --locks %h/repos/.merge-lock
+ExecStart=%h/repos/sassato/bin/sassato supervise run --as supervisor --workspace my-project --interval 60 --locks %h/path/to/.merge-lock
 Restart=on-failure
 RestartSec=30
 

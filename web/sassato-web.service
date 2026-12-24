@@ -4,8 +4,8 @@ Description=Sassato read-only web view
 [Service]
 Type=simple
 NoNewPrivileges=yes
-Environment=SASSATO_WEB_WORKSPACE=smithable
-Environment=SASSATO_WEB_HUMAN=johan
+Environment=SASSATO_WEB_WORKSPACE=my-project
+Environment=SASSATO_WEB_HUMAN=alice
 Environment=SASSATO_WEB_PRICES=%h/.config/sassato-web/prices.json
 # ~/.local/bin holds the claude launcher: without it sassato cannot tell that a Claude session runs.
 Environment=PATH=%h/.local/share/fnm/node-versions/v24.21.0/installation/bin:/usr/bin:/bin:%h/.local/bin

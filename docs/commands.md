@@ -2160,7 +2160,7 @@ the stall time on the clock. An explained one is not named.
 nor fill its digest:
 
 ```sh
-sas workspace set --digest-skip '{"fable":["own-work","task-finished"]}' --as johan
+sas workspace set --digest-skip '{"reviewer":["own-work","task-finished"]}' --as alice
 ```
 
 These kinds can be skipped: `own-work`, `open-work`, `spare-work`, `task-finished`, `mail`. Urgent mail, replies, answers,

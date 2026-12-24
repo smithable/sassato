@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join, normalize, resolve } from 'node:path';
+
+// T5038: the README's own commands, run on the packed package without a network, and nothing of one team in what is shipped.
+const root = resolve('.'), readme = readFileSync(join(root, 'README.md'), 'utf8');
+const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const block = (heading) => readme.split(`\n## ${heading}\n`)[1].split('\n## ')[0].split('```sh\n')[1].split('\n```')[0];
+// Fetching and building need a network and are CI's own steps; everything else runs as written.
+const fetches = /^(git (clone|pull)\b|cd sassato$|npm ci$|npm run build$)/;
+const offline = (heading) => block(heading).split('\n').filter((line) => !fetches.test(line)).join('\n');
+const supported = process.platform === 'linux' && spawnSync('script', ['--version']).status === 0;
+
+test('the README install, example, update and way back work on the packed file, offline', { skip: !supported }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-readme-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const checkout = join(dir, 'checkout'), project = join(dir, 'project'), prefix = join(dir, 'prefix'), home = join(dir, 'home');
+  for (const path of [checkout, project, home]) mkdirSync(path);
+  for (const path of ['package.json', ...manifest.files]) cpSync(join(root, path), join(checkout, path), { recursive: true });
+  // Nothing of the caller's npm or Sassato settings: the global install must land in the scratch prefix, never the real one.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(npm_|SASSATO_|XDG_)/i.test(name)));
+  Object.assign(env, { HOME: home, PATH: [join(prefix, 'bin'), dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter),
+    npm_config_prefix: prefix, npm_config_cache: join(dir, 'cache'), npm_config_userconfig: join(dir, 'npmrc'), npm_config_registry: 'http://127.0.0.1:9' });
+  // A person types these in a terminal, so they run in one.
+  const run = (cwd, commands) => {
+    const file = join(dir, 'commands.sh');
+    writeFileSync(file, `set -euo pipefail\n${commands}\n`);
+    const result = spawnSync('script', ['-qefc', `bash '${file}'`, '/dev/null'], { cwd, env, encoding: 'utf8', timeout: 120_000 });
+    assert.equal(result.status, 0, `${commands}\n${result.stdout}\n${result.stderr}`);
+    return result.stdout;
+  };
+  assert.equal(run(checkout, 'npm prefix -g').trim(), prefix);
+  run(checkout, offline('Install from source'));
+  assert.equal(run(project, 'command -v sassato').trim(), join(prefix, 'bin', 'sassato'));
+  const example = run(project, offline('Five-minute example'));
+  assert.match(example, /demo \/ builder/);
+  // The update is run in the checkout, as the README says; the tarball of the install is still there.
+  run(checkout, offline('Update'));
+  const backups = readdirSync(home).filter((name) => /^sassato-before-update-.*\.db$/.test(name));
+  assert.equal(backups.length, 1);
+  const database = join(home, '.local', 'share', 'sassato', 'sassato.db');
+  for (const suffix of ['', '-wal', '-shm']) rmSync(database + suffix, { force: true });
+  run(checkout, `sassato restore '${join(home, backups[0])}' --db '${database}'`);
+  assert.match(run(project, 'sassato show T1 --workspace demo'), /done/);
+});
+
+const shipped = (path) => path === 'package.json' || manifest.files.some((entry) => path === entry || path.startsWith(`${entry}/`));
+
+test('every relative link in a shipped document leads to a shipped file', () => {
+  const documents = manifest.files.filter((path) => path.endsWith('.md'));
+  const broken = documents.flatMap((path) => [...readFileSync(join(root, path), 'utf8').matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/g)]
+    .map((match) => match[1]).filter((link) => !/^[a-z]+:/i.test(link))
+    .map((link) => normalize(join(dirname(path), link))).filter((target) => !shipped(target) || !existsSync(join(root, target)))
+    .map((target) => `${path} -> ${target}`));
+  assert.deepEqual(broken, []);
+});
+
+test('the web view steps name every file the page is made of', () => {
+  const files = new Set(['server.mjs']);
+  for (const file of files) for (const match of readFileSync(join(root, 'web', file), 'utf8').matchAll(/from "\.\/([^"]+)"/g)) files.add(match[1]);
+  const steps = readFileSync(join(root, 'web/README.md'), 'utf8').split('## User service')[1];
+  assert.deepEqual([...files].filter((file) => !steps.includes(`\`${file}\``)), []);
+});
+
+test('the page, the unit files and the examples name no person or team', () => {
+  const paths = [...['examples', 'deploy'].flatMap((folder) => readdirSync(join(root, folder)).map((name) => join(folder, name))),
+    ...readdirSync(join(root, 'web')).filter((name) => /\.(mjs|service|timer)$/.test(name) && name !== 'release-evidence.mjs').map((name) => join('web', name))];
+  const named = /Johan|johan(?!_feedback|Feedback)|hassist|\bHA\b|\b[Tt]he beta\b|Mariehamn|[Ss]mithable(?!\.ai|\/)/;
+  assert.deepEqual(paths.flatMap((path) => readFileSync(join(root, path), 'utf8').split('\n')
+    .filter((line) => named.test(line)).map((line) => `${path}: ${line.trim()}`)), []);
+});
