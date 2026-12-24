@@ -45,9 +45,11 @@ export class Store {
   get caller(): string | null { return this.relay ?? this.actor; }
   path: string;
   private depth = 0;
-  private wrote = false;
+  private changesAtBegin = 0;
+  /** Rows this connection has changed since it opened, by SQLite's own count, so a statement run on `db` itself counts too. */
+  private changes(): number { return Number(this.prepare('SELECT total_changes() n').get()!.n); }
   /** Whether this connection has written in a transaction that is still open: what it reads now may yet be undone. */
-  get uncommitted(): boolean { return this.depth > 0 && this.wrote; }
+  get uncommitted(): boolean { return this.depth > 0 && this.changes() !== this.changesAtBegin; }
   private statements = new Map<string, StatementSync>();
   private authorizedWriter:{workspace:number;actor:string|null}|null=null;
   private readonly credentials:ManagedCredentials;
@@ -105,7 +107,6 @@ export class Store {
       assertManagedWrite(this,this.credentials,this.managedWriteMode);
       this.authorizedWriter={workspace:this.ws,actor:this.actor};
     }
-    this.wrote = true;
     const r = this.prepare(sql).run(...params); return { changes: Number(r.changes), lastInsertRowid: Number(r.lastInsertRowid) };
   }
   tx<T>(fn: () => T): T {
@@ -122,14 +123,14 @@ export class Store {
         try { this.onBusy(attempt); } catch { throw error; }
       }
     }
-    this.depth++; this.wrote = false;
+    this.depth++; this.changesAtBegin = this.changes();
     try { assertManagedWrite(this,this.credentials,this.managedWriteMode);this.authorizedWriter={workspace:this.ws,actor:this.actor};const result = fn(); this.db.exec('COMMIT'); return result; }
     catch (error) { try { this.db.exec('ROLLBACK'); } catch { /* Preserve original error if SQLite already rolled back. */ } throw error; }
     finally { this.depth--;this.authorizedWriter=null; }
   }
   snapshot<T>(fn: () => T): T {
     if (this.depth) return fn();
-    this.db.exec('BEGIN'); this.depth++; this.wrote = false;
+    this.db.exec('BEGIN'); this.depth++; this.changesAtBegin = this.changes();
     try { const result = fn(); this.db.exec('COMMIT'); return result; }
     catch (error) { try { this.db.exec('ROLLBACK'); } catch { /* Preserve original error if SQLite already rolled back. */ } throw error; }
     finally { this.depth--;this.authorizedWriter=null; }
