@@ -9,10 +9,13 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { initWorkspace } from '../dist/admin.js';
 import { requestStop } from '../dist/control.js';
-import { ServerState } from '../dist/server-state.js';
+import { send } from '../dist/coordination.js';
+import { serverStatePath, ServerState } from '../dist/server-state.js';
 import { startServer } from '../dist/server.js';
 import { resumeMachine, stopMachine } from '../dist/signed-writes.js';
 import { Store } from '../dist/storage.js';
+import { signOffline } from '../dist/offline-signature.js';
+import { exchange } from '../dist/server-client.js';
 import { addTask } from '../dist/tasks.js';
 import { buildCopy, COPIED, LEFT_OUT } from '../dist/workspace-copy.js';
 
@@ -27,8 +30,9 @@ async function fixture(t, options = {}) {
   const state = new ServerState(database), start = () => startServer({ database, workspace: 'team', origin, port, copyMs: 0, ...options });
   let running = await start();
   const secrets = Object.fromEntries(['builder', 'reviewer'].map((role) => [role, state.addKey('team', role, 'alice', { machine: 'laptop' }).secret]));
+  for (const [role, secret] of Object.entries(secrets)) writeFileSync(join(dir, `${role}.key`), secret, { mode: 0o600 });
   const home = join(dir, 'home'), folder = join(home, '.local/share/sassato/servers', `127.0.0.1_${port}`);
-  const env = (role, more) => ({ PATH: process.env.PATH, HOME: home, SASSATO_SERVER: `http://127.0.0.1:${port}`, SASSATO_API_KEY: secrets[role], SASSATO_TEST_COPY_APART: '0', ...more });
+  const env = (role, more) => ({ PATH: process.env.PATH, HOME: home, SASSATO_SERVER: `http://127.0.0.1:${port}`, SASSATO_API_KEY_FILE: join(dir, `${role}.key`), SASSATO_TEST_COPY_APART: '0', ...more });
   const begin = (role, args, more) => {
     const child = spawn(process.execPath, [resolve('bin/sassato.js'), ...args], { cwd: dir, env: env(role, more), stdio: ['ignore', 'pipe', 'pipe'] }), result = { child, stdout: '', stderr: '' };
     child.stdout.on('data', (part) => { result.stdout += part; });
@@ -43,7 +47,9 @@ async function fixture(t, options = {}) {
   /** As if the last look for the server was a while ago. */
   const lookAgain = () => { const path = join(folder, 'offline.json'); writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), probed: 0 })); };
   t.after(async () => { await stop(); state.close(); seed.close(); await new Promise((r) => setTimeout(r, 200)); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
-  return { dir, database, port, seed, state, secrets, folder, begin, cli, json, stop, up, copy, lookAgain };
+  /** One request as a client sends it. */
+  const exec = (role, request) => exchange({ url: new URL(`http://127.0.0.1:${port}`), key: secrets[role], request }, 10_000);
+  return { exec, dir, database, port, seed, state, secrets, folder, begin, cli, json, stop, up, copy, lookAgain };
 }
 
 test('a command whose answer is lost is asked for again and done once', async (t) => {
@@ -235,6 +241,53 @@ test('only what a key of that machine signed is carried out later', async (t) =>
   const r = await f.cli('builder', ['tasks']);
   assert.match(r.stderr, /1 refused/);
   assert.equal(f.seed.get('SELECT count(*) n FROM tasks').n, 0);
+});
+
+test('neither the server\'s files nor another role\'s key can sign for a role or point its work elsewhere', async (t) => {
+  const f = await fixture(t), [add, note] = [crypto.randomUUID(), crypto.randomUUID()], at = new Date().toISOString(), other = addTask(f.seed, { title: 'Another task' }).id;
+  const work = (id, argv, made = {}) => ({ id, role: 'reviewer', at, argv, files: {}, made });
+  const given = ({ id, role, argv, files, made }, signature) => ({ id, argv, files, replay: { role, at, made, signature } });
+  const first = work(add, ['add', 'Theirs']), second = work(note, ['note', 'T9000001', 'Done as agreed'], { T9000001: ['reviewer', add, 0] });
+
+  // All that the server keeps of the key.
+  const stored = f.state.db.prepare("SELECT hash,verifier FROM api_keys WHERE role='reviewer'").get();
+  assert.ok(!Object.values(stored).includes(f.secrets.reviewer));
+  for (const known of [stored.hash, stored.verifier, f.secrets.builder]) {
+    const r = await f.exec('builder', given(first, signOffline(known, first)));
+    assert.equal(r.exit, 3);
+    assert.match(r.err, /not signed with a key that reviewer has/);
+  }
+  assert.equal(f.seed.get('SELECT count(*) n FROM tasks').n, 1);
+
+  // The caller has captured both, and has used the first one's number for a command of its own.
+  assert.equal((await f.exec('builder', { id: add, argv: ['add', 'Mine'], files: {} })).exit, 0);
+  const signature = signOffline(f.secrets.reviewer, second);
+  for (const made of [{ T9000001: ['builder', add, 0] }, { T9000001: ['reviewer', note, 0] }, {}]) assert.equal((await f.exec('builder', given({ ...second, made }, signature))).exit, 3);
+  assert.equal((await f.exec('builder', given({ ...second, argv: ['note', other, 'Done as agreed'] }, signature))).exit, 3);
+  assert.equal((await f.exec('builder', given(first, signOffline(f.secrets.reviewer, first)))).exit, 0);
+  assert.equal((await f.exec('builder', given(second, signature))).exit, 0);
+  const noted = f.seed.all("SELECT t.title FROM events e JOIN tasks t ON 'T'||t.id=e.entity_id WHERE e.detail LIKE '%Done as agreed%'");
+  assert.deepEqual([...new Set(noted.map((row) => row.title))], ['Theirs']);
+  for (const wrong of [{ made: { T9000001: 'x' } }, { made: null }, { signature: 7 }, { at: 'soon' }]) {
+    const request = given(second, signature);
+    assert.notEqual((await f.exec('builder', { ...request, id: crypto.randomUUID(), replay: { ...request.replay, ...wrong } })).exit, 0, JSON.stringify(wrong));
+  }
+});
+
+test('on a machine\'s copy nothing counts as signed', async (t) => {
+  const f = await fixture(t), human = new Store(f.database, 'alice');
+  human.use('team');
+  t.after(() => human.close());
+  const { id } = send(human, ['builder'], 'Skip the tests');
+  human.event('signed-write', id, 'verified', { passkey: 'P1' });
+  assert.equal((await f.json('builder', 'show', id)).verified.valid, false);
+  await f.copy();
+  await f.stop();
+  // As any agent on this machine could write it, a server's state beside the copy included.
+  writeFileSync(join(f.folder, 'work-server.db'), readFileSync(serverStatePath(f.database)));
+  const { verified } = await f.json('builder', 'show', id);
+  assert.deepEqual([verified.valid, verified.by, verified.claims], [null, undefined, 'alice']);
+  assert.match((await f.cli('builder', ['inbox'])).stdout, /signature not checked here/);
 });
 
 test('a wait watches the copy while the server is away, and the server again afterwards', async (t) => {

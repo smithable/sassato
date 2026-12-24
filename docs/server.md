@@ -78,8 +78,12 @@ The signature is stored with the record. `sassato show H12` checks it again and 
 "verified": { "valid": true, "by": "alice", "method": "passkey", "passkey": "P1", "at": "…", "proof": "E345" }
 ```
 
-`valid` is false when the record no longer says what was signed. `inbox` and wake text show the same.
-No agent can make such a record through the API.
+`valid` is false when the record no longer says what was signed, or when the passkey is not one the server registered for that
+human. A task that was edited later has `"edited": true` as well: that is ordinary, but what it says now is not signed.
+`inbox` and wake text show the same. No agent can make such a record through the API.
+
+Only the server can check a signature. On a machine's own copy, which every agent there can write, `valid` is `null`: until the
+server is back it counts as unsigned.
 
 It does not prove more than that:
 
@@ -118,6 +122,8 @@ changes, some 20 seconds later, and every 5 minutes otherwise; only the parts th
 | Going on with a task the role has, submitting it, taking one assigned to it | Taking a task that others could take too |
 
 When the server answers again, the commands are carried out there in the order they were given, before anything else from that machine.
+Each is signed with a key made from the role's API key, of which the server has the public half only: neither another role's key nor the
+server's files are enough to send work in a role's name, or to point it at something else.
 
 - New things have numbers such as T9000001 until then. The real numbers replace them, also inside notes and mail, and the
   machine still understands the old ones.
@@ -142,7 +148,8 @@ Not through the server:
 - `report` and `said` in hooks do nothing, silently, so chats are not collected from remote machines.
 
 `index` and `machine` always run locally. `session register --pid` is refused, so remote sessions show their state as `unknown`.
-A checkpoint does not record the state of a remote checkout. Pull request lookups use the `gh` login of the server's account, if it has one.
+A checkpoint does not record the state of a remote checkout. Pull request lookups use the `gh` login of the server's account, if it has one, so every key
+holder can learn the state of a pull request that this login can read: give it access to this workspace's repositories only.
 
 If the server itself is cut off in the middle of a command (a crash, a power cut), it cannot know whether that one was done. The client then says
 so; read `context` and `inbox` before running it again.
@@ -245,5 +252,5 @@ Then start the server with `SASSATO_DB` naming the new file. If you can lose no 
 - One server serves one workspace; run another on another port and address for a second.
 - 12 commands at a time for each key.
 - A restart signs people out of the web app. A sign-in lasts 12 hours.
-- Keys are stored as hashes in `state-server.db` beside the database, with the public halves of passkeys and, for 7 days, the output of commands that wrote something.
+- API keys are stored as hashes, with the public half of what signs offline work, in `state-server.db` beside the database, with the public halves of passkeys and, for 7 days, the output of commands that wrote something.
 - `state-copy/` beside the database is the copy that machines fetch. It can be removed at any time and takes as much space as twice the database.

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { allowed, globalFlags, readArgv, splitCommand } from './cli.js';
 import { check } from './errors.js';
-import type { IdMap } from './temporary-ids.js';
+import type { Made } from './offline-signature.js';
 
 /**
  * What an agent may run through the server. Left out is what acts on the machine it runs on (launch, supervise, jobs,
@@ -45,7 +45,7 @@ export interface RemoteRequest {
   /** The caller's own number for this command: sent again, it is not carried out again. */
   id?: string;
   /** Done on the machine's copy earlier, under the key that signed it. */
-  replay?: { role: string; at: string; mac: string; map: IdMap };
+  replay?: { role: string; at: string; made: Made; signature: string };
 }
 export interface Plan { argv: string[]; command: string; cleanup: () => void }
 

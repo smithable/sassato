@@ -16,7 +16,8 @@ import { MAX_FILE, planCommand, READS, type RemoteRequest } from './server-comma
 import { keyRole, SignedWrites } from './signed-writes.js';
 import { bucketFrom } from './s3.js';
 import { OUTCOME_DAYS, serverStatePath, ServerState, type ApiKey, type Outcome } from './server-state.js';
-import { remap, unresolved } from './temporary-ids.js';
+import type { Offline } from './offline-signature.js';
+import { remap, unresolved, type IdMap } from './temporary-ids.js';
 import { stopStatus } from './control.js';
 import { send } from './coordination.js';
 import { databasePath, Store, type Row } from './storage.js';
@@ -131,17 +132,27 @@ export async function startServer(options: ServeOptions): Promise<{ server: Serv
     return key;
   }
 
-  /** Work done on a machine's copy while the server was away, with the numbers it got there replaced by the real ones. */
-  function replayed(caller: ApiKey, given: RemoteRequest): { key: ApiKey; request: RemoteRequest } {
-    const { role, at, mac, map } = given.replay!, files = given.files ?? {};
-    check(Array.isArray(given.argv) && given.argv.every((arg) => typeof arg === 'string') && map && typeof map === 'object' && Object.values(map).every((ref) => /^[TMHBFK][1-9]\d*$/.test(ref)), 'Invalid request');
-    const key = state.signedBy(caller, role, mac, JSON.stringify([given.id, role, at, given.argv, files]));
+  /** The offline command in a request, and the key that signed it. */
+  function signedWork(caller: ApiKey, given: RemoteRequest): { key: ApiKey; work: Offline } {
+    const { role, at, made, signature } = given.replay!, files = given.files ?? {}, words = (value: unknown): boolean => typeof value === 'string';
+    check(words(role) && words(at) && words(signature) && Array.isArray(given.argv) && given.argv.every(words) && files && typeof files === 'object' && Object.values(files).every(words)
+      && made && typeof made === 'object' && Object.entries(made).every(([ref, from]) => /^[TMHBFK][1-9]\d*$/.test(ref) && Array.isArray(from) && words(from[0]) && words(from[1]) && Number.isSafeInteger(from[2]) && from[2] >= 0), 'Invalid request');
+    const work = { id: given.id!, role, at, argv: given.argv, files, made }, key = state.signedBy(caller, work, signature);
     check(key, `This was not signed with a key that ${role} has on ${caller.machine} now`, 3);
+    return { key, work };
+  }
+  /** Work done on a machine's copy while the server was away, with the numbers it got there replaced by the real ones. */
+  function replayed(key: ApiKey, { argv: words, files, at, made }: Offline): RemoteRequest {
     check(Date.now() - Date.parse(at) < (OUTCOME_DAYS - 1) * 86_400_000, 'This was done too long ago to be carried out now', 4);
     keyRole(s, key.role);
-    const argv = given.argv.map((arg) => remap(arg, map)), missing = argv.map((arg) => unresolved(arg.replace(/^--[a-z-]+=/, ''))).find(Boolean);
-    check(!missing, `It needs ${missing}, which was made on ${caller.machine} and not accepted here`, 4);
-    return { key, request: { argv, files: Object.fromEntries(Object.entries(files).map(([name, content]) => [name, remap(String(content), map)])) } };
+    // Which command made each thing is signed; what its number is here, only this server says.
+    const map: IdMap = Object.fromEntries(Object.entries(made).flatMap(([ref, [role, request, place]]) => {
+      const real = state.madeIn(workspace, key.machine, role, request).filter((each) => each[0] === ref[0])[place];
+      return real ? [[ref, real]] : [];
+    }));
+    const argv = words.map((arg) => remap(arg, map)), missing = argv.map((arg) => unresolved(arg.replace(/^--[a-z-]+=/, ''))).find(Boolean);
+    check(!missing, `It needs ${missing}, which was made on ${key.machine} and not accepted here`, 4);
+    return { argv, files: Object.fromEntries(Object.entries(files).map(([name, content]) => [name, remap(content, map)])) };
   }
   /** The role that did it is told, wherever it is by now. */
   function tellRefused(key: ApiKey, given: RemoteRequest, why: string): void {
@@ -167,8 +178,8 @@ export async function startServer(options: ServeOptions): Promise<{ server: Serv
     const answer = ({ exit, out, err, created }: Outcome): void => { if (out) frame({ out }); if (err) frame({ err }); frame({ exit, created }); res.end(); };
     let key = caller, request = given;
     if (given.replay) {
-      const known = state.signedBy(caller, given.replay.role, given.replay.mac, JSON.stringify([given.id, given.replay.role, given.replay.at, given.argv, given.files ?? {}]));
-      try { ({ key, request } = replayed(caller, given)); }
+      let known: ApiKey | undefined;
+      try { const signed = signedWork(caller, given); known = key = signed.key; request = replayed(key, signed.work); }
       catch (error) {
         if (!(error instanceof AppError)) throw error;
         if (known && !state.beginRequest(known.id, given.id!)) { state.endRequest(known.id, given.id!, { exit: error.code, out: '', err: `sassato: ${error.message}\n`, created: [] }); tellRefused(known, given, error.message); }
@@ -307,9 +318,14 @@ export async function startServer(options: ServeOptions): Promise<{ server: Serv
       case '/enrol/finish': {
         const key = verifyRegistration(rp, given.registration, challenges.verify(purpose, given.challenge));
         accept(key.synced);
-        const added = state.enrol(workspace, given.code, key, given.label || undefined);
+        const human = state.invited(workspace, given.code);
+        check(human, 'This link was used or has expired; ask for a new one', 3);
+        const added = asHuman(human, (store) => state.recorded(store, () => {
+          const row = state.enrol(workspace, given.code, key, given.label || undefined);
+          store.event('passkey', human, 'enrolled', { passkey: row.id, synced: row.synced });
+          return row;
+        }));
         challenges.spend(given.challenge);
-        asHuman(added.human, (store) => store.event('passkey', added.human, 'enrolled', { passkey: added.id, synced: added.synced }));
         log(`${added.human} registered ${added.id}`);
         return json(res, 200, { ok: true });
       }

@@ -577,7 +577,7 @@ function humanOutput(value: unknown, command?: string): string {
       const r = row as Row;
       const waited = r.age_days === undefined ? '' : ` (${[r.asked_by ? `asked by ${r.asked_by}` : null, `${r.age_days} d`, r.untouched ? 'untouched' : null].filter(Boolean).join(', ')})`;
       if (r.kind === 'question' || r.question) return `${r.id} ${r.task_id ?? ''} ${r.question}${waited}\n${r.options?.length ? `  Options: ${r.options.map((o: string,i: number)=>`${i+1}. ${o}`).join(' | ')}\n` : ''}${r.recommendation ? `  Recommend: ${r.recommendation}\n` : ''}${r.command ? `  Command: ${r.command}\n` : ''}`;
-      if (r.title || r.body || r.snippet) return [r.id,r.verified?r.verified.valid?`SIGNED with ${r.verified.by}'s passkey`:'SIGNATURE NOT VALID':null,r.now?'NOW':r.urgent?'URGENT':null,r.status ?? r.state,Array.isArray(r.area)&&(r.type||r.area.length)?`[${[r.type,r.area?.join(',')].filter(Boolean).join(' ')}]`:null,r.owner ?? r.sender ?? r.role,r.title ?? r.key, String(r.snippet ?? r.body ?? '').replace(/\s+/g,' ').slice(0,220), r.answered_in ? `answered in ${r.answered_in}` : null, waited ? waited.trim() : null].filter(v=>v!==null&&v!==undefined&&v!=='').join(' · ');
+      if (r.title || r.body || r.snippet) return [r.id,r.verified?r.verified.valid?`SIGNED with ${r.verified.by}'s passkey`:r.verified.valid===null?'signature not checked here':r.verified.edited?'edited since it was signed':'SIGNATURE NOT VALID':null,r.now?'NOW':r.urgent?'URGENT':null,r.status ?? r.state,Array.isArray(r.area)&&(r.type||r.area.length)?`[${[r.type,r.area?.join(',')].filter(Boolean).join(' ')}]`:null,r.owner ?? r.sender ?? r.role,r.title ?? r.key, String(r.snippet ?? r.body ?? '').replace(/\s+/g,' ').slice(0,220), r.answered_in ? `answered in ${r.answered_in}` : null, waited ? waited.trim() : null].filter(v=>v!==null&&v!==undefined&&v!=='').join(' · ');
       return JSON.stringify(r);
     }).join('\n');
   }
@@ -1269,13 +1269,13 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           try {
             if(command==='api-key list')result=state.keys(s.workspace);
             else if(command==='passkey list')result=state.passkeys(s.workspace);
-            else if(command==='api-key add') {const days=str('days')===undefined?undefined:integer(str('days'),'days',1,3650);result=s.tx(()=>{keyRole(s,given!);const key=state.addKey(s.workspace,given!,human,{machine:need('machine'),days});s.event('api-key',key.id,'added',{role:given,machine:key.machine,expires_at:key.expires_at});return key;});}
-            else if(command==='api-key revoke')result=s.tx(()=>{state.revokeKey(s.workspace,given!);s.event('api-key',given!,'revoked',{});return {id:given,revoked:true};});
-            else if(command==='passkey revoke')result=s.tx(()=>{const owner=state.revokePasskey(s.workspace,given!);s.event('passkey',owner,'revoked',{passkey:given});return {id:given,human:owner,revoked:true};});
+            else if(command==='api-key add') {const days=str('days')===undefined?undefined:integer(str('days'),'days',1,3650);result=state.recorded(s,()=>{keyRole(s,given!);const key=state.addKey(s.workspace,given!,human,{machine:need('machine'),days});s.event('api-key',key.id,'added',{role:given,machine:key.machine,expires_at:key.expires_at});return key;});}
+            else if(command==='api-key revoke')result=state.recorded(s,()=>{state.revokeKey(s.workspace,given!);s.event('api-key',given!,'revoked',{});return {id:given,revoked:true};});
+            else if(command==='passkey revoke')result=state.recorded(s,()=>{const owner=state.revokePasskey(s.workspace,given!);s.event('passkey',owner,'revoked',{passkey:given});return {id:given,human:owner,revoked:true};});
             else {
               const origin=state.origin(s.workspace);check(origin,'Start the server once with serve --origin first: the link names its address',4);
               check(!state.credentials(s.workspace,human).length,`${human} has a passkey already: add another in the web app under Access. If it is lost, run passkey revoke first`,4);
-              result=s.tx(()=>{const code=state.invite(s.workspace,human);s.event('passkey',human,'invited',{});return {human,link:`${origin}/enrol#${code}`,valid_minutes:INVITE_MS/60_000};});
+              result=state.recorded(s,()=>{const code=state.invite(s.workspace,human);s.event('passkey',human,'invited',{});return {human,link:`${origin}/enrol#${code}`,valid_minutes:INVITE_MS/60_000};});
             }
           } finally {state.close();}
           break;

@@ -1,7 +1,7 @@
 // A machine's own copy of the workspace, for as long as the server is away. What is done on it is written to a journal
 // too, and carried out on the server, in order, once that answers again.
 import { spawn } from 'node:child_process';
-import { createHash, createHmac } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request as http } from 'node:http';
 import { request as https } from 'node:https';
@@ -9,7 +9,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { ClientError, Down, exchange, renewCopy, type Call, type Request } from './server-client.js';
-import { FIRST_TEMPORARY, remap, type IdMap } from './temporary-ids.js';
+import { signOffline, type Made } from './offline-signature.js';
+import { FIRST_TEMPORARY, remap, temporaries, type IdMap } from './temporary-ids.js';
 
 /** A server that is away is looked for this often, not by every command. */
 const PROBE_MS = 15_000;
@@ -18,7 +19,7 @@ const HOUR = 3_600_000;
 export interface Copy { at: string; cursor: number; schema: number; workspace: string; hours: number; keys: Record<string, string>; triggers: string[]; size: number; sha256: string; pieces: string[] }
 export interface Outage { since: string; copy_at: string; hours: number; probed: number; cursor: number; first: number }
 interface Ids { next: number; map: IdMap; outages: { first: number; last: number; cursor: number }[] }
-type Line = { entry: Request & { replay: { role: string; at: string; mac: string } } } | { result: { id: string; exit: number; created: string[] } } | { done: { id: string } };
+type Line = { entry: Request & { replay: NonNullable<Request['replay']> } } | { result: { id: string; exit: number; created: string[] } } | { done: { id: string } };
 
 const digest = (value: string): string => createHash('sha256').update(value).digest('hex');
 const at = (folder: string, name: string): string => join(folder, name);
@@ -124,10 +125,13 @@ export async function runOnCopy(call: Call, sent: boolean): Promise<number> {
       }
       process.stderr.write(`sassato: the server does not answer; working on this machine's copy, ${minutes(outage.copy_at)} min old${kept ? '. This is carried out on the server when it is back' : ''}\n`);
       if (kept) {
-        const { id, argv, files } = call.request, when = new Date().toISOString();
-        journal(folder, { entry: { id, argv, files, replay: { role, at: when, mac: createHmac('sha256', digest(call.key)).update(JSON.stringify([id, role, when, argv, files])).digest('hex'), map: {} } } });
+        // Numbers of an earlier outage are known by now; those of this one are signed as the command that made them.
+        const { map } = read<Ids>(folder, 'ids.json') ?? emptyIds(), { id } = call.request, when = new Date().toISOString();
+        const argv = call.request.argv.map((arg) => remap(arg, map)), files = Object.fromEntries(Object.entries(call.request.files).map(([option, content]) => [option, remap(content, map)]));
+        const made = madeBefore(folder, [...argv, ...Object.values(files)]);
+        journal(folder, { entry: { id, argv, files, replay: { role, at: when, made, signature: signOffline(call.key, { id, role, at: when, argv, files, made }) } } });
       }
-      Object.assign(process.env, { SASSATO_DB: at(folder, 'work.db'), SASSATO_ROLE: role, SASSATO_WORKSPACE: copy.workspace, SASSATO_THROUGH_SERVER: '1' });
+      Object.assign(process.env, { SASSATO_DB: at(folder, 'work.db'), SASSATO_ROLE: role, SASSATO_WORKSPACE: copy.workspace, SASSATO_THROUGH_SERVER: '1', SASSATO_ON_COPY: '1' });
       created.length = 0;
       process.exitCode = 0;
       await main(plan.argv);
@@ -137,6 +141,19 @@ export async function runOnCopy(call: Call, sent: boolean): Promise<number> {
     };
     return kept || !existsSync(at(folder, 'work.db')) ? await locked(folder, act) : await act();
   } finally { plan.cleanup(); }
+}
+function lines(folder: string): Line[] {
+  return existsSync(at(folder, 'journal.jsonl'))
+    ? readFileSync(at(folder, 'journal.jsonl'), 'utf8').split('\n').filter(Boolean).flatMap((line) => { try { return [JSON.parse(line) as Line]; } catch { return []; } }) : [];
+}
+/** Which command on this copy made each of the temporary numbers in these texts. */
+function madeBefore(folder: string, texts: string[]): Made {
+  const wanted = new Set(texts.flatMap(temporaries)), roles = new Map<string, string>(), made: Made = {};
+  if (wanted.size) for (const line of lines(folder)) {
+    if ('entry' in line) roles.set(line.entry.id, line.entry.replay.role);
+    else if ('result' in line) for (const ref of line.result.created) if (wanted.has(ref)) made[ref] = [roles.get(line.result.id) ?? '', line.result.id, line.result.created.filter((each) => each[0] === ref[0]).indexOf(ref)];
+  }
+  return made;
 }
 function journal(folder: string, line: Line): void { appendFileSync(at(folder, 'journal.jsonl'), `${JSON.stringify(line)}\n`, { mode: 0o600, flush: true }); }
 
@@ -166,15 +183,14 @@ export async function reconnect(call: Call): Promise<boolean> {
 }
 
 async function carryOut(call: Call, folder: string, outage: Outage): Promise<void> {
-  const ids = read<Ids>(folder, 'ids.json') ?? emptyIds(), lines: Line[] = existsSync(at(folder, 'journal.jsonl'))
-    ? readFileSync(at(folder, 'journal.jsonl'), 'utf8').split('\n').filter(Boolean).flatMap((line) => { try { return [JSON.parse(line) as Line]; } catch { return []; } }) : [];
-  const results = new Map(lines.flatMap((line) => 'result' in line ? [[line.result.id, line.result] as const] : [])), done = new Set(lines.flatMap((line) => 'done' in line ? [line.done.id] : []));
+  const ids = read<Ids>(folder, 'ids.json') ?? emptyIds(), written = lines(folder);
+  const results = new Map(written.flatMap((line) => 'result' in line ? [[line.result.id, line.result] as const] : [])), done = new Set(written.flatMap((line) => 'done' in line ? [line.done.id] : []));
   // Without a result the command was cut off here; the server decides.
-  const entries = lines.flatMap((line) => 'entry' in line ? [line.entry] : []).filter((entry) => (results.get(entry.id)?.exit ?? 0) === 0);
+  const entries = written.flatMap((line) => 'entry' in line ? [line.entry] : []).filter((entry) => (results.get(entry.id)?.exit ?? 0) === 0);
   let refused = 0;
   for (const entry of entries) {
     if (done.has(entry.id)) continue;
-    const answer = await exchange({ ...call, request: { ...entry, replay: { ...entry.replay, map: ids.map } } }, 30_000);
+    const answer = await exchange({ ...call, request: entry }, 30_000);
     if (answer.exit !== 0) { refused++; appendFileSync(at(folder, 'refused.jsonl'), `${JSON.stringify({ at: entry.replay.at, role: entry.replay.role, argv: entry.argv, files: entry.files, why: answer.err.trim() })}\n`, { mode: 0o600 }); }
     else {
       const here = results.get(entry.id)?.created ?? [];
@@ -205,7 +221,7 @@ export async function waitOnCopy(call: Call): Promise<number | undefined> {
   if (!copy || !role) { await new Promise((resolve) => { setTimeout(resolve, PROBE_MS); }); return undefined; }
   const outage = await locked(folder, () => begin(folder));
   // A place the server knows is behind everything on the copy.
-  const env = { ...call.env, SASSATO_DB: at(folder, 'work.db'), SASSATO_ROLE: role, SASSATO_WORKSPACE: copy.workspace, SASSATO_THROUGH_SERVER: '1' };
+  const env = { ...call.env, SASSATO_DB: at(folder, 'work.db'), SASSATO_ROLE: role, SASSATO_WORKSPACE: copy.workspace, SASSATO_THROUGH_SERVER: '1', SASSATO_ON_COPY: '1' };
   delete (env as NodeJS.ProcessEnv).SASSATO_SERVER;
   process.stderr.write(`sassato: watching this machine's copy, ${minutes(outage.copy_at)} min old, until the server is back\n`);
   const child = spawn(process.execPath, [fileURLToPath(new URL('../bin/sassato.js', import.meta.url)), ...call.request.argv], { env, stdio: ['ignore', 'pipe', 'inherit'] });

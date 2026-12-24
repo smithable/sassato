@@ -4,7 +4,9 @@ import { request as http } from 'node:http';
 import { request as https } from 'node:https';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Outage } from './offline-client.js';
+import type { Made } from './offline-signature.js';
 
 const MAX_FILE = 1024 * 1024;
 /** The server speaks at least every 15 seconds while a command runs. */
@@ -23,7 +25,7 @@ export class ClientError extends Error { constructor(message: string, readonly c
 /** The server could not be reached or its answer got lost. `sent`: it may have received the command. */
 export class Down extends Error { constructor(readonly sent: boolean, readonly silent: boolean) { super('The server does not answer'); } }
 
-export interface Request { id: string; argv: string[]; role?: string; workspace?: string; files: Record<string, string>; replay?: { role: string; at: string; mac: string; map: Record<string, string> } }
+export interface Request { id: string; argv: string[]; role?: string; workspace?: string; files: Record<string, string>; replay?: { role: string; at: string; made: Made; signature: string } }
 export interface Call { url: URL; key: string; request: Request; words: string[]; env: NodeJS.ProcessEnv; /** Where this machine keeps its copy; undefined when it keeps none. */ folder?: string }
 export interface Result { exit: number; out: string; err: string; created: string[]; wrote?: boolean }
 
@@ -53,9 +55,8 @@ export function serverAddress(value: string): URL {
   return url;
 }
 export function apiKey(env: NodeJS.ProcessEnv): string {
-  if (env.SASSATO_API_KEY) return env.SASSATO_API_KEY.trim();
   const file = env.SASSATO_API_KEY_FILE;
-  if (!file) throw new ClientError('Set SASSATO_API_KEY_FILE to a file with this role\'s API key, or SASSATO_API_KEY', 3);
+  if (!file) throw new ClientError('Set SASSATO_API_KEY_FILE to a file with this role\'s API key', 3);
   if (statSync(file).mode & 0o077) throw new ClientError('Other users can read the API key file; run chmod 600 on it', 3);
   return readFileSync(file, 'utf8').trim();
 }
@@ -179,7 +180,7 @@ export async function renewCopy(call: Call, age: number): Promise<void> {
   const { spawn } = await import('node:child_process');
   try {
     mkdirSync(call.folder, { recursive: true, mode: 0o700 });
-    spawn(process.execPath, [new URL('./offline-renew.js', import.meta.url).pathname], { detached: true, stdio: 'ignore', env: call.env, cwd: call.folder }).on('error', () => {}).unref();
+    spawn(process.execPath, [fileURLToPath(new URL('./offline-renew.js', import.meta.url))], { detached: true, stdio: 'ignore', env: call.env, cwd: call.folder }).on('error', () => {}).unref();
   } catch { /* no copy, then */ }
 }
 

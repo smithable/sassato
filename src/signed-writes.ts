@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { requestStop, resumeWork, stopStatus } from './control.js';
 import { send } from './coordination.js';
 import { check, id, integer, text } from './errors.js';
-import type { Passkey, ServerState } from './server-state.js';
+import { registeredPasskey, type Passkey, type ServerState } from './server-state.js';
 import type { Row, Store } from './storage.js';
 import { addTask, answerQuestion } from './tasks.js';
 import { mayHoldSecret, plain } from './withhold.js';
@@ -152,7 +152,7 @@ export class SignedWrites {
     const used = verifyAssertion(this.rp, assertion, challenge as string, key);
     accept(used.synced);
     this.state.usedPasskey(key.id, used.signCount);
-    return s.tx(() => {
+    return this.state.recorded(s, () => {
       check(s.requireHuman() === human, 'Not signed in as this human', 3);
       const expected = JSON.parse(pending.payload)[7];
       check(JSON.stringify(bound(s, pending.action)) === JSON.stringify(expected), 'The question changed after you opened it; read it again', 4);
@@ -173,18 +173,28 @@ function proofDetail(payload: string, assertion: Assertion, key: Passkey): Row {
 
 /**
  * Whether a human's passkey signed this record as it stands now; undefined when none did. The signature is checked again
- * at each read. It shows that nothing changed since; that the key is the human's is the server's word.
+ * at each read, with the passkey the server registered. `valid` is null where that cannot be asked: on a machine's copy, which
+ * every agent there can write, and in a database with no server's state beside it.
  */
 export function verifiedBy(s: Store, ref: string): Row | undefined {
   const event = s.get("SELECT id,actor,detail,created_at FROM events_all WHERE workspace_id=? AND entity='signed-write' AND entity_id=? AND action='verified' ORDER BY id DESC LIMIT 1", s.ws, ref);
   if (!event) return undefined;
+  const unchecked = { valid: null, claims: event.actor, proof: `E${event.id}`, reason: 'Signatures are checked on the server only; until then this counts as unsigned' };
+  if (process.env.SASSATO_ON_COPY) return unchecked;
   const base = { by: event.actor, method: 'passkey', at: event.created_at, proof: `E${event.id}` };
   try {
-    const detail = JSON.parse(event.detail), [format, origin, workspace, human, , , action, expected] = JSON.parse(detail.payload);
+    const detail = JSON.parse(event.detail), key = registeredPasskey(s.path, s.workspace, detail.passkey);
+    if (key === null) return unchecked;
+    check(key && key.human === event.actor && key.spki === detail.spki && key.algorithm === detail.algorithm && !(key.revoked_at && Date.parse(event.created_at) > Date.parse(key.revoked_at)), 'Not a passkey of this human');
+    const [format, origin, workspace, human, , , action, expected] = JSON.parse(detail.payload);
     check(format === FORMAT && workspace === s.workspace && human === event.actor, 'Not this record');
     verifyAssertion({ origin, id: new URL(origin).hostname }, { credentialId: '', clientDataJSON: url(detail.client), authenticatorData: url(detail.data), signature: url(detail.signature) },
-      createHash('sha256').update(detail.payload).digest('base64url'), { spki: detail.spki, algorithm: detail.algorithm });
-    check(unchanged(s, ref, human, action, expected), 'Changed since');
+      createHash('sha256').update(detail.payload).digest('base64url'), { spki: key.spki, algorithm: key.algorithm });
+    if (!unchanged(s, ref, human, action, expected)) {
+      // A task goes on being edited, by whoever may; mail and answers do not.
+      check(action.type === 'task' && s.get('SELECT creator FROM tasks WHERE workspace_id=? AND id=?', s.ws, Number(ref.slice(1)))?.creator === human, 'Changed since');
+      return { valid: false, edited: true, reason: 'It was edited after it was signed, so what it says now is not signed', ...base };
+    }
     return { valid: true, passkey: detail.passkey, ...base };
   } catch { return { valid: false, reason: 'The record or its signature is not as it was signed', ...base }; }
 }
@@ -207,5 +217,8 @@ function unchanged(s: Store, ref: string, human: string, action: Action, expecte
 /** For a line of text: who signed it, or a warning when the signature no longer fits. */
 export function verifiedLine(s: Store, ref: string): string | undefined {
   const verified = verifiedBy(s, ref);
-  return verified && (verified.valid ? `Signed with ${verified.by}'s passkey (${verified.proof}).` : `Signature of ${verified.by} NOT valid for this record (${verified.proof}).`);
+  if (!verified) return undefined;
+  if (verified.valid === null) return `Said to be signed by ${verified.claims}, which only the server can check: take it as unsigned until then (${verified.proof}).`;
+  if (verified.edited) return `Edited after ${verified.by} signed it: what it says now is not signed (${verified.proof}).`;
+  return verified.valid ? `Signed with ${verified.by}'s passkey (${verified.proof}).` : `Signature of ${verified.by} NOT valid for this record (${verified.proof}).`;
 }
