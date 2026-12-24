@@ -11,7 +11,7 @@ const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const fences = (markdown) => [...markdown.matchAll(/```(?:sh|bash)\n([\s\S]*?)\n```/g)].map((match) => match[1]);
 const blocks = (heading) => fences(readme.split(`\n## ${heading}\n`)[1].split('\n## ')[0]);
 // Fetching and building need a network and are CI's own steps; everything else runs as written.
-const fetches = /^(git (clone|pull)\b|cd sassato$|npm ci$|npm run build$)/;
+const fetches = /^(git (clone|pull)\b.*|cd sassato|npm ci|npm run build) &&$/;
 const offline = (block) => block.split('\n').filter((line) => !fetches.test(line)).join('\n');
 const supported = process.platform === 'linux' && spawnSync('script', ['--version']).status === 0;
 
@@ -26,9 +26,10 @@ test('the README install, example, update and way back work on the packed file, 
   Object.assign(env, { HOME: home, PATH: [join(prefix, 'bin'), dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter),
     npm_config_prefix: prefix, npm_config_cache: join(dir, 'cache'), npm_config_userconfig: join(dir, 'npmrc'), npm_config_registry: 'http://127.0.0.1:9' });
   // A person types these in a terminal, so they run in one.
-  const run = (cwd, commands) => {
+  const run = (cwd, commands, strict = false) => {
     const file = join(dir, 'commands.sh');
-    writeFileSync(file, `set -euo pipefail\n${commands}\n`);
+    // The README's chains run as pasted; only lists of separate lines need the shell to stop by itself.
+    writeFileSync(file, `${strict ? 'set -euo pipefail\n' : ''}${commands}\n`);
     const result = spawnSync('script', ['-qefc', `bash '${file}'`, '/dev/null'], { cwd, env, encoding: 'utf8', timeout: 120_000 });
     assert.equal(result.status, 0, `${commands}\n${result.stdout}\n${result.stderr}`);
     return result.stdout;
@@ -36,23 +37,44 @@ test('the README install, example, update and way back work on the packed file, 
   assert.equal(run(checkout, 'npm prefix -g').trim(), prefix);
   run(checkout, offline(blocks('Install from source')[0]));
   assert.equal(run(project, 'command -v sassato').trim(), join(prefix, 'bin', 'sassato'));
-  const example = run(project, offline(blocks('Five-minute example')[0]));
+  const example = run(project, blocks('Five-minute example')[0], true);
   assert.match(example, /demo \/ builder/);
   // The update is run in the checkout, as the README says; the tarball of the install is still there.
-  // Three blocks: stop and back up, install the new version, and the last step of the way back.
-  const update = blocks('Update');
-  assert.equal(update.length, 3);
-  run(checkout, offline(update[0]));
-  run(checkout, offline(update[1]));
+  const [update, back] = blocks('Update');
+  run(checkout, offline(update));
   const backups = readdirSync(home).filter((name) => /^sassato-before-update-.*\.db$/.test(name));
   assert.equal(backups.length, 1);
   const database = join(home, '.local', 'share', 'sassato', 'sassato.db');
   for (const suffix of ['', '-wal', '-shm']) rmSync(database + suffix, { force: true });
-  run(checkout, `sassato restore '${join(home, backups[0])}' --db '${database}'`);
-  run(checkout, offline(update[2]));
+  run(checkout, back.replace('BACKUP_FILE', `'${join(home, backups[0])}'`));
   // The restored workspace takes work again.
-  run(project, "sassato add 'After the way back' --for builder --workspace demo --as alice\nsassato take T2 --workspace demo --as builder");
+  run(project, "sassato add 'After the way back' --for builder --workspace demo --as alice\nsassato take T2 --workspace demo --as builder", true);
   assert.match(run(project, 'sassato show T1 --workspace demo'), /done/);
+});
+
+test('a failed step ends the README\'s install, update and way back, as pasted', { skip: process.platform !== 'linux' }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-steps-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // Stand-ins that only write down the call; the one numbered FAIL fails, and a failed pack prints nothing.
+  const stubs = `step() { echo "$*" >> log; [ "$(wc -l < log)" -ne "$FAIL" ]; }
+git() { step git "$@"; }
+sassato() { step sassato "$@"; }
+cd() { :; }
+npm() { step npm "$@" || return 4; if [ "$1" = pack ]; then : > package.tgz; echo package.tgz; fi; }`;
+  const paste = (block, fail) => {
+    for (const name of ['log', 'package.tgz']) rmSync(join(dir, name), { force: true });
+    const { status } = spawnSync('bash', ['-c', `${stubs}\n${block}`], { cwd: dir, env: { ...process.env, FAIL: String(fail) }, encoding: 'utf8' });
+    return { status, calls: readFileSync(join(dir, 'log'), 'utf8').trim().split('\n') };
+  };
+  for (const block of [blocks('Install from source')[0], ...blocks('Update')]) {
+    const whole = paste(block, 0);
+    assert.equal(whole.status, 0, block);
+    whole.calls.forEach((call, index) => {
+      const failed = paste(block, index + 1);
+      assert.notEqual(failed.status, 0, call);
+      assert.equal(failed.calls.length, index + 1, `ran on after a failed ${call}`);
+    });
+  }
 });
 
 const shipped = (path) => path === 'package.json' || manifest.files.some((entry) => path === entry || path.startsWith(`${entry}/`));
