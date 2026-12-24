@@ -426,6 +426,28 @@ test('a report the first role neither acknowledges nor writes after goes on to t
   assert.equal(f.mail('a', 'Not acknowledged by').length, 1, 'not again for the same role the next day, which is told again by the first hop');
 });
 
+test('a write by the first role answers the reports before it, not the one after, and is read once for all of them (T5228)', (t) => {
+  const f = fixture(t);
+  setWorkspaceSettings(f.s, { nudge_chain: ['lead', 'a'] });
+  const silent = (role) => { for (const [action, detail] of [['armed', { idle_minutes: 50 }], ['ended', { reason: 'timeout' }]]) f.as(role, () => f.s.tx(() => f.s.event('waiter', role, action, detail))); };
+  silent('b');
+  f.later(1.5);
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  f.later(0.1);
+  f.as('lead', () => noteTask(f.s, addTask(f.s, { title: 'Own work' }).id, 'writing'));
+  f.later(0.1);
+  f.as('c', () => f.s.tx(() => f.s.event('nudge', 'd', 'escalated', { to: 'lead', mail: Number(send(f.s, ['lead'], 'd has written nothing', { watcher: true }).id.slice(1)) })));
+  f.later(1);
+  const get = f.s.get.bind(f.s); let reads = 0;
+  f.s.get = (sql, ...values) => { if (/SELECT created_at FROM events WHERE workspace_id=\? AND id>\? AND actor=\?/.test(sql) && values[2] === 'lead') reads++; return get(sql, ...values); };
+  f.as('c', () => tellStalls(f.s, Date.now()));
+  delete f.s.get;
+  const on = f.mail('a', 'Not acknowledged by lead');
+  assert.equal(on.length, 1);
+  assert.match(on[0].body, /d has written nothing/);
+  assert.equal(reads, 2, 'once for the look and once again inside the write');
+});
+
 test('an acknowledgement, or a write by the first role, keeps the report where it is (T2227)', (t) => {
   for (const answer of ['ack', 'write']) {
     const f = fixture(t);
