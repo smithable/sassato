@@ -871,7 +871,7 @@ const unfinished = (s: Store): string[] =>
     return lastStep(s, role) === 'started' || !!unsuspended(s, role) || (block?.action === 'blocked' && !since(s, role, 'told', block.id));
   });
 
-/** The acting round, with what the workers setting would have decided logged beside it (T4725); the round never reads that. */
+/** The acting round, with what the workers setting would have decided logged beside it at every tenth (T4725, T5214); the round never reads that. */
 export async function successorRound(s: Store, now: number, io: RoundIo): Promise<void> {
   const would = workersBefore(s, now, io);
   try { await actingRound(s, now, io); }

@@ -627,7 +627,9 @@ the supervisor logs what it would decide beside what it decided, and `sassato wo
   that has a free place, within `maximum_workers` and the room on the machine; else it waits, with the reason per model. A
   task named for a role with no session waits for a place of that role's model. No role name is chosen for a start.
 - **The log.** An event `workers` with `acted: false`, `finished` or `ready`, `setting`, `reason` and `today`: once for each
-  pair of decisions while the task's version (or the generation) stands and the service runs. With no number set, during
+  pair of decisions while the task's version (or the generation) stands and the service runs. It is made in the service's
+  first round and in every tenth after it (T5214), so what stood only between two of those is not in it; `sassato workers`
+  shows the present at any time. With no number set, during
   a STOP of the supervisor or during an install hold there is none. A failure is logged as `skipped` and the round goes on.
 
 ### A start's place, and what it runs on (T4726)

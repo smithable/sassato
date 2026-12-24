@@ -206,6 +206,17 @@ test('a round with numbers set records what a round without them records, and lo
   assert.equal(new Set(first.map((x) => JSON.stringify(x))).size, first.length, 'nothing is said twice');
 });
 
+test('the comparison is made in the first round and every tenth after it (T5214)', async (t) => {
+  const f = fixture(t, { workers: `${NEW}=1` }), log = [], io = { log: (e) => log.push(e), locks: [], room: ROOM }, said = [];
+  for (let round = 1; round <= 21; round++) {
+    const id = f.task(`Ready ${round}`), from = log.length;
+    await f.as('lead', () => successorRound(f.s, Date.now(), io)).finally(() => { f.s.actor = 'human'; });
+    const ready = log.slice(from).filter((e) => e.event === 'workers' && e.acted === false).map((e) => e.ready);
+    if (ready.length) said.push([round, ready.length, ready.includes(id)]);
+  }
+  assert.deepEqual(said, [[1, 1, true], [11, 10, true], [21, 10, true]], 'and nothing that still stands is left out');
+});
+
 test('a report that fails is logged and the round goes on', async (t) => {
   const f = fixture(t, { workers: `${NEW}=1`, placement: ['opus-1'] });
   f.live('opus-1', { model: NEW }); f.s.run("UPDATE managed_workers SET context='{' WHERE role='opus-1'");

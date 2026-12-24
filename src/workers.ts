@@ -299,8 +299,13 @@ function today(s: Store, x: Would): { text: string; key: string } {
 const saidBy = new WeakMap<object, Map<string, Set<string>>>();
 type Log = (entry: Row) => void;
 
+/** T5214: the comparison is a quarter of a round's work and decides nothing, so it is made in the first round and every tenth after it. */
+const EVERY = 10, rounds = new WeakMap<object, number>();
 /** Before the round's own decisions. A failure is logged and leaves the round alone. */
 export function workersBefore(s: Store, now: number, io: { log: Log; room?: Room }): Would[] {
+  const round = rounds.get(io.log) ?? 0;
+  rounds.set(io.log, round + 1);
+  if (round % EVERY) return [];
   try { return s.snapshot(() => wouldDecide(s, { now, room: io.room })) ?? []; } catch (error) { failed(io.log, error); return []; }
 }
 /** After them: a line per worker or task with both decisions, once for each pair while the task's version stands. */
