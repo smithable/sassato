@@ -39,6 +39,11 @@ and your human role in place of `demo` and `alice`. Note the commit you are on f
 ```sh
 sassato stop --workspace demo --as alice
 sassato backup "$HOME/sassato-before-update-$(date +%Y-%m-%d-%H%M%S).db" --workspace demo --as alice
+```
+
+Go on only when the backup has printed the path of its file:
+
+```sh
 git pull
 npm ci
 npm run build
@@ -48,14 +53,19 @@ sassato doctor --workspace demo
 sassato resume-work --workspace demo --as alice
 ```
 
-One database holds every workspace, so stop each of yours before the backup. `doctor`
-should report `ok`. Then start your workers again.
+One database holds every workspace, so stop each of yours before the backup, and run
+`resume-work` for each afterwards. `doctor` should report `ok`. Then start your workers again.
 
 To go back, keep everything stopped, check out the commit you noted and run `npm ci`,
 `npm run build` and the install line again. Then move `sassato.db`, `sassato.db-wal` and
 `sassato.db-shm` aside (they are in `~/.local/share/sassato/` unless you chose another
 place) and run `sassato restore BACKUP --db ~/.local/share/sassato/sassato.db`. What was
-written after the backup is not in it.
+written after the backup is not in it. The backup was taken while the work was stopped, so
+resume each workspace:
+
+```sh
+sassato resume-work --workspace demo --as alice
+```
 
 ## Five-minute example
 

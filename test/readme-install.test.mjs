@@ -8,10 +8,11 @@ import { delimiter, dirname, join, normalize, resolve } from 'node:path';
 // T5038: the README's own commands, run on the packed package without a network, and nothing of one team in what is shipped.
 const root = resolve('.'), readme = readFileSync(join(root, 'README.md'), 'utf8');
 const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-const block = (heading) => readme.split(`\n## ${heading}\n`)[1].split('\n## ')[0].split('```sh\n')[1].split('\n```')[0];
+const fences = (markdown) => [...markdown.matchAll(/```(?:sh|bash)\n([\s\S]*?)\n```/g)].map((match) => match[1]);
+const blocks = (heading) => fences(readme.split(`\n## ${heading}\n`)[1].split('\n## ')[0]);
 // Fetching and building need a network and are CI's own steps; everything else runs as written.
 const fetches = /^(git (clone|pull)\b|cd sassato$|npm ci$|npm run build$)/;
-const offline = (heading) => block(heading).split('\n').filter((line) => !fetches.test(line)).join('\n');
+const offline = (block) => block.split('\n').filter((line) => !fetches.test(line)).join('\n');
 const supported = process.platform === 'linux' && spawnSync('script', ['--version']).status === 0;
 
 test('the README install, example, update and way back work on the packed file, offline', { skip: !supported }, (t) => {
@@ -33,17 +34,24 @@ test('the README install, example, update and way back work on the packed file, 
     return result.stdout;
   };
   assert.equal(run(checkout, 'npm prefix -g').trim(), prefix);
-  run(checkout, offline('Install from source'));
+  run(checkout, offline(blocks('Install from source')[0]));
   assert.equal(run(project, 'command -v sassato').trim(), join(prefix, 'bin', 'sassato'));
-  const example = run(project, offline('Five-minute example'));
+  const example = run(project, offline(blocks('Five-minute example')[0]));
   assert.match(example, /demo \/ builder/);
   // The update is run in the checkout, as the README says; the tarball of the install is still there.
-  run(checkout, offline('Update'));
+  // Three blocks: stop and back up, install the new version, and the last step of the way back.
+  const update = blocks('Update');
+  assert.equal(update.length, 3);
+  run(checkout, offline(update[0]));
+  run(checkout, offline(update[1]));
   const backups = readdirSync(home).filter((name) => /^sassato-before-update-.*\.db$/.test(name));
   assert.equal(backups.length, 1);
   const database = join(home, '.local', 'share', 'sassato', 'sassato.db');
   for (const suffix of ['', '-wal', '-shm']) rmSync(database + suffix, { force: true });
   run(checkout, `sassato restore '${join(home, backups[0])}' --db '${database}'`);
+  run(checkout, offline(update[2]));
+  // The restored workspace takes work again.
+  run(project, "sassato add 'After the way back' --for builder --workspace demo --as alice\nsassato take T2 --workspace demo --as builder");
   assert.match(run(project, 'sassato show T1 --workspace demo'), /done/);
 });
 
@@ -71,4 +79,17 @@ test('the page, the unit files and the examples name no person or team', () => {
   const named = /Johan|johan(?!_feedback|Feedback)|hassist|\bHA\b|\b[Tt]he beta\b|Mariehamn|[Ss]mithable(?!\.ai|\/)/;
   assert.deepEqual(paths.flatMap((path) => readFileSync(join(root, path), 'utf8').split('\n')
     .filter((line) => named.test(line)).map((line) => `${path}: ${line.trim()}`)), []);
+});
+
+test('the commands in shipped documents name no person or team', () => {
+  const documents = manifest.files.filter((path) => path.endsWith('.md') && path !== 'CHANGELOG.md');
+  // Command blocks, inline commands with their options, and the JSON a reader copies.
+  const commands = documents.flatMap((path) => {
+    const text = readFileSync(join(root, path), 'utf8');
+    const inline = [...text.replace(/```[\s\S]*?```/g, '').matchAll(/`([^`\n]*--[^`\n]*)`/g)].map((match) => match[1]);
+    return [...fences(text), ...inline, ...text.match(/\{"version":1,"controller_id"[^`]*\}/g) ?? []].map((command) => `${path}: ${command}`);
+  });
+  // This setup's roles and people; `--johan-feedback` is the name of a flag the program has.
+  const named = /\bfable\b(?!-)|Fable|hassist|(?<!-)\bjohan\b(?!-feedback)|Johan|--as ha\b|--workspace smithable/;
+  assert.deepEqual(commands.flatMap((command) => command.split('\n').filter((line) => named.test(line)).map((line) => `${command.split(':')[0]}: ${line.trim()}`)), []);
 });
