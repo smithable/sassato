@@ -18,21 +18,21 @@ Programmatic callers use `askHuman` and `humanQueue`; the old named exports are 
 Markdown exports now use only `humans.md` for the human queue. Existing human role names,
 questions, answers and audit records remain unchanged.
 
-For an existing Smithable workspace, inspect `workspace settings` and explicitly retain
-`default_human: "johan"` if that is the intended recipient. No role rename or named
-compatibility logic is needed. An authorized human can run:
+For an existing workspace, inspect `workspace settings` and explicitly retain the
+`default_human` it needs. No role rename or named compatibility logic is needed. An
+authorized human can run:
 
 ```sh
-sassato workspace set --default-human johan --import-timezone Europe/Mariehamn --workspace smithable --as johan
-sassato workspace set --import-answer-markers '["Johan answered", "Johan’s answers", "Johan:"]' --workspace smithable --as johan
+sassato workspace set --default-human alice --import-timezone Europe/Stockholm --workspace my-project --as alice
+sassato workspace set --import-answer-markers '["Alice answered", "Alice’s answers", "Alice:"]' --workspace my-project --as alice
 ```
 
-If historical documents use `human assistant` / `human assistance` for `hassist` or
-`Mariehamn` for `Europe/Mariehamn`, configure those aliases explicitly, as shown in the
-example below. Alias targets must already be configured roles.
+If historical documents use another name for a role, such as `human assistant`, or a
+short name for a time zone, configure those aliases explicitly, as shown in the example
+below. Alias targets must already be configured roles.
 
 Add any other historical answer prefixes that the source documents use; see the
-[Smithable example configuration](../examples/smithable.config.json). Repeating `init`
+[import example](../examples/import.config.json). Repeating `init`
 does not apply settings to an existing workspace. Preview an import again after changing
 its markers, and use `import --repair` only after reviewing the proposed metadata repair.
 An answer already stored in Sassato does not need re-importing.

@@ -121,7 +121,7 @@ yet: [supervisor.md](supervisor.md), "A supervised generation" and after.
 Step 2b-ii (T2228): `workspace set --actuate-roles b` (human only, a subset of `replace_roles`, off by
 default, `none` clears; leaving `replace_roles` drops the role) is the switch for acting on `would replace`, for fixture
 providers (a real provider needs `real_roles` too). The role is then replaced by TERM to its recorded process and the start of a successor, at most one
-role per round; a change on the way blocks the role and tells `--replace-tells hassist,fable` (human only, the first
+role per round; a change on the way blocks the role and tells `--replace-tells assistant,lead` (human only, the first
 urgently; `none` or unset: the nudge chain). `supervise unblock ROLE --reason TEXT` (human or named relay) lifts the block and
 resumes nothing (its output says so and names the two commands that follow for a dead role; the service logs that once, then stays quiet about a dead role a human has cleared, T2688); `supervise retire ROLE --reason TEXT` (human or named relay) removes the record of a generation that is
 positively gone, so that the role can be launched again. What it does, cannot yet do and cannot see: [supervisor.md](supervisor.md), "Unattended same-role
@@ -380,7 +380,7 @@ imported item without manufacturing a new claim. Human-only restrictions still a
 
 Johan's rule (H422, 2026-12-11): the session that did the work proposes the close, and a second session
 confirms it. It is on once a human names two agent roles:
-`workspace set --close-confirmers fable,hassist --as HUMAN` (`none` turns it off; off is the default, and then
+`workspace set --close-confirmers lead,assistant --as HUMAN` (`none` turns it off; off is the default, and then
 `done` closes at once, as before).
 
 - An agent's `done`, with the same checks as before, leaves the task `done` and **closing**: `show`, `tasks`
@@ -494,7 +494,7 @@ never wakes anyone, is never ready work, and needs no check first whether it is 
 | `feedback list [--kind K] [--author ROLE] [--all] [--limit N] [--after K1]` | Open feedback, oldest first, 50 per page; `--all` includes closed ones |
 | `feedback close K1 --task T1 \| --fact KEY \| --dropped REASON` | Closes it as a task, a rule (a fact, which must exist) or a stated no. Only a human, or a role a human named in `feedback_closers` |
 
-- `workspace set --feedback-closers fable --as HUMAN` names the roles besides humans that close feedback
+- `workspace set --feedback-closers lead --as HUMAN` names the roles besides humans that close feedback
   (`none` clears the list; the default is none, so only humans close it).
 - Humans and the roles in `feedback_closers` see `feedback: open=N · oldest_days=D` in `context` and
   `context --brief`; nobody else sees a feedback section.
@@ -571,7 +571,7 @@ the full text; the answer to that question decides it.
 - The answer is `1`/`approve` or `2`/`reject`, words after it kept (`answer H1 "approve: his words"`).
   Any other answer is refused. The human answers, or a role named in `rule_relays` relays the human's
   answer with `--relayed-by`; a relay by any other role is refused and nothing is recorded.
-  `workspace set --rule-relays fable,ha --as HUMAN` names the relays (`none` clears them; the default is none).
+  `workspace set --rule-relays lead,assistant --as HUMAN` names the relays (`none` clears them; the default is none).
 - An approval is refused when the rule moved after the proposal (another approval came first); the answer is
   kept, the proposal shows `refused` with the reason, and nothing changes. Propose again on the new version.
 - Each approval adds one version of the rule and one version of the whole set, and writes the export before
@@ -613,7 +613,7 @@ Who the slots are, freshness, holds for the supervisor's next start and reads by
 sas after T2 T1                       # T2 waits until T1 is done; cycles refused
 sas unafter T2 T1
 sas block T1 'Need callback endpoint' --kind agent --waits-on b
-sas block T3 'Parked until the hardening pass' --kind other --waits-on fable  # parking: wakes nobody
+sas block T3 'Parked until the hardening pass' --kind other --waits-on lead  # parking: wakes nobody
 sas block T2 --on T1                  # same as after: e.g. T1 is the human-only task holding the decision
 sas blockers                         # explicit and derived open blockers; one waiting on a task that is done or dropped carries stale and triage (its holder) for manual resolve (T3482)
 sas blockers --task T1
@@ -817,7 +817,7 @@ sassato said list --since 2026-03-01 --search "second one" --as alice
 ```
 
 - **Who may write as a human.** A session whose `SASSATO_ROLE` is an agent writes as a human (`--as alice`) only when
-  the workspace names it a relay for that human: `workspace set --human-relays '{"alice":["fable"]}' --as alice`
+  the workspace names it a relay for that human: `workspace set --human-relays '{"alice":["lead"]}' --as alice`
   (empty until a human sets it). The events it writes name the human and, as `relayed_by`, the relay. A relay
   answers questions, decides rule proposals and stops on the human's word; everything that is the human's own
   (settings, schedules, archive, backup, removing said text, completing a human-only task) is refused to it. The
@@ -1985,7 +1985,7 @@ A wake is then: one `sas wake`; the handling; one command with the writes (notes
 Each `wake` records two events of the role's own, `waiter armed` and `waiter ended`; they are bookkeeping,
 never activity (they do not restart an idle period, count as changes since a checkpoint, or show in search).
 `armed` says what the wait is for: `--waiting-for TEXT` (at most 300 characters), else the role's open blocks
-(`T12 on fable`; a block waiting on one task that is done or dropped is left out, T3482), and `--expect-minutes N` how long it should take. With `--expect-minutes 10` or more and
+(`T12 on lead`; a block waiting on one task that is done or dropped is left out, T3482), and `--expect-minutes N` how long it should take. With `--expect-minutes 10` or more and
 work ready for the role, `wake` says so at once on stderr (`Waiting is not idle: T15 is ready for you …`).
 
 After `nudge_minutes` without a work write (15 by default), the waiter or launcher checks for
@@ -2022,8 +2022,8 @@ yet. A human can turn the nudge off for one role, such as a role that works only
 (`sas role set helper --nudge off`; `on` again); `sas roles` shows `nudge: false` for it.
 
 ```sh
-sas workspace set --nudge-minutes 15 --nudge-escalate fable,hassist --as HUMAN  # 0 turns it off; none clears the chain
-sas idle-reason "waiting for Fable's read of #68; no task ready" --as builder
+sas workspace set --nudge-minutes 15 --nudge-escalate lead,assistant --as HUMAN  # 0 turns it off; none clears the chain
+sas idle-reason "waiting for a review of #68; no task ready" --as builder
 sas idle-reason "only passing work on today" --hours 4 --as lead
 sas role set helper --nudge off --as HUMAN   # never nudged; --nudge on again
 ```
@@ -2040,7 +2040,7 @@ setting is involved.
 
 ### Work that stands still, and the pace
 
-The escalation chain (T2227): `--nudge-escalate fable,hassist` is an ordered list of up to 8 different roles. One
+The escalation chain (T2227): `--nudge-escalate lead,assistant` is an ordered list of up to 8 different roles. One
 role works as before, and `nudge_escalate` stays the chain's first. A report goes to the first role in it that is
 not the role it is about, so a silent first role is reported to the next. A stall or escalation mail whose
 recipient has not acknowledged it (`sas ack`) and has written nothing since, for as long as the nudges and the wait
@@ -2160,7 +2160,7 @@ the stall time on the clock. An explained one is not named.
 nor fill its digest:
 
 ```sh
-sas workspace set --digest-skip '{"fable":["own-work","task-finished"]}' --as johan
+sas workspace set --digest-skip '{"reviewer":["own-work","task-finished"]}' --as alice
 ```
 
 These kinds can be skipped: `own-work`, `open-work`, `spare-work`, `task-finished`, `mail`. Urgent mail, replies, answers,

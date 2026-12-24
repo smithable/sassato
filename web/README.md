@@ -48,13 +48,13 @@ Treat the page as local operational data. Keep it off reverse proxies and public
 Run `node --test test/web-view.test.mjs` with Node 24. Tests use synthetic data.
 
 For a live foreground check after the viewer exists, run
-`SASSATO_WEB_WORKSPACE=smithable node web/server.mjs`, open the two pages, then stop
+`SASSATO_WEB_WORKSPACE=my-project node web/server.mjs`, open the two pages, then stop
 the process. Confirm a recent session and checkpoint timestamp match Sassato, and
 filter the tasks by status, owner, feedback label and a known task ID.
 
 ## Changes and statistics
 
-`/changes` shows the pull requests merged today, or in the last 7 or 30 days, by day, with where to look on the beta.
+`/changes` shows the pull requests merged today, or in the last 7 or 30 days, by day, with where to look in the running release.
 It reads `sassato changes-page`, which holds back what may not be described yet; those tasks are bare numbers.
 `/stats` shows minutes, tokens, finished tasks, merges and bugs per model and session from `sassato stats-page`. A
 figure nobody measured says so. Each needs its own permission (`--changes-viewers`, `--stats-viewers`), is off until a
@@ -83,8 +83,9 @@ human has named it with `sassato workspace set --release-evidence PATH --as HUMA
 folder of the `claude` launcher (`~/.local/bin`): without it the page shows Claude sessions as "Not known". Use the exact
 reviewed commit SHA from the handoff for every file. For example, read each file
 from the Sassato repository with `git show <reviewed-sha>:web/server.mjs`, changing
-the filename as needed. Place `server.mjs`, `read.mjs`, and `render.mjs` in
+the filename as needed. Place `server.mjs`, `read.mjs`, `render.mjs` and `markdown.mjs` in
 `~/.local/share/sassato-web/` and the unit in
 `~/.config/systemd/user/sassato-web.service` during the approved installation.
-Record the source commit with the installation. Reload the user manager and enable the unit with
+Set the unit's
+workspace and human to your own. Record the source commit with the installation. Reload the user manager and enable the unit with
 `systemctl --user enable --now sassato-web.service`.

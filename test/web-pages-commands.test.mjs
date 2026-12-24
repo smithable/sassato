@@ -39,7 +39,7 @@ test('the changes and statistics pages show what their commands return, and end 
   const get = async (path) => { const r = await fetch(`http://localhost:${server.address().port}${path}`); return [r.status, await r.text()]; };
   const [changed, changes] = await get('/changes'), [counted, stats] = await get('/stats?days=7');
   assert.deepEqual([changed, counted], [200, 200]);
-  assert.match(changes, /A list by day[\s\S]*Where to look:<\/strong> <a href="https:\/\/example\.org\/list"[\s\S]*On the beta now/);
+  assert.match(changes, /A list by day[\s\S]*Where to look:<\/strong> <a href="https:\/\/example\.org\/list"[\s\S]*Released now/);
   assert.ok(!changes.includes('Purple') && changes.includes(`show: ${held}`));
   assert.match(stats, /3,000,000/);
   assert.match(stats, /\$7\.00/);

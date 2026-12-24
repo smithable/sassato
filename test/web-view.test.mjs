@@ -238,7 +238,7 @@ test("questions keep sassato's order, mark the recommended option, link only web
   assert.equal(text.match(/class="recommended"/g).length, 2);
   assert.match(text, /<strong>Recommended:<\/strong> Ask &lt;i&gt;again/);
   assert.equal(text.match(/may hold a password or key/g).length, 2);
-  assert.match(text, /5 open\. For now you answer in HA's chat/);
+  assert.match(text, /5 open\. For now you answer in a terminal/);
   for (const path of ["/", "/tasks", "/said", "/questions"]) assert.match(text, new RegExp(`<a href="${path}"`));
   assert.equal((await send(port, "/questions", { method: "POST" })).status, 405);
 });

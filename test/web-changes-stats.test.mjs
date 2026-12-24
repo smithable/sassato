@@ -40,7 +40,7 @@ test("changes are grouped by day, marked by the release and say where to look; h
   assert.match(text, /Where to look:<\/strong> <a href="https:\/\/example\.org\/list\?a=1&amp;b=2"/);
   assert.match(text, /On this computer: npm test/);
   assert.doesNotMatch(text, /On this computer: none/);
-  for (const mark of ["On the beta now", "In the next release", "Not part of the beta", "Not known if the beta has it", "Nothing one sees there", "Title not shown"]) assert.ok(text.includes(mark), mark);
+  for (const mark of ["Released now", "In the next release", "Not part of the release", "Not known if it is released", "Nothing one sees there", "Title not shown"]) assert.ok(text.includes(mark), mark);
   assert.match(text, /Not described yet \(2\)/);
   assert.match(text, /T90, T91/);
   assert.doesNotMatch(text, /q=T90/, "a held back task leads nowhere");
@@ -54,7 +54,7 @@ test("the beta filter keeps only what one can look at there now, and the feedbac
   const beta = (await get("/changes?show=beta&days=30")).text;
   assert.match(beta, /example\/app#12/);
   assert.doesNotMatch(beta, /example\/app#1[01]|example\/tool#9/);
-  assert.match(beta, /To see on the beta <span class="badge">1</);
+  assert.match(beta, /To see now <span class="badge">1</);
   const feedback = (await get("/changes?show=feedback&days=99")).text;
   assert.match(feedback, /example\/app#12/);
   assert.doesNotMatch(feedback, /example\/app#1[01]/);
@@ -65,7 +65,7 @@ test("without proof of the release the page says so", async (t) => {
   for (const state of ["missing", "stale", "failed"]) {
     const { get } = await start(t, () => changes({ evidence: { state, checked_at: null }, changes: [] }));
     const { text } = await get("/changes");
-    assert.match(text, /What the beta runs is not known just now/, state);
+    assert.match(text, /What is released is not known just now/, state);
     assert.match(text, /Nothing to show here/);
   }
 });
