@@ -7,6 +7,8 @@ import { loadConfig } from './config.js';
 
 export interface SetupOptions {
   database: string; workspace: string; actor?: string; config?: string | Row; humans?: string[];
+  /** Put first in the names of the agent roles that are made. */
+  machine?: string;
   launchRoles?: string[]; launchOptions?: LaunchOptions; dryRun?: boolean;
 }
 /** Validate in memory and read existing state without mutating coordination data, including on first use. */
@@ -15,7 +17,7 @@ function preview(options: SetupOptions): Row {
   const candidate=new Store(':memory:',options.actor,{create:true});
   let existing: Store | undefined;
   try {
-    const proposed=initWorkspace(candidate,options.workspace,options.config,options.humans);
+    const proposed=initWorkspace(candidate,options.workspace,options.config,options.humans,options.machine);
     let state=candidate, result=proposed;
     if(existsSync(options.database)) {
       existing=new Store(options.database,options.actor,{readonly:true});
@@ -36,7 +38,7 @@ export async function setup(options: SetupOptions): Promise<Row> {
   if(options.dryRun) return {...checked,created:false,would_create:checked.created,dry_run:true};
   const s=new Store(options.database,options.actor,{create:true});
   try {
-    const result=initWorkspace(s,options.workspace,options.config,options.humans);
+    const result=initWorkspace(s,options.workspace,options.config,options.humans,options.machine);
     if(!options.launchRoles) return result;
     try {return {...result,launch:await launch(s,options.launchRoles,options.launchOptions)};}
     catch(error) {

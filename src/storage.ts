@@ -25,6 +25,10 @@ export function databasePath(value?: string): string {
   check(!/^\/mnt\/[a-z](?:\/|$)/i.test(path) && !/^\/mnt\/[a-z](?:\/|$)/i.test(canonical), 'Keep the database on native Linux/WSL storage, not a Windows mount');
   return path;
 }
+const NUMBERED: Record<string, string> = { tasks: 'T', messages: 'M', questions: 'H', blockers: 'B', facts: 'F', feedback: 'K' };
+/** What this process made, in order: a command repeated on the server makes the same things under other numbers. */
+export const created: string[] = [];
+
 export class Store {
   db: DatabaseSync;
   ws = 0;
@@ -107,7 +111,10 @@ export class Store {
       assertManagedWrite(this,this.credentials,this.managedWriteMode);
       this.authorizedWriter={workspace:this.ws,actor:this.actor};
     }
-    const r = this.prepare(sql).run(...params); return { changes: Number(r.changes), lastInsertRowid: Number(r.lastInsertRowid) };
+    const r = this.prepare(sql).run(...params);
+    const table = /^INSERT INTO ([a-z]+)\(/.exec(sql)?.[1];
+    if (table && Object.hasOwn(NUMBERED, table)) created.push(`${NUMBERED[table]}${r.lastInsertRowid}`);
+    return { changes: Number(r.changes), lastInsertRowid: Number(r.lastInsertRowid) };
   }
   tx<T>(fn: () => T): T {
     if (this.depth) return fn();
@@ -173,7 +180,7 @@ export class Store {
     const actor = this.requireActor();
     const stored = this.relay && detail && typeof detail === 'object' && !Array.isArray(detail) ? { ...detail, relayed_by: this.relay } : this.relay ? { ...(detail === undefined || detail === null ? {} : { value: detail }), relayed_by: this.relay } : detail;
     const n = this.run('INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,?,?,?,?,?,?)', this.ws, entity, entityId, actor, action, JSON.stringify(stored), at).lastInsertRowid;
-    if (!((entity==='session'&&['heartbeat','busy','free','ran'].includes(action)) || (entity==='message'&&['read','done'].includes(action)) || entity==='notification-progress' || entity==='waiter' || entity==='nudge' || entity==='stall'||entity==='escalation'||entity==='supervisor' || (entity==='check'&&action!=='explained') || entity==='report' || entity==='checkpoint' || entity==='wip' || entity==='build')) {
+    if (!((entity==='session'&&['heartbeat','busy','free','ran'].includes(action)) || (entity==='message'&&['read','done'].includes(action)) || entity==='notification-progress' || entity==='waiter' || entity==='nudge' || entity==='stall'||entity==='escalation'||entity==='supervisor' || (entity==='check'&&action!=='explained') || entity==='report' || entity==='checkpoint' || entity==='wip' || entity==='build' || entity==='signed-write')) {
       this.index('event', `E${n}`, `${entityId} ${action}`, JSON.stringify(stored), { role: actor, updated_at: at });
     }
     return n;

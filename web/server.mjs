@@ -19,7 +19,8 @@ const allows = { "/said": "--said-viewers", "/questions": "--question-viewers", 
 /** The address's ?days= when the page offers it, else the page's own choice. */
 const daysOf = (query, offered, usual) => offered.find((days) => String(days) === query.get("days")) ?? usual;
 
-export function webView(read, human, prices) {
+/** The pages without a server around them: `render` gives a page's status and HTML, or null for an address there is no page at. */
+export function pages(read, human, prices) {
   const sessions = cached(() => readSessions(read));
   const everySession = cached(() => readSessions(read, true));
   const tasks = cached(() => readTasks(read));
@@ -45,6 +46,31 @@ export function webView(read, human, prices) {
       return undefined;
     }
   }
+  async function render(url) {
+    if (!["/", "/questions", "/tasks", "/said", "/changes", "/stats"].includes(url.pathname)) return null;
+    try {
+      const body = url.pathname === "/"
+        ? sessionsPage(await (url.searchParams.get("all") === "1" ? everySession : sessions)(), url.searchParams)
+        : url.pathname === "/tasks"
+          ? await tasksView(url.searchParams)
+          : url.pathname === "/questions"
+            ? questionsPage(await readQuestions(read, human))
+            : url.pathname === "/changes"
+              ? await changesView(url.searchParams)
+              : url.pathname === "/stats"
+                ? await statsView(url.searchParams)
+                : saidPage(await readSaid(read, url.searchParams), url.searchParams);
+      return { status: 200, body };
+    } catch (error) {
+      const allow = refused(error) ? allows[url.pathname] : undefined;
+      return { status: 503, body: errorPage(url.pathname, allow && { question: await asked(allow) }) };
+    }
+  }
+  return { render };
+}
+
+export function webView(read, human, prices) {
+  const { render } = pages(read, human, prices);
   const server = createServer(async (req, res) => {
     const port = server.address().port;
     const canonical = `localhost:${port}`, oldHost = `${loopback}:${port}`;
@@ -68,24 +94,9 @@ export function webView(read, human, prices) {
     }
     // T3740: passkeys use localhost. Keep old GET links working on a single canonical origin.
     if (host === oldHost) return reply(302, "", { Location: url.href });
-    if (!["/", "/questions", "/tasks", "/said", "/changes", "/stats"].includes(url.pathname)) return reply(404, "Page not found");
-    try {
-      const body = url.pathname === "/"
-        ? sessionsPage(await (url.searchParams.get("all") === "1" ? everySession : sessions)(), url.searchParams)
-        : url.pathname === "/tasks"
-          ? await tasksView(url.searchParams)
-          : url.pathname === "/questions"
-            ? questionsPage(await readQuestions(read, human))
-            : url.pathname === "/changes"
-              ? await changesView(url.searchParams)
-              : url.pathname === "/stats"
-                ? await statsView(url.searchParams)
-                : saidPage(await readSaid(read, url.searchParams), url.searchParams);
-      reply(200, body);
-    } catch (error) {
-      const allow = refused(error) ? allows[url.pathname] : undefined;
-      reply(503, errorPage(url.pathname, allow && { question: await asked(allow) }));
-    }
+    const page = await render(url);
+    if (!page) return reply(404, "Page not found");
+    reply(page.status, page.body);
   });
   return server;
 }

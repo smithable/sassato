@@ -21,6 +21,17 @@ Strings containing spaces must be quoted. A value beginning with `--` can use th
 `--option=VALUE` form; use `--` before positional text beginning with a dash.
 IDs are returned by creation commands and are stable. Examples below use T1/H1/M1.
 
+## Server
+
+`serve --origin https://NAME` shares one workspace with agents on other machines and people in a browser.
+`api-key add ROLE --machine NAME [--days N]`, `api-key list`, `api-key revoke K1`, `passkey invite`, `passkey list` and
+`passkey revoke P1` are a human's own commands at a terminal on the server's machine; no relay can give them.
+`snapshot take DIR` (a human), `snapshot list DIR` and `snapshot extract DIR NEW_DIR [--at ID]` are its incremental backups.
+`snapshot key NEW_FILE` and `snapshot download s3://BUCKET/FOLDER NEW_DIR --backup-key FILE [--at ID]` are for those in S3 (`serve --s3 … --backup-key FILE`).
+With SASSATO_SERVER and SASSATO_API_KEY_FILE set, an agent's commands run on that server, and on the machine's own copy while it is away. See [the server](server.md).
+
+`show H1`, `show M1`, `show T1` and `inbox` give `verified` on what a human signed in the web app with a passkey, and wake text says so.
+
 ## Session identity and human writes
 
 For workspace writes, Sassato reads the session role from `SASSATO_ROLE` and
@@ -179,7 +190,7 @@ advances handled notification progress or permits work in the frozen generation.
 
 | Command | Behavior |
 | --- | --- |
-| `init [--workspace NAME] [--humans NAME,NAME \| --config FILE] [--dry-run] [--launch builder,reviewer --new-window --as alice]` | Bare terminal init asks for workspace and human names; parameters stay noninteractive. Optionally launch selected roles. Dry-run previews all steps without changing coordination data |
+| `init [--workspace NAME] [--humans NAME,NAME \| --config FILE] [--machine NAME] [--dry-run] [--launch builder,reviewer --new-window --as alice]` | Bare terminal init asks for workspace, human and machine names; parameters stay noninteractive. `--machine laptop` puts the name first in those of the agent roles it makes: `laptop-builder`. Optionally launch selected roles. Dry-run previews all steps without changing coordination data |
 | `workspace attach PATH --as alice` | Attach a canonical directory; refuse another workspace's existing exact attachment |
 | `roles` | Role configuration and usage |
 | `role set NAME --viewer --as HUMAN` | A viewer role (T2496): a human makes it, as a new role with no provider, model or directory, and it cannot be changed or made from an existing role. It runs `supervise status`, `checkpoint show ROLE` and `tasks`, with `--json`, `said page` when a human named it with `workspace set --said-viewers`, `pending-questions --for HUMAN` when a human named it for that person with `workspace set --question-viewers`, `changes-page` when a human named it with `workspace set --changes-viewers`, `stats-page` with `workspace set --stats-viewers`, and nothing else: every other command, init, restore, machine, migrate and index included, is refused for it before anything opens, and the three run on a read-only database. Work and mail cannot be given to a viewer: add and update `--for`/`--owner`, handoff and send refuse it, and `send all` leaves it out (T2502). Make one: `sassato role set viewer --viewer --as HUMAN --workspace NAME`; check it: `sassato tasks --json --as viewer --workspace NAME` answers, `sassato inbox --as viewer --workspace NAME` is refused ("A viewer role may only run …"). It needs a database made by this build (`sassato migrate`). |

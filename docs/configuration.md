@@ -47,6 +47,21 @@ roots explicitly with `workspace attach PATH --workspace NAME --as HUMAN`.
 ## Roles and settings
 
 Role names use lowercase letters, digits, underscores or hyphens and start with a letter.
+
+The suggested form for a new agent role is `MACHINE-ROLE-PROVIDER-MODEL-VERSION-NUMBER`, such as `laptop-builder-claude-opus-5-6-1`,
+also when there is only one machine: a role cannot be renamed, and its tasks, mail, checkpoints and notes stay with its name.
+With the machine in it from the start, the name still fits when the workspace moves to a [server](server.md). Existing roles
+keep the names they have. Write a version with hyphens, as dots are not allowed.
+
+You choose the machine's name; the hostname is not used. Give it as `init --machine laptop`, in answer to bare `sassato init`, or as
+`"machine": "laptop"` in the config file, and init puts it first in the name of each agent role it makes: `builder` becomes
+`laptop-builder`. Elsewhere in the file, and in `--launch`, write the whole name. For roles made later, with `role set`, type it yourself, and use the
+same name for the machine's API keys (`api-key add ROLE --machine laptop`).
+
+The form is only a convention: sassato does not check it, and reads no machine, provider or version from a name. Workers that take tasks for
+a kind such as `opus-*`, or that the `workers` setting starts, are the exception: they are matched as model and number alone, so they
+keep the short form, `opus-1`.
+
 At least one role must have `kind: "human"`. Agents cannot create/promote human roles.
 Agent fields include `provider`, `model`, `reasoning_effort`, `permission_mode`,
 `sandbox_mode` and `approval_policy`; omitted settings inherit provider defaults.

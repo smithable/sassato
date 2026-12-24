@@ -100,7 +100,7 @@ label.check{display:flex;align-items:center;gap:.45rem;min-height:2.6rem}
 }
 `;
 
-function layout(active, heading, content, at) {
+export function layout(active, heading, content, at) {
   const link = (href, label) => `<a href="${href}"${active === href ? ' aria-current="page"' : ""}>${label}</a>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escape(heading)} · Sassato</title><style>${styles}</style></head>
@@ -278,7 +278,7 @@ ${repeated ? '<input type="hidden" name="repeated" value="1">' : ""}<button type
 ${pages > 1 ? `<div class="pager">${page > 1 ? `<a href="${address({ page: page - 1 })}">Newer</a>` : ""}${page < pages ? `<a href="${address({ page: page + 1 })}">Older</a>` : ""}</div>` : ""}`, at);
 }
 
-function questionItem(item) {
+function questionItem(item, form) {
   // The recommendation is an option's number or its words, or words of its own.
   const given = item.recommendation?.trim();
   const index = !given ? -1 : item.options.some((option) => option.trim() === given)
@@ -287,15 +287,15 @@ function questionItem(item) {
   return `<article class="card" id="${escape(item.id)}"><h2>${escape(item.id)} · ${item.title === null ? "Title not shown: it may hold a password or key" : escape(item.title)}</h2>
 <p class="subtle"><a href="/tasks?q=${encodeURIComponent(item.task_id)}">${escape(item.task_id)}</a></p>
 ${item.withheld ? withheld : `<div class="words markdown">${markdown(item.question)}</div>`}${options ? `<ol class="options">${options}</ol>` : ""}
-${given && !item.options[index] ? `<p class="words"><strong>Recommended:</strong> ${linked(given)}</p>` : ""}</article>`;
+${given && !item.options[index] ? `<p class="words"><strong>Recommended:</strong> ${linked(given)}</p>` : ""}${form ? form(item) : ""}</article>`;
 }
 
 /** Sassato gives them highest task priority first. Those recorded as asked by the human themself came from an import: folded. */
-export function questionsPage({ at, value }) {
+export function questionsPage({ at, value }, { form, lead = "For now you answer in HA's chat, with the question's number." } = {}) {
   const older = value.filter((item) => item.asked_by_self);
   const open = value.filter((item) => !item.asked_by_self);
-  const list = (items) => `<div class="said">${items.map(questionItem).join("\n")}</div>`;
-  return layout("/questions", "Questions for you", `<p class="lead subtle">${open.length} open. For now you answer in HA's chat, with the question's number.</p>
+  const list = (items) => `<div class="said">${items.map((item) => questionItem(item, form)).join("\n")}</div>`;
+  return layout("/questions", "Questions for you", `<p class="lead subtle">${open.length} open. ${lead}</p>
 ${open.length ? list(open) : '<p class="caption">No question waits for you.</p>'}
 ${older.length ? `<details class="older"><summary>Older questions, imported (${older.length})</summary>${list(older)}</details>` : ""}`, at);
 }

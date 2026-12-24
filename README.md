@@ -4,7 +4,9 @@ Sassato is a local task and state coordinator for coding agents and humans. Give
 worker a durable role, and it can recover its tasks, decisions, inbox and work in progress
 after a session reset or a change of provider.
 
-One SQLite file. No server, daemon, model calls or runtime npm dependencies.
+One SQLite file. No daemon, model calls or runtime npm dependencies. An optional
+[server](docs/server.md) shares the workspace with agents on other machines, by API key,
+and gives you a web app you sign in to with a passkey.
 Works with Claude Code, Codex and manually started workers. MIT licensed.
 
 The optional [repository code map](docs/index.md) indexes TypeScript/JavaScript
@@ -53,7 +55,7 @@ workers are `builder` (Claude Code) and `reviewer` (Codex), with provider model 
 permission settings inherited. Their working directory is the directory where you ran
 init. No providers are started automatically.
 
-Bare `sassato init` in a terminal asks for the workspace and human names. Options and
+Bare `sassato init` in a terminal asks for the workspace and human names, and a name for the machine. Options and
 JSON invocations remain noninteractive. Without `--humans` or a config, noninteractive
 initialization creates a human role named `human`. You can name humans however you like:
 

@@ -1,0 +1,26 @@
+# /etc/systemd/system/sassato-server.service; see docs/server.md. Change the origin and workspace.
+[Unit]
+Description=Sassato server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=sassato
+Environment=SASSATO_DB=/var/lib/sassato/state.db
+Environment=SASSATO_WORKSPACE=team
+# Optional, mode 0600: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION, SASSATO_ALERT_URL, SASSATO_HEARTBEAT_URL
+EnvironmentFile=-/etc/sassato-server.env
+# For S3 add: --s3 s3://BUCKET/FOLDER --backup-key /var/lib/sassato/backup.key
+ExecStart=/usr/bin/env sassato serve --origin https://sassato.example.com --backups /var/lib/sassato/backups
+Restart=on-failure
+RestartSec=5
+UMask=0077
+StateDirectory=sassato
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

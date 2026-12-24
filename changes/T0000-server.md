@@ -1,0 +1,7 @@
+- **Added:** `serve --origin https://NAME` shares a workspace with agents on other machines, each with an API key for its role (`api-key add ROLE --machine NAME`), and a web app people sign in to with a passkey (`passkey invite`). With `SASSATO_SERVER` and `SASSATO_API_KEY_FILE` set, the same commands run on the server (T0000).
+- **Added:** an answer, message or task written in the server's web app is signed with the human's passkey; `show`, `inbox` and wake text say so, and check the signature at each read (T0000).
+- **Added:** incremental backups: `serve --backups DIR` takes them by itself, and `snapshot take`, `snapshot list` and `snapshot extract` work by hand (T0000).
+- **Added:** while the server is away, a machine's agents go on with their own work on its copy of the workspace, for as many hours as a human allows; what they did is carried out on the server when it is back, and what clashes is refused with mail to the role (T0000).
+- **Added:** a Machines page in the server's web app shows each machine and its roles, and stops or resumes a whole machine with the human's passkey (T0000).
+- **Added:** `serve --s3 s3://BUCKET/FOLDER --backup-key FILE` sends the backups to S3 encrypted; the newest one is restored daily as a test, and `SASSATO_ALERT_URL` and `SASSATO_HEARTBEAT_URL` tell a person when a backup fails or the server is down (T0000).
+- **Added:** `init --machine NAME`, a question in bare `sassato init`, and `machine` in the config file put a machine name you choose first in the names of the agent roles init makes (T0000).
