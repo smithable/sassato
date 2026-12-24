@@ -132,7 +132,7 @@ yet: [supervisor.md](supervisor.md), "A supervised generation" and after.
 Step 2b-ii (T2228): `workspace set --actuate-roles b` (human only, a subset of `replace_roles`, off by
 default, `none` clears; leaving `replace_roles` drops the role) is the switch for acting on `would replace`, for fixture
 providers (a real provider needs `real_roles` too). The role is then replaced by TERM to its recorded process and the start of a successor, at most one
-role per round; a change on the way blocks the role and tells `--replace-tells hassist,fable` (human only, the first
+role per round; a change on the way blocks the role and tells `--replace-tells assistant,lead` (human only, the first
 urgently; `none` or unset: the nudge chain). `supervise unblock ROLE --reason TEXT` (human or named relay) lifts the block and
 resumes nothing (its output says so and names the two commands that follow for a dead role; the service logs that once, then stays quiet about a dead role a human has cleared, T2688); `supervise retire ROLE --reason TEXT` (human or named relay) removes the record of a generation that is
 positively gone, so that the role can be launched again. What it does, cannot yet do and cannot see: [supervisor.md](supervisor.md), "Unattended same-role
@@ -195,6 +195,7 @@ advances handled notification progress or permits work in the frozen generation.
 | `roles` | Role configuration and usage |
 | `role set NAME --viewer --as HUMAN` | A viewer role (T2496): a human makes it, as a new role with no provider, model or directory, and it cannot be changed or made from an existing role. It runs `supervise status`, `checkpoint show ROLE` and `tasks`, with `--json`, `said page` when a human named it with `workspace set --said-viewers`, `pending-questions --for HUMAN` when a human named it for that person with `workspace set --question-viewers`, `changes-page` when a human named it with `workspace set --changes-viewers`, `stats-page` with `workspace set --stats-viewers`, and nothing else: every other command, init, restore, machine, migrate and index included, is refused for it before anything opens, and the three run on a read-only database. Work and mail cannot be given to a viewer: add and update `--for`/`--owner`, handoff and send refuse it, and `send all` leaves it out (T2502). Make one: `sassato role set viewer --viewer --as HUMAN --workspace NAME`; check it: `sassato tasks --json --as viewer --workspace NAME` answers, `sassato inbox --as viewer --workspace NAME` is refused ("A viewer role may only run …"). It needs a database made by this build (`sassato migrate`). |
 | `pending-questions --for HUMAN` | The questions that wait on one human, highest task priority first, for a local page a viewer role reads (T3787). Off until a human names that viewer for that person: `workspace set --question-viewers '{"VIEWER":["HUMAN"]}' --as HUMAN`; the value replaces the whole map, and `none` takes every grant back. Each question has its number, task number and title, text, options, recommendation and whether the human is recorded as the one who asked (`asked_by_self`, as an import of old questions records it). No task list, answer, asker or command is in it, and a question whose text may hold a secret comes with `withheld` and no words. Anyone else, another person's name and any wider selector are refused; `humans` stays refused for a viewer. |
+| `workspace set --answer-line TEXT\|none --as HUMAN` | What the web view's questions page says about how the human answers, for a workspace where that is not the terminal, such as a chat with an assistant (T5315). One line of at most 200 characters, shown as plain text; `pending-questions` returns it as `answer_line`. `none` goes back to the page's line about `sassato answer`, which is also what it says until one is set. |
 | `changes-page --since DATE` | The pull requests merged since a date of the last 31 days, newest first, for a local page a viewer role reads (T3798). Off until a human names the viewer: `workspace set --changes-viewers ROLE --as HUMAN` (`none` takes it back). `changes` has a pull request only when every task it is for may be shown; each has its name, merge time, `release` (`released`, `waiting` when the release's history reaches back to the merge and does not hold it, `elsewhere` for a repository that is not part of the release, `unknown` without proof) and per task the number, title, Verify line, feedback mark and category. `withheld` has the bare numbers of all other tasks, and nothing that says which pull request, day or kind they belong to. A task may be shown when another role reviewed it as safe (`disclose`), or when it is closed and every one of its merges is proven to be in the running release. A task marked security, or with the area `security`, only by the second. Titles and lines that may hold a secret are withheld. Merges without a task are left out. |
 | `stats-page --days 1\|7\|30` | Sums for a local statistics page a viewer role reads (T3799): today, or the 7 or 30 days up to and with today. Off until a human names the viewer: `workspace set --stats-viewers ROLE --as HUMAN` (`none` takes it back). `sessions` has per agent role its model, minutes working, waiting by cause (`merge_lock`, `ci`, `gate`, `review`, `human`, `another_role`, `not_named`, `unconfirmed`, `other`) and not running, tasks finished, pull requests merged and bugs they caused, and tokens; `models` has the counts and tokens per model. The minutes are those of `stats --day`. A figure nobody measured is null, never zero: tokens are only what `stats import-tokens` was given, `working_minutes_without_tokens` says how much work they do not cover, and spans of one session that overlap give no figure. An import names no model, so tokens go to the model the role has now, marked `tokens_model: current_role`: a price worked out from them is an estimate where a role changed model; finished tasks and merges keep the model of their time. `coverage` says per part since when it is kept and whether it is partial. No title, note, answer, Verify line, reason or session number is returned. |
 | `session-roles --day DATE` | Which session had which role on one day (T3822), for a local count of tokens per role: session id, role, from and to, cut at the day's edges, and how many sessions have no id. Nothing else of them. Refused until a human allows one agent role one day in one time zone, for 1 to 7 days: `workspace set --session-role-grant "ROLE DAY ZONE DAYS" --as HUMAN` (`none` takes it back sooner). Another day, role or workspace, a viewer, a human, and the same role after the end are refused. With `session-files` as the last word the human also allows that role's local count to read that day's session files; sassato never reads them and only gives the answer on as `session_files`. |
@@ -321,7 +322,7 @@ records are evidence, not permission to transfer it.
 Unbound legacy `handoff` behavior remains unchanged. Ordinary commands need no daemon
 or model calls. Do not install a development build against a live coordination database.
 
-**Installing a build (T2564).** `scripts/install.sh [--commit REF] [--into DIR] [--workspace NAME] [--dry-run]` is run by a human, never by a session. It exports a commit of origin/main (default origin/main) to `DIR/src`, runs `npm ci`, `npm run build` and `npm test`, refuses unless `dist/cli.js` exists and the tests pass, proves `migrate` and `doctor` on a copy of the live database, and only then switches the global `sassato` link to the new folder, migrates and runs `doctor` on the live database. The old build stays linked until then, every earlier failure leaves it untouched, and a failure after the switch puts the old link back. `--dry-run` stops after the proof. One install at a time (a lock beside the link). The proof also runs the old build on the migrated copy: if it cannot read the new schema the script warns, and a failure after the live migrate then leaves the new build linked instead of putting the old one back. An interrupt after the switch restores the old link too. It prints the installed commit; `DIR/INSTALLED_COMMIT` and `DIR/before.db` (the database copy) are kept.
+**Installing a build (T2564).** `scripts/install.sh [--commit REF] [--into DIR] [--workspace NAME] [--dry-run]` is run by a human, never by a session (without `--into`, `DIR` is `sassato/installs/install-<commit>` under `$XDG_DATA_HOME`, or `~/.local/share`). It exports a commit of origin/main (default origin/main) to `DIR/src`, runs `npm ci`, `npm run build` and `npm test`, refuses unless `dist/cli.js` exists and the tests pass, proves `migrate` and `doctor` on a copy of the live database, and only then switches the global `sassato` link to the new folder, migrates and runs `doctor` on the live database. The old build stays linked until then, every earlier failure leaves it untouched, and a failure after the switch puts the old link back. `--dry-run` stops after the proof. One install at a time (a lock beside the link). The proof also runs the old build on the migrated copy: if it cannot read the new schema the script warns, and a failure after the live migrate then leaves the new build linked instead of putting the old one back. An interrupt after the switch restores the old link too. It prints the installed commit; `DIR/INSTALLED_COMMIT` and `DIR/before.db` (the database copy) are kept.
 
 The smoke test rebuilds the package with development tools. After smoke, even when
 CI replaces local tests, the installer prunes development dependencies offline in the
@@ -339,7 +340,7 @@ The workspace (T2818): `--workspace NAME` (or `SASSATO_WORKSPACE`) is given to e
 
 HA runs `scripts/real-db-check.sh BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--from ROLE]` before every install, with the
 built checkout and the live database's path; the install announcement quotes its last line (`real-db-check PASS …` or `FAIL …`).
-The order is: build, real-db check, install, migrate, doctor. A FAIL is not installed; it goes to Fable.
+The order is: build, real-db check, install, migrate, doctor. A FAIL is not installed; it goes to the orchestrator.
 
 **Sessions already running (T2695).** The `sassato` and `sas` a launched session finds first are small scripts in its launch folder (`.runtime-ROLE-*`, `.sat-*`). Each runs the first `sassato` found on the launcher's PATH when the command runs, so an install reaches a running session at once and no link needs repointing. Only absolute PATH entries count (a relative one is skipped), and an entry that goes away with the launcher's shell (an fnm multishell folder) falls to the next entry, or to the launcher's own build. A launch link never points into an install or build folder; only when no PATH directory has the command does it fall back to the build that made it. A launcher whose PATH starts in a test copy or an old install folder still hands that on: such a session is relaunched. Sessions launched before the build that has these scripts keep their old links (each points at the build that launched it): the announcement of that first install says each of them is relaunched once, or HA repoints both its `sassato` and its `sas` link to the installed binary. The install announcement says so: a session launched with these scripts needs no action after an install unless a command is refused with "created by a newer Sassato"; that refusal names this build and any other `sassato` on PATH, and the fix is to relaunch the session from a shell whose PATH reaches the installed `sassato` first (the links follow the launcher's PATH).
 
@@ -364,7 +365,7 @@ words: none of it goes into a repository, CI, a pull request or a reviewer's inp
 | `note T1 TEXT --words` | The note carries a human's words: it marks the task, and the open work of its topics, as having newer words ([topics.md](topics.md#newer-words-mark-the-open-work-t2269-step-c)) |
 | `words clear T1 F1@1\|H1\|E1 … --note TEXT` | The holder (or a human) says how the work meets the words, or why they do not apply. `submit` and `done` are refused until then |
 | `supersede T1\|fact:KEY\|H1 --by T2\|fact:KEY\|H2` / `--undo` | Say a task, fact or answer is overtaken: its creator, the keeper of an open topic that holds it, or a human; narrower for a human's words. `show`, `fact get`, `facts` and topic links say `superseded_by`; the bounded lines leave it out. See docs/topics.md |
-| `add TITLE --johan-feedback`, `update T1 --expect VERSION --johan-feedback|--no-johan-feedback` | The explicit Johan feedback mark (T2497): task JSON (`tasks`, `show`) carries `johan_feedback: true|false`, never inferred from text or names. Anyone who may write the task sets it (HA, for the reports Johan gives it); only a human clears it; the task history keeps who and when. **Closing it (T2436):** `done` on a marked task is refused unless a note of its current closing (nothing from before a reopen) has a line `Verify: <a smithable.ai page and the release it is in> \| <a local command>`, or `Verify: nothing to see: <why>`; the refusal prints the form. `tasks --johan-feedback` lists the open marked tasks, and `tasks --closed-since DATE --johan-feedback` the closed ones; each closed item carries `johan_feedback` and `verify` (the line without its label, or null), and the text list prints it under the task, so a script reads it without a text search. A human closing is not refused. |
+| `add TITLE --johan-feedback`, `update T1 --expect VERSION --johan-feedback|--no-johan-feedback` | The explicit Johan feedback mark (T2497): task JSON (`tasks`, `show`) carries `johan_feedback: true|false`, never inferred from text or names. Anyone who may write the task sets it (HA, for the reports a human gives it); only a human clears it; the task history keeps who and when. **Closing it (T2436):** `done` on a marked task is refused unless a note of its current closing (nothing from before a reopen) has a line `Verify: <a smithable.ai page and the release it is in> \| <a local command>`, or `Verify: nothing to see: <why>`; the refusal prints the form. `tasks --johan-feedback` lists the open marked tasks, and `tasks --closed-since DATE --johan-feedback` the closed ones; each closed item carries `johan_feedback` and `verify` (the line without its label, or null), and the text list prints it under the task, so a script reads it without a text search. A human closing is not refused. |
 | `add TITLE --area A[,B] --type T`, `update T1 --expect VERSION --area A[,B]|none --type T|none`, `tasks --area A[,B] --type T`, `tasks --uncategorised` | A task's area (one or more of studio, ui, spec, apps, ai, service, security, workflow, docs) and type (one of feature, bug, test, chore, research, design, review, decision) (T2634). Both optional; an unknown value is refused with the list; `none` clears. Task JSON carries `area` (a list) and `type`. `tasks --area` with several areas lists a task in any of them; `--uncategorised` lists tasks with neither. The text list shows `[type area,area]` after the state. Old tasks are not backfilled. |
 | `update T1 --expect VERSION [--title TEXT] [--body TEXT] [--priority N\|now\|normal] [--for ROLE\|none]` | Reject stale client versions; only a human moves a task into or out of 90 and above |
 | `handoff T1 ROLE SUMMARY` | Transfer ownership/target with notification; recipient explicitly claims; the assigner's own blockers (made by it, waiting on it) are resolved with it |
@@ -389,9 +390,9 @@ imported item without manufacturing a new claim. Human-only restrictions still a
 
 ### Two sessions close a task (T3105)
 
-Johan's rule (H422, 2026-12-11): the session that did the work proposes the close, and a second session
+The rule (H422, 2026-12-11): the session that did the work proposes the close, and a second session
 confirms it. It is on once a human names two agent roles:
-`workspace set --close-confirmers fable,hassist --as HUMAN` (`none` turns it off; off is the default, and then
+`workspace set --close-confirmers lead,assistant --as HUMAN` (`none` turns it off; off is the default, and then
 `done` closes at once, as before).
 
 - An agent's `done`, with the same checks as before, leaves the task `done` and **closing**: `show`, `tasks`
@@ -505,7 +506,7 @@ never wakes anyone, is never ready work, and needs no check first whether it is 
 | `feedback list [--kind K] [--author ROLE] [--all] [--limit N] [--after K1]` | Open feedback, oldest first, 50 per page; `--all` includes closed ones |
 | `feedback close K1 --task T1 \| --fact KEY \| --dropped REASON` | Closes it as a task, a rule (a fact, which must exist) or a stated no. Only a human, or a role a human named in `feedback_closers` |
 
-- `workspace set --feedback-closers fable --as HUMAN` names the roles besides humans that close feedback
+- `workspace set --feedback-closers lead --as HUMAN` names the roles besides humans that close feedback
   (`none` clears the list; the default is none, so only humans close it).
 - Humans and the roles in `feedback_closers` see `feedback: open=N · oldest_days=D` in `context` and
   `context --brief`; nobody else sees a feedback section.
@@ -582,7 +583,7 @@ the full text; the answer to that question decides it.
 - The answer is `1`/`approve` or `2`/`reject`, words after it kept (`answer H1 "approve: his words"`).
   Any other answer is refused. The human answers, or a role named in `rule_relays` relays the human's
   answer with `--relayed-by`; a relay by any other role is refused and nothing is recorded.
-  `workspace set --rule-relays fable,ha --as HUMAN` names the relays (`none` clears them; the default is none).
+  `workspace set --rule-relays lead,assistant --as HUMAN` names the relays (`none` clears them; the default is none).
 - An approval is refused when the rule moved after the proposal (another approval came first); the answer is
   kept, the proposal shows `refused` with the reason, and nothing changes. Propose again on the new version.
 - Each approval adds one version of the rule and one version of the whole set, and writes the export before
@@ -624,7 +625,7 @@ Who the slots are, freshness, holds for the supervisor's next start and reads by
 sas after T2 T1                       # T2 waits until T1 is done; cycles refused
 sas unafter T2 T1
 sas block T1 'Need callback endpoint' --kind agent --waits-on b
-sas block T3 'Parked until the hardening pass' --kind other --waits-on fable  # parking: wakes nobody
+sas block T3 'Parked until the hardening pass' --kind other --waits-on lead  # parking: wakes nobody
 sas block T2 --on T1                  # same as after: e.g. T1 is the human-only task holding the decision
 sas blockers                         # explicit and derived open blockers; one waiting on a task that is done or dropped carries stale and triage (its holder) for manual resolve (T3482)
 sas blockers --task T1
@@ -828,7 +829,7 @@ sassato said list --since 2026-03-01 --search "second one" --as alice
 ```
 
 - **Who may write as a human.** A session whose `SASSATO_ROLE` is an agent writes as a human (`--as alice`) only when
-  the workspace names it a relay for that human: `workspace set --human-relays '{"alice":["fable"]}' --as alice`
+  the workspace names it a relay for that human: `workspace set --human-relays '{"alice":["lead"]}' --as alice`
   (empty until a human sets it). The events it writes name the human and, as `relayed_by`, the relay. A relay
   answers questions, decides rule proposals and stops on the human's word; everything that is the human's own
   (settings, schedules, archive, backup, removing said text, completing a human-only task) is refused to it. The
@@ -1996,7 +1997,7 @@ A wake is then: one `sas wake`; the handling; one command with the writes (notes
 Each `wake` records two events of the role's own, `waiter armed` and `waiter ended`; they are bookkeeping,
 never activity (they do not restart an idle period, count as changes since a checkpoint, or show in search).
 `armed` says what the wait is for: `--waiting-for TEXT` (at most 300 characters), else the role's open blocks
-(`T12 on fable`; a block waiting on one task that is done or dropped is left out, T3482), and `--expect-minutes N` how long it should take. With `--expect-minutes 10` or more and
+(`T12 on lead`; a block waiting on one task that is done or dropped is left out, T3482), and `--expect-minutes N` how long it should take. With `--expect-minutes 10` or more and
 work ready for the role, `wake` says so at once on stderr (`Waiting is not idle: T15 is ready for you …`).
 
 After `nudge_minutes` without a work write (15 by default), the waiter or launcher checks for
@@ -2033,8 +2034,8 @@ yet. A human can turn the nudge off for one role, such as a role that works only
 (`sas role set helper --nudge off`; `on` again); `sas roles` shows `nudge: false` for it.
 
 ```sh
-sas workspace set --nudge-minutes 15 --nudge-escalate fable,hassist --as HUMAN  # 0 turns it off; none clears the chain
-sas idle-reason "waiting for Fable's read of #68; no task ready" --as builder
+sas workspace set --nudge-minutes 15 --nudge-escalate lead,assistant --as HUMAN  # 0 turns it off; none clears the chain
+sas idle-reason "waiting for a review of #68; no task ready" --as builder
 sas idle-reason "only passing work on today" --hours 4 --as lead
 sas role set helper --nudge off --as HUMAN   # never nudged; --nudge on again
 ```
@@ -2051,7 +2052,7 @@ setting is involved.
 
 ### Work that stands still, and the pace
 
-The escalation chain (T2227): `--nudge-escalate fable,hassist` is an ordered list of up to 8 different roles. One
+The escalation chain (T2227): `--nudge-escalate lead,assistant` is an ordered list of up to 8 different roles. One
 role works as before, and `nudge_escalate` stays the chain's first. A report goes to the first role in it that is
 not the role it is about, so a silent first role is reported to the next. A stall or escalation mail whose
 recipient has not acknowledged it (`sas ack`) and has written nothing since, for as long as the nudges and the wait
@@ -2090,7 +2091,7 @@ and idle timers run on.
 A session that has heartbeated (a codex one, whose watcher does; a claude session never registers a heartbeat and is
 never named) and then goes quiet for 30 minutes while marked running, or whose process is gone without its end (T2419),
 is not a stall: the same look mails, urgent, first the session itself (answer with `idle-reason`, or end it),
-then, 15 minutes apart and while it stays quiet, each role of the chain in turn (Johan's order), naming the role, session,
+then, 15 minutes apart and while it stays quiet, each role of the chain in turn, naming the role, session,
 pid and when it was last seen. Each role is mailed once per quiet spell; those mailed hear in an ordinary mail when it
 is running again. A codex session that has never heartbeated 30 minutes after it started has no watch running for it
 (T2440): it is mailed the same way, with that reason. A claude session that never beats stays out. A codex session served by `launch-watch` (an open wake enrollment bound to this session and a live launcher lock for the role) has a watch that does not beat: it is not warned (T2460). The warning returns when that watch is gone. Nothing is mailed for
@@ -2171,7 +2172,7 @@ the stall time on the clock. An explained one is not named.
 nor fill its digest:
 
 ```sh
-sas workspace set --digest-skip '{"fable":["own-work","task-finished"]}' --as johan
+sas workspace set --digest-skip '{"reviewer":["own-work","task-finished"]}' --as alice
 ```
 
 These kinds can be skipped: `own-work`, `open-work`, `spare-work`, `task-finished`, `mail`. Urgent mail, replies, answers,
@@ -2320,7 +2321,7 @@ review rounds, refused writes, reopenings and feedback tasks that name the task.
 transaction: the holder, the provider, model and effort its role record names, the task's own effort, category and size,
 minutes from the first take of this closing (after its last reopen) to done, minutes blocked in that time, refused
 `take`/`note`/`done` on it, review verdicts (`review --approve`/`--reject`; a read given only in mail or a note is not
-counted), Johan's feedback mark with the note that holds its Verify line, and the numbers of the questions on it a
+counted), the feedback mark with the note that holds its Verify line, and the numbers of the questions on it a
 human answered. The row keeps event and question numbers only: the Verify line and the answers are read where they are
 kept when `stats tasks` runs, so `said remove` reaches every copy. Reopenings (every `reopened` in the task's history) and
 feedback tasks (a title that starts with Feedback and names the task as T123) are counted when `stats tasks` runs. A task

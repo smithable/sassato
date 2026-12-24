@@ -210,7 +210,7 @@ export type Decision = { start: true } | { start: false; reason: string; never?:
 export function admit(s: Store, jobId: number, m: Machine): Decision {
   const job = s.get('SELECT * FROM jobs WHERE id=?', jobId);
   check(job, `Job J${jobId} not found`, 3);
-  // T3102: read in the transaction that starts the job, so a hold set meanwhile is never missed. Fable's decision: a
+  // T3102: read in the transaction that starts the job, so a hold set meanwhile is never missed. Decided: a
   // job that already waits keeps waiting through the hold and starts after it; only a new job run is refused.
   const held = holdActive(s);
   if (held) return { start: false, reason: holdReason(held) };

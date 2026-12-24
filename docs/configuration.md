@@ -108,8 +108,8 @@ sassato workspace set --import-answer-markers '["Alice answered", "Alice:"]' --a
 
 Use `[]` to clear custom markers. Marker changes can change import interpretation, so
 obtain and review a new import preview before confirming it. The
-[Smithable example](../examples/smithable.config.json) keeps that team's historical
-phrases in configuration.
+[import example](../examples/import.config.json) shows such phrases and role
+aliases in a configuration file.
 
 `stop_file` is an optional file signal, relative to the config file. New workspaces do
 not watch a machine-wide file by default. Durable `stop` requests work without this field.

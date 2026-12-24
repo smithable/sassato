@@ -28,8 +28,8 @@ export function pendingQuestions(s: Store, human: string): Row {
   return s.snapshot(() => {
     const reader = ownRole(s) ?? s.requireActor(), grants = workspaceSettings(s).question_viewers ?? {};
     check(s.role(reader).viewer === 1 && Object.hasOwn(grants, reader) && grants[reader].includes(human), 'These questions are read only by a viewer role a human named for this person with workspace set --question-viewers', 3);
-    const questions = questionsFor(s, human);
-    return { for: human, questions };
+    const questions = questionsFor(s, human), line = workspaceSettings(s).answer_line;
+    return { for: human, ...(line === undefined ? {} : { answer_line: line }), questions };
   });
 }
 

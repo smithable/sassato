@@ -208,7 +208,7 @@ export function heldTasks(s: Store, role: string, until: string): { task: string
 /**
  * T3033: one row per closing, written in the done's own transaction, with the figures sassato has then: the holder's
  * role and the model and effort its role record names, minutes from the first take of this closing (after its last
- * reopen) to done, minutes blocked in that time, refused writes on it, review verdicts, Johan's feedback mark with the
+ * reopen) to done, minutes blocked in that time, refused writes on it, review verdicts, the feedback mark with the
  * note that holds its Verify line, and the questions on it a human answered: event and question numbers only, so the words
  * are read where they are kept when stats tasks runs, and said remove reaches every copy. Reopenings, later feedback tasks and tokens are counted when
  * stats tasks runs, since they come after.

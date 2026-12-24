@@ -615,7 +615,7 @@ function checkCompletion(s: Store, row: Row, options: CompletionOptions, allowOp
   check(row.status === 'doing' || row.status === 'review' || (allowOpen && row.status === 'open' && !row.lease_until), row.status === 'blocked' ? `Cannot complete: ${notWorkable(s, row, 'take it and complete it')}` : row.status === 'done' || row.status === 'dropped' ? `Cannot complete: ${taskId(row)} is already ${row.status}` : 'Claim the task before completing it, or reconcile eligible imported/human-only work', 4);
   unblocked(s, row);
   if (advisory || !human(s)) requireWordsCleared(s, row);
-  // T2436: Johan's feedback is closed with a line that says where he can check it. T2835: beside it, an agent's own closing
+  // T2436: a human's feedback is closed with a line that says where he can check it. T2835: beside it, an agent's own closing
   // note holds an Evidence or No evidence line (asked by the done command). A human is never refused.
   if (advisory || !human(s)) requireLines(taskId(row), {
     evidence: !advisory && Boolean(options.evidence) && !evidenceOf(closingNotes(s, taskId(row), s.requireActor())),
@@ -1225,7 +1225,7 @@ export function aged(row: Row, askedAt: string, touchedAt: string, at = Date.now
   return { ...row, age_days: age, touched_at: touchedAt, untouched: at - Date.parse(touchedAt) > UNTOUCHED_DAYS * day };
 }
 // A human's queue is shown whole unless --limit asks for fewer, and a cut says how many it left out:
-// a silent default of 50 hid three of Johan's 53 questions (T1379).
+// a silent default of 50 hid three of a human's 53 questions (T1379).
 export function humanQueue(s: Store, options: { limit?: number; forRole?: string; untouched?: boolean; agentNextSteps?: boolean; cut?: (hidden: number) => void } = {}): Row[] {
   const limit = options.limit === undefined ? null : integer(options.limit, 'limit', 1, 1000);
   return s.snapshot(() => {

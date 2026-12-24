@@ -20,16 +20,59 @@ The optional process launcher is supported on Linux and WSL; other platforms can
 providers manually. Install provider CLIs separately if you want Sassato to launch them.
 
 ```sh
-git clone https://github.com/smithable/sassato.git
-cd sassato
-npm ci
-npm run build
-npm pack
-npm install --global ./sassato-0.1.2.tgz
+git clone https://github.com/smithable/sassato.git &&
+cd sassato &&
+npm ci &&
+npm run build &&
+tarball="$(npm pack --ignore-scripts --silent)" && [ -f "$tarball" ] &&
+npm install --global "./$tarball"
 ```
+
+The lines are joined with `&&`: when one fails, the rest are not run.
 
 `sas` and `sassato` are the same executable. This release is prepared for source
 installation; npm registry publication is a separate step.
+
+## Update
+
+A new version may change the database format the first time it writes, and an older
+version then refuses the database. So stop the workers and take a backup with the version
+you have, before installing the new one. Run this in your checkout, with your workspace
+and your human role in place of `demo` and `alice`. Note the commit you are on first
+(`git rev-parse HEAD`), in case you want to go back.
+
+One database holds every workspace. If you have more than one, first stop each of the
+others (`sassato stop --workspace NAME --as alice`), and go on only when every one has
+stopped. Then:
+
+```sh
+sassato stop --workspace demo --as alice &&
+sassato backup "$HOME/sassato-before-update-$(date +%Y-%m-%d-%H%M%S).db" --workspace demo --as alice &&
+git pull &&
+npm ci &&
+npm run build &&
+tarball="$(npm pack --ignore-scripts --silent)" && [ -f "$tarball" ] &&
+npm install --global "./$tarball" &&
+sassato migrate &&
+sassato doctor --workspace demo &&
+sassato resume-work --workspace demo --as alice
+```
+
+A failed step ends the run there, and the work stays stopped. When `doctor` has reported
+`ok`, run `resume-work` for your other workspaces too, and start your workers again.
+
+To go back, keep everything stopped, check out the commit you noted and run the lines
+under "Install from source" from `npm ci` on. Then move `sassato.db`, `sassato.db-wal` and
+`sassato.db-shm` aside (they are in `~/.local/share/sassato/` unless you chose another
+place). Put the path the backup printed in place of `BACKUP_FILE`. What was written after
+the backup is not in it. The backup was taken while the work was stopped, so the last step
+resumes it:
+
+```sh
+sassato restore BACKUP_FILE --db ~/.local/share/sassato/sassato.db &&
+sassato doctor --workspace demo &&
+sassato resume-work --workspace demo --as alice
+```
 
 ## Five-minute example
 
@@ -46,7 +89,7 @@ sassato ask-human T1 'Which greeting?' --options 'Hello|Welcome' --as builder
 sassato humans --as alice
 sassato answer H1 2 --as alice
 sassato note T1 'Changed the greeting and verified it' --as builder
-sassato done T1 --as builder
+sassato done T1 --result 'New greeting' --evidence 'The welcome page shows it' --as builder
 sassato context --as builder --brief
 ```
 

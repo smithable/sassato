@@ -54,7 +54,7 @@ function allowed(s: Store): void {
   check(s.acts(actor) || actor === role, `Remote export and import are for the role ${role} and for a human`, 3);
 }
 
-/** Text leaves only for a private repository (Fable's read of #257). */
+/** Text leaves only for a private repository (from the read of #257). */
 function requirePrivate(gh: Gh, repo: string): void {
   const info = JSON.parse(gh(['repo', 'view', repo, '--json', 'isPrivate'])) as Row;
   check(info.isPrivate === true, `${repo} is not a private repository; nothing is sent`, 3);

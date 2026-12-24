@@ -4,7 +4,7 @@ Status: contract for foundations, cooperative attended replacement (release 1),
 and enforced unattended replacement (release 2). Ordinary
 Sassato commands remain standalone, deterministic and usable without a supervisor
 or model calls. This document authorizes no installation or live-session takeover.
-Existing [provider probes](provider-capabilities.md) do not prove production handoff.
+Existing [provider probes](https://github.com/smithable/sassato/blob/main/docs/provider-capabilities.md) do not prove production handoff.
 
 ### Current source implementation
 
@@ -223,12 +223,11 @@ provider evidence and still-disabled release-2 capabilities.
 
 ## Unattended same-role replacement (step 2b-ii)
 
-Johan's decision (H332, 2026-12-04), his words: "2 / Make sure it logs everything so we can troubleshoot. Also try
-to make it stateless and it uses sassato and process info under the hood". Option 2 of that question is that the
-supervisor may restart and give a fresh start to every session, Claude too, accepting that an unproven restart may
-now and then lose a session's step in progress, under these rules: it acts only after a saved checkpoint, never
-during a gate, merge, release or heavy job, stands down on a stop or anything unknown, and HA switches it on, on
-Johan's word. It logs everything it sees and does and keeps no state of its own where it can avoid it.
+The decision (H332, 2026-12-04): the supervisor may restart and give a fresh start to every session, Claude too,
+accepting that an unproven restart may now and then lose a session's step in progress, under these rules: it acts
+only after a saved checkpoint, never during a gate, merge, release or heavy job, stands down on a stop or anything
+unknown, and HA switches it on, when a human says so. It logs everything it sees and does, so that a fault can be
+traced, and keeps no state of its own where it can avoid it: it uses sassato and process information.
 
 Step 2b-ii carried that out for **fixture providers**. Slice 3 adds a supervised Claude role: its first generation on
 a human's request, and its replacement (below). A dead Codex generation is started again only for a role in `restart_roles` ("Restarting a dead generation", below). The release-2 provider gate of section 4
@@ -727,7 +726,7 @@ context fills is asked for as today, by one who may ask (`--handover-askers`).
 switch for a supervised **Codex or Claude** role whose generation the supervisor started: when the round finds it dead (the
 recorded process positively gone), the supervisor starts it again by itself. A fixture, an attended or a
 hand-started role is untouched, and a live generation is never ended here: ending a silent one is a separate switch,
-off until Johan's answer (H433).
+off until a human's answer (H433).
 
 For each dead generation, under both supervisor locks:
 1. **Tries.** At most three, five minutes apart, counted from the `supervisor-restart` events since the role last gave up
@@ -771,7 +770,7 @@ the work again before asking for a response. A different generation keeps its ow
 A resume between observation and action cannot trigger a silent restart on the deferred ping (T4097).
 
 **A silent live generation** (part B). `sassato workspace set --end-silent-roles ROLE --as HUMAN` (human only, a subset of
-`restart_roles`, empty by default; on only after Johan's answer to H433, since H332 forbids a forced end of a worker that
+`restart_roles`, empty by default; on only after a human's answer to H433, since H332 forbids a forced end of a worker that
 has not declared ready) lets the round end a live generation that is silent: running, released half an hour or more ago,
 no write of its own for half an hour, and the observation's verdict `unanswered` (ready work, alive, no job, a ping past
 its deadline). Anything unreadable is not silent. Under both supervisor locks, with STOP clear and no protected lock held
@@ -969,11 +968,11 @@ request a fresh start under the usual checks. Retirement also clears an outstand
 
 1. A role of its own for the service: `sassato role set supervisor --as HUMAN --workspace NAME` (an agent role in no chain).
 2. Register the checkouts the supervised roles work in: `sassato checkout register --dir PATH`; `sassato checkout list` shows the repository ids.
-3. The supervisor policy, a JSON file, set with `sassato supervise policy --file policy.json --as HUMAN --workspace NAME` (`sassato supervise policy` shows it). **It is final once the first generation exists, with one exception (T3016)**: a human adds worker roles with `sassato supervise add-roles --roles ROLE,ROLE [--maximum N] --as HUMAN --workspace NAME`, at any time. The roles must exist as agent roles and not be in the list or the controller; the limit rises by the number added (or to `--maximum`, never lower, never past the number of roles; 32 roles at most); nothing else of the policy changes and no role is ever removed. An agent's call is refused; the policy event and a `roles-added` line in the supervisor's log name who and the roles (the log line's own time says when). A running controller then asks to reacquire, as for any policy change. Otherwise: after any managed worker record of the workspace (an exited one too) only the identical policy is accepted, so name every role that may ever be supervised now, the ones of later (Claude roles too), and the disposable role of the first trial, which must exist as an agent role (`sassato role set <DISPOSABLE> --provider codex --dir PATH`) before the policy is set. Create it first: `{"version":1,"controller_id":"<a new UUID>","controller_role":"supervisor","worker_roles":["<DISPOSABLE>","codex","sol","astra","astra2","a","b","c","hassist","fable"],"repository_ids":["<every repository id from checkout list>"],"controller_lock":"/home/USER/repos/.sassato-controller.lock","maintenance_lock":"/home/USER/repos/.sassato-git.lock","maximum_workers":10}`. `worker_roles` only bounds what the controller may touch; a listed role is not acted on until it is in the four lists of the per-role steps below (the round reads `--supervised`, not `worker_roles`). `maximum_workers` is final too: set it to the number of roles listed (10 here), never lower, or a role added later could not run; what limits how many run is the per-role lists below. The policy can be set only while no generation is live or asked for, and no job runs.
+3. The supervisor policy, a JSON file, set with `sassato supervise policy --file policy.json --as HUMAN --workspace NAME` (`sassato supervise policy` shows it). **It is final once the first generation exists, with one exception (T3016)**: a human adds worker roles with `sassato supervise add-roles --roles ROLE,ROLE [--maximum N] --as HUMAN --workspace NAME`, at any time. The roles must exist as agent roles and not be in the list or the controller; the limit rises by the number added (or to `--maximum`, never lower, never past the number of roles; 32 roles at most); nothing else of the policy changes and no role is ever removed. An agent's call is refused; the policy event and a `roles-added` line in the supervisor's log name who and the roles (the log line's own time says when). A running controller then asks to reacquire, as for any policy change. Otherwise: after any managed worker record of the workspace (an exited one too) only the identical policy is accepted, so name every role that may ever be supervised now, the ones of later (Claude roles too), and the disposable role of the first trial, which must exist as an agent role (`sassato role set <DISPOSABLE> --provider codex --dir PATH`) before the policy is set. Create it first: `{"version":1,"controller_id":"<a new UUID>","controller_role":"supervisor","worker_roles":["<DISPOSABLE>","builder","reviewer"],"repository_ids":["<every repository id from checkout list>"],"controller_lock":"/home/USER/repos/.sassato-controller.lock","maintenance_lock":"/home/USER/repos/.sassato-git.lock","maximum_workers":3}`. `worker_roles` only bounds what the controller may touch; a listed role is not acted on until it is in the four lists of the per-role steps below (the round reads `--supervised`, not `worker_roles`). `maximum_workers` is final too: set it to the number of roles listed (3 here), never lower, or a role added later could not run; what limits how many run is the per-role lists below. The policy can be set only while no generation is live or asked for, and no job runs.
 4. At least one protected-job check: `sassato workspace set --busy-checks '[{"name":"merge","type":"flock","path":"/home/USER/repos/.merge-lock"}]' --as HUMAN --workspace NAME` (the format is in configuration.md).
 5. The service, from `deploy/sassato-supervisor.service` (`--as supervisor`; the role has no session of its own and is in no list, so the round looks at it never and no idle nudge or stall alert concerns it; `--locks`).
 
-**Moving astra, codex and sol from hand-started to supervised** (HA, one role at a time, on Johan's word):
+**Moving astra, codex and sol from hand-started to supervised** (HA, one role at a time, on a human's word):
 
 1. The role saves a checkpoint; whoever runs its session (HA) ends it, the role does not end its own session. Its waiter ends with it. Wait until `supervise status` shows no live process for it.
 2. A human enrols the role: `sassato supervise enroll` is for attended roles; for this path put the role in `--supervised`, `--replace-roles`, `--actuate-roles` and `--real-roles` with `sassato workspace set --supervised … --replace-roles … --actuate-roles … --real-roles …` and register its checkout (`sassato checkout register`) if it is not.

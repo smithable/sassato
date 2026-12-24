@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# One install of sassato that builds before it installs (T2564). For a human (HA) to run; no session runs it.
+# One install of sassato that builds before it installs (T2564). For a human to run; no session runs it.
 #
 #   scripts/install.sh [--commit REF] [--into DIR] [--repo DIR] [--workspace NAME] [--dry-run]
 #
-# From a commit of origin/main (default origin/main): export it to DIR/src (a fresh folder), npm ci, npm run build,
+# From a commit of origin/main (default origin/main): export it to DIR/src (a fresh folder; DIR unsaid is
+# sassato/installs/install-<commit> under XDG_DATA_HOME, or ~/.local/share), npm ci, npm run build,
 # npm test (skipped only for a commit GitHub's CI already passed on main, T3182, below), npm run smoke, prune and check the runtime dependencies; refuse unless
 # dist/cli.js exists and the tests and the smoke test pass; prove the new build on a copy of the live database
 # (migrate, doctor); only then switch the global `sassato` package to DIR/src, migrate and run doctor on the live
@@ -47,7 +48,7 @@ git -C "$repo" fetch -q origin main || die "could not fetch origin main"
 sha=$(git -C "$repo" rev-parse --verify "$ref^{commit}") || die "no such commit: $ref"
 git -C "$repo" merge-base --is-ancestor "$sha" origin/main || die "$sha is not on origin/main; install a commit of main only"
 
-[ -n "$into" ] || into="$HOME/repos/.session-scripts/hassist/install-${sha:0:8}"
+[ -n "$into" ] || { into="${XDG_DATA_HOME:-$HOME/.local/share}/sassato/installs/install-${sha:0:8}"; mkdir -p "$(dirname "$into")"; }
 [ ! -L "$into" ] || die "$into is a symbolic link; give the folder itself"
 into="$(realpath -m "$into")"   # absolute: the script changes folder, and the global link must not be relative
 node_bin=$(command -v node) || die "node is not on PATH"
@@ -88,7 +89,7 @@ cp package-lock.json "$into/runtime-lock.json"
 echo "== npm ci"; SASSATO_DB="$into/none.db" npm ci
 echo "== build"; SASSATO_DB="$into/none.db" npm run build
 [ -f dist/cli.js ] || die "the build left no dist/cli.js; nothing was installed"
-# T3182 (Johan, 2026-12-12: "Can the sassato heavy test run GitHub instead as it's public repo?"): the local npm test
+# T3182: the local npm test
 # is skipped when, and only when, the commit is on origin/main (checked above) and GitHub shows a completed, successful
 # run of the CI workflow (npm test, lint, typecheck, smoke) for this same commit on a push to main of the public
 # repository. Anything else (no run, one still going, a failed one, gh or GitHub not answering) runs the tests here as

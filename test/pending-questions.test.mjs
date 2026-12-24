@@ -101,3 +101,20 @@ test('a question that may hold a secret comes without its words', (t) => {
   assert.deepEqual(questions.map((q) => [q.title, q.withheld, q.question, q.options, q.recommendation]), [['Key task', true, null, [], null], ['Option task', true, null, [], null]]);
   assert.ok(!raw(['pending-questions', '--for', 'human', '--as', 'eye']).stdout.includes(KEY));
 });
+
+test('the line about how to answer is the workspace\'s own, only when a human sets one', (t) => {
+  const { raw, run, ask, grant, read } = fixture(t);
+  ask('Paint the shed', 10, 'Which colour?', ['--for', 'human']);
+  assert.equal(grant({ eye: ['human'] }).status, 0);
+  const line = () => JSON.parse(read('eye', 'human').stdout).answer_line;
+  const set = (value, as = 'human') => raw(['workspace', 'set', '--answer-line', value, '--as', as]);
+  assert.equal(line(), undefined);
+  assert.notEqual(set('Ask an agent.', 'b').status, 0);
+  for (const wrong of ['', '   ', 'two\nlines', 'x'.repeat(201)]) assert.notEqual(set(wrong).status, 0, JSON.stringify(wrong));
+  assert.equal(line(), undefined);
+  assert.equal(set('You answer in the assistant chat.').status, 0);
+  assert.equal(line(), 'You answer in the assistant chat.');
+  assert.equal(run(['workspace', 'settings', '--as', 'human']).answer_line, 'You answer in the assistant chat.');
+  assert.equal(set('none').status, 0);
+  assert.equal(line(), undefined);
+});

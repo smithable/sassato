@@ -238,7 +238,7 @@ test("questions keep sassato's order, mark the recommended option, link only web
   assert.equal(text.match(/class="recommended"/g).length, 2);
   assert.match(text, /<strong>Recommended:<\/strong> Ask &lt;i&gt;again/);
   assert.equal(text.match(/may hold a password or key/g).length, 2);
-  assert.match(text, /5 open\. For now you answer in HA's chat/);
+  assert.match(text, /5 open\. For now you answer in a terminal/);
   for (const path of ["/", "/tasks", "/said", "/questions"]) assert.match(text, new RegExp(`<a href="${path}"`));
   assert.equal((await send(port, "/questions", { method: "POST" })).status, 405);
 });
@@ -343,6 +343,14 @@ test("ready filters: each with its address and count, opening on the work in pro
   assert.match(without, /not counted: reading the questions is not switched on yet/);
   code = 1;
   assert.match((await send(port, "/tasks?view=waiting")).text, /not counted: the questions could not be read just now/);
+});
+
+test("the questions page says how the human answers, in the workspace's own words when it has them", async (t) => {
+  const page = async (answer_line) => (await send(await start(t, async () => ({ questions: [question("H4")], answer_line }), "alice"), "/questions")).text;
+  assert.match(await page(undefined), /1 open\. For now you answer in a terminal: <code>sassato answer<\/code>/);
+  const own = await page("You answer in the <b>assistant</b> chat.");
+  assert.match(own, /1 open\. You answer in the &lt;b&gt;assistant&lt;\/b&gt; chat\.<\/p>/);
+  assert.doesNotMatch(own, /in a terminal/);
 });
 
 test("a page a human never allowed says so, and which question asks for it", async (t) => {

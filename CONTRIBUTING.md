@@ -56,7 +56,7 @@ of commits. Do not paste secrets into issues or test fixtures.
 
 ## Changelog
 
-Put the entry for your change in a file of its own, `changes/T123.md` (its form: [changes/README.md](changes/README.md)),
+Put the entry for your change in a file of its own, `changes/T123.md` (its form: [changes/README.md](https://github.com/smithable/sassato/blob/main/changes/README.md)),
 never in `CHANGELOG.md`, where two branches would clash. `npm run lint` checks this.
 
 At a release: run `npm run changelog`, which moves every entry into the unreleased section, each once, and removes the

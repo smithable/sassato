@@ -249,7 +249,7 @@ function watchedByLaunch(s: Store, role: string, session: number): boolean {
 /**
  * T2419: a session that heartbeats (a codex one, whose watcher does; a claude one never registers a heartbeat, so
  * it is never named here) and has not for STALE_SESSION, or whose process is gone without its end, is told in
- * Johan's order: the session itself, then each role of the nudge chain, urgent, one step every STALE_STEP while it
+ * The order: the session itself, then each role of the nudge chain, urgent, one step every STALE_STEP while it
  * stays quiet; those told hear when it is back. Nothing in a STOP or, for the alarm, inside the quiet hours.
  */
 export function tellStaleSessions(s: Store, now: number): void {
@@ -277,7 +277,7 @@ export function tellStaleSessions(s: Store, now: number): void {
       const was = last?.action === "told" ? JSON.parse(last.detail ?? "{}") : undefined, told = was?.session === id ? was : undefined, earlier = was?.session !== id ? was : undefined;
       // T2456: a Codex session that never beat is gone as well when its process is (a watch cannot outlive it).
       const quietFor = now - at > STALE_SESSION, gone = row.state === "stale", sick = gone || (!watched && row.state === "running" && quietFor);
-      // Johan's order: the session itself, then each role of the chain in turn, a step every STALE_STEP while it stays
+      // The order: the session itself, then each role of the chain in turn, a step every STALE_STEP while it stays
       // quiet. One fixed order for every looking role; when the next one is the looking role itself, another waiter's look sends it.
       const steps = [role, ...chain.filter((r) => r !== role)], heard: string[] = told?.told ?? [];
       const target = steps.find((r) => !heard.includes(r)), next = heard.length;

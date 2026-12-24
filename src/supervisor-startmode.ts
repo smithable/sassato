@@ -1,5 +1,5 @@
 // Whether the supervisor starts a role clean (a new session, handed over by checkpoint and brief) or resumes it
-// (Johan, F531; the rule is Astra's table "Decision and handover", smithable-cloud#813). One function, no side effects:
+// (F531; the rule is the table "Decision and handover", smithable-cloud#813). One function, no side effects:
 // every start and restart asks it, logs its answer with the value of each condition, and acts on `mode` alone.
 import type { Row, Store } from './storage.js';
 import { getCheckpoint } from './checkpoints.js';
