@@ -119,8 +119,8 @@ export async function readSaid(read, query) {
  * kept here: a permission taken back ends the page at once. */
 export async function readQuestions(read, human) {
   if (!roleName.test(human ?? "")) throw new Error("No human is set for the questions page");
-  const { questions } = await read("pending-questions", "--for", human);
-  return { at: Date.now(), value: questions };
+  const { questions, answer_line: line } = await read("pending-questions", "--for", human);
+  return { at: Date.now(), value: questions, line };
 }
 
 /** What was merged in the last days, today included. Sassato holds back what may not be shown, at every request: nothing is kept here. */
