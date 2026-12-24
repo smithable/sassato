@@ -183,12 +183,13 @@ test('a claim between the plan and its write leaves placement writing nothing (T
   f.live('opus-2');
   const id = f.kind('Raced');
   const mine = f.slot('opus-2'), real = f.s.tx.bind(f.s);
-  // The round's first transaction settles offers; the second is the write: the claim lands between plan and write.
+  // With no offer to settle the round's first transaction is the write (T5100): the claim lands between plan and write.
   let n = 0;
-  f.s.tx = (fn) => { if (++n === 2) takeTask(mine, id); return real(fn); };
+  f.s.tx = (fn) => { if (++n === 1) takeTask(mine, id); return real(fn); };
   const placed = f.round();
   f.s.tx = real;
   assert.deepEqual(placed.filter((p) => p.task === id), []);
+  assert.ok(n >= 1, 'the round went as far as the write');
   assert.equal(f.s.task(id).owner, 'opus-2'); assert.equal(f.events('offered').length, 0);
 });
 

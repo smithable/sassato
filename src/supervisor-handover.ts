@@ -22,11 +22,14 @@ export function lateHandover(s: Store, role: string, now: number, answer: Replac
   const old = (at: string) => now - Date.parse(at) >= HANDOVER_LATE_MS;
   const said = (key: string) => !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor' AND entity_id=? AND action='handover-late' AND json_extract(detail,'$.key')=? LIMIT 1", s.ws, role, key);
   if (w.state === 'running') {
+    // T5100: only mail sent since the launch, by its number: messages and their events are numbered in the same order.
+    const first = s.get("SELECT entity_id FROM events WHERE workspace_id=? AND entity='message' AND action='sent' AND id>? ORDER BY id LIMIT 1", s.ws, anchor);
+    if (!first) return undefined;
     const askers = askerRoles(s, role);
     const asked = s.all(`SELECT m.id,m.sender,m.body,e.created_at FROM messages m
       JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id AND r.recipient=?
       JOIN events e ON e.workspace_id=m.workspace_id AND e.entity='message' AND e.entity_id='M'||m.id AND e.action='sent'
-      WHERE m.workspace_id=? AND m.urgent=1 AND m.handover=1 AND e.id>? AND ${NOT_WITHDRAWN} ORDER BY m.id DESC`, role, s.ws, anchor)
+      WHERE m.workspace_id=? AND m.urgent=1 AND m.handover=1 AND m.id>=? AND e.id>? AND ${NOT_WITHDRAWN} ORDER BY m.id DESC`, role, s.ws, Number(String(first.entity_id).slice(1)), anchor)
       // T3154: only a marked request (send --handover) counts; a mail that only mentions a hand-over is none. The newest one old enough.
       .find((m: Row) => askers.includes(m.sender) && old(m.created_at));
     if (!asked || said(`asked:${w.generation}:M${asked.id}`)) return undefined;

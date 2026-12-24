@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import { pick } from '../dist/pick.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { processIdentity, send, setRole } from '../dist/coordination.js';
@@ -627,6 +628,11 @@ test('the report and the pick name what the setting decides for the names under 
   assert.match(text, /The setting decides for opus-1, sol-1; for every other name it is a report/);
   assert.match(text, new RegExp(`${read} to read: wait \\(asked of sol-1: ${SOL} 0 of 0\\)`));
   assert.match(f.run(['pick']).stdout, new RegExp(`${build} [^]*the workers setting starts none now: tier-2: ${NEW} 0 of 0`));
+  // T5100: the supervisor asks for the tasks alone: the same ones for the same places, without the setting's reasons.
+  const room = { load: 0, mem: 9000, slots: 5 }, full = pick(f.s, room), plain = pick(f.s, { ...room, plain: true });
+  assert.ok(full.picked.length);
+  assert.deepEqual(plain.picked.map((x) => [x.task, x.to]), full.picked.map((x) => [x.task, x.to]));
+  assert.match(full.picked.map((x) => x.why).join(), /the workers setting/); assert.doesNotMatch(plain.picked.map((x) => x.why).join(), /the workers setting/);
   setWorkspaceSettings(f.s, { workers_names: [] });
   assert.doesNotMatch(f.run(['pick']).stdout, /workers setting/);
   assert.match(f.run(['workers']).stdout, /no name is under the setting, so it decides nothing/);

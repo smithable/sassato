@@ -54,7 +54,7 @@ export function workBlocker(s: Store, w: Row): string | undefined {
   // T3779: parked work keeps the generation, as any other task of its own not done or dropped does. T4727: not for a name
   // under the workers setting, whose task boundary is a task merged, parked or done; the task stays the name's.
   const parked = underWorkers(s, w.role) ? 'blocked' : 'done';
-  const held = s.get("SELECT id,status FROM tasks WHERE workspace_id=? AND (owner=? OR (owner IS NULL AND for_role=?)) AND status NOT IN ('done','dropped',?) ORDER BY id LIMIT 1", s.ws,w.role,w.role,parked);
+  const held = s.get("SELECT id,status FROM tasks WHERE workspace_id=? AND (owner=? OR (owner IS NULL AND for_role=?)) AND status IN ('open','doing','review','blocked') AND status!=? ORDER BY +id LIMIT 1", s.ws,w.role,w.role,parked);
   if (held) return `holds T${held.id} (${held.status})`;
   const read = readHeld(s, w.role);
   if (read) return `has the read of ${read} to give`;

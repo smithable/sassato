@@ -20,7 +20,8 @@ export const WAKEABLE_TASK_SQL = "(t.owner IS NOT NULL OR t.title NOT LIKE 'Feed
 export const LIGHT_CATEGORIES = ['research', 'review', 'design', 'docs'];
 /** `needs`: only tasks of these model classes (T3577); unset on a task reads opus. */
 export interface PickOptions { slots?: number; load?: number; mem?: number; needs?: string[]; /** T4154: the role a new-worker line would go to (offeredTask) */ candidate?: string;
-  /** T4155: leave work for a kind out (the supervisor's placement step, which has no kind route yet) */ noKinds?: boolean }
+  /** T4155: leave work for a kind out (the supervisor's placement step, which has no kind route yet) */ noKinds?: boolean;
+  /** T5100: for a caller that takes the tasks and not their reasons: what the workers setting says of each is not worked out. */ plain?: boolean }
 export interface PickLine { task: string; title: string; needs: string; effort: string | null; heavy: boolean; to: string; why: string; /** T4155: a new worker of this kind */ kind?: string; open_pulls?: ExistingPull[]; open_pulls_omitted?: number; usage_advice?: PlacementAdvice; recommendation?: Recommendation }
 export interface PickResult { picked: PickLine[]; reason: string | null; load: number; cores: number; mem_mb: number; pulls_unchecked?: string[]; pulls_unchecked_omitted?: number }
 
@@ -40,7 +41,7 @@ export function offeredTask(s: Store, role: string, room: Pick<PickOptions, 'loa
   try { capacity = machine(); } catch { return; }
   // T4154: an offer the placement check refuses for this role is passed over; the pick offers nothing new.
   // T4154: the placement check of this very role is applied in the pick, before any slot is counted.
-  return pickWithCapacity(s, { ...room, needs, candidate: role }, capacity, ready).picked.find(p => p.to === 'new worker' || p.to === `to ${role}`)?.task;
+  return pickWithCapacity(s, { ...room, needs, candidate: role, plain: true }, capacity, ready).picked.find(p => p.to === 'new worker' || p.to === `to ${role}`)?.task;
 }
 
 export function pick(s: Store, options: PickOptions = {}): PickResult {
@@ -64,7 +65,7 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
   const picked: PickLine[] = [];
   let used = 0, heavyShown = false;
   // T4727: with names under the workers setting, why it starts no worker for a task now.
-  const waits = new Map(workspaceSettings(s).workers_names?.length ? (wouldDecide(s) ?? []).filter((x) => x.kind === 'ready' && x.setting === 'wait').map((x) => [Number(x.id.slice(1)), x.reason]) : []);
+  const waits = new Map(!options.plain && workspaceSettings(s).workers_names?.length ? (wouldDecide(s) ?? []).filter((x) => x.kind === 'ready' && x.setting === 'wait').map((x) => [Number(x.id.slice(1)), x.reason]) : []);
   const given = new Set<string>(); // one line per existing role: it takes one task at a time
   for (const row of rows) {
     if (ready && !ready(`T${row.id}`)) continue;

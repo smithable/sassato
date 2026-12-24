@@ -88,7 +88,8 @@ same-role replacement would need and acts on nothing (`acted:false`): whether th
 boundary (the worker's own acknowledgement with a saved checkpoint, or a proven gone process), live descendants of its
 recorded process, sassato jobs waiting or running for the role, protected lock files held (`/proc/locks`), a STOP, and owner,
 checkout, dirty state, configuration and cursor against the launch record. Every read is logged with its value, and
-anything unreadable, held or different is `stands down` with the reasons; `would replace` only when all pass. A week of
+anything unreadable, held or different is `stands down` with the reasons; for a live worker that has not written ready
+the answer is that already, so its descendants and launch record are not compared and read `not read: no ready record yet`; `would replace` only when all pass. A week of
 these lines shows how often it would have acted and why not. Today every session is human-started, so it stands down
 as not launched by the supervisor. The reads are not atomic with an action (no shared lock): 2b rereads them before
 each step.

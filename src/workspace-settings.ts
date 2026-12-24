@@ -348,6 +348,17 @@ export const DIGEST_SKIPPABLE=['own-work','open-work','spare-work','task-finishe
 const defaults=():Omit<WorkspaceSettings,'default_human'|'import_timezone'|'stop_file'>=>({busy_checks:[],import_answer_markers:[],import_role_aliases:{},import_timezone_aliases:{},open_work_roles:null,digest_skip:{},autocompact:{},advisor:{},wake_mode:'legacy',speed:'normal',wake_roles:{},codex_versions:[...DEFAULT_CODEX_VERSIONS],spare_work:true,spare_providers:[],rule_relays:[],guard_relays:[],human_relays:{},said_relays:[],pull_repositories:{},feedback_closers:[],close_confirmers:[],nudge_minutes:DEFAULT_NUDGE_MINUTES,nudge_escalate:null,nudge_off:[],pace:'normal',pace_setters:[],quiet_hours:null,checks:false});
 /** Workspace configuration is recorded in its existing append-only audit history. */
 export function workspaceSettings(s: Store): WorkspaceSettings {
+  return held?.s===s&&held.ws===s.ws?held.settings:readSettings(s);
+}
+let held:{s:Store;ws:number;settings:WorkspaceSettings}|undefined;
+const frozen=<T>(value:T):T=>{if(value&&typeof value==='object'){Object.values(value).forEach(frozen);Object.freeze(value);}return value;};
+/** T5100: many readings that write nothing, with the settings read once for all of them. They are frozen: nobody changes what others read. */
+export const settingsNow=(s:Store):WorkspaceSettings=>frozen(readSettings(s));
+export function withSettings<T>(s:Store,settings:WorkspaceSettings,fn:()=>T):T {
+  const before=held;held={s,ws:s.ws,settings};
+  try{return fn();}finally{held=before;}
+}
+function readSettings(s: Store): WorkspaceSettings {
   const event=s.get("SELECT actor,detail FROM events WHERE workspace_id=? AND entity='workspace' AND action IN ('created','settings-updated') ORDER BY id DESC LIMIT 1",s.ws);
   if (!event) return {default_human:null,import_timezone:'UTC',stop_file:null,...defaults()};
   const detail=JSON.parse(event.detail);

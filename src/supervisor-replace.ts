@@ -17,6 +17,10 @@ import { underWorkers } from './workspace-settings.js';
 import type { Look } from './supervisor-service.js';
 
 export type Unreadable = 'unreadable';
+/** T5100: the two reads that start processes (python once, git several times) are not made for a live generation that has not written ready. */
+const NOT_READ = 'not read: no ready record yet';
+type NotRead = typeof NOT_READ;
+
 /** Every read behind a replacement, each logged with its value so a week of logs shows how often it would act and why not. */
 export interface Reads {
   role: string;
@@ -24,11 +28,11 @@ export interface Reads {
   checkpoint: 'saved this generation' | 'none this generation' | Unreadable; // a checkpoint event after this generation's launch, not a WIP write
   waiter: 'ended this generation, none open' | 'armed, open or unknown' | Unreadable;
   boundary: 'acknowledged with a saved checkpoint' | 'proven gone' | 'not at a boundary' | Unreadable;
-  descendants: number | Unreadable; // live processes of the worker's group beyond its leader, plus its parent-tree descendants outside the group
+  descendants: number | Unreadable | NotRead; // live processes of the worker's group beyond its leader, plus its parent-tree descendants outside the group
   jobs: number; // sassato jobs waiting or running for the role
   locks: string[] | Unreadable; // protected lock files held now
   stop: boolean;
-  matches: { owner: boolean; checkout: boolean; dirty: boolean; configuration: boolean; cursor: boolean } | Unreadable;
+  matches: { owner: boolean; checkout: boolean; dirty: boolean; configuration: boolean; cursor: boolean } | Unreadable | NotRead;
   holding?: string[] | Unreadable; // held tasks the signal guard would refuse on, each with its state (T3664)
 }
 export interface Replacement { verdict: 'would replace' | 'stands down'; because: string[]; planned: boolean }
@@ -130,15 +134,16 @@ export function sameHeld(now: Row[], recorded: unknown): boolean {
 export function unfitHeld(s: Store, role: string): string[] {
   const w = underWorkers(s, role) ? s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role) : undefined;
   const parked = w && idleRequest(s, w) ? 'blocked' : '';
-  return s.all(`SELECT id,status,human_only FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped')
-    AND status!=? AND (status NOT IN ('doing','review') OR human_only!=0) ORDER BY id`, s.ws, role, parked)
+  return s.all(`SELECT id,status,human_only FROM tasks WHERE workspace_id=? AND owner=? AND status IN ('open','doing','review','blocked')
+    AND status!=? AND (status NOT IN ('doing','review') OR human_only!=0) ORDER BY +id`, s.ws, role, parked)
     .map((t: Row) => `T${t.id} is ${t.status}${t.human_only ? ', human-only' : ''}`);
 }
 
+// T5100: the live states by name and ORDER BY +id, so that tasks_owner is used: by id SQLite reads every task to save a sort.
 /** Owner, checkout, dirty state, configuration and cursor now, each against the generation's record. */
-export function recordMatches(s: Store, role: string, ctx: Row): Exclude<Reads['matches'], Unreadable> {
+export function recordMatches(s: Store, role: string, ctx: Row): Exclude<Reads['matches'], Unreadable | NotRead> {
   const identity = inspectCheckout(s, ctx.checkout_id, ctx.working_dir);
-  const owned = s.all("SELECT id,status,owner FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY id", s.ws, role);
+  const owned = s.all("SELECT id,status,owner FROM tasks WHERE workspace_id=? AND owner=? AND status IN ('open','doing','review','blocked') ORDER BY +id", s.ws, role);
   return {
     owner: sameHeld(owned, ctx.task_versions),
     checkout: digest(identity) === digest(ctx.identity),
@@ -179,7 +184,9 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
   const boundary: Reads['boundary'] = !mine || gone === 'unreadable' ? 'unreadable'
     : gone ? 'proven gone'
       : (mine.state === 'ready' || (retiring && mine.state === 'retiring')) && checkpoint === 'saved this generation' && waiter === 'ended this generation, none open' ? 'acknowledged with a saved checkpoint' : 'not at a boundary';
-  const descendants = identified ? readOr(() => {
+  // Such a worker is at no boundary, so the answer stands down whatever these two say.
+  const early = boundary === 'not at a boundary' && !['ready', 'retiring'].includes(mine!.state);
+  const descendants: Reads['descendants'] = early ? NOT_READ : identified ? readOr(() => {
     const observed = processObservation(mine);
     // With the leader gone a setsid child is reparented and no longer descends from it by parent: nothing here can then say
     // there is none, so the read is unknown (a marker inherited by the whole tree is 2b-ii's).
@@ -198,7 +205,7 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
     if (!others && gone === false && members.length === 0) throw new Error('a live leader is missing from its own group');
     return others;
   }) : 'unreadable';
-  const matches: Reads['matches'] = !mine || !ctx || ctx === 'unreadable' ? 'unreadable' : readOr(() => recordMatches(s, role, ctx));
+  const matches: Reads['matches'] = early ? NOT_READ : !mine || !ctx || ctx === 'unreadable' ? 'unreadable' : readOr(() => recordMatches(s, role, ctx));
   const holding = readOr(() => unfitHeld(s, role));
   return { role, launched, checkpoint, waiter, boundary, descendants, holding, jobs: look.jobs, locks: locks !== 'unreadable' && !lockFilesConfigured ? 'unreadable' : locks, stop: look.stop, matches };
 }
@@ -208,18 +215,20 @@ export function decideReplacement(r: Reads): Replacement {
   const because: string[] = [];
   const known = (r.launched as unknown) !== undefined && (r.boundary === 'acknowledged with a saved checkpoint' || r.boundary === 'proven gone' || r.boundary === 'not at a boundary' || r.boundary === 'unreadable');
   if (!known) because.push('the launch record or boundary read is missing');
+  // Only the boundary's own refusal excuses a read that was not made; anywhere else it is a missing read.
+  const early = r.boundary === 'not at a boundary';
   if (r.stop !== false) because.push('a STOP is active or unknown');
   if (r.launched === 'unreadable') because.push('the role’s launch record is unreadable');
   else if (r.launched === 'not launched by the supervisor') because.push('the session was not launched by the supervisor');
   if (r.boundary === 'unreadable') because.push('the boundary cannot be read');
   else if (r.boundary === 'not at a boundary') because.push('the worker has not acknowledged a boundary with a saved checkpoint');
-  if (r.descendants === 'unreadable') because.push('the worker’s process group cannot be read');
-  else if (!Number.isInteger(r.descendants) || (r.descendants as number) !== 0) because.push(`${r.descendants} live descendant(s) of the recorded process`);
+  if (r.descendants === 'unreadable' || (r.descendants === NOT_READ && !early)) because.push('the worker’s process group cannot be read');
+  else if (r.descendants !== NOT_READ && (!Number.isInteger(r.descendants) || (r.descendants as number) !== 0)) because.push(`${r.descendants} live descendant(s) of the recorded process`);
   if (r.jobs !== 0) because.push(`${r.jobs} sassato job(s) waiting or running for the role`);
   if (r.locks === 'unreadable' || !Array.isArray(r.locks)) because.push('the lock table cannot be read, or no lock file is named');
   else if (r.locks.length) because.push(`protected lock(s) held: ${r.locks.join(', ')}`);
-  if (!r.matches || r.matches === 'unreadable') because.push('owner, checkout, dirty state, configuration or cursor cannot be read');
-  else for (const k of ['owner', 'checkout', 'dirty', 'configuration', 'cursor'] as const) if (r.matches[k] !== true) because.push(`${k} differs from the launch record or cannot be read`);
+  if (!r.matches || r.matches === 'unreadable' || (r.matches === NOT_READ && !early)) because.push('owner, checkout, dirty state, configuration or cursor cannot be read');
+  else if (r.matches !== NOT_READ) for (const k of ['owner', 'checkout', 'dirty', 'configuration', 'cursor'] as const) if (r.matches[k] !== true) because.push(`${k} differs from the launch record or cannot be read`);
   if (r.holding === 'unreadable') because.push('the held tasks cannot be read');
   else if (r.holding?.length) because.push(`a held task would stop the replacement: ${r.holding.join('; ')}`);
   if (r.boundary !== 'acknowledged with a saved checkpoint' && r.boundary !== 'proven gone' && r.boundary !== 'not at a boundary' && r.boundary !== 'unreadable') because.push('the boundary read is not one of the known answers');

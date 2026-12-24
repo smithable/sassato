@@ -1,5 +1,6 @@
 // T4155: work for a kind of worker (NAME-*, such as 'astra-*'), done by any fresh slot of that kind (docs/kinds.md).
 import { check } from './errors.js';
+import { searchLog } from './log-search.js';
 import { familyOf, reportLine } from './placement.js';
 import { modelTier, type ModelTier } from './model-needs.js';
 import type { Row, Store } from './storage.js';
@@ -61,7 +62,8 @@ export function sessionOf(s: Store, role: string): { at: string; worker?: Row } 
 }
 /** The first task the role claimed since its current session began, if any: a slot with none is fresh. */
 export function tookSince(s: Store, role: string, at: string): string | undefined {
-  return s.get("SELECT entity_id FROM events WHERE workspace_id=? AND entity='task' AND action='claimed' AND actor=? AND created_at>=? ORDER BY id LIMIT 1", s.ws, role, at)?.entity_id as string | undefined;
+  return searchLog(s, `took:${role}:${at}`, (after, upto, found) => found
+    ?? s.get("SELECT entity_id FROM events WHERE workspace_id=? AND entity='task' AND action='claimed' AND actor=? AND created_at>=? AND id>? AND id<=? ORDER BY id LIMIT 1", s.ws, role, at, after, upto))?.entity_id as string | undefined;
 }
 export function fresh(s: Store, role: string): boolean {
   const session = sessionOf(s, role);
