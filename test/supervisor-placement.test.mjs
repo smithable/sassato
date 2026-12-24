@@ -111,6 +111,22 @@ test('with no context and no start allowed the task waits, saying there is no re
   assert.equal(f.events('waiting').length, 1, 'said once');
 });
 
+test('a round with nothing new to say opens no transaction and reads what a worker touched once for all tasks (T5100)', (t) => {
+  const f = fixture(t);
+  f.doing('a', 'Current', 'studio'); f.live('a');
+  for (const n of [1, 2, 3, 4]) f.task(`Unrelated ${n}`, { area: 'docs' });
+  assert.equal(f.round().length, 4);
+  let writes = 0, reads = 0;
+  const tx = f.s.tx.bind(f.s), all = f.s.all.bind(f.s);
+  f.s.tx = (fn) => { writes += 1; return tx(fn); };
+  f.s.all = (sql, ...p) => { if (sql.includes('max(e.created_at) at FROM tasks t JOIN events e')) reads += 1; return all(sql, ...p); };
+  assert.deepEqual(f.round(), []);
+  assert.deepEqual([writes, reads], [0, 1]);
+  // What the round remembers ends with it: work that gives context since is seen by the next.
+  const next = f.task('Related', { area: 'studio' });
+  assert.deepEqual(f.round().map((p) => [p.task, p.outcome, p.role]), [[next, 'queued-next', 'a']]);
+});
+
 test('stale context, over eight hours, is no context (T4227)', (t) => {
   const f = fixture(t);
   f.done('a', 'Old work', 'studio');

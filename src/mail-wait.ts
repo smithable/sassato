@@ -597,7 +597,7 @@ const idleActivity=(s:Store,actor:string,since:number)=>s.get(`SELECT id,created
 // Only work the role can do warrants a nudge. An explicit assignment does not
 // need a free worker slot, and unrelated open tasks cannot crowd it out.
 function assignedWork(s: Store, actor: string, limit: number) {
-  return s.all(`SELECT t.id,t.status FROM tasks t WHERE t.workspace_id=? AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND t.human_only=0
+  return s.all(`SELECT t.id,t.status FROM tasks t WHERE t.workspace_id=? AND t.status IN ('open','doing') AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND t.human_only=0
     AND ((t.status='doing' AND t.owner=?) OR (t.status='open' AND t.spare=0
       AND (t.owner=? OR (t.owner IS NULL AND t.for_role=?))))
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')

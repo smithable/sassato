@@ -12,7 +12,7 @@ import { providerOfFamily } from './model-needs.js';
 import { familyOf } from './placement.js';
 import { barredRoles } from './pick.js';
 import { WORKERS_BY } from './supervisor-next.js';
-import { bound, lastCheckout, lastRetired, noRoomNow, standingOfferOf, startAskedFor, startBlock, type Room } from './supervisor-placement.js';
+import { bound, lastCheckout, lastRetired, noRoomNow, once, readOnce, standingOfferOf, startAskedFor, startBlock, type Room } from './supervisor-placement.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { assertRead, tellReaders } from './supervisor-reads.js';
 import { blockedRole } from './supervisor-successor.js';
@@ -46,7 +46,7 @@ export function freeName(s: Store, m: Model, kind: string | null, target: string
 
 /** The task is on offer to a worker that has not answered yet: on the same files, or as a fresh slot of its kind. */
 export const onOffer = (s: Store, row: Row, now: number): boolean => !!standingOfferOf(s, `T${row.id}`, now)
-  || s.all("SELECT * FROM managed_workers WHERE workspace_id=? AND state='running'", s.ws).some((w) => standingOffer(s, row, String(w.role), w));
+  || once(['running'], () => s.all("SELECT * FROM managed_workers WHERE workspace_id=? AND state='running'", s.ws)).some((w) => standingOffer(s, row, String(w.role), w));
 
 /** Two starts for the task that were refused since the task or the settings last changed, in a day: no third (T4268's rule). */
 function refusedTwice(s: Store, task: string, now: number): boolean {
@@ -102,7 +102,7 @@ export function workersRound(s: Store, io: WorkersIo): Row[] {
     at = undefined;
     try {
       const line = s.tx(() => {
-        const x = wouldDecide(s, { now, room: io.room, acting: true, heavyGiven, skip, nameOf: (m, kind, target) => freeName(s, m, kind, target, io.blocked) })?.find((d) => d.kind !== 'finished' && d.start);
+        const x = readOnce(s, () => wouldDecide(s, { now, room: io.room, acting: true, heavyGiven, skip, nameOf: (m, kind, target) => freeName(s, m, kind, target, io.blocked) }))?.find((d) => d.kind !== 'finished' && d.start);
         if (!x) return undefined;
         at = x.id;
         const heavy = !x.read && s.task(x.id).heavy === 1, made = start(s, x);

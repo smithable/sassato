@@ -1,7 +1,7 @@
 import { fixtureConfig } from './fixtures/team.mjs';
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -35,6 +35,39 @@ test('decideReplacement: only every read in order says would replace; anything u
     assert.match(d.because.join(' '), re);
   }
   assert.equal(decideReplacement(reads({ boundary: 'proven gone' })).planned, false);
+});
+
+// T5100: a round costs no process for a worker that is at work.
+test('git and python are not started for a live generation that has not written ready, and such a read passes nowhere else', async (t) => {
+  const { readReplacement } = await import('../dist/supervisor-replace.js');
+  const dir = mkdtempSync(join(tmpdir(), 'sassato-replace-')), started = join(dir, 'started'), path = process.env.PATH;
+  const s = new Store(join(dir, 'state.db'), 'human', { create: true }); initWorkspace(s, 'team', fixtureConfig); s.use('team');
+  t.after(() => { process.env.PATH = path; s.close(); rmSync(dir, { recursive: true, force: true }); });
+  for (const name of ['git', 'python3']) writeFileSync(join(dir, name), `#!/bin/sh\necho ${name} >> '${started}'\nexit 1\n`, { mode: 0o700 });
+  process.env.PATH = `${dir}:${path}`;
+  const cid = '44444444-4444-4444-8444-444444444444', at = new Date().toISOString(), checkout = '55555555-5555-4555-8555-555555555555';
+  s.event('supervisor-policy', cid, 'configured', { policy: { controller_id: cid } });
+  s.run('INSERT INTO managed_controllers VALUES(?,?,?,?,?,?,?)', cid, s.ws, 'c', join(dir, 'lock'), process.pid, processIdentity(process.pid), at);
+  s.run("INSERT INTO managed_workers(id,workspace_id,role,controller_id,generation,token_hash,state,provider,configuration_digest,updated_at,context,pid,process_start) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    'w4', s.ws, 'b', cid, 1, 'h', 'running', 'claude', 'd', at, JSON.stringify({ checkout_id: checkout, working_dir: dir, identity: {}, manifest: [], task_versions: [], notification_progress: {}, configuration: {}, configuration_digest: 'd' }), process.pid, processIdentity(process.pid));
+  const read = () => readReplacement(s, 'b', { waiter: 'armed', jobs: 0, stop: false }, [], true);
+  const running = read();
+  assert.equal(existsSync(started), false, 'no process for a worker at work');
+  assert.equal(running.boundary, 'not at a boundary');
+  assert.match(running.descendants, /^not read/); assert.match(running.matches, /^not read/);
+  assert.deepEqual(decideReplacement(running), { verdict: 'stands down', because: ['the worker has not acknowledged a boundary with a saved checkpoint'], planned: false });
+  // The same words with any other boundary are a missing read.
+  for (const boundary of ['acknowledged with a saved checkpoint', 'proven gone'])
+    for (const over of [{ descendants: running.descendants }, { matches: running.matches }]) {
+      const d = decideReplacement(reads({ boundary, ...over }));
+      assert.equal(d.verdict, 'stands down'); assert.match(d.because.join(' '), /cannot be read/);
+    }
+  // Ready is written: every read is made, though the worker's waiter is still open.
+  s.run("UPDATE managed_workers SET state='ready' WHERE id='w4'");
+  const ready = read();
+  assert.match(readFileSync(started, 'utf8'), /python3/);
+  assert.equal(ready.boundary, 'not at a boundary'); assert.equal(ready.descendants, 'unreadable'); assert.equal(ready.matches, 'unreadable');
+  assert.match(decideReplacement(ready).because.join(' '), /process group cannot be read.*cursor cannot be read/);
 });
 
 test('replace_roles is a human setting beside supervision and never implied by it', (t) => {

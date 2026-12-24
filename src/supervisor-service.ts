@@ -13,9 +13,10 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Store, Row } from './storage.js';
 import { check, fail } from './errors.js';
-import { send, sessions, sessionState } from './coordination.js';
-import { getCheckpoint } from './checkpoints.js';
+import { send, sessionState } from './coordination.js';
 import { activeStop } from './control.js';
+import { searchLog } from './log-search.js';
+import { readOnce } from './supervisor-placement.js';
 import { nudgeWork, OWN_WRITE, stalledWork, type StalledWork } from './mail-wait.js';
 import { lasted, quietAt, reportStall } from './stalls.js';
 import { observeWake, requestSupervisorPing, PING_DEADLINE_MS } from './supervisor-monitor.js';
@@ -94,12 +95,17 @@ export function heldLocks(paths: string[], procLocks = '/proc/locks', strict = f
   return paths.filter((path) => { try { return held.has(String(statSync(path).ino)); } catch (e) { if (strict && (e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; return false; } });
 }
 
+/** The role's newest write of its own. */
+const lastWrite = (s: Store, role: string): Row | undefined => searchLog(s, `write:${role}`, (after, upto, found) =>
+  s.get(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND id>? AND id<=? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`, s.ws, role, after, upto) ?? found);
+
 export function lookAt(s: Store, role: string, now: number, locks: string[]): Look {
   const settings = workspaceSettings(s), quiet = quietAt(settings.quiet_hours);
-  const row = sessions(s).find((r) => r.role === role);
+  const row = s.get('SELECT * FROM sessions WHERE workspace_id=? AND role=? ORDER BY id DESC LIMIT 1', s.ws, role);
   const waiter = currentWake(s, role);
-  const write = s.get(`SELECT created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`, s.ws, role);
-  const checkpoint = getCheckpoint(s, role), count = (sql: string, ...p: (string | number)[]) => Number(s.get(sql, ...p)!.n);
+  const write = lastWrite(s, role);
+  // Only its age is needed: getCheckpoint would also compare everything the role owns.
+  const checkpoint = s.get("SELECT created_at FROM events WHERE workspace_id=? AND entity='checkpoint' AND entity_id=? AND action='saved' ORDER BY id DESC LIMIT 1", s.ws, role), count = (sql: string, ...p: (string | number)[]) => Number(s.get(sql, ...p)!.n);
   const ping = currentPing(s, role);
   const mail = s.get(`SELECT count(*) total, count(*) FILTER (WHERE m.urgent=1 OR m.reply=1) actionable
     FROM receipts r JOIN messages m ON m.workspace_id=r.workspace_id AND m.id=r.message_id
@@ -113,9 +119,9 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
     session: row ? sessionState(row) : 'none', pid: row?.pid ? Number(row.pid) : null,
     waiter: waiter.state,
     last_write: write?.created_at ?? null,
-    checkpoint_minutes: checkpoint ? Math.floor((now - Date.parse(checkpoint.saved_at)) / MINUTE) : null,
+    checkpoint_minutes: checkpoint ? Math.floor((now - Date.parse(checkpoint.created_at)) / MINUTE) : null,
     ...stalledWork(s, role, now),
-    tasks: count("SELECT count(*) n FROM tasks WHERE workspace_id=? AND human_only=0 AND ((owner=? AND status='doing') OR (owner IS NULL AND status='open' AND for_role=?))", s.ws, role, role),
+    tasks: count("SELECT count(*) n FROM tasks WHERE workspace_id=? AND status IN ('open','doing') AND human_only=0 AND ((owner=? AND status='doing') OR (owner IS NULL AND status='open' AND for_role=?))", s.ws, role, role),
     unread: Number(mail.total),
     ready: (nudgeWork(s, role)?.tasks.length ?? 0) + Number(mail.actionable),
     jobs: countBusyJobs(s, role),
@@ -136,8 +142,10 @@ export function retiredRole(s: Store, role: string): boolean {
   const last = s.get("SELECT id,action FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
   if (last?.action !== 'retired') return false;
   if (s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)) return false;
-  return !s.get(`SELECT 1 FROM events WHERE workspace_id=? AND id>? AND ((entity='waiter' AND entity_id=? AND action='armed')
-    OR (entity='session' AND action IN ('registered','replaced') AND json_extract(detail,'$.role')=?)) LIMIT 1`, s.ws, Number(last.id), role, role);
+  // T5100: the role's own waiter and sessions, looked up by index; one read with OR went through the whole log since the retirement.
+  return !s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND id>? AND action='armed' LIMIT 1", s.ws, role, Number(last.id))
+    && !s.get(`SELECT 1 FROM sessions x CROSS JOIN events e ON e.workspace_id=x.workspace_id AND e.entity='session' AND e.entity_id='S'||x.id AND e.id>?
+      WHERE x.workspace_id=? AND x.role=? AND e.action IN ('registered','replaced') LIMIT 1`, Number(last.id), s.ws, role);
 }
 
 /** `look` replaces the live look, for tests that need a running process or a chosen ping state. */
@@ -192,6 +200,8 @@ export function runRound(s: Store, now: number, io: RoundIo): { role: string; de
     try { settleOrphans(s, { watcher: true }); }
     catch (error) { io.log({ event: 'job-settle-error', error: String((error as Error).message ?? error) }); }
   }
+  // The lock table once a round (T5100): both readings are for the log; what acts on a role reads it again.
+  const locks = heldLocks(io.locks), strictLocks = readOr(() => heldLocks(io.locks, '/proc/locks', true));
   for (const role of roles) {
     try {
       if (clock?.deferred?.has(role)) {
@@ -200,13 +210,13 @@ export function runRound(s: Store, now: number, io: RoundIo): { role: string; de
         out.push({ role, decision: { verdict: 'stand-down', reason, acts: [] } });
         continue;
       }
-      const look = s.snapshot(() => (io.look ?? lookAt)(s, role, now, heldLocks(io.locks)));
+      const look = s.snapshot(() => readOnce(s, () => (io.look ?? lookAt)(s, role, now, locks)));
       io.log({ event: 'look', ...look });
       const decision = decide(look, nudgePace(settings).minutes);
       io.log({ event: 'decision', role, ...decision });
       out.push({ role, decision });
       if (settings.replace_roles?.includes(role)) {
-        const reads = readReplacement(s, role, look, readOr(() => heldLocks(io.locks, '/proc/locks', true)), io.locks.length > 0);
+        const reads = readReplacement(s, role, look, strictLocks, io.locks.length > 0);
         const answer = decideReplacement(reads);
         io.log({ event: 'replacement', ...reads, ...answer, acted: false });
         const late = readOr(() => lateHandover(s, role, now, answer));
