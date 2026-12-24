@@ -1,6 +1,6 @@
 // T2228 step 2a: what a same-role replacement would need. Nothing here signals, spawns or writes; the actuation
 // (step 2b, supervisor-successor.ts) is behind its own human-only flag. Each read is a value or 'unreadable';
-// anything unreadable, held or unknown makes the answer "stands down because X" (Fable's M9187 and M9207).
+// anything unreadable, held or unknown makes the answer "stands down because X" (M9187 and M9207).
 import { readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Row, Store } from './storage.js';

@@ -257,7 +257,7 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
   const raw = text(body,'message'), actor = s.requireActor(), content = options.handover ? text(`${HANDOVER_LINE}\n${raw}`,'message') : raw;
   // One request asks one generation: never all, never a list.
   check(!options.handover || (recipients !== 'all' && recipients.length === 1), 'A request to hand over names exactly one role (send ROLE --handover TEXT)', 2);
-  // T3259 (Fable's M12994): --handover sent where a task's holder was to change. A text naming the task hand-off or a holder
+  // T3259 (M12994): --handover sent where a task's holder was to change. A text naming the task hand-off or a holder
   // is refused unless --seen-session says the session's replacement is meant.
   check(!options.handover || options.seenSession || !HANDOFF_WORDS.test(raw), `Not sent: this request to hand over names a task's hand-off or holder (${raw.match(HANDOFF_WORDS)?.[0]}). --handover asks the supervisor to replace ${recipients === 'all' ? 'the' : recipients[0]+'\u2019s'} session, not to change who holds a task: for that, send ordinary mail (sassato handoff moves a task). If the session's replacement is meant, add --seen-session.`, 2);
   const urgency=options.urgency===undefined?(urgentFlag?5:options.needsReply?3:1):integer(options.urgency,'urgency',0,10);

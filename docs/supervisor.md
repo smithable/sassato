@@ -223,12 +223,11 @@ provider evidence and still-disabled release-2 capabilities.
 
 ## Unattended same-role replacement (step 2b-ii)
 
-Johan's decision (H332, 2026-12-04), his words: "2 / Make sure it logs everything so we can troubleshoot. Also try
-to make it stateless and it uses sassato and process info under the hood". Option 2 of that question is that the
-supervisor may restart and give a fresh start to every session, Claude too, accepting that an unproven restart may
-now and then lose a session's step in progress, under these rules: it acts only after a saved checkpoint, never
-during a gate, merge, release or heavy job, stands down on a stop or anything unknown, and HA switches it on, on
-Johan's word. It logs everything it sees and does and keeps no state of its own where it can avoid it.
+The decision (H332, 2026-12-04): the supervisor may restart and give a fresh start to every session, Claude too,
+accepting that an unproven restart may now and then lose a session's step in progress, under these rules: it acts
+only after a saved checkpoint, never during a gate, merge, release or heavy job, stands down on a stop or anything
+unknown, and HA switches it on, when a human says so. It logs everything it sees and does, so that a fault can be
+traced, and keeps no state of its own where it can avoid it: it uses sassato and process information.
 
 Step 2b-ii carried that out for **fixture providers**. Slice 3 adds a supervised Claude role: its first generation on
 a human's request, and its replacement (below). A dead Codex generation is started again only for a role in `restart_roles` ("Restarting a dead generation", below). The release-2 provider gate of section 4
@@ -727,7 +726,7 @@ context fills is asked for as today, by one who may ask (`--handover-askers`).
 switch for a supervised **Codex or Claude** role whose generation the supervisor started: when the round finds it dead (the
 recorded process positively gone), the supervisor starts it again by itself. A fixture, an attended or a
 hand-started role is untouched, and a live generation is never ended here: ending a silent one is a separate switch,
-off until Johan's answer (H433).
+off until a human's answer (H433).
 
 For each dead generation, under both supervisor locks:
 1. **Tries.** At most three, five minutes apart, counted from the `supervisor-restart` events since the role last gave up
@@ -771,7 +770,7 @@ the work again before asking for a response. A different generation keeps its ow
 A resume between observation and action cannot trigger a silent restart on the deferred ping (T4097).
 
 **A silent live generation** (part B). `sassato workspace set --end-silent-roles ROLE --as HUMAN` (human only, a subset of
-`restart_roles`, empty by default; on only after Johan's answer to H433, since H332 forbids a forced end of a worker that
+`restart_roles`, empty by default; on only after a human's answer to H433, since H332 forbids a forced end of a worker that
 has not declared ready) lets the round end a live generation that is silent: running, released half an hour or more ago,
 no write of its own for half an hour, and the observation's verdict `unanswered` (ready work, alive, no job, a ping past
 its deadline). Anything unreadable is not silent. Under both supervisor locks, with STOP clear and no protected lock held
@@ -973,7 +972,7 @@ request a fresh start under the usual checks. Retirement also clears an outstand
 4. At least one protected-job check: `sassato workspace set --busy-checks '[{"name":"merge","type":"flock","path":"/home/USER/repos/.merge-lock"}]' --as HUMAN --workspace NAME` (the format is in configuration.md).
 5. The service, from `deploy/sassato-supervisor.service` (`--as supervisor`; the role has no session of its own and is in no list, so the round looks at it never and no idle nudge or stall alert concerns it; `--locks`).
 
-**Moving astra, codex and sol from hand-started to supervised** (HA, one role at a time, on Johan's word):
+**Moving astra, codex and sol from hand-started to supervised** (HA, one role at a time, on a human's word):
 
 1. The role saves a checkpoint; whoever runs its session (HA) ends it, the role does not end its own session. Its waiter ends with it. Wait until `supervise status` shows no live process for it.
 2. A human enrols the role: `sassato supervise enroll` is for attended roles; for this path put the role in `--supervised`, `--replace-roles`, `--actuate-roles` and `--real-roles` with `sassato workspace set --supervised … --replace-roles … --actuate-roles … --real-roles …` and register its checkout (`sassato checkout register`) if it is not.
