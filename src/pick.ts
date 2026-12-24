@@ -118,7 +118,7 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
 export function barredRoles(s: Store): string[] {
   const { open_work_roles: open, orchestrator } = workspaceSettings(s);
   const humans = s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human'", s.ws).map(r => r.name as string);
-  // Fable's decision on T2834: tasks for humans or coordinators are left out.
+  // Decided on T2834: tasks for humans or coordinators are left out.
   return [...new Set([...humans, ...coordinators(orchestrator), ...(open === null ? [] : s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(r => r.name as string).filter(n => !open.includes(n)))])];
 }
 

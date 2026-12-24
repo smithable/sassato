@@ -532,7 +532,7 @@ PRAGMA user_version=25;
 // row of 'removals', the events that carry that text, named by kind, may have it replaced by the line saying who
 // removed it and when. Nothing else of an event changes, and no other text can be written.
 // The trigger names questions and rule_proposals: a later migration that rebuilds either drops it first.
-// T2496: a viewer role (read-only, fixed to its workspace, made by a human); T2497: the explicit Johan feedback mark on a task.
+// T2496: a viewer role (read-only, fixed to its workspace, made by a human); T2497: the explicit feedback mark on a task.
 const MIGRATION_27 = `
 ALTER TABLE roles ADD COLUMN viewer INTEGER NOT NULL DEFAULT 0 CHECK(viewer IN (0,1));
 ALTER TABLE tasks ADD COLUMN johan_feedback INTEGER NOT NULL DEFAULT 0 CHECK(johan_feedback IN (0,1));
@@ -576,7 +576,7 @@ PRAGMA user_version=33;
 
 // T3033: a task's category and size, set at add or update (both optional, no backfill), and one row per closing
 // with the figures sassato has at done; token spans a helper outside sassato imports (figures only, no text).
-// T3105 (Johan's H422): two sessions close a task. A task an agent closes while the workspace names close confirmers
+// T3105 (H422): two sessions close a task. A task an agent closes while the workspace names close confirmers
 // stays done with closing_since set, by closed_by, until a second session confirms it; every other way to done (a
 // human, a topic, an attended close, an import, every task done before this) leaves closing_since empty: confirmed.
 // confirmed_at is the confirm's time, which the closed-since list counts from (empty: the done time).

@@ -14,7 +14,7 @@ import { check } from './errors.js';
 import { inspectCheckout, isOwnedUnblockedOpenTask } from './checkouts.js';
 
 export const RESTART = 'supervisor-restart';
-/** Tries before the role is blocked and the chain told (Fable, M10106). */
+/** Tries before the role is blocked and the chain told (M10106). */
 export const RESTART_TRIES = 3;
 /** Between two tries for one role. */
 export const RESTART_GAP_MS = 5 * 60_000;

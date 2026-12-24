@@ -117,7 +117,7 @@ export function validateSettings(s: Store, input: Row): WorkspaceSettings {
   const closers=input.feedback_closers??[];
   check(Array.isArray(closers)&&closers.length<=16,'feedback_closers must list at most 16 role names');
   for(const role of closers)s.role(name(role));
-  // close_confirmers (T3105, Johan's H422): none, or two agent roles. The first confirms the close of any other role's task;
+  // close_confirmers (T3105, H422): none, or two agent roles. The first confirms the close of any other role's task;
   // the second the first's own and a human-only task's. Empty, a done closes at once, as before. Set by a human.
   const confirmers=input.close_confirmers??[];
   check(Array.isArray(confirmers)&&(confirmers.length===0||confirmers.length===2),'close_confirmers names two roles (the one that confirms the others\' closes, then the one that confirms its own), or none');
@@ -205,7 +205,7 @@ export function validateSettings(s: Store, input: Row): WorkspaceSettings {
   const restart=input.restart_roles??[];
   check(Array.isArray(restart)&&restart.every(r=>typeof r==="string"&&real.includes(r))&&new Set(restart).size===restart.length,"restart_roles lists only roles in real_roles, each once");
   // end_silent_roles (T2425 slice 3 B): the roles among those whose live generation, silent past an unanswered ping and half an
-  // hour, the supervisor ends by TERM so that the restart takes over. Empty by default; on only after Johan's answer (H433).
+  // hour, the supervisor ends by TERM so that the restart takes over. Empty by default; on only after a human's answer (H433).
   const silentEnd=input.end_silent_roles??[];
   check(Array.isArray(silentEnd)&&silentEnd.every(r=>typeof r==="string"&&restart.includes(r))&&new Set(silentEnd).size===silentEnd.length,"end_silent_roles lists only roles in restart_roles, each once");
   // replace_tells (T2228 step 2b-ii): who is told when a replacement stops, the first urgently; else the nudge chain.

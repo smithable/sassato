@@ -129,7 +129,7 @@ export class FixtureController {
       // and its record keeps its role and checkout from any launch.
       // T3151 and T3196: a record whose task moved on, or that was recorded under another configuration (a provider
       // setting changed since), is left as recorded, for a human, named, instead of holding up recovery
-      // for every role. That holds in every state, a ready record with no process as much as a live one (T3196, Fable): the
+      // for every role. That holds in every state, a ready record with no process as much as a live one (T3196): the
       // recovery only reads it, and every step that would act on it (its drain, its retirement, its release) runs its own
       // snapshot check and refuses with the same named message, while its record keeps its role and checkout from any launch.
       // A supervised version update keeps the original launch evidence until generation advance.

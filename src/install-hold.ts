@@ -1,5 +1,5 @@
 import { releaseWait } from './supervisor-release.js';
-// T3102 (Johan H416, Fable's decision): an install hold. While a new sassato build is installed, the pick and new
+// T3102 (H416): an install hold. While a new sassato build is installed, the pick and new
 // heavy jobs are refused, the supervisor starts no worker, and the live roles are told to pause builds, lints and
 // tests. Running jobs, jobs already waiting and processes are left alone. The hold is its own audit record: events on
 // entity 'hold', id 'install'. Heavy jobs are machine-wide, so the hold is too: set in one workspace, it holds for every
@@ -136,7 +136,7 @@ function mayHold(s: Store): string {
 
 const kindOf = (kind: string): void => check(kind === KIND, `Unknown hold "${kind}"; the one hold is "install"`, 2);
 
-/** Fable on T3102: only roles that would read the line now, an armed waiter still running or a running session. */
+/** T3102: only roles that would read the line now, an armed waiter still running or a running session. */
 export function liveRoles(s: Store): string[] {
   return s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0 ORDER BY name", s.ws).map((r) => r.name as string).filter((role) => {
     const waiter = s.get("SELECT action,detail FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND action IN ('armed','ended') ORDER BY id DESC LIMIT 1", s.ws, role);

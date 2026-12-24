@@ -30,7 +30,7 @@ export function effectiveClaude(role: string, config: { model?: unknown; reasoni
   const model = typeof config.model === 'string' && config.model ? config.model : null;
   const effort = typeof config.reasoning_effort === 'string' && config.reasoning_effort ? config.reasoning_effort : null;
   const problems: string[] = [];
-  // Each refusal names the role, the field, what it holds and the exact value to set (Fable, M20418).
+  // Each refusal names the role, the field, what it holds and the exact value to set (M20418).
   if (!model || !CLAUDE_MODEL_ID.test(model)) {
     const want = expected(model, 'claude-opus-5-6');
     problems.push(`${role}: model is ${model ? `"${model}"` : 'not set'}, so Claude Code would pick the version; expected a full model id such as ${want} (role set ${role} --model ${want}).`);
