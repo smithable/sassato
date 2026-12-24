@@ -85,3 +85,9 @@ The check compares rendered fields with the synthetic proof and exercises
 keyboard focus, status messages, narrow and rotated viewports and CSS zoom.
 Physical device keyboards, browser zoom and screen reader behavior still need
 separate testing before any live integration.
+
+### Server browser check
+
+The same CI job then runs `PLAYWRIGHT_CHANNEL=chrome node test/server.browser.mjs`, with the same options. It starts a server on
+localhost with a temporary database, and Chrome's virtual authenticator registers a passkey, signs in, answers, stops a machine
+and manages keys. Set `SCREENSHOTS` to a folder to keep pictures of the pages.
