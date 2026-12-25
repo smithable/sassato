@@ -16,18 +16,22 @@ export interface SessionProgram {
   /** A role can have an advisor model and an auto-compact window. */
   advisor: boolean;
   autocompact: boolean;
-  /** Who waits for mail while the session is idle: the session, with a command of its own, or a watcher sassato runs beside it. */
-  waits: 'itself' | 'beside';
+  /** Who waits for mail while the session is idle: the session, with a command of its own in the background, a watcher sassato runs
+   * beside it, or nobody. The supervisor starts only sessions that can be woken. */
+  waits: 'itself' | 'beside' | 'nobody';
   /** The arguments for a role's settings, without the prompt, which comes last. */
   args(role: string, config: RoleSettings, more: { advisor: string | null; autocompact: number | null; watched: boolean }): string[];
-  resume(session: string): string[];
+  /** Without it a session is always a new one. */
+  resume?(session: string): string[];
   /** The arguments that give a new session its id. Without them the session is looked up by `saved`. */
   begin?(session: string): string[];
   saved?(workspace: string, role: string, cwd: string, home?: string): string | null;
+  /** The arguments that hold the first words of a session; the words alone unless given. */
+  prompt?(text: string): string[];
   /** The arguments with this effort in place of the one they have. */
   withEffort(args: string[], effort: string): string[];
-  /** The arguments with a stored change of effort and advisor in them; null takes one out. */
-  withChange(args: string[], change: { effort: string | null; advisor: string | null }): string[];
+  /** The arguments with a stored change in them; null takes a setting out. */
+  withChange(args: string[], change: { model: string | null; effort: string | null; advisor: string | null }): string[];
   /** What the settings ask for, and why they are not enough to start on. */
   effective?(role: string, config: RoleSettings, advisor: string | null): Effective;
   /** Refuses a version sassato does not start, from what --version prints. */
@@ -38,8 +42,8 @@ export interface SessionProgram {
   /** What a new session is told in its environment. */
   environment?(args: readonly string[]): Record<string, string>;
   /** The version in what --version prints, and an installed file's path as [all, before, version, after]: what an update may change. */
-  release: RegExp;
-  releasePath: RegExp;
+  release?: RegExp;
+  releasePath?: RegExp;
 }
 
 /** One option in recorded launch arguments, replaced in its place, added or removed. Every other argument stays. */

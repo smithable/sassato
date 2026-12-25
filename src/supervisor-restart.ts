@@ -3,13 +3,13 @@
 // retired with every check a human's `supervise retire` makes (nothing of it may be left, nothing unreadable), and then the
 // same start request a human's `supervise start` writes is made; the round acts on it under every check of a first start.
 // A live generation is never ended here (that is the silent case, its own switch).
-import { programOf } from './providers.js';
+import { canBeWoken, startedProviders } from './providers.js';
 import type { Row, Store } from './storage.js';
 import { getCheckpoint } from './checkpoints.js';
 import { SUPERVISED } from './supervisor-kind.js';
 import { askStart, openStart } from './supervisor-start.js';
 import { retireHeld, type RetireIo } from './supervisor-retire.js';
-import { coordinators, workspaceSettings } from './workspace-settings.js';
+import { coordinators, providersOf, workspaceSettings } from './workspace-settings.js';
 import { activeStop } from './control.js';
 import { check } from './errors.js';
 import { inspectCheckout, isOwnedUnblockedOpenTask } from './checkouts.js';
@@ -24,7 +24,7 @@ export const RESTART_RESET_MS = 60 * 60_000;
 
 /** Whether a request the round is about to carry out as a restart still may be: the switch and the dead generation's provider, now. */
 export function restartStillAllowed(s: Store, role: string, provider: string): boolean {
-  return !!workspaceSettings(s).restart_roles?.includes(role) && !!programOf(provider) && s.role(role).provider === provider;
+  return !!workspaceSettings(s).restart_roles?.includes(role) && startedProviders(providersOf(s), canBeWoken).includes(provider) && s.role(role).provider === provider;
 }
 
 /** Whether a dead generation of this record is the restart's: the human's switch, a matching provider, a supervised record. */

@@ -53,13 +53,13 @@ export function configurationDifference(recorded:Row,now:Row):string[] {
 export interface ProviderUpdate { from: string; to: string }
 function release(provider: string, value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 200) return;
-  return programOf(provider)?.release.exec(value)?.[1];
+  return programOf(provider)?.release?.exec(value)?.[1];
 }
 
 /** Both paths come from realpath. Only the version slot may move, never the root, target or platform. */
 function releaseSlot(provider: string, path: string, version: string): string | undefined {
   if (!isAbsolute(path) || normalize(path) !== path) return;
-  const match = programOf(provider)?.releasePath.exec(path);
+  const match = programOf(provider)?.releasePath?.exec(path);
   if (match && match[2] === version) return match[1] + match[3];
 }
 

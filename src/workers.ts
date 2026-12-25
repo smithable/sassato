@@ -20,8 +20,8 @@ import { sessionsGone } from './supervisor-sessions.js';
 import { openStart, placesTaken, rolesAsked } from './supervisor-start.js';
 import { providerHold } from './usage-readings.js';
 import { freeName, onOffer, taskHeld } from './supervisor-workers.js';
-import { coordinators, MAX_WORKERS, roleAdvisor, saveWorkers, underWorkers, workspaceSettings, type WorkerEntry, modelsOf } from './workspace-settings.js';
-import { providerNamed, titles } from './providers.js';
+import { coordinators, MAX_WORKERS, roleAdvisor, saveWorkers, underWorkers, workspaceSettings, type WorkerEntry, modelsOf, providersOf } from './workspace-settings.js';
+import { canBeWoken, PROVIDERS, titles } from './providers.js';
 
 export type Model = Pick<WorkerEntry, 'model' | 'advisor'>;
 export const label = ({ model, advisor }: Model): string => advisor ? `${model}+${advisor}` : model;
@@ -34,13 +34,13 @@ export function keyOf(value: unknown): string | null {
 }
 
 /** MODEL[+ADVISOR], each an exact version: an alias such as opus moves by itself, so no number can hold for it. */
-export function parseModel(models: Models, value: string): Model {
+export function parseModel(models: Models, value: string, providers = PROVIDERS): Model {
   const [model, advisor = null, ...rest] = value.split('+').map(keyOf);
   check(model && !rest.length && (advisor || !value.includes('+')), `${value} is not MODEL or MODEL+ADVISOR`);
-  const provider = providerOfFamily(models, familyOf(models, model)), run = providerNamed(provider);
-  for (const name of [model, advisor]) check(name === null || familyOf(models, name) && (providerNamed(providerOfFamily(models, familyOf(models, name)))?.exact ?? /\d/).test(name), `${name} is not an exact model; write it with its version, such as claude-opus-5-6`);
-  check(run?.session, `${model}: only ${titles()} workers run under the supervisor`);
-  check(!advisor || run.session.advisor && providerOfFamily(models, familyOf(models, advisor)) === provider, `Only a ${titles(({ advisor }) => advisor)} model has an advisor, a ${titles(({ advisor }) => advisor)} model too`);
+  const provider = providerOfFamily(models, familyOf(models, model)), found = (name: string | undefined) => name && Object.hasOwn(providers, name) ? providers[name] : undefined, run = found(provider)?.session;
+  for (const name of [model, advisor]) check(name === null || familyOf(models, name) && (found(providerOfFamily(models, familyOf(models, name)))?.exact ?? /\d/).test(name), `${name} is not an exact model; write it with its version, such as claude-opus-5-6`);
+  check(run && canBeWoken(run), `${model}: only ${titles(canBeWoken, ' and ', providers)} workers run under the supervisor`);
+  check(!advisor || run.advisor && providerOfFamily(models, familyOf(models, advisor)) === provider, `Only a ${titles(({ advisor }) => advisor)} model has an advisor, a ${titles(({ advisor }) => advisor)} model too`);
   check(classesFor(models, provider, model, advisor).length, `${label({ model, advisor })} does no class of task`);
   return { model, advisor };
 }
@@ -49,11 +49,11 @@ export function parseNumber(value: string): number {
   return Number(value);
 }
 /** MODEL[+ADVISOR]=N[:reviews-only],…: the whole list in its order, as a human sets it. */
-export function parseWorkers(models: Models, value: string): WorkerEntry[] {
+export function parseWorkers(models: Models, value: string, providers = PROVIDERS): WorkerEntry[] {
   return value.split(',').map((part) => {
     const [, model, number, only] = /^([^=]+)=([^=:]*)(:reviews-only)?$/.exec(part.trim()) ?? [];
     check(model && number !== undefined, `${part.trim() || 'An empty entry'} is not MODEL[+ADVISOR]=N or MODEL[+ADVISOR]=N:reviews-only`);
-    return { ...parseModel(models, model), number: parseNumber(number), ...(only ? { reviews_only: true as const } : {}) };
+    return { ...parseModel(models, model, providers), number: parseNumber(number), ...(only ? { reviews_only: true as const } : {}) };
   });
 }
 
@@ -61,7 +61,7 @@ export const same = (a: Model, b: Model): boolean => a.model === b.model && a.ad
 
 /** One number, by a human or a role in workers_setters. A model not listed yet goes last. Nothing that runs changes. */
 export function setWorkers(s: Store, value: string, number: string): Row {
-  const model = parseModel(modelsOf(s), value), n = parseNumber(number);
+  const model = parseModel(modelsOf(s), value, providersOf(s)), n = parseNumber(number);
   return s.tx(() => {
     const before = workspaceSettings(s).workers ?? [], was = before.find((e) => same(e, model))?.number ?? null;
     const after = was === null ? [...before, { ...model, number: n }] : before.map((e) => same(e, model) ? { ...e, number: n } : e);

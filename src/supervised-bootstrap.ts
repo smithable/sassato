@@ -10,7 +10,7 @@ import { activeStop } from './control.js';
 import { supervisedPrompt } from './supervised.js';
 import { allowedKind, SUPERVISED } from './supervisor-kind.js';
 import { settings, windowArgs } from './launch-watched.js';
-import { programOf } from './providers.js';
+import { programFor } from './workspace-settings.js';
 import { launchEffort, withEffort } from './task-effort.js';
 import { runtimeDirectory } from './supervised-launch.js';
 import { compileCacheFolder } from './compile-cache.js';
@@ -49,7 +49,7 @@ async function main(): Promise<void> {
   // T3133: the effort the supervisor decided and logged for this generation before its intent or signal, never read again.
   const effort = launchEffort(s, role, { worker_id: first.worker_id as string, generation: first.generation as number }, (JSON.parse(first.payload).context as Row).task_id as string);
   log({ event: 'effort', role, generation: first.generation, effort: effort.effort, source: effort.source });
-  const program = programOf(configuration0.provider);
+  const program = programFor(s, configuration0.provider);
   check(program, 'No program is known for the sessions of this provider', 4);
   if (program.waits === 'beside') {
     const args = withEffort(configuration0.provider, settings(s, role).args, effort.effort), directory = runtimeDirectory(s.path, first.worker_id, first.generation);
@@ -93,8 +93,8 @@ async function main(): Promise<void> {
         process.execve(configuration.executable, [configuration.executable, ...windowArgs(children.endpoint, thread!)], environment);
       }
       s.close();
-      const args = withEffort(configuration.provider, configuration.argv_template, effort.effort);
-      process.execve(configuration.executable, [configuration.executable, ...args, prompt], { ...environment, ...program.environment?.(args) });
+      const args = effort.effort ? program.withEffort(configuration.argv_template, effort.effort) : configuration.argv_template;
+      process.execve(configuration.executable, [configuration.executable, ...args, ...program.prompt?.(prompt) ?? [prompt]], { ...environment, ...program.environment?.(args) });
     }
     check(Date.now() < deadline, 'Bootstrap release deadline elapsed; no provider launched', 4);
     await new Promise((resolve) => setTimeout(resolve, 50));

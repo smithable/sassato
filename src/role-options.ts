@@ -1,5 +1,7 @@
 import { check } from './errors.js';
 import { programOf } from './providers.js';
+import { programFor } from './workspace-settings.js';
+import type { Store } from './storage.js';
 
 /** Null means inherit the provider's own setting. Undefined preserves an existing role value. */
 export interface RoleOptions {
@@ -16,10 +18,10 @@ export function normalizeOption(value: string | null | undefined): string | null
   return value;
 }
 /** The efforts a provider knows (T3133 reads them for a task's effort too). */
-export const effortsOf = (provider: unknown): readonly string[] => programOf(provider)?.efforts ?? [];
-export function validateRoleOptions(provider: string | null, options: RoleOptions): void {
+export const effortsOf = (s: Store, provider: unknown): readonly string[] => programFor(s, provider)?.efforts ?? [];
+export function validateRoleOptions(provider: string | null, options: RoleOptions, program = programOf(provider)): void {
   const values = Object.fromEntries(ROLE_OPTION_KEYS.map(key => [key,normalizeOption(options[key])]));
-  const program = programOf(provider), allowed: Partial<Record<typeof ROLE_OPTION_KEYS[number], readonly string[]>> = program ? { reasoning_effort: program.efforts, ...program.options } : {};
+  const allowed: Partial<Record<typeof ROLE_OPTION_KEYS[number], readonly string[]>> = program ? { reasoning_effort: program.efforts, ...program.options } : {};
   for (const key of ROLE_OPTION_KEYS) {
     const value = values[key];
     if (value === null || value === undefined) continue;

@@ -96,7 +96,7 @@ import { withdrawHandover } from './supervisor-handover.js';
 import { actWithStartAll } from './supervisor-startall.js';
 import { judge, usageStatus } from './usage-readings.js';
 import { runUsage } from './usage-programs.js';
-import { parseProviders, programOf, titles } from './providers.js';
+import { canBeWoken, parseProviders, programOf, titles } from './providers.js';
 import { advisoryUsageStatus } from './usage-advisory.js';
 import { cancelNext, forgetNext, nextSettings, storeNext } from './role-next.js';
 import { hasControllingTerminal, parentRole } from './write-origin.js';
@@ -253,7 +253,7 @@ Placement:  placement tier-map [--limit N] (read-only inventory)
             placement review-advice T1 --commit FULL_SHA
             placement check T1 ROLE [--act route|take|read] (writes nothing) | placement overrides [--since DATE] [--limit N]
             placement models (each model family's provider, classes and tier, and what is reserved) | workspace set --models JSON|default --as HUMAN
-Providers:  provider list | provider check NAME (asks its usage program once and prints the answer; writes nothing) | workspace set --providers JSON|default --as HUMAN (docs/providers.md)
+Providers:  provider list | provider check NAME (tries its programs once and prints what came of it; writes nothing) | workspace set --providers JSON|default --as HUMAN (docs/providers.md)
             rules are rule propose placement.NAME with a JSON clause (docs/placement.md); --ui, --scope, --critical on add and update;
             --placement-reason TEXT (15+ characters) notes why a write goes ahead on warnings; a refusal has no override
 Topics:     topic add TITLE [--body TEXT] [--keeper ROLE] [--link T1,H1,fact:KEY,owner/repo#N,PATH] (wakes nobody)
@@ -808,7 +808,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           for(const [flag,key] of [['busy-checks','busy_checks'],['import-answer-markers','import_answer_markers'],['import-role-aliases','import_role_aliases'],['import-timezone-aliases','import_timezone_aliases'],['digest-skip','digest_skip'],['pull-repositories','pull_repositories'],['wake-roles','wake_roles']] as const) if(str(flag)!==undefined) {
             try {patch[key]=JSON.parse(str(flag)!);}catch {check(false,`--${flag} must be valid JSON`);}
           }
-          if(str('workers')!==undefined)patch.workers=str('workers')==='none'?[]:parseWorkers(modelsOf(s),str('workers')!);
+          if(str('workers')!==undefined)patch.workers=str('workers')==='none'?[]:parseWorkers(modelsOf(s),str('workers')!,providersOf(s));
           if(str('workers-setters')!==undefined)patch.workers_setters=str('workers-setters')==='none'?[]:str('workers-setters')!.split(',').map(r=>r.trim());
           if(str('orchestrator')!==undefined)patch.orchestrator=str('orchestrator')==='none'?null:str('orchestrator');
           if(str('assistant')!==undefined)patch.assistant=str('assistant')==='none'?undefined:str('assistant');
@@ -1068,10 +1068,13 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'rule get': {const ref=arg('key or proposal');empty();result=rules.getRule(s,ref);break;}
         case 'kinds': {const kind=arg('kind');empty();result=s.snapshot(()=>{const found=slotsOf(s,kind);return {...found,fresh:found.slots.filter(r=>fresh(s,r))};});break;}
         case 'placement check': {const task=arg('task'),role=arg('role');empty();result=placement.checkCommand(s,task,role,str('act'));break;}
-        case 'provider list': empty();result=Object.entries(providersOf(s)).map(([provider,{name:title,session,usage}])=>({provider,name:title,supervised:!!session,advisor:!!session?.advisor,usage:usage??null}));break;
+        case 'provider list': empty();result=Object.entries(providersOf(s)).map(([provider,{name:title,session,usage}])=>({provider,name:title,launch:!!session,supervised:!!session&&canBeWoken(session),advisor:!!session?.advisor,usage:usage??null}));break;
         case 'provider check': {
-          const provider=arg('provider');empty();const found=providersOf(s);check(Object.hasOwn(found,provider)&&found[provider].usage,`${provider} has no usage program; a human sets one with workspace set --providers`,4);
-          const read=await runUsage(provider,found[provider].usage!);result={provider,usage:read.legacy?judge(read.legacy,Date.now()):{state:'unknown',why:'the program knows no figures now'},windows:read.sample?.windows??{},refused:read.sample?.refused??false};break;
+          const provider=arg('provider');empty();const found=providersOf(s),known=Object.hasOwn(found,provider)?found[provider]:undefined;
+          check(known&&(known.session||known.usage),`${provider} has no program; a human sets one with workspace set --providers (docs/providers.md)`,4);
+          const read=known.usage?await runUsage(provider,known.usage):undefined;
+          result={provider,...(known.session?{session:(await import('./launch.js')).checkProgram(provider,known.session)}:{}),
+            ...(read?{usage:read.legacy?judge(read.legacy,Date.now()):{state:'unknown',why:'the program knows no figures now'},windows:read.sample?.windows??{},refused:read.sample?.refused??false}:{})};break;
         }
         case 'placement models': empty();result=modelsOf(s);break;
         case 'placement tier-map': empty();result=placement.tierMap(s,integer(str('limit')??'100','limit',1,1000));break;

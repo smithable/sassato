@@ -5,6 +5,7 @@ import { WAKE_SPEEDS, validateRoleWakePolicy, type RoleWakePolicy, type WakeMode
 import { validateBusyChecks, type BusyCheck } from './busy-checks.js';
 import { mergeProviders, programOf, titles, type Provider, type ProvidersSetting, validateProviders } from './providers.js';
 export { checkCodexVersion, MIN_CODEX_VERSION } from './codex-session.js';
+import type { SessionProgram } from './session-program.js';
 import { mergeModels, type Models, type ModelsSetting, validateModels } from './models.js';
 
 type Names = Pick<WorkspaceSettings, 'orchestrator' | 'assistant'>;
@@ -455,3 +456,4 @@ export function roleWakePolicy(settings:WorkspaceSettings,role:string):RoleWakeP
 /** The families of models as the workspace has them. */
 export const modelsOf = (s: Store): Models => mergeModels(workspaceSettings(s).models);
 export const providersOf = (s: Store): Record<string, Provider> => mergeProviders(workspaceSettings(s).providers);
+export const programFor = (s: Store, provider: unknown): SessionProgram | undefined => programOf(provider, providersOf(s));

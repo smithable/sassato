@@ -4,9 +4,44 @@ A provider is whoever makes a model and the program its sessions run in. Any rol
 tasks, mail and reviews treat them alike, and [the families of models](placement.md#the-families-of-models) say what each
 model is for. `sassato provider list` shows the providers a workspace knows.
 
-What differs from one provider to another is kept outside the core. So far that is how much of a provider's limits is
-used. Starting and watching a session under the supervisor is still built in, for `claude` and `codex`; a session of
-another provider is started by hand.
+What differs from one provider to another is kept outside the rules: how a session is started, and how much of the
+provider's limits is used. Claude and Codex are built in. A human can describe any other with `workspace set
+--providers`; without a description its sessions are started by hand, and everything else works as for any role.
+
+`sassato provider check NAME` tries what is set, once, without writing anything. The setting is the whole list of the
+workspace's own: give all of them each time. `--providers default` brings back the usual ones.
+
+## A session program
+
+`session` says how the provider's program is started:
+
+```sh
+sassato workspace set --as alice --providers '{"forest": {"name": "Forest", "session": {
+  "model": ["--model", "{}"], "resume": ["--resume", "{}"], "begin": ["--session-id", "{}"], "background": true}}}'
+sassato provider check forest
+sassato role set builder --provider forest --model oak-1 --as alice
+sassato launch builder
+```
+
+| Field | Meaning |
+| --- | --- |
+| `command` | The program's whole path. Without it the program is found on `PATH`. Its file has the provider's name, since a running session is recognised by it |
+| `args` | Arguments that are always given |
+| `model`, `effort` | How a role's model and effort are given, with `{}` once, where the value comes |
+| `efforts` | The efforts there are, from low to high as the program names them; goes with `effort` |
+| `begin` | How a new session is given its id. Without it sassato does not know the id, unless the session registers itself |
+| `resume` | How an earlier session is taken up again. Without it every start is a new session |
+| `prompt` | How the first words are given; without it they are the last argument |
+| `background` | `true` when a session can run a command in the background and is woken when that ends |
+
+Every start asks the program for `--version`, which must print one line and end. Permissions are the program's own: give
+its options for them in `args`. No value may begin with a dash, so an agent that sets its model cannot add an option.
+
+A session with `background` waits for its own mail, as Claude does. Only such a session can run [under the
+supervisor](supervisor.md), be replaced by it and count as a [worker](workers-per-model.md), and it needs an interactive
+program that takes its first words as an argument. Say what the provider's models are for with
+[`--models`](placement.md#the-families-of-models). An advisor, an auto-compact window and the watcher sassato runs
+beside a session are for the built-in providers.
 
 ## A usage program
 
@@ -18,10 +53,8 @@ sassato workspace set --as alice --providers '{"forest": {"name": "Forest", "usa
 sassato provider check forest
 ```
 
-The first word is the program's whole path, the rest its arguments; sassato adds the word `usage` at the end. `provider
-check NAME` runs the one that is set once and prints what sassato made of its answer, without writing anything. With `"usage": null` a
-provider's limits are not read. `--providers default` brings back the usual ones. The setting is the whole list of the workspace's
-own: give all of them each time.
+The first word is the program's whole path, the rest its arguments; sassato adds the word `usage` at the end. With
+`"usage": null` a provider's limits are not read.
 
 The program prints one JSON document and ends:
 

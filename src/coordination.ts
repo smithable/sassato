@@ -14,7 +14,7 @@ import { accessSync, constants, readFileSync, readlinkSync, realpathSync, statSy
 import { basename, dirname, join, resolve } from 'node:path';
 import { Store, type Row } from './storage.js';
 import { AppError, check, id, integer, name, now, text } from './errors.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { programFor, workspaceSettings } from './workspace-settings.js';
 import { isRelay } from './said.js';
 import { feedbackSummary } from './feedback.js';
 import { getCheckpoint } from './checkpoints.js';
@@ -86,7 +86,7 @@ export function setRole(s: Store, roleName: string, input: RoleInput): Row {
     for (const key of ['permission_mode','sandbox_mode','approval_policy'] as const) {
       if (launchOptions[key] !== (old?.[key] ?? null)) s.requireHuman();
     }
-    validateRoleOptions(provider,launchOptions);
+    validateRoleOptions(provider,launchOptions,programFor(s,provider));
     let workingDir = input.working_dir === undefined ? old?.working_dir ?? null : optionalText(input.working_dir, 'working directory', 4_096);
     if (workingDir !== null) { workingDir = realpathSync(workingDir); check(statSync(workingDir).isDirectory(), 'Working directory must be a directory'); }
     s.run('INSERT INTO roles(workspace_id,name,kind,provider,model,working_dir,reasoning_effort,permission_mode,sandbox_mode,approval_policy) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id,name) DO UPDATE SET kind=excluded.kind,provider=excluded.provider,model=excluded.model,working_dir=excluded.working_dir,reasoning_effort=excluded.reasoning_effort,permission_mode=excluded.permission_mode,sandbox_mode=excluded.sandbox_mode,approval_policy=excluded.approval_policy', s.ws,role,kind,provider,model,workingDir,launchOptions.reasoning_effort,launchOptions.permission_mode,launchOptions.sandbox_mode,launchOptions.approval_policy);

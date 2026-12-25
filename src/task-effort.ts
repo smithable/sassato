@@ -17,7 +17,7 @@ export function startEffort(s: Store, role: string, task: string | null | undefi
   const own: string | null = r.reasoning_effort ?? null;
   const t = task ? s.task(task) : undefined, wanted: string | null = t?.effort ?? null, id = t ? `T${t.id}` : '';
   if (!wanted) return own ? { effort: own, source: 'role' } : { effort: null, source: 'none' };
-  const known = effortsOf(r.provider);
+  const known = effortsOf(s, r.provider);
   check(known.includes(wanted), `${id}'s effort ${wanted} is not one ${r.provider ?? 'this provider'} knows (${known.join(', ') || 'none'}): nothing was started; set the task's effort again (sassato update ${id} --effort LEVEL)`, 4);
   if (RANK.indexOf(wanted) >= FLOOR) return { effort: wanted, source: `task ${id}` };
   return { effort: own, source: own ? `role (${id}'s ${wanted} is below medium)` : `none (${id}'s ${wanted} is below medium)` };

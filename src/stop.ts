@@ -1,4 +1,5 @@
-import { programOf, titles } from './providers.js';
+import { titles } from './providers.js';
+import { programFor, providersOf } from './workspace-settings.js';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { Store, type Row } from './storage.js';
@@ -65,7 +66,7 @@ function forceSignals(store:Store,requested:StopRequest[],signal:'SIGTERM'|'SIGK
       handled.add(key);
       if(!protectedPids) {result(row,'refused','Cannot establish this CLI process ancestry safely');continue;}
       if(!row.pid||protectedPids.has(Number(row.pid))) {result(row,'refused','Refusing to signal this CLI, its ancestors, or a missing PID');continue;}
-      if(!programOf(row.provider)) {result(row,'refused',`Only registered ${titles(undefined,'/')} providers support force stop`);continue;}
+      if(!programFor(store,row.provider)) {result(row,'refused',`Only registered ${titles(undefined,'/',providersOf(store))} providers support force stop`);continue;}
       if(state!=='running'||!row.process_start||identity!==row.process_start) {result(row,'refused','Process identity is absent, reused, or not the registered provider');continue;}
       store.tx(()=>{
         if(!stopStatus(store,[request.role]).some(active=>active.id===request.id)) {

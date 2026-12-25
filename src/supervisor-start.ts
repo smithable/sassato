@@ -11,8 +11,8 @@ import { check, name } from './errors.js';
 import { sessionsGone } from './supervisor-sessions.js';
 import { isOwnedUnblockedOpenTask, registeredCheckout } from './checkouts.js';
 import { attendedConfiguration } from './attended.js';
-import { programOf, startedProviders, titles } from './providers.js';
-import { coordinators, roleAdvisor, workspaceSettings } from './workspace-settings.js';
+import { canBeWoken, programOf, startedProviders, titles } from './providers.js';
+import { programFor, providersOf, coordinators, roleAdvisor, workspaceSettings } from './workspace-settings.js';
 import { SUPERVISED } from './supervisor-kind.js';
 import { placementCheck } from './placement.js';
 import { startEffort } from './task-effort.js';
@@ -113,8 +113,8 @@ export function startable(s: Store, role: string, task: string | undefined, chec
   for (const [list, flag] of [[settings.supervised_roles, 'supervised'], [settings.replace_roles, 'replace-roles'], [settings.actuate_roles, 'actuate-roles'], [settings.real_roles, 'real-roles']] as const)
     verify(flag, () => check(list?.includes(role), `The role is not in --${flag}`, 4), `Have a human add the role to workspace set --${flag}.`);
   // The managed record and sessions are read across workspaces: the role name is reserved in all of them.
-  const provider = s.role(role).provider, program = programOf(provider);
-  verify('provider', () => check(program, `Only a role of ${startedProviders().join(' or ')} can be started supervised`, 4), `Configure the role for ${titles(undefined, ' or ')}.`);
+  const provider = s.role(role).provider, program = programFor(s, provider), known = providersOf(s);
+  verify('provider', () => check(program && canBeWoken(program), `Only a role of ${startedProviders(known, canBeWoken).join(' or ')} can be started supervised`, 4), `Configure the role for ${titles(canBeWoken, ' or ', known)}.`);
   if (program?.checkVersion && !versionChecked)
     verify(`${provider}-version`, () => { checkedCommand(provider); }, `Check that ${program.title} is on PATH and its version is not older than the oldest sassato starts.`);
   if (program)

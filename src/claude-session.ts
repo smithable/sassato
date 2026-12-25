@@ -29,7 +29,7 @@ export const claudeSession: SessionProgram = {
     const at = args.indexOf('--effort');
     return at >= 0 ? [...args.slice(0, at), '--effort', effort, ...args.slice(at + 2)] : [...args, '--effort', effort];
   },
-  withChange: (args, { effort, advisor }) => withOption(withOption(args, '--advisor', advisor), '--effort', effort),
+  withChange: (args, { model, effort, advisor }) => withOption(withOption(withOption(args, '--model', model), '--advisor', advisor), '--effort', effort),
   effective: effectiveClaude,
   // --effort only: Claude Code 2.1.355 takes --advisor without listing it in its help, so the help cannot show it (T4624).
   newerOptions: ['--effort'],

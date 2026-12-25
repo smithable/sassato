@@ -55,7 +55,8 @@ test('a compile cache path that is a file or a link, or cannot be made, gives no
 
 test('only the Codex branch of the bootstrap sets NODE_COMPILE_CACHE (T2847)', () => {
   const source = readFileSync(new URL('../src/supervised-bootstrap.ts', import.meta.url), 'utf8');
-  const codex = source.slice(source.indexOf("if (configuration0.provider === 'codex')"));
+  assert.ok(source.includes("if (program.waits === 'beside')"));
+  const codex = source.slice(source.indexOf("if (program.waits === 'beside')"));
   assert.ok(codex.indexOf('NODE_COMPILE_CACHE') > 0 && codex.indexOf('NODE_COMPILE_CACHE') < codex.indexOf('seedThread'));
   assert.equal(source.split('NODE_COMPILE_CACHE').length - 1, 1, 'set once, nowhere else');
 });
