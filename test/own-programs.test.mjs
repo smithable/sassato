@@ -64,7 +64,7 @@ test('a session that can be woken runs under the supervisor from its first start
   await until(() => existsSync(fake.seen), 'the program started').catch((error) => { throw new Error(`${error.message} ${JSON.stringify(log)}`); });
   const { argv } = JSON.parse(readFileSync(fake.seen, 'utf8'));
   assert.deepEqual(argv.slice(0, 5), ['--quiet', '--model=oak-1', '--think', 'low', '--say']);
-  assert.match(argv[5], /You are supervised generation 1/); assert.match(argv[5], /background tool-task running: sassato wake/);
+  assert.match(argv[5], /You are supervised generation 1/); assert.match(argv[5], /native Forest background tool-task running: sassato wake/);
   const { ready, endWaiter } = await handingOver({ f, fake, log, units, io }, 1); await endWaiter(); json(await ready());
   log.length = 0; await successorRound(f.s, Date.now(), io);
   assert.deepEqual(log.filter((e) => e.event === 'actuation').map((e) => e.step).filter((step) => step !== 're-read'), ['signal', 'spawned', 'released'], JSON.stringify(log));

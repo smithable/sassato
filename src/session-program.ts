@@ -6,6 +6,8 @@ export type OptionKey = 'permission_mode' | 'sandbox_mode' | 'approval_policy';
 /** The program a provider's sessions run in: how to start one, and what it can do. The rules ask this and never which provider it is. */
 export interface SessionProgram {
   title: string;
+  /** What its own sessions know it as; the title unless given. */
+  product?: string;
   /** Its name on PATH. */
   command: string;
   /** Other names its process can run under. */

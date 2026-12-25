@@ -10,7 +10,7 @@ export function askedEnvironment(args: readonly string[]): Record<string, string
 }
 
 export const claudeSession: SessionProgram = {
-  title: 'Claude', command: 'claude',
+  title: 'Claude', product: 'Claude Code', command: 'claude',
   efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
   options: { permission_mode: ['manual', 'default', 'acceptEdits', 'auto', 'bypassPermissions', 'dontAsk', 'plan'] },
   advisor: true, autocompact: true, waits: 'itself',
