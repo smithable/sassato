@@ -50,6 +50,8 @@ export const claudeSession: SessionProgram = {
   environment: askedEnvironment,
   asked: (env) => env[ASKED_MODEL] === undefined ? null : { model: env[ASKED_MODEL] || null, effort: env[ASKED_EFFORT] || null },
   ran: ranOf,
+  notTyped: /^\s*(<task-notification>|<system-reminder|<agent-message|<cross-session-message|\[SYSTEM NOTIFICATION|Another Claude session sent a message|This session is being continued from a previous conversation|The user hasn't heard from you)/,
+  turns: async (file) => (await import('./transcript.js')).turnsOf(file),
   sameModel: (one, other) => bare(one) === bare(other),
   release: /^(\d{1,9}(?:\.\d{1,9}){1,5})(?: \(Claude Code\))?$/,
   releasePath: /^(.*\/claude\/versions\/)([^/]+)()$/,

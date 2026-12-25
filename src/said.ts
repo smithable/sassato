@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { Store, type Row } from './storage.js';
 import { AppError, check, integer, name, now } from './errors.js';
+import { PROVIDERS } from './providers.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { answered, namedEntries, removeReplies, storeReply, type Reply } from './said-replies.js';
 import { mayHoldSecret } from './withhold.js';
@@ -30,8 +31,9 @@ function log(db: string, line: string): void {
 /** Why something failed, without anything an input could have put into the words. */
 const reason = (error: unknown): string => error instanceof SyntaxError ? 'bad JSON' : error instanceof Error ? error.message.split('\n')[0].slice(0, 200) : 'unknown failure';
 
-/** What a harness submits as a prompt without a human having typed it, and sassato's own start prompt. */
-const NOT_TYPED = /^\s*(<task-notification>|<system-reminder|<agent-message|<cross-session-message|\[SYSTEM NOTIFICATION|Another Claude session sent a message|This session is being continued from a previous conversation|The user hasn't heard from you|You are the \S+ worker role \S+\.)/;
+/** Sassato's own start prompt, and what a program submits without a human having typed it. */
+const START_PROMPT = /^\s*You are the \S+ worker role \S+\./;
+const notTyped = (prompt: string): boolean => START_PROMPT.test(prompt) || Object.values(PROVIDERS).some(({ session }) => session?.notTyped?.test(prompt));
 
 /** A captured input with explicit nonhuman metadata is never evidence for a new decision. */
 export const permitsSaidLink = (entry: Row): boolean => !entry.nonhuman_input;
@@ -215,7 +217,7 @@ export async function runSaid(argv: string[], database: (path?: string) => strin
         }, prompt = hook.prompt;
         turn = turnOf(hook);
         if (typeof prompt !== 'string') { log(db, 'not stored: the hook input holds no prompt'); return; }
-        if (NOT_TYPED.test(prompt)) return;
+        if (notTyped(prompt)) return;
         // Metadata may disqualify an input. An absent marker or one claiming human origin grants no authority.
         nonhuman = capturedSource(hook.isMeta, hook.origin?.kind);
         words = prompt;

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const helper = fileURLToPath(new URL('../bin/attended-process.py', import.meta.url));
+const helper = fileURLToPath(new URL('../bin/attended-process.py', import.meta.url)), proof = fileURLToPath(new URL('../extensions/codex-processes.py', import.meta.url));
 
 // A process listed by the /proc scan may exit before its stat is read; Linux then answers ESRCH.
 // Run observe() with every non-leader stat read raising ProcessLookupError (T944).
@@ -50,11 +50,13 @@ test('the pinned leader still raises on ESRCH', () => {
 // listed as a helper, not a live member; any other child still blocks, a second reader blocks,
 // and the group is not exited while the reader lives. The real executable check is pointed at
 // this Python, which stands in for WSL's /init.
-const withChildren = (scripts, { leaderGone = false, otherPath = false } = {}) => spawnSync('python3', ['-c', `
+const withChildren = (scripts, { leaderGone = false, otherPath = false, otherProgram = false } = {}) => spawnSync('python3', ['-c', `
 import importlib.util, os, pathlib, json, subprocess, sys, tempfile
 spec = importlib.util.spec_from_file_location("ap", ${JSON.stringify(helper)})
 ap = importlib.util.module_from_spec(spec); spec.loader.exec_module(ap)
-ap.WSL_INIT_EXE = os.path.realpath(sys.executable)
+os.environ["SASSATO_ATTENDED_PROOF"] = ${JSON.stringify(otherProgram ? '' : proof)}
+codex = ap.proof() or ap
+codex.WSL_INIT_EXE = os.path.realpath(sys.executable)
 os.setsid()
 me = os.getpid()
 boot = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
@@ -68,9 +70,9 @@ if ${leaderGone ? 'True' : 'False'}:
 with tempfile.TemporaryDirectory() as tmp:
     d = pathlib.Path(tmp) / "Windows" / "System32" / "WindowsPowerShell" / "v1.0"
     d.mkdir(parents=True)
-    exe = ap.WINDOWS_POWERSHELL = str(d / "powershell.exe")
+    exe = codex.WINDOWS_POWERSHELL = str(d / "powershell.exe")
     if ${otherPath ? 'True' : 'False'}:
-        ap.WINDOWS_POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+        codex.WINDOWS_POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
     pathlib.Path(exe).write_text("import sys\\nfor _ in sys.stdin: pass\\n")
     children = [subprocess.Popen(["/init", exe, exe, "-NoProfile", "-NonInteractive", "-Command", script], executable=sys.executable, stdin=subprocess.PIPE) for script in ${JSON.stringify(scripts)}]
     seen = ap.observe(me, f"{boot}:{start}")
@@ -111,6 +113,10 @@ test('a script that only mentions the reader still blocks', () => {
 
 test('a reader at another path blocks', () => {
   assert.deepEqual(observed(withChildren([reader], { otherPath: true })), { members: 2, helpers: 0, exited: false, exitedAfter: false });
+});
+
+test('beside a program whose extension proves nothing, the reader blocks', () => {
+  assert.deepEqual(observed(withChildren([reader], { otherProgram: true })), { members: 2, helpers: 0, exited: false, exitedAfter: false });
 });
 
 test('a second reader blocks', () => {

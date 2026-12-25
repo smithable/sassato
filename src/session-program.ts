@@ -11,6 +11,8 @@ export interface Effective {
   problems: string[];
 }
 export interface Runs { model: string | null; effort: string | null }
+/** One turn of a saved chat: what was typed in it, and its final answer. */
+export interface Turn { session: string; prompt: string; typed: { text: string; at: number }[]; answer?: { id: string; text: string; at: string } }
 export interface ProcessRow { pid: number; parent: number; start: string }
 export interface ProcessReads { identity(pid: number): string | null; exe(pid: number): string | undefined; args(pid: number): string[] | undefined }
 
@@ -39,6 +41,8 @@ export interface Watcher {
   reasons: ReadonlySet<string>;
   /** Of these processes, the ones that belong to the generation itself, given the server its bootstrap recorded. */
   own(server: { pid: number; start: string } | undefined, rows: ProcessRow[], io: ProcessReads): Set<number>;
+  /** The Python file that proves the same to the process helper, which ends them (bin/attended-process.py). */
+  proof: string;
   /** The conversation this process runs in. */
   thread(env: NodeJS.ProcessEnv): string | undefined;
   load(): Promise<Beside>;
@@ -96,6 +100,10 @@ export interface SessionProgram {
   /** What the input of its turn-end hook says ran; undefined for any other input. */
   ran?(input: string): (Runs & { session: string }) | undefined;
   sameModel?(one: string, other: string): boolean;
+  /** How a prompt begins that the program submits without a human having typed it. */
+  notTyped?: RegExp;
+  /** The turns of a transcript it saved. */
+  turns?(file: string): Promise<Turn[]>;
   /** The version in what --version prints, and an installed file's path as [all, before, version, after]: what an update may change. */
   release?: RegExp;
   releasePath?: RegExp;

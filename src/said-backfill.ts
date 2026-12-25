@@ -1,61 +1,17 @@
 // 'said replies --from-transcript FILE': the replies to entries from before the turn-end hook kept them (T3649), read
-// from a Claude Code transcript, which is opened for reading only. It is run by hand, once per chat, a dry run first.
+// from a transcript of the role's program, which is opened for reading only. It is run by hand, once per chat, a dry run first.
 // An entry is matched by its session and turn, or, from before those were kept, by its exact words within two minutes of
 // its time, one to one; it gets the final answer of that very turn. Anything less certain is counted and left. The output has numbers, never words.
-import { createReadStream, statSync } from 'node:fs';
-import { createInterface } from 'node:readline';
+import { statSync } from 'node:fs';
+import type { Turn } from './session-program.js';
+import { PROVIDERS } from './providers.js';
 import type { Row, Store } from './storage.js';
 import { check, name, now } from './errors.js';
 import { ownRole, relaysSaid } from './said.js';
 import { mayHoldSecret } from './withhold.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { programFor, workspaceSettings } from './workspace-settings.js';
 
 const NEAR_MS = 120_000;
-
-interface Turn { session: string; prompt: string; typed: { text: string; at: number }[]; answer?: { id: string; text: string; at: string } }
-
-const words = (content: unknown): string => typeof content === 'string' ? content
-  : Array.isArray(content) ? content.filter((part) => (part as Row)?.type === 'text').map((part) => String((part as Row).text)).join('\n') : '';
-
-/** A row belongs to a turn only by the ids it carries, or by following one that does with nothing uncertain between. */
-async function turnsOf(file: string): Promise<Turn[]> {
-  const turns = new Map<string, Turn>();
-  let turn: Turn | undefined;
-  for await (const line of createInterface({ input: createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity })) {
-    if (!line.trim()) continue;
-    let row: any;
-    try { row = JSON.parse(line); } catch { /* as below */ }
-    // What cannot be read may have been a message: what follows is no longer known to be this turn's.
-    if (!row || typeof row !== 'object' || typeof row.type !== 'string') { turn = undefined; continue; }
-    if (row.isSidechain || !['user', 'assistant', 'attachment'].includes(row.type)) continue;
-    const content = row.type === 'user' ? row.message?.content : undefined;
-    if (row.type === 'user') {
-      if (typeof row.promptId !== 'string' || typeof row.sessionId !== 'string') {
-        // A tool's result belongs to the turn that runs. Anything else starts one that has no name.
-        if (!Array.isArray(content) || !content.length || content.some((part) => part?.type !== 'tool_result')) turn = undefined;
-        continue;
-      }
-      const key = JSON.stringify([row.sessionId, row.promptId]);
-      if (!turns.has(key)) turns.set(key, { session: row.sessionId, prompt: row.promptId, typed: [] });
-      turn = turns.get(key)!;
-      // Not typed by a human: a schedule or a command (meta), a notice (origin), a tool's result (no text).
-      const text = words(content);
-      if (text && !row.isMeta && !row.isCompactSummary && (!row.origin || row.origin.kind === 'human')) turn.typed.push({ text, at: Date.parse(row.timestamp) });
-    } else if (!turn || turn.session !== row.sessionId) turn = undefined;
-    else if (row.type === 'attachment') {
-      // Typed while the turn ran.
-      if (row.attachment?.type !== 'queued_command' || row.attachment.commandMode !== 'prompt') continue;
-      const text = words(row.attachment.prompt);
-      if (text && (!row.attachment.origin || row.attachment.origin.kind === 'human')) turn.typed.push({ text, at: Date.parse(row.attachment.timestamp ?? row.timestamp) });
-    } else {
-      const text = words(row.message?.content), id = String(row.message?.id);
-      // A turn that was cut short ends in no final answer, and what came before one is not it.
-      if (row.message?.stop_reason !== 'end_turn') turn.answer = undefined;
-      else if (text && !Number.isNaN(Date.parse(row.timestamp))) turn.answer = turn.answer?.id === id ? { ...turn.answer, text: `${turn.answer.text}\n\n${text}` } : { id, text, at: row.timestamp };
-    }
-  }
-  return [...turns.values()];
-}
 
 /** Which turn each entry without a reply was typed in. One that has its turn's ids is found by them alone; only one from
  * before ids were kept is found by its exact words and time. A turn whose reply was stored or removed before is not used again. */
@@ -91,7 +47,10 @@ export async function backfillReplies(s: Store, options: { file?: string; role?:
   check(session === undefined && s.role(actor).kind === 'human' || (workspaceSettings(s).said_importers ?? []).includes(runner), 'Replies are filled in by a human, or a role a human named with workspace set --said-importers', 3);
   check(s.role(role).kind !== 'human' && relaysSaid(s, role), `${role} is not a role whose chat is recorded`, 3);
   check(statSync(options.file, { throwIfNoEntry: false })?.isFile(), 'There is no such transcript', 3);
-  const turns = await turnsOf(options.file), fill = () => {
+  // A role can have changed its program since the chat: then a program that saves transcripts reads it.
+  const read = programFor(s, s.role(role).provider)?.turns ?? Object.values(PROVIDERS).find(({ session: program }) => program?.turns)?.session?.turns;
+  check(read, 'No program here saves transcripts that sassato reads', 4);
+  const turns = await read(options.file), fill = () => {
     const out = { matched: [] as number[], withheld: [] as number[], uncertain: [] as number[], no_answer: [] as number[], not_found: 0 }, stored = new Map<Turn, number>();
     for (const entry of place(s, role, turns)) {
       const { turn } = entry;

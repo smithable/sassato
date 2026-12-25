@@ -13,6 +13,12 @@ test('no rule of the core asks which provider it is', () => {
   assert.doesNotMatch(readFileSync(new URL('cli.ts', folder), 'utf8'), /provider[^\n]{0,20}[!=]==\s*'(claude|codex)'/);
 });
 
+test('the process helper names no program: what belongs to one is proven by its extension', () => {
+  const helper = readFileSync(new URL('../bin/attended-process.py', import.meta.url), 'utf8');
+  assert.doesNotMatch(helper, /codex|claude|powershell/i);
+  assert.doesNotMatch(readFileSync(new URL('../extensions/codex-processes.py', import.meta.url), 'utf8'), /os\.kill|send_signal|pidfd|subprocess/);
+});
+
 test('the core reaches an extension only through its interface', () => {
   const folder = new URL('../src/', import.meta.url);
   for (const file of readdirSync(folder).filter((name) => name.endsWith('.ts')))
