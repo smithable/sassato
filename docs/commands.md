@@ -1697,7 +1697,7 @@ sending the mail.
 An unowned task whose title starts with `Feedback` (case insensitive) is for the daily read.
 It keeps its T number, search entry, blockers and closing evidence. A named recipient gets a quiet
 inbox notice on creation. It stays out of assignment wakes, idle offers, nudges and the pick until
-it has an owner. An explicit handoff, review request or open agent blocker still reaches the role.
+it has an owner or is routed to a kind of worker (`--for 'opus-*'`). An explicit handoff, review request or open agent blocker still reaches the role.
 Use `tasks --for ROLE` for the daily task list. The separate `feedback add` records are searchable
 K numbers with a short description and a decision. They have no task history or Verify line.
 

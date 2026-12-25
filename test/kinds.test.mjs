@@ -375,6 +375,21 @@ test('a launch task handed back to its kind counts as passed on for idle shutdow
   assert.equal(idleWorkFinished(s, w), false, 'taken back after the handoff, then only released');
 });
 
+test('the task-ready wake reaches a slot for feedback routed to its kind, and nobody for unrouted feedback (T5053)', async t => {
+  const { s, path } = fixture(t);
+  live(s, 'opus-1');
+  const since = s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?', s.ws).n;
+  const read = async () => {
+    const r = new Store(path, 'opus-1', { readonly: true }); r.use('team');
+    try { return await waitForWork(r, { settle: 0, timeout: 1, since, stopFile: join(tmpdir(), 'no-such-stop-file') }); } finally { r.close(); }
+  };
+  as(s, 'human', () => addTask(s, { title: 'Feedback (tokens): unrouted' }));
+  assert.equal((await read()).reason, 'timeout');
+  const row = as(s, 'human', () => addTask(s, { title: 'Feedback (workflow): routed', forRole: 'opus-*' }));
+  const got = await read();
+  assert.deepEqual([got.reason, got.tasks], ['task-ready', [row.id]]);
+});
+
 // T4315 (from T4312): a task-ready wake for kind work reaches only a slot that could take it now.
 test('the task-ready wake for kind work skips a slot the fresh-session rule would refuse', async t => {
   const { s, path } = fixture(t);
@@ -499,4 +514,23 @@ test('placement check --act take: a start\'s reservation, a placement refusal be
   // An answer binds nothing: what changed since is asked again as the take writes.
   const race = kindTask(s).id; assert.equal(checkCommand(s, race, 'opus-2', 'take').refused, false);
   as(s, 'opus-2', () => takeTask(s, as(s, 'human', () => addTask(s, { title: 'In between', forRole: 'opus-2' })).id)); agree(s, race, 'opus-2', /wants a fresh session/);
+});
+
+test('feedback routed to a kind is work for it, unless blocked; unrouted feedback waits for the daily read (T5053)', t => {
+  const { s } = fixture(t);
+  live(s, 'opus-1'); live(s, 'astra-1');
+  const picks = () => pick(s, { slots: 5, load: 0, mem: 9000 }).picked;
+  const unrouted = as(s, 'human', () => addTask(s, { title: 'Feedback (tokens): unrouted' }));
+  assert.deepEqual(picks(), []);
+  assert.equal(offeredTask(s, 'opus-1', { load: 0, mem: 9000 }), undefined);
+  const row = as(s, 'human', () => addTask(s, { title: 'Feedback (workflow): routed', forRole: 'opus-*' }));
+  assert.deepEqual(picks().map(p => [p.task, p.kind]), [[row.id, 'opus-*']]);
+  assert.equal(offeredTask(s, 'opus-1', { load: 0, mem: 9000 }), row.id);
+  assert.equal(offeredTask(s, 'astra-1', { load: 0, mem: 9000 }), undefined);
+  as(s, 'human', () => blockTask(s, row.id, { kind: 'other', waitingOn: 'human', body: 'Parked' }));
+  assert.deepEqual(picks(), []);
+  const blocker = s.get('SELECT id FROM blockers WHERE task_id=? ORDER BY id DESC LIMIT 1', Number(row.id.slice(1))).id;
+  as(s, 'human', () => resolveBlocker(s, `B${blocker}`, 'Ready'));
+  assert.deepEqual(picks().map(p => p.task), [row.id]);
+  assert.ok(!picks().some(p => p.task === unrouted.id));
 });
