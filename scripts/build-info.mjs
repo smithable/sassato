@@ -9,7 +9,7 @@ function walk(dir) {
     const path=join(dir,entry.name);if(entry.isDirectory())walk(path);else add(path);
   }
 }
-for(const dir of ['src','bin','scripts','examples'])walk(dir);
+for(const dir of ['src','bin','scripts','examples','web'])walk(dir);
 add('package.json');add('package-lock.json');add('tsconfig.json');
 const {version}=JSON.parse(readFileSync('package.json','utf8'));
 const bootstrap=Object.fromEntries(['supervised-bootstrap.js','supervisor-unit-bootstrap.js'].map(file=>

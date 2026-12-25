@@ -8,11 +8,12 @@ const roleName = /^[a-z][a-z0-9_-]*$/i;
 export const refused = (error) => error?.code === 3;
 const taskId = /^T[1-9]\d*$/;
 
-export function readSassato(workspace) {
+/** Reads as the viewer role, with the `sassato` on PATH or the program and first arguments given. */
+export function readSassato(workspace, [program, ...first] = ["sassato"], env = process.env) {
   return async (...command) => {
-    const { stdout } = await exec("sassato", [
-      ...command, "--workspace", workspace, "--as", "web-viewer", "--json",
-    ], { timeout: 5000, maxBuffer: 8 * 1024 * 1024, encoding: "utf8" });
+    const { stdout } = await exec(program, [
+      ...first, ...command, "--workspace", workspace, "--as", "web-viewer", "--json",
+    ], { timeout: 5000, maxBuffer: 8 * 1024 * 1024, encoding: "utf8", env });
     return JSON.parse(stdout);
   };
 }
@@ -22,7 +23,7 @@ export function readSassato(workspace) {
  * work and does not comes first: it holds a task in work or review while its process is gone, or has not answered the
  * supervisor in time. Where sassato cannot tell whether the process runs, the page says so and raises no alarm. A heartbeat says nothing here: no session renews it while it works.
  */
-export async function readSessions(read, all = false) {
+export async function readSessions(read, all = false, wants = () => true) {
   const snapshot = await read("supervise", "status");
   const roles = snapshot.workers.filter(({ role }) => roleName.test(role ?? "")).map((worker) => {
     const work = worker.work.filter((item) => taskId.test(item.id));
@@ -32,8 +33,11 @@ export async function readSessions(read, all = false) {
     const supervised = ["running", "draining"].includes(worker.management?.state);
     const silent = supervised && worker.responsiveness?.state === "overdue";
     const expected = supervised || active.length > 0;
+    const doing = active.some(({ status }) => status === "doing");
     return {
-      worker, work, active,
+      worker, work, active, silent,
+      // Of a role no session was ever recorded for, sassato cannot say that it stopped.
+      stuck: silent || (!running && !unknown && (supervised || (Boolean(worker.session) && doing))),
       state: silent ? "Not answering" : running ? "Running" : unknown ? "Not known" : "Stopped",
       attention: silent || (!running && !unknown && expected),
       shown: running ? work.length > 0 : unknown && expected,
@@ -41,9 +45,9 @@ export async function readSessions(read, all = false) {
   });
   const listed = roles.filter((role) => all || role.attention || role.shown)
     .sort((a, b) => Number(b.attention) - Number(a.attention) || Number(b.shown) - Number(a.shown));
-  const sessions = await Promise.all(listed.map(async ({ worker, work, active, state, attention }) => {
+  const sessions = await Promise.all(listed.map(async ({ worker, work, active, state, attention, silent, stuck }) => {
     let checkpoint;
-    if (worker.checkpoint?.id) {
+    if (worker.checkpoint?.id && wants({ stuck })) {
       try {
         checkpoint = await read("checkpoint", "show", worker.role);
       } catch {
@@ -53,7 +57,7 @@ export async function readSessions(read, all = false) {
     const signs = [worker.session?.last_seen_at, worker.responsiveness?.ping?.acknowledged_at, checkpoint?.saved_at];
     return {
       role: worker.role,
-      state, attention,
+      state, attention, silent, stuck,
       seen: signs.filter(Boolean).sort().at(-1),
       supervision: worker.management?.state,
       tasks: active.map(({ id, status }) => ({ id, status })),
@@ -90,6 +94,9 @@ export async function readTasks(read) {
         priority: task.priority ?? 0,
         humanOnly: task.human_only === true,
         feedback: task.human_feedback === true,
+        type: task.type,
+        topic: task.kind === "topic",
+        reviewed: Boolean(task.reviewed_by),
       });
     }
     after = page.has_more ? page.next_after : undefined;

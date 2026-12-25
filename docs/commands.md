@@ -202,6 +202,7 @@ advances handled notification progress or permits work in the frozen generation.
 | `show M<id>` of archived mail | Prints it with `archived: true`; a task's own history (`show T`, the last note beside a mail) reads live and archived rows together |
 | `search TEXT --archived` | Search the archive tables; the result says it is archived |
 | `machine` | Host load, CPU, memory and uptime; no per-job ownership attribution |
+| `web [--port N]` | Starts the read-only page (T5039) at `http://localhost:8300/`, or on port N, for this computer only, until Ctrl+C. It reads through the viewer role `web-viewer`, which a human makes once with `role set web-viewer --viewer --as HUMAN`, and runs no scripts. `--json` prints the address and workspace. What each page needs is in [the page's guide](../web/README.md) |
 
 Use `init --config ./sassato.config.json` for a workspace and its team. See
 [configuration](configuration.md) for shared and per-role working directories, path
