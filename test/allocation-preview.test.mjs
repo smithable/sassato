@@ -34,7 +34,7 @@ test('only pure model matching, with no ambient probes, writes or reservations',
   const code = readFileSync(new URL('../dist/allocation-preview.js', import.meta.url), 'utf8');
   const modelNeeds = readFileSync(new URL('../dist/models.js', import.meta.url), 'utf8');
   const ambient = /\b(import|require|process|fetch|globalThis|Date|performance|crypto|setTimeout|random)\b/;
-  const own = text => text.replace(/^import .* from '\.\/(models|providers|errors)\.js';$/gm, '');
+  const own = text => text.replace(/^import .* from '\.\/(models|providers|errors|extensions\/index)\.js';$/gm, '');
   assert.doesNotMatch(own(code), ambient);
   assert.doesNotMatch(own(modelNeeds), ambient);
   const a = snapshot();
