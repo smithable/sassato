@@ -90,10 +90,28 @@ export function webView(read, human, prices) {
   return server;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const workspace = process.env.SASSATO_WEB_WORKSPACE;
-  if (!workspace) throw new Error("Set SASSATO_WEB_WORKSPACE to the viewer's workspace.");
-  webView(readSassato(workspace), process.env.SASSATO_WEB_HUMAN, process.env.SASSATO_WEB_PRICES).listen(8300, loopback, () => {
-    console.log("Sassato web view at http://localhost:8300/");
+export const usualPort = 8300;
+
+/** Starts the page for this computer only, and gives its address. */
+export async function startWeb({ read, human, prices, port = usualPort }) {
+  const server = webView(read, human, prices);
+  await new Promise((resolve, reject) => {
+    server.once("error", ({ code, message }) => reject(new Error(
+      code === "EADDRINUSE" ? `Port ${port} is in use. Stop what uses it, or choose another: sassato web --port ${port === 65535 ? usualPort : port + 1}`
+        : code === "EACCES" ? `Port ${port} is not open to you. Choose one from 1024 up: sassato web --port ${usualPort}`
+          : `The page did not start on port ${port}: ${message}`)));
+    server.listen(port, loopback, resolve);
   });
+  return `http://localhost:${port}/`;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { SASSATO_WEB_WORKSPACE: workspace, SASSATO_WEB_HUMAN: human, SASSATO_WEB_PRICES: prices } = process.env;
+  try {
+    if (!workspace) throw new Error("Set SASSATO_WEB_WORKSPACE to the viewer's workspace.");
+    console.log(`Sassato web view at ${await startWeb({ read: readSassato(workspace), human, prices })}`);
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }

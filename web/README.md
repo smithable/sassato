@@ -1,13 +1,23 @@
 # Sassato web view
 
+```sh
+sassato role set web-viewer --viewer --workspace my-project --as alice
+sassato web --workspace my-project
+```
+
+The first line, once and by a human, makes the read-only role the page reads as. The second starts the page at
+<http://localhost:8300/>, or on another port with `--port N`; without `--workspace` it takes the one this folder is
+attached to. It runs until Ctrl+C. The Questions page is for the workspace's default human, or its only one;
+`SASSATO_WEB_HUMAN` names another.
+
 Open <http://localhost:8300/> for sessions, <http://localhost:8300/tasks> for recent tasks or
 <http://localhost:8300/said> for what was said to the recorded roles, with the replies, and
 <http://localhost:8300/questions> for the questions that wait on one human, to read only.
 The web view listens on IPv4 loopback and accepts GET requests with the matching host.
 There are no browser scripts, external assets, or build dependencies.
 
-It calls the `sassato` executable on PATH with the workspace named by
-`SASSATO_WEB_WORKSPACE` and the `web-viewer` role. That viewer needs JSON reads for
+It calls the same `sassato` that started it, or with `node web/server.mjs` the one on PATH and the workspace named by
+`SASSATO_WEB_WORKSPACE`, always as the `web-viewer` role. That viewer needs JSON reads for
 `supervise status`, `checkpoint show ROLE`, and `tasks`. Have a human create and
 verify the read-only role in that workspace before serving live data. The feedback
 filter uses the explicit `johan_feedback` boolean in the task JSON.
@@ -48,8 +58,8 @@ Treat the page as local operational data. Keep it off reverse proxies and public
 Run `node --test test/web-view.test.mjs` with Node 24. Tests use synthetic data.
 
 For a live foreground check after the viewer exists, run
-`SASSATO_WEB_WORKSPACE=my-project node web/server.mjs`, open the two pages, then stop
-the process. Confirm a recent session and checkpoint timestamp match Sassato, and
+`sassato web --workspace my-project`, or in a checkout `SASSATO_WEB_WORKSPACE=my-project node web/server.mjs`, open the
+two pages, then stop the process. Confirm a recent session and checkpoint timestamp match Sassato, and
 filter the tasks by status, owner, feedback label and a known task ID.
 
 ## Changes and statistics
@@ -85,12 +95,10 @@ human has named it with `sassato workspace set --release-evidence PATH --as HUMA
 
 `sassato-web.service` is the proposed user unit. It assumes Node 24.21.0 and
 `sassato` are already available at the paths shown in the unit. Its PATH also needs the
-folder of the `claude` launcher (`~/.local/bin`): without it the page shows Claude sessions as "Not known". Use the exact
-reviewed commit SHA from the handoff for every file. For example, read each file
-from the Sassato repository with `git show <reviewed-sha>:web/server.mjs`, changing
-the filename as needed. Place `server.mjs`, `read.mjs`, `render.mjs` and `markdown.mjs` in
-`~/.local/share/sassato-web/` and the unit in
-`~/.config/systemd/user/sassato-web.service` during the approved installation.
-Set the unit's
-workspace and human to your own. Record the source commit with the installation. Reload the user manager and enable the unit with
-`systemctl --user enable --now sassato-web.service`.
+folder of the `claude` launcher (`~/.local/bin`): without it the page shows Claude sessions as "Not known". It starts
+`sassato web`, so the page is always the installed version's own. Place the unit in
+`~/.config/systemd/user/sassato-web.service`, set its workspace and human to your own, reload the user manager and
+enable the unit with `systemctl --user enable --now sassato-web.service`.
+
+A unit that runs a copy of `server.mjs`, `read.mjs`, `render.mjs` and `markdown.mjs` with Node goes on working. Those four
+files must be of one commit, and it always listens on port 8300.
