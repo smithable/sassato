@@ -14,6 +14,12 @@
   "files": [
     "bin",
     "dist",
+    "web/server.mjs",
+    "web/now.mjs",
+    "web/read.mjs",
+    "web/render.mjs",
+    "web/markdown.mjs",
+    "web/README.md",
     "scripts/install.sh",
     "scripts/finish-supervisor-install.mjs",
     "docs/commands.md",
