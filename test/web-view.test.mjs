@@ -64,14 +64,14 @@ function send(port, path, options = {}) {
 test("sessions show checkpoint and work, escape text, and coalesce concurrent reads", async (t) => {
   const { read, calls } = fixture();
   const port = await start(t, read);
-  const responses = await Promise.all([send(port, "/"), send(port, "/")]);
+  const responses = await Promise.all([send(port, "/sessions"), send(port, "/sessions")]);
   for (const { status, text, headers } of responses) {
     assert.equal(status, 200);
     assert.equal(headers["cache-control"], "no-store");
     assert.match(headers["content-security-policy"], /frame-ancestors 'none'/);
     assert.match(text, /<span class="badge good">Running/, "a heartbeat's age does not count");
     assert.doesNotMatch(text, /offline|Heartbeat/);
-    assert.match(text, /1 session without work is hidden\. <a href="\/\?all=1">Show all/);
+    assert.match(text, /1 session without work is hidden\. <a href="\/sessions\?all=1">Show all/);
     assert.match(text, /Managed|managed/);
     assert.match(text, /\/tasks\?q=T5/);
     assert.match(text, /\/tasks\?q=T6/);
@@ -142,10 +142,10 @@ test("a failed CLI read shows a safe error and can be retried", async (t) => {
     }
     return { workers: [] };
   });
-  const result = await send(port, "/");
+  const result = await send(port, "/sessions");
   assert.equal(result.status, 503);
   assert.doesNotMatch(result.text, /private diagnostic/);
-  assert.equal((await send(port, "/")).status, 200);
+  assert.equal((await send(port, "/sessions")).status, 200);
 });
 
 const said = (id, fields = {}) => ({ id, said_at: stamp, by: "human", to: "helper", state: "kept", text: `Words ${id}`, question: false, reply: "none", replies: [], unanswered: null, led_to: [], open: false, ...fields });
@@ -166,7 +166,7 @@ test("what was said shows each reply, what waits and what is open, escaped, with
   assert.equal(status, 200);
   assert.equal(headers["cache-control"], "no-store");
   assert.equal(headers["cross-origin-resource-policy"], "same-origin");
-  assert.deepEqual(calls, [["said", "page", "--page", "2", "--search=--as x", "--questions"]]);
+  assert.deepEqual(calls.filter(([command]) => command !== "changes-page"), [["said", "page", "--page", "2", "--search=--as x", "--questions"]]);
   assert.doesNotMatch(text, /<b>|<img|<i>|<u>|<script/);
   assert.match(text, /Is &lt;b&gt;it&lt;\/b&gt; live\?<br>\n\(picture\)/);
   assert.match(text, /<summary>Pasted text \(2 lines\)<\/summary>/);
@@ -239,7 +239,7 @@ test("questions keep sassato's order, mark the recommended option, link only web
   assert.match(text, /<strong>Recommended:<\/strong> Ask &lt;i&gt;again/);
   assert.equal(text.match(/may hold a password or key/g).length, 2);
   assert.match(text, /5 open\. For now you answer in a terminal/);
-  for (const path of ["/", "/tasks", "/said", "/questions"]) assert.match(text, new RegExp(`<a href="${path}"`));
+  for (const path of ["/", "/tasks\\?view=all", "/history"]) assert.match(text, new RegExp(`<a href="${path}"`));
   assert.equal((await send(port, "/questions", { method: "POST" })).status, 405);
 });
 
@@ -287,14 +287,14 @@ test("sessions at work come by default, first those that should work and do not"
     ] };
   });
   const cards = (text) => [...text.matchAll(/<h2>(\w+)<\/h2><span class="badge( \w+)?">([^<]+)/g)].map(([, role, look = "", state]) => [role, look.trim(), state]);
-  const { text } = await send(port, "/");
+  const { text } = await send(port, "/sessions");
   assert.deepEqual(cards(text), [["silent", "stale", "Not answering"], ["dead", "stale", "Stopped"], ["lost", "stale", "Stopped"], ["busy", "good", "Running"], ["driven", "good", "Running"]]);
   assert.equal(text.match(/It should be working and is not/g).length, 3);
   assert.match(text, /4 sessions without work are hidden/);
   assert.match(text.slice(text.indexOf(">driven<")), /Last sign<\/dt><dd><time datetime="2026-01-05/);
-  const all = await send(port, "/?all=1");
+  const all = await send(port, "/sessions?all=1");
   assert.equal(cards(all.text).length, 9);
-  assert.match(all.text, /<a href="\/">Show only those at work/);
+  assert.match(all.text, /<a href="\/sessions">Show only those at work/);
   assert.ok(calls.every((argv) => argv.join(" ") === "supervise status"));
 });
 
@@ -307,9 +307,9 @@ test("a session sassato cannot tell about is not known; only an ended or lost on
     { ...left, session: { ...left.session, ended_at: stamp } },
   ] }));
   const cards = (text) => Object.fromEntries(text.split("<article").slice(1).map((card) => [/<h2>(\w+)/.exec(card)[1], [/<span class="badge[^>]*>([^<]+)/.exec(card)[1], card.includes("It should be working and is not")]]));
-  const { text } = await send(port, "/");
+  const { text } = await send(port, "/sessions");
   assert.deepEqual(cards(text), { mute: ["Not answering", true], ended: ["Stopped", true], stale: ["Stopped", true], left: ["Stopped", true], untold: ["Not known", false], watched: ["Not known", false] });
-  assert.deepEqual(cards((await send(port, "/?all=1")).text).old, ["Not known", false]);
+  assert.deepEqual(cards((await send(port, "/sessions?all=1")).text).old, ["Not known", false]);
 });
 
 test("ready filters: each with its address and count, opening on the work in progress", async (t) => {
@@ -328,7 +328,7 @@ test("ready filters: each with its address and count, opening on the work in pro
   const ids = (text) => [...text.matchAll(/<tr><td>(T\d+)/g)].map(([, id]) => id);
   const counts = (text) => [...text.matchAll(/<a href="\/tasks\?view=(\w+)"( aria-current="page")?>[^<]+<span class="badge">(\d+)/g)].map(([, id, now, count]) => `${id}${now ? "*" : ""} ${count}`);
   const first = (await send(port, "/tasks")).text;
-  assert.deepEqual(counts(first), ["working* 2", "waiting 3", "feedback 1", "next 2", "finished 1"]);
+  assert.deepEqual(counts(first), ["working* 2", "waiting 3", "feedback 1", "next 2", "finished 1", "all 11"]);
   assert.match(first, /Waiting on Alice/);
   for (const [view, expected] of [["working", ["T1", "T2"]], ["waiting", ["T5", "T7", "T6"]], ["feedback", ["T7"]], ["next", ["T4", "T3"]], ["finished", ["T8"]], ["<script>", ["T1", "T2"]]])
     assert.deepEqual(ids((await send(port, `/tasks?view=${encodeURIComponent(view)}`)).text).sort(), [...expected].sort(), view);

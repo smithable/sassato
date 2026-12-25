@@ -1,7 +1,8 @@
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { cached, readChanges, readQuestions, readSaid, readSassato, readSessions, readStats, readTasks, refused } from "./read.mjs";
-import { changesPage, errorPage, questionsPage, saidPage, sessionsPage, statsPage, tasksPage } from "./render.mjs";
+import { nowPage } from "./now.mjs";
+import { changesPage, errorPage, noHistoryPage, questionsPage, saidPage, sessionsPage, statsPage, tasksPage } from "./render.mjs";
 
 const loopback = "127.0.0.1";
 const headers = {
@@ -19,10 +20,24 @@ const allows = { "/said": "--said-viewers", "/questions": "--question-viewers", 
 /** The address's ?days= (or another name) when the page offers it, else the page's own choice. */
 const daysOf = (query, offered, usual, name = "days") => offered.find((days) => String(days) === query.get(name)) ?? usual;
 
-export function webView(read, human, prices) {
+/** The command by which a human allows a page its read. */
+const allowing = (path, human, workspace) => `sassato workspace set ${allows[path]} ${path === "/questions" ? `'{"web-viewer":["${human ?? "HUMAN"}"]}'` : "web-viewer"}${workspace ? ` --workspace ${workspace}` : ""} --as ${human ?? "HUMAN"}`;
+
+export function webView(read, human, prices, workspace) {
   const sessions = cached(() => readSessions(read));
   const everySession = cached(() => readSessions(read, true));
   const tasks = cached(() => readTasks(read));
+  const workers = cached(() => readSessions(read, false, ({ stuck }) => stuck));
+  // Whether the changes are set up, which only decides if the menu names them: the page itself asks at every request.
+  const changesOn = cached(() => readChanges(read, 1).then(() => true, (error) => !refused(error)));
+  async function nowView() {
+    const off = {};
+    const part = (name, load) => load.catch((error) => { off[name] = refused(error) ? "refused" : "failed"; });
+    if (!human) off.questions = "nobody";
+    const [work, states, questions] = await Promise.all([tasks(), part("sessions", workers()), human && part("questions", readQuestions(read, human))]);
+    return nowPage({ at: Math.min(...[work, states, questions].filter(Boolean).map(({ at }) => at)), tasks: work.value, sessions: states?.value.sessions, questions: questions?.value, line: questions?.line, off },
+      { human, workspace, allow: allowing("/questions", human, workspace) });
+  }
   // The tasks, and which of them wait on the human for an answer; without those when the questions could not be read, and why.
   async function tasksView(query) {
     const [snapshot, questions] = await Promise.all([tasks(), readQuestions(read, human).catch((error) => ({ off: !human || refused(error) }))]);
@@ -33,10 +48,30 @@ export function webView(read, human, prices) {
     const days = daysOf(query, [1, 7, 30], 7);
     return changesPage(await readChanges(read, days), query, days);
   }
-  async function statsView(query) {
+  async function statsView(query, shown) {
     const days = daysOf(query, [1, 7, 30], 1), trend = daysOf(query, [14, 30, 90], 14, "trend");
-    return statsPage(await readStats(read, days, trend, prices), days, query.get("all") === "1", trend);
+    return statsPage(await readStats(read, days, trend, prices), days, query.get("all") === "1", trend, shown);
   }
+  const saidView = async (query, shown) => saidPage(await readSaid(read, query), query, shown);
+  // The first part of the history that may be read.
+  async function historyView(query, shown) {
+    for (const view of [statsView, saidView, ...(shown.changes ? [changesView] : [])]) {
+      try {
+        return await view(query, shown);
+      } catch (error) {
+        if (!refused(error)) throw error;
+      }
+    }
+    return noHistoryPage(["/stats", "/said"].map((path) => [path, allowing(path, human, workspace)]));
+  }
+  const views = {
+    "/": nowView,
+    "/sessions": async (query) => sessionsPage(await (query.get("all") === "1" ? everySession : sessions)(), query),
+    "/tasks": tasksView,
+    "/questions": async () => questionsPage(await readQuestions(read, human)),
+    "/history": historyView, "/stats": statsView, "/said": saidView, "/changes": changesView,
+  };
+  const past = ["/history", "/stats", "/said"];
   // The open question that asks for a page's setting, when there is one and it may be read.
   async function asked(setting) {
     try {
@@ -68,23 +103,15 @@ export function webView(read, human, prices) {
     }
     // T3740: passkeys use localhost. Keep old GET links working on a single canonical origin.
     if (host === oldHost) return reply(302, "", { Location: url.href });
-    if (!["/", "/questions", "/tasks", "/said", "/changes", "/stats"].includes(url.pathname)) return reply(404, "Page not found");
+    // Before Now came first, all sessions stood here.
+    if (url.pathname === "/" && url.searchParams.has("all")) return reply(302, "", { Location: `${origin}/sessions${url.search}` });
+    if (!Object.hasOwn(views, url.pathname)) return reply(404, "Page not found");
+    const menu = past.includes(url.pathname) ? changesOn() : undefined;
     try {
-      const body = url.pathname === "/"
-        ? sessionsPage(await (url.searchParams.get("all") === "1" ? everySession : sessions)(), url.searchParams)
-        : url.pathname === "/tasks"
-          ? await tasksView(url.searchParams)
-          : url.pathname === "/questions"
-            ? questionsPage(await readQuestions(read, human))
-            : url.pathname === "/changes"
-              ? await changesView(url.searchParams)
-              : url.pathname === "/stats"
-                ? await statsView(url.searchParams)
-                : saidPage(await readSaid(read, url.searchParams), url.searchParams);
-      reply(200, body);
+      reply(200, await views[url.pathname](url.searchParams, { changes: (await menu)?.value }));
     } catch (error) {
       const allow = refused(error) ? allows[url.pathname] : undefined;
-      reply(503, errorPage(url.pathname, allow && { question: await asked(allow) }));
+      reply(503, errorPage(url.pathname, allow && { question: await asked(allow), setting: allowing(url.pathname, human, workspace) }, { changes: url.pathname === "/changes" ? !allow : (await menu)?.value }));
     }
   });
   return server;
@@ -93,8 +120,8 @@ export function webView(read, human, prices) {
 export const usualPort = 8300;
 
 /** Starts the page for this computer only, and gives its address. */
-export async function startWeb({ read, human, prices, port = usualPort }) {
-  const server = webView(read, human, prices);
+export async function startWeb({ read, human, prices, workspace, port = usualPort }) {
+  const server = webView(read, human, prices, workspace);
   await new Promise((resolve, reject) => {
     server.once("error", ({ code, message }) => reject(new Error(
       code === "EADDRINUSE" ? `Port ${port} is in use. Stop what uses it, or choose another: sassato web --port ${port === 65535 ? usualPort : port + 1}`
@@ -109,7 +136,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { SASSATO_WEB_WORKSPACE: workspace, SASSATO_WEB_HUMAN: human, SASSATO_WEB_PRICES: prices } = process.env;
   try {
     if (!workspace) throw new Error("Set SASSATO_WEB_WORKSPACE to the viewer's workspace.");
-    console.log(`Sassato web view at ${await startWeb({ read: readSassato(workspace), human, prices })}`);
+    console.log(`Sassato web view at ${await startWeb({ read: readSassato(workspace), human, prices, workspace })}`);
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

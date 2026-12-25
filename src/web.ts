@@ -7,7 +7,7 @@ import { workspaceSettings } from './workspace-settings.js';
 const VIEWER = 'web-viewer';
 interface WebPage {
   usualPort: number;
-  startWeb(options: { read: unknown; human?: string; prices?: string; port: number }): Promise<string>;
+  startWeb(options: { read: unknown; human?: string; prices?: string; workspace: string; port: number }): Promise<string>;
 }
 
 function webPort(value: string | undefined, usual: number): number {
@@ -38,6 +38,6 @@ export async function startWebPage(options: { db: string; workspace?: string; po
   const { SASSATO_ROLE: _role, ...env } = process.env;
   const read = readSassato(source.workspace, [process.execPath, fileURLToPath(new URL('../bin/sassato.js', import.meta.url))], { ...env, SASSATO_DB: options.db });
   try {
-    return { url: await startWeb({ read, human: process.env.SASSATO_WEB_HUMAN || source.human, prices: process.env.SASSATO_WEB_PRICES, port }), workspace: source.workspace };
+    return { url: await startWeb({ read, human: process.env.SASSATO_WEB_HUMAN || source.human, prices: process.env.SASSATO_WEB_PRICES, workspace: source.workspace, port }), workspace: source.workspace };
   } catch (error) { return fail((error as Error).message, 4); }
 }
