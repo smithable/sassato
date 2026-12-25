@@ -123,13 +123,13 @@ test("any provider's program gives readings, holds and warnings, by the setting 
   initWorkspace(s, 'team', fixtureConfig); s.use('team');
   const path = program(t, answers(usage({ windows: [window({ used_percent: 99.5 }), window({ name: 'month', minutes: 43_200, used_percent: 10 })] })));
   const cli = (...args) => spawnSync(process.execPath, [new URL('../bin/sassato.js', import.meta.url).pathname, ...args, '--workspace', 'team', '--db', db, '--json'], { encoding: 'utf8', env: { ...process.env, SASSATO_ROLE: args.includes('human') ? 'human' : '' } });
-  const setting = JSON.stringify({ forest: { name: 'Forest', usage: [path, '--quiet'] }, codex: { usage: null } });
+  const setting = JSON.stringify({ forest: { name: 'Forest', usage: [path, '--quiet'] }, codex: { usage: null }, maple: {} });
   assert.notEqual(cli('workspace', 'set', '--providers', setting, '--as', 'a').status, 0);
   const set = cli('workspace', 'set', '--providers', setting, '--as', 'human'); assert.equal(set.status, 0, set.stderr);
-  assert.deepEqual(JSON.parse(cli('provider', 'list').stdout).map((row) => [row.provider, Boolean(row.usage)]), [['codex', false], ['claude', true], ['gemini', false], ['forest', true]]);
+  assert.deepEqual(JSON.parse(cli('provider', 'list').stdout).map((row) => [row.provider, Boolean(row.usage)]), [['codex', false], ['claude', true], ['forest', true], ['maple', false]]);
   const checked = cli('provider', 'check', 'forest'); assert.equal(checked.status, 0, checked.stderr);
   assert.deepEqual([JSON.parse(checked.stdout).usage.state, JSON.parse(checked.stdout).windows.weekly.window], ['out', 'month']);
-  assert.match(cli('provider', 'check', 'gemini').stderr, /gemini has no program/);
+  assert.match(cli('provider', 'check', 'maple').stderr, /maple has no program/);
   const logs = [], log = (entry) => logs.push(entry), read = usagePrograms(log);
   const round = async (now) => usageRound(s, now, log, (await read(mergeProviders({ forest: { usage: [path] }, codex: { usage: null }, claude: { usage: null } }), now)).map((each) => () => each), 'lead');
   await round(Date.now());

@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { backup } from 'node:sqlite';
-import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { initWorkspace } from '../dist/admin.js';
 import { registerCheckout } from '../dist/checkouts.js';
@@ -13,12 +11,11 @@ import { requestStop } from '../dist/control.js';
 import { Store } from '../dist/storage.js';
 import { addTask, reviewTask, submitTask, takeTask } from '../dist/tasks.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
-import { checkRunningStandingUse, checkStandingGrant, endStandingGrantBeta, finishStandingUse, issueStandingGrant, previewStandingGrant, recordStandingRefusal, reserveStandingUse, revokeStandingGrant, showStandingGrant, startStandingUse } from '../dist/standing-grants.js';
+import { checkStandingGrant, endStandingGrantBeta, finishStandingUse, issueStandingGrant, previewStandingGrant, reconcileStandingUse, recordStandingRefusal, reserveStandingUse, revokeStandingGrant, showStandingGrant, startStandingUse } from '../dist/standing-grants.js';
 import { authorizeStandingInstallSwitch, installReplayConfiguration, recordInstallReview, runStandingInstall, verifyReviewedMerge } from '../dist/standing-install.js';
 import { stripStandingGrantsSql } from './fixtures/team.mjs';
 import { coordinationIdentity } from '../dist/standing-install-identity.js';
 
-const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const cli = resolve('bin/sassato.js');
 const linux = { skip: process.platform !== 'linux' };
 const ok = result => { assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
@@ -28,99 +25,70 @@ const human = { as: 'human', caller: 'human' };
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'sassato-standing-grant-'));
-  const db = join(dir, 'state.db'), runtime = join(dir, 'runtime'), worktree = join(dir, 'checkout');
+  const db = join(dir, 'state.db'), worktree = join(dir, 'checkout');
   const s = new Store(db, 'human', { create: true, managedCredentials: {} });
   t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
   mkdirSync(worktree);
-  mkdirSync(join(runtime, 'bundle'), { recursive: true });
   execFileSync('git', ['init', '-q', worktree]);
   initWorkspace(s, 'fixture', { roles: [
     { name: 'human', kind: 'human' }, { name: 'other-human', kind: 'human' },
     { name: 'assistant', kind: 'agent' }, { name: 'other-relay', kind: 'agent' },
-    { name: 'gemini-reviewer', kind: 'agent', provider: 'gemini', model: 'gemini-fixture', working_dir: worktree },
+    { name: 'worker', kind: 'agent', provider: 'forest', model: 'oak-1', working_dir: worktree },
   ] });
   setWorkspaceSettings(s, { assistant: 'assistant', human_relays: { human: ['assistant', 'other-relay'] }, said_relays: ['assistant', 'other-relay'] });
   const checkout = registerCheckout(s, worktree);
-  const task = addTask(s, { title: 'Review the fixture packet', forRole: 'gemini-reviewer', type: 'review' });
-  const input = join(dir, 'packet.txt'), guard = join(dir, 'guard.mjs'), adc = join(dir, 'private-adc.json');
-  const success = join(dir, 'allow-success'), linger = join(dir,'keep-running');
-  const file = join(dir, 'profile.json'), spec = join(dir, 'grant.json');
-  const script = `import { readFileSync, existsSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
-if (readFileSync(0,'utf8') !== 'Synthetic approved packet') process.exit(83);
-const settings = JSON.parse(readFileSync(process.env.HOME+'/.gemini/settings.json','utf8'));
-const hook = spawnSync('/bin/sh',['-c',settings.hooks.SessionStart[0].hooks[0].command],{
-  input:JSON.stringify({hook_event_name:'SessionStart',source:'startup',cwd:process.cwd()}),
-});
-if (hook.status !== 0) process.exit(84);
-if (existsSync(${JSON.stringify(linger)})) setInterval(()=>{},1000);
-else if (!existsSync(${JSON.stringify(success)})) process.exit(9);
-else console.log(JSON.stringify({response:JSON.stringify({covered:['fixture'],unproven:[],improvement:'Keep replay evidence.'})}));`;
-  const serviceAccount = 'gemini-review@fixture-project.iam.gserviceaccount.com';
-  const fakeAdc = JSON.stringify({ type: 'impersonated_service_account', delegates: [],
-    service_account_impersonation_url: `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${serviceAccount}:generateAccessToken`,
-    source_credentials: { type: 'authorized_user', client_id: 'fixture-client',
-      client_secret: 'synthetic-standing-test-secret', refresh_token: 'synthetic-standing-test-token' } });
-  writeFileSync(input, 'Synthetic approved packet');
-  writeFileSync(guard, 'process.exit(0)');
-  writeFileSync(adc, fakeAdc, { mode: 0o600 });
-  writeFileSync(join(runtime, 'package.json'), JSON.stringify({ name: '@google/gemini-cli', version: '0.74.1' }));
-  writeFileSync(join(runtime, 'bundle', 'gemini.js'), script);
-  const profile = { version: 1, workspace: 'fixture', role: 'gemini-reviewer', task: task.id,
-    taskVersion: task.version, checkout: checkout.checkout_id, worktree, model: 'gemini-fixture',
-    expiresAt: Date.now() + 60_000, input, inputDigest: sha('Synthetic approved packet'), runtime,
-    bundleDigest: sha(JSON.stringify(['gemini.js', sha(script)])+'\n'), guards: [{ path: guard, digest: sha('process.exit(0)') }],
-    claimOpen: true, runtimeMode: 'plain', vertex: { project: 'fixture-project', location: 'global', serviceAccount, adc, adcDigest: sha(fakeAdc) } };
-  const writeProfile = updates => {
-    const bytes = JSON.stringify({ ...profile, taskVersion: s.task(task.id).version, expiresAt: Date.now()+60_000, ...updates });
-    writeFileSync(file, bytes, { mode: 0o600 });
-    return sha(bytes);
-  };
-  writeProfile();
+  const spec = join(dir, 'grant.json'), install = { kind: 'reviewed-install', repository: 'smithable/sassato', checkout: checkout.checkout_id };
   const writeSpec = (overrides = {}) => {
-    writeFileSync(spec, JSON.stringify({ human: 'human', relay: 'assistant', expiresAt: null,
-      actions: [{ kind: 'gemini-review', profile: file, maxProfileMinutes: 10 }], exclusions: [], ...overrides }));
+    writeFileSync(spec, JSON.stringify({ human: 'human', relay: 'assistant', expiresAt: null, actions: [install], exclusions: [], ...overrides }));
     return spec;
   };
-  writeSpec();
   const environment = caller => ({ ...process.env, SASSATO_ROLE: caller, SASSATO_WORKER_TOKEN: '', SASSATO_WORKER_GENERATION: '' });
   const args = (tail, as) => [cli, '--db', db, '--workspace', 'fixture', '--as', as, '--json', ...tail];
   const run = (tail, actor = human) => spawnSync(process.execPath, args(tail,actor.as), {
     env: environment(actor.caller), encoding: 'utf8', timeout: 20_000,
   });
-  const start = (grant, changes, actor = remote) => run(['launch', 'gemini-reviewer', '--gemini-live-review', file,
-    '--profile-digest', writeProfile(changes), '--approved-by-human', grant], actor);
+  const action = { ...install, commit: 'a'.repeat(40) };
+  const admit = (grant, changes, caller) => asRelay(s, () => checkStandingGrant(s, grant, { ...action, ...changes }), caller);
   const preview = (overrides) => ok(run(['grant','preview',writeSpec(overrides)],{as:'assistant',caller:'assistant'}));
   const issue = () => ok(run(['grant','issue',preview().grant])).grant;
   let sequence = 0;
   const said = words => Number(s.run(`INSERT INTO said(workspace_id,key,human,relayed_by,said_at,recorded_at,text,from_hook)
     VALUES(?,?,?,?,?,?,?,1)`, s.ws, `decision-${++sequence}`, 'human', 'assistant', new Date().toISOString(), new Date().toISOString(), words).lastInsertRowid);
-  return { s, db, task, checkout, profile, file, writeSpec, run, start, preview, issue, said, writeProfile,
-    allowSuccess: () => writeFileSync(success,'confirmed'), keepRunning:()=>writeFileSync(linger,'hold'), args, environment };
+  return { s, db, checkout, worktree, install, action, writeSpec, run, admit, preview, issue, said, environment };
 }
 
-test('one preview decision binds the named relay and the immutable effective review', linux, t => {
+function asRelay(s, act, caller = 'assistant') {
+  const prior = process.env.SASSATO_ROLE;
+  const back = () => { s.relay = null; if (prior === undefined) delete process.env.SASSATO_ROLE; else process.env.SASSATO_ROLE = prior; };
+  process.env.SASSATO_ROLE = caller; s.relay = caller;
+  let result;
+  try { result = act(); } catch (error) { back(); throw error; }
+  if (result instanceof Promise) return result.finally(back);
+  back(); return result;
+}
+
+test('one preview decision binds the named relay and the immutable action', linux, t => {
   const f = fixture(t), draft = f.preview();
-  assert.equal(draft.actions[0].target, `gemini-reviewer on ${f.task.id}`);
-  assert.equal(draft.actions[0].end, 'first verified advisory');
-  refused(f.start(draft.grant), /not active/);
+  assert.equal(draft.actions[0].target, 'smithable/sassato');
+  assert.equal(draft.actions[0].end, 'authenticated beta end');
+  assert.throws(() => f.admit(draft.grant), /not active/);
   const said = f.said('A separate general approval.');
   refused(f.run(['grant','issue',draft.grant,'--approved-by-human',String(said)],remote), /exact preview issue command/);
   assert.equal(ok(f.run(['grant','issue',draft.grant])).state, 'issued');
-  refused(f.start(draft.grant,{}, { as:'human', caller:'other-relay' }), /named relay/);
-  refused(f.start(draft.grant,{ runtimeMode:undefined }), /outside the standing grant/);
-  refused(f.run(['role','set','gemini-reviewer','--model','changed','--approved-by-human',draft.grant],remote), /scoped live Vertex review/);
+  assert.throws(() => f.admit(draft.grant, {}, 'other-relay'), /named relay/);
+  assert.throws(() => f.admit(draft.grant, { checkout: '00000000-0000-0000-0000-000000000001' }), /outside the standing grant/);
+  f.admit(draft.grant);
+  refused(f.run(['role','set','worker','--model','changed','--approved-by-human',draft.grant],remote), /only to a reviewed installation/);
   const shown = ok(f.run(['grant','show',draft.grant]));
   assert.equal(shown.uses.length, 0);
-  assert.equal(shown.history.filter(event => event.action === 'refused').length, 4);
-  assert.equal(f.s.role('gemini-reviewer').model, 'gemini-fixture');
-  assert.doesNotMatch(JSON.stringify(shown), /private-adc\.json|synthetic-standing-test-(secret|token)/);
+  assert.equal(shown.history.filter(event => event.action === 'refused').length, 1);
+  assert.equal(f.s.role('worker').model, 'oak-1');
 });
 
 test('one recorded human answer issues its exact preview and withdrawal prevents use', linux, t => {
   const f = fixture(t), draft = f.preview(), relay = { as:'assistant', caller:'assistant' };
   const requested = ok(f.run(['add','Standing approval decision'],relay));
-  const asked = ok(f.run(['ask-human',requested.id,'Approve this standing review scope?', '--for','human','--command',draft.issue],relay));
+  const asked = ok(f.run(['ask-human',requested.id,'Approve this standing scope?', '--for','human','--command',draft.issue],relay));
   const words = 'Yes, approve this preview.';
   const entry = f.said(words);
   ok(f.run(['answer',asked.id,words,'--said',String(entry),'--approves',draft.issue],remote));
@@ -128,194 +96,80 @@ test('one recorded human answer issues its exact preview and withdrawal prevents
   refused(f.run(['grant','issue',another.grant,'--approved-by-human',asked.id],remote), /exact preview issue command/);
   ok(f.run(['grant','issue',draft.grant,'--approved-by-human',asked.id],remote));
   ok(f.run(['said','remove',String(entry)]));
-  refused(f.start(draft.grant), /not active/);
+  assert.throws(() => f.admit(draft.grant), /not active/);
   assert.equal(ok(f.run(['grant','show',draft.grant])).state, 'source-withdrawn');
 });
 
-test('failed review restores its claim and verified advisory permanently ends the action', linux, t => {
-  const f = fixture(t), grant = f.issue();
-  const before = f.s.task(f.task.id).version;
-  refused(f.start(grant), /code 9 after the startup hook/);
-  assert.equal(f.s.task(f.task.id).status, 'open');
-  assert.equal(f.s.task(f.task.id).version, before + 2);
-  f.allowSuccess();
-  assert.equal(ok(f.start(grant)).status, 'review-completed');
-  const shown = ok(f.run(['grant','show',grant]));
-  assert.equal(shown.state, 'ended');
-  assert.deepEqual(shown.uses.map(use=>use.outcome),['succeeded','failed']);
-  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='gemini-review' AND action='consumed'").n, 2);
-  const later = f.issue();
-  refused(f.start(later), /terminal condition/);
-});
-
-test('exclusions, STOP, expiry and revocation refuse before profile consumption', linux, t => {
-  const f = fixture(t);
-  const excluded = f.preview({ exclusions:[{ kind:'gemini-review', role:'gemini-reviewer', task:f.task.id }] });
+test('exclusions, expiry and revocation refuse an action', linux, t => {
+  const f = fixture(t), { kind, repository, commit } = f.action;
+  const excluded = f.preview({ exclusions: [{ kind, repository, commit }] });
   ok(f.run(['grant','issue',excluded.grant]));
-  refused(f.start(excluded.grant), /explicitly excluded/);
+  assert.throws(() => f.admit(excluded.grant), /explicitly excluded/);
+  f.admit(excluded.grant, { commit: 'b'.repeat(40) });
   const grant = f.issue();
-  requestStop(f.s,['gemini-reviewer']);
-  refused(f.start(grant), /STOP|Stop requested/);
   ok(f.run(['grant','revoke',grant]));
   assert.equal(ok(f.run(['grant','show',grant])).state, 'revoked');
+  assert.throws(() => f.admit(grant), /not active/);
   const clock = new Date(Date.now()+60_000);
   t.mock.timers.enable({ apis:['Date'], now:clock });
   const draft = previewStandingGrant(f.s,f.writeSpec({ expiresAt:new Date(clock.getTime()+1_000).toISOString() }));
   issueStandingGrant(f.s,draft.grant);
+  const use = asRelay(f.s, () => reserveStandingUse(f.s,draft.grant,f.action,'queued'));
   t.mock.timers.tick(2_000);
+  assert.throws(() => asRelay(f.s, () => startStandingUse(f.s,draft.grant,use,f.action)), /not active/);
+  finishStandingUse(f.s,draft.grant,use,'failed');
   assert.equal(showStandingGrant(f.s,draft.grant).state, 'expired');
   recordStandingRefusal(f.s,draft.grant,'admission',4);
   t.mock.timers.setTime(clock.getTime());
   assert.equal(showStandingGrant(f.s,draft.grant).state, 'expired');
-  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='gemini-review' AND action='consumed'").n, 0);
 });
 
-test('a late claim transaction failure rolls back the reservation and profile consumption together', linux, t => {
-  const f=fixture(t), grant=f.issue(), before=f.s.task(f.task.id).version;
-  f.s.db.exec(`CREATE TRIGGER reject_fixture_consumption BEFORE INSERT ON events
-    WHEN NEW.entity='gemini-review' AND NEW.action='consumed'
-    BEGIN SELECT RAISE(ABORT,'Synthetic claim transaction failure'); END;`);
-  refused(f.start(grant), /Synthetic claim transaction failure/);
-  assert.equal(f.s.task(f.task.id).version,before);
-  assert.equal(ok(f.run(['grant','show',grant])).uses.length,0);
-  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='gemini-review' AND action='consumed'").n,0);
-  f.s.db.exec('DROP TRIGGER reject_fixture_consumption');
-  f.allowSuccess();
-  assert.equal(ok(f.start(grant)).status,'review-completed');
-});
-
-test('beta end closes install actions independently of advisory actions', linux, t => {
-  const f = fixture(t);
-  const install = { kind:'reviewed-install', repository:'smithable/sassato', checkout:f.checkout.checkout_id };
-  const draft = f.preview({ actions:[{ kind:'gemini-review', profile:f.file, maxProfileMinutes:10 },install] });
-  ok(f.run(['grant','issue',draft.grant]));
+test('a review action of an earlier version is shown and grants nothing; beta end closes the installs', linux, t => {
+  const f = fixture(t), review = { kind: 'earlier-review', role: 'worker', task: 7, checkout: f.install.checkout, model: 'oak-1' };
+  const stored = (changes) => {
+    const row = f.s.get('SELECT * FROM standing_grants WHERE id=?', Number(f.preview().grant.slice(1)));
+    const id = f.s.run('INSERT INTO standing_grants(workspace_id,human,relay,scope,previewed_by,previewed_at) VALUES(?,?,?,?,?,?)',
+      row.workspace_id, row.human, row.relay, JSON.stringify({ ...JSON.parse(row.scope), ...changes }), row.previewed_by, row.previewed_at).lastInsertRowid;
+    return ok(f.run(['grant','issue',`G${id}`])).grant;
+  };
+  const both = stored({ actions: [review, f.install], exclusions: [{ kind: 'earlier-review', role: 'worker', task: 8 }] });
+  f.admit(both);
+  assert.deepEqual(ok(f.run(['grant','show',both])).actions.map(action => [action.target, action.ended]), [['worker on T7', true], ['smithable/sassato', false]]);
+  const { stdout } = spawnSync(process.execPath, [cli, '--db', f.db, '--workspace', 'fixture', '--as', 'human', 'grant', 'show', both], { env: f.environment('human'), encoding: 'utf8' });
+  assert.match(stdout, /Review by worker on T7 · ended[^]*Excludes worker on T8/);
+  const only = stored({ actions: [review] });
+  assert.equal(showStandingGrant(f.s, only).state, 'ended');
+  assert.throws(() => f.admit(only), /outside the standing grant/);
+  refused(f.run(['grant','preview',f.writeSpec({ actions: [review] })], { as:'assistant', caller:'assistant' }), /Unknown standing grant action type/);
   endStandingGrantBeta(f.s);
-  assert.deepEqual(ok(f.run(['grant','show',draft.grant])).actions.map(action=>action.ended),[false,true]);
-  f.s.relay = 'assistant';
-  const prior = process.env.SASSATO_ROLE;
-  process.env.SASSATO_ROLE = 'assistant';
-  try { assert.throws(()=>checkStandingGrant(f.s,draft.grant,{ ...install,commit:'a'.repeat(40) }),/terminal condition/); }
-  finally { if (prior===undefined) delete process.env.SASSATO_ROLE; else process.env.SASSATO_ROLE=prior; }
-});
-
-test('a started review can outlive profile freshness but not standing consent', linux, t => {
-  const f = fixture(t), start = Date.now();
-  const grant = f.preview({ expiresAt:new Date(start+420_000).toISOString() }).grant;
-  ok(f.run(['grant','issue',grant]));
-  const action = { kind:'gemini-review', profile:{ ...f.profile, expiresAt:start+30_000 } };
-  const previous = process.env.SASSATO_ROLE;
-  process.env.SASSATO_ROLE = 'assistant';
-  f.s.relay = 'assistant';
-  t.mock.timers.enable({ apis:['Date'], now:start });
-  try {
-    const queued = reserveStandingUse(f.s,grant,action,'queued');
-    t.mock.timers.tick(30_000);
-    assert.throws(()=>startStandingUse(f.s,grant,queued,action),/outside the standing grant/);
-    finishStandingUse(f.s,grant,queued,'failed');
-
-    t.mock.timers.setTime(start);
-    const running = reserveStandingUse(f.s,grant,action,'running');
-    startStandingUse(f.s,grant,running,action);
-    t.mock.timers.tick(361_000);
-    assert.doesNotThrow(()=>checkRunningStandingUse(f.s,grant,running,action));
-    t.mock.timers.tick(59_000);
-    assert.throws(()=>checkRunningStandingUse(f.s,grant,running,action),/not active/);
-    finishStandingUse(f.s,grant,running,'failed');
-  } finally {
-    f.s.relay = undefined;
-    if (previous===undefined) delete process.env.SASSATO_ROLE;
-    else process.env.SASSATO_ROLE = previous;
-  }
-});
-
-test('revocation cancels a running Gemini use and restores its claim', linux, async t => {
-  const f=fixture(t), grant=f.issue();
-  f.keepRunning();
-  const args=f.args(['launch','gemini-reviewer','--gemini-live-review',f.file,'--profile-digest',f.writeProfile(),'--approved-by-human',grant],'human');
-  const child=spawn(process.execPath,args,{env:f.environment('assistant'),stdio:'ignore'});
-  const done=new Promise((res,rej)=>{child.once('error',rej);child.once('exit',res);});
-  const deadline=Date.now()+10_000;
-  try {
-    while(!f.s.get('SELECT id FROM standing_grant_uses WHERE started_at IS NOT NULL AND finished_at IS NULL')) {
-      assert.equal(child.exitCode,null);
-      assert.ok(Date.now()<deadline,'review did not start');
-      await delay(20);
-    }
-    ok(f.run(['grant','revoke',grant]));
-    assert.equal(await done,4);
-  } finally {
-    if(child.exitCode===null && child.signalCode===null) child.kill('SIGTERM');
-    await done;
-  }
-  assert.equal(f.s.task(f.task.id).status,'open');
-  assert.equal(ok(f.run(['grant','show',grant])).uses[0].outcome,'failed');
-});
-
-test('a verified advisory is withheld at completion if the grant or task admission changed', linux, async t => {
-  for (const change of ['revocation', 'STOP']) await t.test(change, sub => {
-    const f = fixture(sub), grant = f.issue();
-    f.allowSuccess();
-    const preload = join(f.profile.worktree, 'change-admission-on-close.mjs');
-    const command = change === 'revocation' ? ['grant', 'revoke', grant] : ['stop', 'gemini-reviewer', '--no-wait'];
-    writeFileSync(preload, `import childProcess from 'node:child_process';
-import { syncBuiltinESMExports } from 'node:module';
-const spawn = childProcess.spawn;
-childProcess.spawn = (...args) => {
-  const child = spawn(...args);
-  child.prependOnceListener('close', code => {
-    if (code !== 0) throw new Error('Expected the inert provider to succeed');
-    const result = childProcess.spawnSync(process.execPath, ${JSON.stringify(f.args(command, 'human'))}, {
-      env: { ...process.env, SASSATO_ROLE: 'human' }, encoding: 'utf8', timeout: 10_000,
-    });
-    if (result.status !== 0) throw new Error(result.stderr || 'Could not change fixture admission');
-  });
-  return child;
-};
-syncBuiltinESMExports();
-`);
-    const digest = f.writeProfile();
-    const commandArgs = f.args(['launch', 'gemini-reviewer', '--gemini-live-review', f.file,
-      '--profile-digest', digest, '--approved-by-human', grant], 'human');
-    const result = spawnSync(process.execPath, ['--import', preload, ...commandArgs], {
-      env: f.environment('assistant'), encoding: 'utf8', timeout: 20_000,
-    });
-    assert.equal(result.status, 4, result.stderr);
-    assert.equal(result.stdout, '');
-    assert.match(result.stderr, /advisory withheld because authorization changed/);
-    const shown = ok(f.run(['grant','show',grant]));
-    assert.equal(shown.actions[0].ended, true);
-    assert.equal(shown.uses[0].outcome, 'succeeded');
-    assert.ok(shown.history.some(event => event.action === 'refused' && event.reason === 'admission'));
-    const event = f.s.get("SELECT detail FROM events WHERE entity='gemini-review' AND entity_id=? AND action='advisory-verified'", digest);
-    assert.equal(JSON.parse(event.detail).advisory_withheld, true);
-    assert.equal(f.s.task(f.task.id).status, 'open');
-    if (change === 'revocation') refused(f.start(f.issue()), /terminal condition/);
-  });
+  assert.equal(showStandingGrant(f.s, both).state, 'ended');
+  assert.throws(() => f.admit(both), /terminal condition/);
 });
 
 test('one reservation wins a race and survives process exit until human reconciliation', linux, async t => {
-  const f = fixture(t), grant = f.issue();
-  const code=`import {readFileSync} from 'node:fs';
-import {Store} from './dist/storage.js';
-import {parseReviewProfile} from './dist/gemini-review-profile.js';
+  const f = installFixture(t), { grant } = f;
+  const code=`import {Store} from './dist/storage.js';
 import {reserveStandingUse} from './dist/standing-grants.js';
-const [db, file, grant] = process.argv.slice(1);
+const [db, action, grant] = process.argv.slice(1);
 const s = new Store(db,'human'); s.use('fixture'); s.relay='assistant';
-try { console.log(reserveStandingUse(s,grant,{kind:'gemini-review',profile:parseReviewProfile(readFileSync(file),true)},'synthetic-digest')); }
-catch (error) { console.error(error.message); process.exitCode=Number(error.code??1); }
+try { reserveStandingUse(s,grant,JSON.parse(action),'synthetic-digest'); }
+catch (error) { process.exitCode=Number(error.code??1); }
 finally { s.close(); }`;
   const race = () => new Promise((resolve,reject) => {
-    const child=spawn(process.execPath,['--input-type=module','-e',code,f.db,f.file,grant],{env:f.environment('assistant'),stdio:'ignore'});
+    const child=spawn(process.execPath,['--input-type=module','-e',code,f.db,JSON.stringify(f.action),grant],{env:f.environment('assistant'),stdio:'ignore'});
     child.once('error',reject); child.once('exit',resolve);
   });
   assert.deepEqual((await Promise.all([race(),race()])).sort(),[0,4]);
   const [use] = ok(f.run(['grant','show',grant])).uses;
   assert.equal(use.outcome,'unknown');
-  refused(f.start(grant),/in-flight or unreconciled/);
+  assert.throws(() => f.admit(grant),/in-flight or unreconciled/);
   refused(f.run(['grant','reconcile',grant,use.id,'failed'],remote),/human's own|human’s own/);
-  assert.equal(ok(f.run(['grant','reconcile',grant,use.id,'failed'])).uses[0].outcome,'failed');
-  f.allowSuccess();
-  assert.equal(ok(f.start(grant)).status,'review-completed');
+  refused(f.run(['grant','reconcile',grant,use.id,'failed']),/evidence is missing/);
+  f.s.run('INSERT INTO standing_install_uses(use_id,receipt,checkout,merge_commit,ci_run) VALUES(?,?,?,?,?)',
+    Number(use.id.slice(2)),Number(f.request.receipt.slice(2)),f.request.checkout,f.request.commit,f.request.ciRun);
+  assert.throws(() => reconcileStandingUse(f.s,grant,use.id,'succeeded',()=>f.baseline),/never started/);
+  assert.equal(reconcileStandingUse(f.s,grant,use.id,'failed',()=>f.baseline).uses[0].outcome,'failed');
+  f.admit(grant);
 });
 
 test('upgrading schema 53 retains one-shot use and creates no standing grant', t => {
@@ -325,12 +179,12 @@ test('upgrading schema 53 retains one-shot use and creates no standing grant', t
   f.s.db.exec(stripStandingGrantsSql+'PRAGMA user_version=53;');
   assert.equal(ok(f.run(['migrate'])).schema,56);
   assert.equal(f.s.get('SELECT exit_code FROM relay_actions WHERE entry=?',entry).exit_code,0);
-  refused(f.run(['role','set','gemini-reviewer','--model','changed','--approved-by-human',String(entry)],remote),/already been used/);
+  refused(f.run(['role','set','worker','--model','changed','--approved-by-human',String(entry)],remote),/already been used/);
   assert.deepEqual(ok(f.run(['grant','list'])),[]);
 });
 
 test('a database copy preserves grant audit without conveying execution authority', async t => {
-  const f=fixture(t), grant=f.issue(), copy=join(f.profile.worktree,'coordination-copy.db');
+  const f=fixture(t), grant=f.issue(), copy=join(f.worktree,'coordination-copy.db');
   await backup(f.s.db,copy);
   const cloned=new Store(copy,'human',{ readonly:true });
   try { cloned.use('fixture'); assert.equal(showStandingGrant(cloned,grant).state,'database-changed'); }
@@ -349,19 +203,11 @@ function installFixture(t) {
   const receipt=recordInstallReview(s,task.id,evidence,baseline);
   s.actor='human';
   const request={ receipt:receipt.receipt,checkout:f.checkout.checkout_id,commit:'2'.repeat(40),ciRun:51 };
-  const install={kind:'reviewed-install',repository:'smithable/sassato',checkout:f.checkout.checkout_id};
-  const grant=ok(f.run(['grant','issue',f.preview({actions:[install]}).grant])).grant;
+  const grant=ok(f.run(['grant','issue',f.preview().grant])).grant;
   const observations={ pull:{merged:true,base:{ref:'main'},merge_commit_sha:request.commit,head:{sha:evidence.head}},
     merged:{sha:request.commit,tree:{sha:evidence.tree}},
     ci:{id:request.ciRun,head_sha:request.commit,head_branch:'main',event:'push',path:'.github/workflows/ci.yml',status:'completed',conclusion:'success'} };
   return { ...f, baseline, evidence, request, observations, grant };
-}
-
-async function asRelay(s, action) {
-  const prior = process.env.SASSATO_ROLE;
-  process.env.SASSATO_ROLE='assistant'; s.relay='assistant';
-  try { return await action(); }
-  finally { s.relay=null; if(prior===undefined)delete process.env.SASSATO_ROLE;else process.env.SASSATO_ROLE=prior; }
 }
 
 test('reviewed install checks green exact CI and the tree, and rechecks at the inert switch', linux, async t => {
@@ -371,11 +217,11 @@ test('reviewed install checks green exact CI and the tree, and rechecks at the i
     installed:()=>live,
     verify:(_s,request,receipt)=>{
       verifyReviewedMerge(request,receipt,observations.pull,observations.merged,observations.ci);
-      return {path:'/fixture/installer',checkoutRoot:f.profile.worktree};
+      return {path:'/fixture/installer',checkoutRoot:f.worktree};
     },
     spawn:(plan,request,use)=>{
       childCount++;
-      assert.deepEqual(plan,{path:'/fixture/installer',checkoutRoot:f.profile.worktree});
+      assert.deepEqual(plan,{path:'/fixture/installer',checkoutRoot:f.worktree});
       const child=spawn(process.execPath,['-e','process.stdin.resume()'],{stdio:['pipe','ignore','ignore']});
       setImmediate(()=>{
         try {
@@ -410,7 +256,7 @@ test('revocation during inert installation preparation prevents the switch', lin
   let switchRefusal;
   const runtime={
     installed:()=>baseline,
-    verify:()=>({path:'/fixture/installer',checkoutRoot:f.profile.worktree}),
+    verify:()=>({path:'/fixture/installer',checkoutRoot:f.worktree}),
     spawn:(_plan,request,use)=>{
       const child=spawn(process.execPath,['-e','process.stdin.resume()'],{stdio:['pipe','ignore','ignore']});
       setImmediate(()=>{

@@ -1,12 +1,10 @@
-import { existsSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { check, id, integer, name, now } from './errors.js';
 import { processIdentity } from './coordination.js';
-import { launchLockPath } from './launch-admission.js';
 import { permitsSaidLink } from './said.js';
 import type { Row, Store } from './storage.js';
 import { assistantWords, isAssistant, workspaceSettings } from './workspace-settings.js';
-import { parseReviewProfile, profileScopeDigest, type ReviewProfile } from './gemini-review-profile.js';
-import { readGeminiFile } from './gemini-review-runtime.js';
 import { coordinationIdentity, installedSassato, SASSATO_INSTALL_REPOSITORY } from './standing-install-identity.js';
 
 const GRANT = /^G[1-9][0-9]{0,11}$/;
@@ -16,24 +14,20 @@ const REPOSITORY = /^[a-z0-9][a-z0-9_-]*\/[a-z0-9][a-z0-9_.-]*$/;
 const COMMIT = /^[a-f0-9]{40}$/;
 const UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 
-interface GeminiAction {
-  kind: 'gemini-review'; role: string; task: number; checkout: string; model: string;
-  mode: 'plain' | 'namespace'; inputDigest: string; bundleDigest: string; profileScope: string; maxProfileMinutes: number;
-}
 interface InstallAction { kind: 'reviewed-install'; repository: string; checkout: string }
-type Action = GeminiAction | InstallAction;
-type Exclusion = { kind: 'gemini-review'; role: string; task: number }
-  | { kind: 'reviewed-install'; repository: string; commit: string };
+/** An action or exclusion of an earlier version, which grants nothing any more. */
+interface FormerAction { kind: 'former'; role?: string; task?: number }
+type Action = InstallAction | FormerAction;
+type Exclusion = { kind: 'reviewed-install'; repository: string; commit: string } | FormerAction;
 interface Scope { database: string; expiresAt: string | null; actions: Action[]; exclusions: Exclusion[] }
-export type EffectiveAction = { kind: 'gemini-review'; profile: ReviewProfile }
-  | { kind: 'reviewed-install'; repository: string; checkout: string; commit: string };
-export type GrantRefusal = 'command' | 'profile' | 'admission' | 'scope' | 'state';
+export interface EffectiveAction { kind: 'reviewed-install'; repository: string; checkout: string; commit: string }
+export type GrantRefusal = 'command' | 'admission';
 
 export const isStandingGrant = (value: string): boolean => GRANT.test(value);
 const grantKey = (value: string) => integer(match(value, GRANT, 'grant ID').slice(1), 'grant ID', 1);
 const useKey = (value: string) => integer(match(value, USE, 'use ID').slice(2), 'use ID', 1);
-const actionTarget = (action: Action) => action.kind === 'gemini-review'
-  ? `${action.role} on T${action.task}` : action.repository;
+const former = (each: Action | Exclusion): each is FormerAction => each.kind !== 'reviewed-install';
+const actionTarget = (action: Action) => former(action) ? `${action.role} on T${action.task}` : action.repository;
 
 function match(value: unknown, pattern: RegExp, label: string): string {
   check(typeof value === 'string' && pattern.test(value), `Invalid ${label}`, 2);
@@ -49,10 +43,24 @@ function exact(value: Row, fields: string[]): void {
   check(Object.keys(value).length === fields.length && fields.every(field => Object.hasOwn(value, field)), 'Unexpected standing grant fields', 2);
 }
 
+function readScope(path: string, limit: number): string {
+  check(isAbsolute(path), 'Give the whole path of the grant file', 4);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const { size } = fstatSync(fd);
+    check(fstatSync(fd).isFile() && size <= limit, 'The grant file is not a regular file of at most 64 KB', 4);
+    const bytes = Buffer.alloc(size + 1);
+    let read = 0;
+    for (let count; read < bytes.length && (count = readSync(fd, bytes, read, bytes.length - read, null)); read += count);
+    check(read === size, 'The grant file changed while reading', 4);
+    return bytes.toString('utf8', 0, read);
+  } finally { closeSync(fd); }
+}
+
 function readSpec(file: string): Row {
-  const contents = readGeminiFile(file, 64 * 1024);
+  const contents = readScope(file, 64 * 1024);
   let value: unknown;
-  try { value = JSON.parse(contents.toString('utf8')); }
+  try { value = JSON.parse(contents); }
   catch { check(false, 'Invalid standing grant JSON', 2); }
   return object(value);
 }
@@ -73,31 +81,15 @@ function matchRelay(s: Store, human: string, relay: string): void {
 
 function parseAction(s: Store, raw: unknown, relay: string): Action {
   const item = object(raw);
-  if (item.kind === 'reviewed-install') {
-    exact(item, ['kind', 'repository', 'checkout']);
-    check(isAssistant(s, relay), `Only ${assistantWords(s)} can use a reviewed installation grant`, 3);
-    check(item.repository === SASSATO_INSTALL_REPOSITORY, 'This installer supports only the Sassato repository', 4);
-    return { kind: 'reviewed-install', repository: item.repository, checkout: match(item.checkout, CHECKOUT, 'registered checkout ID') };
-  }
-  check(item.kind === 'gemini-review', 'Unknown standing grant action type', 2);
-  exact(item, ['kind', 'profile', 'maxProfileMinutes']);
-  check(typeof item.profile === 'string', 'Gemini grant needs a live review profile', 2);
-  const p = parseReviewProfile(readGeminiFile(item.profile, 16 * 1024), true);
-  check(p.workspace === s.workspace && p.claimOpen, 'Gemini grant needs a named open claim in this workspace', 4);
-  const current = s.task(p.task);
-  check(current.work_type === 'review' && current.for_role === p.role && s.role(p.role).provider === 'gemini',
-    'Gemini grant needs a named Gemini review target', 4);
-  return { kind: 'gemini-review', role: p.role, task: id(p.task, 'T'), checkout: p.checkout, model: p.model,
-    mode: p.runtimeMode ?? 'namespace', inputDigest: p.inputDigest, bundleDigest: p.bundleDigest,
-    profileScope: profileScopeDigest(p), maxProfileMinutes: integer(item.maxProfileMinutes, 'profile lifetime in minutes', 1, 1440) };
+  check(item.kind === 'reviewed-install', 'Unknown standing grant action type', 2);
+  exact(item, ['kind', 'repository', 'checkout']);
+  check(isAssistant(s, relay), `Only ${assistantWords(s)} can use a reviewed installation grant`, 3);
+  check(item.repository === SASSATO_INSTALL_REPOSITORY, 'This installer supports only the Sassato repository', 4);
+  return { kind: 'reviewed-install', repository: item.repository, checkout: match(item.checkout, CHECKOUT, 'registered checkout ID') };
 }
 
 function parseExclusion(raw: unknown): Exclusion {
   const item = object(raw);
-  if (item.kind === 'gemini-review') {
-    exact(item, ['kind', 'role', 'task']);
-    return { kind: 'gemini-review', role: name(item.role), task: id(match(item.task, /^T[1-9]\d*$/, 'excluded task'), 'T') };
-  }
   check(item.kind === 'reviewed-install', 'Unknown standing grant exclusion type', 2);
   exact(item, ['kind', 'repository', 'commit']);
   return { kind: 'reviewed-install', repository: match(item.repository, REPOSITORY, 'excluded repository'),
@@ -205,18 +197,15 @@ function grantState(s: Store, row: Row, scope: Scope, at = now()): string {
   return 'issued';
 }
 
-function actionEnded(s: Store, row: Row, action: Action, index: number): boolean {
-  if (action.kind === 'reviewed-install') return betaEnded(s);
-  return !!s.get(`SELECT 1 FROM standing_grant_uses WHERE grant_id=? AND action_index=? AND outcome='succeeded'`, row.id, index)
-    || !!s.get(`SELECT 1 FROM events_all WHERE workspace_id=? AND entity='gemini-review' AND action='advisory-verified'
-      AND json_extract(detail,'$.task')=? AND json_extract(detail,'$.role')=?`,s.ws,`T${action.task}`,action.role);
+function actionEnded(s: Store, action: Action): boolean {
+  return former(action) || betaEnded(s);
 }
 
 function grantView(s: Store, row: Row): Row {
   const scope = JSON.parse(row.scope) as Scope, grant = `G${row.id}`;
   let state = grantState(s, row, scope);
   const actions = scope.actions.map((action, index) => ({ ...action, target: actionTarget(action),
-    end: action.kind === 'gemini-review' ? 'first verified advisory' : 'authenticated beta end', ended: actionEnded(s, row, action, index) }));
+    end: former(action) ? 'no longer supported' : 'authenticated beta end', ended: actionEnded(s, action) }));
   if (state === 'issued' && actions.every(action => action.ended)) state = 'ended';
   const uses = s.all(`SELECT id,action_index,request_digest,reserved_at,started_at,finished_at,outcome,pid,process_identity
     FROM standing_grant_uses WHERE grant_id=? ORDER BY id DESC`, row.id).map(use => ({
@@ -250,13 +239,12 @@ export function renderStandingGrants(result: Row | Row[]): string {
   const lines = [`${result.grant} · ${result.state} · ${result.human} via ${result.relay}`];
   if (result.expiresAt) lines.push(`Expires ${result.expiresAt}`);
   for (const action of result.actions as (Action & { end: string; ended: boolean })[]) {
-    const operation = action.kind === 'gemini-review'
-      ? `Gemini ${action.mode} review by ${actionTarget(action)} on checkout ${action.checkout}, pinned ${action.model} packet ${action.inputDigest}, profile lifetime up to ${action.maxProfileMinutes} minutes`
+    const operation = former(action) ? `Review by ${actionTarget(action)}`
       : `Reviewed Sassato installation for ${action.repository} from checkout ${action.checkout}`;
     lines.push(`${operation} · ${action.ended ? 'ended' : `until ${action.end}`}`);
   }
   for (const exclusion of result.exclusions as Exclusion[]) {
-    lines.push(exclusion.kind === 'gemini-review' ? `Excludes ${exclusion.role} on T${exclusion.task}` : `Excludes ${exclusion.repository} commit ${exclusion.commit}`);
+    lines.push(former(exclusion) ? `Excludes ${exclusion.role} on T${exclusion.task}` : `Excludes ${exclusion.repository} commit ${exclusion.commit}`);
   }
   if (result.issue) lines.push(`Approve this exact preview by issuing ${result.issue}`);
   for (const use of result.uses as Row[]) lines.push(`${use.id} · ${use.target} · ${use.outcome}`);
@@ -264,30 +252,21 @@ export function renderStandingGrants(result: Row | Row[]): string {
   return lines.join('\n');
 }
 
-function covered(scope: Scope, requested: EffectiveAction, profileAdmissionTime?: number): number {
-  if (requested.kind === 'gemini-review') {
-    const p = requested.profile, task = id(p.task, 'T'), profileScope = profileScopeDigest(p);
-    check(!scope.exclusions.some(exclusion => exclusion.kind === 'gemini-review' && exclusion.role === p.role && exclusion.task === task),
-      'Gemini review is explicitly excluded by the standing grant', 4);
-    return scope.actions.findIndex(action => action.kind === 'gemini-review' && action.role === p.role && action.task === task
-      && action.profileScope === profileScope && (profileAdmissionTime === undefined ||
-        p.expiresAt > profileAdmissionTime && p.expiresAt <= profileAdmissionTime + action.maxProfileMinutes * 60_000)
-      && (!scope.expiresAt || p.expiresAt <= Date.parse(scope.expiresAt)));
-  }
+function covered(scope: Scope, requested: EffectiveAction): number {
   check(!scope.exclusions.some(exclusion => exclusion.kind === 'reviewed-install' && exclusion.repository === requested.repository && exclusion.commit === requested.commit),
     'Installation commit is explicitly excluded by the standing grant', 4);
   return scope.actions.findIndex(action => action.kind === 'reviewed-install' && action.repository === requested.repository && action.checkout === requested.checkout);
 }
 
-function admit(s: Store, value: string, requested: EffectiveAction, phase: 'launch' | 'running' = 'launch'): { row: Row; index: number } {
+function admit(s: Store, value: string, requested: EffectiveAction): { row: Row; index: number } {
   const human = s.requireHuman(true), row = grantRow(s, value), scope = JSON.parse(row.scope) as Scope, at = now();
   check(row.human === human && s.relay && row.relay === s.relay && s.relay === process.env.SASSATO_ROLE,
     'Only the named relay in its own session can use this standing grant', 3);
   matchRelay(s, human, s.relay);
   check(grantState(s, row, scope, at) === 'issued', 'Standing grant is not active', 4);
-  const index = covered(scope, requested, phase === 'launch' ? Date.parse(at) : undefined);
+  const index = covered(scope, requested);
   check(index >= 0, 'Effective action is outside the standing grant', 4);
-  check(!actionEnded(s, row, scope.actions[index], index), 'Standing grant action has reached its terminal condition', 4);
+  check(!actionEnded(s, scope.actions[index]), 'Standing grant action has reached its terminal condition', 4);
   return { row, index };
 }
 
@@ -321,13 +300,6 @@ export function startStandingUse(s: Store, value: string, use: number, requested
   });
 }
 
-export function checkRunningStandingUse(s: Store, value: string, use: number, requested: EffectiveAction): void {
-  const { row, index } = admit(s, value, requested, 'running');
-  check(s.get(`SELECT 1 FROM standing_grant_uses WHERE id=? AND grant_id=? AND action_index=? AND pid=? AND process_identity=?
-    AND started_at IS NOT NULL AND finished_at IS NULL`,use,row.id,index,process.pid,processIdentity(process.pid)),
-  'Standing grant use is no longer active',4);
-}
-
 function finish(s: Store, row: Row, use: number, outcome: 'succeeded' | 'failed', reconciled = false): void {
   check(s.run('UPDATE standing_grant_uses SET outcome=?,finished_at=? WHERE id=? AND grant_id=? AND finished_at IS NULL', outcome, now(), use, row.id).changes === 1,
     'Standing grant use already has an outcome', 4);
@@ -357,12 +329,6 @@ export function reconcileStandingUse(s: Store, value: string, useRef: string, ou
     const action = (JSON.parse(row.scope) as Scope).actions[attempt.action_index];
     check(action, 'Standing grant use target is missing', 4);
     check(outcome !== 'succeeded' || attempt.started_at, 'An action that never started cannot be reconciled as successful', 4);
-    if (outcome === 'failed' && action.kind === 'gemini-review') {
-      const task = s.task(`T${action.task}`);
-      check(task.status === 'open' && task.for_role === action.role && !task.lease_until
-        && !existsSync(launchLockPath(s,action.role)),
-        'Reconcile the role lock and task claim before allowing another review attempt', 4);
-    }
     if (action.kind === 'reviewed-install') {
       const evidence = s.get(`SELECT u.*,r.baseline_commit,r.baseline_build,r.replay_build FROM standing_install_uses u
         JOIN standing_install_reviews r ON r.id=u.receipt WHERE u.use_id=?`, use);

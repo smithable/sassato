@@ -59,23 +59,17 @@ export function shellCommands(source: string, onSkipped?: () => void): string[][
   return out;
 }
 
-const GEMINI_RECONCILE = 'gemini-review reconcile';
-
-function approvalFlags(options: Command['options'], command: string) {
-  return Object.keys(options).filter(key => !RELAY_FLAGS.has(key)).sort().map(key => {
-    if (key !== 'expect') return [key, options[key]];
-    return [key, command === GEMINI_RECONCILE ? integer(options[key], 'claim version', 2) : true];
-  });
-}
+const approvalFlags = (options: Command['options']) =>
+  Object.keys(options).filter(key => !RELAY_FLAGS.has(key)).sort().map(key => [key, key === 'expect' ? true : options[key]]);
 
 /**
- * Compare the command and its options without caller or database details. Other commands let the
- * expected version advance while the same mutation is approved. A Gemini reconciliation approves one claim version.
+ * Compare the command and its options without caller or database details. The expected version may
+ * advance while the same mutation is approved.
  */
 function meaning(argv: string[], read: ReadArgv): string | null {
   try {
     const { v, positionals } = read(argv);
-    return JSON.stringify([positionals, approvalFlags(v, positionals.slice(0, 2).join(' '))]);
+    return JSON.stringify([positionals, approvalFlags(v)]);
   } catch { return null; }
 }
 
@@ -162,7 +156,7 @@ export function beginRelayAction(s: Store, reference: string, command: Command, 
     check(entries.length === 1, 'The reference matches several approval entries; give the exact said entry number, with the question when it names the command (H509#377)', 3);
     const entry = entries[0];
     const { target, stop } = commandTarget(s, command);
-    const flags = approvalFlags(command.options, command.name);
+    const flags = approvalFlags(command.options);
     const action = JSON.stringify([process.cwd(), command.name, target === null ? command.args : [], flags]);
     const words = String(entry.text);
     // T3751: an answer that says it approves commands approves each of them once, whatever else its message approved.
@@ -172,10 +166,6 @@ export function beginRelayAction(s: Store, reference: string, command: Command, 
       check(question && does && covered.size === 1 && covered.has(does),
         'Issuing a standing grant through a relay requires the exact preview issue command approved on its question and answer', 4);
       check(!s.get('SELECT 1 FROM relay_actions WHERE entry=?', entry.id), 'Issuing a standing grant needs an unused approval entry', 4);
-    }
-    if (command.name === GEMINI_RECONCILE) {
-      check(question && does && covered.has(does),
-        'Reconciling a Gemini claim through a relay requires the exact command approved on its question and answer', 4);
     }
     if (command.name === 'tier-batch') {
       // A batch needs a dedicated, unused message and a single explicit command

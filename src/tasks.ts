@@ -344,51 +344,6 @@ export function takeTask(s: Store, task: string, options: { hours?: number; plac
     return change(s, row, patch, action, withModel(s, placed(s, { ...row, ...patch }, actor, 'take', options.placementReason)));
   });
 }
-export function checkGeminiReviewClaim(s: Store, row: Row, role: string, version: number, authorizeStanding?: () => void) {
-  s.requireHuman(authorizeStanding !== undefined);
-  authorizeStanding?.();
-  const worker = s.workRole(role);
-  check(worker.kind === 'agent' && worker.provider === 'gemini', 'The advisory must name a Gemini worker', 3);
-  assertWorkAllowed(s, role);
-  workOnly(row);
-  check(row.version === version && row.status === 'open' && row.for_role === role &&
-    (!row.owner || row.owner === role) && !row.lease_until && !row.for_kind &&
-    !row.human_only && row.work_type === 'review' && !pendingHandoff(s, row),
-    'Gemini claim requires the current open named review assignment', 4);
-  requireRulesLoaded(s, role);
-  unblocked(s, row);
-  const proposed = { ...row, owner: role, status: 'doing' };
-  return (['take','read'] as const).map(act => {
-    const findings = placementCheck(s, { act, task: proposed, role });
-    const refused = findings.filter(finding => finding.level === 'refuse');
-    check(!refused.length, `Gemini review placement refused: ${refused.map(finding => finding.text).join('; ')}`, 4);
-    return { act, role, findings };
-  });
-}
-
-// The audit actor remains the human operator. A failed launch can return only
-// the claim it created, and only while no later task write has superseded it.
-export function claimGeminiReview(s: Store, task: string, role: string, version: number, authorizeStanding?: () => void) {
-  return s.tx(() => {
-    const row = s.task(task);
-    const placement = checkGeminiReviewClaim(s, row, role, version, authorizeStanding);
-    const claimed = change(s, row, claimPatch(role), 'gemini-review-claimed', { role, placement });
-    return {
-      version: Number(claimed.version),
-      release: (advisoryEvent?: string) => s.tx(() => {
-        s.requireHuman(authorizeStanding !== undefined);
-        const current = s.task(task);
-        if (current.version !== claimed.version || current.status !== 'doing' || current.owner !== role) return;
-        change(s, current, {
-          owner: row.owner, status: 'open', lease_until: null,
-          reviewed_by: row.reviewed_by, review_note: row.review_note,
-        }, 'gemini-review-claim-released', { role, claimed_version: claimed.version,
-          ...(advisoryEvent ? { advisory_event: advisoryEvent } : {}) });
-      }),
-    };
-  });
-}
-
 export function renewTask(s: Store, task: string, options: { hours?: number; placementReason?: string } = {}): Row {
   return s.tx(() => {
     const row = s.task(task); workOnly(row); writable(s, row); executable(row, human(s)); active(row);
@@ -607,20 +562,19 @@ function kindRead(s: Store, row: Row, actor: string): Row | undefined {
   return { submission: Number(sub.id), kind, slot: actor };
 }
 interface CompletionOptions { ref?: string; evidence?: boolean; disposition?: string }
-interface AdvisoryCompletion { role: string; claimVersion: number; event: string }
 
-function checkCompletion(s: Store, row: Row, options: CompletionOptions, allowOpen: boolean, advisory = false): void {
+function checkCompletion(s: Store, row: Row, options: CompletionOptions, allowOpen: boolean): void {
   // Every way to finish work (done, answer --close) refuses a topic: it closes with topic close.
   workOnly(row);
-  if (!advisory) writable(s, row);
+  writable(s, row);
   executable(row, human(s));
   check(row.status === 'doing' || row.status === 'review' || (allowOpen && row.status === 'open' && !row.lease_until), row.status === 'blocked' ? `Cannot complete: ${notWorkable(s, row, 'take it and complete it')}` : row.status === 'done' || row.status === 'dropped' ? `Cannot complete: ${taskId(row)} is already ${row.status}` : 'Claim the task before completing it, or reconcile eligible imported/human-only work', 4);
   unblocked(s, row);
-  if (advisory || !human(s)) requireWordsCleared(s, row);
+  if (!human(s)) requireWordsCleared(s, row);
   // T2436: a human's feedback is closed with a line that says where he can check it. T2835: beside it, an agent's own closing
   // note holds an Evidence or No evidence line (asked by the done command). A human is never refused.
-  if (advisory || !human(s)) requireLines(taskId(row), {
-    evidence: !advisory && Boolean(options.evidence) && !evidenceOf(closingNotes(s, taskId(row), s.requireActor())),
+  if (!human(s)) requireLines(taskId(row), {
+    evidence: Boolean(options.evidence) && !evidenceOf(closingNotes(s, taskId(row), s.requireActor())),
     verify: Boolean(row.human_feedback) && !verifyOf(closingNotes(s, taskId(row))),
   });
   check(!row.review_required || row.reviewed_by, 'This task needs an approved review before completion', 4);
@@ -628,13 +582,12 @@ function checkCompletion(s: Store, row: Row, options: CompletionOptions, allowOp
   check(options.disposition === undefined || CLOSE_DISPOSITIONS.includes(options.disposition), `--disposition takes ${CLOSE_DISPOSITIONS.join(' or ')}`, 2);
 }
 
-function writeCompletion(s: Store, row: Row, options: CompletionOptions, advisory?: AdvisoryCompletion): Row {
+function writeCompletion(s: Store, row: Row, options: CompletionOptions): Row {
   // T3105: with close confirmers named, an agent's done is a proposal: the task is done (its role is free, the tasks
   // after it are released) and closing until a second session confirms it. A human's done is the close itself.
-  const at = now(), proposed = workspaceSettings(s).close_confirmers.length > 0 && (advisory || !human(s));
-  const done = change(s, row, { status: 'done', lease_until: null, completed_at: at, closing_since: proposed ? at : null, closed_by: advisory?.role ?? s.requireActor(), confirmed_at: null }, 'completed', {
+  const at = now(), proposed = workspaceSettings(s).close_confirmers.length > 0 && !human(s);
+  const done = change(s, row, { status: 'done', lease_until: null, completed_at: at, closing_since: proposed ? at : null, closed_by: s.requireActor(), confirmed_at: null }, 'completed', {
     ref: options.ref ?? null, ...(proposed ? { closing: true } : {}), ...(options.disposition === undefined ? {} : { disposition: options.disposition }),
-    ...(advisory ? { advisory_event: advisory.event, claimed_version: advisory.claimVersion, role: advisory.role } : {}),
   });
   // T3033: the figures of this closing, in the same transaction as the done itself.
   recordClosing(s, s.task(taskId(row)));
@@ -646,25 +599,6 @@ function completeTask(s: Store, row: Row, options: CompletionOptions, allowOpen:
   return writeCompletion(s, row, options);
 }
 
-/** Called under the writer lock after the launcher or reconciler verifies acceptance for this claim. */
-export function completeGeminiReviewClaim(s: Store, task: string, advisory: AdvisoryCompletion, followUp?: string, allowRelease = false): Row | undefined {
-  const row = s.task(task);
-  check(row.version === advisory.claimVersion && row.status === 'doing' && row.owner === advisory.role &&
-    row.for_role === advisory.role && row.lease_until && row.work_type === 'review' && !row.human_only &&
-    !pendingHandoff(s, row), 'Gemini advisory claim changed; inspect the task', 4);
-  const options = { ref: followUp ?? advisory.event, disposition: 'work' };
-  try { checkCompletion(s, row, options, false, true); }
-  catch (error) {
-    if (allowRelease && error instanceof AppError && error.code === 4) return;
-    throw error;
-  }
-  // Keep the operator as the audit actor and the Gemini worker as the closer for confirmation.
-  change(s, row, {}, 'note', { note: closingNote({
-    result: followUp ? `Gemini advisory completed for ${followUp}.` : 'Gemini advisory completed.',
-    evidence: `Accepted Gemini advisory recorded in ${advisory.event}.`,
-  }) });
-  return writeCompletion(s, s.task(task), options, advisory);
-}
 /** T2835: the warnings of the Evidence line a done task was closed with: paths in it that are not on disk. */
 export function evidenceWarnings(s: Store, task: string): string[] {
   const line = evidenceOf(closingNotes(s, taskId(s.task(task)), s.requireActor()));

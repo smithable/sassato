@@ -83,7 +83,7 @@ test('a setting that names no family, tag or tier is refused whole', () => {
 
 test('the usual families, an unknown model, and the providers that run under the supervisor', () => {
   const M = DEFAULT_MODELS;
-  assert.deepEqual(['claude-opus-5-5', 'gpt-6.3-astra', 'gemini-helium', 'sonnet', 'gpt-5.3-other', 'gpt-5-opus', 'nothing', null].map(name => familyOf(M, name)), ['opus', 'astra', 'gemini', 'sonnet', 'other', null, null, null]);
+  assert.deepEqual(['claude-opus-5-5', 'gpt-6.3-astra', 'sonnet', 'gpt-5.3-other', 'gpt-5-opus', 'nothing', null].map(name => familyOf(M, name)), ['opus', 'astra', 'sonnet', 'other', null, null, null]);
   assert.deepEqual([classesFor(M, 'codex', null), classesFor(M, 'claude', null), classesFor(M, 'forest', 'oak-1'), classesFor(M, 'codex', 'claude-opus-5-5')], [['review'], [], [], ['review']]);
   assert.deepEqual([modelTier(M, 'claude', 'sonnet'), modelTier(M, 'claude', 'sonnet', 'opus'), modelTier(M, 'codex', 'opus')], [undefined, 'tier-3', undefined]);
   const oak = mergeModels(own);

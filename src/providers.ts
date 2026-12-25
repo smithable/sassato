@@ -20,7 +20,6 @@ const shipped = (file: string): string[] => [process.execPath, fileURLToPath(new
 export const PROVIDERS: Record<string, Provider> = {
   codex: { name: 'Codex', session: codexSession, exact: /^gpt-\d/, usage: shipped('codex-usage.mjs') },
   claude: { name: 'Claude', session: claudeSession, exact: CLAUDE_MODEL_ID, usage: shipped('claude-usage.mjs') },
-  gemini: { name: 'Gemini' },
 };
 
 /** A workspace's own part. usage null: its limits are not read. */

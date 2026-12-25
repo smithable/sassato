@@ -85,7 +85,6 @@ and `core` also makes the task critical; every other tag means only what the lis
 | `fable` | `claude` | | `tier-1` |
 | `opus` | `claude` | `standard`, `core` | `tier-2` |
 | `sol` | `codex` | `review` | `tier-2` |
-| `gemini` | `gemini` | | `tier-2`, only for tasks somebody named it for |
 | `sonnet` | `claude` | `light` | `tier-3` with an `opus` advisor |
 | `terra` | `codex` | `review` | `tier-3` |
 

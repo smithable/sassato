@@ -36,7 +36,6 @@ export const DEFAULT_MODELS: Models = {
     fable: { provider: 'claude', models: ['claude-fable', 'claude-fable-*'], tier: 'tier-1' },
     opus: { provider: 'claude', models: ['claude-opus', 'claude-opus-*'], does: ['standard', 'core'], tier: 'tier-2' },
     sol: { provider: 'codex', models: ['gpt-*-sol'], does: ['review'], tier: 'tier-2' },
-    gemini: { provider: 'gemini', models: ['gemini-helium'], tier: 'tier-2', named_only: true },
     sonnet: { provider: 'claude', models: ['claude-sonnet', 'claude-sonnet-*'], does: ['light'], tier_with: { opus: 'tier-3' } },
     terra: { provider: 'codex', models: ['gpt-*-terra'], does: ['review'], tier: 'tier-3' },
     haiku: { provider: 'claude', models: ['claude-haiku', 'claude-haiku-*'] },

@@ -10,7 +10,6 @@ const SHA = /^[a-f0-9]{40}$/i;
 const UTC_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const ELIGIBILITY_FRESH_MS = 5 * 60_000;
 const VERDICTS = ['none', 'low', 'medium', 'high', 'reject'];
-const STRENGTH: Record<string, number> = { fable: 3, astra: 3, gemini: 3, opus: 2, sol: 2, sonnet: 1, terra: 1, haiku: 1 };
 
 function exact(value: unknown, fields: string[]): Record<string, unknown> {
   check(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === fields.length &&
@@ -36,7 +35,12 @@ const providerName = (s: Store, value: unknown) => {
   return value;
 };
 const normalizedModel = (value: unknown) => modelKey(match(value, /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/, 'model'));
-const family = (s: Store, model: string | null) => /^gemini(?:-|$)/.test(model ?? '') ? 'gemini' : familyOf(modelsOf(s), model);
+const family = (s: Store, model: string | null) => familyOf(modelsOf(s), model);
+/** By the workspace's tiers. A family of no tier of its own is as strong as the last one. */
+function strength(s: Store, name: string): number {
+  const known = modelsOf(s).families[name];
+  return !known ? 0 : known.tier === 'tier-1' ? 3 : known.tier === 'tier-2' ? 2 : 1;
+}
 const repoNumber = (row: Row) => `${row.repository}#${row.pull}`;
 
 function caller(s: Store): string {
@@ -119,10 +123,10 @@ function identity(s: Store, role: string) {
   return { role, model, family: modelFamily, advisor, provider: config.provider, session: snapshot.session };
 }
 
-function independent(reader: ReturnType<typeof identity>, author: ReturnType<typeof identity>): boolean {
+function independent(s: Store, reader: ReturnType<typeof identity>, author: ReturnType<typeof identity>): boolean {
   return reader.role !== author.role && (!reader.session || reader.session !== author.session) &&
     [reader.family, reader.advisor].filter(Boolean).every(own => own !== author.family && own !== author.advisor) &&
-    (reader.provider !== author.provider || (STRENGTH[reader.family] ?? 0) > (STRENGTH[author.family] ?? 0));
+    (reader.provider !== author.provider || strength(s, reader.family) > strength(s, author.family));
 }
 
 const SUBJECT_FIELDS = ['repository', 'pull', 'task', 'base', 'head'];
@@ -281,7 +285,7 @@ export function reconcileDeferredMerge(s: Store, value: string, raw: unknown, no
 
 function catchupReviewer(s: Store, row: Row, role: string) {
   const reader = identity(s, role), author = JSON.parse(row.author_identity), task = s.task(`T${row.task_id}`);
-  check(independent(reader, author) && !placementCheck(s, { act: 'read', role, task }).some(finding => finding.level === 'refuse'),
+  check(independent(s, reader, author) && !placementCheck(s, { act: 'read', role, task }).some(finding => finding.level === 'refuse'),
     'The reviewer is not eligible and independent for this read', 4);
   return reader;
 }
@@ -357,7 +361,7 @@ export function verifyDeferredFix(s: Store, value: string, raw: unknown, now = n
     const input = exact(raw, ['fixes', 'evidence']), evidence = text(input.evidence, 'fix verification evidence', 2000);
     check(Array.isArray(input.fixes) && input.fixes.length > 0 && input.fixes.length <= 20, 'Name the tasks and full commit SHAs that fixed the findings', 2);
     const reader = identity(s, actor);
-    check(independent(reader, JSON.parse(row.author_identity)), 'Fix verification must be independent from the original author', 4);
+    check(independent(s, reader, JSON.parse(row.author_identity)), 'Fix verification must be independent from the original author', 4);
     const records = input.fixes.map(fix => exact(fix, ['task', 'merge']));
     const tasks = followups(s, row, records.map(fix => fix.task));
     const fixes = records.map(fix => {
@@ -371,7 +375,7 @@ export function verifyDeferredFix(s: Store, value: string, raw: unknown, now = n
         const recorded = s.get(`SELECT detail FROM events_all WHERE workspace_id=? AND entity='merge' AND action IN ('recorded','updated')
           AND json_valid(detail) AND json_extract(detail,'$.commit')=? ORDER BY id DESC LIMIT 1`, s.ws, commit);
         const model = recorded && JSON.parse(recorded.detail).author_models?.[author.role];
-        return model && Object.hasOwn(model, 'advisor_family') && independent(reader, {
+        return model && Object.hasOwn(model, 'advisor_family') && independent(s, reader, {
           role: author.role, model: author.model, family: known, advisor: model.advisor_family, provider: providerOfFamily(modelsOf(s), known), session: model.session,
         });
       }), 'A verified, independently authored, task-linked fix merge is required', 4);
