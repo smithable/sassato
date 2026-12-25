@@ -42,17 +42,18 @@ The program prints one JSON document and ends:
 | `version` | `1` |
 | `read_at` | When the figures were true, not when the program ran. A window can have its own |
 | `source` | Optional: where they come from, in at most 80 characters |
-| `refused` | Optional: the provider refuses work now, whatever the percentages say |
+| `refused` | Optional: whether the provider refuses work now, whatever the percentages say. The placement advice then avoids it; a hold needs a window that is `out` |
 | `windows` | One entry for each limit; an empty list when nothing is known |
 | `used_percent`, `resets_at` | How much of the limit is used, and when it starts anew, in seconds since 1970 |
-| `minutes` | Optional: the length of the window. Up to a day counts as short, a longer one as weekly, in the placement advice |
+| `minutes` | Optional: the length of the window, for the placement advice: up to a day counts as short, a longer one as weekly. The advice calls a provider healthy only when it knows one of each |
 | `name` | Optional: what messages call the window |
-| `fresh_minutes` | Optional: how long the figure counts, 60 unless given |
-| `out` | Optional: this limit is reached, which 99 percent says as well |
-| `main` | Optional: the window that decides warnings and holds. Without one it is the fullest |
+| `fresh_minutes` | Optional: how long the figure counts for warnings, 60 unless given. The placement advice always uses 15 minutes |
+| `out` | Optional: this limit is reached, whatever its percentage. From 99 percent it counts as reached anyway |
+| `main` | Optional: the window that decides warnings and holds. Without one it is a window that is `out`, or else the fullest |
 
 What sassato does with it is the same for every provider: from 85 percent it tells the orchestrator once, and at 99 it
-starts no role of the provider until the reset. Without an answer the use is unknown, which holds nothing.
+starts no role of the provider until the reset. Without an answer the use becomes unknown, which holds
+nothing. Only a hold stays, until the reset it was given or a newer figure below the limit; `"usage": null` ends it at once.
 
 ### What a program may do
 

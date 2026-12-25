@@ -44,7 +44,7 @@ function answer(lines) {
         windows: [limits.primary, limits.secondary].flatMap((w) => figures(w) && w.window_minutes ? [{ ...figures(w), minutes: w.window_minutes }] : []) };
     } catch { /* a cut first line or an odd line: the next older one */ }
   }
-  return { read_at: own?.read_at ?? main?.read_at, refused: own?.refused ?? false, windows: [...(main ? [main] : []), ...(own?.windows ?? [])] };
+  return { read_at: own?.read_at ?? main?.read_at, ...(own ? { refused: own.refused } : {}), windows: [...(main ? [main] : []), ...(own?.windows ?? [])] };
 }
 let found = { windows: [] };
 try { const path = newest(join(homedir(), '.codex', 'sessions')); if (path) found = answer(tail(path)); } catch { /* no record */ }

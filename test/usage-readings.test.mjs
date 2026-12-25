@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, openSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -172,4 +172,34 @@ test('a setting of providers is refused whole when a part of it is wrong', () =>
   assert.ok(parseProviders('{"forest":{"usage":["/opt/forest/usage","--quiet"]}}'));
   for (const wrong of ['{', '[]', '{"Forest":{}}', '{"forest":null}', '{"forest":{"usage":"/opt/usage"}}', '{"forest":{"usage":[]}}', '{"forest":{"usage":["usage"]}}', '{"forest":{"usage":["/opt/usage",1]}}', '{"forest":{"supervised":true}}'])
     assert.throws(() => parseProviders(wrong), (error) => error.code === 2, wrong);
+});
+
+test('a program that cannot be spawned fails like any other and leaves no timer behind', async (t) => {
+  const path = program(t, answers(usage())), file = openSync(path, 'r+');
+  t.after(() => closeSync(file));
+  const thrown = []; const caught = (error) => thrown.push(error); process.on('uncaughtException', caught); t.after(() => process.off('uncaughtException', caught));
+  await assert.rejects(runUsage('forest', [path]), /ETXTBSY/);
+  await new Promise((done) => setTimeout(done, 5200));
+  assert.deepEqual(thrown, []);
+});
+
+test('a limit that is reached decides before a fuller one, and a hold ends when its provider is not read any more', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'usage-')), s = new Store(join(dir, 'state.db'), 'human', { create: true });
+  t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
+  initWorkspace(s, 'team', fixtureConfig); s.use('team');
+  const now = Date.now(), read = readAnswer('forest', JSON.stringify(usage({ windows: [window({ used_percent: 60, out: true }), window({ name: 'week', minutes: 10_080, used_percent: 80 })] })), now);
+  assert.deepEqual([read.legacy.window, read.legacy.out, read.legacy.used_percent, read.sample.windows.short.used_percent], ['day', true, 60, 99]);
+  const path = program(t, ''), logs = [], round = (reads = []) => usageRound(s, now, (entry) => logs.push(entry), reads, 'lead');
+  setWorkspaceSettings(s, { providers: { forest: { usage: [path] } } });
+  round([() => read]); round([() => ({})]); assert.match(providerHold(s, 'forest', now), /out of its limit/, 'no answer ends no hold');
+  setWorkspaceSettings(s, { providers: { forest: { usage: null } } }); round();
+  assert.equal(providerHold(s, 'forest', now), undefined); assert.equal(logs.at(-1).event, 'usage-hold-ended');
+  setWorkspaceSettings(s, { providers: undefined }); assert.equal(providerHold(s, 'forest', now), undefined);
+});
+
+test("another model's limits in a Codex record say nothing about Codex's own", () => {
+  const root = sessions([line(40, '2026-12-07T07:00:00Z', {}).replace('"limit_id":"codex"', '"limit_id":"other-model"')]);
+  const read = readAnswer('codex', spawnSync(process.execPath, PROVIDERS.codex.usage.slice(1), { encoding: 'utf8', env: { HOME: root } }).stdout, NOW);
+  rmSync(root, { recursive: true });
+  assert.equal(read.legacy.used_percent, 40); assert.equal(read.sample, undefined);
 });

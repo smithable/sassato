@@ -35,6 +35,8 @@ export function keepReading(s: Store, reading: Reading | undefined): Row | undef
 }
 
 export function usageOf(s: Store, provider: string, now: number): UsageState {
+  // What was read last must not hold a provider a human has since taken out.
+  if (workspaceSettings(s).providers?.[provider]?.usage === null || !Object.hasOwn(providersOf(s), provider)) return { state: 'unknown', why: 'its limits are not read' };
   const row = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='usage-reading' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, provider);
   return judge(row ? JSON.parse(row.detail) : undefined, now);
 }
@@ -68,7 +70,8 @@ export function usageRound(s: Store, now: number, log: (e: Row) => void, reads: 
       if (result.sample) samples.push(result.sample);
     }
   }
-  for (const provider of usageProviders(s)) {
+  const held = s.all("SELECT DISTINCT entity_id FROM events WHERE workspace_id=? AND entity='usage-hold'", s.ws).map(row => String(row.entity_id));
+  for (const provider of new Set([...usageProviders(s), ...held])) {
     const u = usageOf(s, provider, now), last = s.get("SELECT action,detail FROM events WHERE workspace_id=? AND entity='usage-hold' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, provider);
     if (u.state === 'out' && last?.action !== 'held') { s.event('usage-hold', provider, 'held', { resets_at: u.reading.resets_at }); log({ event: 'usage-hold', provider, resets_at: new Date(u.reading.resets_at * 1000).toISOString() }); }
     if (u.state !== 'out' && last?.action === 'held') { s.event('usage-hold', provider, 'released', {}); log({ event: 'usage-hold-ended', provider }); }
