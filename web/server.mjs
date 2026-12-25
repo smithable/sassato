@@ -16,8 +16,8 @@ const headers = {
 
 /** The settings by which a human allows a page its read; the other pages need none. */
 const allows = { "/said": "--said-viewers", "/questions": "--question-viewers", "/changes": "--changes-viewers", "/stats": "--stats-viewers" };
-/** The address's ?days= when the page offers it, else the page's own choice. */
-const daysOf = (query, offered, usual) => offered.find((days) => String(days) === query.get("days")) ?? usual;
+/** The address's ?days= (or another name) when the page offers it, else the page's own choice. */
+const daysOf = (query, offered, usual, name = "days") => offered.find((days) => String(days) === query.get(name)) ?? usual;
 
 export function webView(read, human, prices) {
   const sessions = cached(() => readSessions(read));
@@ -34,8 +34,8 @@ export function webView(read, human, prices) {
     return changesPage(await readChanges(read, days), query, days);
   }
   async function statsView(query) {
-    const days = daysOf(query, [1, 7, 30], 1);
-    return statsPage(await readStats(read, days, prices), days, query.get("all") === "1");
+    const days = daysOf(query, [1, 7, 30], 1), trend = daysOf(query, [14, 30, 90], 14, "trend");
+    return statsPage(await readStats(read, days, trend, prices), days, query.get("all") === "1", trend);
   }
   // The open question that asks for a page's setting, when there is one and it may be read.
   async function asked(setting) {
