@@ -60,6 +60,7 @@ import { formatReportingStats, importReportingEvidence, reportingStats } from '.
 import * as mg from './merges.js';
 import * as deferred from './deferred-review.js';
 import { timeTable, formatTimeTable } from './stats-time.js';
+import { formatTaskTrend, taskTrend } from './stats-trend.js';
 import * as m from './migration.js';
 import * as l from './launch.js';
 import * as lw from './launch-watched.js';
@@ -219,6 +220,7 @@ Knowledge:  fact set KEY TEXT --source LOCATION [--expires DATE|none] [--expect 
 Stats:      stats [--since DATE] [--role ROLE] (read-only: mail unread times, urgent mail not acknowledged, mail a cursor passed unread, idle with work, review and question waits)
             session-roles --day DATE (read-only: which session had which role on the one day a human allowed with --session-role-grant)
             stats --day DATE [--role ROLE] (read-only: each role's day as working per task, waiting per what for, not running; its nudges and idle reasons)
+            stats trend [--days N] [--json] (read-only: per day, how many tasks stood in each status at its end, and were made, finished and dropped; 14 days, at most 90)
             stats tasks [--since DATE] [--json] (closed tasks with their figures, the sums per category, size, model and effort, and merged pull requests and their bugs per model)
             stats reporting [--since DATE] [--until DATE] (read-only effort, severity, CI and close coverage)
             stats import-evidence FILE (normalized execution and CI observations; a human records verified evidence)
@@ -346,7 +348,7 @@ export function splitCommand(positionals:string[],attended:boolean):{command:str
   if (commandGroups.includes(command)) command+=' '+(p.shift()??'');
   if (command==='workers' && ['set','move'].includes(p[0])) command+=' '+p.shift();
   if (command==='supervise') command+=' '+(p.shift()??(attended?'attended':'status'));
-  if (command==='stats' && ['tasks','import-tokens','reporting','import-evidence'].includes(p[0])) command+=' '+p.shift();
+  if (command==='stats' && ['tasks','trend','import-tokens','reporting','import-evidence'].includes(p[0])) command+=' '+p.shift();
   if (command==='checkpoint' || command==='progress') command+=' '+(p.shift()??'show');
   // wip get is an alias of wip show, which prints the version that wip set --expect takes.
   if (command==='wip') command+=' '+(p[0]==='show'||p[0]==='set'?p.shift():p[0]==='get'?(p.shift(),'show'):'show');
@@ -401,7 +403,7 @@ export const allowed: Record<string,string[]> = {
   'role-notes show':[], 'role-notes set':['file','expect'],
   'wip show':[],'wip set':['current','next','notes','expect'],sessions:[], 'session register':['provider','session-id','pid','replace'],'session heartbeat':['session-id'],'session end':['session-id'],usage:['until'],
   stop:['all','timeout','no-wait','force'],'stop-status':['quiet','stop-file'],stopped:[],'resume-work':['all'],'hold set':[],'hold clear':[],'hold show':[],
-  context:['brief','since','limit','line-length'],status:['line-length'],'job run':['kind','wait','no-wait','job-version','load','mem'],'job list':[],'job settle':[],'job stats':[],pick:['slots','load','mem'],stats:['since','role','day'],'stats tasks':['since'],'stats reporting':['since','until'],'stats import-evidence':[],'stats import-tokens':[],search:['type','owner','status','since','limit','phrase','prefix','archived'],
+  context:['brief','since','limit','line-length'],status:['line-length'],'job run':['kind','wait','no-wait','job-version','load','mem'],'job list':[],'job settle':[],'job stats':[],pick:['slots','load','mem'],stats:['since','role','day'],'stats tasks':['since'],'stats trend':['days'],'stats reporting':['since','until'],'stats import-evidence':[],'stats import-tokens':[],search:['type','owner','status','since','limit','phrase','prefix','archived'],
   'supervise add-roles':['roles','maximum','log'],'supervise withdraw':['reason'],'supervise attended':['attended','role'],'supervise enroll':['role','file'],'supervise attach':['role'],'supervise assignment':[],'supervise reconcile':['session-id'],'supervise ready':['file','expect'],'supervise status':['log'],'supervise unblock':['reason'],'supervise policy':['file'],'supervise retire':['reason','log'],'supervise start':['task','checkout'],'supervise check':['task','checkout'],'supervise run':['interval','log','locks','one-round'],'supervise log':['since','role','log','limit'],'supervise ping':[],'supervise ack':['generation'],
   'checkout register':['dir'],'checkout list':[],'checkout show':[],'checkout bind':['dir','task','provider','session-id','mode'],'checkout resolve':['task'],'checkout release':[],'brief save':['file','expect'],'brief show':[],
   'checkpoint show':[], 'checkpoint save':['current','next','notes','expect','evidence'], 'progress show':[], 'progress save':['cursor','expect','scored-receipt','idle-receipt','stop-file'],
@@ -462,6 +464,7 @@ function humanOutput(value: unknown, command?: string): string {
   if(value && typeof value==='object' && command==='merge fill') return mg.formatFill(value as Row);
   if(value && typeof value==='object' && command?.startsWith('merge ')) return mg.formatMerge(value as Row);
   if(value && typeof value==='object' && command==='stats reporting') return formatReportingStats(value as Row);
+  if(value && typeof value==='object' && command==='stats trend') return formatTaskTrend(value as Row);
   if(value && typeof value==='object' && command==='stats tasks') return st.formatTaskStats(value as Row);
   if(value && typeof value==='object' && command==='stats') return (value as Row).day?formatTimeTable(value as Row):st.formatStats(value as Row);
   if(value && typeof value==='object' && command==='issues') {const r=value as {items:Parameters<typeof issueLine>[0][]};return r.items.length?r.items.map(issueLine).join('\n'):'No issues.';}
@@ -737,7 +740,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     else if(command==='restore') {const source=arg('backup');empty();check(str('db'),'Restore requires explicit --db NEW_FILE');result=await a.restoreDatabase(source,db,{force:bool('force'),actor});}
     else if(command==='machine') {empty();result=a.machine();}
     else {
-      const reads=['kinds','workers','placement tier-map','placement review-advice','placement check','placement overrides','relay-actions','archive check','schedule list','schedule show','schedule preview','reminder list','reminder show','watch-status','supervise assignment','supervise status','supervise check','supervise log','role-notes show','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','stats reporting','merge show','deferred-review list','deferred-review verify','tasks','topics','topic suggest','show','blockers','humans','pending-questions','changes-page','stats-page','session-roles','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','said page','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
+      const reads=['kinds','workers','placement tier-map','placement review-advice','placement check','placement overrides','relay-actions','archive check','schedule list','schedule show','schedule preview','reminder list','reminder show','watch-status','supervise assignment','supervise status','supervise check','supervise log','role-notes show','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','stats trend','stats reporting','merge show','deferred-review list','deferred-review verify','tasks','topics','topic suggest','show','blockers','humans','pending-questions','changes-page','stats-page','session-roles','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','said page','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
       const readonly=reads.includes(command)||['grant list','grant show','grant install-config'].includes(command)||['archive run','said replies'].includes(command)&&bool('dry-run')||['tier-batch','retitle','merge fill'].includes(command)&&!bool('apply')||command==='inbox'&&bool('peek')||['launch','import','workers move'].includes(command)&&bool('dry-run');
       store=new Store(db,actor,{readonly,managedWriteMode:command==='supervise reconcile'?'reconcile':command==='supervise ack'?'normal':command==='stopped'?'stop-ack':'normal'});
       const s=store;
@@ -1170,6 +1173,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'merge show': {const pull=arg('pull request or commit');empty();result=mg.showMerge(s,pull);break;}
         case 'merge remove': {const pull=arg('pull request');result=mg.removeMerge(s,pull,rest('reason'));break;}
         case 'merge fill': empty();result=mg.fillMerges(s,{repo:need('repo'),limit:num('limit'),apply:bool('apply')});break;
+        case 'stats trend': empty();result=taskTrend(s,num('days'));break;
         case 'stats tasks': empty();result=st.taskStats(s,{since:str('since')});break;
         case 'deferred-review list': {const id=p.shift();empty();result=deferred.listDeferredReviews(s,{id,all:bool('all'),limit:num('limit')});break;}
         case 'deferred-review mode': {const file=arg('file');empty();result=deferred.recordReviewMode(s,readEvidenceJson(file));break;}

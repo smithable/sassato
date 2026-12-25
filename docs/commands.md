@@ -2321,6 +2321,17 @@ It also prints the merged pull requests per model (merged since the date) and th
 (dropped tasks are not counted). One that two models wrote counts for both; one with no known author is under `unknown`; bugs whose
 pull request is not recorded are counted apart. See [Merged pull requests](#merged-pull-requests).
 
+`sas stats trend [--days N] [--json]` (T5380) shows how the number of tasks moves: one row per day, 14 unless told and at
+most 90, in the machine's time zone. Each row has how many tasks stood in each status as the day ended: `ready` (open),
+`doing`, `review`, `blocked` and `human` (open, and only a human may do it). `unfinished` is their sum and `change` its
+difference from the day before; `made`, `finished` and `dropped` count the tasks that were so in that day. The last row is
+now. A task counts once a day in each, so one finished, reopened and finished again that day is one finished task; as a
+reopened task is unfinished again, `change` can differ from made less finished and dropped. A close that waits for its
+confirm counts as finished. The past is rebuilt from the task events, archived ones included, in one pass over them. A
+close that left no event counts from the task's `completed_at`, and where no event tells how a task came to stand as it
+does, it has stood so since its last write. Only work counts: a topic is in no row, nor is a task that has become one.
+Counts only: no title, text or role.
+
 `sas stats reporting [--since DATE] [--until DATE] [--json]` counts confirmed closes in the time window.
 The end is exclusive and defaults to the current time. The start defaults to seven days before the end.
 The report includes counts and coverage for closing snapshots, effort, verdict severity and CI. The JSON
