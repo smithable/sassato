@@ -418,7 +418,7 @@ not to a Git commit: `done --ref` is recorded evidence, not verified artifact id
 Run `sassato tier-batch --workspace team T8@2:tier-3 T4@1:tier-2` to preview a list.
 Each word gives the task ID, expected version and destination tier. The read-only
 preview shows the workspace, expected and actual versions, old and new needs, and
-any exclusion. Only open, unowned, unrouted work with legacy `opus` needs (including
+any exclusion. Only open, unowned, unrouted work with `standard` needs (including
 the unset default) qualifies. Human-only work and pending handoffs are excluded.
 Duplicates, wildcards, files and extra fields are invalid. An excluded row leaves
 `command` null. Review the reasons and preview a new list before requesting approval.
@@ -485,6 +485,8 @@ defaults, including remote access for `fable`. The setting is independent of the
   also when it was critical; a placement rule that names it still holds. The model recommendation knows only the default names.
 - `workspace set --release-repositories OWNER/NAME,...|none` lists the repositories a release is made of, for
   `changes-page`. The evidence file must hold exactly these; without them nothing is known to be released.
+- `workspace set --models JSON|default` says which families of models there are, whose they are and what each does; see
+  [the families of models](placement.md#the-families-of-models). `placement models` prints them.
 - `workspace set --remote-repository OWNER/NAME|none` names the private repository of the remote queue, so that
   `remote export` and `remote import` need no `--repo`.
 
@@ -1230,7 +1232,7 @@ with the needs asked for, the estimates given, and what the next run will ask fo
 A task carries the model class it needs and whether it leads to a heavy job. Both are set on `add` and
 `update`, and `show` and `tasks --json` print them:
 
-- `--needs tier-1|tier-2|tier-3|sonnet|opus|core|review`: the [cross-provider tiers](placement.md#built-in-checks) are opt-in. The legacy `core` is Opus with Fable's read before merge. Unset reads as `opus`;
+- `--needs TAG|tier-1|tier-2|tier-3`: a tag of the models that do it (`light`, `standard`, `core`, `review` or the workspace's own, such as `ui-review`) or a tier; which models have which is in [one list](placement.md#the-families-of-models). `core` also wants a read by a family that may decide, before merge. Unset reads as `standard`;
   `update T1 --needs none` clears it.
 - `--effort low|medium|high|xhigh|max` (T2848): the effort level the task's start should use. Unset means the model's own default, and `update T1 --effort none` clears it. Who may set it is the same as for `--needs` (whoever may update the task). `show` and `tasks --json` print `effort` (null when unset). The recommendation below respects explicit effort. It leaves role settings and resumes unchanged.
 - `--heavy` / `--no-heavy`: the task leads to a gate, a benchmark or container tests.
@@ -1257,15 +1259,16 @@ In JSON, `recommendation` carries `version` (3), `first`, `alternate`, `effort`,
 and `explicit_effort`. Each choice gives a model family, advisor and usage state. A null first choice means
 wait. A null alternate means there is no eligible fallback. A repeated family needs two different workers.
 
-An unset needs field still prints as `opus` in the pick. The advice distinguishes that default
+An unset needs field prints as `standard` in the pick. The advice distinguishes that default
 (`explicit_needs: null`) from an explicit class or tier, which filters both choices. Explicit effort
 overrides the suggested effort. A conflict with the medium minimum leaves both choices empty.
 Advice does not retag work, change the route or authorize a start. Named assignments, existing holders,
 kind routes, reserved work and tasks missing either field keep their usual output.
 
-The ordered preferences are provisional. Each cell gives the first choice followed by the fallback.
+The ordered preferences are provisional, and are those of the usual [families of models](placement.md#the-families-of-models); a
+workspace can have its own. Each cell gives the first choice followed by the fallback.
 Effort is medium except for large tasks outside docs and medium engine work, which use high.
-Sonnet always requires an Opus advisor.
+A family that has a tier only beside an advisor, as Sonnet has with Opus, always requires it.
 
 | Category | Small | Medium | Large |
 | --- | --- | --- | --- |
@@ -1280,8 +1283,9 @@ Sonnet always requires an Opus advisor.
 | Research | Sol / Astra | Astra / Sol | Astra / Sol |
 | Design | Astra / Opus | Astra / Opus | Astra / Opus |
 
-Architecture and business decisions require Fable. UI drafts and dedicated final looks require Astra.
-An explicit critical implementation uses Opus. A critical review requires Astra, or Fable for Astra's work.
+Architecture and business decisions, and UI drafts and dedicated final looks, go to the families they are reserved for.
+An explicit critical implementation uses the first family that does `core`. A critical review requires a `tier-1` family
+that is not an author's.
 Review advice waits when the author pairing cannot be verified. Placement rules, worker and provider
 holds and advisor availability still apply. The existing usage signals can favor a healthy alternative.
 Missing readings stay unknown. The advice sets no new threshold.

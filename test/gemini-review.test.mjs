@@ -921,7 +921,7 @@ test('Gemini Helium is ineligible for automatic routing and supervisor starts', 
   const f=humanAdvisory(t);
   const task=f.okay('add','Unassigned advisory','--type','review','--needs','tier-2');
   const check=f.okay('placement','check',task.id,f.role,'--act','take');
-  assert.ok(check.findings.some(finding=>finding.rule==='gemini-manual' && finding.level==='refuse'));
+  assert.ok(check.findings.some(finding=>finding.rule==='named-only' && finding.level==='refuse'));
   assert.ok(!f.okay('pick','--load','0','--mem','8192').picked.some(line=>line.task===task.id));
   assert.deepEqual(f.okay('kinds','gemini-*').slots,[]);
   f.fails(2,/placement_roles lists only roles in real_roles/,'workspace','set','--placement-roles',f.role);

@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { previewAllocation as preview } from '../dist/allocation-preview.js';
-import { classesFor, PICK_MIN_MB } from '../dist/pick.js';
+import { DEFAULT_MODELS, classesFor } from '../dist/models.js';
+import { PICK_MIN_MB } from '../dist/pick.js';
 import { lightCategories } from '../dist/workspace-settings.js';
 
 function snapshot() {
@@ -31,10 +32,11 @@ function freeze(value) {
 
 test('only pure model matching, with no ambient probes, writes or reservations', async () => {
   const code = readFileSync(new URL('../dist/allocation-preview.js', import.meta.url), 'utf8');
-  const modelNeeds = readFileSync(new URL('../dist/model-needs.js', import.meta.url), 'utf8');
+  const modelNeeds = readFileSync(new URL('../dist/models.js', import.meta.url), 'utf8');
   const ambient = /\b(import|require|process|fetch|globalThis|Date|performance|crypto|setTimeout|random)\b/;
-  assert.doesNotMatch(code.replace("import { isModelTier, modelTier, providerOfFamily, TASK_NEEDS } from './model-needs.js';", ''), ambient);
-  assert.doesNotMatch(modelNeeds, ambient);
+  const own = text => text.replace(/^import .* from '\.\/(models|providers|errors)\.js';$/gm, '');
+  assert.doesNotMatch(own(code), ambient);
+  assert.doesNotMatch(own(modelNeeds), ambient);
   const a = snapshot();
   a.candidates.push({ role: 'opus-4', disposition: 'unsuitable', rank: 0 });
   const before = structuredClone(a);
@@ -71,7 +73,7 @@ test('synthetic allocation matches both tier providers and refuses missing advis
   s.task.ui = 'final-look';
   s.task.workType = 'review';
   Object.assign(s.template, { provider: 'claude', model: 'fable' });
-  assert.match(preview(s).reason, /Astra/);
+  assert.match(preview(s).reason, /astra/);
   s.task.target = 'fable-1';
   assert.equal(preview(s).reason, 'preserve named route');
 });
@@ -150,15 +152,15 @@ test('provider and checkout gates, template opt-in and machine room', () => {
 test('supported synthetic model classes match pick, and advisor routes stay distinct', () => {
   for (const model of ['sol', 'astra', 'opus', 'sonnet']) {
     const provider = ['sol', 'astra'].includes(model) ? 'codex' : 'claude';
-    for (const needs of ['review', 'sonnet', 'opus', 'core']) {
+    for (const needs of ['review', 'light', 'standard', 'core']) {
       const s = snapshot();
       Object.assign(s.template, { model, provider });
       s.task.needs = needs;
-      assert.equal(preview(s).outcome === 'proposed', classesFor(provider, model).includes(needs));
+      assert.equal(preview(s).outcome === 'proposed', classesFor(DEFAULT_MODELS, provider, model).includes(needs));
     }
   }
   const s = snapshot();
-  Object.assign(s.task, { needs: 'sonnet', kind: 'sonnet-opus-*' });
+  Object.assign(s.task, { needs: 'light', kind: 'sonnet-opus-*' });
   Object.assign(s.template, { model: 'sonnet', advisor: 'opus' });
   assert.equal(preview(s).role, 'sonnet-opus-1');
   s.template.advisor = null;

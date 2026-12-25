@@ -1,11 +1,11 @@
 // T4155: work for a kind of worker (NAME-*, such as 'astra-*'), done by any fresh slot of that kind (docs/kinds.md).
 import { check } from './errors.js';
 import { searchLog } from './log-search.js';
-import { familyOf, reportLine } from './placement.js';
-import { modelTier, type ModelTier } from './model-needs.js';
+import { reportLine } from './placement.js';
 import type { Row, Store } from './storage.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
-import { coordinators, roleAdvisor, workspaceSettings } from './workspace-settings.js';
+import { coordinators, roleAdvisor, workspaceSettings, modelsOf } from './workspace-settings.js';
+import { familyOf, modelTier, type ModelTier, namedOnly } from './models.js';
 
 const KIND = /^[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*-\*$/;
 /** Written NAME-*: a bare name is the role of that name. */
@@ -37,8 +37,8 @@ export function slotsOf(s: Store, kind: string): Slots {
     const r = s.get('SELECT kind,provider,model FROM roles WHERE workspace_id=? AND name=?', s.ws, role);
     if (r?.kind !== 'agent') continue;
     if (out.has(role)) { result.left.push({ role, why: 'kept out: the orchestrator, a coordinator, the controller, an asker or in named_roles' }); continue; }
-    const has = familyOf(r.model), with_ = familyOf(roleAdvisor(settings, role));
-    if (r.provider === 'gemini' && has === 'gemini') { result.left.push({ role, why: 'Gemini Helium requires a named assignment' }); continue; }
+    const has = familyOf(modelsOf(s), r.model), with_ = familyOf(modelsOf(s), roleAdvisor(settings, role));
+    if (namedOnly(modelsOf(s), has)) { result.left.push({ role, why: `${has} requires a named assignment` }); continue; }
     if (more.length || has !== family || (advisor !== undefined && with_ !== advisor))
       result.left.push({ role, why: `its model ${r.model ?? '(unset)'}${advisor !== undefined ? ` with advisor ${roleAdvisor(settings, role) ?? '(none)'}` : ''} does not fit ${kind}` });
     else result.slots.push(role);
@@ -161,8 +161,8 @@ export function kindSubject(kind: string): { family: string; advisor_family: str
 export function tierKindSubject(s: Store, kind: string, tier: ModelTier) {
   const subject = kindSubject(kind), settings = workspaceSettings(s);
   for (const role of slotsOf(s, kind).slots) {
-    const provider = s.role(role).provider, advisor_family = familyOf(roleAdvisor(settings, role));
-    if (modelTier(provider, subject.family, advisor_family) === tier) return { ...subject, provider, advisor_family };
+    const provider = s.role(role).provider, advisor_family = familyOf(modelsOf(s), roleAdvisor(settings, role));
+    if (modelTier(modelsOf(s), provider, subject.family, advisor_family) === tier) return { ...subject, provider, advisor_family };
   }
   return { ...subject, provider: null };
 }

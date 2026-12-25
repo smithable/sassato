@@ -1,9 +1,9 @@
 import { assertWorkAllowed } from './control.js';
 import { check, id, integer, text } from './errors.js';
-import { isModelTier } from './model-needs.js';
 import { beginRelayAction, endRelayAction, type Command, type ReadArgv } from './relay-approval.js';
 import type { Row, Store } from './storage.js';
 import { pendingHandoff, updateTask } from './tasks.js';
+import { isModelTier, USUAL_CLASS } from './models.js';
 
 function exclusion(s: Store, task: Row | undefined, expected: number): string | null {
   if (!task) return 'not found in this workspace';
@@ -12,7 +12,7 @@ function exclusion(s: Store, task: Row | undefined, expected: number): string | 
   if (task.status !== 'open' || task.owner !== null) return 'not open and unowned';
   if (task.human_only) return 'human-only';
   if (task.for_role !== null || task.for_kind !== null) return 'already routed';
-  if ((task.needs ?? 'opus') !== 'opus') return 'not legacy opus';
+  if ((task.needs ?? USUAL_CLASS) !== USUAL_CLASS) return 'not the standard class';
   if (pendingHandoff(s, task)) return 'pending handoff';
   return null;
 }
@@ -30,7 +30,7 @@ function inspect(s: Store, args: string[]) {
     check(!seen.has(number), `Duplicate task ${task}`);
     seen.add(number);
     const row = s.get('SELECT * FROM tasks WHERE workspace_id=? AND id=?', s.ws, number);
-    return { task, expected, actual: row?.version ?? null, before: row ? row.needs ?? 'opus' : null,
+    return { task, expected, actual: row?.version ?? null, before: row ? row.needs ?? USUAL_CLASS : null,
       after: tier, excluded: exclusion(s, row, expected) };
   }).sort((a, b) => id(a.task, 'T') - id(b.task, 'T'));
   const words = rows.map(r => `${r.task}@${r.expected}:${r.after}`);

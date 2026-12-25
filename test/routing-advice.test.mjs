@@ -1,4 +1,5 @@
 import { proposeRule } from '../dist/rules.js';
+import { DEFAULT_MODELS } from '../dist/models.js';
 import { preference } from '../dist/model-recommendation.js';
 import { keepReading } from '../dist/usage-readings.js';
 import test from 'node:test';
@@ -44,9 +45,9 @@ function quota(s, provider, used, { at = now, weekly = true } = {}) {
 
 test('either provider outage is advisory under the existing disjoint classes', (t) => {
   const { s } = fixture(t);
-  const claude = addTask(s, { title: 'Opus work', needs: 'opus' });
+  const claude = addTask(s, { title: 'Opus work', needs: 'standard' });
   const codex = addTask(s, { title: 'Codex work', needs: 'review' });
-  const named = addTask(s, { title: 'Named Opus work', needs: 'opus', forRole: 'a' });
+  const named = addTask(s, { title: 'Named Opus work', needs: 'standard', forRole: 'a' });
   addTask(s, { title: 'Human work', humanOnly: true });
   quota(s, 'codex', 100);
   quota(s, 'claude', 96);
@@ -68,13 +69,13 @@ test('fresh headroom is required on both providers used by a primary model and i
   quota(s, 'codex', 99);
   quota(s, 'claude', 10);
   let usage = advisoryUsageStatus(s, now);
-  assert.equal(providersAvailable(usage, 'claude', null), true);
-  assert.equal(providersAvailable(usage, 'claude', 'gpt-6.3-astra'), false);
-  assert.equal(providersAvailable(usage, 'claude', 'gpt-6.3-astra', true), false);
-  assert.equal(providersAvailable(usage, 'claude', 'unidentified-advisor'), false);
+  assert.equal(providersAvailable(s, usage, 'claude', null), true);
+  assert.equal(providersAvailable(s, usage, 'claude', 'gpt-6.3-astra'), false);
+  assert.equal(providersAvailable(s, usage, 'claude', 'gpt-6.3-astra', true), false);
+  assert.equal(providersAvailable(s, usage, 'claude', 'unidentified-advisor'), false);
   usage = advisoryUsageStatus(s, now + 15 * 60_000 + 1);
-  assert.equal(providersAvailable(usage, 'claude', null), false);
-  assert.equal(providersAvailable(usage, 'claude', null, true), false);
+  assert.equal(providersAvailable(s, usage, 'claude', null), false);
+  assert.equal(providersAvailable(s, usage, 'claude', null, true), false);
 });
 
 test('a later snapshot sees the named route, STOP and the ordinary capacity limit', (t) => {
@@ -97,21 +98,21 @@ const read = (role, family, effort, extra = {}) => ({ role, family, effort, comm
 test('shadow scores multiply only the best exact independent read from each provider', () => {
   const astra = read('stronger', 'astra', 'medium'), fable = read('outside', 'fable', 'medium');
   const sonnet = read('lighter', 'sonnet', 'high'), sol = read('second-codex', 'sol', 'high');
-  assert.equal(scoreReview([fable, astra, sol], [author], head, [], true).product, 6);
-  assert.equal(scoreReview([fable, astra], [author], head, [], true).meets_shadow_target, true);
-  assert.equal(scoreReview([astra, sonnet], [author], head, [], true).product, 4);
-  assert.equal(scoreReview([astra, sonnet], [author], head, [], true).meets_shadow_target, false);
-  assert.equal(scoreReview([fable, astra], [author], head, [['mandatory']], true).meets_shadow_target, false);
-  const withoutTop = scoreReview([sol, read('opus-reader', 'opus', 'high')], [author], head, [['opus-reader']], true);
+  assert.equal(scoreReview(DEFAULT_MODELS, [fable, astra, sol], [author], head, [], true).product, 6);
+  assert.equal(scoreReview(DEFAULT_MODELS, [fable, astra], [author], head, [], true).meets_shadow_target, true);
+  assert.equal(scoreReview(DEFAULT_MODELS, [astra, sonnet], [author], head, [], true).product, 4);
+  assert.equal(scoreReview(DEFAULT_MODELS, [astra, sonnet], [author], head, [], true).meets_shadow_target, false);
+  assert.equal(scoreReview(DEFAULT_MODELS, [fable, astra], [author], head, [['mandatory']], true).meets_shadow_target, false);
+  const withoutTop = scoreReview(DEFAULT_MODELS, [sol, read('opus-reader', 'opus', 'high')], [author], head, [['opus-reader']], true);
   assert.equal(withoutTop.product, 6);
   assert.equal(withoutTop.missing_top_reader, true);
   assert.equal(withoutTop.meets_shadow_target, false);
-  assert.equal(scoreReview([fable, astra], [author], head, [], true, true).meets_shadow_target, false);
-  assert.equal(scoreReview([fable, { ...astra, commit: stale }, { ...sol, effort: null }], [author], head, [], true).product, 3);
-  assert.equal(scoreReview([fable], [{ ...author, advisor_family: 'fable' }], head, [], false).product, 1);
-  assert.equal(scoreReview([{ ...astra, role: author.role }], [author], head, [], false).product, 1);
-  assert.equal(scoreReview([{ ...astra, eligible: false }], [author], head, [], false).product, 1);
-  assert.equal(scoreReview([], [author], head, [], false).product, 1);
+  assert.equal(scoreReview(DEFAULT_MODELS, [fable, astra], [author], head, [], true, true).meets_shadow_target, false);
+  assert.equal(scoreReview(DEFAULT_MODELS, [fable, { ...astra, commit: stale }, { ...sol, effort: null }], [author], head, [], true).product, 3);
+  assert.equal(scoreReview(DEFAULT_MODELS, [fable], [{ ...author, advisor_family: 'fable' }], head, [], false).product, 1);
+  assert.equal(scoreReview(DEFAULT_MODELS, [{ ...astra, role: author.role }], [author], head, [], false).product, 1);
+  assert.equal(scoreReview(DEFAULT_MODELS, [{ ...astra, eligible: false }], [author], head, [], false).product, 1);
+  assert.equal(scoreReview(DEFAULT_MODELS, [], [author], head, [], false).product, 1);
 });
 
 test('shadow comparison reads recorded approvals only when a usual provider has 10% left', (t) => {
@@ -189,7 +190,7 @@ test('v3 model preferences cover every structured category and size', () => {
   for (const [category, cells] of Object.entries(cases)) {
     for (const [i, size] of ['small', 'medium', 'large'].entries()) {
       const expected = cells.split(' ')[i];
-      const { models, effort } = preference(category, size);
+      const { models, effort } = preference(DEFAULT_MODELS, category, size);
       assert.equal(models.join('/'), expected.replace('+', ''), category + size);
       assert.equal(effort, expected.endsWith('+') ? 'high' : 'medium');
     }
@@ -200,14 +201,14 @@ test('pick explains explicit needs and effort without changing the picks or rese
   const { s } = fixture(t);
   const fields = { category: 'sassato', size: 'small' };
   const ordinary = addTask(s, { ...fields, title: 'Implicit' });
-  addTask(s, { ...fields, title: 'Pinned', needs: 'opus', effort: 'high' });
+  addTask(s, { ...fields, title: 'Pinned', needs: 'standard', effort: 'high' });
   addTask(s, { ...fields, title: 'Tier', needs: 'tier-2' });
   addTask(s, { title: 'No size', category: 'scripts' });
   const before = s.get('SELECT count(*) n FROM events').n;
   const advised = pickWithAdvice(s, room, now);
   const [plain, pinned, tier, missing] = advised.picked;
   assert.deepEqual(advised.picked.map(({ usage_advice, recommendation, ...line }) => line), pick(s, room).picked);
-  assert.equal(plain.needs, 'opus');
+  assert.equal(plain.needs, 'standard');
   assert.equal(plain.effort, null);
   assert.equal(plain.recommendation.explicit_needs, null);
   assert.equal(plain.recommendation.explicit_effort, null);
@@ -220,7 +221,7 @@ test('pick explains explicit needs and effort without changing the picks or rese
   assert.equal(tier.recommendation.first.model, 'sol');
   assert.equal('recommendation' in missing, false);
   assert.match(renderPick(advised), /recommendation v3: first sol \(usage unknown\), alternate opus .*effort medium .*sassato small/);
-  assert.match(renderPick(advised), /no eligible alternate, --needs opus, --effort high/);
+  assert.match(renderPick(advised), /no eligible alternate, --needs standard, --effort high/);
   assert.equal(s.get('SELECT count(*) n FROM events').n, before);
   assert.equal(s.task(ordinary.id).owner, null);
   assert.deepEqual(pickWithAdvice(s, { ...room, mem: 10 }).picked, []);

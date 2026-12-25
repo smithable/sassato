@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
+import { DEFAULT_MODELS, familyOf, classesFor } from '../dist/models.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask, updateTask, takeTask, renewTask, submitTask, reviewTask, handoffTask, answerQuestion, showTask } from '../dist/tasks.js';
 import { setRole } from '../dist/coordination.js';
@@ -14,7 +15,7 @@ import { recordMerge } from '../dist/merges.js';
 import { offeredTask, pick } from '../dist/pick.js';
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { classesFor, familyOf, placementCheck, checkCommand, overrides } from '../dist/placement.js';
+import { placementCheck, checkCommand, overrides } from '../dist/placement.js';
 
 // T4154: placement checks. Each test builds the records it reads; nothing is taken from a role's row as it is today.
 const MODELS = { op: 'claude-opus-5-5', op2: 'claude-opus-5-5', y: 'claude-opus-5-5', son: 'claude-sonnet-5-5', sop: 'claude-sonnet-5-5', fab: 'claude-fable-5-2',
@@ -50,18 +51,18 @@ const verdict = findings => findings.some(f => f.level === 'refuse') ? 'R' : 'A'
 const session = (s, role) => Number(s.run("INSERT INTO sessions(workspace_id,role,provider,started_at,last_seen_at) VALUES(?,?,?,?,?)", s.ws, role, 'claude', iso(Date.now()), iso(Date.now())).lastInsertRowid);
 
 test('familyOf reads the family from a model name; anything else is unknown', () => {
-  assert.equal(familyOf('claude-opus-5-5'), 'opus'); assert.equal(familyOf('Claude Sonnet 5.5'), 'sonnet'); assert.equal(familyOf('opus'), 'opus');
-  assert.equal(familyOf('gpt-6.3-astra'), 'astra'); assert.equal(familyOf('Sol 6.3'), 'sol'); assert.equal(familyOf('fixture-model'), null); assert.equal(familyOf(null), null);
+  assert.equal(familyOf(DEFAULT_MODELS, 'claude-opus-5-5'), 'opus'); assert.equal(familyOf(DEFAULT_MODELS, 'Claude Sonnet 5.5'), 'sonnet'); assert.equal(familyOf(DEFAULT_MODELS, 'opus'), 'opus');
+  assert.equal(familyOf(DEFAULT_MODELS, 'gpt-6.3-astra'), 'astra'); assert.equal(familyOf(DEFAULT_MODELS, 'Sol 6.3'), 'sol'); assert.equal(familyOf(DEFAULT_MODELS, 'fixture-model'), null); assert.equal(familyOf(DEFAULT_MODELS, null), null);
 });
 
 test('only Gemini Helium with the Gemini provider fits tier 2', () => {
-  assert.equal(familyOf('gemini-helium'), 'gemini');
-  assert.deepEqual(classesFor('gemini', 'gemini-helium'), ['tier-2']);
-  assert.deepEqual(classesFor('codex', 'gemini-helium'), ['review']);
-  assert.equal(familyOf('gemini'), null);
-  assert.equal(familyOf('gemini-helium-preview'), null);
-  assert.deepEqual(classesFor('gemini', 'gemini-helium-preview'), []);
-  assert.deepEqual(classesFor('gemini', 'gpt-6.3-gemini'), []);
+  assert.equal(familyOf(DEFAULT_MODELS, 'gemini-helium'), 'gemini');
+  assert.deepEqual(classesFor(DEFAULT_MODELS, 'gemini', 'gemini-helium'), ['tier-2']);
+  assert.deepEqual(classesFor(DEFAULT_MODELS, 'codex', 'gemini-helium'), ['review']);
+  assert.equal(familyOf(DEFAULT_MODELS, 'gemini'), 'gemini');
+  assert.equal(familyOf(DEFAULT_MODELS, 'gemini-helium-preview'), null);
+  assert.deepEqual(classesFor(DEFAULT_MODELS, 'gemini', 'gemini-helium-preview'), []);
+  assert.deepEqual(classesFor(DEFAULT_MODELS, 'gemini', 'gpt-6.3-gemini'), []);
 });
 
 test('built-ins: the advisor at the submission decides, not the advisor set later', t => {
@@ -133,7 +134,7 @@ test('review pairs both ways (F655 rows as a workspace would propose them)', t =
   const { s } = fixture(t);
   for (const [key, clause] of Object.entries(F655)) rule(s, key, clause);
   const rows = [
-    [['sol'], { needs: 'sonnet' }, 'op', 'A'], [['ter'], {}, 'son', 'R'], [['op'], {}, 'sol', 'A'], [['sop'], {}, 'sol', 'A'], [['sop'], {}, 'op', 'R'],
+    [['sol'], { needs: 'light' }, 'op', 'A'], [['ter'], {}, 'son', 'R'], [['op'], {}, 'sol', 'A'], [['sop'], {}, 'sol', 'A'], [['sop'], {}, 'op', 'R'],
     [['sol'], { scope: 'single-file' }, 'sop', 'A'], [['op'], { scope: 'single-file' }, 'sop', 'R'],
     [['op'], { ui: 'final-look' }, 'ast', 'A'], [['op'], { ui: 'change' }, 'ast', 'R'],
     [['sol', 'op'], {}, 'ast', 'A'], [['sol', 'op'], {}, 'op2', 'R'], [['sol', 'op'], {}, 'son', 'R'],
@@ -182,7 +183,7 @@ const trial = (from, until) => ({ act: ['route', 'take'], level: 'refuse', match
 test('trial: building is refused for Opus with nothing written; who fits, what is not building, and its end', t => {
   const { s } = fixture(t);
   rule(s, 'placement.trial', trial(Date.now() - day, Date.now() + day));
-  const task = as(s, 'lead', () => addTask(s, { title: 'studio work', category: 'studio', type: 'feature', needs: 'sonnet' }));
+  const task = as(s, 'lead', () => addTask(s, { title: 'studio work', category: 'studio', type: 'feature', needs: 'light' }));
   const version = s.task(task.id).version;
   refused(() => as(s, 'lead', () => updateTask(s, task.id, { version, forRole: 'op', title: 'renamed' })), /placement\.trial/);
   refused(() => as(s, 'lead', () => updateTask(s, task.id, { version, forRole: 'op', placementReason: 'the orchestrator wants this anyway' })), /no override/);
@@ -218,7 +219,7 @@ test('trial: work held before it began is kept; a new take is refused', async t 
 test('pick: placement only removes an offer; trial and pick availability are apart', t => {
   const { s } = fixture(t);
   rule(s, 'placement.trial', trial(Date.now() - day, Date.now() + day));
-  const task = as(s, 'human', () => addTask(s, { title: 'like T4163', category: 'design', needs: 'opus', priority: 50 }));
+  const task = as(s, 'human', () => addTask(s, { title: 'like T4163', category: 'design', needs: 'standard', priority: 50 }));
   const room = { load: 0.5, mem: 8000 };
   assert.equal(offeredTask(s, 'op', room), task.id, 'design work needing opus is offered to an Opus');
   as(s, 'human', () => updateTask(s, task.id, { version: s.task(task.id).version, category: 'studio', type: 'feature' }));
@@ -229,7 +230,7 @@ test('pick: placement only removes an offer; trial and pick availability are apa
 test('pick: after the trial ends the same task is offered again', t => {
   const { s } = fixture(t);
   rule(s, 'placement.trial', trial(Date.now() - 2 * day, Date.now() - day));
-  const task = as(s, 'human', () => addTask(s, { title: 'studio', category: 'studio', type: 'feature', needs: 'opus', priority: 50 }));
+  const task = as(s, 'human', () => addTask(s, { title: 'studio', category: 'studio', type: 'feature', needs: 'standard', priority: 50 }));
   assert.equal(offeredTask(s, 'op', { load: 0.5, mem: 8000 }), task.id);
 });
 
@@ -295,12 +296,12 @@ test('a clause is checked key by key at proposal, nested ones too', t => {
 test('pick: a refused task takes no slot; a new worker is offered only when some worker of the class fits', t => {
   const { s } = fixture(t);
   rule(s, 'placement.build-sonnet-opus', { act: ['route', 'take'], level: 'refuse', match: { build: true }, allow: [{ family: 'sonnet', advisor: 'opus' }] });
-  const head = as(s, 'human', () => addTask(s, { title: 'studio feature', category: 'studio', type: 'feature', needs: 'opus', priority: 80, heavy: true }));
-  const next = as(s, 'human', () => addTask(s, { title: 'heavy diagnosis', category: 'diagnosis', needs: 'opus', priority: 50, heavy: true }));
+  const head = as(s, 'human', () => addTask(s, { title: 'studio feature', category: 'studio', type: 'feature', needs: 'standard', priority: 80, heavy: true }));
+  const next = as(s, 'human', () => addTask(s, { title: 'heavy diagnosis', category: 'diagnosis', needs: 'standard', priority: 50, heavy: true }));
   const room = { load: 0.5, mem: 8000 };
   assert.deepEqual(pick(s, room).picked.map(p => p.task), [next.id], 'the refused head takes neither the slot nor the heavy place');
   assert.equal(offeredTask(s, 'op', room), next.id);
-  const sonnet = as(s, 'human', () => addTask(s, { title: 'sonnet build', category: 'studio', type: 'feature', needs: 'sonnet', priority: 90 }));
+  const sonnet = as(s, 'human', () => addTask(s, { title: 'sonnet build', category: 'studio', type: 'feature', needs: 'light', priority: 90 }));
   assert.equal(pick(s, room).picked[0].task, sonnet.id, 'a Sonnet with the Opus advisor exists, so a new worker may fit');
   assert.equal(offeredTask(s, 'son', room), undefined, 'but not the plain Sonnet that asks');
   assert.equal(offeredTask(s, 'sop', room), sonnet.id);
@@ -352,7 +353,7 @@ test('model and advisor history are known each on its own: what is known still r
 
 test('the needs warning is not shown when the task body names the role or its kind (T4315, from T4280)', t => {
   const { s } = fixture(t);
-  const warned = (body, role) => placementCheck(s, { act: 'take', role, task: s.task(as(s, 'human', () => addTask(s, { title: 'Images', needs: 'opus', body, forRole: role })).id) }).some(f => f.rule === 'needs');
+  const warned = (body, role) => placementCheck(s, { act: 'take', role, task: s.task(as(s, 'human', () => addTask(s, { title: 'Images', needs: 'standard', body, forRole: role })).id) }).some(f => f.rule === 'needs');
   assert.equal(warned('Make the pictures.', 'sol'), true, 'a codex role is not an opus-class one, and nothing names it');
   assert.equal(warned('Sol makes the images, Astra takes the final look.', 'sol'), false, 'the body names the role');
   assert.equal(warned('sol-* does the images', 'sol'), false, 'the body names its kind');

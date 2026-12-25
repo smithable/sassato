@@ -1,6 +1,7 @@
 // T4275. A counterfactual on one synthetic snapshot. No Store, probes, clock,
 // settings or controller entry point. A proposal conveys no claim on a name.
-import { isModelTier, modelTier, providerOfFamily, TASK_NEEDS } from './model-needs.js';
+import { classesFor, DEFAULT_MODELS, isModelTier, providerOfFamily, needsOf } from './models.js';
+import { providerNamed } from './providers.js';
 type Candidate = {
   role: string;
   // Existing placement's verdict for this demand, including fit, permission,
@@ -48,17 +49,6 @@ const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
 const wait = (reason: string): Decision => ({ outcome: 'wait', reason });
 const refuse = (reason: string): Decision => ({ outcome: 'refused', reason });
 
-// Only the synthetic families below. Keep parity with pick.classesFor for
-// these profiles, without loading the live placement or provider modules.
-function fits(model: string, needs: string): boolean {
-  switch (model) {
-    case 'astra': case 'sol': return needs === 'review';
-    case 'opus': return needs === 'opus' || needs === 'core';
-    case 'sonnet': return needs === 'sonnet';
-    default: return false;
-  }
-}
-
 export function previewAllocation(s: AllocationSnapshot): Decision {
   if (s?.synthetic !== true || !validName(s.workspace)) return refuse('synthetic workspace required');
   if (s.stopped === true) return refuse('STOP');
@@ -70,7 +60,7 @@ export function previewAllocation(s: AllocationSnapshot): Decision {
   if (task.ready !== true || task.held !== false) return wait('task unavailable or already held');
   if (task.owner !== null || task.target !== null) return wait('preserve named route');
 
-  if (!TASK_NEEDS.includes(task.needs) ||
+  if (!needsOf(DEFAULT_MODELS).includes(task.needs) ||
       (task.kind !== null && (typeof task.kind !== 'string' || !/^[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)?-\*$/.test(task.kind))))
     return refuse('unknown task class or kind');
   if (!Array.isArray(s.candidates) || !Array.isArray(s.unavailable) ||
@@ -111,12 +101,12 @@ export function previewAllocation(s: AllocationSnapshot): Decision {
 
   if (template.enabled !== true || template.placementAllowed !== true) return refuse('template disabled or barred');
   const { model, provider, advisor, first, last } = template;
-  const tier = isModelTier(task.needs);
-  if (!(tier ? modelTier(provider, model, advisor) === task.needs : fits(model, task.needs)) || provider !== providerOfFamily(model) ||
-      (advisor !== null && (provider !== 'claude' || !['opus', 'sonnet'].includes(advisor))))
+  const { ui, decisions } = DEFAULT_MODELS.reserved;
+  if (!classesFor(DEFAULT_MODELS, provider, model, advisor).includes(task.needs) || provider !== providerOfFamily(DEFAULT_MODELS, model) ||
+      (advisor !== null && (!providerNamed(provider)?.advisor || providerOfFamily(DEFAULT_MODELS, advisor) !== provider)))
     return refuse('unsupported model, advisor or task class');
-  if (tier && (task.ui === 'draft' || (task.ui === 'final-look' && task.workType === 'review')) && model !== 'astra') return refuse('UI drafts and final look are reserved for Astra');
-  if ((task.scope === 'architecture' || task.scope === 'business') && model !== 'fable') return refuse('decision is reserved for Fable');
+  if (isModelTier(task.needs) && (task.ui === 'draft' || (task.ui === 'final-look' && task.workType === 'review')) && !ui.includes(model)) return refuse(`UI drafts and final look are reserved for ${ui.join(' or ')}`);
+  if ((task.scope === 'architecture' || task.scope === 'business') && !decisions.includes(model)) return refuse(`decision is reserved for ${decisions.join(' or ')}`);
   const prefix = advisor === null ? model : model + '-' + advisor;
   if (task.kind !== null && task.kind !== prefix + '-*') return refuse('preserve kind route');
   if (s.supervised >= 16 || s.policyRoles >= 32) return wait('enrollment limit');

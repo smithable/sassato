@@ -42,7 +42,7 @@ function fixture(t, { placement = ['a', 'b', 'c'], start = [], maximum = 3 } = {
       `tr-${role}`, `w-${role}`, `k-${role}`, born, born);
   // A role that worked before and was retired: its checkout is known for a fresh start.
   const retired = (role) => as('human', () => s.event('supervisor-replace', role, 'retired', { reason: 'finished', checkout_id: checkout }));
-  const task = (title, more = {}) => as('human', () => addTask(s, { title, needs: 'opus', ...more })).id;
+  const task = (title, more = {}) => as('human', () => addTask(s, { title, needs: 'standard', ...more })).id;
   const doing = (role, title, area) => { const id = task(title, { area }); as(role, () => takeTask(s, id)); return id; };
   const done = (role, title, area) => { const id = doing(role, title, area); s.run("UPDATE tasks SET status='done' WHERE id=?", Number(id.slice(1))); return id; };
   const log = [];
@@ -207,7 +207,7 @@ test('a parked worker is never finished; it may get related work; an owned task 
   assert.equal(given.outcome, 'assigned'); assert.equal(given.role, 'a'); assert.equal(f.s.task(related).owner, 'a');
   // An owned task of a role with no live generation is not a reason to start that role.
   f.retired('b');
-  const owned = f.as('human', () => addTask(f.s, { title: 'Owned', owner: 'b', needs: 'opus' })).id;
+  const owned = f.as('human', () => addTask(f.s, { title: 'Owned', owner: 'b', needs: 'standard' })).id;
   const [said] = f.round().filter((p) => p.task === owned);
   assert.equal(said.outcome, 'waiting'); assert.match(said.reason, /starts none for a named task/);
   assert.equal(openStart(f.s, 'b'), undefined);
@@ -242,7 +242,7 @@ test('opted-out roles beside opted-in ones: untouched, and their tasks stay on t
   const f = fixture(t, { placement: ['a'] });
   f.done('b', 'B work', 'studio');
   f.live('a'); f.live('b');
-  const routed = f.as('human', () => addTask(f.s, { title: 'For b', forRole: 'b', needs: 'opus' })).id;
+  const routed = f.as('human', () => addTask(f.s, { title: 'For b', forRole: 'b', needs: 'standard' })).id;
   const open = f.task('In x', { area: 'studio' });
   const placed = f.round();
   assert.equal(placed.find((p) => p.task === routed), undefined, 'a task routed to an opted-out role is left alone');
@@ -303,7 +303,7 @@ test('a Codex worker fits only what placement gives Codex: a review, never an op
 test('review fixes: startNext never starts a placement role, even on work that came for it and with pick_start_roles (T4227)', (t) => {
   const f = fixture(t);
   f.as('human', () => setWorkspaceSettings(f.s, { pick_start_roles: ['a'] }));
-  f.as('human', () => addTask(f.s, { title: 'Came for a', owner: 'a', needs: 'opus' }));
+  f.as('human', () => addTask(f.s, { title: 'Came for a', owner: 'a', needs: 'standard' }));
   const next = f.as('lead', () => startNext(f.s, 'a', f.checkout));
   assert.match(next.reason, /placement step/);
   assert.equal(openStart(f.s, 'a'), undefined);
@@ -347,7 +347,7 @@ test('review fixes: a wait said for a version and reason is not said again after
 test('review round 2: a legacy finish start is refused once its role is in placement_roles (T4227)', (t) => {
   const f = fixture(t, { placement: ['b'] });
   f.as('human', () => setWorkspaceSettings(f.s, { pick_start_roles: ['a'] }));
-  const id = f.as('human', () => addTask(f.s, { title: 'Picked', owner: 'a', needs: 'opus' })).id;
+  const id = f.as('human', () => addTask(f.s, { title: 'Picked', owner: 'a', needs: 'standard' })).id;
   const { provider, model } = f.s.role('a');
   f.as('lead', () => f.s.event('supervisor-start', 'a', 'requested', { task: id, checkout: f.checkout, by: 'finish', picked: false, provider, model }));
   const asked = openStart(f.s, 'a');
@@ -374,7 +374,7 @@ test('review round 2: every start asked for counts against maximum_workers, whoe
   const f = fixture(t, { start: ['a'], placement: ['a'], maximum: 1 });
   f.retired('a');
   // A start for c, outside placement, asked for by a human and not yet answered.
-  const other = f.as('human', () => addTask(f.s, { title: 'For c', owner: 'c', needs: 'sonnet' })).id;
+  const other = f.as('human', () => addTask(f.s, { title: 'For c', owner: 'c', needs: 'light' })).id;
   f.as('lead', () => f.s.event('supervisor-start', 'c', 'requested', { task: other, checkout: f.checkout }));
   f.task('Needs a slot', { area: 'docs' });
   const [placed] = f.round();

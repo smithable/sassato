@@ -39,6 +39,13 @@ sassato workspace set --release-repositories example/app,example/api --remote-re
 An installation run by the assistant's session needs the first line before its last step. An installation grant given
 before is bound to the earlier settings and is given again.
 
+## Schema 56: `--needs` without a model's name
+
+A breaking change: `--needs opus` is now `--needs standard`, and `--needs sonnet` is `--needs light`. The migration
+renames them on every task; `core`, `review` and the tiers stay, and so does which model does what. A placement rule
+approved with the earlier words goes on working. Scripts that give or read the earlier words must change, and an earlier
+version does not open the database afterwards.
+
 For an existing workspace, inspect `workspace settings` and explicitly retain the
 `default_human` it needs. No role rename or named compatibility logic is needed. An
 authorized human can run:

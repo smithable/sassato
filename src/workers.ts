@@ -8,9 +8,8 @@ import { activeStop } from './control.js';
 import { check } from './errors.js';
 import { holdActive } from './install-hold.js';
 import { kindSubject } from './kinds.js';
-import { modelKey } from './merges.js';
-import { isModelTier, providerOfFamily } from './model-needs.js';
-import { classesFor, familyOf, placementCheck } from './placement.js';
+import { modelKey, classesFor, familyOf, isModelTier, type Models, providerOfFamily, USUAL_CLASS } from './models.js';
+import { placementCheck } from './placement.js';
 import { readyRows } from './pick.js';
 import { idleBlocker, requestIdleShutdown, workBlocker } from './supervisor-idle.js';
 import { areasClosedLast, releasedAt, said, SAME_FILES_MS, sendOffer } from './supervisor-next.js';
@@ -21,7 +20,8 @@ import { sessionsGone } from './supervisor-sessions.js';
 import { openStart, placesTaken, rolesAsked } from './supervisor-start.js';
 import { providerHold } from './usage-readings.js';
 import { freeName, onOffer, taskHeld } from './supervisor-workers.js';
-import { coordinators, MAX_WORKERS, roleAdvisor, saveWorkers, underWorkers, workspaceSettings, type WorkerEntry } from './workspace-settings.js';
+import { coordinators, MAX_WORKERS, roleAdvisor, saveWorkers, underWorkers, workspaceSettings, type WorkerEntry, modelsOf } from './workspace-settings.js';
+import { advisedNames, providerNamed, supervisedNames } from './providers.js';
 
 export type Model = Pick<WorkerEntry, 'model' | 'advisor'>;
 export const label = ({ model, advisor }: Model): string => advisor ? `${model}+${advisor}` : model;
@@ -34,14 +34,14 @@ export function keyOf(value: unknown): string | null {
 }
 
 /** MODEL[+ADVISOR], each an exact version: an alias such as opus moves by itself, so no number can hold for it. */
-export function parseModel(value: string): Model {
+export function parseModel(models: Models, value: string): Model {
   const [model, advisor = null, ...rest] = value.split('+').map(keyOf);
   check(model && !rest.length && (advisor || !value.includes('+')), `${value} is not MODEL or MODEL+ADVISOR`);
-  for (const name of [model, advisor]) check(name === null || CLAUDE_MODEL_ID.test(name) || /^gpt-\d/.test(name) && !!familyOf(name), `${name} is not an exact model; write it as claude-opus-5-6`);
-  const provider = providerOfFamily(familyOf(model));
-  check(provider === 'claude' || provider === 'codex', `${model}: only Claude and Codex workers run under the supervisor`);
-  check(!advisor || provider === 'claude' && providerOfFamily(familyOf(advisor)) === 'claude', 'Only a Claude model has an advisor, a Claude model too');
-  check(classesFor(provider, model, advisor).length, `${label({ model, advisor })} does no class of task`);
+  const provider = providerOfFamily(models, familyOf(models, model)), run = providerNamed(provider);
+  for (const name of [model, advisor]) check(name === null || familyOf(models, name) && (providerNamed(providerOfFamily(models, familyOf(models, name)))?.exact ?? /\d/).test(name), `${name} is not an exact model; write it with its version, such as claude-opus-5-6`);
+  check(run?.supervised, `${model}: only ${supervisedNames()} workers run under the supervisor`);
+  check(!advisor || run.advisor && providerOfFamily(models, familyOf(models, advisor)) === provider, `Only a ${advisedNames()} model has an advisor, a ${advisedNames()} model too`);
+  check(classesFor(models, provider, model, advisor).length, `${label({ model, advisor })} does no class of task`);
   return { model, advisor };
 }
 export function parseNumber(value: string): number {
@@ -49,11 +49,11 @@ export function parseNumber(value: string): number {
   return Number(value);
 }
 /** MODEL[+ADVISOR]=N[:reviews-only],…: the whole list in its order, as a human sets it. */
-export function parseWorkers(value: string): WorkerEntry[] {
+export function parseWorkers(models: Models, value: string): WorkerEntry[] {
   return value.split(',').map((part) => {
     const [, model, number, only] = /^([^=]+)=([^=:]*)(:reviews-only)?$/.exec(part.trim()) ?? [];
     check(model && number !== undefined, `${part.trim() || 'An empty entry'} is not MODEL[+ADVISOR]=N or MODEL[+ADVISOR]=N:reviews-only`);
-    return { ...parseModel(model), number: parseNumber(number), ...(only ? { reviews_only: true as const } : {}) };
+    return { ...parseModel(models, model), number: parseNumber(number), ...(only ? { reviews_only: true as const } : {}) };
   });
 }
 
@@ -61,7 +61,7 @@ export const same = (a: Model, b: Model): boolean => a.model === b.model && a.ad
 
 /** One number, by a human or a role in workers_setters. A model not listed yet goes last. Nothing that runs changes. */
 export function setWorkers(s: Store, value: string, number: string): Row {
-  const model = parseModel(value), n = parseNumber(number);
+  const model = parseModel(modelsOf(s), value), n = parseNumber(number);
   return s.tx(() => {
     const before = workspaceSettings(s).workers ?? [], was = before.find((e) => same(e, model))?.number ?? null;
     const after = was === null ? [...before, { ...model, number: n }] : before.map((e) => same(e, model) ? { ...e, number: n } : e);
@@ -95,9 +95,9 @@ function recorded(w: Row): Model | undefined {
   return { model, advisor: i < 0 ? null : keyOf(args[i + 1]) };
 }
 /** T4727: a name such as opus-2 or sonnet-opus-1 is for the models of its family, with an advisor of its second word. */
-export function nameFits(role: string, m: Model): boolean {
+export function nameFits(s: Store, role: string, m: Model): boolean {
   const [, family, advisor = null] = /^([a-z]+)(?:-([a-z]+))?-\d+$/.exec(role) ?? [];
-  return family === familyOf(m.model) && advisor === (m.advisor === null ? null : familyOf(m.advisor));
+  return family === familyOf(modelsOf(s), m.model) && advisor === (m.advisor === null ? null : familyOf(modelsOf(s), m.advisor));
 }
 export const countOf = (places: Place[], model: Model): number => places.filter((p) => same(p, model)).length;
 
@@ -168,9 +168,9 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
     let chosen: WorkerEntry | undefined, role = target ?? undefined;
     if (startedTwice(s, read, target ?? undefined, kind ?? undefined)) waits.push({ key: 'twice', text: 'started twice for this submission without a verdict' });
     else for (const entry of entries) {
-      const slot = kind ? kindSubject(kind) : undefined, family = familyOf(entry.model);
-      if (target ? !nameFits(target, entry) : slot!.family !== family || slot!.advisor_family && slot!.advisor_family !== familyOf(entry.advisor)) continue;
-      const why = readRefused(s, read, target ?? 'new reader', entry), count = taken(entry), held = providerHold(s, providerOfFamily(family)!, now);
+      const slot = kind ? kindSubject(kind) : undefined, family = familyOf(modelsOf(s), entry.model);
+      if (target ? !nameFits(s, target, entry) : slot!.family !== family || slot!.advisor_family && slot!.advisor_family !== familyOf(modelsOf(s), entry.advisor)) continue;
+      const why = readRefused(s, read, target ?? 'new reader', entry), count = taken(entry), held = providerHold(s, providerOfFamily(modelsOf(s), family)!, now);
       if (why) waits.push({ key: `unfit:${label(entry)}`, text: `${label(entry)} may not read it: ${why}` });
       else if (count >= entry.number) waits.push({ key: `full:${label(entry)}`, text: `${label(entry)} ${count} of ${entry.number}` });
       else if (held) waits.push({ key: `held:${label(entry)}`, text: `${label(entry)} held, ${held}` });
@@ -191,7 +191,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
   // A ready task with no worker: the first entry that may do it and has a free place starts fresh; else it waits.
   for (const row of rows) {
     if (given.has(row.id) || skip?.(row)) continue;
-    const target = (row.owner ?? row.for_role) as string | null, needs = String(row.needs ?? 'opus');
+    const target = (row.owner ?? row.for_role) as string | null, needs = String(row.needs ?? USUAL_CLASS);
     let models: WorkerEntry[] = entries;
     if (target && acting && !names.includes(target)) continue;
     if (target) {
@@ -202,7 +202,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
       const m = { model: keyOf(s.role(target).model) ?? 'unknown', advisor: keyOf(roleAdvisor(workspaceSettings(s), target)) };
       models = [entries.find((e) => same(e, m)) ?? { ...m, number: 0 }];
       // T4727: a name under the setting runs on whichever entry of its family has a place, not on the model it had last.
-      if (names.includes(target)) models = entries.filter((e) => nameFits(target, e));
+      if (names.includes(target)) models = entries.filter((e) => nameFits(s, target, e));
     }
     const waits: { key: string; text: string }[] = [];
     let chosen: WorkerEntry | undefined, role: string | undefined;
@@ -214,7 +214,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
       if (why) { if (why.rule || target) waits.push({ key: `unfit:${label(entry)}`, text: `${label(entry)} ${why.text}` }); continue; }
       // T4727: what is ready here is a task to do, never a read of someone's work.
       if (entry.reviews_only) { waits.push({ key: `reads:${label(entry)}`, text: `${label(entry)} reviews only` }); continue; }
-      const count = taken(entry), held = providerHold(s, providerOfFamily(familyOf(entry.model))!, now);
+      const count = taken(entry), held = providerHold(s, providerOfFamily(modelsOf(s), familyOf(modelsOf(s), entry.model))!, now);
       if (count >= entry.number) waits.push({ key: `full:${label(entry)}`, text: `${label(entry)} ${count} of ${entry.number}` });
       else if (held) waits.push({ key: `held:${label(entry)}`, text: `${label(entry)} held, ${held}` });
       else {
@@ -256,8 +256,8 @@ export function finishBySetting(s: Store, w: Row, io: Io = {}): Would | undefine
 /** Why this model may not do the task: its class or kind (`rule` false: another kind of work), or a placement rule. Work
  * named for a role keeps an older class or a kind that does not fit: whoever named it chose so. A tier always holds. */
 export function unfit(s: Store, row: Row, m: Model, named = false): { rule: boolean; text: string } | undefined {
-  const family = familyOf(m.model), advisor_family = familyOf(m.advisor), provider = providerOfFamily(family) ?? null, needs = String(row.needs ?? 'opus');
-  if ((!named || isModelTier(needs)) && !classesFor(provider, m.model, m.advisor).includes(needs)) return { rule: false, text: `does not do ${needs}` };
+  const family = familyOf(modelsOf(s), m.model), advisor_family = familyOf(modelsOf(s), m.advisor), provider = providerOfFamily(modelsOf(s), family) ?? null, needs = String(row.needs ?? USUAL_CLASS);
+  if ((!named || isModelTier(needs)) && !classesFor(modelsOf(s), provider, m.model, m.advisor).includes(needs)) return { rule: false, text: `does not do ${needs}` };
   if (row.for_kind && !named) {
     const kind = kindSubject(String(row.for_kind));
     if (kind.family !== family || kind.advisor_family && kind.advisor_family !== advisor_family) return { rule: false, text: `is not ${row.for_kind}` };

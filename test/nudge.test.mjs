@@ -340,7 +340,7 @@ for (const provider of ['claude','codex']) {
     const f=fixture(t), role=provider==='claude'?'fable':'worker';
     setRole(f.s,role,{kind:'agent',provider,model:provider==='claude'?'claude-opus':'codex'});
     setWorkspaceSettings(f.s,{nudge_escalate:'lead',...(provider==='claude'?{assistant:role}:{})});
-    addTask(f.s,{title:'General Opus queue',needs:'opus'});
+    addTask(f.s,{title:'General Opus queue',needs:'standard'});
     const blocked=f.as(role,()=>takeTask(f.s,addTask(f.s,{title:'Blocked'}).id));
     f.as(role,()=>blockTask(f.s,blocked.id,{kind:'agent',waitingOn:'a',body:'waiting'}));
     f.as(role,()=>markBusy(f.s,'free'));
@@ -388,7 +388,7 @@ test('T3737 pick offers obey the model, coordinator, routing, load, memory and o
   setWorkspaceSettings(s,{orchestrator:'lead-role',assistant:'assistant'});
   setRole(s,'critic',{kind:'agent',provider:'codex',model:'codex'});
   addTask(s,{title:'Someone else',forRole:'a',priority:100});
-  const task=addTask(s,{title:'General',needs:'opus'});
+  const task=addTask(s,{title:'General',needs:'standard'});
   for(const role of ['lead-role','assistant','critic'])assert.equal(offeredTask(s,role,room),undefined);
   assert.equal(offeredTask(s,'builder',room),task.id);
   assert.equal(offeredTask(s,'builder',{load:1e6,mem:5000}),undefined);
@@ -502,7 +502,7 @@ test('T4109 an old task starts its nudge interval when its blocker clears', asyn
 for (const provider of ['claude','codex']) {
   for (const free of [false,true]) {
     test(`T4220 ${provider} gives a capacity-only offer a full ${free?'free':'quiet'} interval across scans`,async t=>{
-      const f=fixture(t), role='builder', needs=provider==='claude'?'opus':'review';
+      const f=fixture(t), role='builder', needs=provider==='claude'?'standard':'review';
       const memory=join(f.dir,'meminfo');
       for(const [key,value] of Object.entries({SASSATO_JOB_MEMINFO:memory,SASSATO_JOB_CORES:'1000000'})){
         const before=process.env[key];

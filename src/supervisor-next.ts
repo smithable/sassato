@@ -12,8 +12,8 @@ import { askStart, noPlace, openStart, startable, type Asked } from './superviso
 import { change, pendingHandoff } from './tasks.js';
 import { currentReservation, holdOf, liveFor, slotOf } from './kinds.js';
 import { placementCheck, roleClasses } from './placement.js';
-import { isModelTier } from './model-needs.js';
 import { coordinators, nudgeChain, underWorkers, workspaceSettings } from './workspace-settings.js';
+import { isModelTier, USUAL_CLASS } from './models.js';
 
 /** A generation older than this is not offered the same files again: at its next task boundary it ends (astra-2, M15123). */
 export const SAME_FILES_MS = 8 * 3_600_000;
@@ -153,7 +153,7 @@ export function assertFinishStart(s: Store, role: string, asked: Finish): void {
     check(!refusal, `Placement refuses ${role} for ${asked.task}: ${refusal?.text}`, 4);
   }
   if (!asked.picked) return;
-  const r = s.role(role), needs = s.task(asked.task).needs ?? 'opus';
+  const r = s.role(role), needs = s.task(asked.task).needs ?? USUAL_CLASS;
   check(r.provider === asked.provider && r.model === asked.model, `${asked.task} was picked for ${asked.provider} ${asked.model}, and ${role} is now ${r.provider} ${r.model}`, 4);
   check(roleClasses(s, role).includes(needs), `${asked.task} now needs ${needs}, which ${role} (${r.model}) does not do`, 4);
   if (isModelTier(needs)) {

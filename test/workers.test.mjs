@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { pick } from '../dist/pick.js';
+import { DEFAULT_MODELS } from '../dist/models.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { processIdentity, send, setRole } from '../dist/coordination.js';
@@ -46,7 +47,7 @@ function fixture(t, { workers, maximum = 6, placement = [] } = {}) {
   const as = (role, fn) => { const before = s.actor; s.actor = role; try { return fn(); } finally { s.actor = before; } };
   const roles = ['opus-1', 'opus-2', 'opus-3', 'sonnet-opus-1', 'sol-1', 'sol-2'];
   for (const role of roles) setRole(s, role, role.startsWith('sol') ? { kind: 'agent', provider: 'codex', model: SOL } : { kind: 'agent', provider: 'claude', model: role.startsWith('sonnet') ? 'claude-sonnet-5-6' : NEW });
-  setWorkspaceSettings(s, { advisor: { 'sonnet-opus-1': NEW }, supervised_roles: roles, replace_roles: roles, actuate_roles: roles, real_roles: roles, finish_roles: roles, placement_roles: placement, ...(workers ? { workers: parseWorkers(workers) } : {}) });
+  setWorkspaceSettings(s, { advisor: { 'sonnet-opus-1': NEW }, supervised_roles: roles, replace_roles: roles, actuate_roles: roles, real_roles: roles, finish_roles: roles, placement_roles: placement, ...(workers ? { workers: parseWorkers(DEFAULT_MODELS, workers) } : {}) });
   const repo = join(dir, 'repo'); spawnSync('git', ['init', '-q', repo]);
   const checkout = registerCheckout(s, repo).checkout_id, controller = randomUUID();
   setSupervisorPolicy(s, { version: 1, controller_id: controller, controller_role: 'lead', worker_roles: roles, repository_ids: [], controller_lock: join(dir, 'c.lock'), maintenance_lock: join(dir, 'm.lock'), maximum_workers: maximum });
@@ -73,13 +74,13 @@ function fixture(t, { workers, maximum = 6, placement = [] } = {}) {
 const count = (f) => Object.fromEntries(workersReport(f.s).workers.concat(workersReport(f.s).not_listed).map((e) => [e.model, `${e.taken} of ${e.number}`]));
 
 test('the list is exact models in an order, each once, with a number from 0 to 32', (t) => {
-  assert.deepEqual(parseWorkers(`${NEW}=4, ${PAIR}=2,Claude Opus 5.5=0`), [
+  assert.deepEqual(parseWorkers(DEFAULT_MODELS, `${NEW}=4, ${PAIR}=2,Claude Opus 5.5=0`), [
     { model: NEW, advisor: null, number: 4 }, { model: 'claude-sonnet-5-6', advisor: NEW, number: 2 }, { model: OLD, advisor: null, number: 0 }]);
   for (const [bad, why] of [['opus=1', /exact model/], [`${NEW}+opus=1`, /exact model/], [`${NEW}=33`, /0 to 32/], [`${NEW}=-1`, /0 to 32/], [NEW, /=N/], [`${NEW}=1,`, /empty entry/i],
     ['claude-sonnet-5-6=1', undefined], ['claude-haiku-5-5=1', /no class of task/], [`${SOL}+${NEW}=1`, /Only a Claude model/], [`${NEW}+=1`, /MODEL\+ADVISOR/], [`${NEW}+${NEW}+${NEW}=1`, /MODEL\+ADVISOR/], ['gemini-helium=1', /exact model/], ['astra=1', /exact model/], [`${NEW}-x=1`, /exact model/]])
-    if (why) assert.throws(() => parseWorkers(bad), why, bad); else assert.equal(parseWorkers(bad).length, 1, 'the older sonnet class needs no advisor');
+    if (why) assert.throws(() => parseWorkers(DEFAULT_MODELS, bad), why, bad); else assert.equal(parseWorkers(DEFAULT_MODELS, bad).length, 1, 'the older sonnet class needs no advisor');
   const f = fixture(t);
-  assert.throws(() => setWorkspaceSettings(f.s, { workers: parseWorkers(`${NEW}=1,${NEW}=2`) }), /each model once/);
+  assert.throws(() => setWorkspaceSettings(f.s, { workers: parseWorkers(DEFAULT_MODELS, `${NEW}=1,${NEW}=2`) }), /each model once/);
 });
 
 test('a human or a role in workers_setters changes one number; only a human names the setters, the list and its order', (t) => {
@@ -91,7 +92,7 @@ test('a human or a role in workers_setters changes one number; only a human name
   assert.throws(() => f.as('opus-1', () => setWorkers(f.s, NEW, '1')), /workers_setters/);
   assert.deepEqual(f.as('lead', () => setWorkers(f.s, OLD, '0')), { model: OLD, was: 2, number: 0, taken: 0 });
   assert.equal(setWorkers(f.s, PAIR, '2').was, null);
-  assert.deepEqual(workspaceSettings(f.s), { ...before, workers_setters: ['lead'], workers: parseWorkers(`${NEW}=4,${OLD}=0,${PAIR}=2`) }, 'the order stands, a new model goes last, and nothing else moves');
+  assert.deepEqual(workspaceSettings(f.s), { ...before, workers_setters: ['lead'], workers: parseWorkers(DEFAULT_MODELS, `${NEW}=4,${OLD}=0,${PAIR}=2`) }, 'the order stands, a new model goes last, and nothing else moves');
   assert.equal(f.s.get("SELECT actor FROM events WHERE action='settings-updated' ORDER BY id DESC LIMIT 1 OFFSET 1").actor, 'lead');
   assert.throws(() => setWorkspaceSettings(f.s, { workers_setters: ['nobody'] }), /nobody/);
 });
@@ -132,7 +133,7 @@ test('a ready task starts on the first entry with a free place, falls to the nex
     [d]: `start ${PAIR}: 0 of 1 taken`, [e]: 'wait: tier-1: no model in workers does it',
   });
   // Rotation: the order is the preference, and the places taken by the old model do not count for the new one.
-  setWorkspaceSettings(f.s, { workers: parseWorkers(`${SOL}=1,${NEW}=2,${OLD}=0`) });
+  setWorkspaceSettings(f.s, { workers: parseWorkers(DEFAULT_MODELS, `${SOL}=1,${NEW}=2,${OLD}=0`) });
   f.live('opus-1', { model: OLD }); f.live('opus-2', { model: NEW });
   f.s.run("UPDATE tasks SET owner='opus-1',status='doing' WHERE id=?", Number(d.slice(1))); f.s.run("UPDATE tasks SET owner='opus-2',status='doing' WHERE id=?", Number(e.slice(1)));
   assert.deepEqual(f.says(), { [a]: `start ${SOL}: 0 of 1 taken`, [b]: `start ${NEW}: 1 of 2 taken`, [c]: `wait: tier-2: ${SOL} 1 of 1, ${NEW} 2 of 2, ${OLD} 1 of 0` });
@@ -247,7 +248,7 @@ test('the commands: the report for a reader and as JSON, a number set by a named
 });
 
 // T4726, step 2: a place is taken in the transaction that asks, and the request says what the start runs on.
-const own = (f, role, more = {}) => { const id = f.task(`For ${role}`, { needs: 'opus', ...more }); f.as(role, () => takeTask(f.s, id)); return id; };
+const own = (f, role, more = {}) => { const id = f.task(`For ${role}`, { needs: 'standard', ...more }); f.as(role, () => takeTask(f.s, id)); return id; };
 const FULL = /workers are all in use or asked for/;
 
 test('of two starts asked for at once, one takes the last place and the other is refused (T4726)', async (t) => {
@@ -276,7 +277,7 @@ test('every route that asks for a start is held to the ceiling, and a refusal or
   const f = fixture(t, { maximum: 1 });
   setWorkspaceSettings(f.s, { pick_start_roles: ['opus-2'] });
   const one = own(f, 'opus-1'), room = { load: 0, mem: 64_000 };
-  f.task('Next work', { needs: 'opus' });
+  f.task('Next work', { needs: 'standard' });
   const requests = () => f.s.get("SELECT count(*) n FROM events WHERE entity='supervisor-start' AND action='requested'").n;
   const routes = () => ({
     human: (() => { try { requestStart(f.s, 'opus-1', one, f.checkout); return 'asked'; } catch (e) { return e.message; } })(),
@@ -299,7 +300,7 @@ test('every route that asks for a start is held to the ceiling, and a refusal or
 
 test('a request says what the start runs on, and its place is that model\'s until its outcome (T4726)', (t) => {
   const f = fixture(t, { workers: `${PAIR}=1,${OLD}=0` });
-  requestStart(f.s, 'sonnet-opus-1', own(f, 'sonnet-opus-1', { needs: 'sonnet', effort: 'high' }), f.checkout);
+  requestStart(f.s, 'sonnet-opus-1', own(f, 'sonnet-opus-1', { needs: 'light', effort: 'high' }), f.checkout);
   const { provider, model, advisor, effort } = openStart(f.s, 'sonnet-opus-1');
   assert.deepEqual({ provider, model, advisor, effort }, { provider: 'claude', model: 'claude-sonnet-5-6', advisor: NEW, effort: 'high' });
   setRole(f.s, 'sonnet-opus-1', { model: OLD }); setWorkspaceSettings(f.s, { advisor: {} });
@@ -332,7 +333,7 @@ test('an entry for reviews only is passed over for a task and keeps its flag whe
   assert.equal(f.says()[named], `wait: tier-2: ${SOL} reviews only`);
   f.done('sol-2', 'service'); f.live('sol-2'); f.task('Same files', { area: 'service' });
   assert.match(f.says()['sol-2'], /^retire: .*no ready task on the same files/);
-  for (const bad of [`${SOL}=2:reads`, `${SOL}=2:`, `${SOL}:reviews-only`]) assert.throws(() => parseWorkers(bad), /reviews-only/, bad);
+  for (const bad of [`${SOL}=2:reads`, `${SOL}=2:`, `${SOL}:reviews-only`]) assert.throws(() => parseWorkers(DEFAULT_MODELS, bad), /reviews-only/, bad);
 });
 
 test('only a human moves names under the setting, and only workers can be moved (T4727)', (t) => {
@@ -502,7 +503,7 @@ test('the setting is asked again at the claim and at the commit of its start, an
   for (const [name, alter, why] of [
     ['a lower number', (f) => setWorkers(f.s, NEW, '0'), /1 places taken of 0/],
     ['the name taken out', (f) => setWorkspaceSettings(f.s, { workers_names: ['opus-2'] }), /no longer under it/],
-    ['reviews only', (f) => setWorkspaceSettings(f.s, { workers: parseWorkers(`${NEW}=1:reviews-only`) }), /for reviews only now/],
+    ['reviews only', (f) => setWorkspaceSettings(f.s, { workers: parseWorkers(DEFAULT_MODELS, `${NEW}=1:reviews-only`) }), /for reviews only now/],
     ['the task\'s tier', (f, id) => f.s.run("UPDATE tasks SET needs='tier-1' WHERE id=?", Number(id.slice(1))), /tier-1, which opus-1 .* does not do/],
   ]) {
     const f = moved(t, `${NEW}=1`, ['opus-1', 'opus-2']), id = f.task('A');
@@ -548,7 +549,7 @@ const acting = (f, role, fn) => {
   try { return fn(s); } finally { s.close(); }
 };
 const verdict = (f, role, id, approve) => acting(f, role, (s) => reviewTask(s, id, { approve, note: 'read it', expected_version: f.s.task(id).version }));
-const setModels = (f, workers) => setWorkspaceSettings(f.s, { workers: parseWorkers(workers) });
+const setModels = (f, workers) => setWorkspaceSettings(f.s, { workers: parseWorkers(DEFAULT_MODELS, workers) });
 
 test('a requested read starts its reader before a task to do, on an entry for reviews only too, and its task stays its author\'s (T4727)', (t) => {
   const f = moved(t, `${NEW}=1,${SOL}=1:reviews-only`, ['opus-1', 'opus-2', 'sol-1', 'sol-2']);

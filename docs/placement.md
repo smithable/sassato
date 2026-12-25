@@ -53,7 +53,8 @@ A human target, such as a human-only task, gets no placement findings.
     while any rule asks about building.
   - `--ui draft|change|complex-change|final-look`.
   - `--scope single-file`.
-  - `--scope architecture|business` explicitly names a decision reserved for Fable.
+  - `--scope architecture|business` explicitly names a decision, reserved for the families a workspace
+    lists for it.
   - `--critical` (only a human clears it). A task is critical when it carries this mark, has
     a category of the kind `critical` (sassato by default), or needs core. A required review alone
     does not make it critical.
@@ -71,18 +72,26 @@ A human target, such as a human-only task, gets no placement findings.
 
 ## Built-in checks
 
-With an explicit cross-provider `--needs` tier, `pick` and the supervisor use the same model and advisor match:
+The rules know models only by their family, and take everything about a family from one list: its provider, the names of
+its models, the tags of the work it does, its tier, and what is reserved for it. `sassato placement models` prints the
+list in force. [Below](#the-families-of-models) is how a human changes it.
 
-| Tier | Eligible families |
-| --- | --- |
-| `tier-1` | Astra or Fable |
-| `tier-2` | Sol or Opus |
-| `tier-3` | Terra or Sonnet configured with an Opus advisor |
+A task's `--needs` is a tag that some family has, or a tier (`tier-1`, the strongest, to `tier-3`). Unset is `standard`,
+and `core` also makes the task critical; every other tag means only what the list says. `pick` and the supervisor use the same match of model and advisor. The usual list has:
 
-Tier-tagged UI drafts go to Astra, and Astra does the final look. A dedicated final-look review task
-goes to Astra as its worker. Independence checks still apply when that task itself is reviewed.
-Legacy classes and the unset Opus default remain valid. The schema migration keeps all task values
-and references. `sassato placement tier-map` lists retagging candidates without changing records,
+| Family | Provider | Tags | Tier |
+| --- | --- | --- | --- |
+| `astra` | `codex` | `review` | `tier-1` |
+| `fable` | `claude` | | `tier-1` |
+| `opus` | `claude` | `standard`, `core` | `tier-2` |
+| `sol` | `codex` | `review` | `tier-2` |
+| `gemini` | `gemini` | | `tier-2`, only for tasks somebody named it for |
+| `sonnet` | `claude` | `light` | `tier-3` with an `opus` advisor |
+| `terra` | `codex` | `review` | `tier-3` |
+
+Tier-tagged UI drafts and final looks are reserved for `astra`, and architecture and business decisions for `fable`. A
+dedicated final-look review task goes to such a family as its worker. Independence checks still apply when that task
+itself is reviewed. `sassato placement tier-map` lists retagging candidates without changing records,
 and leaves named, active, human-only and ambiguous work for manual placement.
 
 - **Own work** (refuse, at read):
@@ -100,6 +109,38 @@ and leaves named, active, human-only and ambiguous work for manual placement.
 
   Sassato has no record that says a role is gone for good. A withdrawn hand-over or a retired
   generation does not say it either. Only a rule that names the role refuses it.
+
+## The families of models
+
+```sh
+sassato workspace set --as alice --models '{
+  "families": {
+    "oak": {"provider": "forest", "models": ["oak-*"], "does": ["standard", "core"], "tier": "tier-1"},
+    "astra": {"provider": "codex", "models": ["gpt-*-astra"], "does": ["review", "ui-review"], "tier": "tier-1"},
+    "haiku": null
+  },
+  "reserved": {"ui": [], "decisions": ["oak"]}
+}'
+```
+
+Only a human sets it. `default` brings back the usual list.
+
+- `families`: one with a name of the usual list takes its place, `null` takes it away, and the others stay. `provider` is
+  any word; `models` lists the names of its models, with `*` for any part. Optional are `does` (tags), `tier`,
+  `tier_with` (an advisor's family and the tier it gives, such as `{"oak": "tier-3"}`) and `named_only` (it gets only the
+  tasks somebody named it for).
+- A tag is a word of your own. With the list above `add 'Look at the page' --needs ui-review` is offered to `astra` alone,
+  since no other family has the tag. Another role that takes it by name gets a warning, not a refusal; a tier, `reserved`
+  or a rule refuses. A task keeps a tag that later left the list, and is offered to nobody until it is changed.
+- `reserved`: the families that alone make UI drafts and final looks (`ui`), and decisions (`decisions`). An empty list
+  reserves nothing. Work that needs `core` also wants a read by one of `decisions`.
+- `preferences`: a category's first and second choice for a small, a medium and a large task, such as
+  `{"docs": [["reed", "oak"], ["reed", "oak"], ["oak", "oak"]]}`; `review-PROVIDER` is for reading that provider's work.
+  A category that is not there gets no recommendation. It takes the place of the usual table.
+
+A role of any provider can take, do and read tasks. Sassato starts and supervises only the programs of `claude` and
+`codex`, since each is started, watched and asked for its usage in its own way; a session of another provider is started
+by hand.
 
 ## Rules
 

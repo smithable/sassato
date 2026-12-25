@@ -77,7 +77,7 @@ test('a workspace has its own categories, and each kind means what the default o
 
   setWorkspaceSettings(s, { categories: parseCategories('api=build, billing=critical,notes=light,ops,review=light') });
   assert.deepEqual(workspaceSettings(s).categories, { api: 'build', billing: 'critical', notes: 'light', ops: 'plain', review: 'light' });
-  const add = (category, o = {}) => addTask(s, { title: category, category, needs: 'opus', ...o });
+  const add = (category, o = {}) => addTask(s, { title: category, category, needs: 'standard', ...o });
   const api = add('api', { type: 'bug' }), billing = add('billing'), notes = add('notes'), ops = add('ops');
   assert.equal(s.task(api.id).category, 'api');
   assert.deepEqual([api, billing, notes, ops].map((task) => [isBuild(s, task), isCritical(s, task)]), [[true, false], [false, true], [false, false], [false, false]]);

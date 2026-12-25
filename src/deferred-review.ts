@@ -1,16 +1,15 @@
 import { send } from './coordination.js';
 import { check, id, integer, safe, text } from './errors.js';
-import { modelKey } from './merges.js';
-import { providerOfFamily } from './model-needs.js';
-import { familyOf, isCritical, placementCheck, snapshotOf } from './placement.js';
+import { modelKey, familyOf, providerOfFamily } from './models.js';
+import { isCritical, placementCheck, snapshotOf } from './placement.js';
 import { REPOSITORY } from './pull-requests.js';
 import type { Row, Store } from './storage.js';
-import { assistantWords, coordinators, isAssistant, workspaceSettings } from './workspace-settings.js';
+import { assistantWords, coordinators, isAssistant, workspaceSettings, modelsOf } from './workspace-settings.js';
+import { PROVIDERS } from './providers.js';
 
 const SHA = /^[a-f0-9]{40}$/i;
 const UTC_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const ELIGIBILITY_FRESH_MS = 5 * 60_000;
-const PROVIDERS = ['claude', 'codex', 'gemini'];
 const VERDICTS = ['none', 'low', 'medium', 'high', 'reject'];
 const STRENGTH: Record<string, number> = { fable: 3, astra: 3, gemini: 3, opus: 2, sol: 2, sonnet: 1, terra: 1, haiku: 1 };
 
@@ -34,11 +33,11 @@ const taskNumber = (value: unknown) => id(match(value, /^T[1-9]\d*$/, 'task'), '
 const itemId = (value: string) => integer(match(value, /^DR[1-9]\d*$/, 'review ID').slice(2), 'review ID', 1);
 const shortageId = (value: unknown) => integer(match(value, /^DS[1-9]\d*$/, 'shortage notice').slice(2), 'shortage notice ID', 1);
 const providerName = (value: unknown) => {
-  check(typeof value === 'string' && PROVIDERS.includes(value), 'Unknown deferred-review provider', 2);
+  check(typeof value === 'string' && Object.hasOwn(PROVIDERS, value), 'Unknown deferred-review provider', 2);
   return value;
 };
 const normalizedModel = (value: unknown) => modelKey(match(value, /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/, 'model'));
-const family = (model: string | null) => /^gemini(?:-|$)/.test(model ?? '') ? 'gemini' : familyOf(model);
+const family = (s: Store, model: string | null) => /^gemini(?:-|$)/.test(model ?? '') ? 'gemini' : familyOf(modelsOf(s), model);
 const repoNumber = (row: Row) => `${row.repository}#${row.pull}`;
 
 function caller(s: Store): string {
@@ -115,8 +114,8 @@ export function recoverReviewProvider(s: Store, notice: string, why: string, now
 
 function identity(s: Store, role: string) {
   const config = s.workRole(role), snapshot = snapshotOf(s, role), model = normalizedModel(config.model);
-  const modelFamily = family(model), advisor = snapshot.advisor ? family(normalizedModel(snapshot.advisor)) : null;
-  check(config.kind === 'agent' && modelFamily && providerOfFamily(modelFamily) === config.provider && (!snapshot.advisor || advisor),
+  const modelFamily = family(s, model), advisor = snapshot.advisor ? family(s, normalizedModel(snapshot.advisor)) : null;
+  check(config.kind === 'agent' && modelFamily && providerOfFamily(modelsOf(s), modelFamily) === config.provider && (!snapshot.advisor || advisor),
     'Unverified model or advisor family', 4);
   return { role, model, family: modelFamily, advisor, provider: config.provider, session: snapshot.session };
 }
@@ -368,13 +367,13 @@ export function verifyDeferredFix(s: Store, value: string, raw: unknown, now = n
         JOIN merge_authors a ON a.merge_id=g.id WHERE t.workspace_id=? AND t.task_id=? AND g.commit_sha=? AND g.merged_at>=?`,
       s.ws, task, commit, row.merged_at);
       check(authors.length > 0 && authors.every(author => {
-        const known = family(author.model), holder = author.role && s.get('SELECT name FROM roles WHERE workspace_id=? AND name=?', s.ws, author.role);
+        const known = family(s, author.model), holder = author.role && s.get('SELECT name FROM roles WHERE workspace_id=? AND name=?', s.ws, author.role);
         if (!known || !holder) return false;
         const recorded = s.get(`SELECT detail FROM events_all WHERE workspace_id=? AND entity='merge' AND action IN ('recorded','updated')
           AND json_valid(detail) AND json_extract(detail,'$.commit')=? ORDER BY id DESC LIMIT 1`, s.ws, commit);
         const model = recorded && JSON.parse(recorded.detail).author_models?.[author.role];
         return model && Object.hasOwn(model, 'advisor_family') && independent(reader, {
-          role: author.role, model: author.model, family: known, advisor: model.advisor_family, provider: providerOfFamily(known), session: model.session,
+          role: author.role, model: author.model, family: known, advisor: model.advisor_family, provider: providerOfFamily(modelsOf(s), known), session: model.session,
         });
       }), 'A verified, independently authored, task-linked fix merge is required', 4);
       return { task: `T${task}`, merge: commit };

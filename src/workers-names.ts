@@ -32,7 +32,7 @@ function byLists(settings: WorkspaceSettings, role: string): string[] {
 
 /** What the numbers do with a name under the setting, as they are now. */
 function byNumbers(s: Store, settings: WorkspaceSettings, role: string, runs: Model | undefined): string[] {
-  const places = placesOf(s), entries = settings.workers ?? [], fits = entries.filter((e) => nameFits(role, e));
+  const places = placesOf(s), entries = settings.workers ?? [], fits = entries.filter((e) => nameFits(s, role, e));
   const said = (e: { model: string; advisor: string | null; number: number; reviews_only?: boolean }): string => `${label(e)} ${countOf(places, e)} of ${e.number}${e.reviews_only ? ', reviews only' : ''}`;
   const number = runs && (entries.find((e) => same(e, runs))?.number ?? 0);
   return [
