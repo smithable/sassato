@@ -94,7 +94,7 @@ test("statistics show sassato's figures, the list price with its cached part, an
   const { calls, get } = await start(t, () => stats(), file);
   const { status, text } = await get("/stats");
   assert.equal(status, 200);
-  assert.deepEqual(calls, [["stats-page", "--days", "1", "--trend", "14"]]);
+  assert.deepEqual(calls.filter(([command]) => command !== "changes-page"), [["stats-page", "--days", "1", "--trend", "14"]]);
   const [x, y, z] = cells(text, "Models");
   // 1 million new at 4, 2 million cached at 0.5, 0.1 million out at 20.
   assert.deepEqual(x, ["model-x", "3,000,000", "2,000,000", "100,000", "$7.00|1 of 2 sessions|", "2", "4", "1"]);
@@ -113,7 +113,7 @@ test("statistics show sassato's figures, the list price with its cached part, an
 test("the graph of tasks per day has a word beside every colour, a table with its numbers, and a choice of days that keeps the rest", async (t) => {
   const { calls, get } = await start(t, () => stats());
   const { text } = await get("/stats?days=7&all=1&trend=30"), section = text.split('<section class="trend">')[1].split("</section>")[0];
-  assert.deepEqual(calls, [["stats-page", "--days", "7", "--trend", "30"]]);
+  assert.deepEqual(calls.filter(([command]) => command !== "changes-page"), [["stats-page", "--days", "7", "--trend", "30"]]);
   assert.match(section, /href="\/stats\?days=7&amp;trend=30&amp;all=1" aria-current="page">Last 30 days</);
   assert.match(section, /href="\/stats\?days=7&amp;all=1">14 days</);
   assert.match(section, /href="\/stats\?days=7&amp;trend=90&amp;all=1">90 days</);
@@ -165,6 +165,7 @@ test("both pages ask sassato at every request, and say when they are not allowed
   const { calls, get } = await start(t, ([command]) => !allowed && command !== "pending-questions" ? refusal()
     : command === "changes-page" ? changes() : command === "stats-page" ? stats() : { questions: [{ id: "H7", question: "workspace set --stats-viewers web-viewer" }] });
   for (const path of ["/changes", "/stats"]) assert.equal((await get(path)).status, 200);
+  // The menu keeps its own answer for a few seconds, so only the page itself asks here.
   allowed = false;
   for (const path of ["/changes", "/stats"]) {
     const { status, text } = await get(path);
@@ -173,7 +174,7 @@ test("both pages ask sassato at every request, and say when they are not allowed
     assert.doesNotMatch(text, /Title T|model-x/);
     if (path === "/stats") assert.match(text, /questions#H7/);
   }
-  assert.equal(calls.filter(([command]) => command === "changes-page").length, 2);
+  assert.equal(calls.filter(([command]) => command === "changes-page").length, 3, "the page twice, and the menu once");
 });
 
 test("a session that only waited is hidden, counted, and shown on request; a wait without a reason says so", async (t) => {
