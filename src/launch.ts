@@ -460,7 +460,7 @@ async function launchInternal(store:Store,roles:string[],options:LaunchOptions,r
     if(plan.terminal==='native') await runNative(store,plan,options,runtime);
     else {
       check(process.platform==='linux'&&!!process.env.WSL_DISTRO_NAME,'Windows Terminal launch must run inside WSL',3);
-      plan.executable=resolveExecutable(plan.provider,true);
+      plan.executable=resolveExecutable(plan.executable,true);
       const startup=startupRequest(store,plan.role);
       let release:(()=>void)|undefined,failed=false;
       try {

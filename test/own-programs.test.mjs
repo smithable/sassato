@@ -53,13 +53,14 @@ test("a session of any provider is started, registered and resumed by the worksp
 
 test('a session that can be woken runs under the supervisor from its first start to its replacement', async (t) => {
   const { worker, service, supervise, handingOver } = successorKit('builder'), f = managed(t), fake = supervise(t, f), { log, units, io } = service(t, f); fake.real();
-  copyFileSync(join(fake.bin, 'claude'), join(fake.bin, 'forest')); rmSync(join(fake.bin, 'claude'));
+  // Off PATH: only the whole path in the setting finds it.
+  const command = join(fake.bin, 'own', 'forest'); mkdirSync(join(fake.bin, 'own')); copyFileSync(join(fake.bin, 'claude'), command); rmSync(join(fake.bin, 'claude'));
   const configure = (forest) => asHuman(f, () => setWorkspaceSettings(f.s, { ...workspaceSettings(f.s), providers: { forest }, models: MODELS }));
   configure(FOREST);
   asHuman(f, () => setRole(f.s, 'builder', { provider: 'forest', model: 'oak-1', reasoning_effort: 'low' }));
   const ask = () => { const r = spawnSync(process.execPath, [resolve('bin/sassato.js'), 'supervise', 'start', 'builder', '--task', f.task.id, '--checkout', f.checkout.checkout_id, '--as', 'human', '--workspace', 'demo', '--json'], { env: { ...process.env, SASSATO_DB: f.db }, encoding: 'utf8' }); return { code: r.status, out: r.stdout, err: r.stderr }; };
   refused(ask(), /Only a role of codex or claude can be started supervised/);
-  configure(WOKEN);
+  configure({ ...WOKEN, session: { ...WOKEN.session, command } });
   json(ask()); await successorRound(f.s, Date.now(), io);
   await until(() => existsSync(fake.seen), 'the program started').catch((error) => { throw new Error(`${error.message} ${JSON.stringify(log)}`); });
   const { argv } = JSON.parse(readFileSync(fake.seen, 'utf8'));

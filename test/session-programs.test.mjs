@@ -18,6 +18,11 @@ test('no rule of the core asks which provider it is', () => {
   assert.doesNotMatch(readFileSync(new URL('cli.ts', folder), 'utf8'), /provider[^\n]{0,20}[!=]==\s*'(claude|codex|gemini)'/);
 });
 
+test('a program is looked up by its command, never by the name of its provider', () => {
+  const folder = new URL('../src/', import.meta.url);
+  for (const file of readdirSync(folder).filter((name) => name.endsWith('.ts'))) assert.doesNotMatch(readFileSync(new URL(file, folder), 'utf8'), /resolveExecutable\((\w+\.)?provider\b/, file);
+});
+
 test('each program starts, resumes and changes a session with arguments of its own', () => {
   assert.deepEqual(startedProviders(), ['codex', 'claude']); assert.equal(titles(), 'Claude and Codex');
   assert.equal(programOf('gemini'), undefined); assert.equal(programOf('constructor'), undefined); assert.equal(programOf(null), undefined);

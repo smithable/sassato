@@ -103,8 +103,9 @@ existing files are never overwritten. Markdown export is a readable snapshot, no
 replica. Import preserves raw source and provenance with digest confirmation and item identities.
 Ambiguity is surfaced for reconciliation; originals remain untouched.
 
-Optional future additions can be isolated modules: resource-gate adapters, richer policies,
-additional providers, channels or alternative drivers. No abstractions for those are imposed now.
+What is particular to a provider is behind one interface (`src/session-program.ts`), and a workspace can describe
+[providers of its own](providers.md). Other additions can be isolated modules: resource-gate adapters, richer policies,
+channels or alternative drivers. No abstractions for those are imposed now.
 The benchmark does not justify a resident service or cache.
 
 References: [Node SQLite](https://nodejs.org/api/sqlite.html),

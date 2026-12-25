@@ -5,7 +5,8 @@ worker a durable role, and it can recover its tasks, decisions, inbox and work i
 after a session reset or a change of provider.
 
 One SQLite file. No server, daemon, model calls or runtime npm dependencies.
-Works with Claude Code, Codex and manually started workers. MIT licensed.
+Works with Claude Code and Codex, with [any other agent program you describe](docs/providers.md), and with workers you
+start by hand. MIT licensed.
 
 The optional [repository code map](docs/index.md) indexes TypeScript/JavaScript
 symbols, imports and related tests without a workspace database or model calls.

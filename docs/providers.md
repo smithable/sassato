@@ -37,6 +37,9 @@ sassato launch builder
 Every start asks the program for `--version`, which must print one line and end. Permissions are the program's own: give
 its options for them in `args`. No value may begin with a dash, so an agent that sets its model cannot add an option.
 
+A changed description is used when a role is started anew. Under the supervisor a session that takes over from another
+keeps the arguments of the one before.
+
 A session with `background` waits for its own mail, as Claude does. Only such a session can run [under the
 supervisor](supervisor.md), be replaced by it and count as a [worker](workers-per-model.md), and it needs an interactive
 program that takes its first words as an argument. Say what the provider's models are for with
