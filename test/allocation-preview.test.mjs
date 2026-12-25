@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { previewAllocation as preview } from '../dist/allocation-preview.js';
-import { classesFor, LIGHT_CATEGORIES, PICK_MIN_MB } from '../dist/pick.js';
+import { classesFor, PICK_MIN_MB } from '../dist/pick.js';
+import { lightCategories } from '../dist/workspace-settings.js';
 
 function snapshot() {
   const workspace = 'fiction';
@@ -138,7 +139,7 @@ test('provider and checkout gates, template opt-in and machine room', () => {
     s.task.heavy = true;
     assert.equal(preview(s).role, undefined, JSON.stringify(patch));
   }
-  for (const category of LIGHT_CATEGORIES) {
+  for (const category of lightCategories({})) {
     const s = snapshot();
     s.room = { memoryMB: PICK_MIN_MB, highLoad: true, heavyBusy: false };
     s.task.category = category;
