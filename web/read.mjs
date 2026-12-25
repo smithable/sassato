@@ -130,9 +130,9 @@ export async function readChanges(read, days) {
   return { at: now.getTime(), value: await read("changes-page", "--since", since) };
 }
 
-/** The sums of today or of the last days, read afresh too, and the list prices kept on this computer, when there are any. */
-export async function readStats(read, days, prices) {
-  const [value, list] = await Promise.all([read("stats-page", "--days", String(days)), readPrices(prices)]);
+/** The sums of today or of the last days and the tasks per day, read afresh too, and the list prices kept on this computer, when there are any. */
+export async function readStats(read, days, trend, prices) {
+  const [value, list] = await Promise.all([read("stats-page", "--days", String(days), "--trend", String(trend)), readPrices(prices)]);
   return { at: Date.now(), value, prices: list };
 }
 
