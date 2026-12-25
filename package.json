@@ -15,6 +15,7 @@
     "bin",
     "dist",
     "web/server.mjs",
+    "web/now.mjs",
     "web/read.mjs",
     "web/render.mjs",
     "web/markdown.mjs",

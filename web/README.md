@@ -10,9 +10,14 @@ The first line, once and by a human, makes the read-only role the page reads as.
 attached to. It runs until Ctrl+C. The Questions page is for the workspace's default human, or its only one;
 `SASSATO_WEB_HUMAN` names another.
 
-Open <http://localhost:8300/> for sessions, <http://localhost:8300/tasks> for recent tasks or
-<http://localhost:8300/said> for what was said to the recorded roles, with the replies, and
-<http://localhost:8300/questions> for the questions that wait on one human, to read only.
+<http://localhost:8300/> opens on Now, one list in three parts: what waits for you (the open questions, each with the
+command that answers it, and the tasks only a human can do), what is stuck (a worker that does not answer, a task that
+waits for something else, a review nobody has taken for a day) and what is being worked on. A task stands in one part
+only. The menu has two more entries: All tasks, and History with the statistics, what was said and the changes. The
+changes are named there once a human has set them up.
+
+Every part has its address: `/tasks`, `/sessions`, `/questions`, `/history`, `/stats`, `/said` and `/changes`. The
+sessions stood on `/` before; `/?all=1` leads to `/sessions?all=1`.
 The web view listens on IPv4 loopback and accepts GET requests with the matching host.
 There are no browser scripts, external assets, or build dependencies.
 
@@ -24,7 +29,7 @@ filter uses the explicit `johan_feedback` boolean in the task JSON.
 
 The Said page also needs `said page`, which a human allows for the role:
 `sassato workspace set --said-viewers web-viewer --as HUMAN`. Until then it reads as unavailable
-and the other two work. Sassato withholds a text that may hold a secret, searches and pages before
+and the other pages work. Sassato withholds a text that may hold a secret, searches and pages before
 anything reaches the web view, which keeps none of it. Other pages on this machine, on another port
 too, can link here but not load or frame these pages.
 
@@ -35,18 +40,19 @@ with no human set, it reads as unavailable and the others work. Only http and ht
 become links. Questions recorded as asked by the human themself, as an import records them, are folded.
 Nothing of it is kept between requests, so a permission taken back ends it at once.
 
-Sessions opens on the roles whose process runs and that hold unfinished work; `/?all=1` shows every
+Sessions opens on the roles whose process runs and that hold unfinished work; `/sessions?all=1` shows every
 role. A role that should work and does not comes first, marked: its process is gone
 while it holds a task in work or review or the supervisor drives it, or it has not answered the
 supervisor in time. The age of a heartbeat is not used, as no session renews it while it works.
 
 Tasks opens on what is being worked on. The ready filters are addresses: `/tasks?view=working`,
-`waiting` (for the human named above), `feedback`, `next` and `finished` (today, in this machine's
-time zone). A search or a status, owner or label of one's own looks at every task. `waiting` counts
+`waiting` (for the human named above), `feedback`, `next`, `finished` (today, in this machine's
+time zone) and `all`, which the menu opens. A search or a status, owner or label of one's own looks at every task. `waiting` counts
 tasks with an open question only while the questions may be read, and says so when not.
 
-A page whose permission a human never gave says that it is not switched on yet, with the number of
-the open question that names its setting when that can be read.
+A page whose permission a human never gave says that it is not switched on yet, with the command that
+allows it, and the number of the open question that names its setting when that can be read. Now says in its own
+place which part it may not read, and shows the rest.
 
 Session and task snapshots cache for ten seconds in memory. Loading a page triggers a
 refresh if needed. The task list shows titles, statuses, owners and update times, and
@@ -55,11 +61,11 @@ Treat the page as local operational data. Keep it off reverse proxies and public
 
 ## Check
 
-Run `node --test test/web-view.test.mjs` with Node 24. Tests use synthetic data.
+Run `npm test -- test/web-view.test.mjs test/web-now.test.mjs` with Node 24. Tests use synthetic data.
 
 For a live foreground check after the viewer exists, run
 `sassato web --workspace my-project`, or in a checkout `SASSATO_WEB_WORKSPACE=my-project node web/server.mjs`, open the
-two pages, then stop the process. Confirm a recent session and checkpoint timestamp match Sassato, and
+pages, then stop the process. Confirm a recent session and checkpoint timestamp match Sassato, and
 filter the tasks by status, owner, feedback label and a known task ID.
 
 ## Changes and statistics
@@ -100,5 +106,5 @@ folder of the `claude` launcher (`~/.local/bin`): without it the page shows Clau
 `~/.config/systemd/user/sassato-web.service`, set its workspace and human to your own, reload the user manager and
 enable the unit with `systemctl --user enable --now sassato-web.service`.
 
-A unit that runs a copy of `server.mjs`, `read.mjs`, `render.mjs` and `markdown.mjs` with Node goes on working. Those four
-files must be of one commit, and it always listens on port 8300.
+A unit that runs a copy of `server.mjs`, `now.mjs`, `read.mjs`, `render.mjs` and `markdown.mjs` with Node goes on
+working. Those five files must be of one commit, and it always listens on port 8300.
