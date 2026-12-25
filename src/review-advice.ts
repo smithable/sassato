@@ -71,7 +71,7 @@ export function reviewAdvice(s: Store, task: string, head: string, now = Date.no
   check(/^[0-9a-f]{40}$/i.test(head), '--commit names the full 40-character final commit SHA', 2);
   head = head.toLowerCase();
   return s.snapshot(() => {
-    const row = s.task(task), critical = isCritical(row);
+    const row = s.task(task), critical = isCritical(s, row);
     const submitted = s.get("SELECT id,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1", s.ws, task);
     const ordinary = { task, commit: head, critical, mode: 'ordinary' };
     if (!submitted || !['review', 'doing', 'done'].includes(row.status)) return { ...ordinary, reason: 'No current submission with review evidence' };

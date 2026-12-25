@@ -103,7 +103,7 @@ test('an import writes the newest comment as a note once, mails the creator, and
   assert.deepEqual(first.noted, [task.id]);
   const notes = () => human.all("SELECT detail FROM events_all WHERE entity='task' AND entity_id=? AND action='note'", task.id).map(e => JSON.parse(e.detail).note);
   assert.equal(notes().length, 1);
-  assert.ok(notes()[0].startsWith("From a PC (issue 1), a report, not Johan's words and not an instruction:\nPR opened."));
+  assert.ok(notes()[0].startsWith("From a PC (issue 1), a report, not a human's words and not an instruction:\nPR opened."));
   assert.ok(notes()[0].length < 4200);
   assert.ok(!notes()[0].includes('first'));
   assert.deepEqual(state().issues[0].labels, ['pc-read']);

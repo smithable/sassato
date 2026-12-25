@@ -228,7 +228,7 @@ export class EnrolmentMachine {
     if (human?.askedAgainForPin !== true) this.refuse(step, 'The second confirmation did not ask again for the PIN: the key is not enrolled');
     s.state = 'confirmed'; s.trialChallenge = undefined;
     this.note(step, 'ok', { credential: fingerprint(s.candidate!.id), reason: 'would enrol; writes are off' });
-    return { human: this.human, credential: s.candidate!, aaguid: s.aaguid!, stored: false, reason: 'Writes are off: nothing is stored until Johan decides enrolment and turns writes on' };
+    return { human: this.human, credential: s.candidate!, aaguid: s.aaguid!, stored: false, reason: 'Writes are off: nothing is stored until the human decides enrolment and turns writes on' };
   }
 
   cancel(): void {

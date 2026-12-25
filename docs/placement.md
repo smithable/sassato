@@ -47,14 +47,16 @@ A human target, such as a human-only task, gets no placement findings.
 ## What a check reads
 
 - **Signals on the task**, set by whoever places it:
-  - `category` and `--type`. Building means category engine, studio or service with a type that
-    is not research, design, review or decision. A build category with no type gets a warning
+  - `category` and `--type`. Building means a category of the kind `build` (engine, studio or
+    service, unless the workspace has [its own list](commands.md#names-a-workspace-sets)) with a
+    type that is not research, design, review or decision. A build category with no type gets a warning
     while any rule asks about building.
   - `--ui draft|change|complex-change|final-look`.
   - `--scope single-file`.
   - `--scope architecture|business` explicitly names a decision reserved for Fable.
   - `--critical` (only a human clears it). A task is critical when it carries this mark, has
-    category sassato, or needs core. A required review alone does not make it critical.
+    a category of the kind `critical` (sassato by default), or needs core. A required review alone
+    does not make it critical.
 - **Authors**, kept apart from holders and earlier readers:
   1. The models in the commit trailers of the task's recorded merges. The merging role's advisor
      at the merge is kept beside each one.

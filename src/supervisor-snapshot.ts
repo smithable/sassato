@@ -9,6 +9,7 @@ import { getNotificationProgress } from './notification-progress.js';
 import { assertPhysicalIdentity } from './repository-identity.js';
 import { providerConfigurationNow } from './provider-configuration.js';
 import { allowedKind,SUPERVISED } from './supervisor-kind.js';
+import { assistantWords } from './workspace-settings.js';
 
 export const supervisorDigest=(value:unknown):string=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export function captureFixtureConfiguration(s:Store,role:string,program:string,files:string[]=[]):Row {
@@ -104,7 +105,7 @@ function capture(s:Store,role:string,checkout:string,directory:string,configurat
   if(!update && supervisorDigest(configuration)!==supervisorDigest(current)){
     const difference=configurationDifference(configuration,current).join('; ')||'its digest';
     check(false,purpose==='ready'
-      ? `Effective configuration changed for ${role} (${difference}). Idle shutdown and replacement both require human reconciliation. Save your checkpoint, tell the human assistant (HA) and stay in this session. Do not retry ready. An authorized human must end the session first, then run 'sassato supervise retire ${role} --reason TEXT'. Retire starts nothing.`
+      ? `Effective configuration changed for ${role} (${difference}). Idle shutdown and replacement both require human reconciliation. Save your checkpoint, tell ${assistantWords(s)} and stay in this session. Do not retry ready. An authorized human must end the session first, then run 'sassato supervise retire ${role} --reason TEXT'. Retire starts nothing.`
       : configurationChanged(role,difference),4);
   }
   const second=inspectCheckout(s,checkout,directory);

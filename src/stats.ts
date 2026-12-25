@@ -340,7 +340,7 @@ export function taskStats(s: Store, options: TaskStatsOptions = {}): Row {
       return { task: id, closed_at: r.closed_at, role: r.role, provider: r.provider, model: r.model, effort: r.task_effort ?? r.effort, category: r.category, size: r.size,
         minutes: r.minutes, blocked_minutes: r.blocked_minutes, refusals: r.refusals, review_rounds: r.review_rounds, reopenings: reopened.get(id) ?? 0, feedback: named.get(id) ?? 0,
         tokens: t ? { input: Math.round(t.input), output: Math.round(t.output), cached: Math.round(t.cached) } : null,
-        johan_feedback: Boolean(r.johan_feedback), verify: r.verify_note === null ? null : verifyOf([verifyNotes.get(Number(r.verify_note)) ?? '']),
+        human_feedback: Boolean(r.johan_feedback), johan_feedback: Boolean(r.johan_feedback), verify: r.verify_note === null ? null : verifyOf([verifyNotes.get(Number(r.verify_note)) ?? '']),
         human_answers: (JSON.parse(r.answered_questions) as string[]).map(q => ({ question: q, answer: answers.get(q) ?? null })) };
     });
     const group = (key: 'category' | 'size' | 'model' | 'effort') => {
@@ -350,7 +350,7 @@ export function taskStats(s: Store, options: TaskStatsOptions = {}): Row {
         [key]: value, count: list.length, median_minutes: median(list.map(t => t.minutes ?? NaN)), median_tokens: median(list.map(t => total(t.tokens ?? undefined))),
         review_rounds: list.reduce((n, t) => n + t.review_rounds, 0), refusals: list.reduce((n, t) => n + t.refusals, 0),
         reopenings: list.reduce((n, t) => n + t.reopenings, 0), feedback: list.reduce((n, t) => n + t.feedback, 0),
-        johan_feedback: list.filter(t => t.johan_feedback).length,
+        human_feedback: list.filter(t => t.human_feedback).length, johan_feedback: list.filter(t => t.human_feedback).length,
       }));
     };
     return {

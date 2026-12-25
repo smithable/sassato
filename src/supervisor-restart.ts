@@ -87,7 +87,7 @@ export function restartDead(s: Store, w: Row, now: number, io: RestartIo): void 
   }
   const launched = context.task_id as string, task = heldTask(s, role, launched), checkout = context.checkout_id as string;
   // T4728: a worker that holds nothing is free for its next task; the orchestrator without one would be gone with nobody told.
-  if (!task && coordinators(workspaceSettings(s).orchestrator).includes(role)) {
+  if (!task && coordinators(workspaceSettings(s)).includes(role)) {
     io.log({ event: 'restart', ...base, step: 'stand-down', reason: 'the orchestrator holds no task' });
     return io.block('restart refused', 'the generation is dead and the role holds no task to be started on: give it its standing task and start it again', { dead: `${w.id}:${generation}` });
   }

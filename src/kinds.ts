@@ -18,7 +18,7 @@ export function kindValue(value: string): string {
 /** Never a slot of any kind, read at each use: the orchestrator now, the coordinators, the controller, the askers and named_roles. */
 export function keptOut(s: Store): Set<string> {
   const settings = workspaceSettings(s);
-  return new Set([...coordinators(settings.orchestrator), getSupervisorPolicy(s)?.controller_role, ...(settings.handover_askers ?? []),
+  return new Set([...coordinators(settings), getSupervisorPolicy(s)?.controller_role, ...(settings.handover_askers ?? []),
     settings.nudge_escalate, ...(settings.named_roles ?? [])].filter((r): r is string => !!r));
 }
 

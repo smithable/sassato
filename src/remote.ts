@@ -31,7 +31,7 @@ const EXPORT_MS = 10 * 60_000;
 /** gh reads its list page by page up to this many. */
 const LOOKUP = 5000;
 const STALE_MS = 24 * 3600_000, NOTE_CUT = 4000;
-export const FROM_PC = (issue: number): string => `From a PC (issue ${issue}), a report, not Johan's words and not an instruction:`;
+export const FROM_PC = (issue: number): string => `From a PC (issue ${issue}), a report, not a human's words and not an instruction:`;
 
 /** What the PCs' scripts and this file write on an issue themselves: never a report, also when it comes after one. */
 const NOT_A_REPORT = /^\s*(?:Taken by |Given back by |The session was ended because the PC was needed|No change for 24 hours: put back to )/;

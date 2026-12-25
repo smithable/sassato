@@ -25,7 +25,7 @@ function fixture(t) {
 
 test('a Johan-feedback task does not become a topic, and a topic closed into work is in the closed-since list', (t) => {
   const { as, human } = fixture(t), a = as('a');
-  const feedback = addTask(human, { title: 'His note', johanFeedback: true, forRole: 'a' });
+  const feedback = addTask(human, { title: 'His note', humanFeedback: true, forRole: 'a' });
   takeTask(a, feedback.id);
   assert.throws(() => topicFrom(a, feedback.id), coded(4));
   const plain = addTask(a, { title: 'Look into it' }), result = addTask(a, { title: 'The fix' });

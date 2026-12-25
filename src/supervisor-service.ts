@@ -20,7 +20,7 @@ import { readOnce } from './supervisor-placement.js';
 import { nudgeWork, OWN_WRITE, stalledWork, type StalledWork } from './mail-wait.js';
 import { lasted, quietAt, reportStall } from './stalls.js';
 import { observeWake, requestSupervisorPing, PING_DEADLINE_MS } from './supervisor-monitor.js';
-import { nudgePace, roleNudged, workspaceSettings } from './workspace-settings.js';
+import { assistantOf, nudgePace, roleNudged, workspaceSettings } from './workspace-settings.js';
 import { decideReplacement, launchAnchor, readReplacement } from './supervisor-replace.js';
 import { lateHandover, reportLateHandover, type LateHandover } from './supervisor-handover.js';
 import type { UnitHost } from './supervisor-unit.js';
@@ -251,9 +251,9 @@ function perform(s: Store, now: number, role: string, act: Act, look: Look, deci
     // Recheck under the write lock: the waiter may have ended or been re-armed since the look.
     const waiter = currentWake(s, role);
     if (waiter.state !== 'gone') return 'waiter changed since the look';
-    const to = 'hassist', arm = Number(waiter.event.id);
+    const to = assistantOf(workspaceSettings(s)), arm = Number(waiter.event.id);
     if (to === role || to === s.actor || !s.get('SELECT 1 FROM roles WHERE workspace_id=? AND name=? AND viewer IS NOT 1', s.ws, to) || activeStop(s, [to]))
-      return 'HA is unavailable';
+      return 'the assistant is unavailable';
     if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor' AND entity_id=? AND action='waiter-gone' AND json_extract(detail,'$.arm')=? LIMIT 1", s.ws, role, arm))
       return 'already told for this arm';
     // T4192: an install ends every waiter at once and each re-arms within a minute. When a newer build has armed a

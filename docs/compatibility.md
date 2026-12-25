@@ -18,6 +18,11 @@ Programmatic callers use `askHuman` and `humanQueue`; the old named exports are 
 Markdown exports now use only `humans.md` for the human queue. Existing human role names,
 questions, answers and audit records remain unchanged.
 
+The mark `--johan-feedback` is now `--human-feedback`, and the JSON field `human_feedback` stands beside the old
+`johan_feedback`. The old flags and the old field stay. The assistant role, the task categories and the release's
+repositories are settings now; a workspace that sets none keeps the earlier names. Schema 55 takes the fixed list of
+categories off the task table and changes no value; an earlier version does not open the database after it.
+
 For an existing workspace, inspect `workspace settings` and explicitly retain the
 `default_human` it needs. No role rename or named compatibility logic is needed. An
 authorized human can run:

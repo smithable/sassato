@@ -77,7 +77,7 @@ export interface Place extends Model { role: string; state: string }
  * The controller, the orchestrator and the other coordinators are not workers.
  */
 export function placesOf(s: Store): Place[] {
-  const settings = workspaceSettings(s), out = new Set([...coordinators(settings.orchestrator), getSupervisorPolicy(s)?.controller_role]);
+  const settings = workspaceSettings(s), out = new Set([...coordinators(settings), getSupervisorPolicy(s)?.controller_role]);
   const at = (role: string): Model => ({ model: keyOf(s.role(role).model) ?? 'unknown', advisor: keyOf(roleAdvisor(settings, role)) });
   const places: Place[] = s.all('SELECT role,state,context FROM managed_workers WHERE workspace_id=? ORDER BY role', s.ws).map((w) => ({ role: String(w.role), state: String(w.state), ...recorded(w) ?? at(w.role) }));
   const held = new Set(places.map((p) => p.role));
@@ -196,7 +196,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
     if (target && acting && !names.includes(target)) continue;
     if (target) {
       // Named work is for that name's model. A name the supervisor does not run, or one that is there, is no concern here.
-      if (!policy?.worker_roles.includes(target) || s.role(target).kind !== 'agent' || coordinators(workspaceSettings(s).orchestrator).includes(target)
+      if (!policy?.worker_roles.includes(target) || s.role(target).kind !== 'agent' || coordinators(workspaceSettings(s)).includes(target)
         || s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, target) || openStart(s, target)
         || (names.includes(target) ? !sessionsGone(s, target) : s.get('SELECT 1 FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, target))) continue;
       const m = { model: keyOf(s.role(target).model) ?? 'unknown', advisor: keyOf(roleAdvisor(workspaceSettings(s), target)) };

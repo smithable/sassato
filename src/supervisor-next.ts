@@ -213,7 +213,7 @@ export function endEndedHolds(s: Store, which: (role: string) => boolean = () =>
 export function reportLong(s: Store, role: string, now: number): string | undefined {
   return s.tx(() => {
     const w = s.get("SELECT * FROM managed_workers WHERE workspace_id=? AND role=? AND state='running'", s.ws, role), settings = workspaceSettings(s);
-    if (!w || coordinators(settings.orchestrator).includes(role) || !(underWorkers(s, role) || settings.finish_roles?.includes(role)) || !(now - releasedAt(s, w) >= LONG_MS) || said(s, w, 'long')) return undefined;
+    if (!w || coordinators(settings).includes(role) || !(underWorkers(s, role) || settings.finish_roles?.includes(role)) || !(now - releasedAt(s, w) >= LONG_MS) || said(s, w, 'long')) return undefined;
     const held = s.all("SELECT id FROM tasks WHERE workspace_id=? AND owner=? AND status IN ('doing','review') ORDER BY id", s.ws, role).map((t) => `T${t.id}`);
     const to = (settings.replace_tells ?? nudgeChain(settings)).find((r) => r !== role && r !== s.actor);
     if (!held.length || !to) return undefined;

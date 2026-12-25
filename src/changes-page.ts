@@ -56,7 +56,7 @@ export function changesPage(s: Store, since: string, at = Date.now()): Row {
     check(s.role(reader).viewer === 1 && (settings.changes_viewers ?? []).includes(reader), 'The changes are read only by a viewer role a human named with workspace set --changes-viewers', 3);
     const from = Date.parse(since);
     check(!Number.isNaN(from) && at - from <= DAYS * 86_400_000, `--since takes a date of the last ${DAYS} days, such as 2026-12-10`, 2);
-    const evidence = readEvidence(settings.release_evidence, at), judged = new Map<number, { open: boolean; verify: string | null }>();
+    const evidence = readEvidence(settings.release_evidence, at, settings.release_repositories), judged = new Map<number, { open: boolean; verify: string | null }>();
     const judge = (task: Row) => {
       let result = judged.get(task.id);
       if (!result) {

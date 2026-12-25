@@ -11,7 +11,7 @@ import { send } from './coordination.js';
 import { holdActive, holdReason } from './install-hold.js';
 import { placementCheck, roleClasses } from './placement.js';
 import { isModelTier } from './model-needs.js';
-import { barredRoles, LIGHT_CATEGORIES, pick, PICK_MIN_MB, placementWarning, readyRows, type PickOptions } from './pick.js';
+import { barredRoles, pick, PICK_MIN_MB, placementWarning, readyRows, type PickOptions } from './pick.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { askStart, noPlace, openStart, placesTaken, START, startable } from './supervisor-start.js';
@@ -21,7 +21,7 @@ import { change, pendingHandoff } from './tasks.js';
 import { endReservation, WORKERS_BY } from './supervisor-next.js';
 import { fresh as kindFresh, holdOf, liveFor, slotOf, slotsOf } from './kinds.js';
 import { idleBlocker } from './supervisor-idle.js';
-import { settingsNow, underWorkers, withSettings, workspaceSettings } from './workspace-settings.js';
+import { categoryKind, settingsNow, underWorkers, withSettings, workspaceSettings } from './workspace-settings.js';
 
 export const PLACEMENT = 'supervisor-placement';
 /** The start request's `by` for a start the placement step asked for. */
@@ -68,7 +68,7 @@ export function noRoomNow(s: Store, row: Row, room: Room | undefined, heavyGiven
   // One heavy task a round, as the pick shows one: none it gave this round runs yet.
   if (row.heavy === 1 && heavyGiven) return 'a heavy task was given already this round';
   if (row.heavy === 1 && (heavyRunning || high)) return high ? 'it is heavy and the load is high' : 'it is heavy and a heavy job runs';
-  if (high && !LIGHT_CATEGORIES.includes(String(row.category))) return 'the load is high and it is not light work';
+  if (high && categoryKind(workspaceSettings(s), row.category) !== 'light') return 'the load is high and it is not light work';
   return undefined;
 }
 

@@ -72,7 +72,7 @@ export function pickWithAdvice(s: Store, options: PickOptions = {}, now = Date.n
             return eligible(s, task, role, now) && !!liveWorker(s, role.name) &&
               !s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND (owner=? OR for_role=?) AND status IN ('open','doing','review')", s.ws, role.name, role.name);
           });
-          const restriction = source.placement === 'out' ? 'no new starts' : source.placement === 'reserve' ? 'reserve for HA, coordination and required reviews' : 'prefer a healthy provider for new work';
+          const restriction = source.placement === 'out' ? 'no new starts' : source.placement === 'reserve' ? 'reserve for the assistant, coordination and required reviews' : 'prefer a healthy provider for new work';
           const reason = `${source.provider}: ${restriction}${alternate ? '' : '. No eligible idle alternative with known headroom'}`;
           return {
             state: source.placement,

@@ -129,7 +129,7 @@ test('the refusal names the missing line, why this task needs it and the way on'
   assert.match(both, /the Evidence line and the Verify line are missing/); assert.match(both, /--evidence "what shows it" --verify "PAGE, release \| COMMAND"/);
   f.run('builder', ['note', id, 'Evidence: sassato#234 merged as 8cc4682d']);
   const verify = refusal(id);
-  assert.match(verify, /the Verify line is missing/); assert.match(verify, /because this task is marked Johan feedback/); assert.doesNotMatch(verify, /Evidence/);
+  assert.match(verify, /the Verify line is missing/); assert.match(verify, /because this task is marked human feedback/); assert.doesNotMatch(verify, /Evidence/);
   const s = new Store(join(f.dir, 'state.db'), undefined, {});
   try { assert.deepEqual(s.all('SELECT reason FROM refusals ORDER BY id').map((r) => r.reason), ['missing line: Evidence', 'missing line: Evidence, Verify', 'missing line: Verify']); } finally { s.close(); }
 });

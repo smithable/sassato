@@ -17,14 +17,14 @@ test('a viewer is made by a human as a new role and only reads status, checkpoin
   assert.equal(run(f,['tasks'],'builder').code,0);
 });
 
-test('the Johan feedback mark is explicit in task JSON; anyone who writes the task sets it, only a human clears it (T2497)',t=>{
+test('the human feedback mark is explicit in task JSON; anyone who writes the task sets it, only a human clears it; its older name still works (T2497)',t=>{
   const f=fixture(t);
-  const added=run(f,['add','a report','--johan-feedback'],'builder');assert.equal(added.code,0,added.err+added.out);const task=JSON.parse(added.out);assert.equal(task.johan_feedback,true);
-  const plain=JSON.parse(run(f,['add','another'],'builder').out);assert.equal(plain.johan_feedback,false);
-  const listed=JSON.parse(run(f,['tasks'],'builder').out);const rows=listed.items;assert.equal(rows.find(r=>r.id===task.id).johan_feedback,true);assert.equal(rows.find(r=>r.id===plain.id).johan_feedback,false);
+  const added=run(f,['add','a report','--human-feedback'],'builder');assert.equal(added.code,0,added.err+added.out);const task=JSON.parse(added.out);assert.deepEqual([task.human_feedback,task.johan_feedback],[true,true]);
+  const plain=JSON.parse(run(f,['add','another'],'builder').out);assert.deepEqual([plain.human_feedback,plain.johan_feedback],[false,false]);
+  const listed=JSON.parse(run(f,['tasks'],'builder').out);const rows=listed.items;assert.equal(rows.find(r=>r.id===task.id).human_feedback,true);assert.equal(rows.find(r=>r.id===plain.id).johan_feedback,false);
   const set=run(f,['update',plain.id,'--expect',String(plain.version),'--johan-feedback'],'builder');assert.equal(set.code,0,set.err+set.out);assert.equal(JSON.parse(set.out).johan_feedback,true);
-  const clear=run(f,['update',plain.id,'--expect',String(JSON.parse(set.out).version),'--no-johan-feedback'],'builder');assert.notEqual(clear.code,0);assert.match(clear.err+clear.out,/human/i);
-  const human=run(f,['update',plain.id,'--expect',String(JSON.parse(set.out).version),'--no-johan-feedback'],'human');assert.equal(human.code,0,human.err+human.out);assert.equal(JSON.parse(human.out).johan_feedback,false);
+  const clear=run(f,['update',plain.id,'--expect',String(JSON.parse(set.out).version),'--no-human-feedback'],'builder');assert.notEqual(clear.code,0);assert.match(clear.err+clear.out,/human/i);
+  const human=run(f,['update',plain.id,'--expect',String(JSON.parse(set.out).version),'--no-johan-feedback'],'human');assert.equal(human.code,0,human.err+human.out);assert.equal(JSON.parse(human.out).human_feedback,false);
 });
 
 test('a viewer is never given work or mail: add --for/--owner, update --for, handoff, send, and a broadcast skip it (T2502)',t=>{

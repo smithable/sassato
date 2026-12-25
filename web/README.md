@@ -73,6 +73,11 @@ history, is no proof. It writes one file,
 whole or not at all, and a failed look replaces the proof from before. `sassato changes-page` reads that file once a
 human has named it with `sassato workspace set --release-evidence PATH --as HUMAN`.
 
+For another service, set `RELEASE_HEALTH` to its https address, which answers `ok STAMP COMMIT COMMIT …` (a 14-digit time
+and one commit for each repository), and `RELEASE_CLONES` to `owner/name=/path/to/clone,…` in the same order. They take
+the place of `RELEASE_CLOUD_CLONE` and `RELEASE_ENGINE_CLONE`. Name the same repositories to Sassato with
+`sassato workspace set --release-repositories OWNER/NAME,... --as HUMAN`.
+
 `sassato-release.service` and `sassato-release.timer` are the proposed units: every ten minutes, into
 `~/.local/share/sassato-web/release.json`. Check the clones' paths in the service before an approved installation.
 

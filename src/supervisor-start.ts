@@ -81,7 +81,7 @@ export const rolesAsked = (s: Store): string[] =>
  * Every count against that ceiling asks this one; whether a record is sound is asked of every record all the same.
  */
 export function takesPlace(s: Store): (role: string) => boolean {
-  const out = coordinators(workspaceSettings(s).orchestrator);
+  const out = coordinators(workspaceSettings(s));
   return (role) => !out.includes(role);
 }
 

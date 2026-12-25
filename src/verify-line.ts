@@ -5,12 +5,12 @@ import type { Row, Store } from './storage.js';
 
 /**
  * T2436: work that began as a human's feedback is closed with a line that says where he can check it.
- * 'Verify: <a smithable.ai page and the release it is in> | <a local command>', or 'Verify: nothing to see: <why>'.
+ * 'Verify: <a page and the release it is in> | <a local command>', or 'Verify: nothing to see: <why>'.
  */
 export const VERIFY_FORM = [
-  'Verify: <a smithable.ai page and the release it is in> | <a local command>',
+  'Verify: <a page and the release it is in> | <a local command>',
   'Both halves are needed, with text on each side of the | (T2901). For example:',
-  '  Verify: https://smithable.ai/apps, release 0.9.3 | pnpm test -- packages/core',
+  '  Verify: https://example.com/apps, release 0.9.3 | pnpm test -- packages/core',
   'For a change with no page to look at, instead:',
   '  Verify: nothing to see: <why>',
 ].join('\n');
@@ -91,7 +91,7 @@ export function requireLines(task: string, missing: { evidence: boolean; verify:
     `${task} is not closed: the ${names.join(' line and the ')} line ${names.length > 1 ? 'are' : 'is'} missing. Add what is missing and repeat; the task is still yours and needs no hand-over. In one step:`,
     `  ${command}`,
     ...(missing.evidence ? [`Evidence, because a session closes the task: a note or submission by you on it needs a line, with at least ten characters after the label (in --ref, or in another role's note, it does not count):\n${EVIDENCE_FORM}`] : []),
-    ...(missing.verify ? [`Verify, because this task is marked Johan feedback: a note or submission on it needs a line (in --ref it does not count):\n${VERIFY_FORM}`] : []),
+    ...(missing.verify ? [`Verify, because this task is marked human feedback: a note or submission on it needs a line (in --ref it does not count):\n${VERIFY_FORM}`] : []),
   ].join('\n'), 4, `missing line: ${names.join(', ')}`);
 }
 

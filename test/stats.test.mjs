@@ -210,7 +210,7 @@ test('a task takes a category and a size at add and update; unknown values are r
 
 test('done writes one row with the holder, its model, minutes, blocked minutes, refusals, verdicts, the Verify line and a human answer (T3033)',t=>{
   const s=fixture(t);s.actor='lead';
-  const task=addTask(s,{title:'Measured',category:'sassato',size:'small',effort:'high',johanFeedback:true,reviewRequired:true,forRole:'a'});
+  const task=addTask(s,{title:'Measured',category:'sassato',size:'small',effort:'high',humanFeedback:true,reviewRequired:true,forRole:'a'});
   s.actor='a';takeTask(s,task.id);
   const blocked=blockTask(s,task.id,{body:'Waits on b',kind:'agent',waitingOn:'b'});
   const blocker=s.get("SELECT id FROM blockers WHERE task_id=?",Number(task.id.slice(1))).id;

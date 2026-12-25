@@ -469,7 +469,7 @@ If `supervise ready` reports **Effective configuration changed**, the worker is 
 The refusal (exit 4) leaves its generation, assignment, original configuration digest and saved
 checkpoint intact. It writes no ready transition or brief and requests no new work.
 
-1. **Worker.** Save a checkpoint, tell the human assistant (HA) which role and generation were
+1. **Worker.** Save a checkpoint, tell the assistant which role and generation were
    refused, and stay in the current session. Follow STOP if requested. Do not retry ready,
    rewrite the digest, end the session yourself or start a replacement. The diagnostic goes to
    the caller. HA gets no automatic notice of this refusal, and the supervisor asks for idle

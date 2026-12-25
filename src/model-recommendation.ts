@@ -61,7 +61,7 @@ export function recommend(s: Store, task: Row, roles: Row[], settings: Workspace
     models = ['fable']; reason = `${task.scope} decision`;
   } else if (task.ui === 'draft' || (task.ui === 'final-look' && review)) {
     models = ['astra']; reason = 'UI draft or final look';
-  } else if (review && isCritical(task)) {
+  } else if (review && isCritical(s, task)) {
     models = [authors.some(a => a.family === 'astra') ? 'fable' : 'astra']; reason = 'critical review';
   } else if (!review && task.critical) {
     models = ['opus', 'opus']; reason = 'critical implementation';

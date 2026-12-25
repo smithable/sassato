@@ -74,7 +74,7 @@ export function topicFrom(s: Store, task: string): Row {
     check(!isTopic(row), `T${row.id} is already a topic`, 4);
     check(!row.human_only, 'Human-only work cannot become a topic', 3);
     // A topic closes without done's guards, so work those guards watch stays work (T2966).
-    check(!row.johan_feedback, `T${row.id} is Johan's feedback: it closes with done, its Verify line and result`, 4);
+    check(!row.johan_feedback, `T${row.id} is marked human feedback: it closes with done, its Verify line and result`, 4);
     requireWordsCleared(s, row);
     // A topic closes into follow-ups without a review, so work that requires one stays work.
     check(!row.review_required, `T${row.id} requires a review: only work without one becomes a topic`, 4);
