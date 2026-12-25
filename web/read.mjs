@@ -8,11 +8,12 @@ const roleName = /^[a-z][a-z0-9_-]*$/i;
 export const refused = (error) => error?.code === 3;
 const taskId = /^T[1-9]\d*$/;
 
-export function readSassato(workspace) {
+/** Reads as the viewer role, with the `sassato` on PATH or the program and first arguments given. */
+export function readSassato(workspace, [program, ...first] = ["sassato"], env = process.env) {
   return async (...command) => {
-    const { stdout } = await exec("sassato", [
-      ...command, "--workspace", workspace, "--as", "web-viewer", "--json",
-    ], { timeout: 5000, maxBuffer: 8 * 1024 * 1024, encoding: "utf8" });
+    const { stdout } = await exec(program, [
+      ...first, ...command, "--workspace", workspace, "--as", "web-viewer", "--json",
+    ], { timeout: 5000, maxBuffer: 8 * 1024 * 1024, encoding: "utf8", env });
     return JSON.parse(stdout);
   };
 }
