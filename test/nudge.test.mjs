@@ -339,7 +339,7 @@ for (const provider of ['claude','codex']) {
   test(`T3737 ${provider} records no work without waking, resumes on assignment, preserves urgent and STOP`, async t => {
     const f=fixture(t), role=provider==='claude'?'fable':'worker';
     setRole(f.s,role,{kind:'agent',provider,model:provider==='claude'?'claude-opus':'codex'});
-    setWorkspaceSettings(f.s,{nudge_escalate:'lead'});
+    setWorkspaceSettings(f.s,{nudge_escalate:'lead',...(provider==='claude'?{assistant:role}:{})});
     addTask(f.s,{title:'General Opus queue',needs:'opus'});
     const blocked=f.as(role,()=>takeTask(f.s,addTask(f.s,{title:'Blocked'}).id));
     f.as(role,()=>blockTask(f.s,blocked.id,{kind:'agent',waitingOn:'a',body:'waiting'}));
