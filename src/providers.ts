@@ -1,13 +1,57 @@
+import { isAbsolute } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CLAUDE_MODEL_ID } from './claude-model.js';
+import { check } from './errors.js';
 
-/** What sassato can do with a provider's program. A provider that is not here can have roles and models, but is started by hand. */
-interface Provider { name: string; supervised: boolean; advisor: boolean; exact?: RegExp }
+export interface Provider {
+  name: string;
+  /** Whether the supervisor can start and watch its sessions. Another provider's are started by hand. */
+  supervised: boolean;
+  advisor: boolean;
+  exact?: RegExp;
+  /** The program that says how much of its limits is used, and its arguments. */
+  usage?: string[];
+}
+const shipped = (file: string): string[] => [process.execPath, fileURLToPath(new URL(`../extensions/${file}`, import.meta.url))];
 export const PROVIDERS: Record<string, Provider> = {
-  claude: { name: 'Claude', supervised: true, advisor: true, exact: CLAUDE_MODEL_ID },
-  codex: { name: 'Codex', supervised: true, advisor: false, exact: /^gpt-\d/ },
+  codex: { name: 'Codex', supervised: true, advisor: false, exact: /^gpt-\d/, usage: shipped('codex-usage.mjs') },
+  claude: { name: 'Claude', supervised: true, advisor: true, exact: CLAUDE_MODEL_ID, usage: shipped('claude-usage.mjs') },
   gemini: { name: 'Gemini', supervised: false, advisor: false },
 };
+
+/** A workspace's own part. usage null: its limits are not read. */
+export type ProvidersSetting = Record<string, { name?: string; usage?: string[] | null }>;
+export function mergeProviders(own: ProvidersSetting = {}): Record<string, Provider> {
+  const merged = { ...PROVIDERS };
+  for (const [key, given] of Object.entries(own)) {
+    const { usage, ...before } = Object.hasOwn(merged, key) ? merged[key] : { name: key, supervised: false, advisor: false, usage: undefined };
+    const program = given.usage === undefined ? usage : given.usage;
+    merged[key] = { ...before, ...(given.name ? { name: given.name } : {}), ...(program ? { usage: program } : {}) };
+  }
+  return merged;
+}
+const plain = (value: unknown, most: number): value is string => typeof value === 'string' && value.length > 0 && value.length <= most && !/[\0\r\n]/.test(value);
+export function validateProviders(value: unknown): ProvidersSetting {
+  const object = (each: unknown): each is Record<string, unknown> => each !== null && typeof each === 'object' && !Array.isArray(each);
+  check(object(value) && Object.keys(value).length <= 32, 'providers maps up to 32 names to providers', 2);
+  for (const [key, given] of Object.entries(value)) {
+    const label = `providers.${key}`;
+    check(/^[a-z][a-z0-9-]{0,31}$/.test(key), `${label}: a provider's name is one lowercase word`, 2);
+    check(object(given) && Object.keys(given).every(field => ['name', 'usage'].includes(field)), `${label} takes name and usage`, 2);
+    check(given.name === undefined || plain(given.name, 40), `${label}.name is a short text`, 2);
+    check(given.usage === undefined || given.usage === null || Array.isArray(given.usage) && given.usage.length > 0 && given.usage.length <= 20 && given.usage.every(each => plain(each, 1000)) && isAbsolute(given.usage[0]),
+      `${label}.usage lists a program by its whole path and its arguments, or is null`, 2);
+  }
+  return value as ProvidersSetting;
+}
+export function parseProviders(text: string): ProvidersSetting {
+  check(text.length <= 20_000, '--providers takes at most 20000 characters', 2);
+  let given: unknown;
+  try { given = JSON.parse(text); } catch { check(false, '--providers takes JSON, or default; see docs/providers.md', 2); }
+  return validateProviders(given);
+}
+
 export const providerNamed = (provider: string | null | undefined): Provider | undefined => provider && Object.hasOwn(PROVIDERS, provider) ? PROVIDERS[provider] : undefined;
-const named = (keep: (provider: Provider) => boolean) => Object.values(PROVIDERS).filter(keep).map(({ name }) => name).join(' and ');
+const named = (keep: (provider: Provider) => boolean) => Object.values(PROVIDERS).filter(keep).map(({ name }) => name).sort().join(' and ');
 export const supervisedNames = (): string => named(({ supervised }) => supervised);
 export const advisedNames = (): string => named(({ advisor }) => advisor);

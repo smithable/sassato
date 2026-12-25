@@ -23,6 +23,6 @@ function walk(dir) {
     }
   }
 }
-for(const dir of ['src','bin','scripts','test','examples'])walk(dir);
+for(const dir of ['src','bin','extensions','scripts','test','examples'])walk(dir);
 for(const message of checkChanges('.')){console.error(message);errors++;}
 if(errors)process.exitCode=1;else console.log(`Lint passed (${files} source/script/test files).`);

@@ -4,8 +4,7 @@ import { modelKey, familyOf, providerOfFamily } from './models.js';
 import { isCritical, placementCheck, snapshotOf } from './placement.js';
 import { REPOSITORY } from './pull-requests.js';
 import type { Row, Store } from './storage.js';
-import { assistantWords, coordinators, isAssistant, workspaceSettings, modelsOf } from './workspace-settings.js';
-import { PROVIDERS } from './providers.js';
+import { providersOf, assistantWords, coordinators, isAssistant, workspaceSettings, modelsOf } from './workspace-settings.js';
 
 const SHA = /^[a-f0-9]{40}$/i;
 const UTC_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
@@ -32,8 +31,8 @@ const sha = (value: unknown) => match(value, SHA, 'commit').toLowerCase();
 const taskNumber = (value: unknown) => id(match(value, /^T[1-9]\d*$/, 'task'), 'T');
 const itemId = (value: string) => integer(match(value, /^DR[1-9]\d*$/, 'review ID').slice(2), 'review ID', 1);
 const shortageId = (value: unknown) => integer(match(value, /^DS[1-9]\d*$/, 'shortage notice').slice(2), 'shortage notice ID', 1);
-const providerName = (value: unknown) => {
-  check(typeof value === 'string' && Object.hasOwn(PROVIDERS, value), 'Unknown deferred-review provider', 2);
+const providerName = (s: Store, value: unknown) => {
+  check(typeof value === 'string' && Object.hasOwn(providersOf(s), value), 'Unknown deferred-review provider', 2);
   return value;
 };
 const normalizedModel = (value: unknown) => modelKey(match(value, /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/, 'model'));
@@ -91,7 +90,7 @@ export function recordReviewMode(s: Store, raw: unknown, now = new Date()): Row 
 export function recordReviewShortage(s: Store, raw: unknown, now = new Date()): Row {
   return s.tx(() => {
     const actor = assistant(s), mode = activeMode(s, now), input = exact(raw, ['provider', 'expires_at', 'evidence']);
-    const provider = providerName(input.provider), expiry = expires(input.expires_at, now), at = now.toISOString();
+    const provider = providerName(s, input.provider), expiry = expires(input.expires_at, now), at = now.toISOString();
     const evidence = text(input.evidence, 'shortage evidence', 2000);
     check(!s.get(`SELECT 1 FROM deferred_review_shortages WHERE workspace_id=? AND mode_id=? AND provider=? AND recovered_at IS NULL AND expires_at>?`,
       s.ws, mode.id, provider, at), 'That provider already has an active notice', 4);
@@ -164,7 +163,7 @@ function eligibility(raw: unknown, now: Date) {
 export function reserveDeferredReview(s: Store, raw: unknown, now = new Date()): Row {
   return s.tx(() => {
     const actor = orchestrator(s), input = exact(raw, [...SUBJECT_FIELDS, 'notice', 'provider', 'author_model', 'requirement', 'responsible', 'reason', 'eligibility']);
-    const target = subject(input), task = ordinary(s, target), provider = providerName(input.provider), notice = shortageId(input.notice);
+    const target = subject(input), task = ordinary(s, target), provider = providerName(s, input.provider), notice = shortageId(input.notice);
     activeNotice(s, notice, provider, now);
     const author = identity(s, task.owner), model = normalizedModel(input.author_model), responsible = text(input.responsible, 'responsible role', 100);
     s.workRole(responsible);
@@ -290,7 +289,7 @@ function catchupReviewer(s: Store, row: Row, role: string) {
 export function assignDeferredReview(s: Store, provider: string, role: string, why: string, now = new Date()): Row {
   return s.tx(() => {
     const actor = orchestrator(s), available = text(why, 'availability evidence', 2000), at = now.toISOString();
-    providerName(provider);
+    providerName(s, provider);
     const row = s.get(`SELECT * FROM deferred_reviews WHERE workspace_id=? AND provider=? AND state='merged' AND reviewer IS NULL
       ORDER BY merged_at,id LIMIT 1`, s.ws, provider);
     check(row, 'No unassigned deferred read for that provider', 4);

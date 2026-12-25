@@ -7,6 +7,7 @@ import { ownBuildInfo } from './install-hold.js';
 // only and never read back. It starts, ends and replaces no session; its protected-job locks are read, never taken.
 import type { Room } from './supervisor-next.js';
 import { usageRound } from './usage-readings.js';
+import { usagePrograms } from './usage-programs.js';
 import { chmodSync, closeSync, constants, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -20,7 +21,7 @@ import { readOnce } from './supervisor-placement.js';
 import { nudgeWork, OWN_WRITE, stalledWork, type StalledWork } from './mail-wait.js';
 import { lasted, quietAt, reportStall } from './stalls.js';
 import { observeWake, requestSupervisorPing, PING_DEADLINE_MS } from './supervisor-monitor.js';
-import { nudgePace, roleNudged, workspaceSettings } from './workspace-settings.js';
+import { providersOf, nudgePace, roleNudged, workspaceSettings } from './workspace-settings.js';
 import { decideReplacement, launchAnchor, readReplacement } from './supervisor-replace.js';
 import { lateHandover, reportLateHandover, type LateHandover } from './supervisor-handover.js';
 import type { UnitHost } from './supervisor-unit.js';
@@ -349,11 +350,12 @@ async function serviceLoop(s: Store, opts: Parameters<typeof runService>[1]): Pr
   for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => stop.abort());
   log({ event: 'start', actor: s.actor, pid: process.pid, interval_seconds: opts.intervalSeconds, locks: opts.lockPaths, observation_only: !workspaceSettings(s).actuate_roles?.length });
   const io = { log, locks: opts.lockPaths, clock: { previous: Date.now(), interval: opts.intervalSeconds * 1000 } };
+  const readUsage = usagePrograms(log);
   while (!stop.signal.aborted) {
     const waits = releaseWait(s);
     if (waits) log({ event: 'install-hold', waits });
     else {
-      try { usageRound(s, Date.now(), log); } catch (error) { log({ event: 'error', error: `usage reading: ${String((error as Error).message ?? error)}` }); }
+      try { const reads = await readUsage(providersOf(s)); usageRound(s, Date.now(), log, reads.map(read => () => read)); } catch (error) { log({ event: 'error', error: `usage reading: ${String((error as Error).message ?? error)}` }); }
       try {
         const now = Date.now();
         runRound(s, now, io);

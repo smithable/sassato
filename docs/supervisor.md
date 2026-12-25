@@ -823,7 +823,7 @@ Except during the maintenance restart below, when `supervise run` starts (boot, 
 
 `supervise status [--log PATH]` adds `supervised_roles`: per role the generation and its state, the process and its state, the last heartbeat, the last supervisor action, whether a start is asked or the role is blocked, and the log path.
 
-The `advisory_usage` field shows short and weekly headroom for Claude and Codex. Each window has its own
+The `advisory_usage` field shows short and weekly headroom for each provider with a [usage program](providers.md). Each window has its own
 reset time. Its headroom becomes unknown when the reading is missing, invalid, expired or over 15 minutes old.
 Placement advice uses the tightest known window, with tiers at 15%, 5% and 1% remaining. Two fresh
 readings above 20%, 10% or 3% are required to leave the corresponding tier. A usage hold at 1% stays

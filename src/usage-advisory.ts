@@ -1,16 +1,14 @@
 import type { Store } from './storage.js';
-import type { Reading } from './usage-readings.js';
+import { usageProviders, type Reading } from './usage-readings.js';
 
-const providers = ['codex', 'claude'] as const;
 const windows = ['short', 'weekly'] as const;
 const freshnessMs = 15 * 60_000;
 const tiers = ['normal', 'prefer-other', 'reserve', 'out'] as const;
-type Provider = typeof providers[number];
 type Window = typeof windows[number];
 type Tier = typeof tiers[number];
 
 export interface UsageSample {
-  provider: Provider;
+  provider: string;
   at: number;
   windows: Partial<Record<Window, Reading>>;
   refused?: boolean;
@@ -89,7 +87,7 @@ function updateRefusal(before: Snapshot | undefined, sample: UsageSample, now: n
   return severity === 0 ? undefined : { severity, retryAt, recoveryAt: sample.at };
 }
 
-function latest(s: Store, provider: Provider): Snapshot | undefined {
+function latest(s: Store, provider: string): Snapshot | undefined {
   const row = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='usage-advisory' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, provider);
   return row ? JSON.parse(row.detail) : undefined;
 }
@@ -130,7 +128,7 @@ function windowStatus(state: WindowState | undefined, now: number) {
 }
 
 /** Evaluate what the advice could know at one recorded observation time. */
-export function describeUsageSnapshot(provider: Provider, snapshot: Snapshot | undefined, now: number) {
+export function describeUsageSnapshot(provider: string, snapshot: Snapshot | undefined, now: number) {
   const reports = { short: windowStatus(snapshot?.windows.short, now), weekly: windowStatus(snapshot?.windows.weekly, now) };
   const headroom = Object.values(reports).flatMap(report => report.headroom ? [report.headroom.left_percent] : []);
   const complete = headroom.length === windows.length;
@@ -151,5 +149,5 @@ export function describeUsageSnapshot(provider: Provider, snapshot: Snapshot | u
 
 /** Advisory only. A missing window cannot qualify a provider as healthy for new work. */
 export function advisoryUsageStatus(s: Store, now = Date.now()) {
-  return providers.map(provider => describeUsageSnapshot(provider, latest(s, provider), now));
+  return usageProviders(s).map(provider => describeUsageSnapshot(provider, latest(s, provider), now));
 }

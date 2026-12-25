@@ -14,6 +14,7 @@
   "files": [
     "bin",
     "dist",
+    "extensions",
     "scripts/install.sh",
     "scripts/finish-supervisor-install.mjs",
     "docs/commands.md",
@@ -21,6 +22,7 @@
     "docs/forgotten.md",
     "docs/kinds.md",
     "docs/placement.md",
+    "docs/providers.md",
     "docs/prune.md",
     "docs/recurring-tasks.md",
     "docs/topics.md",

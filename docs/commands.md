@@ -487,6 +487,8 @@ defaults, including remote access for `fable`. The setting is independent of the
   `changes-page`. The evidence file must hold exactly these; without them nothing is known to be released.
 - `workspace set --models JSON|default` says which families of models there are, whose they are and what each does; see
   [the families of models](placement.md#the-families-of-models). `placement models` prints them.
+- `workspace set --providers JSON|default` names providers and the programs that say how much of their limits is used; see
+  [providers](providers.md). `provider list` shows them, and `provider check NAME` asks one program.
 - `workspace set --remote-repository OWNER/NAME|none` names the private repository of the remote queue, so that
   `remote export` and `remote import` need no `--repo`.
 
