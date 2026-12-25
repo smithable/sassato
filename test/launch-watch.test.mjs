@@ -16,12 +16,14 @@ import { acknowledgeSupervisorPing, supervisorStatus } from '../dist/supervisor-
 import { lookAt, runRound } from '../dist/supervisor-service.js';
 import { requestStop } from '../dist/control.js';
 import { saveNotificationProgress,getNotificationProgress } from '../dist/notification-progress.js';
-import { launchWatch,reconcileWatch,handedOver } from '../dist/launch-watch.js';
-import { windowArgs } from '../dist/launch-watched.js';
+import { launchWatch,reconcileWatch,handedOver } from '../dist/extensions/codex/launch-watch.js';
+import { windowArgs } from '../dist/extensions/codex/launch-watched.js';
 import { launchLockPath,grantManagedWatch } from '../dist/launch-admission.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
-import { sidecar,walWriter } from '../dist/supervised-watch.js';
-import { acceptCodexVersion,workspaceSettings,setWorkspaceSettings,checkCodexVersion } from '../dist/workspace-settings.js';
+import { sidecar,walWriter } from '../dist/extensions/codex/supervised-watch.js';
+import { workspaceSettings,setWorkspaceSettings } from '../dist/workspace-settings.js';
+import { checkCodexVersion } from '../dist/extensions/codex/session.js';
+import { acceptCodexVersion } from '../dist/extensions/codex/versions.js';
 
 const thread='f837a924-bc2e-472b-9bca-07b93cc531ae';
 async function until(fn) {
@@ -464,17 +466,17 @@ test('any Codex version from the floor up starts silently, an older one is refus
   assert.throws(()=>checkCodexVersion('codex-cli 0.171.0 extra'),/Cannot read the Codex CLI version/);
   assert.throws(()=>checkCodexVersion('codex-cli 0.166.9'),/Codex CLI 0\.166\.9 is older than 0\.167\.0/);
   assert.throws(()=>checkCodexVersion('codex-cli 0.99.0'),/older than/);
-  assert.throws(()=>acceptCodexVersion(f.worker,'0.168.0'),/Only a human accepts a Codex version/);
+  await assert.rejects(acceptCodexVersion(f.worker,'0.168.0'),/Only a human accepts a Codex version/);
   const refused=f.cli('codex','accept','0.168.0');assert.notEqual(refused.status,0);assert.match(refused.stderr,/Only a human/);
-  assert.deepEqual(acceptCodexVersion(f.operator,'0.168.0'),['0.167.0','0.168.0']);
+  assert.deepEqual(await acceptCodexVersion(f.operator,'0.168.0'),['0.167.0','0.168.0']);
   const listed=f.cli('codex','versions','--json');assert.equal(listed.status,0,listed.stderr);
   assert.deepEqual(JSON.parse(listed.stdout).accepted,['0.167.0','0.168.0']);
-  assert.deepEqual(acceptCodexVersion(f.operator,'0.168.0',true),['0.168.0']);
-  for(let i=1;i<16;i++)acceptCodexVersion(f.operator,`1.0.${i}`);
-  assert.equal(acceptCodexVersion(f.operator,'1.0.3').length,16);
-  assert.throws(()=>acceptCodexVersion(f.operator,'2.0.0'),/1 to 16/);
-  acceptCodexVersion(f.operator,'0.168.0',true);
-  assert.throws(()=>acceptCodexVersion(f.operator,'latest'),/exact Codex version/);
+  assert.deepEqual(await acceptCodexVersion(f.operator,'0.168.0',true),['0.168.0']);
+  for(let i=1;i<16;i++)await acceptCodexVersion(f.operator,`1.0.${i}`);
+  assert.equal((await acceptCodexVersion(f.operator,'1.0.3')).length,16);
+  await assert.rejects(acceptCodexVersion(f.operator,'2.0.0'),/1 to 16/);
+  await acceptCodexVersion(f.operator,'0.168.0',true);
+  await assert.rejects(acceptCodexVersion(f.operator,'latest'),/exact Codex version/);
   const run=launchWatch(f.operator,'b',f.remote,thread);run.catch(()=>{});
   send(f.operator,['b'],'First',{now:true});
   await until(()=>f.calls().length===1);

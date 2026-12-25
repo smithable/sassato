@@ -15,10 +15,9 @@ import { processIdentity, registerSession, sessionState, UNVERIFIED_PROVIDER, ve
 import { validateRoleOptions } from './role-options.js';
 import { assertWorkAllowed } from './control.js';
 import { programFor, providersOf, workspaceSettings, roleAutocompact, roleAdvisor, validAdvisor } from './workspace-settings.js';
-import type { Effective } from './claude-model.js';
+import type { Effective } from './session-program.js';
 import type { SessionProgram } from './session-program.js';
 import { canBeWoken, programOf, startedProviders, titles } from './providers.js';
-export { savedCodexSession } from './codex-session.js';
 import { assertOrdinaryLaunchAllowed,launchLockPath,launchDirectory,type ManagedWatchGrant } from './launch-admission.js';
 
 export interface LaunchOptions {
@@ -26,8 +25,8 @@ export interface LaunchOptions {
   /** A role whose launcher (launch-watch) does the waiting: its prompt says so. */
   watched?: boolean;
   terminal?: 'native'|'windows-terminal'; distro?: string; window?: string; stopFile?: string;
-  /** Where Codex keeps its saved sessions; CODEX_HOME or ~/.codex when not given (tests set it). */
-  codexHome?: string;
+  /** Where the program keeps its saved sessions, when not in its usual folder (tests set it). */
+  sessionsHome?: string;
 }
 export interface LaunchPlan {
   role:string; provider:string; cwd:string; executable:string; args:string[];
@@ -74,7 +73,7 @@ export function planLaunch(store:Store, selected:string[], options:LaunchOptions
     const state=current?sessionState(current):'ended';
     check(state!=='unknown',`${role} has a session whose process cannot be verified. Check it, then explicitly end its registry entry before launching`,4);
     const stored=!options.fresh&&program.resume&&current?.provider===provider&&current.external_id ? String(current.external_id):null;
-    const sessionId=stored??(options.fresh?null:program.saved?.(store.workspace,role,cwd,options.codexHome)??null);
+    const sessionId=stored??(options.fresh?null:program.saved?.(store.workspace,role,cwd,options.sessionsHome)??null);
     if(sessionId) check((program.ids??uuid).test(sessionId),`Stored session ID for ${role} is invalid; use --fresh after checking the old session`,4);
     check(!options.resume||sessionId,`No usable saved ${provider} session for ${role}; use --fresh`,4);
     validateRoleOptions(provider,config,program);

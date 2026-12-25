@@ -8,21 +8,22 @@ import { DatabaseSync } from 'node:sqlite';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { check, name } from './errors.js';
-import { endSession, registerSession, send } from './coordination.js';
-import { bootstrapPrompt, resolveExecutable } from './launch.js';
-import { launchDirectory } from './launch-admission.js';
+import { check, name } from '../../errors.js';
+import { endSession, registerSession, send } from '../../coordination.js';
+import { bootstrapPrompt, resolveExecutable } from '../../launch.js';
+import { launchDirectory } from '../../launch-admission.js';
 import { closeRecorded, launchWatched } from './launch-watched.js';
-import { initWorkspace } from './admin.js';
-import { saveNotificationProgress } from './notification-progress.js';
-import { stop } from './stop.js';
-import { checkCodexVersion, workspaceSettings } from './workspace-settings.js';
-import { Store, type Row } from './storage.js';
-import { launcherEnvironment } from './launcher-env.js';
+import { initWorkspace } from '../../admin.js';
+import { saveNotificationProgress } from '../../notification-progress.js';
+import { stop } from '../../stop.js';
+import { workspaceSettings } from '../../workspace-settings.js';
+import { checkCodexVersion } from './session.js';
+import { Store, type Row } from '../../storage.js';
+import { launcherEnvironment } from '../../launcher-env.js';
 
 const PROBE = 'probe', WORKSPACE = 'round';
-const bin = fileURLToPath(new URL('../bin/sassato.js', import.meta.url));
-const helper = fileURLToPath(new URL('../bin/codex-round-term.py', import.meta.url));
+const bin = fileURLToPath(new URL('../../../bin/sassato.js', import.meta.url));
+const helper = fileURLToPath(new URL('../../../extensions/codex-round-term.py', import.meta.url));
 
 export interface RoundTiming { seedMs: number; startMs: number; wakeMs: number; longMs: number; stopMs: number; sleepSeconds: number }
 export const ROUND_TIMING: RoundTiming = { seedMs: 180_000, startMs: 60_000, wakeMs: 180_000, longMs: 300_000, stopMs: 120_000, sleepSeconds: 90 };

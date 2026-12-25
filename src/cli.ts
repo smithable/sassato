@@ -3,7 +3,6 @@ import { guardReviewRequest } from './review-request.js';
 import { guardSameWork } from './same-work.js';
 import {guardWrongHead} from './head-guard.js';
 import { lookupPulls, pullName, readReferences, taskText, type PullState } from './pull-requests.js';
-import { launchWatch, reconcileWatch, watchStatus } from './launch-watch.js';
 import { requestStart } from './supervisor-start.js';
 import { lastEvent, waiterGap } from './waiter-gap.js';
 import { idleReason, wake as wakeCommand } from './wake.js';
@@ -63,14 +62,15 @@ import { timeTable, formatTimeTable } from './stats-time.js';
 import { formatTaskTrend, taskTrend } from './stats-trend.js';
 import * as m from './migration.js';
 import * as l from './launch.js';
-import * as lw from './launch-watched.js';
-import { codexRound, installedCodexVersion, roundHeldBack, startRound } from './codex-round.js';
+import { launchBeside, besideOf } from './watched.js';
+import type { Command } from './extension.js';
+import { EXTENSIONS } from './extensions/index.js';
 import { tierBatch } from './tier-batch.js';
 import { retitleImportedTasks } from './retitle.js';
 import { setup } from './setup.js';
 import { promptSetup } from './setup-prompt.js';
 import { loadConfig, configPath } from './config.js';
-import { providersOf, parseCategories, workspaceSettings, setWorkspaceSettings, setRoleAutocompact, roleAutocompact, setRoleAdvisor, roleAdvisor, validAdvisor, acceptCodexVersion, setRoleNudge, roleNudged, setPace, type WorkspaceSettings, modelsOf } from './workspace-settings.js';
+import { providersOf, parseCategories, workspaceSettings, setWorkspaceSettings, setRoleAutocompact, roleAutocompact, setRoleAdvisor, roleAdvisor, validAdvisor, setRoleNudge, roleNudged, setPace, type WorkspaceSettings, modelsOf } from './workspace-settings.js';
 import * as control from './control.js';
 import * as hold from './install-hold.js';
 import { stop } from './stop.js';
@@ -177,12 +177,10 @@ Setup:      init (interactive in a terminal) | init --workspace NAME
             said page [--search WORDS] [--questions] [--repeated] [--page N] [--limit N]: what was said, newest first, with replies and what it led to
             said remove N|H1|E1 --as HUMAN (a human only: replaces the text of entry N and removes the replies to it; or of an answer or a task note)
             report merge|push|gate|all: for a harness hook (all: every kind of the line, one process); reads its JSON on stdin, prints nothing, always exits 0
-            codex versions | codex accept VERSION [--replace] --as HUMAN (the Codex CLI versions launch accepts)
-            codex round [--force] [--model M] [--keep] --as HUMAN (a probe role tries the watched start once per Codex version)
-            roles | role set NAME [--provider claude|codex] [--model MODEL] [--dir PATH]
+${EXTENSIONS.flatMap(({help=[]})=>help).map(line=>`            ${line}\n`).join('')}            roles | role set NAME [--provider NAME] [--model MODEL] [--dir PATH]
             [--kind human|agent] [--effort LEVEL] [--permission-mode MODE] [--sandbox MODE] [--approval POLICY]
-            [--autocompact TOKENS|auto] (Claude roles; a human sets it; launch passes --autocompact)
-            [--advisor MODEL|off] (Claude roles; a human sets it; launch passes --advisor)
+            [--autocompact TOKENS|auto] (${titles(program=>program.autocompact)} roles; a human sets it; launch passes --autocompact)
+            [--advisor MODEL|off] (${titles(program=>program.advisor)} roles; a human sets it; launch passes --advisor)
             [--at-next-start] with --model, --advisor, --effort (a human; a running supervised role keeps its own until its
               next hand-over or start) | role set NAME --cancel-next-start
 Tasks:      add TITLE [--body TEXT] [--for ROLE] [--owner ROLE] [--human-only] [--spare] [--seen-tasks T1,T2]
@@ -389,8 +387,11 @@ export const globalFlags = ['db','workspace','as','json','help','approved-by-hum
 const settled=(s:Store):void=>{try{hold.settleHold(s);}catch(error){process.stderr.write(`sassato: an install hold that ended could not be recorded: ${String((error as Error).message??error).slice(0,300)}\n`);}};
 /** All a viewer role may run; said page also needs a human to have named it in --said-viewers (T3649), pending-questions in --question-viewers (T3787), changes-page in --changes-viewers (T3798), stats-page in --stats-viewers (T3799). */
 const VIEWER_READS=['supervise status','supervise check','checkpoint show','tasks','said page','pending-questions','changes-page','stats-page'],VIEWER_REFUSED='A viewer role may only run supervise status, supervise check, checkpoint show, tasks and, when a human allows it, said page, pending-questions, changes-page and stats-page';
-export const commandGroups = ['provider','mail','placement','workspace','role','role-notes','remote','fact','rule','feedback','topic','schedule','reminder','session','job','hold','checkout','brief','index','codex','said','words','merge','deferred-review','grant'];
+/** The commands of the extensions, as `PROVIDER WORD`. */
+const ownCommands:Record<string,Command>=Object.fromEntries(EXTENSIONS.flatMap(({id,commands={}})=>Object.entries(commands).map(([word,command])=>[`${id} ${word}`,command])));
+export const commandGroups = ['provider','mail','placement','workspace','role','role-notes','remote','fact','rule','feedback','topic','schedule','reminder','session','job','hold','checkout','brief','index','said','words','merge','deferred-review','grant',...EXTENSIONS.filter(({commands})=>commands).map(({id})=>id)];
 export const allowed: Record<string,string[]> = {
+  ...Object.fromEntries(Object.entries(ownCommands).map(([command,{options}])=>[command,options])),
   'grant preview':[],'grant issue':[],'grant list':[],'grant show':[],'grant revoke':[],'grant reconcile':[],'grant beta-end':[],
   'grant install':[],'grant install-switch':[],'grant install-config':[],
   'deferred-review list':['all','limit'],'deferred-review mode':[],'deferred-review shortage':[],'deferred-review recover':[],
@@ -404,7 +405,7 @@ export const allowed: Record<string,string[]> = {
   'merge record':['commit','task','model','effort','reader','merged-at'],'merge show':[],'merge remove':[],'merge fill':['repo','limit','apply'],
   'remote export':['repo','queue'],'remote import':['repo'],
   'pending-questions':['for'],'changes-page':['since'],'stats-page':['days','trend'],'session-roles':['day'],disclose:[],'ask-human':['for','options','recommend','then','command','new','seen','seen-pr','seen-facts','seen-notes','topic','said'],'question-next':['then','expect'],answer:['close','relayed-by','asked','on','new','said','approves'],withdraw:[],humans:['for','limit','untouched','brief','line-length'],send:['re','ledger-read','urgent','handover','seen-session','needs-reply','now','no-confirm','urgency','reason','seen-facts','seen-pr','seen-closed','seen-head','seen-tasks'],wait:['urgent','timeout','stop-file','since','idle-minutes','settle','settle-max'],inbox:['peek','state','limit','unread'],wake:['pending','since','ack','timeout','stop-file','idle-minutes','settle','settle-max','waiting-for','expect-minutes'],'idle-reason':['hours'],busy:[],free:[],outbox:['limit','claims'],sent:['limit','claims'],'mail release':['reason'],'tier-batch':['apply'],retitle:['owner','apply'],ack:[],
-  issue:['re','cost','to'],issues:['since'],'fact set':['source','checked-at','expect','answers','expires','guard','topic','words','said'],prune:['days','section','line-length'],forgotten:['days','section','limit','line-length'],'feedback add':['re'],'feedback list':['kind','author','all','limit','after'],'feedback close':['task','fact','dropped'],'fact get':[],'fact history':[],'codex accept':['replace'],'codex versions':[],'codex round':['force','model','keep'],facts:['limit'],'rule propose':['file','scope','kind','for'],'rule retire':['for'],'rule withdraw':[],'rule get':[],'rule list':['for','pending'],'placement check':['act'],'placement review-advice':['commit'],'placement tier-map':['limit'],'placement models':[],'provider list':[],'provider check':[],kinds:[],'placement overrides':['since','limit'],'rule diff':[],'rule export':['force'],'rule loaded':[],
+  issue:['re','cost','to'],issues:['since'],'fact set':['source','checked-at','expect','answers','expires','guard','topic','words','said'],prune:['days','section','line-length'],forgotten:['days','section','limit','line-length'],'feedback add':['re'],'feedback list':['kind','author','all','limit','after'],'feedback close':['task','fact','dropped'],'fact get':[],'fact history':[],facts:['limit'],'rule propose':['file','scope','kind','for'],'rule retire':['for'],'rule withdraw':[],'rule get':[],'rule list':['for','pending'],'placement check':['act'],'placement review-advice':['commit'],'placement tier-map':['limit'],'placement models':[],'provider list':[],'provider check':[],kinds:[],'placement overrides':['since','limit'],'rule diff':[],'rule export':['force'],'rule loaded':[],
   'archive run':['older-than','backup','manifest','dry-run','while-running'],'archive check':[],'archive vacuum':['while-running'],
   'role-notes show':[], 'role-notes set':['file','expect'],
   'wip show':[],'wip set':['current','next','notes','expect'],sessions:[], 'session register':['provider','session-id','pid','replace'],'session heartbeat':['session-id'],'session end':['session-id'],usage:['until'],
@@ -752,8 +753,8 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
     }
     else if(command==='machine') {empty();result=a.machine();}
     else {
-      const reads=['provider list','provider check','kinds','workers','placement tier-map','placement review-advice','placement check','placement models','placement overrides','relay-actions','archive check','schedule list','schedule show','schedule preview','reminder list','reminder show','watch-status','supervise assignment','supervise status','supervise check','supervise log','role-notes show','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','stats trend','stats reporting','merge show','deferred-review list','deferred-review verify','tasks','topics','topic suggest','show','blockers','humans','pending-questions','changes-page','stats-page','session-roles','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','said page','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
-      const readonly=reads.includes(command)||['grant list','grant show','grant install-config'].includes(command)||['archive run','said replies'].includes(command)&&bool('dry-run')||['tier-batch','retitle','merge fill'].includes(command)&&!bool('apply')||command==='inbox'&&bool('peek')||['launch','import','workers move'].includes(command)&&bool('dry-run');
+      const reads=['provider list','provider check','kinds','workers','placement tier-map','placement review-advice','placement check','placement models','placement overrides','relay-actions','archive check','schedule list','schedule show','schedule preview','reminder list','reminder show','watch-status','supervise assignment','supervise status','supervise check','supervise log','role-notes show','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','stats trend','stats reporting','merge show','deferred-review list','deferred-review verify','tasks','topics','topic suggest','show','blockers','humans','pending-questions','changes-page','stats-page','session-roles','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','said page','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
+      const readonly=reads.includes(command)||!!ownCommands[command]?.readonly||['grant list','grant show','grant install-config'].includes(command)||['archive run','said replies'].includes(command)&&bool('dry-run')||['tier-batch','retitle','merge fill'].includes(command)&&!bool('apply')||command==='inbox'&&bool('peek')||['launch','import','workers move'].includes(command)&&bool('dry-run');
       store=new Store(db,actor,{readonly,managedWriteMode:command==='supervise reconcile'?'reconcile':command==='supervise ack'?'normal':command==='stopped'?'stop-ack':'normal'});
       const s=store;
       if(command!=='migrate') s.use(workspace);
@@ -788,9 +789,6 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'migrate': empty();result={schema:SCHEMA_VERSION,database:s.path};break;
         case 'workspace attach': {const path=arg('path');empty();result=a.attachWorkspace(s,path);break;}
         case 'workspace settings': empty();result=workspaceSettings(s);break;
-        case 'codex versions': empty();result={accepted:workspaceSettings(s).codex_versions};break;
-        case 'codex accept': {const version=arg('version');empty();result={accepted:acceptCodexVersion(s,version,bool('replace'))};break;}
-        case 'codex round': {empty();const round=await codexRound(s,{force:bool('force'),model:str('model'),keep:bool('keep')});if(round.status==='failed')process.exitCode=4;result=round;break;}
         case 'workspace pace': {const pace=arg('pace');empty();result={pace:setPace(s,pace)};break;}
         case 'workers': empty();result=workersReport(s,num('limit'));break;
         case 'workers set': {const model=arg('model'),number=arg('number');empty();result=setWorkers(s,model,number);break;}
@@ -1225,27 +1223,20 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'launch': {
           if(bool('watched')){
             check(!bool('fresh')&&!str('terminal')&&!bool('new-window')&&!str('window'),'--watched resumes each role in its own Windows Terminal tab; drop --fresh, --terminal, --window and --new-window');
-            const rows=await lw.launchWatched(s,p.splice(0),{all:bool('all'),closeStale:bool('close-stale'),dryRun:bool('dry-run'),distro:str('distro')});
-            // The Codex round (T1193) runs after the real roles started, in its own process, so the launch is never slower.
-            if(!bool('dry-run')&&rows.some(row=>row.status==='started')){
-              const held=roundHeldBack(s,installedCodexVersion(5_000));
-              if(held)process.stderr.write(`Codex round: failed ${held.failures} times on ${held.version}, the installed version, so it is skipped until codex round --force.\n`);
-              startRound(s);
-            }
-            result=rows;break;
+            result=await launchBeside(s,p.splice(0),{all:bool('all'),closeStale:bool('close-stale'),dryRun:bool('dry-run'),distro:str('distro')});break;
           }
           check(!bool('close-stale'),'--close-stale applies to --watched only');
           jsonLaunch();result=await l.launch(s,p.splice(0),launchOptions);break;
         }
-        case 'watch-roles': result=await lw.watchRoles(s,p.splice(0));break;
+        case 'watch-roles': {const roles=p.splice(0);result=await (await besideOf(s,roles[0])).watchRoles(s,roles);break;}
         case 'launch-watch': {
           const role=arg('role');empty();
-          result=await launchWatch(s,role,need('remote'),need('session-id'));
+          result=await (await besideOf(s,role)).watch(s,role,need('remote'),need('session-id'));
           break;
         }
-        case 'watch-status': {const role=arg('role');empty();result=watchStatus(s,role);break;}
+        case 'watch-status': {const role=arg('role');empty();result=(await besideOf(s,role)).status(s,role);break;}
         case 'watch-close': {
-          const role=arg('role');empty();result=reconcileWatch(s,role,integer(need('epoch'),'epoch',1));break;
+          const role=arg('role');empty();result=(await besideOf(s,role)).close(s,role,integer(need('epoch'),'epoch',1));break;
         }
         case 'launch-unlock': result=l.unlockLaunch(s,p.splice(0));break;
         case 'doctor': empty();result=a.doctor(s);if(!(result as Row).ok)process.exitCode=1;break;
@@ -1253,6 +1244,10 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'archive check': {const n=Number(String(arg('archive run')).replace(/^A/,''));check(Number.isSafeInteger(n)&&n>0,'Use the run number archive printed',2);empty();result=ar.checkArchive(s,n);if(!(result as Row).ok)process.exitCode=1;break;}
         case 'archive vacuum': empty();result=ar.vacuumArchive(s,{whileRunning:bool('while-running')});break;
         case 'backup': {const path=arg('backup destination');empty();result=await a.backupDatabase(s,path);break;}
+        default: {
+          const own=ownCommands[command];check(own,`Unknown command: ${command}`);
+          result=await own.run(s,{word:arg,end:empty,text:str,flag:bool,exit:code=>{process.exitCode=code;}});
+        }
       }
       // T4154: a write that went ahead on placement findings says them, on stderr and in the JSON's warnings.
       {const found=placement.drainReported();if(found.length)result=withWarnings(result,found);}

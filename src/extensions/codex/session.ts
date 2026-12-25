@@ -2,8 +2,9 @@
 import { closeSync, openSync, readdirSync, readSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import { check } from './errors.js';
-import { type SessionProgram, withOption } from './session-program.js';
+import { check } from '../../errors.js';
+import { type SessionProgram, withOption } from '../../session-program.js';
+import { codexWatcher } from './watcher.js';
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /**
@@ -64,7 +65,7 @@ export const codexSession: SessionProgram = {
   title: 'Codex', command: 'codex', aliases: ['codex-cli'],
   efforts: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
   options: { sandbox_mode: ['read-only', 'workspace-write', 'danger-full-access'], approval_policy: ['on-request', 'never'] },
-  advisor: false, autocompact: false, waits: 'beside',
+  advisor: false, autocompact: false, waits: 'beside', watcher: codexWatcher,
   args: (_role, config, { watched }) => [
     ...(config.model ? ['--model', String(config.model)] : []),
     ...(config.reasoning_effort ? ['--config', EFFORT + JSON.stringify(config.reasoning_effort)] : []),

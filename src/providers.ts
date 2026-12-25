@@ -1,26 +1,12 @@
 import { isAbsolute } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { CLAUDE_MODEL_ID } from './claude-model.js';
-import { claudeSession } from './claude-session.js';
-import { codexSession } from './codex-session.js';
 import { check } from './errors.js';
+import type { Provider } from './extension.js';
+import { EXTENSIONS } from './extensions/index.js';
 import { ownSession, type OwnSession, validateSession } from './own-session.js';
 import type { SessionProgram } from './session-program.js';
 
-export interface Provider {
-  name: string;
-  /** What its sessions run in. Without it a session is started by hand, and the supervisor leaves the role alone. */
-  session?: SessionProgram;
-  /** What its exact model names look like. */
-  exact?: RegExp;
-  /** The program that says how much of its limits is used, and its arguments. */
-  usage?: string[];
-}
-const shipped = (file: string): string[] => [process.execPath, fileURLToPath(new URL(`../extensions/${file}`, import.meta.url))];
-export const PROVIDERS: Record<string, Provider> = {
-  codex: { name: 'Codex', session: codexSession, exact: /^gpt-\d/, usage: shipped('codex-usage.mjs') },
-  claude: { name: 'Claude', session: claudeSession, exact: CLAUDE_MODEL_ID, usage: shipped('claude-usage.mjs') },
-};
+export type { Provider } from './extension.js';
+export const PROVIDERS: Record<string, Provider> = Object.fromEntries(EXTENSIONS.map(({ id, name, session, exact, usage }) => [id, { name, session, exact, usage }]));
 
 /** A workspace's own part. usage null: its limits are not read. */
 export type ProvidersSetting = Record<string, { name?: string; usage?: string[] | null; session?: OwnSession }>;
@@ -67,3 +53,5 @@ export const startedProviders = (from: Providers = PROVIDERS, can: (program: Ses
 export const titles = (can: (program: SessionProgram) => boolean = () => true, join = ' and ', from: Providers = PROVIDERS): string => Object.values(from).flatMap(({ session }) => session && can(session) ? [session.title] : []).sort().join(join);
 /** Restart requests that name no provider were written when only this one was restarted. */
 export const FIRST_RESTARTED = 'codex';
+/** The conversation this process runs in, as the program that started it says. */
+export const threadOf = (env: NodeJS.ProcessEnv = process.env): string | undefined => Object.values(PROVIDERS).map(({ session }) => session?.watcher?.thread(env)).find(Boolean);

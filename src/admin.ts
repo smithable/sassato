@@ -9,7 +9,8 @@ import { closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, real
 import { dirname, join, resolve } from 'node:path';
 import { cpus, freemem, loadavg, totalmem, uptime } from 'node:os';
 import { Store, databasePath, SCHEMA_VERSION, type Row, type Param } from './storage.js';
-import { WATCH_REASONS } from './launch-watch.js';
+import { usualTeam } from './extensions/index.js';
+import { PROVIDERS } from './providers.js';
 import { pendingLauncher } from './control.js';
 import { AppError, check, id, integer, name, now, safe, text } from './errors.js';
 import { normalizeOption, ROLE_OPTION_KEYS, validateRoleOptions } from './role-options.js';
@@ -25,8 +26,7 @@ export function initWorkspace(s: Store, workspace: string, configPath?: string |
   check(config && typeof config === 'object' && !Array.isArray(config), 'Config must be an object');
   const directory=config.working_dir ?? process.cwd();
   const configs: Row[] = structuredClone(config.roles ?? [
-    {name:'builder',provider:'claude',working_dir:directory},
-    {name:'reviewer',provider:'codex',working_dir:directory},
+    ...usualTeam.map(role=>({...role,working_dir:directory})),
     ...(humans ?? ['human']).map(human => ({name:human,kind:'human'}))
   ]);
   check(Array.isArray(configs) && configs.length > 0 && configs.length <= 100, 'Config needs 1–100 roles');
@@ -82,7 +82,7 @@ export function status(s: Store): Row {
     const identity=waiter?processIdentity(waiter.pid):null;
     const own=s.all("SELECT id,title,status,version FROM tasks WHERE workspace_id=? AND owner=? AND status NOT IN ('done','dropped') ORDER BY priority DESC,id LIMIT 7",s.ws,actor);
     const waiting=s.all("SELECT b.id,b.task_id,substr(b.body,1,200) AS text FROM blockers b JOIN tasks t ON t.workspace_id=b.workspace_id AND t.id=b.task_id WHERE b.workspace_id=? AND b.waiting_on=? AND b.status='open' AND t.status NOT IN ('done','dropped') ORDER BY b.id LIMIT 7",s.ws,actor);
-    // The Codex waiter for this role (T663): its open enrollment and how that enrollment's launcher last ended, and
+    // The watcher beside this role's session (T663): its open enrollment and how that enrollment's launcher last ended, and
     // a start refused since the last enrollment event. A closed enrollment with no refusal since shows nothing.
     const enrolled=s.get("SELECT id,action FROM events WHERE workspace_id=? AND entity='wake-enrollment' AND entity_id=? ORDER BY id DESC LIMIT 1",s.ws,actor);
     const openEpoch=enrolled?.action==='opened'?Number(enrolled.id):null;
@@ -91,7 +91,7 @@ export function status(s: Store): Row {
     const reasonIn=(row:Row|undefined)=>{
       if(!row)return undefined;
       const reason=String(JSON.parse(row.detail).reason??'');
-      return WATCH_REASONS.has(reason)?reason:'see the launcher terminal';
+      return Object.values(PROVIDERS).some(({session})=>session?.watcher?.reasons.has(reason))?reason:'see the launcher terminal';
     };
     // Events alone cannot see a launcher that ended without writing one (a reboot, kill -9); its launch lock can.
     const gone=openEpoch!==null&&!ended&&!pendingLauncher(s,actor);

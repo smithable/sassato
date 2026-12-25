@@ -9,12 +9,12 @@ import { processIdentity } from './coordination.js';
 import { activeStop } from './control.js';
 import { supervisedPrompt } from './supervised.js';
 import { allowedKind, SUPERVISED } from './supervisor-kind.js';
-import { settings, windowArgs } from './launch-watched.js';
 import { programFor } from './workspace-settings.js';
-import { launchEffort, withEffort } from './task-effort.js';
+import { launchEffort } from './task-effort.js';
 import { runtimeDirectory } from './supervised-launch.js';
 import { compileCacheFolder } from './compile-cache.js';
-import { seedThread, startChildren, supervisorLog, type Children } from './supervised-codex.js';
+import { openLog, defaultLogPath } from './supervisor-service.js';
+import type { Generation } from './session-program.js';
 
 /** A bootstrap that comes to its release later than this after it was given does not start a provider. */
 const STALE_MS = 10_000;
@@ -41,25 +41,24 @@ async function main(): Promise<void> {
     check(!['blocked', 'stopped'].includes(t.state), 'Bootstrap cancelled', 4);
     return t;
   };
-  // A Codex generation first makes its conversation and starts its app server and sidecar, before it registers (T2425): a failure here
-  // is a bootstrap that never registered. The supervisor waits for that registration longer for Codex than for Claude.
+  // A generation with a watcher beside it first makes its conversation and starts its server and sidecar, before it registers (T2425):
+  // a failure here is a bootstrap that never registered. The supervisor waits longer for that registration.
   const first = own(), configuration0 = (JSON.parse(first.payload).context as Row).configuration as Row;
-  let children: Children | undefined, thread: string | undefined;
-  const log = supervisorLog(), base = { event: 'codex-generation', role, worker_id: first.worker_id, generation: first.generation };
+  let children: Generation | undefined;
+  const log = openLog(process.env.SASSATO_SUPERVISOR_LOG ?? defaultLogPath()), program = programFor(s, configuration0.provider), watcher = program?.watcher;
+  const base = { event: watcher?.event ?? 'generation', role, worker_id: first.worker_id, generation: first.generation };
   // T3133: the effort the supervisor decided and logged for this generation before its intent or signal, never read again.
   const effort = launchEffort(s, role, { worker_id: first.worker_id as string, generation: first.generation as number }, (JSON.parse(first.payload).context as Row).task_id as string);
   log({ event: 'effort', role, generation: first.generation, effort: effort.effort, source: effort.source });
-  const program = programFor(s, configuration0.provider);
   check(program, 'No program is known for the sessions of this provider', 4);
-  if (program.waits === 'beside') {
-    const args = withEffort(configuration0.provider, settings(s, role).args, effort.effort), directory = runtimeDirectory(s.path, first.worker_id, first.generation);
-    // Every Codex role shares one compile cache folder; a Claude start is left as it was (T2847).
+  if (watcher) {
+    const directory = runtimeDirectory(s.path, first.worker_id, first.generation);
+    // These roles share one compile cache folder; any other start is left as it was (T2847).
     const cache = compileCacheFolder();
     if (cache) process.env.NODE_COMPILE_CACHE = cache;
     log({ ...base, step: 'compile cache', folder: cache ?? 'none: the shared folder is not usable' });
-    thread = await seedThread(configuration0.executable, configuration0.cwd, args, childEnvironment(), join(directory, 'codex-seed.log'), log, base);
-    children = await startChildren({ codex: configuration0.executable, args, cwd: configuration0.cwd, directory, thread, env: childEnvironment(), log, base });
-    log({ ...base, step: 'children started', thread, app_server: children.server.pid, sidecar: children.sidecar.pid });
+    children = await (await watcher.load()).generation(s, role, { executable: configuration0.executable, cwd: configuration0.cwd, effort: effort.effort, directory, environment: childEnvironment(), log, base });
+    log({ ...base, step: 'children started', thread: children.thread, app_server: children.server.pid, sidecar: children.sidecar.pid });
   }
   const deadline = s.tx(() => {
     const t = own(), payload = JSON.parse(t.payload);
@@ -68,7 +67,7 @@ async function main(): Promise<void> {
     const server = children?.server.pid ? { pid: children.server.pid, start: processIdentity(children.server.pid) } : undefined;
     check(!children || server?.start, 'The app server has no readable identity', 4);
     s.run('UPDATE managed_transitions SET bootstrap_pid=?,bootstrap_start=?,payload=?,updated_at=? WHERE id=?', process.pid, start, JSON.stringify({ ...payload, holder_pid: holder, holder_start: holderStart, ...(server ? { codex_app_server: server } : {}) }), now(), t.id);
-    s.event('managed-transition', t.id, 'bootstrap-registered', { generation: t.generation, pid: process.pid, process_start: start, holder_pid: holder, holder_start: holderStart, evidence_kind: SUPERVISED, ...(thread ? { codex_thread: thread } : {}) });
+    s.event('managed-transition', t.id, 'bootstrap-registered', { generation: t.generation, pid: process.pid, process_start: start, holder_pid: holder, holder_start: holderStart, evidence_kind: SUPERVISED, ...(children ? { codex_thread: children.thread } : {}) });
     return Date.now() + Math.max(0, Math.min(120_000, Date.parse(payload.bootstrap_deadline) - Date.now()));
   });
   for (;;) {
@@ -90,7 +89,7 @@ async function main(): Promise<void> {
         // The window is the generation: attached to its own app server, resuming the conversation it was seeded with. The sidecar queues the prompt.
         check(children.server.exitCode === null && children.server.signalCode === null && children.sidecar.exitCode === null && children.sidecar.signalCode === null, 'The app server or the sidecar has ended; no window launched', 4);
         s.close();
-        process.execve(configuration.executable, [configuration.executable, ...windowArgs(children.endpoint, thread!)], environment);
+        process.execve(configuration.executable, [configuration.executable, ...children.window], environment);
       }
       s.close();
       const args = effort.effort ? program.withEffort(configuration.argv_template, effort.effort) : configuration.argv_template;

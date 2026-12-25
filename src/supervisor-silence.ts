@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { defaultLogPath, readLog } from './supervisor-service.js';
+import { programOf } from './providers.js';
 import { reportIssue } from './feedback.js';
 import { noteTask } from './tasks.js';
 import { escalateTo, workspaceSettings } from './workspace-settings.js';
@@ -16,15 +17,11 @@ function processSample(pid: number) {
   } catch { return null; }
 }
 
-const launcherSteps = new Set(['seed started', 'seed ended', 'compile cache', 'app server started', 'app server not ready',
-  'sidecar started', 'children started', 'child gone before the window', 'window never came up', 'no managed transition',
-  'prompt queued', 'prompt not queued', 'app server gone', 'window gone', 'watch starting', 'watch ended', 'never reconciled',
-  'window ended', 'sidecar failed', 'refused: the generation registered another conversation']);
-
 function launcherTail(w: Row) {
+  const watcher = programOf(w.provider)?.watcher;
   try {
     const entries = readLog(process.env.SASSATO_SUPERVISOR_LOG ?? defaultLogPath(), { role: w.role, limit: Number.MAX_SAFE_INTEGER });
-    return entries.filter(e => e.event === 'codex-generation' && launcherSteps.has(e.step)
+    return entries.filter(e => e.event === watcher?.event && watcher?.steps.has(e.step)
       && ((w.external_id && e.thread === w.external_id) || (e.worker_id === w.id && e.generation === w.generation)))
       .slice(-6).map(e => ({ at: new Date(e.ts).toISOString(), step: e.step }));
   } catch { return null; }

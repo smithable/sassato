@@ -53,11 +53,10 @@ test('a compile cache path that is a file or a link, or cannot be made, gives no
   assert.equal(compileCacheFolder(join(home, 'afile')), null, 'a home that is a file cannot hold the folder');
 });
 
-test('only the Codex branch of the bootstrap sets NODE_COMPILE_CACHE (T2847)', () => {
+test('only a generation with a watcher beside it sets NODE_COMPILE_CACHE (T2847)', () => {
   const source = readFileSync(new URL('../src/supervised-bootstrap.ts', import.meta.url), 'utf8');
-  assert.ok(source.includes("if (program.waits === 'beside')"));
-  const codex = source.slice(source.indexOf("if (program.waits === 'beside')"));
-  assert.ok(codex.indexOf('NODE_COMPILE_CACHE') > 0 && codex.indexOf('NODE_COMPILE_CACHE') < codex.indexOf('seedThread'));
+  const beside = source.slice(source.indexOf('if (watcher) {'), source.indexOf('children started'));
+  assert.ok(beside.indexOf('NODE_COMPILE_CACHE') > 0 && beside.indexOf('NODE_COMPILE_CACHE') < beside.indexOf('.generation('));
   assert.equal(source.split('NODE_COMPILE_CACHE').length - 1, 1, 'set once, nowhere else');
 });
 

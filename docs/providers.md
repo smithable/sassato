@@ -102,3 +102,14 @@ nothing. Only a hold stays, until the reset it was given or a newer figure below
 - It must belong to you or root, and nobody else may be able to write it. Only a human can name it. Read it before you
   do: it can read whatever you can.
 - Keep names, message texts and account details out of the answer. The figures and `source` are stored.
+
+## Extensions that ship with sassato
+
+What sassato knows of Claude Code and Codex is in one folder each, `src/extensions/claude` and `src/extensions/codex`.
+`src/extension.ts` says what an extension may bring: how sessions start (`src/session-program.ts`), the watcher beside a
+session that cannot wait for mail by itself, its models in the usual list, settings, and commands such as `codex round`.
+`src/extensions/index.ts` lists the extensions and holds the choices between their models. The rest of sassato asks this
+interface and never which provider it is; a test checks it.
+
+These extensions are code of this package. sassato loads no code from elsewhere: any other provider is described in the
+settings, as above.

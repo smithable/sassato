@@ -7,7 +7,7 @@ import { mkdtempSync,mkdirSync,rmSync,writeFileSync,readFileSync,existsSync } fr
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
-import { codexRound,installedCodexVersion,roundHeldBack,roundPassed,roundProcesses,startRound } from '../dist/codex-round.js';
+import { codexRound,installedCodexVersion,roundHeldBack,roundPassed,roundProcesses,startRound } from '../dist/extensions/codex/round.js';
 
 // A fake codex: --version prints a version; exec prints a thread when FAKE_EXEC is ok and fails otherwise;
 // app-server --listen exits at once (or, with FAKE_SERVER=stay, runs without opening its socket), so the probe never starts. The run records each call.

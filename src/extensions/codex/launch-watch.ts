@@ -5,16 +5,18 @@ import { connect } from 'node:net';
 import { dirname } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
-import { check, name } from './errors.js';
-import { sessionState, send } from './coordination.js';
-import { acquireLaunchLock, resolveExecutable } from './launch.js';
-import { assertOrdinaryLaunchAllowed, assertManagedThreadOwn, grantCredentials, grantedHuman, type ManagedWatchGrant } from './launch-admission.js';
-import { stalledWork, waitForWork } from './mail-wait.js';
-import { getNotificationProgress } from './notification-progress.js';
-import { enrollPendingWake, enrollment, closePendingWake, pendingStop, stagePendingWake } from './pending-wake.js';
+import { check, name } from '../../errors.js';
+import { sessionState, send } from '../../coordination.js';
+import { acquireLaunchLock, resolveExecutable } from '../../launch.js';
+import { assertOrdinaryLaunchAllowed, assertManagedThreadOwn, grantCredentials, grantedHuman, type ManagedWatchGrant } from '../../launch-admission.js';
+import { stalledWork, waitForWork } from '../../mail-wait.js';
+import { getNotificationProgress } from '../../notification-progress.js';
+import { enrollPendingWake, enrollment, closePendingWake, pendingStop, stagePendingWake } from '../../pending-wake.js';
 import { queueClient } from './queue-client.js';
-import { Store } from './storage.js';
-import { workspaceSettings, checkCodexVersion } from './workspace-settings.js';
+import { reasons } from './watcher.js';
+import { Store } from '../../storage.js';
+import { workspaceSettings } from '../../workspace-settings.js';
+import { checkCodexVersion } from './session.js';
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const deadlineMs=300_000;
@@ -24,22 +26,6 @@ const probeEveryMs=10_000,probeTimeoutMs=2_000;
 // timeout try once more after a short pause (T663). A timed-out call may still have queued its line; a second
 // "run sas wake --pending" line is harmless, since the pending result is consumed once.
 const queueTimeoutMs=30_000,retryPauseMs=2_000;
-// Mail and status carry a fixed reason only, never provider output: the full error stays in the launcher's terminal.
-// Each pattern is anchored at the start of sassato's own message, so quoted provider output cannot pick a reason.
-const reasons:[RegExp,string][]=[
-  [/^Cannot read the Codex CLI version/,'Codex CLI version unreadable'],
-  [/^Codex CLI [0-9.]+ is older than/,'Codex CLI older than the oldest supported version'],
-  [/^Required Codex queue interface unavailable/,'Codex queue interface unavailable'],
-  [/^Watcher session, endpoint or configuration changed/,'session, endpoint or configuration changed'],
-  [/^Close the existing waiter enrollment/,'an earlier enrollment is still open'],
-  [/^Reconcile the role’s notification progress/,'notification progress missing'],
-  [/^Queue delivery is uncertain/,'queue delivery uncertain'],
-  [/^Five minutes elapsed/,'no worker receipt within five minutes'],
-  [/^Watch requires the live registered Codex remote TUI/,'the Codex window is gone'],
-  [/^The Codex app server/,'the Codex app server is gone'],
-];
-/** The only reasons a watcher event carries; status shows any other stored text as the last one. */
-export const WATCH_REASONS=new Set([...reasons.map(([,reason])=>reason),'interrupted','see the launcher terminal']);
 const reasonOf=(error:unknown)=>{
   const text=String(error instanceof Error?error.message:error);
   return reasons.find(([pattern])=>pattern.test(text))?.[1]??'see the launcher terminal';

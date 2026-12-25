@@ -3,7 +3,6 @@
 // boundary. It acts only for the names a human has moved under it (T4727, workers_names): finishBySetting here for a finished
 // worker, supervisor-workers.ts for a ready task and a requested read. For every other name it is a report.
 import type { Row, Store } from './storage.js';
-import { CLAUDE_MODEL_ID } from './claude-model.js';
 import { activeStop } from './control.js';
 import { check } from './errors.js';
 import { holdActive } from './install-hold.js';

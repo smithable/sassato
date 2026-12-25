@@ -8,8 +8,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { registerSession,endSession,sessionState,processIdentity } from '../dist/coordination.js';
-import { launchWatched,checkSettings,watchRoles } from '../dist/launch-watched.js';
-import { watchStatus } from '../dist/launch-watch.js';
+import { launchWatched,checkSettings,watchRoles } from '../dist/extensions/codex/launch-watched.js';
+import { watchStatus } from '../dist/extensions/codex/launch-watch.js';
 
 const thread='a3f1c2d4-5b6e-4f70-8a9b-0c1d2e3f4a5b';
 // A fake codex: `app-server` on stdio answers initialize and thread/start with the -c settings it was given

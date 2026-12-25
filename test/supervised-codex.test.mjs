@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SEED_PROMPT, seedThread, startChildren } from '../dist/supervised-codex.js';
-import { windowUp } from '../dist/supervised-watch.js';
+import { SEED_PROMPT, seedThread, startChildren } from '../dist/extensions/codex/generation.js';
+import { windowUp } from '../dist/extensions/codex/supervised-watch.js';
 
 // A Codex that answers the three calls the bootstrap makes, by what FAKE_CODEX says: a seed that ends well or not, an app server that opens its socket or not.
 function fake(t) {

@@ -3,18 +3,20 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { programOf, PROVIDERS, startedProviders, titles } from '../dist/providers.js';
 
-/** The files that are about one provider's own program, or read records from before there was a choice. */
-const OWN = {
-  'providers.ts': 'the list', 'models.ts': 'the usual families', 'storage.ts': 'migrations', 'claude-model.ts': 'Claude Code', 'claude-session.ts': 'Claude Code', 'model-ran.ts': "Claude Code's hook",
-  'codex-session.ts': 'Codex', 'codex-round.ts': 'Codex', 'launch-watch.ts': 'Codex', 'launch-watched.ts': 'Codex', 'supervised-codex.ts': 'Codex',
-  'admin.ts': 'the example team', 'migration.ts': 'an import of old records', 'usage-trial.ts': 'the report of one trial', 'cli.ts': 'the codex commands',
-};
+/** The files of the core that may name a provider, all for records of before there was a choice. */
+const OWN = { 'providers.ts': 'restart requests without a provider', 'storage.ts': 'migrations', 'usage-trial.ts': 'the report of one trial' };
 
 test('no rule of the core asks which provider it is', () => {
   const folder = new URL('../src/', import.meta.url), named = readdirSync(folder).filter((file) => file.endsWith('.ts') && !(file in OWN))
     .flatMap((file) => readFileSync(new URL(file, folder), 'utf8').split('\n').flatMap((line, i) => /['"`](claude|codex)['"`]/.test(line) ? [`${file}:${i + 1}`] : []));
   assert.deepEqual(named, []);
   assert.doesNotMatch(readFileSync(new URL('cli.ts', folder), 'utf8'), /provider[^\n]{0,20}[!=]==\s*'(claude|codex)'/);
+});
+
+test('the core reaches an extension only through its interface', () => {
+  const folder = new URL('../src/', import.meta.url);
+  for (const file of readdirSync(folder).filter((name) => name.endsWith('.ts')))
+    assert.doesNotMatch(readFileSync(new URL(file, folder), 'utf8'), /extensions\/(?!index\.js)/, file);
 });
 
 test('a program is looked up by its command, never by the name of its provider', () => {

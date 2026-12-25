@@ -1,3 +1,4 @@
+import { startedProviders } from './providers.js';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
@@ -170,7 +171,7 @@ function parse(store: Store, sources: Source[]): {items:Item[]; warnings:string[
         if(flags.length)status='blocked';
       }
     }
-    const item:Item={source:source.path,line,sourceKey:`${source.path}#${key}`,digest:'',kind,title:title(trimmed)||basename(source.path),body:trimmed,owner,status,humanOnly:source.kind==='action',warnings:[...new Set(flags)],decision:'create',externalId,provider:kind==='session'?'claude':undefined};
+    const item:Item={source:source.path,line,sourceKey:`${source.path}#${key}`,digest:'',kind,title:title(trimmed)||basename(source.path),body:trimmed,owner,status,humanOnly:source.kind==='action',warnings:[...new Set(flags)],decision:'create',externalId};
     if(source.kind==='action'){item.pendingQuestion=status==='blocked'&&!answerEvidence;item.answerEvidence=answerEvidence;}
     items.push(item);return item;
   };
@@ -191,7 +192,7 @@ function parse(store: Store, sources: Source[]): {items:Item[]; warnings:string[
     if(source.kind==='sessions') {
       lines.forEach((line,i)=>{
         if(!line.trim())return;
-        const match=/^\s*(claude|codex)\s+(?:--resume|resume)\s+([a-zA-Z0-9][a-zA-Z0-9._:-]{0,199})\s+#\s*(.*)$/i.exec(line);
+        const match=new RegExp(`^\\s*(${startedProviders().join('|')})\\s+(?:--resume|resume)\\s+([a-zA-Z0-9][a-zA-Z0-9._:-]{0,199})\\s+#\\s*(.*)$`,'i').exec(line);
         const label=match?.[3].match(new RegExp(`(?:^|[,;]\\s*)(?:session\\s+|role\\s+)??(${labels})(?=$|[\\s,(])`,'i'));
         const owner=label?role(label[1]):null;
         if(!match||!owner){warnings.push(`${source.path}:${i+1}: unrecognized session mapping preserved only`);return;}

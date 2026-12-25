@@ -1,4 +1,5 @@
 import { check } from './errors.js';
+import { EXTENSIONS, usualModels } from './extensions/index.js';
 
 export const MODEL_TIERS = ['tier-1', 'tier-2', 'tier-3'] as const;
 /** What a task that says nothing needs. */
@@ -29,32 +30,8 @@ export interface Models {
   preferences: Record<string, [string, string][]>;
 }
 
-/** What a workspace has until a human sets its own: the only place that knows a model by name. */
-export const DEFAULT_MODELS: Models = {
-  families: {
-    astra: { provider: 'codex', models: ['gpt-*-astra'], does: ['review'], tier: 'tier-1' },
-    fable: { provider: 'claude', models: ['claude-fable', 'claude-fable-*'], tier: 'tier-1' },
-    opus: { provider: 'claude', models: ['claude-opus', 'claude-opus-*'], does: ['standard', 'core'], tier: 'tier-2' },
-    sol: { provider: 'codex', models: ['gpt-*-sol'], does: ['review'], tier: 'tier-2' },
-    sonnet: { provider: 'claude', models: ['claude-sonnet', 'claude-sonnet-*'], does: ['light'], tier_with: { opus: 'tier-3' } },
-    terra: { provider: 'codex', models: ['gpt-*-terra'], does: ['review'], tier: 'tier-3' },
-    haiku: { provider: 'claude', models: ['claude-haiku', 'claude-haiku-*'] },
-  },
-  reserved: { ui: ['astra'], decisions: ['fable'] },
-  preferences: {
-    engine: [['opus', 'sonnet'], ['opus', 'opus'], ['opus', 'opus']],
-    studio: [['sonnet', 'opus'], ['opus', 'sonnet'], ['opus', 'opus']],
-    service: [['sonnet', 'opus'], ['opus', 'sonnet'], ['opus', 'opus']],
-    scripts: [['sonnet', 'opus'], ['opus', 'sol'], ['opus', 'sol']],
-    sassato: [['sol', 'opus'], ['opus', 'sol'], ['opus', 'sol']],
-    docs: [['sonnet', 'opus'], ['sonnet', 'opus'], ['opus', 'sonnet']],
-    'review-claude': [['sol', 'astra'], ['astra', 'sol'], ['astra', 'sol']],
-    'review-codex': [['opus', 'fable'], ['opus', 'fable'], ['opus', 'fable']],
-    diagnosis: [['sol', 'astra'], ['sol', 'astra'], ['astra', 'sol']],
-    research: [['sol', 'astra'], ['astra', 'sol'], ['astra', 'sol']],
-    design: [['astra', 'opus'], ['astra', 'opus'], ['astra', 'opus']],
-  },
-};
+/** What a workspace has until a human sets its own. */
+export const DEFAULT_MODELS: Models = usualModels;
 
 /** A workspace's own part: a family of the same name takes the place of the default, null takes it away; a list or table given is the whole one. */
 export interface ModelsSetting { families?: Record<string, Family | null>; reserved?: Partial<Models['reserved']>; preferences?: Models['preferences'] }
@@ -117,9 +94,8 @@ export function parseModels(value: string): ModelsSetting {
  * Astra 6.3 is gpt-6.3-astra. A family with no version (Opus) keeps its family word; "Claude" alone names no model. */
 export function modelKey(value: string): string {
   const words = value.replace(/<[^>]*>/g, '').trim().toLowerCase().replace(/\s+/g, ' ');
-  const claude = /^(?:claude )?(opus|sonnet|haiku|fable) (\d+)(?:\.(\d+))?$/.exec(words), gpt = /^(?:gpt )?(astra|sol) (\d+(?:\.\d+)?)$/.exec(words);
-  const key = claude ? `claude-${claude[1]}-${claude[2]}${claude[3] ? `-${claude[3]}` : ''}` : gpt ? `gpt-${gpt[2]}-${gpt[1]}` : words.replace(/^claude (?=(?:opus|sonnet|haiku|fable)$)/, '');
-  check(key !== 'claude' && /^[a-z0-9][a-z0-9._:/-]{0,99}$/.test(key), `${value.slice(0, 120)} names no model; write it as claude-opus-5-5 or "Claude Opus 5.5"`, 2);
+  const key = EXTENSIONS.map(({ modelNamed }) => modelNamed?.(words)).find(Boolean) ?? words;
+  check(!EXTENSIONS.some(({ id }) => id === key) && /^[a-z0-9][a-z0-9._:/-]{0,99}$/.test(key), `${value.slice(0, 120)} names no model; write it as claude-opus-5-5 or "Claude Opus 5.5"`, 2);
   return key;
 }
 

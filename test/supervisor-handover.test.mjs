@@ -8,7 +8,8 @@ import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { send, processIdentity } from '../dist/coordination.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
-import { codexOwnProcesses, sameHeld } from '../dist/supervisor-replace.js';
+import { codexOwnProcesses } from '../dist/extensions/codex/watcher.js';
+import { sameHeld } from '../dist/supervisor-replace.js';
 import { HANDOVER_LATE_MS, lateHandover, reportLateHandover, withdrawHandover } from '../dist/supervisor-handover.js';
 import { refuseWithdrawnReady } from '../dist/supervised.js';
 

@@ -1,21 +1,14 @@
 // T4624. Which Claude model, advisor and effort a launch really asks for, and where each comes from, so a dry
 // run shows it and a launch never leaves the choice to Claude Code. A family word ('opus') or no model at
 // all lets the CLI pick the version, and nobody can tell which ran: such a role is refused, never let through.
-import { check } from './errors.js';
+import { check } from '../../errors.js';
+import type { Effective } from '../../session-program.js';
 
 /**
  * A full Claude model id: claude-opus-5-6, a dated snapshot (claude-sonnet-4-5-20250929, claude-opus-4-20250514),
  * each with the long-context suffix [1m] or without it.
  */
 export const CLAUDE_MODEL_ID = /^claude-(?:opus|sonnet|haiku|fable)-\d{1,2}(?:-\d{1,2})?(?:-\d{8})?(?:\[1m\])?$/;
-
-export interface Effective {
-  model: { value: string | null; source: 'role' | 'none' };
-  advisor: { value: string | null; source: 'workspace setting' | 'none' };
-  effort: { value: string | null; source: 'role' | 'Claude Code default' };
-  /** What keeps a launch from asking for one known model; empty when nothing does. */
-  problems: string[];
-}
 
 /** The full id a family word stands for now (F731: the 5.6 models), said in a refusal as the value to set. */
 const CURRENT: Record<string, string> = { opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6', haiku: 'claude-haiku-5-5', fable: 'claude-fable-5-2' };

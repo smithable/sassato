@@ -4,14 +4,14 @@
 import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { databasePath, Store, type Row } from './storage.js';
-import { check } from './errors.js';
-import { processIdentity } from './coordination.js';
-import { grantManagedWatch } from './launch-admission.js';
+import { databasePath, Store, type Row } from '../../storage.js';
+import { check } from '../../errors.js';
+import { processIdentity } from '../../coordination.js';
+import { grantManagedWatch } from '../../launch-admission.js';
 import { launchWatch, WINDOW_SETTINGS } from './launch-watch.js';
 import { queueClient } from './queue-client.js';
-import { supervisedPrompt } from './supervised.js';
-import { supervisorLog } from './supervised-codex.js';
+import { supervisedPrompt } from '../../supervised.js';
+import { supervisorLog } from './generation.js';
 
 const POLL_MS = 500, RECONCILE_MS = 10 * 60_000, WINDOW_MS = 60_000, QUEUE_MS = 30_000;
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; } };

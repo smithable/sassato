@@ -1705,7 +1705,7 @@ async function runningGeneration(t,{silentEnd=true,withWatcher=false}={}){
     writeFileSync(provider,readFileSync(provider,'utf8')+`
 const spawn=require('node:child_process').spawn;
 const server=spawn(process.execPath,['-e',${JSON.stringify(readyProgram('server-ready'))}],{stdio:'ignore'});
-const watcher=spawn(process.execPath,[box+'/older/dist/supervised-watch.js'],{stdio:'ignore',env:{...process.env,SASSATO_CODEX_SERVER_PID:String(server.pid)}});
+const watcher=spawn(process.execPath,[box+'/older/dist/extensions/codex/supervised-watch.js'],{stdio:'ignore',env:{...process.env,SASSATO_CODEX_SERVER_PID:String(server.pid)}});
 fs.writeFileSync(box+'/helpers',JSON.stringify([server.pid,watcher.pid]));
 `);
     f.s.event('supervisor-start','builder','requested',{task:f.task.id,checkout:f.checkout.checkout_id,by:'service-start'});

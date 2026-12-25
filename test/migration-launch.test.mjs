@@ -9,7 +9,8 @@ import { Store } from '../dist/storage.js';
 import { now } from '../dist/errors.js';
 import { previewImport, applyImport, exportMarkdown } from '../dist/migration.js';
 import { setWorkspaceSettings, setRoleAutocompact, roleAutocompact, setRoleAdvisor, roleAdvisor, workspaceSettings } from '../dist/workspace-settings.js';
-import { planLaunch, launch, unlockLaunch, windowsTerminalArgs, savedCodexSession } from '../dist/launch.js';
+import { planLaunch, launch, unlockLaunch, windowsTerminalArgs } from '../dist/launch.js';
+import { savedCodexSession } from '../dist/extensions/codex/session.js';
 import { registerSession, processIdentity, UNVERIFIED_PROVIDER } from '../dist/coordination.js';
 
 function fixture(t) {
