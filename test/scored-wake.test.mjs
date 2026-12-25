@@ -257,7 +257,7 @@ test('unconsumed launcher pagination keeps progress and receipts intact until it
   stagePendingWake(f.b,epoch,progress,result);
   assert.deepEqual(getNotificationProgress(f.b),progress);
   assert.equal(inbox(f.b,{peek:true,limit:100}).filter(row=>row.state==='unread').length,100);
-  assert.throws(()=>readPendingWake(f.b,'another thread'),/different Codex thread/);
+  assert.throws(()=>readPendingWake(f.b,'another thread'),/different thread/);
   const read=readPendingWake(f.b,thread);
   assert.equal(read.result.digest.entries[0].id,ids.at(-1));
   assert.equal(read.commit().saved,true);
