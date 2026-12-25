@@ -1,15 +1,15 @@
 import { activeStop } from './control.js';
 import { holdActive, holdReason } from './install-hold.js';
 import { barredRoles, pick, type PickOptions } from './pick.js';
-import { familyOf, newWorkerKinds, placementCheck, roleClasses } from './placement.js';
+import { newWorkerKinds, placementCheck, roleClasses } from './placement.js';
 import { recommend } from './model-recommendation.js';
-import { providerOfFamily } from './model-needs.js';
 import type { Row, Store } from './storage.js';
 import { liveWorker, startAskedFor } from './supervisor-placement.js';
 import { EFFORTS, pendingHandoff } from './tasks.js';
 import { advisoryUsageStatus } from './usage-advisory.js';
 import { providerHold } from './usage-readings.js';
-import { roleAdvisor, workspaceSettings } from './workspace-settings.js';
+import { roleAdvisor, workspaceSettings, modelsOf } from './workspace-settings.js';
+import { familyOf, providerOfFamily, USUAL_CLASS } from './models.js';
 
 export type Usage = ReturnType<typeof advisoryUsageStatus>;
 type Provider = Usage[number]['provider'];
@@ -19,15 +19,15 @@ export interface PlacementAdvice { state: 'ordinary' | 'unknown' | 'preserve' | 
 export const adviceStop = (s: Store, role: string | null): boolean => activeStop(s, role && !role.startsWith('@') ? [role] : []);
 
 /** A role spends capacity from its primary provider and any provider its advisor uses. */
-export function providersAvailable(usage: Usage, provider: string, advisor: string | null, forReview = false): boolean {
+export function providersAvailable(s: Store, usage: Usage, provider: string, advisor: string | null, forReview = false): boolean {
   const available = (name: string) => usage.some(entry => entry.provider === name &&
     (forReview ? entry.review !== 'unknown' && entry.placement !== 'out' : entry.placement === 'normal'));
-  const advisorProvider = advisor === null ? provider : providerOfFamily(familyOf(advisor));
+  const advisorProvider = advisor === null ? provider : providerOfFamily(modelsOf(s), familyOf(modelsOf(s), advisor));
   return available(provider) && !!advisorProvider && available(advisorProvider);
 }
 
 function eligible(s: Store, task: Row, role: Row, now: number): boolean {
-  return roleClasses(s, role.name).includes(task.needs ?? 'opus') &&
+  return roleClasses(s, role.name).includes(task.needs ?? USUAL_CLASS) &&
     (!task.effort || (EFFORTS.includes(role.reasoning_effort) && EFFORTS.indexOf(role.reasoning_effort) >= EFFORTS.indexOf(task.effort))) &&
     !activeStop(s, [role.name]) &&
     !(role.usage_until && Date.parse(role.usage_until) > now) &&
@@ -62,13 +62,13 @@ export function pickWithAdvice(s: Store, options: PickOptions = {}, now = Date.n
           }
           // Use the ordinary pick's first fitting model class for this line.
           const usual = newWorkerKinds(s, line.needs).find(subject => !placementCheck(s, { act: 'take', role: 'new worker', task, subject }).some(f => f.level === 'refuse'));
-          const source = usual ? usage.find(entry => entry.provider === providerOfFamily(usual.family)) : undefined;
+          const source = usual ? usage.find(entry => entry.provider === providerOfFamily(modelsOf(s), usual.family)) : undefined;
           if (!source || source.placement === 'unknown') return { state: 'unknown', reason: 'The usual provider or its headroom is uncertain' };
           if (source.placement === 'normal') return { state: 'ordinary', reason: `${source.provider} has normal headroom` };
           const alternate = roles.find(role => {
             if (role.provider === source.provider || !settings.placement_roles?.includes(role.name)) return false;
-            const advisor = roleAdvisor(settings, role.name), advisorProvider = providerOfFamily(familyOf(advisor));
-            if (!providersAvailable(usage, role.provider, advisor) || (advisorProvider && providerHold(s, advisorProvider, now))) return false;
+            const advisor = roleAdvisor(settings, role.name), advisorProvider = providerOfFamily(modelsOf(s), familyOf(modelsOf(s), advisor));
+            if (!providersAvailable(s, usage, role.provider, advisor) || (advisorProvider && providerHold(s, advisorProvider, now))) return false;
             return eligible(s, task, role, now) && !!liveWorker(s, role.name) &&
               !s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND (owner=? OR for_role=?) AND status IN ('open','doing','review')", s.ws, role.name, role.name);
           });

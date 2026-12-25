@@ -711,7 +711,7 @@ test('T3737 a watched Codex role with only unrelated work queues nothing until u
   t.after(()=>mock.timers.reset());
   const f=await fixture(t);
   const {addTask}=await import('../dist/tasks.js');
-  addTask(f.operator,{title:'General Opus queue',needs:'opus'});
+  addTask(f.operator,{title:'General Opus queue',needs:'standard'});
   saveNotificationProgress(f.worker,{cursor:f.worker.get('SELECT max(id) id FROM events').id,expected_version:getNotificationProgress(f.worker).version});
   const run=launchWatch(f.operator,'b',f.remote,thread);
   run.catch(()=>{});

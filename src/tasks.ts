@@ -10,16 +10,16 @@ import { type Store, type Row, type Param } from './storage.js';
 import { AppError, check, text, safe, integer, id, now } from './errors.js';
 import { assertWorkAllowed } from './control.js';
 import { checkQuestionNextSteps, humanRole, questionNextSteps } from './humans.js';
-import { categoriesOf, coordinators, workspaceSettings } from './workspace-settings.js';
+import { modelsOf, categoriesOf, coordinators, workspaceSettings } from './workspace-settings.js';
 import { isRelay } from './said.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
 import { recordClosing } from './stats.js';
 import { mergesOf, pullRef } from './merges.js';
-import { isModelTier, TASK_NEEDS, type ModelTier } from './model-needs.js';
 import { enforcePlacement, placementCheck, snapshotOf, SCOPES, UI_STAGES, type Act } from './placement.js';
 import { currentReservation, holdOf, isKind, kindRefusal, kindSubject, kindValue, launchedBy, namedSlot, requireSlots, slotOf, tierKindSubject } from './kinds.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { verifyAnswerAssertion, type AnswerAssertion, type AnswerCredential } from './page-answer-proof.js';
+import { isModelTier, type ModelTier, needsOf, EARLIER_TAGS, USUAL_CLASS } from './models.js';
 
 export const STATUSES = ['open', 'doing', 'blocked', 'review', 'done', 'dropped'] as const;
 export type TaskStatus = typeof STATUSES[number];
@@ -42,7 +42,7 @@ export const SIZES = ['small', 'medium', 'large'];
 export function categoryValue(s: Store, value: string): string { const names = Object.keys(categoriesOf(workspaceSettings(s))); check(names.includes(value), `Unknown category ${value}; use one of: ${names.join(', ')}`, 2); return value; }
 export function sizeValue(value: string): string { check(SIZES.includes(value), `Unknown size ${value}; use one of: ${SIZES.join(', ')}`, 2); return value; }
 export function typeValue(value: string): string { check(TYPES.includes(value), `Unknown type ${value}; use one of: ${TYPES.join(', ')}`, 2); return value; }
-export const taskView = (row: Row): Row => ({ ...row, status: closing(row) ? 'closing' : row.status, area: String(row.area ?? '').split(',').filter(Boolean), type: row.work_type ?? null, id: taskId(row), human_only: Boolean(row.human_only), human_feedback: Boolean(row.human_feedback), review_required: Boolean(row.review_required), spare: Boolean(row.spare), needs: row.needs ?? 'opus', effort: row.effort ?? null, category: row.category ?? null, size: row.size ?? null, heavy: Boolean(row.heavy), stale: Boolean(row.lease_until && row.lease_until < now() && !terminal(row)) });
+export const taskView = (row: Row): Row => ({ ...row, status: closing(row) ? 'closing' : row.status, area: String(row.area ?? '').split(',').filter(Boolean), type: row.work_type ?? null, id: taskId(row), human_only: Boolean(row.human_only), human_feedback: Boolean(row.human_feedback), review_required: Boolean(row.review_required), spare: Boolean(row.spare), needs: row.needs ?? USUAL_CLASS, effort: row.effort ?? null, category: row.category ?? null, size: row.size ?? null, heavy: Boolean(row.heavy), stale: Boolean(row.lease_until && row.lease_until < now() && !terminal(row)) });
 const blockerView = (row: Row): Row => ({ ...row, id: `B${row.id}`, task_id: `T${row.task_id}` });
 const questionView = (row: Row): Row => ({ ...row, id: `H${row.id}`, task_id: `T${row.task_id}`, blocker_id: `B${row.blocker_id}`, options: JSON.parse(row.options), seen: row.seen ? JSON.parse(row.seen) : null });
 // What to ask for when a task is another role's: who can pass it on, and the command they run (T972).
@@ -155,12 +155,15 @@ function priority(value = 0): number { return integer(value, 'priority', 0, 100)
 export const NOW = 90;
 const nowRule = 'Only a human sets or lowers priority ' + NOW + ' and above (now)';
 
-// T2834: the model class a task needs; core is Opus with Fable's read before merge.
-export const NEEDS = TASK_NEEDS;
+// T2834: the tag of a model that does the task; core also has a read by one that may decide, before merge.
 // T2848: the effort level a start uses; unset means the model's own default.
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const effortValue = (v: string) => { check(EFFORTS.includes(v), `--effort takes ${EFFORTS.join(', ')}, or none to clear it`, 2); return v; };
-const needsValue = (v: string) => { check(NEEDS.includes(v), `--needs takes ${NEEDS.join(', ')}`, 2); return v; };
+const needsValue = (s: Store, v: string) => {
+  const known = needsOf(modelsOf(s));
+  check(known.includes(v), Object.hasOwn(EARLIER_TAGS, v) ? `--needs ${v} is now --needs ${EARLIER_TAGS[v]}` : `--needs takes ${known.join(', ')}; a human adds a tag to a family with workspace set --models`, 2);
+  return v;
+};
 // T4154: the placement signals; unset is allowed and a check warns where it needs one.
 const uiValue = (v: string) => { check(UI_STAGES.includes(v), `--ui takes ${UI_STAGES.join(', ')}, or none to clear it`, 2); return v; };
 const scopeValue = (v: string) => { check(SCOPES.includes(v), `--scope takes ${SCOPES.join(', ')}, or none to clear it`, 2); return v; };
@@ -225,7 +228,7 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     if (options.humanFeedback) s.run('UPDATE tasks SET human_feedback=1 WHERE workspace_id=? AND id=?', s.ws, n);
     if (options.area !== undefined) s.run('UPDATE tasks SET area=? WHERE workspace_id=? AND id=?', areaValue(options.area), s.ws, n);
     if (options.type !== undefined) s.run('UPDATE tasks SET work_type=? WHERE workspace_id=? AND id=?', typeValue(options.type), s.ws, n);
-    if (options.needs !== undefined) s.run('UPDATE tasks SET needs=? WHERE workspace_id=? AND id=?', needsValue(options.needs), s.ws, n);
+    if (options.needs !== undefined) s.run('UPDATE tasks SET needs=? WHERE workspace_id=? AND id=?', needsValue(s, options.needs), s.ws, n);
     if (options.effort !== undefined) s.run('UPDATE tasks SET effort=? WHERE workspace_id=? AND id=?', effortValue(options.effort), s.ws, n);
     if (options.heavy) s.run('UPDATE tasks SET heavy=1 WHERE workspace_id=? AND id=?', s.ws, n);
     if (options.category !== undefined) s.run('UPDATE tasks SET category=? WHERE workspace_id=? AND id=?', categoryValue(s, options.category), s.ws, n);
@@ -478,7 +481,7 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions, r
     if (options.spare !== undefined && (options.spare ? 1 : 0) !== row.spare) patch.spare = options.spare ? 1 : 0;
     if (options.area !== undefined) patch.area = options.area === null ? '' : areaValue(options.area);
     if (options.type !== undefined) patch.work_type = options.type === null ? null : typeValue(options.type);
-    if (options.needs !== undefined) patch.needs = options.needs === null ? null : needsValue(options.needs);
+    if (options.needs !== undefined) patch.needs = options.needs === null ? null : needsValue(s, options.needs);
     if (options.effort !== undefined) patch.effort = options.effort === null ? null : effortValue(options.effort);
     if (options.heavy !== undefined && (options.heavy ? 1 : 0) !== row.heavy) patch.heavy = options.heavy ? 1 : 0;
     if (options.category !== undefined) patch.category = options.category === null ? null : categoryValue(s, options.category);

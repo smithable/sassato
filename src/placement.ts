@@ -6,11 +6,10 @@
 // taken from a role's row as it is today.
 import { currentPrincipal } from './principal-history.js';
 import { AppError, check } from './errors.js';
-import { modelKey } from './merges.js';
-import { isModelTier, modelTier, TASK_SCOPES } from './model-needs.js';
+import { EARLIER_TAGS, modelKey, classesFor, familyOf, isModelTier, modelTier, namedOnly, providerOfFamily, TASK_SCOPES, USUAL_CLASS } from './models.js';
 import { type Row, type Store } from './storage.js';
-import { categoriesOf, categoryKind, workspaceSettings } from './workspace-settings.js';
-import { assertTakes, NEEDS, TYPES } from './tasks.js';
+import { categoriesOf, categoryKind, workspaceSettings, modelsOf } from './workspace-settings.js';
+import { assertTakes, TYPES } from './tasks.js';
 
 export const ACTS = ['route', 'take', 'read'] as const;
 export type Act = typeof ACTS[number];
@@ -26,18 +25,6 @@ export interface Snapshot { principal_id?: string; incarnation?: number; generat
 interface Who { family: string | null; advisor_family: string | null; advisor_unknown?: boolean; provider?: string | null }
 interface Author extends Who { role: string | null; session: string | null; at: string; source: string }
 
-/** A model's family: claude-opus-5-5 is opus, gpt-6.3-astra is astra, a bare family word is itself; anything else is unknown (null). */
-export function familyOf(value: unknown): string | null {
-  if (typeof value !== 'string' || !value.trim()) return null;
-  let key: string;
-  try { key = modelKey(value); } catch { return null; }
-  const claude = /^claude-(opus|sonnet|haiku|fable)(?:-|$)/.exec(key), gpt = /^gpt-[0-9.]+-([a-z]+)$/.exec(key);
-  if (claude) return claude[1];
-  if (gpt && gpt[1] !== 'gemini') return gpt[1];
-  if (key === 'gemini-helium') return 'gemini';
-  return /^(opus|sonnet|haiku|fable|astra|sol|terra)$/.test(key) ? key : null;
-}
-
 const settingsAdvisor = (settings: Row | undefined, role: string): string | null =>
   settings?.advisor && Object.hasOwn(settings.advisor, role) ? String(settings.advisor[role]) : null;
 
@@ -47,10 +34,10 @@ export function snapshotOf(s: Store, role: string): Snapshot {
   const p = role.startsWith('@') ? currentPrincipal(s,role) : undefined;
   const advisor = p ? p.advisor : settingsAdvisor(workspaceSettings(s) as unknown as Row, role);
   const model = p ? p.model : r.model ?? null;
-  if (p) check(familyOf(model) && (!advisor || familyOf(advisor)), 'Unknown worker or advisor family', 4);
+  if (p) check(familyOf(modelsOf(s), model) && (!advisor || familyOf(modelsOf(s), advisor)), 'Unknown worker or advisor family', 4);
   const session = s.get('SELECT id FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, role);
   return { ...(p ? { principal_id:p.principal_id, incarnation:p.incarnation, generation:p.generation, alias:p.alias } : {}),
-    model, advisor, family: familyOf(model), advisor_family: familyOf(advisor), session: session ? `S${session.id}` : null };
+    model, advisor, family: familyOf(modelsOf(s), model), advisor_family: familyOf(modelsOf(s), advisor), session: session ? `S${session.id}` : null };
 }
 
 const parse = (detail: string): Row => { try { return JSON.parse(detail); } catch { return {}; } };
@@ -71,12 +58,12 @@ export function modelAt(s: Store, role: string, at: string): Who & { model: stri
     .map(e => ({ at: e.created_at as string, detail: parse(e.detail) }));
   const last = settings.filter(e => e.at <= at).at(-1), next = settings.find(e => e.at > at);
   const advisor = last ? settingsAdvisor(last.detail.settings, role) : next ? settingsAdvisor(next.detail.before, role) : null;
-  return { model, family: familyOf(model), advisor_family: familyOf(advisor), advisor_unknown: !last && !next };
+  return { model, family: familyOf(modelsOf(s), model), advisor_family: familyOf(modelsOf(s), advisor), advisor_unknown: !last && !next };
 }
 
 const recorded = (detail: Row, role: string | null, at: string, s: Store): Who & { session: string | null } => {
   const snap = detail.actor_model as Snapshot | undefined;
-  if (snap && typeof snap === 'object') return { family: snap.family ?? familyOf(snap.model), advisor_family: snap.advisor_family ?? familyOf(snap.advisor), session: snap.session ?? null };
+  if (snap && typeof snap === 'object') return { family: snap.family ?? familyOf(modelsOf(s), snap.model), advisor_family: snap.advisor_family ?? familyOf(modelsOf(s), snap.advisor), session: snap.session ?? null };
   return role ? { ...modelAt(s, role, at), session: null } : { family: null, advisor_family: null, advisor_unknown: true, session: null };
 };
 
@@ -86,7 +73,7 @@ export function authorsOf(s: Store, task: Row, pending?: string): Author[] {
   for (const m of s.all(`SELECT a.model,a.role,g.merged_at,g.repository,g.number FROM merge_tasks t JOIN merges g ON g.id=t.merge_id JOIN merge_authors a ON a.merge_id=g.id
     WHERE t.workspace_id=? AND t.task_id=? ORDER BY g.merged_at`, s.ws, task.id)) {
     const role = m.role ? String(m.role) : null, then = role ? recordedAt(s, `${m.repository}#${m.number}`, role, m.merged_at) : undefined;
-    out.push({ role, family: familyOf(m.model), advisor_family: then?.advisor_family ?? null, advisor_unknown: role ? then?.advisor_unknown : true, session: then?.session ?? null, at: m.merged_at, source: `merge ${m.repository}#${m.number}` });
+    out.push({ role, family: familyOf(modelsOf(s), m.model), advisor_family: then?.advisor_family ?? null, advisor_unknown: role ? then?.advisor_unknown : true, session: then?.session ?? null, at: m.merged_at, source: `merge ${m.repository}#${m.number}` });
   }
   for (const e of s.all("SELECT actor,created_at,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id", s.ws, `T${task.id}`)) {
     const who = recorded(parse(e.detail), e.actor, e.created_at, s);
@@ -113,7 +100,7 @@ export function readerFamilies(s: Store, role: string, since: string): Set<strin
     // A replacement cannot erase a previous generation's family or advisor.
     for (const g of s.all('SELECT model,advisor FROM principal_generations WHERE principal_id=?',now.principal_id!)) {
       for (const model of [g.model,g.advisor]) if (model !== null) {
-        const family = familyOf(model);
+        const family = familyOf(modelsOf(s), model);
         check(family, 'Unknown historical worker or advisor family', 4);
         out.add(family);
       }
@@ -127,7 +114,7 @@ export function readerFamilies(s: Store, role: string, since: string): Set<strin
   const from = [since, started].filter((x): x is string => !!x).sort().at(-1)!;
   for (const e of s.all("SELECT actor,detail FROM events_all WHERE workspace_id=? AND entity='role' AND entity_id=? AND action='updated' AND actor=? AND id>? AND created_at>=? ORDER BY id", s.ws, role, role, reset, from)) {
     const d = parse(e.detail);
-    for (const f of [familyOf(d.before?.model), familyOf(d.after?.model)]) if (f) out.add(f);
+    for (const f of [familyOf(modelsOf(s), d.before?.model), familyOf(modelsOf(s), d.after?.model)]) if (f) out.add(f);
   }
   return out;
 }
@@ -140,11 +127,12 @@ interface Entry { family?: string; advisor?: string; role?: string; when?: Recor
 // Each key's type: true or false, or a list of words from a fixed set (null: any one word).
 const FLAG_KEYS = ['build', 'critical', 'author_mixed', 'author_unknown'];
 const WORD = /^[a-z][a-z0-9._-]{0,63}$/;
-const LIST_KEYS = (categories: readonly string[] | null): Record<string, readonly string[] | null> => ({ category: categories, work_type: TYPES, ui: UI_STAGES, scope: SCOPES, needs: NEEDS, author_family: null, role: null });
+interface Known { categories: readonly string[]; needs: readonly string[] }
+const LIST_KEYS = (known: Known | null): Record<string, readonly string[] | null> => ({ category: known?.categories ?? null, work_type: TYPES, ui: UI_STAGES, scope: SCOPES, needs: known?.needs ?? null, author_family: null, role: null });
 const MATCH_KEYS = [...FLAG_KEYS, 'category', 'work_type', 'ui', 'scope', 'needs', 'author_family', 'role'];
 const word = (v: unknown, label: string): string => { check(typeof v === 'string' && WORD.test(v), `${label} is one lowercase word`, 2); return v as string; };
 const instant = (v: unknown, label: string): string => { check(typeof v === 'string' && !Number.isNaN(Date.parse(v)) && /Z$/.test(v), `${label} must be an exact UTC instant such as 2026-12-23T17:40:00Z`, 2); return new Date(v).toISOString(); };
-function entries(v: unknown, label: string, categories: readonly string[] | null): Entry[] | undefined {
+function entries(v: unknown, label: string, known: Known | null): Entry[] | undefined {
   if (v === undefined) return undefined;
   check(Array.isArray(v) && v.length > 0 && v.length <= 20, `${label} must be a list of entries`, 2);
   return v.map(e => {
@@ -154,41 +142,41 @@ function entries(v: unknown, label: string, categories: readonly string[] | null
     if (x.family !== undefined) out.family = word(x.family, `${label}.family`);
     if (x.advisor !== undefined) out.advisor = word(x.advisor, `${label}.advisor`);
     if (x.role !== undefined) out.role = word(x.role, `${label}.role`);
-    if (x.when !== undefined) out.when = matchOf(x.when, `${label}.when`, categories);
+    if (x.when !== undefined) out.when = matchOf(x.when, `${label}.when`, known);
     return out;
   });
 }
-function matchOf(v: unknown, label: string, categories: readonly string[] | null): Record<string, unknown> {
+function matchOf(v: unknown, label: string, known: Known | null): Record<string, unknown> {
   check(v && typeof v === 'object' && !Array.isArray(v), `${label} must be an object`, 2);
-  const out: Record<string, unknown> = {}, lists = LIST_KEYS(categories);
+  const out: Record<string, unknown> = {}, lists = LIST_KEYS(known);
   for (const [k, x] of Object.entries(v as Row)) {
     const key = k.replace(/^not_/, '');
     check(MATCH_KEYS.includes(key), `${label}.${k} is not one of: ${MATCH_KEYS.join(', ')} (each also as not_…)`, 2);
     if (FLAG_KEYS.includes(key)) { check(typeof x === 'boolean', `${label}.${k} is true or false`, 2); out[k] = x; continue; }
     const allowed = lists[key];
     check(Array.isArray(x) && x.length > 0 && x.length <= 50, `${label}.${k} is a list of words`, 2);
-    out[k] = (x as unknown[]).map(y => { const w = word(y, `${label}.${k}`); check(!allowed || allowed.includes(w), `${label}.${k}: ${w} is not one of ${allowed?.join(', ')}`, 2); return w; });
+    out[k] = (x as unknown[]).map(y => { const given = word(y, `${label}.${k}`), w = key === 'needs' && Object.hasOwn(EARLIER_TAGS, given) ? EARLIER_TAGS[given] : given; check(!allowed || allowed.includes(w), `${label}.${k}: ${w} is not one of ${allowed?.join(', ')}`, 2); return w; });
   }
   return out;
 }
-/** A placement rule's text: a JSON clause, checked when it is proposed and when it is read. The category names are checked only when
+/** A placement rule's text: a JSON clause, checked when it is proposed and when it is read. The categories and tags are checked only when
  * they are given, at the proposal: a rule in force still holds for a name that later left the workspace's list. */
-export function parseClause(textValue: string, categories: readonly string[] | null = null): Clause {
+export function parseClause(textValue: string, known: Known | null = null): Clause {
   let raw: Row;
   try { raw = JSON.parse(textValue); } catch { throw new AppError('A placement rule is a JSON clause; see docs/placement.md', 2); }
   check(raw && typeof raw === 'object' && !Array.isArray(raw), 'A placement rule is a JSON object', 2);
-  const known = ['act', 'level', 'mode', 'from', 'until', 'held_before', 'match', 'allow', 'deny', 'supersedes', 'source', 'text'];
-  const extra = Object.keys(raw).filter(k => !known.includes(k)); check(!extra.length, `Unknown placement key ${extra.join(', ')}`, 2);
+  const keys = ['act', 'level', 'mode', 'from', 'until', 'held_before', 'match', 'allow', 'deny', 'supersedes', 'source', 'text'];
+  const extra = Object.keys(raw).filter(k => !keys.includes(k)); check(!extra.length, `Unknown placement key ${extra.join(', ')}`, 2);
   const act = Array.isArray(raw.act) ? raw.act : [raw.act];
   check(act.length && act.every((a: unknown) => (ACTS as readonly unknown[]).includes(a)), `act is one or more of: ${ACTS.join(', ')}`, 2);
   check(['warn', 'refuse'].includes(raw.level), 'level is warn or refuse', 2);
   check(raw.mode === undefined || ['enforce', 'report'].includes(raw.mode), 'mode is enforce or report', 2);
   check(raw.held_before === undefined || raw.held_before === 'keep', 'held_before is keep', 2);
   check(raw.supersedes === undefined || (Array.isArray(raw.supersedes) && raw.supersedes.every((k: unknown) => typeof k === 'string' && k.startsWith(RULE_PREFIX))), `supersedes lists rule keys starting with ${RULE_PREFIX}`, 2);
-  const allow = entries(raw.allow, 'allow', categories), deny = entries(raw.deny, 'deny', categories);
+  const allow = entries(raw.allow, 'allow', known), deny = entries(raw.deny, 'deny', known);
   check(!(allow && deny), 'A rule has allow or deny, not both', 2);
   return { act, level: raw.level, mode: raw.mode ?? 'enforce', ...(raw.from ? { from: instant(raw.from, 'from') } : {}), ...(raw.until ? { until: instant(raw.until, 'until') } : {}),
-    ...(raw.held_before ? { held_before: 'keep' } : {}), match: raw.match === undefined ? {} : matchOf(raw.match, 'match', categories), ...(allow ? { allow } : {}), ...(deny ? { deny } : {}),
+    ...(raw.held_before ? { held_before: 'keep' } : {}), match: raw.match === undefined ? {} : matchOf(raw.match, 'match', known), ...(allow ? { allow } : {}), ...(deny ? { deny } : {}),
     ...(raw.supersedes ? { supersedes: raw.supersedes } : {}), ...(raw.source ? { source: String(raw.source).slice(0, 500) } : {}), ...(raw.text ? { text: String(raw.text).slice(0, 500) } : {}) };
 }
 interface Rule { key: string; version: number; clause: Clause }
@@ -216,7 +204,7 @@ export interface Facts { task: Row; build: boolean | null; critical: boolean; au
 const words = (row: Row, key: string): string[] => {
   if (key === 'ui') return row.ui ? [row.ui] : [];
   if (key === 'scope') return row.scope ? [row.scope] : [];
-  if (key === 'needs') return [row.needs ?? 'opus'];
+  if (key === 'needs') return [row.needs ?? USUAL_CLASS];
   if (key === 'work_type') return row.work_type ? [row.work_type] : [];
   if (key === 'category') return row.category ? [row.category] : [];
   return [];
@@ -258,21 +246,20 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   const f: Facts = { task, build: isBuild(s, task), critical: isCritical(s, task), authors, families, mixed: primary.size > 1, unknown: act === 'read' && (!authors.length || authors.some(a => !a.family || a.advisor_unknown)) };
   const me = input.subject ? { ...input.subject, session: null, model: null, advisor: null } : snapshotOf(s, role), who = { role, family: me.family, advisor_family: me.advisor_family };
   const provider = input.subject ? input.subject.provider : r.provider;
-  if (act === 'take' && provider === 'gemini' && me.family === 'gemini' && task.for_role !== role) {
-    out.push({ level: 'refuse', rule: 'gemini-manual', text: 'Gemini Helium requires a named assignment' });
+  const models = modelsOf(s), mayDo = (families: string[]) => !families.length || (!!me.family && families.includes(me.family) && providerOfFamily(models, me.family) === provider);
+  if (act === 'take' && namedOnly(models, me.family) && task.for_role !== role) {
+    out.push({ level: 'refuse', rule: 'named-only', text: `${me.family} requires a named assignment` });
   }
   if (isModelTier(task.needs)) {
-    if (act !== 'read' && modelTier(provider ?? null, me.family, me.advisor_family) !== task.needs) {
+    if (act !== 'read' && modelTier(modelsOf(s), provider ?? null, me.family, me.advisor_family) !== task.needs) {
       out.push({ level: 'refuse', rule: 'model-tier', text: `${role} (${me.family ?? 'unknown'}${me.advisor_family ? ` with ${me.advisor_family}` : ''}) does not fit ${task.needs}` });
     }
-    const astraUi = (task.ui === 'draft' && act !== 'read') ||
+    const uiWork = (task.ui === 'draft' && act !== 'read') ||
       (task.ui === 'final-look' && (task.work_type === 'review' ? act !== 'read' : act === 'read'));
-    if (astraUi && (provider !== 'codex' || me.family !== 'astra')) {
-      out.push({ level: 'refuse', rule: 'tier-ui', text: 'UI drafts and final look are reserved for Astra' });
-    }
+    if (uiWork && !mayDo(models.reserved.ui)) out.push({ level: 'refuse', rule: 'tier-ui', text: `UI drafts and final look are reserved for ${models.reserved.ui.join(' or ')}` });
   }
-  if (act !== 'read' && (task.scope === 'architecture' || task.scope === 'business') && (provider !== 'claude' || me.family !== 'fable')) {
-    out.push({ level: 'refuse', rule: 'tier-decision', text: `${task.scope} decisions are reserved for Fable` });
+  if (act !== 'read' && (task.scope === 'architecture' || task.scope === 'business') && !mayDo(models.reserved.decisions)) {
+    out.push({ level: 'refuse', rule: 'tier-decision', text: `${task.scope} decisions are reserved for ${models.reserved.decisions.join(' or ')}` });
   }
   // Built-in: own work. The same session that contributed, or a family (an advisor's too) it counts as its own.
   if (act === 'read' && authors.length) {
@@ -304,7 +291,7 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
     out.push(x.clause.mode === 'report' ? { level: 'warn', rule: x.key, text: `would ${x.clause.level}: ${said}`, report: true } : { level: x.clause.level, rule: x.key, text: said });
   }
   if (act !== 'read' && !input.subject && !isModelTier(task.needs)) {
-    const classes = classesFor(r.provider, r.model, me.advisor), needs = task.needs ?? 'opus';
+    const classes = classesFor(modelsOf(s), r.provider, r.model, me.advisor), needs = task.needs ?? USUAL_CLASS;
     // T4315 (from T4280): a body that names the role, or its kind (sol for sol-2), has assigned it on purpose.
     const word = (w: string) => w.length >= 3 && new RegExp(`(^|[^a-z0-9])${w.replace(/[^a-z0-9]/gi, '\\$&')}($|[^a-z0-9])`, 'i').test(String(task.body ?? ''));
     const named = word(role) || word(role.replace(/-?[0-9]+$/, ''));
@@ -312,17 +299,9 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   }
   return out;
 }
-/** Preserve every legacy class and add the explicitly requested tier where it fits. */
-export function classesFor(provider: string | null, model: string | null, advisor: string | null = null): string[] {
-  const legacy = provider === 'codex' ? ['review'] : provider === 'claude' && /sonnet/.test(model ?? '') ? ['sonnet'] :
-    provider === 'claude' && /opus/.test(model ?? '') ? ['opus', 'core'] : [];
-  const tier = modelTier(provider, familyOf(model), familyOf(advisor));
-  return tier ? [...legacy, tier] : legacy;
-}
-
 export function roleClasses(s: Store, role: string): string[] {
   const { model, advisor } = snapshotOf(s, role);
-  return classesFor(s.role(role).provider, model, advisor);
+  return classesFor(modelsOf(s), s.role(role).provider, model, advisor);
 }
 
 /** Inventory and proposals only. Legacy core/read obligations and named work stay visible for manual decisions. */
@@ -336,9 +315,9 @@ export function tierMap(s: Store, limit: number): Row {
         if (row.owner || row.for_role || row.for_kind || row.human_only || row.status !== 'open')
           return { ...base, reason: 'Existing route, human-only or non-open task' };
         if (isModelTier(row.needs)) return { ...base, reason: 'Already marked with a tier' };
-        if (row.needs === 'opus' && !row.ui && !['architecture', 'business'].includes(row.scope))
-          return { ...base, proposed: 'tier-2', reason: 'Explicit Opus class. Check the broader eligibility before retagging.' };
-        return { ...base, reason: row.needs === null ? 'Unset legacy default' : 'Review the model, advisor and any specialist requirements' };
+        if (row.needs === USUAL_CLASS && !row.ui && !['architecture', 'business'].includes(row.scope))
+          return { ...base, proposed: 'tier-2', reason: 'Explicit standard class. Check the broader eligibility before retagging.' };
+        return { ...base, reason: row.needs === null ? 'Unset: the standard class' : 'Review the model, advisor and any specialist requirements' };
       }),
     };
   });
@@ -390,8 +369,8 @@ export function newWorkerKinds(s: Store, needs: string): Who[] {
   const settings = workspaceSettings(s) as unknown as Row, seen = new Map<string, Who>();
   for (const r of s.all("SELECT name,provider,model FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0 AND name NOT GLOB '@*' ORDER BY name", s.ws)) {
     const advisor = settingsAdvisor(settings, r.name);
-    if (!classesFor(r.provider, r.model, advisor).includes(needs)) continue;
-    const who = { provider: r.provider, family: familyOf(r.model), advisor_family: familyOf(advisor) };
+    if (!classesFor(modelsOf(s), r.provider, r.model, advisor).includes(needs)) continue;
+    const who = { provider: r.provider, family: familyOf(modelsOf(s), r.model), advisor_family: familyOf(modelsOf(s), advisor) };
     seen.set(`${who.provider}/${who.family}/${who.advisor_family}`, who);
   }
   return [...seen.values()];

@@ -13,11 +13,11 @@ import { isOwnedUnblockedOpenTask, registeredCheckout } from './checkouts.js';
 import { attendedConfiguration } from './attended.js';
 import { checkCodexVersion, coordinators, roleAdvisor, workspaceSettings } from './workspace-settings.js';
 import { SUPERVISED } from './supervisor-kind.js';
-import { isModelTier } from './model-needs.js';
 import { placementCheck } from './placement.js';
 import { startEffort } from './task-effort.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { assertRead, type ReadRef } from './supervisor-reads.js';
+import { isModelTier } from './models.js';
 
 export const START = 'supervisor-start';
 

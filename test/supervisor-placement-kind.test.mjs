@@ -48,7 +48,7 @@ function fixture(t, { placement = ROLES, start = [], maximum = 4, workspace = 't
   /** The slot's own session, authenticated as its managed generation. */
   const slot = (role) => { const x = new Store(path, role, { managedCredentials: { generation: '1', token: tokens[role] } }); x.use(workspace); t.after(() => { if (x.db.isOpen) x.close(); }); return x; };
   const retired = (role) => as('human', () => s.event('supervisor-replace', role, 'retired', { reason: 'finished', checkout_id: checkout }));
-  const task = (title, more = {}) => as('human', () => addTask(s, { title, needs: 'opus', ...more })).id;
+  const task = (title, more = {}) => as('human', () => addTask(s, { title, needs: 'standard', ...more })).id;
   const kind = (title, more = {}) => task(title, { forRole: 'opus-*', ...more });
   const doing = (role, title, area) => { const id = task(title, { area }); as(role, () => takeTask(s, id)); return id; };
   const done = (role, title, area) => { const id = doing(role, title, area); s.run("UPDATE tasks SET status='done' WHERE id=?", Number(id.slice(1))); return id; };
@@ -273,7 +273,7 @@ test('an unstartable kind task takes no worker from the next; ordinary work keep
   const h = fixture(t, { placement: ['sonnet-1'], start: ['sonnet-1'], maximum: 1 });
   h.retired('sonnet-1');
   h.kind('Kind work nobody here can start', { priority: 90 });
-  const ordinary = h.task('Ordinary', { needs: 'sonnet', priority: 10 });
+  const ordinary = h.task('Ordinary', { needs: 'light', priority: 10 });
   const [o] = h.round().filter((p) => p.task === ordinary);
   assert.equal(o.outcome, 'fresh-start'); assert.equal(o.role, 'sonnet-1');
 });
@@ -312,7 +312,7 @@ test('an offer ends when its task is moved to another kind (T4240)', (t) => {
   const id = f.kind('Moved');
   const first = f.round();
   assert.equal(first[0]?.role, 'opus-2', JSON.stringify(first));
-  f.s.run("UPDATE tasks SET for_kind='sonnet-*', needs='sonnet', version=version+1 WHERE id=?", Number(id.slice(1)));
+  f.s.run("UPDATE tasks SET for_kind='sonnet-*', needs='light', version=version+1 WHERE id=?", Number(id.slice(1)));
   const [o] = f.round().filter((p) => p.task === id);
   assert.equal(o.outcome, 'offered'); assert.equal(o.role, 'sonnet-1');
 });

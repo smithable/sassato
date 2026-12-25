@@ -23,14 +23,14 @@ function fixture(t) {
 }
 const room = { load: 0.5, mem: 8000 };
 
-test('fields: --needs and --heavy on add and update; unset reads as opus', t => {
+test('fields: --needs and --heavy on add and update; unset reads as standard', t => {
   const s = fixture(t).store('human');
   const a = addTask(s, { title: 'plain' }), b = addTask(s, { title: 'gate', needs: 'core', heavy: true });
-  assert.equal(a.needs, 'opus'); assert.equal(a.heavy, false);
+  assert.equal(a.needs, 'standard'); assert.equal(a.heavy, false);
   assert.equal(b.needs, 'core'); assert.equal(b.heavy, true);
-  const u = updateTask(s, a.id, { version: a.version, needs: 'sonnet', heavy: true });
-  assert.equal(u.needs, 'sonnet'); assert.equal(u.heavy, true);
-  assert.equal(updateTask(s, a.id, { version: u.version, needs: null, heavy: false }).needs, 'opus');
+  const u = updateTask(s, a.id, { version: a.version, needs: 'light', heavy: true });
+  assert.equal(u.needs, 'light'); assert.equal(u.heavy, true);
+  assert.equal(updateTask(s, a.id, { version: u.version, needs: null, heavy: false }).needs, 'standard');
   assert.throws(() => addTask(s, { title: 'x', needs: 'haiku' }), /--needs takes/);
 });
 
@@ -45,7 +45,7 @@ test('candidates: open, unblocked, not human, dependencies done; priority then a
   const two = pick(s, { ...room, slots: 3 });
   assert.deepEqual(two.picked.map(p => p.task), [high.id, high2.id, low.id]);
   assert.equal(two.picked[0].to, 'new worker'); assert.match(two.picked[0].why, /priority 50/);
-  assert.match(renderPick(two), /^T\d+ opus new worker: high/);
+  assert.match(renderPick(two), /^T\d+ standard new worker: high/);
 });
 
 test('affinity: a role holding doing work in the same area gets it, without a slot', t => {
@@ -74,7 +74,7 @@ test('room: high load or low memory picks nothing and says why; the CLI prints i
   const out = spawnSync(process.execPath, [resolve('bin/sassato.js'), 'pick', '--load', '9', '--mem', '8000'], { env, encoding: 'utf8' });
   assert.equal(out.status, 0, out.stderr); assert.match(out.stdout, /nothing picked: one-minute load 9/);
   const json = spawnSync(process.execPath, [resolve('bin/sassato.js'), 'pick', '--load', '0', '--mem', '8000', '--json'], { env, encoding: 'utf8' });
-  assert.equal(JSON.parse(json.stdout).picked[0].needs, 'opus');
+  assert.equal(JSON.parse(json.stdout).picked[0].needs, 'standard');
 });
 
 test('routing: a task for another role is never proposed to an area holder; it goes to its own role', t => {
@@ -95,14 +95,14 @@ test('paging: skipped rows never hide eligible work', t => {
   assert.deepEqual(pick(s, room).picked.map(p => p.task), [light.id]);
 });
 
-test('migration 32: a task from a v31 database reads opus and not heavy', t => {
+test('migration 32: a task from a v31 database reads standard and not heavy', t => {
   const f = fixture(t), s = f.store('human');
   const old = addTask(s, { title: 'old' });
   s.db.exec(stripPickSql + 'PRAGMA user_version=31;'); s.close();
   const s2 = f.store('human');
   assert.equal(s2.get('PRAGMA user_version').user_version, SCHEMA_VERSION);
   const row = updateTask(s2, old.id, { version: old.version, title: 'old still' });
-  assert.equal(row.needs, 'opus'); assert.equal(row.heavy, false);
+  assert.equal(row.needs, 'standard'); assert.equal(row.heavy, false);
 });
 
 test('affinity: two holders in one area get one candidate each; a third goes to a new worker', t => {
@@ -122,7 +122,7 @@ test('high load: a research, review, design or docs task that is not heavy is st
   assert.deepEqual(r.picked.map(p => p.task), [research.id], 'only the light task');
   assert.match(r.picked[0].why, /given at one-minute load 12 on 8 cores because it is research and not heavy/);
   assert.match(r.reason, /load 12 is at or above 8 cores: only a task that is review, docs, research or design and not heavy is given/);
-  assert.match(renderPick(r), /^one-minute load 12 .*\nT\d+ opus new worker: read the load notes/);
+  assert.match(renderPick(r), /^one-minute load 12 .*\nT\d+ standard new worker: read the load notes/);
   // At a normal load the engine task leads as before, and nothing is said of the load.
   const calm = pick(s, { load: 1, mem: 8000 });
   assert.equal(calm.picked[0].title, 'uncategorised'); assert.equal(calm.reason, null); assert.doesNotMatch(calm.picked[0].why, /load/);

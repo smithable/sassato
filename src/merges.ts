@@ -6,6 +6,7 @@ import { check, integer, now, text } from './errors.js';
 import { pullName, readReferences, type PullRef } from './pull-requests.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { snapshotOf } from './placement.js';
+import { modelKey } from './models.js';
 
 export interface Author { model: string; effort: string | null; role: string | null }
 const SHA = /^[0-9a-f]{7,64}$/i, FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
@@ -15,16 +16,6 @@ export function pullRef(s: Store, value: string): PullRef {
   const given = String(value).trim(), refs = /\s/.test(given) ? [] : readReferences(/^\d{1,7}$/.test(given) ? `#${given}` : given, workspaceSettings(s).pull_repositories).refs;
   check(refs.length === 1 && refs[0].number > 0, `${given.slice(0, 120) || 'An empty text'} names no one pull request; write owner/repo#12, a name in pull_repositories with #12, or its URL`, 2);
   return refs[0];
-}
-
-/** One spelling per model, so that a commit's trailer and a role's record count together: Claude Opus 5.5 is claude-opus-5-5,
- * Astra 6.3 is gpt-6.3-astra. A family with no version (Opus) keeps its family word; "Claude" alone names no model. */
-export function modelKey(value: string): string {
-  const words = value.replace(/<[^>]*>/g, '').trim().toLowerCase().replace(/\s+/g, ' ');
-  const claude = /^(?:claude )?(opus|sonnet|haiku|fable) (\d+)(?:\.(\d+))?$/.exec(words), gpt = /^(?:gpt )?(astra|sol) (\d+(?:\.\d+)?)$/.exec(words);
-  const key = claude ? `claude-${claude[1]}-${claude[2]}${claude[3] ? `-${claude[3]}` : ''}` : gpt ? `gpt-${gpt[2]}-${gpt[1]}` : words.replace(/^claude (?=(?:opus|sonnet|haiku|fable)$)/, '');
-  check(key !== 'claude' && /^[a-z0-9][a-z0-9._:/-]{0,99}$/.test(key), `${value.slice(0, 120)} names no model; write it as claude-opus-5-5 or "Claude Opus 5.5"`, 2);
-  return key;
 }
 
 /** A model as a record names it; one that cannot be read is no model, never a refusal. */

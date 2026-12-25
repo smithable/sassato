@@ -6,12 +6,12 @@ import { machine } from './jobs.js';
 import { coordinators, lightCategories, workspaceSettings } from './workspace-settings.js';
 import { more, type ExistingPull } from './existing-work.js';
 import type { Row, Store } from './storage.js';
-import { classesFor, roleClasses, newWorkerKinds, placementCheck, type Finding } from './placement.js';
-import { isModelTier } from './model-needs.js';
+import { roleClasses, newWorkerKinds, placementCheck, type Finding } from './placement.js';
 import { wouldDecide } from './workers.js';
 import type { Recommendation } from './model-recommendation.js';
 import type { PlacementAdvice } from './placement-advice.js';
 import { fresh, kindRefusal, kindSubject, slotsOf } from './kinds.js';
+import { isModelTier, USUAL_CLASS } from './models.js';
 
 export const PICK_MIN_MB = 3000;
 // Daily feedback stays in task listings. Explicit ownership turns it into work.
@@ -26,7 +26,6 @@ export interface PickResult { picked: PickLine[]; reason: string | null; load: n
 
 const areas = (row: Row) => String(row.area ?? '').split(',').filter(Boolean);
 
-export { classesFor };
 
 /** An unassigned task must fit this worker and still be offered by the pick.
  * Direct assignments are checked separately, including for coordinators. */
@@ -60,7 +59,7 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
   const heavyRunning = !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1");
   const { rows: all, barred } = readyRows(s, { heavyRunning, high });
   const eligible = (role: string) => !barred.includes(role);
-  const rows = all.filter(r => !options.needs || options.needs.includes(r.needs ?? 'opus'));
+  const rows = all.filter(r => !options.needs || options.needs.includes(r.needs ?? USUAL_CLASS));
   const picked: PickLine[] = [];
   let used = 0, heavyShown = false;
   // T4727: with names under the workers setting, why it starts no worker for a task now.
@@ -107,7 +106,7 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
     if (waits.has(row.id)) why.push(`the workers setting starts none now: ${waits.get(row.id)}`);
     if (high) why.push(`given at one-minute load ${load} on ${cores} cores because it is ${row.category} and not heavy`);
     if (kind) why.push(`for ${kind}${slotsOf(s, kind).slots.some(r => fresh(s, r)) ? '' : `: no fresh ${kind} slot is live; one starts when a person asks (supervise start) or a finishing slot in pick_start_roles restarts`}`);
-    picked.push({ task: `T${row.id}`, title: row.title, needs: row.needs ?? 'opus', effort: row.effort ?? null, heavy, to: holder ? `to ${holder}` : 'new worker', why: why.join('; '), ...(kind ? { kind } : {}) });
+    picked.push({ task: `T${row.id}`, title: row.title, needs: row.needs ?? USUAL_CLASS, effort: row.effort ?? null, heavy, to: holder ? `to ${holder}` : 'new worker', why: why.join('; '), ...(kind ? { kind } : {}) });
   }
   const lightWords = lightCategories(workspaceSettings(s)).join(', ').replace(/, ([^,]*)$/, ' or $1');
   if (high) return { ...base, picked, reason: picked.length ? `one-minute load ${load} is at or above ${cores} cores: only a task that is ${lightWords} and not heavy is given` : `nothing picked: one-minute load ${load} is at or above ${cores} cores, and no eligible task is ${lightWords} and not heavy` };
@@ -164,7 +163,7 @@ function placedFor(s: Store, row: Row, role: string | undefined): Finding[] | un
     const f = placementCheck(s, { act: 'take', role: 'new worker', task: row, subject: kindSubject(kind) });
     return refused(f) ? undefined : f;
   }
-  const kinds = newWorkerKinds(s, row.needs ?? 'opus');
+  const kinds = newWorkerKinds(s, row.needs ?? USUAL_CLASS);
   if (!kinds.length) return isModelTier(row.needs) ? undefined : [];
   const fits = kinds.map(k => placementCheck(s, { act: 'take', role: 'new worker', task: row, subject: k })).filter(f => !refused(f));
   return fits.length ? fits[0] : undefined;

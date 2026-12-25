@@ -17,6 +17,11 @@ export const fixtureConfig=fileURLToPath(new URL('./team.json',import.meta.url))
 const stripWriterGuards = [...principalWriteGuards.matchAll(/CREATE TRIGGER (principal_writer_\w+)/g)]
   .map(([,name]) => 'DROP TRIGGER '+name+'; ').join('');
 export const stripStandingGrantsSql = `
+ALTER TABLE tasks RENAME COLUMN needs TO needs_by_class;
+ALTER TABLE tasks ADD COLUMN needs TEXT CHECK(needs IN ('sonnet','opus','core','review','tier-1','tier-2','tier-3'));
+UPDATE tasks SET needs=CASE needs_by_class WHEN 'light' THEN 'sonnet' WHEN 'standard' THEN 'opus' ELSE needs_by_class END WHERE needs_by_class IS NOT NULL;
+ALTER TABLE tasks DROP COLUMN needs_by_class;
+DELETE FROM schema_migrations WHERE version=56;
 ALTER TABLE tasks RENAME COLUMN human_feedback TO johan_feedback;
 ALTER TABLE task_closings RENAME COLUMN human_feedback TO johan_feedback;
 DELETE FROM schema_migrations WHERE version=55;

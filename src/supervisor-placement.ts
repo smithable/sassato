@@ -10,7 +10,6 @@ import { activeStop } from './control.js';
 import { send } from './coordination.js';
 import { holdActive, holdReason } from './install-hold.js';
 import { placementCheck, roleClasses } from './placement.js';
-import { isModelTier } from './model-needs.js';
 import { barredRoles, pick, PICK_MIN_MB, placementWarning, readyRows, type PickOptions } from './pick.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { positivelyGone } from './supervisor-monitor.js';
@@ -22,6 +21,7 @@ import { endReservation, WORKERS_BY } from './supervisor-next.js';
 import { fresh as kindFresh, holdOf, liveFor, slotOf, slotsOf } from './kinds.js';
 import { idleBlocker } from './supervisor-idle.js';
 import { categoryKind, settingsNow, underWorkers, withSettings, workspaceSettings } from './workspace-settings.js';
+import { isModelTier, USUAL_CLASS } from './models.js';
 
 export const PLACEMENT = 'supervisor-placement';
 /** The start request's `by` for a start the placement step asked for. */
@@ -120,7 +120,7 @@ const classesOf = (s: Store, role: string): string[] => once(['classes', role], 
 function unfit(s: Store, role: string, row: Row, barred: string[]): string | undefined {
   if (barred.includes(role)) return `${role} is a human, a coordinator or outside open_work_roles`;
   if (once(['stop', role], () => activeStop(s, [role]))) return `a STOP is active for ${role}`;
-  const r = once(['role', role], () => s.role(role)), needs = row.needs ?? 'opus';
+  const r = once(['role', role], () => s.role(role)), needs = row.needs ?? USUAL_CLASS;
   if (!classesOf(s, role).includes(needs)) return `${role} (${r.provider} ${r.model ?? 'no model'}) does not do ${needs}`;
   const refused = placementCheck(s, { act: 'take', role, task: row }).find((f) => f.level === 'refuse');
   return refused ? `placement refuses ${role}: ${refused.text}` : undefined;
@@ -151,7 +151,7 @@ function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: st
   // A named route is a person's or a session's choice, never moved: while its role lives it is that role's to take up, and
   // the caller passes over it. With no live generation it waits: the supervisor starts none for an owned or routed task.
   if (target) return { outcome: 'waiting', reason: `${row.owner ? 'its owner' : 'it is routed to'} ${target}, which has no live generation; the supervisor starts none for a named task` };
-  const needs = row.needs ?? 'opus', fits: string[] = [], refusals: string[] = [];
+  const needs = row.needs ?? USUAL_CLASS, fits: string[] = [], refusals: string[] = [];
   for (const role of roles) { const why = unfit(s, role, row, barred); if (why) refusals.push(why); else fits.push(role); }
   if (!fits.length) return { outcome: 'waiting', reason: `no role in placement_roles fits: ${refusals.join('; ') || 'none listed'}` };
   // Model first: the best-fitting class; within it, live context, newest first, then the role name.

@@ -7,12 +7,11 @@ import { registeredCheckout } from './checkouts.js';
 import { assertPhysicalIdentity } from './repository-identity.js';
 import { processIdentity } from './coordination.js';
 import { activeStop } from './control.js';
-import { familyOf } from './placement.js';
-import { modelTier } from './model-needs.js';
-import { assistantWords, isAssistant, workspaceSettings } from './workspace-settings.js';
+import { assistantWords, isAssistant, workspaceSettings, modelsOf } from './workspace-settings.js';
 import type { Row, Store } from './storage.js';
 import { checkStandingGrant, finishStandingUse, recordStandingRefusal, reserveStandingUse, startStandingUse, type EffectiveAction } from './standing-grants.js';
 import { coordinationIdentity, installedSassato, installerEnvironment, INSTALL_BUILD, INSTALL_COMMIT, SASSATO_INSTALL_REPOSITORY, type InstalledSassato } from './standing-install-identity.js';
+import { familyOf, modelTier } from './models.js';
 
 const CHECKOUT = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -56,9 +55,9 @@ export function parseInstallReview(raw: unknown): ReviewEvidence {
 export function recordInstallReview(s: Store, task: string, evidence: ReviewEvidence, installed: InstalledSassato): Row {
   return s.tx(() => {
     const reviewer = s.requireActor(), role = s.role(reviewer), row = s.task(task);
-    const family = familyOf(role.model);
-    check(s.caller === reviewer && role.kind === 'agent' && !role.viewer && modelTier(role.provider, family) === 'tier-1'
-      && row.owner && row.owner !== reviewer && familyOf(s.role(row.owner).model) !== family,
+    const family = familyOf(modelsOf(s), role.model);
+    check(s.caller === reviewer && role.kind === 'agent' && !role.viewer && modelTier(modelsOf(s), role.provider, family) === 'tier-1'
+      && row.owner && row.owner !== reviewer && familyOf(modelsOf(s), s.role(row.owner).model) !== family,
     'Install evidence requires the eligible independent top-model reviewer', 3);
     const review = s.get(`SELECT id,actor,action FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=?
       AND action IN ('submitted','review-approved','review-rejected') ORDER BY id DESC LIMIT 1`, s.ws, task);

@@ -532,13 +532,13 @@ const rows = ['T1@1:tier-2', 'T2@1:tier-1'];
 const apply = ['tier-batch', '--apply', ...rows];
 function batchFixture(t, approve = true) {
   const f = fixture(t);
-  addTask(f.s, { title: 'First task', needs: 'opus' }, { creator: 'worker' });
+  addTask(f.s, { title: 'First task', needs: 'standard' }, { creator: 'worker' });
   addTask(f.s, { title: 'Implicit legacy default' }, { creator: 'worker' });
   const preview = ok(f.run(['tier-batch', ...rows.toReversed()], relayRole));
   assert.equal(preview.workspace, 'team');
   assert.equal(preview.command, 'sassato tier-batch --apply --workspace team ' + rows.join(' '));
   assert.deepEqual(preview.rows, rows.map((word, i) => ({ task: 'T' + (i + 1), expected: 1, actual: 1,
-    before: 'opus', after: word.split(':')[1], excluded: null })));
+    before: 'standard', after: word.split(':')[1], excluded: null })));
   const h = ask(f, 'Change these two task tiers?', preview.command);
   const words = 'Yes to the two listed changes.', entry = f.said({ words });
   ok(answering(f, h, entry, words, approve ? preview.command : undefined));
@@ -558,7 +558,7 @@ test('tier-batch preview reports every exclusion without a partial command or wr
   const preview = ok(f.run(['tier-batch', ...input], relayRole));
   assert.equal(preview.command, null);
   assert.deepEqual(preview.rows.map(r => r.excluded), ['not open and unowned', 'not open and unowned',
-    'already routed', 'already routed', 'human-only', 'not a work task', 'not legacy opus', 'stale version', 'not found in this workspace']);
+    'already routed', 'already routed', 'human-only', 'not a work task', 'not the standard class', 'stale version', 'not found in this workspace']);
   assert.equal(preview.rows[7].actual, 2);
   assert.equal(preview.rows[8].before, null);
   for (const list of [[], ['*'], ['list.txt'], ['T1@1:opus'], ['T1@1:tier-4'], ['T1@0:tier-3'],
@@ -649,7 +649,7 @@ test('two competing tier batches commit once with both individual task audits', 
     assert.equal(event.actor, 'human');
     assert.equal(audit.relayed_by, 'relay');
     assert.equal(audit.relay_action, action.id);
-    assert.equal(audit.before.needs, i ? null : 'opus');
+    assert.equal(audit.before.needs, i ? null : 'standard');
     assert.equal(audit.after.needs, rows[i].split(':')[1]);
     assert.equal(task.needs, audit.after.needs);
     assert.equal(task.version, 2);

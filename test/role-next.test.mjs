@@ -67,8 +67,8 @@ test('a hand-over with a stored model, advisor and effort: the running generatio
 test('an idle finish with a stored model and advisor: the next task is picked for the new model, and the start has both', async (t) => {
   let sonnet, opus;
   const run = await finished(t, { arrange: ({ f }) => asHuman(f, () => {
-    opus = addTask(f.s, { title: 'For the old model', needs: 'opus', priority: 9 }).id;
-    sonnet = addTask(f.s, { title: 'For the new model', needs: 'sonnet', priority: 1 }).id;
+    opus = addTask(f.s, { title: 'For the old model', needs: 'standard', priority: 9 }).id;
+    sonnet = addTask(f.s, { title: 'For the new model', needs: 'light', priority: 1 }).id;
   }) }), { f, fake, io, log } = run;
   store(f, { model: 'claude-sonnet-5-6', advisor: NEW });
   rmSync(fake.seen, { force: true });

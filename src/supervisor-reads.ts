@@ -7,12 +7,12 @@ import { activeStop } from './control.js';
 import { check } from './errors.js';
 import { holdActive } from './install-hold.js';
 import { slotOf, slotsOf } from './kinds.js';
-import { providerOfFamily } from './model-needs.js';
-import { familyOf, placementCheck } from './placement.js';
+import { placementCheck } from './placement.js';
 import { idleRequest } from './supervisor-idle.js';
 import { sessionsGone } from './supervisor-sessions.js';
 import { aboveNumber } from './workers.js';
-import { underWorkers, workspaceSettings } from './workspace-settings.js';
+import { underWorkers, workspaceSettings, modelsOf } from './workspace-settings.js';
+import { familyOf, providerOfFamily } from './models.js';
 
 /** What a start for a read is for, on its request and in the generation's launch record. */
 export interface ReadRef { submission: number; /** asked of a slot of this kind; else of the role by name */ kind?: string }
@@ -34,7 +34,7 @@ type Runs = { model: string | null; advisor: string | null };
 /** Why the review rules keep this model from the read: its author's own model, or a placement rule. */
 export function readRefused(s: Store, read: OpenRead, role: string, { model, advisor }: Runs): string | undefined {
   if (read.row.owner === role) return `${role} owns ${read.task}`;
-  const family = familyOf(model), subject = { provider: providerOfFamily(family) ?? null, family, advisor_family: familyOf(advisor) };
+  const family = familyOf(modelsOf(s), model), subject = { provider: providerOfFamily(modelsOf(s), family) ?? null, family, advisor_family: familyOf(modelsOf(s), advisor) };
   if (!family) return 'its model has no known family';
   return placementCheck(s, { act: 'read', role, task: read.row, subject }).find((f) => f.level === 'refuse')?.text;
 }

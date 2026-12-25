@@ -33,12 +33,12 @@ test('effort: set on add and update, cleared with null, refused when unknown; un
 
 test('pick prints the effort after the class when set and nothing when unset; --json carries effort or null', t => {
   const f = fixture(t), s = f.store('human');
-  const withEffort = addTask(s, { title: 'with', priority: 60, needs: 'opus', effort: 'high' }), plain = addTask(s, { title: 'plain' });
+  const withEffort = addTask(s, { title: 'with', priority: 60, needs: 'standard', effort: 'high' }), plain = addTask(s, { title: 'plain' });
   const r = pick(s, { ...room, slots: 2 });
   assert.deepEqual(r.picked.map(p => [p.task, p.effort]), [[withEffort.id, 'high'], [plain.id, null]]);
   const lines = renderPick(r).split('\n');
-  assert.match(lines[0], /^T\d+ opus high new worker: with /);
-  assert.match(lines[1], /^T\d+ opus new worker: plain /);
+  assert.match(lines[0], /^T\d+ standard high new worker: with /);
+  assert.match(lines[1], /^T\d+ standard new worker: plain /);
 });
 
 test('the command line: add and update take --effort, none clears it, show and pick print it', t => {
@@ -48,7 +48,7 @@ test('the command line: add and update take --effort, none clears it, show and p
   const added = run('add', 'with effort', '--effort', 'medium', '--json'); assert.equal(added.status, 0, added.stderr);
   const { id, version } = JSON.parse(added.stdout);
   assert.equal(JSON.parse(run('show', id, '--json').stdout).effort, 'medium');
-  const picked = run('pick', '--load', '0', '--mem', '8000'); assert.match(picked.stdout, / opus medium new worker: with effort /);
+  const picked = run('pick', '--load', '0', '--mem', '8000'); assert.match(picked.stdout, / standard medium new worker: with effort /);
   const bad = run('update', id, '--expect', String(version), '--effort', 'huge'); assert.notEqual(bad.status, 0); assert.match(bad.stderr, /--effort takes/);
   const cleared = run('update', id, '--expect', String(version), '--effort', 'none', '--json'); assert.equal(cleared.status, 0, cleared.stderr);
   assert.equal(JSON.parse(run('pick', '--load', '0', '--mem', '8000', '--json').stdout).picked[0].effort, null);

@@ -8,8 +8,6 @@ import { activeStop } from './control.js';
 import { check } from './errors.js';
 import { slotOf, standingOffer } from './kinds.js';
 import { writeChosen } from './role-next.js';
-import { providerOfFamily } from './model-needs.js';
-import { familyOf } from './placement.js';
 import { barredRoles } from './pick.js';
 import { WORKERS_BY } from './supervisor-next.js';
 import { bound, lastCheckout, lastRetired, noRoomNow, once, readOnce, standingOfferOf, startAskedFor, startBlock, type Room } from './supervisor-placement.js';
@@ -19,7 +17,8 @@ import { blockedRole } from './supervisor-successor.js';
 import { askStart, START, type Asked } from './supervisor-start.js';
 import { change, pendingHandoff } from './tasks.js';
 import { countOf, label, nameFits, placesOf, same, unfit, wouldDecide, type Model, type Would } from './workers.js';
-import { MAX_WORKERS, workspaceSettings } from './workspace-settings.js';
+import { MAX_WORKERS, workspaceSettings, modelsOf } from './workspace-settings.js';
+import { familyOf, providerOfFamily } from './models.js';
 
 export interface WorkersIo { log: (entry: Row) => void; room?: Room; now?: number; /** the supervisor has blocked the role, or has it in recovery */ blocked: (role: string) => boolean }
 
@@ -27,8 +26,8 @@ const number = (role: string): number => Number(/\d+$/.exec(role)?.[0] ?? 0);
 
 /** The lowest free name for a start of this model, or why there is none. A name in any uncertain state is not free. */
 export function freeName(s: Store, m: Model, kind: string | null, target: string | null, blocked = (role: string): boolean => blockedRole(s, role)): { role: string } | { why: string } {
-  const provider = providerOfFamily(familyOf(m.model)), barred = barredRoles(s), family = [familyOf(m.model), ...(m.advisor ? [familyOf(m.advisor)] : [])].join('-');
-  const names = (workspaceSettings(s).workers_names ?? []).filter((role) => target ? role === target : nameFits(role, m)).sort((a, b) => number(a) - number(b) || a.localeCompare(b));
+  const provider = providerOfFamily(modelsOf(s), familyOf(modelsOf(s), m.model)), barred = barredRoles(s), family = [familyOf(modelsOf(s), m.model), ...(m.advisor ? [familyOf(modelsOf(s), m.advisor)] : [])].join('-');
+  const names = (workspaceSettings(s).workers_names ?? []).filter((role) => target ? role === target : nameFits(s, role, m)).sort((a, b) => number(a) - number(b) || a.localeCompare(b));
   if (!names.length) return { why: `has no ${family} name under the setting` };
   const reasons: string[] = [];
   for (const role of names) {

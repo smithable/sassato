@@ -532,7 +532,7 @@ async function finished(t,arrange){
 }
 
 test('a finished worker is retired and its role started afresh, once, on the next picked task its model does (T3577)',async t=>{
-  const {f,io,log,units,made,retire}=await finished(t,({f})=>({sonnet:newTask(f,'For another model',{needs:'sonnet',priority:9}),next:newTask(f,'Next work',{priority:5}),later:newTask(f,'Later work')}));
+  const {f,io,log,units,made,retire}=await finished(t,({f})=>({sonnet:newTask(f,'For another model',{needs:'light',priority:9}),next:newTask(f,'Next work',{priority:5}),later:newTask(f,'Later work')}));
   await retire();
   assert.equal(worker(f),undefined,JSON.stringify(log));
   const given=f.s.task(made.next);assert.equal(given.owner,'builder');assert.equal(given.status,'open');
@@ -547,7 +547,7 @@ test('a finished worker is retired and its role started afresh, once, on the nex
 test('a finished worker is retired with nothing started when the list, the pick or a STOP says so (T3577)',async t=>{
   for(const [name,arrange,step] of [
     ['not in pick_start_roles',({f})=>{newTask(f,'Next work');asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),pick_start_roles:[]}));},undefined],
-    ['nothing fits',({f})=>{newTask(f,'For another model',{needs:'sonnet'});},/no open task fits/],
+    ['nothing fits',({f})=>{newTask(f,'For another model',{needs:'light'});},/no open task fits/],
     ['too little memory',({f,io})=>{newTask(f,'Next work');io.room={load:0,mem:100};},/100 MB available/],
   ])await t.test(name,async t=>{
     const {f,log,retire}=await finished(t,arrange);await retire();

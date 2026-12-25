@@ -10,7 +10,8 @@ import { initWorkspace } from '../dist/admin.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { addTask, takeTask, updateTask, showTask, noteTask, doneTask, dropTask } from '../dist/tasks.js';
 import { taskStats, formatTaskStats } from '../dist/stats.js';
-import { fillMerges, formatFill, formatMerge, modelKey, namedTasks, recordMerge, removeMerge, showMerge } from '../dist/merges.js';
+import { fillMerges, formatFill, formatMerge, namedTasks, recordMerge, removeMerge, showMerge } from '../dist/merges.js';
+import { modelKey } from '../dist/models.js';
 
 const cli = resolve('bin/sassato.js');
 const sha = c => c.repeat(40);

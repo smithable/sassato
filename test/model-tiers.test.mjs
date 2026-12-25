@@ -6,8 +6,9 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { initWorkspace } from '../dist/admin.js';
+import { DEFAULT_MODELS, classesFor } from '../dist/models.js';
 import { processIdentity, setRole } from '../dist/coordination.js';
-import { classesFor, placementCheck, roleClasses, tierMap } from '../dist/placement.js';
+import { placementCheck, roleClasses, tierMap } from '../dist/placement.js';
 import { pickWithAdvice } from '../dist/placement-advice.js';
 import { offeredTask, pick } from '../dist/pick.js';
 import { Store, SCHEMA_VERSION } from '../dist/storage.js';
@@ -34,18 +35,18 @@ function fixture(t) {
   return { s, dir, path, meminfo };
 }
 
-test('model tiers require the correct provider and the approved Sonnet advisor, preserving legacy classes', () => {
+test('model tiers require the correct provider and the approved Sonnet advisor, beside the tags', () => {
   for (const [role, tier, legacy, advisor] of [
     [astra, 'tier-1', 'review'], [fable, 'tier-1', undefined], [sol, 'tier-2', 'review'], [opus, 'tier-2', 'core'],
-    [terra, 'tier-3', 'review'], [sonnet, 'tier-3', 'sonnet', 'claude-opus-5-5'],
+    [terra, 'tier-3', 'review'], [sonnet, 'tier-3', 'light', 'claude-opus-5-5'],
   ]) {
-    const classes = classesFor(role.provider, role.model, advisor);
+    const classes = classesFor(DEFAULT_MODELS, role.provider, role.model, advisor);
     assert.ok(classes.includes(tier));
     if (legacy) assert.ok(classes.includes(legacy));
   }
-  assert.deepEqual(classesFor('claude', sonnet.model), ['sonnet']);
-  assert.deepEqual(classesFor('claude', sonnet.model, 'claude-haiku-5'), ['sonnet']);
-  assert.deepEqual(classesFor('codex', opus.model), ['review']);
+  assert.deepEqual(classesFor(DEFAULT_MODELS, 'claude', sonnet.model), ['light']);
+  assert.deepEqual(classesFor(DEFAULT_MODELS, 'claude', sonnet.model, 'claude-haiku-5'), ['light']);
+  assert.deepEqual(classesFor(DEFAULT_MODELS, 'codex', opus.model), ['review']);
 });
 
 test('placements respect explicit tiers and the specialist UI and decision signals', (t) => {
@@ -78,10 +79,10 @@ test('placements respect explicit tiers and the specialist UI and decision signa
 
 test('retagging preview leaves old explicit needs, defaults and named work intact', (t) => {
   const { s } = fixture(t);
-  const opusTask = addTask(s, { title: 'Explicit Opus', needs: 'opus' });
+  const opusTask = addTask(s, { title: 'Explicit Opus', needs: 'standard' });
   const ordinary = addTask(s, { title: 'Default' });
   const critical = addTask(s, { title: 'Core', needs: 'core' });
-  const named = addTask(s, { title: 'Named', forRole: 'a', needs: 'opus' });
+  const named = addTask(s, { title: 'Named', forRole: 'a', needs: 'standard' });
   const cnt = s.get('SELECT count(*) n FROM events').n, { tasks } = tierMap(s, 100);
   assert.equal(tasks.find(item => item.task === opusTask.id).proposed, 'tier-2');
   assert.equal(tasks.find(item => item.task === ordinary.id).needs, null);
