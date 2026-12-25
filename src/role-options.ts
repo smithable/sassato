@@ -1,4 +1,5 @@
 import { check } from './errors.js';
+import { programOf } from './providers.js';
 
 /** Null means inherit the provider's own setting. Undefined preserves an existing role value. */
 export interface RoleOptions {
@@ -14,25 +15,16 @@ export function normalizeOption(value: string | null | undefined): string | null
   check(typeof value === 'string', 'Role options must be strings or null');
   return value;
 }
-/** The efforts each provider knows (T3133 reads them for a task's effort too). */
-export const PROVIDER_EFFORTS: Record<string, readonly string[]> = {
-  claude: ['low','medium','high','xhigh','max'],
-  codex: ['none','minimal','low','medium','high','xhigh','max','ultra'],
-};
+/** The efforts a provider knows (T3133 reads them for a task's effort too). */
+export const effortsOf = (provider: unknown): readonly string[] => programOf(provider)?.efforts ?? [];
 export function validateRoleOptions(provider: string | null, options: RoleOptions): void {
   const values = Object.fromEntries(ROLE_OPTION_KEYS.map(key => [key,normalizeOption(options[key])]));
-  const allowed: Record<string, readonly string[]> = provider === 'claude' ? {
-    reasoning_effort:PROVIDER_EFFORTS.claude,
-    permission_mode:['manual','default','acceptEdits','auto','bypassPermissions','dontAsk','plan']
-  } : provider === 'codex' ? {
-    reasoning_effort:PROVIDER_EFFORTS.codex,
-    sandbox_mode:['read-only','workspace-write','danger-full-access'],
-    approval_policy:['on-request','never']
-  } : {};
+  const program = programOf(provider), allowed: Partial<Record<typeof ROLE_OPTION_KEYS[number], readonly string[]>> = program ? { reasoning_effort: program.efforts, ...program.options } : {};
   for (const key of ROLE_OPTION_KEYS) {
     const value = values[key];
     if (value === null || value === undefined) continue;
-    check(key in allowed, `${key} is not supported for provider ${provider ?? '(unset)'}; clear it with inherit`);
-    check(allowed[key].includes(value), `Invalid ${key} for ${provider}; choose ${allowed[key].join(', ')} or inherit`);
+    const known = allowed[key];
+    check(known, `${key} is not supported for provider ${provider ?? '(unset)'}; clear it with inherit`);
+    check(known.includes(value), `Invalid ${key} for ${provider}; choose ${known.join(', ')} or inherit`);
   }
 }

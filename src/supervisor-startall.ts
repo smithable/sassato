@@ -3,6 +3,7 @@
 // `supervise start` writes (the enrolment in --real-roles is the human's word); the successor round then acts on it
 // under every check a first start has (STOP, locks, jobs, the switch). A role it cannot read clearly is left alone and
 // the reason is logged: no guessing a task, a checkout or a checkpoint.
+import { startedProviders } from './providers.js';
 import { holdActive, holdReason, installTransition } from './install-hold.js';
 import { realpathSync } from 'node:fs';
 import type { Row, Store } from './storage.js';
@@ -12,14 +13,11 @@ import { activeStop } from './control.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { blockedRole, successorRound } from './supervisor-successor.js';
-import { askStart, codexCommand, noPlace, openStart, startable } from './supervisor-start.js';
+import { askStart, checkedCommand, noPlace, openStart, startable } from './supervisor-start.js';
 import type { RoundIo } from './supervisor-service.js';
 
-/** Providers supported by supervised first start. */
-export const START_ALL_PROVIDERS: readonly string[] = ['codex', 'claude'];
-
 /** One role's decision: the request it would write, or why not. */
-export function planStart(s: Store, role: string, checkpointOf: (s: Store, role: string) => Row | null = getCheckpoint, codexChecked = false): { task: string; checkout: string } | string {
+export function planStart(s: Store, role: string, checkpointOf: (s: Store, role: string) => Row | null = getCheckpoint, versionChecked = false): { task: string; checkout: string } | string {
   if (activeStop(s, [role, s.requireActor()])) return 'a STOP is active';
   if (openStart(s, role)) return 'a start is asked for already';
   if (s.get('SELECT id FROM managed_workers WHERE role=?', role)) return 'the role has a generation already (a restart is not this step)';
@@ -39,12 +37,12 @@ export function planStart(s: Store, role: string, checkpointOf: (s: Store, role:
   const found = listCheckouts(s).filter((c) => c.root === directory);
   if (found.length !== 1) return found.length ? 'several checkouts match the working directory' : 'no registered checkout matches the working directory';
   const checkout = found[0].checkout_id as string;
-  try { startable(s, role, task, checkout, codexChecked); } catch (error) { return String((error as Error).message ?? error).slice(0, 500); }
+  try { startable(s, role, task, checkout, versionChecked); } catch (error) { return String((error as Error).message ?? error).slice(0, 500); }
   return { task, checkout };
 }
 
 /** Asks every enrolled, unstarted role of the providers; returns what each came to. Logged line by line. */
-export function startAll(s: Store, io: RoundIo, providers: readonly string[] = START_ALL_PROVIDERS, checkpointOf?: (s: Store, role: string) => Row | null): Row[] {
+export function startAll(s: Store, io: RoundIo, providers: readonly string[] = startedProviders(), checkpointOf?: (s: Store, role: string) => Row | null): Row[] {
   // Only the policy's controller acts; any other actor writes nothing (the round checks it again under the locks).
   let controller: string | undefined;
   try { controller = getSupervisorPolicy(s)?.controller_role; } catch { controller = undefined; }
@@ -52,16 +50,17 @@ export function startAll(s: Store, io: RoundIo, providers: readonly string[] = S
   const settings = workspaceSettings(s), out: Row[] = [];
   const enrolled = (settings.real_roles ?? []).filter((r) => settings.supervised_roles?.includes(r) && settings.replace_roles?.includes(r) && settings.actuate_roles?.includes(r));
   // The provider's --version runs once here, outside the write transactions (up to 5 s a role inside one held the database).
-  let codexRefusal: string | undefined, codexProbed = false;
+  const refusals = new Map<string, string | undefined>();
   for (const role of enrolled) {
     try {
       const provider = s.role(role).provider as string;
       if (!providers.includes(provider)) continue;
-      if (provider === 'codex' && !codexProbed) { codexProbed = true; try { codexCommand(); } catch (error) { codexRefusal = String((error as Error).message ?? error).slice(0, 500); } }
-      if (provider === 'codex' && codexRefusal) { out.push({ role, started: false, reason: codexRefusal }); continue; }
+      if (!refusals.has(provider)) { refusals.set(provider, undefined); try { checkedCommand(provider); } catch (error) { refusals.set(provider, String((error as Error).message ?? error).slice(0, 500)); } }
+      const refusal = refusals.get(provider);
+      if (refusal) { out.push({ role, started: false, reason: refusal }); continue; }
       // Checked and written in one transaction: a human's ask cannot slip in between and make two requests.
       out.push(s.tx(() => {
-        const plan = planStart(s, role, checkpointOf, provider === 'codex'), full = noPlace(s, role);
+        const plan = planStart(s, role, checkpointOf, true), full = noPlace(s, role);
         if (typeof plan === 'string') return { role, started: false, reason: plan };
         if (full) return { role, started: false, reason: full };
         askStart(s, role, { ...plan, by: 'service-start' });

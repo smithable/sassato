@@ -4,9 +4,10 @@
 import type { Row, Store } from './storage.js';
 import { check, name } from './errors.js';
 import { normalizeOption, validateRoleOptions } from './role-options.js';
+import { withOption } from './session-program.js';
 import { FIXTURE, SUPERVISED } from './supervisor-kind.js';
 import { roleAdvisor, underWorkers, validAdvisor, workspaceSettings, writeRoleAdvisor } from './workspace-settings.js';
-import { effectiveClaude } from './claude-model.js';
+import { programOf, titles } from './providers.js';
 
 const NEXT = 'role-next';
 /** null clears the value: no model, advisor or effort is passed. An absent key stays as the role has it. */
@@ -38,11 +39,11 @@ export function storeNext(s: Store, roleName: string, change: NextSettings): Row
     for (const key of KEYS) if (change[key] !== undefined) given[key] = normalizeOption(change[key]) ?? null;
     check(Object.keys(given).length, '--at-next-start takes --model, --advisor or --effort');
     check(given.model == null || validAdvisor(given.model), '--model takes a model name such as claude-opus-5-6 here');
-    check(given.advisor == null || provider === 'claude' && validAdvisor(given.advisor), `--advisor takes a model name or off, for a Claude role; ${role} is a ${provider} role`);
+    check(given.advisor == null || programOf(provider)?.advisor && validAdvisor(given.advisor), `--advisor takes a model name or off, for a ${titles(({ advisor }) => advisor, ' or ')} role; ${role} is a ${provider} role`);
     validateRoleOptions(provider, { reasoning_effort: given.effort });
     const stored = { provider, change: { ...nextSettings(s, role)?.change, ...given } };
     // T4624: refused here, where the human who types it sees it and nothing is lost, not when the generation has ended.
-    const problems = claudeProblems(s, role, provider, stored.change);
+    const problems = startProblems(s, role, provider, stored.change);
     check(!problems.length, problems.join(' '), 4);
     s.event(NEXT, role, 'stored', stored);
     return { role, generation: worker.generation, now: current(s, role), at_next_start: stored.change };
@@ -71,17 +72,16 @@ export function forgetNext(s: Store, role: string, keys: Key[]): void {
   });
 }
 
-/** What a Claude role would start on with `change`: a model or advisor that leaves the version to Claude Code (T4624). */
-function claudeProblems(s: Store, role: string, provider: string, change: NextSettings | undefined): string[] {
-  if (provider !== 'claude') return [];
+/** What keeps a role from starting on `change`: a model or advisor that leaves the version to its program (T4624). */
+function startProblems(s: Store, role: string, provider: string, change: NextSettings | undefined): string[] {
   const { model, advisor } = { ...current(s, role), ...change };
-  return effectiveClaude(role, { model }, advisor).problems;
+  return programOf(provider)?.effective?.(role, { model }, advisor).problems ?? [];
 }
 
 /** The problems the next generation would start with, the stored change included; for a change stored before T4624. */
 export function nextStartProblems(s: Store, role: string): string[] {
   const provider = s.role(role).provider as string, stored = nextSettings(s, role);
-  return claudeProblems(s, role, provider, stored?.provider === provider ? stored.change : undefined);
+  return startProblems(s, role, provider, stored?.provider === provider ? stored.change : undefined);
 }
 
 /** The role as its next generation will have it. */
@@ -128,29 +128,13 @@ export function changeOf(s: Store, role: string, workerId: string, generation: n
   return { from, to };
 }
 
-/** One option in recorded launch arguments, replaced in its place, added or removed. Every other argument stays. */
-function withOption(args: string[], flag: string, value: string | null, own: (value: string) => boolean = () => true): string[] {
-  const out: string[] = [];
-  let done = value === null;
-  for (let i = 0; i < args.length; i++) {
-    const paired = args[i].startsWith('--') && i + 1 < args.length && !args[i + 1].startsWith('--');
-    if (paired && args[i] === flag && own(args[i + 1])) { if (!done) { out.push(flag, value!); done = true; } }
-    else out.push(...args.slice(i, i + (paired ? 2 : 1)));
-    if (paired) i++;
-  }
-  return done ? out : [flag, value!, ...out];
-}
-
 /** The recorded configuration for the generation that takes the applied change; nothing else in it moves. */
 export function configurationWith(s: Store, role: string, configuration: Row, { to }: Applied): Row {
   const next: Row = { ...configuration, role_settings: s.role(role) };
   if (configuration.evidence_kind !== SUPERVISED) return next;
-  // The next generation's model is held to the same full ids as any Claude start (T4624).
-  const problems = configuration.provider === 'claude' ? effectiveClaude(role, { model: to.model ?? null }, to.advisor ?? null).problems : [];
+  // The next generation's model is held to the same full ids as any start (T4624).
+  const program = programOf(configuration.provider), problems = program?.effective?.(role, { model: to.model ?? null }, to.advisor ?? null).problems ?? [];
   check(!problems.length, problems.join(' '), 4);
-  const effort = to.effort ?? null, key = 'model_reasoning_effort=';
-  let args = withOption(configuration.argv_template as string[], '--model', to.model ?? null);
-  if (configuration.provider === 'claude') args = withOption(withOption(args, '--advisor', to.advisor ?? null), '--effort', effort);
-  else args = withOption(args, '--config', effort && key + JSON.stringify(effort), (value) => value.startsWith(key));
-  return { ...next, model: to.model, effort: to.effort, argv_template: args };
+  const args = withOption(configuration.argv_template as string[], '--model', to.model ?? null);
+  return { ...next, model: to.model, effort: to.effort, argv_template: program?.withChange(args, { effort: to.effort ?? null, advisor: to.advisor ?? null }) ?? args };
 }

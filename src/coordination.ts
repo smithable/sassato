@@ -1,3 +1,4 @@
+import { programOf } from './providers.js';
 import { noticeBody } from './supervisor-notices.js';
 import { askerRoles } from './supervisor-policy.js';
 import { unhandledMail, UNHANDLED_HOURS } from './forgotten.js';
@@ -117,29 +118,30 @@ export function processIdentity(pid: number): string | null {
   } catch { return null; }
 }
 /** The provider's launcher as found first on this process's PATH, with its links resolved; null when absent. */
-function launcherPath(provider: string): string | null {
+function launcherPath(command: string): string | null {
   for (const directory of (process.env.PATH ?? '').split(':')) {
     if (!directory) continue;
-    try { const candidate = resolve(directory,provider); accessSync(candidate,constants.X_OK); if (statSync(candidate).isFile()) return realpathSync(candidate); }
+    try { const candidate = resolve(directory,command); accessSync(candidate,constants.X_OK); if (statSync(candidate).isFile()) return realpathSync(candidate); }
     catch { /* Try the next PATH entry. */ }
   }
   return null;
 }
 const versionName = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 export function providerProcess(pid: number, provider: string): boolean {
+  const { command = provider, aliases = [] } = programOf(provider) ?? {};
   try {
     const args = readFileSync(`/proc/${pid}/cmdline`,'utf8').split('\0').filter(Boolean);
     // Node-based wrappers may place their executable script in argv[1]. No substring matches.
     if (args.slice(0,2).some(arg => {
       const executable = basename(arg).replace(/\.(?:js|mjs|cjs|exe)$/,'');
-      return executable === provider || (provider === 'codex' && executable === 'codex-cli');
+      return executable === command || aliases.includes(executable);
     })) return true;
     // A native install runs as the file its launcher links to (Claude Code: ~/.local/bin/claude -> versions/2.1.327),
     // so argv[0] is that file's name. Accept the process's executable when it is the launcher's own file (same device
     // and inode), or a version-named file beside it (the launcher moved to a newer version while this process runs). Whole paths only.
     // The launcher must resolve to the provider's own file, never a shared runtime such as node.
-    const launcher = launcherPath(provider);
-    if (launcher === null || !(basename(launcher) === provider || versionName.test(basename(launcher)))) return false;
+    const launcher = launcherPath(command);
+    if (launcher === null || !(basename(launcher) === command || versionName.test(basename(launcher)))) return false;
     const running = statSync(`/proc/${pid}/exe`,{ bigint: true });
     const same = (path: string): boolean => { const file = statSync(path,{ bigint: true }); return file.dev === running.dev && file.ino === running.ino; };
     if (same(launcher)) return true;

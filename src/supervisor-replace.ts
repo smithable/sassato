@@ -1,6 +1,7 @@
 // T2228 step 2a: what a same-role replacement would need. Nothing here signals, spawns or writes; the actuation
 // (step 2b, supervisor-successor.ts) is behind its own human-only flag. Each read is a value or 'unreadable';
 // anything unreadable, held or unknown makes the answer "stands down because X" (M9187 and M9207).
+import { programOf } from './providers.js';
 import { readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Row, Store } from './storage.js';
@@ -176,7 +177,7 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
   });
   const savedEvent = !mine ? 'unreadable' : after("entity='checkpoint' AND action='saved'");
   const checkpoint: Reads['checkpoint'] = savedEvent === 'unreadable' ? 'unreadable' : savedEvent ? 'saved this generation' : 'none this generation';
-  const waiter: Reads['waiter'] = !mine ? 'unreadable' : mine.provider === 'codex' ? codexWatchEnded(s, role, mine.generation, anchor) : generationWaiter(s, role, anchor, look.waiter);
+  const waiter: Reads['waiter'] = !mine ? 'unreadable' : programOf(mine.provider)?.waits === 'beside' ? codexWatchEnded(s, role, mine.generation, anchor) : generationWaiter(s, role, anchor, look.waiter);
 
   const launched: Reads['launched'] = w === 'unreadable' || policy === 'unreadable' ? 'unreadable'
     : mine ? { generation: mine.generation, state: mine.state, external_id: mine.external_id ?? null } : 'not launched by the supervisor';
@@ -195,7 +196,7 @@ export function readReplacement(s: Store, role: string, look: Look, locks: strin
     if (!Array.isArray(members)) throw new Error('membership unknown');
     let outside = (observed as Row).outside_group as Row[];
     if (!Array.isArray(outside)) throw new Error('descendants by parent unknown');
-    if (mine.provider === 'codex') {
+    if (programOf(mine.provider)?.waits === 'beside') {
       const t = s.get('SELECT payload FROM managed_transitions WHERE worker_id=? AND generation=? AND bootstrap_pid IS NOT NULL ORDER BY rowid DESC LIMIT 1', mine.id, mine.generation);
       const own = codexOwnProcesses(t ? JSON.parse(t.payload).codex_app_server : undefined, [...members, ...outside] as unknown as ProcessRow[]);
       members = members.filter((m) => !own.has(m.pid)); outside = outside.filter((m) => !own.has(m.pid));

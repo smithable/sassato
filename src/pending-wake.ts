@@ -1,5 +1,6 @@
 // Enrollment and delivery are separate generations. A fresh enrollment invalidates the old
 // observer without advancing the worker's notification cursor. Only the launcher owns enrollment.
+import { programOf } from './providers.js';
 import { callerBinding, claimKindMail, offersStanding, type Binding as KindBinding } from './kind-mail.js';
 import { currentPing, noticeBody } from './supervisor-notices.js';
 import { activeStop, stopStatus } from './control.js';
@@ -22,8 +23,8 @@ function bound(s: Store, binding: Binding, grant?: ManagedWatchGrant): void {
   // Opening an enrollment on a managed role needs the supervisor's grant; every later use only the worker's own thread.
   if (grant) assertOrdinaryLaunchAllowed(s, role, grant); else assertManagedThreadOwn(s, role, binding.thread);
   const row = s.get('SELECT * FROM sessions WHERE workspace_id=? AND role=? ORDER BY id DESC LIMIT 1', s.ws, role);
-  check(row && !row.ended_at && row.id === binding.session && row.provider === 'codex' && binding.thread &&
-    row.external_id === binding.thread, 'Codex wake session binding changed', 4);
+  check(row && !row.ended_at && row.id === binding.session && programOf(row.provider)?.waits === 'beside' && binding.thread &&
+    row.external_id === binding.thread, 'The session a watcher waits for has changed', 4);
 }
 
 export function pendingStop(s: Store): WaitResult | undefined {
@@ -219,7 +220,7 @@ export function readPendingWake(s: Store, thread: string | undefined) {
     }
     refreshPing(s,pending.result);
     refreshTaskReady(s,pending.result);
-    const checkBinding=()=>check(enrollment(s,pending.epoch).thread===thread,'Pending wake belongs to a different Codex thread',4);
+    const checkBinding=()=>check(enrollment(s,pending.epoch).thread===thread,'Pending wake belongs to a different session',4);
     checkBinding();
     originalProgress(s,pending.progress);
     const commit=(delivered:string[],claims?:Record<string,number>)=>s.tx(()=>{

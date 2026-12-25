@@ -1,3 +1,4 @@
+import { programOf } from './providers.js';
 import type { Store } from './storage.js';
 import { bootOf, processIdentity, send, sessions } from './coordination.js';
 import { BEAT_STALE, beatAt } from './waiter-beat.js';
@@ -266,10 +267,10 @@ export function tellStaleSessions(s: Store, now: number): void {
       // Only a known boot mismatch suppresses the alarm. Leave the registry intact.
       const prior = bootOf(row.process_start);
       if (boot && prior && prior !== boot) continue;
-      // A Codex session has a watch that beats; one that never has, a start ago, has none running (T2440). Claude sessions that never beat stay out.
+      // A session with a watcher beside it has one that beats; one that never has, a start ago, has none running (T2440). Sessions that wait themselves and never beat stay out.
       const beat = !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='session' AND entity_id=? AND action='heartbeat' LIMIT 1", s.ws, id);
-      if (!beat && row.provider !== "codex") continue;
-      // launch-watch is the watch of a launched Codex session: it does not beat, it holds the role's launcher lock and an open enrollment bound to this session (T2460).
+      if (!beat && programOf(row.provider)?.waits !== 'beside') continue;
+      // launch-watch is the watch of a launched session: it does not beat, it holds the role's launcher lock and an open enrollment bound to this session (T2460).
       const watched = !beat && watchedByLaunch(s, role, Number(id.replace(/\D/g, "")));
       const at = Date.parse(row.last_seen_at);
       const last = s.get("SELECT action,detail FROM events WHERE workspace_id=? AND entity='stale-session' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);

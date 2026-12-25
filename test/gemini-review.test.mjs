@@ -935,7 +935,7 @@ test('Gemini Helium is ineligible for automatic routing and supervisor starts', 
   const start=f.okay('supervise','check',f.role,'--task',task.id,'--checkout',f.checkout.checkout_id);
   assert.equal(start.ready,false);
   assert.ok(start.checks.some(check=>check.condition==='provider' && check.state==='unmet' &&
-    /Only a claude or a codex role can be started supervised/.test(check.reason)));
+    /Only a role of codex or claude can be started supervised/.test(check.reason)));
   f.okay('role','set',f.role,'--model','gemini-helium-preview');
   const unknown=f.okay('placement','check',task.id,f.role,'--act','route');
   assert.ok(unknown.findings.some(finding=>finding.rule==='model-tier' && finding.level==='refuse'));

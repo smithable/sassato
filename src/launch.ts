@@ -14,30 +14,31 @@ import { check, id, name, now, text } from './errors.js';
 import { processIdentity, registerSession, sessionState, UNVERIFIED_PROVIDER } from './coordination.js';
 import { validateRoleOptions } from './role-options.js';
 import { assertWorkAllowed } from './control.js';
-import { workspaceSettings, roleAutocompact, roleAdvisor, validAdvisor, checkCodexVersion } from './workspace-settings.js';
+import { workspaceSettings, roleAutocompact, roleAdvisor, validAdvisor } from './workspace-settings.js';
 import { launchGeminiReview } from './gemini-review.js';
-import { askedEnvironment } from './model-ran.js';
-import { checkClaudeOptions, effectiveClaude, type Effective } from './claude-model.js';
+import type { Effective } from './claude-model.js';
+import { programOf, startedProviders, titles } from './providers.js';
+export { savedCodexSession } from './codex-session.js';
 import { assertOrdinaryLaunchAllowed,launchLockPath,launchDirectory,type ManagedWatchGrant } from './launch-admission.js';
 
 export interface LaunchOptions {
   fresh?: boolean; resume?: boolean; all?: boolean; noPrompt?: boolean; dryRun?: boolean; newWindow?: boolean;
-  /** A Codex role whose launcher (launch-watch) does the waiting: its prompt says so. */
+  /** A role whose launcher (launch-watch) does the waiting: its prompt says so. */
   watched?: boolean;
   terminal?: 'native'|'windows-terminal'; distro?: string; window?: string; stopFile?: string;
   /** Where Codex keeps its saved sessions; CODEX_HOME or ~/.codex when not given (tests set it). */
   codexHome?: string;
 }
 export interface LaunchPlan {
-  role:string; provider:'claude'|'codex'; cwd:string; executable:string; args:string[];
+  role:string; provider:string; cwd:string; executable:string; args:string[];
   mode:'fresh'|'resume'; sessionId:string|null; status:'ready'|'already-running'|'started'|'dispatched'|'exited';
   runtimeSessionId?:string; pid?:number;
   terminal:'native'|'windows-terminal'; window:string|null; stopFile:string|null; workspace:string;
-  /** A Claude role's model, advisor and effort as the launch asks for them, and where each comes from (T4624). */
+  /** The role's model, advisor and effort as the launch asks for them, and where each comes from (T4624). */
   effective?:Effective;
 }
 interface StartupRequest { directory:string; token:string; responded?:boolean }
-interface LaunchRuntime { provider:'claude'|'codex'; executable:string; path:string; startup?:StartupRequest }
+interface LaunchRuntime { provider:string; executable:string; path:string; startup?:StartupRequest }
 interface StartupResponse { token:string; status:'started'|'already-running'|'failed'; message?:string; session_id?:string; pid?:number; process_start?:string }
 const startupTimeoutMs=15_000;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -56,7 +57,7 @@ export function planLaunch(store:Store, selected:string[], options:LaunchOptions
   const terminal=options.terminal??(options.newWindow?'windows-terminal':'native');
   check(terminal==='native'||terminal==='windows-terminal','Terminal must be native or windows-terminal');
   if(terminal==='windows-terminal') { text(options.distro??process.env.WSL_DISTRO_NAME??'','WSL distribution',128); }
-  const roles=options.all ? store.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND provider IN ('claude','codex') ORDER BY name",store.ws).map(r=>String(r.name)) : selected;
+  const roles=options.all ? store.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND provider IN (SELECT value FROM json_each(?)) ORDER BY name",store.ws,JSON.stringify(startedProviders())).map(r=>String(r.name)) : selected;
   check(roles.length>0,'Name at least one role or use --all');
   check(new Set(roles).size===roles.length,'A role was selected twice');
   check(terminal!=='native'||roles.length===1,'Native launch supports one interactive role at a time; use separate terminals or --terminal windows-terminal');
@@ -65,85 +66,31 @@ export function planLaunch(store:Store, selected:string[], options:LaunchOptions
     check(config.kind==='agent','Human roles cannot launch an agent');
     assertWorkAllowed(store,role);
     assertOrdinaryLaunchAllowed(store,role);
-    check(config.provider==='claude'||config.provider==='codex',`Configure a claude or codex provider for ${role}`);
+    const program=programOf(config.provider);
+    check(program,`Configure a provider sassato can start (${startedProviders().join(', ')}) for ${role}`);
     check(typeof config.working_dir==='string'&&existsSync(config.working_dir),`Configure an existing working directory for ${role}`);
-    const cwd=realpathSync(config.working_dir),provider=config.provider as 'claude'|'codex';
+    const cwd=realpathSync(config.working_dir),provider=String(config.provider);
     const current=store.get('SELECT * FROM sessions WHERE workspace_id=? AND role=? ORDER BY (ended_at IS NULL) DESC,id DESC LIMIT 1',store.ws,role);
     const state=current?sessionState(current):'ended';
     check(state!=='unknown',`${role} has a session whose process cannot be verified. Check it, then explicitly end its registry entry before launching`,4);
     const stored=!options.fresh&&current?.provider===provider&&current.external_id ? String(current.external_id):null;
-    // A Codex session never registers its own ID, so resume finds it in Codex's saved sessions instead.
-    const sessionId=stored??(!options.fresh&&provider==='codex'?savedCodexSession(store.workspace,role,cwd,options.codexHome):null);
+    const sessionId=stored??(options.fresh?null:program.saved?.(store.workspace,role,cwd,options.codexHome)??null);
     if(sessionId) check(uuid.test(sessionId),`Stored session ID for ${role} is invalid; use --fresh after checking the old session`,4);
     check(!options.resume||sessionId,`No usable saved ${provider} session for ${role}; use --fresh`,4);
-    const args:string[]=[];
-    let effective:Effective|undefined;
-    if(sessionId) args.push(...(provider==='claude'?['--resume',sessionId]:['resume',sessionId]));
     validateRoleOptions(provider,config);
-    check(!options.watched||provider==='codex',`--watched applies to Codex roles only; ${role} is a ${provider} role`);
-    if(config.model) args.push('--model',text(config.model,'model',200));
-    if(provider==='claude') {
-      // T2613: the session is named by its role, so it is found by that name over Remote Control.
-      args.push('--name',role);
-      // The advisor model set for this role (workspace settings, T1224); unset passes nothing.
-      const advisor=roleAdvisor(workspaceSettings(store),role);
-      if(advisor) {check(validAdvisor(advisor),`The stored advisor for ${role} is not a model name; set it again with role set --advisor`);args.push('--advisor',advisor);}
-      effective=effectiveClaude(role,config,advisor??null);
-      if(config.reasoning_effort) args.push('--effort',config.reasoning_effort);
-      if(config.permission_mode) args.push('--permission-mode',config.permission_mode);
-      // The auto-compact window set for this role (workspace settings, T980); unset leaves Claude Code's default.
-      const compact=roleAutocompact(workspaceSettings(store),role);
-      if(compact) args.push('--autocompact',String(compact));
-    } else {
-      if(config.reasoning_effort) args.push('--config',`model_reasoning_effort=${JSON.stringify(config.reasoning_effort)}`);
-      if(config.sandbox_mode) args.push('--sandbox',config.sandbox_mode);
-      if(config.approval_policy) args.push('--ask-for-approval',config.approval_policy);
-    }
-    // Codex otherwise hands the session to its shared background server, which updates and fails on its own (a lost
-    // socket stops every new window). A watched role has its own app server, reached with --remote, and none of these.
-    if(provider==='codex'&&!options.watched) args.push('--no-daemon');
+    check(!options.watched||program.waits==='beside',`--watched applies to ${titles(({waits})=>waits==='beside')} roles only; ${role} is a ${provider} role`);
+    if(config.model) text(config.model,'model',200);
+    const settings=workspaceSettings(store),advisor=program.advisor?roleAdvisor(settings,role):null;
+    check(!advisor||validAdvisor(advisor),`The stored advisor for ${role} is not a model name; set it again with role set --advisor`);
+    const effective=program.effective?.(role,config,advisor);
+    const args=[...(sessionId?program.resume(sessionId):[]),...program.args(role,config,{advisor,autocompact:program.autocompact?roleAutocompact(settings,role):null,watched:options.watched===true})];
     if(!options.noPrompt) {
       const startup = bootstrapPrompt(store,role,provider,options.watched===true);
       const notes = roleNotesStartup(store,role,!sessionId);
       args.push(notes ? `${startup}\n${notes}` : startup);
     }
-    return {role,provider,cwd,executable:resolveExecutable(provider,false),args,mode:sessionId?'resume':'fresh',sessionId,status:state==='running'?'already-running':'ready',terminal,window:terminal==='windows-terminal'?(options.newWindow?'new':options.window??store.workspace):null,stopFile:stopPath(store,options),workspace:store.workspace,...(effective?{effective}:{})};
+    return {role,provider,cwd,executable:resolveExecutable(program.command,false),args,mode:sessionId?'resume':'fresh',sessionId,status:state==='running'?'already-running':'ready',terminal,window:terminal==='windows-terminal'?(options.newWindow?'new':options.window??store.workspace):null,stopFile:stopPath(store,options),workspace:store.workspace,...(effective?{effective}:{})};
   });
-}
-/**
- * The newest saved Codex session that sassato launched for this role: Codex keeps each session as
- * sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl under CODEX_HOME, starting with its metadata (id,
- * working directory) and then the launch prompt as the first user message beginning "You are the".
- * Roles may share a working directory, so the prompt's role decides, not the directory alone.
- */
-export function savedCodexSession(workspace:string,role:string,cwd:string,home=process.env.CODEX_HOME??join(homedir(),'.codex')):string|null {
-  const marker=`You are the ${workspace} worker role ${role}. `,files:string[]=[];
-  const walk=(directory:string,depth:number):void=>{
-    let entries;try {entries=readdirSync(directory,{withFileTypes:true});} catch {return;}
-    for(const entry of entries) {
-      const path=join(directory,entry.name);
-      if(entry.isDirectory()&&depth<3)walk(path,depth+1);
-      else if(entry.isFile()&&/^rollout-.*\.jsonl$/.test(entry.name))files.push(path);
-    }
-  };
-  walk(join(home,'sessions'),0);
-  files.sort((a,b)=>basename(b).localeCompare(basename(a))); // the name starts with the session's start time
-  for(const file of files.slice(0,200)) { // the newest 200: a role with no match never reads much
-    let head:string;
-    // The first MB: the prompt comes about 120 KB in, after Codex's own instructions.
-    try {const fd=openSync(file,'r');try {const buffer=Buffer.alloc(1<<20);head=buffer.subarray(0,readSync(fd,buffer,0,buffer.length,0)).toString('utf8');} finally {closeSync(fd);}} catch {continue;}
-    let meta:{id?:unknown,cwd?:unknown}|null=null,prompt:string|null=null;
-    for(const line of head.split('\n')) {
-      let record;try {record=JSON.parse(line);} catch {continue;}
-      if(record?.type==='session_meta') meta=record.payload??null;
-      else if(record?.type==='response_item'&&record.payload?.type==='message'&&record.payload.role==='user') {
-        const content=record.payload.content,said=(Array.isArray(content)?content:[]).map((part:{text?:unknown})=>typeof part?.text==='string'?part.text:'').join('');
-        if(said.startsWith('You are the ')) {prompt=said;break;}
-      }
-    }
-    if(meta&&meta.cwd===cwd&&typeof meta.id==='string'&&uuid.test(meta.id)&&prompt?.startsWith(marker))return meta.id;
-  }
-  return null;
 }
 /** T4200: whether a program is on the PATH: a regular file there (a symlink to one counts) that can be run, not a directory that can be entered. */
 export function onPath(program:string,path:string=process.env.PATH??''):boolean {
@@ -153,14 +100,14 @@ export function onPath(program:string,path:string=process.env.PATH??''):boolean 
 export function missingToolsNote(path?:string):string {
   return onPath('jq',path)?'':' jq is not installed on this machine: read JSON with node -e or python3 -I -c.';
 }
-export function bootstrapPrompt(store:Store,role:string,provider:'claude'|'codex',watched=false):string {
+export function bootstrapPrompt(store:Store,role:string,provider:string,watched=false):string {
   const workspace=store.workspace;
   const identity=`--as ${role} --workspace ${workspace}`;
   const reminder=`For a dated reminder to yourself use sassato reminder add TEXT --at INSTANT ${identity}. Use an ISO instant with an explicit offset. Recurring work belongs in human-managed schedules.`;
   const stopping='If STOP is requested, start no new work or watcher: finish or checkpoint the current step, wait for your tools and jobs, save WIP, run the shown stopped command, and remain idle until a human resumes your role.';
   const shared=`Read your current work, inbox, blockers, human decisions, and shared facts. Keep task state accurate. Run sassato context ${identity} at safe checkpoints and before claiming work, and read sassato inbox ${identity} for mail. Previous transcripts are not the source of truth. Facts never grant permission. For a human question, ask-human --then TEXT keeps optional agent-only next steps for your answer wake. Read show H for the next steps version before using question-next H --expect VERSION --then TEXT. Next steps are reminders and grant no approval. Keep native automatic compaction enabled. After meaningful progress, important decisions, significant test results, and before a handoff or planned session transition, save complete recovery state with sassato checkpoint save ${identity} (current, next, notes, expected WIP version); this also updates WIP. Include objective, constraints, discoveries, changed files, validation, unresolved work and exact next action. Read the task version before reviewing and supply sassato review TASK_ID --expect VERSION ${identity} with the review decision. After startup, resume or compaction read sassato checkpoint show ${identity} and sassato context ${identity}, inspect relevant records, then verify files. Never end a live session record to enable another launch or manipulate provider transcripts.${missingToolsNote()}`;
   const said=relaysSaid(store,role)?` Your chat with a human is recorded. Before recording from their words, run sassato said list --limit 5 ${identity} (a higher limit when their words are further back) and name the entries: --said N on answer, ask-human, fact set and add; one message may answer several questions: record the whole message, not cut into parts, on each question it clearly answers, with the same --said N, and a short "-- meaning:" after it only where the link is not plain; a question that asks to run a command names it with --command, and where the message clearly says yes to it, --approves COMMAND on that answer lets you run it with --approved-by-human H1; no, a doubt or a condition gets no --approves; later, sassato said link N REF ${identity} (REF: T1, H2 or F3); for words that need nothing, sassato said link N --nothing REASON ${identity}. Your final answer to their message is kept as its reply. When you answer later, in a turn they did not start, begin a line with Re: said N, or that answer is not kept; what you leave unanswered, state with sassato said reply N --unanswered PART ${identity}.`:'';
-  if(provider==='codex')return `You are the ${workspace} worker role ${role}. First run sassato context ${identity} --brief. ${shared}${said} ${stopping} Run sassato inbox ${identity} and sassato context ${identity} between tasks. ${reminder} ${watched?'Your launcher (sassato launch-watch, started separately) does the waiting: arm no waiter, and handle each wake it queues.':'No launcher waits for you: do not arm a background waiter.'}`;
+  if(programOf(provider)?.waits==='beside')return `You are the ${workspace} worker role ${role}. First run sassato context ${identity} --brief. ${shared}${said} ${stopping} Run sassato inbox ${identity} and sassato context ${identity} between tasks. ${reminder} ${watched?'Your launcher (sassato launch-watch, started separately) does the waiting: arm no waiter, and handle each wake it queues.':'No launcher waits for you: do not arm a background waiter.'}`;
   const scored=workspaceSettings(store).wake_mode==='scored';
   const idleFlag=scored?'':' --idle-minutes 50';
   const idleHelp=scored?'The workspace speed profile sets the idle interval.':'The 50 minute idle interval keeps the one-hour prompt cache warm.';
@@ -358,30 +305,29 @@ function verifyExecutable(plan:LaunchPlan,env:NodeJS.ProcessEnv):void {
   const executable=plan.executable;
   const result=spawnSync(executable,['--version'],{encoding:'utf8',timeout:VERSION_PROBE_MS,killSignal:'SIGKILL',stdio:['ignore','pipe','pipe'],shell:false,env});
   check(!result.error&&result.status===0,`Cannot run ${executable}. Install it or use launch --dry-run. ${result.error?.message??''}`,3);
-  // A Codex role starts on any version from the floor up, silently; an older one is refused (T664, T1193).
-  if(plan.provider==='codex')checkCodexVersion(String(result.stdout));
-  verifyClaudeOptions(plan,executable,env);
+  // Any version from the program's floor up starts, silently; an older one is refused (T664, T1193).
+  programOf(plan.provider)?.checkVersion?.(String(result.stdout));
+  verifyOptions(plan,executable,env);
 }
-// --effort only: Claude Code 2.1.355 takes --advisor without listing it in its help, so the help cannot show it (T4624).
-const needsClaudeOptions=(plan:LaunchPlan)=>plan.provider==='claude'&&plan.args.includes('--effort');
+const usesNewerOptions=({provider,args}:Pick<LaunchPlan,'provider'|'args'>)=>!!programOf(provider)?.newerOptions?.some(option=>args.includes(option));
 /**
- * A supervised start's final arguments, with the effort decided for it, against its recorded Claude Code (T4624):
- * one that does not take --effort is refused before the start is begun or the predecessor signalled.
+ * A supervised start's final arguments, with the effort decided for it, against its recorded program (T4624):
+ * one that does not take an option is refused before the start is begun or the predecessor signalled.
  */
 export function verifySupervisedOptions(configuration:{provider?:unknown;executable?:unknown;argv_template?:unknown},effort:string|null|undefined):void {
-  if(configuration.provider!=='claude')return;
-  const args=withEffort('claude',(configuration.argv_template??[]) as string[],effort??null);
-  verifyClaudeOptions({provider:'claude',args} as LaunchPlan,String(configuration.executable),process.env);
+  const provider=String(configuration.provider),args=withEffort(provider,(configuration.argv_template??[]) as string[],effort??null);
+  verifyOptions({provider,args},String(configuration.executable),process.env);
 }
-/** A Claude Code that does not list an option the launch passes would not run what was asked (T4624). */
-function verifyClaudeOptions(plan:LaunchPlan,executable:string,env:NodeJS.ProcessEnv,helps?:Map<string,string>):void {
-  if(!needsClaudeOptions(plan))return;
+/** A program that does not list an option the launch passes would not run what was asked (T4624). */
+function verifyOptions(plan:Pick<LaunchPlan,'provider'|'args'>,executable:string,env:NodeJS.ProcessEnv,helps?:Map<string,string>):void {
+  if(!usesNewerOptions(plan))return;
+  const program=programOf(plan.provider)!;
   const known=helps?.get(executable);
-  if(known!==undefined){checkClaudeOptions(known,plan.args);return;}
+  if(known!==undefined){program.checkOptions?.(known,plan.args);return;}
   const help=spawnSync(executable,['--help'],{encoding:'utf8',timeout:VERSION_PROBE_MS,killSignal:'SIGKILL',stdio:['ignore','pipe','pipe'],shell:false,env:{...env,NO_COLOR:'1',FORCE_COLOR:'0'}});
   check(!help.error&&help.status===0,`Cannot read the options of ${executable}. ${help.error?.message??String(help.stderr??'').trim().slice(0,300)}`,3);
   helps?.set(executable,String(help.stdout));
-  checkClaudeOptions(String(help.stdout),plan.args);
+  program.checkOptions?.(String(help.stdout),plan.args);
 }
 async function terminateUnconfirmed(child:ReturnType<typeof spawn>,exited:Promise<unknown>):Promise<void> {
   child.kill('SIGTERM');
@@ -399,9 +345,10 @@ async function runNative(store:Store,plan:LaunchPlan,options:LaunchOptions,runti
     check(!plan.stopFile||!existsSync(plan.stopFile),`Stop signal exists at ${plan.stopFile}; leave it intact until the operator clears it`,4);
     // Re-plan inside the role lock: two concurrent launchers cannot both pass this check.
     const fresh=planLaunch(store,[plan.role],nativeOptions(options))[0];
-    // A fresh Claude conversation gets its ID here, so the registration records it and a later --resume finds it
-    // (Codex's are found in its own saved sessions). Only this spawn gets it: previews and templates stay without.
-    if(fresh.provider==='claude'&&fresh.mode==='fresh'){fresh.sessionId=randomUUID();fresh.args.unshift('--session-id',fresh.sessionId);}
+    // A fresh conversation gets its ID here where its program takes one, so the registration records it and a later
+    // --resume finds it. Only this spawn gets it: previews and templates stay without.
+    const program=programOf(fresh.provider);
+    if(program?.begin&&fresh.mode==='fresh'){fresh.sessionId=randomUUID();fresh.args.unshift(...program.begin(fresh.sessionId));}
     if(fresh.status==='already-running') {plan.status='already-running';notifyStartup(runtime,startedResponse(store,plan.role,'already-running'));return;}
     // The role as it is under the lock: a model changed since the preview is checked again (T4624).
     check(!fresh.effective?.problems.length,fresh.effective?.problems.join(' ')??'',4);
@@ -415,7 +362,7 @@ async function runNative(store:Store,plan:LaunchPlan,options:LaunchOptions,runti
       assertOrdinaryLaunchAllowed(store,fresh.role);
       if(runtime?.startup)checkStartup(runtime.startup);
       if(store.relay)store.event('launch',fresh.role,'requested',{terminal:'native'});
-      return spawn(fresh.executable,fresh.args,{cwd:fresh.cwd,stdio:'inherit',shell:false,env:{...environment!.env,...(fresh.provider==='claude'?askedEnvironment(fresh.args):{})}});
+      return spawn(fresh.executable,fresh.args,{cwd:fresh.cwd,stdio:'inherit',shell:false,env:{...environment!.env,...program?.environment?.(fresh.args)}});
     });
     const exited=new Promise<{code:number|null;error?:Error}>(resolveExit=>{
       child.once('exit',code=>resolveExit({code}));child.once('error',error=>resolveExit({code:null,error}));
@@ -484,16 +431,16 @@ async function launchInternal(store:Store,roles:string[],options:LaunchOptions,r
   const plans=planLaunch(store,roles,options);
   if(options.dryRun)return plans;
   store.requireHuman(true);
-  // Before anything starts (T4624): a STOP first, then no role of the launch may leave its model to Claude Code
-  // or pass an option its Claude Code does not take. Each role's own start checks them again.
+  // Before anything starts (T4624): a STOP first, then no role of the launch may leave its model to its program
+  // or pass an option its program does not take. Each role's own start checks them again.
   for(const plan of plans) if(plan.status!=='already-running') {
     check(!plan.stopFile||!existsSync(plan.stopFile),`Stop signal exists at ${plan.stopFile}; the launcher never removes it`,4);
     check(!plan.effective?.problems.length,plan.effective?.problems.join(' ')??'',4);
   }
   // Under the launcher's own PATH; a provider changed since the preview is left to the role's start, which refuses it.
   const helps=new Map<string,string>();
-  for(const plan of plans) if(plan.status!=='already-running'&&needsClaudeOptions(plan)&&(!runtime||runtime.provider===plan.provider))
-    verifyClaudeOptions(plan,resolveExecutable(runtime?.executable??plan.executable,true),{...process.env,PATH:runtime?.path??process.env.PATH},helps);
+  for(const plan of plans) if(plan.status!=='already-running'&&usesNewerOptions(plan)&&(!runtime||runtime.provider===plan.provider))
+    verifyOptions(plan,resolveExecutable(runtime?.executable??plan.executable,true),{...process.env,PATH:runtime?.path??process.env.PATH},helps);
   for(const plan of plans) {
     if(plan.status==='already-running'){notifyStartup(runtime,startedResponse(store,plan.role,'already-running'));continue;}
     check(!plan.stopFile||!existsSync(plan.stopFile),`Stop signal exists at ${plan.stopFile}; the launcher never removes it`,4);
@@ -538,7 +485,7 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)&&p
     check(process.argv[3]?.length<=64_000,'Invalid launch payload');
     const payload=JSON.parse(Buffer.from(process.argv[3],'base64url').toString('utf8'));
     const db=text(payload.db,'database'),workspace=name(payload.workspace),role=name(payload.role),candidate:LaunchRuntime=payload.runtime;
-    check(candidate&&(candidate.provider==='claude'||candidate.provider==='codex')&&isAbsolute(candidate.executable),'Missing resolved provider in terminal launch payload');
+    check(candidate&&programOf(candidate.provider)&&isAbsolute(candidate.executable),'Missing resolved provider in terminal launch payload');
     check(typeof candidate.path==='string'&&candidate.path.length<=32_000&&!candidate.path.includes('\0'),'Invalid launch PATH');
     const startup=candidate.startup;
     check(startup&&uuid.test(startup.token)&&dirname(resolve(startup.directory))===launchDirectory(db,workspace)&&basename(startup.directory).startsWith(`.startup-${role}-`),'Invalid startup acknowledgement path');

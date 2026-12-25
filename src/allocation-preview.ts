@@ -1,7 +1,7 @@
 // T4275. A counterfactual on one synthetic snapshot. No Store, probes, clock,
 // settings or controller entry point. A proposal conveys no claim on a name.
 import { classesFor, DEFAULT_MODELS, isModelTier, providerOfFamily, needsOf } from './models.js';
-import { providerNamed } from './providers.js';
+import { programOf } from './providers.js';
 type Candidate = {
   role: string;
   // Existing placement's verdict for this demand, including fit, permission,
@@ -103,7 +103,7 @@ export function previewAllocation(s: AllocationSnapshot): Decision {
   const { model, provider, advisor, first, last } = template;
   const { ui, decisions } = DEFAULT_MODELS.reserved;
   if (!classesFor(DEFAULT_MODELS, provider, model, advisor).includes(task.needs) || provider !== providerOfFamily(DEFAULT_MODELS, model) ||
-      (advisor !== null && (!providerNamed(provider)?.advisor || providerOfFamily(DEFAULT_MODELS, advisor) !== provider)))
+      (advisor !== null && (!programOf(provider)?.advisor || providerOfFamily(DEFAULT_MODELS, advisor) !== provider)))
     return refuse('unsupported model, advisor or task class');
   if (isModelTier(task.needs) && (task.ui === 'draft' || (task.ui === 'final-look' && task.workType === 'review')) && !ui.includes(model)) return refuse(`UI drafts and final look are reserved for ${ui.join(' or ')}`);
   if ((task.scope === 'architecture' || task.scope === 'business') && !decisions.includes(model)) return refuse(`decision is reserved for ${decisions.join(' or ')}`);

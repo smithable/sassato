@@ -11,7 +11,8 @@ import { check, name } from './errors.js';
 import { sessionsGone } from './supervisor-sessions.js';
 import { isOwnedUnblockedOpenTask, registeredCheckout } from './checkouts.js';
 import { attendedConfiguration } from './attended.js';
-import { checkCodexVersion, coordinators, roleAdvisor, workspaceSettings } from './workspace-settings.js';
+import { programOf, startedProviders, titles } from './providers.js';
+import { coordinators, roleAdvisor, workspaceSettings } from './workspace-settings.js';
 import { SUPERVISED } from './supervisor-kind.js';
 import { placementCheck } from './placement.js';
 import { startEffort } from './task-effort.js';
@@ -21,21 +22,24 @@ import { isModelTier } from './models.js';
 
 export const START = 'supervisor-start';
 
-/** The Codex executable and its version, as the attended path reads them: refused here, before anything is recorded. */
-export function codexCommand(): string {
-  const executable = realpathSync(resolveExecutable('codex', true));
+/** The provider's executable, its version read where it has a floor: refused here, before anything is recorded. */
+export function checkedCommand(provider: string): string | undefined {
+  const program = programOf(provider);
+  if (!program?.checkVersion) return undefined;
+  const executable = realpathSync(resolveExecutable(program.command, true));
   const version = spawnSync(executable, ['--version'], { encoding: 'utf8', timeout: 5000, maxBuffer: 16384, stdio: ['ignore', 'pipe', 'pipe'], shell: false });
-  check(!version.error && version.status === 0, 'Codex version is unavailable', 4);
-  checkCodexVersion(String(version.stdout));
+  check(!version.error && version.status === 0, `${program.title} version is unavailable`, 4);
+  program.checkVersion(String(version.stdout));
   return executable;
 }
 /** What no model call can tell until the app server runs: the settings the window would get, compared as the attended path does. */
-export async function codexReady(s: Store, role: string): Promise<void> {
-  if (s.role(role).provider !== 'codex') return;
+export async function providerReady(s: Store, role: string): Promise<void> {
+  const { provider } = s.role(role), program = programOf(provider);
+  if (program?.waits !== 'beside') return;
   const { args, want } = settings(s, role);
   const human = workspaceSettings(s).default_human;
-  check(!!human && s.role(human).kind === 'human', 'A supervised Codex watch needs the workspace default human to tell; none is set: nothing started', 4);
-  await checkSettings(codexCommand(), args, want, s.role(role).working_dir);
+  check(!!human && s.role(human).kind === 'human', `A supervised ${program.title} watch needs the workspace default human to tell; none is set: nothing started`, 4);
+  await checkSettings(checkedCommand(provider)!, args, want, s.role(role).working_dir);
 }
 /** A request the service could not act on for this long is refused: it must not start a session long after it was made. */
 export const START_FRESH_MS = 15 * 60_000;
@@ -103,17 +107,17 @@ export function noPlace(s: Store, role: string): string | undefined {
 type StartCheck = (condition: string, verify: () => void, fix: string) => void;
 
 /** A start still stops at the first refusal. The diagnostic can read the remaining predicates. */
-export function startable(s: Store, role: string, task: string | undefined, checkout: string | undefined, codexChecked = false,
+export function startable(s: Store, role: string, task: string | undefined, checkout: string | undefined, versionChecked = false,
   verify: StartCheck = (_condition, run) => run(), asked?: Asked): void {
   const settings = workspaceSettings(s);
   for (const [list, flag] of [[settings.supervised_roles, 'supervised'], [settings.replace_roles, 'replace-roles'], [settings.actuate_roles, 'actuate-roles'], [settings.real_roles, 'real-roles']] as const)
     verify(flag, () => check(list?.includes(role), `The role is not in --${flag}`, 4), `Have a human add the role to workspace set --${flag}.`);
   // The managed record and sessions are read across workspaces: the role name is reserved in all of them.
-  const provider = s.role(role).provider;
-  verify('provider', () => check(provider === 'claude' || provider === 'codex', 'Only a claude or a codex role can be started supervised', 4), 'Configure the role for Claude or Codex.');
-  if (provider === 'codex' && !codexChecked)
-    verify('codex-version', () => { codexCommand(); }, 'Check that Codex is on PATH and its version is accepted by sassato codex versions.');
-  if (provider === 'claude' || provider === 'codex')
+  const provider = s.role(role).provider, program = programOf(provider);
+  verify('provider', () => check(program, `Only a role of ${startedProviders().join(' or ')} can be started supervised`, 4), `Configure the role for ${titles(undefined, ' or ')}.`);
+  if (program?.checkVersion && !versionChecked)
+    verify(`${provider}-version`, () => { checkedCommand(provider); }, `Check that ${program.title} is on PATH and its version is not older than the oldest sassato starts.`);
+  if (program)
     verify('provider-hold', () => {
       const held = providerHold(s, provider);
       check(!held, `Held: ${held}. A first start refused now is not retried by itself: ask again after the reset`, 4);

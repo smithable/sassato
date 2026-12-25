@@ -1,3 +1,4 @@
+import { programOf } from './providers.js';
 import { readIsOf } from './supervisor-reads.js';
 import { claimable, claimedAsSent, claimKindMail, kindDue, noticeUnclaimed, offerKey, sweepClaims, unclaimedNotice } from './kind-mail.js';
 import { kindsOf } from './kinds.js';
@@ -714,12 +715,12 @@ function checkpointWork(s: Store, role: string, started: string, recent: (at: nu
 
 export interface StalledWork { stalled_task?: string; dropped_dependency?: { task: string; prerequisite: string } }
 
-/** A live Codex session can acknowledge every ping without advancing its work.
+/** A live session with a watcher beside it can acknowledge every ping without advancing its work.
  * Share the same decision between the supervisor and the next ordinary wake. */
 export function stalledWork(s: Store, role: string, now: number): StalledWork | undefined {
   const session = s.get('SELECT provider,started_at,ended_at FROM sessions WHERE workspace_id=? AND role=? ORDER BY id DESC LIMIT 1', s.ws, role);
   const interval = 30 * 60_000;
-  if (session?.provider !== 'codex' || session.ended_at || now - Date.parse(session.started_at) < interval) return;
+  if (!session || programOf(session.provider)?.waits !== 'beside' || session.ended_at || now - Date.parse(session.started_at) < interval) return;
   if (!s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND owner=? AND status='doing' AND kind='work' AND human_only=0", s.ws, role)) return;
   if (s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND (status IN ('waiting','running') OR (orphans IS NOT NULL AND orphans!='[]'))", s.ws, role)) return;
   const progress = s.get(`SELECT id,created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE}

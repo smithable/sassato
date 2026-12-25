@@ -96,7 +96,7 @@ import { withdrawHandover } from './supervisor-handover.js';
 import { actWithStartAll } from './supervisor-startall.js';
 import { judge, usageStatus } from './usage-readings.js';
 import { runUsage } from './usage-programs.js';
-import { parseProviders } from './providers.js';
+import { parseProviders, programOf, titles } from './providers.js';
 import { advisoryUsageStatus } from './usage-advisory.js';
 import { cancelNext, forgetNext, nextSettings, storeNext } from './role-next.js';
 import { hasControllingTerminal, parentRole } from './write-origin.js';
@@ -884,7 +884,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'said page': empty();result=pageSaid(s,{search:str('search'),questions:bool('questions'),repeated:bool('repeated'),page:num('page'),limit:num('limit')});break;
         case 'said show': {const entry=arg('entry');empty();result=showSaid(s,entry);break;}
         case 'said link': {const entry=arg('entry');result=linkSaid(s,entry,p.splice(0),str('nothing'));break;}
-        case 'roles': {empty();const settings=workspaceSettings(s),later=(role:string)=>{const stored=nextSettings(s,role);return stored?{at_next_start:stored.change}:{};};result=c.roles(s).map(row=>({...later(String(row.name)),...(row.provider==='claude'?{...row,autocompact:roleAutocompact(settings,String(row.name)),advisor:roleAdvisor(settings,String(row.name))}:row),...(roleNudged(settings,String(row.name))?{}:{nudge:false})}));break;}
+        case 'roles': {empty();const settings=workspaceSettings(s),later=(role:string)=>{const stored=nextSettings(s,role);return stored?{at_next_start:stored.change}:{};};result=c.roles(s).map(row=>({...later(String(row.name)),...(programOf(row.provider)?.advisor?{...row,autocompact:roleAutocompact(settings,String(row.name)),advisor:roleAdvisor(settings,String(row.name))}:row),...(roleNudged(settings,String(row.name))?{}:{nudge:false})}));break;}
         case 'role set': {const role=arg('role');empty();
           // T4672: a change for a running supervised generation's successor; the role stays as it is until then.
           if(bool('at-next-start')||bool('cancel-next-start')) {
@@ -903,7 +903,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           if(nudgeValue!==undefined)check(nudgeValue==='on'||nudgeValue==='off','--nudge takes on or off');
           if(advisorValue!==undefined)check(advisorValue==='off'||validAdvisor(advisorValue),'--advisor takes a model name such as claude-opus-5-6 (a launch needs a full id), or off');
           // Refused before the role is saved, so --provider codex --advisor opus changes nothing (T1224).
-          if(advisorValue!==undefined&&advisorValue!=='off')check((str('provider')??s.get('SELECT provider FROM roles WHERE workspace_id=? AND name=?',s.ws,role)?.provider)==='claude',`advisor is for Claude roles; ${role} would not be one`);
+          if(advisorValue!==undefined&&advisorValue!=='off')check(programOf(str('provider')??s.get('SELECT provider FROM roles WHERE workspace_id=? AND name=?',s.ws,role)?.provider)?.advisor,`advisor is for ${titles(({advisor})=>advisor)} roles; ${role} would not be one`);
           // One transaction: a generation that ends between the setting and the clearing would apply the older stored change over it.
           result=s.tx(()=>{
             let set:Row=c.setRole(s,role,{provider:str('provider'),model:str('model'),reasoning_effort:str('effort'),permission_mode:str('permission-mode'),sandbox_mode:str('sandbox'),approval_policy:str('approval'),working_dir:str('dir'),viewer:bool('viewer')||undefined,kind:str('kind') as 'agent'|'human'|undefined});
@@ -1068,7 +1068,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'rule get': {const ref=arg('key or proposal');empty();result=rules.getRule(s,ref);break;}
         case 'kinds': {const kind=arg('kind');empty();result=s.snapshot(()=>{const found=slotsOf(s,kind);return {...found,fresh:found.slots.filter(r=>fresh(s,r))};});break;}
         case 'placement check': {const task=arg('task'),role=arg('role');empty();result=placement.checkCommand(s,task,role,str('act'));break;}
-        case 'provider list': empty();result=Object.entries(providersOf(s)).map(([provider,{name:title,supervised,advisor,usage}])=>({provider,name:title,supervised,advisor,usage:usage??null}));break;
+        case 'provider list': empty();result=Object.entries(providersOf(s)).map(([provider,{name:title,session,usage}])=>({provider,name:title,supervised:!!session,advisor:!!session?.advisor,usage:usage??null}));break;
         case 'provider check': {
           const provider=arg('provider');empty();const found=providersOf(s);check(Object.hasOwn(found,provider)&&found[provider].usage,`${provider} has no usage program; a human sets one with workspace set --providers`,4);
           const read=await runUsage(provider,found[provider].usage!);result={provider,usage:read.legacy?judge(read.legacy,Date.now()):{state:'unknown',why:'the program knows no figures now'},windows:read.sample?.windows??{},refused:read.sample?.refused??false};break;

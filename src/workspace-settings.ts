@@ -3,7 +3,8 @@ import { type Store, type Row } from './storage.js';
 import { check, name, text } from './errors.js';
 import { WAKE_SPEEDS, validateRoleWakePolicy, type RoleWakePolicy, type WakeMode, type WakeSpeed } from './wake-policy.js';
 import { validateBusyChecks, type BusyCheck } from './busy-checks.js';
-import { mergeProviders, type Provider, type ProvidersSetting, validateProviders } from './providers.js';
+import { mergeProviders, programOf, titles, type Provider, type ProvidersSetting, validateProviders } from './providers.js';
+export { checkCodexVersion, MIN_CODEX_VERSION } from './codex-session.js';
 import { mergeModels, type Models, type ModelsSetting, validateModels } from './models.js';
 
 type Names = Pick<WorkspaceSettings, 'orchestrator' | 'assistant'>;
@@ -134,12 +135,12 @@ export function validateSettings(s: Store, input: Row): WorkspaceSettings {
   // Claude Code's own default. Set by a human (role set ROLE --autocompact N|auto).
   const compact=input.autocompact??{};
   check(compact&&typeof compact==='object'&&!Array.isArray(compact)&&Object.keys(compact).length<=64,'autocompact must be an object of role names to token counts');
-  // An entry for a role that is no longer a Claude role (or no longer exists) is dropped, never a reason to
-  // refuse an unrelated settings change; setRoleAutocompact refuses setting one for a non-Claude role.
-  const claude=new Set(s.all("SELECT name FROM roles WHERE workspace_id=? AND provider='claude'",s.ws).map(r=>String(r.name)));
+  // An entry for a role whose program has no such setting any more (or that no longer exists) is dropped, never a
+  // reason to refuse an unrelated settings change; setRoleAutocompact refuses setting one.
+  const roles=s.all('SELECT name,provider FROM roles WHERE workspace_id=?',s.ws),having=(setting:'advisor'|'autocompact')=>new Set(roles.filter(r=>programOf(r.provider)?.[setting]).map(r=>String(r.name))),compacting=having('autocompact'),advised=having('advisor');
   const kept:Record<string,number>={};
   for(const [role,tokens] of Object.entries(compact)) {
-    if(!claude.has(role))continue;
+    if(!compacting.has(role))continue;
     check(validCompact(tokens),`autocompact.${role} must be a whole number of tokens from 100000 to 10000000`);
     kept[role]=tokens as number;
   }
@@ -149,7 +150,7 @@ export function validateSettings(s: Store, input: Row): WorkspaceSettings {
   check(advice&&typeof advice==='object'&&!Array.isArray(advice)&&Object.keys(advice).length<=64,'advisor must be an object of role names to model names');
   const advisor:Record<string,string>={};
   for(const [role,model] of Object.entries(advice)) {
-    if(!claude.has(role))continue;
+    if(!advised.has(role))continue;
     check(validAdvisor(model),`advisor.${role} must be a model name such as claude-opus-5-6`);
     advisor[role]=model as string;
   }
@@ -310,7 +311,7 @@ export function setRoleAutocompact(s:Store,role:string,value:string):number|null
   check(tokens===null||validCompact(tokens),'--autocompact must be a whole number of tokens from 100000 to 10000000');
   return s.tx(()=>{
     s.requireHuman();
-    check(tokens===null||s.role(name(role)).provider==='claude',`autocompact is for Claude roles; ${role} is not one`);
+    check(tokens===null||programOf(s.role(name(role)).provider)?.autocompact,`autocompact is for ${titles(({autocompact})=>autocompact)} roles; ${role} is not one`);
     const compact={...(workspaceSettings(s).autocompact??{})};
     if(tokens===null)delete compact[role];else compact[role]=tokens;
     setWorkspaceSettings(s,{autocompact:compact});
@@ -337,7 +338,7 @@ export function setRoleAdvisor(s:Store,role:string,value:string):string|null {
   const model=value==='off'?null:value;
   return s.tx(()=>{
     s.requireHuman();
-    check(model===null||s.role(name(role)).provider==='claude',`advisor is for Claude roles; ${role} is not one`);
+    check(model===null||programOf(s.role(name(role)).provider)?.advisor,`advisor is for ${titles(({advisor})=>advisor)} roles; ${role} is not one`);
     writeRoleAdvisor(s,role,model);
     return model;
   });
@@ -363,24 +364,6 @@ export function acceptCodexVersion(s:Store,version:string,replace=false):string[
     const before=workspaceSettings(s).codex_versions;
     return setWorkspaceSettings(s,{codex_versions:replace?[version]:before.includes(version)?before:[...before,version]}).codex_versions;
   });
-}
-/** The oldest Codex CLI launch and launch-watch start on (T664); any newer one starts silently, without a list to
- * pass (T1193, decisions.codex-version-policy). */
-export const MIN_CODEX_VERSION='0.167.0';
-const versionParts=(version:string)=>version.split('.').map(Number);
-const atLeast=(version:string,floor:string)=>{
-  const a=versionParts(version),b=versionParts(floor);
-  for(let i=0;i<3;i++)if(a[i]!==b[i])return a[i]>b[i];
-  return true;
-};
-/** Reads a Codex CLI's --version output: one older than MIN_CODEX_VERSION is refused, any other starts. codex_versions
- * stays a record of the versions a human marked tested; it no longer gates or warns (T1193). */
-export function checkCodexVersion(output:string):{version:string} {
-  // A prerelease or build suffix (0.172.0-alpha.1, 0.171.0+abc) is kept in the name; the floor reads the three numbers.
-  const [,version,core]=/^codex(?:-cli)? (([0-9]+\.[0-9]+\.[0-9]+)(?:[-+][0-9A-Za-z.+-]{1,64})?)$/.exec(output.trim())??[];
-  check(version!==undefined,`Cannot read the Codex CLI version from "${output.trim().slice(0,80)}"`,4);
-  check(atLeast(core!,MIN_CODEX_VERSION),`Codex CLI ${version} is older than ${MIN_CODEX_VERSION}, the oldest sassato starts`,4);
-  return {version:version!};
 }
 /** The nudge's default interval (T1253): the rules' fifteen minutes. */
 export const DEFAULT_NUDGE_MINUTES=15;
