@@ -41,9 +41,9 @@ export function silentSince(s: Store, role: string, settings: WorkspaceSettings,
   if (own("entity='wake-enrollment'")?.action === 'opened') return;
   if (s.get('SELECT 1 FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL', s.ws, role)) return;
   if (wake.state === 'armed' || (wake.state === 'unknown' && !wake.legacy)) return;
-  // The supervisor reports this arm directly to HA; the periodic silence report should not repeat it.
-  if (wake.state === 'gone' && role !== 'hassist' && settings.supervised_roles?.includes(role) &&
-      s.get("SELECT 1 FROM roles WHERE workspace_id=? AND name='hassist' AND viewer IS NOT 1", s.ws)) return;
+  // The supervisor reports this arm directly to the assistant; the periodic silence report should not repeat it.
+  if (wake.state === 'gone' && settings.assistant && role !== settings.assistant && settings.supervised_roles?.includes(role) &&
+      s.get('SELECT 1 FROM roles WHERE workspace_id=? AND name=? AND viewer IS NOT 1', s.ws, settings.assistant)) return;
   const { event: waiter, detail } = wake;
   if (waiter.action === 'ended' && detail.reason === 'stop') return;
   const armed = waiter.action === 'armed' ? waiter : own("entity='waiter' AND action='armed'");

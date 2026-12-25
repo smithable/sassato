@@ -47,7 +47,7 @@ export function confirmCloses(s: Store, tasks: string[]): Row[] {
 /** How long a role's last write still counts as a session that runs (T3201): a role handling a wake has no waiter. */
 export const LIVE_WRITE_MINUTES = 60;
 /** T3201: a role runs a session when its waiter beats, the supervisor has it running, or it wrote anything (a note, a
- * checkpoint, its waiter's arming) in the last hour. Fable and the human assistant are outside the supervisor and have no
+ * checkpoint, its waiter's arming) in the last hour. The orchestrator and the assistant are outside the supervisor and have no
  * waiter while they handle a wake. When unsure the answer is yes: a task given back as doing that nobody runs is caught
  * by the stall check, one opened silently is not. */
 export function liveSession(s: Store, role: string, now = Date.now()): boolean {

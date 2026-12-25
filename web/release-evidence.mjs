@@ -7,21 +7,18 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
-const HEALTH = "https://smithable.ai/health";
-// The answer is "ok STAMP CLOUD ENGINE"; these are the repositories its two commits are of, in that order.
-export const REPOSITORIES = ["smithable/smithable-cloud", "smithable/smithable"];
-const DAYS = 60, MAX_ANSWER = 200;
+const DAYS = 60, MAX_ANSWER = 400;
 
-/** The release's commits by repository, or an error: a page that only looks like an answer proves nothing. */
-export function parseHealth(text) {
-  const match = /^ok \d{14} ([0-9a-f]{7,40}) ([0-9a-f]{7,40})\n?$/.exec(text);
-  if (!match) throw new Error("The health address did not name a release");
-  return Object.fromEntries(REPOSITORIES.map((repository, index) => [repository, match[index + 1]]));
+/** The answer is "ok STAMP COMMIT COMMIT …", its commits in the order of the repositories. Anything else is an error: a page that only looks like an answer proves nothing. */
+export function parseHealth(text, repositories) {
+  const match = /^ok \d{14}((?: [0-9a-f]{7,40})+)\n?$/.exec(text), commits = match?.[1].trim().split(" ") ?? [];
+  if (commits.length !== repositories.length) throw new Error("The health address did not name a release");
+  return Object.fromEntries(repositories.map((repository, index) => [repository, commits[index]]));
 }
 
 /** The whole answer. One longer than a release line is refused, not cut to fit. */
-export async function health(get = fetch) {
-  const answer = await get(HEALTH, { redirect: "error", signal: AbortSignal.timeout(10_000), headers: { "User-Agent": "release-check" } });
+export async function health(address, get = fetch) {
+  const answer = await get(address, { redirect: "error", signal: AbortSignal.timeout(10_000), headers: { "User-Agent": "release-check" } });
   if (!answer.ok) throw new Error(`The health address answered ${answer.status}`);
   const parts = [];
   let size = 0;
@@ -44,10 +41,10 @@ async function contained(clone, commit, since) {
 }
 
 /** All of it or nothing: one repository that cannot be read leaves no proof at all, also not the proof from before. */
-export async function collect(clones, { read = health, at = new Date() } = {}) {
+export async function collect(clones, { read, at = new Date() }) {
   const checked_at = at.toISOString(), since = Math.floor(at.getTime() / 1000) - DAYS * 86_400;
   try {
-    const commits = parseHealth(await read());
+    const commits = parseHealth(await read(), Object.keys(clones));
     const entries = await Promise.all(Object.entries(commits).map(async ([repository, commit]) => {
       if (!clones[repository]) throw new Error(`No clone is named for ${repository}`);
       return [repository, await contained(clones[repository], commit, since)];
@@ -78,10 +75,21 @@ export async function write(path, value) {
   }
 }
 
+/** What the environment names: "owner/name=/path/to/clone,…" in the order of the answer's commits. */
+export function named(env) {
+  const { RELEASE_EVIDENCE: path, RELEASE_HEALTH: address, RELEASE_CLONES: list } = env;
+  if (!path || !address || !list) throw new Error("Set RELEASE_EVIDENCE, RELEASE_HEALTH and RELEASE_CLONES");
+  const pairs = list.split(",").map((pair) => /^([^=\s]+\/[^=\s]+)=(\/.+)$/.exec(pair.trim())?.slice(1));
+  if (!pairs.every(Boolean)) throw new Error("RELEASE_CLONES takes owner/name=/path/to/clone, separated by commas");
+  const clones = Object.fromEntries(pairs.map(([repository, clone]) => [repository.toLowerCase(), clone]));
+  if (Object.keys(clones).length !== pairs.length) throw new Error("RELEASE_CLONES names a repository twice");
+  if (!address.startsWith("https://")) throw new Error("RELEASE_HEALTH takes an https address");
+  return { path, address, clones };
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { RELEASE_EVIDENCE: path, RELEASE_CLOUD_CLONE: cloud, RELEASE_ENGINE_CLONE: engine } = process.env;
-  if (!path || !cloud || !engine) throw new Error("Set RELEASE_EVIDENCE, RELEASE_CLOUD_CLONE and RELEASE_ENGINE_CLONE");
-  const value = await collect({ [REPOSITORIES[0]]: cloud, [REPOSITORIES[1]]: engine });
+  const { path, address, clones } = named(process.env);
+  const value = await collect(clones, { read: () => health(address) });
   await write(path, value);
   if (!value.proven) process.exitCode = 1;
 }

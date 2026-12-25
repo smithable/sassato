@@ -62,7 +62,7 @@ test('only the human, in their own terminal, without a relay or --approved-by-hu
   refused(() => m.start({ ...owner, terminal: false }), /own terminal/);
   refused(() => m.start({ ...owner, relayed: true }), /relay/);
   refused(() => m.start({ ...owner, approvedByHuman: true }), /approved-by-human/);
-  refused(() => m.start({ ...owner, actor: 'hassist' }), /any identity but the human's own/);
+  refused(() => m.start({ ...owner, actor: 'assistant' }), /any identity but the human's own/);
   refused(() => m.start({ ...owner, terminal: 'false' }), /not well formed/);
   refused(() => m.start({ ...owner, relayed: undefined }), /not well formed/);
   assert.equal(m.state(), 'none');

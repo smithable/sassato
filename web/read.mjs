@@ -93,7 +93,7 @@ export async function readTasks(read) {
         finished: task.completed_at,
         priority: task.priority ?? 0,
         humanOnly: task.human_only === true,
-        feedback: task.johan_feedback === true,
+        feedback: task.human_feedback === true,
         type: task.type,
         topic: task.kind === "topic",
         reviewed: Boolean(task.reviewed_by),

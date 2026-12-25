@@ -81,7 +81,7 @@ test('a path in the Evidence line that is not on disk is a warning, not a refusa
 });
 
 // T3758: the closing note and the close in one command, and a refusal that names what is missing.
-const marked = (f) => { const r = f.run('alice', ['add', 'His report', '--for', 'builder', '--johan-feedback']); assert.equal(r.status, 0, r.stderr); const id = /T\d+/.exec(r.stdout)[0]; assert.equal(f.run('builder', ['take', id]).status, 0); return id; };
+const marked = (f) => { const r = f.run('alice', ['add', 'His report', '--for', 'builder', '--human-feedback']); assert.equal(r.status, 0, r.stderr); const id = /T\d+/.exec(r.stdout)[0]; assert.equal(f.run('builder', ['take', id]).status, 0); return id; };
 const show = (f, id) => JSON.parse(f.run('builder', ['show', id, '--json']).stdout);
 const notes = (f, id) => { const s = new Store(join(f.dir, 'state.db'), undefined, {}); try { s.use('team'); return s.all("SELECT detail FROM events WHERE entity='task' AND entity_id=? AND action='note' ORDER BY id", id).map((e) => JSON.parse(e.detail).note); } finally { s.close(); } };
 
@@ -129,7 +129,7 @@ test('the refusal names the missing line, why this task needs it and the way on'
   assert.match(both, /the Evidence line and the Verify line are missing/); assert.match(both, /--evidence "what shows it" --verify "PAGE, release \| COMMAND"/);
   f.run('builder', ['note', id, 'Evidence: sassato#234 merged as 8cc4682d']);
   const verify = refusal(id);
-  assert.match(verify, /the Verify line is missing/); assert.match(verify, /because this task is marked Johan feedback/); assert.doesNotMatch(verify, /Evidence/);
+  assert.match(verify, /the Verify line is missing/); assert.match(verify, /because this task is marked human feedback/); assert.doesNotMatch(verify, /Evidence/);
   const s = new Store(join(f.dir, 'state.db'), undefined, {});
   try { assert.deepEqual(s.all('SELECT reason FROM refusals ORDER BY id').map((r) => r.reason), ['missing line: Evidence', 'missing line: Evidence, Verify', 'missing line: Verify']); } finally { s.close(); }
 });

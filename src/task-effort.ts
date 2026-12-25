@@ -1,4 +1,4 @@
-// T3133: the effort a supervised start passes to its provider. The task's effort wins over the role's (a human, via HA,
+// T3133: the effort a supervised start passes to its provider. The task's effort wins over the role's (a human, via the assistant,
 // decided on T3133); below medium it is not passed and the role's is used (decisions.effort-medium-default: medium
 // unless there is a reason to raise it, never lowered). No effort on either passes nothing, as before. An effort the
 // provider does not know is refused at the start, before anything is launched.

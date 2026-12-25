@@ -9,7 +9,7 @@ import { processIdentity } from './coordination.js';
 import { activeStop } from './control.js';
 import { familyOf } from './placement.js';
 import { modelTier } from './model-needs.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { assistantWords, isAssistant, workspaceSettings } from './workspace-settings.js';
 import type { Row, Store } from './storage.js';
 import { checkStandingGrant, finishStandingUse, recordStandingRefusal, reserveStandingUse, startStandingUse, type EffectiveAction } from './standing-grants.js';
 import { coordinationIdentity, installedSassato, installerEnvironment, INSTALL_BUILD, INSTALL_COMMIT, SASSATO_INSTALL_REPOSITORY, type InstalledSassato } from './standing-install-identity.js';
@@ -24,7 +24,7 @@ interface ReviewEvidence {
 
 export function installReplayConfiguration(s: Store): Row {
   const settings = workspaceSettings(s) as unknown as Row;
-  const keys = ['default_human','orchestrator','human_relays','open_work_roles','named_roles','placement_roles',
+  const keys = ['default_human','orchestrator','assistant','human_relays','open_work_roles','named_roles','placement_roles',
     'placement_start_roles','supervised_roles','replace_roles','actuate_roles','real_roles','finish_roles','restart_roles',
     'guard_relays','said_relays','advisor','checks','close_confirmers','workers','workers_names'];
   const config = {
@@ -142,14 +142,15 @@ const liveRuntime: InstallRuntime = {
   verify: verifyRelease,
   spawn: (plan, request, use, human, s) => spawn('/bin/bash', [plan.path, '--commit',request.commit,'--repo',plan.checkoutRoot,
     '--workspace',s.workspace,'--standing-use',`GU${use}`,'--standing-human',human], {
-    env: { ...installerEnvironment(), SASSATO_DB:s.path, SASSATO_ROLE:'hassist' }, stdio: ['ignore',2,2], shell:false,
+    env: { ...installerEnvironment(), SASSATO_DB:s.path, SASSATO_ROLE:workspaceSettings(s).assistant }, stdio: ['ignore',2,2], shell:false,
   }),
 };
 
 function approvedInstall(s: Store, grant: string, request: InstallRequest, installed: InstalledSassato): { receipt: Row; action: InstallAction } {
   s.requireHuman(true);
-  check(s.relay === 'hassist', 'Only hassist can run a standing Sassato installation', 3);
-  check(!activeStop(s, ['hassist']), 'STOP prevents a Sassato installation', 4);
+  const assistant = s.relay;
+  check(isAssistant(s, assistant), `Only ${assistantWords(s)} can run a standing Sassato installation`, 3);
+  check(!activeStop(s, [assistant]), 'STOP prevents a Sassato installation', 4);
   exact(request.checkout, CHECKOUT, 'install checkout');
   exact(request.commit, INSTALL_COMMIT, 'installation merge commit');
   integer(request.ciRun, 'main CI run', 1);
@@ -224,7 +225,8 @@ export function authorizeStandingInstallSwitch(s: Store, useRef: string, commit:
   installed = installedSassato, descendant = insideInstaller): Row {
   const human = s.requireHuman(true), use = integer(exact(useRef,/^GU[1-9][0-9]{0,11}$/,'install use ID').slice(2),'install use ID',1), baseline = installed();
   return s.tx(() => {
-    check(s.relay === 'hassist' && !activeStop(s,['hassist']), 'Only HA may switch the installed Sassato when STOP is clear',3);
+    const assistant = s.relay;
+    check(isAssistant(s, assistant) && !activeStop(s,[assistant]), 'Only the assistant may switch the installed Sassato when STOP is clear',3);
     const row = s.get(`SELECT u.pid,u.process_identity,u.grant_id,i.*,g.human FROM standing_grant_uses u
       JOIN standing_install_uses i ON i.use_id=u.id JOIN standing_grants g ON g.id=u.grant_id
       WHERE u.id=? AND g.workspace_id=? AND u.finished_at IS NULL`,use,s.ws);

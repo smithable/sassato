@@ -18,6 +18,27 @@ Programmatic callers use `askHuman` and `humanQueue`; the old named exports are 
 Markdown exports now use only `humans.md` for the human queue. Existing human role names,
 questions, answers and audit records remain unchanged.
 
+## Schema 55: no names built in
+
+This is a breaking change. No role, repository or service has a special name any more, and the feedback mark is
+`--human-feedback`, with `human_feedback` in JSON and in the database. The earlier flags, the earlier JSON field and the
+earlier environment variables of the release timer are gone. No stored value changes, but an earlier version does not
+open the database afterwards. Until a human names them again:
+
+- only a human sets the install hold, uses an installation grant or records a provider shortage;
+- only the configured orchestrator coordinates, and only it or a human uses the remote queue;
+- the changes page knows no release.
+
+Right after the migration a human runs, with the workspace's own names:
+
+```sh
+sassato workspace set --orchestrator lead --assistant helper --as alice
+sassato workspace set --release-repositories example/app,example/api --remote-repository example/queue --as alice
+```
+
+An installation run by the assistant's session needs the first line before its last step. An installation grant given
+before is bound to the earlier settings and is given again.
+
 For an existing workspace, inspect `workspace settings` and explicitly retain the
 `default_human` it needs. No role rename or named compatibility logic is needed. An
 authorized human can run:

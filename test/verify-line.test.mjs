@@ -47,47 +47,47 @@ test('verifyOf: the two forms, the last one wins, anything else is not a Verify 
   for (const bad of ['Verify:', 'Verify: only a page', 'Verify: | cmd', 'Verify: page |', 'verify later', 'Verify: nothing to see:', 'Verify: || cmd', 'Verify: a || ', 'Verify: page || cmd']) assert.equal(verifyOf([bad]), null, bad);
 });
 
-test('done on a task marked Johan feedback needs a Verify line; others close as before', (t) => {
+test('done on a task marked human feedback needs a Verify line; others close as before', (t) => {
   const { s, db } = fixture(t);
   const plain = tasks.addTask(s, { title: 'Plain' }); tasks.takeTask(s, plain.id); tasks.doneTask(s, plain.id);
-  const marked = tasks.addTask(s, { title: 'His report', johanFeedback: true }); tasks.takeTask(s, marked.id);
-  assert.throws(() => tasks.doneTask(s, marked.id), /marked Johan feedback[\s\S]*Verify: <a smithable\.ai page and the release it is in> \| <a local command>\nBoth halves are needed[\s\S]*\n  Verify: https:\/\/smithable\.ai\/apps, release 0\.9\.3 \| pnpm test[\s\S]*\n  Verify: nothing to see: <why>/);
+  const marked = tasks.addTask(s, { title: 'His report', humanFeedback: true }); tasks.takeTask(s, marked.id);
+  assert.throws(() => tasks.doneTask(s, marked.id), /marked human feedback[\s\S]*Verify: <a page and the release it is in> \| <a local command>\nBoth halves are needed[\s\S]*\n  Verify: https:\/\/example\.com\/apps, release 0\.9\.3 \| pnpm test[\s\S]*\n  Verify: nothing to see: <why>/);
   // The example line in the refusal is itself a line that closes.
-  assert.ok(verifyOf(['Verify: https://smithable.ai/apps, release 0.9.3 | pnpm test -- packages/core']));
+  assert.ok(verifyOf(['Verify: https://example.com/apps, release 0.9.3 | pnpm test -- packages/core']));
   tasks.noteTask(s, marked.id, 'Fixed in #5. Verify: only a page');
   assert.throws(() => tasks.doneTask(s, marked.id), /Verify:/);
   tasks.noteTask(s, marked.id, 'Merged as #5.\nVerify: smithable.ai/studio in release 0.9.4 | pnpm smithable studio');
   tasks.doneTask(s, marked.id);
   const other = tasks.addTask(s, { title: 'Nothing to see' }); tasks.takeTask(s, other.id); tasks.noteTask(s, other.id, 'Merged as #6\nVerify: nothing to see: a machine script');
-  tasks.updateTask(s, other.id, { version: s.task(other.id).version, johanFeedback: true }); tasks.doneTask(s, other.id);
-  const r = raw(db, ['tasks', '--closed-since', '2000-01-01', '--johan-feedback', '--json']);
+  tasks.updateTask(s, other.id, { version: s.task(other.id).version, humanFeedback: true }); tasks.doneTask(s, other.id);
+  const r = raw(db, ['tasks', '--closed-since', '2000-01-01', '--human-feedback', '--json']);
   assert.equal(r.status, 0, r.stderr);
   const items = JSON.parse(r.stdout).items;
-  assert.deepEqual(items.map((i) => [i.id, i.johan_feedback, i.verify]), [
+  assert.deepEqual(items.map((i) => [i.id, i.human_feedback, i.verify]), [
     [marked.id, true, 'smithable.ai/studio in release 0.9.4 | pnpm smithable studio'], [other.id, true, 'nothing to see: a machine script'],
   ]);
   const all = closedSince(s, { since: '2000-01-01' }).items;
-  assert.deepEqual(all.map((i) => i.johan_feedback), [false, true, true]);
+  assert.deepEqual(all.map((i) => i.human_feedback), [false, true, true]);
   assert.equal(all[0].verify, null);
   assert.match(renderClosed({ since: 'x', has_more: false, items: [items[0]] }), /\n    Verify: smithable\.ai\/studio in release 0\.9\.4 \| pnpm smithable studio$/);
 });
 
 test('a valid Verify note is not forgotten behind many later notes', (t) => {
   const { s } = fixture(t);
-  const a = tasks.addTask(s, { title: 'Many notes', johanFeedback: true }); tasks.takeTask(s, a.id);
+  const a = tasks.addTask(s, { title: 'Many notes', humanFeedback: true }); tasks.takeTask(s, a.id);
   tasks.noteTask(s, a.id, 'Verify: p | c');
   for (let i = 0; i < 60; i++) tasks.noteTask(s, a.id, `note ${i}`);
   tasks.doneTask(s, a.id);
 });
 
-test('a note from before a reopen is not the closing Verify line; tasks --johan-feedback lists the open ones', (t) => {
+test('a note from before a reopen is not the closing Verify line; tasks --human-feedback lists the open ones', (t) => {
   const { s, db } = fixture(t);
-  const a = tasks.addTask(s, { title: 'Reopened', johanFeedback: true }); tasks.takeTask(s, a.id);
+  const a = tasks.addTask(s, { title: 'Reopened', humanFeedback: true }); tasks.takeTask(s, a.id);
   tasks.noteTask(s, a.id, 'Verify: p | c'); tasks.doneTask(s, a.id);
   tasks.reopenTask(s, a.id, 'not fixed'); tasks.takeTask(s, a.id);
   assert.throws(() => tasks.doneTask(s, a.id), /Verify:/);
   tasks.addTask(s, { title: 'Not marked' });
-  const r = raw(db, ['tasks', '--johan-feedback', '--json']);
+  const r = raw(db, ['tasks', '--human-feedback', '--json']);
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(JSON.parse(r.stdout).items.map((i) => i.id), [a.id]);
 });

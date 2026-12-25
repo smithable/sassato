@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { Row, Store } from './storage.js';
 import { send } from './coordination.js';
 import { keepUsageSample, type UsageSample } from './usage-advisory.js';
+import { coordinators, workspaceSettings } from './workspace-settings.js';
 
 export const WARN_USED = 85, OUT_USED = 99, TAIL_BYTES = 512 * 1024, HOUR = 3600_000;
 /** A reading under the hold level counts as unknown after this; a reading that says out stays valid until its resets_at. */
@@ -142,9 +143,9 @@ export function usageStatus(s: Store, now = Date.now()): Row[] {
   });
 }
 
-/** One supervisor-round step: read, keep, log a hold and its end, and tell Fable once per window past WARN_USED. */
+/** One supervisor-round step: read, keep, log a hold and its end, and tell the orchestrator, or without one the assistant, once per window past WARN_USED. */
 type UsageReader = () => Reading | UsageRead | undefined;
-export function usageRound(s: Store, now: number, log: (e: Row) => void, reads: UsageReader | UsageReader[] = [readCodexSummary, readClaudeSummary], to = 'fable'): void {
+export function usageRound(s: Store, now: number, log: (e: Row) => void, reads: UsageReader | UsageReader[] = [readCodexSummary, readClaudeSummary], to = coordinators(workspaceSettings(s))[0]): void {
   const samples: UsageSample[] = [];
   for (const read of [reads].flat()) {
     const result = read();
@@ -162,8 +163,8 @@ export function usageRound(s: Store, now: number, log: (e: Row) => void, reads: 
       const key = `${provider}:${Math.round(u.reading.resets_at / 3600)}:${u.state}`;
       if (!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='usage-warned' AND entity_id=?", s.ws, key)) {
         s.event('usage-warned', key, 'told', { used_percent: u.reading.used_percent });
-        const mail = send(s, [to], `${provider} has used ${Math.round(u.reading.used_percent)}% of its ${u.reading.window} window; it resets ${new Date(u.reading.resets_at * 1000).toISOString()}${u.state === 'out' ? '. Starts and replacements of its roles are held until then.' : '.'}`, { watcher: true });
-        log({ event: 'usage-warned', provider, mail: mail.id });
+        const mail = to && send(s, [to], `${provider} has used ${Math.round(u.reading.used_percent)}% of its ${u.reading.window} window; it resets ${new Date(u.reading.resets_at * 1000).toISOString()}${u.state === 'out' ? '. Starts and replacements of its roles are held until then.' : '.'}`, { watcher: true });
+        log({ event: 'usage-warned', provider, ...(mail ? { mail: mail.id } : {}) });
       }
     }
   }

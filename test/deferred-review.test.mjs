@@ -22,14 +22,14 @@ const fails = code => error => error.code === code;
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'deferred-review-')), db = join(dir, 'state.db'), config = join(dir, 'roles.json');
   writeFileSync(config, JSON.stringify({ roles: [
-    { name: 'human', kind: 'human' }, { name: 'hassist', provider: 'claude', model: 'claude-opus-5-5' },
+    { name: 'human', kind: 'human' }, { name: 'assistant', provider: 'claude', model: 'claude-opus-5-5' },
     { name: 'orchestrator', provider: 'codex', model: 'gpt-6.3-astra' }, { name: 'author', provider: 'codex', model: 'gpt-6.2-sol' },
     { name: 'reviewer', provider: 'claude', model: 'claude-opus-5-5' }, { name: 'other', provider: 'claude', model: 'claude-sonnet-5-5' },
   ] }));
   const s = new Store(db, 'human', { create: true });
   initWorkspace(s, 'team', config);
   s.use('team');
-  setWorkspaceSettings(s, { orchestrator: 'orchestrator', pull_repositories: { '#': 'example/app', sassato: 'example/sassato' } });
+  setWorkspaceSettings(s, { orchestrator: 'orchestrator', assistant: 'assistant', pull_repositories: { '#': 'example/app', sassato: 'example/sassato' } });
   t.after(() => { if (s.db.isOpen) s.close(); rmSync(dir, { recursive: true, force: true }); });
   const as = (actor, run) => { s.actor = actor; return run(); };
   const task = (title, o = {}) => as('author', () => {
@@ -43,7 +43,7 @@ function fixture(t) {
 
 function setup(f) {
   f.as('human', () => review.recordReviewMode(f.s, { beta: true, fast_mode: true, expires_at: expiry, evidence: 'Recorded beta and fast mode' }, at('00')));
-  return f.as('hassist', () => review.recordReviewShortage(f.s, { provider: 'claude', expires_at: '2026-12-20T08:10:00Z', evidence: 'Verified provider usage shortage' }, at('01'))).notice;
+  return f.as('assistant', () => review.recordReviewShortage(f.s, { provider: 'claude', expires_at: '2026-12-20T08:10:00Z', evidence: 'Verified provider usage shortage' }, at('01'))).notice;
 }
 
 function reservation(f, task, notice, pull = 12, head = HEAD) {
@@ -63,11 +63,11 @@ function record(f, target, key, merge = MERGE, time = at('03'), observed = at('1
 
 test('mode, shortages and reservations require independent authority; the machine check fails closed', t => {
   const f = fixture(t), { s, as } = f, task = f.task('Ordinary change');
-  assert.throws(() => as('hassist', () => review.recordReviewShortage(s, {}, at('00'))), /beta and fast mode/);
+  assert.throws(() => as('assistant', () => review.recordReviewShortage(s, {}, at('00'))), /beta and fast mode/);
   assert.throws(() => as('orchestrator', () => review.recordReviewMode(s, {}, at('00'))), fails(3));
   assert.throws(() => as('orchestrator', () => review.recordReviewShortage(s, {}, at('00'))), fails(3));
   const notice = setup(f), { raw, live, reserve } = reservation(f, task, notice);
-  assert.throws(() => as('hassist', () => review.reserveDeferredReview(s, raw, at('02'))), fails(3));
+  assert.throws(() => as('assistant', () => review.reserveDeferredReview(s, raw, at('02'))), fails(3));
   for (const data of [
     { ...raw, repository: 'example/sassato' }, { ...raw, repository: 'example/unmapped' }, { ...raw, notice: 'DS999' },
     { ...raw, author_model: 'gpt-6.3-astra' }, { ...raw, eligibility: { ...good(), classification: 'sensitive' } },
@@ -90,7 +90,7 @@ test('mode, shortages and reservations require independent authority; the machin
     { ...live, eligibility: { ...good(), checked_at: at('00').toISOString() } },
   ]) assert.throws(() => as('author', () => review.verifyDeferredReview(s, id, data, at('08'))), fails(4));
   assert.throws(() => as('author', () => review.recoverReviewProvider(s, notice, 'usage recovered', at('03'))), fails(3));
-  as('hassist', () => review.recoverReviewProvider(s, notice, 'usage recovered', at('03')));
+  as('assistant', () => review.recoverReviewProvider(s, notice, 'usage recovered', at('03')));
   assert.throws(() => as('author', () => review.verifyDeferredReview(s, id, live, at('04'))), /No live matching/);
   assert.equal(as('orchestrator', () => review.listDeferredReviews(s, { id })).item.state, 'reserved');
 });
@@ -133,7 +133,7 @@ test('expiry and disabled mode block merges, while an exact reconciled merge sta
   assert.throws(() => as('orchestrator', () => review.closeDeferredReview(s, firstId, { followups: [] }, at('14'))), /linked follow-up/);
   const tracking = as('orchestrator', () => addTask(s, { title: 'Track the deferred low finding' })).id;
   assert.equal(as('orchestrator', () => review.closeDeferredReview(s, firstId, { followups: [tracking] }, at('14'))).state, 'closed');
-  const items = as('hassist', () => review.listDeferredReviews(s, { all: true }));
+  const items = as('assistant', () => review.listDeferredReviews(s, { all: true }));
   assert.deepEqual(items.reviews.map(item => [item.id, item.state]), [[firstId, 'closed'], [secondId, 'merged']]);
 });
 
@@ -209,7 +209,7 @@ test('reconciliation restores the debt after a valid cancellation that preceded 
   as('orchestrator', () => review.cancelDeferredReview(s, id, 'No merge recorded at cancellation', at('04')));
   assert.deepEqual(as('orchestrator', () => review.listDeferredReviews(s)).reviews, []);
   assert.equal(record(f, r.target, id).state, 'merged');
-  assert.deepEqual(as('hassist', () => review.listDeferredReviews(s)).reviews.map(row => row.id), [id]);
+  assert.deepEqual(as('assistant', () => review.listDeferredReviews(s)).reviews.map(row => row.id), [id]);
 });
 
 test('a whole-second merge prevents cancellation and can reconcile a reservation from that second', t => {
@@ -262,7 +262,7 @@ test('a different merge base becomes outstanding debt and requires review of the
   }
   assert.throws(() => as('author', () => review.reconcileDeferredMerge(s, id, { ...input, actual_base: BASE }, at('12'))),
     /different merge or parent/);
-  const { item, history } = as('hassist', () => review.listDeferredReviews(s, { id }));
+  const { item, history } = as('assistant', () => review.listDeferredReviews(s, { id }));
   assert.equal(item.base_sha, BASE);
   assert.equal(item.merged_base_sha, actualBase);
   assert.deepEqual(history.map(event => event.action), ['reserved', 'merge-mismatch']);
@@ -290,7 +290,7 @@ test('the default queue lists every outstanding entry after expiry, even beyond 
   const ids = Array.from({ length: 205 }, (_, i) => reservation(f, task, notice, i + 1).reserve().id);
   as('orchestrator', () => review.cancelDeferredReview(s, ids[0], 'Abandoned after expiry', at('12')));
   const list = (role, options) => as(role, () => review.listDeferredReviews(s, options)).reviews.map(row => row.id);
-  assert.deepEqual(list('hassist'), ids.slice(1));
+  assert.deepEqual(list('assistant'), ids.slice(1));
   assert.deepEqual(list('orchestrator', { all: true }), ids);
   assert.deepEqual(list('author', { limit: 200 }), ids.slice(1, 201));
   assert.deepEqual(list('other'), []);
@@ -323,5 +323,5 @@ test('the private commands migrate an older workspace and refuse cross-role list
   const allowed = run('orchestrator', 'orchestrator');
   assert.equal(allowed.status, 0, allowed.stderr);
   assert.deepEqual(JSON.parse(allowed.stdout).reviews, []);
-  assert.equal(run('other', 'hassist').status, 4);
+  assert.equal(run('other', 'assistant').status, 4);
 });

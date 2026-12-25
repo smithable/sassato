@@ -31,7 +31,7 @@ export interface TrialInput {
   usage_events?: UsageEvent[];
   alerts?: (Observation & { provider: Provider; transition_id: string })[];
   blocked_reviews?: (Interval & { task: string })[];
-  ha_coverage?: (Required<Interval> & { available: boolean })[];
+  assistant_coverage?: (Required<Interval> & { available: boolean })[];
   reviews?: Review[];
   placements?: (Observation & { task: string; suggested_provider?: Provider; actual_provider?: Provider; guard_violation?: boolean })[];
   tier_evidence?: string;
@@ -78,16 +78,16 @@ function union(items: Period[]): number {
   return total;
 }
 
-function coverage(input: NonNullable<TrialInput['ha_coverage']>, start: number, end: number) {
+function coverage(input: NonNullable<TrialInput['assistant_coverage']>, start: number, end: number) {
   const observed = input.flatMap(item => {
-    check(typeof item.available === 'boolean', 'HA coverage needs an observed availability state', 2);
-    check(typeof item.to === 'string', 'HA coverage needs a recorded end timestamp', 2);
+    check(typeof item.available === 'boolean', 'Assistant coverage needs an observed availability state', 2);
+    check(typeof item.to === 'string', 'Assistant coverage needs a recorded end timestamp', 2);
     const time = clip(item, start, end);
     return time ? [{ time, available: item.available }] : [];
   });
   const up = observed.filter(row => row.available).map(row => row.time);
   const down = observed.filter(row => !row.available).map(row => row.time);
-  check(!up.some(([a, b]) => down.some(([c, d]) => a < d && c < b)), 'HA coverage contains conflicting overlapping observations', 2);
+  check(!up.some(([a, b]) => down.some(([c, d]) => a < d && c < b)), 'Assistant coverage contains conflicting overlapping observations', 2);
   const upMs = union(up), downMs = union(down);
   return { available_minutes: minutes(upMs), unavailable_minutes: minutes(downMs), unknown_minutes: minutes(end - start - upMs - downMs) };
 }
@@ -230,7 +230,7 @@ export function usageTrialReport(input: TrialInput) {
       return `${row.provider}/${row.transition_id}`;
     })).size : null,
     blocked_reviews: input.blocked_reviews ? blocked(input.blocked_reviews, from, to) : null,
-    ha_coverage: input.ha_coverage ? coverage(input.ha_coverage, from, to) : null,
+    assistant_coverage: input.assistant_coverage ? coverage(input.assistant_coverage, from, to) : null,
     placement_comparison: pairedPlacements && placements ? {
       observed: placements.length, paired: pairedPlacements.length, missing_pair: placements.length - pairedPlacements.length,
       matches: count(pairedPlacements, row => row.suggested_provider === row.actual_provider),

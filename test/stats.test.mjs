@@ -210,7 +210,7 @@ test('a task takes a category and a size at add and update; unknown values are r
 
 test('done writes one row with the holder, its model, minutes, blocked minutes, refusals, verdicts, the Verify line and a human answer (T3033)',t=>{
   const s=fixture(t);s.actor='lead';
-  const task=addTask(s,{title:'Measured',category:'sassato',size:'small',effort:'high',johanFeedback:true,reviewRequired:true,forRole:'a'});
+  const task=addTask(s,{title:'Measured',category:'sassato',size:'small',effort:'high',humanFeedback:true,reviewRequired:true,forRole:'a'});
   s.actor='a';takeTask(s,task.id);
   const blocked=blockTask(s,task.id,{body:'Waits on b',kind:'agent',waitingOn:'b'});
   const blocker=s.get("SELECT id FROM blockers WHERE task_id=?",Number(task.id.slice(1))).id;
@@ -233,7 +233,7 @@ test('done writes one row with the holder, its model, minutes, blocked minutes, 
   assert.equal(r.category,'sassato');assert.equal(r.size,'small');
   assert.ok(r.minutes>=89&&r.minutes<=91,`minutes ${r.minutes}`);
   assert.ok(r.blocked_minutes>=29&&r.blocked_minutes<=31,`blocked ${r.blocked_minutes}`);
-  assert.equal(r.refusals,1);assert.equal(r.review_rounds,2);assert.equal(r.johan_feedback,1);
+  assert.equal(r.refusals,1);assert.equal(r.review_rounds,2);assert.equal(r.human_feedback,1);
   assert.equal(typeof r.verify_note,'number','the note that holds the Verify line, not its text');
   assert.equal(taskStats(s).tasks[0].verify,'nothing to see: a sassato figure, read with sas stats tasks');
   // A removed note (said remove rewrites it) leaves no Verify text behind in the figures.

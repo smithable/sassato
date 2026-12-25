@@ -18,7 +18,7 @@ import { coordinationIdentity, INSTALL_BUILD, INSTALL_COMMIT } from './standing-
 import { heldLocks } from './supervisor-service.js';
 import { rolesAsked, takesPlace } from './supervisor-start.js';
 import { systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { isAssistant, workspaceSettings } from './workspace-settings.js';
 
 type Service = ReturnType<typeof serviceProcess>;
 type Intended = { root: string; commit: string; build: string };
@@ -32,7 +32,7 @@ export function checkInstallOperator(s: Store, inherited: string | undefined, ex
   }
   const row = s.role(role);
   check(!row.viewer && ((row.kind === 'human' && terminal) ||
-    (row.kind === 'agent' && inherited === 'hassist')), 'A human terminal or the install assistant is required',3);
+    (row.kind === 'agent' && isAssistant(s, inherited))), 'A human terminal or the install assistant is required',3);
 }
 
 interface InstallHost {

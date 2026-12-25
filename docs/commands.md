@@ -328,7 +328,7 @@ The workspace (T2818): `--workspace NAME` (or `SASSATO_WORKSPACE`) is given to e
 
 ### Before an install: the real-database check (T2578)
 
-HA runs `scripts/real-db-check.sh BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--from ROLE]` before every install, with the
+Whoever installs runs `scripts/real-db-check.sh BUILD_DIR DB_PATH --workspace NAME --role ROLE --from ROLE` before every install, with the
 built checkout and the live database's path; the install announcement quotes its last line (`real-db-check PASS …` or `FAIL …`).
 The order is: build, real-db check, install, migrate, doctor. A FAIL is not installed; it goes to the orchestrator.
 
@@ -347,7 +347,7 @@ words: none of it goes into a repository, CI, a pull request or a reviewer's inp
 | --- | --- |
 | `add TITLE [--body TEXT] [--owner ROLE] [--for ROLE] [--priority 0..100\|now\|normal] [--human-only] [--review-required] [--spare]` | Create one task; higher priority first. `--spare` makes it spare work (below). 90 and above (`now`) is set or lowered only by a human role |
 | `tasks [--status all\|open,doing,...] [--owner ROLE] [--for ROLE] [--available] [--spare] [--limit N] [--after T1]` | Default live tasks, 50 per page (maximum 1000); --after follows priority/ID order; JSON includes items/has_more/next_after. Spare tasks are listed apart (JSON `spare`, at most 50, first page only); `--spare` lists only them; `--available` never includes them |
-| `tasks --closed-since DATE\|TIME [--owner ROLE] [--for ROLE] [--limit N] [--line-length N] [--johan-feedback]` | Every work task closed (done or dropped) since then (a date is midnight UTC; a time needs Z or an offset), oldest first (up to 1000, maximum 5000), each with its result since it was last reopened: its last note or drop reason and its done reference, as `note · ref`. A line marked `!` has neither, or names no merged pull request (see `prune`'s `names-merged-pr`), no `#N`, no commit and no other task. JSON: `since`, `items` (`result`, `names_result`), `has_more` |
+| `tasks --closed-since DATE\|TIME [--owner ROLE] [--for ROLE] [--limit N] [--line-length N] [--human-feedback]` | Every work task closed (done or dropped) since then (a date is midnight UTC; a time needs Z or an offset), oldest first (up to 1000, maximum 5000), each with its result since it was last reopened: its last note or drop reason and its done reference, as `note · ref`. A line marked `!` has neither, or names no merged pull request (see `prune`'s `names-merged-pr`), no `#N`, no commit and no other task. JSON: `since`, `items` (`result`, `names_result`), `has_more` |
 | `show T1 [--limit N] [--before-event NUMBER]` | Body, blockers, dependencies, questions and latest 100 audit events by default |
 | `take T1 [--hours 4]` | Atomically claim eligible open work; lease 1–168 hours. On your own task whose lease has run out, renews it. Also gives the task's last two notes (`recent_notes`) and the open pull requests there are for it (`open_pulls`, each on stderr too); see [What is already there](#what-is-already-there-for-a-task-t3835) |
 | `renew T1 [--hours 4]` | Renew owned lease, including stale lease |
@@ -355,7 +355,7 @@ words: none of it goes into a repository, CI, a pull request or a reviewer's inp
 | `note T1 TEXT --words` | The note carries a human's words: it marks the task, and the open work of its topics, as having newer words ([topics.md](topics.md#newer-words-mark-the-open-work-t2269-step-c)) |
 | `words clear T1 F1@1\|H1\|E1 … --note TEXT` | The holder (or a human) says how the work meets the words, or why they do not apply. `submit` and `done` are refused until then |
 | `supersede T1\|fact:KEY\|H1 --by T2\|fact:KEY\|H2` / `--undo` | Say a task, fact or answer is overtaken: its creator, the keeper of an open topic that holds it, or a human; narrower for a human's words. `show`, `fact get`, `facts` and topic links say `superseded_by`; the bounded lines leave it out. See docs/topics.md |
-| `add TITLE --johan-feedback`, `update T1 --expect VERSION --johan-feedback|--no-johan-feedback` | The explicit Johan feedback mark (T2497): task JSON (`tasks`, `show`) carries `johan_feedback: true|false`, never inferred from text or names. Anyone who may write the task sets it (HA, for the reports a human gives it); only a human clears it; the task history keeps who and when. **Closing it (T2436):** `done` on a marked task is refused unless a note of its current closing (nothing from before a reopen) has a line `Verify: <a smithable.ai page and the release it is in> \| <a local command>`, or `Verify: nothing to see: <why>`; the refusal prints the form. `tasks --johan-feedback` lists the open marked tasks, and `tasks --closed-since DATE --johan-feedback` the closed ones; each closed item carries `johan_feedback` and `verify` (the line without its label, or null), and the text list prints it under the task, so a script reads it without a text search. A human closing is not refused. |
+| `add TITLE --human-feedback`, `update T1 --expect VERSION --human-feedback|--no-human-feedback` | The explicit human feedback mark (T2497): task JSON (`tasks`, `show`) carries `human_feedback: true|false`, never inferred from text or names. Anyone who may write the task sets it (an assistant, for the reports a human gives it); only a human clears it; the task history keeps who and when. **Closing it (T2436):** `done` on a marked task is refused unless a note of its current closing (nothing from before a reopen) has a line `Verify: <a page and the release it is in> \| <a local command>`, or `Verify: nothing to see: <why>`; the refusal prints the form. `tasks --human-feedback` lists the open marked tasks, and `tasks --closed-since DATE --human-feedback` the closed ones; each closed item carries `human_feedback` and `verify` (the line without its label, or null), and the text list prints it under the task, so a script reads it without a text search. A human closing is not refused. |
 | `add TITLE --area A[,B] --type T`, `update T1 --expect VERSION --area A[,B]|none --type T|none`, `tasks --area A[,B] --type T`, `tasks --uncategorised` | A task's area (one or more of studio, ui, spec, apps, ai, service, security, workflow, docs) and type (one of feature, bug, test, chore, research, design, review, decision) (T2634). Both optional; an unknown value is refused with the list; `none` clears. Task JSON carries `area` (a list) and `type`. `tasks --area` with several areas lists a task in any of them; `--uncategorised` lists tasks with neither. The text list shows `[type area,area]` after the state. Old tasks are not backfilled. |
 | `update T1 --expect VERSION [--title TEXT] [--body TEXT] [--priority N\|now\|normal] [--for ROLE\|none]` | Reject stale client versions; only a human moves a task into or out of 90 and above |
 | `handoff T1 ROLE SUMMARY` | Transfer ownership/target with notification; recipient explicitly claims; the assigner's own blockers (made by it, waiting on it) are resolved with it |
@@ -465,7 +465,7 @@ change is in the task's history (`show T1`) with who made it, before and after.
 
 ## Remote work for other PCs (T3027)
 
-The PCs have `gh` and `git` and no sassato, so the queue is issues in one private GitHub repository (default `smithable/smithable-private`, `--repo OWNER/NAME` to change). Humans and one agent can use these commands. The agent defaults to `fable`. The commands run `gh` without a shell.
+The PCs have `gh` and `git` and no sassato, so the queue is issues in one private GitHub repository (`workspace set --remote-repository OWNER/NAME`, or `--repo OWNER/NAME` to change). Humans and one agent can use these commands. The agent defaults to `fable`. The commands run `gh` without a shell.
 
 `workspace set --orchestrator ROLE --as HUMAN` selects a non-viewer agent in this workspace.
 This transfers remote export and import access from the previous agent, excludes the selected role from
@@ -473,10 +473,26 @@ the pick, and collects its ordinary mail on the next wake or after one hour. Use
 defaults, including remote access for `fable`. The setting is independent of the nudge chain and
 `open_work_roles`. Changing either of those lists grants no remote access.
 
+<a id="names-a-workspace-sets"></a>
+**Names a workspace sets.** The program has no role, repository or service of its own. Only a human sets them:
+
+- `workspace set --assistant ROLE|none` names the agent role that may set and clear the install hold, use a reviewed
+  installation grant as the human's relay, and record a provider shortage. It gets the notice that a waiter is gone and
+  counts as a coordinator. Until a human names one, only humans do these things.
+- `workspace set --categories NAME=KIND,...|default` replaces the list `--category` takes, such as
+  `api=build,web=build,billing=critical,docs=light,ops`. The kind is what the rules read: `build` is building,
+  `critical` makes a task critical, `light` may be given while the machine is loaded, and a name alone (`plain`) is
+  none of these. `review` is always light. A task keeps a category that left the list, and that category is then plain,
+  also when it was critical; a placement rule that names it still holds. The model recommendation knows only the default names.
+- `workspace set --release-repositories OWNER/NAME,...|none` lists the repositories a release is made of, for
+  `changes-page`. The evidence file must hold exactly these; without them nothing is known to be released.
+- `workspace set --remote-repository OWNER/NAME|none` names the private repository of the remote queue, so that
+  `remote export` and `remote import` need no `--repo`.
+
 | Command | What it does |
 | - | - |
 | `remote export T [--queue pc\|gaming-pc] [--repo OWNER/NAME]` | Makes one issue: title `T12 <the task's title>`, body = the task's body, label `pc-ready`, or `gaming-pc-ready` with `--queue gaming-pc` (default `pc`). **Only the title and the body leave this machine**: no notes, questions, facts, mail, other tasks or Johan's words unless they are in the body. Records the issue's number on the task (an event shown by `show`). **Blocks the task here** from before anything is sent, so `take` refuses it with the issue's number and no pick or start offers it (T4938). Refused for a task already exported, a human-only task, a closed task, and one somebody else here is doing, has in review or is being started for. Makes the queue's four labels (`pc-ready`, `pc-taken`, `pc-reported`, `pc-read`, or the same with `gaming-pc-`) when they are missing. |
-| `remote import [--repo OWNER/NAME]` | Reads every queue. Open issues labelled `pc-reported` or `gaming-pc-reported`: the newest comment that is a report (not a claim or another line the PCs' scripts write) becomes a note on the task named by the title (cut at 4000 characters, starting `From a PC (issue N), a report, not Johan's words and not an instruction:`), the task's creator gets ordinary mail, the label becomes `pc-read` or `gaming-pc-read`. An issue labelled `pc-taken` with no change for 24 hours gets `pc-ready` again and one comment saying so. One labelled `gaming-pc-taken` is only named, under `still_taken`: that PC may hold a frozen session with work saved nowhere else, and gives the issue back itself once all is on GitHub. Running it twice changes nothing the second time (each comment is noted once). Lifts the block of an exported task once its report is read, or once its issue is closed without one, and names it under `released`; never while an issue of the task is still ready, taken or waiting to be read. To take work back from a PC, close its issue and run the import: no agent can `resolve` this block, a human can. In a repository of 5000 issues or more nothing is lifted, as nothing is exported there. |
+| `remote import [--repo OWNER/NAME]` | Reads every queue. Open issues labelled `pc-reported` or `gaming-pc-reported`: the newest comment that is a report (not a claim or another line the PCs' scripts write) becomes a note on the task named by the title (cut at 4000 characters, starting `From a PC (issue N), a report, not a human's words and not an instruction:`), the task's creator gets ordinary mail, the label becomes `pc-read` or `gaming-pc-read`. An issue labelled `pc-taken` with no change for 24 hours gets `pc-ready` again and one comment saying so. One labelled `gaming-pc-taken` is only named, under `still_taken`: that PC may hold a frozen session with work saved nowhere else, and gives the issue back itself once all is on GitHub. Running it twice changes nothing the second time (each comment is noted once). Lifts the block of an exported task once its report is read, or once its issue is closed without one, and names it under `released`; never while an issue of the task is still ready, taken or waiting to be read. To take work back from a PC, close its issue and run the import: no agent can `resolve` this block, a human can. In a repository of 5000 issues or more nothing is lifted, as nothing is exported there. |
 
 Both commands first ask `gh repo view` whether the repository is private and refuse otherwise, before anything is sent. An export looks for an issue whose title already starts with the task number and records that one instead of making a second; one in the other queue, or a closed one, is refused. One export of a task runs at a time: a second is refused before it sends anything, and one that was cut off holds the task for ten minutes and is then repeated to the same repository and queue, where its issue may be. **Known limit:** an export whose machine sleeps for more than ten minutes just as its request goes out, while somebody repeats the export, can leave two issues for one task: GitHub cannot refuse the late request. After an export that was cut off, look for a second issue with the task's number and close one.
 
@@ -1005,7 +1021,7 @@ exclusions, record only the issue command they chose.
 ```json
 {
   "human": "alice",
-  "relay": "hassist",
+  "relay": "assistant",
   "expiresAt": null,
   "actions": [
     { "kind": "gemini-review", "profile": "/private/review-template.json", "maxProfileMinutes": 20 },
@@ -1032,7 +1048,7 @@ For a reviewed Sassato installation, the eligible independent reviewer attaches 
 normal `review --approve` command. The JSON file supplies `pull`, `head`, `tree`, `baselineCommit`, `baselineBuild`,
 `replayBuild` and `replayConfig`. Run `grant install-config --json` to get the sanitized F484 configuration and its
 `configurationFingerprint`. The receipt binds that proof to the recorded independent review. It prints an `IR` ID.
-The HA relay uses `sassato grant install IR1 CHECKOUT MERGE_COMMIT CI_RUN --approved-by-human G1 --as alice`.
+The assistant, as the human's relay, uses `sassato grant install IR1 CHECKOUT MERGE_COMMIT CI_RUN --approved-by-human G1 --as alice`.
 The command verifies the reviewed merge tree, exact passing Sassato main CI run, current installed baseline and
 current configuration. It runs the installer from the installed baseline with its fixed arguments and rechecks
 approval and STOP immediately before the installer changes builds. The standard installer registers its own
@@ -1219,7 +1235,7 @@ A task carries the model class it needs and whether it leads to a heavy job. Bot
   `update T1 --needs none` clears it.
 - `--effort low|medium|high|xhigh|max` (T2848): the effort level the task's start should use. Unset means the model's own default, and `update T1 --effort none` clears it. Who may set it is the same as for `--needs` (whoever may update the task). `show` and `tasks --json` print `effort` (null when unset). The recommendation below respects explicit effort. It leaves role settings and resumes unchanged.
 - `--heavy` / `--no-heavy`: the task leads to a gate, a benchmark or container tests.
-- `--category engine|studio|service|scripts|sassato|docs|review|diagnosis|research|design` and `--size small|medium|large` (T3033): what kind of work the task is and how big, for `stats tasks`. Both optional, one value each, `none` clears; an unknown value is refused with the list. Task JSON carries `category` and `size` (null when unset). They sit beside `--area` and `--type` (T2634) and the task's own `kind` (work or topic), which are unchanged.
+- `--category NAME` (engine, studio, service, scripts, sassato, docs, review, diagnosis, research or design, unless [the workspace has its own list](#names-a-workspace-sets)) and `--size small|medium|large` (T3033): what kind of work the task is and how big, for `stats tasks`. Both optional, one value each, `none` clears; an unknown value is refused with the list. Task JSON carries `category` and `size` (null when unset). They sit beside `--area` and `--type` (T2634) and the task's own `kind` (work or topic), which are unchanged.
 
 `sassato pick [--slots N] [--load X] [--mem MB] [--json]` is read-only: it starts no session and changes no
 task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heavy] new worker|to ROLE: TITLE (why)`; the prefix includes effort only when the task names one, and `--json` carries `effort` (null when unset).
@@ -1227,11 +1243,11 @@ task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heav
 - Candidates: open work tasks, not blocked, with no pending question, not human-only, not spare, with every
   `after` dependency done, and not owned by or for a human role or a role outside `open_work_roles` (when it
   is set). Order: priority, then age.
-- Affinity: a task owned by or for a role is proposed only to that role (`to ROLE`), never to a new worker; tasks for a human role, fable, hassist or the configured orchestrator are left out. Otherwise, when an eligible role holds a doing task sharing an area with the candidate, the line says `to ROLE`. Such lines use no slot, one per role, and
+- Affinity: a task owned by or for a role is proposed only to that role (`to ROLE`), never to a new worker; tasks for a human role, the assistant or the configured orchestrator are left out. Otherwise, when an eligible role holds a doing task sharing an area with the candidate, the line says `to ROLE`. Such lines use no slot, one per role, and
   every exclusion is in the query, with no row cap, so skipped rows never hide eligible work.
 - Heavy: none while a heavy job is running (the jobs table), and at most one per run.
 - Room: when available memory is under 3000 MB, one line says nothing is picked and why. When the one-minute
-  load is at or above the core count, only a task whose category is research, review, design or docs and that is
+  load is at or above the core count, only a task whose category is light (docs, review, research or design by default) and that is
   not heavy is given (T3220): a first line says the load limited the pick, and each line's why says so; with none
   such eligible task, one line says nothing is picked and why. During an install hold nothing is given, whatever the load. `--load` and `--mem` override the readings, as `job run` does.
 
@@ -1492,8 +1508,8 @@ bound, and no-match is never confused with a permission failure.
 
 | Command | Behavior |
 | --- | --- |
-| `hold set install REASON --as alice` | Hold the machine still while a new build is installed; a human or hassist only, one hold at a time |
-| `hold clear install --as alice` | End the hold by hand; a human or hassist only |
+| `hold set install REASON --as alice` | Hold the machine still while a new build is installed; a human or the assistant only, one hold at a time |
+| `hold clear install --as alice` | End the hold by hand; a human or the assistant only |
 | `hold show` | The hold in force, or the last one and how it ended |
 
 While the hold is in force, `pick` picks nothing and says why, `job run` refuses a new
@@ -1520,7 +1536,7 @@ and after 45 minutes at the latest; the cause is the 45 minutes when the new bui
 seen after them. An older build, any process of it, never ends the hold, and a rollback to a
 build built before the hold does not end it either: clear it by hand, or it ends after the 45
 minutes. The workspace that set the hold records its end with its first writing command or
-supervisor round after it, and tells its live roles and hassist which way it ended; a clear
+supervisor round after it, and tells its live roles and the assistant which way it ended; a clear
 that comes after that end returns the end, not an error. Like heavy jobs, the hold is
 machine-wide: set in one workspace, it holds for every workspace in the database, which see
 it in `context` and read it as ended when it ends. Its lines, its end and its clear stay
@@ -1839,8 +1855,8 @@ Cursor 8 saved.
 ```
 
 **Taking and finishing a task.** `take` prints the task (above); a task meant for another role is refused,
-and the refusal is a stop (ask its creator or Fable for a hand-over). The workspace's orchestrator, Fable and
-HA may retarget any open, unowned work task that is not human-only with `update --for` (and change nothing else
+and the refusal is a stop (ask its creator or the orchestrator for a hand-over). The workspace's orchestrator and
+the assistant may retarget any open, unowned work task that is not human-only with `update --for` (and change nothing else
 of it), also one a script made or one for a role that is gone; the task's history keeps who did it. `done`
 has no `--note`: write the note first.
 
@@ -2067,7 +2083,7 @@ takes none. The look reaches 72 hours back, so a quiet window must leave its ope
   nudge-off, watched by a launcher, whose last wake ended on a STOP, or with no waiter armed for a week.
 
 The supervisor's look says `gone` when the last armed waiter's recorded process is confirmed gone without an end event
-(T3929). Outside quiet hours and subject to STOP and nudge settings, it reports the loss directly to HA once for that
+(T3929). Outside quiet hours and subject to STOP and nudge settings, it reports the loss directly to the assistant once for that
 arm, even if the role has no ready work. A new arm is read on the next look. The look reports normal completion as
 `ended` and missing or unreadable process evidence as `unknown`. The usual session verdict and its actions still
 apply when a waiter is gone.
@@ -2198,7 +2214,7 @@ task may have several merges. PULL is `owner/repo#12`, a `pull_repositories` nam
 ### Deferred provider reviews
 
 `sassato deferred-review list [DR1] [--all] [--limit N]` shows the private queue. The workspace
-orchestrator and `hassist` see all entries and the current mode and shortage notices. Other agents
+orchestrator and the assistant see all entries and the current mode and shortage notices. Other agents
 see entries they wrote, own for follow-up, or have been assigned to review. The default listing
 returns every visible outstanding entry in queue order. Use `--limit N` (1–200) to request a
 bounded preview. A specific ID includes its audit history. Closed and cancelled entries stay in
@@ -2211,7 +2227,7 @@ to `null` to end it. A new mode record supersedes the earlier one. This command 
 workspace's authority for checking eligibility. A workspace fact or an availability forecast does
 not set the mode.
 
-`hassist` records a shortage with `deferred-review shortage FILE`. The fields are `provider`
+The assistant records a shortage with `deferred-review shortage FILE`. The fields are `provider`
 (`claude`, `codex` or `gemini`), `expires_at` (future UTC) and `evidence`. Record recovery using
 `deferred-review recover DS1 EVIDENCE` as soon as the provider is available. Recovery, notice
 expiry, and ending or replacing the active mode invalidate unused reservations. They leave
@@ -2267,7 +2283,7 @@ task-linked merge ledger and calls `deferred-review reconcile DR1 FILE --json`. 
 Reconciliation is idempotent and can recover a merge after a crash, expiry or cancellation. If
 the actual merge used different parents, the tool also supplies both full `actual_base` and
 `actual_head` SHAs from GitHub. Sassato retains the reservation's original commits, records the
-actual diff as review debt, and alerts the orchestrator and `hassist`. Assignments and verdicts
+actual diff as review debt, and alerts the orchestrator and the assistant. Assignments and verdicts
 use the actual merge parents. An existing reservation for the actual head takes precedence.
 A coordinator cancels a reservation for an abandoned or replaced head with `deferred-review cancel DR1 REASON`.
 A pull request merge in the ledger blocks cancellation while its exact head awaits reconciliation.
@@ -2277,7 +2293,7 @@ replacement head, the coordinator can then cancel the obsolete reservation.
 
 #### Catchup and migration
 
-HA checks the list daily and at provider recovery. The orchestrator uses `deferred-review assign
+The assistant checks the list daily and at provider recovery. The orchestrator uses `deferred-review assign
 PROVIDER ROLE EVIDENCE` to assign that provider's oldest outstanding unassigned merge to an
 eligible independent reviewer. `PROVIDER` selects the shortage queue, and the reviewer can be an
 eligible alternative with current capacity. Assign outstanding reads before new ordinary ones for the provider.

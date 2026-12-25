@@ -103,7 +103,7 @@ test('a mail sent about a task counts under that task even when the role holds n
   const f = fixture(t);
   f.at('10:00'); f.event('b', 'message', 'M1', 'sent', { recipients: ['a'], task: 'T42' });
   f.at('10:30'); f.event('b', 'message', 'M2', 'sent', { recipients: ['a'], task: null });
-  f.at('11:00'); f.event('b', 'message', 'M3', 'sent', { recipients: ['johan'], task_id: 'T43' });
+  f.at('11:00'); f.event('b', 'message', 'M3', 'sent', { recipients: ['alice'], task_id: 'T43' });
   const b = timeTable(f.s, { day: '2026-11-22', role: 'b', now: new Date('2026-11-22T12:00:00Z') }).roles[0];
   assert.deepEqual(b.working, [{ what: 'T42', minutes: 15 }, { what: 'no task', minutes: 15 }, { what: 'T43', minutes: 15 }]);
 });
@@ -133,7 +133,7 @@ test('causeOf reads a wait\'s words in order: merge lock, CI, gate, merge-green,
   assert.equal(causeOf('gate exit pending, then merge-green'), 'gate');
   assert.equal(causeOf('merge-green running for #12'), 'merge lock');
   assert.equal(causeOf("waiting for Fable's verdict"), 'review');
-  assert.equal(causeOf('H222 waits on Johan', ['johan']), 'a human');
+  assert.equal(causeOf('H222 waits on Alice', ['alice']), 'a human');
   assert.equal(causeOf('waiting for CI checks'), 'CI');
   assert.equal(causeOf('waiting for the full check'), 'CI');
   assert.equal(causeOf('reading the logs'), undefined);

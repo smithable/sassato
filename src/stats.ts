@@ -236,13 +236,13 @@ export function recordClosing(s: Store, row: Row): void {
   const answered = s.all(`SELECT q.id FROM questions q JOIN roles r ON r.workspace_id=q.workspace_id AND r.name=q.answered_by AND r.kind='human'
     WHERE q.workspace_id=? AND q.task_id=? AND q.status='answered' ORDER BY q.id`, s.ws, row.id).map(q => `H${q.id}`);
   // The newest note or submission of this closing whose text holds a Verify line in its form (the line done checked).
-  const verifyNote = row.johan_feedback ? s.all(`SELECT id,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('note','submitted')
+  const verifyNote = row.human_feedback ? s.all(`SELECT id,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action IN ('note','submitted')
     AND id>? AND json_valid(detail) AND json_extract(detail,'$.aside') IS NULL ORDER BY id DESC`, s.ws, task, start ? Number(events[start - 1].id) : 0)
     .find(e => verifyOf([String(JSON.parse(e.detail).note ?? '')]))?.id ?? null : null;
-  s.run(`INSERT INTO task_closings(workspace_id,task_id,closed_at,role,provider,model,effort,task_effort,category,size,taken_at,minutes,blocked_minutes,refusals,review_rounds,johan_feedback,verify_note,answered_questions)
+  s.run(`INSERT INTO task_closings(workspace_id,task_id,closed_at,role,provider,model,effort,task_effort,category,size,taken_at,minutes,blocked_minutes,refusals,review_rounds,human_feedback,verify_note,answered_questions)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, s.ws, row.id, closedAt, holder, role.provider ?? null, role.model ?? null, role.reasoning_effort ?? null,
     row.effort ?? null, row.category ?? null, row.size ?? null, taken, taken ? minutes(taken, closedAt) : null, Math.round(blockedMs / MINUTE), refused, rounds,
-    row.johan_feedback ? 1 : 0, verifyNote, JSON.stringify(answered));
+    row.human_feedback ? 1 : 0, verifyNote, JSON.stringify(answered));
 }
 
 const SESSION_ID = /^[A-Za-z0-9._:@-]{1,200}$/;
@@ -340,7 +340,7 @@ export function taskStats(s: Store, options: TaskStatsOptions = {}): Row {
       return { task: id, closed_at: r.closed_at, role: r.role, provider: r.provider, model: r.model, effort: r.task_effort ?? r.effort, category: r.category, size: r.size,
         minutes: r.minutes, blocked_minutes: r.blocked_minutes, refusals: r.refusals, review_rounds: r.review_rounds, reopenings: reopened.get(id) ?? 0, feedback: named.get(id) ?? 0,
         tokens: t ? { input: Math.round(t.input), output: Math.round(t.output), cached: Math.round(t.cached) } : null,
-        johan_feedback: Boolean(r.johan_feedback), verify: r.verify_note === null ? null : verifyOf([verifyNotes.get(Number(r.verify_note)) ?? '']),
+        human_feedback: Boolean(r.human_feedback), verify: r.verify_note === null ? null : verifyOf([verifyNotes.get(Number(r.verify_note)) ?? '']),
         human_answers: (JSON.parse(r.answered_questions) as string[]).map(q => ({ question: q, answer: answers.get(q) ?? null })) };
     });
     const group = (key: 'category' | 'size' | 'model' | 'effort') => {
@@ -350,7 +350,7 @@ export function taskStats(s: Store, options: TaskStatsOptions = {}): Row {
         [key]: value, count: list.length, median_minutes: median(list.map(t => t.minutes ?? NaN)), median_tokens: median(list.map(t => total(t.tokens ?? undefined))),
         review_rounds: list.reduce((n, t) => n + t.review_rounds, 0), refusals: list.reduce((n, t) => n + t.refusals, 0),
         reopenings: list.reduce((n, t) => n + t.reopenings, 0), feedback: list.reduce((n, t) => n + t.feedback, 0),
-        johan_feedback: list.filter(t => t.johan_feedback).length,
+        human_feedback: list.filter(t => t.human_feedback).length,
       }));
     };
     return {

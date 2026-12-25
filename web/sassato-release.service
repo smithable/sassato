@@ -5,8 +5,8 @@ Description=Which merges the running release contains, for Sassato's changes pag
 Type=oneshot
 NoNewPrivileges=yes
 Environment=RELEASE_EVIDENCE=%h/.local/share/sassato-web/release.json
-Environment=RELEASE_CLOUD_CLONE=%h/path/to/service-clone
-Environment=RELEASE_ENGINE_CLONE=%h/path/to/engine-clone
+Environment=RELEASE_HEALTH=https://example.com/health
+Environment=RELEASE_CLONES=example/app=%h/path/to/app-clone,example/api=%h/path/to/api-clone
 Environment=PATH=%h/.local/share/fnm/node-versions/v24.21.0/installation/bin:/usr/bin:/bin
 ExecStart=%h/.local/share/fnm/node-versions/v24.21.0/installation/bin/node %h/.local/share/sassato-web/release-evidence.mjs
 TimeoutStartSec=90

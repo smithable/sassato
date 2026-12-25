@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import type { Store, Row } from './storage.js';
 import { check, text } from './errors.js';
 import { send, processIdentity, sessionState } from './coordination.js';
+import { assistantWords, isAssistant, workspaceSettings } from './workspace-settings.js';
 
 export const HOLD_MINUTES = 45;
 const KIND = 'install';
@@ -130,7 +131,7 @@ export function holdReason(hold: Hold): string {
 
 function mayHold(s: Store): string {
   const actor = s.requireActor();
-  check(s.role(actor).kind === 'human' || actor === 'hassist', 'Only a human or hassist sets or clears the install hold', 3);
+  check(s.role(actor).kind === 'human' || isAssistant(s, actor), `Only a human or ${assistantWords(s)} sets or clears the install hold`, 3);
   return actor;
 }
 
@@ -186,9 +187,9 @@ export function setHold(s: Store, kind: string, reason: string, me = ownBuildInf
 
 function clear(s: Store, hold: Hold, how: string, by: 'hand' | 'itself', me: Build | undefined): Row {
   s.event('hold', KIND, 'cleared', { by, how, set: hold.event, build: me?.build ?? null });
-  // By itself, the line says which way it ended, and hassist always has it (H416: a mail to hassist saying which).
+  // By itself, the line says which way it ended, and the assistant always has it (H416).
   if (by === 'hand') tell(s, `Install hold cleared (${how}): builds, lints and tests may start again.`, true);
-  else tell(s, `Install hold of ${hold.set_at} (${hold.reason}) ended by itself: ${how}. Builds, lints and tests may start again.`, false, ['hassist']);
+  else tell(s, `Install hold of ${hold.set_at} (${hold.reason}) ended by itself: ${how}. Builds, lints and tests may start again.`, false, [workspaceSettings(s).assistant].filter(role => role !== undefined));
   return { ...hold, state: 'cleared', how };
 }
 
@@ -219,7 +220,7 @@ function settle(s: Store, at: number, me: Build | undefined): Row | undefined {
 
 /**
  * Says this build exists (once on the machine) and records a hold that ended by itself, once, in the workspace that set
- * it, with the line to the live roles there and hassist saying which way it ended. Called by every writing command and
+ * it, with the line to the live roles there and the assistant saying which way it ended. Called by every writing command and
  * by the supervisor's round. Nothing when none ended.
  */
 export function settleHold(s: Store, at?: number, me = ownBuildInfo()): Row | undefined {

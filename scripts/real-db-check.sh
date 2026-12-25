@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # T2578: checks a sassato build against a clone of the real database before it is installed.
-#   scripts/real-db-check.sh BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--from ROLE]
+#   scripts/real-db-check.sh BUILD_DIR DB_PATH --workspace NAME --role ROLE --from ROLE
 # The database is copied with SQLite's own backup (never cp of a live file) into a new private folder (mode 700) under the
 # user's state directory, never inside a repository, and the copy is deleted at the end, also on failure. Everything runs
 # against the copy with the build under test; the real database is only read. No row content is printed: only times,
@@ -10,11 +10,11 @@
 # Checks: migrate; doctor; a wake for ROLE ends within 150 s naming an urgent mail sent to it; one look of the wake loop
 # is under 1 s (read it on an idle machine: gate-idle.sh exit 0; a gate or test run beside it inflates every time); context, inbox, tasks and humans are each under 5 s. The last line is the verdict, for the announcement to quote.
 set -u
-usage() { echo "usage: $0 BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--from ROLE]" >&2; exit 2; }
+usage() { echo "usage: $0 BUILD_DIR DB_PATH --workspace NAME --role ROLE --from ROLE" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 BUILD=$(cd "$1" 2>/dev/null && pwd) || { echo "no build directory: $1" >&2; exit 2; }
 DB=$2; shift 2
-WORKSPACE=smithable ROLE=c FROM=fable
+WORKSPACE= ROLE= FROM=
 while [ $# -gt 0 ]; do
   case $1 in
     --workspace) [ $# -ge 2 ] || usage; WORKSPACE=$2; shift 2 ;;
@@ -23,6 +23,7 @@ while [ $# -gt 0 ]; do
     *) usage ;;
   esac
 done
+[ -n "$WORKSPACE" ] && [ -n "$ROLE" ] && [ -n "$FROM" ] || usage
 [ -f "$DB" ] || { echo "no database: $DB" >&2; exit 2; }
 [ -f "$BUILD/bin/sassato.js" ] && [ -f "$BUILD/dist/stalls.js" ] || { echo "not a built sassato: $BUILD (run npm run build)" >&2; exit 2; }
 BUILD_REAL=$(cd "$BUILD" && pwd -P)
@@ -75,7 +76,7 @@ timed() { # NAME LIMIT_S ARGS...
 timed context 5 context --as "$ROLE" --brief
 timed inbox 5 inbox --as "$ROLE" --peek
 timed tasks 5 tasks
-timed humans 5 humans --for johan
+timed humans 5 humans
 
 # One look of the wake loop: findStalls itself (what a waiter's look works out), run on the copy as ROLE, inside a snapshot.
 # tellStalls is not timed: it does nothing when the mark is taken or in quiet hours. The run must print its count of stalls.

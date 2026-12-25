@@ -64,7 +64,7 @@ test('the update hint at the CLI repeats the switch that was asked for, in both 
   hint(['--human-only'], '--human-only');
   hint(['--no-review'], '--no-review');
   hint(['--no-critical'], '--no-critical');
-  hint(['--no-johan-feedback'], '--no-johan-feedback');
+  hint(['--no-human-feedback'], '--no-human-feedback');
   hint(['--for', 'none'], '--for none');
   const own = raw(['update', made.id, '--expect', '2', '--heavy', '--as', 'a']); assert.equal(own.status, 0, own.stderr);
 });

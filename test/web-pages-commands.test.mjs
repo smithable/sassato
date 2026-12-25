@@ -19,16 +19,16 @@ test('the changes and statistics pages show what their commands return, and end 
   };
   run('', 'init'); run('human', 'role', 'set', 'eye', '--viewer');
   const proof = join(dir, 'release.json'), prices = join(dir, 'prices.json'), tokens = join(dir, 'tokens.txt');
-  const allow = (value) => run('human', 'workspace', 'set', '--changes-viewers', value, '--stats-viewers', value, '--release-evidence', proof);
+  const allow = (value) => run('human', 'workspace', 'set', '--changes-viewers', value, '--stats-viewers', value, '--release-evidence', proof, '--release-repositories', 'example/api,example/app');
   allow('eye');
   const done = (title, number) => {
     const { id } = run('b', 'add', title); run('b', 'take', id);
     run('b', 'note', id, 'Evidence: merged, the tests pass\nVerify: https://example.org/list, release 5 | none');
-    run('b', 'merge', 'record', `smithable/smithable#${number}`, '--commit', sha(number), '--task', id); run('b', 'done', id);
+    run('b', 'merge', 'record', `example/app#${number}`, '--commit', sha(number), '--task', id); run('b', 'done', id);
     return id;
   };
   done('A list by day', 1); const held = done('Purple hole', 2);
-  writeFileSync(proof, JSON.stringify({ version: 1, checked_at: new Date().toISOString(), proven: true, history_from: new Date(Date.now() - 60 * 86_400_000).toISOString(), repositories: { 'smithable/smithable': [sha(1)], 'smithable/smithable-cloud': [sha(9)] } }), { mode: 0o600 });
+  writeFileSync(proof, JSON.stringify({ version: 1, checked_at: new Date().toISOString(), proven: true, history_from: new Date(Date.now() - 60 * 86_400_000).toISOString(), repositories: { 'example/app': [sha(1)], 'example/api': [sha(9)] } }), { mode: 0o600 });
   writeFileSync(tokens, `b s1 ${new Date(Date.now() - 60_000).toISOString()} ${new Date().toISOString()} 3000000 100000 2000000\n`);
   run('human', 'stats', 'import-tokens', tokens);
   const { model } = run('eye', 'stats-page', '--days', '7').sessions.find((x) => x.session === 'b');

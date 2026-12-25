@@ -68,7 +68,7 @@ test('heavy: at most one, none while a heavy job runs', t => {
 test('room: high load or low memory picks nothing and says why; the CLI prints it', t => {
   const f = fixture(t), s = f.store('human');
   addTask(s, { title: 'work' });
-  assert.match(pick(s, { load: 8, mem: 8000 }).reason, /nothing picked: one-minute load 8 is at or above 8 cores, and no eligible task is research, review, design or docs and not heavy/);
+  assert.match(pick(s, { load: 8, mem: 8000 }).reason, /nothing picked: one-minute load 8 is at or above 8 cores, and no eligible task is review, docs, research or design and not heavy/);
   const mem = pick(s, { load: 0, mem: 2999 }); assert.deepEqual(mem.picked, []); assert.match(mem.reason, /2999 MB available, under 3000/);
   const env = { ...process.env, SASSATO_DB: f.db, SASSATO_WORKSPACE: 'team', SASSATO_ROLE: 'human' };
   const out = spawnSync(process.execPath, [resolve('bin/sassato.js'), 'pick', '--load', '9', '--mem', '8000'], { env, encoding: 'utf8' });
@@ -121,7 +121,7 @@ test('high load: a research, review, design or docs task that is not heavy is st
   const r = pick(s, { load: 12, mem: 8000, slots: 3 });
   assert.deepEqual(r.picked.map(p => p.task), [research.id], 'only the light task');
   assert.match(r.picked[0].why, /given at one-minute load 12 on 8 cores because it is research and not heavy/);
-  assert.match(r.reason, /load 12 is at or above 8 cores: only a task that is research, review, design or docs and not heavy is given/);
+  assert.match(r.reason, /load 12 is at or above 8 cores: only a task that is review, docs, research or design and not heavy is given/);
   assert.match(renderPick(r), /^one-minute load 12 .*\nT\d+ opus new worker: read the load notes/);
   // At a normal load the engine task leads as before, and nothing is said of the load.
   const calm = pick(s, { load: 1, mem: 8000 });

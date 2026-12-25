@@ -163,20 +163,20 @@ test('import alias configuration validates bounded literal maps and requires hum
 
 test('role aliases are literal and explicit across backlog, WIP and session imports',t=>{
   const f=fixture(t),s=new Store(f.db,'alice',{create:true});t.after(()=>s.close());
-  initWorkspace(s,'demo',{roles:[{name:'writer'},{name:'checker'},{name:'hassist'},{name:'alice',kind:'human'}]});
+  initWorkspace(s,'demo',{roles:[{name:'writer'},{name:'checker'},{name:'assistant'},{name:'alice',kind:'human'}]});
   const backlog=join(f.dir,'backlog.md'),wip=join(f.dir,'wip.md'),sessions=join(f.dir,'sessions.md');
   writeFileSync(backlog,'## human assistant\n1. Unmapped historical author\n## Reviewer[1].+\n1. Literal author\n## Reviewer1anything\n1. Similar spelling\n');
   writeFileSync(wip,'- Reviewer[1].+ (2026-11-10 10:00): Literal work.\n- human assistant (2026-11-10 11:00): Historical work.\n');
   writeFileSync(sessions,'claude --resume literal-session # role Reviewer[1].+\nclaude --resume historical-session # role human assistance\n');
   const input={backlog,wip,sessions},before=previewImport(s,input);
   assert(before.items.every(item=>item.owner===null));assert.equal(before.items.filter(item=>item.kind!=='task').length,0);
-  setWorkspaceSettings(s,{import_role_aliases:{'Reviewer[1].+':'checker','human assistant':'hassist','human assistance':'hassist'}});
+  setWorkspaceSettings(s,{import_role_aliases:{'Reviewer[1].+':'checker','human assistant':'assistant','human assistance':'assistant'}});
   const after=previewImport(s,input);
-  assert.deepEqual(after.items.filter(item=>item.source===backlog).map(item=>item.owner),['hassist','checker',null]);
-  assert.deepEqual(after.items.filter(item=>item.kind==='wip').map(item=>item.owner),['checker','hassist']);
-  assert.deepEqual(after.items.filter(item=>item.kind==='session').map(item=>item.owner),['checker','hassist']);
+  assert.deepEqual(after.items.filter(item=>item.source===backlog).map(item=>item.owner),['assistant','checker',null]);
+  assert.deepEqual(after.items.filter(item=>item.kind==='wip').map(item=>item.owner),['checker','assistant']);
+  assert.deepEqual(after.items.filter(item=>item.kind==='session').map(item=>item.owner),['checker','assistant']);
   assert.throws(()=>applyImport(s,input,before.digest),/preview changed/);
-  setWorkspaceSettings(s,{import_role_aliases:{'Reviewer[1].+':'writer','human assistant':'hassist','human assistance':'hassist'}});
+  setWorkspaceSettings(s,{import_role_aliases:{'Reviewer[1].+':'writer','human assistant':'assistant','human assistance':'assistant'}});
   assert.throws(()=>applyImport(s,input,after.digest),/preview changed/);
 });
 

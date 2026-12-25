@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { acquireSupervisorLock, type SupervisorLease } from './supervisor-locks.js';
 import { type Store, type Row } from './storage.js';
 import { AppError, check, id, integer, now, text } from './errors.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { categoriesOf, workspaceSettings } from './workspace-settings.js';
 import { addTask, askHuman, withdrawQuestion } from './tasks.js';
 import { checkNoCycle, parseClause, RULE_PREFIX } from './placement.js';
 
@@ -116,7 +116,7 @@ export function proposeRule(s: Store, key: string, body: string, options: Propos
   const placement = key.startsWith(RULE_PREFIX);
   check(!placement || ((options.kind ?? 'step') === 'step' && (options.scope ?? 'all') === 'all'), 'A placement rule is a step rule for all roles', 2);
   const kind = kindOf(options.kind ?? (placement ? 'step' : 'always')), ruleText = text(body, 'rule text', RULE_MAX[kind]);
-  const clause = placement ? parseClause(ruleText) : undefined;
+  const clause = placement ? parseClause(ruleText, Object.keys(categoriesOf(workspaceSettings(s)))) : undefined;
   return s.tx(() => {
     if (clause) checkNoCycle(s, key, clause);
     const scope = scopeOf(s, options.scope), base = latest(s, key)?.version ?? 0;

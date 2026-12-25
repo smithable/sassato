@@ -1,4 +1,4 @@
-// T3105 (Johan's H422): two sessions close a task.
+// T3105: two sessions close a task.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';

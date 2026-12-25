@@ -4,7 +4,7 @@
 import { Store } from '../dist/storage.js';
 import { digestKindOf } from '../dist/mail-wait.js';
 const [db, workspace, days = '3'] = process.argv.slice(2);
-const s = new Store(db, 'johan', { readonly: true }); s.use(workspace);
+const s = new Store(db, undefined, { readonly: true }); s.use(workspace);
 const since = new Date(Date.now() - Number(days) * 86400000).toISOString();
 const roles = s.all("SELECT name FROM roles WHERE workspace_id=? AND kind!='human' ORDER BY name", s.ws).map((r) => r.name);
 const events = s.all('SELECT id,entity,entity_id,actor,action,detail FROM events WHERE workspace_id=? AND created_at>=? ORDER BY id', s.ws, since);

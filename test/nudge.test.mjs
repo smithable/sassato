@@ -339,7 +339,7 @@ for (const provider of ['claude','codex']) {
   test(`T3737 ${provider} records no work without waking, resumes on assignment, preserves urgent and STOP`, async t => {
     const f=fixture(t), role=provider==='claude'?'fable':'worker';
     setRole(f.s,role,{kind:'agent',provider,model:provider==='claude'?'claude-opus':'codex'});
-    setWorkspaceSettings(f.s,{nudge_escalate:'lead'});
+    setWorkspaceSettings(f.s,{nudge_escalate:'lead',...(provider==='claude'?{assistant:role}:{})});
     addTask(f.s,{title:'General Opus queue',needs:'opus'});
     const blocked=f.as(role,()=>takeTask(f.s,addTask(f.s,{title:'Blocked'}).id));
     f.as(role,()=>blockTask(f.s,blocked.id,{kind:'agent',waitingOn:'a',body:'waiting'}));
@@ -384,11 +384,12 @@ for (const provider of ['claude','codex']) {
 
 test('T3737 pick offers obey the model, coordinator, routing, load, memory and open-work gates',t=>{
   const {s}=fixture(t), room={load:0,mem:5000};
-  for(const name of ['fable','hassist','builder'])setRole(s,name,{kind:'agent',provider:'claude',model:'claude-opus'});
+  for(const name of ['lead-role','assistant','builder'])setRole(s,name,{kind:'agent',provider:'claude',model:'claude-opus'});
+  setWorkspaceSettings(s,{orchestrator:'lead-role',assistant:'assistant'});
   setRole(s,'critic',{kind:'agent',provider:'codex',model:'codex'});
   addTask(s,{title:'Someone else',forRole:'a',priority:100});
   const task=addTask(s,{title:'General',needs:'opus'});
-  for(const role of ['fable','hassist','critic'])assert.equal(offeredTask(s,role,room),undefined);
+  for(const role of ['lead-role','assistant','critic'])assert.equal(offeredTask(s,role,room),undefined);
   assert.equal(offeredTask(s,'builder',room),task.id);
   assert.equal(offeredTask(s,'builder',{load:1e6,mem:5000}),undefined);
   assert.equal(offeredTask(s,'builder',{load:0,mem:1}),undefined);

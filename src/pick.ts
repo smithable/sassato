@@ -3,7 +3,7 @@
 import { holdActive, holdReason } from './install-hold.js';
 import { loadavg } from 'node:os';
 import { machine } from './jobs.js';
-import { coordinators, workspaceSettings } from './workspace-settings.js';
+import { coordinators, lightCategories, workspaceSettings } from './workspace-settings.js';
 import { more, type ExistingPull } from './existing-work.js';
 import type { Row, Store } from './storage.js';
 import { classesFor, roleClasses, newWorkerKinds, placementCheck, type Finding } from './placement.js';
@@ -17,7 +17,6 @@ export const PICK_MIN_MB = 3000;
 // Daily feedback stays in task listings. Explicit ownership turns it into work.
 export const WAKEABLE_TASK_SQL = "(t.owner IS NOT NULL OR t.title NOT LIKE 'Feedback%')";
 // T3220: what adds almost no load (a read, a document, research, a design note) is still given at a high load, if not heavy.
-export const LIGHT_CATEGORIES = ['research', 'review', 'design', 'docs'];
 /** `needs`: only tasks of these model classes (T3577); unset on a task reads opus. */
 export interface PickOptions { slots?: number; load?: number; mem?: number; needs?: string[]; /** T4154: the role a new-worker line would go to (offeredTask) */ candidate?: string;
   /** T4155: leave work for a kind out (the supervisor's placement step, which has no kind route yet) */ noKinds?: boolean;
@@ -32,8 +31,8 @@ export { classesFor };
 /** An unassigned task must fit this worker and still be offered by the pick.
  * Direct assignments are checked separately, including for coordinators. */
 export function offeredTask(s: Store, role: string, room: Pick<PickOptions, 'load' | 'mem'> = {}, ready?: (task: string) => boolean): string | undefined {
-  const { open_work_roles: open, orchestrator } = workspaceSettings(s);
-  if (coordinators(orchestrator).includes(role) || (open !== null && !open.includes(role))) return;
+  const settings = workspaceSettings(s), open = settings.open_work_roles;
+  if (coordinators(settings).includes(role) || (open !== null && !open.includes(role))) return;
   const needs = roleClasses(s, role);
   if (!needs.length) return;
   // A waiter must still deliver STOP and mail if machine capacity is unreadable.
@@ -110,16 +109,17 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
     if (kind) why.push(`for ${kind}${slotsOf(s, kind).slots.some(r => fresh(s, r)) ? '' : `: no fresh ${kind} slot is live; one starts when a person asks (supervise start) or a finishing slot in pick_start_roles restarts`}`);
     picked.push({ task: `T${row.id}`, title: row.title, needs: row.needs ?? 'opus', effort: row.effort ?? null, heavy, to: holder ? `to ${holder}` : 'new worker', why: why.join('; '), ...(kind ? { kind } : {}) });
   }
-  if (high) return { ...base, picked, reason: picked.length ? `one-minute load ${load} is at or above ${cores} cores: only a task that is research, review, design or docs and not heavy is given` : `nothing picked: one-minute load ${load} is at or above ${cores} cores, and no eligible task is research, review, design or docs and not heavy` };
+  const lightWords = lightCategories(workspaceSettings(s)).join(', ').replace(/, ([^,]*)$/, ' or $1');
+  if (high) return { ...base, picked, reason: picked.length ? `one-minute load ${load} is at or above ${cores} cores: only a task that is ${lightWords} and not heavy is given` : `nothing picked: one-minute load ${load} is at or above ${cores} cores, and no eligible task is ${lightWords} and not heavy` };
   return { ...base, picked, reason: picked.length ? null : 'nothing picked: no open task fits' };
 }
 
 /** Humans, coordinators and roles outside open_work_roles: no task of theirs is picked, and none goes to them. */
 export function barredRoles(s: Store): string[] {
-  const { open_work_roles: open, orchestrator } = workspaceSettings(s);
+  const settings = workspaceSettings(s), open = settings.open_work_roles;
   const humans = s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human'", s.ws).map(r => r.name as string);
   // Decided on T2834: tasks for humans or coordinators are left out.
-  return [...new Set([...humans, ...coordinators(orchestrator), ...(open === null ? [] : s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(r => r.name as string).filter(n => !open.includes(n)))])];
+  return [...new Set([...humans, ...coordinators(settings), ...(open === null ? [] : s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(r => r.name as string).filter(n => !open.includes(n)))])];
 }
 
 /**
@@ -141,7 +141,7 @@ export function placementWarning(s: Store): string | undefined {
  * only light categories. `barred`: humans, coordinators and roles outside open_work_roles, whose tasks are left out.
  */
 export function readyRows(s: Store, filters: { heavyRunning?: boolean; high?: boolean } = {}): { rows: Row[]; barred: string[] } {
-  const { heavyRunning = false, high = false } = filters, light = LIGHT_CATEGORIES.map(c => `'${c}'`).join(',');
+  const { heavyRunning = false, high = false } = filters, light = high ? lightCategories(workspaceSettings(s)).map(c => `'${c}'`).join(',') : '';
   const barred = barredRoles(s);
   const out = barred.map(() => '?').join(',') || "''";
   // Every exclusion is in SQL and there is no row cap, so skipped rows never hide eligible work.

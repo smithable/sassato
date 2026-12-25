@@ -34,7 +34,7 @@ function gaveToKind(s: Store, task: string, role: string): boolean {
 
 export function idleBlocker(s: Store, w: Row): string | undefined {
   // T4728: the one session that may run long is never ended at a task boundary, whatever list it is in; a hand-over replaces it.
-  if (coordinators(workspaceSettings(s).orchestrator).includes(w.role)) return 'the orchestrator and the coordinators run long';
+  if (coordinators(workspaceSettings(s)).includes(w.role)) return 'the orchestrator and the coordinators run long';
   if (!underWorkers(s, w.role) && !workspaceSettings(s).finish_roles?.includes(w.role)) return 'not in finish_roles';
   return workBlocker(s, w);
 }

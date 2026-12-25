@@ -9,14 +9,13 @@ import { AppError, check } from './errors.js';
 import { modelKey } from './merges.js';
 import { isModelTier, modelTier, TASK_SCOPES } from './model-needs.js';
 import { type Row, type Store } from './storage.js';
-import { workspaceSettings } from './workspace-settings.js';
-import { assertTakes, CATEGORIES, NEEDS, TYPES } from './tasks.js';
+import { categoriesOf, categoryKind, workspaceSettings } from './workspace-settings.js';
+import { assertTakes, NEEDS, TYPES } from './tasks.js';
 
 export const ACTS = ['route', 'take', 'read'] as const;
 export type Act = typeof ACTS[number];
 export const UI_STAGES = ['draft', 'change', 'complex-change', 'final-look'];
 export const SCOPES: readonly string[] = TASK_SCOPES;
-const BUILD_CATEGORIES = ['engine', 'studio', 'service'];
 const NOT_BUILD_TYPES = ['research', 'design', 'review', 'decision'];
 const STALE_MINUTES = 30;
 export const RULE_PREFIX = 'placement.';
@@ -141,11 +140,11 @@ interface Entry { family?: string; advisor?: string; role?: string; when?: Recor
 // Each key's type: true or false, or a list of words from a fixed set (null: any one word).
 const FLAG_KEYS = ['build', 'critical', 'author_mixed', 'author_unknown'];
 const WORD = /^[a-z][a-z0-9._-]{0,63}$/;
-const LIST_KEYS = (): Record<string, readonly string[] | null> => ({ category: CATEGORIES, work_type: TYPES, ui: UI_STAGES, scope: SCOPES, needs: NEEDS, author_family: null, role: null });
+const LIST_KEYS = (categories: readonly string[] | null): Record<string, readonly string[] | null> => ({ category: categories, work_type: TYPES, ui: UI_STAGES, scope: SCOPES, needs: NEEDS, author_family: null, role: null });
 const MATCH_KEYS = [...FLAG_KEYS, 'category', 'work_type', 'ui', 'scope', 'needs', 'author_family', 'role'];
 const word = (v: unknown, label: string): string => { check(typeof v === 'string' && WORD.test(v), `${label} is one lowercase word`, 2); return v as string; };
 const instant = (v: unknown, label: string): string => { check(typeof v === 'string' && !Number.isNaN(Date.parse(v)) && /Z$/.test(v), `${label} must be an exact UTC instant such as 2026-12-23T17:40:00Z`, 2); return new Date(v).toISOString(); };
-function entries(v: unknown, label: string): Entry[] | undefined {
+function entries(v: unknown, label: string, categories: readonly string[] | null): Entry[] | undefined {
   if (v === undefined) return undefined;
   check(Array.isArray(v) && v.length > 0 && v.length <= 20, `${label} must be a list of entries`, 2);
   return v.map(e => {
@@ -155,13 +154,13 @@ function entries(v: unknown, label: string): Entry[] | undefined {
     if (x.family !== undefined) out.family = word(x.family, `${label}.family`);
     if (x.advisor !== undefined) out.advisor = word(x.advisor, `${label}.advisor`);
     if (x.role !== undefined) out.role = word(x.role, `${label}.role`);
-    if (x.when !== undefined) out.when = matchOf(x.when, `${label}.when`);
+    if (x.when !== undefined) out.when = matchOf(x.when, `${label}.when`, categories);
     return out;
   });
 }
-function matchOf(v: unknown, label: string): Record<string, unknown> {
+function matchOf(v: unknown, label: string, categories: readonly string[] | null): Record<string, unknown> {
   check(v && typeof v === 'object' && !Array.isArray(v), `${label} must be an object`, 2);
-  const out: Record<string, unknown> = {}, lists = LIST_KEYS();
+  const out: Record<string, unknown> = {}, lists = LIST_KEYS(categories);
   for (const [k, x] of Object.entries(v as Row)) {
     const key = k.replace(/^not_/, '');
     check(MATCH_KEYS.includes(key), `${label}.${k} is not one of: ${MATCH_KEYS.join(', ')} (each also as not_…)`, 2);
@@ -172,8 +171,9 @@ function matchOf(v: unknown, label: string): Record<string, unknown> {
   }
   return out;
 }
-/** A placement rule's text: a JSON clause, checked when it is proposed and when it is read. */
-export function parseClause(textValue: string): Clause {
+/** A placement rule's text: a JSON clause, checked when it is proposed and when it is read. The category names are checked only when
+ * they are given, at the proposal: a rule in force still holds for a name that later left the workspace's list. */
+export function parseClause(textValue: string, categories: readonly string[] | null = null): Clause {
   let raw: Row;
   try { raw = JSON.parse(textValue); } catch { throw new AppError('A placement rule is a JSON clause; see docs/placement.md', 2); }
   check(raw && typeof raw === 'object' && !Array.isArray(raw), 'A placement rule is a JSON object', 2);
@@ -185,10 +185,10 @@ export function parseClause(textValue: string): Clause {
   check(raw.mode === undefined || ['enforce', 'report'].includes(raw.mode), 'mode is enforce or report', 2);
   check(raw.held_before === undefined || raw.held_before === 'keep', 'held_before is keep', 2);
   check(raw.supersedes === undefined || (Array.isArray(raw.supersedes) && raw.supersedes.every((k: unknown) => typeof k === 'string' && k.startsWith(RULE_PREFIX))), `supersedes lists rule keys starting with ${RULE_PREFIX}`, 2);
-  const allow = entries(raw.allow, 'allow'), deny = entries(raw.deny, 'deny');
+  const allow = entries(raw.allow, 'allow', categories), deny = entries(raw.deny, 'deny', categories);
   check(!(allow && deny), 'A rule has allow or deny, not both', 2);
   return { act, level: raw.level, mode: raw.mode ?? 'enforce', ...(raw.from ? { from: instant(raw.from, 'from') } : {}), ...(raw.until ? { until: instant(raw.until, 'until') } : {}),
-    ...(raw.held_before ? { held_before: 'keep' } : {}), match: raw.match === undefined ? {} : matchOf(raw.match, 'match'), ...(allow ? { allow } : {}), ...(deny ? { deny } : {}),
+    ...(raw.held_before ? { held_before: 'keep' } : {}), match: raw.match === undefined ? {} : matchOf(raw.match, 'match', categories), ...(allow ? { allow } : {}), ...(deny ? { deny } : {}),
     ...(raw.supersedes ? { supersedes: raw.supersedes } : {}), ...(raw.source ? { source: String(raw.source).slice(0, 500) } : {}), ...(raw.text ? { text: String(raw.text).slice(0, 500) } : {}) };
 }
 interface Rule { key: string; version: number; clause: Clause }
@@ -222,11 +222,11 @@ const words = (row: Row, key: string): string[] => {
   return [];
 };
 /** Building: a build category and a type that is not research, design, review or decision; null when a build category says no type. */
-export function isBuild(row: Row): boolean | null {
-  if (!BUILD_CATEGORIES.includes(row.category)) return false;
+export function isBuild(s: Store, row: Row): boolean | null {
+  if (categoryKind(workspaceSettings(s), row.category) !== 'build') return false;
   return row.work_type ? !NOT_BUILD_TYPES.includes(row.work_type) : null;
 }
-export const isCritical = (row: Row): boolean => Number(row.critical) === 1 || row.category === 'sassato' || row.needs === 'core';
+export const isCritical = (s: Store, row: Row): boolean => Number(row.critical) === 1 || row.needs === 'core' || categoryKind(workspaceSettings(s), row.category) === 'critical';
 function holds(m: Record<string, unknown>, f: Facts, role: string | null): boolean {
   for (const [k, want] of Object.entries(m)) {
     const negate = k.startsWith('not_'), key = k.replace(/^not_/, '');
@@ -255,7 +255,7 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   const authors = act === 'read' ? authorsOf(s, task, input.pending) : [];
   const primary = new Set(authors.map(a => a.family).filter((x): x is string => !!x));
   const families = [...new Set(authors.flatMap(a => [a.family, a.advisor_family]).filter((x): x is string => !!x))];
-  const f: Facts = { task, build: isBuild(task), critical: isCritical(task), authors, families, mixed: primary.size > 1, unknown: act === 'read' && (!authors.length || authors.some(a => !a.family || a.advisor_unknown)) };
+  const f: Facts = { task, build: isBuild(s, task), critical: isCritical(s, task), authors, families, mixed: primary.size > 1, unknown: act === 'read' && (!authors.length || authors.some(a => !a.family || a.advisor_unknown)) };
   const me = input.subject ? { ...input.subject, session: null, model: null, advisor: null } : snapshotOf(s, role), who = { role, family: me.family, advisor_family: me.advisor_family };
   const provider = input.subject ? input.subject.provider : r.provider;
   if (act === 'take' && provider === 'gemini' && me.family === 'gemini' && task.for_role !== role) {

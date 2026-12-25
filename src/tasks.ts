@@ -10,7 +10,7 @@ import { type Store, type Row, type Param } from './storage.js';
 import { AppError, check, text, safe, integer, id, now } from './errors.js';
 import { assertWorkAllowed } from './control.js';
 import { checkQuestionNextSteps, humanRole, questionNextSteps } from './humans.js';
-import { coordinators, workspaceSettings } from './workspace-settings.js';
+import { categoriesOf, coordinators, workspaceSettings } from './workspace-settings.js';
 import { isRelay } from './said.js';
 import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRuleProposal } from './rules.js';
 import { recordClosing } from './stats.js';
@@ -38,12 +38,11 @@ export function areaValue(value: string): string {
   return `,${words.join(',')},`;
 }
 /** T3033: what kind of work a task is and how big, for the sums of closed tasks; one value each, unset allowed. */
-export const CATEGORIES = ['engine', 'studio', 'service', 'scripts', 'sassato', 'docs', 'review', 'diagnosis', 'research', 'design'];
 export const SIZES = ['small', 'medium', 'large'];
-export function categoryValue(value: string): string { check(CATEGORIES.includes(value), `Unknown category ${value}; use one of: ${CATEGORIES.join(', ')}`, 2); return value; }
+export function categoryValue(s: Store, value: string): string { const names = Object.keys(categoriesOf(workspaceSettings(s))); check(names.includes(value), `Unknown category ${value}; use one of: ${names.join(', ')}`, 2); return value; }
 export function sizeValue(value: string): string { check(SIZES.includes(value), `Unknown size ${value}; use one of: ${SIZES.join(', ')}`, 2); return value; }
 export function typeValue(value: string): string { check(TYPES.includes(value), `Unknown type ${value}; use one of: ${TYPES.join(', ')}`, 2); return value; }
-export const taskView = (row: Row): Row => ({ ...row, status: closing(row) ? 'closing' : row.status, area: String(row.area ?? '').split(',').filter(Boolean), type: row.work_type ?? null, id: taskId(row), human_only: Boolean(row.human_only), johan_feedback: Boolean(row.johan_feedback), review_required: Boolean(row.review_required), spare: Boolean(row.spare), needs: row.needs ?? 'opus', effort: row.effort ?? null, category: row.category ?? null, size: row.size ?? null, heavy: Boolean(row.heavy), stale: Boolean(row.lease_until && row.lease_until < now() && !terminal(row)) });
+export const taskView = (row: Row): Row => ({ ...row, status: closing(row) ? 'closing' : row.status, area: String(row.area ?? '').split(',').filter(Boolean), type: row.work_type ?? null, id: taskId(row), human_only: Boolean(row.human_only), human_feedback: Boolean(row.human_feedback), review_required: Boolean(row.review_required), spare: Boolean(row.spare), needs: row.needs ?? 'opus', effort: row.effort ?? null, category: row.category ?? null, size: row.size ?? null, heavy: Boolean(row.heavy), stale: Boolean(row.lease_until && row.lease_until < now() && !terminal(row)) });
 const blockerView = (row: Row): Row => ({ ...row, id: `B${row.id}`, task_id: `T${row.task_id}` });
 const questionView = (row: Row): Row => ({ ...row, id: `H${row.id}`, task_id: `T${row.task_id}`, blocker_id: `B${row.blocker_id}`, options: JSON.parse(row.options), seen: row.seen ? JSON.parse(row.seen) : null });
 // What to ask for when a task is another role's: who can pass it on, and the command they run (T972).
@@ -64,7 +63,7 @@ function retarget(row: Row, actor: string, attempt?: Attempt): string {
 const unownedEditor = (row: Row, actor: string, asking = false): boolean => !row.owner && (row.creator === actor ? asking || !row.human_only : !row.human_only && row.for_role === actor);
 export function writable(s: Store, row: Row, asking = false, attempt?: Attempt): string {
   const actor = s.requireActor();
-  // A human's own line run in a relay's session (a ! line in HA's chat) is the relay's: the human's rights need recorded approval (T4181).
+  // A human's own line run in a relay's session (a ! line in an assistant's chat) is the relay's: the human's rights need recorded approval (T4181).
   const relayed = s.relay && s.role(actor).kind === 'human' && !s.acts(actor);
   check(human(s) || row.owner === actor || unownedEditor(row, actor, asking), relayed
     ? `${s.relay} relays for ${actor}: this line runs in ${s.relay}'s session, so it counts as the relay's and ${actor}'s rights to change this task need recorded approval. Add --approved-by-human with the said entry number (sassato said list --limit 5 ${actor}), or have ${actor} run it from their own session.`
@@ -203,7 +202,7 @@ function kindWork(row: Row): void {
   check(!row.for_kind || (!row.human_only && !row.spare && !isTopic(row)), `A task for a kind is open work for any fresh slot: not human-only, spare or a topic`, 2);
 }
 const withModel = (s: Store, detail: Row): Row => ({ ...detail, actor_model: snapshotOf(s, s.requireActor()) });
-export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string; causedBy?: string; ui?: string; scope?: string; critical?: boolean; placementReason?: string; /** T4155: what a named slot of a kind brings */ context?: string }
+export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; humanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string; causedBy?: string; ui?: string; scope?: string; critical?: boolean; placementReason?: string; /** T4155: what a named slot of a kind brings */ context?: string }
 /** `from.watcher` marks a task a waiter's tick issued (T1805): the role did not write it. */
 /** `from.unplaced` is for a task sassato makes for its own record, such as a rule proposal's for its proposer: no placement check applies. */
 export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean; creator?: string; unplaced?: boolean } = {}): Row {
@@ -223,13 +222,13 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     const n = s.run('INSERT INTO tasks(workspace_id,title,body,owner,priority,human_only,for_role,creator,review_required,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)', s.ws, options.title, options.body ?? '', options.owner ?? null, priority(options.priority), options.humanOnly ? 1 : 0, target, from.creator ?? actor, options.reviewRequired ? 1 : 0, at, at).lastInsertRowid;
     if (options.spare) s.run('UPDATE tasks SET spare=1 WHERE workspace_id=? AND id=?', s.ws, n);
     if (kind) s.run('UPDATE tasks SET for_kind=? WHERE workspace_id=? AND id=?', kind, s.ws, n);
-    if (options.johanFeedback) s.run('UPDATE tasks SET johan_feedback=1 WHERE workspace_id=? AND id=?', s.ws, n);
+    if (options.humanFeedback) s.run('UPDATE tasks SET human_feedback=1 WHERE workspace_id=? AND id=?', s.ws, n);
     if (options.area !== undefined) s.run('UPDATE tasks SET area=? WHERE workspace_id=? AND id=?', areaValue(options.area), s.ws, n);
     if (options.type !== undefined) s.run('UPDATE tasks SET work_type=? WHERE workspace_id=? AND id=?', typeValue(options.type), s.ws, n);
     if (options.needs !== undefined) s.run('UPDATE tasks SET needs=? WHERE workspace_id=? AND id=?', needsValue(options.needs), s.ws, n);
     if (options.effort !== undefined) s.run('UPDATE tasks SET effort=? WHERE workspace_id=? AND id=?', effortValue(options.effort), s.ws, n);
     if (options.heavy) s.run('UPDATE tasks SET heavy=1 WHERE workspace_id=? AND id=?', s.ws, n);
-    if (options.category !== undefined) s.run('UPDATE tasks SET category=? WHERE workspace_id=? AND id=?', categoryValue(options.category), s.ws, n);
+    if (options.category !== undefined) s.run('UPDATE tasks SET category=? WHERE workspace_id=? AND id=?', categoryValue(s, options.category), s.ws, n);
     if (options.size !== undefined) s.run('UPDATE tasks SET size=? WHERE workspace_id=? AND id=?', sizeValue(options.size), s.ws, n);
     if (options.causedBy !== undefined) s.run('UPDATE tasks SET caused_by=? WHERE workspace_id=? AND id=?', pullName(pullRef(s, options.causedBy)), s.ws, n);
     if (options.ui !== undefined) s.run('UPDATE tasks SET ui=? WHERE workspace_id=? AND id=?', uiValue(options.ui), s.ws, n);
@@ -244,7 +243,7 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
   });
 }
 // spare: true lists only spare tasks, false only the others; unset lists both (T1102).
-export interface ListTaskOptions { status?: string; owner?: string; forRole?: string; available?: boolean; limit?: number; after?: string; spare?: boolean; kind?: string; area?: string; type?: string; uncategorised?: boolean; johanFeedback?: boolean }
+export interface ListTaskOptions { status?: string; owner?: string; forRole?: string; available?: boolean; limit?: number; after?: string; spare?: boolean; kind?: string; area?: string; type?: string; uncategorised?: boolean; humanFeedback?: boolean }
 function queryTasks(s: Store, options: ListTaskOptions, fetchLimit: number): Row[] {
   const clauses = ['t.workspace_id=?'], params: Param[] = [s.ws];
   if (options.status && options.status !== 'all') {
@@ -257,7 +256,7 @@ function queryTasks(s: Store, options: ListTaskOptions, fetchLimit: number): Row
   if (options.owner) { s.role(options.owner); clauses.push('t.owner=?'); params.push(options.owner); }
   if (options.forRole) { s.role(options.forRole); clauses.push('t.for_role=?'); params.push(options.forRole); }
   if (options.spare !== undefined) clauses.push(options.spare ? 't.spare=1' : 't.spare=0');
-  if (options.johanFeedback) clauses.push('t.johan_feedback=1');
+  if (options.humanFeedback) clauses.push('t.human_feedback=1');
   if (options.area !== undefined) { const words = areaValue(options.area).split(',').filter(Boolean); clauses.push(`(${words.map(() => 't.area LIKE ?').join(' OR ')})`); params.push(...words.map(w => `%,${w},%`)); }
   if (options.type !== undefined) { clauses.push('t.work_type=?'); params.push(typeValue(options.type)); }
   if (options.uncategorised) { check(!options.area && !options.type, '--uncategorised lists tasks with no area and no type; it takes neither --area nor --type', 2); clauses.push("t.area='' AND t.work_type IS NULL"); }
@@ -426,15 +425,15 @@ export function markFactAnswer(s: Store, task: string, fact: { id: string; key: 
     return change(s, row, {}, 'answered-in-fact', { fact: fact.id, key: fact.key });
   });
 }
-export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string | null; type?: string | null; needs?: string | null; effort?: string | null; heavy?: boolean; category?: string | null; size?: string | null; causedBy?: string | null; ui?: string | null; scope?: string | null; critical?: boolean; placementReason?: string; /** T4155: what a named slot of a kind brings */ context?: string }
-// T4181: the orchestrator and HA retarget any open, unowned work task (a topic's keeper stays its own), also one a script made or one for a role that is gone, and nothing else of it; the update's event keeps who did it. A human-only task stays with its own editors.
+export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; humanFeedback?: boolean; area?: string | null; type?: string | null; needs?: string | null; effort?: string | null; heavy?: boolean; category?: string | null; size?: string | null; causedBy?: string | null; ui?: string | null; scope?: string | null; critical?: boolean; placementReason?: string; /** T4155: what a named slot of a kind brings */ context?: string }
+// T4181: the orchestrator and the assistant retarget any open, unowned work task (a topic's keeper stays its own), also one a script made or one for a role that is gone, and nothing else of it; the update's event keeps who did it. A human-only task stays with its own editors.
 function retargetsOnly(s: Store, row: Row, options: UpdateTaskOptions): boolean {
   const actor = s.requireActor();
-  return options.forRole !== undefined && !isTopic(row) && !row.owner && row.status === 'open' && !row.human_only && coordinators(workspaceSettings(s).orchestrator).includes(actor)
+  return options.forRole !== undefined && !isTopic(row) && !row.owner && row.status === 'open' && !row.human_only && coordinators(workspaceSettings(s)).includes(actor)
     && Object.entries(options).every(([key, value]) => value === undefined || ['version', 'forRole', 'placementReason', 'context'].includes(key));
 }
 // The command-line form of one update option, with the switch that was asked for: a yes/no option has a flag for each way (T4316).
-const SWITCHES: Record<string, [string, string]> = { humanOnly: ['--human-only', '--agent-allowed'], reviewRequired: ['--review-required', '--no-review'], spare: ['--spare', '--no-spare'], johanFeedback: ['--johan-feedback', '--no-johan-feedback'], heavy: ['--heavy', '--no-heavy'], critical: ['--critical', '--no-critical'] };
+const SWITCHES: Record<string, [string, string]> = { humanOnly: ['--human-only', '--agent-allowed'], reviewRequired: ['--review-required', '--no-review'], spare: ['--spare', '--no-spare'], humanFeedback: ['--human-feedback', '--no-human-feedback'], heavy: ['--heavy', '--no-heavy'], critical: ['--critical', '--no-critical'] };
 function updateFlag(key: string, value: unknown): string {
   const pair = SWITCHES[key];
   if (pair && typeof value === 'boolean') return pair[value ? 0 : 1];
@@ -471,9 +470,9 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions, r
     }
     if (options.reviewRequired !== undefined) { check(options.reviewRequired || !row.review_required || human(s), 'Only a human may remove a required review', 3); patch.review_required = options.reviewRequired ? 1 : 0; }
     // T2497: the mark is set by anyone who may write the task and cleared only by a human; the history keeps who and when.
-    if (options.johanFeedback !== undefined && (options.johanFeedback ? 1 : 0) !== row.johan_feedback) {
-      check(options.johanFeedback || human(s), 'Only a human may clear the Johan feedback mark', 3);
-      patch.johan_feedback = options.johanFeedback ? 1 : 0;
+    if (options.humanFeedback !== undefined && (options.humanFeedback ? 1 : 0) !== row.human_feedback) {
+      check(options.humanFeedback || human(s), 'Only a human may clear the human feedback mark', 3);
+      patch.human_feedback = options.humanFeedback ? 1 : 0;
     }
     // Setting or clearing spare is an ordinary update: the task's history keeps who changed it, before and after (T1102).
     if (options.spare !== undefined && (options.spare ? 1 : 0) !== row.spare) patch.spare = options.spare ? 1 : 0;
@@ -482,7 +481,7 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions, r
     if (options.needs !== undefined) patch.needs = options.needs === null ? null : needsValue(options.needs);
     if (options.effort !== undefined) patch.effort = options.effort === null ? null : effortValue(options.effort);
     if (options.heavy !== undefined && (options.heavy ? 1 : 0) !== row.heavy) patch.heavy = options.heavy ? 1 : 0;
-    if (options.category !== undefined) patch.category = options.category === null ? null : categoryValue(options.category);
+    if (options.category !== undefined) patch.category = options.category === null ? null : categoryValue(s, options.category);
     if (options.size !== undefined) patch.size = options.size === null ? null : sizeValue(options.size);
     if (options.causedBy !== undefined) patch.caused_by = options.causedBy === null ? null : pullName(pullRef(s, options.causedBy));
     if (options.ui !== undefined) patch.ui = options.ui === null ? null : uiValue(options.ui);
@@ -619,7 +618,7 @@ function checkCompletion(s: Store, row: Row, options: CompletionOptions, allowOp
   // note holds an Evidence or No evidence line (asked by the done command). A human is never refused.
   if (advisory || !human(s)) requireLines(taskId(row), {
     evidence: !advisory && Boolean(options.evidence) && !evidenceOf(closingNotes(s, taskId(row), s.requireActor())),
-    verify: Boolean(row.johan_feedback) && !verifyOf(closingNotes(s, taskId(row))),
+    verify: Boolean(row.human_feedback) && !verifyOf(closingNotes(s, taskId(row))),
   });
   check(!row.review_required || row.reviewed_by, 'This task needs an approved review before completion', 4);
   if (options.ref !== undefined) text(options.ref, 'reference', 1000);
