@@ -9,7 +9,7 @@ function time(value) {
 }
 
 const styles = `
-:root{color-scheme:light;--text:#172927;--sub:#4c605b;--green:#146653;--line:#dce5df;--paper:#fff;--ground:#f4f7f3}
+:root{color-scheme:light;--text:#172927;--sub:#4c605b;--green:#146653;--line:#dce5df;--paper:#fff;--ground:#f4f7f3;--ready:#257de0;--doing:#f47230;--review:#00b894;--blocked:#f2a600;--human:#ee7fac;--made:#6a4ce2;--finished:#008a17}
 *{box-sizing:border-box}
 body{margin:0;color:var(--text);background:var(--ground);font:16px/1.5 system-ui,sans-serif}
 header{background:#123d34;color:white}
@@ -69,6 +69,13 @@ ol.options{margin:.7rem 0 0;padding-left:1.6rem;display:grid;gap:.35rem}
 summary{cursor:pointer;color:var(--green);margin-top:.4rem}
 .change+.change{margin-top:1rem}.day{margin:1.6rem 0 .8rem}.change h3{font-size:1.02rem;margin:0;overflow-wrap:anywhere}.change .task+.task{margin-top:.8rem}
 .stats td,.stats td:last-child{white-space:normal}.stats td:nth-child(2){min-width:0}.stats small{display:block;color:var(--sub)}
+.trend{margin-bottom:2rem}.trend h2{margin-bottom:.6rem}.trend h3{font-size:1rem;margin:1.4rem 0 0}.trend h3:first-child{margin-top:0}
+.keys{list-style:none;display:flex;flex-wrap:wrap;gap:.2rem 1rem;margin:.4rem 0 0;padding:0;font-size:.88rem}
+.keys i{display:inline-block;width:.75rem;height:.75rem;border-radius:.2rem;margin-right:.4rem;forced-color-adjust:none}
+.plot{padding:.8rem .4rem 1.7rem 2.4rem}.plot svg{display:block;width:100%;height:13rem;overflow:visible}.plot.low svg{height:9rem}
+.plot text{fill:var(--sub);font-size:11px;font-variant-numeric:tabular-nums}.plot line{stroke:var(--line)}.plot .gap line{stroke:var(--paper)}.plot .zero{stroke:var(--sub)}
+.hit rect{fill:transparent}.hit rect:hover{fill:var(--text);fill-opacity:.12}
+.c-ready{fill:var(--ready);background:var(--ready)}.c-doing{fill:var(--doing);background:var(--doing)}.c-review{fill:var(--review);background:var(--review)}.c-blocked{fill:var(--blocked);background:var(--blocked)}.c-human{fill:var(--human);background:var(--human)}.c-made{fill:var(--made);background:var(--made)}.c-finished{fill:var(--finished);background:var(--finished)}
 label.check{display:flex;align-items:center;gap:.45rem;min-height:2.6rem}
 @media(max-width:39rem){header nav{flex-wrap:wrap;gap:0 .8rem}.stats td{flex:1 1 40%}.stats td:first-child{order:-2;flex-basis:100%;font-weight:650}.stats td:nth-child(2){order:0;flex:1 1 40%}.stats td::before{content:attr(data-label);display:block;color:var(--sub);font-size:.82rem;font-weight:400}.stats td:first-child::before{content:none}header nav,main{padding-inline:1rem}.heading{align-items:flex-start;flex-direction:column;gap:.25rem}.filter{align-items:stretch}.filter label{flex:1 1 9rem}thead{display:none}table,tbody{display:block}tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:.2rem .8rem;padding:.75rem .85rem;border-top:1px solid var(--line)}tr:first-child,td{border-top:0}td{padding:0}td:nth-child(2){order:-1;flex:0 0 100%;min-width:0}}
 .markdown{white-space:normal}
@@ -91,7 +98,7 @@ label.check{display:flex;align-items:center;gap:.45rem;min-height:2.6rem}
 .markdown :is(th,td){display:table-cell;padding:.35rem .55rem;white-space:normal;min-width:0;max-width:27rem}
 .markdown td::before{content:none}
 @media(prefers-color-scheme:dark){
-  :root{color-scheme:dark;--text:#e5eee9;--sub:#b1c2b9;--green:#99d9c0;--line:#354940;--paper:#1d2b25;--ground:#131d19}
+  :root{color-scheme:dark;--text:#e5eee9;--sub:#b1c2b9;--green:#99d9c0;--line:#354940;--paper:#1d2b25;--ground:#131d19;--ready:#338ced;--doing:#e76624;--review:#00a888;--blocked:#d28e05;--human:#e24d8b;--made:#9887ef;--finished:#0aac23}
   header{background:#183f34}.reply{border-left-color:#5e9d86}
   :is(th,.badge){background:#2b4237;color:#e5eee9}
   .good{background:#244538;color:#c1ecd9}.stale{background:#4b3b22;color:#ffe1a6}
@@ -373,13 +380,72 @@ function table(label, columns, rows) {
 <tbody>${rows.map((cells) => `<tr>${cells.map((cell, index) => `<td data-label="${columns[index]}">${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
 
+const stands = [["ready", "Ready"], ["doing", "Being worked on"], ["review", "In review"], ["blocked", "Blocked"], ["human", "Waiting for a human"]];
+const shortDay = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
+const percent = (share) => `${Number((share * 100).toFixed(3))}%`;
+/** A whole, round distance between the lines of a scale, for about four of them. */
+function roundStep(most) {
+  const rough = Math.max(1, most / 4), power = 10 ** Math.floor(Math.log10(rough));
+  return [1, 2, 5, 10].map((each) => each * power).find((step) => step >= rough && Number.isInteger(step));
+}
+
+/**
+ * Columns per day, stacked above zero and, for `below`, under it. Places and sizes are shares of the drawing, so it takes
+ * any width while its words keep their size.
+ */
+function dayColumns(rows, { above, below = [], label, says, low }) {
+  const sum = (row, series) => series.reduce((total, [key]) => total + row[key], 0);
+  const most = Math.max(1, ...rows.map((row) => sum(row, above))), least = Math.max(below.length ? 1 : 0, ...rows.map((row) => sum(row, below)));
+  const step = roundStep(Math.max(most, least)), top = Math.ceil(most / step) * step, bottom = Math.ceil(least / step) * step;
+  const y = (value) => percent((top - value) / (top + bottom)), pitch = 1 / rows.length;
+  const lines = Array.from({ length: (top + bottom) / step + 1 }, (_, index) => top - index * step);
+  const bars = new Map([...above, ...below].map(([key]) => [key, ""]));
+  let gaps = "";
+  rows.forEach((row, index) => {
+    const x = percent((index + 0.12) * pitch), end = percent((index + 0.88) * pitch), width = percent(0.76 * pitch);
+    for (const [series, sign] of [[above, 1], [below, -1]]) {
+      let height = 0;
+      for (const [key] of series.filter(([key]) => row[key] > 0)) {
+        if (height) gaps += `<line x1="${x}" x2="${end}" y1="${y(height)}" y2="${y(height)}"/>`;
+        const from = height;
+        height += row[key];
+        bars.set(key, `${bars.get(key)}<rect x="${x}" y="${y(sign > 0 ? height : -from)}" width="${width}" height="${percent(row[key] / (top + bottom))}"/>`);
+      }
+    }
+  });
+  const every = Math.ceil(rows.length / 4);
+  const names = rows.map((row, index) => (rows.length - 1 - index) % every ? ""
+    : `<text x="${percent((index + 0.5) * pitch)}" y="100%" dy="18" text-anchor="middle">${dayOrNow(rows, index)}</text>`).join("");
+  return `<div class="plot${low ? " low" : ""}"><svg role="img" aria-label="${escape(label)}">
+${lines.map((value) => `<line${value ? "" : ' class="zero"'} x1="0" x2="100%" y1="${y(value)}" y2="${y(value)}"/><text x="0" y="${y(value)}" dx="-6" dy="4" text-anchor="end">${count.format(Math.abs(value))}</text>`).join("")}
+${[...bars].map(([key, marks]) => `<g class="c-${key}">${marks}</g>`).join("")}<g class="gap">${gaps}</g>${names}
+<g class="hit">${rows.map((row, index) => `<rect x="${percent(index * pitch)}" y="0" width="${percent(pitch)}" height="100%"><title>${dayOrNow(rows, index)}: ${escape(says(row))}</title></rect>`).join("")}</g></svg></div>`;
+}
+const dayOrNow = (rows, index) => index === rows.length - 1 ? "Now" : escape(shortDay.format(new Date(`${rows[index].day}T12:00`)));
+
+/** Sassato's 'stats trend' as two graphs and a table: counts only. */
+function trendSection({ rows }, days, address) {
+  const last = rows.at(-1), signed = (value) => value > 0 ? `+${count.format(value)}` : count.format(value);
+  const key = ([name, word], note) => `<li><i class="c-${name}"></i>${word}${note}</li>`;
+  const flows = [["made", "Made"], ["finished", "Finished"]], total = (name) => count.format(rows.reduce((sum, row) => sum + row[name], 0));
+  return `<section class="trend"><h2>Tasks per day</h2><nav class="views" aria-label="Days in the graph">${[14, 30, 90].map((range) => `<a href="${address(range)}"${range === days ? ' aria-current="page"' : ""}>${days === range ? rangeName(range) : `${range} days`}</a>`).join("")}</nav>
+<div class="card"><h3>Unfinished tasks as each day ended</h3>
+<ul class="keys">${stands.map((stand) => key(stand, `: <strong>${count.format(last[stand[0]])}</strong> now`)).join("")}</ul>
+${dayColumns(rows, { above: stands, label: `Unfinished tasks per status for ${days} days, ${last.unfinished} now. The table below has the numbers.`, says: (row) => stands.map(([name, word]) => `${word} ${row[name]}`).join(", ") })}
+<h3>Made and finished in each day</h3>
+<ul class="keys">${flows.map((flow, index) => key(flow, `, ${index ? "below" : "above"} the line: <strong>${total(flow[0])}</strong> in all`)).join("")}</ul>
+${dayColumns(rows, { above: flows.slice(0, 1), below: flows.slice(1), low: true, label: `Tasks made and finished per day for ${days} days. The table below has the numbers.`, says: (row) => flows.map(([name, word]) => `${word} ${row[name]}`).join(", ") })}
+<details><summary>The same numbers in a table</summary>${table("Tasks per day", ["Day", ...stands.map(([, word]) => word), "Unfinished", "Change", "Made", "Finished", "Dropped"], rows.map((row, index) => [
+    dayOrNow(rows, index), ...stands.map(([name]) => count.format(row[name])), count.format(row.unfinished), signed(row.change), count.format(row.made), count.format(row.finished), count.format(row.dropped)]))}</details></div></section>`;
+}
+
 /** Every figure is sassato's own; one nobody measured says so and is never a zero. */
-export function statsPage({ at, value: { sessions: everySession, models: everyModel, coverage }, prices }, days, all = false) {
+export function statsPage({ at, value: { sessions: everySession, models: everyModel, coverage, trend }, prices }, days, all = false, trendDays = 14) {
   // A session that only waited or did not run, and a model that has nothing but such sessions, say nothing about the work: shown on request.
   const sessions = everySession.filter((item) => all || item.working_minutes || item.finished || item.merged || item.bugs || item.tokens);
   const models = everyModel.filter((item) => all || item.finished || item.merged || item.bugs || item.tokens || sessions.some((session) => session.model === item.model));
   const hidden = everySession.length - sessions.length;
-  const address = (range, every) => `/stats?days=${range}${every ? "&amp;all=1" : ""}`;
+  const address = (range, every, graph = trendDays) => `/stats?days=${range}${graph === 14 ? "" : `&amp;trend=${graph}`}${every ? "&amp;all=1" : ""}`;
   const tokens = (item, kind) => item.tokens ? count.format(item.tokens[kind]) : missing;
   const waiting = (item) => Object.entries(item.waiting_minutes).sort(([, a], [, b]) => b - a);
   const price = (model) => {
@@ -389,7 +455,7 @@ export function statsPage({ at, value: { sessions: everySession, models: everyMo
   const since = (part, what) => coverage[part].partial
     ? `<li>${what}: only in part${coverage[part].from ? `, kept since ${time(coverage[part].from)}` : ""}.</li>` : "";
   const { tokens: covered } = coverage;
-  return layout("/stats", "Statistics", `<nav class="views" aria-label="Time">${[1, 7, 30].map((range) => `<a href="${address(range, all)}"${range === days ? ' aria-current="page"' : ""}>${rangeName(range)}</a>`).join("")}</nav>
+  return layout("/stats", "Statistics", `${trendSection(trend, trendDays, (graph) => address(days, all, graph))}<h2 class="day">Work and tokens</h2><nav class="views" aria-label="Time">${[1, 7, 30].map((range) => `<a href="${address(range, all)}"${range === days ? ' aria-current="page"' : ""}>${rangeName(range)}</a>`).join("")}</nav>
 <div class="card"><h2>How complete this is</h2><ul>
 <li>Tokens: ${covered.sessions_with_tokens ? `measured for ${covered.sessions_with_tokens} of ${covered.sessions} sessions, last brought in ${time(covered.imported_at)}${covered.partial ? "; not all work is covered" : ""}` : "not measured for this time"}.</li>
 ${since("time", "Time")}${since("finished", "Finished tasks")}${since("merged", "Merged pull requests")}

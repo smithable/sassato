@@ -60,6 +60,11 @@ It reads `sassato changes-page`, which holds back what may not be described yet;
 figure nobody measured says so. Each needs its own permission (`--changes-viewers`, `--stats-viewers`), is off until a
 human gives it, and is read afresh at every request.
 
+Statistics opens with two graphs (T5380): the unfinished tasks per status as each day ended, and below them the tasks made
+and finished in each day, for 14, 30 or 90 days (`/stats?trend=30`), with the same numbers in a table. They are the counts
+of `sassato stats trend`, read through `stats-page --trend` with the same permission as the rest of the page, so the
+installed `sassato` must have that option. The server draws them as SVG; there is no script.
+
 The list prices beside the tokens come from a file on this computer, named by `SASSATO_WEB_PRICES`, and are not kept
 in this repository: `{"checked_at": "2026-01-02", "models": {"MODEL": {"input": 1, "cached_input": 0.1, "output": 5}}}`,
 in dollars for a million tokens. Without the file the page says that no price is known.
