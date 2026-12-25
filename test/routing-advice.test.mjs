@@ -54,7 +54,7 @@ test('either provider outage is advisory under the existing disjoint classes', (
   const got = pickWithAdvice(s, room, now).picked;
   assert.deepEqual(got.map(({ usage_advice, ...line }) => line), pick(s, room).picked);
   assert.equal(got.find(line => line.task === claude.id).usage_advice.state, 'reserve');
-  assert.match(got.find(line => line.task === claude.id).usage_advice.reason, /reserve for HA.*required reviews/);
+  assert.match(got.find(line => line.task === claude.id).usage_advice.reason, /reserve for the assistant.*required reviews/);
   assert.equal(got.find(line => line.task === codex.id).usage_advice.state, 'out');
   assert.equal(got.find(line => line.task === named.id).usage_advice.state, 'preserve');
   assert.ok(got.every(line => !line.usage_advice.alternate));

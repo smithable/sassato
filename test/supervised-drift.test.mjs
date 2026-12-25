@@ -222,7 +222,7 @@ test('a same-path version change is recorded', async t => {
 test('moving an idle worker to another installation still refuses, without a second request', async t => {
   const f = await running(t, 'claude', true, true);
   f.replace('2.0.0', '', join(f.dir, 'other'));
-  f.refused(/executable.*save your checkpoint.*HA.*do not retry.*retire builder.*starts nothing/i);
+  f.refused(/executable.*save your checkpoint.*tell the assistant.*do not retry.*retire builder.*starts nothing/i);
   const before = f.s.get('SELECT total_changes() AS n').n;
   requestIdleShutdown(f.s, f.worker());
   assert.equal(f.s.get('SELECT total_changes() AS n').n, before);
