@@ -1,15 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fixtureConfig } from './fixtures/team.mjs';
 import { asHuman, json, refused, successorKit } from './fixtures/successor.mjs';
 import { fixture as managed, until } from './fixtures/controller.mjs';
 import { initWorkspace } from '../dist/admin.js';
-import { setRole } from '../dist/coordination.js';
-import { launch, planLaunch } from '../dist/launch.js';
+import { providerProcess, setRole } from '../dist/coordination.js';
+import { checkProgram, launch, planLaunch } from '../dist/launch.js';
 import { mergeProviders, parseProviders, programOf } from '../dist/providers.js';
 import { Store } from '../dist/storage.js';
 import { successorRound } from '../dist/supervisor-successor.js';
@@ -66,10 +66,42 @@ test('a session that can be woken runs under the supervisor from its first start
   const { argv } = JSON.parse(readFileSync(fake.seen, 'utf8'));
   assert.deepEqual(argv.slice(0, 5), ['--quiet', '--model=oak-1', '--think', 'low', '--say']);
   assert.match(argv[5], /You are supervised generation 1/); assert.match(argv[5], /native Forest background tool-task running: sassato wake/);
-  const { ready, endWaiter } = await handingOver({ f, fake, log, units, io }, 1); await endWaiter(); json(await ready());
+  const { ready, endWaiter } = await handingOver({ f, fake, log, units, io }, 1);
+  // The program is updated while its session runs, which an update in place may do.
+  writeFileSync(command, readFileSync(command, 'utf8').replace("'1.0'", "'forest v1.1 (build 7)'"));
+  await endWaiter();
+  assert.deepEqual(json(await ready()).provider_update, { from: '1.0', to: '1.1' });
+  // Still found on PATH, but nothing says how to start it: its session must not be ended.
+  symlinkSync(command, join(fake.bin, 'forest')); asHuman(f, () => setWorkspaceSettings(f.s, { ...workspaceSettings(f.s), providers: undefined }));
+  log.length = 0; await successorRound(f.s, Date.now(), io);
+  assert.match(JSON.stringify(log), /No program is described any more/); assert.equal(log.some((e) => e.step === 'signal'), false); assert.equal(worker(f).state, 'ready');
+  configure({ ...WOKEN, session: { ...WOKEN.session, command } });
   log.length = 0; await successorRound(f.s, Date.now(), io);
   assert.deepEqual(log.filter((e) => e.event === 'actuation').map((e) => e.step).filter((step) => step !== 're-read'), ['signal', 'spawned', 'released'], JSON.stringify(log));
   assert.equal(worker(f).generation, 2);
+});
+
+test('a program behind a link of another name is recognised as a script, and refused as a binary', async (t) => {
+  const f = workspace(t), file = join(f.dir, 'cli.js'), from = mergeProviders({ forest: WOKEN, maple: { session: {} } });
+  writeFileSync(file, `#!${process.execPath}\nif(process.argv[2]==='--version')console.log('3');else setTimeout(()=>{},20000);\n`, { mode: 0o755 });
+  rmSync(join(f.bin, 'forest')); symlinkSync(file, join(f.bin, 'forest')); symlinkSync(realpathSync('/bin/sleep'), join(f.bin, 'maple'));
+  assert.equal(checkProgram('forest', programOf('forest', from)).executable, realpathSync(file));
+  const child = spawn(realpathSync(file), [], { stdio: 'ignore' }), other = spawn(process.execPath, ['-e', 'setTimeout(()=>{},20000)'], { stdio: 'ignore' });
+  t.after(() => { child.kill(); other.kill(); });
+  await until(() => providerProcess(child.pid, 'forest'), 'the script is recognised');
+  assert.equal(providerProcess(other.pid, 'forest'), false);
+  assert.throws(() => checkProgram('maple', programOf('maple', from)), /would not be recognised/);
+});
+
+test('an agent moves its role neither to nor from a described program, and an id of its own form is resumed', (t) => {
+  const f = workspace(t), as = (actor, input) => { f.s.actor = actor; try { return setRole(f.s, 'a', input); } finally { f.s.actor = 'human'; } };
+  setWorkspaceSettings(f.s, { providers: { forest: FOREST } });
+  setRole(f.s, 'a', { provider: 'claude', model: 'claude-opus-5-6', reasoning_effort: null, working_dir: f.dir });
+  assert.throws(() => as('a', { provider: 'forest', model: 'oak-1' }), /human/i);
+  as('human', { provider: 'forest', model: 'oak-1' }); as('a', { model: 'oak-2' });
+  assert.throws(() => as('a', { provider: 'claude' }), /human/i);
+  f.s.run("INSERT INTO sessions(workspace_id,role,provider,external_id,started_at,last_seen_at,ended_at) VALUES(?,'a','forest','ses_abc123','2026-01-01','2026-01-01','2026-01-01')", f.s.ws);
+  assert.deepEqual(planLaunch(f.s, ['a'], { noPrompt: true })[0].args.slice(0, 2), ['continue', 'ses_abc123']);
 });
 
 test('a described program changes its own arguments in place, and only what can be woken is a worker', () => {

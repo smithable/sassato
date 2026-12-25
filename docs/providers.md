@@ -25,20 +25,22 @@ sassato launch builder
 
 | Field | Meaning |
 | --- | --- |
-| `command` | The program's whole path. Without it the program is found on `PATH`. Its file has the provider's name, since a running session is recognised by it |
+| `command` | The program's whole path. Without it the program is found on `PATH`. A running session is recognised by the provider's name: that of the file or, for a script, of its link on `PATH` |
 | `args` | Arguments that are always given |
 | `model`, `effort` | How a role's model and effort are given, with `{}` once, where the value comes |
 | `efforts` | The efforts there are, from low to high as the program names them; goes with `effort` |
-| `begin` | How a new session is given its id. Without it sassato does not know the id, unless the session registers itself |
+| `begin` | How a new session is given its id. Without it sassato does not know the id, unless the session registers itself. Under the supervisor a session always tells its own id |
 | `resume` | How an earlier session is taken up again. Without it every start is a new session |
 | `prompt` | How the first words are given; without it they are the last argument |
 | `background` | `true` when a session can run a command in the background and is woken when that ends |
 
-Every start asks the program for `--version`, which must print one line and end. Permissions are the program's own: give
-its options for them in `args`. No value may begin with a dash, so an agent that sets its model cannot add an option.
+Every start asks the program for `--version`, which must print its version and end. Permissions are the program's own: give
+its options for them in `args`. So only a human can move a role to or from such a provider, and no value may begin with
+a dash: an agent that sets its own model cannot add an option.
 
 A changed description is used when a role is started anew. Under the supervisor a session that takes over from another
-keeps the arguments of the one before.
+keeps the arguments of the one before. While one runs, keep its provider in the setting: without it nothing takes over
+from that session. The program itself may be updated in place, when `--version` shows the new number.
 
 A session with `background` waits for its own mail, as Claude does. Only such a session can run [under the
 supervisor](supervisor.md), be replaced by it and count as a [worker](workers-per-model.md), and it needs an interactive

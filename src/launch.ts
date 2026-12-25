@@ -11,7 +11,7 @@ import { roleNotesStartup } from './role-notes.js';
 import { launcherEnvironment } from './launcher-env.js';
 import { relaysSaid } from './said.js';
 import { check, id, name, now, text } from './errors.js';
-import { processIdentity, registerSession, sessionState, UNVERIFIED_PROVIDER } from './coordination.js';
+import { processIdentity, registerSession, sessionState, UNVERIFIED_PROVIDER, versionName } from './coordination.js';
 import { validateRoleOptions } from './role-options.js';
 import { assertWorkAllowed } from './control.js';
 import { programFor, providersOf, workspaceSettings, roleAutocompact, roleAdvisor, validAdvisor } from './workspace-settings.js';
@@ -76,7 +76,7 @@ export function planLaunch(store:Store, selected:string[], options:LaunchOptions
     check(state!=='unknown',`${role} has a session whose process cannot be verified. Check it, then explicitly end its registry entry before launching`,4);
     const stored=!options.fresh&&program.resume&&current?.provider===provider&&current.external_id ? String(current.external_id):null;
     const sessionId=stored??(options.fresh?null:program.saved?.(store.workspace,role,cwd,options.codexHome)??null);
-    if(sessionId) check(uuid.test(sessionId),`Stored session ID for ${role} is invalid; use --fresh after checking the old session`,4);
+    if(sessionId) check((program.ids??uuid).test(sessionId),`Stored session ID for ${role} is invalid; use --fresh after checking the old session`,4);
     check(!options.resume||sessionId,`No usable saved ${provider} session for ${role}; use --fresh`,4);
     validateRoleOptions(provider,config,program);
     check(!options.watched||program.waits==='beside',`--watched applies to ${titles(({waits})=>waits==='beside')} roles only; ${role} is a ${provider} role`);
@@ -332,11 +332,16 @@ function verifyOptions(plan:Pick<LaunchPlan,'provider'|'args'>,executable:string
   helps?.set(executable,String(help.stdout));
   program.checkOptions?.(String(help.stdout),plan.args);
 }
-/** Finds a provider's program and asks its version, which every start needs. */
+/** The file of a program, refused where providerProcess could not tell its sessions from other processes. */
+export function recognisedProgram(provider:string,program:SessionProgram):string {
+  const executable=realpathSync(resolveExecutable(program.command,true)),file=basename(executable);
+  const script=()=>{const fd=openSync(executable,'r');try{const head=Buffer.alloc(2);readSync(fd,head,0,2,0);return head.toString()==='#!';}finally{closeSync(fd);}};
+  check(file.replace(/\.(?:js|mjs|cjs|exe)$/,'')===provider||program.command===provider&&(versionName.test(file)||script()),`${program.command} leads to ${executable}: its sessions would not be recognised. Give that file the name ${provider}`,4);
+  return executable;
+}
+/** Asks a program its version, which every start needs. */
 export function checkProgram(provider:string,program:SessionProgram):{executable:string;version:string;supervised:boolean} {
-  const executable=realpathSync(resolveExecutable(program.command,true));
-  // A running session is recognised by its file's name, or by the one on PATH.
-  check(basename(executable)===provider||program.command===provider,`${program.command} leads to ${executable}: its sessions would not be recognised. Put ${provider} on PATH and leave command out`,4);
+  const executable=recognisedProgram(provider,program);
   const result=spawnSync(executable,['--version'],{encoding:'utf8',timeout:VERSION_PROBE_MS,killSignal:'SIGKILL',stdio:['ignore','pipe','pipe'],shell:false});
   check(!result.error&&result.status===0&&result.stdout.trim(),`${executable} --version does not print a version`,4);
   program.checkVersion?.(result.stdout);

@@ -23,6 +23,8 @@ export interface SessionProgram {
   waits: 'itself' | 'beside' | 'nobody';
   /** The arguments for a role's settings, without the prompt, which comes last. */
   args(role: string, config: RoleSettings, more: { advisor: string | null; autocompact: number | null; watched: boolean }): string[];
+  /** What its session ids look like; a UUID unless given. */
+  ids?: RegExp;
   /** Without it a session is always a new one. */
   resume?(session: string): string[];
   /** The arguments that give a new session its id. Without them the session is looked up by `saved`. */

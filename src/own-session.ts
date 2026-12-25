@@ -46,7 +46,7 @@ export function ownSession(provider: string, title: string, given: OwnSession): 
   };
   return {
     title, command: given.command ?? provider, efforts: given.efforts ?? [], options: {}, advisor: false, autocompact: false,
-    waits: given.background ? 'itself' : 'nobody',
+    waits: given.background ? 'itself' : 'nobody', ids: /^[A-Za-z0-9][\w.:@-]{0,199}$/, release: /(?<![\w.])v?(\d{1,9}(?:\.\d{1,9}){0,5})(?![\w.])/,
     args: (_role, config) => [...given.args ?? [], ...fill(given.model, config.model), ...fill(given.effort, config.reasoning_effort)],
     ...(given.resume ? { resume: session => fill(given.resume, session) } : {}),
     ...(given.begin ? { begin: session => fill(given.begin, session) } : {}),

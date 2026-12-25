@@ -5,7 +5,7 @@ import { providerHold } from './usage-readings.js';
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import type { Row, Store } from './storage.js';
-import { resolveExecutable } from './launch.js';
+import { recognisedProgram, resolveExecutable } from './launch.js';
 import { checkSettings, settings } from './launch-watched.js';
 import { check, name } from './errors.js';
 import { sessionsGone } from './supervisor-sessions.js';
@@ -117,6 +117,8 @@ export function startable(s: Store, role: string, task: string | undefined, chec
   verify('provider', () => check(program && canBeWoken(program), `Only a role of ${startedProviders(known, canBeWoken).join(' or ')} can be started supervised`, 4), `Configure the role for ${titles(canBeWoken, ' or ', known)}.`);
   if (program?.checkVersion && !versionChecked)
     verify(`${provider}-version`, () => { checkedCommand(provider); }, `Check that ${program.title} is on PATH and its version is not older than the oldest sassato starts.`);
+  if (program && !programOf(provider))
+    verify(`${provider}-program`, () => { recognisedProgram(provider, program); }, `Try it with sassato provider check ${provider}.`);
   if (program)
     verify('provider-hold', () => {
       const held = providerHold(s, provider);

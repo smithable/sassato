@@ -10,8 +10,8 @@ import { messageIsNow } from './wait-digest.js';
 import { contextDelta,contextLine,paceRow,remainingContextEvents } from './context-brief.js';
 import { ruleBrief } from './rules.js';
 import { roleNotesPointer } from './role-notes.js';
-import { accessSync, constants, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { accessSync, constants, existsSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { Store, type Row } from './storage.js';
 import { AppError, check, id, integer, name, now, text } from './errors.js';
 import { programFor, workspaceSettings } from './workspace-settings.js';
@@ -81,6 +81,9 @@ export function setRole(s: Store, roleName: string, input: RoleInput): Row {
     }
     const provider = input.provider === undefined ? old?.provider ?? null : optionalText(input.provider, 'provider', 40);
     if (provider !== null) name(provider);
+    // A described program has its permissions in its arguments, so the choice of it is a permission too.
+    const described = (key: unknown) => !programOf(key) && !!programFor(s,key);
+    if (provider !== (old?.provider ?? null) && (described(provider) || described(old?.provider))) s.requireHuman();
     const model = input.model === undefined ? old?.model ?? null : optionalText(normalizeOption(input.model), 'model', 200);
     const launchOptions = Object.fromEntries(ROLE_OPTION_KEYS.map(key => [key,input[key] === undefined ? old?.[key] ?? null : normalizeOption(input[key]) ?? null]));
     for (const key of ['permission_mode','sandbox_mode','approval_policy'] as const) {
@@ -126,7 +129,7 @@ function launcherPath(command: string): string | null {
   }
   return null;
 }
-const versionName = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
+export const versionName = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 export function providerProcess(pid: number, provider: string): boolean {
   const { command = provider, aliases = [] } = programOf(provider) ?? {};
   try {
@@ -141,6 +144,8 @@ export function providerProcess(pid: number, provider: string): boolean {
     // and inode), or a version-named file beside it (the launcher moved to a newer version while this process runs). Whole paths only.
     // The launcher must resolve to the provider's own file, never a shared runtime such as node.
     const launcher = launcherPath(command);
+    // A script whose link has another name: its interpreter is told the file itself.
+    if (launcher !== null && args.slice(1,4).some(arg => isAbsolute(arg) && existsSync(arg) && realpathSync(arg) === launcher)) return true;
     if (launcher === null || !(basename(launcher) === command || versionName.test(basename(launcher)))) return false;
     const running = statSync(`/proc/${pid}/exe`,{ bigint: true });
     const same = (path: string): boolean => { const file = statSync(path,{ bigint: true }); return file.dev === running.dev && file.ino === running.ino; };

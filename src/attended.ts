@@ -1,5 +1,5 @@
 // Cooperative attended controller. This never enables the enforced fixture path.
-import { programFor } from './workspace-settings.js';
+import { programOf } from './providers.js';
 import { randomBytes,randomUUID } from 'node:crypto';
 import { spawn,spawnSync } from 'node:child_process';
 import { existsSync,mkdirSync,realpathSync,statSync } from 'node:fs';
@@ -41,7 +41,7 @@ export function enrollAttended(s:Store,role:string,input:unknown):Row {
   s.requireHuman();name(role);check(input && typeof input==='object' && !Array.isArray(input),'Enrollment must be an object');safe(input);
   const p=input as Row;
   check(Object.keys(p).sort().join(',')==='checkout,controller_lock,controller_role,maintenance_lock,task','Enrollment needs checkout, task, controller_role, controller_lock, maintenance_lock');
-  check(s.role(role).kind==='agent' && programFor(s,s.role(role).provider),'Enroll an existing provider agent role');
+  check(s.role(role).kind==='agent' && programOf(s.role(role).provider),'Enroll an existing provider agent role');
   check(p.controller_role!==role && s.role(name(p.controller_role)).kind==='agent','Use a distinct existing controller reporting role');
   for(const key of ['controller_lock','maintenance_lock'])check(isAbsolute(text(p[key],key,4096)),'Use absolute native Linux lock paths');
   check(p.controller_lock!==p.maintenance_lock,'Controller and maintenance locks must differ');

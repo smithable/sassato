@@ -1,4 +1,5 @@
 import { programOf } from './providers.js';
+import type { SessionProgram } from './session-program.js';
 import { isAbsolute, normalize } from 'node:path';
 import { createHash } from 'node:crypto';
 import { readFileSync,realpathSync,statSync } from 'node:fs';
@@ -10,7 +11,7 @@ import { getNotificationProgress } from './notification-progress.js';
 import { assertPhysicalIdentity } from './repository-identity.js';
 import { providerConfigurationNow } from './provider-configuration.js';
 import { allowedKind,SUPERVISED } from './supervisor-kind.js';
-import { assistantWords } from './workspace-settings.js';
+import { programFor, assistantWords } from './workspace-settings.js';
 
 export const supervisorDigest=(value:unknown):string=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export function captureFixtureConfiguration(s:Store,role:string,program:string,files:string[]=[]):Row {
@@ -51,28 +52,28 @@ export function configurationDifference(recorded:Row,now:Row):string[] {
 }
 /** Only the two bounded version numbers may leave the snapshot comparison. */
 export interface ProviderUpdate { from: string; to: string }
-function release(provider: string, value: unknown): string | undefined {
+function release(program: SessionProgram, value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 200) return;
-  return programOf(provider)?.release?.exec(value)?.[1];
+  return program.release?.exec(value)?.[1];
 }
 
 /** Both paths come from realpath. Only the version slot may move, never the root, target or platform. */
-function releaseSlot(provider: string, path: string, version: string): string | undefined {
+function releaseSlot(program: SessionProgram, path: string, version: string): string | undefined {
   if (!isAbsolute(path) || normalize(path) !== path) return;
-  const match = programOf(provider)?.releasePath?.exec(path);
+  const match = program.releasePath?.exec(path);
   if (match && match[2] === version) return match[1] + match[3];
 }
 
-export function supervisedUpdate(recorded: Row, current: Row): ProviderUpdate | undefined {
-  const {provider, executable, version} = current;
-  if (recorded.evidence_kind !== SUPERVISED || !programOf(provider) ||
+export function supervisedUpdate(recorded: Row, current: Row, program = programOf(current.provider)): ProviderUpdate | undefined {
+  const {executable, version} = current;
+  if (recorded.evidence_kind !== SUPERVISED || !program ||
       typeof executable !== 'string' || typeof recorded.executable !== 'string') return;
   if (supervisorDigest({...recorded, executable, version}) !== supervisorDigest(current)) return;
-  const from = release(provider, recorded.version), to = release(provider, version);
+  const from = release(program, recorded.version), to = release(program, version);
   if (!from || !to || from === to) return;
   if (executable !== recorded.executable) {
-    const slot = releaseSlot(provider, recorded.executable, from);
-    if (!slot || slot !== releaseSlot(provider, executable, to)) return;
+    const slot = releaseSlot(program, recorded.executable, from);
+    if (!slot || slot !== releaseSlot(program, executable, to)) return;
   }
   return {from, to};
 }
@@ -80,7 +81,7 @@ export function supervisedUpdate(recorded: Row, current: Row): ProviderUpdate | 
 /** The named difference between a role's recorded configuration and its configuration now, or undefined when there is none. */
 export function configurationChangeNow(s:Store,role:string,configuration:Row,handover=false):string|undefined {
   const now=recaptureConfiguration(s,role,configuration);
-  if(supervisorDigest(configuration)===supervisorDigest(now) || (handover && supervisedUpdate(configuration,now)))return undefined;
+  if(supervisorDigest(configuration)===supervisorDigest(now) || (handover && supervisedUpdate(configuration,now,programFor(s,now.provider))))return undefined;
   return configurationDifference(configuration,now).join('; ')||'its digest';
 }
 export const configurationChanged=(role:string,difference:string)=>`Effective configuration changed for ${role} (${difference}); human reconciliation is required: once ${role}'s session has ended, a human runs 'sassato supervise retire ${role} --reason TEXT'`;
@@ -97,7 +98,7 @@ function capture(s:Store,role:string,checkout:string,directory:string,configurat
   check(task_versions.length<=100,'Too many tasks for a bounded handoff');
   const progress=getNotificationProgress(s,role);check(progress,'Worker must retain its handled notification cursor before managed launch or handoff',4);
   const current=recaptureConfiguration(s,role,configuration);
-  const update=purpose && supervisedUpdate(configuration,current);
+  const update=purpose && supervisedUpdate(configuration,current,programFor(s,current.provider));
   if(!update && supervisorDigest(configuration)!==supervisorDigest(current)){
     const difference=configurationDifference(configuration,current).join('; ')||'its digest';
     check(false,purpose==='ready'
