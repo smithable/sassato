@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import type { Store, Row } from './storage.js';
 import { check, text } from './errors.js';
 import { send, processIdentity, sessionState } from './coordination.js';
-import { assistantOf, assistantWords, workspaceSettings } from './workspace-settings.js';
+import { assistantWords, isAssistant, workspaceSettings } from './workspace-settings.js';
 
 export const HOLD_MINUTES = 45;
 const KIND = 'install';
@@ -131,7 +131,7 @@ export function holdReason(hold: Hold): string {
 
 function mayHold(s: Store): string {
   const actor = s.requireActor();
-  check(s.role(actor).kind === 'human' || actor === assistantOf(workspaceSettings(s)), `Only a human or ${assistantWords(s)} sets or clears the install hold`, 3);
+  check(s.role(actor).kind === 'human' || isAssistant(s, actor), `Only a human or ${assistantWords(s)} sets or clears the install hold`, 3);
   return actor;
 }
 
@@ -189,7 +189,7 @@ function clear(s: Store, hold: Hold, how: string, by: 'hand' | 'itself', me: Bui
   s.event('hold', KIND, 'cleared', { by, how, set: hold.event, build: me?.build ?? null });
   // By itself, the line says which way it ended, and the assistant always has it (H416).
   if (by === 'hand') tell(s, `Install hold cleared (${how}): builds, lints and tests may start again.`, true);
-  else tell(s, `Install hold of ${hold.set_at} (${hold.reason}) ended by itself: ${how}. Builds, lints and tests may start again.`, false, [assistantOf(workspaceSettings(s))]);
+  else tell(s, `Install hold of ${hold.set_at} (${hold.reason}) ended by itself: ${how}. Builds, lints and tests may start again.`, false, [workspaceSettings(s).assistant].filter(role => role !== undefined));
   return { ...hold, state: 'cleared', how };
 }
 

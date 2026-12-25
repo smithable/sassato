@@ -19,12 +19,12 @@ const sample = (at, short, weekly) => ({
 test('seven local calendar days accept a daylight-saving boundary and distinguish unavailable data', () => {
   const report = usageTrialReport({
     since: '2026-10-23T00:00:00+03:00', until: '2026-10-30T00:00:00+02:00', source: 'synthetic',
-    alerts: [], ha_coverage: [],
+    alerts: [], assistant_coverage: [],
   });
   assert.equal(report.alerts, 0);
   assert.equal(report.reviews, null);
   assert.equal(report.task_stats, null);
-  assert.equal(report.ha_coverage.unknown_minutes, 169 * 60);
+  assert.equal(report.assistant_coverage.unknown_minutes, 169 * 60);
   assert.throws(() => usageTrialReport({ ...period, until: '2026-12-26T01:00:00+02:00' }), /seven complete/);
 });
 
@@ -56,16 +56,16 @@ test('open review blocks, HA gaps and rollback keep their observed scope', () =>
   const report = usageTrialReport({
     ...period,
     blocked_reviews: [{ task: 'T1', from: t('01:00'), to: t('01:30') }, { task: 'T1', from: t('01:20'), to: t('01:40') }, { task: 'T2', from: '2026-12-25T23:55:00+02:00' }],
-    ha_coverage: [{ from: t('01:00'), to: t('01:30'), available: true }, { from: t('01:30'), to: t('02:00'), available: false }],
+    assistant_coverage: [{ from: t('01:00'), to: t('01:30'), available: true }, { from: t('01:30'), to: t('02:00'), available: false }],
     rollback: [{ at: t('02:00'), ordinary_pick_restored: true, existing_holds_preserved: true, review_gates_preserved: true },
       { at: t('02:10'), ordinary_pick_restored: true, existing_holds_preserved: false, review_gates_preserved: true }],
   });
   assert.deepEqual(report.blocked_reviews, { tasks: 2, blocked_task_minutes: 45, still_blocked: 1 });
-  assert.deepEqual(report.ha_coverage, { available_minutes: 30, unavailable_minutes: 30, unknown_minutes: 7 * 24 * 60 - 60 });
+  assert.deepEqual(report.assistant_coverage, { available_minutes: 30, unavailable_minutes: 30, unknown_minutes: 7 * 24 * 60 - 60 });
   assert.deepEqual(report.rollback, [{ verified: true }, { verified: false }]);
   assert.throws(() => usageTrialReport({
     ...period,
-    ha_coverage: [{ from: t('01:00'), to: t('01:30'), available: true }, { from: t('01:20'), to: t('01:40'), available: false }],
+    assistant_coverage: [{ from: t('01:00'), to: t('01:30'), available: true }, { from: t('01:20'), to: t('01:40'), available: false }],
   }), /conflicting/);
 });
 
@@ -122,7 +122,7 @@ test('the offline command prints an aggregate without copying task keys or raw f
 
 test('the offline command rejects incomplete HA and nonboolean rollback evidence', (context) => {
   const run = offline(context);
-  const ha = run({ ...period, ha_coverage: [{ from: period.since, available: true }] });
+  const ha = run({ ...period, assistant_coverage: [{ from: period.since, available: true }] });
   assert.equal(ha.status, 2);
   assert.match(ha.stderr, /recorded end timestamp/);
   assert.equal(ha.stdout, '');

@@ -64,7 +64,7 @@ test('the last write of a role is found once and then only looked for among newe
 
 test('a lost waiter is reported to HA once for its arm and a new arm clears the look (T3929)', { skip: process.platform !== 'linux' }, async (t) => {
   const f = fixture(t);
-  setRole(f.s, 'hassist', { kind: 'agent', provider: 'claude' });
+  setRole(f.s, 'assistant', { kind: 'agent', provider: 'claude' }); setWorkspaceSettings(f.s, { assistant: 'assistant' });
   setWorkspaceSettings(f.s, { supervised_roles: ['b'], nudge_escalate: 'lead' });
   const arm = (pid, identity) => f.as('b', () => f.s.event('waiter', 'b', 'armed', { pid, identity, beat: true }));
   const seen = () => lookAt(f.s, 'b', Date.now(), []).waiter;
@@ -82,7 +82,7 @@ test('a lost waiter is reported to HA once for its arm and a new arm clears the 
   f.round();
   mock.timers.tick(25 * HOUR);
   f.round();
-  assert.equal(f.mail('hassist', 'waiter gone').length, 1);
+  assert.equal(f.mail('assistant', 'waiter gone').length, 1);
   assert.equal(f.mail('lead', 'waiter gone').length, 0);
   assert.equal(f.mail('b', 'Please save a checkpoint').length, 0);
 
@@ -93,30 +93,30 @@ test('a lost waiter is reported to HA once for its arm and a new arm clears the 
   f.as('b', () => f.s.event('waiter', 'b', 'ended', { reason: 'timeout' }));
   assert.equal(seen(), 'ended');
   f.round();
-  assert.equal(f.mail('hassist', 'waiter gone').length, 1);
+  assert.equal(f.mail('assistant', 'waiter gone').length, 1);
 
   arm(process.pid, null);
   assert.equal(seen(), 'unknown');
   f.round();
-  assert.equal(f.mail('hassist', 'waiter gone').length, 1);
+  assert.equal(f.mail('assistant', 'waiter gone').length, 1);
 
   const [boot, ticks] = current.split(':');
   arm(process.pid, `${boot}:${BigInt(ticks) + 1n}`);
   assert.equal(seen(), 'gone', 'the PID belongs to another process');
   f.round();
   f.round();
-  assert.equal(f.mail('hassist', 'waiter gone').length, 2);
+  assert.equal(f.mail('assistant', 'waiter gone').length, 2);
 
   arm(process.pid, `${boot}:${BigInt(ticks) + 1n}`);
   f.as('c', () => runRound(f.s, Date.now(), { locks: [], log: (entry) => {
     if (entry.event === 'look' && entry.role === 'b') arm(process.pid, current);
   } }));
-  assert.equal(f.mail('hassist', 'waiter gone').length, 2, 'a newer arm invalidates the loss before the write');
+  assert.equal(f.mail('assistant', 'waiter gone').length, 2, 'a newer arm invalidates the loss before the write');
   arm(process.pid, `${boot}:${BigInt(ticks) + 1n}`);
   f.as('b', () => f.s.event('wake-enrollment', 'b', 'opened'));
   f.round();
   assert.equal(seen(), 'none', 'a newer launcher watch takes over notifications');
-  assert.equal(f.mail('hassist', 'waiter gone').length, 2);
+  assert.equal(f.mail('assistant', 'waiter gone').length, 2);
 });
 
 function heldCodex(t) {
@@ -294,14 +294,14 @@ test('a gone waiter adds its report without changing session verdicts or normal 
 
 test('a gone waiter and a stale session are both reported in one round (T3929)', { skip: process.platform !== 'linux' }, (t) => {
   const f = fixture(t);
-  setRole(f.s, 'hassist', { kind: 'agent', provider: 'claude' });
+  setRole(f.s, 'assistant', { kind: 'agent', provider: 'claude' }); setWorkspaceSettings(f.s, { assistant: 'assistant' });
   setWorkspaceSettings(f.s, { supervised_roles: ['b'], nudge_escalate: 'lead' });
   const [boot, ticks] = processIdentity(process.pid).split(':');
   f.as('b', () => f.s.event('waiter', 'b', 'armed', { pid: process.pid, identity: `${boot}:${BigInt(ticks) + 1n}`, beat: true }));
   const round = () => f.round((s, role, now, locks) => ({ ...lookAt(s, role, now, locks), session: 'stale', tasks: 1 }));
   assert.equal(round()[0].decision.verdict, 'dead');
   round();
-  assert.equal(f.mail('hassist', 'waiter gone').length, 1);
+  assert.equal(f.mail('assistant', 'waiter gone').length, 1);
   assert.equal(f.mail('lead', 'recorded process is gone').length, 1);
 });
 
@@ -671,11 +671,11 @@ test('a role stopped across sleep gets its own fresh window on resume (T4097)', 
 
 test('a simulated install: a waiter gone after a newer build armed is held one round and its re-arm sends no urgent mail (T4192)', { skip: process.platform !== 'linux' }, (t) => {
   const f = fixture(t);
-  setRole(f.s, 'hassist', { kind: 'agent', provider: 'claude' });
+  setRole(f.s, 'assistant', { kind: 'agent', provider: 'claude' }); setWorkspaceSettings(f.s, { assistant: 'assistant' });
   setWorkspaceSettings(f.s, { supervised_roles: ['b'], nudge_escalate: 'lead' });
   const current = processIdentity(process.pid), [boot, ticks] = current.split(':'), dead = `${boot}:${BigInt(ticks) + 1n}`;
   const arm = (role, identity, build) => f.as(role, () => f.s.event('waiter', role, 'armed', { pid: process.pid, identity, beat: true, build }));
-  const urgent = () => f.as('hassist', () => inbox(f.s, { peek: true })).filter((m) => m.body.includes('waiter gone'));
+  const urgent = () => f.as('assistant', () => inbox(f.s, { peek: true })).filter((m) => m.body.includes('waiter gone'));
   // b's waiter of the old build ended with the install; another role has already armed on the new build.
   arm('b', dead, 'old-build');
   arm('a', current, 'new-build');
@@ -695,21 +695,21 @@ test('a simulated install: a waiter gone after a newer build armed is held one r
 
 test('a waiter of an old build still gone a round later is told once (T4192)', { skip: process.platform !== 'linux' }, (t) => {
   const f = fixture(t);
-  setRole(f.s, 'hassist', { kind: 'agent', provider: 'claude' });
+  setRole(f.s, 'assistant', { kind: 'agent', provider: 'claude' }); setWorkspaceSettings(f.s, { assistant: 'assistant' });
   setWorkspaceSettings(f.s, { supervised_roles: ['b'], nudge_escalate: 'lead' });
   const current = processIdentity(process.pid), [boot, ticks] = current.split(':');
   f.as('b', () => f.s.event('waiter', 'b', 'armed', { pid: process.pid, identity: `${boot}:${BigInt(ticks) + 1n}`, beat: true, build: 'old-build' }));
   f.as('a', () => f.s.event('waiter', 'a', 'armed', { pid: process.pid, identity: current, beat: true, build: 'new-build' }));
   f.round();
-  assert.equal(f.mail('hassist', 'waiter gone').length, 0);
+  assert.equal(f.mail('assistant', 'waiter gone').length, 0);
   f.round();
   f.round();
-  assert.equal(f.mail('hassist', 'waiter gone').length, 1);
+  assert.equal(f.mail('assistant', 'waiter gone').length, 1);
 });
 
 test('a retired role raises no alarm for its dead session or its last waiter, until it starts again (T4192)', { skip: process.platform !== 'linux' }, (t) => {
   const f = fixture(t);
-  setRole(f.s, 'hassist', { kind: 'agent', provider: 'claude' });
+  setRole(f.s, 'assistant', { kind: 'agent', provider: 'claude' }); setWorkspaceSettings(f.s, { assistant: 'assistant' });
   setWorkspaceSettings(f.s, { supervised_roles: ['b'], nudge_escalate: 'lead' });
   const current = processIdentity(process.pid), [boot, ticks] = current.split(':');
   f.as('b', () => f.s.event('waiter', 'b', 'armed', { pid: process.pid, identity: `${boot}:${BigInt(ticks) + 1n}`, beat: true }));
@@ -720,13 +720,13 @@ test('a retired role raises no alarm for its dead session or its last waiter, un
   assert.equal(first.decision.verdict, 'stand-down');
   mock.timers.tick(25 * HOUR);
   f.round(stale);
-  assert.equal(f.mail('hassist', 'waiter gone').length, 0);
+  assert.equal(f.mail('assistant', 'waiter gone').length, 0);
   assert.equal(f.mail('lead', 'recorded process is gone').length, 0);
   // A new waiter of the role after the retirement is a new start: alarms count again.
   f.as('b', () => f.s.event('waiter', 'b', 'armed', { pid: process.pid, identity: `${boot}:${BigInt(ticks) + 2n}`, beat: true }));
   assert.equal(lookAt(f.s, 'b', Date.now(), []).retired, undefined);
   f.round(stale);
-  assert.equal(f.mail('hassist', 'waiter gone').length, 1);
+  assert.equal(f.mail('assistant', 'waiter gone').length, 1);
   assert.equal(f.mail('lead', 'recorded process is gone').length, 1);
 });
 

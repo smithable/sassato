@@ -233,7 +233,7 @@ test('done writes one row with the holder, its model, minutes, blocked minutes, 
   assert.equal(r.category,'sassato');assert.equal(r.size,'small');
   assert.ok(r.minutes>=89&&r.minutes<=91,`minutes ${r.minutes}`);
   assert.ok(r.blocked_minutes>=29&&r.blocked_minutes<=31,`blocked ${r.blocked_minutes}`);
-  assert.equal(r.refusals,1);assert.equal(r.review_rounds,2);assert.equal(r.johan_feedback,1);
+  assert.equal(r.refusals,1);assert.equal(r.review_rounds,2);assert.equal(r.human_feedback,1);
   assert.equal(typeof r.verify_note,'number','the note that holds the Verify line, not its text');
   assert.equal(taskStats(s).tasks[0].verify,'nothing to see: a sassato figure, read with sas stats tasks');
   // A removed note (said remove rewrites it) leaves no Verify text behind in the figures.

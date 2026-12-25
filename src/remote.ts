@@ -6,8 +6,6 @@ import { currentReservation } from './kinds.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { send } from './coordination.js';
 
-/** T3027: the PC queue is issues in one private GitHub repository; only a task's title and body leave the machine. */
-export const REMOTE_REPO = 'smithable/smithable-private';
 /**
  * The queues, one per kind of PC (T4851), each with labels of its own: NAME-ready, -taken, -reported and -read.
  * putBack: a taken issue left for a day is ready again. Never on the gaming PC: there an issue also stays taken while
@@ -43,15 +41,17 @@ const runGh: Gh = (args, input) => {
   check(!r.error && r.status === 0, `gh ${args.slice(0, 2).join(' ')} failed${r.error ? `: ${r.error.message}` : ` (${r.status}): ${String(r.stderr).trim().slice(0, 300)}`}`, 1);
   return String(r.stdout);
 };
-const repoName = (repo: string | undefined): string => {
-  const value = repo ?? REMOTE_REPO;
+/** T3027: the PC queue is issues in one private GitHub repository; only a task's title and body leave the machine. */
+const repoName = (s: Store, repo: string | undefined): string => {
+  const value = repo ?? workspaceSettings(s).remote_repository;
+  check(value, 'Name the private repository of the queue with --repo OWNER/NAME, or once with workspace set --remote-repository', 2);
   check(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value) && !value.startsWith('-'), 'Repository must be OWNER/NAME', 2);
   return value;
 };
-/** Only one agent may send text off-machine. Preserve the old default until a human changes it. */
+/** Only one agent may send text off-machine: the orchestrator, once a human named it. */
 function allowed(s: Store): void {
-  const role = workspaceSettings(s).orchestrator ?? 'fable', actor = s.requireActor();
-  check(s.acts(actor) || actor === role, `Remote export and import are for the role ${role} and for a human`, 3);
+  const role = workspaceSettings(s).orchestrator, actor = s.requireActor();
+  check(s.acts(actor) || actor === role, `Remote export and import are for ${role ? `the role ${role}` : 'the orchestrator (workspace set --orchestrator ROLE)'} and for a human`, 3);
 }
 
 /** Text leaves only for a private repository (from the read of #257). */
@@ -83,7 +83,7 @@ function notBegun(s: Store, row: Row): void {
  */
 export function remoteExport(s: Store, task: string, options: { repo?: string; queue?: string; gh?: Gh; nowMs?: number } = {}): Row {
   allowed(s);
-  const gh = options.gh ?? runGh, repo = repoName(options.repo), queue = queueName(options.queue);
+  const gh = options.gh ?? runGh, repo = repoName(s, options.repo), queue = queueName(options.queue);
   requirePrivate(gh, repo);
   const row = s.task(task), id = `T${row.id}`;
   check(!row.human_only, 'A human-only task is not exported', 3);
@@ -208,7 +208,7 @@ function liftHolds(s: Store, gh: Gh, repo: string, clock: number): string[] {
 /** Every queue's reports in as notes (once each); a taken issue left for a day is put back, or only named (QUEUES). A second run changes nothing. */
 export function remoteImport(s: Store, options: { repo?: string; gh?: Gh; nowMs?: number } = {}): Row {
   allowed(s);
-  const gh = options.gh ?? runGh, repo = repoName(options.repo), clock = options.nowMs ?? Date.now();
+  const gh = options.gh ?? runGh, repo = repoName(s, options.repo), clock = options.nowMs ?? Date.now();
   requirePrivate(gh, repo);
   const noted: string[] = [], skipped: string[] = [], putBack: number[] = [], stillTaken = new Set<number>();
   for (const queue of queueNames) {

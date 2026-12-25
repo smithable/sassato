@@ -16,7 +16,7 @@ const mergesOf = (s: Store, task: number): Row[] => s.all('SELECT g.* FROM merge
 /** All of a task that the page would show. A review holds for exactly this: a new title, Verify line or pull request needs another. */
 function facts(s: Store, task: Row): { verify: string | null; merges: Row[]; digest: string } {
   const verify = verifyOf(closingNotes(s, `T${task.id}`)), merges = mergesOf(s, task.id);
-  const shownWhole = [task.title, verify, task.category ?? null, Boolean(task.johan_feedback), merges.map((m) => [String(m.repository).toLowerCase(), m.number, m.commit_sha])];
+  const shownWhole = [task.title, verify, task.category ?? null, Boolean(task.human_feedback), merges.map((m) => [String(m.repository).toLowerCase(), m.number, m.commit_sha])];
   return { verify, merges, digest: createHash('sha256').update(JSON.stringify(shownWhole)).digest('hex') };
 }
 
@@ -81,7 +81,7 @@ export function changesPage(s: Store, since: string, at = Date.now()): Row {
         release: evidence.state !== 'current' ? 'unknown' : !commits ? 'elsewhere' : commits.has(merge.commit_sha) ? 'released' : merge.commit_sha && merge.merged_at >= evidence.history_from! ? 'waiting' : 'unknown',
         tasks: tasks.map((task) => {
           const title = shown(task.title), verify = shown(judge(task).verify ?? '');
-          return { id: `T${task.id}`, title: title.text, verify: verify.text || null, feedback: Boolean(task.johan_feedback), category: task.category ?? null };
+          return { id: `T${task.id}`, title: title.text, verify: verify.text || null, feedback: Boolean(task.human_feedback), category: task.category ?? null };
         }),
       });
     }

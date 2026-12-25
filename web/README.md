@@ -10,7 +10,7 @@ It calls the `sassato` executable on PATH with the workspace named by
 `SASSATO_WEB_WORKSPACE` and the `web-viewer` role. That viewer needs JSON reads for
 `supervise status`, `checkpoint show ROLE`, and `tasks`. Have a human create and
 verify the read-only role in that workspace before serving live data. The feedback
-filter uses the explicit `johan_feedback` boolean in the task JSON.
+filter uses the explicit `human_feedback` boolean in the task JSON.
 
 The Said page also needs `said page`, which a human allows for the role:
 `sassato workspace set --said-viewers web-viewer --as HUMAN`. Until then it reads as unavailable
@@ -66,20 +66,17 @@ in dollars for a million tokens. Without the file the page says that no price is
 
 ## Release evidence
 
-`release-evidence.mjs` is run by a timer of its own, never by the page: it asks `https://smithable.ai/health` which
-two commits the service runs, with a request that names nobody, and the local clones' history which commits of the
-last 60 days those contain. It fetches nothing: a commit a clone does not have, or a clone without its whole
-history, is no proof. It writes one file,
-whole or not at all, and a failed look replaces the proof from before. `sassato changes-page` reads that file once a
-human has named it with `sassato workspace set --release-evidence PATH --as HUMAN`.
-
-For another service, set `RELEASE_HEALTH` to its https address, which answers `ok STAMP COMMIT COMMIT …` (a 14-digit time
-and one commit for each repository), and `RELEASE_CLONES` to `owner/name=/path/to/clone,…` in the same order. They take
-the place of `RELEASE_CLOUD_CLONE` and `RELEASE_ENGINE_CLONE`. Name the same repositories to Sassato with
-`sassato workspace set --release-repositories OWNER/NAME,... --as HUMAN`.
+`release-evidence.mjs` is run by a timer of its own, never by the page: it asks the service's health address
+(`RELEASE_HEALTH`, https only) which commits it runs, with a request that names nobody, and the local clones' history
+which commits of the last 60 days those contain. The address answers `ok STAMP COMMIT COMMIT …`, a 14-digit time and one
+commit for each repository; `RELEASE_CLONES` names these in the same order, as `owner/name=/path/to/clone,…`. It fetches
+nothing: a commit a clone does not have, or a clone without its whole history, is no proof. It writes one file, whole or
+not at all, and a failed look replaces the proof from before. `sassato changes-page` reads that file once a human has
+named it and the same repositories with
+`sassato workspace set --release-evidence PATH --release-repositories OWNER/NAME,... --as HUMAN`.
 
 `sassato-release.service` and `sassato-release.timer` are the proposed units: every ten minutes, into
-`~/.local/share/sassato-web/release.json`. Check the clones' paths in the service before an approved installation.
+`~/.local/share/sassato-web/release.json`. Set the address and the clones in the service before an approved installation.
 
 ## User service
 

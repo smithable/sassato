@@ -1,7 +1,9 @@
-- **Added:** `workspace set --assistant ROLE` names the role that installs, holds the machine for an install and records
-  provider shortages, `--categories NAME=KIND,...` the task categories and what the rules make of them, and
-  `--release-repositories OWNER/NAME,...` what the changes page calls released. Without them a workspace works as before.
-  Schema 55 takes the fixed list of categories off the task table.
-- **Added:** the release timer takes any service: `RELEASE_HEALTH` and `RELEASE_CLONES`.
-- **Changed:** `--johan-feedback` is now `--human-feedback`, and task JSON has `human_feedback`. The old flags and the
-  old field `johan_feedback` stay. Refusals and help name no person.
+- **Changed:** (breaking) no role, repository or service has a name built in. A human names them with `workspace set`:
+  `--assistant ROLE` for the role that installs, holds the machine for an install and records provider shortages,
+  `--release-repositories OWNER/NAME,...` for what the changes page calls released, and `--remote-repository OWNER/NAME`
+  for the remote queue. The orchestrator has no usual name either. See `docs/compatibility.md` for what to set after the
+  upgrade to schema 55.
+- **Changed:** (breaking) the feedback mark is `--human-feedback`, and `human_feedback` in JSON. The release timer takes
+  `RELEASE_HEALTH` and `RELEASE_CLONES` only, a usage trial reads `assistant_coverage`, and `real-db-check.sh` asks for
+  its workspace and roles.
+- **Added:** `workspace set --categories NAME=KIND,...` replaces the task categories and says what the rules make of each.

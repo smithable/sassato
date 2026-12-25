@@ -226,12 +226,12 @@ provider evidence and still-disabled release-2 capabilities.
 The decision (H332, 2026-12-04): the supervisor may restart and give a fresh start to every session, Claude too,
 accepting that an unproven restart may now and then lose a session's step in progress, under these rules: it acts
 only after a saved checkpoint, never during a gate, merge, release or heavy job, stands down on a stop or anything
-unknown, and HA switches it on, when a human says so. It logs everything it sees and does, so that a fault can be
+unknown, and the assistant switches it on, when a human says so. It logs everything it sees and does, so that a fault can be
 traced, and keeps no state of its own where it can avoid it: it uses sassato and process information.
 
 Step 2b-ii carried that out for **fixture providers**. Slice 3 adds a supervised Claude role: its first generation on
 a human's request, and its replacement (below). A dead Codex generation is started again only for a role in `restart_roles` ("Restarting a dead generation", below). The release-2 provider gate of section 4
-(one real disposable same-role handoff per provider, Codex then Claude) stays a condition HA checks before
+(one real disposable same-role handoff per provider, Codex then Claude) stays a condition the assistant checks before
 switching the setting on for a real role.
 
 **Switches** (human only): a role is acted on when it is in `supervised_roles`, `replace_roles` and
@@ -472,7 +472,7 @@ checkpoint intact. It writes no ready transition or brief and requests no new wo
 1. **Worker.** Save a checkpoint, tell the assistant which role and generation were
    refused, and stay in the current session. Follow STOP if requested. Do not retry ready,
    rewrite the digest, end the session yourself or start a replacement. The diagnostic goes to
-   the caller. HA gets no automatic notice of this refusal, and the supervisor asks for idle
+   the caller. The assistant gets no automatic notice of this refusal, and the supervisor asks for idle
    shutdown only once per generation.
 2. **Authorized human.** Review the checkpoint, active work and provider change. When safe,
    end the session and confirm it has ended. Only then run
@@ -972,9 +972,9 @@ request a fresh start under the usual checks. Retirement also clears an outstand
 4. At least one protected-job check: `sassato workspace set --busy-checks '[{"name":"merge","type":"flock","path":"/home/USER/repos/.merge-lock"}]' --as HUMAN --workspace NAME` (the format is in configuration.md).
 5. The service, from `deploy/sassato-supervisor.service` (`--as supervisor`; the role has no session of its own and is in no list, so the round looks at it never and no idle nudge or stall alert concerns it; `--locks`).
 
-**Moving astra, codex and sol from hand-started to supervised** (HA, one role at a time, on a human's word):
+**Moving astra, codex and sol from hand-started to supervised** (the assistant, one role at a time, on a human's word):
 
-1. The role saves a checkpoint; whoever runs its session (HA) ends it, the role does not end its own session. Its waiter ends with it. Wait until `supervise status` shows no live process for it.
+1. The role saves a checkpoint; whoever runs its session ends it, the role does not end its own session. Its waiter ends with it. Wait until `supervise status` shows no live process for it.
 2. A human enrols the role: `sassato supervise enroll` is for attended roles; for this path put the role in `--supervised`, `--replace-roles`, `--actuate-roles` and `--real-roles` with `sassato workspace set --supervised … --replace-roles … --actuate-roles … --real-roles …` and register its checkout (`sassato checkout register`) if it is not.
 3. Check that the role holds one task (doing or in review), then ask with `sassato supervise start ROLE --task T --checkout C`, or restart the service and let start-all do it.
 4. Watch `sassato supervise status` and `sassato supervise log --role ROLE --since 10m`. A role whose start failed after its intent is blocked: read the reason, then `sassato supervise unblock ROLE --reason …`.

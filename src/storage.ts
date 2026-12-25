@@ -980,12 +980,14 @@ INSERT INTO schema_migrations VALUES(51,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=51;
 `;
 
-// A workspace names its own categories, so the column no longer lists them; the values stay as they are.
+// A workspace names its own categories, so the column no longer lists them; the feedback mark gets a general name. No value changes.
 const MIGRATION_55 = `
 ALTER TABLE tasks RENAME COLUMN category TO category_from_list;
 ALTER TABLE tasks ADD COLUMN category TEXT;
 UPDATE tasks SET category=category_from_list WHERE category_from_list IS NOT NULL;
 ALTER TABLE tasks DROP COLUMN category_from_list;
+ALTER TABLE tasks RENAME COLUMN johan_feedback TO human_feedback;
+ALTER TABLE task_closings RENAME COLUMN johan_feedback TO human_feedback;
 INSERT INTO schema_migrations VALUES(55,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=55;
 `;

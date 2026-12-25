@@ -384,11 +384,12 @@ for (const provider of ['claude','codex']) {
 
 test('T3737 pick offers obey the model, coordinator, routing, load, memory and open-work gates',t=>{
   const {s}=fixture(t), room={load:0,mem:5000};
-  for(const name of ['fable','hassist','builder'])setRole(s,name,{kind:'agent',provider:'claude',model:'claude-opus'});
+  for(const name of ['lead-role','assistant','builder'])setRole(s,name,{kind:'agent',provider:'claude',model:'claude-opus'});
+  setWorkspaceSettings(s,{orchestrator:'lead-role',assistant:'assistant'});
   setRole(s,'critic',{kind:'agent',provider:'codex',model:'codex'});
   addTask(s,{title:'Someone else',forRole:'a',priority:100});
   const task=addTask(s,{title:'General',needs:'opus'});
-  for(const role of ['fable','hassist','critic'])assert.equal(offeredTask(s,role,room),undefined);
+  for(const role of ['lead-role','assistant','critic'])assert.equal(offeredTask(s,role,room),undefined);
   assert.equal(offeredTask(s,'builder',room),task.id);
   assert.equal(offeredTask(s,'builder',{load:1e6,mem:5000}),undefined);
   assert.equal(offeredTask(s,'builder',{load:0,mem:1}),undefined);

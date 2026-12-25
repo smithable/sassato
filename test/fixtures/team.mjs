@@ -17,6 +17,8 @@ export const fixtureConfig=fileURLToPath(new URL('./team.json',import.meta.url))
 const stripWriterGuards = [...principalWriteGuards.matchAll(/CREATE TRIGGER (principal_writer_\w+)/g)]
   .map(([,name]) => 'DROP TRIGGER '+name+'; ').join('');
 export const stripStandingGrantsSql = `
+ALTER TABLE tasks RENAME COLUMN human_feedback TO johan_feedback;
+ALTER TABLE task_closings RENAME COLUMN human_feedback TO johan_feedback;
 DELETE FROM schema_migrations WHERE version=55;
 DROP TABLE standing_install_uses;
 DROP TABLE standing_install_reviews;

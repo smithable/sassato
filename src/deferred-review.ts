@@ -5,7 +5,7 @@ import { providerOfFamily } from './model-needs.js';
 import { familyOf, isCritical, placementCheck, snapshotOf } from './placement.js';
 import { REPOSITORY } from './pull-requests.js';
 import type { Row, Store } from './storage.js';
-import { assistantOf, assistantWords, workspaceSettings } from './workspace-settings.js';
+import { assistantWords, coordinators, isAssistant, workspaceSettings } from './workspace-settings.js';
 
 const SHA = /^[a-f0-9]{40}$/i;
 const UTC_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
@@ -53,7 +53,7 @@ function orchestrator(s: Store): string {
 }
 function assistant(s: Store): string {
   const actor = caller(s);
-  check(actor === assistantOf(workspaceSettings(s)), `Only ${assistantWords(s)} records or ends a provider shortage`, 3);
+  check(isAssistant(s, actor), `Only ${assistantWords(s)} records or ends a provider shortage`, 3);
   return actor;
 }
 function audit(s: Store, subject: 'mode' | 'shortage' | 'review', key: number, action: string, actor: string, now: string, detail: Row = {}): void {
@@ -273,7 +273,7 @@ export function reconcileDeferredMerge(s: Store, value: string, raw: unknown, no
       merge: commit, merged_at: merge.merged_at, evidence,
     });
     if (mismatch) {
-      const recipients = [...new Set([row.author_role, assistantOf(workspaceSettings(s)), workspaceSettings(s).orchestrator].filter(role => role && role !== actor))];
+      const recipients = [...new Set([row.author_role, ...coordinators(workspaceSettings(s))].filter(role => role && role !== actor))];
       send(s, recipients, `${value} on ${repoNumber(row)} merged with a different base or head. The actual diff is outstanding review debt. See the private record.`,
         { task: `T${row.task_id}`, urgent: true });
     }
@@ -403,7 +403,7 @@ export function closeDeferredReview(s: Store, value: string, raw: unknown, now =
 /** Coordinators see the workspace queue. Other roles see only their own reads and responsibilities. */
 export function listDeferredReviews(s: Store, options: { all?: boolean; id?: string; limit?: number } = {}): Row {
   return s.snapshot(() => {
-    const actor = caller(s), settings = workspaceSettings(s), coordinator = actor === assistantOf(settings) || actor === settings.orchestrator;
+    const actor = caller(s), coordinator = coordinators(workspaceSettings(s)).includes(actor);
     const visible = `(? OR responsible=? OR reviewer=? OR author_role=?)`, params = [Number(coordinator), actor, actor, actor] as const;
     if (options.id) {
       const row = s.get(`SELECT * FROM deferred_reviews WHERE workspace_id=? AND id=? AND ${visible}`, s.ws, itemId(options.id), ...params);

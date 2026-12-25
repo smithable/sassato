@@ -283,7 +283,7 @@ export function send(s: Store, recipients: string[] | 'all', body: string, optio
         check(!facts.length, `Not sent: ${guardReason(facts)}\nIf yours is still needed, repeat it with --seen-facts ${[...(options.seenFacts ?? []), ...facts.map(fact => fact.key)].join(',')}`, 4);
       }
     }
-    // T1270: 'send fable hassist TEXT' sent 'hassist TEXT' to fable. A text that starts with another role's bare name
+    // T1270: 'send one two TEXT' sent 'two TEXT' to one. A text that starts with another role's bare name
     // is refused; a role may start with its own name, as a signature.
     const first = content.trim().split(/\s+/)[0];
     check(first === actor || !s.get('SELECT 1 FROM roles WHERE workspace_id=? AND name=?', s.ws, first),

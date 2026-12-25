@@ -15,7 +15,7 @@ feed was checked and returned no observations. The aggregate uses `null` for fee
 | `usage_events` | `entity_id`, `created_at`, decoded `detail` from the existing `usage-advisory` sample events. Collect only that event type and include the latest prior sample per provider when available. |
 | `alerts` | `at`, `provider`, stable `transition_id` for each observed delivery. The same transition delivered twice counts once. Keep legacy usage warnings outside this feed. |
 | `blocked_reviews` | `task`, `from`, optional `to` for each observed blocked review interval. Use a stable task key. Omit `to` while a block is open. |
-| `ha_coverage` | `from`, `to`, and boolean `available` are required for each verified coverage interval. Gaps remain unknown. |
+| `assistant_coverage` | `from`, `to`, and boolean `available` are required for each verified coverage interval. Gaps remain unknown. |
 | `reviews` | `at`, `task`, `final_commit`, and observed `shadow_pass` and `actual_pass`. Capture shadow advice for the exact final commit during the trial and pair it with the recorded actual decision. Optionally add measured `added_delay_minutes`, `tokens` with `token_source`, and serious `findings` with a stable `id` and `severity`. |
 | `placements` | `at`, `task`, observed `suggested_provider` and `actual_provider`, and `guard_violation` if assessed. Only Claude and Codex pairs count toward comparison. Keep one matched observation per decision. Omit `tier_evidence` until the cross-provider tier comparison has supporting integrated evidence. |
 | `rollback` | `at` and measured boolean `ordinary_pick_restored`, `existing_holds_preserved` and `review_gates_preserved` from a rehearsal. |
@@ -31,5 +31,5 @@ observed transitions and distinguishes an unrecovered reset from a prompt recove
 blocks are clipped to the trial window, and duplicate intervals for a task are merged. Only observed
 token counts with named provenance enter the review total. Effort in existing task stats can be a
 requested value or a model default. Keep unavailable actual effort unknown and avoid causal claims
-for small cohorts. HA reviews the approved trial's seven-day outcome before any separate enablement
+for small cohorts. The assistant reviews the approved trial's seven-day outcome before any separate enablement
 decision.

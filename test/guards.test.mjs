@@ -23,7 +23,7 @@ function fixture(t) {
   return { as, human };
 }
 
-test('a Johan-feedback task does not become a topic, and a topic closed into work is in the closed-since list', (t) => {
+test('a human-feedback task does not become a topic, and a topic closed into work is in the closed-since list', (t) => {
   const { as, human } = fixture(t), a = as('a');
   const feedback = addTask(human, { title: 'His note', humanFeedback: true, forRole: 'a' });
   takeTask(a, feedback.id);
@@ -46,10 +46,10 @@ test('work with newer words not yet answered for does not become a topic', (t) =
 
 test('a fact that carries a human\'s words is corrected by a human, a relay or its writer, not by another agent', (t) => {
   const { as, human } = fixture(t), a = as('a'), b = as('b');
-  setFact(a, 'decisions.said', { body: 'Johan said A', source: 'chat', words: true });
+  setFact(a, 'decisions.said', { body: 'The human said A', source: 'chat', words: true });
   assert.throws(() => setFact(b, 'decisions.said', { body: 'B', source: 'chat', expected_version: 1 }), coded(3));
   assert.throws(() => setFact(b, 'decisions.said', { body: 'x', source: 'chat', expected_version: 1, expires: '2030-01-01' }), coded(3));
-  assert.equal(setFact(a, 'decisions.said', { body: 'Johan said A, and B', source: 'chat', expected_version: 1 }).version, 2, 'its writer');
+  assert.equal(setFact(a, 'decisions.said', { body: 'The human said A, and B', source: 'chat', expected_version: 1 }).version, 2, 'its writer');
   assert.throws(() => setFact(b, 'decisions.said', { body: 'C', source: 'chat', expected_version: 2 }), coded(3), 'still words after its writer corrected it');
   assert.equal(setFact(human, 'decisions.said', { body: 'A again', source: 'chat', expected_version: 2 }).version, 3, 'a human');
   setFact(b, 'decisions.plain', { body: 'plain', source: 'x' });
@@ -74,7 +74,7 @@ test('a tick makes the schedule\'s maker the task\'s creator, and an agent creat
 test('a words note is written only by a human, the task\'s owner or creator, or a relay (T2990)', (t) => {
   const { as, human } = fixture(t), a = as('a'), b = as('b'), c = as('c');
   const task = addTask(a, { title: 'Held by a' }); takeTask(a, task.id);
-  assert.throws(() => noteTask(b, task.id, 'Johan said so', { words: true }), coded(3));
+  assert.throws(() => noteTask(b, task.id, 'The human said so', { words: true }), coded(3));
   noteTask(b, task.id, 'a plain note from anyone');
   noteTask(a, task.id, 'owner words', { words: true });
   noteTask(human, task.id, 'human words', { words: true });

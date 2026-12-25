@@ -31,10 +31,10 @@ function fixture() {
       next: "Verify the result", notes: "private raw notes", evidence: { path: "not-shown" },
     };
     return argv.includes("--after") ? { items: [
-      row("T5", { updated_at: "2026-01-03T03:04:00.000Z", title: "<b>Current work</b>", johan_feedback: true }),
+      row("T5", { updated_at: "2026-01-03T03:04:00.000Z", title: "<b>Current work</b>", human_feedback: true }),
     ], has_more: false } : { items: [
       row("T1", { status: "done", owner: null, for_role: "worker", body: "private raw body" }),
-      row("T2", { title: "Unknown label", labels: "johan-feedback" }),
+      row("T2", { title: "Unknown label", labels: "human-feedback" }),
     ], has_more: true, next_after: "T2" };
   };
   return { calls, read };
@@ -316,8 +316,8 @@ test("ready filters: each with its address and count, opening on the work in pro
   const now = new Date().toISOString(), before = new Date(Date.now() - 3 * 86_400_000).toISOString();
   const items = [
     row("T1"), row("T2", { status: "review" }), row("T3", { status: "open", owner: null, priority: 5 }), row("T4", { status: "open", owner: null, priority: 50 }),
-    row("T5", { status: "open", owner: null, for_role: "alice", priority: 90 }), row("T6", { status: "open", owner: null, human_only: true }), row("T7", { status: "blocked", johan_feedback: true, priority: 7 }),
-    row("T8", { status: "done", completed_at: now, johan_feedback: true }), row("T9", { status: "done", completed_at: before }), row("T10", { status: "dropped", for_role: "alice" }), row("T11", { status: "blocked" }),
+    row("T5", { status: "open", owner: null, for_role: "alice", priority: 90 }), row("T6", { status: "open", owner: null, human_only: true }), row("T7", { status: "blocked", human_feedback: true, priority: 7 }),
+    row("T8", { status: "done", completed_at: now, human_feedback: true }), row("T9", { status: "done", completed_at: before }), row("T10", { status: "dropped", for_role: "alice" }), row("T11", { status: "blocked" }),
   ];
   let allowed = true, code = 3;
   const port = await start(t, async (command) => {

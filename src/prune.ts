@@ -38,7 +38,7 @@ export function closedSince(s: Store, options: { since: string; owner?: string; 
   return s.snapshot(() => {
     if (options.owner) s.role(options.owner);
     if (options.forRole) s.role(options.forRole);
-    const rows = s.all(`SELECT t.id,t.title,t.status,t.owner,t.for_role,coalesce(t.confirmed_at,t.completed_at) AS completed_at,t.johan_feedback,t.closed_by,t.version,t.human_only FROM tasks t WHERE t.workspace_id=? AND t.kind IN ('work','topic') AND t.status IN ('done','dropped') AND ${options.closing ? "t.status='done' AND t.closing_since IS NOT NULL" : 't.closing_since IS NULL'} AND coalesce(t.confirmed_at,t.completed_at)>=?${options.owner ? ' AND t.owner=?' : ''}${options.forRole ? ' AND t.for_role=?' : ''}${options.humanFeedback ? ' AND t.johan_feedback=1' : ''} ORDER BY ${options.closing ? 't.closing_since,t.id' : 'coalesce(t.confirmed_at,t.completed_at),t.id'} LIMIT ?`,
+    const rows = s.all(`SELECT t.id,t.title,t.status,t.owner,t.for_role,coalesce(t.confirmed_at,t.completed_at) AS completed_at,t.human_feedback,t.closed_by,t.version,t.human_only FROM tasks t WHERE t.workspace_id=? AND t.kind IN ('work','topic') AND t.status IN ('done','dropped') AND ${options.closing ? "t.status='done' AND t.closing_since IS NOT NULL" : 't.closing_since IS NULL'} AND coalesce(t.confirmed_at,t.completed_at)>=?${options.owner ? ' AND t.owner=?' : ''}${options.forRole ? ' AND t.for_role=?' : ''}${options.humanFeedback ? ' AND t.human_feedback=1' : ''} ORDER BY ${options.closing ? 't.closing_since,t.id' : 'coalesce(t.confirmed_at,t.completed_at),t.id'} LIMIT ?`,
       s.ws, since, ...(options.owner ? [options.owner] : []), ...(options.forRole ? [options.forRole] : []), limit + 1);
     const settings = options.closing ? workspaceSettings(s) : undefined;
     const items = rows.slice(0, limit).map((r) => {
@@ -53,7 +53,7 @@ export function closedSince(s: Store, options: { since: string; owner?: string; 
       const result = [note, ref].filter(Boolean).join(' · '), shown = [clip(note, ref ? 280 : 400), clip(ref, 117)].filter(Boolean).join(' · ');
       // The Verify line of this closing (T2436), whole, for a script to read without a text search.
       const said = closing.filter((e) => e.action === 'note' || e.action === 'submitted').map((e) => String(e.d.note ?? '')), verify = verifyOf(said);
-      const row = { id: self, status: r.status, closed_at: r.completed_at, holder: r.owner ?? r.for_role ?? null, title: clip(r.title), result: shown, names_result: namesResult(result, self), human_feedback: Boolean(r.johan_feedback), johan_feedback: Boolean(r.johan_feedback), verify };
+      const row = { id: self, status: r.status, closed_at: r.completed_at, holder: r.owner ?? r.for_role ?? null, title: clip(r.title), result: shown, names_result: namesResult(result, self), human_feedback: Boolean(r.human_feedback), verify };
       // A close waiting for a second session shows its Evidence line too, so a batch is judged in one read.
       return options.closing ? { ...row, status: 'closing', closed_by: r.closed_by, version: r.version, confirm: `${self}@${r.version}`, confirmer: confirmerOf(settings!, r) ?? null, evidence: evidenceOf(said) } : row;
     });

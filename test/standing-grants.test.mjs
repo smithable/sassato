@@ -23,7 +23,7 @@ const cli = resolve('bin/sassato.js');
 const linux = { skip: process.platform !== 'linux' };
 const ok = result => { assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
 const refused = (result, message) => { assert.notEqual(result.status, 0); assert.match(result.stderr, message); };
-const remote = { as: 'human', caller: 'hassist' };
+const remote = { as: 'human', caller: 'assistant' };
 const human = { as: 'human', caller: 'human' };
 
 function fixture(t) {
@@ -36,10 +36,10 @@ function fixture(t) {
   execFileSync('git', ['init', '-q', worktree]);
   initWorkspace(s, 'fixture', { roles: [
     { name: 'human', kind: 'human' }, { name: 'other-human', kind: 'human' },
-    { name: 'hassist', kind: 'agent' }, { name: 'other-relay', kind: 'agent' },
+    { name: 'assistant', kind: 'agent' }, { name: 'other-relay', kind: 'agent' },
     { name: 'gemini-reviewer', kind: 'agent', provider: 'gemini', model: 'gemini-fixture', working_dir: worktree },
   ] });
-  setWorkspaceSettings(s, { human_relays: { human: ['hassist', 'other-relay'] }, said_relays: ['hassist', 'other-relay'] });
+  setWorkspaceSettings(s, { assistant: 'assistant', human_relays: { human: ['assistant', 'other-relay'] }, said_relays: ['assistant', 'other-relay'] });
   const checkout = registerCheckout(s, worktree);
   const task = addTask(s, { title: 'Review the fixture packet', forRole: 'gemini-reviewer', type: 'review' });
   const input = join(dir, 'packet.txt'), guard = join(dir, 'guard.mjs'), adc = join(dir, 'private-adc.json');
@@ -78,7 +78,7 @@ else console.log(JSON.stringify({response:JSON.stringify({covered:['fixture'],un
   };
   writeProfile();
   const writeSpec = (overrides = {}) => {
-    writeFileSync(spec, JSON.stringify({ human: 'human', relay: 'hassist', expiresAt: null,
+    writeFileSync(spec, JSON.stringify({ human: 'human', relay: 'assistant', expiresAt: null,
       actions: [{ kind: 'gemini-review', profile: file, maxProfileMinutes: 10 }], exclusions: [], ...overrides }));
     return spec;
   };
@@ -90,11 +90,11 @@ else console.log(JSON.stringify({response:JSON.stringify({covered:['fixture'],un
   });
   const start = (grant, changes, actor = remote) => run(['launch', 'gemini-reviewer', '--gemini-live-review', file,
     '--profile-digest', writeProfile(changes), '--approved-by-human', grant], actor);
-  const preview = (overrides) => ok(run(['grant','preview',writeSpec(overrides)],{as:'hassist',caller:'hassist'}));
+  const preview = (overrides) => ok(run(['grant','preview',writeSpec(overrides)],{as:'assistant',caller:'assistant'}));
   const issue = () => ok(run(['grant','issue',preview().grant])).grant;
   let sequence = 0;
   const said = words => Number(s.run(`INSERT INTO said(workspace_id,key,human,relayed_by,said_at,recorded_at,text,from_hook)
-    VALUES(?,?,?,?,?,?,?,1)`, s.ws, `decision-${++sequence}`, 'human', 'hassist', new Date().toISOString(), new Date().toISOString(), words).lastInsertRowid);
+    VALUES(?,?,?,?,?,?,?,1)`, s.ws, `decision-${++sequence}`, 'human', 'assistant', new Date().toISOString(), new Date().toISOString(), words).lastInsertRowid);
   return { s, db, task, checkout, profile, file, writeSpec, run, start, preview, issue, said, writeProfile,
     allowSuccess: () => writeFileSync(success,'confirmed'), keepRunning:()=>writeFileSync(linger,'hold'), args, environment };
 }
@@ -118,7 +118,7 @@ test('one preview decision binds the named relay and the immutable effective rev
 });
 
 test('one recorded human answer issues its exact preview and withdrawal prevents use', linux, t => {
-  const f = fixture(t), draft = f.preview(), relay = { as:'hassist', caller:'hassist' };
+  const f = fixture(t), draft = f.preview(), relay = { as:'assistant', caller:'assistant' };
   const requested = ok(f.run(['add','Standing approval decision'],relay));
   const asked = ok(f.run(['ask-human',requested.id,'Approve this standing review scope?', '--for','human','--command',draft.issue],relay));
   const words = 'Yes, approve this preview.';
@@ -191,9 +191,9 @@ test('beta end closes install actions independently of advisory actions', linux,
   ok(f.run(['grant','issue',draft.grant]));
   endStandingGrantBeta(f.s);
   assert.deepEqual(ok(f.run(['grant','show',draft.grant])).actions.map(action=>action.ended),[false,true]);
-  f.s.relay = 'hassist';
+  f.s.relay = 'assistant';
   const prior = process.env.SASSATO_ROLE;
-  process.env.SASSATO_ROLE = 'hassist';
+  process.env.SASSATO_ROLE = 'assistant';
   try { assert.throws(()=>checkStandingGrant(f.s,draft.grant,{ ...install,commit:'a'.repeat(40) }),/terminal condition/); }
   finally { if (prior===undefined) delete process.env.SASSATO_ROLE; else process.env.SASSATO_ROLE=prior; }
 });
@@ -204,8 +204,8 @@ test('a started review can outlive profile freshness but not standing consent', 
   ok(f.run(['grant','issue',grant]));
   const action = { kind:'gemini-review', profile:{ ...f.profile, expiresAt:start+30_000 } };
   const previous = process.env.SASSATO_ROLE;
-  process.env.SASSATO_ROLE = 'hassist';
-  f.s.relay = 'hassist';
+  process.env.SASSATO_ROLE = 'assistant';
+  f.s.relay = 'assistant';
   t.mock.timers.enable({ apis:['Date'], now:start });
   try {
     const queued = reserveStandingUse(f.s,grant,action,'queued');
@@ -232,7 +232,7 @@ test('revocation cancels a running Gemini use and restores its claim', linux, as
   const f=fixture(t), grant=f.issue();
   f.keepRunning();
   const args=f.args(['launch','gemini-reviewer','--gemini-live-review',f.file,'--profile-digest',f.writeProfile(),'--approved-by-human',grant],'human');
-  const child=spawn(process.execPath,args,{env:f.environment('hassist'),stdio:'ignore'});
+  const child=spawn(process.execPath,args,{env:f.environment('assistant'),stdio:'ignore'});
   const done=new Promise((res,rej)=>{child.once('error',rej);child.once('exit',res);});
   const deadline=Date.now()+10_000;
   try {
@@ -277,7 +277,7 @@ syncBuiltinESMExports();
     const commandArgs = f.args(['launch', 'gemini-reviewer', '--gemini-live-review', f.file,
       '--profile-digest', digest, '--approved-by-human', grant], 'human');
     const result = spawnSync(process.execPath, ['--import', preload, ...commandArgs], {
-      env: f.environment('hassist'), encoding: 'utf8', timeout: 20_000,
+      env: f.environment('assistant'), encoding: 'utf8', timeout: 20_000,
     });
     assert.equal(result.status, 4, result.stderr);
     assert.equal(result.stdout, '');
@@ -300,12 +300,12 @@ import {Store} from './dist/storage.js';
 import {parseReviewProfile} from './dist/gemini-review-profile.js';
 import {reserveStandingUse} from './dist/standing-grants.js';
 const [db, file, grant] = process.argv.slice(1);
-const s = new Store(db,'human'); s.use('fixture'); s.relay='hassist';
+const s = new Store(db,'human'); s.use('fixture'); s.relay='assistant';
 try { console.log(reserveStandingUse(s,grant,{kind:'gemini-review',profile:parseReviewProfile(readFileSync(file),true)},'synthetic-digest')); }
 catch (error) { console.error(error.message); process.exitCode=Number(error.code??1); }
 finally { s.close(); }`;
   const race = () => new Promise((resolve,reject) => {
-    const child=spawn(process.execPath,['--input-type=module','-e',code,f.db,f.file,grant],{env:f.environment('hassist'),stdio:'ignore'});
+    const child=spawn(process.execPath,['--input-type=module','-e',code,f.db,f.file,grant],{env:f.environment('assistant'),stdio:'ignore'});
     child.once('error',reject); child.once('exit',resolve);
   });
   assert.deepEqual((await Promise.all([race(),race()])).sort(),[0,4]);
@@ -321,7 +321,7 @@ finally { s.close(); }`;
 test('upgrading schema 53 retains one-shot use and creates no standing grant', t => {
   const f = fixture(t), entry=f.said('Fixture one-shot decision.');
   f.s.run(`INSERT INTO relay_actions(entry,workspace_id,human,relay,command,action,invoked_at,finished_at,exit_code)
-    VALUES(?,?,?,?,?,?,?,?,?)`,entry,f.s.ws,'human','hassist','[]','[]',new Date().toISOString(),new Date().toISOString(),0);
+    VALUES(?,?,?,?,?,?,?,?,?)`,entry,f.s.ws,'human','assistant','[]','[]',new Date().toISOString(),new Date().toISOString(),0);
   f.s.db.exec(stripStandingGrantsSql+'PRAGMA user_version=53;');
   assert.equal(ok(f.run(['migrate'])).schema,54);
   assert.equal(f.s.get('SELECT exit_code FROM relay_actions WHERE entry=?',entry).exit_code,0);
@@ -359,7 +359,7 @@ function installFixture(t) {
 
 async function asRelay(s, action) {
   const prior = process.env.SASSATO_ROLE;
-  process.env.SASSATO_ROLE='hassist'; s.relay='hassist';
+  process.env.SASSATO_ROLE='assistant'; s.relay='assistant';
   try { return await action(); }
   finally { s.relay=null; if(prior===undefined)delete process.env.SASSATO_ROLE;else process.env.SASSATO_ROLE=prior; }
 }
@@ -415,7 +415,7 @@ test('revocation during inert installation preparation prevents the switch', lin
       const child=spawn(process.execPath,['-e','process.stdin.resume()'],{stdio:['pipe','ignore','ignore']});
       setImmediate(()=>{
         s.relay=null;
-        try { revokeStandingGrant(s,grant); } finally { s.relay='hassist'; }
+        try { revokeStandingGrant(s,grant); } finally { s.relay='assistant'; }
         try { authorizeStandingInstallSwitch(s,`GU${use}`,request.commit,f.evidence.replayBuild,request.ciRun,runtime.installed,()=>true); }
         catch(error) { switchRefusal=error; }
         finally { child.stdin.end(); }

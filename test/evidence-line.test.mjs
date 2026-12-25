@@ -81,7 +81,7 @@ test('a path in the Evidence line that is not on disk is a warning, not a refusa
 });
 
 // T3758: the closing note and the close in one command, and a refusal that names what is missing.
-const marked = (f) => { const r = f.run('alice', ['add', 'His report', '--for', 'builder', '--johan-feedback']); assert.equal(r.status, 0, r.stderr); const id = /T\d+/.exec(r.stdout)[0]; assert.equal(f.run('builder', ['take', id]).status, 0); return id; };
+const marked = (f) => { const r = f.run('alice', ['add', 'His report', '--for', 'builder', '--human-feedback']); assert.equal(r.status, 0, r.stderr); const id = /T\d+/.exec(r.stdout)[0]; assert.equal(f.run('builder', ['take', id]).status, 0); return id; };
 const show = (f, id) => JSON.parse(f.run('builder', ['show', id, '--json']).stdout);
 const notes = (f, id) => { const s = new Store(join(f.dir, 'state.db'), undefined, {}); try { s.use('team'); return s.all("SELECT detail FROM events WHERE entity='task' AND entity_id=? AND action='note' ORDER BY id", id).map((e) => JSON.parse(e.detail).note); } finally { s.close(); } };
 

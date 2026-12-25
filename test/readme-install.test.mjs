@@ -97,10 +97,18 @@ test('the web view steps name every file the page is made of', () => {
 
 test('the page, the unit files and the examples name no person or team', () => {
   const paths = [...['examples', 'deploy'].flatMap((folder) => readdirSync(join(root, folder)).map((name) => join(folder, name))),
-    ...readdirSync(join(root, 'web')).filter((name) => /\.(mjs|service|timer)$/.test(name) && name !== 'release-evidence.mjs').map((name) => join('web', name))];
-  const named = /Johan|johan(?!_feedback|Feedback)|hassist|\bHA\b|\b[Tt]he beta\b|Mariehamn|[Ss]mithable(?!\.ai|\/)/;
+    ...readdirSync(join(root, 'web')).filter((name) => /\.(mjs|service|timer)$/.test(name)).map((name) => join('web', name))];
+  const named = /Johan|johan|hassist|\bHA\b|\b[Tt]he beta\b|Mariehamn|[Ss]mithable(?!\.ai|\/)/;
   assert.deepEqual(paths.flatMap((path) => readFileSync(join(root, path), 'utf8').split('\n')
     .filter((line) => named.test(line)).map((line) => `${path}: ${line.trim()}`)), []);
+});
+
+test('the program itself names no person, role or repository of one team', () => {
+  const walk = (folder) => readdirSync(join(root, folder), { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? walk(join(folder, entry.name)) : [join(folder, entry.name)]);
+  // The mark's column as the first migrations made it; the newest renames it.
+  const migrations = /^ALTER TABLE tasks (ADD|RENAME) COLUMN johan_feedback|^ALTER TABLE task_closings RENAME COLUMN johan_feedback|^ {2}johan_feedback INTEGER/;
+  assert.deepEqual(['src', 'bin', 'scripts', 'web'].flatMap(walk).filter((path) => !path.endsWith('.pyc')).flatMap((path) => readFileSync(join(root, path), 'utf8').split('\n')
+    .filter((line) => /johan|hassist|smithable\/smithable|@smithable|smithable\.ai/i.test(line) && !(path === 'src/storage.ts' && migrations.test(line))).map((line) => `${path}: ${line.trim().slice(0, 160)}`)), []);
 });
 
 test('the commands in shipped documents name no person or team', () => {
@@ -111,7 +119,7 @@ test('the commands in shipped documents name no person or team', () => {
     const inline = [...text.replace(/```[\s\S]*?```/g, '').matchAll(/`([^`\n]*--[^`\n]*)`/g)].map((match) => match[1]);
     return [...fences(text), ...inline, ...text.match(/\{"version":1,"controller_id"[^`]*\}/g) ?? []].map((command) => `${path}: ${command}`);
   });
-  // This setup's roles and people; `--johan-feedback` is the name of a flag the program has.
-  const named = /\bfable\b(?!-)|Fable|hassist|(?<!-)\bjohan\b(?!-feedback)|Johan|--as ha\b|--workspace smithable/;
+  // This setup's roles and people.
+  const named = /\bfable\b(?!-)|Fable|hassist|\bjohan|Johan|--as ha\b|--workspace smithable/;
   assert.deepEqual(commands.flatMap((command) => command.split('\n').filter((line) => named.test(line)).map((line) => `${command.split(':')[0]}: ${line.trim()}`)), []);
 });

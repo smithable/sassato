@@ -17,7 +17,7 @@ import { recordReviewMode, recordReviewShortage } from '../dist/deferred-review.
 import { clearHold, setHold } from '../dist/install-hold.js';
 import { checkInstallOperator } from '../dist/supervisor-install.js';
 import { installReplayConfiguration } from '../dist/standing-install.js';
-import { assistantOf, categoriesOf, coordinators, parseCategories, setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
+import { categoriesOf, coordinators, isAssistant, parseCategories, setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { readEvidence } from '../dist/release-evidence.js';
 import { named, parseHealth } from '../web/release-evidence.mjs';
 
@@ -37,13 +37,17 @@ function fixture(t, roles = []) {
 }
 const code = (n) => (error) => error.code === n;
 
-test('the assistant is the role a human names, and the old one keeps nothing', (t) => {
-  const { s, as } = fixture(t, ['hassist', 'keeper']), soon = new Date(Date.now() + 3_600_000).toISOString();
+test('the assistant is the role a human names, and nobody until then', (t) => {
+  const { s, as } = fixture(t, ['other', 'keeper']), soon = new Date(Date.now() + 3_600_000).toISOString();
   recordReviewMode(s, { beta: true, fast_mode: true, expires_at: soon, evidence: 'Recorded beta and fast mode' });
   const shortage = () => recordReviewShortage(s, { provider: 'claude', expires_at: soon, evidence: 'Verified provider usage shortage' });
-  assert.equal(assistantOf(workspaceSettings(s)), 'hassist');
-  assert.equal(as('hassist', () => setHold(s, 'install', 'one')).state, 'set'); as('hassist', () => clearHold(s, 'install'));
-  assert.throws(() => as('keeper', () => setHold(s, 'install', 'one')), /Only a human or hassist/);
+  for (const role of ['other', 'keeper']) assert.throws(() => as(role, () => setHold(s, 'install', 'one')), /Only a human or the assistant role \(workspace set --assistant ROLE\)/);
+  assert.throws(() => as('keeper', shortage), code(3));
+  assert.throws(() => checkInstallOperator(s, 'keeper', undefined, false), code(3));
+  // With nobody named, a human without a relay is not taken for the assistant either.
+  s.relay = null;
+  assert.equal(isAssistant(s, s.relay), false); assert.equal(isAssistant(s, undefined), false);
+  assert.deepEqual(coordinators(workspaceSettings(s)), []);
   const before = installReplayConfiguration(s).configurationFingerprint;
 
   assert.throws(() => as('keeper', () => setWorkspaceSettings(s, { assistant: 'keeper' })), code(3));
@@ -51,22 +55,17 @@ test('the assistant is the role a human names, and the old one keeps nothing', (
   assert.throws(() => setWorkspaceSettings(s, { assistant: 'nobody' }));
   setWorkspaceSettings(s, { assistant: 'keeper', orchestrator: 'a' });
   assert.notEqual(installReplayConfiguration(s).configurationFingerprint, before, 'an installation grant is bound to who may use it');
-  assert.deepEqual(coordinators(workspaceSettings(s)), ['fable', 'keeper', 'a']);
-  assert.ok(barredRoles(s).includes('keeper') && !barredRoles(s).includes('hassist'));
+  assert.deepEqual(coordinators(workspaceSettings(s)), ['a', 'keeper']);
+  assert.ok(barredRoles(s).includes('keeper') && !barredRoles(s).includes('other'));
   assert.equal(as('keeper', () => setHold(s, 'install', 'two')).set_by, 'keeper'); as('keeper', () => clearHold(s, 'install'));
-  assert.throws(() => as('hassist', () => setHold(s, 'install', 'two')), /Only a human or keeper/);
-  assert.throws(() => as('hassist', shortage), /Only keeper records/);
+  assert.throws(() => as('other', () => setHold(s, 'install', 'two')), /Only a human or keeper/);
+  assert.throws(() => as('other', shortage), /Only keeper records/);
   assert.ok(as('keeper', shortage).notice);
   assert.doesNotThrow(() => checkInstallOperator(s, 'keeper', undefined, false));
-  assert.throws(() => checkInstallOperator(s, 'hassist', undefined, false), code(3));
+  assert.throws(() => checkInstallOperator(s, 'other', undefined, false), code(3));
 
   setWorkspaceSettings(s, { assistant: undefined });
-  assert.equal(assistantOf(workspaceSettings(s)), 'hassist');
-});
-
-test('a workspace with no assistant is told how to name one', (t) => {
-  const { s, as } = fixture(t);
-  assert.throws(() => as('a', () => setHold(s, 'install', 'one')), /Only a human or the assistant role \(workspace set --assistant ROLE\)/);
+  assert.throws(() => as('keeper', shortage), code(3));
 });
 
 test('a workspace has its own categories, and each kind means what the default ones did', (t) => {
@@ -112,14 +111,14 @@ test('a list of categories that cannot be read is refused', (t) => {
 });
 
 test('an older database keeps its categories and takes new ones', (t) => {
-  const { s, db } = fixture(t), task = addTask(s, { title: 'Sized', category: 'engine', size: 'small' }), plain = addTask(s, { title: 'Unset' });
+  const { s, db } = fixture(t), task = addTask(s, { title: 'Sized', category: 'engine', size: 'small', humanFeedback: true }), plain = addTask(s, { title: 'Unset' });
   s.db.exec(`${stripStandingGrantsSql}
     ALTER TABLE tasks RENAME COLUMN category TO c; ALTER TABLE tasks ADD COLUMN category TEXT CHECK(category IN ('engine','docs')); UPDATE tasks SET category=c; ALTER TABLE tasks DROP COLUMN c;
     PRAGMA user_version=53`);
   s.close();
   const again = new Store(db, 'human'); again.use('team'); t.after(() => again.close());
   assert.equal(again.get('PRAGMA user_version').user_version, SCHEMA_VERSION);
-  assert.deepEqual([task, plain].map(({ id }) => { const row = again.task(id); return [row.category, row.size, row.version]; }), [['engine', 'small', 1], [null, null, 1]]);
+  assert.deepEqual([task, plain].map(({ id }) => { const row = again.task(id); return [row.category, row.size, row.human_feedback, row.version]; }), [['engine', 'small', 1, 1], [null, null, 0, 1]]);
   setWorkspaceSettings(again, { categories: { api: 'build' } });
   assert.equal(addTask(again, { title: 'New', category: 'api' }).category, 'api');
   assert.deepEqual(again.all('PRAGMA integrity_check').map((row) => row.integrity_check), ['ok']);
@@ -133,32 +132,31 @@ test('the release is made of the repositories the workspace names', (t) => {
   const state = () => readEvidence(path, now, workspaceSettings(s).release_repositories).state;
   proof('example/app'); assert.equal(state(), 'current');
   proof('example/app', 'example/more'); assert.equal(state(), 'failed');
-  proof('smithable/smithable-cloud', 'smithable/smithable'); assert.equal(state(), 'failed');
-  setWorkspaceSettings(s, { release_repositories: undefined }); assert.equal(state(), 'current');
+  proof('example/more'); assert.equal(state(), 'failed');
+  proof('example/app'); setWorkspaceSettings(s, { release_repositories: undefined }); assert.equal(state(), 'missing');
   for (const wrong of [[], ['app'], ['example/app', 'example/app'], ['Example/App'], 'example/app'])
     assert.throws(() => setWorkspaceSettings(s, { release_repositories: wrong }), /release_repositories lists/);
 });
 
 test('the release timer reads any service and its clones from the environment', () => {
-  const path = '/tmp/release.json', two = { RELEASE_CLOUD_CLONE: '/a', RELEASE_ENGINE_CLONE: '/b' };
-  assert.deepEqual(named({ RELEASE_EVIDENCE: path, ...two }).clones, { 'smithable/smithable-cloud': '/a', 'smithable/smithable': '/b' });
+  const path = '/tmp/release.json';
   const own = named({ RELEASE_EVIDENCE: path, RELEASE_HEALTH: 'https://example.com/health', RELEASE_CLONES: 'Example/App=/a, example/web=/b,example/api=/c' });
-  assert.deepEqual([own.address, own.repositories, own.clones['example/app']], ['https://example.com/health', ['example/app', 'example/web', 'example/api'], '/a']);
-  assert.deepEqual(parseHealth('ok 20260102110000 abc1234 def5678 aaa1111\n', own.repositories), { 'example/app': 'abc1234', 'example/web': 'def5678', 'example/api': 'aaa1111' });
-  assert.throws(() => parseHealth('ok 20260102110000 abc1234 def5678\n', own.repositories), /did not name a release/);
+  assert.deepEqual([own.address, Object.keys(own.clones), own.clones['example/app']], ['https://example.com/health', ['example/app', 'example/web', 'example/api'], '/a']);
+  assert.deepEqual(parseHealth('ok 20260102110000 abc1234 def5678 aaa1111\n', Object.keys(own.clones)), { 'example/app': 'abc1234', 'example/web': 'def5678', 'example/api': 'aaa1111' });
+  assert.throws(() => parseHealth('ok 20260102110000 abc1234 def5678\n', Object.keys(own.clones)), /did not name a release/);
   const list = { RELEASE_CLONES: 'example/app=/a' }, health = { RELEASE_HEALTH: 'https://example.com/health' };
-  for (const wrong of [{}, { RELEASE_CLOUD_CLONE: '/a' }, list, { ...two, ...health }, { ...list, RELEASE_HEALTH: 'http://example.com' }, { ...health, RELEASE_CLONES: 'app=/a' }, { ...health, RELEASE_CLONES: 'example/app=/a,example/app=/b' }])
+  for (const wrong of [{}, list, health, { ...list, RELEASE_HEALTH: 'http://example.com' }, { ...health, RELEASE_CLONES: 'app=/a' }, { ...health, RELEASE_CLONES: 'example/app=/a,example/app=/b' }])
     assert.throws(() => named({ RELEASE_EVIDENCE: path, ...wrong }), /RELEASE_/, JSON.stringify(wrong));
 });
 
 test('the names are set and taken back on the command line, by a human only', (t) => {
   const { run } = fixture(t, ['keeper']), set = (...args) => run('human', 'workspace', 'set', ...args, '--json');
-  const done = set('--assistant', 'keeper', '--categories', 'api=build,ops', '--release-repositories', 'Example/App,example/web'); assert.equal(done.status, 0, done.stderr);
+  const done = set('--assistant', 'keeper', '--categories', 'api=build,ops', '--release-repositories', 'Example/App,example/web', '--remote-repository', 'example/queue'); assert.equal(done.status, 0, done.stderr);
   const settings = JSON.parse(done.stdout);
-  assert.deepEqual([settings.assistant, settings.categories, settings.release_repositories], ['keeper', { api: 'build', ops: 'plain' }, ['example/app', 'example/web']]);
+  assert.deepEqual([settings.assistant, settings.categories, settings.release_repositories, settings.remote_repository], ['keeper', { api: 'build', ops: 'plain' }, ['example/app', 'example/web'], 'example/queue']);
   assert.notEqual(run('a', 'workspace', 'set', '--assistant', 'a').status, 0);
   assert.equal(run('a', 'add', 'Mine', '--category', 'api').status, 0);
-  const back = JSON.parse(set('--assistant', 'none', '--categories', 'default', '--release-repositories', 'default').stdout);
-  assert.deepEqual([back.assistant, back.categories, back.release_repositories], [undefined, undefined, undefined]);
+  const back = JSON.parse(set('--assistant', 'none', '--categories', 'default', '--release-repositories', 'none', '--remote-repository', 'none').stdout);
+  assert.deepEqual([back.assistant, back.categories, back.release_repositories, back.remote_repository], [undefined, undefined, undefined, undefined]);
   assert.match(run('a', 'add', 'Mine', '--category', 'api').stderr, /Unknown category api; use one of: engine/);
 });

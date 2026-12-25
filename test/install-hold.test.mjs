@@ -24,8 +24,8 @@ function fixture(t) {
   writeFileSync(meminfo, `MemTotal: ${20_000 * 1024} kB\nMemAvailable: ${16_000 * 1024} kB\n`);
   process.env.SASSATO_JOB_MEMINFO = meminfo; process.env.SASSATO_JOB_CORES = '8';
   const config = JSON.parse(readFileSync(fixtureConfig, 'utf8'));
-  config.roles.push(...['hassist', 'supervisor'].map(name => ({ name, provider: 'claude', model: 'fixture-model' })));
-  const init = new Store(db, 'human', { create: true }); initWorkspace(init, 'team', config); init.close();
+  config.roles.push(...['assistant', 'supervisor'].map(name => ({ name, provider: 'claude', model: 'fixture-model' })));
+  const init = new Store(db, 'human', { create: true }); initWorkspace(init, 'team', config); init.use('team'); setWorkspaceSettings(init, { assistant: 'assistant' }); init.close();
   const store = role => { const x = new Store(db, role); x.use('team'); t.after(() => { try { x.close(); } catch {} }); return x; };
   return { db, store };
 }
@@ -36,18 +36,18 @@ const holdEvents = s => s.all("SELECT actor,action,detail FROM events WHERE enti
 const room = { load: 0.5, mem: 8000 };
 const after = () => Date.now() + HOLD_MINUTES * 60_000 + 1000;
 
-test('only a human or hassist sets or clears it; one at a time; an unknown hold or a second line is refused', t => {
+test('only a human or assistant sets or clears it; one at a time; an unknown hold or a second line is refused', t => {
   const f = fixture(t);
-  assert.throws(() => setHold(f.store('a'), 'install', 'new build'), /Only a human or hassist/);
+  assert.throws(() => setHold(f.store('a'), 'install', 'new build'), /Only a human or assistant/);
   assert.throws(() => setHold(f.store('human'), 'deploy', 'x'), /Unknown hold/);
   assert.throws(() => setHold(f.store('human'), 'install', 'one\ntwo'), /one line/);
   assert.throws(() => clearHold(f.store('human'), 'install'), /No install hold is set/);
-  const set = setHold(f.store('hassist'), 'install', 'sassato 1.2.3');
-  assert.equal(set.state, 'set'); assert.equal(set.set_by, 'hassist');
+  const set = setHold(f.store('assistant'), 'install', 'sassato 1.2.3');
+  assert.equal(set.state, 'set'); assert.equal(set.set_by, 'assistant');
   assert.throws(() => setHold(f.store('human'), 'install', 'again'), /set already/);
-  assert.throws(() => clearHold(f.store('a'), 'install'), /Only a human or hassist/);
+  assert.throws(() => clearHold(f.store('a'), 'install'), /Only a human or assistant/);
   assert.equal(clearHold(f.store('human'), 'install').how, 'by human');
-  assert.deepEqual(holdEvents(f.store('human')).map(e => [e.actor, e.action]), [['hassist', 'set'], ['human', 'cleared']], 'the audit log has both');
+  assert.deepEqual(holdEvents(f.store('human')).map(e => [e.actor, e.action]), [['assistant', 'set'], ['human', 'cleared']], 'the audit log has both');
 });
 
 test('only live roles get the urgent line when it is set and when it is cleared; context shows it meanwhile', t => {
@@ -93,7 +93,7 @@ test('a job already waiting keeps waiting through the hold and is admitted after
   assert.equal(admit(a, id, machine()).start, true);
 });
 
-test(`it ends by itself after ${HOLD_MINUTES} minutes: recorded once, live roles and hassist told which way`, t => {
+test(`it ends by itself after ${HOLD_MINUTES} minutes: recorded once, live roles and assistant told which way`, t => {
   const f = fixture(t), human = f.store('human');
   live(f, 'a');
   const set = setHold(human, 'install', 'sassato 1.2.3');
@@ -103,7 +103,7 @@ test(`it ends by itself after ${HOLD_MINUTES} minutes: recorded once, live roles
   assert.equal(settleHold(sup, Date.parse(set.ends_at) - 1000), undefined, 'not before');
   assert.match(settleHold(sup, later).how, new RegExp(`${HOLD_MINUTES} minutes passed`));
   assert.equal(settleHold(sup, later), undefined, 'once');
-  assert.match(mailTo(sup, 'hassist').at(-1).body, /\(sassato 1\.2\.3\) ended by itself: 45 minutes passed/, 'hassist is told, live or not');
+  assert.match(mailTo(sup, 'assistant').at(-1).body, /\(sassato 1\.2\.3\) ended by itself: 45 minutes passed/, 'assistant is told, live or not');
   assert.match(mailTo(sup, 'a').at(-1).body, /ended by itself: 45 minutes passed/);
   assert.equal(mailTo(sup, 'b').length, 0);
   assert.equal(JSON.parse(holdEvents(sup).at(-1).detail).by, 'itself');
@@ -117,13 +117,13 @@ const newer = (set, build = 'new') => ({ build, built_at: new Date(Date.parse(se
 test('a build built after the hold ends it; an older build, any of its processes, never does', t => {
   const f = fixture(t), sup = f.store('supervisor');
   settleHold(sup, Date.now(), old); // the old supervisor ran before the install
-  const set = setHold(f.store('hassist'), 'install', 'install build new', old);
+  const set = setHold(f.store('assistant'), 'install', 'install build new', old);
   assert.equal(settleHold(sup, Date.now(), old), undefined, 'the old build keeps it');
   assert.equal(settleHold(f.store('a'), Date.now(), old), undefined, 'so does another process of it');
   assert.ok(holdActive(sup, Date.now(), old));
   assert.ok(holdActive(sup), 'a new build is held until its first writing command records it');
   assert.match(settleHold(sup, undefined, newer(set)).how, /the new build new started/);
-  assert.match(mailTo(sup, 'hassist').at(-1).body, /ended by itself: the new build new started/);
+  assert.match(mailTo(sup, 'assistant').at(-1).body, /ended by itself: the new build new started/);
   assert.equal(holdActive(sup, Date.now(), old), undefined, 'recorded, the old build reads no hold either');
 });
 
@@ -131,7 +131,7 @@ test('a new build seen in another workspace ends the hold for the old supervisor
   const f = fixture(t), sup = f.store('supervisor');
   const other = new Store(f.db, 'human'); t.after(() => { try { other.close(); } catch {} });
   initWorkspace(other, 'other', fixtureConfig); other.use('other');
-  const set = setHold(f.store('hassist'), 'install', 'install build new', old);
+  const set = setHold(f.store('assistant'), 'install', 'install build new', old);
   assert.equal(settleHold(other, undefined, newer(set)), undefined, 'the other workspace says the build exists and writes no end');
   assert.equal(holdActive(sup, Date.now(), old), undefined, 'the old supervisor reads it as ended');
   assert.match(settleHold(sup, Date.now(), old).how, /the new build new started/, 'and records the end where it was set');
@@ -139,7 +139,7 @@ test('a new build seen in another workspace ends the hold for the old supervisor
 
 test('a new build first seen after the 45 minutes did not end the hold: its time did, read alike everywhere', t => {
   const f = fixture(t), sup = f.store('supervisor');
-  const set = setHold(f.store('hassist'), 'install', 'install build new', old), hold = holdActive(sup);
+  const set = setHold(f.store('assistant'), 'install', 'install build new', old), hold = holdActive(sup);
   // The new build's record as a writer that first ran a minute after the deadline leaves it.
   sup.run("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,'build','new','a','seen',?,?)", sup.ws, JSON.stringify({ built_at: newer(set).built_at }), new Date(Date.parse(set.ends_at) + 60_000).toISOString());
   assert.equal(endedBy(sup, hold, Date.parse(set.ends_at) - 1000), undefined, 'not before its time');
@@ -153,10 +153,10 @@ test('a late clear is not refused: it records the end it found, or returns the e
   const again = clearHold(human, 'install', old);
   assert.equal(again.already, true); assert.match(again.how, /45 minutes passed/);
   const second = setHold(human, 'install', 'second', old);
-  const late = clearHold(f.store('hassist'), 'install', newer(second));
+  const late = clearHold(f.store('assistant'), 'install', newer(second));
   assert.equal(late.state, 'cleared'); assert.equal(late.how, 'the new build new started');
   const third = setHold(human, 'install', 'third', old);
-  setHold(f.store('hassist'), 'install', 'fourth', newer(third, 'newer'));
+  setHold(f.store('assistant'), 'install', 'fourth', newer(third, 'newer'));
   assert.deepEqual(holdEvents(human).map(e => [e.action, JSON.parse(e.detail).by ?? null]),
     [['set', null], ['cleared', 'itself'], ['set', null], ['cleared', 'itself'], ['set', null], ['cleared', 'itself'], ['set', null]], 'a new set keeps the earlier end');
 });
@@ -201,7 +201,7 @@ test('once the hold has ended, a new build writes nothing in any workspace: no w
   const f = fixture(t), sup = f.store('supervisor');
   const other = new Store(f.db, 'human'); t.after(() => { try { other.close(); } catch {} });
   initWorkspace(other, 'other', fixtureConfig); other.use('other');
-  const set = setHold(f.store('hassist'), 'install', 'install build new', old);
+  const set = setHold(f.store('assistant'), 'install', 'install build new', old);
   settleHold(other, undefined, newer(set, 'first')); // the first new build, in the other workspace: the end stays unrecorded
   assert.equal(holdEvents(sup).at(-1).action, 'set');
   const count = () => other.get('SELECT count(*) n FROM events').n;
@@ -209,7 +209,7 @@ test('once the hold has ended, a new build writes nothing in any workspace: no w
   assert.equal(settleHold(other, undefined, newer(set, 'second')), undefined);
   assert.equal(count(), before, 'a second new build after the end writes no event');
   settleHold(sup, undefined, old); // its workspace records that end
-  const late = setHold(f.store('hassist'), 'install', 'again', old), lateHold = holdActive(sup);
+  const late = setHold(f.store('assistant'), 'install', 'again', old), lateHold = holdActive(sup);
   const expiredOnly = count();
   assert.equal(settleHold(other, Date.parse(late.ends_at) + 1000, newer(late, 'third')), undefined, 'expired, not yet recorded by its workspace');
   assert.equal(count(), expiredOnly, 'and nothing is written for it either');
@@ -224,7 +224,7 @@ test('before its workspace records the end, hold show marks the cause provisiona
   const f = fixture(t), sup = f.store('supervisor');
   const other = new Store(f.db, 'human'); t.after(() => { try { other.close(); } catch {} });
   initWorkspace(other, 'other', fixtureConfig); other.use('other');
-  const set = setHold(f.store('hassist'), 'install', 'install build new', old);
+  const set = setHold(f.store('assistant'), 'install', 'install build new', old);
   settleHold(other, undefined, newer(set)); // seen in the other workspace; the end is not recorded yet
   const shown = showHold(sup);
   assert.equal(shown.last.recorded, false); assert.match(shown.last.provisional, /final once/); assert.match(shown.last.ended, /the new build new started/);

@@ -1,6 +1,5 @@
 // What a local timer proved about the running release (T3798): web/release-evidence.mjs writes it, changes-page reads it.
 import { lstatSync, readFileSync } from 'node:fs';
-import { RELEASE_REPOSITORIES } from './workspace-settings.js';
 
 /** Older than this it proves nothing: the timer runs every ten minutes, and a release can be taken back. */
 export const EVIDENCE_MINUTES = 30;
@@ -13,8 +12,8 @@ const none = (state: ReleaseEvidence['state'], checked_at: string | null = null)
  * The commits proven to be in the running release, by repository, whole from history_from on. Whatever is not exactly the file
  * the timer writes, for exactly the release's repositories, recent and this user's own, proves nothing, and neither does any part of a file with a part wrong.
  */
-export function readEvidence(path: string | null | undefined, at = Date.now(), repositories: readonly string[] = RELEASE_REPOSITORIES): ReleaseEvidence {
-  if (!path) return none('missing');
+export function readEvidence(path: string | null | undefined, at = Date.now(), repositories: readonly string[] = []): ReleaseEvidence {
+  if (!path || !repositories.length) return none('missing');
   try {
     const file = lstatSync(path);
     if (!file.isFile() || file.size > MAX_BYTES || (file.mode & 0o022) !== 0 || (process.getuid && file.uid !== process.getuid())) return none('failed');

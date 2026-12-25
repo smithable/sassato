@@ -4,7 +4,7 @@ import { processIdentity } from './coordination.js';
 import { launchLockPath } from './launch-admission.js';
 import { permitsSaidLink } from './said.js';
 import type { Row, Store } from './storage.js';
-import { assistantOf, assistantWords, workspaceSettings } from './workspace-settings.js';
+import { assistantWords, isAssistant, workspaceSettings } from './workspace-settings.js';
 import { parseReviewProfile, profileScopeDigest, type ReviewProfile } from './gemini-review-profile.js';
 import { readGeminiFile } from './gemini-review-runtime.js';
 import { coordinationIdentity, installedSassato, SASSATO_INSTALL_REPOSITORY } from './standing-install-identity.js';
@@ -75,7 +75,7 @@ function parseAction(s: Store, raw: unknown, relay: string): Action {
   const item = object(raw);
   if (item.kind === 'reviewed-install') {
     exact(item, ['kind', 'repository', 'checkout']);
-    check(relay === assistantOf(workspaceSettings(s)), `Only ${assistantWords(s)} can use a reviewed installation grant`, 3);
+    check(isAssistant(s, relay), `Only ${assistantWords(s)} can use a reviewed installation grant`, 3);
     check(item.repository === SASSATO_INSTALL_REPOSITORY, 'This installer supports only the Sassato repository', 4);
     return { kind: 'reviewed-install', repository: item.repository, checkout: match(item.checkout, CHECKOUT, 'registered checkout ID') };
   }

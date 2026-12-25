@@ -27,12 +27,12 @@ function fixture(t) {
     if (close) act('b', 'done', id);
     return id;
   };
-  const evidence = (commits, fields = {}) => writeFileSync(proof, JSON.stringify({ version: 1, checked_at: new Date().toISOString(), proven: true, history_from: new Date(Date.now() - 60 * 86_400_000).toISOString(), repositories: { 'smithable/smithable': commits, 'smithable/smithable-cloud': [sha(0)] }, ...fields }), { mode: 0o600 });
+  const evidence = (commits, fields = {}) => writeFileSync(proof, JSON.stringify({ version: 1, checked_at: new Date().toISOString(), proven: true, history_from: new Date(Date.now() - 60 * 86_400_000).toISOString(), repositories: { 'example/app': commits, 'example/api': [sha(0)] }, ...fields }), { mode: 0o600 });
   const read = (viewer = 'eye', since = SINCE, options) => raw(['changes-page', '--since', since, '--json', '--as', viewer], options);
   const page = () => { const r = read(); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout); };
   const allow = (value = 'eye') => run(['workspace', 'set', '--changes-viewers', value, '--as', 'human']);
   for (const workspace of ['team', 'other']) { run(['init'], { workspace }); for (const viewer of ['eye', 'ear']) run(['role', 'set', viewer, '--viewer', '--as', 'human'], { workspace }); }
-  run(['workspace', 'set', '--release-evidence', proof, '--as', 'human']);
+  run(['workspace', 'set', '--release-evidence', proof, '--release-repositories', 'example/api,example/app', '--as', 'human']);
   return { db, proof, raw, run, as, act, done, evidence, read, page, allow };
 }
 const seen = (page) => page.changes.flatMap((c) => c.tasks.map((task) => task.id)).sort();
@@ -59,8 +59,8 @@ test('refused by default; a human names a viewer, in one workspace, and takes it
 test('work nobody reviewed, and a security finding, is a bare number until its release is proven', (t) => {
   const { act, done, evidence, read, page, allow } = fixture(t);
   allow();
-  const plain = done('Plain words', [['smithable/smithable#1', sha(1)]], { args: ['--johan-feedback', '--category', 'studio'] });
-  const marked = done('Marked hole', [['smithable/smithable#2', sha(2)]]), area = done('Area hole', [['smithable/smithable#3', sha(3)]], { args: ['--area', 'security'] });
+  const plain = done('Plain words', [['example/app#1', sha(1)]], { args: ['--human-feedback', '--category', 'studio'] });
+  const marked = done('Marked hole', [['example/app#2', sha(2)]]), area = done('Area hole', [['example/app#3', sha(3)]], { args: ['--area', 'security'] });
   act('a', 'disclose', marked, 'security', 'a finding');
   act('a', 'disclose', area, 'safe', 'read it');
   const bare = (why) => {
@@ -75,21 +75,21 @@ test('work nobody reviewed, and a security finding, is a bare number until its r
   evidence([sha(1), sha(2)]);
   const result = page();
   assert.deepEqual([seen(result), result.withheld], [[plain, marked].sort(), [area]]);
-  assert.deepEqual(result.changes.find((c) => c.pull === 'smithable/smithable#1'), { pull: 'smithable/smithable#1', merged_at: result.changes.find((c) => c.pull === 'smithable/smithable#1').merged_at, release: 'released',
+  assert.deepEqual(result.changes.find((c) => c.pull === 'example/app#1'), { pull: 'example/app#1', merged_at: result.changes.find((c) => c.pull === 'example/app#1').merged_at, release: 'released',
     tasks: [{ id: plain, title: 'Plain words', verify: 'https://example.org/Plain-words, release 1 | none', feedback: true, category: 'studio' }] });
 });
 
 test('a review as safe is another role\'s, holds for what was read, and never shows a finding', (t) => {
   const { raw, act, done, evidence, page, allow } = fixture(t);
   allow(); evidence([sha(9)]);
-  const one = done('First work', [['smithable/smithable#1', sha(1)]]), two = done('Second work', [['example/tool#2', sha(2)]]);
+  const one = done('First work', [['example/app#1', sha(1)]]), two = done('Second work', [['example/tool#2', sha(2)]]);
   assert.match(raw(['disclose', one, 'safe', 'mine', '--as', 'b'], { role: 'b' }).stderr, /your own work/);
   for (const wrong of [['disclose', one], ['disclose', one, 'fine', 'x'], ['disclose', one, 'safe'], ['disclose', 'T99', 'safe', 'x']]) assert.notEqual(raw([...wrong, '--as', 'a'], { role: 'a' }).status, 0, wrong.join(' '));
   assert.deepEqual(seen(page()), []);
   for (const id of [one, two]) act('a', 'disclose', id, 'safe', 'read the title and the line');
-  assert.deepEqual(page().changes.map((c) => [c.pull, c.release]).sort(), [['example/tool#2', 'elsewhere'], ['smithable/smithable#1', 'waiting']]);
+  assert.deepEqual(page().changes.map((c) => [c.pull, c.release]).sort(), [['example/app#1', 'waiting'], ['example/tool#2', 'elsewhere']]);
   // Something new to show has not been reviewed.
-  act('b', 'merge', 'record', 'smithable/smithable#5', '--commit', sha(5), '--task', one);
+  act('b', 'merge', 'record', 'example/app#5', '--commit', sha(5), '--task', one);
   assert.deepEqual([seen(page()), page().withheld], [[two], [one]]);
   act('a', 'disclose', one, 'safe', 'read it again');
   assert.equal(page().changes.length, 3);
@@ -106,27 +106,27 @@ test('a review as safe is another role\'s, holds for what was read, and never sh
   evidence([sha(9)], { history_from: new Date(Date.now() - 1000 * 3600).toISOString() });
   assert.equal(page().changes.find((c) => c.pull === 'example/tool#2').release, 'elsewhere');
   act('a', 'disclose', two, 'safe', 'still');
-  const three = done('Third work', [['smithable/smithable#8', sha(8)]]); act('a', 'disclose', three, 'safe', 'read it');
+  const three = done('Third work', [['example/app#8', sha(8)]]); act('a', 'disclose', three, 'safe', 'read it');
   evidence([sha(9)], { history_from: new Date(Date.now() - 1).toISOString(), checked_at: new Date().toISOString() });
-  assert.equal(page().changes.find((c) => c.pull === 'smithable/smithable#8').release, 'unknown');
+  assert.equal(page().changes.find((c) => c.pull === 'example/app#8').release, 'unknown');
 });
 
 test('a pull request for several tasks is shown only when each may be, and a task is released only when all of it is', (t) => {
   const { act, done, evidence, page, allow } = fixture(t);
   allow();
-  const safe = done('Safe part', [['smithable/smithable#1', sha(1)]]), hole = done('Hidden part', [['smithable/smithable#1', sha(1)], ['smithable/smithable#2', sha(2)]]);
-  const open = done('Not closed', [['smithable/smithable#3', sha(3)]], { close: false }), outside = done('Outside part', [['smithable/smithable#4', sha(4)], ['example/tool#1', sha(7)]]);
+  const safe = done('Safe part', [['example/app#1', sha(1)]]), hole = done('Hidden part', [['example/app#1', sha(1)], ['example/app#2', sha(2)]]);
+  const open = done('Not closed', [['example/app#3', sha(3)]], { close: false }), outside = done('Outside part', [['example/app#4', sha(4)], ['example/tool#1', sha(7)]]);
   act('a', 'disclose', safe, 'safe', 'read it');
   evidence([sha(1), sha(3), sha(4)]);
   assert.deepEqual([page().changes, page().withheld], [[], [safe, hole, open, outside]], 'one merge of each is not proven, or it is not closed');
   evidence([sha(1), sha(2), sha(3), sha(4)]);
-  assert.deepEqual([page().changes.map((c) => c.pull).sort(), page().withheld], [['smithable/smithable#1', 'smithable/smithable#2'], [open, outside]]);
+  assert.deepEqual([page().changes.map((c) => c.pull).sort(), page().withheld], [['example/app#1', 'example/app#2'], [open, outside]]);
 });
 
 test('a text that may hold a secret is withheld also when the change is released', (t) => {
   const { db, done, evidence, read, allow } = fixture(t);
   allow();
-  const id = done('Rotate it', [['smithable/smithable#1', sha(1)]], { verify: null });
+  const id = done('Rotate it', [['example/app#1', sha(1)]], { verify: null });
   const open = new DatabaseSync(db); open.prepare('UPDATE tasks SET title=? WHERE id=?').run(`Uses ${KEY}`, Number(id.slice(1))); open.close();
   evidence([sha(1)]);
   const result = read();

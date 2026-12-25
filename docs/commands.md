@@ -327,7 +327,7 @@ The workspace (T2818): `--workspace NAME` (or `SASSATO_WORKSPACE`) is given to e
 
 ### Before an install: the real-database check (T2578)
 
-Whoever installs runs `scripts/real-db-check.sh BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--from ROLE]` before every install, with the
+Whoever installs runs `scripts/real-db-check.sh BUILD_DIR DB_PATH --workspace NAME --role ROLE --from ROLE` before every install, with the
 built checkout and the live database's path; the install announcement quotes its last line (`real-db-check PASS …` or `FAIL …`).
 The order is: build, real-db check, install, migrate, doctor. A FAIL is not installed; it goes to the orchestrator.
 
@@ -354,7 +354,7 @@ words: none of it goes into a repository, CI, a pull request or a reviewer's inp
 | `note T1 TEXT --words` | The note carries a human's words: it marks the task, and the open work of its topics, as having newer words ([topics.md](topics.md#newer-words-mark-the-open-work-t2269-step-c)) |
 | `words clear T1 F1@1\|H1\|E1 … --note TEXT` | The holder (or a human) says how the work meets the words, or why they do not apply. `submit` and `done` are refused until then |
 | `supersede T1\|fact:KEY\|H1 --by T2\|fact:KEY\|H2` / `--undo` | Say a task, fact or answer is overtaken: its creator, the keeper of an open topic that holds it, or a human; narrower for a human's words. `show`, `fact get`, `facts` and topic links say `superseded_by`; the bounded lines leave it out. See docs/topics.md |
-| `add TITLE --human-feedback`, `update T1 --expect VERSION --human-feedback|--no-human-feedback` | The explicit human feedback mark (T2497): task JSON (`tasks`, `show`) carries `human_feedback: true|false`, never inferred from text or names. Anyone who may write the task sets it (an assistant, for the reports a human gives it); only a human clears it; the task history keeps who and when. **Closing it (T2436):** `done` on a marked task is refused unless a note of its current closing (nothing from before a reopen) has a line `Verify: <a page and the release it is in> \| <a local command>`, or `Verify: nothing to see: <why>`; the refusal prints the form. `tasks --human-feedback` lists the open marked tasks, and `tasks --closed-since DATE --human-feedback` the closed ones; each closed item carries `human_feedback` and `verify` (the line without its label, or null), and the text list prints it under the task, so a script reads it without a text search. A human closing is not refused. The older flags `--johan-feedback` and `--no-johan-feedback` and the JSON field `johan_feedback` still work and mean the same. |
+| `add TITLE --human-feedback`, `update T1 --expect VERSION --human-feedback|--no-human-feedback` | The explicit human feedback mark (T2497): task JSON (`tasks`, `show`) carries `human_feedback: true|false`, never inferred from text or names. Anyone who may write the task sets it (an assistant, for the reports a human gives it); only a human clears it; the task history keeps who and when. **Closing it (T2436):** `done` on a marked task is refused unless a note of its current closing (nothing from before a reopen) has a line `Verify: <a page and the release it is in> \| <a local command>`, or `Verify: nothing to see: <why>`; the refusal prints the form. `tasks --human-feedback` lists the open marked tasks, and `tasks --closed-since DATE --human-feedback` the closed ones; each closed item carries `human_feedback` and `verify` (the line without its label, or null), and the text list prints it under the task, so a script reads it without a text search. A human closing is not refused. |
 | `add TITLE --area A[,B] --type T`, `update T1 --expect VERSION --area A[,B]|none --type T|none`, `tasks --area A[,B] --type T`, `tasks --uncategorised` | A task's area (one or more of studio, ui, spec, apps, ai, service, security, workflow, docs) and type (one of feature, bug, test, chore, research, design, review, decision) (T2634). Both optional; an unknown value is refused with the list; `none` clears. Task JSON carries `area` (a list) and `type`. `tasks --area` with several areas lists a task in any of them; `--uncategorised` lists tasks with neither. The text list shows `[type area,area]` after the state. Old tasks are not backfilled. |
 | `update T1 --expect VERSION [--title TEXT] [--body TEXT] [--priority N\|now\|normal] [--for ROLE\|none]` | Reject stale client versions; only a human moves a task into or out of 90 and above |
 | `handoff T1 ROLE SUMMARY` | Transfer ownership/target with notification; recipient explicitly claims; the assigner's own blockers (made by it, waiting on it) are resolved with it |
@@ -464,7 +464,7 @@ change is in the task's history (`show T1`) with who made it, before and after.
 
 ## Remote work for other PCs (T3027)
 
-The PCs have `gh` and `git` and no sassato, so the queue is issues in one private GitHub repository (default `smithable/smithable-private`, `--repo OWNER/NAME` to change). Humans and one agent can use these commands. The agent defaults to `fable`. The commands run `gh` without a shell.
+The PCs have `gh` and `git` and no sassato, so the queue is issues in one private GitHub repository (`workspace set --remote-repository OWNER/NAME`, or `--repo OWNER/NAME` to change). Humans and one agent can use these commands. The agent defaults to `fable`. The commands run `gh` without a shell.
 
 `workspace set --orchestrator ROLE --as HUMAN` selects a non-viewer agent in this workspace.
 This transfers remote export and import access from the previous agent, excludes the selected role from
@@ -473,19 +473,20 @@ defaults, including remote access for `fable`. The setting is independent of the
 `open_work_roles`. Changing either of those lists grants no remote access.
 
 <a id="names-a-workspace-sets"></a>
-**Names a workspace sets.** Three names the program would otherwise take from the project it was first made for. Only a
-human sets them, and a workspace that sets none works as before:
+**Names a workspace sets.** The program has no role, repository or service of its own. Only a human sets them:
 
 - `workspace set --assistant ROLE|none` names the agent role that may set and clear the install hold, use a reviewed
   installation grant as the human's relay, and record a provider shortage. It gets the notice that a waiter is gone and
-  counts as a coordinator. Without it the role is `hassist`, if there is one. The role named before keeps none of this.
+  counts as a coordinator. Until a human names one, only humans do these things.
 - `workspace set --categories NAME=KIND,...|default` replaces the list `--category` takes, such as
   `api=build,web=build,billing=critical,docs=light,ops`. The kind is what the rules read: `build` is building,
   `critical` makes a task critical, `light` may be given while the machine is loaded, and a name alone (`plain`) is
   none of these. `review` is always light. A task keeps a category that left the list, and that category is then plain,
   also when it was critical; a placement rule that names it still holds. The model recommendation knows only the default names.
-- `workspace set --release-repositories OWNER/NAME,...|default` lists the repositories a release is made of, for
-  `changes-page`. The evidence file must hold exactly these.
+- `workspace set --release-repositories OWNER/NAME,...|none` lists the repositories a release is made of, for
+  `changes-page`. The evidence file must hold exactly these; without them nothing is known to be released.
+- `workspace set --remote-repository OWNER/NAME|none` names the private repository of the remote queue, so that
+  `remote export` and `remote import` need no `--repo`.
 
 | Command | What it does |
 | - | - |
@@ -1241,7 +1242,7 @@ task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heav
 - Candidates: open work tasks, not blocked, with no pending question, not human-only, not spare, with every
   `after` dependency done, and not owned by or for a human role or a role outside `open_work_roles` (when it
   is set). Order: priority, then age.
-- Affinity: a task owned by or for a role is proposed only to that role (`to ROLE`), never to a new worker; tasks for a human role, fable, the assistant or the configured orchestrator are left out. Otherwise, when an eligible role holds a doing task sharing an area with the candidate, the line says `to ROLE`. Such lines use no slot, one per role, and
+- Affinity: a task owned by or for a role is proposed only to that role (`to ROLE`), never to a new worker; tasks for a human role, the assistant or the configured orchestrator are left out. Otherwise, when an eligible role holds a doing task sharing an area with the candidate, the line says `to ROLE`. Such lines use no slot, one per role, and
   every exclusion is in the query, with no row cap, so skipped rows never hide eligible work.
 - Heavy: none while a heavy job is running (the jobs table), and at most one per run.
 - Room: when available memory is under 3000 MB, one line says nothing is picked and why. When the one-minute
@@ -1853,7 +1854,7 @@ Cursor 8 saved.
 ```
 
 **Taking and finishing a task.** `take` prints the task (above); a task meant for another role is refused,
-and the refusal is a stop (ask its creator or Fable for a hand-over). The workspace's orchestrator, Fable and
+and the refusal is a stop (ask its creator or the orchestrator for a hand-over). The workspace's orchestrator and
 the assistant may retarget any open, unowned work task that is not human-only with `update --for` (and change nothing else
 of it), also one a script made or one for a role that is gone; the task's history keeps who did it. `done`
 has no `--note`: write the note first.

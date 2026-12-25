@@ -110,12 +110,14 @@ test('only explicit recovery can retarget an interrupted install, without an unf
 
 test('operator origin excludes unattended callers, self-declared assistants and ordinary workers',t=>{
   const {s}=setup(t);
-  s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,'hassist','agent')",s.ws);
+  s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,'assistant','agent')",s.ws);
   assert.throws(()=>checkInstallOperator(s,undefined,undefined,false),/terminal/);
-  assert.throws(()=>checkInstallOperator(s,'builder','hassist',true),/Conflicting/);
+  assert.throws(()=>checkInstallOperator(s,'builder','assistant',true),/Conflicting/);
   assert.throws(()=>checkInstallOperator(s,'builder',undefined,true),/human terminal/);
-  assert.throws(()=>checkInstallOperator(s,undefined,'hassist',false),/human terminal/);
-  checkInstallOperator(s,'hassist','hassist',false);
+  assert.throws(()=>checkInstallOperator(s,undefined,'assistant',false),/human terminal/);
+  assert.throws(()=>checkInstallOperator(s,'assistant','assistant',false),/human terminal/,'a role of that name is nothing until a human names it');
+  const {actor,relay}=s;s.actor='human';s.relay=null;setWorkspaceSettings(s,{assistant:'assistant'});Object.assign(s,{actor,relay});
+  checkInstallOperator(s,'assistant','assistant',false);
   checkInstallOperator(s,undefined,undefined,true);
 });
 

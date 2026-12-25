@@ -60,7 +60,7 @@ test('done on a task marked human feedback needs a Verify line; others close as 
   tasks.doneTask(s, marked.id);
   const other = tasks.addTask(s, { title: 'Nothing to see' }); tasks.takeTask(s, other.id); tasks.noteTask(s, other.id, 'Merged as #6\nVerify: nothing to see: a machine script');
   tasks.updateTask(s, other.id, { version: s.task(other.id).version, humanFeedback: true }); tasks.doneTask(s, other.id);
-  const r = raw(db, ['tasks', '--closed-since', '2000-01-01', '--johan-feedback', '--json']);
+  const r = raw(db, ['tasks', '--closed-since', '2000-01-01', '--human-feedback', '--json']);
   assert.equal(r.status, 0, r.stderr);
   const items = JSON.parse(r.stdout).items;
   assert.deepEqual(items.map((i) => [i.id, i.human_feedback, i.verify]), [
