@@ -47,6 +47,9 @@ export interface Watcher {
 export interface RoleSettings { model?: unknown; reasoning_effort?: unknown; permission_mode?: unknown; sandbox_mode?: unknown; approval_policy?: unknown }
 export type OptionKey = 'permission_mode' | 'sandbox_mode' | 'approval_policy';
 
+/** The model and effort recorded beside a configuration's arguments. */
+export interface MadeWith { model?: unknown; effort?: unknown }
+
 /** The program a provider's sessions run in: how to start one, and what it can do. The rules ask this and never which provider it is. */
 export interface SessionProgram {
   title: string;
@@ -78,10 +81,10 @@ export interface SessionProgram {
   saved?(workspace: string, role: string, cwd: string, home?: string): string | null;
   /** The arguments that hold the first words of a session; the words alone unless given. */
   prompt?(text: string): string[];
-  /** The arguments with this effort in place of the one they have. */
-  withEffort(args: string[], effort: string): string[];
+  /** The arguments with this effort in place of the one they have. `was` is the model and effort they were made with. */
+  withEffort(args: string[], effort: string, was: MadeWith): string[];
   /** The arguments with a stored change in them; null takes a setting out. */
-  withChange(args: string[], change: { model: string | null; effort: string | null; advisor: string | null }): string[];
+  withChange(args: string[], change: { model: string | null; effort: string | null; advisor: string | null }, was: MadeWith): string[];
   /** What the settings ask for, and why they are not enough to start on. */
   effective?(role: string, config: RoleSettings, advisor: string | null): Effective;
   /** Refuses a version sassato does not start, from what --version prints. */

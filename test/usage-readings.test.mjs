@@ -64,6 +64,21 @@ test('a round keeps the reading, tells once per window past 85%, holds when out 
   s.close?.(); rmSync(dir, { recursive: true });
 });
 
+test('a provider that says it is out, or no longer is, is held or let go at once, whatever its percentage', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'usage-')), s = new Store(join(dir, 'state.db'), 'human', { create: true });
+  initWorkspace(s, 'team', fixtureConfig); s.use('team');
+  const logs = [], round = (minute, extra) => usageRound(s, NOW + minute * 60000, (e) => logs.push(e.event),
+    () => ({ provider: 'codex', window: '10080m', used_percent: 50, resets_at: NOW / 1000 + 90000, read_at: new Date(NOW + minute * 60000).toISOString(), source: 's', ...extra }), 'lead');
+  const held = (minute) => providerHold(s, 'codex', NOW + minute * 60000), kept = () => s.get("SELECT count(*) AS n FROM events WHERE entity='usage-reading'").n;
+  round(0, { out: false }); assert.equal(held(0), undefined);
+  round(1, { out: true }); assert.match(held(1) ?? '', /codex is out of its limit until/);
+  round(2, { out: false }); assert.equal(held(2), undefined);
+  // Not said is not out: nothing changed, so nothing is kept again.
+  round(3, {}); assert.equal(kept(), 3);
+  assert.deepEqual(logs.filter((e) => e.startsWith('usage-hold')), ['usage-hold', 'usage-hold-ended']);
+  s.close?.(); rmSync(dir, { recursive: true });
+});
+
 test('two readings of one window an hour apart and a second off tell once; warned then out tells once more', () => {
   const dir = mkdtempSync(join(tmpdir(), 'usage-')), s = new Store(join(dir, 'state.db'), 'human', { create: true });
   initWorkspace(s, 'team', fixtureConfig); s.use('team');

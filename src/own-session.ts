@@ -1,7 +1,7 @@
 // A session program a workspace describes itself (docs/providers.md).
 import { basename, isAbsolute } from 'node:path';
 import { check } from './errors.js';
-import type { SessionProgram } from './session-program.js';
+import type { MadeWith, SessionProgram } from './session-program.js';
 
 const HOLE = '{}', TEMPLATES = ['model', 'effort', 'resume', 'begin', 'prompt'] as const;
 /** Each template is a list of arguments with {} once, where the value comes. */
@@ -25,13 +25,6 @@ export function validateSession(provider: string, value: unknown): void {
   check(!given.efforts === !given.effort, `${label} needs effort and efforts together`, 2);
 }
 
-/** Where the arguments of a filled template are, or -1. */
-function find(args: string[], template: string[]): number {
-  const parts = template.map(part => part.split(HOLE));
-  return args.findIndex((_, at) => at + template.length <= args.length && parts.every(([before, after], i) => after === undefined ? args[at + i] === before
-    : args[at + i].length >= before.length + after.length && args[at + i].startsWith(before) && args[at + i].endsWith(after)));
-}
-
 export function ownSession(provider: string, title: string, given: OwnSession): SessionProgram {
   const fill = (template: string[] | undefined, value: unknown): string[] => {
     if (!template || value === null || value === undefined || value === '') return [];
@@ -39,19 +32,22 @@ export function ownSession(provider: string, title: string, given: OwnSession): 
     check(!String(value).startsWith('-'), `${title} is not given ${String(value).slice(0, 80)}: a value may not begin with a dash`, 4);
     return template.map(part => part.replace(HOLE, () => String(value)));
   };
-  const put = (args: string[], template: string[] | undefined, value: string | null): string[] => {
-    if (!template) return args;
-    const at = find(args, template), filled = fill(template, value);
-    return at < 0 ? [...args, ...filled] : [...args.slice(0, at), ...filled, ...args.slice(at + template.length)];
+  const settings = ({ model, effort }: MadeWith) => [...fill(given.model, model), ...fill(given.effort, effort)];
+  // The model and the effort end the arguments, so what they were made with says where they stand: a value is never searched for.
+  const change = (args: string[], was: MadeWith, to: MadeWith): string[] => {
+    if ((was.model ?? null) === (to.model ?? null) && (was.effort ?? null) === (to.effort ?? null)) return args;
+    const old = settings(was), at = args.length - old.length;
+    check(at >= 0 && old.every((part, i) => part === args[at + i]), `${title} is described another way since this session's arguments were made, so its model and effort cannot be changed in them: start the role anew`, 4);
+    return [...args.slice(0, at), ...settings(to)];
   };
   return {
     title, command: given.command ?? provider, efforts: given.efforts ?? [], options: {}, advisor: false, autocompact: false,
     waits: given.background ? 'itself' : 'nobody', ids: /^[A-Za-z0-9][\w.:@-]{0,199}$/, release: /(?<![\w.])v?(\d{1,9}(?:\.\d{1,9}){0,5})(?![\w.])/,
-    args: (_role, config) => [...given.args ?? [], ...fill(given.model, config.model), ...fill(given.effort, config.reasoning_effort)],
+    args: (_role, config) => [...given.args ?? [], ...settings({ model: config.model, effort: config.reasoning_effort })],
     ...(given.resume ? { resume: session => fill(given.resume, session) } : {}),
     ...(given.begin ? { begin: session => fill(given.begin, session) } : {}),
     prompt: text => given.prompt ? given.prompt.map(part => part.replace(HOLE, () => text)) : [text],
-    withEffort: (args, effort) => put(args, given.effort, effort),
-    withChange: (args, { model, effort }) => put(put(args, given.model, model), given.effort, effort),
+    withEffort: (args, effort, was) => change(args, was, { model: was.model, effort }),
+    withChange: (args, to, was) => change(args, was, to),
   };
 }

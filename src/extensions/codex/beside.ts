@@ -17,7 +17,8 @@ export const beside: Beside = {
     await checkSettings(executable, args, want, s.role(role).working_dir);
   },
   async generation(s, role, { executable, cwd, effort, directory, environment, log, base }) {
-    const own = settings(s, role).args, args = effort ? codexSession.withEffort(own, effort) : own;
+    const { model, reasoning_effort } = s.role(role), own = settings(s, role).args;
+    const args = effort ? codexSession.withEffort(own, effort, { model, effort: reasoning_effort }) : own;
     const thread = await seedThread(executable, cwd, args, environment, join(directory, 'codex-seed.log'), log, base);
     const { endpoint, server, sidecar } = await startChildren({ codex: executable, args, cwd, directory, thread, env: environment, log, base });
     return { thread, server, sidecar, window: windowArgs(endpoint, thread) };
