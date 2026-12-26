@@ -25,7 +25,7 @@ import { positivelyGone } from './supervisor-monitor.js';
 import { assertNoOrdinaryLauncher } from './launch-admission.js';
 import { getNotificationProgress,seedFirstLaunchProgress } from './notification-progress.js';
 import { noPlace, openStart, takesPlace } from './supervisor-start.js';
-import { applyNext,configurationWith } from './role-next.js';
+import { applyNext,configurationWith,remoteControlNow } from './role-next.js';
 
 const canonicalLock=(path:string)=>resolve(realpathSync(dirname(path)),basename(path));
 export interface FixtureLaunch {role:string;task:string;checkout:string;directory:string;configuration:Row;idempotency_key:string;start_request?:number;/** T4727: the read this start is for, as its request has it */read?:ReadRef}
@@ -414,8 +414,9 @@ export class FixtureController {
       assertSupervisorReservation(this.s,worker.role,context);
       // T4672: a change a human stored for the next start. Every check above was made with the role as it was.
       const settings=retry?undefined:applyNext(this.s,worker.role,{worker_id:worker.id,generation:worker.generation+1});
-      if(settings){
-        const configuration=configurationWith(this.s,worker.role,context.configuration,settings);
+      const settled=settings?configurationWith(this.s,worker.role,context.configuration,settings):context.configuration;
+      const configuration=retry?settled:remoteControlNow(this.s,worker.role,settled);
+      if(configuration!==context.configuration){
         context={...context,configuration,configuration_digest:supervisorDigest(configuration)};
       }
       const secret={worker_id:worker.id,transition_id:id,generation:worker.generation+1,new_intent:true,worker_token:randomBytes(32).toString('hex'),launch_token:randomBytes(32).toString('hex')},at=now();

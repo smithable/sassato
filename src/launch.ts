@@ -14,7 +14,7 @@ import { check, id, name, now, text } from './errors.js';
 import { processIdentity, registerSession, sessionState, UNVERIFIED_PROVIDER } from './coordination.js';
 import { validateRoleOptions } from './role-options.js';
 import { assertWorkAllowed } from './control.js';
-import { workspaceSettings, roleAutocompact, roleAdvisor, validAdvisor, checkCodexVersion } from './workspace-settings.js';
+import { workspaceSettings, roleAutocompact, roleRemoteControl, roleAdvisor, validAdvisor, checkCodexVersion } from './workspace-settings.js';
 import { launchGeminiReview } from './gemini-review.js';
 import { askedEnvironment } from './model-ran.js';
 import { checkClaudeOptions, effectiveClaude, type Effective } from './claude-model.js';
@@ -94,6 +94,9 @@ export function planLaunch(store:Store, selected:string[], options:LaunchOptions
       // The auto-compact window set for this role (workspace settings, T980); unset leaves Claude Code's default.
       const compact=roleAutocompact(workspaceSettings(store),role);
       if(compact) args.push('--autocompact',String(compact));
+      // Remote Control only where a human set it (T5833). Its name is optional to Claude Code, so it is always given: the
+      // start prompt that follows would be taken for it.
+      if(roleRemoteControl(workspaceSettings(store),role)) args.push('--remote-control',role);
     } else {
       if(config.reasoning_effort) args.push('--config',`model_reasoning_effort=${JSON.stringify(config.reasoning_effort)}`);
       if(config.sandbox_mode) args.push('--sandbox',config.sandbox_mode);
