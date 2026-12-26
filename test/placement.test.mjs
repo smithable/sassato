@@ -55,16 +55,6 @@ test('familyOf reads the family from a model name; anything else is unknown', ()
   assert.equal(familyOf(DEFAULT_MODELS, 'gpt-6.3-astra'), 'astra'); assert.equal(familyOf(DEFAULT_MODELS, 'Sol 6.3'), 'sol'); assert.equal(familyOf(DEFAULT_MODELS, 'fixture-model'), null); assert.equal(familyOf(DEFAULT_MODELS, null), null);
 });
 
-test('only Gemini Helium with the Gemini provider fits tier 2', () => {
-  assert.equal(familyOf(DEFAULT_MODELS, 'gemini-helium'), 'gemini');
-  assert.deepEqual(classesFor(DEFAULT_MODELS, 'gemini', 'gemini-helium'), ['tier-2']);
-  assert.deepEqual(classesFor(DEFAULT_MODELS, 'codex', 'gemini-helium'), ['review']);
-  assert.equal(familyOf(DEFAULT_MODELS, 'gemini'), 'gemini');
-  assert.equal(familyOf(DEFAULT_MODELS, 'gemini-helium-preview'), null);
-  assert.deepEqual(classesFor(DEFAULT_MODELS, 'gemini', 'gemini-helium-preview'), []);
-  assert.deepEqual(classesFor(DEFAULT_MODELS, 'gemini', 'gpt-6.3-gemini'), []);
-});
-
 test('built-ins: the advisor at the submission decides, not the advisor set later', t => {
   const { s } = fixture(t);
   const before = authored(s, ['son']);

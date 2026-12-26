@@ -1028,7 +1028,6 @@ exclusions, record only the issue command they chose.
   "relay": "assistant",
   "expiresAt": null,
   "actions": [
-    { "kind": "gemini-review", "profile": "/private/review-template.json", "maxProfileMinutes": 20 },
     { "kind": "reviewed-install", "repository": "smithable/sassato", "checkout": "00000000-0000-0000-0000-000000000001" }
   ],
   "exclusions": [
@@ -1037,16 +1036,8 @@ exclusions, record only the issue command they chose.
 }
 ```
 
-Use a UTC timestamp for `expiresAt` to end the whole grant at that time. The review action ends after the first
-verified advisory for its named role and task. A Gemini exclusion names a full role and task, such as
-`{"kind":"gemini-review","role":"gemini-1","task":"T17"}`. Install exclusions name an exact repository and merge commit.
+Use a UTC timestamp for `expiresAt` to end the whole grant at that time. Exclusions name an exact repository and merge commit.
 The human's `grant beta-end` permanently ends the beta installation actions in the workspace.
-
-For a live Vertex review, pass `--approved-by-human G1` to the existing `launch ROLE --gemini-live-review`
-command. The grant binds the checkout and all effective profile fields except the current task version and profile
-expiry. The new expiry must fit the previewed profile lifetime and the grant's deadline, when one is set. Use a fresh
-profile and its newly computed digest on each attempt. The approval is evaluated against the parsed file before a
-task or a profile is consumed.
 
 For a reviewed Sassato installation, the eligible independent reviewer attaches `--install-evidence FILE` to the
 normal `review --approve` command. The JSON file supplies `pull`, `head`, `tree`, `baselineCommit`, `baselineBuild`,
@@ -1059,11 +1050,9 @@ approval and STOP immediately before the installer changes builds. The standard 
 coordination database at install time. Standing grants apply only to that database for installations.
 
 `grant list` and `grant show G1` report status and use history. One use can be in flight for a grant at a time.
-The approving human can revoke with `grant revoke G1`. Revocation stops an active Gemini review and prevents
+The approving human can revoke with `grant revoke G1`. Revocation prevents
 an installer that has yet to reach its switch from starting the switch. Withdrawing a relayed approval source
-also prevents reuse. Gemini rechecks the grant and task admission before accepting a verified advisory. If
-authority has changed, it withholds the advisory and records the verified provider result as ending the review
-action.
+also prevents reuse. A grant of an earlier version may still list a review action, which grants nothing.
 A database copy preserves the audit and its grants cannot execute from the copy. If the launcher died without a
 recorded outcome, the human checks the actual result, releases any abandoned launch lock or claim through the
 existing recovery procedure, and records the verified outcome with `grant reconcile G1 GU1 failed` or `succeeded`.
@@ -1338,118 +1327,6 @@ the launch is refused with the role, the field, what it holds and the value to s
 same as its `model-id` condition. A supervised start, and a stored next-start change when it is applied, are
 refused the same way. A Claude Code whose help does not list `--effort`, when the launch passes it, is refused before
 anything starts; `--advisor` is not checked so, since Claude Code takes it without listing it in its help (T4624).
-
-`launch ROLE --gemini-review PROFILE --profile-digest SHA256` runs a one-use offline
-Gemini review preflight from a human terminal. The Linux launcher uses the
-normal role lock, checks STOP before and during the run, and gives the CLI only
-the approved read-only advisory packet and disposable scratch space. It uses
-Gemini CLI 0.74.1 with the default approval mode, excluded tools and the approved
-worker guard scripts. The preflight requires the CLI's actual startup hook and
-its expected credential-free exit before provider authentication. It returns
-`offline-preflight-verified` with `modelResponse: false`. The network namespace
-has no provider route or credentials. The live Vertex AI entry has its own
-profile and operator requirements.
-
-The locally prepared JSON profile includes `version` (1), `workspace`, `role`,
-`task`, `taskVersion`, `checkout` (a registered checkout ID), `worktree`,
-`model`, `expiresAt` (Unix milliseconds), `input` and `inputDigest`, `runtime`
-(the Gemini CLI package directory), `bundleDigest`, and `guards` (`path` and
-`digest` for each approved guard module). Paths are absolute. Digests use
-lowercase SHA-256. The bundle digest hashes an LF-terminated stream of JSON
-`[relativePath, fileDigest]` pairs with sorted names at each directory
-level in the package's `bundle` directory. The profile digest covers the exact
-JSON file bytes. Keep profiles and packet content outside source control.
-
-`launch ROLE --gemini-live-review PROFILE --profile-digest SHA256` is the
-separate live Vertex AI command for an approved human operator. Use an installed
-and reviewed Sassato build, a fresh named Gemini assignment with its own
-registered worktree, and a Gemini CLI 0.74.1 bundle that matches the approved
-digest. Add a `vertex` object to the local review profile. Set `project`
-and `location` to the approved Vertex AI project and model location. Set
-`serviceAccount` to the exact approved target service account email. Set `adc`
-to the absolute path of the approved gcloud impersonation ADC and `adcDigest`
-to its SHA-256. The ADC must be an `impersonated_service_account` wrapper for
-that account with an `authorized_user` source. The launcher checks the
-Google IAM Credentials token endpoint and requires an empty delegation chain.
-If the wrapper or source names a quota project, use the same Vertex AI project.
-The file must belong to the launcher user and have no group or other permissions.
-The launcher binds the original file read-only without copying it into the
-review worktree.
-
-The profile's `expiresAt` sets the latest time to start either review mode.
-Once started, the child can run until it finishes or loses task admission.
-The launcher still checks STOP, the task claim and lease, and standing grant
-expiry or revocation during the run. Failed reviews require an operator to retry.
-
-To place a tier-2 advisory by hand, use a role configured with
-`role set ROLE --provider gemini --model gemini-helium --dir WORKTREE`.
-If `open_work_roles` is a list and the role should appear in `pick`, add it
-with `workspace set --open-work-roles EXISTING_ROLES,ROLE`. Gemini Helium
-requires a named assignment. Keep the role out of the supervisor lists,
-including `placement_roles` and `placement_start_roles`.
-
-Run these commands as the authorized human after the task and provider access
-are ready. The task must have type `review`.
-
-1. Run `placement check TASK ROLE --act route`, then
-   `handoff TASK ROLE "advisory assignment"` once placement passes.
-2. Read `show TASK --json` after the handoff. Set `claimOpen` to `true`
-   and `taskVersion` to the new open version in the live profile before
-   approving its digest.
-3. Run `launch ROLE --gemini-live-review PROFILE --profile-digest SHA256`.
-   The launcher claims the review and consumes the profile under the same lock,
-   using the normal task rules and placement checks. When it accepts the verified
-   advisory, it records the evidence and completes its own unchanged claim.
-   The close goes to the workspace's usual confirmer when configured. If ordinary
-   closure requires further work, the launcher returns the claim to its prior open
-   assignment and links the accepted advisory in the release event.
-
-If execution fails and the task is unchanged since the launcher claimed it,
-the launcher restores the prior named open assignment. The profile remains
-consumed and the task version advances. To retry, inspect the task and approve
-a new profile for its current version. A concurrent task update keeps its own
-state. Leave `claimOpen` out when launching a review that already has an
-active claim. The holder manages that claim through the ordinary task commands.
-When the live launch fails, Sassato reports a fixed reason for
-cancellation, rejected CLI configuration, child exit, an unverified startup
-hook or an invalid advisory. A child exit names its exit code when available
-and whether the startup hook was observed.
-
-For an older accepted result whose launcher-owned claim is still doing, use
-`gemini-review reconcile ROLE TASK VERIFIED_EVENT --expect CLAIM_VERSION --ref FOLLOW_UP_TASK`.
-Run it as a human or through an exact recorded approval. Use the
-`advisory-verified` event ID, the unchanged claim's version, and the task that
-received the advice. Sassato matches the verified event to the consumed live
-profile and the original claim. The claim must have expired. A live or
-unreconciled reservation, including one for a job, blocks reconciliation,
-as does a withheld result, task edit, STOP, or install hold. The follow-up
-task is linked in the completion record.
-Repeating the exact reconciliation returns the existing close.
-
-Use the live command only after provider access, usage and the assignment
-are ready, and with an approved packet digest. Run from a human terminal
-with `--as HUMAN` and `--workspace WORKSPACE`. The CLI uses the
-standard Vertex AI route and host DNS and network. The sandbox exposes
-the approved ADC, the read-only review packet and disposable scratch space.
-The result contains only the bounded advisory fields `covered`,
-`unproven` and `improvement`. CLI diagnostics are withheld.
-
-For an approved plain live Vertex review, add `"runtimeMode":"plain"` to the
-fresh profile and approve the SHA-256 of those exact bytes. Use the human
-`launch ROLE --gemini-live-review` entry. The offline `--gemini-review` entry
-requires an isolated network namespace. The plain launcher stages the review
-in a private directory inside the registered assignment worktree and starts the pinned CLI under the
-launcher account. It uses a fresh home and settings, a read-only packet,
-disabled tools, and the launcher-controlled startup and tool-denial hooks.
-It supplies the approved Vertex ADC through its verified read-only descriptor.
-The hooks start without the provider environment or descriptor.
-
-Plain mode uses the launcher's ordinary Unix permissions. Native runtime code
-can access files available to that account. The application policy applies to
-the pinned CLI and its review tools. The launcher removes its private staging
-after a handled launch and emits a bounded failure message on failure. An abrupt
-launcher crash can leave that private directory for recovery. Omit `runtimeMode`
-for the default namespace launch.
 
 Resume: a role resumes its registered provider session. A Codex session registers no ID, so for a Codex role launch
 resumes the newest saved Codex session (CODEX_HOME or ~/.codex, sessions/) that has the role's working directory and
@@ -2234,7 +2111,7 @@ workspace's authority for checking eligibility. A workspace fact or an availabil
 not set the mode.
 
 The assistant records a shortage with `deferred-review shortage FILE`. The fields are `provider`
-(`claude`, `codex` or `gemini`), `expires_at` (future UTC) and `evidence`. Record recovery using
+(a name `provider list` shows), `expires_at` (future UTC) and `evidence`. Record recovery using
 `deferred-review recover DS1 EVIDENCE` as soon as the provider is available. Recovery, notice
 expiry, and ending or replacing the active mode invalidate unused reservations. They leave
 outstanding reads on merged pull requests due.

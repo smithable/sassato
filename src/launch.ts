@@ -15,7 +15,6 @@ import { processIdentity, registerSession, sessionState, UNVERIFIED_PROVIDER, ve
 import { validateRoleOptions } from './role-options.js';
 import { assertWorkAllowed } from './control.js';
 import { programFor, providersOf, workspaceSettings, roleAutocompact, roleAdvisor, validAdvisor } from './workspace-settings.js';
-import { launchGeminiReview } from './gemini-review.js';
 import type { Effective } from './claude-model.js';
 import type { SessionProgram } from './session-program.js';
 import { canBeWoken, programOf, startedProviders, titles } from './providers.js';
@@ -440,9 +439,6 @@ async function runNative(store:Store,plan:LaunchPlan,options:LaunchOptions,runti
       finally{release();}
     },failed);
   }
-}
-export function geminiReview(store:Store, role:string, file:string, digest:string, live=false, grant?:string) {
-  return launchGeminiReview(store, role, file, digest, acquireLaunchLock, live, grant);
 }
 export async function launch(store:Store,roles:string[],options:LaunchOptions={}):Promise<LaunchPlan[]> {return launchInternal(store,roles,options);}
 async function launchInternal(store:Store,roles:string[],options:LaunchOptions,runtime?:LaunchRuntime):Promise<LaunchPlan[]> {

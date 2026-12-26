@@ -7,15 +7,14 @@ import { programOf, PROVIDERS, startedProviders, titles } from '../dist/provider
 const OWN = {
   'providers.ts': 'the list', 'models.ts': 'the usual families', 'storage.ts': 'migrations', 'claude-model.ts': 'Claude Code', 'claude-session.ts': 'Claude Code', 'model-ran.ts': "Claude Code's hook",
   'codex-session.ts': 'Codex', 'codex-round.ts': 'Codex', 'launch-watch.ts': 'Codex', 'launch-watched.ts': 'Codex', 'supervised-codex.ts': 'Codex',
-  'gemini-review.ts': 'the Gemini review', 'tasks.ts': 'the Gemini review', 'standing-grants.ts': 'the Gemini review', 'deferred-review.ts': 'the Gemini review',
   'admin.ts': 'the example team', 'migration.ts': 'an import of old records', 'usage-trial.ts': 'the report of one trial', 'cli.ts': 'the codex commands',
 };
 
 test('no rule of the core asks which provider it is', () => {
   const folder = new URL('../src/', import.meta.url), named = readdirSync(folder).filter((file) => file.endsWith('.ts') && !(file in OWN))
-    .flatMap((file) => readFileSync(new URL(file, folder), 'utf8').split('\n').flatMap((line, i) => /['"`](claude|codex|gemini)['"`]/.test(line) ? [`${file}:${i + 1}`] : []));
+    .flatMap((file) => readFileSync(new URL(file, folder), 'utf8').split('\n').flatMap((line, i) => /['"`](claude|codex)['"`]/.test(line) ? [`${file}:${i + 1}`] : []));
   assert.deepEqual(named, []);
-  assert.doesNotMatch(readFileSync(new URL('cli.ts', folder), 'utf8'), /provider[^\n]{0,20}[!=]==\s*'(claude|codex|gemini)'/);
+  assert.doesNotMatch(readFileSync(new URL('cli.ts', folder), 'utf8'), /provider[^\n]{0,20}[!=]==\s*'(claude|codex)'/);
 });
 
 test('a program is looked up by its command, never by the name of its provider', () => {
@@ -25,7 +24,7 @@ test('a program is looked up by its command, never by the name of its provider',
 
 test('each program starts, resumes and changes a session with arguments of its own', () => {
   assert.deepEqual(startedProviders(), ['codex', 'claude']); assert.equal(titles(), 'Claude and Codex');
-  assert.equal(programOf('gemini'), undefined); assert.equal(programOf('constructor'), undefined); assert.equal(programOf(null), undefined);
+  assert.equal(programOf('forest'), undefined); assert.equal(programOf('constructor'), undefined); assert.equal(programOf(null), undefined);
   const role = { model: 'm-1', reasoning_effort: 'high', permission_mode: 'auto', sandbox_mode: 'read-only', approval_policy: 'never' }, more = { advisor: 'm-2', autocompact: 200_000, watched: false };
   const claude = programOf('claude'), codex = programOf('codex');
   const args = claude.args('builder', role, more);

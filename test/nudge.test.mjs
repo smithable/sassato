@@ -430,21 +430,22 @@ test('T3737 work taken by someone else ends the unanswered run before escalation
   assert.equal(fresh.nudge.count,1);
 });
 
-test('T4527 a tier-2 task handed to a named Gemini worker is taken there and no longer offered to a Claude worker',async t=>{
+test('T4527 a tier-2 task handed to a named worker is taken there and no longer offered to a Claude worker',async t=>{
   const f=fixture(t),room={load:0,mem:5000};
   setRole(f.s,'opus-1',{kind:'agent',provider:'claude',model:'claude-opus-5-6'});
-  setRole(f.s,'gemini-1',{kind:'agent',provider:'gemini',model:'gemini-helium'});
+  setWorkspaceSettings(f.s,{models:{families:{moss:{provider:'forest',models:['moss-*'],tier:'tier-2',named_only:true}}}});
+  setRole(f.s,'moss-1',{kind:'agent',provider:'forest',model:'moss-3'});
   const task=addTask(f.s,{title:'Check the list',type:'review',needs:'tier-2'});
   assert.equal(offeredTask(f.s,'opus-1',room),task.id,'open to every tier 2 worker until it is handed over');
-  assert.throws(()=>f.as('gemini-1',()=>takeTask(f.s,task.id)),/requires a named assignment/);
-  handoffTask(f.s,task.id,'gemini-1','A named manual launch');
-  assert.equal(f.s.task(task.id).for_role,'gemini-1');
+  assert.throws(()=>f.as('moss-1',()=>takeTask(f.s,task.id)),/requires a named assignment/);
+  handoffTask(f.s,task.id,'moss-1','A named manual launch');
+  assert.equal(f.s.task(task.id).for_role,'moss-1');
   assert.equal(offeredTask(f.s,'opus-1',room),undefined);
   assert.deepEqual(idleOpenWork(f.s,'opus-1'),[]);
   f.as('opus-1',()=>f.s.event('waiter','opus-1','armed',{}));
   assert.equal((await f.wait('opus-1')).reason,'timeout');
   assert.equal(f.nudges('opus-1').length,0,'no nudge names it');
-  assert.equal(f.as('gemini-1',()=>takeTask(f.s,task.id)).owner,'gemini-1');
+  assert.equal(f.as('moss-1',()=>takeTask(f.s,task.id)).owner,'moss-1');
 });
 
 test('T4527 work kept for a kind of worker is in the idle list of its own slots only',t=>{

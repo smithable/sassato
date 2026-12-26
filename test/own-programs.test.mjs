@@ -40,7 +40,7 @@ test("a session of any provider is started, registered and resumed by the worksp
   assert.throws(() => setRole(f.s, 'a', { reasoning_effort: 'max' }), /choose low, high/);
   const checked = JSON.parse(f.cli('provider', 'check', 'forest').stdout);
   assert.deepEqual([checked.session.version, checked.session.supervised], ['forest 3', false]);
-  assert.deepEqual(JSON.parse(f.cli('provider', 'list').stdout).map((row) => [row.provider, row.launch, row.supervised]), [['codex', true, true], ['claude', true, true], ['gemini', false, false], ['forest', true, false]]);
+  assert.deepEqual(JSON.parse(f.cli('provider', 'list').stdout).map((row) => [row.provider, row.launch, row.supervised]), [['codex', true, true], ['claude', true, true], ['forest', true, false]]);
   const words = planLaunch(f.s, ['a'], { fresh: true })[0].args;
   assert.equal(words.at(-2), '--say'); assert.match(words.at(-1), /do not arm a background waiter/);
   const [started] = await launch(f.s, ['a'], { fresh: true, noPrompt: true, stopFile });
