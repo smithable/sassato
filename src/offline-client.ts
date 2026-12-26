@@ -92,11 +92,26 @@ function holder(call: Call): { copy: Copy; role: string } | undefined {
   const copy = copyIn(call.folder!), role = copy?.keys[digest(digest(call.key))];
   return copy && role ? { copy, role } : undefined;
 }
-/** Under the lock. The copy may be another than the one a command chose its role from: no work starts for a key it does not hold. */
-function begin(call: Call, role: string): Outage {
-  const folder = call.folder!, now = holder(call);
+/** The copy may be another than the one a command chose its role from: nothing is read or done for a key it does not hold. */
+function stillHolds(call: Call, role: string): Copy {
+  const now = holder(call);
   if (now?.role !== role) throw new ClientError('This machine\'s copy was just renewed, and is not for this API key', 1);
-  return underWay(folder) ?? start(folder, now.copy);
+  return now.copy;
+}
+/** Under the lock. */
+function begin(call: Call, role: string): Outage {
+  const copy = stillHolds(call, role);
+  return underWay(call.folder!) ?? start(call.folder!, copy);
+}
+/**
+ * For a read, which does not wait for the lock: after a reconciliation it would find the copy from before this machine's work.
+ * No copy is published during an outage, so with the same outage before and after, the key was read from that outage's copy.
+ */
+function joined(call: Call, role: string): Outage | undefined {
+  const known = underWay(call.folder!);
+  if (!known) return undefined;
+  stillHolds(call, role);
+  return underWay(call.folder!)?.since === known.since ? known : undefined;
 }
 function start(folder: string, copy: Copy): Outage {
   const ids = read<Ids>(folder, 'ids.json') ?? emptyIds(), part = at(folder, 'work.db.part');
@@ -159,7 +174,7 @@ export async function runOnCopy(call: Call, sent: boolean): Promise<number> {
       if (kept) journal(folder, { result: { id: call.request.id, exit, created: [...created] } });
       return exit;
     };
-    const known = kept ? undefined : underWay(folder);
+    const known = kept ? undefined : joined(call, role);
     return known ? await act(known) : await locked(folder, () => act(begin(call, role)));
   } finally { plan.cleanup(); }
 }

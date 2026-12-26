@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import fs, { existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import fs, { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -185,6 +185,16 @@ test('a command that waited while the copy was renewed starts nothing for a key 
     await ended;
     for (const name of ['work.db', 'offline.json', 'journal.jsonl']) assert.ok(!existsSync(join(f.folder, name)), name);
   }
+  // A read that finds another command's outage takes no lock, and looks again all the same.
+  const again = join(f.folder, 'again.part');
+  writeFileSync(again, readFileSync(join(f.folder, copyIn(f.folder).file)));
+  acceptCopy(f.folder, old, again);
+  const read = assert.rejects(runOnCopy(call(['tasks']), false), /was just renewed, and is not for this API key/);
+  renewed();
+  copyFileSync(join(f.folder, copyIn(f.folder).file), join(f.folder, 'work.db'));
+  const now = new Date().toISOString();
+  writeFileSync(join(f.folder, 'offline.json'), JSON.stringify({ since: now, copy_at: old.at, hours: 4, probed: Date.now(), cursor: old.cursor, first: 1 }));
+  await read;
   let dropped;
   await locked(f.folder, async () => { dropped = dropCopy(f.folder); await new Promise((r) => setTimeout(r, 200)); assert.ok(hasCopy(f.folder), 'a removal waits for the lock too'); });
   await dropped;
