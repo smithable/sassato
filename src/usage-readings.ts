@@ -26,8 +26,8 @@ export function keepReading(s: Store, reading: Reading | undefined): Row | undef
   if (reading) {
     const last = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='usage-reading' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, reading.provider);
     const before = last ? JSON.parse(last.detail) : undefined;
-    // One event per change of the figure, or when the last kept is over ten minutes old (not every token_count).
-    if (!before || before.used_percent !== reading.used_percent || Math.round(before.resets_at / 3600) !== Math.round(reading.resets_at / 3600) || Date.parse(reading.read_at) - Date.parse(before.read_at) > 10 * 60000) s.event('usage-reading', reading.provider, 'read', { ...reading });
+    // One event per change of the figure or of whether it is out, or when the last kept is over ten minutes old (not every token_count).
+    if (!before || !!before.out !== !!reading.out || before.used_percent !== reading.used_percent || Math.round(before.resets_at / 3600) !== Math.round(reading.resets_at / 3600) || Date.parse(reading.read_at) - Date.parse(before.read_at) > 10 * 60000) s.event('usage-reading', reading.provider, 'read', { ...reading });
   }
   if (!reading) return undefined;
   const row = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='usage-reading' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, reading.provider);
