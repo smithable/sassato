@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +8,9 @@ import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { fixtureConfig } from './fixtures/team.mjs';
 import { advisoryUsageStatus, keepUsageSample } from '../dist/usage-advisory.js';
-import { providerHold, readClaudeSummary, readCodexSummary, usageRound, usageStatus } from '../dist/usage-readings.js';
+import { providerHold, usageRound, usageStatus } from '../dist/usage-readings.js';
+import { readAnswer } from '../dist/usage-programs.js';
+import { PROVIDERS } from '../dist/providers.js';
 
 const start = Date.parse('2026-12-19T10:00:00Z');
 const minute = 60_000;
@@ -38,7 +41,7 @@ function record(store, provider, { at = start, now = at, short, weekly, reset = 
 
 test('one local read retains both windows for both providers alongside the legacy view', (t) => {
   const { dir, store } = fixture(t);
-  const day = join(dir, '2026', '12', '19');
+  const day = join(dir, '.codex', 'sessions', '2026', '12', '19');
   mkdirSync(day, { recursive: true });
   const short = { window_minutes: 300, used_percent: 95, resets_at: shortReset / 1000 };
   const weekly = { window_minutes: 10080, used_percent: 10, resets_at: weekReset / 1000 };
@@ -57,7 +60,7 @@ test('one local read retains both windows for both providers alongside the legac
     seven_day: { used_percentage: 90, resets_at: weekReset / 1000 }, session_id: 'fixture-session',
   }));
   const logs = [];
-  const reads = [() => readCodexSummary(dir), () => readClaudeSummary(dir)];
+  const reads = ['codex', 'claude'].map(provider => () => readAnswer(provider, spawnSync(process.execPath, PROVIDERS[provider].usage.slice(1), { encoding: 'utf8', env: { HOME: dir, SASSATO_USAGE_DIR: dir } }).stdout, start + 5 * minute));
   usageRound(store, start + 1, entry => logs.push(entry), reads, 'lead');
   const c = status(store, 'codex', start + 1), a = status(store, 'claude', start + 1);
   assert.equal(c.windows.short.headroom.left_percent, 5);

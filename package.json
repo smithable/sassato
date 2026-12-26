@@ -14,6 +14,7 @@
   "files": [
     "bin",
     "dist",
+    "extensions",
     "web/server.mjs",
     "web/now.mjs",
     "web/read.mjs",
@@ -27,6 +28,7 @@
     "docs/forgotten.md",
     "docs/kinds.md",
     "docs/placement.md",
+    "docs/providers.md",
     "docs/prune.md",
     "docs/recurring-tasks.md",
     "docs/topics.md",
