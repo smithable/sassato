@@ -76,15 +76,17 @@ test('a session that can be woken runs under the supervisor from its first start
   symlinkSync(command, join(fake.bin, 'forest')); asHuman(f, () => setWorkspaceSettings(f.s, { ...workspaceSettings(f.s), providers: undefined }));
   log.length = 0; await successorRound(f.s, Date.now(), io);
   assert.match(JSON.stringify(log), /No program is described any more/); assert.equal(log.some((e) => e.step === 'signal'), false); assert.equal(worker(f).state, 'ready');
-  // Described with another way to give an effort, while a new one waits: it has no place in the arguments kept, and that is seen before the signal.
-  configure({ ...WOKEN, session: { ...WOKEN.session, command, effort: ['-t', '{}'] } }); asHuman(f, () => storeNext(f.s, 'builder', { effort: 'high' }));
-  log.length = 0; await successorRound(f.s, Date.now(), io);
-  assert.match(JSON.stringify(log), /described another way/); assert.equal(log.some((e) => e.step === 'signal'), false); assert.equal(worker(f).state, 'ready');
+  // A new model or effort waits, and the description has no place for it any more, or another: that is seen before the signal.
+  for (const [described, change] of [[{ model: undefined }, { model: 'oak-2' }], [{ effort: ['-t', '{}'] }, { effort: 'high' }]]) {
+    configure({ ...WOKEN, session: { ...WOKEN.session, command, ...described } }); asHuman(f, () => storeNext(f.s, 'builder', change));
+    log.length = 0; await successorRound(f.s, Date.now(), io);
+    assert.match(JSON.stringify(log), /described another way/); assert.equal(log.some((e) => e.step === 'signal'), false); assert.equal(worker(f).state, 'ready');
+  }
   configure({ ...WOKEN, session: { ...WOKEN.session, command } });
   log.length = 0; await successorRound(f.s, Date.now(), io);
   assert.deepEqual(log.filter((e) => e.event === 'actuation').map((e) => e.step).filter((step) => step !== 're-read'), ['signal', 'settings', 'spawned', 'released'], JSON.stringify(log));
   assert.equal(worker(f).generation, 2);
-  assert.deepEqual(JSON.parse(worker(f).context).configuration.argv_template, ['--quiet', '--model=oak-1', '--think', 'high']);
+  assert.deepEqual(JSON.parse(worker(f).context).configuration.argv_template, ['--quiet', '--model=oak-2', '--think', 'high']);
 });
 
 test('a program behind a link of another name is recognised as a script, and refused as a binary', async (t) => {
@@ -141,6 +143,11 @@ test('a model and an effort are changed where they stand, whatever the fixed arg
   assert.deepEqual(since.withEffort(args, 'low', was), args);
   assert.throws(() => since.withEffort(args, 'high', was), /described another way/);
   assert.throws(() => since.withChange(args, { model: 'v2', effort: 'low', advisor: null }, was), /described another way/);
+  // Only the end still fits: without a place for the model any more, or with another one that ends the same.
+  const effort = { effort: own.effort, efforts: own.efforts };
+  assert.throws(() => described({ args: ['run'], ...effort }).withChange(args, { model: 'v2', effort: 'low', advisor: null }, was), /described another way/);
+  assert.throws(() => described({ args: ['run'], model: ['{}'] }).withChange(['run', '-m', 'v1'], { model: null, effort: null, advisor: null }, { model: 'v1', effort: null }), /described another way/);
+  assert.throws(() => described({ args: ['run'], ...effort }).withChange(['run', '--effort', 'low'], { model: 'v2', effort: 'low', advisor: null }, was), /does not say how to give it a new model/);
 });
 
 test('each next generation takes its change in the arguments of the one before', (t) => {

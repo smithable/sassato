@@ -32,18 +32,21 @@ export function ownSession(provider: string, title: string, given: OwnSession): 
     check(!String(value).startsWith('-'), `${title} is not given ${String(value).slice(0, 80)}: a value may not begin with a dash`, 4);
     return template.map(part => part.replace(HOLE, () => String(value)));
   };
-  const settings = ({ model, effort }: MadeWith) => [...fill(given.model, model), ...fill(given.effort, effort)];
-  // The model and the effort end the arguments, so what they were made with says where they stand: a value is never searched for.
+  const make = ({ model, effort }: MadeWith) => [...given.args ?? [], ...fill(given.model, model), ...fill(given.effort, effort)];
+  // Recorded arguments are changed only when this description makes the very same ones from what they were made with:
+  // then it also says what the new ones are, and nothing is searched for in them.
   const change = (args: string[], was: MadeWith, to: MadeWith): string[] => {
-    if ((was.model ?? null) === (to.model ?? null) && (was.effort ?? null) === (to.effort ?? null)) return args;
-    const old = settings(was), at = args.length - old.length;
-    check(at >= 0 && old.every((part, i) => part === args[at + i]), `${title} is described another way since this session's arguments were made, so its model and effort cannot be changed in them: start the role anew`, 4);
-    return [...args.slice(0, at), ...settings(to)];
+    const changed = (['model', 'effort'] as const).filter(key => (was[key] ?? null) !== (to[key] ?? null));
+    if (!changed.length) return args;
+    const old = make(was);
+    check(old.length === args.length && old.every((part, i) => part === args[i]), `${title} is described another way since this session's arguments were made, so its ${changed.join(' and ')} cannot be changed in them: start the role anew`, 4);
+    for (const key of changed) check(!to[key] || given[key], `The description of ${title} does not say how to give it a new ${key}: start the role anew`, 4);
+    return make(to);
   };
   return {
     title, command: given.command ?? provider, efforts: given.efforts ?? [], options: {}, advisor: false, autocompact: false,
     waits: given.background ? 'itself' : 'nobody', ids: /^[A-Za-z0-9][\w.:@-]{0,199}$/, release: /(?<![\w.])v?(\d{1,9}(?:\.\d{1,9}){0,5})(?![\w.])/,
-    args: (_role, config) => [...given.args ?? [], ...settings({ model: config.model, effort: config.reasoning_effort })],
+    args: (_role, config) => make({ model: config.model, effort: config.reasoning_effort }),
     ...(given.resume ? { resume: session => fill(given.resume, session) } : {}),
     ...(given.begin ? { begin: session => fill(given.begin, session) } : {}),
     prompt: text => given.prompt ? given.prompt.map(part => part.replace(HOLE, () => text)) : [text],
