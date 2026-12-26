@@ -19,6 +19,8 @@
     "web/read.mjs",
     "web/render.mjs",
     "web/markdown.mjs",
+    "web/server-pages.mjs",
+    "web/app.js",
     "web/README.md",
     "scripts/install.sh",
     "scripts/finish-supervisor-install.mjs",
@@ -55,7 +57,9 @@
     "examples/import.config.json",
     "docs/supervisor.md",
     "docs/wake-urgency.md",
-    "docs/attended-supervisor.md"
+    "docs/attended-supervisor.md",
+    "docs/server.md",
+    "deploy/sassato-server.service"
   ],
   "scripts": {
     "build": "node scripts/clean-build.mjs && tsc && node scripts/index-parser.mjs && node scripts/build-info.mjs",

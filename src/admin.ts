@@ -17,7 +17,7 @@ import { loadConfig, workingDirectory } from './config.js';
 import { validateSettings } from './workspace-settings.js';
 import { EMPTY_SET_DIGEST, exportRules, readExport, ruleSet, rulesExportPath } from './rules.js';
 
-export function initWorkspace(s: Store, workspace: string, configPath?: string | Row, humans?: string[]): Row {
+export function initWorkspace(s: Store, workspace: string, configPath?: string | Row, humans?: string[], machineName?: string): Row {
   name(workspace);
   check(!configPath || humans === undefined, 'Choose --config or --humans, not both');
   const config = typeof configPath === 'string' ? loadConfig(configPath) : configPath ?? {};
@@ -32,7 +32,8 @@ export function initWorkspace(s: Store, workspace: string, configPath?: string |
   check(Array.isArray(configs) && configs.length > 0 && configs.length <= 100, 'Config needs 1–100 roles');
   check(configs.every(r => r && typeof r === 'object' && !Array.isArray(r)), 'Each role config must be an object');
   check(configs.some(r => r.kind === 'human'), 'Config must include at least one human role');
-  const names = new Set<string>();
+  const machine = machineName ?? config.machine, names = new Set<string>();
+  if (machine !== undefined) { name(machine); for (const r of configs) if (r.kind !== 'human') r.name = `${machine}-${name(r.name)}`; }
   for (const r of configs) {
     name(r.name); check(!names.has(r.name), `Duplicate role ${r.name}`); names.add(r.name);
     check(['human','agent'].includes(r.kind ?? 'agent'), 'Role kind must be human or agent');

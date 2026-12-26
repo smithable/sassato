@@ -122,7 +122,7 @@ label.check{display:flex;align-items:center;gap:.45rem;min-height:2.6rem}
 
 const history = { "/stats": "Statistics", "/said": "What was said", "/changes": "Changes" };
 /** The menu entry each page stands under. */
-const entry = (path) => path === "/history" || history[path] ? "/history" : path === "/tasks" ? "/tasks?view=all" : "/";
+const entry = (path) => path === "/history" || history[path] ? "/history" : path === "/tasks" ? "/tasks?view=all" : ["/sessions", "/questions"].includes(path) ? "/" : path;
 
 /** `shows.changes`: the changes page is set up, so the history names it. */
 export function layout(active, heading, content, at, shows = {}) {
@@ -316,21 +316,21 @@ export function choices(item) {
   return { index, list: options && `<ol class="options">${options}</ol>`, other: given && !item.options[index] ? given : undefined };
 }
 
-function questionItem(item) {
+function questionItem(item, form) {
   const { list, other } = choices(item);
   return `<article class="card" id="${escape(item.id)}"><h2>${escape(item.id)} · ${item.title === null ? "Title not shown: it may hold a password or key" : escape(item.title)}</h2>
 <p class="subtle"><a href="/tasks?q=${encodeURIComponent(item.task_id)}">${escape(item.task_id)}</a></p>
 ${item.withheld ? withheld : `<div class="words markdown">${markdown(item.question)}</div>`}${list}
-${other ? `<p class="words"><strong>Recommended:</strong> ${linked(other)}</p>` : ""}</article>`;
+${other ? `<p class="words"><strong>Recommended:</strong> ${linked(other)}</p>` : ""}${form ? form(item) : ""}</article>`;
 }
 
 /** Sassato gives them highest task priority first. Those recorded as asked by the human themself came from an import: folded. */
-export function questionsPage({ at, value, line }) {
-  // How the human answers: the workspace's own line, else the terminal's.
-  const how = line ? escape(line) : "For now you answer in a terminal: <code>sassato answer</code>, with the question's number.";
+export function questionsPage({ at, value, line }, { form, lead } = {}) {
+  // How the human answers: the signed-in page's own words, else the workspace's line, else the terminal's.
+  const how = lead ?? (line ? escape(line) : "For now you answer in a terminal: <code>sassato answer</code>, with the question's number.");
   const older = value.filter((item) => item.asked_by_self);
   const open = value.filter((item) => !item.asked_by_self);
-  const list = (items) => `<div class="said">${items.map(questionItem).join("\n")}</div>`;
+  const list = (items) => `<div class="said">${items.map((item) => questionItem(item, form)).join("\n")}</div>`;
   return layout("/questions", "Questions for you", `<p class="lead subtle">${open.length} open. ${how}</p>
 ${open.length ? list(open) : '<p class="caption">No question waits for you.</p>'}
 ${older.length ? `<details class="older"><summary>Older questions, imported (${older.length})</summary>${list(older)}</details>` : ""}`, at);

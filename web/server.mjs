@@ -23,7 +23,8 @@ const daysOf = (query, offered, usual, name = "days") => offered.find((days) => 
 /** The command by which a human allows a page its read. */
 const allowing = (path, human, workspace) => `sassato workspace set ${allows[path]} ${path === "/questions" ? `'{"web-viewer":["${human ?? "HUMAN"}"]}'` : "web-viewer"}${workspace ? ` --workspace ${workspace}` : ""} --as ${human ?? "HUMAN"}`;
 
-export function webView(read, human, prices, workspace) {
+/** The pages without a server around them: `render` gives a page's status and HTML or where it moved to, or null for an address there is no page at. `line` says how the human answers, in place of the workspace's own words. */
+export function pages(read, human, prices, workspace, line) {
   const sessions = cached(() => readSessions(read));
   const everySession = cached(() => readSessions(read, true));
   const tasks = cached(() => readTasks(read));
@@ -35,7 +36,7 @@ export function webView(read, human, prices, workspace) {
     const part = (name, load) => load.catch((error) => { off[name] = refused(error) ? "refused" : "failed"; });
     if (!human) off.questions = "nobody";
     const [work, states, questions] = await Promise.all([tasks(), part("sessions", workers()), human && part("questions", readQuestions(read, human))]);
-    return nowPage({ at: Math.min(...[work, states, questions].filter(Boolean).map(({ at }) => at)), tasks: work.value, sessions: states?.value.sessions, questions: questions?.value, line: questions?.line, off },
+    return nowPage({ at: Math.min(...[work, states, questions].filter(Boolean).map(({ at }) => at)), tasks: work.value, sessions: states?.value.sessions, questions: questions?.value, line: line ?? questions?.line, off },
       { human, workspace, allow: allowing("/questions", human, workspace) });
   }
   // The tasks, and which of them wait on the human for an answer; without those when the questions could not be read, and why.
@@ -80,6 +81,23 @@ export function webView(read, human, prices, workspace) {
       return undefined;
     }
   }
+  async function render(url) {
+    // Before Now came first, all sessions stood here.
+    if (url.pathname === "/" && url.searchParams.has("all")) return { status: 302, body: "", location: `/sessions${url.search}` };
+    if (!Object.hasOwn(views, url.pathname)) return null;
+    const menu = past.includes(url.pathname) ? changesOn() : undefined;
+    try {
+      return { status: 200, body: await views[url.pathname](url.searchParams, { changes: (await menu)?.value }) };
+    } catch (error) {
+      const allow = refused(error) ? allows[url.pathname] : undefined;
+      return { status: 503, body: errorPage(url.pathname, allow && { question: await asked(allow), setting: allowing(url.pathname, human, workspace) }, { changes: url.pathname === "/changes" ? !allow : (await menu)?.value }) };
+    }
+  }
+  return { render };
+}
+
+export function webView(read, human, prices, workspace) {
+  const { render } = pages(read, human, prices, workspace);
   const server = createServer(async (req, res) => {
     const port = server.address().port;
     const canonical = `localhost:${port}`, oldHost = `${loopback}:${port}`;
@@ -103,16 +121,9 @@ export function webView(read, human, prices, workspace) {
     }
     // T3740: passkeys use localhost. Keep old GET links working on a single canonical origin.
     if (host === oldHost) return reply(302, "", { Location: url.href });
-    // Before Now came first, all sessions stood here.
-    if (url.pathname === "/" && url.searchParams.has("all")) return reply(302, "", { Location: `${origin}/sessions${url.search}` });
-    if (!Object.hasOwn(views, url.pathname)) return reply(404, "Page not found");
-    const menu = past.includes(url.pathname) ? changesOn() : undefined;
-    try {
-      reply(200, await views[url.pathname](url.searchParams, { changes: (await menu)?.value }));
-    } catch (error) {
-      const allow = refused(error) ? allows[url.pathname] : undefined;
-      reply(503, errorPage(url.pathname, allow && { question: await asked(allow), setting: allowing(url.pathname, human, workspace) }, { changes: url.pathname === "/changes" ? !allow : (await menu)?.value }));
-    }
+    const page = await render(url);
+    if (!page) return reply(404, "Page not found");
+    reply(page.status, page.body, page.location && { Location: `${origin}${page.location}` });
   });
   return server;
 }

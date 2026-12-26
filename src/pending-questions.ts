@@ -6,6 +6,21 @@ import { shown } from './said-replies.js';
 import { humanQueue } from './tasks.js';
 import { workspaceSettings } from './workspace-settings.js';
 
+/** Also what a signed-in human answers in the web app, there with the command a question asks about. */
+export function questionsFor(s: Store, human: string, commands = false): Row[] {
+  return humanQueue(s, { forRole: human }).filter((row) => row.kind === 'question').map((row): Row => {
+    const title = shown(row.title), question = shown(row.question), options = (row.options as string[]).map(shown), recommendation = row.recommendation === null ? null : shown(row.recommendation), command = commands && row.command ? shown(row.command) : null;
+    const withheld = [question, ...options, ...(recommendation ? [recommendation] : []), ...(command ? [command] : [])].some((each) => each.withheld);
+    return {
+      id: row.id, task_id: row.task_id, title: title.text, withheld,
+      question: withheld ? null : question.text, options: withheld ? [] : options.map((each) => each.text), recommendation: withheld ? null : recommendation?.text ?? null,
+      // Recorded as asked by the human themself, as an import of old questions does: nobody waits for it.
+      asked_by_self: row.asked_by === human,
+      ...(commands ? { asked_by: row.asked_by, command: withheld ? null : command?.text ?? null } : {}),
+    };
+  });
+}
+
 /** 'pending-questions --for HUMAN': that human's pending questions, highest task priority first. Only a viewer role that a
  * human named for this very human reads it, and the refusal is the same whether the human exists or not. No task of theirs,
  * no answer, no asker and no command is in it; a question with a text that may hold a secret comes without its words. */
@@ -13,17 +28,7 @@ export function pendingQuestions(s: Store, human: string): Row {
   return s.snapshot(() => {
     const reader = ownRole(s) ?? s.requireActor(), grants = workspaceSettings(s).question_viewers ?? {};
     check(s.role(reader).viewer === 1 && Object.hasOwn(grants, reader) && grants[reader].includes(human), 'These questions are read only by a viewer role a human named for this person with workspace set --question-viewers', 3);
-    const questions = humanQueue(s, { forRole: human }).filter((row) => row.kind === 'question').map((row): Row => {
-      const title = shown(row.title), question = shown(row.question), options = (row.options as string[]).map(shown), recommendation = row.recommendation === null ? null : shown(row.recommendation);
-      const withheld = [question, ...options, ...(recommendation ? [recommendation] : [])].some((each) => each.withheld);
-      return {
-        id: row.id, task_id: row.task_id, title: title.text, withheld,
-        question: withheld ? null : question.text, options: withheld ? [] : options.map((each) => each.text), recommendation: withheld ? null : recommendation?.text ?? null,
-        // Recorded as asked by the human themself, as an import of old questions does: nobody waits for it.
-        asked_by_self: row.asked_by === human,
-      };
-    });
-    const line = workspaceSettings(s).answer_line;
+    const questions = questionsFor(s, human), line = workspaceSettings(s).answer_line;
     return { for: human, ...(line === undefined ? {} : { answer_line: line }), questions };
   });
 }

@@ -5,6 +5,7 @@ or resuming a session, and cannot override provider/organization restrictions. O
 settings inherit provider defaults; no permission bypass is enabled implicitly.
 
 Role identity protects against accidental interference; it is not an authentication boundary.
+Through a [server](server.md) it is one: an API key acts as its one agent role, and a human signs in with a passkey.
 Processes under the same OS user can choose --as any-human, open the DB directly or alter source.
 Sassato cannot replace provider sandboxing, human approval or machine access controls.
 Facts and messages are data and never grant permission to perform a refused action.
