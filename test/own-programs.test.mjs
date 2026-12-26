@@ -12,6 +12,7 @@ import { providerProcess, setRole } from '../dist/coordination.js';
 import { checkProgram, launch, planLaunch } from '../dist/launch.js';
 import { mergeProviders, parseProviders, programOf } from '../dist/providers.js';
 import { Store } from '../dist/storage.js';
+import { configurationWith, storeNext } from '../dist/role-next.js';
 import { successorRound } from '../dist/supervisor-successor.js';
 import { parseModel } from '../dist/workers.js';
 import { mergeModels } from '../dist/models.js';
@@ -75,10 +76,15 @@ test('a session that can be woken runs under the supervisor from its first start
   symlinkSync(command, join(fake.bin, 'forest')); asHuman(f, () => setWorkspaceSettings(f.s, { ...workspaceSettings(f.s), providers: undefined }));
   log.length = 0; await successorRound(f.s, Date.now(), io);
   assert.match(JSON.stringify(log), /No program is described any more/); assert.equal(log.some((e) => e.step === 'signal'), false); assert.equal(worker(f).state, 'ready');
+  // Described with another way to give an effort, while a new one waits: it has no place in the arguments kept, and that is seen before the signal.
+  configure({ ...WOKEN, session: { ...WOKEN.session, command, effort: ['-t', '{}'] } }); asHuman(f, () => storeNext(f.s, 'builder', { effort: 'high' }));
+  log.length = 0; await successorRound(f.s, Date.now(), io);
+  assert.match(JSON.stringify(log), /described another way/); assert.equal(log.some((e) => e.step === 'signal'), false); assert.equal(worker(f).state, 'ready');
   configure({ ...WOKEN, session: { ...WOKEN.session, command } });
   log.length = 0; await successorRound(f.s, Date.now(), io);
-  assert.deepEqual(log.filter((e) => e.event === 'actuation').map((e) => e.step).filter((step) => step !== 're-read'), ['signal', 'spawned', 'released'], JSON.stringify(log));
+  assert.deepEqual(log.filter((e) => e.event === 'actuation').map((e) => e.step).filter((step) => step !== 're-read'), ['signal', 'settings', 'spawned', 'released'], JSON.stringify(log));
   assert.equal(worker(f).generation, 2);
+  assert.deepEqual(JSON.parse(worker(f).context).configuration.argv_template, ['--quiet', '--model=oak-1', '--think', 'high']);
 });
 
 test('a program behind a link of another name is recognised as a script, and refused as a binary', async (t) => {
@@ -106,14 +112,45 @@ test('an agent moves its role neither to nor from a described program, and an id
 
 test('a described program changes its own arguments in place, and only what can be woken is a worker', () => {
   const from = mergeProviders({ forest: WOKEN }), program = programOf('forest', from), args = program.args('a', { model: 'oak-1', reasoning_effort: 'low' }, {});
-  assert.deepEqual(program.withEffort(args, 'high'), ['--quiet', '--model=oak-1', '--think', 'high']);
-  assert.deepEqual(program.withChange(args, { model: 'oak-2', effort: null, advisor: null }), ['--quiet', '--model=oak-2']);
-  assert.deepEqual(program.withChange(['--quiet'], { model: 'oak-2', effort: 'low', advisor: null }), ['--quiet', '--model=oak-2', '--think', 'low']);
+  const was = { model: 'oak-1', effort: 'low' }, none = { model: null, effort: null };
+  assert.deepEqual(program.withEffort(args, 'high', was), ['--quiet', '--model=oak-1', '--think', 'high']);
+  assert.deepEqual(program.withChange(args, { model: 'oak-2', effort: null, advisor: null }, was), ['--quiet', '--model=oak-2']);
+  assert.deepEqual(program.withChange(['--quiet'], { model: 'oak-2', effort: 'low', advisor: null }, none), ['--quiet', '--model=oak-2', '--think', 'low']);
   assert.deepEqual(program.prompt('a $& b'), ['--say', 'a $& b']);
   const models = mergeModels(MODELS);
   assert.deepEqual(parseModel(models, 'oak-1', from), { model: 'oak-1', advisor: null });
   assert.throws(() => parseModel(models, 'oak-1', mergeProviders({ forest: FOREST })), /only Claude and Codex workers/);
   assert.throws(() => parseModel(models, 'oak-1+oak-2', from), /has an advisor/);
+});
+
+test('a model and an effort are changed where they stand, whatever the fixed arguments look like', () => {
+  const described = (session) => programOf('forest', mergeProviders({ forest: { session } }));
+  const own = { args: ['run'], model: ['{}'], effort: ['--effort', '{}'], efforts: ['low', 'high'] }, was = { model: 'v1', effort: 'low' };
+  const program = described(own), args = program.args('a', { model: 'v1', reasoning_effort: 'low' }, {});
+  assert.deepEqual(args, ['run', 'v1', '--effort', 'low']);
+  assert.deepEqual(program.withChange(args, { model: 'v2', effort: 'low', advisor: null }, was), ['run', 'v2', '--effort', 'low']);
+  assert.deepEqual(program.withChange(args, { model: null, effort: 'high', advisor: null }, was), ['run', '--effort', 'high']);
+  assert.deepEqual(program.withEffort(args, 'high', was), ['run', 'v1', '--effort', 'high']);
+  // A role without a model: the first fixed argument is no model.
+  assert.deepEqual(program.withChange(['run'], { model: 'v1', effort: null, advisor: null }, { model: null, effort: null }), ['run', 'v1']);
+  // A fixed argument written like the effort, and a model that reads like one, stay what they are.
+  const twice = described({ args: ['--effort', 'auto'], model: ['{}'], effort: ['{}'], efforts: ['low', 'high'] });
+  assert.deepEqual(twice.withEffort(['--effort', 'auto', 'low', 'low'], 'high', { model: 'low', effort: 'low' }), ['--effort', 'auto', 'low', 'high']);
+  // Described another way since: what stays the same needs no place, and a change is refused rather than guessed.
+  const since = described({ ...own, args: ['go'], model: ['--model', '{}'] });
+  assert.deepEqual(since.withEffort(args, 'low', was), args);
+  assert.throws(() => since.withEffort(args, 'high', was), /described another way/);
+  assert.throws(() => since.withChange(args, { model: 'v2', effort: 'low', advisor: null }, was), /described another way/);
+});
+
+test('each next generation takes its change in the arguments of the one before', (t) => {
+  const f = workspace(t), session = { args: ['run'], model: ['{}'], effort: ['--effort', '{}'], efforts: ['low', 'high'], background: true };
+  setWorkspaceSettings(f.s, { providers: { forest: { session } } });
+  setRole(f.s, 'a', { provider: 'forest', model: 'v1', reasoning_effort: 'low', working_dir: f.dir });
+  const first = { evidence_kind: 'supervised', provider: 'forest', model: 'v1', effort: 'low', argv_template: planLaunch(f.s, ['a'], { fresh: true, noPrompt: true })[0].args };
+  const next = (configuration, to) => configurationWith(f.s, 'a', configuration, { request: 1, from: {}, to: { advisor: null, ...to } });
+  const second = next(first, { model: 'v2', effort: 'low' }), third = next(second, { model: 'v2', effort: null }), fourth = next(third, { model: 'v3', effort: 'high' });
+  assert.deepEqual([first, second, third, fourth].map((one) => one.argv_template.join(' ')), ['run v1 --effort low', 'run v2 --effort low', 'run v2', 'run v3 --effort high']);
 });
 
 test('a wrong description of a program is refused whole', () => {

@@ -52,7 +52,7 @@ async function main(): Promise<void> {
   const program = programFor(s, configuration0.provider);
   check(program, 'No program is known for the sessions of this provider', 4);
   if (program.waits === 'beside') {
-    const args = withEffort(configuration0.provider, settings(s, role).args, effort.effort), directory = runtimeDirectory(s.path, first.worker_id, first.generation);
+    const args = withEffort(configuration0.provider, settings(s, role).args, effort.effort, configuration0), directory = runtimeDirectory(s.path, first.worker_id, first.generation);
     // Every Codex role shares one compile cache folder; a Claude start is left as it was (T2847).
     const cache = compileCacheFolder();
     if (cache) process.env.NODE_COMPILE_CACHE = cache;
@@ -93,7 +93,7 @@ async function main(): Promise<void> {
         process.execve(configuration.executable, [configuration.executable, ...windowArgs(children.endpoint, thread!)], environment);
       }
       s.close();
-      const args = effort.effort ? program.withEffort(configuration.argv_template, effort.effort) : configuration.argv_template;
+      const args = effort.effort ? program.withEffort(configuration.argv_template, effort.effort, configuration) : configuration.argv_template;
       process.execve(configuration.executable, [configuration.executable, ...args, ...program.prompt?.(prompt) ?? [prompt]], { ...environment, ...program.environment?.(args) });
     }
     check(Date.now() < deadline, 'Bootstrap release deadline elapsed; no provider launched', 4);

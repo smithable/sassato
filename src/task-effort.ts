@@ -5,6 +5,7 @@
 import type { Store } from './storage.js';
 import { check } from './errors.js';
 import { programOf } from './providers.js';
+import type { MadeWith } from './session-program.js';
 import { effortsOf } from './role-options.js';
 
 const RANK = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
@@ -24,7 +25,7 @@ export function startEffort(s: Store, role: string, task: string | null | undefi
 }
 
 /** The arguments with `effort` in the provider's own form, in place of the role's; null leaves them as they were. */
-export const withEffort = (provider: unknown, args: string[], effort: string | null): string[] => effort ? programOf(provider)?.withEffort(args, effort) ?? args : args;
+export const withEffort = (provider: unknown, args: string[], effort: string | null, was: MadeWith): string[] => effort ? programOf(provider)?.withEffort(args, effort, was) ?? args : args;
 
 /** Kept for the generation it was decided for, so the bootstrap launches with what was logged before the intent or the signal. */
 export function recordEffort(s: Store, role: string, generation: { worker_id: string; generation: number }, decided: StartEffort): void {

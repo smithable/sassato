@@ -317,8 +317,8 @@ const usesNewerOptions=({provider,args}:Pick<LaunchPlan,'provider'|'args'>)=>!!p
  * A supervised start's final arguments, with the effort decided for it, against its recorded program (T4624):
  * one that does not take an option is refused before the start is begun or the predecessor signalled.
  */
-export function verifySupervisedOptions(configuration:{provider?:unknown;executable?:unknown;argv_template?:unknown},effort:string|null|undefined):void {
-  const provider=String(configuration.provider),args=withEffort(provider,(configuration.argv_template??[]) as string[],effort??null);
+export function verifySupervisedOptions(configuration:{provider?:unknown;executable?:unknown;argv_template?:unknown;model?:unknown;effort?:unknown},effort:string|null|undefined):void {
+  const provider=String(configuration.provider),args=withEffort(provider,(configuration.argv_template??[]) as string[],effort??null,configuration);
   verifyOptions({provider,args},String(configuration.executable),process.env);
 }
 /** A program that does not list an option the launch passes would not run what was asked (T4624). */
