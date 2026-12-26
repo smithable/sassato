@@ -235,5 +235,5 @@ export function exchange(call: Call, accept: number, live?: (text: string) => vo
 /** This machine may no longer keep one. Work that is not on the server yet stays. */
 function dropCopy(call: Call): void {
   const { folder } = call;
-  if (folder && existsSync(join(folder, 'copy.json'))) void import('./offline-client.js').then((offline) => offline.dropCopy(folder));
+  if (folder && existsSync(join(folder, 'copy.json'))) void import('./offline-client.js').then((offline) => offline.dropCopy(folder)).catch(() => { /* the next answer asks for it again */ });
 }

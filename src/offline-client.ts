@@ -1,8 +1,8 @@
 // A machine's own copy of the workspace, for as long as the server is away. What is done on it is written to a journal
 // too, and carried out on the server, in order, once that answers again.
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request as http } from 'node:http';
 import { request as https } from 'node:https';
 import { join } from 'node:path';
@@ -16,7 +16,8 @@ import { FIRST_TEMPORARY, remap, temporaries, type IdMap } from './temporary-ids
 const PROBE_MS = 15_000;
 const HOUR = 3_600_000;
 
-export interface Copy { at: string; cursor: number; schema: number; workspace: string; hours: number; keys: Record<string, string>; triggers: string[]; size: number; sha256: string; pieces: string[] }
+/** `file`: the database this belongs to. Each copy has a file of its own that never changes, so putting copy.json in place is all it takes to publish one. */
+export interface Copy { file: string; at: string; cursor: number; schema: number; workspace: string; hours: number; keys: Record<string, string>; triggers: string[]; size: number; sha256: string; pieces: string[] }
 export interface Outage { since: string; copy_at: string; hours: number; probed: number; cursor: number; first: number }
 interface Ids { next: number; map: IdMap; outages: { first: number; last: number; cursor: number }[] }
 type Line = { entry: Request & { replay: NonNullable<Request['replay']> } } | { result: { id: string; exit: number; created: string[] } } | { done: { id: string } };
@@ -24,16 +25,15 @@ type Line = { entry: Request & { replay: NonNullable<Request['replay']> } } | { 
 const digest = (value: string): string => createHash('sha256').update(value).digest('hex');
 const at = (folder: string, name: string): string => join(folder, name);
 function read<T>(folder: string, name: string): T | undefined { try { return JSON.parse(readFileSync(at(folder, name), 'utf8')) as T; } catch { return undefined; } }
-function put(folder: string, name: string, value: unknown, before = (): void => {}): void {
+function put(folder: string, name: string, value: unknown): void {
   const part = at(folder, `${name}.${process.pid}.part`);
   writeFileSync(part, JSON.stringify(value), { mode: 0o600, flush: true });
-  before();
   renameSync(part, at(folder, name));
 }
 const clock = (iso: string): string => iso.slice(0, 16).replace('T', ' ');
 
 export const outageOf = (folder: string): Outage | undefined => read(folder, 'offline.json');
-export const hasCopy = (folder: string): boolean => existsSync(at(folder, 'offline.json')) || existsSync(at(folder, 'copy.json')) && existsSync(at(folder, 'copy.db'));
+export const hasCopy = (folder: string): boolean => existsSync(at(folder, 'offline.json')) || copyIn(folder) !== undefined;
 const emptyIds = (): Ids => ({ next: FIRST_TEMPORARY + 1, map: {}, outages: [] });
 
 /** Held for each change on the copy and for the whole reconciliation: the journal's order is the order things happened in. */
@@ -51,10 +51,18 @@ export async function locked<T>(folder: string, act: () => T | Promise<T>): Prom
   } finally { lock.close(); }
 }
 
-export function dropCopy(folder: string): void {
-  // While the server is away the copy is all there is; a refusal comes from a server that is there.
-  if (existsSync(at(folder, 'journal.jsonl'))) return;
-  for (const name of ['copy.json', 'copy.db', 'work.db', 'work.db-wal', 'work.db-shm', 'offline.json']) rmSync(at(folder, name), { force: true });
+export function dropCopy(folder: string): Promise<void> {
+  return locked(folder, () => {
+    // While the server is away the copy is all there is; a refusal comes from a server that is there.
+    if (existsSync(at(folder, 'journal.jsonl'))) return;
+    forget(folder);
+    // copy.json last: while it is there, a removal that was cut off is done again.
+    for (const name of ['work.db', 'work.db-wal', 'work.db-shm', 'offline.json', 'copy.json']) rmSync(at(folder, name), { force: true });
+  });
+}
+/** The databases no copy.json names: of older copies, and of one whose publishing was cut off. */
+function forget(folder: string, but?: string): void {
+  for (const name of readdirSync(folder)) if (/^copy-[\w-]+\.db$/.test(name) && name !== but) rmSync(at(folder, name), { force: true });
 }
 
 /** Numbers and cursors from an earlier outage, as the server knows them. */
@@ -77,12 +85,22 @@ export function realNumbers(folder: string, argv: string[], words: string[]): st
   return result;
 }
 
-function begin(folder: string): Outage {
-  const known = outageOf(folder), copy = read<Copy>(folder, 'copy.json');
-  if (known && existsSync(at(folder, 'work.db'))) return known;
-  if (!copy) throw new ClientError('This machine has no copy to work on', 1);
+/** The outage that is being worked through, once its database is there. */
+const underWay = (folder: string): Outage | undefined => existsSync(at(folder, 'work.db')) ? outageOf(folder) : undefined;
+/** Whose key this is on the machine's copy as it is now. */
+function holder(call: Call): { copy: Copy; role: string } | undefined {
+  const copy = copyIn(call.folder!), role = copy?.keys[digest(digest(call.key))];
+  return copy && role ? { copy, role } : undefined;
+}
+/** Under the lock. The copy may be another than the one a command chose its role from: no work starts for a key it does not hold. */
+function begin(call: Call, role: string): Outage {
+  const folder = call.folder!, now = holder(call);
+  if (now?.role !== role) throw new ClientError('This machine\'s copy was just renewed, and is not for this API key', 1);
+  return underWay(folder) ?? start(folder, now.copy);
+}
+function start(folder: string, copy: Copy): Outage {
   const ids = read<Ids>(folder, 'ids.json') ?? emptyIds(), part = at(folder, 'work.db.part');
-  copyFileSync(at(folder, 'copy.db'), part);
+  copyFileSync(at(folder, copy.file), part);
   chmodSync(part, 0o600);
   const db = new DatabaseSync(part);
   try {
@@ -106,15 +124,16 @@ const minutes = (iso: string): number => Math.max(0, Math.round((Date.now() - Da
 
 /** Runs the command on the copy. `sent`: the server may have received it already; its number keeps it from being done twice. */
 export async function runOnCopy(call: Call, sent: boolean): Promise<number> {
-  const folder = call.folder!, copy = read<Copy>(folder, 'copy.json'), role = copy?.keys[digest(digest(call.key))];
-  if (!copy || !role) throw new ClientError('The server does not answer, and this machine\'s copy is not for this API key', 1);
+  const folder = call.folder!, own = holder(call);
+  if (!own) throw new ClientError('The server does not answer, and this machine\'s copy is not for this API key', 1);
+  const { copy, role } = own;
   const [{ COPY_ONLY, OFFLINE, planCommand, READS }, { main }, { created, Store }] = await Promise.all([import('./server-commands.js'), import('./cli.js'), import('./storage.js')]);
   const plan = planCommand(call.request, { role, workspace: copy.workspace }), kept = OFFLINE.has(plan.command);
   try {
     if (!kept && !READS.has(plan.command) && !COPY_ONLY.has(plan.command))
       throw new ClientError(`${plan.command} needs the server, which does not answer.${sent ? ' It may have been carried out just before.' : ''} Other work can go on: reading, notes, checkpoints, mail, new tasks and what is yours already.`, 4);
-    const act = async (): Promise<number> => {
-      const outage = begin(folder), over = Date.parse(outage.since) + outage.hours * HOUR < Date.now();
+    const act = async (outage: Outage): Promise<number> => {
+      const over = Date.parse(outage.since) + outage.hours * HOUR < Date.now();
       if (kept && over) throw new ClientError(`The server has been away since ${clock(outage.since)} UTC, longer than the ${outage.hours} hours this machine may work without it. You can still read. Finish safely and wait.`, 4);
       if (plan.command === 'take') {
         const store = new Store(at(folder, 'work.db'), role);
@@ -140,7 +159,8 @@ export async function runOnCopy(call: Call, sent: boolean): Promise<number> {
       if (kept) journal(folder, { result: { id: call.request.id, exit, created: [...created] } });
       return exit;
     };
-    return kept || !existsSync(at(folder, 'work.db')) ? await locked(folder, act) : await act();
+    const known = kept ? undefined : underWay(folder);
+    return known ? await act(known) : await locked(folder, () => act(begin(call, role)));
   } finally { plan.cleanup(); }
 }
 function lines(folder: string): Line[] {
@@ -217,10 +237,10 @@ async function carryOut(call: Call, folder: string, outage: Outage): Promise<voi
 
 /** Waits on the copy until the server is back (undefined) or something there wakes the role (the exit code). */
 export async function waitOnCopy(call: Call): Promise<number | undefined> {
-  const folder = call.folder!, copy = read<Copy>(folder, 'copy.json'), role = copy?.keys[digest(digest(call.key))];
+  const folder = call.folder!, own = holder(call);
   const back = async (): Promise<boolean> => { try { return await reconnect(call); } catch (error) { if (error instanceof ClientError) return false; throw error; } };
-  if (!copy || !role) { await new Promise((resolve) => { setTimeout(resolve, PROBE_MS); }); return undefined; }
-  const outage = await locked(folder, () => begin(folder));
+  if (!own) { await new Promise((resolve) => { setTimeout(resolve, PROBE_MS); }); return undefined; }
+  const { copy, role } = own, outage = await locked(folder, () => begin(call, role));
   // A place the server knows is behind everything on the copy.
   const env = { ...call.env, SASSATO_DB: at(folder, 'work.db'), SASSATO_ROLE: role, SASSATO_WORKSPACE: copy.workspace, SASSATO_THROUGH_SERVER: '1', SASSATO_ON_COPY: '1' };
   delete (env as NodeJS.ProcessEnv).SASSATO_SERVER;
@@ -240,12 +260,18 @@ export async function waitOnCopy(call: Call): Promise<number | undefined> {
   } finally { process.off('exit', stop); }
 }
 
-/** For the process that fetches a new copy. */
-export function acceptCopy(folder: string, copy: Copy, file: string): void {
+/** For the process that fetches a new copy, under the lock. Cut off at any point, it leaves the old copy or the new one whole. */
+export function acceptCopy(folder: string, copy: Omit<Copy, 'file'>, file: string): void {
   if (existsSync(at(folder, 'offline.json'))) { rmSync(file, { force: true }); return; }
-  // The new list is on the disk before the old one goes: a command may look for the copy at any moment.
-  put(folder, 'copy.json', copy, () => { rmSync(at(folder, 'copy.json'), { force: true }); renameSync(file, at(folder, 'copy.db')); });
+  const name = `copy-${randomUUID()}.db`;
+  renameSync(file, at(folder, name));
+  put(folder, 'copy.json', { ...copy, file: name });
+  forget(folder, name);
 }
-export const copyIn = (folder: string): Copy | undefined => existsSync(at(folder, 'copy.db')) ? read(folder, 'copy.json') : undefined;
+/** A reader without the lock may have read the name of the copy before the newest, whose file is gone: it looks again. */
+export function copyIn(folder: string): Copy | undefined {
+  for (let copy = read<Copy>(folder, 'copy.json'), i = 0; copy?.file && i < 5; copy = read(folder, 'copy.json'), i++) if (existsSync(at(folder, copy.file))) return copy;
+  return undefined;
+}
 export const markOf = (folder: string): string => at(folder, 'renewing');
 export const copyAge = (folder: string): number => Date.now() - (statSync(at(folder, 'copy.json'), { throwIfNoEntry: false })?.mtimeMs ?? 0);

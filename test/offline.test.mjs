@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -14,6 +15,7 @@ import { serverStatePath, ServerState } from '../dist/server-state.js';
 import { startServer } from '../dist/server.js';
 import { resumeMachine, stopMachine } from '../dist/signed-writes.js';
 import { Store } from '../dist/storage.js';
+import { acceptCopy, copyIn, dropCopy, hasCopy, locked, runOnCopy, waitOnCopy } from '../dist/offline-client.js';
 import { signOffline } from '../dist/offline-signature.js';
 import { exchange } from '../dist/server-client.js';
 import { addTask } from '../dist/tasks.js';
@@ -44,8 +46,6 @@ async function fixture(t, options = {}) {
   const json = async (role, ...args) => { const r = await cli(role, [...args, '--json']); assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`); return JSON.parse(r.stdout); };
   const stop = async () => { await running?.close(); running = undefined; }, up = async () => { running = await start(); };
   const copy = async () => { const child = spawn(process.execPath, [resolve('dist/offline-renew.js')], { env: env('builder'), stdio: 'inherit' }); const [status] = await once(child, 'close'); assert.equal(status, 0);
-    // A command's own fetch may be putting its copy in place.
-    await until(() => existsSync(join(folder, 'copy.json')), 'the copy');
     return JSON.parse(readFileSync(join(folder, 'copy.json'), 'utf8')); };
   /** As if the last look for the server was a while ago. */
   const lookAgain = () => { const path = join(folder, 'offline.json'); writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), probed: 0 })); };
@@ -117,21 +117,93 @@ test('the copy holds what agents read and nothing of the rest, and only what cha
   other.actor = 'builder';
   addTask(other, { title: 'OTHER-WORKSPACE' });
   other.close();
-  const first = await f.copy(), bytes = readFileSync(join(f.folder, 'copy.db')).toString('latin1');
+  const first = await f.copy(), bytes = readFileSync(join(f.folder, first.file)).toString('latin1');
   assert.ok(!bytes.includes('PRIVATE-WORDS') && !bytes.includes('OTHER-WORKSPACE'));
-  assert.equal(statSync(join(f.folder, 'copy.db')).mode & 0o777, 0o600);
+  assert.equal(statSync(join(f.folder, first.file)).mode & 0o777, 0o600);
   assert.ok(!JSON.stringify(first).includes(f.secrets.builder));
   await f.json('builder', 'add', 'One more');
   f.seed.db.prepare("UPDATE tasks SET title='Renamed' WHERE id=7").run();
   const second = await f.copy(), had = new Set(first.pieces), fresh = second.pieces.filter((piece) => !had.has(piece)).length;
   assert.ok(fresh > 0 && fresh < second.pieces.length / 2, `${fresh} of ${second.pieces.length}`);
-  const db = new DatabaseSync(join(f.folder, 'copy.db'));
+  const db = new DatabaseSync(join(f.folder, second.file));
   assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
   assert.equal(db.prepare('SELECT count(*) n FROM tasks').get().n, 401);
   assert.equal(db.prepare('SELECT title FROM tasks WHERE id=7').get().title, 'Renamed');
   assert.equal(db.prepare("SELECT count(*) n FROM search WHERE search MATCH 'more'").get().n > 0, true);
   db.close();
+});
+
+const FILE_STEPS = ['writeFileSync', 'renameSync', 'rmSync'];
+/** Runs `act` and calls `seen` before and after each change it makes to a file. */
+function stepwise(act, seen) {
+  const real = Object.fromEntries(FILE_STEPS.map((name) => [name, fs[name]]));
+  let steps = 0;
+  for (const name of FILE_STEPS) fs[name] = (...args) => { seen(steps++); const result = real[name](...args); seen(steps++); return result; };
+  syncBuiltinESMExports();
+  try { act(); } finally { Object.assign(fs, real); syncBuiltinESMExports(); }
+  return steps;
+}
+
+test('a new copy takes the place of the old one in a single step, and cut off anywhere it leaves one of them whole', (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'sassato-swap-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const publish = (name) => { const file = join(folder, 'fetched.part'); writeFileSync(file, name); return () => acceptCopy(folder, { at: name, keys: {} }, file); };
+  const whole = (...names) => {
+    assert.ok(hasCopy(folder));
+    const copy = copyIn(folder);
+    assert.ok(names.includes(copy.at), copy.at);
+    assert.equal(readFileSync(join(folder, copy.file), 'utf8'), copy.at, 'the list belongs to its database');
+    return copy.at;
+  };
+  publish('old')();
+  const seen = [], steps = stepwise(publish('new'), () => { seen.push(whole('old', 'new')); });
+  assert.ok(steps >= 8, `${steps} steps`);
+  assert.deepEqual([...new Set(seen)], ['old', 'new']);
+  for (let cut = 0; cut < steps; cut++) {
+    publish('old')();
+    assert.throws(() => stepwise(publish('new'), (step) => { if (step === cut) throw new Error('cut off'); }), /cut off/);
+    whole('old', 'new');
+    publish('next')();
+    whole('next');
+    assert.equal(readdirSync(folder).filter((name) => name.endsWith('.db')).length, 1, 'nothing is left of the one that was cut off');
+  }
+});
+
+test('a command that waited while the copy was renewed starts nothing for a key the new one does not hold', async (t) => {
+  const f = await fixture(t), old = await f.copy();
+  await f.stop();
+  const call = (argv) => ({ url: new URL(`http://127.0.0.1:${f.port}`), key: f.secrets.builder, folder: f.folder, env: process.env, request: { id: 'a'.repeat(32), argv, files: {} } });
+  const renewed = () => { const file = join(f.folder, 'fetched.part'); writeFileSync(file, readFileSync(join(f.folder, copyIn(f.folder).file))); acceptCopy(f.folder, { ...old, keys: {} }, file); };
+  for (const start of [() => runOnCopy(call(['tasks']), false), () => runOnCopy(call(['add', 'Too late']), false), () => waitOnCopy(call(['wake', '--since', '0']))]) {
+    const file = join(f.folder, 'again.part');
+    writeFileSync(file, readFileSync(join(f.folder, copyIn(f.folder).file)));
+    acceptCopy(f.folder, old, file);
+    let ended;
+    // Each has read whose key it is before its first wait, and then stands behind this lock.
+    await locked(f.folder, () => { ended = assert.rejects(start(), /was just renewed, and is not for this API key/); renewed(); });
+    await ended;
+    for (const name of ['work.db', 'offline.json', 'journal.jsonl']) assert.ok(!existsSync(join(f.folder, name)), name);
+  }
+  let dropped;
+  await locked(f.folder, async () => { dropped = dropCopy(f.folder); await new Promise((r) => setTimeout(r, 200)); assert.ok(hasCopy(f.folder), 'a removal waits for the lock too'); });
+  await dropped;
+  assert.ok(!hasCopy(f.folder));
+  assert.deepEqual(readdirSync(f.folder).filter((name) => /^copy/.test(name)), []);
+});
+
+test('a machine that leaves while its copy is on the way leaves no file open on the server', { skip: process.platform !== 'linux' }, async (t) => {
+  const f = await fixture(t);
+  const open = () => readdirSync('/proc/self/fd').filter((fd) => { try { return /ready-\d+\.db/.test(readlinkSync(`/proc/self/fd/${fd}`)); } catch { return false; } }).length;
+  const body = JSON.stringify({ have: [] });
+  for (let i = 0; i < 20; i++) {
+    const client = connect(f.port, '127.0.0.1');
+    client.write(`POST /api/v1/copy HTTP/1.1\r\nHost: 127.0.0.1:${f.port}\r\nAuthorization: Bearer ${f.secrets.builder}\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}`);
+    const [first] = await once(client, 'data');
+    assert.match(first.toString('latin1'), /^HTTP\/1.1 200/);
+    client.destroy();
+  }
+  await until(() => open() === 0, () => `the server to close its files; ${open()} are open`);
 });
 
 test('words a human removed leave the copy too', async (t) => {
@@ -227,7 +299,7 @@ test('work without the server ends after the hours a human set, and with 0 there
   await f.copy();
   f.state.setOffline('team', 'laptop', 0);
   // A fetch that was under way may still bring one; the next command removes it.
-  await until(async () => { await f.json('builder', 'tasks'); return !existsSync(join(f.folder, 'copy.db')) && !existsSync(join(f.folder, 'renewing')); }, 'the copy is removed');
+  await until(async () => { await f.json('builder', 'tasks'); return !existsSync(join(f.folder, 'copy.json')) && !existsSync(join(f.folder, 'renewing')); }, 'the copy is removed');
   await f.stop();
   assert.equal((await f.cli('builder', ['tasks'])).status, 1);
 });

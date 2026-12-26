@@ -256,7 +256,8 @@ export async function startServer(options: ServeOptions): Promise<{ server: Serv
         const size = Buffer.alloc(4);
         size.writeUInt32BE(content.length);
         res.write(size);
-        if (!res.write(content)) await Promise.race([once(res, 'drain'), once(res, 'close')]);
+        // Of a connection that is closed already neither would be heard, and the file would stay open.
+        if (!res.write(content) && !res.destroyed) await Promise.race([once(res, 'drain'), once(res, 'close')]);
       };
       await block(Buffer.from(JSON.stringify({ ...info, workspace, hours, keys: state.fingerprints(workspace, key.machine) })));
       const sent = new Set<string>(), buffer = Buffer.alloc(PIECE);
