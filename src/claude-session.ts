@@ -10,7 +10,7 @@ export function askedEnvironment(args: readonly string[]): Record<string, string
 }
 
 export const claudeSession: SessionProgram = {
-  title: 'Claude', command: 'claude',
+  title: 'Claude', product: 'Claude Code', command: 'claude',
   efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
   options: { permission_mode: ['manual', 'default', 'acceptEdits', 'auto', 'bypassPermissions', 'dontAsk', 'plan'] },
   advisor: true, autocompact: true, waits: 'itself',
@@ -29,7 +29,7 @@ export const claudeSession: SessionProgram = {
     const at = args.indexOf('--effort');
     return at >= 0 ? [...args.slice(0, at), '--effort', effort, ...args.slice(at + 2)] : [...args, '--effort', effort];
   },
-  withChange: (args, { effort, advisor }) => withOption(withOption(args, '--advisor', advisor), '--effort', effort),
+  withChange: (args, { model, effort, advisor }) => withOption(withOption(withOption(args, '--model', model), '--advisor', advisor), '--effort', effort),
   effective: effectiveClaude,
   // --effort only: Claude Code 2.1.355 takes --advisor without listing it in its help, so the help cannot show it (T4624).
   newerOptions: ['--effort'],

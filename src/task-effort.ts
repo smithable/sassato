@@ -5,6 +5,7 @@
 import type { Store } from './storage.js';
 import { check } from './errors.js';
 import { programOf } from './providers.js';
+import type { MadeWith } from './session-program.js';
 import { effortsOf } from './role-options.js';
 
 const RANK = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
@@ -17,14 +18,14 @@ export function startEffort(s: Store, role: string, task: string | null | undefi
   const own: string | null = r.reasoning_effort ?? null;
   const t = task ? s.task(task) : undefined, wanted: string | null = t?.effort ?? null, id = t ? `T${t.id}` : '';
   if (!wanted) return own ? { effort: own, source: 'role' } : { effort: null, source: 'none' };
-  const known = effortsOf(r.provider);
+  const known = effortsOf(s, r.provider);
   check(known.includes(wanted), `${id}'s effort ${wanted} is not one ${r.provider ?? 'this provider'} knows (${known.join(', ') || 'none'}): nothing was started; set the task's effort again (sassato update ${id} --effort LEVEL)`, 4);
   if (RANK.indexOf(wanted) >= FLOOR) return { effort: wanted, source: `task ${id}` };
   return { effort: own, source: own ? `role (${id}'s ${wanted} is below medium)` : `none (${id}'s ${wanted} is below medium)` };
 }
 
 /** The arguments with `effort` in the provider's own form, in place of the role's; null leaves them as they were. */
-export const withEffort = (provider: unknown, args: string[], effort: string | null): string[] => effort ? programOf(provider)?.withEffort(args, effort) ?? args : args;
+export const withEffort = (provider: unknown, args: string[], effort: string | null, was: MadeWith): string[] => effort ? programOf(provider)?.withEffort(args, effort, was) ?? args : args;
 
 /** Kept for the generation it was decided for, so the bootstrap launches with what was logged before the intent or the signal. */
 export function recordEffort(s: Store, role: string, generation: { worker_id: string; generation: number }, decided: StartEffort): void {

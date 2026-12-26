@@ -144,7 +144,7 @@ test("any provider's program gives readings, holds and warnings, by the setting 
   assert.deepEqual(JSON.parse(cli('provider', 'list').stdout).map((row) => [row.provider, Boolean(row.usage)]), [['codex', false], ['claude', true], ['gemini', false], ['forest', true]]);
   const checked = cli('provider', 'check', 'forest'); assert.equal(checked.status, 0, checked.stderr);
   assert.deepEqual([JSON.parse(checked.stdout).usage.state, JSON.parse(checked.stdout).windows.weekly.window], ['out', 'month']);
-  assert.match(cli('provider', 'check', 'codex').stderr, /no usage program/);
+  assert.match(cli('provider', 'check', 'gemini').stderr, /gemini has no program/);
   const logs = [], log = (entry) => logs.push(entry), read = usagePrograms(log);
   const round = async (now) => usageRound(s, now, log, (await read(mergeProviders({ forest: { usage: [path] }, codex: { usage: null }, claude: { usage: null } }), now)).map((each) => () => each), 'lead');
   await round(Date.now());

@@ -4,9 +4,8 @@
 import type { Row, Store } from './storage.js';
 import { check, name } from './errors.js';
 import { normalizeOption, validateRoleOptions } from './role-options.js';
-import { withOption } from './session-program.js';
 import { FIXTURE, SUPERVISED } from './supervisor-kind.js';
-import { roleAdvisor, underWorkers, validAdvisor, workspaceSettings, writeRoleAdvisor } from './workspace-settings.js';
+import { programFor, roleAdvisor, underWorkers, validAdvisor, workspaceSettings, writeRoleAdvisor } from './workspace-settings.js';
 import { programOf, titles } from './providers.js';
 
 const NEXT = 'role-next';
@@ -40,7 +39,7 @@ export function storeNext(s: Store, roleName: string, change: NextSettings): Row
     check(Object.keys(given).length, '--at-next-start takes --model, --advisor or --effort');
     check(given.model == null || validAdvisor(given.model), '--model takes a model name such as claude-opus-5-6 here');
     check(given.advisor == null || programOf(provider)?.advisor && validAdvisor(given.advisor), `--advisor takes a model name or off, for a ${titles(({ advisor }) => advisor, ' or ')} role; ${role} is a ${provider} role`);
-    validateRoleOptions(provider, { reasoning_effort: given.effort });
+    validateRoleOptions(provider, { reasoning_effort: given.effort }, programFor(s, provider));
     const stored = { provider, change: { ...nextSettings(s, role)?.change, ...given } };
     // T4624: refused here, where the human who types it sees it and nothing is lost, not when the generation has ended.
     const problems = startProblems(s, role, provider, stored.change);
@@ -133,8 +132,7 @@ export function configurationWith(s: Store, role: string, configuration: Row, { 
   const next: Row = { ...configuration, role_settings: s.role(role) };
   if (configuration.evidence_kind !== SUPERVISED) return next;
   // The next generation's model is held to the same full ids as any start (T4624).
-  const program = programOf(configuration.provider), problems = program?.effective?.(role, { model: to.model ?? null }, to.advisor ?? null).problems ?? [];
+  const program = programFor(s, configuration.provider), problems = program?.effective?.(role, { model: to.model ?? null }, to.advisor ?? null).problems ?? [];
   check(!problems.length, problems.join(' '), 4);
-  const args = withOption(configuration.argv_template as string[], '--model', to.model ?? null);
-  return { ...next, model: to.model, effort: to.effort, argv_template: program?.withChange(args, { effort: to.effort ?? null, advisor: to.advisor ?? null }) ?? args };
+  return { ...next, model: to.model, effort: to.effort, argv_template: program?.withChange(configuration.argv_template as string[], { model: to.model ?? null, effort: to.effort ?? null, advisor: to.advisor ?? null }, configuration) ?? configuration.argv_template };
 }

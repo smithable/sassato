@@ -3,14 +3,14 @@
 // `supervise start` writes (the enrolment in --real-roles is the human's word); the successor round then acts on it
 // under every check a first start has (STOP, locks, jobs, the switch). A role it cannot read clearly is left alone and
 // the reason is logged: no guessing a task, a checkout or a checkpoint.
-import { startedProviders } from './providers.js';
+import { canBeWoken, startedProviders } from './providers.js';
 import { holdActive, holdReason, installTransition } from './install-hold.js';
 import { realpathSync } from 'node:fs';
 import type { Row, Store } from './storage.js';
 import { getCheckpoint } from './checkpoints.js';
 import { isOwnedUnblockedOpenTask, listCheckouts } from './checkouts.js';
 import { activeStop } from './control.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { providersOf, workspaceSettings } from './workspace-settings.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { blockedRole, successorRound } from './supervisor-successor.js';
 import { askStart, checkedCommand, noPlace, openStart, startable } from './supervisor-start.js';
@@ -42,7 +42,7 @@ export function planStart(s: Store, role: string, checkpointOf: (s: Store, role:
 }
 
 /** Asks every enrolled, unstarted role of the providers; returns what each came to. Logged line by line. */
-export function startAll(s: Store, io: RoundIo, providers: readonly string[] = startedProviders(), checkpointOf?: (s: Store, role: string) => Row | null): Row[] {
+export function startAll(s: Store, io: RoundIo, providers: readonly string[] = startedProviders(providersOf(s), canBeWoken), checkpointOf?: (s: Store, role: string) => Row | null): Row[] {
   // Only the policy's controller acts; any other actor writes nothing (the round checks it again under the locks).
   let controller: string | undefined;
   try { controller = getSupervisorPolicy(s)?.controller_role; } catch { controller = undefined; }

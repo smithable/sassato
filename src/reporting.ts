@@ -41,7 +41,7 @@ function recordExecution(s: Store, raw: unknown): boolean {
   check(origin && typeof sessionId === 'string' && /^S[1-9]\d*$/.test(sessionId), 'The claim has no registered session evidence', 4);
   const session = s.get('SELECT provider,started_at,ended_at FROM sessions WHERE workspace_id=? AND id=? AND role=?',
     s.ws, id(sessionId, 'S'), origin.actor);
-  check(session && effortsOf(session.provider).includes(effort),
+  check(session && effortsOf(s, session.provider).includes(effort),
     'The session or provider execution effort is unknown', 4);
   check(at >= origin.created_at && at >= session.started_at && at <= new Date().toISOString() && (!session.ended_at || at < session.ended_at),
     'The execution falls outside the claimed session', 4);

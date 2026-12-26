@@ -12,7 +12,7 @@ import { activeStop } from './control.js';
 import { holdActive } from './install-hold.js';
 import { assertNoOrdinaryLauncher } from './launch-admission.js';
 import { resolveExecutable } from './launch.js';
-import { programOf } from './providers.js';
+import { programFor } from './workspace-settings.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { heldLocks } from './supervisor-service.js';
@@ -92,7 +92,7 @@ export function checkFirstStart(s: Store, target: string, input: { task?: string
     }
     startable(s, role, task, checkout, false, verify);
     need('model', () => config.model, 'The role has no model configured.', 'Set the model with role set --model.');
-    const program = programOf(config.provider);
+    const program = programFor(s, config.provider);
     if (program?.waits === 'beside') {
       need('sandbox', () => config.sandbox_mode, `${program.title} sandbox mode is missing.`, 'Set the sandbox with role set --sandbox.');
       need('approval', () => config.approval_policy, `${program.title} approval policy is missing.`, 'Set the approval policy with role set --approval.');

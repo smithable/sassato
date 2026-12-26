@@ -1,4 +1,4 @@
-import { FIRST_RESTARTED, programOf } from './providers.js';
+import { canBeWoken, FIRST_RESTARTED, programOf } from './providers.js';
 import { RecoveryBlocked, verifyReservations } from './supervisor-isolation.js';
 // T2228 step 2b-ii: acting on "would replace", planned replacements of fixture generations only. Off until a human
 // names the role in actuate_roles. The service keeps no state of its own: what it did, and what blocks a role, are
@@ -44,7 +44,7 @@ import { decide, heldLocks, lookAt, type RoundIo } from './supervisor-service.js
 import { handOver, mainOfService, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
 import { assertBySetting, waitsForRoom, workersRound } from './supervisor-workers.js';
 import { finishBySetting, workersAfter, workersBefore } from './workers.js';
-import { nudgeChain, nudgePace, underWorkers, workspaceSettings } from './workspace-settings.js';
+import { programFor, nudgeChain, nudgePace, underWorkers, workspaceSettings } from './workspace-settings.js';
 
 const MARKER = 'SASSATO_SCOPE_MARKER';
 export const scopeMarker = (workerId: string, generation: number): string => `${workerId}:${generation}`;
@@ -591,9 +591,15 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   // T4624: before the signal, while the generation still runs: the successor's model and advisor, a stored change
   // included, must be full ids, and its Claude Code must take the --effort it would be given.
   if (supervised && !idle) {
+    const next = programFor(s, context.configuration.provider);
+    check(next && canBeWoken(next), `No program is described any more for the sessions of ${context.configuration.provider} (workspace set --providers): the session is left running`, 4);
     const problems = nextStartProblems(s, role);
     check(!problems.length, problems.join(' '), 4);
     verifySupervisedOptions(context.configuration, effort?.effort);
+    // Both are put into the recorded arguments after the signal: a program that has no place for them any more refuses here.
+    const { model, reasoning_effort } = roleAtNextStart(s, role), to = { model: model ?? null, effort: reasoning_effort ?? null };
+    const args = next.withChange(context.configuration.argv_template, { ...to, advisor: null }, context.configuration);
+    if (effort?.effort) next.withEffort(args, effort.effort, to);
   }
   const units = unitsOf(io), holder = holderOf(s, old), codex = codexHelpers(s, w, context), before = ownTree(scanTree(s, units, old, holder), w, codex);
   check(before.leader && !before.others.length && !before.unknown.length,

@@ -80,7 +80,7 @@ export const codexSession: SessionProgram = {
     const value = EFFORT + JSON.stringify(effort), at = args.findIndex((a, i) => i > 0 && a.startsWith(EFFORT) && ['-c', '--config'].includes(args[i - 1]));
     return at >= 0 ? [...args.slice(0, at), value, ...args.slice(at + 1)] : [...args, '-c', value];
   },
-  withChange: (args, { effort }) => withOption(args, '--config', effort && EFFORT + JSON.stringify(effort), (value) => value.startsWith(EFFORT)),
+  withChange: (args, { model, effort }) => withOption(withOption(args, '--model', model), '--config', effort && EFFORT + JSON.stringify(effort), (value) => value.startsWith(EFFORT)),
   checkVersion: checkCodexVersion,
   release: /^(?:codex-cli )?(\d{1,9}(?:\.\d{1,9}){1,5})$/,
   releasePath: /^(.*\/\.?codex\/packages\/standalone\/releases\/)([^/-]+)(-[a-zA-Z0-9_-]+\/bin\/codex)$/,
