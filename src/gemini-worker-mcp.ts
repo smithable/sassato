@@ -43,7 +43,7 @@ function fileTools(purpose: WorkerProfile['purpose']) {
   });
 }
 
-function protocol(profile: Readonly<WorkerProfile>, session: ToolSession, channel: Channel) {
+function protocol(profile: Readonly<WorkerProfile>, session: ToolSession, mayUseTools: () => boolean) {
   const tools = fileTools(profile.purpose);
   const decode = new TextDecoder('utf-8', { fatal: true });
   let state: 'initial' | 'initializing' | 'ready' = 'initial';
@@ -83,8 +83,7 @@ function protocol(profile: Readonly<WorkerProfile>, session: ToolSession, channe
     if (!operation) return error(id, -32602, 'Unknown tool');
     let result;
     try {
-      result = channel.signal.aborted || channel.canRun() !== true ? { status: 'denied' } as const :
-        session.run({ ...params.arguments, operation });
+      result = mayUseTools() ? session.run({ ...params.arguments, operation }) : { status: 'denied' } as const;
     } catch { result = { status: 'unavailable' } as const; }
     return reply(id, { content: [{ type: 'text', text: JSON.stringify(result) }], isError: result.status !== 'ok' });
   };
@@ -93,10 +92,11 @@ function protocol(profile: Readonly<WorkerProfile>, session: ToolSession, channe
 /** Serve the pinned Gemini worker's MCP file tools on one launcher-supplied channel. */
 export async function serveGeminiWorkerMcp(profile: Readonly<WorkerProfile>, python: string, channel: Channel) {
   channel.signal.throwIfAborted();
-  const session = stageGeminiWorkerTools(profile, python);
+  const mayUseTools = () => !channel.signal.aborted && channel.canRun() === true;
+  const session = stageGeminiWorkerTools(profile, python, mayUseTools);
   try {
     const frame = Buffer.alloc(maxFrame);
-    const handle = protocol(profile, session, channel);
+    const handle = protocol(profile, session, mayUseTools);
     const input = addAbortSignal(channel.signal, channel.input);
     const output = addAbortSignal(channel.signal, channel.output);
     const outputFinished = finished(output, { readable: false, cleanup: true });

@@ -81,10 +81,11 @@ export function stageGeminiWorkerGuards(options: GuardOptions) {
         if (remaining <= 0) return false;
         const result = spawnSync(process.execPath, [guard.path], {
           cwd: worktree, input, stdio: ['pipe','pipe','ignore'], encoding: 'utf8',
-          timeout: Math.min(500, remaining), maxBuffer: 8 * 1024, killSignal: 'SIGKILL', shell: false,
+          // Node startup and the guard's decision share the remaining request budget.
+          timeout: remaining, maxBuffer: 8 * 1024, killSignal: 'SIGKILL', shell: false,
           env: { HOME: directory, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' },
         });
-        return !result.error && result.status === 0 && allows(result.stdout);
+        return !result.error && result.status === 0 && allows(result.stdout) && performance.now() < deadline;
       });
     } catch { return false; }
   }

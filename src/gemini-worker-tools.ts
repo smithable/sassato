@@ -18,7 +18,7 @@ function listPaths(paths: Set<string>): PathList {
 }
 
 /** Prepare file tools after the launcher has admitted the operator-approved worker profile. */
-export function stageGeminiWorkerTools(profile: Readonly<WorkerProfile>, python: string) {
+export function stageGeminiWorkerTools(profile: Readonly<WorkerProfile>, python: string, mayUseTools: () => boolean) {
   requireApprovedGeminiWorkerProfile(profile);
   check(Date.now() < profile.expiresAt, 'Gemini worker profile is expired', 4);
   const { toolPolicy, worktree, purpose } = profile;
@@ -74,7 +74,7 @@ export function stageGeminiWorkerTools(profile: Readonly<WorkerProfile>, python:
         const result = runGeminiWorkerFileTool({
           python, purpose, worktreeFd: worktreeRoot, scratchFd: scratchRoot,
           authorize(request) {
-            if (!rootsMatch() || !guards.authorize(request) || !rootsMatch()) return false;
+            if (!rootsMatch() || !guards.authorize(request) || !rootsMatch() || !mayUseTools()) return false;
             const { root, operation, path } = request;
             target = { root, operation, path };
             return true;
