@@ -1,4 +1,5 @@
 """Linux attended-only observations. Never a confinement or detached-job proof."""
+import importlib.util
 import json
 import os
 import select
@@ -30,30 +31,6 @@ def record(pid, scanning=False):
         raise
 
 
-# Codex's TUI on WSL keeps one clipboard reader for its whole life: Windows PowerShell started
-# through WSL's /init, a direct child of the TUI, in its group, reading stdin line by line and
-# answering with Get-Clipboard. It ends when the TUI's end closes its stdin. It is listed apart
-# from the live members, so it does not block retirement, and the group still counts as exited
-# only when it is gone too (T953). It is known by its real executable, its exact arguments and
-# its whole script (compared without outer whitespace); anything else blocks as before. Should a
-# reader outlive the TUI (another holder of its stdin, or reparented once its parent is gone), the
-# group is not exited, retirement's TERM deadline passes and it fails without KILL, as before.
-CLIPBOARD_SCRIPT = """$ErrorActionPreference = 'Stop'
-$out = [Console]::OpenStandardOutput()
-$utf8 = [System.Text.UTF8Encoding]::new($false)
-while ($null -ne [Console]::ReadLine()) {
-    $bytes = $utf8.GetBytes([string](Get-Clipboard -Raw))
-    $header = [BitConverter]::GetBytes([uint32]$bytes.Length)
-    $out.Write($header, 0, $header.Length)
-    $out.Write($bytes, 0, $bytes.Length)
-    $out.Flush()
-}"""
-# WSL starts a Windows program through its /init, which is then the process's real executable.
-WSL_INIT_EXE = "/init"
-# Windows PowerShell where Windows installs it, as WSL mounts the system drive.
-WINDOWS_POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
-
-
 def cmdline(pid):
     try:
         return Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
@@ -61,39 +38,29 @@ def cmdline(pid):
         return []
 
 
-def clipboard_helper(row, leader):
-    if row["parent"] != leader or row["pid"] == leader:
-        return False
-    try:
-        if os.readlink(f"/proc/{row['pid']}/exe") != WSL_INIT_EXE:
-            return False
-    except OSError:
-        return False
-    argv = [part.decode("utf-8", "replace") for part in cmdline(row["pid"])]
-    if argv and argv[-1] == "":
-        argv.pop()
-    return (len(argv) == 7 and argv[0] == "/init" and argv[1] == argv[2] == WINDOWS_POWERSHELL
-            and argv[3:6] == ["-NoProfile", "-NonInteractive", "-Command"]
-            and argv[6].strip() == CLIPBOARD_SCRIPT)
-
-
-# A supervised Codex generation's own long-lived helpers (T3159), known only by proof, never by a name alone:
-# the app server its bootstrap started and recorded (pid and boot:start, passed in SASSATO_ATTENDED_CODEX), a direct
-# child of the leader in its group; and the one code-mode host that app server starts, a direct child of it whose
-# executable is codex-code-mode-host in the app server's own executable directory, with exactly these arguments.
-# Anything else under either of them is not theirs and is left in the lists, where it blocks as before.
-CODE_MODE_HOST = "codex-code-mode-host"
-CODE_MODE_HOST_ARGS = ["--listen", "grpc+stdio://"]
-
-
-def codex_recorded():
-    raw = os.environ.get("SASSATO_ATTENDED_CODEX", "")
+def recorded_server():
+    raw = os.environ.get("SASSATO_ATTENDED_OWN", "")
     if not raw:
         return None
     request = json.loads(raw)
     server = request["app_server"]
     return {"pid": int(server["pid"]), "start": str(server["start"]),
             "role": request.get("role"), "generation": request.get("generation")}
+
+
+_proof = []
+
+
+def proof():
+    """What the provider's extension can prove of its own processes, or None when it has no such module."""
+    if not _proof:
+        path, module = os.environ.get("SASSATO_ATTENDED_PROOF", ""), None
+        if path:
+            spec = importlib.util.spec_from_file_location("sassato_provider_processes", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        _proof.append(module)
+    return _proof[0]
 
 
 def exe_of(pid):
@@ -110,55 +77,6 @@ def args_of(pid):
     return argv
 
 
-def is_app_server(row, leader, recorded):
-    boot, start = recorded["start"].split(":")
-    return (row is not None and row["pid"] == recorded["pid"] and row["start"] == start and row["parent"] == leader
-            and row["group"] == leader and Path("/proc/sys/kernel/random/boot_id").read_text().strip() == boot)
-
-
-def host_path(server_pid):
-    exe = exe_of(server_pid)
-    return os.path.join(os.path.dirname(exe), CODE_MODE_HOST) if exe else None
-
-
-def is_host(row, server_pid, path):
-    return (path is not None and row["parent"] == server_pid and exe_of(row["pid"]) == path
-            and args_of(row["pid"])[1:] == CODE_MODE_HOST_ARGS)
-
-
-def is_watcher(row, leader, recorded):
-    # The bootstrap spawns node with the absolute script path before execing the window.
-    # An install can change that path. Bind the child to this launch and recorded server instead.
-    if row["parent"] != leader or row["group"] != leader or row["session"] != leader:
-        return False
-    pid = row["pid"]
-    args = args_of(pid)
-    if (len(args) != 2 or not os.path.isabs(args[1]) or os.path.basename(args[1]) != "supervised-watch.js"
-            or os.path.basename(exe_of(pid) or "") not in ("node", "nodejs")):
-        return False
-    if not recorded["role"] or not recorded["generation"]:
-        return False
-    try:
-        fields = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
-    except OSError:
-        return False
-    return all(f"{key}={value}".encode() in fields for key, value in (
-        ("SASSATO_ROLE", recorded["role"]), ("SASSATO_WORKER_GENERATION", recorded["generation"]),
-        ("SASSATO_CODEX_SERVER_PID", recorded["pid"])))
-
-
-def codex_own(leader, everyone, recorded):
-    """The proven app server, its one host and the leader’s one watcher. Duplicates stay foreign."""
-    server = everyone.get(recorded["pid"])
-    if not is_app_server(server, leader, recorded):
-        return {"app_server": None, "host": None}
-    path = host_path(server["pid"])
-    hosts = [row for row in everyone.values() if is_host(row, server["pid"], path)]
-    watchers = [row for row in everyone.values() if is_watcher(row, leader, recorded)]
-    return {"app_server": server, "host": hosts[0] if len(hosts) == 1 else None,
-            "watcher": watchers[0] if len(watchers) == 1 else None}
-
-
 def observe(pid, identity):
     boot, start = identity.split(":")
     if Path("/proc/sys/kernel/random/boot_id").read_text().strip() != boot:
@@ -166,15 +84,15 @@ def observe(pid, identity):
     leader = record(pid)
     if leader and (leader["start"] != start or leader["group"] != pid or leader["session"] != pid):
         raise RuntimeError("Leader identity or original process group changed")
-    members, helpers, everyone = [], [], {}
+    members, helpers, everyone, provider = [], [], {}, proof()
     for path in Path("/proc").iterdir():
         if path.name.isdecimal():
             row = record(int(path.name), scanning=True)
             if row and row["state"] not in ("Z", "X"):
                 everyone[row["pid"]] = row
             if row and row["group"] == pid and row["state"] not in ("Z", "X"):
-                # One reader at most: a second is not Codex's and blocks like any other member.
-                (helpers if not helpers and clipboard_helper(row, pid) else members).append(row)
+                # One reader at most: a second is not the program's and blocks like any other member.
+                (helpers if not helpers and provider and provider.ends_with_leader(row, pid, args_of, exe_of) else members).append(row)
     members.sort(key=lambda row: row["pid"])
     helpers.sort(key=lambda row: row["pid"])
     # Live processes that descend from the leader by parent but sit in another group or session (a setsid child
@@ -192,9 +110,11 @@ def observe(pid, identity):
             at = everyone.get(at["parent"])
     outside.sort(key=lambda row: row["pid"])
     own = None
-    recorded = codex_recorded()
+    recorded = recorded_server()
     if recorded:
-        own = codex_own(pid, everyone, recorded)
+        if not provider:
+            raise RuntimeError("A server is recorded, but nothing can prove which processes are its own")
+        own = provider.own_processes(pid, everyone, recorded, args_of, exe_of)
         mine = {row["pid"] for row in own.values() if row}
         members = [row for row in members if row["pid"] not in mine]
         outside = [row for row in outside if row["pid"] not in mine]
@@ -207,7 +127,7 @@ def observe(pid, identity):
     result = {"leader": leader, "live_members": members, "helpers": helpers, "outside_group": outside,
               "exited": not members and not helpers and (leader is None or leader["state"] in ("Z", "X"))}
     if own is not None:
-        result["codex_own"] = own
+        result["own"] = own
     return result
 
 
@@ -306,9 +226,9 @@ def gone(fd):
 HELPER_EXIT_SECONDS = 2
 
 
-# One deadline for the whole Codex retirement, from the first TERM: well inside the 50 s the supervisor gives the helper,
+# One deadline for the whole retirement of a generation with helpers of its own, from the first TERM: well inside the 50 s the supervisor gives the helper,
 # so a step that does not end is reported with its step and pid instead of the helper being killed mid-wait (T3159).
-CODEX_RETIRE_SECONDS = 30
+HELPERS_RETIRE_SECONDS = 30
 
 
 def end_helper(helper, deadline):
@@ -364,28 +284,28 @@ def main():
         return before
     if [row["pid"] for row in before["live_members"]] != [pid]:
         raise RuntimeError("Other live process-group members block retirement")
-    own = before.get("codex_own")
-    if own is not None and (own["app_server"] is None or before["outside_group"] is None or before["outside_group"]):
+    own = before.get("own")
+    if own is not None and (next(iter(own.values()), None) is None or before["outside_group"] is None or before["outside_group"]):
         raise RuntimeError("The recorded app server is not proven, or another process is under the generation: retirement stands down")
     fd = os.pidfd_open(pid)
     helpers = []
     try:
         # Pin first, then revalidate; never signal through a numeric PID/PGID.
         if own is not None:
-            for key, what in (("app_server", "app server"), ("host", "code-mode host"), ("watcher", "watcher")):
-                if own[key]:
-                    helpers.append(pinned_helper(own[key], what))
+            for what, row in own.items():
+                if row:
+                    helpers.append(pinned_helper(row, what))
         pinned = observe(pid, identity)
         if pinned["exited"]:
             return pinned
         if [row["pid"] for row in pinned["live_members"]] != [pid]:
             raise RuntimeError("Process group changed before retirement")
-        if own is not None and ({h["row"]["pid"] for h in helpers} != {row["pid"] for row in pinned["codex_own"].values() if row} or pinned["outside_group"] is None or pinned["outside_group"]):
+        if own is not None and ({h["row"]["pid"] for h in helpers} != {row["pid"] for row in pinned["own"].values() if row} or pinned["outside_group"] is None or pinned["outside_group"]):
             raise RuntimeError("The generation's own helpers changed before retirement")
         signal_guards(fd)
         if own is None:
             return await_exit(fd, pid, identity)
-        deadline = time.monotonic() + CODEX_RETIRE_SECONDS
+        deadline = time.monotonic() + HELPERS_RETIRE_SECONDS
         # The order (T3159): the leader with its clipboard reader, then the app server, then any surviving host and watcher.
         await_leader(fd, pid, identity, {h["row"]["pid"] for h in helpers}, deadline)
         steps = {h["what"]: end_helper(h, deadline) for h in helpers}
@@ -393,7 +313,7 @@ def main():
         after = observe(pid, identity)
         if not after["exited"] or after["outside_group"]:
             raise RuntimeError("The generation is not gone after its helpers ended: no successor")
-        return {**after, "pidfd_exit": True, "signal": "TERM", "codex_steps": steps}
+        return {**after, "pidfd_exit": True, "signal": "TERM", "steps": steps}
     finally:
         for h in helpers:
             os.close(h["fd"])

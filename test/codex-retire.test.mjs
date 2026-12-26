@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 // with its clipboard reader, then the recorded app server, then that server's code-mode host. Real processes: hard links
 // of this Python stand in for the codex executables, so the executable-path proof runs as it does on the machine; the
 // code-mode host's exact arguments and WSL's /init are pointed at what the stand-ins are (as the T953 tests do).
-const helper = fileURLToPath(new URL('../bin/attended-process.py', import.meta.url));
+const helper = fileURLToPath(new URL('../bin/attended-process.py', import.meta.url)), proof = fileURLToPath(new URL('../extensions/codex-processes.py', import.meta.url));
 
 const run = (mode) => spawnSync('python3', ['-c', `
 import importlib.util, os, json, shutil, signal, subprocess, sys, tempfile, time, pathlib
@@ -15,9 +15,11 @@ spec = importlib.util.spec_from_file_location("ap", ${JSON.stringify(helper)})
 ap = importlib.util.module_from_spec(spec); spec.loader.exec_module(ap)
 mode = ${JSON.stringify(mode)}
 HOST = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)" if mode == "stubborn host" else "import time; time.sleep(120)"
-ap.CODEX_RETIRE_SECONDS = 3
-ap.CODE_MODE_HOST_ARGS = ["-c", HOST]
-ap.WSL_INIT_EXE = os.path.realpath(sys.executable)
+ap.HELPERS_RETIRE_SECONDS = 3
+os.environ["SASSATO_ATTENDED_PROOF"] = ${JSON.stringify(proof)}
+codex = ap.proof()
+codex.CODE_MODE_HOST_ARGS = ["-c", HOST]
+codex.WSL_INIT_EXE = os.path.realpath(sys.executable)
 ap.signal_guards = lambda fd: signal.pidfd_send_signal(fd, signal.SIGTERM)  # the guards have tests of their own
 boot = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 start = lambda pid: pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]
@@ -35,7 +37,7 @@ with tempfile.TemporaryDirectory() as tmp:
             shutil.copy2(real, os.path.join(tmp, name))
     ps = os.path.join(tmp, "powershell.exe")
     pathlib.Path(ps).write_text("import sys\\nfor _ in sys.stdin: pass\\n")
-    ap.WINDOWS_POWERSHELL = ps
+    codex.WINDOWS_POWERSHELL = ps
     pids = os.path.join(tmp, "pids")
     server_script = f"""
 import json, subprocess, sys, time
@@ -50,7 +52,7 @@ time.sleep(120)
     leader_script = f"""
 import os, subprocess, sys, time
 server = subprocess.Popen([{os.path.join(tmp, 'codex')!r}, "-c", {server_script!r}])
-reader = subprocess.Popen(["/init", {ps!r}, {ps!r}, "-NoProfile", "-NonInteractive", "-Command", {ap.CLIPBOARD_SCRIPT!r}], executable=sys.executable, stdin=subprocess.PIPE)
+reader = subprocess.Popen(["/init", {ps!r}, {ps!r}, "-NoProfile", "-NonInteractive", "-Command", {codex.CLIPBOARD_SCRIPT!r}], executable=sys.executable, stdin=subprocess.PIPE)
 env = dict(SASSATO_ROLE={'other' if mode == 'wrong role' else 'builder'!r}, SASSATO_WORKER_GENERATION="1", SASSATO_CODEX_SERVER_PID=str(server.pid))
 watchers = [subprocess.Popen([{node!r}, {script!r}], env=env) for _ in range({2 if mode == 'two watchers' else int(mode in ('watcher','wrong role'))})]
 open({pids!r}, "w").write(" ".join(str(p.pid) for p in [server, reader, *watchers]))
@@ -66,10 +68,11 @@ time.sleep(120)
     inner = json.loads(pathlib.Path(pids + ".server").read_text())
     every = [leader.pid, server, reader, *watchers, *inner["hosts"], *inner["extra"]]
     recorded = f"{boot}:{'1' if mode == 'another start' else start(server)}"
-    os.environ["SASSATO_ATTENDED_CODEX"] = json.dumps({"role": "builder", "generation": 1, "app_server": {"pid": server, "start": recorded}})
+    os.environ["SASSATO_ATTENDED_OWN"] = json.dumps({"role": "builder", "generation": 1, "app_server": {"pid": server, "start": recorded}})
     if watchers:
         row = ap.record(watchers[0])
-        assert not ap.is_watcher({**row, "parent": os.getpid()}, leader.pid, ap.codex_recorded())
+        assert not codex.is_watcher({**row, "parent": os.getpid()}, leader.pid, ap.recorded_server(), ap.args_of, ap.exe_of)
+        assert codex.is_watcher(row, leader.pid, ap.recorded_server(), ap.args_of, ap.exe_of) == (mode != 'wrong role')
     sys.argv = ["attended-process.py", "retire", str(leader.pid), f"{boot}:{start(leader.pid)}"]
     try:
         out = ap.main()
@@ -83,7 +86,7 @@ time.sleep(120)
         except OSError:
             pass
     leader.wait()
-print(json.dumps({"error": out.get("error"), "steps": out.get("codex_steps"), "exited": out.get("exited"), "left": left}))
+print(json.dumps({"error": out.get("error"), "steps": out.get("steps"), "exited": out.get("exited"), "left": left}))
 `], { encoding: 'utf8', timeout: 120_000 });
 
 const result = (mode) => {

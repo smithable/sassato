@@ -1,5 +1,6 @@
 // What the core may know of the Codex watcher without loading it.
 import { dirname, join } from 'node:path';
+import { shippedFile } from '../shipped.js';
 import type { ProcessReads, ProcessRow, Watcher } from '../../session-program.js';
 
 // Mail and status carry a fixed reason only, never provider output: the full error stays in the launcher's terminal.
@@ -45,6 +46,7 @@ export const codexWatcher: Watcher = {
   'window ended', 'sidecar failed', 'refused: the generation registered another conversation']),
   reasons: WATCH_REASONS,
   own: codexOwnProcesses,
+  proof: shippedFile('codex-processes.py'),
   thread: (env) => env.CODEX_THREAD_ID,
   load: async () => (await import('./beside.js')).beside,
 };

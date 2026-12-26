@@ -111,12 +111,12 @@ export function settled(s:Store,role:string):void {
   check(!s.get("SELECT id FROM jobs WHERE role=? AND (status IN ('waiting','running') OR (orphans IS NOT NULL AND orphans!='[]')) LIMIT 1",role),'Running or unknown jobs block handover',4);
   for(const waiter of s.all('SELECT * FROM supervisor_waiters WHERE role=? AND ended_at IS NULL',role))check(positivelyGone(waiter.pid,waiter.process_start),'A live or unknown waiter blocks handover',4);
 }
-/** The codex argument: a supervised Codex generation's recorded app server, whose own two helpers the helper then proves and ends in order (T3159). */
 /** How long the helper may take to read the process table; one that hangs still ends as unknown. Five seconds were too few beside a busy loop on every core (T3161). */
 const OBSERVE_MS=20_000;
-export function processObservation(w:Row,retire=false,codex?:{app_server:{pid:number;start:string}}):Row {
+/** `own`: the server a supervised generation's bootstrap recorded, whose processes the helper then proves and ends in order (T3159). */
+export function processObservation(w:Row,retire=false,own?:{app_server:{pid:number;start:string}}):Row {
   check(w.pid && w.process_start,'Process identity is missing; do not signal or launch',4);
-  const result=spawnSync('python3',['-B',processHelper,retire?'retire':'observe',String(w.pid),w.process_start],{env:{...process.env,SASSATO_ATTENDED_SIGNAL_GUARDS:retire?JSON.stringify(w.signal_guards):'',SASSATO_ATTENDED_CODEX:codex?JSON.stringify({...codex,role:w.role,generation:w.generation}):''},encoding:'utf8',timeout:retire?50000:OBSERVE_MS,maxBuffer:1_048_576,shell:false});
+  const result=spawnSync('python3',['-B',processHelper,retire?'retire':'observe',String(w.pid),w.process_start],{env:{...process.env,SASSATO_ATTENDED_SIGNAL_GUARDS:retire?JSON.stringify(w.signal_guards):'',SASSATO_ATTENDED_OWN:own?JSON.stringify({...own,role:w.role,generation:w.generation}):'',SASSATO_ATTENDED_PROOF:programOf(w.provider)?.watcher?.proof??''},encoding:'utf8',timeout:retire?50000:OBSERVE_MS,maxBuffer:1_048_576,shell:false});
   check(!result.error && result.status===0,`Attended process observation failed: ${result.stdout.trim()||'unknown identity/membership'}`,4);
   return JSON.parse(result.stdout);
 }

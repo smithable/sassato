@@ -109,9 +109,12 @@ nothing. Only a hold stays, until the reset it was given or a newer figure below
 
 What sassato knows of Claude Code and Codex is in one folder each, `src/extensions/claude` and `src/extensions/codex`.
 `src/extension.ts` says what an extension may bring: how sessions start (`src/session-program.ts`), the watcher beside a
-session that cannot wait for mail by itself, its models in the usual list, settings, and commands such as `codex round`.
+session that cannot wait for mail by itself, how a saved chat is read, its models in the usual list, settings, and commands such as `codex round`.
 `src/extensions/index.ts` lists the extensions and holds the choices between their models. The rest of sassato asks this
 interface and never which provider it is; a test checks it.
+
+`extensions/` has the programs that run apart from sassato: the readings of usage, and `codex-processes.py`, which only
+proves which processes belong to a Codex generation. Ending them stays with sassato (`bin/attended-process.py`).
 
 These extensions are code of this package. sassato loads no code from elsewhere: any other provider is described in the
 settings, as above.
