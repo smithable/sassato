@@ -8,7 +8,7 @@ import { Store } from '../dist/storage.js';
 import { now } from '../dist/errors.js';
 import { setRoleAdvisor } from '../dist/workspace-settings.js';
 import { planLaunch, launch } from '../dist/launch.js';
-import { effectiveClaude, unsupportedOptions } from '../dist/claude-model.js';
+import { effectiveClaude, unsupportedOptions } from '../dist/extensions/claude/model.js';
 
 function fixture(t, model = 'claude-opus-5-6') {
   const dir = mkdtempSync(join(tmpdir(), 'sassato-claude-model-'));

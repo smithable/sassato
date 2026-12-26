@@ -9,7 +9,8 @@ import { PassThrough } from 'node:stream';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { launcherEnvironment } from '../dist/launcher-env.js';
-import { askedEnvironment, hookInput, ranOf } from '../dist/model-ran.js';
+import { askedEnvironment, ranOf } from '../dist/extensions/claude/session.js';
+import { hookInput } from '../dist/model-ran.js';
 
 const bin = resolve('bin/sassato.js'), SESSION = '11111111-1111-4111-8111-111111111111', OPUS = 'claude-opus-5-6';
 const stop = (more = {}) => JSON.stringify({ session_id: SESSION, hook_event_name: 'Stop', model: OPUS, effort: { level: 'high' }, last_assistant_message: 'private words', ...more });

@@ -106,5 +106,5 @@ test('the migration names the classes anew, and a rule approved with the earlier
 test('only the usual families know a model by name', () => {
   const src = new URL('../src/', import.meta.url), name = /['"`](astra|fable|opus|sonnet|haiku|sol|terra)['"`]/;
   // storage.ts has the words in the migrations that made and then renamed them.
-  assert.deepEqual(readdirSync(src).filter(file => !['models.ts', 'storage.ts'].includes(file) && readFileSync(new URL(file, src), 'utf8').split('\n').some(line => !/^\s*(\/\/|\*|\/\*)/.test(line) && name.test(line))), []);
+  assert.deepEqual(readdirSync(src).filter(file => file.endsWith('.ts') && !['models.ts', 'storage.ts'].includes(file) && readFileSync(new URL(file, src), 'utf8').split('\n').some(line => !/^\s*(\/\/|\*|\/\*)/.test(line) && name.test(line))), []);
 });

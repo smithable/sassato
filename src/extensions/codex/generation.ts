@@ -4,9 +4,9 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, openSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { check } from './errors.js';
-import { defaultLogPath, openLog } from './supervisor-service.js';
-import type { Row } from './storage.js';
+import { check } from '../../errors.js';
+import { defaultLogPath, openLog } from '../../supervisor-service.js';
+import type { Row } from '../../storage.js';
 
 /** The seed's one fixed line: it asks for no work and no tool, and only leaves a thread the window can resume. */
 export const SEED_PROMPT = 'Reply with the single word ready. Use no tool and do no other work.';

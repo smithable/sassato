@@ -1,3 +1,4 @@
+import { threadOf } from './providers.js';
 import { claimsFor, unclaimedNotice, kindMailGate } from './kind-mail.js';
 import { claimOffers } from './pending-wake.js';
 import { noticeBody } from './supervisor-notices.js';
@@ -176,9 +177,9 @@ export async function wake(s: Store, options: WakeOptions = {}): Promise<WakeOut
     check(Object.entries(options).every(([key,value]) => key==='pending' || key==='armNotice' || value===undefined),
       '--pending cannot be combined with acknowledgement or wait options');
     return s.tx(() => {
-      const stop = workerStop(s,process.env.CODEX_THREAD_ID);
+      const stop = workerStop(s,threadOf());
       if (stop) return formatWake(s,options,0,stop,[]);
-      const pending = readPendingWake(s,process.env.CODEX_THREAD_ID);
+      const pending = readPendingWake(s,threadOf());
       // T4245: offered kind mail is claimed here, in this writer transaction, after the enrollment, thread, progress and
       // STOP checks above and before any text is read; what another slot took first leaves the digest unread.
       claimOffers(s,pending.epoch,pending.result);

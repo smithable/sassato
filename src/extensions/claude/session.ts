@@ -1,6 +1,6 @@
 // Claude Code as a session program.
-import { checkClaudeOptions, effectiveClaude } from './claude-model.js';
-import { type SessionProgram, withOption } from './session-program.js';
+import { type SessionProgram, withOption } from '../../session-program.js';
+import { checkClaudeOptions, CLAUDE_MODEL_ID, effectiveClaude } from './model.js';
 
 export const ASKED_MODEL = 'SASSATO_ASKED_MODEL', ASKED_EFFORT = 'SASSATO_ASKED_EFFORT';
 /** What a launch's final arguments ask for, told to the session in its environment. Both are always set, so none is inherited. */
@@ -8,6 +8,19 @@ export function askedEnvironment(args: readonly string[]): Record<string, string
   const of = (option: string) => { const at = args.indexOf(option); return at < 0 ? '' : args[at + 1] ?? ''; };
   return { [ASKED_MODEL]: of('--model'), [ASKED_EFFORT]: of('--effort') };
 }
+
+const LEVEL = /^[a-z]{1,20}$/;
+/** What the turn-end hook's input says ran (`model` since 2.1.345, `effort.level`); undefined for any other input, a subagent's included. */
+export function ranOf(raw: string): { session: string; model: string | null; effort: string | null } | undefined {
+  let hook;
+  try { hook = JSON.parse(raw); } catch { return undefined; }
+  if (hook?.hook_event_name !== 'Stop' || hook.agent_id || typeof hook.session_id !== 'string') return undefined;
+  const model = typeof hook.model === 'string' && CLAUDE_MODEL_ID.test(hook.model) ? hook.model : null;
+  const effort = typeof hook.effort?.level === 'string' && LEVEL.test(hook.effort.level) ? hook.effort.level : null;
+  return model || effort ? { session: hook.session_id, model, effort } : undefined;
+}
+/** The same model: the long-context suffix and a snapshot's date name no other one. */
+const bare = (model: string) => model.replace(/\[1m\]$/, '').replace(/-\d{8}$/, '');
 
 export const claudeSession: SessionProgram = {
   title: 'Claude', product: 'Claude Code', command: 'claude',
@@ -35,6 +48,9 @@ export const claudeSession: SessionProgram = {
   newerOptions: ['--effort'],
   checkOptions: checkClaudeOptions,
   environment: askedEnvironment,
+  asked: (env) => env[ASKED_MODEL] === undefined ? null : { model: env[ASKED_MODEL] || null, effort: env[ASKED_EFFORT] || null },
+  ran: ranOf,
+  sameModel: (one, other) => bare(one) === bare(other),
   release: /^(\d{1,9}(?:\.\d{1,9}){1,5})(?: \(Claude Code\))?$/,
   releasePath: /^(.*\/claude\/versions\/)([^/]+)()$/,
 };

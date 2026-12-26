@@ -8,13 +8,13 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { check, name } from './errors.js';
-import { processIdentity, providerProcess, registerSession } from './coordination.js';
-import { acquireLaunchLock, planLaunch, resolveExecutable } from './launch.js';
-import { launchDirectory, launchLockPath } from './launch-admission.js';
+import { check, name } from '../../errors.js';
+import { processIdentity, providerProcess, registerSession } from '../../coordination.js';
+import { acquireLaunchLock, planLaunch, resolveExecutable } from '../../launch.js';
+import { launchDirectory, launchLockPath } from '../../launch-admission.js';
 import { closeEnrollment, launchWatch, watchStatus, WINDOW_SETTINGS } from './launch-watch.js';
-import { Store, type Row } from './storage.js';
-import { launcherEnvironment } from './launcher-env.js';
+import { Store, type Row } from '../../storage.js';
+import { launcherEnvironment } from '../../launcher-env.js';
 
 export interface WatchedOptions {
   all?: boolean; closeStale?: boolean; dryRun?: boolean; codexHome?: string; distro?: string;
@@ -192,7 +192,7 @@ export async function launchWatched(operator: Store, roles: string[], options: W
   try {
   for (const role of selected) {
     // planLaunch refuses on STOP, a role that may not launch, and no saved session to resume.
-    const planned = () => planLaunch(operator, [role], { watched: true, noPrompt: true, resume: true, codexHome: options.codexHome })[0];
+    const planned = () => planLaunch(operator, [role], { watched: true, noPrompt: true, resume: true, sessionsHome: options.codexHome })[0];
     const first = planned();
     check(first.provider === 'codex', `${role} is not a Codex role`, 3);
     // Checked before any window is closed or started: a watcher refuses a role whose earlier enrollment is open (T1299).
@@ -260,7 +260,7 @@ async function enrolled(operator: Store, roles: string[], watcher: number | unde
 function startWatcher(operator: Store, codex: string) {
   return (list: string[]) => {
     const log = openSync(join(stateDir(operator), 'watcher.log'), 'a', 0o600);
-    const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'sassato.js');
+    const bin = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'bin', 'sassato.js');
     const child = spawn(process.execPath, [bin, 'watch-roles', ...list, '--db', operator.path, '--workspace', operator.workspace, '--as', operator.actor!],
       { detached: true, stdio: ['ignore', log, log], env: { ...launcherEnvironment(), SASSATO_ROLE: operator.actor!, PATH: `${dirname(codex)}:${process.env.PATH ?? ''}` } });
     child.on('error', () => {}); child.unref(); closeSync(log);

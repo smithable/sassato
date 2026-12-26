@@ -1,4 +1,48 @@
-import type { Effective } from './claude-model.js';
+import type { ChildProcess } from 'node:child_process';
+import type { Row, Store } from './storage.js';
+
+/** What a launch really asks for, and where each comes from. */
+export interface Effective {
+  model: { value: string | null; source: 'role' | 'none' };
+  advisor: { value: string | null; source: 'workspace setting' | 'none' };
+  /** 'role', or whose default it is. */
+  effort: { value: string | null; source: string };
+  /** What keeps a launch from asking for one known model; empty when nothing does. */
+  problems: string[];
+}
+export interface Runs { model: string | null; effort: string | null }
+export interface ProcessRow { pid: number; parent: number; start: string }
+export interface ProcessReads { identity(pid: number): string | null; exe(pid: number): string | undefined; args(pid: number): string[] | undefined }
+
+export interface WatchedOptions { all?: boolean; closeStale?: boolean; dryRun?: boolean; distro?: string }
+/** A generation's own pieces beside its window. The window is the generation: it runs the program with these arguments. */
+export interface Generation { thread: string; server: ChildProcess; sidecar: ChildProcess; window: string[] }
+/** The code that watches a session which cannot wait for mail by itself, loaded when it is needed. */
+export interface Beside {
+  /** Refuses a role whose window would not run with the role's settings. */
+  ready(s: Store, role: string, executable: string): Promise<void>;
+  /** Starts what runs beside a supervised generation, inside its unit and before it registers. */
+  generation(s: Store, role: string, o: { executable: string; cwd: string; effort: string | null; directory: string; environment: Record<string, string>; log: (entry: Row) => void; base: Row }): Promise<Generation>;
+  /** Starts watched sessions for a human, each in a window of its own; `launched` runs after them. */
+  launch(s: Store, roles: string[], options: WatchedOptions): Promise<Row[]>;
+  launched?(s: Store, rows: Row[]): void;
+  watchRoles(s: Store, roles: string[]): Promise<unknown>;
+  watch(s: Store, role: string, remote: string, session: string): Promise<unknown>;
+  status(s: Store, role: string): unknown;
+  close(s: Store, role: string, epoch: number): unknown;
+}
+export interface Watcher {
+  /** The event its steps are logged under, and the steps that may be told to others. */
+  event: string;
+  steps: ReadonlySet<string>;
+  /** The only reasons a watcher event carries. */
+  reasons: ReadonlySet<string>;
+  /** Of these processes, the ones that belong to the generation itself, given the server its bootstrap recorded. */
+  own(server: { pid: number; start: string } | undefined, rows: ProcessRow[], io: ProcessReads): Set<number>;
+  /** The conversation this process runs in. */
+  thread(env: NodeJS.ProcessEnv): string | undefined;
+  load(): Promise<Beside>;
+}
 
 export interface RoleSettings { model?: unknown; reasoning_effort?: unknown; permission_mode?: unknown; sandbox_mode?: unknown; approval_policy?: unknown }
 export type OptionKey = 'permission_mode' | 'sandbox_mode' | 'approval_policy';
@@ -24,6 +68,8 @@ export interface SessionProgram {
   /** Who waits for mail while the session is idle: the session, with a command of its own in the background, a watcher sassato runs
    * beside it, or nobody. The supervisor starts only sessions that can be woken. */
   waits: 'itself' | 'beside' | 'nobody';
+  /** With `beside`: that watcher. */
+  watcher?: Watcher;
   /** The arguments for a role's settings, without the prompt, which comes last. */
   args(role: string, config: RoleSettings, more: { advisor: string | null; autocompact: number | null; watched: boolean }): string[];
   /** What its session ids look like; a UUID unless given. */
@@ -48,6 +94,11 @@ export interface SessionProgram {
   checkOptions?(help: string, args: readonly string[]): void;
   /** What a new session is told in its environment. */
   environment?(args: readonly string[]): Record<string, string>;
+  /** What its launch asked for, from that environment; null when the launch did not say. */
+  asked?(env: NodeJS.ProcessEnv): Runs | null;
+  /** What the input of its turn-end hook says ran; undefined for any other input. */
+  ran?(input: string): (Runs & { session: string }) | undefined;
+  sameModel?(one: string, other: string): boolean;
   /** The version in what --version prints, and an installed file's path as [all, before, version, after]: what an update may change. */
   release?: RegExp;
   releasePath?: RegExp;

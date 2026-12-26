@@ -6,7 +6,6 @@ import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import type { Row, Store } from './storage.js';
 import { recognisedProgram, resolveExecutable } from './launch.js';
-import { checkSettings, settings } from './launch-watched.js';
 import { check, name } from './errors.js';
 import { sessionsGone } from './supervisor-sessions.js';
 import { isOwnedUnblockedOpenTask, registeredCheckout } from './checkouts.js';
@@ -35,11 +34,8 @@ export function checkedCommand(provider: string): string | undefined {
 /** What no model call can tell until the app server runs: the settings the window would get, compared as the attended path does. */
 export async function providerReady(s: Store, role: string): Promise<void> {
   const { provider } = s.role(role), program = programOf(provider);
-  if (program?.waits !== 'beside') return;
-  const { args, want } = settings(s, role);
-  const human = workspaceSettings(s).default_human;
-  check(!!human && s.role(human).kind === 'human', `A supervised ${program.title} watch needs the workspace default human to tell; none is set: nothing started`, 4);
-  await checkSettings(checkedCommand(provider)!, args, want, s.role(role).working_dir);
+  if (!program?.watcher) return;
+  await (await program.watcher.load()).ready(s, role, checkedCommand(provider)!);
 }
 /** A request the service could not act on for this long is refused: it must not start a session long after it was made. */
 export const START_FRESH_MS = 15 * 60_000;
