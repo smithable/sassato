@@ -596,6 +596,10 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     const problems = nextStartProblems(s, role);
     check(!problems.length, problems.join(' '), 4);
     verifySupervisedOptions(context.configuration, effort?.effort);
+    // Both are put into the recorded arguments after the signal: a program that has no place for them any more refuses here.
+    const { model, reasoning_effort } = roleAtNextStart(s, role), to = { model: model ?? null, effort: reasoning_effort ?? null };
+    const args = next.withChange(context.configuration.argv_template, { ...to, advisor: null }, context.configuration);
+    if (effort?.effort) next.withEffort(args, effort.effort, to);
   }
   const units = unitsOf(io), holder = holderOf(s, old), codex = codexHelpers(s, w, context), before = ownTree(scanTree(s, units, old, holder), w, codex);
   check(before.leader && !before.others.length && !before.unknown.length,
