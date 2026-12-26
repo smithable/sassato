@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import { Store } from '../dist/storage.js';
 import { now } from '../dist/errors.js';
 import { previewImport, applyImport, exportMarkdown } from '../dist/migration.js';
-import { setWorkspaceSettings, setRoleAutocompact, roleAutocompact, setRoleAdvisor, roleAdvisor, workspaceSettings } from '../dist/workspace-settings.js';
+import { setWorkspaceSettings, setRoleAutocompact, roleAutocompact, setRoleRemoteControl, setRoleAdvisor, roleAdvisor, workspaceSettings } from '../dist/workspace-settings.js';
 import { planLaunch, launch, unlockLaunch, windowsTerminalArgs, savedCodexSession } from '../dist/launch.js';
 import { registerSession, processIdentity, UNVERIFIED_PROVIDER } from '../dist/coordination.js';
 
@@ -530,6 +530,24 @@ test('a Claude role\'s auto-compact window is passed by launch; unset, Codex and
   assert.throws(()=>setWorkspaceSettings(f.s,{autocompact:{a:99999}}),/from 100000/);
   setWorkspaceSettings(f.s,{autocompact:{}});
   assert(!planLaunch(f.s,['a'],{fresh:true})[0].args.includes('--autocompact'),'auto: nothing passed again');
+});
+
+test('Remote Control is passed, with the role\'s name, only for a role a human set it for, and the prompt stays whole (T5833)',t=>{
+  const f=fixture(t),args=(role,options={fresh:true})=>planLaunch(f.s,[role],options)[0].args,before=args('a'),others=['b','c','lead'].filter(role=>f.s.get('SELECT 1 FROM roles WHERE name=? AND working_dir IS NOT NULL',role));
+  const was=others.map(role=>args(role));
+  assert(!before.includes('--remote-control'),'unset: nothing passed');
+  assert(!('remote_control' in workspaceSettings(f.s)),'unset: not shown');
+  assert.equal(setRoleRemoteControl(f.s,'a','on'),true);
+  const set=args('a'),at=set.indexOf('--remote-control');
+  assert.equal(set[at+1],'a');
+  assert.equal(set.at(-1),before.at(-1),'the prompt is whole and last');
+  assert.deepEqual(set.toSpliced(at,2),before,'nothing else changed');
+  assert.deepEqual(others.map(role=>args(role)),was,'no other role has it');
+  assert.deepEqual(args('a',{fresh:true,noPrompt:true}).slice(-2),['--remote-control','a'],'named without a prompt too, as the supervisor adds its own');
+  assert.throws(()=>setRoleRemoteControl(f.s,'c','on'),/for Claude roles/);
+  assert.throws(()=>setRoleRemoteControl(f.s,'a','yes'),/on or off/);
+  assert.equal(setRoleRemoteControl(f.s,'a','off'),false);
+  assert.deepEqual(args('a'),before);
 });
 
 test('a Claude role\'s advisor model is passed by launch after --model; off clears it; Codex roles are refused (T1224)',t=>{

@@ -9,7 +9,7 @@ import { asHuman, json, refused, successorKit } from './fixtures/successor.mjs';
 import { setRole } from '../dist/coordination.js';
 import { addTask } from '../dist/tasks.js';
 import { requestStop } from '../dist/control.js';
-import { roleAdvisor, workspaceSettings } from '../dist/workspace-settings.js';
+import { roleAdvisor, setRoleRemoteControl, workspaceSettings } from '../dist/workspace-settings.js';
 import { successorRound } from '../dist/supervisor-successor.js';
 import { cancelNext, configurationWith, forgetNext, nextSettings, roleAtNextStart, storeNext } from '../dist/role-next.js';
 
@@ -169,6 +169,27 @@ test('a direct setting and what it takes out of the stored change are one transa
   assert.equal(f.s.role('builder').model, 'claude-opus-5-7');
   assert.equal(advisorOf(f), NEW);
   assert.equal(nextSettings(f.s, 'builder'), undefined);
+});
+
+test('a successor starts with Remote Control as the role is set when it is made, by its name (T5833)', async (t) => {
+  const run = await successor(t, OLD), { f, fake, io, log } = run, digest = worker(f).configuration_digest;
+  const round = async (generation) => {
+    const { ready, endWaiter } = await handingOver(run, generation);
+    await endWaiter();
+    assert.equal(json(await ready()).state, 'ready');
+    rmSync(fake.seen, { force: true });
+    await successorRound(f.s, Date.now(), io);
+    assert.equal(worker(f).generation, generation + 1, JSON.stringify(log.slice(-3)));
+    await until(() => existsSync(fake.seen), 'the successor started');
+    return JSON.parse(readFileSync(fake.seen, 'utf8')).argv;
+  };
+  asHuman(f, () => setRoleRemoteControl(f.s, 'builder', 'on'));
+  assert.equal(worker(f).configuration_digest, digest, 'the running generation keeps its own');
+  const argv = await round(2);
+  assert.equal(after(argv, '--remote-control'), 'builder');
+  assert.ok(argv.includes('--fake'), 'every other recorded argument stays');
+  asHuman(f, () => setRoleRemoteControl(f.s, 'builder', 'off'));
+  assert.ok(!(await round(3)).includes('--remote-control'));
 });
 
 test('only the three options move in the recorded arguments, for either provider', (t) => {

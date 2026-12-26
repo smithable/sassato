@@ -5,7 +5,7 @@ import type { Row, Store } from './storage.js';
 import { check, name } from './errors.js';
 import { normalizeOption, validateRoleOptions } from './role-options.js';
 import { FIXTURE, SUPERVISED } from './supervisor-kind.js';
-import { roleAdvisor, underWorkers, validAdvisor, workspaceSettings, writeRoleAdvisor } from './workspace-settings.js';
+import { roleAdvisor, roleRemoteControl, underWorkers, validAdvisor, workspaceSettings, writeRoleAdvisor } from './workspace-settings.js';
 import { effectiveClaude } from './claude-model.js';
 
 const NEXT = 'role-next';
@@ -139,6 +139,13 @@ function withOption(args: string[], flag: string, value: string | null, own: (va
     if (paired) i++;
   }
   return done ? out : [flag, value!, ...out];
+}
+
+/** T5833: a successor starts with Remote Control as the role is set now, not as its predecessor was started. */
+export function remoteControlNow(s: Store, role: string, configuration: Row): Row {
+  if (configuration.evidence_kind !== SUPERVISED || configuration.provider !== 'claude') return configuration;
+  const args = configuration.argv_template as string[], on = roleRemoteControl(workspaceSettings(s), role);
+  return on === args.includes('--remote-control') ? configuration : { ...configuration, argv_template: withOption(args, '--remote-control', on ? role : null) };
 }
 
 /** The recorded configuration for the generation that takes the applied change; nothing else in it moves. */
