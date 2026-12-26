@@ -39,8 +39,8 @@ its options for them in `args`. So only a human can move a role to or from such 
 a dash: an agent that sets its own model cannot add an option.
 
 A changed description is used when a role is started anew. Under the supervisor a session that takes over from another
-keeps the arguments of the one before. A new model or effort is put in where the old one stands; when the description now
-gives them another way, the session is left running, and the role is started anew by hand. While one runs, keep its
+keeps the arguments of the one before. A new model or effort is put in where the old one stands; when the description has
+changed since, the session is left running, and the role is started anew by hand. While one runs, keep its
 provider in the setting: without it nothing takes over from that session. The program itself may be updated in place,
 when `--version` shows the new number.
 
