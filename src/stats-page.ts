@@ -1,13 +1,14 @@
 import { check } from './errors.js';
 import { mergeStats } from './merges.js';
 import { firstIdFrom, timeSums } from './stats-time.js';
+import { formatTaskTrend, taskTrend } from './stats-trend.js';
 import { type Row, type Store } from './storage.js';
 import { ownRole } from './said.js';
 import { workspaceSettings } from './workspace-settings.js';
 
 // T3799: sums for a local statistics page that a viewer role reads. Only numbers, role names, model names, times and the fixed words
 // below leave here: no title, note, answer, Verify line, reason or transcript. What was not measured is null, never zero.
-const MINUTE = 60_000, DAYS = [1, 7, 30];
+const MINUTE = 60_000, DAYS = [1, 7, 30], TREND = [14, 30, 90];
 const CAUSES: Record<string, string> = { 'merge lock': 'merge_lock', CI: 'ci', gate: 'gate', review: 'review', 'a human': 'human', 'another role': 'another_role',
   'nothing named': 'not_named', 'unconfirmed: a blocker was open': 'unconfirmed' };
 type Tokens = { input: number; cached_input: number; output: number };
@@ -34,12 +35,13 @@ function tokensByRole(s: Store, from: number, to: number) {
   return found;
 }
 
-/** 'stats-page --days 1|7|30': today, or the days up to and with today, in the machine's time zone. */
-export function statsPage(s: Store, days: number, now = new Date()): Row {
+/** 'stats-page --days 1|7|30 [--trend 14|30|90]': today, or the days up to and with today, in the machine's time zone; with the tasks per status per day. */
+export function statsPage(s: Store, days: number, trend?: number, now = new Date()): Row {
   return s.snapshot(() => {
     const reader = ownRole(s) ?? s.requireActor();
     check(s.role(reader).viewer === 1 && (workspaceSettings(s).stats_viewers ?? []).includes(reader), 'The statistics are read only by a viewer role a human named with workspace set --stats-viewers', 3);
     check(DAYS.includes(days), '--days is 1 (today), 7 or 30', 2);
+    check(trend === undefined || TREND.includes(trend), '--trend is 14, 30 or 90', 2);
     const from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days + 1).getTime(), to = now.getTime(), since = new Date(from).toISOString();
     const roles = s.all("SELECT name,model FROM roles WHERE workspace_id=? AND kind='agent' AND viewer IS NOT 1 ORDER BY name", s.ws);
     // Minutes before the first event that is still kept were not measured; nor are those whose events were archived in part.
@@ -72,7 +74,7 @@ export function statsPage(s: Store, days: number, now = new Date()): Row {
     const firstMerge = s.get("SELECT min(recorded_at) AS at FROM merges WHERE workspace_id=? AND source='recorded'", s.ws)?.at ?? null;
     const imported = [...tokens.values()].map(x => x.imported_at).sort().at(-1) ?? null;
     return {
-      days, from: since, to: new Date(to).toISOString(), sessions, models,
+      days, from: since, to: new Date(to).toISOString(), sessions, models, ...(trend === undefined ? {} : { trend: taskTrend(s, trend, now) }),
       // Each part says from when it was kept at all; a part that starts inside the range is partial.
       coverage: {
         time: { from: new Date(timeFrom).toISOString(), partial: timeFrom > from || archived },
@@ -92,4 +94,5 @@ export const renderStatsPage = (r: Row): string => [
   ...(r.models as Row[]).map(m => `${m.model}: ${m.finished} finished, ${m.merged} merged, ${m.bugs} bugs, ${tokensText(m.tokens)}`),
   ...(r.sessions as Row[]).map(x => `  ${x.session} (${x.model}): working ${x.working_minutes}m, waiting ${Object.entries(x.waiting_minutes).map(([cause, n]) => `${cause} ${n}m`).join(', ') || '0m'}, not running ${x.not_running_minutes}m, ${tokensText(x.tokens)}`),
   `Partial: ${Object.entries(r.coverage as Row).filter(([, c]) => (c as Row).partial).map(([part]) => part).join(', ') || 'nothing'}`,
+  ...(r.trend ? ['', formatTaskTrend(r.trend)] : []),
 ].join('\n');

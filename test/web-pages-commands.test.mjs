@@ -45,6 +45,15 @@ test('the changes and statistics pages show what their commands return, and end 
   assert.match(stats, /\$7\.00/);
   assert.match(stats, /measured for 1 of \d+ sessions/);
   assert.doesNotMatch(stats + changes, /undefined|NaN|Invalid Date/);
+  // The graph's table against 'stats trend', which a human or an agent runs; the viewer reads it only through its page.
+  run('b', 'add', 'Purple ready'); run('human', 'add', 'Purple human', '--human-only'); run('b', 'take', run('b', 'add', 'Purple doing').id);
+  const [, page] = await get('/stats?trend=30'), { rows } = run('b', 'stats', 'trend', '--days', '30');
+  const drawn = [...page.split('aria-label="Tasks per day"')[1].split('</table>')[0].matchAll(/<tr><td.*?<\/tr>/g)].map(([row]) => [...row.matchAll(/<td[^>]*>(.*?)<\/td>/g)].slice(1).map(([, cell]) => Number(cell)));
+  assert.equal(drawn.length, 30);
+  assert.deepEqual(drawn, rows.map((r) => [r.ready, r.doing, r.review, r.blocked, r.human, r.unfinished, r.change, r.made, r.finished, r.dropped]));
+  assert.deepEqual(drawn.at(-1), [1, 1, 0, 0, 1, 3, 3, 5, 2, 0]);
+  assert.ok(!page.includes('Purple'));
+  assert.throws(() => run('eye', 'stats', 'trend'), { code: 3 });
   allow('none');
   assert.deepEqual([(await get('/changes'))[0], (await get('/stats'))[0]], [503, 503]);
 });

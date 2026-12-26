@@ -92,6 +92,24 @@ test('sums per session and model; what nobody measured is null and counted, neve
   assert.deepEqual(run(['workspace', 'settings', '--as', 'human']).stats_viewers ?? null, ['eye']);
 });
 
+test('the tasks per day come with --trend only, for the viewer that may read the page, and are those of stats trend', (t) => {
+  const { raw, run, act, read, page, allow } = fixture(t), trend = (days, viewer = 'eye') => raw(['stats-page', '--days', '7', '--trend', days, '--json', '--as', viewer]);
+  act('b', 'take', act('b', 'add', 'Purple title').id); act('b', 'add', 'Purple too');
+  for (const who of ['eye', 'a', 'human']) assert.equal(trend('14', who).status, 3, who);
+  allow();
+  assert.equal(trend('14', 'ear').status, 3);
+  assert.equal('trend' in page('7'), false);
+  for (const days of ['14', '30', '90']) {
+    const r = trend(days);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout).trend.rows, run(['stats', 'trend', '--days', days, '--as', 'human']).rows.map((row, i, all) => i === all.length - 1 ? { ...row, until: JSON.parse(r.stdout).to } : row));
+    assert.doesNotMatch(r.stdout, /purple/i);
+  }
+  for (const days of ['1', '15', '365']) assert.equal(trend(days).status, 2, days);
+  allow('none');
+  assert.deepEqual([trend('14').status, read().status], [3, 3]);
+});
+
 test('a span that ends as the range begins measures nothing in it; a span covers its minutes half open, a sample its own minute', (t) => {
   const { page, allow, tokens, sql } = fixture(t);
   allow();

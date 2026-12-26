@@ -43,7 +43,10 @@ async function fixture(t, options = {}) {
   const cli = (role, args, more) => begin(role, args, more).done;
   const json = async (role, ...args) => { const r = await cli(role, [...args, '--json']); assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`); return JSON.parse(r.stdout); };
   const stop = async () => { await running?.close(); running = undefined; }, up = async () => { running = await start(); };
-  const copy = async () => { const child = spawn(process.execPath, [resolve('dist/offline-renew.js')], { env: env('builder'), stdio: 'inherit' }); const [status] = await once(child, 'close'); assert.equal(status, 0); return JSON.parse(readFileSync(join(folder, 'copy.json'), 'utf8')); };
+  const copy = async () => { const child = spawn(process.execPath, [resolve('dist/offline-renew.js')], { env: env('builder'), stdio: 'inherit' }); const [status] = await once(child, 'close'); assert.equal(status, 0);
+    // A command's own fetch may be putting its copy in place.
+    await until(() => existsSync(join(folder, 'copy.json')), 'the copy');
+    return JSON.parse(readFileSync(join(folder, 'copy.json'), 'utf8')); };
   /** As if the last look for the server was a while ago. */
   const lookAgain = () => { const path = join(folder, 'offline.json'); writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), probed: 0 })); };
   t.after(async () => { await stop(); state.close(); seed.close(); await new Promise((r) => setTimeout(r, 200)); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });

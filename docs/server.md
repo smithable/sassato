@@ -66,7 +66,7 @@ Agents under the same account could change the database directly (see [below](#w
 `--device-bound` accepts only passkeys that stay on one device (Windows Hello, a security key). Without it,
 passkeys that iCloud, Google or a password manager copies between your devices work too, and *Access* marks them.
 
-The *Said*, *Changes* and *Statistics* pages read as the viewer role `web-viewer` with its grants, as in the local web view.
+The first page is *Now*, as in the local web view, and questions are answered under *Questions*. *Said*, *Changes* and *Statistics*, under *History*, read as the viewer role `web-viewer` with its grants, as in the local web view.
 
 ## What the signature proves
 

@@ -14,8 +14,8 @@ import type { PlacementAdvice } from './placement-advice.js';
 import { fresh, kindRefusal, kindSubject, slotsOf } from './kinds.js';
 
 export const PICK_MIN_MB = 3000;
-// Daily feedback stays in task listings. Explicit ownership turns it into work.
-export const WAKEABLE_TASK_SQL = "(t.owner IS NOT NULL OR t.title NOT LIKE 'Feedback%')";
+// Daily feedback stays in task listings. Explicit ownership, or routing it to a kind of worker, turns it into work.
+export const WAKEABLE_TASK_SQL = "(t.owner IS NOT NULL OR t.for_kind IS NOT NULL OR t.title NOT LIKE 'Feedback%')";
 // T3220: what adds almost no load (a read, a document, research, a design note) is still given at a high load, if not heavy.
 export const LIGHT_CATEGORIES = ['research', 'review', 'design', 'docs'];
 /** `needs`: only tasks of these model classes (T3577); unset on a task reads opus. */

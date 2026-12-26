@@ -24,9 +24,10 @@ type Line = { entry: Request & { replay: NonNullable<Request['replay']> } } | { 
 const digest = (value: string): string => createHash('sha256').update(value).digest('hex');
 const at = (folder: string, name: string): string => join(folder, name);
 function read<T>(folder: string, name: string): T | undefined { try { return JSON.parse(readFileSync(at(folder, name), 'utf8')) as T; } catch { return undefined; } }
-function put(folder: string, name: string, value: unknown): void {
+function put(folder: string, name: string, value: unknown, before = (): void => {}): void {
   const part = at(folder, `${name}.${process.pid}.part`);
   writeFileSync(part, JSON.stringify(value), { mode: 0o600, flush: true });
+  before();
   renameSync(part, at(folder, name));
 }
 const clock = (iso: string): string => iso.slice(0, 16).replace('T', ' ');
@@ -242,9 +243,8 @@ export async function waitOnCopy(call: Call): Promise<number | undefined> {
 /** For the process that fetches a new copy. */
 export function acceptCopy(folder: string, copy: Copy, file: string): void {
   if (existsSync(at(folder, 'offline.json'))) { rmSync(file, { force: true }); return; }
-  rmSync(at(folder, 'copy.json'), { force: true });
-  renameSync(file, at(folder, 'copy.db'));
-  put(folder, 'copy.json', copy);
+  // The new list is on the disk before the old one goes: a command may look for the copy at any moment.
+  put(folder, 'copy.json', copy, () => { rmSync(at(folder, 'copy.json'), { force: true }); renameSync(file, at(folder, 'copy.db')); });
 }
 export const copyIn = (folder: string): Copy | undefined => existsSync(at(folder, 'copy.db')) ? read(folder, 'copy.json') : undefined;
 export const markOf = (folder: string): string => at(folder, 'renewing');

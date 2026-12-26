@@ -103,7 +103,7 @@ test('a key is one role in one workspace, and stops working when it is revoked o
 
 test('what belongs to the server machine or a human does not run through it', async (t) => {
   const f = await fixture(t), { secret } = f.key(), identity = { role: 'builder', workspace: 'team' };
-  for (const args of [['backup', '/tmp/x.db'], ['launch', 'builder'], ['role', 'set', 'x'], ['job', 'run', '--kind', 'x', '--', 'true'], ['api-key', 'add', 'builder'], ['passkey', 'invite'], ['serve'], ['export', 'x'],
+  for (const args of [['backup', '/tmp/x.db'], ['launch', 'builder'], ['role', 'set', 'x'], ['job', 'run', '--kind', 'x', '--', 'true'], ['api-key', 'add', 'builder'], ['passkey', 'invite'], ['serve'], ['web'], ['export', 'x'],
     ['answer', 'H1', 'yes'], ['said', 'list'], ['snapshot', 'take', 'x'], ['migrate'], ['import'], ['supervise', 'run'], ['workspace', 'set']])
     assert.throws(() => planCommand({ argv: args }, identity), /does not run through a server/, args.join(' '));
   for (const args of [['wait', '--stop-file', '/etc/passwd'], ['add', 'X', '--approved-by-human', '#1'], ['tasks', '--db', '/tmp/x'], ['session', 'register', '--provider', 'claude', '--pid', '1']])
@@ -201,12 +201,15 @@ test('pages need a sign-in with a registered passkey', async (t) => {
   const { cookie, reply: signed, challenge, assertion } = await f.signIn(device);
   assert.equal(signed.status, 200, signed.text);
   assert.match(signed.headers['set-cookie'][0], /HttpOnly; SameSite=Lax/);
-  for (const path of ['/', '/tasks', '/questions', '/access', '/write']) {
+  for (const path of ['/', '/tasks', '/sessions', '/questions', '/access', '/write']) {
     const page = await f.http('GET', path, undefined, { Cookie: cookie });
     assert.equal(page.status, 200, `${path}: ${page.text}`);
     assert.match(page.text, /Sign out alice/);
     assert.match(page.headers['content-security-policy'], /script-src 'self'/);
+    assert.match(page.text, /<a href="\/questions">Questions<\/a>/);
   }
+  const moved = await f.http('GET', '/?all=1', undefined, { Cookie: cookie });
+  assert.deepEqual([moved.status, moved.headers.location], [302, '/sessions?all=1']);
   assert.equal((await f.http('POST', '/login/finish', { challenge, assertion })).status, 409, 'a captured sign-in does not work again');
   assert.equal((await f.signIn(authenticator())).reply.status, 403);
   assert.equal((await f.signIn(device, { flags: 0x01 })).reply.status, 403, 'presence without a PIN or fingerprint');
@@ -222,6 +225,9 @@ test('an answer signed in the web app shows agents that it is the human\'s, unti
   const task = addTask(f.seed, { title: 'Release' }), ask = (question, options = ['Yes', 'No']) => askHuman(f.seed, task.id, { question, options, forRole: 'alice' }).id;
   const first = ask('Ship version four?');
   assert.match((await f.http('GET', '/questions', undefined, { Cookie: cookie })).text, /Ship version four\?/);
+  const now = (await f.http('GET', '/', undefined, { Cookie: cookie })).text;
+  assert.match(now, /with your passkey[\s\S]*Ship version four\?/);
+  assert.doesNotMatch(now, /sassato answer/, 'no command where a passkey signs the answer');
   const done = await f.write(device, cookie, { type: 'answer', question: first, choice: 1, notes: 'After lunch' });
   assert.equal(done.status, 200, done.text);
   const shown = await f.json(secret, 'show', first);

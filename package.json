@@ -14,6 +14,14 @@
   "files": [
     "bin",
     "dist",
+    "web/server.mjs",
+    "web/now.mjs",
+    "web/read.mjs",
+    "web/render.mjs",
+    "web/markdown.mjs",
+    "web/server-pages.mjs",
+    "web/app.js",
+    "web/README.md",
     "scripts/install.sh",
     "scripts/finish-supervisor-install.mjs",
     "docs/commands.md",
@@ -54,7 +62,7 @@
     "deploy/sassato-server.service"
   ],
   "scripts": {
-    "build": "node scripts/clean-build.mjs && tsc && node scripts/index-parser.mjs && node scripts/web-files.mjs && node scripts/build-info.mjs",
+    "build": "node scripts/clean-build.mjs && tsc && node scripts/index-parser.mjs && node scripts/build-info.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "node scripts/lint.mjs",
     "changelog": "node scripts/changelog.mjs",

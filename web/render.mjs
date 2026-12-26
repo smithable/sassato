@@ -8,8 +8,16 @@ function time(value) {
     : `<time datetime="${parsed.toISOString()}">${escape(date.format(parsed))}</time>`;
 }
 
+/** How long ago, in one unit; the exact time is in the element. */
+export function ago(value, now) {
+  const minutes = Math.floor((now - Date.parse(value)) / 60_000);
+  if (Number.isNaN(minutes)) return "—";
+  const [count, unit] = minutes < 1 ? [0, ""] : minutes < 60 ? [minutes, "minute"] : minutes < 48 * 60 ? [Math.floor(minutes / 60), "hour"] : [Math.floor(minutes / 1440), "day"];
+  return `<time datetime="${new Date(value).toISOString()}" title="${escape(date.format(new Date(value)))}">${count ? `${count} ${unit}${count === 1 ? "" : "s"} ago` : "just now"}</time>`;
+}
+
 const styles = `
-:root{color-scheme:light;--text:#172927;--sub:#4c605b;--green:#146653;--line:#dce5df;--paper:#fff;--ground:#f4f7f3}
+:root{color-scheme:light;--text:#172927;--sub:#4c605b;--green:#146653;--line:#dce5df;--paper:#fff;--ground:#f4f7f3;--ready:#257de0;--doing:#f47230;--review:#00b894;--blocked:#f2a600;--human:#ee7fac;--made:#6a4ce2;--finished:#008a17}
 *{box-sizing:border-box}
 body{margin:0;color:var(--text);background:var(--ground);font:16px/1.5 system-ui,sans-serif}
 header{background:#123d34;color:white}
@@ -69,6 +77,18 @@ ol.options{margin:.7rem 0 0;padding-left:1.6rem;display:grid;gap:.35rem}
 summary{cursor:pointer;color:var(--green);margin-top:.4rem}
 .change+.change{margin-top:1rem}.day{margin:1.6rem 0 .8rem}.change h3{font-size:1.02rem;margin:0;overflow-wrap:anywhere}.change .task+.task{margin-top:.8rem}
 .stats td,.stats td:last-child{white-space:normal}.stats td:nth-child(2){min-width:0}.stats small{display:block;color:var(--sub)}
+.trend{margin-bottom:2rem}.trend h2{margin-bottom:.6rem}.trend h3{font-size:1rem;margin:1.4rem 0 0}.trend h3:first-child{margin-top:0}
+.keys{list-style:none;display:flex;flex-wrap:wrap;gap:.2rem 1rem;margin:.4rem 0 0;padding:0;font-size:.88rem}
+.keys i{display:inline-block;width:.75rem;height:.75rem;border-radius:.2rem;margin-right:.4rem;forced-color-adjust:none}
+.plot{padding:.8rem .4rem 1.7rem 2.4rem}.plot svg{display:block;width:100%;height:13rem;overflow:visible}.plot.low svg{height:9rem}
+.plot text{fill:var(--sub);font-size:11px;font-variant-numeric:tabular-nums}.plot line{stroke:var(--line)}.plot .gap line{stroke:var(--paper)}.plot .zero{stroke:var(--sub)}
+.hit rect{fill:transparent}.hit rect:hover{fill:var(--text);fill-opacity:.12}
+.c-ready{fill:var(--ready);background:var(--ready)}.c-doing{fill:var(--doing);background:var(--doing)}.c-review{fill:var(--review);background:var(--review)}.c-blocked{fill:var(--blocked);background:var(--blocked)}.c-human{fill:var(--human);background:var(--human)}.c-made{fill:var(--made);background:var(--made)}.c-finished{fill:var(--finished);background:var(--finished)}
+section+section{margin-top:2rem}section>h2{margin-bottom:.6rem}section h3{font-size:1.02rem;margin:0;overflow-wrap:anywhere}section>h3{margin:1.2rem 0 .6rem}
+.sum{font-size:1.25rem;font-weight:600;margin-bottom:1.6rem}.answer{margin-top:.8rem}.notice,.notice+*{margin-bottom:.6rem}
+section code{font:.9em ui-monospace,monospace;background:var(--ground);border:1px solid var(--line);border-radius:.25rem;padding:.1em .35em;overflow-wrap:anywhere}
+.rows{border:1px solid var(--line);border-radius:.7rem;background:var(--paper)}.rows li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:.1rem 1.2rem;padding:.65rem 1rem;overflow-wrap:anywhere}.rows li+li{border-top:1px solid var(--line)}.rows span{min-width:0}
+.parts{margin-bottom:1.6rem}
 label.check{display:flex;align-items:center;gap:.45rem;min-height:2.6rem}
 @media(max-width:39rem){header nav{flex-wrap:wrap;gap:0 .8rem}.stats td{flex:1 1 40%}.stats td:first-child{order:-2;flex-basis:100%;font-weight:650}.stats td:nth-child(2){order:0;flex:1 1 40%}.stats td::before{content:attr(data-label);display:block;color:var(--sub);font-size:.82rem;font-weight:400}.stats td:first-child::before{content:none}header nav,main{padding-inline:1rem}.heading{align-items:flex-start;flex-direction:column;gap:.25rem}.filter{align-items:stretch}.filter label{flex:1 1 9rem}thead{display:none}table,tbody{display:block}tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:.2rem .8rem;padding:.75rem .85rem;border-top:1px solid var(--line)}tr:first-child,td{border-top:0}td{padding:0}td:nth-child(2){order:-1;flex:0 0 100%;min-width:0}}
 .markdown{white-space:normal}
@@ -91,7 +111,7 @@ label.check{display:flex;align-items:center;gap:.45rem;min-height:2.6rem}
 .markdown :is(th,td){display:table-cell;padding:.35rem .55rem;white-space:normal;min-width:0;max-width:27rem}
 .markdown td::before{content:none}
 @media(prefers-color-scheme:dark){
-  :root{color-scheme:dark;--text:#e5eee9;--sub:#b1c2b9;--green:#99d9c0;--line:#354940;--paper:#1d2b25;--ground:#131d19}
+  :root{color-scheme:dark;--text:#e5eee9;--sub:#b1c2b9;--green:#99d9c0;--line:#354940;--paper:#1d2b25;--ground:#131d19;--ready:#338ced;--doing:#e76624;--review:#00a888;--blocked:#d28e05;--human:#e24d8b;--made:#9887ef;--finished:#0aac23}
   header{background:#183f34}.reply{border-left-color:#5e9d86}
   :is(th,.badge){background:#2b4237;color:#e5eee9}
   .good{background:#244538;color:#c1ecd9}.stale{background:#4b3b22;color:#ffe1a6}
@@ -100,12 +120,19 @@ label.check{display:flex;align-items:center;gap:.45rem;min-height:2.6rem}
 }
 `;
 
-export function layout(active, heading, content, at) {
-  const link = (href, label) => `<a href="${href}"${active === href ? ' aria-current="page"' : ""}>${label}</a>`;
+const history = { "/stats": "Statistics", "/said": "What was said", "/changes": "Changes" };
+/** The menu entry each page stands under. */
+const entry = (path) => path === "/history" || history[path] ? "/history" : path === "/tasks" ? "/tasks?view=all" : ["/sessions", "/questions"].includes(path) ? "/" : path;
+
+/** `shows.changes`: the changes page is set up, so the history names it. */
+export function layout(active, heading, content, at, shows = {}) {
+  const link = (href, label) => `<a href="${href}"${href === active ? ' aria-current="page"' : entry(active) === href ? ' aria-current="true"' : ""}>${label}</a>`;
+  const parts = entry(active) === "/history" ? `<nav class="views parts" aria-label="History">${Object.entries(history).filter(([path]) => path !== "/changes" || shows.changes)
+    .map(([path, label]) => `<a href="${path}"${path === active ? ' aria-current="page"' : ""}>${label}</a>`).join("")}</nav>` : "";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escape(heading)} · Sassato</title><style>${styles}</style></head>
-<body><header><nav aria-label="Main"><strong>Sassato</strong>${link("/", "Sessions")}${link("/tasks", "Tasks")}${link("/said", "Said")}${link("/questions", "Questions")}${link("/changes", "Changes")}${link("/stats", "Statistics")}</nav></header>
-<main><div class="heading"><h1>${escape(heading)}</h1>${at ? `<p class="subtle">Read ${time(at)}</p>` : ""}</div>${content}</main></body></html>`;
+<body><header><nav aria-label="Main"><strong>Sassato</strong>${link("/", "Now")}${link("/tasks?view=all", "All tasks")}${link("/history", "History")}</nav></header>
+<main><div class="heading"><h1>${escape(heading)}</h1>${at ? `<p class="subtle">Updated ${time(at)}</p>` : ""}</div>${parts}${content}</main></body></html>`;
 }
 
 function sessionCard(session) {
@@ -129,9 +156,9 @@ ${checkpoint?.next ? `<p><strong>Next</strong> ${escape(checkpoint.next)}</p>` :
 
 export function sessionsPage({ at, value: { sessions, hidden } }, query) {
   const all = query.get("all") === "1";
-  const rest = all ? '<a href="/">Show only those at work</a>'
-    : hidden ? `${hidden} ${hidden === 1 ? "session" : "sessions"} without work ${hidden === 1 ? "is" : "are"} hidden. <a href="/?all=1">Show all</a>` : "";
-  return layout("/", "Sessions", `${sessions.length ? `<div class="cards">${sessions.map(sessionCard).join("")}</div>`
+  const rest = all ? '<a href="/sessions">Show only those at work</a>'
+    : hidden ? `${hidden} ${hidden === 1 ? "session" : "sessions"} without work ${hidden === 1 ? "is" : "are"} hidden. <a href="/sessions?all=1">Show all</a>` : "";
+  return layout("/sessions", "Sessions", `${sessions.length ? `<div class="cards">${sessions.map(sessionCard).join("")}</div>`
     : `<p class="subtle">${all ? "No sessions to show." : "No session is at work."}</p>`}${rest ? `<p class="caption subtle">${rest}</p>` : ""}`, at);
 }
 
@@ -142,7 +169,7 @@ const day = (value) => new Date(value).toDateString();
 const byPriority = (a, b) => b.priority - a.priority || Number(a.id.slice(1)) - Number(b.id.slice(1));
 
 /** The ready filters, each with its own address: /tasks?view=NAME. */
-function readyViews({ human, asking, at }) {
+export function readyViews({ human, asking, at }) {
   const name = human ? human[0].toUpperCase() + human.slice(1) : "a human";
   const unfinished = (task) => task.status !== "done" && task.status !== "dropped";
   const theirs = (task) => task.humanOnly || (human !== undefined && (task.forRole === human || task.owner === human));
@@ -152,6 +179,7 @@ function readyViews({ human, asking, at }) {
     ["feedback", "Feedback still open", (task) => unfinished(task) && task.feedback],
     ["next", "Next in the queue", (task) => task.status === "open" && !task.owner && !theirs(task), byPriority],
     ["finished", "Finished today", (task) => task.status === "done" && task.finished && day(task.finished) === day(at), (a, b) => b.finished.localeCompare(a.finished)],
+    ["all", "All", () => true],
   ].map(([id, label, keep, order]) => ({ id, label, keep, order }));
 }
 
@@ -187,12 +215,12 @@ ${view?.id === "waiting" && !asking ? `<p class="caption lead subtle">Tasks with
 <label>Owner<select name="owner">${options([["", "All owners"], ["-", "Unassigned"], ...owners.map((x) => [x, x])], owner)}</select></label>
 <label>Label<select name="feedback">${options([["", "All tasks"], ["1", "Feedback"]], feedback ? "1" : "")}</select></label>
 <button type="submit">Filter</button></form>`;
-  if (!records.length) return layout("/tasks", "Tasks", form + '<p class="subtle">No matching tasks.</p>', at);
+  if (!records.length) return layout("/tasks", "All tasks", form + '<p class="subtle">No matching tasks.</p>', at);
   const pageLink = (page, label) => {
     const params = new URLSearchParams(view ? { view: view.id, page } : { q: search, status, owner, feedback: feedback ? "1" : "", page });
     return `<a href="/tasks?${escape(params.toString())}">${label}</a>`;
   };
-  return layout("/tasks", "Tasks", `${form}<div class="table"><table><thead><tr>
+  return layout("/tasks", "All tasks", `${form}<div class="table"><table><thead><tr>
 <th scope="col">ID</th><th scope="col">Task</th><th scope="col">Status</th><th scope="col">Owner</th><th scope="col">Updated</th>
 </tr></thead><tbody>${records.map((task) => `<tr><td>${escape(task.id)}</td><td>${escape(task.title)}
 ${task.feedback ? '<br><span class="badge">Feedback</span>' : ""}</td><td><span class="badge">${escape(task.status)}</span></td>
@@ -219,7 +247,7 @@ function words(text) {
     ? `<details><summary>Show the rest (${lines.length - shown} more ${lines.length - shown === 1 ? "line" : "lines"})</summary><div class="words markdown">${after}</div></details>` : ""}`;
 }
 
-const withheld = '<p class="words subtle">Not shown: it may hold a password or key.</p>';
+export const withheld = '<p class="words subtle">Not shown: it may hold a password or key.</p>';
 const removed = '<p class="words subtle">This text was removed.</p>';
 const body = (item, render) => item.state === "kept" ? render(item.text) : item.state === "withheld" ? withheld : removed;
 
@@ -254,7 +282,7 @@ ${item.unanswered ? `<p class="reply none"><strong>Not answered yet:</strong> ${
 ${led ? `<ul class="led">${led}</ul>` : ""}${notes ? `<div class="notes"><p class="subtle">Notes on these tasks that match</p>${notes}</div>` : ""}</article>`;
 }
 
-export function saidPage({ at, value }, query) {
+export function saidPage({ at, value }, query, shows) {
   const search = (query.get("q") ?? "").trim().slice(0, 200);
   const questions = query.get("questions") === "1";
   const repeated = query.get("repeated") === "1";
@@ -275,19 +303,25 @@ ${repeated ? '<input type="hidden" name="repeated" value="1">' : ""}<button type
     item.matched?.length ? ` <span class="subtle">(${escape(item.matched.join(", "))})</span>` : ""}</li>`).join("")}</ol>` : "";
   return layout("/said", "What you said", `${form}${index}${items.length ? `<div class="said">${items.map(saidItem).join("\n")}</div>` : '<p class="subtle">Nothing found.</p>'}
 <p class="caption subtle">${total} in all · Page ${page} of ${pages}</p>${left}
-${pages > 1 ? `<div class="pager">${page > 1 ? `<a href="${address({ page: page - 1 })}">Newer</a>` : ""}${page < pages ? `<a href="${address({ page: page + 1 })}">Older</a>` : ""}</div>` : ""}`, at);
+${pages > 1 ? `<div class="pager">${page > 1 ? `<a href="${address({ page: page - 1 })}">Newer</a>` : ""}${page < pages ? `<a href="${address({ page: page + 1 })}">Older</a>` : ""}</div>` : ""}`, at, shows);
 }
 
-function questionItem(item, form) {
+/** The choices with the suggested one marked, its place, and a suggestion that is none of them. */
+export function choices(item) {
   // The recommendation is an option's number or its words, or words of its own.
   const given = item.recommendation?.trim();
   const index = !given ? -1 : item.options.some((option) => option.trim() === given)
     ? item.options.findIndex((option) => option.trim() === given) : /^\d+$/.test(given) ? Number(given) - 1 : -1;
   const options = item.options.map((option, at) => `<li${at === index ? ' class="recommended"' : ""}>${linked(option)}${at === index ? '<span class="badge good">Recommended</span>' : ""}</li>`).join("");
+  return { index, list: options && `<ol class="options">${options}</ol>`, other: given && !item.options[index] ? given : undefined };
+}
+
+function questionItem(item, form) {
+  const { list, other } = choices(item);
   return `<article class="card" id="${escape(item.id)}"><h2>${escape(item.id)} · ${item.title === null ? "Title not shown: it may hold a password or key" : escape(item.title)}</h2>
 <p class="subtle"><a href="/tasks?q=${encodeURIComponent(item.task_id)}">${escape(item.task_id)}</a></p>
-${item.withheld ? withheld : `<div class="words markdown">${markdown(item.question)}</div>`}${options ? `<ol class="options">${options}</ol>` : ""}
-${given && !item.options[index] ? `<p class="words"><strong>Recommended:</strong> ${linked(given)}</p>` : ""}${form ? form(item) : ""}</article>`;
+${item.withheld ? withheld : `<div class="words markdown">${markdown(item.question)}</div>`}${list}
+${other ? `<p class="words"><strong>Recommended:</strong> ${linked(other)}</p>` : ""}${form ? form(item) : ""}</article>`;
 }
 
 /** Sassato gives them highest task priority first. Those recorded as asked by the human themself came from an import: folded. */
@@ -352,7 +386,7 @@ export function changesPage({ at, value: { changes, withheld, evidence, more } }
 <p class="lead subtle">${proven}</p>
 ${[...groups.values()].map((items) => `<h2 class="day">${escape(dayName.format(new Date(items[0].merged_at)))}</h2>${items.map(changeItem).join("\n")}`).join("\n") || '<p class="caption">Nothing to show here.</p>'}
 ${more ? '<p class="caption subtle">There are more changes than fit on this page: choose a shorter time.</p>' : ""}
-${withheld.length ? `<details class="older"><summary>Not described yet (${withheld.length})</summary><p class="caption subtle">Until they are released, or someone has read them as safe to show: ${withheld.map(escape).join(", ")}</p></details>` : ""}`, at);
+${withheld.length ? `<details class="older"><summary>Not described yet (${withheld.length})</summary><p class="caption subtle">Until they are released, or someone has read them as safe to show: ${withheld.map(escape).join(", ")}</p></details>` : ""}`, at, { changes: true });
 }
 
 const waits = { merge_lock: " for the merge lock", ci: " for CI", gate: " for a gate", review: " for a review", human: " for a person", another_role: " for another session", not_named: ", no reason given", unconfirmed: ", perhaps for a blocked task", other: " for something else" };
@@ -373,13 +407,72 @@ function table(label, columns, rows) {
 <tbody>${rows.map((cells) => `<tr>${cells.map((cell, index) => `<td data-label="${columns[index]}">${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
 
+const stands = [["ready", "Ready"], ["doing", "Being worked on"], ["review", "In review"], ["blocked", "Blocked"], ["human", "Waiting for a human"]];
+const shortDay = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
+const percent = (share) => `${Number((share * 100).toFixed(3))}%`;
+/** A whole, round distance between the lines of a scale, for about four of them. */
+function roundStep(most) {
+  const rough = Math.max(1, most / 4), power = 10 ** Math.floor(Math.log10(rough));
+  return [1, 2, 5, 10].map((each) => each * power).find((step) => step >= rough && Number.isInteger(step));
+}
+
+/**
+ * Columns per day, stacked above zero and, for `below`, under it. Places and sizes are shares of the drawing, so it takes
+ * any width while its words keep their size.
+ */
+function dayColumns(rows, { above, below = [], label, says, low }) {
+  const sum = (row, series) => series.reduce((total, [key]) => total + row[key], 0);
+  const most = Math.max(1, ...rows.map((row) => sum(row, above))), least = Math.max(below.length ? 1 : 0, ...rows.map((row) => sum(row, below)));
+  const step = roundStep(Math.max(most, least)), top = Math.ceil(most / step) * step, bottom = Math.ceil(least / step) * step;
+  const y = (value) => percent((top - value) / (top + bottom)), pitch = 1 / rows.length;
+  const lines = Array.from({ length: (top + bottom) / step + 1 }, (_, index) => top - index * step);
+  const bars = new Map([...above, ...below].map(([key]) => [key, ""]));
+  let gaps = "";
+  rows.forEach((row, index) => {
+    const x = percent((index + 0.12) * pitch), end = percent((index + 0.88) * pitch), width = percent(0.76 * pitch);
+    for (const [series, sign] of [[above, 1], [below, -1]]) {
+      let height = 0;
+      for (const [key] of series.filter(([key]) => row[key] > 0)) {
+        if (height) gaps += `<line x1="${x}" x2="${end}" y1="${y(height)}" y2="${y(height)}"/>`;
+        const from = height;
+        height += row[key];
+        bars.set(key, `${bars.get(key)}<rect x="${x}" y="${y(sign > 0 ? height : -from)}" width="${width}" height="${percent(row[key] / (top + bottom))}"/>`);
+      }
+    }
+  });
+  const every = Math.ceil(rows.length / 4);
+  const names = rows.map((row, index) => (rows.length - 1 - index) % every ? ""
+    : `<text x="${percent((index + 0.5) * pitch)}" y="100%" dy="18" text-anchor="middle">${dayOrNow(rows, index)}</text>`).join("");
+  return `<div class="plot${low ? " low" : ""}"><svg role="img" aria-label="${escape(label)}">
+${lines.map((value) => `<line${value ? "" : ' class="zero"'} x1="0" x2="100%" y1="${y(value)}" y2="${y(value)}"/><text x="0" y="${y(value)}" dx="-6" dy="4" text-anchor="end">${count.format(Math.abs(value))}</text>`).join("")}
+${[...bars].map(([key, marks]) => `<g class="c-${key}">${marks}</g>`).join("")}<g class="gap">${gaps}</g>${names}
+<g class="hit">${rows.map((row, index) => `<rect x="${percent(index * pitch)}" y="0" width="${percent(pitch)}" height="100%"><title>${dayOrNow(rows, index)}: ${escape(says(row))}</title></rect>`).join("")}</g></svg></div>`;
+}
+const dayOrNow = (rows, index) => index === rows.length - 1 ? "Now" : escape(shortDay.format(new Date(`${rows[index].day}T12:00`)));
+
+/** Sassato's 'stats trend' as two graphs and a table: counts only. */
+function trendSection({ rows }, days, address) {
+  const last = rows.at(-1), signed = (value) => value > 0 ? `+${count.format(value)}` : count.format(value);
+  const key = ([name, word], note) => `<li><i class="c-${name}"></i>${word}${note}</li>`;
+  const flows = [["made", "Made"], ["finished", "Finished"]], total = (name) => count.format(rows.reduce((sum, row) => sum + row[name], 0));
+  return `<section class="trend"><h2>Tasks per day</h2><nav class="views" aria-label="Days in the graph">${[14, 30, 90].map((range) => `<a href="${address(range)}"${range === days ? ' aria-current="page"' : ""}>${days === range ? rangeName(range) : `${range} days`}</a>`).join("")}</nav>
+<div class="card"><h3>Unfinished tasks as each day ended</h3>
+<ul class="keys">${stands.map((stand) => key(stand, `: <strong>${count.format(last[stand[0]])}</strong> now`)).join("")}</ul>
+${dayColumns(rows, { above: stands, label: `Unfinished tasks per status for ${days} days, ${last.unfinished} now. The table below has the numbers.`, says: (row) => stands.map(([name, word]) => `${word} ${row[name]}`).join(", ") })}
+<h3>Made and finished in each day</h3>
+<ul class="keys">${flows.map((flow, index) => key(flow, `, ${index ? "below" : "above"} the line: <strong>${total(flow[0])}</strong> in all`)).join("")}</ul>
+${dayColumns(rows, { above: flows.slice(0, 1), below: flows.slice(1), low: true, label: `Tasks made and finished per day for ${days} days. The table below has the numbers.`, says: (row) => flows.map(([name, word]) => `${word} ${row[name]}`).join(", ") })}
+<details><summary>The same numbers in a table</summary>${table("Tasks per day", ["Day", ...stands.map(([, word]) => word), "Unfinished", "Change", "Made", "Finished", "Dropped"], rows.map((row, index) => [
+    dayOrNow(rows, index), ...stands.map(([name]) => count.format(row[name])), count.format(row.unfinished), signed(row.change), count.format(row.made), count.format(row.finished), count.format(row.dropped)]))}</details></div></section>`;
+}
+
 /** Every figure is sassato's own; one nobody measured says so and is never a zero. */
-export function statsPage({ at, value: { sessions: everySession, models: everyModel, coverage }, prices }, days, all = false) {
+export function statsPage({ at, value: { sessions: everySession, models: everyModel, coverage, trend }, prices }, days, all = false, trendDays = 14, shown = {}) {
   // A session that only waited or did not run, and a model that has nothing but such sessions, say nothing about the work: shown on request.
   const sessions = everySession.filter((item) => all || item.working_minutes || item.finished || item.merged || item.bugs || item.tokens);
   const models = everyModel.filter((item) => all || item.finished || item.merged || item.bugs || item.tokens || sessions.some((session) => session.model === item.model));
   const hidden = everySession.length - sessions.length;
-  const address = (range, every) => `/stats?days=${range}${every ? "&amp;all=1" : ""}`;
+  const address = (range, every, graph = trendDays) => `/stats?days=${range}${graph === 14 ? "" : `&amp;trend=${graph}`}${every ? "&amp;all=1" : ""}`;
   const tokens = (item, kind) => item.tokens ? count.format(item.tokens[kind]) : missing;
   const waiting = (item) => Object.entries(item.waiting_minutes).sort(([, a], [, b]) => b - a);
   const price = (model) => {
@@ -389,7 +482,7 @@ export function statsPage({ at, value: { sessions: everySession, models: everyMo
   const since = (part, what) => coverage[part].partial
     ? `<li>${what}: only in part${coverage[part].from ? `, kept since ${time(coverage[part].from)}` : ""}.</li>` : "";
   const { tokens: covered } = coverage;
-  return layout("/stats", "Statistics", `<nav class="views" aria-label="Time">${[1, 7, 30].map((range) => `<a href="${address(range, all)}"${range === days ? ' aria-current="page"' : ""}>${rangeName(range)}</a>`).join("")}</nav>
+  return layout("/stats", "Statistics", `${trendSection(trend, trendDays, (graph) => address(days, all, graph))}<h2 class="day">Work and tokens</h2><nav class="views" aria-label="Time">${[1, 7, 30].map((range) => `<a href="${address(range, all)}"${range === days ? ' aria-current="page"' : ""}>${rangeName(range)}</a>`).join("")}</nav>
 <div class="card"><h2>How complete this is</h2><ul>
 <li>Tokens: ${covered.sessions_with_tokens ? `measured for ${covered.sessions_with_tokens} of ${covered.sessions} sessions, last brought in ${time(covered.imported_at)}${covered.partial ? "; not all work is covered" : ""}` : "not measured for this time"}.</li>
 ${since("time", "Time")}${since("finished", "Finished tasks")}${since("merged", "Merged pull requests")}
@@ -406,13 +499,19 @@ ${coverage.merged.bugs_of_unrecorded ? `<li>${coverage.merged.bugs_of_unrecorded
     session.tokens ? `${tokens(session, "input")} in, ${tokens(session, "cached_input")} of it cached, ${tokens(session, "output")} out${session.working_minutes_without_tokens ? `<small>${hours(session.working_minutes_without_tokens)} of its work not covered</small>` : ""}` : missing,
     session.finished, session.merged, session.bugs])) : '<p class="subtle">Nothing yet.</p>'}
 <p class="caption subtle">Working means it wrote something in the 15 minutes before. Long silent work counts as waiting or not running.${all ? ` <a href="${address(days, false)}">Show only those that worked</a>`
-    : hidden ? ` ${hidden} ${hidden === 1 ? "session" : "sessions"} without work in this time ${hidden === 1 ? "is" : "are"} hidden. <a href="${address(days, true)}">Show all</a>` : ""}</p>`, at);
+    : hidden ? ` ${hidden} ${hidden === 1 ? "session" : "sessions"} without work in this time ${hidden === 1 ? "is" : "are"} hidden. <a href="${address(days, true)}">Show all</a>` : ""}</p>`, at, shown);
 }
 
 /** `off`: the page was refused its data, as a human never allowed it; a reload does not help that. */
-export function errorPage(active, off) {
+export function errorPage(active, off, shown) {
   return off
     ? layout(active, "Not switched on yet", `<p>This page may not read its data until a human allows it. ${off.question
-      ? `Question <a href="/questions#${escape(off.question)}">${escape(off.question)}</a> asks for that.` : "Reloading does not change that."}</p>`)
-    : layout(active, "Sassato unavailable", '<p class="subtle">Could not read the latest data. Reload the page to try again.</p>');
+      ? `Question <a href="/questions#${escape(off.question)}">${escape(off.question)}</a> asks for that.` : "Reloading does not change that."}</p>${off.setting ? `<p class="caption">To allow it: <code>${escape(off.setting)}</code></p>` : ""}`, undefined, shown)
+    : layout(active, "Sassato unavailable", '<p class="subtle">Could not read the latest data. Reload the page to try again.</p>', undefined, shown);
+}
+
+/** The history when none of its parts may be read. `settings`: the command that allows each. */
+export function noHistoryPage(settings) {
+  return layout("/history", "History", `<p class="lead">No part of the history is switched on yet. A human allows each:</p><ul class="rows">${settings.map(([path, command]) =>
+    `<li><span>${history[path]}</span><code>${escape(command)}</code></li>`).join("")}</ul>`);
 }

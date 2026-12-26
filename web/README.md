@@ -1,20 +1,35 @@
 # Sassato web view
 
-Open <http://localhost:8300/> for sessions, <http://localhost:8300/tasks> for recent tasks or
-<http://localhost:8300/said> for what was said to the recorded roles, with the replies, and
-<http://localhost:8300/questions> for the questions that wait on one human, to read only.
+```sh
+sassato role set web-viewer --viewer --workspace my-project --as alice
+sassato web --workspace my-project
+```
+
+The first line, once and by a human, makes the read-only role the page reads as. The second starts the page at
+<http://localhost:8300/>, or on another port with `--port N`; without `--workspace` it takes the one this folder is
+attached to. It runs until Ctrl+C. The Questions page is for the workspace's default human, or its only one;
+`SASSATO_WEB_HUMAN` names another.
+
+<http://localhost:8300/> opens on Now, one list in three parts: what waits for you (the open questions, each with the
+command that answers it, and the tasks only a human can do), what is stuck (a worker that does not answer, a task that
+waits for something else, a review nobody has taken for a day) and what is being worked on. A task stands in one part
+only. The menu has two more entries: All tasks, and History with the statistics, what was said and the changes. The
+changes are named there once a human has set them up.
+
+Every part has its address: `/tasks`, `/sessions`, `/questions`, `/history`, `/stats`, `/said` and `/changes`. The
+sessions stood on `/` before; `/?all=1` leads to `/sessions?all=1`.
 The web view listens on IPv4 loopback and accepts GET requests with the matching host.
 There are no browser scripts, external assets, or build dependencies.
 
-It calls the `sassato` executable on PATH with the workspace named by
-`SASSATO_WEB_WORKSPACE` and the `web-viewer` role. That viewer needs JSON reads for
+It calls the same `sassato` that started it, or with `node web/server.mjs` the one on PATH and the workspace named by
+`SASSATO_WEB_WORKSPACE`, always as the `web-viewer` role. That viewer needs JSON reads for
 `supervise status`, `checkpoint show ROLE`, and `tasks`. Have a human create and
 verify the read-only role in that workspace before serving live data. The feedback
 filter uses the explicit `johan_feedback` boolean in the task JSON.
 
 The Said page also needs `said page`, which a human allows for the role:
 `sassato workspace set --said-viewers web-viewer --as HUMAN`. Until then it reads as unavailable
-and the other two work. Sassato withholds a text that may hold a secret, searches and pages before
+and the other pages work. Sassato withholds a text that may hold a secret, searches and pages before
 anything reaches the web view, which keeps none of it. Other pages on this machine, on another port
 too, can link here but not load or frame these pages.
 
@@ -25,18 +40,19 @@ with no human set, it reads as unavailable and the others work. Only http and ht
 become links. Questions recorded as asked by the human themself, as an import records them, are folded.
 Nothing of it is kept between requests, so a permission taken back ends it at once.
 
-Sessions opens on the roles whose process runs and that hold unfinished work; `/?all=1` shows every
+Sessions opens on the roles whose process runs and that hold unfinished work; `/sessions?all=1` shows every
 role. A role that should work and does not comes first, marked: its process is gone
 while it holds a task in work or review or the supervisor drives it, or it has not answered the
 supervisor in time. The age of a heartbeat is not used, as no session renews it while it works.
 
 Tasks opens on what is being worked on. The ready filters are addresses: `/tasks?view=working`,
-`waiting` (for the human named above), `feedback`, `next` and `finished` (today, in this machine's
-time zone). A search or a status, owner or label of one's own looks at every task. `waiting` counts
+`waiting` (for the human named above), `feedback`, `next`, `finished` (today, in this machine's
+time zone) and `all`, which the menu opens. A search or a status, owner or label of one's own looks at every task. `waiting` counts
 tasks with an open question only while the questions may be read, and says so when not.
 
-A page whose permission a human never gave says that it is not switched on yet, with the number of
-the open question that names its setting when that can be read.
+A page whose permission a human never gave says that it is not switched on yet, with the command that
+allows it, and the number of the open question that names its setting when that can be read. Now says in its own
+place which part it may not read, and shows the rest.
 
 Session and task snapshots cache for ten seconds in memory. Loading a page triggers a
 refresh if needed. The task list shows titles, statuses, owners and update times, and
@@ -47,11 +63,11 @@ For use from elsewhere there is `sassato serve`, with a passkey to sign in ([doc
 
 ## Check
 
-Run `node --test test/web-view.test.mjs` with Node 24. Tests use synthetic data.
+Run `npm test -- test/web-view.test.mjs test/web-now.test.mjs` with Node 24. Tests use synthetic data.
 
 For a live foreground check after the viewer exists, run
-`SASSATO_WEB_WORKSPACE=my-project node web/server.mjs`, open the two pages, then stop
-the process. Confirm a recent session and checkpoint timestamp match Sassato, and
+`sassato web --workspace my-project`, or in a checkout `SASSATO_WEB_WORKSPACE=my-project node web/server.mjs`, open the
+pages, then stop the process. Confirm a recent session and checkpoint timestamp match Sassato, and
 filter the tasks by status, owner, feedback label and a known task ID.
 
 ## Changes and statistics
@@ -61,6 +77,11 @@ It reads `sassato changes-page`, which holds back what may not be described yet;
 `/stats` shows minutes, tokens, finished tasks, merges and bugs per model and session from `sassato stats-page`. A
 figure nobody measured says so. Each needs its own permission (`--changes-viewers`, `--stats-viewers`), is off until a
 human gives it, and is read afresh at every request.
+
+Statistics opens with two graphs (T5380): the unfinished tasks per status as each day ended, and below them the tasks made
+and finished in each day, for 14, 30 or 90 days (`/stats?trend=30`), with the same numbers in a table. They are the counts
+of `sassato stats trend`, read through `stats-page --trend` with the same permission as the rest of the page, so the
+installed `sassato` must have that option. The server draws them as SVG; there is no script.
 
 The list prices beside the tokens come from a file on this computer, named by `SASSATO_WEB_PRICES`, and are not kept
 in this repository: `{"checked_at": "2026-01-02", "models": {"MODEL": {"input": 1, "cached_input": 0.1, "output": 5}}}`,
@@ -82,12 +103,10 @@ human has named it with `sassato workspace set --release-evidence PATH --as HUMA
 
 `sassato-web.service` is the proposed user unit. It assumes Node 24.21.0 and
 `sassato` are already available at the paths shown in the unit. Its PATH also needs the
-folder of the `claude` launcher (`~/.local/bin`): without it the page shows Claude sessions as "Not known". Use the exact
-reviewed commit SHA from the handoff for every file. For example, read each file
-from the Sassato repository with `git show <reviewed-sha>:web/server.mjs`, changing
-the filename as needed. Place `server.mjs`, `read.mjs`, `render.mjs` and `markdown.mjs` in
-`~/.local/share/sassato-web/` and the unit in
-`~/.config/systemd/user/sassato-web.service` during the approved installation.
-Set the unit's
-workspace and human to your own. Record the source commit with the installation. Reload the user manager and enable the unit with
-`systemctl --user enable --now sassato-web.service`.
+folder of the `claude` launcher (`~/.local/bin`): without it the page shows Claude sessions as "Not known". It starts
+`sassato web`, so the page is always the installed version's own. Place the unit in
+`~/.config/systemd/user/sassato-web.service`, set its workspace and human to your own, reload the user manager and
+enable the unit with `systemctl --user enable --now sassato-web.service`.
+
+A unit that runs a copy of `server.mjs`, `now.mjs`, `read.mjs`, `render.mjs` and `markdown.mjs` with Node goes on
+working. Those five files must be of one commit, and it always listens on port 8300.

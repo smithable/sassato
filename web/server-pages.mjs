@@ -12,6 +12,9 @@ pre.secret{white-space:pre-wrap;overflow-wrap:anywhere;padding:.8rem;border:1px 
 const script = '<script src="/app.js" defer></script>';
 const status = '<p role="status" aria-live="polite"></p>';
 
+/** How a signed-in person answers what the first page shows. */
+export const answerLine = "You answer under Questions, with your passkey.";
+
 /** For people who are not signed in: no links to pages they cannot open. */
 function outside(heading, content) {
   return layout("", heading, content).replace(/<header>[\s\S]*?<\/header>/, "<header><nav><strong>Sassato</strong></nav></header>").replace("</head>", `${extra}${script}</head>`);
@@ -22,7 +25,7 @@ export const enrol = () => outside("Register a passkey", `<p class="lead">This l
 
 /** Adds what only a signed-in person sees to a page of the local web view. */
 export function signedIn(page, human) {
-  return page.replace("</nav></header>", `<a href="/machines">Machines</a><a href="/write">Write</a><a href="/access">Access</a><button class="plain" id="logout">Sign out ${escape(human)}</button></nav></header>`)
+  return page.replace("</nav></header>", `<a href="/questions">Questions</a><a href="/machines">Machines</a><a href="/write">Write</a><a href="/access">Access</a><button class="plain" id="logout">Sign out ${escape(human)}</button></nav></header>`)
     .replace("</head>", `${extra}${script}</head>`);
 }
 

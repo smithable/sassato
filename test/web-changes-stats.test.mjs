@@ -71,7 +71,9 @@ test("without proof of the release the page says so", async (t) => {
 });
 
 const session = (name, fields = {}) => ({ session: name, model: "model-x", working_minutes: 125, waiting_minutes: {}, not_running_minutes: 0, finished: 1, merged: 2, bugs: 0, tokens: null, tokens_model: null, working_minutes_without_tokens: 125, ...fields });
+const day = (name, fields = {}) => ({ day: name, until: `${name}T22:00:00.000Z`, ready: 0, doing: 0, review: 0, blocked: 0, human: 0, unfinished: 0, change: 0, made: 0, finished: 0, dropped: 0, ...fields });
 const stats = (fields = {}) => ({
+  trend: { days: 2, generated_at: "2026-01-02T12:00:00.000Z", rows: [day("2026-01-01", { ready: 1500, blocked: 1, unfinished: 1501, change: -4, finished: 4 }), day("2026-01-02", { ready: 1498, doing: 2, review: 3, blocked: 5, human: 6, unfinished: 1514, change: 13, made: 15, finished: 1, dropped: 1 })] },
   days: 1, from: "2026-01-02T00:00:00.000Z", to: "2026-01-02T12:00:00.000Z",
   sessions: [session("one", { tokens: { input: 3_000_000, cached_input: 2_000_000, output: 100_000 }, tokens_model: "current_role", working_minutes_without_tokens: 5, waiting_minutes: { ci: 70, human: 5, odd: 1 } }), session("two")],
   models: [
@@ -92,7 +94,7 @@ test("statistics show sassato's figures, the list price with its cached part, an
   const { calls, get } = await start(t, () => stats(), file);
   const { status, text } = await get("/stats");
   assert.equal(status, 200);
-  assert.deepEqual(calls, [["stats-page", "--days", "1"]]);
+  assert.deepEqual(calls.filter(([command]) => command !== "changes-page"), [["stats-page", "--days", "1", "--trend", "14"]]);
   const [x, y, z] = cells(text, "Models");
   // 1 million new at 4, 2 million cached at 0.5, 0.1 million out at 20.
   assert.deepEqual(x, ["model-x", "3,000,000", "2,000,000", "100,000", "$7.00|1 of 2 sessions|", "2", "4", "1"]);
@@ -105,7 +107,37 @@ test("statistics show sassato's figures, the list price with its cached part, an
   for (const line of [/measured for 2 of 4 sessions/, /not all work is covered/, /Finished tasks: only in part, kept since/, /Merged pull requests: only in part\./, /3 bugs come from pull requests that were not recorded/, /checked 2026-01-01/, /A subscription is not billed by it/]) assert.match(text, line);
   assert.doesNotMatch(text, /<li>Time:/);
   await get("/stats?days=30");
-  assert.deepEqual(calls.at(-1), ["stats-page", "--days", "30"]);
+  assert.deepEqual(calls.at(-1), ["stats-page", "--days", "30", "--trend", "14"]);
+});
+
+test("the graph of tasks per day has a word beside every colour, a table with its numbers, and a choice of days that keeps the rest", async (t) => {
+  const { calls, get } = await start(t, () => stats());
+  const { text } = await get("/stats?days=7&all=1&trend=30"), section = text.split('<section class="trend">')[1].split("</section>")[0];
+  assert.deepEqual(calls.filter(([command]) => command !== "changes-page"), [["stats-page", "--days", "7", "--trend", "30"]]);
+  assert.match(section, /href="\/stats\?days=7&amp;trend=30&amp;all=1" aria-current="page">Last 30 days</);
+  assert.match(section, /href="\/stats\?days=7&amp;all=1">14 days</);
+  assert.match(section, /href="\/stats\?days=7&amp;trend=90&amp;all=1">90 days</);
+  assert.match(text, /href="\/stats\?days=1&amp;trend=30&amp;all=1">Today</, "the other choice keeps this one");
+  for (const [name, word] of [["ready", "Ready"], ["doing", "Being worked on"], ["review", "In review"], ["blocked", "Blocked"], ["human", "Waiting for a human"], ["made", "Made"], ["finished", "Finished"]]) {
+    assert.ok(section.includes(`<i class="c-${name}"></i>${word}`), word);
+    assert.equal(text.match(new RegExp(`--${name}:#`, "g")).length, 2, `${name} has a colour for light and one for dark`);
+  }
+  assert.deepEqual(cells(section, "Tasks per day"), [
+    ["1 Jan", "1,500", "0", "0", "1", "0", "1,501", "-4", "0", "4", "0"], ["Now", "1,498", "2", "3", "5", "6", "1,514", "+13", "15", "1", "1"]]);
+  assert.match(section, /<title>Now: Ready 1498, Being worked on 2, In review 3, Blocked 5, Waiting for a human 6<\/title>/);
+  assert.equal(section.match(/<svg role="img" aria-label="[^"]+">/g).length, 2);
+  // One mark for each figure that is not zero: 2 and 5 statuses, 1 made, 2 finished.
+  assert.equal(section.replace(/<g class="hit">.*?<\/g>/gs, "").match(/<rect /g).length, 10);
+  assert.doesNotMatch(text, /<script|NaN|undefined|Invalid/);
+  await get("/stats?trend=31");
+  assert.deepEqual(calls.at(-1), ["stats-page", "--days", "1", "--trend", "14"], "a time the page does not offer is its own choice");
+});
+
+test("a graph of nothing at all is drawn too", async (t) => {
+  const { get } = await start(t, () => stats({ trend: { days: 1, rows: [day("2026-01-02")] } }));
+  const { status, text } = await get("/stats");
+  assert.equal(status, 200);
+  assert.doesNotMatch(text, /NaN|Infinity|undefined/);
 });
 
 test("a price file that is missing or wrong anywhere gives no price, never a wrong one", async (t) => {
@@ -133,6 +165,7 @@ test("both pages ask sassato at every request, and say when they are not allowed
   const { calls, get } = await start(t, ([command]) => !allowed && command !== "pending-questions" ? refusal()
     : command === "changes-page" ? changes() : command === "stats-page" ? stats() : { questions: [{ id: "H7", question: "workspace set --stats-viewers web-viewer" }] });
   for (const path of ["/changes", "/stats"]) assert.equal((await get(path)).status, 200);
+  // The menu keeps its own answer for a few seconds, so only the page itself asks here.
   allowed = false;
   for (const path of ["/changes", "/stats"]) {
     const { status, text } = await get(path);
@@ -141,7 +174,7 @@ test("both pages ask sassato at every request, and say when they are not allowed
     assert.doesNotMatch(text, /Title T|model-x/);
     if (path === "/stats") assert.match(text, /questions#H7/);
   }
-  assert.equal(calls.filter(([command]) => command === "changes-page").length, 2);
+  assert.equal(calls.filter(([command]) => command === "changes-page").length, 3, "the page twice, and the menu once");
 });
 
 test("a session that only waited is hidden, counted, and shown on request; a wait without a reason says so", async (t) => {

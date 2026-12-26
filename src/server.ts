@@ -45,7 +45,7 @@ const COPY_MS = 10_000;
 const CHECK_MS = 24 * 3_600_000;
 /** Commands of one key at a time; a role runs one waiter and little else. */
 const PER_KEY = 12;
-const WEB = new URL('./web/', import.meta.url);
+const WEB = new URL('../web/', import.meta.url);
 const HEADERS = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Resource-Policy': 'same-origin' };
 const HTML = { ...HEADERS, 'Content-Type': 'text/html; charset=utf-8',
   'Content-Security-Policy': "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" };
@@ -361,10 +361,13 @@ export async function startServer(options: ServeOptions): Promise<{ server: Serv
   }
   const views = new Map<string, any>();
   function viewFor(human: string): any {
-    if (!views.has(human)) views.set(human, view.pages((...argv: string[]) => pool.json(argv, reader(human)), human, process.env.SASSATO_WEB_PRICES));
+    // Their own questions, as on the Questions page: a viewer role would need a human's word for them.
+    const read = async (...argv: string[]): Promise<unknown> => argv[0] === 'pending-questions'
+      ? { for: human, questions: asHuman(human, (store) => questionsFor(store, human)) } : pool.json(argv, reader(human));
+    if (!views.has(human)) views.set(human, view.pages(read, human, process.env.SASSATO_WEB_PRICES, workspace, pages.answerLine));
     return views.get(human);
   }
-  async function page(url: URL, human: string): Promise<{ status: number; body: string } | null> {
+  async function page(url: URL, human: string): Promise<{ status: number; body: string; location?: string } | null> {
     if (url.pathname === '/questions') return { status: 200, body: asHuman(human, (store) => pages.questions(questionsFor(store, human, true))) };
     if (url.pathname === '/write') return { status: 200, body: pages.write(s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND viewer IS NOT 1 ORDER BY name", s.ws).map((row) => row.name)) };
     if (url.pathname === '/machines') return { status: 200, body: pages.machines(asHuman(human, machines)) };
@@ -390,6 +393,7 @@ export async function startServer(options: ServeOptions): Promise<{ server: Serv
     if (url.pathname === '/login') return who ? html(302, '', { Location: '/' }) : html(200, pages.login());
     if (!who) return html(302, '', { Location: '/login' });
     const shown = await page(url, who.human);
+    if (shown?.location) return html(shown.status, '', { Location: shown.location });
     return shown ? html(shown.status, pages.signedIn(shown.body, who.human)) : html(404, 'Page not found');
   }
 
