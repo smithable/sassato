@@ -1,3 +1,4 @@
+import { programOf, titles } from './providers.js';
 import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { Store, type Row } from './storage.js';
@@ -23,7 +24,7 @@ export interface StopResult {
 }
 const finished=new Set(['acknowledged','exited','inactive']);
 const forceLimitations=[
-  'Force signals only verified registered Claude/Codex provider PIDs. Descendant jobs and unrelated terminal processes are not guaranteed to stop.',
+  `Force signals only verified registered ${titles(undefined,'/')} provider PIDs. Descendant jobs and unrelated terminal processes are not guaranteed to stop.`,
   'Signal delivery is not acknowledgement or confirmed exit. Use stop-status to inspect the result.',
 ];
 function ancestors():Set<number>|null {
@@ -64,7 +65,7 @@ function forceSignals(store:Store,requested:StopRequest[],signal:'SIGTERM'|'SIGK
       handled.add(key);
       if(!protectedPids) {result(row,'refused','Cannot establish this CLI process ancestry safely');continue;}
       if(!row.pid||protectedPids.has(Number(row.pid))) {result(row,'refused','Refusing to signal this CLI, its ancestors, or a missing PID');continue;}
-      if(row.provider!=='claude'&&row.provider!=='codex') {result(row,'refused','Only registered Claude/Codex providers support force stop');continue;}
+      if(!programOf(row.provider)) {result(row,'refused',`Only registered ${titles(undefined,'/')} providers support force stop`);continue;}
       if(state!=='running'||!row.process_start||identity!==row.process_start) {result(row,'refused','Process identity is absent, reused, or not the registered provider');continue;}
       store.tx(()=>{
         if(!stopStatus(store,[request.role]).some(active=>active.id===request.id)) {

@@ -1,3 +1,4 @@
+import { FIRST_RESTARTED, programOf } from './providers.js';
 import { RecoveryBlocked, verifyReservations } from './supervisor-isolation.js';
 // T2228 step 2b-ii: acting on "would replace", planned replacements of fixture generations only. Off until a human
 // names the role in actuate_roles. The service keeps no state of its own: what it did, and what blocks a role, are
@@ -32,7 +33,7 @@ import { FixtureController, pendingStoppedRecovery, type FixtureLaunchSecret } f
 import { positivelyGone } from './supervisor-monitor.js';
 import { acquireSupervisorLock, type SupervisorLease } from './supervisor-locks.js';
 import { getSupervisorPolicy, type SupervisorPolicy } from './supervisor-policy.js';
-import { assertRunsOn, codexReady, launchesOn, openStart, rolesAsked, startable, startConfiguration, START, START_FRESH_MS, type Asked } from './supervisor-start.js';
+import { assertRunsOn, providerReady, launchesOn, openStart, rolesAsked, startable, startConfiguration, START, START_FRESH_MS, type Asked } from './supervisor-start.js';
 import { decideStartMode, readStartEvidence } from './supervisor-startmode.js';
 import { RESTART, restartable, restartDead, restartStillAllowed } from './supervisor-restart.js';
 import { getNotificationProgress } from './notification-progress.js';
@@ -144,7 +145,7 @@ const unitsOf = (io: RoundIo): UnitHost => io.units ?? systemdUnits;
  * generation, or a Codex one whose bootstrap recorded none, gets no allowance for helpers (T3159).
  */
 function codexHelpers(s: Store, w: Row, context: Row): { app_server: { pid: number; start: string } } | undefined {
-  if (w.provider !== 'codex' || context.evidence_kind !== SUPERVISED) return undefined;
+  if (programOf(w.provider)?.waits !== 'beside' || context.evidence_kind !== SUPERVISED) return undefined;
   const t = s.get('SELECT payload FROM managed_transitions WHERE worker_id=? AND generation=? AND bootstrap_pid IS NOT NULL ORDER BY rowid DESC LIMIT 1', w.id, w.generation);
   const server = t ? JSON.parse(t.payload).codex_app_server : undefined;
   return Number.isSafeInteger(server?.pid) && typeof server?.start === 'string' ? { app_server: { pid: server.pid, start: server.start } } : undefined;
@@ -327,7 +328,7 @@ function silence(s: Store, w: Row, now: number, io: RoundIo): { silent: boolean;
   const role = w.role as string;
   // A role can resume between observation and actuation. Wait for its post-sleep observation.
   if (io.clock?.deferred?.has(role)) return { silent: false, why: 'ping awaits a post-sleep check' };
-  if (w.provider !== 'codex' || w.state !== 'running' || !workspaceSettings(s).end_silent_roles?.includes(role) || !restartable(s, w)) return { silent: false, why: 'not a role whose silent generation is ended' };
+  if (programOf(w.provider)?.waits !== 'beside' || w.state !== 'running' || !workspaceSettings(s).end_silent_roles?.includes(role) || !restartable(s, w)) return { silent: false, why: 'not a role whose silent generation is ended' };
   const released = s.get('SELECT max(bootstrap_released_at) at FROM managed_transitions WHERE worker_id=? AND generation=?', w.id, w.generation)?.at as string | null;
   if (!released || !Number.isFinite(Date.parse(released)) || now - Date.parse(released) < SILENT_MS) return { silent: false, why: 'released less than half an hour ago, or when is unreadable' };
   let decision;
@@ -393,7 +394,7 @@ async function bringUp(s: Store, role: string, now: number, io: RoundIo, control
       if (!registered) return false;
       bound(registered);
       return registered;
-    }, supervised && context.configuration?.provider === 'codex' ? CODEX_REGISTER_MS : 30_000, 'the successor to register');
+    }, supervised && programOf(context.configuration?.provider)?.waits === 'beside' ? CODEX_REGISTER_MS : 30_000, 'the successor to register');
   } finally { handed.discard(); }
   reread();
   bound(pid); // the re-read takes time: the successor is looked at again just before it is let go
@@ -507,13 +508,13 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     check(settings.busy_checks.length > 0, 'Protected-job checks must be configured', 4);
     check(process.env.XDG_RUNTIME_DIR, 'XDG_RUNTIME_DIR is not set: a successor could not be handed its environment', 4);
     startable(s, role, asked.task, asked.checkout, false, undefined, asked);
-    // Older restart requests were written only for Codex. Keep the provider bound across retirement.
-    const restartProvider = asked.provider ?? 'codex';
+    // Keep the provider bound across retirement.
+    const restartProvider = asked.provider ?? FIRST_RESTARTED;
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider), 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
     assertFinishStart(s, role, asked);
     assertBySetting(s, role, asked);
     assertRunsOn(s, role, asked);
-    await codexReady(s, role);
+    await providerReady(s, role);
     supervisedRuntime(s.path, randomUUID(), 1);
     startClear(s, role, now, io);
     // Clean or resume (F531): one function chooses and the choice is logged with each condition; nothing is in flight here, startClear refused otherwise.

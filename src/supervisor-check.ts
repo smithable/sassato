@@ -12,7 +12,7 @@ import { activeStop } from './control.js';
 import { holdActive } from './install-hold.js';
 import { assertNoOrdinaryLauncher } from './launch-admission.js';
 import { resolveExecutable } from './launch.js';
-import { effectiveClaude } from './claude-model.js';
+import { programOf } from './providers.js';
 import { getNotificationProgress } from './notification-progress.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { heldLocks } from './supervisor-service.js';
@@ -92,20 +92,22 @@ export function checkFirstStart(s: Store, target: string, input: { task?: string
     }
     startable(s, role, task, checkout, false, verify);
     need('model', () => config.model, 'The role has no model configured.', 'Set the model with role set --model.');
-    if (config.provider === 'codex') {
-      need('sandbox', () => config.sandbox_mode, 'Codex sandbox mode is missing.', 'Set the sandbox with role set --sandbox.');
-      need('approval', () => config.approval_policy, 'Codex approval policy is missing.', 'Set the approval policy with role set --approval.');
-      need('default-human', () => settings.default_human && s.role(settings.default_human).kind === 'human', 'Codex supervision needs a default human.', 'Have a human configure the workspace default human.');
+    const program = programOf(config.provider);
+    if (program?.waits === 'beside') {
+      need('sandbox', () => config.sandbox_mode, `${program.title} sandbox mode is missing.`, 'Set the sandbox with role set --sandbox.');
+      need('approval', () => config.approval_policy, `${program.title} approval policy is missing.`, 'Set the approval policy with role set --approval.');
+      need('default-human', () => settings.default_human && s.role(settings.default_human).kind === 'human', `${program.title} supervision needs a default human.`, 'Have a human configure the workspace default human.');
     }
-    // A Claude role starts only on full model ids it names itself (T4624): never on Claude Code's own pick.
-    if (config.provider === 'claude') verify('model-id', () => {
-      const problems = effectiveClaude(role, config, roleAdvisor(settings, role) ?? null).problems;
+    // Such a role starts only on full model ids it names itself (T4624): never on its program's own pick.
+    const effective = program?.effective;
+    if (effective) verify('model-id', () => {
+      const problems = effective(role, config, roleAdvisor(settings, role) ?? null).problems;
       check(!problems.length, problems.join(' '));
     }, 'Have a human set full model ids with role set --model and --advisor.');
-    if (config.provider === 'claude') checks.push(config.permission_mode
+    if (program?.options.permission_mode) checks.push(config.permission_mode
       ? { condition: 'permission-mode', state: 'met' }
-      : { condition: 'permission-mode', state: 'warning', reason: 'Claude will use its default permission mode.', fix: 'Set an explicit mode with role set --permission-mode if needed.' });
-    if (config.provider === 'claude') verify('claude-executable', () => { resolveExecutable('claude', true); }, 'Make Claude Code available on the supervisor host.');
+      : { condition: 'permission-mode', state: 'warning', reason: `${program.title} will use its default permission mode.`, fix: 'Set an explicit mode with role set --permission-mode if needed.' });
+    if (program && !program.checkVersion) verify(`${config.provider}-executable`, () => { resolveExecutable(program.command, true); }, `Make ${program.title} available on the supervisor host.`);
     verify('checkout-identity', () => {
       check(checkout && directory, 'The role directory and registered checkout are required.');
       inspectCheckout(s, checkout, directory);

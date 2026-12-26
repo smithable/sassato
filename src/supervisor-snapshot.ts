@@ -1,3 +1,4 @@
+import { programOf } from './providers.js';
 import { isAbsolute, normalize } from 'node:path';
 import { createHash } from 'node:crypto';
 import { readFileSync,realpathSync,statSync } from 'node:fs';
@@ -52,24 +53,19 @@ export function configurationDifference(recorded:Row,now:Row):string[] {
 export interface ProviderUpdate { from: string; to: string }
 function release(provider: string, value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 200) return;
-  const pattern = provider === 'claude'
-    ? /^(\d{1,9}(?:\.\d{1,9}){1,5})(?: \(Claude Code\))?$/
-    : /^(?:codex-cli )?(\d{1,9}(?:\.\d{1,9}){1,5})$/;
-  return pattern.exec(value)?.[1];
+  return programOf(provider)?.release.exec(value)?.[1];
 }
 
 /** Both paths come from realpath. Only the version slot may move, never the root, target or platform. */
 function releaseSlot(provider: string, path: string, version: string): string | undefined {
   if (!isAbsolute(path) || normalize(path) !== path) return;
-  const match = provider === 'claude'
-    ? /^(.*\/claude\/versions\/)([^/]+)$/.exec(path)
-    : /^(.*\/\.?codex\/packages\/standalone\/releases\/)([^/-]+)(-[a-zA-Z0-9_-]+\/bin\/codex)$/.exec(path);
-  if (match && match[2] === version) return match[1] + (match[3] ?? '');
+  const match = programOf(provider)?.releasePath.exec(path);
+  if (match && match[2] === version) return match[1] + match[3];
 }
 
 export function supervisedUpdate(recorded: Row, current: Row): ProviderUpdate | undefined {
   const {provider, executable, version} = current;
-  if (recorded.evidence_kind !== SUPERVISED || !['claude','codex'].includes(provider) ||
+  if (recorded.evidence_kind !== SUPERVISED || !programOf(provider) ||
       typeof executable !== 'string' || typeof recorded.executable !== 'string') return;
   if (supervisorDigest({...recorded, executable, version}) !== supervisorDigest(current)) return;
   const from = release(provider, recorded.version), to = release(provider, version);

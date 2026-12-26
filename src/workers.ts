@@ -21,7 +21,7 @@ import { openStart, placesTaken, rolesAsked } from './supervisor-start.js';
 import { providerHold } from './usage-readings.js';
 import { freeName, onOffer, taskHeld } from './supervisor-workers.js';
 import { coordinators, MAX_WORKERS, roleAdvisor, saveWorkers, underWorkers, workspaceSettings, type WorkerEntry, modelsOf } from './workspace-settings.js';
-import { advisedNames, providerNamed, supervisedNames } from './providers.js';
+import { providerNamed, titles } from './providers.js';
 
 export type Model = Pick<WorkerEntry, 'model' | 'advisor'>;
 export const label = ({ model, advisor }: Model): string => advisor ? `${model}+${advisor}` : model;
@@ -39,8 +39,8 @@ export function parseModel(models: Models, value: string): Model {
   check(model && !rest.length && (advisor || !value.includes('+')), `${value} is not MODEL or MODEL+ADVISOR`);
   const provider = providerOfFamily(models, familyOf(models, model)), run = providerNamed(provider);
   for (const name of [model, advisor]) check(name === null || familyOf(models, name) && (providerNamed(providerOfFamily(models, familyOf(models, name)))?.exact ?? /\d/).test(name), `${name} is not an exact model; write it with its version, such as claude-opus-5-6`);
-  check(run?.supervised, `${model}: only ${supervisedNames()} workers run under the supervisor`);
-  check(!advisor || run.advisor && providerOfFamily(models, familyOf(models, advisor)) === provider, `Only a ${advisedNames()} model has an advisor, a ${advisedNames()} model too`);
+  check(run?.session, `${model}: only ${titles()} workers run under the supervisor`);
+  check(!advisor || run.session.advisor && providerOfFamily(models, familyOf(models, advisor)) === provider, `Only a ${titles(({ advisor }) => advisor)} model has an advisor, a ${titles(({ advisor }) => advisor)} model too`);
   check(classesFor(models, provider, model, advisor).length, `${label({ model, advisor })} does no class of task`);
   return { model, advisor };
 }

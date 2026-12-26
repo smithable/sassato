@@ -1,22 +1,25 @@
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CLAUDE_MODEL_ID } from './claude-model.js';
+import { claudeSession } from './claude-session.js';
+import { codexSession } from './codex-session.js';
 import { check } from './errors.js';
+import type { SessionProgram } from './session-program.js';
 
 export interface Provider {
   name: string;
-  /** Whether the supervisor can start and watch its sessions. Another provider's are started by hand. */
-  supervised: boolean;
-  advisor: boolean;
+  /** What its sessions run in. Without it a session is started by hand, and the supervisor leaves the role alone. */
+  session?: SessionProgram;
+  /** What its exact model names look like. */
   exact?: RegExp;
   /** The program that says how much of its limits is used, and its arguments. */
   usage?: string[];
 }
 const shipped = (file: string): string[] => [process.execPath, fileURLToPath(new URL(`../extensions/${file}`, import.meta.url))];
 export const PROVIDERS: Record<string, Provider> = {
-  codex: { name: 'Codex', supervised: true, advisor: false, exact: /^gpt-\d/, usage: shipped('codex-usage.mjs') },
-  claude: { name: 'Claude', supervised: true, advisor: true, exact: CLAUDE_MODEL_ID, usage: shipped('claude-usage.mjs') },
-  gemini: { name: 'Gemini', supervised: false, advisor: false },
+  codex: { name: 'Codex', session: codexSession, exact: /^gpt-\d/, usage: shipped('codex-usage.mjs') },
+  claude: { name: 'Claude', session: claudeSession, exact: CLAUDE_MODEL_ID, usage: shipped('claude-usage.mjs') },
+  gemini: { name: 'Gemini' },
 };
 
 /** A workspace's own part. usage null: its limits are not read. */
@@ -24,7 +27,7 @@ export type ProvidersSetting = Record<string, { name?: string; usage?: string[] 
 export function mergeProviders(own: ProvidersSetting = {}): Record<string, Provider> {
   const merged = { ...PROVIDERS };
   for (const [key, given] of Object.entries(own)) {
-    const { usage, ...before } = Object.hasOwn(merged, key) ? merged[key] : { name: key, supervised: false, advisor: false, usage: undefined };
+    const { usage, ...before } = Object.hasOwn(merged, key) ? merged[key] : { name: key, usage: undefined };
     const program = given.usage === undefined ? usage : given.usage;
     merged[key] = { ...before, ...(given.name ? { name: given.name } : {}), ...(program ? { usage: program } : {}) };
   }
@@ -52,6 +55,10 @@ export function parseProviders(text: string): ProvidersSetting {
 }
 
 export const providerNamed = (provider: string | null | undefined): Provider | undefined => provider && Object.hasOwn(PROVIDERS, provider) ? PROVIDERS[provider] : undefined;
-const named = (keep: (provider: Provider) => boolean) => Object.values(PROVIDERS).filter(keep).map(({ name }) => name).sort().join(' and ');
-export const supervisedNames = (): string => named(({ supervised }) => supervised);
-export const advisedNames = (): string => named(({ advisor }) => advisor);
+/** What the sessions of a provider run in, or undefined when sassato starts none for it. */
+export const programOf = (provider: unknown): SessionProgram | undefined => typeof provider === 'string' ? providerNamed(provider)?.session : undefined;
+export const startedProviders = (): string[] => Object.entries(PROVIDERS).filter(([, { session }]) => session).map(([key]) => key);
+/** The titles of the programs that can do something, for a message: 'Claude and Codex'. */
+export const titles = (can: (program: SessionProgram) => boolean = () => true, join = ' and '): string => Object.values(PROVIDERS).flatMap(({ session }) => session && can(session) ? [session.title] : []).sort().join(join);
+/** Restart requests that name no provider were written when only this one was restarted. */
+export const FIRST_RESTARTED = 'codex';

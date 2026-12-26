@@ -2,6 +2,7 @@
 // the role exists, every write as the role needs its generation's token and no first start is allowed. Removing it
 // lets anything still running act as the ordinary role, so every process and unit of every generation must be read as
 // positively gone first: whatever cannot be read is a refusal. What was removed stays in the events.
+import { programOf } from './providers.js';
 import { readFileSync } from 'node:fs';
 import type { Row, Store } from './storage.js';
 import { check, name, now, text } from './errors.js';
@@ -116,11 +117,11 @@ export function retireHeld(s: Store, role: string, reason: string, io: RetireIo,
       if (wake?.action === 'opened') {
         const { session, thread } = JSON.parse(wake.detail);
         // The generation's checkout binding links the exact session row and provider thread.
-        check(worker.provider === 'codex' && thread && thread === worker.external_id && Number.isSafeInteger(session) &&
+        check(programOf(worker.provider)?.waits === 'beside' && thread && thread === worker.external_id && Number.isSafeInteger(session) &&
           s.get(`SELECT 1 FROM checkout_bindings b JOIN sessions x ON x.id=b.session_row_id
-            WHERE b.id=? AND b.workspace_id=? AND b.role=? AND b.provider='codex' AND b.provider_session_id=?
-              AND x.id=? AND x.workspace_id=b.workspace_id AND x.role=b.role AND x.provider='codex' AND x.external_id=?`,
-            worker.binding_id, s.ws, role, thread, session, thread),
+            WHERE b.id=? AND b.workspace_id=? AND b.role=? AND b.provider=? AND b.provider_session_id=?
+              AND x.id=? AND x.workspace_id=b.workspace_id AND x.role=b.role AND x.provider=b.provider AND x.external_id=?`,
+            worker.binding_id, s.ws, role, worker.provider, thread, session, thread),
           'Open waiter enrollment cannot be attributed to the dead generation', 4);
         s.event('wake-enrollment', role, 'closed', { epoch: wake.id, worker_id: worker.id, generation: worker.generation });
       }

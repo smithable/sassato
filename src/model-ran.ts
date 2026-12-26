@@ -4,17 +4,13 @@
 import type { Row, Store } from './storage.js';
 import { send } from './coordination.js';
 import { CLAUDE_MODEL_ID } from './claude-model.js';
+import { askedEnvironment, ASKED_EFFORT as EFFORT, ASKED_MODEL as MODEL } from './claude-session.js';
 import { escalateTo, workspaceSettings } from './workspace-settings.js';
 
-const MODEL = 'SASSATO_ASKED_MODEL', EFFORT = 'SASSATO_ASKED_EFFORT', LEVEL = /^[a-z]{1,20}$/;
+export { askedEnvironment };
+const LEVEL = /^[a-z]{1,20}$/;
 export interface Runs { model: string | null; effort: string | null }
 export interface Ran extends Runs { /** null: the launch did not say (a session started before this, or by hand) */ asked: Runs | null; differs: string[] }
-
-/** What a launch's final arguments ask for, told to the session in its environment. Both are always set, so none is inherited. */
-export function askedEnvironment(args: readonly string[]): Record<string, string> {
-  const of = (option: string) => { const at = args.indexOf(option); return at < 0 ? '' : args[at + 1] ?? ''; };
-  return { [MODEL]: of('--model'), [EFFORT]: of('--effort') };
-}
 
 /** The same model: the long-context suffix and a snapshot's date name no other one. */
 const bare = (model: string) => model.replace(/\[1m\]$/, '').replace(/-\d{8}$/, '');
