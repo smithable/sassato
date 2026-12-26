@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fixture, until } from './fixtures/controller.mjs';
@@ -10,10 +11,11 @@ import { setRole } from '../dist/coordination.js';
 import { addTask } from '../dist/tasks.js';
 import { requestStop } from '../dist/control.js';
 import { roleAdvisor, setRoleRemoteControl, workspaceSettings } from '../dist/workspace-settings.js';
+import { supervisorDigest } from '../dist/supervisor-snapshot.js';
 import { successorRound } from '../dist/supervisor-successor.js';
 import { cancelNext, configurationWith, forgetNext, nextSettings, roleAtNextStart, storeNext } from '../dist/role-next.js';
 
-const { worker, successor, handingOver, finished } = successorKit('builder');
+const { worker, successor, service, supervise, handingOver, finished } = successorKit('builder');
 const OLD = 'claude-opus-5-5', NEW = 'claude-opus-5-6';
 const advisorOf = (f) => roleAdvisor(workspaceSettings(f.s), 'builder');
 const store = (f, change) => asHuman(f, () => storeNext(f.s, 'builder', change));
@@ -190,6 +192,26 @@ test('a successor starts with Remote Control as the role is set when it is made,
   assert.ok(argv.includes('--fake'), 'every other recorded argument stays');
   asHuman(f, () => setRoleRemoteControl(f.s, 'builder', 'off'));
   assert.ok(!(await round(3)).includes('--remote-control'));
+});
+
+test('the retry of a start keeps its recorded arguments and digest, whatever Remote Control was set to meanwhile (T5833)', async (t) => {
+  for (const [was, now] of [['on', 'off'], ['off', 'on']]) {
+    const f = fixture(t), secret = await f.launch(), child = f.start(secret);
+    const transition = () => f.s.get('SELECT * FROM managed_transitions WHERE id=?', secret.transition_id);
+    await until(() => transition().bootstrap_pid);
+    const gone = once(child, 'exit'); child.send({ type: 'exit' }); await gone;
+    const fake = supervise(t, f); service(t, f, { keepLocks: true }); fake.real();
+    asHuman(f, () => setRoleRemoteControl(f.s, 'builder', was));
+    const configuration = { ...fake.configuration, argv_template: [...(was === 'on' ? ['--remote-control', 'builder'] : []), '--fake'] };
+    const payload = JSON.parse(transition().payload), configuration_digest = supervisorDigest(configuration);
+    Object.assign(payload.context, { evidence_kind: 'supervised', configuration, configuration_digest });
+    f.s.run('UPDATE managed_transitions SET payload=? WHERE id=?', JSON.stringify(payload), secret.transition_id);
+    f.s.run('UPDATE managed_workers SET context=?,configuration_digest=?', JSON.stringify(payload.context), configuration_digest);
+    asHuman(f, () => setRoleRemoteControl(f.s, 'builder', now));
+    assert.equal((await f.controller.retryUnreleasedStartup(secret.transition_id, f.maintenance)).generation, 2);
+    assert.equal(worker(f).configuration_digest, configuration_digest);
+    assert.deepEqual(JSON.parse(worker(f).context).configuration.argv_template, configuration.argv_template);
+  }
 });
 
 test('only the three options move in the recorded arguments, for either provider', (t) => {

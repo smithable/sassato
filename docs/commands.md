@@ -2427,8 +2427,10 @@ sas role set helper --remote-control off --as alice
 
 Off unless a human sets it, for Claude roles only. A role with it can be reached from another device under its own
 name; `sas roles` shows `remote_control: true` for it. `sas launch` passes it, fresh or resumed, and so does the
-supervisor; a session already running gets it at its next start, a supervised one at its next hand-over too. For it
-to be the only way in, keep Claude Code's own `remoteControlAtStartup` setting false: that one is for every session.
+supervisor; a session already running gets it at its next start, a supervised one at its next hand-over too. The one
+retry of a supervised start that ended before it was let go is the same start again: it keeps what that start had, also
+when the setting was turned off meanwhile. For it to be the only way in, keep Claude Code's own
+`remoteControlAtStartup` setting false: that one is for every session.
 
 ## Another model at a supervised role's next start (T4672)
 
