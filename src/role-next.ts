@@ -134,5 +134,5 @@ export function configurationWith(s: Store, role: string, configuration: Row, { 
   // The next generation's model is held to the same full ids as any start (T4624).
   const program = programFor(s, configuration.provider), problems = program?.effective?.(role, { model: to.model ?? null }, to.advisor ?? null).problems ?? [];
   check(!problems.length, problems.join(' '), 4);
-  return { ...next, model: to.model, effort: to.effort, argv_template: program?.withChange(configuration.argv_template as string[], { model: to.model ?? null, effort: to.effort ?? null, advisor: to.advisor ?? null }) ?? configuration.argv_template };
+  return { ...next, model: to.model, effort: to.effort, argv_template: program?.withChange(configuration.argv_template as string[], { model: to.model ?? null, effort: to.effort ?? null, advisor: to.advisor ?? null }, configuration) ?? configuration.argv_template };
 }

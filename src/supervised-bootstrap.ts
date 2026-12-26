@@ -92,7 +92,7 @@ async function main(): Promise<void> {
         process.execve(configuration.executable, [configuration.executable, ...children.window], environment);
       }
       s.close();
-      const args = effort.effort ? program.withEffort(configuration.argv_template, effort.effort) : configuration.argv_template;
+      const args = effort.effort ? program.withEffort(configuration.argv_template, effort.effort, configuration) : configuration.argv_template;
       process.execve(configuration.executable, [configuration.executable, ...args, ...program.prompt?.(prompt) ?? [prompt]], { ...environment, ...program.environment?.(args) });
     }
     check(Date.now() < deadline, 'Bootstrap release deadline elapsed; no provider launched', 4);
