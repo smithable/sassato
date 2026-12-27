@@ -145,11 +145,12 @@ interface Plan { outcome: Outcome; reason: string; role?: string; worker?: Row; 
 
 /** One task's plan, read only. */
 interface Round { room?: Room; heavyGiven: boolean }
-function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: string) => string | undefined, round: Round): Plan {
+function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: string) => string | undefined, round: Round): Plan | undefined {
   // Read afresh each time: the transaction that writes the plan calls this again.
   const barred = barredRoles(s), roles = placementRoles(s), target = (row.owner ?? row.for_role) as string | null;
   // A named route is a person's or a session's choice, never moved: while its role lives it is that role's to take up, and
   // the caller passes over it. With no live generation it waits: the supervisor starts none for an owned or routed task.
+  if (target && (!roles.includes(target) || liveWorker(s, target))) return undefined;
   if (target) return { outcome: 'waiting', reason: `${row.owner ? 'its owner' : 'it is routed to'} ${target}, which has no live generation; the supervisor starts none for a named task` };
   const needs = row.needs ?? 'opus', fits: string[] = [], refusals: string[] = [];
   for (const role of roles) { const why = unfit(s, role, row, barred); if (why) refusals.push(why); else fits.push(role); }
@@ -346,7 +347,7 @@ export const startAskedFor = (s: Store, task: string): boolean =>
     AND action='requested'`, s.ws, START)).some((r) => r.task === task);
 
 /** Writes one plan, after every read that decided it is made again inside this transaction. */
-function apply(s: Store, row: Row, plan: Plan, again: () => Plan, ready = true): Placed | undefined {
+function apply(s: Store, row: Row, plan: Plan, again: () => Plan | undefined, ready = true): Placed | undefined {
   // T5100: a wait already said writes nothing, so no other session's write is held up while it is planned again.
   if (plan.outcome === 'waiting' && saidWait(s, `T${row.id}`, row.version, plan.reason)) return undefined;
   return s.tx(() => {
@@ -357,7 +358,7 @@ function apply(s: Store, row: Row, plan: Plan, again: () => Plan, ready = true):
     // Still ready: a dependency reopened or a blocker added since the read changes no version of this task.
     if (ready && !readyRows(s).rows.some((r) => r.id === row.id)) return undefined;
     const now = again();
-    if (now.outcome !== plan.outcome || now.role !== plan.role || now.worker?.id !== plan.worker?.id || now.worker?.generation !== plan.worker?.generation
+    if (!now || now.outcome !== plan.outcome || now.role !== plan.role || now.worker?.id !== plan.worker?.id || now.worker?.generation !== plan.worker?.generation
       || now.checkout !== plan.checkout || now.reason !== plan.reason) return undefined;
     if (activeStop(s, [s.requireActor(), ...(plan.role ? [plan.role] : [])]) || holdActive(s)) return undefined;
     // T4240: work for a kind is placed only while it is unowned, still that kind's, not handed off and not bound.
@@ -491,6 +492,7 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
     if (target && (!roles.includes(target) || liveWorker(s, target))) continue;
     try {
       const plan = reading(() => planFor(s, row, now, fresh, round));
+      if (!plan) continue;
       const placed = apply(s, row, plan, () => planFor(s, s.task(task), now, fresh, round));
       if (placed) { answers.clear(); out.push(placed); io.log({ event: 'placement', ...placed }); }
       if (placed && row.heavy === 1 && (placed.outcome === 'assigned' || placed.outcome === 'fresh-start')) round.heavyGiven = true;
@@ -503,7 +505,7 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
     if (liveWorker(s, row.owner)) continue;
     const plan: Plan = { outcome: 'waiting', reason: `${row.status} for ${row.owner}, which has no live generation; the supervisor starts none for it` };
     try {
-      const placed = apply(s, row, plan, () => liveWorker(s, row.owner) ? { outcome: 'assigned', reason: 'live again' } : plan, false);
+      const placed = apply(s, row, plan, () => !placementRoles(s).includes(row.owner) || liveWorker(s, row.owner) ? { outcome: 'assigned', reason: 'live or outside placement' } : plan, false);
       if (placed) { out.push(placed); io.log({ event: 'placement', ...placed }); }
     } catch (error) {
       io.log({ event: 'placement', task: `T${row.id}`, step: 'skipped', reason: String((error as Error).message ?? error).slice(0, 500) });
@@ -516,9 +518,18 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
     const why = idleBlocker(s, w);
     if (!why || s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='ineligible'
       AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? AND json_extract(detail,'$.reason')=? LIMIT 1`, s.ws, PLACEMENT, role, w.id, w.generation, why)) continue;
-    const line = { role, worker_id: w.id, generation: w.generation, reason: why };
-    s.tx(() => s.event(PLACEMENT, role, 'ineligible', line));
-    io.log({ event: 'placement', step: 'not finished', ...line });
+    const line = s.tx(() => {
+      if (!placementRoles(s).includes(role) || activeStop(s, [actor]) || holdActive(s)) return undefined;
+      const current = liveWorker(s, role);
+      if (!current || busyWith(s, role)) return undefined;
+      const reason = idleBlocker(s, current);
+      if (!reason || s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='ineligible'
+        AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? AND json_extract(detail,'$.reason')=? LIMIT 1`, s.ws, PLACEMENT, role, current.id, current.generation, reason)) return undefined;
+      const entry = { role, worker_id: current.id, generation: current.generation, reason };
+      s.event(PLACEMENT, role, 'ineligible', entry);
+      return entry;
+    });
+    if (line) io.log({ event: 'placement', step: 'not finished', ...line });
   }
   return out;
 }
