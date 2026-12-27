@@ -582,6 +582,12 @@ function humanOutput(value: unknown, command?: string): string {
     if(preview.items.length>100)lines.push(`${preview.items.length-100} additional items; use --json to inspect the complete preview before confirming.`);
     lines.push(...preview.warnings);return lines.join('\n');
   }
+  // One fact is read for its rule: whole, with where it was checked (T6106). Lists cut and say so.
+  if(Array.isArray(value)&&command==='fact get'&&value.length) return value.map((r:Row)=>{
+    const plain=(text:unknown)=>String(text).replace(/[\x00-\x08\x0b-\x1f\x7f]/g,' ');
+    const state=[`Checked: ${r.checked_at}`,r.expires_at?`Until: ${c.factUntil(r.expires_at)}${r.expired?' (expired)':''}`:null,r.superseded_by?`Superseded by ${r.superseded_by}`:null].filter(Boolean).join(' · ');
+    return `${r.id} · ${r.key}\n${plain(r.body)}\nSource: ${plain(r.source)}\n${state}`;
+  }).join('\n\n');
   if (Array.isArray(value)) {
     if (!value.length) return 'No matches.';
     return value.map(row => {
@@ -589,7 +595,7 @@ function humanOutput(value: unknown, command?: string): string {
       const r = row as Row;
       const waited = r.age_days === undefined ? '' : ` (${[r.asked_by ? `asked by ${r.asked_by}` : null, `${r.age_days} d`, r.untouched ? 'untouched' : null].filter(Boolean).join(', ')})`;
       if (r.kind === 'question' || r.question) return `${r.id} ${r.task_id ?? ''} ${r.question}${waited}\n${r.options?.length ? `  Options: ${r.options.map((o: string,i: number)=>`${i+1}. ${o}`).join(' | ')}\n` : ''}${r.recommendation ? `  Recommend: ${r.recommendation}\n` : ''}${r.command ? `  Command: ${r.command}\n` : ''}`;
-      if (r.title || r.body || r.snippet) return [r.id,r.verified?r.verified.valid?`SIGNED with ${r.verified.by}'s passkey`:r.verified.valid===null?'signature not checked here':r.verified.edited?'edited since it was signed':'SIGNATURE NOT VALID':null,r.now?'NOW':r.urgent?'URGENT':null,r.status ?? r.state,Array.isArray(r.area)&&(r.type||r.area.length)?`[${[r.type,r.area?.join(',')].filter(Boolean).join(' ')}]`:null,r.owner ?? r.sender ?? r.role,r.title ?? r.key, String(r.snippet ?? r.body ?? '').replace(/\s+/g,' ').slice(0,220), r.answered_in ? `answered in ${r.answered_in}` : null, waited ? waited.trim() : null].filter(v=>v!==null&&v!==undefined&&v!=='').join(' · ');
+      if (r.title || r.body || r.snippet) return [r.id,r.verified?r.verified.valid?`SIGNED with ${r.verified.by}'s passkey`:r.verified.valid===null?'signature not checked here':r.verified.edited?'edited since it was signed':'SIGNATURE NOT VALID':null,r.now?'NOW':r.urgent?'URGENT':null,r.status ?? r.state,Array.isArray(r.area)&&(r.type||r.area.length)?`[${[r.type,r.area?.join(',')].filter(Boolean).join(' ')}]`:null,r.owner ?? r.sender ?? r.role,r.title ?? r.key, command==='facts'&&String(r.body).replace(/\s+/g,' ').length>220?`${String(r.body).replace(/\s+/g,' ').slice(0,220)}… (cut: sassato fact get ${r.key})`:String(r.snippet ?? r.body ?? '').replace(/\s+/g,' ').slice(0,220), r.answered_in ? `answered in ${r.answered_in}` : null, waited ? waited.trim() : null].filter(v=>v!==null&&v!==undefined&&v!=='').join(' · ');
       return JSON.stringify(r);
     }).join('\n');
   }
