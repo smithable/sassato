@@ -5,6 +5,7 @@ import {guardWrongHead} from './head-guard.js';
 import { lookupPulls, pullName, readReferences, taskText, type PullState } from './pull-requests.js';
 import { launchWatch, reconcileWatch, watchStatus } from './launch-watch.js';
 import { requestStart } from './supervisor-start.js';
+import { checkAlternateStart } from './alternate-start.js';
 import { lastEvent, waiterGap } from './waiter-gap.js';
 import { idleReason, wake as wakeCommand } from './wake.js';
 import { formatDigest } from './wait-digest.js';
@@ -301,6 +302,8 @@ Supervisor: supervise [status] | supervise ping ROLE | supervise ack NONCE --gen
             supervise policy [--file JSON] (shows the supervisor policy; with --file a human sets it, once, before the service acts)
             supervise retire ROLE --reason TEXT [--log PATH] (human; removes the record of a generation that is gone)
             supervise check ROLE [--task T1] [--checkout ID] (read-only first-start checks)
+            supervise alternate-check --file FILE [--profile-digest SHA] (human; offline alternate-provider check)
+            supervise session-identity ROLE (human or that supervised role; read-only reconciled identity)
             supervise start ROLE --task T1 --checkout ID (human; a role's first supervised generation)
             (supervise status only observes; real providers need the human setting real_roles, empty by default;
              idle shutdown needs --finish-roles ROLE, a human setting empty by default;
@@ -425,6 +428,7 @@ export const allowed: Record<string,string[]> = {
   stop:['all','timeout','no-wait','force'],'stop-status':['quiet','stop-file'],stopped:[],'resume-work':['all'],'hold set':[],'hold clear':[],'hold show':[],
   context:['brief','since','limit','line-length'],status:['line-length'],'job run':['kind','wait','no-wait','job-version','load','mem'],'job detach':['kind','log','job-version','load','mem'],'job list':[],'job settle':[],'job stats':[],pick:['slots','load','mem'],stats:['since','role','day'],'stats tasks':['since'],'stats trend':['days'],'stats reporting':['since','until'],'stats import-evidence':[],'stats import-tokens':[],search:['type','owner','status','since','limit','phrase','prefix','archived'],
   'supervise add-roles':['roles','maximum','log'],'supervise withdraw':['reason'],'supervise attended':['attended','role'],'supervise enroll':['role','file'],'supervise attach':['role'],'supervise assignment':[],'supervise reconcile':['session-id'],'supervise ready':['file','expect'],'supervise status':['log'],'supervise unblock':['reason'],'supervise policy':['file'],'supervise retire':['reason','log'],'supervise start':['task','checkout'],'supervise check':['task','checkout'],'supervise run':['interval','log','locks','one-round'],'supervise log':['since','role','log','limit'],'supervise ping':[],'supervise ack':['generation'],
+  'supervise alternate-check':['file','profile-digest'],'supervise session-identity':[],
   'checkout register':['dir'],'checkout list':[],'checkout show':[],'checkout bind':['dir','task','provider','session-id','mode'],'checkout resolve':['task'],'checkout release':[],'brief save':['file','expect'],'brief show':[],
   'checkpoint show':[], 'checkpoint save':['current','next','notes','expect','evidence'], 'progress show':[], 'progress save':['cursor','expect','scored-receipt','idle-receipt','stop-file'],
   web:['port'],import:['backlog','wip','actions','sessions','dry-run','confirm','repair'],export:[],launch:['gemini-live-review','gemini-review','profile-digest','fresh','resume','dry-run','no-prompt','terminal','distro','window','stop-file','all','new-window','watched','close-stale'],'launch-watch':['remote','session-id'],'watch-roles':[],'watch-status':[],'watch-close':['epoch'],'launch-unlock':[],migrate:[],doctor:[],backup:[],restore:['force'],machine:[]
@@ -777,7 +781,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
       return;
     }
     else {
-      const reads=['kinds','workers','placement tier-map','placement review-advice','placement check','placement overrides','relay-actions','archive check','schedule list','schedule show','schedule preview','reminder list','reminder show','watch-status','supervise assignment','supervise status','supervise check','supervise log','role-notes show','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','stats trend','stats reporting','merge show','deferred-review list','deferred-review verify','tasks','topics','topic suggest','show','blockers','humans','pending-questions','changes-page','stats-page','session-roles','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','said page','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
+      const reads=['kinds','workers','placement tier-map','placement review-advice','placement check','placement overrides','relay-actions','archive check','schedule list','schedule show','schedule preview','reminder list','reminder show','watch-status','supervise assignment','supervise status','supervise check','supervise session-identity','supervise log','role-notes show','checkout list','checkout show','checkout resolve','brief show','job list','job stats','pick','stats','stats tasks','stats trend','stats reporting','merge show','deferred-review list','deferred-review verify','tasks','topics','topic suggest','show','blockers','humans','pending-questions','changes-page','stats-page','session-roles','outbox','sent','fact get','fact history','prune','forgotten','rule get','rule list','rule diff','feedback list','said list','said browse','said show','said page','codex versions','facts','wip show','sessions','roles','checks','workspace settings','workspace wake-audit','wait','stop-status','context','status','search','export','doctor','checkpoint show','progress show'];
       const readonly=reads.includes(command)||['grant list','grant show','grant install-config'].includes(command)||['archive run','said replies'].includes(command)&&bool('dry-run')||['tier-batch','retitle','merge fill'].includes(command)&&!bool('apply')||command==='inbox'&&bool('peek')||['launch','import','workers move'].includes(command)&&bool('dry-run');
       store=new Store(db,actor,{readonly,managedWriteMode:command==='supervise reconcile'?'reconcile':command==='supervise ack'?'normal':command==='stopped'?'stop-ack':'normal'});
       const s=store;
@@ -1162,6 +1166,8 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         case 'supervise policy': {empty();const file=str('file');if(file===undefined){result=getSupervisorPolicy(s);break;}const fd=openSync(file,'r');let body:string;try{check(fstatSync(fd).isFile(),'--file must be a regular file');const buffer=Buffer.alloc(65537),n=readSync(fd,buffer,0,65537,0);check(n<=65536,'--file is larger than 64 KiB');body=buffer.toString('utf8',0,n);}finally{closeSync(fd);}let policy:unknown;try{policy=JSON.parse(body);}catch{check(false,'--file must hold valid JSON');}result=setSupervisorPolicy(s,policy);break;}
         case 'supervise retire': {const role=arg('worker role');empty();result=retireGeneration(s,role,need('reason'),{log:supervisorService.openLog(supervisorService.logDestination(str('log')))});break;}
         case 'supervise check': {const role=arg('worker role');empty();result=checkFirstStart(s,role,{task:str('task'),checkout:str('checkout')});break;}
+        case 'supervise alternate-check': empty();result=checkAlternateStart(s,need('file'),str('profile-digest'));break;
+        case 'supervise session-identity': {const role=arg('worker role');empty();result=supervised.supervisedSessionIdentity(s,role);break;}
         case 'supervise start': {const role=arg('worker role');empty();s.requireHuman(true);checkInstalledService(s);result=requestStart(s,role,need('task'),need('checkout'));break;}
         case 'supervise log': {empty();const skipped={count:0};result=supervisorService.readLog(supervisorService.logDestination(str('log')),{since:str('since'),role:str('role'),limit:str('limit')===undefined?undefined:integer(str('limit')!,'limit'),skipped});if(skipped.count)process.stderr.write(`sassato: ${skipped.count} log line(s) with no readable time or not JSON were left out\n`);break;}
         case 'supervise status': {

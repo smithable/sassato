@@ -4,11 +4,11 @@ import { idleRequest, idleWorkFinished } from './supervisor-idle.js';
 // tools and background work have ended: nothing here stops it from starting another (H332; docs/supervisor.md section 3).
 import { randomUUID } from 'node:crypto';
 import type { Row, Store } from './storage.js';
-import { check, id, now, text } from './errors.js';
+import { check, id, name, now, text } from './errors.js';
 import { ownCaller, sameWorker, saveHandover, settled } from './attended.js';
 import { activeStop } from './control.js';
-import { context, inbox, registerSession, HANDOVER_LINE } from './coordination.js';
-import { bindCheckout, currentBinding } from './checkouts.js';
+import { context, inbox, registerSession, sessionState, HANDOVER_LINE } from './coordination.js';
+import { assertBindingDirectory, bindCheckout, currentBinding } from './checkouts.js';
 import type { ReadRef } from './supervisor-reads.js';
 import { validateBriefInput } from './task-briefs.js';
 import { getSupervisorPolicy, askerRoles } from './supervisor-policy.js';
@@ -60,6 +60,38 @@ export function supervisedAssignment(s: Store): Row {
   };
   ownCaller(s, w, worker);
   return assignment;
+}
+
+/** A guarded observer can compare a later app-server observation to this reconciled session.
+ * The identity is evidence about the local worker and grants no remote-control capability. */
+export function supervisedSessionIdentity(s: Store, target: string): Row {
+  const role = name(target);
+  const own = s.requireActor() === role;
+  if (!own) s.requireHuman();
+  return s.snapshot(() => {
+    const w = worker(s, role);
+    if (own) ownCaller(s, w, worker);
+    permitted(s, w);
+    check(w.state === 'running' && w.external_id && w.pid && w.process_start, 'The role has no reconciled running session', 4);
+    const t = latest(s, w), snapshot = JSON.parse(w.context);
+    check(t.state === 'complete', 'The generation transition is incomplete', 4);
+    check(snapshot.configuration_digest === w.configuration_digest && digest(snapshot.configuration) === w.configuration_digest,
+      'The generation configuration does not match its pinned digest', 4);
+    const rows = s.all('SELECT * FROM sessions WHERE role=? AND ended_at IS NULL LIMIT 2', role);
+    const session = rows[0];
+    check(rows.length === 1 && session.workspace_id === s.ws && session.provider === w.provider && session.pid === w.pid &&
+      session.process_start === w.process_start && session.external_id === w.external_id, 'The registered session differs from the generation', 4);
+    const binding = s.get('SELECT * FROM checkout_bindings WHERE id=? AND workspace_id=? AND task_id=? AND role=? AND released_at IS NULL',
+      w.binding_id, s.ws, id(snapshot.task_id, 'T'), role);
+    check(binding && binding.mode === 'coding' && binding.provider === w.provider && binding.checkout_id === w.checkout_id &&
+      binding.session_row_id === session.id && binding.provider_session_id === session.external_id,
+      'The session checkout binding differs from the generation', 4);
+    assertBindingDirectory(binding);
+    check(sessionState(session) === 'running', 'The registered provider process cannot be verified', 4);
+    return { role, worker_id: w.id, generation: w.generation, provider: w.provider, session: `S${session.id}`,
+      provider_session_id: session.external_id, pid: w.pid, process_start: w.process_start,
+      configuration_digest: w.configuration_digest };
+  });
 }
 
 export function reconcileSupervised(s: Store, externalId: string): Row {
