@@ -19,7 +19,7 @@ export const COPIED: Record<string, string> = {
 /** What a human said and its replies, approvals given, imported files, the archive, and what describes the server's own machine. */
 export const LEFT_OUT = new Set(('said|said_links|said_replies|said_reply_links|said_unanswered|relay_actions|standing_grants|standing_grant_uses|standing_install_reviews|standing_install_uses|imports|import_items|'
   + 'archive_events|archive_kind_claims|archive_kind_mail|archive_members|archive_messages|archive_receipts|archive_runs|token_spans|workspace_paths|checkout_bindings|task_briefs|project_checkouts|registry_checkouts|registry_projects|registry_repositories|'
-  + 'managed_controllers|managed_transitions|managed_workers|supervisor_waiters|role_principals|principal_generations|principal_releases|restored_generations|deferred_reviews|deferred_review_audit|deferred_review_modes|deferred_review_shortages').split('|'));
+  + 'managed_controllers|managed_transitions|managed_workers|job_bookings|supervisor_waiters|role_principals|principal_generations|principal_releases|restored_generations|deferred_reviews|deferred_review_audit|deferred_review_modes|deferred_review_shortages').split('|'));
 
 const quoted = (value: string): string => `"${value.replaceAll('"', '""')}"`;
 interface Item { type: string; name: string; tbl_name: string; sql: string }
