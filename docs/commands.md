@@ -1162,8 +1162,8 @@ and a server), waits while the machine has no room for it, runs it, measures it 
 the run. With the default `--wait` its exit status is the command's; a job that is not started exits 75 with the reason.
 Jobs count across every workspace in the database, since they share one machine.
 
-`job detach --kind KIND --gate FILE --log FILE [--job-version TEXT] [--load more|same|less] [--mem MB] -- COMMAND [ARGS...]`
-starts from a supervised worker's own shell. It accepts a heavy-job gate wrapper and writes
+`job detach --kind KIND --log FILE [--job-version TEXT] [--load more|same|less] [--mem MB] -- COMMAND [ARGS...]`
+starts from a supervised worker's own shell. It uses the installed heavy-job gate wrapper and writes
 the service output to the named log. The command returns a booking identifier when the
 service has been dispatched. In `job list`, the booking is waiting while it has no admitted
 job, and shows its job number and outcome once admission and execution happen.

@@ -1,8 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { closeSync, constants, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { activeStop } from './control.js';
 import { processIdentity } from './coordination.js';
@@ -13,6 +12,7 @@ import { Store, type Row } from './storage.js';
 
 const CLAIM_MS = 3 * 60_000;
 const MAX_FILE = 256 * 1024;
+const bookingId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const runner = fileURLToPath(new URL('./job-booking-runner.js', import.meta.url));
 
 export interface BookingRequest {
@@ -22,10 +22,8 @@ export interface BookingRequest {
   kind: string;
   command: string[];
   estimate: Estimate;
-  gate: string;
   cwd: string;
-  path: string;
-  heavyRepo?: string;
+  payloadPath: string;
   maxMinutes?: string;
 }
 
@@ -36,7 +34,7 @@ interface Claim {
   request: BookingRequest;
 }
 
-type BookingOptions = Pick<BookingRequest, 'kind' | 'command' | 'estimate' | 'gate'> & { log: string };
+type BookingOptions = Pick<BookingRequest, 'kind' | 'command' | 'estimate'> & { log: string };
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const sameHash = (stored: unknown, value: string) =>
   typeof stored === 'string' && /^[a-f0-9]{64}$/.test(stored) &&
@@ -48,16 +46,36 @@ function assertCanStart(s: Store, role: string): void {
   check(!hold, `Job not started: ${hold ? holdReason(hold) : ''}`, 4);
 }
 
-function expireJobBookings(s: Store, at: number): void {
-  s.run(`UPDATE job_bookings SET status='refused', reason='the detached booking expired before start'
-    WHERE status='waiting' AND expires_at <= ?`, at);
+function claimPath(db: string, id: string): string {
+  check(bookingId.test(id), 'Invalid detached job booking identifier', 4);
+  return join(dirname(db), '.job-claims', id, 'claim');
+}
+
+function privateDirectory(path: string): void {
+  const stat = lstatSync(path);
+  check(stat.isDirectory() && stat.uid === process.getuid?.() && (stat.mode & 0o777) === 0o700,
+    'Invalid detached job claim directory', 4);
+}
+
+/** Reap in the supervised round even if systemd never reached the claim runner. */
+export function reapJobBookings(s: Store, at = Date.now()): void {
+  const due = `workspace_id=? AND claim_removed_at IS NULL AND (status<>'waiting' OR expires_at<=?)`;
+  if (!s.get(`SELECT 1 FROM job_bookings WHERE ${due} LIMIT 1`, s.ws, at)) return;
+  const ids = s.tx(() => {
+    s.run(`UPDATE job_bookings SET status='refused', reason='the detached booking expired before start'
+      WHERE workspace_id=? AND status='waiting' AND expires_at<=?`, s.ws, at);
+    return s.all(`SELECT id FROM job_bookings WHERE ${due} ORDER BY expires_at LIMIT 32`, s.ws, at);
+  });
+  for (const { id } of ids) {
+    removeClaim(claimPath(s.path, id));
+    s.run('UPDATE job_bookings SET claim_removed_at=? WHERE workspace_id=? AND id=?', at, s.ws, id);
+  }
 }
 
 export function bookJob(s: Store, request: BookingRequest, at = Date.now()): Claim {
   check(!s.relay && s.path !== ':memory:', 'Detached jobs require a direct role and a file-backed database');
   check(request.db === s.path && request.workspace === s.workspace && request.role === s.requireActor(),
     'Detached job booking is for a different worker', 4);
-  check(isAbsolute(request.gate), 'Use the absolute path of the heavy-job gate wrapper');
   validateJob(request.kind, request.command, request.estimate);
   const claim: Claim = { id: randomUUID(), secret: randomBytes(32).toString('hex'), expires: at + CLAIM_MS, request };
   s.tx(() => {
@@ -65,7 +83,6 @@ export function bookJob(s: Store, request: BookingRequest, at = Date.now()): Cla
     const worker = s.get('SELECT id,generation FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, request.role);
     check(worker, 'Detached job booking requires a supervised worker', 4);
     releaseStale(s);
-    expireJobBookings(s, at);
     s.run(`INSERT INTO job_bookings(id,workspace_id,role,worker_id,generation,claim_hash,request_hash,created_at,expires_at,status)
       VALUES(?,?,?,?,?,?,?,?,?,'waiting')`, claim.id, s.ws, request.role, worker.id, worker.generation,
       digest(claim.secret), digest(JSON.stringify(request)), at, claim.expires);
@@ -75,15 +92,17 @@ export function bookJob(s: Store, request: BookingRequest, at = Date.now()): Cla
 
 /** Stage a claim outside unit arguments and environment. The directory is private as well as the file. */
 export function writeClaim(claim: Claim): string {
-  const dir = mkdtempSync(join(tmpdir(), 'sassato-job-'));
-  const path = join(dir, 'claim');
+  const path = claimPath(claim.request.db, claim.id), dir = dirname(path), root = dirname(dir);
+  mkdirSync(root, { mode: 0o700, recursive: true });
+  privateDirectory(root);
+  mkdirSync(dir, { mode: 0o700 });
   try {
     const bytes = JSON.stringify(claim);
     check(Buffer.byteLength(bytes) <= MAX_FILE, 'Detached job request is too large');
     writeFileSync(path, bytes, { mode: 0o600, flag: 'wx' });
     return path;
   } catch (error) {
-    rmSync(dir, { recursive: true, force: true });
+    removeClaim(path);
     throw error;
   }
 }
@@ -97,7 +116,7 @@ export function readClaim(path: string): Claim {
     let claim: Claim;
     try { claim = JSON.parse(readFileSync(fd, 'utf8')); }
     catch { throw new Error('Invalid detached job claim file'); }
-    check(claim && typeof claim.id === 'string' && /^[a-f0-9-]{36}$/.test(claim.id) &&
+    check(claim && typeof claim.id === 'string' && bookingId.test(claim.id) &&
       typeof claim.secret === 'string' && /^[a-f0-9]{64}$/.test(claim.secret) &&
       Number.isSafeInteger(claim.expires) &&
       typeof claim.request?.db === 'string' && isAbsolute(claim.request.db) &&
@@ -108,7 +127,17 @@ export function readClaim(path: string): Claim {
 }
 
 export function removeClaim(path: string): void {
+  const dir = dirname(path), root = dirname(dir);
+  check(basename(path) === 'claim' && bookingId.test(basename(dir)) && basename(root) === '.job-claims',
+    'Invalid detached job claim location', 4);
+  try { privateDirectory(root); privateDirectory(dir); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
   rmSync(path, { force: true });
+  try { rmdirSync(dir); }
+  catch (error) { if (!['ENOENT','ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
 }
 
 /** No workspace actor is assigned to the unit. This connection cannot migrate or register a worker. */
@@ -160,7 +189,7 @@ function fromDispatch(row: Row): boolean {
 }
 
 /** Called under the heavy-job gate. Claim, resource admission and current authorization are atomic. */
-export function claimJob(s: Store, claim: Claim, role: string, assertLease: () => void): { id: number; reason?: string } {
+export function claimJob(s: Store, claim: Claim, role: string, assertLease: () => void, consumeFile: () => void): { id: number; reason?: string } {
   return s.tx(() => {
     const row = lookup(s, claim, role);
     waiting(row, Date.now());
@@ -174,10 +203,12 @@ export function claimJob(s: Store, claim: Claim, role: string, assertLease: () =
     const capacity = machine();
     const id = insertWaitingJob(s, role, kind, command, capacity, process.pid, estimate);
     const decision = admit(s, id, capacity);
-    if (!decision.start) {
-      s.run("UPDATE jobs SET status='refused',reason=?,ended_at=? WHERE id=?", decision.reason, now(), id);
-      s.run("UPDATE job_bookings SET status='refused',job_id=?,reason=? WHERE id=?", id, decision.reason, row.id);
-      return { id, reason: decision.reason };
+    let reason = decision.start ? undefined : decision.reason;
+    try { consumeFile(); } catch { reason = 'the admitted claim file could not be removed'; }
+    if (reason) {
+      s.run("UPDATE jobs SET status='refused',reason=?,ended_at=? WHERE id=?", reason, now(), id);
+      s.run("UPDATE job_bookings SET status='refused',job_id=?,reason=? WHERE id=?", id, reason, row.id);
+      return { id, reason };
     }
     s.run("UPDATE jobs SET status='running',started_at=? WHERE id=?", now(), id);
     s.run("UPDATE job_bookings SET status='started',job_id=? WHERE id=?", id, row.id);
@@ -193,6 +224,13 @@ export function cancelBooking(s: Store, claim: Claim, role: string, reason: stri
   });
 }
 
+/** A committed refusal is the only expiry result that may signal the queued gate. */
+export function expireDispatch(cancel: () => boolean, onRefused: () => void): void {
+  let refused: boolean;
+  try { refused = cancel(); } catch { return; }
+  if (refused) onRefused();
+}
+
 const workerEnvironment = [
   'SASSATO_ROLE', 'SASSATO_DB', 'SASSATO_WORKSPACE', 'SASSATO_WORKER_GENERATION', 'SASSATO_WORKER_TOKEN',
   'SASSATO_ATTENDED_LAUNCH_TOKEN', 'SASSATO_ATTENDED_TRANSITION', 'SASSATO_SERVER', 'SASSATO_API_KEY_FILE',
@@ -206,30 +244,29 @@ export function unitArguments(claimPath: string, id: string, role: string, log: 
     '--', process.execPath, runner, 'gate', claimPath, role];
 }
 
-export function startBookedJob(s: Store, options: BookingOptions): string {
+function launchUnit(args: string[]): boolean {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('SASSATO_')));
+  return spawnSync('/usr/bin/systemd-run', args, { timeout: 20_000, stdio: 'ignore', env }).status === 0;
+}
+
+export function startBookedJob(s: Store, options: BookingOptions, launch = launchUnit): string {
   check(process.platform === 'linux', 'Detached heavy jobs require the Linux user service manager');
   const role = s.requireActor();
   const request: BookingRequest = {
     db: s.path, workspace: s.workspace!, role, kind: options.kind, command: options.command,
-    estimate: options.estimate, gate: resolve(options.gate), cwd: process.cwd(), path: process.env.PATH ?? '',
-    heavyRepo: process.env.HEAVY_JOB_REPO, maxMinutes: process.env.HEAVY_JOB_MAX_MINUTES,
+    estimate: options.estimate, cwd: process.cwd(), payloadPath: process.env.PATH ?? '',
+    maxMinutes: process.env.HEAVY_JOB_MAX_MINUTES,
   };
   const claim = bookJob(s, request);
   let path: string | undefined;
   try {
     path = writeClaim(claim);
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('SASSATO_')));
-    const result = spawnSync('systemd-run', unitArguments(path, claim.id, role, resolve(options.log)),
-      { timeout: 20_000, stdio: 'ignore', env });
-    check(result.status === 0, 'The detached job service did not start', 4);
+    check(launch(unitArguments(path, claim.id, role, resolve(options.log))), 'The detached job service did not start', 4);
   } catch (error) {
     const store = bookingStore(claim);
     try {
       const cancelled = cancelBooking(store, claim, role, 'the detached job service did not start');
-      if (path) {
-        removeClaim(path);
-        rmSync(dirname(path), { force: true, recursive: true });
-      }
+      if (path) removeClaim(path);
       if (cancelled || lookup(store, claim, role).status !== 'started') throw error;
     } finally { store.close(); }
   }

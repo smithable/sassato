@@ -14,10 +14,12 @@ CREATE TABLE job_bookings (
   dispatch_start TEXT,
   job_id INTEGER REFERENCES jobs(id),
   reason TEXT,
+  claim_removed_at INTEGER,
   FOREIGN KEY(workspace_id,role) REFERENCES roles(workspace_id,name)
 );
 CREATE INDEX job_bookings_waiting ON job_bookings(expires_at) WHERE status='waiting';
 CREATE INDEX job_bookings_role ON job_bookings(workspace_id,role,created_at);
+CREATE INDEX job_bookings_cleanup ON job_bookings(workspace_id,expires_at) WHERE claim_removed_at IS NULL;
 INSERT INTO schema_migrations VALUES(55,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=55;
 `;
