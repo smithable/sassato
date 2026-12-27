@@ -86,6 +86,14 @@ function runnerGone(row: Row): boolean {
   return current ? !!bootOf(row.process_start) && current !== row.process_start : absent(row.pid);
 }
 
+/** A waiting booking expires only before registration. A registered gate is checked by process identity. */
+export function waitingBookingRefusal(row: Row, at: number): string | undefined {
+  if (row.dispatch_pid === null)
+    return row.expires_at <= at ? 'the detached booking expired before dispatch' : undefined;
+  return runnerGone({ pid: row.dispatch_pid, process_start: row.dispatch_start, runner_ns: row.dispatch_ns })
+    ? 'the detached job service is gone before admission' : undefined;
+}
+
 function releaseGone(s:Store,row:Row):void {
   const orphans = row.cgroup ? leftInScope(row.cgroup) : [];
   s.run("UPDATE jobs SET status='released',reason=?,orphans=?,ended_at=? WHERE id=?",
@@ -236,22 +244,31 @@ export function admit(s: Store, jobId: number, m: Machine): Decision {
 /** Enter a job as waiting; the caller's own process is its owner. */
 export function enqueue(s: Store, kind: string, command: string[], m: Machine, owner = process.pid, estimate: Estimate = {}): number {
   const role = s.requireActor();
+  validateJob(kind, command, estimate);
+  return s.tx(() => {
+    const held = holdActive(s);
+    check(!held, `Job not started: ${held ? holdReason(held) : ''}`, 4);
+    return insertWaitingJob(s, role, kind, command, m, owner, estimate);
+  });
+}
+
+export function validateJob(kind: string, command: string[], estimate: Estimate): void {
   name(kind);
   check(command.length > 0, 'Give the command after --, as in: sassato job run --kind benchmark -- node bench.mjs');
   check(estimate.load === undefined || ['more', 'same', 'less'].includes(estimate.load), '--load takes more, same or less');
   check(estimate.mem === undefined || (Number.isSafeInteger(estimate.mem) && estimate.mem > 0), '--mem takes megabytes as a whole number');
   if (estimate.version !== undefined) { check(estimate.version.length > 0 && estimate.version.length <= 200, '--job-version takes 1 to 200 characters'); safe(estimate.version); }
+}
+
+/** Call only in the transaction that admits an authenticated role or claims its booking. */
+export function insertWaitingJob(s: Store, role: string, kind: string, command: string[], m: Machine, owner: number, estimate: Estimate): number {
   const need = needOf(s, kind, m.cores, estimate);
   // The command line is kept for job list; one that looks like it holds a secret keeps its program only.
   let shown = command.join(' ').slice(0, 500);
   try { safe(shown); } catch { shown = `${basename(command[0])} …`; }
-  return s.tx(() => {
-    // T3102: a new heavy job is refused while a build is installed, in the transaction that would queue it; nothing is queued.
-    const held = holdActive(s); check(!held, `Job not started: ${held ? holdReason(held) : ''}`, 4);
-    return s.run(
+  return s.run(
     "INSERT INTO jobs(workspace_id,role,kind,version,command,status,need_mb,cpu_need,margin,measured_mb,load_estimate,mem_estimate,pid,process_start,runner_ns,created_at) VALUES(?,?,?,?,?,'waiting',?,?,?,?,?,?,?,?,?,?)",
     s.ws, role, kind, estimate.version ?? null, shown, need.mb, need.cpus, need.margin, need.measured, estimate.load ?? null, estimate.mem ?? null, owner, processIdentity(owner), namespaces() ?? null, now()).lastInsertRowid;
-  });
 }
 
 let scopeWorks: boolean | undefined;
@@ -439,9 +456,14 @@ async function runProtectedJob(s:Store,options:RunOptions,assertProtection:()=>v
     await new Promise(done => setTimeout(done, SAMPLE_MS));
   }
   options.admitted?.(id);
-  const started = Date.now();
   if (said) log(`J${id} starts`);
+  return runStartedJob(s, id, options);
+}
 
+/** A claimed booking supplies just its already-admitted job and owner. No work is admitted here. */
+export async function runStartedJob(s: Store, id: number, options: RunOptions, claimedRole?: string): Promise<number> {
+  const log = options.log ?? ((line: string) => process.stderr.write(`sassato: ${line}\n`));
+  const started = Date.now();
   const scoped = canScope();
   const unit = `sassato-job-${id}-${process.pid}`;
   const child: ChildProcess = scoped
@@ -509,7 +531,13 @@ async function runProtectedJob(s:Store,options:RunOptions,assertProtection:()=>v
   s.tx(() => {
     const finished=s.run("UPDATE jobs SET status='done',exit_code=?,current_mb=0,peak_mb=?,cgroup_peak_mb=?,cpu_s=?,wall_s=?,orphans=?,ended_at=? WHERE id=? AND status='running'",
       status, peak || null, cgroupPeak || null, Math.round(cpu * 10) / 10, Math.round((Date.now() - started) / 100) / 10, orphans.length ? JSON.stringify(orphans) : null, now(), id);
-    if(finished.changes)s.event('job',s.requireActor(),'finished',{id:'J'+id,exit_code:status});
+    if (!finished.changes) return;
+    const detail = { id: 'J'+id, exit_code: status };
+    if (claimedRole) {
+      s.run(`INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at)
+        SELECT workspace_id,'job',role,role,'finished',?,ended_at FROM jobs WHERE id=? AND role=?`,
+        JSON.stringify(detail), id, claimedRole);
+    } else s.event('job',s.requireActor(),'finished',detail);
   });
   return status;
 }
@@ -525,7 +553,16 @@ export function listJobs(s: Store): Row {
   const open = s.all(`SELECT *, (${recordedOrphans}) AS has_orphans FROM jobs WHERE ${countedJobs} ORDER BY status DESC,id`);
   const growth = growthOf(open.filter(r => r.status === 'running'));
   const jobs = open.map(row => ({ ...shown(row), ...(row.has_orphans ? { leftover_processes: true } : {}) }));
-  return { jobs, available_mb: m.availableMb, room_mb: m.availableMb - growth - m.reserveMb, reserve_mb: m.reserveMb, cores: m.cores };
+  const at = Date.now();
+  const bookings = s.all(`SELECT b.id,b.role,b.job_id,coalesce(j.status,b.status) AS status,b.reason,
+      b.expires_at,b.dispatch_pid,b.dispatch_start,b.dispatch_ns
+    FROM job_bookings b LEFT JOIN jobs j ON j.id=b.job_id
+    WHERE b.workspace_id=? ORDER BY b.created_at DESC LIMIT 10`, s.ws)
+    .map(({ id, role, job_id, status, reason, ...dispatch }) => {
+      const refusal = status === 'waiting' ? waitingBookingRefusal(dispatch, at) : undefined;
+      return { id, role, job_id, status: refusal ? 'refused' : status, reason: refusal ?? reason };
+    });
+  return { jobs, bookings, available_mb: m.availableMb, room_mb: m.availableMb - growth - m.reserveMb, reserve_mb: m.reserveMb, cores: m.cores };
 }
 
 const median = (values: number[]) => {

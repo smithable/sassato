@@ -25,6 +25,7 @@ import { decideReplacement, launchAnchor, readReplacement } from './supervisor-r
 import { lateHandover, reportLateHandover, type LateHandover } from './supervisor-handover.js';
 import type { UnitHost } from './supervisor-unit.js';
 import { countBusyJobs, settleOrphans } from './jobs.js';
+import { reapJobBookings } from './job-bookings.js';
 
 const MINUTE = 60_000;
 /** A role with ready work is asked to save a checkpoint when its last one is older than this, once an hour. */
@@ -196,6 +197,11 @@ export function runRound(s: Store, now: number, io: RoundIo): { role: string; de
     if (gap || overtaken.length) io.log({ event: gap ? 'clock-gap' : 'clock-resume', previous: clock.previous, now, overtaken });
   }
   if (clock) clock.previous = now;
+  try {
+    const deferred = reapJobBookings(s, now);
+    if (deferred) io.log({ event: 'job-booking-cleanup-deferred', count: deferred });
+  }
+  catch (error) { io.log({ event: 'job-booking-cleanup-error', error: String((error as Error).message ?? error) }); }
   if (roles.length) {
     try { settleOrphans(s, { watcher: true }); }
     catch (error) { io.log({ event: 'job-settle-error', error: String((error as Error).message ?? error) }); }

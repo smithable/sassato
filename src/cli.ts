@@ -80,6 +80,7 @@ import { addReminder, cancelReminder, listReminders, readReminder } from './remi
 import { getNotificationProgress, parseIdleReceipt, parseScoredReceipt, saveNotificationProgress } from './notification-progress.js';
 import { saveCheckpoint } from './recovery-write.js';
 import * as jobs from './jobs.js';
+import { startBookedJob } from './job-bookings.js';
 import { placementWarning, renderPick, type PickResult } from './pick.js';
 import { pickWithAdvice } from './placement-advice.js';
 import { reviewAdvice } from './review-advice.js';
@@ -317,6 +318,8 @@ Control:    stop [ROLE...] [--all] [--timeout SECONDS | --no-wait | --force]
             pick and job run refuse, the supervisor starts no worker; ends with the new build or after 45 minutes
 Jobs:       job run --kind KIND [--wait | --no-wait] [--job-version TEXT] [--load more|same|less]
             [--mem MB] -- COMMAND [ARGS...] (heavy work: waits for room, measured)
+            job detach --kind KIND --log FILE [--job-version TEXT] [--load more|same|less]
+            [--mem MB] -- COMMAND [ARGS...] (a supervised worker books before starting a detached service)
             job list | job settle | job stats
             pick [--slots N] [--load X] [--mem MB] (read-only: the next tasks a worker could start)
 Read:       context [--brief] [--since EVENT_CURSOR] [--line-length N] | status [--line-length N]
@@ -420,7 +423,7 @@ export const allowed: Record<string,string[]> = {
   'role-notes show':[], 'role-notes set':['file','expect'],
   'wip show':[],'wip set':['current','next','notes','expect'],sessions:[], 'session register':['provider','session-id','pid','replace'],'session heartbeat':['session-id'],'session end':['session-id'],usage:['until'],
   stop:['all','timeout','no-wait','force'],'stop-status':['quiet','stop-file'],stopped:[],'resume-work':['all'],'hold set':[],'hold clear':[],'hold show':[],
-  context:['brief','since','limit','line-length'],status:['line-length'],'job run':['kind','wait','no-wait','job-version','load','mem'],'job list':[],'job settle':[],'job stats':[],pick:['slots','load','mem'],stats:['since','role','day'],'stats tasks':['since'],'stats trend':['days'],'stats reporting':['since','until'],'stats import-evidence':[],'stats import-tokens':[],search:['type','owner','status','since','limit','phrase','prefix','archived'],
+  context:['brief','since','limit','line-length'],status:['line-length'],'job run':['kind','wait','no-wait','job-version','load','mem'],'job detach':['kind','log','job-version','load','mem'],'job list':[],'job settle':[],'job stats':[],pick:['slots','load','mem'],stats:['since','role','day'],'stats tasks':['since'],'stats trend':['days'],'stats reporting':['since','until'],'stats import-evidence':[],'stats import-tokens':[],search:['type','owner','status','since','limit','phrase','prefix','archived'],
   'supervise add-roles':['roles','maximum','log'],'supervise withdraw':['reason'],'supervise attended':['attended','role'],'supervise enroll':['role','file'],'supervise attach':['role'],'supervise assignment':[],'supervise reconcile':['session-id'],'supervise ready':['file','expect'],'supervise status':['log'],'supervise unblock':['reason'],'supervise policy':['file'],'supervise retire':['reason','log'],'supervise start':['task','checkout'],'supervise check':['task','checkout'],'supervise run':['interval','log','locks','one-round'],'supervise log':['since','role','log','limit'],'supervise ping':[],'supervise ack':['generation'],
   'checkout register':['dir'],'checkout list':[],'checkout show':[],'checkout bind':['dir','task','provider','session-id','mode'],'checkout resolve':['task'],'checkout release':[],'brief save':['file','expect'],'brief show':[],
   'checkpoint show':[], 'checkpoint save':['current','next','notes','expect','evidence'], 'progress show':[], 'progress save':['cursor','expect','scored-receipt','idle-receipt','stop-file'],
@@ -1205,6 +1208,11 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         }
         case 'status': empty();result=a.status(s);break;
         case 'job run': {check(!(bool('wait')&&bool('no-wait')),'Choose --wait or --no-wait');process.exitCode=await (bool('no-wait')?jobs.startDetached:jobs.runJob)(s,{kind:need('kind'),wait:!bool('no-wait'),command:p.splice(0),estimate:{version:str('job-version'),load:str('load') as jobs.Estimate['load'],mem:num('mem')}});return;}
+        case 'job detach': {
+          result={booking:startBookedJob(s,{ kind:need('kind'), log:need('log'), command:p.splice(0),
+            estimate:{version:str('job-version'),load:str('load') as jobs.Estimate['load'],mem:num('mem')} })};
+          break;
+        }
         case 'job list': empty();result=jobs.listJobs(s);break;
         case 'job settle': empty();s.requireActor();result=s.tx(()=>jobs.settleOrphans(s));break;
         case 'job stats': empty();result=jobs.jobStats(s);break;
