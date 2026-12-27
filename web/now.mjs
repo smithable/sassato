@@ -42,17 +42,39 @@ const row = (main, note) => `<li><span>${main}</span>${note ? `<span class="subt
 const rows = (items) => `<ul class="rows">${items.join("")}</ul>`;
 const none = (text) => `<p class="subtle">${text}</p>`;
 
-function questionCard(item, { human, workspace, line }) {
+const since = (value, at) => {
+  const time = ago(value, at);
+  return time.includes(" ago</time>") ? `for ${time.replace(" ago</time>", "</time>")}` : `since ${time}`;
+};
+
+/** What a stuck task waits for, each part of it, and since when; as little as before where that may not be read. */
+function stuckRow(task, waits, { at, human, titles }) {
+  const { waits: held = [], after = [] } = waits?.tasks.get(task.id) ?? {};
+  const named = (id) => titles.has(id) ? taskLink(titles.get(id)) : escape(id);
+  const causes = [
+    ...held.map(({ role, on, question, reason, withheld }) => {
+      const who = escape(role ? role === human ? "you" : role : on ?? "something else");
+      return `${who}${question ? ` to answer ${escape(question)}` : ""}${withheld ? " (the reason is not shown here)" : reason ? `: ${escape(reason)}` : ""}`;
+    }),
+    ...(after.length ? [after.map(named).join(", ")] : []),
+  ];
+  // A time that may not be read leaves the whole unsaid: the others alone could make it look shorter than it is.
+  const first = held.every((wait) => wait.since) && held.map((wait) => wait.since).sort()[0];
+  return row(`${taskLink(task)} waits for ${causes.length ? causes.join("; and for ") : "something else"}`,
+    [task.owner && escape(task.owner), first && `stuck ${since(first, at)}`].filter(Boolean).join(", "));
+}
+
+function questionCard(item, { human, workspace, line, waited }) {
   const { list, index, other } = choices(item);
   const answer = list ? index >= 0 ? index + 1 : "NUMBER" : '"YOUR ANSWER"';
   const command = `sassato answer ${item.id} ${answer}${workspace ? ` --workspace ${workspace}` : ""} --as ${human}`;
-  return `<article class="card" id="${escape(item.id)}"><h3>${item.title === null ? "Title not shown: it may hold a password or key" : escape(item.title)}</h3>
+  return `<article class="card" id="${escape(item.id)}"><h3>${item.title === null ? "Title not shown: it may hold a password or key" : escape(item.title)}</h3>${waited ? `<p class="caption subtle">Has waited ${waited}</p>` : ""}
 ${item.withheld ? withheld : `<div class="words markdown">${markdown(item.question)}</div>`}${list}${other ? `<p class="words"><strong>Suggested:</strong> ${linked(other)}</p>` : ""}
 ${line ? `<p class="answer subtle">Its number is ${escape(item.id)}.</p>` : `<p class="answer"><span class="subtle">${index >= 0 ? "To answer with the suggested choice" : "To answer"}:</span> <code>${escape(command)}</code></p>`}</article>`;
 }
 
 /** Each of `off`'s reads that gave nothing: "refused" when a human has not allowed it, "failed" when it can be tried again. */
-export function nowPage({ at, tasks, sessions, questions, line, off = {} }, { human, workspace, allow } = {}) {
+export function nowPage({ at, tasks, sessions, questions, line, waits, off = {} }, { human, workspace, allow } = {}) {
   const parts = nowParts({ at, tasks, sessions, questions, human });
   const { older, yours, workers, blocked, reviews, working } = parts;
   const said = summary(parts), known = !off.questions && !off.sessions;
@@ -63,15 +85,16 @@ export function nowPage({ at, tasks, sessions, questions, line, off = {} }, { hu
   const waiting = [
     noQuestions && `<p class="notice">${noQuestions}</p>`,
     parts.questions.length && line && `<p class="subtle">${escape(line)}</p>`,
-    parts.questions.length && `<div class="said">${parts.questions.map((item) => questionCard(item, { human, workspace, line })).join("\n")}</div>`,
+    parts.questions.length && `<div class="said">${parts.questions.map((item) => questionCard(item, { human, workspace, line, waited: waits?.questions.has(item.id) && since(waits.questions.get(item.id), at) })).join("\n")}</div>`,
     yours.length && `${parts.questions.length ? "<h3>Tasks only you can do</h3>" : '<p class="subtle">Only you can do these:</p>'}${rows(yours.map((task) => row(taskLink(task))))}`,
     !parts.questions.length && !yours.length && none(noQuestions ? "No task waits for you." : "Nothing waits for you."),
     older && `<p class="caption subtle"><a href="/questions">${plural(older, "older question")}</a> came with an import.</p>`,
   ];
+  const titles = new Map(tasks.map((task) => [task.id, task]));
   const stuck = [
     ...workers.map((worker) => row(`<strong>${escape(worker.role)}</strong> ${worker.silent ? "is not answering" : "has stopped"}${worker.holds.length ? ` and has ${worker.holds.map(taskLink).join(", ")}` : ""}`,
       worker.seen ? `last sign ${ago(worker.seen, at)}` : "")),
-    ...blocked.map((task) => row(`${taskLink(task)} waits for something else`, task.owner ? escape(task.owner) : "")),
+    ...blocked.map((task) => stuckRow(task, waits, { at, human, titles })),
     ...reviews.map((task) => row(`${taskLink(task)} waits for a review`, `nobody took it, last change ${ago(task.updated, at)}`)),
   ];
   const inWork = working.map((task) => row(`${taskLink(task)}${task.status === "review" ? ` <span class="badge">${task.reviewed ? "Reviewed" : "In review"}</span>` : ""}`,

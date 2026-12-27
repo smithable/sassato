@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { cached, readChanges, readQuestions, readSaid, readSassato, readSessions, readStats, readTasks, refused } from "./read.mjs";
+import { cached, readChanges, readQuestions, readSaid, readSassato, readSessions, readStats, readTasks, readWaits, refused } from "./read.mjs";
 import { nowPage } from "./now.mjs";
 import { changesPage, errorPage, noHistoryPage, questionsPage, saidPage, sessionsPage, statsPage, tasksPage } from "./render.mjs";
 
@@ -35,8 +35,9 @@ export function pages(read, human, prices, workspace, line) {
     const off = {};
     const part = (name, load) => load.catch((error) => { off[name] = refused(error) ? "refused" : "failed"; });
     if (!human) off.questions = "nobody";
-    const [work, states, questions] = await Promise.all([tasks(), part("sessions", workers()), human && part("questions", readQuestions(read, human))]);
-    return nowPage({ at: Math.min(...[work, states, questions].filter(Boolean).map(({ at }) => at)), tasks: work.value, sessions: states?.value.sessions, questions: questions?.value, line: line ?? questions?.line, off },
+    // Without the waits, not allowed or not readable, the page says what it can say without them.
+    const [work, states, questions, waits] = await Promise.all([tasks(), part("sessions", workers()), human && part("questions", readQuestions(read, human)), readWaits(read).catch(() => undefined)]);
+    return nowPage({ at: Math.min(...[work, states, questions].filter(Boolean).map(({ at }) => at)), tasks: work.value, sessions: states?.value.sessions, questions: questions?.value, line: line ?? questions?.line, waits, off },
       { human, workspace, allow: allowing("/questions", human, workspace) });
   }
   // The tasks, and which of them wait on the human for an answer; without those when the questions could not be read, and why.
