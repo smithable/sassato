@@ -497,3 +497,47 @@ test('placement lists that pick bars entirely are warned about when set and by e
   setWorkspaceSettings(f.s, { placement_roles: [], placement_start_roles: [] });
   assert.equal(placementWarning(f.s), undefined);
 });
+
+test('named-task waits recheck the role inside the write transaction (T4234)', async (t) => {
+  for (const change of ['live', 'opted out', 'doing opted out']) await t.test(change, (t) => {
+    const f = fixture(t, { placement: ['a', 'b'] });
+    const id = f.as('human', () => addTask(f.s, { title: 'Named', owner: 'a', needs: 'opus' })).id;
+    if (change === 'doing opted out') f.s.run("UPDATE tasks SET status='doing' WHERE id=?", Number(id.slice(1)));
+    const real = f.s.tx.bind(f.s); let once = true;
+    f.s.tx = (fn) => {
+      if (once) {
+        once = false;
+        if (change === 'live') f.live('a');
+        else f.as('human', () => setWorkspaceSettings(f.s, { placement_roles: ['b'] }));
+      }
+      return real(fn);
+    };
+    f.round();
+    assert.equal(f.events('waiting').filter((e) => e.task === id).length, 0);
+  });
+});
+
+test('ineligible diagnostics recheck state and deduplication in the write transaction (T4234)', async (t) => {
+  for (const change of ['stop', 'opted out', 'busy', 'worker gone', 'duplicate']) await t.test(change, (t) => {
+    const f = fixture(t, { placement: ['a', 'b'] });
+    f.live('a');
+    f.as('human', () => setWorkspaceSettings(f.s, { finish_roles: ['b', 'c'] }));
+    const busy = change === 'busy' ? f.task('Now busy') : undefined;
+    if (busy) f.s.run("UPDATE tasks SET status='blocked' WHERE id=?", Number(busy.slice(1)));
+    const real = f.s.tx.bind(f.s); let once = true;
+    f.s.tx = (fn) => {
+      if (once) {
+        once = false;
+        if (change === 'stop') f.as('human', () => requestStop(f.s, ['lead']));
+        if (change === 'opted out') f.as('human', () => setWorkspaceSettings(f.s, { placement_roles: ['b'] }));
+        if (change === 'busy') f.s.run("UPDATE tasks SET status='doing', owner='a' WHERE id=?", Number(busy.slice(1)));
+        if (change === 'worker gone') f.s.run("UPDATE managed_workers SET state='exited' WHERE role='a'");
+        if (change === 'duplicate') f.as('lead', () => f.s.event(PLACEMENT, 'a', 'ineligible', { role: 'a', worker_id: 'w-a', generation: 1, reason: 'not in finish_roles' }));
+      }
+      return real(fn);
+    };
+    f.round();
+    assert.equal(f.events('ineligible').length, change === 'duplicate' ? 1 : 0);
+    assert.equal(f.log.filter((e) => e.step === 'not finished').length, 0);
+  });
+});
