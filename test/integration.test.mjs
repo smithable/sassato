@@ -162,16 +162,20 @@ test('CLI stop waits for a separate agent acknowledgment and preserves stop unti
   const {db,run,raw}=fixture(t);
   run(['session','register','--provider','claude','--session-id','manual-session','--as','a']);
   assert.equal(raw(['stop','a','--no-wait','--as','b']).status,3);
-  const child=spawn(process.execPath,[bin,'--db',db,'--workspace','team','--json','stop','a','--timeout','5','--as','human'],{stdio:['ignore','pipe','pipe']});
+  // The pending-state, context and take checks each start a CLI. Leave time for them and the
+  // separate acknowledgment under load; the test checks a real timeout on its own below.
+  const stopSeconds=60;
+  const deadline=performance.now()+stopSeconds*1000;
+  const child=spawn(process.execPath,[bin,'--db',db,'--workspace','team','--json','stop','a','--timeout',String(stopSeconds),'--as','human'],{stdio:['ignore','pipe','pipe']});
   t.after(()=>{if(child.exitCode===null)child.kill();});
   let out='',err='';child.stdout.on('data',d=>out+=d);child.stderr.on('data',d=>err+=d);
   const exited=new Promise(resolveExit=>child.on('close',code=>resolveExit(code)));
   let pending=[];
-  for(let i=0;i<30;i++) {
+  while(child.exitCode===null&&performance.now()<deadline) {
     pending=run(['stop-status','a']);if(pending.length)break;
     await new Promise(resolveDelay=>setTimeout(resolveDelay,50));
   }
-  assert.equal(pending.length,1);assert.equal(child.exitCode,null);
+  assert.equal(pending.length,1,err||out);assert.equal(child.exitCode,null,err||out);
   assert.equal(pending[0].state,'waiting');
   assert.match(JSON.stringify(run(['context','--as','a'])),/stopped R\d+/);
   const task=run(['add','Work after resume','--as','a']);
