@@ -792,7 +792,7 @@ on the task or on a new one owned by and for the relaying role. `--relayed-by` i
 | `mail release M1 --reason TEXT` | Hands mail to a kind that this generation claimed back to the kind, unacknowledged, with its reason; the slot does not claim it again ([kinds.md](kinds.md)) |
 | `ack M1 [M2 ...]` | Atomically mark up to 100 addressed messages done; validate the whole batch first; retries preserve timestamps |
 | `fact set KEY TEXT --source LOCATION [--checked-at ISO_DATE] [--expires DATE\|none] [--expect VERSION] [--answers T1] [--guard WORD,WORD\|none]` | Create/correct shared fact; updates require expected version. `--answers` marks the open human task the fact answers: `humans` shows it as answered in the fact, and a human closes it. `--expires` (below) gives the fact an end |
-| `fact get KEY` / `fact history KEY` | Current fact (with `expired: true` once past its expiry) or its immutable revisions |
+| `fact get KEY` / `fact history KEY` | Current fact, printed whole with its source and check date (with `expired: true` once past its expiry), or its immutable revisions |
 | `facts [--limit N]` | List facts, expired ones marked `expired: true` |
 | `prune [--days N] [--section NAME[,NAME]] [--line-length N]` | Read-only listing of what may be closed, dropped or corrected, one section per rule ([prune.md](prune.md)) |
 | `forgotten [--days N] [--section NAME[,NAME]] [--limit N] [--line-length N]` | Read-only listing of what nobody has looked at: unowned and parked work, unread mail, mail read and not handled, quiet topics, waiting questions and unread answers, untouched feedback ([forgotten.md](forgotten.md)) |

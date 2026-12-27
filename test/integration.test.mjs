@@ -192,3 +192,23 @@ test('CLI stop waits for a separate agent acknowledgment and preserves stop unti
   const forced=raw(['stop','a','--force','--as','human']);
   assert.equal(forced.status,4);assert.ok(JSON.parse(forced.stdout).signals.some(signal=>signal.status==='refused'));
 });
+
+test('fact get prints a long fact whole, and a cut line in facts names the command',t=>{
+  const {dir,db,run}=fixture(t);
+  const long=`${'A rule in many words. '.repeat(100)}The last sentence.`;
+  assert.ok(long.length>=2000);
+  run(['fact','set','decisions/long',long,'--source','the chat, said 1','--as','a']);
+  const plain=args=>{const r=spawnSync(process.execPath,[bin,'--db',db,'--workspace','team',...args],{cwd:dir,encoding:'utf8',env:{...process.env,SASSATO_ROLE:'',SASSATO_WORKSPACE:'',SASSATO_DB:''}});assert.equal(r.status,0,r.stderr);return r.stdout;};
+  const one=plain(['fact','get','decisions/long']);
+  assert.ok(one.includes(long),'the whole text');
+  assert.match(one,/Source: the chat, said 1\nChecked: \d{4}-/);
+  const list=plain(['facts']);
+  assert.ok(!list.includes('The last sentence.'));
+  assert.match(list,/… \(cut: sassato fact get decisions\/long\)/);
+  // A key that is no plain word is never put in a command: the fact's number is, and it works.
+  const odd=run(['fact','set','team rules; rm x',long,'--source','the chat','--as','a']);
+  const cut=plain(['facts']).split('\n').find(line=>line.includes('team rules'));
+  const [,id]=/… \(cut: sassato show (F\d+)\)/.exec(cut)??[];
+  assert.equal(id,odd.id,cut);
+  assert.ok(plain(['show',id]).includes('The last sentence.'));
+});
