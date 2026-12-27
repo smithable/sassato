@@ -11,7 +11,9 @@ import { admit, insertWaitingJob, machine, parentOfStat, releaseStale, validateJ
 import { Store, type Row } from './storage.js';
 
 const CLAIM_MS = 3 * 60_000;
+const CLEANUP_RETRY_MS = 60_000;
 const MAX_FILE = 256 * 1024;
+const EXPIRED = 'the detached booking expired before start';
 const bookingId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const runner = fileURLToPath(new URL('./job-booking-runner.js', import.meta.url));
 
@@ -58,18 +60,28 @@ function privateDirectory(path: string): void {
 }
 
 /** Reap in the supervised round even if systemd never reached the claim runner. */
-export function reapJobBookings(s: Store, at = Date.now()): void {
-  const due = `workspace_id=? AND claim_removed_at IS NULL AND (status<>'waiting' OR expires_at<=?)`;
-  if (!s.get(`SELECT 1 FROM job_bookings WHERE ${due} LIMIT 1`, s.ws, at)) return;
+export function reapJobBookings(s: Store, at = Date.now()): number {
+  const due = `workspace_id=? AND claim_removed_at IS NULL AND (status<>'waiting' OR expires_at<=?)
+    AND (claim_retry_at IS NULL OR claim_retry_at<=?)`;
+  if (!s.get(`SELECT 1 FROM job_bookings WHERE ${due} LIMIT 1`, s.ws, at, at)) return 0;
   const ids = s.tx(() => {
-    s.run(`UPDATE job_bookings SET status='refused', reason='the detached booking expired before start'
-      WHERE workspace_id=? AND status='waiting' AND expires_at<=?`, s.ws, at);
-    return s.all(`SELECT id FROM job_bookings WHERE ${due} ORDER BY expires_at LIMIT 32`, s.ws, at);
+    s.run(`UPDATE job_bookings SET status='refused', reason=?
+      WHERE workspace_id=? AND status='waiting' AND expires_at<=?`, EXPIRED, s.ws, at);
+    return s.all(`SELECT id FROM job_bookings WHERE ${due}
+      ORDER BY coalesce(claim_retry_at,created_at),id LIMIT 32`, s.ws, at, at);
   });
+  let deferred = 0;
   for (const { id } of ids) {
-    removeClaim(claimPath(s.path, id));
-    s.run('UPDATE job_bookings SET claim_removed_at=? WHERE workspace_id=? AND id=?', at, s.ws, id);
+    try { removeClaim(claimPath(s.path, id)); }
+    catch {
+      s.run('UPDATE job_bookings SET claim_retry_at=? WHERE workspace_id=? AND id=? AND claim_removed_at IS NULL',
+        at + CLEANUP_RETRY_MS, s.ws, id);
+      deferred++;
+      continue;
+    }
+    s.run('UPDATE job_bookings SET claim_removed_at=?,claim_retry_at=NULL WHERE workspace_id=? AND id=?', at, s.ws, id);
   }
+  return deferred;
 }
 
 export function bookJob(s: Store, request: BookingRequest, at = Date.now()): Claim {
@@ -141,8 +153,8 @@ export function removeClaim(path: string): void {
 }
 
 /** No workspace actor is assigned to the unit. This connection cannot migrate or register a worker. */
-export function bookingStore(claim: Claim): Store {
-  const store = new Store(claim.request.db, undefined, { existingSchema: true, managedCredentials: {} });
+export function bookingStore(claim: Claim, busyTimeout?: number): Store {
+  const store = new Store(claim.request.db, undefined, { existingSchema: true, managedCredentials: {}, busyTimeout });
   try { store.use(claim.request.workspace); return store; }
   catch (error) { store.close(); throw error; }
 }
@@ -166,7 +178,7 @@ export function dispatchBooking(s: Store, claim: Claim, role: string): boolean {
     const row = lookup(s, claim, role);
     const at = Date.now();
     if (row.expires_at <= at && !row.dispatch_pid && row.status !== 'started') {
-      s.run("UPDATE job_bookings SET status='refused',reason='the detached booking expired before start' WHERE id=? AND status='waiting'", row.id);
+      s.run("UPDATE job_bookings SET status='refused',reason=? WHERE id=? AND status='waiting'", EXPIRED, row.id);
       return false;
     }
     waiting(row, at);
@@ -224,11 +236,35 @@ export function cancelBooking(s: Store, claim: Claim, role: string, reason: stri
   });
 }
 
-/** A committed refusal is the only expiry result that may signal the queued gate. */
-export function expireDispatch(cancel: () => boolean, onRefused: () => void): void {
-  let refused: boolean;
-  try { refused = cancel(); } catch { return; }
-  if (refused) onRefused();
+type DispatchExpiry = 'refused' | 'settled' | 'retry';
+
+/** Reconcile the live dispatch even when the supervisor committed the expiry first. */
+export function reconcileDispatchExpiry(s: Store, claim: Claim, role: string, at?: number): DispatchExpiry {
+  return s.tx(() => {
+    const row = lookup(s, claim, role);
+    check(row.dispatch_pid === process.pid && processIdentity(process.pid) === row.dispatch_start,
+      'Detached job expiry does not belong to this dispatch', 4);
+    if (row.status === 'started' || row.job_id !== null) return 'settled';
+    if (row.expires_at > (at ?? Date.now())) return 'retry';
+    if (row.status === 'waiting') {
+      s.run("UPDATE job_bookings SET status='refused',reason=? WHERE id=?", EXPIRED, row.id);
+      return 'refused';
+    }
+    return row.reason === EXPIRED ? 'refused' : 'settled';
+  });
+}
+
+/** Retry an uncertain result while the gate is live. Only a confirmed refusal may signal it. */
+export function watchDispatchExpiry(expires: number, reconcile: () => DispatchExpiry, onRefused: () => void): () => void {
+  const retryMs = 1000;
+  const attempt = () => {
+    let result: DispatchExpiry = 'retry';
+    try { result = reconcile(); } catch { /* a locked or unavailable store proves no refusal */ }
+    if (result === 'refused') onRefused();
+    else if (result === 'retry') timer = setTimeout(attempt, Math.max(retryMs, expires - Date.now()));
+  };
+  let timer = setTimeout(attempt, Math.max(0, expires - Date.now()));
+  return () => clearTimeout(timer);
 }
 
 const workerEnvironment = [

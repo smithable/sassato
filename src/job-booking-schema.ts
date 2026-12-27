@@ -15,6 +15,7 @@ CREATE TABLE job_bookings (
   job_id INTEGER REFERENCES jobs(id),
   reason TEXT,
   claim_removed_at INTEGER,
+  claim_retry_at INTEGER,
   FOREIGN KEY(workspace_id,role) REFERENCES roles(workspace_id,name)
 );
 CREATE INDEX job_bookings_waiting ON job_bookings(expires_at) WHERE status='waiting';

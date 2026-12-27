@@ -197,7 +197,10 @@ export function runRound(s: Store, now: number, io: RoundIo): { role: string; de
     if (gap || overtaken.length) io.log({ event: gap ? 'clock-gap' : 'clock-resume', previous: clock.previous, now, overtaken });
   }
   if (clock) clock.previous = now;
-  try { reapJobBookings(s, now); }
+  try {
+    const deferred = reapJobBookings(s, now);
+    if (deferred) io.log({ event: 'job-booking-cleanup-deferred', count: deferred });
+  }
   catch (error) { io.log({ event: 'job-booking-cleanup-error', error: String((error as Error).message ?? error) }); }
   if (roles.length) {
     try { settleOrphans(s, { watcher: true }); }

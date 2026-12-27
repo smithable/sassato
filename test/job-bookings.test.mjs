@@ -2,13 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { initWorkspace } from '../dist/admin.js';
 import { requestStop } from '../dist/control.js';
-import { bookJob, dispatchBooking, expireDispatch, reapJobBookings, startBookedJob, writeClaim } from '../dist/job-bookings.js';
+import { bookJob, bookingStore, dispatchBooking, reapJobBookings, reconcileDispatchExpiry, startBookedJob, watchDispatchExpiry, writeClaim } from '../dist/job-bookings.js';
 import { listJobs } from '../dist/jobs.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
 import { Store } from '../dist/storage.js';
@@ -177,9 +177,60 @@ exec "$@"
 test('a failed expiry cancellation does not signal an ongoing payload', async () => {
   const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 250)'], { stdio: 'ignore' });
   const ended = once(child, 'exit');
-  expireDispatch(() => { throw new Error('fixture: database is busy'); }, () => child.kill('SIGTERM'));
-  assert.deepEqual(await ended, [0, null]);
+  const stop = watchDispatchExpiry(Date.now(), () => { throw new Error('fixture: database is busy'); }, () => child.kill('SIGTERM'));
+  try { assert.deepEqual(await ended, [0, null]); }
+  finally { stop(); }
 });
+
+for (const sweepFirst of [false, true]) {
+  test(`the expiry timer releases the gate when ${sweepFirst ? 'the sweep' : 'the timer'} commits first`, t => {
+    const f = fixture(t), { claim } = f.book();
+    dispatchBooking(f.admin, claim, 'a');
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: claim.expires - 1 });
+    if (sweepFirst) reapJobBookings(f.admin, claim.expires);
+    let signals = 0;
+    const stop = watchDispatchExpiry(claim.expires, () => reconcileDispatchExpiry(f.admin, claim, 'a'), () => {
+      assert.equal(f.status().status, 'refused');
+      signals++;
+    });
+    t.after(stop);
+    t.mock.timers.tick(1);
+    if (!sweepFirst) reapJobBookings(f.admin);
+    t.mock.timers.tick(1000);
+    assert.equal(signals, 1);
+  });
+}
+
+for (const admitted of [false, true]) {
+  test(`a busy expiry retries and ${admitted ? 'leaves a started job alone' : 'releases a waiting gate'}`, t => {
+    const f = fixture(t), { claim } = f.book();
+    dispatchBooking(f.admin, claim, 'a');
+    const expiry = bookingStore(claim, 0);
+    t.after(() => expiry.close());
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: claim.expires - 1 });
+    let attempts = 0, signals = 0;
+    const stop = watchDispatchExpiry(claim.expires, () => {
+      attempts++;
+      return reconcileDispatchExpiry(expiry, claim, 'a');
+    }, () => { signals++; });
+    t.after(stop);
+
+    f.admin.db.exec('BEGIN IMMEDIATE');
+    try {
+      t.mock.timers.tick(1);
+      assert.equal(attempts, 1);
+      assert.equal(signals, 0);
+      assert.equal(f.status().status, 'waiting');
+    } finally { f.admin.db.exec('ROLLBACK'); }
+    if (admitted) f.admin.run("UPDATE job_bookings SET status='started' WHERE id=?", claim.id);
+    t.mock.timers.tick(1000);
+    assert.equal(attempts, 2);
+    assert.equal(signals, admitted ? 0 : 1);
+    assert.equal(f.status().status, admitted ? 'started' : 'refused');
+    t.mock.timers.tick(1000);
+    assert.equal(attempts, 2);
+  });
+}
 
 test('the supervisor sweep persists abandonment and removes a file left before dispatch', t => {
   const f = fixture(t), { claim, file } = f.book();
@@ -187,6 +238,24 @@ test('the supervisor sweep persists abandonment and removes a file left before d
   assert.equal(f.status().status, 'refused');
   assert.equal(existsSync(file), false);
   assert.deepEqual(listJobs(f.admin).jobs, []);
+});
+
+test('bad claim directories are deferred without starving later files in or beyond the batch', t => {
+  const f = fixture(t), start = Date.now() - 10 * 60_000;
+  const expired = Array.from({ length: 34 }, (_, index) => f.book(start + index));
+  for (const [index, { file }] of expired.entries()) if (index !== 1 && index !== 33) chmodSync(dirname(file), 0o750);
+  const time = Date.now();
+  assert.equal(reapJobBookings(f.admin, time), 31);
+  assert.equal(existsSync(expired[1].file), false);
+  assert.equal(existsSync(expired[33].file), true);
+  assert.equal(reapJobBookings(f.admin, time + 1), 1);
+  assert.equal(existsSync(expired[33].file), false);
+  const first = expired[0];
+  assert.equal(existsSync(first.file), true);
+  assert.equal(f.admin.get('SELECT claim_removed_at FROM job_bookings WHERE id=?', first.claim.id).claim_removed_at, null);
+  chmodSync(dirname(first.file), 0o700);
+  reapJobBookings(f.admin, time + 60_001);
+  assert.equal(existsSync(first.file), false);
 });
 
 test('failing to remove the admitted claim cannot leave a running job without a payload', t => {
