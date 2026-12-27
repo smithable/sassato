@@ -80,15 +80,30 @@ test('each open blocker with its time, what it waits for and its reason; the fin
 });
 
 test('a question gives its number and no words, and times only of the people this viewer may read', (t) => {
-  const { as, set, read, seen } = fixture(t);
-  const ask = (title, words, who) => as('b', ['ask-human', as('b', ['add', title]).id, words, '--for', who, '--options', 'Redword|Blueword']);
-  const mine = ask('Choose a colour', 'Which colour?', 'human'), other = ask('Choose a place', 'Which place?', 'second');
+  const { as, stuck, set, read, seen, raw } = fixture(t);
+  const ask = (id, words, who) => as('b', ['ask-human', id, words, '--for', who, '--options', 'Redword|Blueword']);
+  // The second task waits for both kinds: its question's time stays back, the other's is told.
+  const mine = ask(as('b', ['add', 'Choose a colour']).id, 'Which colour?', 'human');
+  const other = ask(stuck('Choose a place', 'Rain', ['--kind', 'external', '--waits-on', 'the weather']), 'Which place?', 'second');
   assert.equal(set('--waits-viewers', 'eye').status, 0);
-  assert.deepEqual(seen().questions, [], 'no person named, no time');
+  /** Whose times are told, as data and as text: of the question of human, the rain and the question of second. */
+  const told = () => {
+    const page = seen(), times = page.tasks.flatMap((task) => task.waits.map((wait) => wait.since !== null));
+    const text = raw(['waits-page', '--as', 'eye']).stdout;
+    assert.deepEqual([/^T1 since \S+ waits for human to answer/m, /^T2 since \S+ waits for the weather/m, /^T2 since \S+ waits for second to answer/m].map((line) => line.test(text)), times);
+    assert.match(text, /^T1 .*waits for human to answer H1$/m); assert.match(text, /^T2 .*waits for second to answer H2$/m); assert.doesNotMatch(text, /null/);
+    return [times, page.questions.map((q) => q.id)];
+  };
+  assert.deepEqual(told(), [[false, true, false], []], 'nobody named');
+  assert.equal(set('--question-viewers', '{"eye":["human","second"]}').status, 0);
+  assert.deepEqual(told(), [[true, true, true], [mine.id, other.id]], 'both named');
+  assert.equal(set('--question-viewers', '{"ear":["human","second"]}').status, 0);
+  assert.deepEqual(told(), [[false, true, false], []], 'taken back, and another viewer has them');
   assert.equal(set('--question-viewers', '{"eye":["human"],"ear":["second"]}').status, 0);
+  assert.deepEqual(told(), [[true, true, false], [mine.id]], 'one named');
   const { tasks, questions } = seen();
   assert.deepEqual(questions.map((q) => q.id), [mine.id]); assert.ok(Date.parse(questions[0].since) > Date.now() - 600_000);
-  assert.deepEqual(tasks.map((task) => task.waits.map(({ role, question, reason }) => [role, question, reason])), [[['human', mine.id, null]], [['second', other.id, null]]]);
+  assert.deepEqual(tasks.map((task) => task.waits.map(({ role, question, reason }) => [role, question, reason])), [[['human', mine.id, null]], [[null, null, 'Rain'], ['second', other.id, null]]]);
   assert.doesNotMatch(read('eye').stdout, /Which|colour|place|Redword/);
   as('human', ['answer', mine.id, 'Blueword']);
   assert.deepEqual(seen().questions, []);

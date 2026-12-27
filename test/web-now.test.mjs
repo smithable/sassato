@@ -99,25 +99,27 @@ test('a permission that is off, or a read that failed, is said plainly and hides
 
 test('why a task is stuck and how long a question has waited, only where that may be read', async (t) => {
   const data = {
-    tasks: [task('T1', { status: 'blocked', owner: 'b' }), task('T2', { status: 'blocked' }), task('T3', { status: 'blocked' }), task('T4', { status: 'blocked' }), task('T5')],
+    tasks: [task('T1', { status: 'blocked', owner: 'b' }), task('T2', { status: 'blocked' }), task('T3', { status: 'blocked' }), task('T4', { status: 'blocked' }), task('T5'), task('T6', { status: 'blocked' })],
     questions: [question('H1'), question('H2')],
   };
   const wait = (fields) => ({ since: ago(72), role: null, on: null, question: null, reason: null, withheld: false, ...fields });
   const waits = { questions: [{ id: 'H1', since: ago(5) }], tasks: [
     { id: 'T1', waits: [wait({ role: 'a', reason: 'The <b>key</b> is missing' }), wait({ since: ago(1), on: 'the weather', reason: 'Rain' })], after: ['T5', 'T99'] },
-    { id: 'T2', waits: [wait({ role: 'second', question: 'H9' })], after: [] }, { id: 'T3', waits: [wait({ role: 'alice', withheld: true })], after: [] }] };
+    { id: 'T2', waits: [wait({ role: 'second', question: 'H9' })], after: [] }, { id: 'T6', waits: [wait({ since: null, role: 'second', question: 'H8' }), wait({ on: 'the weather', reason: 'Rain' })], after: [] }, { id: 'T3', waits: [wait({ role: 'alice', withheld: true })], after: [] }] };
   const page = await (await serve(t, made({ ...data, waits })))('/'); inert(page);
   const now = parts(page.text), stuck = plain(now.Stuck);
   assert.match(stuck, /Title T1 waits for a: The &lt;b&gt;key&lt;\/b&gt; is missing; and for the weather: Rain; and for Title T5 , T99 b, stuck for 3 days/);
   assert.match(stuck, /Title T2 waits for second to answer H9 stuck for 3 days/);
   assert.match(stuck, /Title T3 waits for you \(the reason is not shown here\) stuck for 3 days/);
   assert.match(stuck, /Title T4 waits for something else/);
+  // A question whose time may not be read: no time for it, nor one that would leave it out.
+  assert.match(stuck, /Title T6 waits for second to answer H8; and for the weather: Rain(?! *stuck)/); assert.doesNotMatch(stuck, /null|1970|Invalid/);
   assert.match(plain(now['Waiting for you']), /Asks H1 Has waited for 5 hours .*Asks H2 Words of H2/);
   // Not allowed, or not readable: the page as it is without the permission, and nothing said of it.
   const [without, failed] = await Promise.all([{}, { off: { 'waits-page': 'failed' } }].map(async (more) => (await serve(t, made({ ...data, ...more })))('/')));
   for (const { status, text } of [without, failed]) {
     assert.equal(status, 200); assert.doesNotMatch(text, /private|Has waited|waits-page/);
-    assert.equal([...parts(text).Stuck.matchAll(/waits for something else/g)].length, 4);
+    assert.equal([...parts(text).Stuck.matchAll(/waits for something else/g)].length, 5);
   }
 });
 

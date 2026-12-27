@@ -58,7 +58,8 @@ function stuckRow(task, waits, { at, human, titles }) {
     }),
     ...(after.length ? [after.map(named).join(", ")] : []),
   ];
-  const first = held.map((wait) => wait.since).sort()[0];
+  // A time that may not be read leaves the whole unsaid: the others alone could make it look shorter than it is.
+  const first = held.every((wait) => wait.since) && held.map((wait) => wait.since).sort()[0];
   return row(`${taskLink(task)} waits for ${causes.length ? causes.join("; and for ") : "something else"}`,
     [task.owner && escape(task.owner), first && `stuck ${since(first, at)}`].filter(Boolean).join(", "));
 }
