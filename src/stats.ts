@@ -192,17 +192,26 @@ export function formatStats(r: Row): string {
 
 /** The spans in which a role held each task: from its own claim to the task's completion, drop, hand-over, release,
  * submission or another's claim (used by stats --day and by the token spread of stats tasks). */
-export function heldTasks(s: Store, role: string, until: string): { task: string; from: number; to: number }[] {
-  const out: { task: string; from: number; to: number }[] = [];
-  const open = new Map<string, number>();
-  for (const e of s.all(`SELECT entity_id,action,actor,detail,created_at FROM events_all WHERE workspace_id=? AND entity='task'
+type HeldTask = { task: string; from: number; to: number };
+export function heldTasks(s: Store, role: string, until: string): HeldTask[] {
+  return heldTasksByRole(s, [role], until).get(role)!;
+}
+
+export function heldTasksByRole(s: Store, roles: string[], until: string): Map<string, HeldTask[]> {
+  const spans = new Map<string, HeldTask[]>(roles.map(role => [role, []]));
+  if (!roles.length) return spans;
+  const open = new Map<string, { role: string; from: number }>();
+  for (const e of s.all(`SELECT entity_id,action,actor,created_at FROM events_all WHERE workspace_id=? AND entity='task'
       AND action IN ('claimed','completed','dropped','handed-off','released','submitted') AND created_at<? ORDER BY id`, s.ws, until)) {
+    const task = String(e.entity_id), previous = open.get(task);
+    const role = e.action === 'claimed' && spans.has(e.actor) ? String(e.actor) : undefined;
+    if (previous && previous.role === role) continue;
     const at = Date.parse(e.created_at);
-    if (e.action === 'claimed' && e.actor === role) { if (!open.has(e.entity_id)) open.set(e.entity_id, at); }
-    else if (open.has(e.entity_id)) { out.push({ task: e.entity_id, from: open.get(e.entity_id)!, to: at }); open.delete(e.entity_id); }
+    if (previous) { spans.get(previous.role)!.push({ task, from: previous.from, to: at }); open.delete(task); }
+    if (role !== undefined) open.set(task, { role, from: at });
   }
-  for (const [task, from] of open) out.push({ task, from, to: Infinity });
-  return out;
+  for (const [task, { role, from }] of open) spans.get(role)!.push({ task, from, to: Infinity });
+  return spans;
 }
 
 /**

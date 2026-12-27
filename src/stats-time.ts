@@ -1,7 +1,7 @@
 import { type Row, type Store } from './storage.js';
 import { check, name } from './errors.js';
 import { OWN_WRITE } from './mail-wait.js';
-import { heldTasks } from './stats.js';
+import { heldTasksByRole } from './stats.js';
 import { waiterAlive } from './waiter-beat.js';
 
 /**
@@ -28,11 +28,23 @@ export function timeTable(s: Store, options: TimeOptions): Row {
   const iso = (t: number) => new Date(t).toISOString();
   return s.snapshot(() => {
     const roles = role ? [role] : s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='agent' AND viewer IS NOT 1 ORDER BY name", s.ws).map(r => String(r.name));
+    const writesByRole = new Map<string, Row[]>(roles.map(r => [r, []]));
+    const nudgesByRole = new Map<string, Row[]>(roles.map(r => [r, []]));
+    if (roles.length) {
+      // Share the date-range reads across roles. There is no event timestamp index.
+      for (const e of s.all(`SELECT actor,entity,entity_id,action,detail,created_at FROM events WHERE workspace_id=? AND ${OWN_WRITE}
+        AND entity!='idle' AND created_at>=? AND created_at<? ORDER BY id`, s.ws, iso(start - WORKING_MINUTES * MINUTE), iso(end))) {
+        writesByRole.get(e.actor)?.push(e);
+      }
+      for (const e of s.all(`SELECT id,actor,entity,entity_id,action,detail FROM events WHERE workspace_id=? AND created_at>=? AND created_at<? AND (
+        entity='nudge' OR (entity='idle' AND action='reason') OR (entity='task' AND action='claimed')) ORDER BY id`, s.ws, iso(start), iso(end))) {
+        nudgesByRole.get(e.entity === 'nudge' ? e.entity_id : e.actor)?.push(e);
+      }
+    }
+    const heldByRole = heldTasksByRole(s, roles, iso(end));
     const rows = roles.map(r => {
-      const writes = s.all(`SELECT entity,entity_id,action,detail,created_at FROM events WHERE workspace_id=? AND actor=? AND ${OWN_WRITE}
-        AND entity!='idle' AND created_at>=? AND created_at<? ORDER BY id`, s.ws, r, iso(start - WORKING_MINUTES * MINUTE), iso(end));
-      // The task held at each moment: from the role's own claim to its completion, drop, hand-over, release, submission or another's claim.
-      const held = heldTasks(s, r, iso(end));
+      const writes = writesByRole.get(r)!;
+      const held = heldByRole.get(r)!;
       const waiters = waiterSpans(s, r, start, end, true, undefined, true);
       const minutes: Record<string, number> = {}, working: Record<string, number> = {}, waiting: Record<string, number> = {}, causes: Record<string, number> = {};
       let w = 0, sp = 0, lastWrite: { at: number; task: string } | undefined;
@@ -54,7 +66,7 @@ export function timeTable(s: Store, options: TimeOptions): Row {
         FROM events_all WHERE workspace_id=? AND entity='urgent-receipt' AND entity_id=? AND action='late' AND created_at>=? AND created_at<?`,
         s.ws, r, iso(start), iso(end))!;
       return { role: r, working_minutes: minutes.working ?? 0, waiting_minutes: minutes.waiting ?? 0, not_running_minutes: minutes.not_running ?? 0,
-        working: sorted(working), waiting: sorted(waiting), waiting_by_cause: sorted(causes), late_urgent_receipts: { count: late.count, longest_wait_seconds: late.longest_wait_seconds }, nudges: nudges(s, r, iso(start), iso(end)) };
+        working: sorted(working), waiting: sorted(waiting), waiting_by_cause: sorted(causes), late_urgent_receipts: { count: late.count, longest_wait_seconds: late.longest_wait_seconds }, nudges: nudges(s, r, nudgesByRole.get(r)!, iso(end)) };
     });
     return { day: options.day, from: iso(start), to: iso(end), roles: rows,
       working_means: `a write of the role's own in the ${WORKING_MINUTES} minutes before (not a checkpoint, a read, an idle reason or a waiter); time in a waiter running in the background while it writes counts as working`,
@@ -316,10 +328,7 @@ export function causeOf(text: string, humans: string[] = []): string | undefined
   return undefined;
 }
 
-function nudges(s: Store, role: string, from: string, to: string): Row {
-  const events = s.all(`SELECT id,entity,action,detail,created_at FROM events WHERE workspace_id=? AND created_at>=? AND created_at<? AND (
-      (entity='nudge' AND entity_id=?) OR (actor=? AND entity='idle' AND action='reason') OR (actor=? AND entity='task' AND action='claimed')) ORDER BY id`,
-    s.ws, from, to, role, role, role);
+function nudges(s: Store, role: string, events: Row[], to: string): Row {
   let sent = 0, answered = 0, escalated = 0, waiting = false;
   const reasons: string[] = [];
   for (const e of events) {
