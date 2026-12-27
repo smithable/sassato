@@ -91,9 +91,12 @@ export function bindCheckout(s:Store,input:BindCheckoutInput,admission?:'first-s
 export function currentBinding(s:Store,task?:string):Row {
   const row=s.get('SELECT * FROM checkout_bindings WHERE workspace_id=? AND role=? AND released_at IS NULL'+(task?' AND task_id=?':''),s.ws,s.requireActor(),...(task?[id(task,'T')]:[]));
   check(row,'No active checkout binding for this role/task',3);
+  assertBindingDirectory(row);
+  return row;
+}
+export function assertBindingDirectory(row: Row): void {
   const cwd=statSync(row.working_dir,{bigint:true});
   check(String(cwd.dev)===row.cwd_device && String(cwd.ino)===row.cwd_inode && realpathSync(row.working_dir)===row.working_dir,'Bound working directory was replaced or moved; explicit reconciliation is required',4);
-  return row;
 }
 export function resolveWorkerPath(s:Store,relativePath:string,task?:string):Row {
   const binding=currentBinding(s,task),identity=inspectCheckout(s,binding.checkout_id,binding.working_dir);

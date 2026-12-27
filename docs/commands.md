@@ -1060,6 +1060,29 @@ recorded outcome, the human checks the actual result, releases any abandoned lau
 existing recovery procedure, and records the verified outcome with `grant reconcile G1 GU1 failed` or `succeeded`.
 The original one-shot approval commands continue to use their existing references and checks.
 
+## Offline alternate-provider admission
+
+A human can use `supervise alternate-check --file FILE --json` to stage a proposed Codex
+configuration for a Claude agent role. The version-1 JSON profile supplies `version`,
+`workspace`, `role`, `task`, `taskVersion`, `checkout`, `model`, `effort`, `sandbox`
+and `approval`. Use the current held task and registered checkout. Keep the returned
+`configuration_digest` and pass it as `--profile-digest SHA` when repeating the check.
+It covers the proposed settings, current role and supervisor policy, checkout and local
+Codex executable identity.
+
+The check acquires and releases the trusted role launch lock. It refuses STOP, an install
+hold, another reservation, an open waiter enrollment, or live or uncertain local session
+evidence. The raw-process check observes the registered checkout on the local machine.
+Direct starts outside the trusted lock are outside its synchronization guarantee. The
+command starts no provider or watcher and records no launch request. The digest is
+review evidence and grants no activation authority.
+
+`supervise session-identity ROLE --json` reports the verified identity of an existing
+reconciled supervised session. A human or that supervised role can read it. The
+generation, registered session and checkout binding must agree, and the process must
+still match its recorded identity. This read supplies evidence for a separate
+same-session Remote Control check.
+
 ## One-time reminders
 
 Use `sassato reminder add TEXT --at INSTANT` to leave a dated reminder for your
