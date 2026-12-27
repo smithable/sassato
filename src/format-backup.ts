@@ -1,18 +1,19 @@
-import { closeSync, fsyncSync, openSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { closeSync, fsyncSync, linkSync, openSync, readdirSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { check, fail } from './errors.js';
 
-const stem = (path: string): string => `${basename(path, '.db')}.format-`;
+// The whole file name: `state` and `state.db` may both be databases in one folder.
+const stem = (path: string): string => `${basename(path)}.format-`;
 const quoted = (path: string): string => /^[\w./-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`;
 
 /**
  * A copy of the database beside it, before a new version changes its format (T5042). The caller holds the write lock,
  * so nothing is written between the copy and the change; the copy is read through a connection of its own. It has its
- * name only once it is whole and on the disk. Without it the format is not changed.
+ * name only once it is whole and on the disk, and never takes the name of another file. Without it the format is not changed.
  */
-export function backupBeforeFormat(path: string, format: number): string {
-  const target = join(dirname(path), `${stem(path)}${format}-${new Date().toISOString().replaceAll(':', '-')}.db`), part = `${target}.${process.pid}.part`;
+export function backupBeforeFormat(path: string, format: number, at = new Date()): string {
+  const target = join(dirname(path), `${stem(path)}${format}-${at.toISOString().replaceAll(':', '-')}.db`), part = `${target}.${process.pid}.part`;
   let reserved = false;
   try {
     // Made here, empty and for the owner only: SQLite then writes into it.
@@ -23,9 +24,10 @@ export function backupBeforeFormat(path: string, format: number): string {
     try { check(Number(copy.prepare('PRAGMA user_version').get()!.user_version) === format, 'the copy is of another format', 1); } finally { copy.close(); }
     const file = openSync(part, 'r+');
     try { fsyncSync(file); } finally { closeSync(file); }
-    renameSync(part, target);
+    linkSync(part, target);
     const folder = openSync(dirname(target), 'r');
     try { fsyncSync(folder); } finally { closeSync(folder); }
+    rmSync(part);
     return target;
   } catch (error) {
     if (reserved) for (const file of [part, `${part}-journal`]) rmSync(file, { force: true });
@@ -45,5 +47,5 @@ export function newerFormatHelp(path: string, format: number, readable: number):
   } catch { /* the way forward is enough */ }
   const forward = `Its format is ${format} and this version reads up to ${readable}. Nothing was changed. Install the newer version again to go on`;
   if (!copies.length) return `${forward}, or restore a backup made with this version or an older one`;
-  return `${forward}. To go back to this version instead: stop all work, move ${path}, ${basename(path)}-wal and ${basename(path)}-shm aside, and run: sassato restore ${quoted(join(dirname(path), copies[0].file))} --db ${quoted(path)} (the copy made before the format changed; what was written later is not in it)`;
+  return `${forward}. To go back to this version instead: stop all work, move ${quoted(path)}, ${quoted(`${path}-wal`)} and ${quoted(`${path}-shm`)} aside, and run: sassato restore ${quoted(join(dirname(path), copies[0].file))} --db ${quoted(path)} (the copy made before the format changed; what was written later is not in it)`;
 }

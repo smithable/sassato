@@ -62,7 +62,7 @@ older database; normal writes also migrate automatically. The upgrade is atomic.
 Older CLIs refuse the newer schema.
 
 Before any change of the schema the new CLI copies the database to
-`NAME.format-OLD-TIME.db` beside it, under the lock the change is made with, and prints
+`FILE.format-OLD-TIME.db` beside it (`FILE` is its whole file name), under the lock the change is made with, and prints
 the path on standard error (`migrate --json` has it as `backup`). When the copy cannot be
 written, nothing is changed and the command ends with exit 3. An older CLI that meets the
 newer database names the newest copy it can read and the command that restores it. The

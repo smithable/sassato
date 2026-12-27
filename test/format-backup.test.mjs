@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { SCHEMA_VERSION } from '../dist/storage.js';
+import { backupBeforeFormat, newerFormatHelp } from '../dist/format-backup.js';
 
 /** A workspace with a task and mail, in a folder with a space and a quote in its name. */
 function fixture(t) {
@@ -45,7 +46,7 @@ test('the first write of a new version leaves the older database whole beside it
   const said = ok(['add', 'Written after the change', '--as', 'a', '--json']);
   assert.equal(copies().length, 1);
   const copy = join(dir, copies()[0]);
-  assert.match(copies()[0], /^state\.format-47-\d{4}-\d\d-\d\dT[\d-]+\.\d+Z\.db$/);
+  assert.match(copies()[0], /^state\.db\.format-47-\d{4}-\d\d-\d\dT[\d-]+\.\d+Z\.db$/);
   assert.ok(said.stderr.includes(`changed from 47 to ${SCHEMA_VERSION}`) && said.stderr.includes(copy), said.stderr);
   assert.equal(JSON.parse(said.stdout).title, 'Written after the change');
   assert.equal(statSync(copy).mode & 0o777, 0o600);
@@ -86,15 +87,15 @@ test('without room for the copy, or when the change fails, the database is as it
 test('an older version that meets a newer database says what to do, and its command goes back', (t) => {
   const { dir, db, run, ok, sql } = fixture(t);
   const newer = SCHEMA_VERSION + 1, at = '2026-01-02T03-04-05.678Z';
-  ok(['backup', join(dir, `state.format-${SCHEMA_VERSION}-${at}.db`), '--as', 'human']);
+  ok(['backup', join(dir, `state.db.format-${SCHEMA_VERSION}-${at}.db`), '--as', 'human']);
   // An earlier copy, one this version cannot read either, and a file that only looks like one.
-  for (const name of [`state.format-${SCHEMA_VERSION}-2025-01-02T03-04-05.678Z.db`, `state.format-${newer}-2027-01-02T03-04-05.678Z.db`, `state.format-1-$(touch x)-${at}.db`]) copyFileSync(db, join(dir, name));
+  for (const name of [`state.db.format-${SCHEMA_VERSION}-2025-01-02T03-04-05.678Z.db`, `state.db.format-${newer}-2027-01-02T03-04-05.678Z.db`, `state.db.format-1-$(touch x)-${at}.db`]) copyFileSync(db, join(dir, name));
   ok(['add', 'Written by the newer version', '--as', 'a']); sql(`PRAGMA user_version=${newer};`);
   for (const args of [['tasks'], ['add', 'x', '--as', 'a'], ['migrate']]) {
     const { status, stderr } = run(args);
     assert.equal(status, 3, args[0]);
     assert.match(stderr, new RegExp(`Its format is ${newer} and this version reads up to ${SCHEMA_VERSION}\\. Nothing was changed\\. Install the newer version again`));
-    assert.match(stderr, /stop all work, move .*state\.db, state\.db-wal and state\.db-shm aside/);
+    assert.match(stderr, /stop all work, move '\/.*\/state\.db', '\/.*\/state\.db-wal' and '\/.*\/state\.db-shm' aside/);
   }
   const command = /run: (sassato restore .*?) \(the copy/.exec(run(['tasks', '--json']).stderr.replaceAll('\\\\', '\\'))[1];
   assert.ok(command.includes(at), command);
@@ -103,6 +104,25 @@ test('an older version that meets a newer database says what to do, and its comm
   assert.equal(shell.status, 0, shell.stderr);
   const tasks = ok(['tasks']).stdout;
   assert.match(tasks, /Paint the shed/); assert.doesNotMatch(tasks, /newer version/);
+});
+
+test('the copies of two databases in one folder are never taken for each other', (t) => {
+  const { dir, db } = fixture(t), other = join(dir, 'state');
+  copyFileSync(db, other);
+  // The other's is the later one, the case where the newest of both would be the wrong one.
+  const own = backupBeforeFormat(db, SCHEMA_VERSION, new Date('2026-01-02T03:04:05.678Z')), others = backupBeforeFormat(other, SCHEMA_VERSION, new Date('2026-01-02T03:04:05.999Z'));
+  const named = (path) => /run: sassato restore '(.*?)' --db '(.*?)'/.exec(newerFormatHelp(path, SCHEMA_VERSION + 1, SCHEMA_VERSION).replaceAll("'\\''", '%')).slice(1).map((each) => each.replaceAll('%', "'"));
+  assert.deepEqual(named(db), [own, db]); assert.deepEqual(named(other), [others, other]);
+  rmSync(own); assert.doesNotMatch(newerFormatHelp(db, SCHEMA_VERSION + 1, SCHEMA_VERSION), /sassato restore/);
+});
+
+test('a copy never takes the place of another of the same moment', (t) => {
+  const { dir, db, ok, copies } = fixture(t), at = new Date('2026-01-02T03:04:05.678Z');
+  const first = backupBeforeFormat(db, SCHEMA_VERSION, at), before = all(first);
+  ok(['add', 'Written since', '--as', 'a']);
+  assert.throws(() => backupBeforeFormat(db, SCHEMA_VERSION, at), /The database was not changed: .*EEXIST/);
+  assert.deepEqual(all(first), before);
+  assert.deepEqual(copies(), [first.slice(dir.length + 1)]);
 });
 
 test('with no copy to go back to, it says so without naming one', (t) => {

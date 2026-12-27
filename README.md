@@ -46,7 +46,7 @@ The lines are joined with `&&`: when one fails, the rest are not run.
 
 A new version may change the database format the first time it writes, and an older
 version then refuses the database. Before that change sassato copies the database by itself,
-to a file beside it with the older format's number in its name (`sassato.format-54-….db`), and
+to a file beside it with the older format's number in its name (`sassato.db.format-54-….db`), and
 prints where. Such a copy is as private as the database, and stays until you delete it. It holds
 what was there when the new version first wrote; the way back below needs one of a quiet
 moment. So stop the workers and take a backup with the version
