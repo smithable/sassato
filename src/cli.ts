@@ -824,7 +824,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
       if(!readonly&&!['migrate','wake','wait','supervise run','stop','stopped','supervise reconcile','supervise ack'].includes(command)) try { mark=lastEvent(s); } catch { /* only a reminder */ }
       placement.drainReported();
       switch(command) {
-        case 'migrate': empty();result={schema:SCHEMA_VERSION,database:s.path};break;
+        case 'migrate': empty();result={schema:SCHEMA_VERSION,database:s.path,...(s.formatBackup?{backup:s.formatBackup}:{})};break;
         case 'workspace attach': {const path=arg('path');empty();result=a.attachWorkspace(s,path);break;}
         case 'workspace settings': empty();result=workspaceSettings(s);break;
         case 'codex versions': empty();result={accepted:workspaceSettings(s).codex_versions};break;

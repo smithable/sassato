@@ -1,10 +1,11 @@
 import { currentPrincipal, principalHistory, principalWriteGuards } from './principal-history.js';
 import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
-import { mkdirSync, existsSync, realpathSync, chmodSync } from 'node:fs';
+import { mkdirSync, existsSync, realpathSync, chmodSync, rmSync } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
-import { check, name, now, safe, id } from './errors.js';
+import { check, fail, name, now, safe, id } from './errors.js';
 import { newerBuildMessage } from './runtime-link.js';
+import { backupBeforeFormat, newerFormatHelp } from './format-backup.js';
 import { assertManagedIdentity,assertManagedWrite,type ManagedCredentials,type ManagedWriteMode } from './managed-generation.js';
 import { DEFERRED_MERGE_PARENT_MIGRATION, DEFERRED_REVIEW_MIGRATION } from './deferred-review-schema.js';
 import { STANDING_GRANT_MIGRATION } from './standing-grant-schema.js';
@@ -59,9 +60,11 @@ export class Store {
   private authorizedWriter:{workspace:number;actor:string|null}|null=null;
   private readonly credentials:ManagedCredentials;
   private busyExhausted = false;
+  /** The copy this connection made before it changed the format, if it did. */
+  formatBackup?: string;
   readonly onBusy?: (attempt: number) => void;
   private readonly managedWriteMode:ManagedWriteMode;
-  constructor(path: string, actor?: string, options: { readonly?: boolean; create?: boolean; existingSchema?: boolean; managedCredentials?:ManagedCredentials; managedWriteMode?:ManagedWriteMode; busyTimeout?: number; onBusy?: (attempt: number) => void } = {}) {
+  constructor(path: string, actor?: string, options: { readonly?: boolean; create?: boolean; existingSchema?: boolean; formatBackup?: boolean; managedCredentials?:ManagedCredentials; managedWriteMode?:ManagedWriteMode; busyTimeout?: number; onBusy?: (attempt: number) => void } = {}) {
     this.onBusy = options.onBusy;
     this.credentials=options.managedCredentials??{generation:process.env.SASSATO_WORKER_GENERATION,token:process.env.SASSATO_WORKER_TOKEN};
     this.managedWriteMode=options.managedWriteMode??'normal';
@@ -81,10 +84,10 @@ export class Store {
     if (!options.readonly && !options.existingSchema) {
       if (path !== ':memory:') chmodSync(path, 0o600);
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
-      this.migrate();
+      this.migrate(options.formatBackup ?? true);
     } else {
       const version = Number(this.get('PRAGMA user_version')?.user_version);
-      if (version > SCHEMA_VERSION) check(false, newerBuildMessage(), 3);
+      if (version > SCHEMA_VERSION) this.refuseNewer(version);
       check(version === SCHEMA_VERSION, 'Database schema requires a writable migration; run sassato migrate with this database', 3);
     }
     } catch (error) { this.db.close(); throw error; }
@@ -190,14 +193,20 @@ export class Store {
     safe([title, body]);
     this.run('INSERT INTO documents(workspace_id,type,entity_id,title,body,role,status,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id,type,entity_id) DO UPDATE SET title=excluded.title,body=excluded.body,role=excluded.role,status=excluded.status,updated_at=excluded.updated_at', this.ws,type,entityId,title,body,fields.role ?? null,fields.status ?? null,fields.updated_at ?? now());
   }
-  private migrate(): void {
+  private refuseNewer(version: number): never {
+    return fail(`${newerBuildMessage()}. ${newerFormatHelp(this.path, version, SCHEMA_VERSION)}`, 3);
+  }
+  private migrate(backup: boolean): void {
     const version = Number(this.get('PRAGMA user_version')?.user_version);
-    if (version > SCHEMA_VERSION) check(false, newerBuildMessage(), 3);
+    if (version > SCHEMA_VERSION) this.refuseNewer(version);
     if (version === SCHEMA_VERSION) return;
-    this.tx(() => {
+    try { this.tx(() => {
       // Re-read under the write lock: another CLI may have migrated while we waited.
       let current = Number(this.get('PRAGMA user_version')?.user_version);
-      if (current > SCHEMA_VERSION) check(false, newerBuildMessage(), 3);
+      if (current > SCHEMA_VERSION) this.refuseNewer(current);
+      if (current === SCHEMA_VERSION) return;
+      // A new database (0) has nothing to keep. Written under this lock, so the copy is what the change starts from.
+      if (backup && current > 0 && this.path !== ':memory:') this.formatBackup = backupBeforeFormat(this.path, current);
       // Index N upgrades version N to N+1.
       const steps: (string | (() => void))[] = [SCHEMA, MIGRATION_2, MIGRATION_3, MIGRATION_4, () => {
         const questionSequence = this.get("SELECT seq FROM sqlite_sequence WHERE name='questions'")?.seq ?? 0;
@@ -209,7 +218,12 @@ export class Store {
       MIGRATION_24, MIGRATION_25, MIGRATION_26, MIGRATION_27, MIGRATION_28, MIGRATION_29, MIGRATION_30,
       () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38, MIGRATION_39, MIGRATION_40, MIGRATION_41, MIGRATION_42, MIGRATION_43, MIGRATION_44, MIGRATION_45, MIGRATION_46, MIGRATION_47, MIGRATION_48, MIGRATION_49, MIGRATION_50, MIGRATION_51, DEFERRED_REVIEW_MIGRATION, DEFERRED_MERGE_PARENT_MIGRATION, STANDING_GRANT_MIGRATION, JOB_BOOKING_MIGRATION];
       for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
-    });
+    }); } catch (error) {
+      // Nothing changed, so the copy says nothing the database does not.
+      if (this.formatBackup) rmSync(this.formatBackup, { force: true });
+      throw error;
+    }
+    if (this.formatBackup) process.stderr.write(`sassato: the database format changed from ${version} to ${SCHEMA_VERSION}. The database as it was before is in ${this.formatBackup}\n`);
   }
   private cancelClosedQuestions(): void {
     // Older releases left pending decisions attached to closed work. Preserve the

@@ -203,7 +203,7 @@ advances handled notification progress or permits work in the frozen generation.
 | `disclose T1 safe\|security REASON` | Whether the changes page may show a task before its release. Any role marks a task `security`. `safe` is given by a human or by a role that neither holds the task nor wrote or recorded its merges, and covers the title, Verify line, feedback mark, category and pull requests as they are then: when one of them changes the task is held back again. A task that was ever marked `security` is made `safe` only by a human. |
 | `role set NAME --as alice [--provider NAME] [--model NAME] [--dir PATH] [--kind agent\|human]` | Create/change role; also supports --effort, --permission-mode, --sandbox, --approval; human required for permission changes |
 | `status` | Task counts, pending questions, blockers, stale claims, event cursor |
-| `migrate` | Apply pending schema migrations to the selected database; no workspace required |
+| `migrate` | Apply pending schema migrations to the selected database; no workspace required. When the format changes, here or at the first write of a new version, the database is first copied beside itself and the path is printed (T5042) |
 | `doctor` | Schema, SQLite/FTS availability, WAL/FULL, integrity and foreign-key checks |
 | `backup NEW_FILE --as alice` | Online consistent backup of **all workspaces**; no overwrite |
 | `restore BACKUP --db NEW_FILE [--force --as HUMAN]` | Validate and restore into a new file; never overwrite an existing database. Refused (exit 4) when a workspace's rules are older than the rule export beside the new file, unless a human accepts the older set with `--force` (recorded as a `rule-set` event) |

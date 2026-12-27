@@ -1,0 +1,53 @@
+# The ready file of a version (T5042). A human pushes the tag vX.Y.Z of a commit of main; this checks and packs that commit
+# and leaves the file on a draft release. Nothing is public until a human publishes the draft.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions: {}
+concurrency:
+  group: release-${{ github.ref }}
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: The tag names the package's version, on main, with its changes written down
+        run: bash scripts/release-check.sh "$GITHUB_REF_NAME"
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run smoke
+      - run: mv "$(npm pack --ignore-scripts --silent)" sassato.tgz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: package
+          path: sassato.tgz
+          if-no-files-found: error
+          retention-days: 7
+  # Apart from the job that runs the package's code: only this one may write, and it runs nothing of the repository.
+  draft:
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: package
+      - name: Leave a draft release with the file for a human to publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" sassato.tgz --draft --verify-tag --title "$GITHUB_REF_NAME" --notes "What changed is in CHANGELOG.md. The README has the install command."

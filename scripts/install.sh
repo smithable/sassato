@@ -220,7 +220,7 @@ SASSATO_DB="$into/proof.db" onws "$node_bin" bin/sassato.js migrate || die "migr
 SASSATO_DB="$into/proof.db" onws "$node_bin" bin/sassato.js doctor || die "doctor failed on the copy; nothing was installed"
 oldreads=1
 if ! SASSATO_DB="$into/proof.db" onws "$node_bin" "$old/bin/sassato.js" doctor >/dev/null 2>&1; then oldreads=0; echo "install.sh: warning: the old build cannot read the migrated schema, so a failure after the live migrate will NOT put the old build back" >&2; fi
-rm -f "$into"/proof.db*
+rm -f "$into"/proof.db* "$into"/proof.format-*   # the migrate above keeps a copy of the older format beside it (T5042)
 if [ "$dry" = 1 ]; then : > "$into/done"; armed=0; echo "dry run: the proof passed for $sha ($new_build); nothing was installed"; exit 0; fi
 
 if [ -n "$standing_use" ]; then
