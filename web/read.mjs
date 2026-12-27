@@ -130,6 +130,12 @@ export async function readQuestions(read, human) {
   return { at: Date.now(), value: questions, line };
 }
 
+/** Why tasks are stuck and since when questions wait, by number; read afresh too. */
+export async function readWaits(read) {
+  const { tasks, questions } = await read("waits-page");
+  return { tasks: new Map(tasks.map((task) => [task.id, task])), questions: new Map(questions.map((item) => [item.id, item.since])) };
+}
+
 /** What was merged in the last days, today included. Sassato holds back what may not be shown, at every request: nothing is kept here. */
 export async function readChanges(read, days) {
   const now = new Date();

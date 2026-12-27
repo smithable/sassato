@@ -54,6 +54,11 @@ A page whose permission a human never gave says that it is not switched on yet, 
 allows it, and the number of the open question that names its setting when that can be read. Now says in its own
 place which part it may not read, and shows the rest.
 
+Under Stuck, Now names the blocked tasks. Why each is stuck, and how long a question has waited, needs `waits-page`,
+which a human allows for the role: `sassato workspace set --waits-viewers web-viewer --as HUMAN`. Until then the page
+says only that a task waits for something else. It is read afresh at every request, so a permission taken back ends it at
+once. A reason is shown as a role wrote it, except for a security finding and where it may hold a secret.
+
 Session and task snapshots cache for ten seconds in memory. Loading a page triggers a
 refresh if needed. The task list shows titles, statuses, owners and update times, and
 searches titles and IDs. Session cards show checkpoint summaries and task IDs.

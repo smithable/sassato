@@ -31,12 +31,13 @@ const task = (id, fields = {}) => ({ id, title: `Title ${id}`, owner: null, stat
 const question = (id, fields = {}) => ({ id, title: `Asks ${id}`, question: `Words of ${id}`, options: ['Yes', 'No'], recommendation: 'No', asked_at: ago(2), asked_by: 'b', asked_by_self: false, task_id: null, ...fields });
 const refusal = () => { throw Object.assign(new Error('private refusal'), { code: 3 }); };
 /** Answers the page's reads from made-up data; a read named in `off` is refused or fails. */
-const made = ({ tasks = [], workers = [], questions = [], line, off = {} }, calls = []) => async (...argv) => {
+const made = ({ tasks = [], workers = [], questions = [], line, waits, off = {} }, calls = []) => async (...argv) => {
   calls.push(argv);
   if (off[argv[0]]) throw off[argv[0]] === 'refused' ? Object.assign(new Error('private refusal'), { code: 3 }) : new Error('private failure');
   if (argv[0] === 'tasks') return { items: tasks, has_more: false };
   if (argv[0] === 'supervise') return { workers };
   if (argv[0] === 'pending-questions') return { questions, ...(line ? { answer_line: line } : {}) };
+  if (argv[0] === 'waits-page' && waits) return { questions: [], more: false, tasks: [], ...waits };
   return refusal();
 };
 const worker = (role, state, work, fields = {}) => ({ role, session: { state, last_seen_at: ago(3) }, management: { state: 'running' }, responsiveness: { state: 'acknowledged' }, work, ...fields });
@@ -70,7 +71,7 @@ test('Now has its three parts, each task in one place only', async (t) => {
   assert.match(plain(now['Being worked on']), /1 finished today , 1 next/);
   assert.doesNotMatch(plain(page.text.replace(/<style>.*?<\/style>/s, '')), /overdue|blocked by/i);
   // Only what the viewer role reads for the other pages.
-  assert.deepEqual([...new Set(calls.map(([command]) => command))].sort(), ['pending-questions', 'supervise', 'tasks']);
+  assert.deepEqual([...new Set(calls.map(([command]) => command))].sort(), ['pending-questions', 'supervise', 'tasks', 'waits-page']);
 });
 
 test('an empty workspace, and a page nobody is named for, still say something useful', async (t) => {
@@ -94,6 +95,30 @@ test('a permission that is off, or a read that failed, is said plainly and hides
   assert.match(plain(failed.text), /questions could not be read just now.*Whether the workers answer could not be read just now.*Title T1/);
   for (const { text } of [off, failed]) assert.doesNotMatch(text, /private/);
   assert.equal((await (await serve(t, made({ ...data, off: { tasks: 'failed' } })))('/')).status, 503);
+});
+
+test('why a task is stuck and how long a question has waited, only where that may be read', async (t) => {
+  const data = {
+    tasks: [task('T1', { status: 'blocked', owner: 'b' }), task('T2', { status: 'blocked' }), task('T3', { status: 'blocked' }), task('T4', { status: 'blocked' }), task('T5')],
+    questions: [question('H1'), question('H2')],
+  };
+  const wait = (fields) => ({ since: ago(72), role: null, on: null, question: null, reason: null, withheld: false, ...fields });
+  const waits = { questions: [{ id: 'H1', since: ago(5) }], tasks: [
+    { id: 'T1', waits: [wait({ role: 'a', reason: 'The <b>key</b> is missing' }), wait({ since: ago(1), on: 'the weather', reason: 'Rain' })], after: ['T5', 'T99'] },
+    { id: 'T2', waits: [wait({ role: 'second', question: 'H9' })], after: [] }, { id: 'T3', waits: [wait({ role: 'alice', withheld: true })], after: [] }] };
+  const page = await (await serve(t, made({ ...data, waits })))('/'); inert(page);
+  const now = parts(page.text), stuck = plain(now.Stuck);
+  assert.match(stuck, /Title T1 waits for a: The &lt;b&gt;key&lt;\/b&gt; is missing; and for the weather: Rain; and for Title T5 , T99 b, stuck for 3 days/);
+  assert.match(stuck, /Title T2 waits for second to answer H9 stuck for 3 days/);
+  assert.match(stuck, /Title T3 waits for you \(the reason is not shown here\) stuck for 3 days/);
+  assert.match(stuck, /Title T4 waits for something else/);
+  assert.match(plain(now['Waiting for you']), /Asks H1 Has waited for 5 hours .*Asks H2 Words of H2/);
+  // Not allowed, or not readable: the page as it is without the permission, and nothing said of it.
+  const [without, failed] = await Promise.all([{}, { off: { 'waits-page': 'failed' } }].map(async (more) => (await serve(t, made({ ...data, ...more })))('/')));
+  for (const { status, text } of [without, failed]) {
+    assert.equal(status, 200); assert.doesNotMatch(text, /private|Has waited|waits-page/);
+    assert.equal([...parts(text).Stuck.matchAll(/waits for something else/g)].length, 4);
+  }
 });
 
 test("the answer in the workspace's own words takes the place of the command", async (t) => {
@@ -146,4 +171,10 @@ test('the page of a real made-up workspace, read as the viewer role', async (t) 
   assert.match(plain(now['Waiting for you']), /Which colour\?.*Red.*Blue.*sassato answer H\d+ 2 --workspace team --as human.*Sign the form/);
   assert.match(now.Stuck, /Paint the shed/); assert.doesNotMatch(text, /The key is missing/);
   assert.match(`${now.Stuck}${now['Being worked on']}`, /Build the shed/);
+  run('human', 'workspace', 'set', '--waits-viewers', 'web-viewer');
+  const told = parts(await get());
+  assert.match(plain(told.Stuck), /Paint the shed waits for b: The key is missing/);
+  assert.match(plain(told['Waiting for you']), /Has waited since just now/);
+  run('human', 'workspace', 'set', '--waits-viewers', 'none');
+  assert.doesNotMatch(await get(), /The key is missing|Has waited/);
 });
