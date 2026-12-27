@@ -205,4 +205,10 @@ test('fact get prints a long fact whole, and a cut line in facts names the comma
   const list=plain(['facts']);
   assert.ok(!list.includes('The last sentence.'));
   assert.match(list,/… \(cut: sassato fact get decisions\/long\)/);
+  // A key that is no plain word is never put in a command: the fact's number is, and it works.
+  const odd=run(['fact','set','team rules; rm x',long,'--source','the chat','--as','a']);
+  const cut=plain(['facts']).split('\n').find(line=>line.includes('team rules'));
+  const [,id]=/… \(cut: sassato show (F\d+)\)/.exec(cut)??[];
+  assert.equal(id,odd.id,cut);
+  assert.ok(plain(['show',id]).includes('The last sentence.'));
 });

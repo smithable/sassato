@@ -476,6 +476,8 @@ function kindLine(claims: Row[]): string {
   const now = !open ? 'unclaimed' : open.done_at ? `acked by ${open.role}` : `${open.delivered_at ? 'delivered to' : 'claimed by'} ${open.role}`;
   return back.length ? `${now}; given back ${back.length}× (${back.map(c => `${c.role}: ${c.release_reason}`).join(', ')})` : now;
 }
+// A key may hold spaces and shell punctuation: only a plain one goes into a command to copy.
+const wholeFact=(fact:Row):string=>/^[A-Za-z0-9][A-Za-z0-9._\/:-]*$/.test(String(fact.key))?`sassato fact get ${fact.key}`:`sassato show ${fact.id}`;
 function humanOutput(value: unknown, command?: string): string {
   if(command==='supervise check')return renderFirstStartCheck(value as ReturnType<typeof checkFirstStart>);
   if(Array.isArray(value)&&command==='ack')return `Acknowledged ${value.map((row:Row)=>row.message_id).join(', ')}.`;
@@ -595,7 +597,7 @@ function humanOutput(value: unknown, command?: string): string {
       const r = row as Row;
       const waited = r.age_days === undefined ? '' : ` (${[r.asked_by ? `asked by ${r.asked_by}` : null, `${r.age_days} d`, r.untouched ? 'untouched' : null].filter(Boolean).join(', ')})`;
       if (r.kind === 'question' || r.question) return `${r.id} ${r.task_id ?? ''} ${r.question}${waited}\n${r.options?.length ? `  Options: ${r.options.map((o: string,i: number)=>`${i+1}. ${o}`).join(' | ')}\n` : ''}${r.recommendation ? `  Recommend: ${r.recommendation}\n` : ''}${r.command ? `  Command: ${r.command}\n` : ''}`;
-      if (r.title || r.body || r.snippet) return [r.id,r.verified?r.verified.valid?`SIGNED with ${r.verified.by}'s passkey`:r.verified.valid===null?'signature not checked here':r.verified.edited?'edited since it was signed':'SIGNATURE NOT VALID':null,r.now?'NOW':r.urgent?'URGENT':null,r.status ?? r.state,Array.isArray(r.area)&&(r.type||r.area.length)?`[${[r.type,r.area?.join(',')].filter(Boolean).join(' ')}]`:null,r.owner ?? r.sender ?? r.role,r.title ?? r.key, command==='facts'&&String(r.body).replace(/\s+/g,' ').length>220?`${String(r.body).replace(/\s+/g,' ').slice(0,220)}… (cut: sassato fact get ${r.key})`:String(r.snippet ?? r.body ?? '').replace(/\s+/g,' ').slice(0,220), r.answered_in ? `answered in ${r.answered_in}` : null, waited ? waited.trim() : null].filter(v=>v!==null&&v!==undefined&&v!=='').join(' · ');
+      if (r.title || r.body || r.snippet) return [r.id,r.verified?r.verified.valid?`SIGNED with ${r.verified.by}'s passkey`:r.verified.valid===null?'signature not checked here':r.verified.edited?'edited since it was signed':'SIGNATURE NOT VALID':null,r.now?'NOW':r.urgent?'URGENT':null,r.status ?? r.state,Array.isArray(r.area)&&(r.type||r.area.length)?`[${[r.type,r.area?.join(',')].filter(Boolean).join(' ')}]`:null,r.owner ?? r.sender ?? r.role,r.title ?? r.key, command==='facts'&&String(r.body).replace(/\s+/g,' ').length>220?`${String(r.body).replace(/\s+/g,' ').slice(0,220)}… (cut: ${wholeFact(r)})`:String(r.snippet ?? r.body ?? '').replace(/\s+/g,' ').slice(0,220), r.answered_in ? `answered in ${r.answered_in}` : null, waited ? waited.trim() : null].filter(v=>v!==null&&v!==undefined&&v!=='').join(' · ');
       return JSON.stringify(r);
     }).join('\n');
   }
