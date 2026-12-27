@@ -86,6 +86,14 @@ function runnerGone(row: Row): boolean {
   return current ? !!bootOf(row.process_start) && current !== row.process_start : absent(row.pid);
 }
 
+/** A waiting booking expires only before registration. A registered gate is checked by process identity. */
+export function waitingBookingRefusal(row: Row, at: number): string | undefined {
+  if (row.dispatch_pid === null)
+    return row.expires_at <= at ? 'the detached booking expired before dispatch' : undefined;
+  return runnerGone({ pid: row.dispatch_pid, process_start: row.dispatch_start, runner_ns: row.dispatch_ns })
+    ? 'the detached job service is gone before admission' : undefined;
+}
+
 function releaseGone(s:Store,row:Row):void {
   const orphans = row.cgroup ? leftInScope(row.cgroup) : [];
   s.run("UPDATE jobs SET status='released',reason=?,orphans=?,ended_at=? WHERE id=?",
@@ -545,11 +553,15 @@ export function listJobs(s: Store): Row {
   const open = s.all(`SELECT *, (${recordedOrphans}) AS has_orphans FROM jobs WHERE ${countedJobs} ORDER BY status DESC,id`);
   const growth = growthOf(open.filter(r => r.status === 'running'));
   const jobs = open.map(row => ({ ...shown(row), ...(row.has_orphans ? { leftover_processes: true } : {}) }));
-  const bookings = s.all(`SELECT b.id, b.role, b.job_id,
-      CASE WHEN b.status='waiting' AND b.expires_at<=? THEN 'refused' ELSE coalesce(j.status,b.status) END AS status,
-      CASE WHEN b.status='waiting' AND b.expires_at<=? THEN 'the detached booking expired before start' ELSE b.reason END AS reason
+  const at = Date.now();
+  const bookings = s.all(`SELECT b.id,b.role,b.job_id,coalesce(j.status,b.status) AS status,b.reason,
+      b.expires_at,b.dispatch_pid,b.dispatch_start,b.dispatch_ns
     FROM job_bookings b LEFT JOIN jobs j ON j.id=b.job_id
-    WHERE b.workspace_id=? ORDER BY b.created_at DESC LIMIT 10`, Date.now(), Date.now(), s.ws);
+    WHERE b.workspace_id=? ORDER BY b.created_at DESC LIMIT 10`, s.ws)
+    .map(({ id, role, job_id, status, reason, ...dispatch }) => {
+      const refusal = status === 'waiting' ? waitingBookingRefusal(dispatch, at) : undefined;
+      return { id, role, job_id, status: refusal ? 'refused' : status, reason: refusal ?? reason };
+    });
   return { jobs, bookings, available_mb: m.availableMb, room_mb: m.availableMb - growth - m.reserveMb, reserve_mb: m.reserveMb, cores: m.cores };
 }
 

@@ -1,14 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { once } from 'node:events';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { initWorkspace } from '../dist/admin.js';
 import { requestStop } from '../dist/control.js';
-import { bookJob, bookingStore, dispatchBooking, reapJobBookings, reconcileDispatchExpiry, startBookedJob, watchDispatchExpiry, writeClaim } from '../dist/job-bookings.js';
+import { bookJob, dispatchBooking, reapJobBookings, startBookedJob, writeClaim } from '../dist/job-bookings.js';
 import { listJobs } from '../dist/jobs.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
 import { Store } from '../dist/storage.js';
@@ -47,7 +46,7 @@ function fixture(t) {
   executable(gate, `#!/bin/sh\n${gateEnvironment}exec "$@"\n`);
   const command = [process.execPath, '-e', "require('node:fs').writeFileSync(process.argv[1], 'ran')", ran];
   const request = { db, role: 'a', workspace: 'team', kind: 'other', command, estimate: {}, cwd: dir, payloadPath: process.env.PATH };
-  const env = { ...process.env, SASSATO_JOB_SCOPE: '0' };
+  const env = { ...process.env, SASSATO_JOB_SCOPE: '0', SASSATO_JOB_MEMINFO: memory };
   const book = testTime => {
     const claim = bookJob(worker, request, testTime);
     const file = writeClaim(claim);
@@ -56,8 +55,9 @@ function fixture(t) {
   };
   const run = (file, role='a') => spawnSync(process.execPath,
     ['--input-type=module', '-e', gateFixture, file, role, gate], { env, encoding:'utf8', timeout:20_000 });
+  const start = file => spawnSync(process.execPath, [runner, 'start', file, 'a'], { env, encoding:'utf8', timeout:20_000 });
   const status = () => admin.get('SELECT status,reason,job_id FROM job_bookings ORDER BY created_at DESC LIMIT 1');
-  return { admin, worker, dir, gate, gateEnvironment, executable, ran, request, book, run, status };
+  return { admin, worker, dir, gate, gateEnvironment, executable, ran, request, book, run, start, status };
 }
 
 test('a booking cannot start after its managed worker is replaced', t => {
@@ -174,63 +174,52 @@ exec "$@"
   assert.equal(listJobs(f.admin).bookings.find(row => row.id === booking).status, 'done');
 });
 
-test('a failed expiry cancellation does not signal an ongoing payload', async () => {
-  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 250)'], { stdio: 'ignore' });
-  const ended = once(child, 'exit');
-  const stop = watchDispatchExpiry(Date.now(), () => { throw new Error('fixture: database is busy'); }, () => child.kill('SIGTERM'));
-  try { assert.deepEqual(await ended, [0, null]); }
-  finally { stop(); }
+for (const [condition, set, refusal] of [
+  ['no new restriction', () => {}, undefined],
+  ['STOP', f => requestStop(f.admin, ['a']), /STOP requested/],
+  ['an install hold', f => f.admin.event('hold', 'install', 'set', { reason: 'fixture install' }), /install hold/],
+  ['a replacement worker', f => f.admin.run("UPDATE managed_workers SET generation=2 WHERE id='test-worker'"), /generation is stale/],
+]) {
+  test(`a registered job past the dispatch deadline checks ${condition} when the gate admits it`, t => {
+    const f = fixture(t), { claim, file } = f.book(Date.now() - 10 * 60_000);
+    t.mock.timers.enable({ apis: ['Date'], now: claim.expires - 1000 });
+    try { assert.equal(dispatchBooking(f.admin, claim, 'a'), true); }
+    finally { t.mock.timers.reset(); }
+    reapJobBookings(f.admin);
+    assert.equal(listJobs(f.admin).bookings[0].status, 'waiting');
+    assert.equal(existsSync(file), true);
+    set(f);
+    const result = f.start(file);
+    if (refusal) {
+      assert.equal(result.status, 4, result.stderr);
+      assert.match(result.stderr, refusal);
+      assert.equal(f.status().job_id, null);
+      assert.equal(existsSync(f.ran), false);
+    } else {
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(listJobs(f.admin).bookings[0].status, 'done');
+      assert.equal(existsSync(f.ran), true);
+    }
+  });
+}
+
+test('the sweep refuses a registered booking once its service is gone', t => {
+  const f = fixture(t), { claim, file } = f.book();
+  const code = `
+    import { bookingStore, dispatchBooking, readClaim } from './dist/job-bookings.js';
+    const claim = readClaim(process.argv[1]), store = bookingStore(claim);
+    try { if (!dispatchBooking(store, claim, 'a')) process.exitCode = 4; }
+    finally { store.close(); }
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', code, file], { encoding:'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(Date.now() < claim.expires);
+  assert.equal(f.status().status, 'waiting');
+  reapJobBookings(f.admin);
+  assert.equal(f.status().status, 'refused');
+  assert.match(f.status().reason, /service is gone/);
+  assert.equal(existsSync(file), false);
 });
-
-for (const sweepFirst of [false, true]) {
-  test(`the expiry timer releases the gate when ${sweepFirst ? 'the sweep' : 'the timer'} commits first`, t => {
-    const f = fixture(t), { claim } = f.book();
-    dispatchBooking(f.admin, claim, 'a');
-    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: claim.expires - 1 });
-    if (sweepFirst) reapJobBookings(f.admin, claim.expires);
-    let signals = 0;
-    const stop = watchDispatchExpiry(claim.expires, () => reconcileDispatchExpiry(f.admin, claim, 'a'), () => {
-      assert.equal(f.status().status, 'refused');
-      signals++;
-    });
-    t.after(stop);
-    t.mock.timers.tick(1);
-    if (!sweepFirst) reapJobBookings(f.admin);
-    t.mock.timers.tick(1000);
-    assert.equal(signals, 1);
-  });
-}
-
-for (const admitted of [false, true]) {
-  test(`a busy expiry retries and ${admitted ? 'leaves a started job alone' : 'releases a waiting gate'}`, t => {
-    const f = fixture(t), { claim } = f.book();
-    dispatchBooking(f.admin, claim, 'a');
-    const expiry = bookingStore(claim, 0);
-    t.after(() => expiry.close());
-    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: claim.expires - 1 });
-    let attempts = 0, signals = 0;
-    const stop = watchDispatchExpiry(claim.expires, () => {
-      attempts++;
-      return reconcileDispatchExpiry(expiry, claim, 'a');
-    }, () => { signals++; });
-    t.after(stop);
-
-    f.admin.db.exec('BEGIN IMMEDIATE');
-    try {
-      t.mock.timers.tick(1);
-      assert.equal(attempts, 1);
-      assert.equal(signals, 0);
-      assert.equal(f.status().status, 'waiting');
-    } finally { f.admin.db.exec('ROLLBACK'); }
-    if (admitted) f.admin.run("UPDATE job_bookings SET status='started' WHERE id=?", claim.id);
-    t.mock.timers.tick(1000);
-    assert.equal(attempts, 2);
-    assert.equal(signals, admitted ? 0 : 1);
-    assert.equal(f.status().status, admitted ? 'started' : 'refused');
-    t.mock.timers.tick(1000);
-    assert.equal(attempts, 2);
-  });
-}
 
 test('the supervisor sweep persists abandonment and removes a file left before dispatch', t => {
   const f = fixture(t), { claim, file } = f.book();

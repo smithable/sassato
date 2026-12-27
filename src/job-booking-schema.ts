@@ -12,6 +12,7 @@ CREATE TABLE job_bookings (
   status TEXT NOT NULL CHECK(status IN ('waiting','started','refused')),
   dispatch_pid INTEGER,
   dispatch_start TEXT,
+  dispatch_ns TEXT,
   job_id INTEGER REFERENCES jobs(id),
   reason TEXT,
   claim_removed_at INTEGER,

@@ -1167,8 +1167,10 @@ starts from a supervised worker's own shell. It uses the installed heavy-job gat
 the service output to the named log. The command returns a booking identifier when the
 service has been dispatched. In `job list`, the booking is waiting while it has no admitted
 job, and shows its job number and outcome once admission and execution happen.
-An unused booking expires after three minutes and does not reserve memory or CPU.
-The gate still goes first. A STOP or worker change before admission refuses the booking.
+A service has three minutes to register its booking. Once registered, it keeps its place
+in the gate queue while that service process lives. A service that disappears before admission
+has its booking refused. Bookings reserve no memory or CPU while waiting for the gate.
+The gate still goes first. A STOP, install hold, or worker change at admission refuses the booking.
 A job that has already started remains registered as busy and retains the existing signal handling.
 
 - **Need.** A kind asks for the highest peak memory of its last five runs that ended with

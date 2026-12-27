@@ -3,7 +3,7 @@ import { constants, userInfo } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AppError, check } from './errors.js';
-import { bookingStore, cancelBooking, claimJob, dispatchBooking, readClaim, reconcileDispatchExpiry, removeClaim, watchDispatchExpiry } from './job-bookings.js';
+import { bookingStore, cancelBooking, claimJob, dispatchBooking, readClaim, removeClaim } from './job-bookings.js';
 import { maintenancePolicy, REFUSED, runStartedJob } from './jobs.js';
 import { acquireSupervisorLock, type SupervisorLease } from './supervisor-locks.js';
 
@@ -16,13 +16,10 @@ export async function runGate(path: string, role: string,
   try {
     if (!dispatchBooking(s, claim, role)) {
       removeClaim(path);
-      check(false, 'Detached job booking expired before start', 4);
+      check(false, 'Detached job booking expired before dispatch', 4);
     }
   } catch (error) { s.close(); throw error; }
-  let probe: ReturnType<typeof bookingStore> | undefined;
   try {
-    // Keep an expiry probe from blocking gate signal handling behind the usual writer timeout.
-    const expiry = probe = bookingStore(claim, 250);
     const request = claim.request;
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
       !key.startsWith('SASSATO_') && !key.startsWith('GATE_') && !key.startsWith('HEAVY_JOB_')));
@@ -35,20 +32,16 @@ export async function runGate(path: string, role: string,
     const forward = (signal: NodeJS.Signals) => () => child.kill(signal);
     const signals = (['SIGINT','SIGTERM','SIGHUP'] as const).map(signal => [signal, forward(signal)] as const);
     for (const [signal, handler] of signals) process.on(signal, handler);
-    const stopExpiry = watchDispatchExpiry(claim.expires, () => reconcileDispatchExpiry(expiry, claim, role),
-      () => child.kill('SIGTERM'));
     try {
       return await new Promise<number>(done => {
         child.once('error', () => done(127));
         child.once('exit', (code, signal) => done(code ?? (signal ? 128 + constants.signals[signal] : 1)));
       });
     } finally {
-      stopExpiry();
       for (const [signal, handler] of signals) process.off(signal, handler);
     }
   } finally {
     try {
-      probe?.close();
       cancelBooking(s, claim, role, 'the detached job exited before admission');
     } finally { s.close(); removeClaim(path); }
   }
