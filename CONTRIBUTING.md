@@ -61,7 +61,17 @@ never in `CHANGELOG.md`, where two branches would clash. `npm run lint` checks t
 
 At a release: run `npm run changelog`, which moves every entry into the unreleased section, each once, and removes the
 files; take "— unreleased" and the comment under it off that section's heading; add the next version's
-`## VERSION — unreleased` above it and run `node scripts/changelog.mjs --seal`.
+`## VERSION — unreleased` above it and run `node scripts/changelog.mjs --seal`. Set the version in `package.json` and
+the lock file (`npm version VERSION --no-git-tag-version`). When that is merged, a human tags the merge commit and pushes
+the tag:
+
+```sh
+git tag vX.Y.Z COMMIT && git push origin vX.Y.Z
+```
+
+The Release workflow refuses a tag that is not the package's version, not on main or without its section in the
+changelog. It runs the checks, packs `sassato.tgz` and leaves it on a draft release, which a human reads and publishes.
+From then on the README's install command gives that version.
 
 ## Contribution terms
 

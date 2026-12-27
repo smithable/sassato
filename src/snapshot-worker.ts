@@ -21,7 +21,7 @@ async function tryOut(): Promise<unknown> {
   try {
     let folder = options.folder;
     if (options.s3) { folder = join(temp, 'fetched'); await fetchOffsite(options.s3, folder, options.key!); }
-    const { id, files } = extractSnapshot(folder, join(temp, 'out')), store = new Store(files[0].path);
+    const { id, files } = extractSnapshot(folder, join(temp, 'out')), store = new Store(files[0].path, undefined, { formatBackup: false });
     try { store.use(options.workspace); return { id, tasks: store.get('SELECT count(*) AS n FROM tasks WHERE workspace_id=?', store.ws)!.n }; } finally { store.close(); }
   } finally { rmSync(temp, { recursive: true, force: true }); }
 }

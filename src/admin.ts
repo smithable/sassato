@@ -204,7 +204,7 @@ export async function restoreDatabase(source: string, target: string, options: {
     const building=`${dest}.${process.pid}.restoring`;closeSync(openSync(building,'wx',0o600));
     try {
       await backup(db,building);
-      const restored = new Store(building);
+      const restored = new Store(building, undefined, { formatBackup: false });
       try {
         restored.run('INSERT OR IGNORE INTO restored_generations SELECT principal_id,generation FROM principal_generations');
       } finally { restored.close(); }

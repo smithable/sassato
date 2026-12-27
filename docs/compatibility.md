@@ -59,8 +59,14 @@ blindly retrying with its version. Completion references remain unverified metad
 Database schema 5 adds cancelled human questions and cancellation metadata. Run
 `sassato migrate --db PATH` with the new CLI before using read-only commands on an
 older database; normal writes also migrate automatically. The upgrade is atomic.
-Older CLIs refuse the newer schema. Keep a database backup before upgrading if you
-need the option to return to the old CLI.
+Older CLIs refuse the newer schema.
+
+Before any change of the schema the new CLI copies the database to
+`FILE.format-OLD-TIME.db` beside it (`FILE` is its whole file name), under the lock the change is made with, and prints
+the path on standard error (`migrate --json` has it as `backup`). When the copy cannot be
+written, nothing is changed and the command ends with exit 3. An older CLI that meets the
+newer database names the newest copy it can read and the command that restores it. The
+copies are never removed by sassato.
 
 Pending questions on already closed tasks are cancelled during migration; answered
 questions and original audit history are preserved. Reopening a task requires a new
