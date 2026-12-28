@@ -78,6 +78,11 @@ A workspace's named human relay may run `supervise start`, `supervise retire`, `
 `supervise add-roles`, `watch-close`, ordinary `launch` and `launch-unlock` on that human's word.
 The audit event records the human actor and the session in `relayed_by`.
 
+`supervise rebind-checkout ROLE --dry-run` previews replacing a verified retired worker's recreated
+start checkout. Apply with `--checkout OLD_ID --retirement E1 --fingerprint HEX --reason TEXT` as a
+human or a named relay with approval recorded for the exact command. See
+[rebinding a recreated start folder](supervisor.md#rebinding-a-recreated-start-folder) for the prerequisites.
+
 `supervise run [--interval SECONDS] [--one-round] [--log FILE] [--locks FILE,FILE]` is the local service (T2228; unit file `deploy/sassato-supervisor.service`, installed by a human; it runs as a role of its own, `--as supervisor`, made by a human at install and in no chain, since a report skips its reporter). Each round it looks at every
 role in the workspace setting `supervised_roles` (`workspace set --supervised b,c`, `none` clears; human only, agent
 roles only), decides, and acts only through sassato: a ping for a role with ready work that has written nothing for

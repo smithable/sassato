@@ -7,6 +7,7 @@
 // transaction.
 import type { Row, Store } from './storage.js';
 import { activeStop } from './control.js';
+import { CHECKOUT_REBIND } from './checkouts.js';
 import { send } from './coordination.js';
 import { holdActive, holdReason } from './install-hold.js';
 import { placementCheck, roleClasses } from './placement.js';
@@ -136,9 +137,15 @@ const saidWait = (s: Store, task: string, version: number, reason: string): bool
 
 /** The checkout the role's last generation worked in: a fresh start goes back to it. */
 export function lastCheckout(s: Store, role: string): string | undefined {
-  const e = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='retired' ORDER BY id DESC LIMIT 1", s.ws, role);
-  const id = e ? JSON.parse(e.detail).checkout_id : undefined;
-  return typeof id === 'string' ? id : undefined;
+  const e = s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='retired' ORDER BY id DESC LIMIT 1", s.ws, role);
+  if (!e) return;
+  const id = JSON.parse(e.detail).checkout_id;
+  if (typeof id !== 'string') return;
+  const rebound = s.get(`SELECT json_extract(detail,'$.checkout') AS checkout FROM events
+    WHERE workspace_id=? AND entity=? AND entity_id=? AND action='rebound' AND id>?
+      AND json_extract(detail,'$.retirement')=? AND json_extract(detail,'$.previous_checkout')=?
+    ORDER BY id DESC LIMIT 1`, s.ws, CHECKOUT_REBIND, role, e.id, e.id, id);
+  return rebound?.checkout ?? id;
 }
 
 interface Plan { outcome: Outcome; reason: string; role?: string; worker?: Row; evidence?: Row; checkout?: string; /** T4240: work for this kind */ kind?: string; until?: number }

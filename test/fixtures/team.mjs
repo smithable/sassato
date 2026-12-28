@@ -16,7 +16,15 @@ export const fixtureConfig=fileURLToPath(new URL('./team.json',import.meta.url))
 /** Takes migration 49 away (T4251): the archive of mail to a kind, the members' kinds and the run's counts as migration 31 made them. */
 const stripWriterGuards = [...principalWriteGuards.matchAll(/CREATE TRIGGER (principal_writer_\w+)/g)]
   .map(([,name]) => 'DROP TRIGGER '+name+'; ').join('');
-export const stripJobBookingsSql = `
+export const stripCheckoutRebindSql = `
+DROP INDEX registry_active_root;
+DROP INDEX registry_active_git_dir;
+ALTER TABLE registry_checkouts DROP COLUMN superseded_at;
+CREATE UNIQUE INDEX v55_root ON registry_checkouts(root);
+CREATE UNIQUE INDEX v55_git_dir ON registry_checkouts(git_dir);
+DELETE FROM schema_migrations WHERE version=56;
+`;
+export const stripJobBookingsSql = stripCheckoutRebindSql + `
 DROP TABLE job_bookings;
 DELETE FROM schema_migrations WHERE version=55;
 `;

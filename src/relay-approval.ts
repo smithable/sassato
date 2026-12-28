@@ -5,7 +5,7 @@ import { workspaceSettings } from './workspace-settings.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const RELAY_FLAGS = new Set(['approved-by-human', 'db', 'workspace', 'as', 'json']);
-const NAMED_TARGET = new Set(['role set', 'supervise unblock', 'schedule edit', 'schedule pause', 'schedule resume']);
+const NAMED_TARGET = new Set(['role set', 'supervise unblock', 'supervise rebind-checkout', 'schedule edit', 'schedule pause', 'schedule resume']);
 
 export interface Command {
   argv: string[];
@@ -187,6 +187,10 @@ export function beginRelayAction(s: Store, reference: string, command: Command, 
     if (command.name === GEMINI_RECONCILE) {
       check(question && does && covered.has(does),
         'Reconciling a Gemini claim through a relay requires the exact command approved on its question and answer', 4);
+    }
+    if (command.name === 'supervise rebind-checkout') {
+      check(question && does && covered.has(does),
+        'Rebinding through a relay requires the exact command approved on its question and answer', 4);
     }
     if (command.name === 'tier-batch') {
       // A batch needs a dedicated, unused message and a single explicit command

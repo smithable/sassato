@@ -13,6 +13,7 @@ export const COMMAND_NEEDS: Record<string, Needs> = {
   take: { words: ['task'] }, drop: NOTE, release: NOTE, reopen: NOTE, note: NOTE, submit: NOTE,
   resolve: { words: ['blocker', 'resolution'], text: true }, handoff: { words: ['task', 'role', 'summary'], text: true }, send: { words: ['recipient', 'message'], text: true },
   'fact set': { words: ['key', 'fact'], text: true, flags: ['source'] }, 'supervise retire': { words: ['role'], flags: ['reason'] },
+  'supervise rebind-checkout': { words: ['role'], flags: ['checkout', 'retirement', 'fingerprint', 'reason'] },
   'supervise withdraw': { words: ['role'], flags: ['reason'] }, 'supervise unblock': { words: ['role'], flags: ['reason'] },
 };
 
@@ -34,7 +35,8 @@ export function commandProblem({ v, positionals }: ReturnType<CommandReader['rea
   const needs = COMMAND_NEEDS[command];
   if (!needs) return;
   const last = needs.words.length - 1, empty = needs.text && rest.length >= needs.words.length && rest.slice(last).join(' ').trim().length === 0;
-  const missing = [...needs.words.slice(empty ? last : rest.length), ...(needs.flags ?? []).filter(flag => typeof v[flag] !== 'string' || v[flag].trim() === '').map(flag => `--${flag}`)];
+  const flags = command === 'supervise rebind-checkout' && v['dry-run'] ? [] : needs.flags ?? [];
+  const missing = [...needs.words.slice(empty ? last : rest.length), ...flags.filter(flag => typeof v[flag] !== 'string' || v[flag].trim() === '').map(flag => `--${flag}`)];
   if (missing.length) return `${command} also needs its ${missing.join(' and ')}`;
 }
 

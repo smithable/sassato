@@ -26,6 +26,7 @@ import { lateHandover, reportLateHandover, type LateHandover } from './superviso
 import type { UnitHost } from './supervisor-unit.js';
 import { countBusyJobs, settleOrphans } from './jobs.js';
 import { reapJobBookings } from './job-bookings.js';
+import { currentRetirement } from './supervisor-sessions.js';
 
 const MINUTE = 60_000;
 /** A role with ready work is asked to save a checkpoint when its last one is older than this, once an hour. */
@@ -140,13 +141,7 @@ export function lookAt(s: Store, role: string, now: number, locks: string[]): Lo
  * never taken for retired.
  */
 export function retiredRole(s: Store, role: string): boolean {
-  const last = s.get("SELECT id,action FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
-  if (last?.action !== 'retired') return false;
-  if (s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)) return false;
-  // T5100: the role's own waiter and sessions, looked up by index; one read with OR went through the whole log since the retirement.
-  return !s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND id>? AND action='armed' LIMIT 1", s.ws, role, Number(last.id))
-    && !s.get(`SELECT 1 FROM sessions x CROSS JOIN events e ON e.workspace_id=x.workspace_id AND e.entity='session' AND e.entity_id='S'||x.id AND e.id>?
-      WHERE x.workspace_id=? AND x.role=? AND e.action IN ('registered','replaced') LIMIT 1`, Number(last.id), s.ws, role);
+  return currentRetirement(s, role) !== undefined;
 }
 
 /** `look` replaces the live look, for tests that need a running process or a chosen ping state. */
