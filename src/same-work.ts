@@ -2,6 +2,7 @@
 // sessions are not set on one piece of work. A read-only match on text.
 import type { Row, Store } from './storage.js';
 import { AppError, check } from './errors.js';
+import { isKind } from './kinds.js';
 import { lookupPulls, pullName, readReferences, type PullRef } from './pull-requests.js';
 import { workspaceSettings } from './workspace-settings.js';
 
@@ -20,16 +21,17 @@ function references(text: string, repositories: Record<string, string>) {
   };
 }
 
-/** Whether every sentence that names the pull request names it as a place in a merge line. */
+/** Whether every place that names the pull request names it as a place in a merge line. */
 function onlyInLine(text: string, pull: PullRef, repositories: Record<string, string>): boolean {
   const named = text.split(/(?<=[.;!?])\s+|\n+/).filter(part => readReferences(part, repositories, text).refs.some(ref => pullKey(ref) === pullKey(pull)));
-  return named.length > 0 && named.every(part => ORDER.test(part.slice(0, part.search(new RegExp(`(?<!\\d)${pull.number}(?!\\d)`)))));
+  return named.length > 0 && named.every(part => [...part.matchAll(new RegExp(`(?<!\\d)${pull.number}(?!\\d)`, 'g'))].every(at => ORDER.test(part.slice(0, at.index))));
 }
 
 export interface HandOn {
   refused: 'Not added' | 'Not sent' | 'Not handed on';
   /** The text that hands the work on. */
   text: string;
+  /** Roles, or a kind: any slot of it may take the mail, so work that one of them holds still counts. */
   recipients: string[];
   /** The task being handed on or written about: it names its own work. */
   task?: Row;
@@ -44,7 +46,7 @@ export function guardSameWork(s: Store, handOn: HandOn): void {
   if (s.acts(sender)) return;
   const { guard_relays: relays, pull_repositories: repositories } = workspaceSettings(s);
   const seen = new Set(handOn.seen?.split(',').map(value => { check(/^T?[0-9]+$/i.test(value.trim()), '--seen-tasks takes task numbers separated by commas'); return Number(value.trim().replace(/^T/i, '')); }));
-  const to = handOn.recipients.filter(role => role !== sender && role !== handOn.task?.owner && !relays.includes(role) && s.role(role).kind !== 'human');
+  const to = handOn.recipients.filter(role => role !== sender && role !== handOn.task?.owner && !relays.includes(role) && (isKind(role) || s.role(role).kind !== 'human'));
   if (!to.length) return;
   const mine = references(handOn.text, repositories);
   if (!mine.pulls.length && !mine.plain.size) return;

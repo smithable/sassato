@@ -9,12 +9,12 @@ const HASH = /(?<![0-9a-zA-Z])(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}
 // A commit named as the old one ("was e63ccc58", "from e63ccc58 to …") is not a claim about the head.
 const OLD = /\b(was|from|old|previous|prev|not|instead of|replaces?)\s*\(?\s*$/i;
 // Main's own commit or a merge commit ("main at 1a2b3c4", "main's commit 1a2b3c4", "merged as 1a2b3c4") is no pull request's head,
-// unless the same clause speaks of a head before it ("head after a rebase onto main is 1a2b3c4").
+// unless the sentence speaks of a head, or of a merge or rebase, between the commit before it and main ("head after a rebase onto main is 1a2b3c4").
 const MAIN = /\b(?:main(?:['’]s)?|merged?)(?:\s+(?:commit|is|now|at|as|tip|branch|run|red|green|on))*\s*[(:]?\s*$/i;
-const HEAD_FIRST = /\b(?:heads?|sha|commit|at|fix|pushed|now|rebas\w*|merg\w*)\b[^,;.(]*$/i;
+const HEAD_FIRST = /\b(?:heads?|sha|commit|at|fix|pushed|now|rebas\w*|merg\w*|sync\w*)\b/i;
 const mainsOwn = (before: string): boolean => {
   const at = MAIN.exec(before);
-  return !!at && !HEAD_FIRST.test(before.slice(0, at.index));
+  return !!at && !HEAD_FIRST.test(before.slice(0, at.index).split(HASH).at(-1)!);
 };
 const CLAIM = /\b(head|heads|sha|commit|at|fix|pushed|now)\b/i;
 const MAX_LINES = 3;

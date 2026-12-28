@@ -550,7 +550,13 @@ test('work in review is submitted again: another reader, a new head; the earlier
   // The slot of a kind that gave the read is told when another kind is asked.
   sub = as(s, 'opus-1', () => submitTask(s, row.id, 'to a kind', ['astra-*']));
   as(s, 'astra-2', () => reviewTask(s, row.id, { approve: true, note: 'fine', expected_version: sub.version }));
+  const running = s.task(row.id).version;
   as(s, 'opus-1', () => submitTask(s, row.id, 'to the same kind', ['astra-*']));
+  // A reader still on the earlier version is refused; the new read may be another slot's, and is given once.
+  code(() => as(s, 'astra-2', () => reviewTask(s, row.id, { approve: true, note: 'late', expected_version: running })), 4, /changed/);
+  as(s, 'astra-1', () => reviewTask(s, row.id, { approve: true, note: 'fine', expected_version: s.task(row.id).version }));
+  code(() => as(s, 'astra-2', () => reviewTask(s, row.id, { approve: true, note: 'second', expected_version: s.task(row.id).version })), 4, /given by astra-1/);
+  as(s, 'opus-1', () => submitTask(s, row.id, 'to the same kind once more', ['astra-*']));
   assert.equal(s.all("SELECT 1 FROM messages WHERE body LIKE '%no longer asked of you%'").length, 1, 'astra-3 and astra-2 are slots of the kind asked');
   as(s, 'astra-2', () => reviewTask(s, row.id, { approve: true, note: 'fine', expected_version: s.task(row.id).version }));
   as(s, 'opus-1', () => submitTask(s, row.id, 'to one of them', ['astra-3']));
@@ -572,6 +578,10 @@ test('the CLI sends to a kind alone, about a task and flagged; a review not up f
     assert.equal(out.status, 0, out.stderr);
   }
   assert.equal(s.all("SELECT 1 FROM kind_mail WHERE kind='astra-*'").length, 3);
+  // Work one slot holds is still a clash: another may take the mail.
+  as(s, 'human', () => addTask(s, { title: 'Mend src/a.ts', forRole: 'astra-1' }));
+  const clash = run('astra-*', 'Look at src/a.ts', '--re', row.id);
+  assert.equal(clash.status, 4, clash.stderr); assert.match(clash.stderr, /\(astra-1, open\) names src\/a\.ts/);
   const held = run('astra-*', `Please review ${row.id} at head 1a2b3c4d.`, '--re', row.id, '--needs-reply');
   assert.equal(held.status, 4, held.stderr);
   assert.match(held.stderr, /--reviewer astra-\*/);
