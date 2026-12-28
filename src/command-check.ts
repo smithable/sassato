@@ -42,8 +42,12 @@ export function commandProblem({ v, positionals }: ReturnType<CommandReader['rea
 export function commandProblems(source: string, reader: CommandReader): string[] {
   const problems: string[] = [];
   for (const [index, [program, ...argv]] of shellCommands(source).entries()) {
-    if (program !== 'sas' && program !== 'sassato') continue;
     const label = `Command ${index + 1}`;
+    if (program !== 'sas' && program !== 'sassato') {
+      // T6226: "workspace set …" without the program's name was recorded, and no answer could approve it.
+      if (Object.hasOwn(reader.allowed, reader.split([program, ...argv]).command)) problems.push(`${label}: begin it with sassato`);
+      continue;
+    }
     try {
       const parsed = reader.read(argv);
       if (!parsed.positionals.length) continue;
@@ -52,4 +56,18 @@ export function commandProblems(source: string, reader: CommandReader): string[]
     } catch { problems.push(`${label}: this build cannot read the command options. Check for unsupported flags or missing values`); }
   }
   return problems;
+}
+
+/**
+ * The words with which a question that names no command asks for one only a human may run (T6226): a Sassato setting or list,
+ * a command by its name, or something done under a human's name. Undefined when it speaks of none.
+ */
+export function asksForCommand(question: string, humans: string[], settings: string[]): string | undefined {
+  const names = settings.filter(name => name.includes('-')).map(name => name.replaceAll('-', '[-_]')).join('|');
+  const people = humans.map(name => name.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')).join('|');
+  const patterns = [/\b(?:workspace|role|workers) set\b/i, /\bworkers move\b/i, /\bsupervise (?:policy|add-roles|enroll|attach|retire|withdraw|unblock)\b/i, /\bgrant issue\b/i,
+    /\bsassato(?:'s)?(?: [\w-]+){0,2} (?:settings?|lists?|commands?)\b/i,
+    ...(names ? [new RegExp(`(?<![\\w-])(?:${names})(?![\\w-])`, 'i')] : []),
+    ...(people ? [new RegExp(`--as (?:${people})(?![\\p{L}\\p{N}_-])`, 'iu')] : [])];
+  for (const pattern of patterns) { const found = pattern.exec(question); if (found) return found[0]; }
 }

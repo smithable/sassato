@@ -987,13 +987,20 @@ The relay says so for each question while it records the answer, with the whole 
     sassato answer H1 "yes to both, thanks" --said 123 --approves "sassato role set builder --model MODEL" --as alice
     sassato role set builder --model MODEL --as alice --approved-by-human H1
 
-- `--approves` takes only commands the question named with `--command`, several on lines of their own or after `&&`. A
-  command in the question's text does not count. Leave out those the human did not say yes to, and the flag itself when
+- Both `--command` and `--approves` may be given more than once, one command each (T6226); several in one, on lines of their
+  own or after `&&`, work too. One yes then approves each of them once. `--approves` takes only commands the question named
+  with `--command`; a command in the question's text does not count. Leave out those the human did not say yes to, and the flag itself when
   the answer is no, has a condition or is unclear: ask again.
 - `ask-human --command` checks each sassato command in the text before the question is recorded (T4317): the CLI's own parser must read it, its flags must apply to it,
   and a command that refuses without a note, a reason or another word it needs (`drop`, `release`, `reopen`, `note`, `submit`, `resolve`, `handoff`, `send`, `fact set`,
   `supervise retire|withdraw|unblock`, `take`) is refused with what it lacks. A yes to such a question could not be carried out as written, and `--approves` takes no other command. Text that is not
-  a sassato command (a `tofu` line, a shell expression) is left alone.
+  a sassato command (a `tofu` line, a shell expression) is left alone. A sassato command written without `sassato` in front is
+  refused, since no answer could approve it.
+- A question that names no `--command` but speaks of a Sassato setting or list, of a command only a human may run (`role set`,
+  `workers move`, `supervise …`) or of `--as` a human is not recorded (T6226): add the commands, or `--no-command` when a yes
+  needs none.
+- An answer a relay records that leaves out a command its question named is recorded, with a warning that names what it does
+  not approve.
   When recording an approval, the running build checks the recorded commands again, including
   questions from older builds. Errors distinguish an unsupported recorded command, unsupported
   `--approves` input and a mismatch. A refusal leaves the question pending and grants no approval.

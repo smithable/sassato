@@ -122,6 +122,17 @@ export function answerApproval(s: Store, question: string, words: string, said: 
   return () => s.event('question', question, 'approves', { entry: Number(entry.id), human, relay, commands });
 }
 
+/** What a relay is told after recording an answer that approves fewer commands than its question named (T6226). */
+export function unapprovedCommands(s: Store, question: string, approves: string | undefined, read: ReadArgv): string[] {
+  const asked = s.relay ? s.get('SELECT command FROM questions WHERE workspace_id=? AND id=?', s.ws, Number(question.slice(1))) : undefined;
+  if (!asked?.command) return [];
+  try {
+    const given = approves === undefined ? new Map() : sassatoCommands(s, approves, read, 'given with --approves');
+    const left = [...sassatoCommands(s, asked.command, read, `recorded on ${question}`)].filter(([does]) => does !== null && !given.has(does)).map(([, argv]) => argv.slice(0, 3).join(' '));
+    return left.length ? [`${question} named ${left.length === 1 ? 'a command' : `${left.length} commands`} this answer does not approve (${left.join('; ')}). It cannot be added now. For a yes, give --approves for each as the answer is recorded.`] : [];
+  } catch { return []; }
+}
+
 /** The commands an answer approves through this very entry; none when the answer did not say so as it was recorded. */
 function approvedCommands(s: Store, question: string, entry: Row, read: ReadArgv): Map<string | null, string[]> {
   const row = s.get(`SELECT detail FROM events WHERE workspace_id=? AND entity='question' AND entity_id=? AND action='approves'
