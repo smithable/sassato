@@ -884,8 +884,7 @@ test('a start is refused to anyone but a human, and for a role that is not fully
 });
 
 test('a first start brings up the role on an open task it owns',async t=>{
-  const {f,fake,log,units,io,ask,outcome}=unstarted(t);
-  f.s.run("UPDATE tasks SET status='open',lease_until=NULL WHERE workspace_id=? AND id=?",f.s.ws,f.s.task(f.task.id).id);
+  const {f,fake,log,units,io,ask,outcome}=unstarted(t,fixture(t,false,{openTask:true}));
   json(ask());
   await successorRound(f.s,Date.now(),io);
   assert.deepEqual(outcome().map(row=>row.action),['requested','started'],JSON.stringify(log));
