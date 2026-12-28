@@ -70,7 +70,7 @@ export function pages(read, human, prices, workspace, line) {
     "/": nowView,
     "/sessions": async (query) => sessionsPage(await (query.get("all") === "1" ? everySession : sessions)(), query),
     "/tasks": tasksView,
-    "/questions": async () => questionsPage(await readQuestions(read, human)),
+    "/questions": async () => questionsPage(await readQuestions(read, human), { workspace }),
     "/history": historyView, "/stats": statsView, "/said": saidView, "/changes": changesView,
   };
   const past = ["/history", "/stats", "/said"];

@@ -176,8 +176,6 @@ test("what was said shows each reply, what waits and what is open, escaped, with
   assert.match(text, /\/tasks\?q=T5">T5<\/a> &lt;u&gt;Build/);
   assert.equal(text.match(/No reply yet/g).length, 2, "the plain one and the withheld one, not the older or the removed");
   assert.equal(text.match(/may hold a password or key/g).length, 2);
-  assert.equal(text.match(/A yes may approve/g).length, 1);
-  assert.match(text, /A yes may approve 2 commands that are not shown here\.<\/strong> Read them first: <code>sassato show H4<\/code>/);
   assert.match(text, /from before replies were/);
   assert.match(text, /\/said\?q=--as\+x&amp;questions=1&amp;page=3">Older/);
   assert.match(text, /4 sent again and again/);
@@ -240,6 +238,8 @@ test("questions keep sassato's order, mark the recommended option, link only web
   assert.equal(text.match(/class="recommended"/g).length, 2);
   assert.match(text, /<strong>Recommended:<\/strong> Ask &lt;i&gt;again/);
   assert.equal(text.match(/may hold a password or key/g).length, 2);
+  assert.equal(text.match(/A yes may approve/g).length, 1);
+  assert.match(text, /A yes may approve 2 commands that are not shown here\.<\/strong> Read them first: <code>sassato show H4<\/code>/);
   assert.match(text, /5 open\. For now you answer in a terminal/);
   for (const path of ["/", "/tasks\\?view=all", "/history"]) assert.match(text, new RegExp(`<a href="${path}"`));
   assert.equal((await send(port, "/questions", { method: "POST" })).status, 405);

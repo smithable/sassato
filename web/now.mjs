@@ -69,7 +69,7 @@ function questionCard(item, { human, workspace, line, waited }) {
   const answer = list ? index >= 0 ? index + 1 : "NUMBER" : '"YOUR ANSWER"';
   const command = `sassato answer ${item.id} ${answer}${workspace ? ` --workspace ${workspace}` : ""} --as ${human}`;
   return `<article class="card" id="${escape(item.id)}"><h3>${item.title === null ? "Title not shown: it may hold a password or key" : escape(item.title)}</h3>${waited ? `<p class="caption subtle">Has waited ${waited}</p>` : ""}
-${item.withheld ? withheld : `<div class="words markdown">${markdown(item.question)}</div>`}${list}${other ? `<p class="words"><strong>Suggested:</strong> ${linked(other)}</p>` : ""}${commandsNote(item)}
+${item.withheld ? withheld : `<div class="words markdown">${markdown(item.question)}</div>`}${list}${other ? `<p class="words"><strong>Suggested:</strong> ${linked(other)}</p>` : ""}${commandsNote(item, workspace)}
 ${line ? `<p class="answer subtle">Its number is ${escape(item.id)}.</p>` : `<p class="answer"><span class="subtle">${index >= 0 ? "To answer with the suggested choice" : "To answer"}:</span> <code>${escape(command)}</code></p>`}</article>`;
 }
 

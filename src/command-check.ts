@@ -64,11 +64,12 @@ export function commandProblems(source: string, reader: CommandReader): string[]
  */
 export function asksForCommand(question: string, humans: string[], settings: string[], supervise: string[] = []): string | undefined {
   const names = settings.filter(name => name.includes('-')).map(name => name.replaceAll('-', '[-_]')).join('|');
+  const flags = settings.filter(name => !name.includes('-')).join('|');
   const people = humans.map(name => name.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')).join('|');
   const patterns = [/\b(?:workspace|role) set\b/i, /\bsas(?:sato)? workers (?:set|move)\b/i, /\bgrant issue\b/i,
     ...(supervise.length ? [new RegExp(`\\bsupervise (?:${supervise.join('|')})(?![\\w-])`, 'i')] : []),
     /\bsassato(?:'s)?(?: [\w-]+){0,2} (?:settings?|lists?|commands?)\b/i,
-    ...(names ? [new RegExp(`(?<![\\w-])(?:${names})(?![\\w-])`, 'i')] : []),
-    ...(people ? [new RegExp(`--as (?:${people})(?![\\p{L}\\p{N}_-])`, 'iu')] : [])];
+    ...(names ? [new RegExp(`(?<![\\w-])(?:--)?(?:${names})(?![\\w-])`, 'i')] : []), ...(flags ? [new RegExp(`(?<![\\w-])--(?:${flags})(?![\\w-])`, 'i')] : []),
+    ...(people ? [new RegExp(`--as[ =](?:${people})(?![\\p{L}\\p{N}_-])`, 'iu')] : [])];
   for (const pattern of patterns) { const found = pattern.exec(question); if (found) return found[0]; }
 }
