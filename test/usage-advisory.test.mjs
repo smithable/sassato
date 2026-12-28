@@ -8,7 +8,7 @@ import { initWorkspace } from '../dist/admin.js';
 import { context, setRole } from '../dist/coordination.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { fixtureConfig } from './fixtures/team.mjs';
-import { advisoryUsageStatus, keepUsageSample } from '../dist/usage-advisory.js';
+import { advisoryUsageStatus, keepUsageSample, usagePaceContext } from '../dist/usage-advisory.js';
 import { providerHold, readClaudeSummary, readCodexSummary, usageRound, usageStatus } from '../dist/usage-readings.js';
 
 const start = Date.parse('2026-12-19T10:00:00Z');
@@ -261,4 +261,35 @@ test('pace that lasts or lacks a known reset gives no advice, and a reset clears
   assert.deepEqual(changes(), ['warned']);
   read(start + 8 * hour, 1, (start + 56 * hour) / 1000);
   assert.deepEqual(changes(), ['warned', 'cleared']);
+});
+
+for (const [first, second, observations] of [
+  ['weekly', 'short', [[20, 60], [21, 62], [90, 64]]],
+  ['short', 'weekly', [[60, 20], [82, 21], [86, 98]]],
+]) test(`pace advice follows the earliest exhaustion when ${first} hands off to ${second}`, (t) => {
+  const { store } = fixture(t);
+  setRole(store, 'hassist', { kind: 'agent' });
+  const hour = 60 * minute;
+  const reading = (window, at, used_percent, reset) => ({
+    provider: 'claude', window, used_percent, resets_at: reset / 1000, read_at: iso(at), source: 'fixture',
+  });
+  const read = (at, short, weekly, shortEnd = start + 5 * hour, weeklyEnd = start + 48 * hour) => {
+    usageRound(store, at, () => {}, () => ({ sample: { provider: 'claude', at, windows: {
+      short: reading('short', at, short, shortEnd),
+      weekly: reading('weekly', at, weekly, weeklyEnd),
+    } } }), 'lead');
+  };
+  const mailed = () => store.all("SELECT body FROM messages").map(row => row.body);
+  read(start, ...observations[0]);
+  read(start + hour, ...observations[1]);
+  assert.match(mailed().at(-1), new RegExp(`^claude ${first} usage`));
+  read(start + 2 * hour, ...observations[2]);
+  assert.match(mailed().at(-1), new RegExp(`^claude ${second} usage`));
+  assert.equal(usagePaceContext(store, start + 2 * hour)[0].text, mailed().at(-1));
+  read(start + 2 * hour + minute, ...observations[2]);
+  assert.equal(mailed().length, 2);
+  const reset = start + 48 * hour;
+  read(reset, 1, 1, reset + 5 * hour, reset + 48 * hour);
+  assert.deepEqual(usagePaceContext(store, reset), []);
+  assert.equal(mailed().length, 2);
 });

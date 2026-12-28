@@ -191,12 +191,11 @@ export function usagePaceTransition(s: Store, provider: Provider, now: number): 
     const rate = (reading.used_percent - oldest.used_percent) * hourMs / (at - Date.parse(oldest.read_at));
     const runsOut = at + left * hourMs / rate;
     if (left <= 0 || rate <= 0 || runsOut >= reset) continue;
-    if (prior?.window === window && prior.reset === reset) return undefined;
     if (next && runsOut >= next.runsOut) continue;
     const number = (value: number) => Number(value.toFixed(2));
     next = { window, reset, runsOut, text: `${provider} ${window} usage has ${number(left)}% left at ${number(rate)} percentage points per hour. Projected to run out at ${new Date(runsOut).toISOString()}, before reset at ${new Date(reset).toISOString()}.` };
   }
-  if (next) return next;
+  if (next) return prior?.window === next.window && prior.reset === next.reset ? undefined : next;
   if (prior && (prior.reset <= now || assessed.has(prior.window))) return null;
   return undefined;
 }
