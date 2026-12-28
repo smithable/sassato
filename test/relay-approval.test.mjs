@@ -417,7 +417,7 @@ test('an approval of a plain role set does not cover the one for the next start,
 
 test('--approves is refused, and the question stays open, when anything about it is unclear (T3751)', t => {
   const f = fixture(t), command = line(model('worker')), h = ask(f, 'Change the worker? Not `sassato role set relay --model x`.', command);
-  const prose = ask(f, `Permission for tonight, please:\n${line(model('relay'))}`, undefined, ['--seen', h]), entry = f.said({ words: 'yes to both' }), say = 'yes to both';
+  const prose = ask(f, `Permission for tonight, please:\n${line(model('relay'))}`, undefined, ['--no-command', '--seen', h]), entry = f.said({ words: 'yes to both' }), say = 'yes to both';
   const late = ask(f, 'Asked after the message?', line(model('other-relay')), ['--seen', `${h},${prose}`]);
   for (const [question, number, words, approves, options, reason] of [
     [h, entry, 'yes', command, {}, /whole message/],
