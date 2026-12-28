@@ -26,7 +26,7 @@ export async function until(predicate,label='condition'){
   throw new Error('Timed out: '+label);
 }
 /** role: the worker's name, builder unless a test needs another (a kind's slot, T4155). */
-export function fixture(t,extraWorker=false,{withProgress=true,role='builder'}={}){
+export function fixture(t,extraWorker=false,{withProgress=true,role='builder',openTask=false}={}){
   const dir=mkdtempSync(join(tmpdir(),'sassato-controller-')),root=join(dir,'checkout'),db=join(dir,'state.db');mkdirSync(root);
   const git=(...args)=>execFileSync('git',['-C',root,...args],{stdio:'pipe'});
   git('init','-b','main');writeFileSync(join(root,'file.txt'),'initial');git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','-m','Initial');
@@ -35,7 +35,8 @@ export function fixture(t,extraWorker=false,{withProgress=true,role='builder'}={
   const s=new Store(db,role,{create:true});initWorkspace(s,'demo');
   if(role!=='builder'){s.actor='human';setRole(s,role,{kind:'agent',provider:'claude',model:'claude-opus-5-6'});s.actor=role;} // the demo workspace knows builder only
   s.run("UPDATE roles SET model='claude-opus-5-6' WHERE workspace_id=? AND provider='claude' AND kind='agent' AND model IS NULL",s.ws); // a Claude start needs a full model id (T4624)
-  const task=addTask(s,{title:'Preserve worker objective'});takeTask(s,task.id);
+  const task=addTask(s,{title:'Preserve worker objective',owner:openTask?role:undefined});
+  if(!openTask)takeTask(s,task.id);
   const checkout=registerCheckout(s,root),cursor=s.get('SELECT max(id) n FROM events').n;
   const progress=withProgress?saveNotificationProgress(s,{cursor,expected_version:0}):null,configuration=captureFixtureConfiguration(s,role,program);
   s.actor='human';setWorkspaceSettings(s,{busy_checks:[{name:'fixture-protected-jobs',type:'command',argv:[process.execPath,'-e','process.exit(1)'],cwd:dir,timeout_ms:10000}]}); // a node start passes 1 s on a loaded machine; the check's time is not what these tests read (T3109)

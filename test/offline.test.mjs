@@ -18,7 +18,7 @@ import { Store } from '../dist/storage.js';
 import { acceptCopy, copyIn, dropCopy, hasCopy, locked, runOnCopy, waitOnCopy } from '../dist/offline-client.js';
 import { signOffline } from '../dist/offline-signature.js';
 import { exchange } from '../dist/server-client.js';
-import { addTask } from '../dist/tasks.js';
+import { addTask, takeTask } from '../dist/tasks.js';
 import { buildCopy, COPIED, LEFT_OUT } from '../dist/workspace-copy.js';
 
 const freePort = async () => { const probe = createServer().listen(0, '127.0.0.1'); await once(probe, 'listening'); const { port } = probe.address(); probe.close(); await once(probe, 'close'); return port; };
@@ -111,11 +111,13 @@ test('the copy holds what agents read and nothing of the rest, and only what cha
   const f = await fixture(t), tables = f.seed.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'search%'").map((row) => row.name);
   assert.deepEqual(tables.filter((name) => !Object.hasOwn(COPIED, name) && !LEFT_OUT.has(name)), [], 'decide for a new table whether machines may keep it');
   f.seed.tx(() => { for (let i = 0; i < 400; i++) addTask(f.seed, { title: `Task ${i}`, body: `${'word '.repeat(200)}${i}` }); });
+  takeTask(f.seed, 'T1');
   f.seed.db.prepare("INSERT INTO said(workspace_id,key,human,relayed_by,said_at,recorded_at,text) VALUES(1,'k','alice','builder','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z','PRIVATE-WORDS')").run();
   const other = new Store(f.database);
   initWorkspace(other, 'elsewhere', undefined, ['alice']);
   other.actor = 'builder';
-  addTask(other, { title: 'OTHER-WORKSPACE' });
+  const otherTask = addTask(other, { title: 'OTHER-WORKSPACE' });
+  takeTask(other, otherTask.id);
   other.close();
   const first = await f.copy(), bytes = readFileSync(join(f.folder, first.file)).toString('latin1');
   assert.ok(!bytes.includes('PRIVATE-WORDS') && !bytes.includes('OTHER-WORKSPACE'));
@@ -128,6 +130,7 @@ test('the copy holds what agents read and nothing of the rest, and only what cha
   const db = new DatabaseSync(join(f.folder, second.file));
   assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.deepEqual(db.prepare('SELECT workspace_id, task_id FROM task_runtime_attempts').all().map(row => ({ ...row })), [{ workspace_id: f.seed.ws, task_id: 1 }]);
   assert.equal(db.prepare('SELECT count(*) n FROM tasks').get().n, 401);
   assert.equal(db.prepare('SELECT title FROM tasks WHERE id=7').get().title, 'Renamed');
   assert.equal(db.prepare("SELECT count(*) n FROM search WHERE search MATCH 'more'").get().n > 0, true);

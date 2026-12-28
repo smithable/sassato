@@ -12,7 +12,7 @@ export const COPIED: Record<string, string> = {
   workspaces: 'id=:ws', schema_migrations: '1',
   ...Object.fromEntries(['roles', 'tasks', 'dependencies', 'blockers', 'questions', 'messages', 'receipts', 'kind_mail', 'kind_claims', 'facts', 'feedback', 'events', 'documents', 'wip',
     'role_notes', 'sessions', 'stop_requests', 'topic_links', 'schedules', 'occurrences', 'schedule_ticks', 'reminders', 'rule_loads', 'rule_proposals', 'rule_versions', 'merges', 'merge_tasks',
-    'words_marks', 'task_closings', 'refusals', 'jobs', 'removals', 'scored_wake_delivery', 'supervisor_pings'].map((table) => [table, OWN])),
+    'words_marks', 'task_closings', 'refusals', 'jobs', 'removals', 'scored_wake_delivery', 'supervisor_pings', 'task_runtime_attempts'].map((table) => [table, OWN])),
   question_next_steps: 'question_id IN (SELECT id FROM live.questions WHERE workspace_id=:ws)',
   merge_authors: 'merge_id IN (SELECT id FROM live.merges WHERE workspace_id=:ws)', merge_readers: 'merge_id IN (SELECT id FROM live.merges WHERE workspace_id=:ws)',
 };

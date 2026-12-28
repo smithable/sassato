@@ -415,7 +415,7 @@ lease. A new attempt starts when work resumes. When registered sessions overlap 
 attempt, only their covered time counts, so recorded restart gaps are excluded.
 Attempts without session records use the task and lease timestamps. Older work without
 a recorded start has unknown elapsed time. The sum is unknown if any finished attempt
-has unknown elapsed time.
+has unknown elapsed time. Offline copies include the runtime attempts in their workspace.
 
 Finish observations are host one-minute load average and available memory in MiB.
 They describe the host when the attempt ends and when the task closes. Missing samples
