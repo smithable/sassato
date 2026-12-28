@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { check, id, integer, name } from './errors.js';
+import { geminiModelRefusal } from './model-needs.js';
 import type { VertexProfile } from './gemini-review-runtime.js';
 
 export interface ReviewProfile {
@@ -34,6 +35,9 @@ export function parseReviewProfile(body: Buffer, live: boolean): ReviewProfile {
   check(typeof value.checkout === 'string' && /^[a-f0-9-]{36}$/.test(value.checkout), 'Invalid Gemini review checkout', 4);
   integer(value.expiresAt, 'profile expiry', 1);
   check(typeof value.model === 'string' && /^[a-z0-9][a-z0-9.-]{0,99}$/.test(value.model), 'Invalid Gemini review model', 4);
+  // Live advisory profiles require a validated Vertex configuration below; offline preflight runs no hosted model.
+  const modelRefusal = geminiModelRefusal(value.model, live ? true : undefined);
+  check(!modelRefusal, modelRefusal ?? '', 4);
   for (const key of ['worktree','input','runtime'])
     check(typeof value[key] === 'string' && isAbsolute(value[key]), 'Gemini review paths must be absolute', 4);
   for (const key of ['inputDigest','bundleDigest'])

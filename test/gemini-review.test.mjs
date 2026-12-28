@@ -21,7 +21,7 @@ process.exit(41);`;
 const cli = `import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-assert.deepEqual(process.argv.slice(2, 8), ['--approval-mode','default','--model','gemini-fixture','--output-format','json']);
+assert.deepEqual(process.argv.slice(2, 8), ['--approval-mode','default','--model','gemini-helium','--output-format','json']);
 assert.equal(process.cwd(), '/task');
 assert.equal(readFileSync(0,'utf8'), 'Offline review input');
 assert.equal(existsSync('/home'), false);
@@ -60,7 +60,7 @@ function fixture(t, script = cli) {
   execFileSync('git',['init','-q',root]);
   const s = new Store(join(dir,'state.db'),'human',{ create:true });
   initWorkspace(s,'fixture',{ defaultHuman:'human' });
-  s.run(`INSERT INTO roles(workspace_id,name,kind,provider,model,working_dir) VALUES(?, 'gemini-reviewer', 'agent', 'gemini', 'gemini-fixture', ?)`, s.ws,root);
+  s.run(`INSERT INTO roles(workspace_id,name,kind,provider,model,working_dir) VALUES(?, 'gemini-reviewer', 'agent', 'gemini', 'gemini-helium', ?)`, s.ws,root);
   const checkout = registerCheckout(s,root);
   const task = addTask(s,{ title:'Review the approved packet', forRole:'gemini-reviewer' });
   s.actor = 'gemini-reviewer'; takeTask(s, task.id); s.actor = 'human';
@@ -74,7 +74,7 @@ writeFileSync(process.env.HOME+'/guard',JSON.parse(readFileSync(0,'utf8')).tool_
   writeFileSync(join(bundle,'gemini.js'), script);
   const profile = {
     version:1, workspace:'fixture', role:'gemini-reviewer', task:task.id, taskVersion:s.task(task.id).version,
-    checkout:checkout.checkout_id, worktree:root, model:'gemini-fixture', expiresAt:Date.now()+60_000,
+    checkout:checkout.checkout_id, worktree:root, model:'gemini-helium', expiresAt:Date.now()+60_000,
     input, inputDigest:sha('Offline review input'), runtime,
     bundleDigest:sha(JSON.stringify(['gemini.js',sha(script)])+'\n'), guards:[{path:guard,digest:sha(guardCode)}],
   };
@@ -272,7 +272,7 @@ const plainCli=String.raw`
 import assert from 'node:assert/strict';
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-assert.deepEqual(process.argv.slice(2,8),['--approval-mode','default','--model','gemini-fixture','--output-format','json']);
+assert.deepEqual(process.argv.slice(2,8),['--approval-mode','default','--model','gemini-helium','--output-format','json']);
 assert.match(process.cwd(), /\/checkout\/\.gemini-review-[^/]+\/task$/);
 assert.equal(process.env.HOME,process.cwd().replace(/\/task$/,'/scratch'));
 assert.equal(process.env.GEMINI_CLI_HOME,process.env.HOME);
@@ -556,6 +556,14 @@ test('only the pinned stderr error shape distinguishes Vertex status 400 from ex
   }
 });
 
+test('unsupported Gemini models are rejected before launching an advisory', linux, async t => {
+  const f = fixture(t);
+  for (const model of ['gemini-4-carbon', 'gemini-helium-preview', 'gemini']) {
+    f.profile.model = model;
+    await assert.rejects(f.start(), { message: `Gemini model ${model} is not eligible`, code: 4 });
+  }
+});
+
 test('Vertex request policy removes only the scoped empty Tool placeholder',linux,t => {
   const f=fixture(t);
   withVertex(f);
@@ -566,7 +574,7 @@ const calls = [];
 globalThis.fetch = (input, init) => { calls.push({ input, init }); };
 await import(process.argv[1]);
 const method = 'POST';
-const address = 'https://aiplatform.googleapis.com/v1/projects/fixture-project/locations/global/publishers/google/models/gemini-fixture:streamGenerateContent?alt=sse';
+const address = 'https://aiplatform.googleapis.com/v1/projects/fixture-project/locations/global/publishers/google/models/${f.profile.model}:streamGenerateContent?alt=sse';
 const headers = { 'content-length':'100', 'x-fixture':'preserved' };
 const empty = { contents:[], generationConfig:{ topK:64 }, tools:[{ functionDeclarations:[] }] };
 const declared = { ...empty, tools:[{ functionDeclarations:[{ name:'test' }] }] };
@@ -722,7 +730,7 @@ function humanAdvisory(t, script=liveCli) {
   execFileSync('git',['init','-q',root]);
   mkdirSync(join(runtime,'bundle'),{recursive:true});
   writeFileSync(join(runtime,'package.json'),JSON.stringify({name:'@google/gemini-cli',version:'0.74.1'}));
-  const runtimeScript=script.replaceAll('gemini-fixture',model);
+  const runtimeScript=script.replaceAll('gemini-helium',model);
   writeFileSync(join(runtime,'bundle','gemini.js'),runtimeScript);
   writeFileSync(input,'Offline review input');
   writeFileSync(guard,guardCode);
@@ -770,7 +778,7 @@ function humanAdvisory(t, script=liveCli) {
 }
 
 test('human CLI hands off, launches and completes a named Gemini advisory', linux, t => {
-  const f=humanAdvisory(t,plainCli), task=f.okay('add','Synthetic Gemini advisory','--type','review','--needs','tier-2');
+  const f=humanAdvisory(t,plainCli), task=f.okay('add','Synthetic Gemini advisory','--type','review','--needs','tier-3');
   f.okay('role','set','second-worker','--provider','claude');
   f.okay('workspace','set','--close-confirmers','other-worker,second-worker');
   assert.equal(f.okay('placement','check',task.id,f.role,'--act','route').refused,false);
@@ -919,7 +927,7 @@ test('legacy reconciliation refuses waiting, running, and orphaned job reservati
 
 test('Gemini Helium is ineligible for automatic routing and supervisor starts', t => {
   const f=humanAdvisory(t);
-  const task=f.okay('add','Unassigned advisory','--type','review','--needs','tier-2');
+  const task=f.okay('add','Unassigned advisory','--type','review','--needs','tier-3');
   const check=f.okay('placement','check',task.id,f.role,'--act','take');
   assert.ok(check.findings.some(finding=>finding.rule==='gemini-manual' && finding.level==='refuse'));
   assert.ok(!f.okay('pick','--load','0','--mem','8192').picked.some(line=>line.task===task.id));

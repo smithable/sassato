@@ -54,9 +54,9 @@ test('familyOf reads the family from a model name; anything else is unknown', ()
   assert.equal(familyOf('gpt-6.3-astra'), 'astra'); assert.equal(familyOf('Sol 6.3'), 'sol'); assert.equal(familyOf('fixture-model'), null); assert.equal(familyOf(null), null);
 });
 
-test('only Gemini Helium with the Gemini provider fits tier 2', () => {
+test('Gemini Helium has its tier only with the Gemini provider', () => {
   assert.equal(familyOf('gemini-helium'), 'gemini');
-  assert.deepEqual(classesFor('gemini', 'gemini-helium'), ['tier-2']);
+  assert.deepEqual(classesFor('gemini', 'gemini-helium'), ['tier-3']);
   assert.deepEqual(classesFor('codex', 'gemini-helium'), ['review']);
   assert.equal(familyOf('gemini'), null);
   assert.equal(familyOf('gemini-helium-preview'), null);

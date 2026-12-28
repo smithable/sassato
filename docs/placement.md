@@ -73,9 +73,12 @@ With an explicit cross-provider `--needs` tier, `pick` and the supervisor use th
 
 | Tier | Eligible families |
 | --- | --- |
-| `tier-1` | Astra or Fable |
-| `tier-2` | Sol or Opus |
-| `tier-3` | Terra or Sonnet configured with an Opus advisor |
+| `tier-1` | Astra, Fable or Gemini Argon (`gemini-4-argon`, Vertex AI only) |
+| `tier-2` | Sol, Opus or Gemini Neon (`gemini-4-neon`) |
+| `tier-3` | Terra, Sonnet with an Opus advisor, or Gemini Helium (`gemini-helium`) |
+
+Gemini workers still need a named assignment. Carbon and unrecognized models are ineligible.
+All Gemini models count as one family for review independence. The required critical and core reads remain restricted.
 
 Tier-tagged UI drafts go to Astra, and Astra does the final look. A dedicated final-look review task
 goes to Astra as its worker. Independence checks still apply when that task itself is reviewed.

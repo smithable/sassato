@@ -262,7 +262,7 @@ export function unfit(s: Store, row: Row, m: Model, named = false): { rule: bool
     const kind = kindSubject(String(row.for_kind));
     if (kind.family !== family || kind.advisor_family && kind.advisor_family !== advisor_family) return { rule: false, text: `is not ${row.for_kind}` };
   }
-  const refused = placementCheck(s, { act: 'take', role: 'new worker', task: row, subject: { provider, family, advisor_family } }).find((f) => f.level === 'refuse');
+  const refused = placementCheck(s, { act: 'take', role: 'new worker', task: row, subject: { provider, family, advisor_family, model: m.model } }).find((f) => f.level === 'refuse');
   return refused ? { rule: true, text: `refused: ${refused.text}` } : undefined;
 }
 

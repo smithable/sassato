@@ -13,11 +13,27 @@ export function providerOfFamily(family: string | null): 'codex' | 'claude' | 'g
   return undefined;
 }
 
-export function modelTier(provider: string | null, family: string | null, advisor: string | null = null): ModelTier | undefined {
+// A worker's tier comes from an exact model, while Gemini remains one family for reads.
+const geminiTiers: ReadonlyMap<string, ModelTier> = new Map([
+  ['gemini-4-argon', 'tier-1'], ['gemini-4-neon', 'tier-2'], ['gemini-helium', 'tier-3'],
+]);
+
+export function isGeminiModel(model: string | null): boolean {
+  // Carbon remains identifiable as an author, but it does not place or launch.
+  return model !== null && (geminiTiers.has(model) || model === 'gemini-4-carbon');
+}
+
+export function geminiModelRefusal(model: string | null, vertex?: boolean): string | undefined {
+  if (model === null || !geminiTiers.has(model)) return `Gemini model ${model ?? '(unset)'} is not eligible`;
+  if (model === 'gemini-4-argon' && vertex === false) return 'Gemini Argon requires Vertex AI';
+}
+
+export function modelTier(provider: string | null, family: string | null, advisor: string | null = null, model: string | null = null): ModelTier | undefined {
   if (!family || provider !== providerOfFamily(family)) return undefined;
   switch (family) {
     case 'astra': case 'fable': return 'tier-1';
-    case 'sol': case 'opus': case 'gemini': return 'tier-2';
+    case 'sol': case 'opus': return 'tier-2';
+    case 'gemini': return model === null ? undefined : geminiTiers.get(model);
     case 'terra': return 'tier-3';
     case 'sonnet': return advisor === 'opus' ? 'tier-3' : undefined;
     default: return undefined;
