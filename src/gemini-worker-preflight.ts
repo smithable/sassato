@@ -86,6 +86,7 @@ async function runGeminiWorkerOffline<T>(store: Store, profile: Readonly<WorkerP
   requireApprovedGeminiWorkerProfile(profile);
   const operator = store.requireHuman();
   const release = acquireLaunchLock(store, profile.role);
+  const vertex = transport ? true : undefined;
   const abort = new AbortController();
   const interrupt = () => abort.abort();
   let runtime: StagedRuntime | undefined;
@@ -104,7 +105,7 @@ async function runGeminiWorkerOffline<T>(store: Store, profile: Readonly<WorkerP
 
   function reserveWorker(process: WorkerProcess) {
     return workerTransaction(() => {
-      checkGeminiWorkerAssignment(store, profile.role, profile);
+      checkGeminiWorkerAssignment(store, profile.role, profile, vertex);
       const current = observeProvider?.();
       check(current?.pid === process.pid && current.start === process.start, 'Gemini worker process changed before registration', 4);
       const session = randomUUID();
@@ -140,7 +141,7 @@ async function runGeminiWorkerOffline<T>(store: Store, profile: Readonly<WorkerP
     }
     return true;
   };
-  const authority = () => store.snapshot(() => checkGeminiWorkerAuthority(store, profile.role, profile));
+  const authority = () => store.snapshot(() => checkGeminiWorkerAuthority(store, profile.role, profile, vertex));
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', interrupt);
   try {
@@ -156,7 +157,7 @@ async function runGeminiWorkerOffline<T>(store: Store, profile: Readonly<WorkerP
     ] : argv;
     const result = await new Promise<OfflineOutput | null>(resolve => {
       store.tx(() => {
-        checkGeminiWorkerAssignment(store, profile.role, profile);
+        checkGeminiWorkerAssignment(store, profile.role, profile, vertex);
         check(!abort.signal.aborted, 'Gemini worker preflight was interrupted before launch', 4);
         const child = execFile(program, args, {
           cwd: staged.cwd, env: staged.env, timeout: 20_000,
