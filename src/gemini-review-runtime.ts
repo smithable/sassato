@@ -3,13 +3,15 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFi
 import { basename, isAbsolute, join } from 'node:path';
 import { check } from './errors.js';
 
-interface Guard { path: string; digest: string }
+export interface GeminiGuard { path: string; digest: string }
 export interface VertexProfile { project: string; location: string; serviceAccount: string; adc: string; adcDigest: string }
-interface RuntimeProfile {
-  model: string; runtime: string; bundleDigest: string; guards: Guard[]; vertex?: VertexProfile;
+export interface PinnedGeminiRuntime { runtime: string; bundleDigest: string }
+interface RuntimeProfile extends PinnedGeminiRuntime {
+  model: string; guards: GeminiGuard[]; vertex?: VertexProfile;
   runtimeMode?: 'plain';
 }
 export interface ReviewCredential { fd: number; secrets: string[] }
+export interface GeminiAdcSource { clientId: string; clientSecret: string; refreshToken: string }
 export interface ReviewFiles {
   directory: string; executable: string; args: string[]; hookRan(): boolean;
   plain?: { cwd: string; input: string; env: NodeJS.ProcessEnv };
@@ -20,6 +22,12 @@ export function readGeminiFile(path: string, limit: number): Buffer {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try { return readBounded(fd, limit); }
   finally { closeSync(fd); }
+}
+
+export function readApprovedGeminiGuard(guard: GeminiGuard): Buffer {
+  const bytes = readGeminiFile(guard.path, 64 * 1024);
+  check(createHash('sha256').update(bytes).digest('hex') === guard.digest, 'Gemini worker guard changed', 4);
+  return bytes;
 }
 
 function readBounded(fd: number, limit: number): Buffer {
@@ -36,15 +44,19 @@ function readBounded(fd: number, limit: number): Buffer {
   return bytes.subarray(0, offset);
 }
 
-export function openReviewCredential(vertex: VertexProfile): ReviewCredential {
+function openGeminiAdc(vertex: Readonly<VertexProfile>): { fd: number; source: GeminiAdcSource } {
   let fd: number | undefined;
   try {
     fd = openSync(vertex.adc, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const stat = fstatSync(fd);
     check(stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0, 'Private ADC file permissions required');
     const bytes = readBounded(fd, 16 * 1024);
-    check(createHash('sha256').update(bytes).digest('hex') === vertex.adcDigest, 'ADC digest changed');
-    const adc = JSON.parse(bytes.toString('utf8'));
+    let adc;
+    try {
+      check(createHash('sha256').update(bytes).digest('hex') === vertex.adcDigest, 'ADC digest changed');
+      adc = JSON.parse(bytes.toString('utf8'));
+    }
+    finally { bytes.fill(0); }
     const endpoint = 'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/';
     check(adc && adc.type === 'impersonated_service_account' &&
       adc.service_account_impersonation_url === endpoint + vertex.serviceAccount + ':generateAccessToken' &&
@@ -65,11 +77,23 @@ export function openReviewCredential(vertex: VertexProfile): ReviewCredential {
       (source.quota_project_id === undefined || source.quota_project_id === vertex.project) &&
       (source.token_uri === undefined || source.token_uri === 'https://oauth2.googleapis.com/token'),
       'Approved Google user ADC source required', 4);
-    return { fd, secrets: [source.refresh_token, source.client_secret] };
+    return { fd, source: { clientId: source.client_id, clientSecret: source.client_secret, refreshToken: source.refresh_token } };
   } catch {
     if (fd !== undefined) closeSync(fd);
     check(false, 'Could not verify the private impersonated Google ADC file against the review profile', 4);
   }
+}
+
+export function openReviewCredential(vertex: VertexProfile): ReviewCredential {
+  const { fd, source } = openGeminiAdc(vertex);
+  return { fd, secrets: [source.refreshToken, source.clientSecret] };
+}
+
+/** Leave only the validated source in the calling launcher, with no inherited descriptor. */
+export function readGeminiAdcSource(vertex: Readonly<VertexProfile>): GeminiAdcSource {
+  const { fd, source } = openGeminiAdc(vertex);
+  closeSync(fd);
+  return source;
 }
 
 const shell = String.raw`set -eu
@@ -259,6 +283,16 @@ function copyBundle(source: string, target: string): string {
   return hash.digest('hex');
 }
 
+export function stagePinnedGeminiBundle(bundle: string, p: PinnedGeminiRuntime, purpose: 'review' | 'worker'): string {
+  const metadata = JSON.parse(readGeminiFile(join(p.runtime,'package.json'), 64 * 1024).toString('utf8'));
+  const entrypoint = join(bundle, 'gemini.js');
+  check(metadata.name === '@google/gemini-cli' && metadata.version === '0.74.1' &&
+    copyBundle(join(p.runtime,'bundle'), bundle) === p.bundleDigest &&
+    lstatSync(entrypoint).isFile(), `Gemini ${purpose} requires the approved 0.74.1 runtime bundle`, 4);
+  writeFileSync(join(bundle,'package.json'), JSON.stringify({ type: 'module', name: metadata.name, version: metadata.version }), { mode: 0o400, flag: 'wx' });
+  return entrypoint;
+}
+
 export function stageGeminiReview(directory: string, p: RuntimeProfile, input: Buffer): ReviewFiles {
   const library = { x64: 'x86_64-linux-gnu', arm64: 'aarch64-linux-gnu' }[process.arch as 'x64' | 'arm64'];
   const plainVertex = p.runtimeMode === 'plain' ? p.vertex : undefined;
@@ -280,19 +314,13 @@ export function stageGeminiReview(directory: string, p: RuntimeProfile, input: B
   const hookCommand = (phase: string) => plainVertex
     ? `/usr/bin/env -i HOME=${shellQuote(scratch)} PATH=/usr/bin:/bin LANG=C.UTF-8 ${shellQuote(node)} ${shellQuote(join(policy,'hook.mjs'))} ${phase} 3<&-`
     : `${node} ${policyDir}/hook.mjs ${phase}`;
-  const metadata = JSON.parse(readGeminiFile(join(p.runtime,'package.json'), 64 * 1024).toString('utf8'));
-  check(metadata.name === '@google/gemini-cli' && metadata.version === '0.74.1' &&
-    copyBundle(join(p.runtime,'bundle'), bundle) === p.bundleDigest &&
-    lstatSync(join(bundle,'gemini.js')).isFile(), 'Gemini review requires the approved 0.74.1 runtime bundle', 4);
-  writeFileSync(join(bundle,'package.json'), JSON.stringify({ type: 'module', name: metadata.name, version: metadata.version }), { mode: 0o400, flag: 'wx' });
+  stagePinnedGeminiBundle(bundle, p, 'review');
   const names = p.guards.map(guard => basename(guard.path));
   check(new Set(names).size === names.length && names.every(name => /^[a-z0-9][a-z0-9-]*\.mjs$/.test(name)),
     'Gemini worker guards require unique module file names', 4);
   mkdirSync(join(policy,'guards'), { mode: 0o700 });
   for (const [index, guard] of p.guards.entries()) {
-    const bytes = readGeminiFile(guard.path, 64 * 1024);
-    check(createHash('sha256').update(bytes).digest('hex') === guard.digest, 'Gemini worker guard changed', 4);
-    writeFileSync(join(policy,'guards',names[index]), bytes, { mode: 0o400, flag: 'wx' });
+    writeFileSync(join(policy,'guards',names[index]), readApprovedGeminiGuard(guard), { mode: 0o400, flag: 'wx' });
   }
   function json(name: string, value: unknown, folder = policy) {
     writeFileSync(join(folder,name), JSON.stringify(value), { mode: 0o400 });

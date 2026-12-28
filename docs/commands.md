@@ -1377,6 +1377,105 @@ same as its `model-id` condition. A supervised start, and a stored next-start ch
 refused the same way. A Claude Code whose help does not list `--effort`, when the launch passes it, is refused before
 anything starts; `--advisor` is not checked so, since Claude Code takes it without listing it in its help (T4624).
 
+`launch ROLE --gemini-worker-profile PROFILE --profile-digest SHA256 --dry-run` checks
+a Gemini worker assignment as a human operator. The version 1 profile records
+`purpose` (`builder` or `reviewer`), `workspace`, `role`, `task`, `taskVersion`,
+`worktree` (absolute path), `checkout` (registered ID), `head` (full commit), `model`,
+`expiresAt` (Unix milliseconds), and `runtimeMode` (`sandbox` or `plain`). Use the
+SHA-256 of the complete profile file. The builder needs a current lease. The
+reviewer needs a current submission and must pass ordinary review placement.
+Both need a clean linked worktree at the specified commit. The result reports the
+assignment and required source access mode. The dry run starts no worker and
+leaves the worktree and launch reservations untouched.
+
+After approval, the operator runs the same command without `--dry-run` from
+the human terminal. The profile must pin the assignment, guarded CLI bundle
+and private Vertex scope. The launcher consumes the profile once before
+starting the worker, then stops the process when the task or profile loses
+authority. It records the reconciled completion report in task history with
+the profile digest after releasing the session and checkout binding.
+
+Reviewer reports include a verdict and bounded findings. Findings use
+reviewed worktree paths when a location is available. The launcher records
+an eligible approval or rejection through the ordinary task review rules
+for the profiled commit and task version. A missing, invalid, or incomplete
+review leaves the submission awaiting review.
+
+The task's `--effort` selects its prompt guidance: `low` focuses on direct
+checks, `medium` adds failures and callers, `high` adds access boundaries
+and regressions, `xhigh` adds retries and recovery, and `max` asks for a full
+review within the assignment scope. The model uses its default inference
+settings. The result records the effort supplied for the run.
+
+For the internal headless completion rehearsal, the profile includes
+`assignment.path` (absolute UTF-8 input file) and `assignment.digest` (SHA-256).
+The launcher verifies the approved bytes before spawning the CLI and delivers
+them on standard input. The rehearsal uses the approved runtime mode and
+reconciles only the CLI's JSON response field. Both modes use a fresh staged
+environment without provider credentials. Sandbox mode uses an offline
+namespace. A plain profile uses the registered worktree through the same file
+relay and guards. A failed sandbox launch requires a separately approved plain
+profile before the launcher can use plain mode.
+
+A profile may also include `toolPolicy` with `directory` (an existing private
+launcher directory outside the worktree) and `guards` (one or more approved
+modules with an absolute `path` and a SHA-256 `digest`). The complete profile
+digest covers this policy. When supplied, the dry run checks the directory and
+the guard bytes without running or staging the guards. The internal worker file
+transport requires a policy from the approved profile.
+The tool policy can pin the CLI with `cli.runtime` (absolute Gemini CLI package
+directory) and `cli.bundleDigest` (SHA-256 of the bundle manifest used by the
+advisory launcher). Runtime staging verifies this pin before opening the relay.
+Before each file operation, the staged runtime checks the launcher's process
+authorization and rechecks the approved assignment, including STOP and the
+builder's lease.
+The internal preflight holds the role lock while the pinned CLI lists its MCP
+servers. It verifies the CLI process by its executable, exact arguments and
+process start identity. In sandbox mode it also verifies the namespace
+launcher and confirms that the CLI is its child. It checks relay discovery
+and disposes the child and staging when admission changes.
+The preflight creates the provider session and checkout binding in one
+transaction before allowing file operations. The reviewer binding requires the
+current eligible review assignment and allows only reads from its worktree.
+The preflight ends the session and releases the binding together after the
+provider exits.
+After the relay closes, the staged runtime exposes the confirmed relative paths
+of successful file calls. It lists files and their containing directories by
+root and separates reads from changes. Repeated paths are deduplicated and the
+report marks truncation at its size limit.
+The staged launcher also provides completion instructions for a JSON report
+with outcome, validation, and separate read and changed files and directories.
+It requires `"none"` for each empty list. After relay closure it reconciles the
+declaration with confirmed tool paths and Git-visible changes at the approved
+commit. It flags absent or truncated evidence and differences, and keeps
+unverified path strings out of the result.
+The rehearsal records the reconciled report on the task after the CLI has
+exited and the session and checkout binding are released. It records the
+profile's role, task version, checkout, commit and runtime mode for traceability.
+To approve the inference scope, include `vertex` alongside `toolPolicy`.
+The profile digest pins `vertex.project`, `vertex.location`, the impersonated
+`vertex.serviceAccount`, the absolute launcher ADC path `vertex.adc` and its
+SHA-256 `vertex.adcDigest`. The Vertex rehearsal uses a synthetic descriptor
+and synthetic HTTP responses. After admitting an inference request, the launcher
+verifies the file, closes its descriptor, and exchanges the verified source at
+Google's OAuth endpoint. It uses that result only at Google's IAM endpoint for
+the profiled service account. It checks worker authority throughout both
+exchanges and supplies the short-lived IAM token to Vertex inference. The
+internal Vertex transport accepts a
+stream inference POST for the profile project, region and model. The launcher
+supplies authorization to that request and rebuilds the response as bounded
+JSON server-sent events. It drops upstream headers and diagnostics, refuses
+events containing the credential, and
+checks authorization throughout the stream. The public worker preview does not
+open a provider transport.
+The internal inference channel uses a private Unix socket and a per-worker
+ticket. It gives the worker filtered events or a fixed failure response, and
+disposes the ticket and aborts active inference when the launcher closes it.
+The offline headless rehearsal can stage an adapter for the pinned SDK. The
+adapter accepts only its model's scoped Vertex stream request and maps it to
+that socket. A nonsecret local marker selects the SDK mode. The upstream
+credential stays with the launcher.
+
 `launch ROLE --gemini-review PROFILE --profile-digest SHA256` runs a one-use offline
 Gemini review preflight from a human terminal. The Linux launcher uses the
 normal role lock, checks STOP before and during the run, and gives the CLI only
