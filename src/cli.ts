@@ -341,6 +341,7 @@ Migration:  import --backlog FILE --wip FILE --actions DIR --sessions FILE
             export NEW_DIRECTORY
 Launch:     launch ROLE --gemini-review PROFILE --profile-digest SHA256 (offline Gemini review)
             launch ROLE --gemini-live-review PROFILE --profile-digest SHA256 (Vertex AI Gemini advisory)
+            launch ROLE --gemini-worker-profile PROFILE --profile-digest SHA256 [--dry-run]
             gemini-review reconcile ROLE TASK VERIFIED_EVENT --expect CLAIM_VERSION --ref FOLLOW_UP_TASK
             launch ROLE [--fresh|--resume] [--dry-run] [--no-prompt]; launch --watched ROLE...|--all [--close-stale] [--dry-run] (as the human)
             [--terminal native|windows-terminal] [--new-window] [--all] | launch-unlock ROLE
@@ -363,7 +364,7 @@ select workspace when not explicit. Writes require --as; human actions require a
 Lists default to bounded results; --limit N. Context never consumes inbox receipts.
 Exit codes: 0 success/no matches; 1 storage/runtime; 2 input; 3 identity/access; 4 conflict; 5 mail-wait timeout.
 `;
-export const strings = ['retirement','fingerprint','remote-control','s3','backup-key','machine','origin','host','port','backups','backup-minutes','queue','workers','workers-setters','install-evidence','gemini-live-review','gemini-review','profile-digest','severity','disposition','named-roles','slot-context','context','ui','act','placement-reason','orchestrator','approved-by-human','result','no-evidence','verify','approves','commit','reader','merged-at','caused-by','category','size','slots','roles','maximum','needs','effort','older-than','backup','manifest','area','cost','to','checkout','said','nothing','by','topic','from-words','search','supervised','replace-roles','actuate-roles','real-roles','finish-roles','pick-start-roles','placement-roles','placement-start-roles','restart-roles','end-silent-roles','handover-askers','replace-tells','interval','log','locks','closed-since','once','weekly','at','tz','every','anchor','count','keeper','link','label','into','acknowledged','expires','section','days','reviewer','feedback-closers','close-confirmers','nudge-minutes','nudge-escalate','urgent-confirm-seconds','busy-cap-minutes','free-nudge-minutes','free-nudge-repeat-minutes','waiting-for','expect-minutes','author','fact','dropped','spare-work','spare-providers','new','asked','seen','remote','epoch','role','line-length','settle','settle-max','generation','seen-tasks','repo','cache','diff','brief-file','mode','file','job-version','open-work-roles','load','mem','db','workspace','as','config','default-human','import-timezone','humans','launch','provider','model','effort','permission-mode','sandbox','approval','dir','kind','body','title','for','owner','priority','status','limit','hours','expect','ref','note','waits-on','task','chain','options','recommend','command','re','state','source','checked-at','current','next','notes','session-id','pid','until','since','type','backlog','wip','actions','sessions','confirm','terminal','distro','window','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','timeout','before-event','after','evidence','cursor','relayed-by','on','answers','idle-minutes','digest-skip','ack','autocompact','advisor','wake-mode','speed','wake-roles','urgency','reason','scored-receipt','idle-receipt','day','rule-relays','scope','nudge','then','seen-pr','seen-facts','guard','guard-relays','said-relays','said-viewers','question-viewers','changes-viewers','stats-viewers','waits-viewers','release-evidence','answer-line','said-importers','session-role-grant','from-transcript','with','unanswered','page','human-relays','pull-repositories','pace-setters','quiet-hours','checks','trend'];
+export const strings = ['retirement','fingerprint','remote-control','s3','backup-key','machine','origin','host','port','backups','backup-minutes','queue','workers','workers-setters','install-evidence','gemini-worker-profile','gemini-live-review','gemini-review','profile-digest','severity','disposition','named-roles','slot-context','context','ui','act','placement-reason','orchestrator','approved-by-human','result','no-evidence','verify','approves','commit','reader','merged-at','caused-by','category','size','slots','roles','maximum','needs','effort','older-than','backup','manifest','area','cost','to','checkout','said','nothing','by','topic','from-words','search','supervised','replace-roles','actuate-roles','real-roles','finish-roles','pick-start-roles','placement-roles','placement-start-roles','restart-roles','end-silent-roles','handover-askers','replace-tells','interval','log','locks','closed-since','once','weekly','at','tz','every','anchor','count','keeper','link','label','into','acknowledged','expires','section','days','reviewer','feedback-closers','close-confirmers','nudge-minutes','nudge-escalate','urgent-confirm-seconds','busy-cap-minutes','free-nudge-minutes','free-nudge-repeat-minutes','waiting-for','expect-minutes','author','fact','dropped','spare-work','spare-providers','new','asked','seen','remote','epoch','role','line-length','settle','settle-max','generation','seen-tasks','repo','cache','diff','brief-file','mode','file','job-version','open-work-roles','load','mem','db','workspace','as','config','default-human','import-timezone','humans','launch','provider','model','effort','permission-mode','sandbox','approval','dir','kind','body','title','for','owner','priority','status','limit','hours','expect','ref','note','waits-on','task','chain','options','recommend','command','re','state','source','checked-at','current','next','notes','session-id','pid','until','since','type','backlog','wip','actions','sessions','confirm','terminal','distro','window','stop-file','busy-checks','import-answer-markers','import-role-aliases','import-timezone-aliases','timeout','before-event','after','evidence','cursor','relayed-by','on','answers','idle-minutes','digest-skip','ack','autocompact','advisor','wake-mode','speed','wake-roles','urgency','reason','scored-receipt','idle-receipt','day','rule-relays','scope','nudge','then','seen-pr','seen-facts','guard','guard-relays','said-relays','said-viewers','question-viewers','changes-viewers','stats-viewers','waits-viewers','release-evidence','answer-line','said-importers','session-role-grant','from-transcript','with','unanswered','page','human-relays','pull-repositories','pace-setters','quiet-hours','checks','trend'];
 export const booleans = ['device-bound','no-command','back','at-next-start','cancel-next-start','claims','critical','no-critical','answered','questions','repeated','closing','handover','ledger-read','seen-session','while-running','archived','uncategorised','no-confirm','viewer','johan-feedback','no-johan-feedback','unlinked','undo','words','seen-head','seen-closed','seen-notes','one-round','daily','due','watched','close-stale','spare','no-spare','pending','untouched','unread','attended','now','json','help','version','human-only','agent-allowed','review-required','no-review','available','heavy','no-heavy','approve','reject','peek','replace','brief','phrase','prefix','dry-run','fresh','resume','all','no-prompt','new-window','force','no-wait','wait','keep','urgent','needs-reply','close','repair','interactive','no-interactive','quiet','apply','tests'];
 /** The options and words of a command line, as every command is read; throws on an option sassato does not have. */
 /** The command a line names (a group's word and a subcommand joined) and the words left after it. */
@@ -445,7 +446,7 @@ export const allowed: Record<string,string[]> = {
   'supervise alternate-check':['file','profile-digest'],'supervise session-identity':[],
   'checkout register':['dir'],'checkout list':[],'checkout show':[],'checkout bind':['dir','task','provider','session-id','mode'],'checkout resolve':['task'],'checkout release':[],'brief save':['file','expect'],'brief show':[],
   'checkpoint show':[], 'checkpoint save':['current','next','notes','expect','evidence'], 'progress show':[], 'progress save':['cursor','expect','scored-receipt','idle-receipt','stop-file'],
-  web:['port'],import:['backlog','wip','actions','sessions','dry-run','confirm','repair'],export:[],launch:['gemini-live-review','gemini-review','profile-digest','fresh','resume','dry-run','no-prompt','terminal','distro','window','stop-file','all','new-window','watched','close-stale'],'launch-watch':['remote','session-id'],'watch-roles':[],'watch-status':[],'watch-close':['epoch'],'launch-unlock':[],migrate:[],doctor:[],backup:[],restore:['force'],machine:[]
+  web:['port'],import:['backlog','wip','actions','sessions','dry-run','confirm','repair'],export:[],launch:['gemini-worker-profile','gemini-live-review','gemini-review','profile-digest','fresh','resume','dry-run','no-prompt','terminal','distro','window','stop-file','all','new-window','watched','close-stale'],'launch-watch':['remote','session-id'],'watch-roles':[],'watch-status':[],'watch-close':['epoch'],'launch-unlock':[],migrate:[],doctor:[],backup:[],restore:['force'],machine:[]
 };
 const commandReader = { read: readArgv, split: (words: string[]) => splitCommand(words, false), allowed, global: globalFlags };
 function readApprovalArgv(argv: string[]) {
@@ -822,7 +823,8 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
       const standing=approval!==undefined&&isStandingGrant(approval)?approval:undefined;
       if(standing) {
         const liveReview=command==='launch'&&!readonly&&str('gemini-live-review')!==undefined&&str('gemini-review')===undefined&&
-          str('profile-digest')!==undefined&&p.length===1&&!Object.values(launchOptions).some(Boolean)&&!bool('close-stale');
+          str('gemini-worker-profile')===undefined&&str('profile-digest')!==undefined&&p.length===1&&
+          !Object.values(launchOptions).some(Boolean)&&!bool('close-stale');
         if(!liveReview&&!(command==='grant install'&&p.length===4)) {
           recordStandingRefusal(s,standing,'command',4);
           check(false,'Standing grant applies only to its scoped live Vertex review or reviewed installation',4);
@@ -1292,6 +1294,21 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
         }
         case 'launch': {
           const liveGemini=str('gemini-live-review')!==undefined, offlineGemini=str('gemini-review')!==undefined;
+          if(str('gemini-worker-profile')!==undefined){
+            const {dryRun,...otherOptions}=launchOptions;
+            check(!liveGemini&&!offlineGemini&&!Object.values(otherOptions).some(Boolean)&&!bool('close-stale'),
+              'Use --gemini-worker-profile with --profile-digest and optional --dry-run',4);
+            const role=arg('role');empty();
+            const file=need('gemini-worker-profile'),digest=need('profile-digest');
+            if(dryRun){
+              const {previewGeminiWorker}=await import('./gemini-worker-profile.js');
+              result=previewGeminiWorker(s,role,file,digest);
+            }else{
+              const {launchGeminiWorker}=await import('./gemini-worker-preflight.js');
+              result=await launchGeminiWorker(s,role,file,digest);
+            }
+            break;
+          }
           if(liveGemini||offlineGemini||str('profile-digest')!==undefined){
             check(liveGemini!==offlineGemini,'Choose one Gemini review mode',4);
             check(!Object.values(launchOptions).some(Boolean)&&!bool('close-stale'),

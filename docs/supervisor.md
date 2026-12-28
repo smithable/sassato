@@ -851,6 +851,12 @@ in the advice until that window's reset. A provider with an unknown window canno
 The separate review comparison signal uses 10% remaining in either fresh window. Existing start and
 replacement holds still use the `usage` field's rules.
 
+The supervisor projects each provider's remaining usage to its known reset. It compares a fresh
+reading with an earlier one from the same window and reset, at least 30 minutes and at most
+three hours apart. When that pace projects exhaustion before reset, it sends the figures and the
+projected time to `hassist` once for the warning and shows the same figures in the orchestrator's
+context while the reading stays fresh. This advice leaves worker placement and starts unchanged.
+
 `supervise status` also shows `placement_advice` from the same read-only pick used by `sassato pick`.
 When the usual provider is scarce, the advice can name an eligible idle worker whose provider and
 advisor have fresh headroom. It respects the current model classes, existing task routes, checkout

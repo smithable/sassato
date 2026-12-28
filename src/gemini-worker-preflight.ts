@@ -1,0 +1,298 @@
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
+import { bindCheckout, bindGeminiReviewerCheckout, currentBinding, releaseCheckout } from './checkouts.js';
+import { endSession, processIdentity, registerSession } from './coordination.js';
+import { check } from './errors.js';
+import type { GeminiWorkerCompletion } from './gemini-worker-completion.js';
+import { checkGeminiWorkerAssignment, checkGeminiWorkerAuthority, checkGeminiWorkerCheckout,
+  readGeminiWorkerAssignment, readGeminiWorkerProfile, requireApprovedGeminiWorkerProfile, type WorkerProfile } from './gemini-worker-profile.js';
+import { stageGeminiWorkerRuntime } from './gemini-worker-runtime.js';
+import type { VertexLauncherTransport } from './gemini-worker-vertex.js';
+import { acquireLaunchLock } from './launch.js';
+import type { Store } from './storage.js';
+import { REVIEW_SEVERITIES, reviewTask } from './tasks.js';
+
+interface WorkerProcess {
+  pid: number;
+  start: string;
+}
+interface WorkerExecutable { dev: bigint; ino: bigint }
+type StagedRuntime = Awaited<ReturnType<typeof stageGeminiWorkerRuntime>>;
+type WorkerTransport = Pick<VertexLauncherTransport, 'canRun' | 'send'>;
+interface WorkerCommand { args: readonly string[]; input?: Buffer; maxBuffer?: number }
+interface WorkerOutput { stdout: string; stderr: string }
+
+const effortGuidance: ReadonlyMap<string, string> = new Map([
+  ['low', 'Focus on the specific change and its direct checks.'],
+  ['medium', 'Check the main path, its failure cases, and relevant callers.'],
+  ['high', 'Trace affected callers, access boundaries, and regressions before concluding.'],
+  ['xhigh', 'Trace affected callers and competing failure paths, including retries, races, and recovery.'],
+  ['max', 'Examine all affected callers, security boundaries, failure paths, and recovery within the assignment scope.'],
+]);
+
+function verifyProvider(process: WorkerProcess, command: Buffer, executable: WorkerExecutable): WorkerProcess | undefined {
+  const { pid, start } = process;
+  try {
+    if (processIdentity(pid) !== start || !readFileSync(`/proc/${pid}/cmdline`).equals(command)) return;
+    const running = statSync(`/proc/${pid}/exe`, { bigint: true });
+    if (running.dev === executable.dev && running.ino === executable.ino && processIdentity(pid) === start) return process;
+  } catch { /* Missing process evidence never authorizes tools. */ }
+}
+
+function providerChild(launcher: WorkerProcess, command: Buffer, executable: WorkerExecutable): WorkerProcess | undefined {
+  try {
+    const children = `/proc/${launcher.pid}/task/${launcher.pid}/children`;
+    const pid = Number(readFileSync(children, 'utf8').trim());
+    if (!Number.isSafeInteger(pid) || pid < 1) return;
+    const start = processIdentity(pid);
+    if (!start) return;
+    const provider = verifyProvider({ pid, start }, command, executable);
+    if (readFileSync(children, 'utf8').trim() === String(pid) &&
+      processIdentity(pid) === start && processIdentity(launcher.pid) === launcher.start) return provider;
+  } catch { /* Missing process evidence never authorizes tools. */ }
+}
+
+/** Exercise launcher admission and relay discovery without starting a model session. */
+export function preflightGeminiWorker(store: Store, profile: Readonly<WorkerProfile>, python: string): Promise<WorkerProcess> {
+  return runGeminiWorker(store, profile, python, () => ({ args: ['mcp', 'list'] }), (_staged, output, provider) => {
+    check(/sassato-worker-files:[^\r\n]* - Connected/.test(output.stdout + output.stderr),
+      'Gemini worker preflight did not verify relay discovery', 4);
+    return provider;
+  });
+}
+
+/** Rehearse the headless completion protocol with the offline launcher and synthetic authorization. */
+export function rehearseGeminiWorkerCompletion(store: Store, profile: Readonly<WorkerProfile>, python: string,
+  transport?: WorkerTransport): Promise<GeminiWorkerCompletion> {
+  return completeGeminiWorker(store, profile, python, transport);
+}
+
+/** Launch one operator-approved profile with the scoped launcher-owned Vertex transport. */
+export function launchGeminiWorker(store: Store, role: string, file: string, digest: string): Promise<GeminiWorkerCompletion> {
+  const profile = readGeminiWorkerProfile(store, file, digest);
+  check(profile.role === role, 'Gemini worker profile names a different role', 4);
+  check(profile.vertex && profile.assignment && profile.toolPolicy?.cli,
+    'Gemini worker launch requires an approved Vertex scope, assignment and pinned CLI', 4);
+  requireUnusedGeminiWorkerProfile(store, digest);
+  return completeGeminiWorker(store, profile, '/usr/bin/python3', {
+    canRun: () => true,
+    send: (url, init) => fetch(url, init),
+  }, digest);
+}
+
+function requireUnusedGeminiWorkerProfile(store: Store, digest: string): void {
+  check(!store.get(`SELECT id FROM events_all WHERE workspace_id=? AND entity='gemini-worker'
+    AND entity_id=? AND action='consumed'`, store.ws, digest), 'Gemini worker profile was already consumed', 4);
+}
+
+async function completeGeminiWorker(store: Store, profile: Readonly<WorkerProfile>, python: string,
+  transport?: WorkerTransport, launchDigest?: string): Promise<GeminiWorkerCompletion> {
+  const effort = store.task(profile.task).effort as string | null;
+  const guidance = effort === null ? undefined : effortGuidance.get(effort);
+  check(effort === null || guidance, 'Unsupported Gemini worker task effort', 4);
+  const report = await runGeminiWorker(store, profile, python, staged => ({
+    args: ['--approval-mode', 'default', '--model', profile.model, '--output-format', 'json',
+      '--prompt', [
+        'Work on the approved assignment provided on standard input.',
+        ...(guidance ? [`Task effort ${effort}. ${guidance}`] : []),
+        staged.completionInstructions,
+      ].join('\n\n')],
+    input: readGeminiWorkerAssignment(profile),
+    maxBuffer: 256 * 1024,
+  }), async (staged, output) => {
+    let envelope: { response?: unknown; error?: unknown } | null;
+    try { envelope = JSON.parse(output.stdout); }
+    catch { check(false, 'Invalid Gemini worker CLI completion envelope', 4); }
+    check(typeof envelope?.response === 'string' && !Object.hasOwn(envelope, 'error'),
+      'Invalid Gemini worker CLI completion envelope', 4);
+    await staged.close();
+    return staged.reconcileCompletion(envelope.response);
+  }, transport, launchDigest);
+  return store.tx(() => {
+    checkGeminiWorkerAuthority(store, profile.role, profile, transport ? true : undefined);
+    const action = launchDigest === undefined ? 'gemini-worker-completion-rehearsed' : 'gemini-worker-completed';
+    const event = store.event('task', profile.task, action, {
+      role: profile.role, purpose: profile.purpose, task_version: profile.taskVersion,
+      checkout: profile.checkout, head: profile.head, runtime_mode: profile.runtimeMode, report,
+      ...(effort === null ? {} : { task_effort: effort }),
+      ...(launchDigest === undefined ? {} : { profile_digest: launchDigest }),
+    });
+    const review = report.review;
+    if (launchDigest !== undefined && review && review.verdict !== 'incomplete') {
+      checkGeminiWorkerCheckout(store, profile);
+      const operator = store.requireHuman();
+      store.actor = profile.role;
+      try {
+        reviewTask(store, profile.task, {
+          approve: review.verdict === 'approve',
+          expected_version: profile.taskVersion,
+          severity: REVIEW_SEVERITIES.findLast(level => review.findings.some(finding => finding.severity === level)) ?? 'none',
+          note: [
+            `Reviewed commit ${profile.head} at task version ${profile.taskVersion}. Completion evidence E${event}.`,
+            ...review.findings.map(finding =>
+              `[${finding.severity}] ${finding.path ? `${finding.path}${finding.line === null ? '' : `:${finding.line}`} ` : ''}${finding.summary}`),
+          ].join('\n'),
+        });
+      } finally { store.actor = operator; }
+    }
+    return report;
+  });
+}
+
+async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>, python: string,
+  prepare: (staged: StagedRuntime) => WorkerCommand,
+  finish: (staged: StagedRuntime, output: WorkerOutput, provider: WorkerProcess) => T | Promise<T>,
+  transport?: WorkerTransport, launchDigest?: string): Promise<T> {
+  requireApprovedGeminiWorkerProfile(profile);
+  const operator = store.requireHuman();
+  const release = acquireLaunchLock(store, profile.role);
+  const vertex = transport ? true : undefined;
+  const abort = new AbortController();
+  const interrupt = () => abort.abort();
+  let runtime: StagedRuntime | undefined;
+  let closed: Promise<void> | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let provider: WorkerProcess | undefined;
+  let observeProvider: (() => WorkerProcess | undefined) | undefined;
+  let reservation: { binding: string; session: string } | undefined;
+  let registrationFailure: unknown;
+
+  function workerTransaction<T>(run: () => T): T {
+    store.actor = profile.role;
+    try { return store.tx(run); }
+    finally { store.actor = operator; }
+  }
+
+  function reserveWorker(process: WorkerProcess) {
+    return workerTransaction(() => {
+      checkGeminiWorkerAssignment(store, profile.role, profile, vertex);
+      const current = observeProvider?.();
+      check(current?.pid === process.pid && current.start === process.start, 'Gemini worker process changed before registration', 4);
+      const session = randomUUID();
+      const registered = registerSession(store, { provider: 'gemini', external_id: session, pid: process.pid });
+      check(registered.process_start === process.start, 'Gemini worker session has a different process start', 4);
+      const input = { checkout: profile.checkout, directory: profile.worktree, task: profile.task, session };
+      const binding = profile.purpose === 'reviewer'
+        ? bindGeminiReviewerCheckout(store, input, profile.taskVersion)
+        : bindCheckout(store, { ...input, provider: 'gemini' });
+      return { binding: String(binding.id), session };
+    });
+  }
+
+  const ownsProcess = () => {
+    const observed = !abort.signal.aborted && observeProvider?.();
+    if (!observed) return false;
+    provider ??= observed;
+    if (provider.pid !== observed.pid || provider.start !== observed.start) return false;
+    if (!reservation) {
+      try { reservation = reserveWorker(provider); }
+      catch (error) {
+        registrationFailure = error;
+        interrupt();
+        return false;
+      }
+    }
+    if (!store.get(`SELECT 1 FROM checkout_bindings b JOIN sessions s ON s.id=b.session_row_id
+      WHERE b.id=? AND b.workspace_id=? AND b.released_at IS NULL AND s.ended_at IS NULL
+      AND s.external_id=? AND s.pid=? AND s.process_start=?`,
+      reservation.binding, store.ws, reservation.session, observed.pid, observed.start)) {
+      interrupt();
+      return false;
+    }
+    return true;
+  };
+  const authority = () => store.snapshot(() => checkGeminiWorkerAuthority(store, profile.role, profile, vertex));
+  process.on('SIGINT', interrupt);
+  process.on('SIGTERM', interrupt);
+  try {
+    const staged = runtime = await stageGeminiWorkerRuntime(store, profile, python, ownsProcess, transport);
+    const invocation = prepare(staged);
+    const argv = [staged.executable, ...staged.args, ...invocation.args];
+    const command = Buffer.from(argv.join('\0') + '\0');
+    const executable = statSync(staged.executable, { bigint: true });
+    const sandbox = profile.runtimeMode === 'sandbox';
+    const [program, ...args] = sandbox ? [
+      '/usr/bin/unshare', '--user', '--map-root-user', '--net', '--pid', '--fork', '--kill-child=SIGKILL',
+      '--', ...argv,
+    ] : argv;
+    const result = await new Promise<WorkerOutput | null>(resolve => {
+      store.tx(() => {
+        checkGeminiWorkerAssignment(store, profile.role, profile, vertex);
+        check(!abort.signal.aborted, 'Gemini worker preflight was interrupted before launch', 4);
+        if (launchDigest !== undefined) {
+          requireUnusedGeminiWorkerProfile(store, launchDigest);
+          store.event('gemini-worker', launchDigest, 'consumed', {
+            role: profile.role, task: profile.task, task_version: profile.taskVersion, checkout: profile.checkout,
+          });
+        }
+        const child = execFile(program, args, {
+          cwd: staged.cwd, env: staged.env, ...(launchDigest === undefined ? { timeout: 20_000 } : {}),
+          maxBuffer: invocation.maxBuffer ?? 64 * 1024, killSignal: 'SIGKILL',
+        }, (error, stdout, stderr) => resolve(error ? null : { stdout, stderr }));
+        closed = new Promise(resolveClose => child.once('close', resolveClose));
+        // execFile's AbortSignal sends SIGTERM, which unshare blocks while waiting for its namespace child.
+        abort.signal.addEventListener('abort', () => {
+          if (child.exitCode !== null || child.signalCode !== null) return;
+          // Keep the namespace launcher alive to reap the verified provider.
+          if (sandbox && provider && processIdentity(provider.pid) === provider.start) {
+            try { process.kill(provider.pid, 'SIGKILL'); return; }
+            catch { /* The namespace launcher still owns the child. */ }
+          }
+          child.kill('SIGKILL');
+        }, { once: true });
+        child.stdin?.on('error', interrupt);
+        child.stdin?.end(invocation.input);
+        const pid = child.pid;
+        const start = pid === undefined ? null : processIdentity(pid);
+        check(pid && start, 'Gemini worker preflight could not verify its launch process', 4);
+        const launched = { pid, start };
+        observeProvider = sandbox
+          ? () => providerChild(launched, command, executable)
+          : () => verifyProvider(launched, command, executable);
+      });
+      timer = setInterval(() => {
+        try {
+          authority();
+          ownsProcess();
+        }
+        catch { interrupt(); }
+      }, 100);
+    });
+    if (registrationFailure) throw registrationFailure;
+    check(!abort.signal.aborted, 'Gemini worker preflight stopped because admission changed or it was interrupted', 4);
+    check(provider, 'Gemini worker preflight could not verify the provider process', 4);
+    check(result !== null && staged.authenticated(), 'Gemini worker CLI did not complete with a verified relay', 4);
+    authority();
+    const completed = await finish(staged, result, provider);
+    check(!abort.signal.aborted, 'Gemini worker preflight stopped before completion was accepted', 4);
+    authority();
+    return completed;
+  } finally {
+    clearInterval(timer);
+    interrupt();
+    try { await closed; }
+    finally {
+      process.off('SIGINT', interrupt);
+      process.off('SIGTERM', interrupt);
+      try { await runtime?.close(); }
+      finally {
+        try {
+          if (reservation) {
+            const { binding, session } = reservation;
+            workerTransaction(() => {
+              const current = currentBinding(store, profile.task);
+              check(current.id === binding && current.provider_session_id === session,
+                'Gemini worker checkout binding was replaced during launch', 4);
+              const record = store.get('SELECT ended_at FROM sessions WHERE id=? AND workspace_id=? AND external_id=?',
+                current.session_row_id, store.ws, session);
+              check(record, 'Gemini worker session was replaced during launch', 4);
+              if (!record.ended_at) endSession(store, session);
+              releaseCheckout(store);
+            });
+          }
+        } finally { release(); }
+      }
+    }
+  }
+}
