@@ -131,7 +131,7 @@ export function placementWarning(s: Store): string | undefined {
   if (!placed?.length) return undefined;
   const barred = barredRoles(s);
   if (placed.some(r => !barred.includes(r))) return undefined;
-  const outside = open === null ? '' : ` = ${open.length ? open.join(', ') : 'empty: no worker'}`;
+  const outside = open === null ? '' : ` = ${open.length ? open.join(', ') : 'empty: no worker outside the workers setting'}`;
   return `every role in placement_roles (${placed.join(', ')}) is barred by pick (a human, a coordinator, or outside open_work_roles${outside}), so placement gives them nothing: add them to open_work_roles or take them out of placement_roles`;
 }
 

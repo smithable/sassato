@@ -219,7 +219,7 @@ test('open_work_roles: an unowned, unrouted task wakes only the listed roles; ow
   // T6207: a name under the workers setting takes open work by itself.
   setWorkspaceSettings(f.s,{workers_names:['a']});since=f.cursor();const under=addTask(f.s,{title:'For a worker'});
   assert.equal((await wait(f,since)).task,under.id);assert.ok(idleOpenWork(f.reader,'a').includes(under.id));
-  setWorkspaceSettings(f.s,{open_work_roles:null});since=f.cursor();const again=addTask(f.s,{title:'Unset again'});
+  setWorkspaceSettings(f.s,{open_work_roles:null,workers_names:[]});since=f.cursor();const again=addTask(f.s,{title:'Unset again'});
   assert.equal((await wait(f,since)).task,again.id);
   assert.throws(()=>setWorkspaceSettings(f.s,{open_work_roles:['nobody']}));
 });

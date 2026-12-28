@@ -112,8 +112,8 @@ T4227: `workspace set --placement-roles a,b` (human only, a subset of `real_role
 placement step give or queue ready work for a live generation of those roles; `--placement-start-roles a` (a subset of
 `placement_roles`) also lets it start one afresh for a ready task (docs/supervisor.md, "Placing ready work").
 T4315: placement also honours what `pick` bars (`barredRoles`): humans, coordinators and, once `open_work_roles` is a list,
-every role outside it (an empty list bars every worker) but the names under the workers setting, which count as in it by
-themselves (T6207; [workers-per-model.md](workers-per-model.md)): set their model's number to 0 to give them nothing new. A `placement_roles` list that `pick` bars entirely places nothing;
+every role outside it (an empty list bars every worker outside the workers setting). The names under that setting count as in
+it by themselves (T6207; [workers-per-model.md](workers-per-model.md)): set their model's number to 0 to give them nothing new. A `placement_roles` list that `pick` bars entirely places nothing;
 `workspace set` prints a `warning` beside the settings when that is so, and each placement round logs a `placement` `warning`
 step with the same words.
 
