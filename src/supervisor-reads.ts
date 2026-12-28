@@ -98,6 +98,23 @@ export function readIsOf(s: Store, task: string, role: string, waking = false): 
   return readers.find((r) => r)?.role ?? (waking ? 'a reader still to be chosen' : undefined);
 }
 
+/**
+ * T6294: the role a mail to a kind goes to: the slot that gave the kind's latest read of the task the mail is about,
+ * or the one that is to give it. Without one the refusal says what a kind is and who its slots are.
+ */
+export function kindAddress(s: Store, kind: string, re: string | undefined): string {
+  if (re !== undefined) {
+    const task = `T${s.task(re).id}`;
+    const given = s.get(`SELECT json_extract(detail,'$.slot') slot FROM events WHERE workspace_id=? AND entity='task' AND entity_id=?
+      AND action='review-kind-claimed' AND json_extract(detail,'$.kind')=? ORDER BY id DESC LIMIT 1`, s.ws, task, kind);
+    if (given?.slot && slotOf(s, String(given.slot), kind)) return String(given.slot);
+    const read = openReads(s).find((r) => r.task === task && r.kinds.includes(kind)), reader = read && readerOf(s, read, kind);
+    if (reader) return reader.role;
+  }
+  const { slots } = slotsOf(s, kind);
+  throw new AppError(`${kind} is a kind of worker, not a role a mail can go to${re === undefined ? '' : `, and nobody reads ${re} for it now`}. Name one${slots.length ? `: ${slots.join(', ')}` : ' (it has no slot now)'}. A new version to read is asked for with sassato submit T1 "what changed" --reviewer ${kind}, also while the task is in review.`, 3);
+}
+
 /** Tells a live slot that a kind's read is its own, once: it was free when it was chosen, which may be long after the submission. */
 export function tellReaders(s: Store): { task: string; role: string; message: string }[] {
   if (!workspaceSettings(s).workers_names?.length || activeStop(s, [s.requireActor()]) || holdActive(s)) return [];

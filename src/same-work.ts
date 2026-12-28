@@ -52,9 +52,12 @@ export function guardSameWork(s: Store, handOn: HandOn): void {
     if (plain.length || pulls.length) found.push({ task, holder, plain, pulls, note, text });
   }
   // A merged or closed pull request is the --seen-pr guard's business: only an open one is work two could be doing.
-  const open = new Set(lookupPulls([...new Map(found.flatMap(row => row.pulls).map(pull => [pullKey(pull), pull])).values()], 8000)
-    .states.filter(pull => pull.state === 'OPEN').map(pullKey));
-  const matches = found.map(row => ({ ...row, names: [...row.plain, ...row.pulls.filter(pull => open.has(pullKey(pull))).map(pullName)] }))
+  const open = new Map(lookupPulls([...new Map(found.flatMap(row => row.pulls).map(pull => [pullKey(pull), pull])).values()], 8000)
+    .states.filter(pull => pull.state === 'OPEN').map(pull => [pullKey(pull), pull]));
+  // T6294: one that says which task it is for is only that task's work; another task that names it, as its place in a
+  // merge line, does not do the same thing.
+  const theirs = (task: Row, pull: PullRef) => { const now = open.get(pullKey(pull)); return !!now && (!now.tasks || now.tasks.includes(Number(task.id))); };
+  const matches = found.map(row => ({ ...row, names: [...row.plain, ...row.pulls.filter(pull => theirs(row.task, pull)).map(pullName)] }))
     .filter(row => row.names.length).sort((a, b) => Number(b.note?.id ?? 0) - Number(a.note?.id ?? 0) || Number(b.task.id) - Number(a.task.id));
   if (!matches.length) return;
   const clean = (value: string) => value.replace(/[\s\x00-\x1f\x7f]+/g, ' ').trim();

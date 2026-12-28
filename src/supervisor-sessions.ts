@@ -25,6 +25,14 @@ export function sessionsGone(s: Store, role: string, read: (path: string) => str
     : Date.parse(row.ended_at) / 1000 < bootedAt(read) - CLOCK_MARGIN_S);
 }
 
+/** Whether a process is over: gone from the inventory, or ended and only waiting to be collected. */
+export function processOver(pid: number): boolean {
+  try {
+    const state = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return ['Z', 'X'].includes(state[state.lastIndexOf(')') + 2]);
+  } catch (error) { return ['ENOENT', 'ESRCH'].includes(String((error as NodeJS.ErrnoException).code)); }
+}
+
 /** Observe local sessions in the role's directory as well as registered ones. A raw launcher
  * does not participate in the trusted lock: this is a refusal check, never a lock on that process. */
 export function assertRawSessionsGone(directory: string): void {
@@ -35,8 +43,7 @@ export function assertRawSessionsGone(directory: string): void {
     const pid = Number(entry), proc = `/proc/${entry}`;
     try {
       if (statSync(proc).uid !== uid) continue;
-      const state = readFileSync(`${proc}/stat`, 'utf8');
-      if (['Z', 'X'].includes(state[state.lastIndexOf(')') + 2])) continue;
+      if (processOver(pid)) continue;
       const before = processIdentity(pid);
       const argv = readFileSync(`${proc}/cmdline`, 'utf8').split('\0').filter(Boolean);
       const comm = readFileSync(`${proc}/comm`, 'utf8').trim();
@@ -58,9 +65,10 @@ export function assertRawSessionsGone(directory: string): void {
       check(!possibleProvider, 'Local provider liveness is uncertain', 4);
     } catch (error) {
       // Disappearance is expected in a process inventory. An unreadable surviving process
-      // cannot serve as evidence that the workspace has no live raw session.
+      // cannot serve as evidence that the workspace has no live raw session. One that ended while it was
+      // read loses its command, folder and program before its entry (T6210): it is over, not uncertain.
+      if (processOver(pid)) continue;
       const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' && !statSync(proc, { throwIfNoEntry: false })) continue;
       if (typeof code === 'string') check(false, 'Local provider liveness is uncertain', 4);
       throw error;
     }
