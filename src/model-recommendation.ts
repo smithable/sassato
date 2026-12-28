@@ -81,7 +81,7 @@ export function recommend(s: Store, task: Row, roles: Row[], settings: Workspace
       if ([...sources].some(p => !p || providerHold(s, p, now))) continue;
       const states = [...sources].map(p => usage.find(u => u.provider === p)?.placement ?? 'unknown');
       if (states.some(state => state === 'out' || state === 'reserve')) continue;
-      const subject = { family: model, provider: role.provider, advisor_family: family };
+      const subject = { family: model, provider: role.provider, advisor_family: family, model: role.model };
       if (placementCheck(s, { act: 'take', role: 'new worker', task, subject }).some(f => f.level === 'refuse') ||
           placementCheck(s, { act: 'take', role: role.name, task }).some(f => f.level === 'refuse')) continue;
       if (review) {

@@ -432,7 +432,7 @@ test('T3737 work taken by someone else ends the unanswered run before escalation
 test('T4527 a tier-2 task handed to a named Gemini worker is taken there and no longer offered to a Claude worker',async t=>{
   const f=fixture(t),room={load:0,mem:5000};
   setRole(f.s,'opus-1',{kind:'agent',provider:'claude',model:'claude-opus-5-6'});
-  setRole(f.s,'gemini-1',{kind:'agent',provider:'gemini',model:'gemini-helium'});
+  setRole(f.s,'gemini-1',{kind:'agent',provider:'gemini',model:'gemini-4-neon'});
   const task=addTask(f.s,{title:'Check the list',type:'review',needs:'tier-2'});
   assert.equal(offeredTask(f.s,'opus-1',room),task.id,'open to every tier 2 worker until it is handed over');
   assert.throws(()=>f.as('gemini-1',()=>takeTask(f.s,task.id)),/requires a named assignment/);
