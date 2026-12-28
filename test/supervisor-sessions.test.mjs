@@ -39,7 +39,7 @@ test('a session row without process identity is unknown when the boot time canno
 test('a process that has ended is over, collected or not; a live one is not (T6210)',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'sassato-over-'));
   // The shell's child ends only once the shell has become a sleep, which waits for nobody: it is never collected.
-  const parent=spawn('/bin/sh',['-c','sh -c "until grep -q sleep /proc/\\$PPID/comm; do :; done" & echo $!; exec sleep 30'],{cwd:dir,stdio:['ignore','pipe','ignore']});
+  const parent=spawn('/bin/sh',['-c','sh -c "for n in \\$(seq 2000); do grep -q sleep /proc/\\$PPID/comm && break; done" & echo $!; exec sleep 30'],{cwd:dir,stdio:['ignore','pipe','ignore']});
   t.after(()=>{parent.kill('SIGKILL');rmSync(dir,{recursive:true,force:true});});
   const ended=Number(await new Promise(done=>parent.stdout.once('data',done)));
   for(let i=0;i<100&&!processOver(ended);i++)await new Promise(done=>setTimeout(done,20));
