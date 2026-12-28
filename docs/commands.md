@@ -1425,6 +1425,9 @@ It requires `"none"` for each empty list. After relay closure it reconciles the
 declaration with confirmed tool paths and Git-visible changes at the approved
 commit. It flags absent or truncated evidence and differences, and keeps
 unverified path strings out of the result.
+The rehearsal records the reconciled report on the task after the CLI has
+exited and the session and checkout binding are released. It records the
+profile's role, task version, checkout, commit and runtime mode for traceability.
 To approve the inference scope, include `vertex` alongside `toolPolicy`.
 The profile digest pins `vertex.project`, `vertex.location`, the impersonated
 `vertex.serviceAccount`, the absolute launcher ADC path `vertex.adc` and its

@@ -871,6 +871,12 @@ for (const { runtimeMode, purpose } of runtimeCases) {
     assert.deepEqual(result.checkoutChangesWithoutToolEvidence, []);
     const retired = f.s.get('SELECT s.ended_at,b.released_at FROM sessions s JOIN checkout_bindings b ON b.session_row_id=s.id WHERE s.role=?', role);
     assert.ok(retired?.ended_at && retired?.released_at);
+    const audit = f.s.get(`SELECT detail FROM events WHERE workspace_id=? AND entity='task'
+      AND entity_id=? AND action='gemini-worker-completion-rehearsed'`, f.s.ws, task);
+    assert.deepEqual(JSON.parse(audit.detail), {
+      role, purpose, task_version: profile.taskVersion, checkout: profile.checkout, head: f.head,
+      runtime_mode: runtimeMode, report: result,
+    });
     assert.deepEqual(readdirSync(toolPolicy.directory), []);
   });
 }
@@ -887,7 +893,24 @@ test('worker completion refuses assignment bytes changed after profile approval'
   await assert.rejects(rehearseGeminiWorkerCompletion(f.s, profile, python), /assignment input differs from its profile/);
   assert.equal(f.s.get('SELECT count(*) n FROM sessions').n, 0);
   assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings').n, 0);
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='task' AND action='gemini-worker-completion-rehearsed'").n, 0);
   assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+test('worker completion discards a report when assignment changes during checkout release', linux, async t => {
+  const f = fixture(t);
+  const task = f.leased('gemini-worker');
+  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, completingWorker('builder'))) };
+  const ref = f.write(task, { runtimeMode: 'plain', toolPolicy, assignment: assignmentFixture(f.dir) });
+  const profile = readGeminiWorkerProfile(f.s, ref.file, ref.digest);
+  f.s.run(`CREATE TRIGGER change_task_on_release AFTER UPDATE OF released_at ON checkout_bindings
+    WHEN NEW.released_at IS NOT NULL BEGIN
+      UPDATE tasks SET version=version+1 WHERE workspace_id=NEW.workspace_id AND id=NEW.task_id;
+    END`);
+  await assert.rejects(rehearseGeminiWorkerCompletion(f.s, profile, python), /current, unblocked task assignment/);
+  assert.equal(f.s.get('SELECT count(*) n FROM sessions WHERE ended_at IS NULL').n, 0);
+  assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings WHERE released_at IS NULL').n, 0);
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='task' AND action='gemini-worker-completion-rehearsed'").n, 0);
 });
 
 test('Vertex CLI adapter refuses requests outside its local SDK route', { skip: !namespaces, timeout: 15_000 }, async t => {

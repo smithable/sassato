@@ -53,9 +53,9 @@ export function preflightGeminiWorker(store: Store, profile: Readonly<WorkerProf
 }
 
 /** Rehearse the headless completion protocol with the offline launcher and synthetic authorization. */
-export function rehearseGeminiWorkerCompletion(store: Store, profile: Readonly<WorkerProfile>, python: string,
+export async function rehearseGeminiWorkerCompletion(store: Store, profile: Readonly<WorkerProfile>, python: string,
   transport?: Pick<VertexLauncherTransport, 'canRun' | 'send'>): Promise<GeminiWorkerCompletion> {
-  return runGeminiWorkerOffline(store, profile, python, staged => ({
+  const report = await runGeminiWorkerOffline(store, profile, python, staged => ({
     args: ['--approval-mode', 'default', '--model', profile.model, '--output-format', 'json',
       '--prompt', 'Work on the approved assignment provided on standard input.\n\n' + staged.completionInstructions],
     input: readGeminiWorkerAssignment(profile),
@@ -69,6 +69,14 @@ export function rehearseGeminiWorkerCompletion(store: Store, profile: Readonly<W
     await staged.close();
     return staged.reconcileCompletion(envelope.response);
   }, transport);
+  return store.tx(() => {
+    checkGeminiWorkerAuthority(store, profile.role, profile);
+    store.event('task', profile.task, 'gemini-worker-completion-rehearsed', {
+      role: profile.role, purpose: profile.purpose, task_version: profile.taskVersion,
+      checkout: profile.checkout, head: profile.head, runtime_mode: profile.runtimeMode, report,
+    });
+    return report;
+  });
 }
 
 async function runGeminiWorkerOffline<T>(store: Store, profile: Readonly<WorkerProfile>, python: string,
