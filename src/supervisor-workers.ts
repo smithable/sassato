@@ -12,7 +12,7 @@ import { providerOfFamily } from './model-needs.js';
 import { familyOf } from './placement.js';
 import { barredRoles } from './pick.js';
 import { WORKERS_BY } from './supervisor-next.js';
-import { bound, freshCheckout, lastRetired, noRoomNow, once, readOnce, standingOfferOf, startAskedFor, startBlock, type Room } from './supervisor-placement.js';
+import { bound, lastRetired, noRoomNow, once, readOnce, standingOfferOf, startAskedFor, startBlock, type Room } from './supervisor-placement.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { assertRead, tellReaders } from './supervisor-reads.js';
 import { blockedRole } from './supervisor-successor.js';
@@ -26,20 +26,21 @@ export interface WorkersIo { log: (entry: Row) => void; room?: Room; now?: numbe
 const number = (role: string): number => Number(/\d+$/.exec(role)?.[0] ?? 0);
 
 /** The lowest free name for a start of this model, or why there is none. A name in any uncertain state is not free. */
-export function freeName(s: Store, m: Model, kind: string | null, target: string | null, blocked = (role: string): boolean => blockedRole(s, role)): { role: string } | { why: string } {
+export function freeName(s: Store, m: Model, kind: string | null, target: string | null, blocked = (role: string): boolean => blockedRole(s, role)): { role: string; checkout: string } | { why: string } {
   const provider = providerOfFamily(familyOf(m.model)), barred = barredRoles(s), family = [familyOf(m.model), ...(m.advisor ? [familyOf(m.advisor)] : [])].join('-');
   const names = (workspaceSettings(s).workers_names ?? []).filter((role) => target ? role === target : nameFits(role, m)).sort((a, b) => number(a) - number(b) || a.localeCompare(b));
   if (!names.length) return { why: `has no ${family} name under the setting` };
   const reasons: string[] = [];
   for (const role of names) {
+    let checkout: string | undefined;
     const why = barred.includes(role) ? `${role} is a human, a coordinator or outside open_work_roles`
       : activeStop(s, [role]) ? `a STOP is active for ${role}`
       : blocked(role) ? `${role} is blocked or in recovery`
       : s.role(role).provider !== provider ? `${role} is a ${s.role(role).provider ?? 'providerless'} role`
       : kind && !target && !slotOf(s, role, kind) ? `${role} is no slot of ${kind}`
-      : startBlock(s, role);
-    if (!why) return { role };
-    reasons.push(why);
+      : startBlock(s, role, undefined, (id) => { checkout = id; });
+    if (!why && checkout) return { role, checkout };
+    reasons.push(why ?? `${role}'s checkout could not be checked`);
   }
   return { why: `has no free name: ${reasons.join('; ')}` };
 }
@@ -68,7 +69,10 @@ export const taskHeld = (s: Store, row: Row, now: number): string | undefined =>
 
 /** Asks for one start, in the transaction that decided it: the model on the name, the task given to it, the request. */
 function start(s: Store, x: Would): Row {
-  const role = x.role!, row = s.task(x.id), checkout = freshCheckout(s, role)!, named = !!(row.owner ?? row.for_role);
+  const role = x.role!, row = s.task(x.id), checkout = x.checkout, named = !!(row.owner ?? row.for_role);
+  check(checkout, `${role}'s configured checkout could not be rechecked`, 4);
+  const refused = startBlock(s, role, checkout);
+  check(!refused, refused ?? '', 4);
   // First, so that the request says what the start runs on.
   writeChosen(s, role, { model: x.start!.model, advisor: x.start!.advisor });
   const note = `Given to ${role} by the supervisor for a fresh start on ${label(x.start!)}, by the workers setting`;

@@ -13,7 +13,7 @@ import { launchLockPath } from '../dist/launch-admission.js';
 import { Store, SCHEMA_VERSION } from '../dist/storage.js';
 import { FIXTURE } from '../dist/supervisor-kind.js';
 import { acquireSupervisorLock } from '../dist/supervisor-locks.js';
-import { freshCheckout } from '../dist/supervisor-placement.js';
+import { freshCheckout } from '../dist/supervisor-checkout.js';
 import { setSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { previewCheckoutRebind, rebindCheckout } from '../dist/supervisor-rebind.js';
 import { retireGeneration } from '../dist/supervisor-retire.js';

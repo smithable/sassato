@@ -96,6 +96,26 @@ test('context held by a role of the wrong model does not win the task; the right
   assert.doesNotThrow(() => f.as('lead', () => assertFinishStart(f.s, 'b', asked)));
 });
 
+test('placement leaves work unassigned when its checked checkout cannot be rechecked (T6346)', (t) => {
+  const f = fixture(t, { placement: ['a'], start: ['a'] });
+  f.retired('a');
+  const root = f.s.get('SELECT root FROM registry_checkouts WHERE id=?', f.checkout).root;
+  f.as('human', () => setRole(f.s, 'a', { ...OPUS, working_dir: root }));
+  const task = f.task('Ready'), role = f.s.role.bind(f.s);
+  let probes = 0;
+  f.s.role = (name) => {
+    const row = role(name);
+    return name !== 'a' ? row : new Proxy(row, { get(target, key) {
+      if (key === 'working_dir') return ++probes === 1 ? root : join(root, 'gone');
+      return target[key];
+    } });
+  };
+  f.round();
+  assert.ok(probes >= 2);
+  assert.equal(openStart(f.s, 'a'), undefined);
+  assert.equal(f.s.task(task).owner, null);
+});
+
 test('with no context and no start allowed the task waits, saying there is no resume path, once per version and reason (T4227)', (t) => {
   const f = fixture(t);
   f.live('a');

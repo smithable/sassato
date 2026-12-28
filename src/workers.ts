@@ -119,8 +119,8 @@ export function settingRefusal(s: Store, role: string): string | undefined {
 }
 
 /** What the setting would decide for one worker or task. `key` names the decision without figures that move each round. */
-export interface Would { kind: 'finished' | 'read' | 'ready'; id: string; version?: number; needs?: string; worker?: Row; /** what is read */ read?: ReadRef; /** the entry that starts, and on which name when it is acted on */ start?: WorkerEntry; role?: string; setting: string; reason: string; key: string }
-interface Io { now?: number; room?: Room; /** T4727: decide for the names under the setting only, to act on it */ acting?: boolean; /** when acting: the free name for a start of this model, or why there is none */ nameOf?: (m: Model, kind: string | null, target: string | null) => { role: string } | { why: string }; /** when acting: a task that is not to be started now */ skip?: (row: Row) => boolean; heavyGiven?: boolean }
+export interface Would { kind: 'finished' | 'read' | 'ready'; id: string; version?: number; needs?: string; worker?: Row; /** what is read */ read?: ReadRef; /** the entry that starts, and on which name when it is acted on */ start?: WorkerEntry; role?: string; checkout?: string; setting: string; reason: string; key: string }
+interface Io { now?: number; room?: Room; /** T4727: decide for the names under the setting only, to act on it */ acting?: boolean; /** when acting: the free name for a start of this model, or why there is none */ nameOf?: (m: Model, kind: string | null, target: string | null) => { role: string; checkout?: string } | { why: string }; /** when acting: a task that is not to be started now */ skip?: (row: Row) => boolean; heavyGiven?: boolean }
 
 /**
  * What the setting would decide now, for every worker at a task boundary and every ready task with no worker. Read only.
@@ -165,7 +165,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
   for (const read of readsToPlace(s)) {
     if (skip?.(read.row)) continue;
     const { role: target = null, kind = null } = read, waits: { key: string; text: string }[] = [], light = { ...read.row, category: 'review', heavy: 0 };
-    let chosen: WorkerEntry | undefined, role = target ?? undefined;
+    let chosen: WorkerEntry | undefined, role = target ?? undefined, checkout: string | undefined;
     if (startedTwice(s, read, target ?? undefined, kind ?? undefined)) waits.push({ key: 'twice', text: 'started twice for this submission without a verdict' });
     else for (const entry of entries) {
       const slot = kind ? kindSubject(kind) : undefined, family = familyOf(entry.model);
@@ -177,13 +177,13 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
       else {
         const free = nameOf?.(entry, kind, target);
         if (free && 'why' in free) { waits.push({ key: `name:${label(entry)}`, text: `${label(entry)} ${free.why}` }); continue; }
-        chosen = entry; role = free?.role ?? role; break;
+        chosen = entry; role = free?.role ?? role; checkout = free?.checkout; break;
       }
     }
     const no = chosen && (policy && placesTaken(s).size + started.length >= policy.maximum_workers ? `the policy's ${policy.maximum_workers} workers are all in use or asked for` : noRoomNow(s, light, room));
     const base = { kind: 'read' as const, id: read.task, version: Number(read.row.version), read: { submission: read.submission, ...(kind ? { kind } : {}) } }, who = target ?? kind;
     if (chosen && !no) {
-      out.push({ ...base, start: chosen, ...(role ? { role } : {}), setting: `start ${label(chosen)}${role ? ` as ${role}` : ''} to read it`, reason: `${taken(chosen)} of ${chosen.number} taken`, key: 'start' });
+      out.push({ ...base, start: chosen, ...(role ? { role } : {}), ...(checkout ? { checkout } : {}), setting: `start ${label(chosen)}${role ? ` as ${role}` : ''} to read it`, reason: `${taken(chosen)} of ${chosen.number} taken`, key: 'start' });
       started.push(chosen);
     } else out.push({ ...base, setting: 'wait', reason: `asked of ${who}: ${no ?? (waits.map((x) => x.text).join(', ') || 'no model in workers is one')}`, key: no ? 'room' : waits.map((x) => x.key).join(' ') || 'none' });
   }
@@ -205,7 +205,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
       if (names.includes(target)) models = entries.filter((e) => nameFits(target, e));
     }
     const waits: { key: string; text: string }[] = [];
-    let chosen: WorkerEntry | undefined, role: string | undefined;
+    let chosen: WorkerEntry | undefined, role: string | undefined, checkout: string | undefined;
     const kept = names.length && (!target || names.includes(target)) ? taskHeld(s, row, now) : undefined;
     if (kept) { waits.push({ key: 'kept', text: kept }); models = []; }
     if (target && activeStop(s, [target])) { waits.push({ key: 'stop', text: `a STOP is active for ${target}` }); models = []; }
@@ -220,7 +220,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
       else {
         const free = nameOf?.(entry, row.for_kind, target);
         if (free && 'why' in free) { waits.push({ key: `name:${label(entry)}`, text: `${label(entry)} ${free.why}` }); continue; }
-        chosen = entry; role = free?.role; break;
+        chosen = entry; role = free?.role; checkout = free?.checkout; break;
       }
     }
     if (chosen) {
@@ -233,7 +233,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
     const base = { kind: 'ready' as const, id: `T${row.id}`, version: Number(row.version), needs };
     if (chosen) {
       const count = taken(chosen);
-      out.push({ ...base, start: chosen, ...(role ? { role } : {}), setting: `start ${label(chosen)}${role ?? target ? ` as ${role ?? target}` : ''}`, reason: `${count} of ${chosen.number} taken`, key: 'start' });
+      out.push({ ...base, start: chosen, ...(role ? { role } : {}), ...(checkout ? { checkout } : {}), setting: `start ${label(chosen)}${role ?? target ? ` as ${role ?? target}` : ''}`, reason: `${count} of ${chosen.number} taken`, key: 'start' });
       started.push(chosen); give(row);
     } else out.push({ ...base, setting: 'wait', reason: `${needs}: ${waits.map((x) => x.text).join(', ') || 'no model in workers does it'}`, key: waits.map((x) => x.key).join(' ') || 'none' });
   }
