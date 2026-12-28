@@ -25,6 +25,17 @@ export function sessionsGone(s: Store, role: string, read: (path: string) => str
     : Date.parse(row.ended_at) / 1000 < bootedAt(read) - CLOCK_MARGIN_S);
 }
 
+/** Verified retirement is the most recent lifecycle step, with no newer session or waiter. */
+export function currentRetirement(s: Store, role: string): Row | undefined {
+  const last = s.get("SELECT id,action,detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, role);
+  if (last?.action !== 'retired' || s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)) return;
+  // Look up each kind by index. One OR went through the whole log since the retirement (T5100).
+  if (s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='waiter' AND entity_id=? AND id>? AND action='armed' LIMIT 1", s.ws, role, Number(last.id))
+    || s.get(`SELECT 1 FROM sessions x CROSS JOIN events e ON e.workspace_id=x.workspace_id AND e.entity='session' AND e.entity_id='S'||x.id AND e.id>?
+      WHERE x.workspace_id=? AND x.role=? AND e.action IN ('registered','replaced') LIMIT 1`, Number(last.id), s.ws, role)) return;
+  return last;
+}
+
 /** Whether a process is over: gone from the inventory, or ended and only waiting to be collected. */
 export function processOver(pid: number): boolean {
   try {

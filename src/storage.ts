@@ -16,7 +16,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 55;
+export const SCHEMA_VERSION = 56;
 // Prepared statements kept per connection; bounded because some SQL embeds a variable number of placeholders.
 const STATEMENT_CACHE = 256;
 export function databasePath(value?: string): string {
@@ -216,7 +216,13 @@ export class Store {
       }, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11, MIGRATION_12, MIGRATION_13, MIGRATION_14,
       MIGRATION_15, MIGRATION_16, MIGRATION_17, MIGRATION_18, MIGRATION_19, MIGRATION_20, MIGRATION_21, MIGRATION_22, MIGRATION_23,
       MIGRATION_24, MIGRATION_25, MIGRATION_26, MIGRATION_27, MIGRATION_28, MIGRATION_29, MIGRATION_30,
-      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38, MIGRATION_39, MIGRATION_40, MIGRATION_41, MIGRATION_42, MIGRATION_43, MIGRATION_44, MIGRATION_45, MIGRATION_46, MIGRATION_47, MIGRATION_48, MIGRATION_49, MIGRATION_50, MIGRATION_51, DEFERRED_REVIEW_MIGRATION, DEFERRED_MERGE_PARENT_MIGRATION, STANDING_GRANT_MIGRATION, JOB_BOOKING_MIGRATION];
+      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38, MIGRATION_39, MIGRATION_40, MIGRATION_41, MIGRATION_42, MIGRATION_43, MIGRATION_44, MIGRATION_45, MIGRATION_46, MIGRATION_47, MIGRATION_48, MIGRATION_49, MIGRATION_50, MIGRATION_51, DEFERRED_REVIEW_MIGRATION, DEFERRED_MERGE_PARENT_MIGRATION, STANDING_GRANT_MIGRATION, JOB_BOOKING_MIGRATION, () => {
+        this.db.exec(MIGRATION_56);
+        // SQLite defers the old parent's deletion even after the same IDs exist in the rebuilt table.
+        // Verify every reference before resetting that deferred check. Foreign keys stay enabled.
+        check(!this.get('PRAGMA foreign_key_check'), 'Checkout migration left an invalid database reference', 4);
+        this.db.exec('PRAGMA defer_foreign_keys=OFF;');
+      }];
       for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
     }); } catch (error) {
       // Nothing changed, so the copy says nothing the database does not.
@@ -1000,4 +1006,22 @@ ALTER TABLE tasks DROP COLUMN needs_before_tiers;
 ALTER TABLE tasks DROP COLUMN scope_before_tiers;
 INSERT INTO schema_migrations VALUES(51,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=51;
+`;
+
+// Keep old IDs and their bindings as history. Only one unsuperseded checkout can claim either path.
+const MIGRATION_56 = `
+PRAGMA defer_foreign_keys=ON;
+CREATE TABLE registry_checkouts_56(
+  id TEXT PRIMARY KEY, repository_id TEXT NOT NULL REFERENCES registry_repositories(id),
+  fingerprint TEXT NOT NULL UNIQUE, root TEXT NOT NULL, git_dir TEXT NOT NULL,
+  identity TEXT NOT NULL, created_at TEXT NOT NULL, superseded_at TEXT
+);
+INSERT INTO registry_checkouts_56(id,repository_id,fingerprint,root,git_dir,identity,created_at)
+  SELECT id,repository_id,fingerprint,root,git_dir,identity,created_at FROM registry_checkouts;
+DROP TABLE registry_checkouts;
+ALTER TABLE registry_checkouts_56 RENAME TO registry_checkouts;
+CREATE UNIQUE INDEX registry_active_root ON registry_checkouts(root) WHERE superseded_at IS NULL;
+CREATE UNIQUE INDEX registry_active_git_dir ON registry_checkouts(git_dir) WHERE superseded_at IS NULL;
+INSERT INTO schema_migrations VALUES(56,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=56;
 `;
