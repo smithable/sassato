@@ -994,10 +994,10 @@ The relay says so for each question while it records the answer, with the whole 
 - `ask-human --command` checks each sassato command in the text before the question is recorded (T4317): the CLI's own parser must read it, its flags must apply to it,
   and a command that refuses without a note, a reason or another word it needs (`drop`, `release`, `reopen`, `note`, `submit`, `resolve`, `handoff`, `send`, `fact set`,
   `supervise retire|withdraw|unblock`, `take`) is refused with what it lacks. A yes to such a question could not be carried out as written, and `--approves` takes no other command. Text that is not
-  a sassato command (a `tofu` line, a shell expression) is left alone. A sassato command written without `sassato` in front is
-  refused, since no answer could approve it.
-- A question that names no `--command` but speaks of a Sassato setting or list, of a command only a human may run (`role set`,
-  `sassato workers move`, `supervise start`) or of `--as` a human is not recorded (T6226): add the commands, or `--no-command` when a yes
+  a sassato command (a `tofu` line, a shell expression) is left alone. A sassato command written without `sassato` in front
+  (`workspace set …`) is refused, since no answer could approve it.
+- A question that names no `--command` but speaks of a Sassato setting or list, of a command a human runs (`role set`,
+  `supervise start`, `grant issue`), of a two-word command with `sassato` in front, or of `--as` a human is not recorded (T6226): add the commands, or `--no-command` when a yes
   needs none.
 - An answer a relay records that leaves out a command its question named is recorded, with a warning that names what it does
   not approve.

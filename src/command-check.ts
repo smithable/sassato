@@ -45,7 +45,9 @@ export function commandProblems(source: string, reader: CommandReader): string[]
     const label = `Command ${index + 1}`;
     if (program !== 'sas' && program !== 'sassato') {
       // T6226: "workspace set …" without the program's name was recorded, and no answer could approve it.
-      if (Object.hasOwn(reader.allowed, reader.split([program, ...argv]).command)) problems.push(`${label}: begin it with sassato`);
+      // Only names no shell program has: `export`, `wait` and the like are left alone.
+      const { command } = reader.split([program, ...argv]);
+      if (Object.hasOwn(reader.allowed, command) && (command.includes(' ') || command === 'workers' || Object.hasOwn(COMMAND_NEEDS, command))) problems.push(`${label}: begin it with sassato`);
       continue;
     }
     try {
@@ -60,14 +62,16 @@ export function commandProblems(source: string, reader: CommandReader): string[]
 
 /**
  * The words with which a question that names no command asks for one only a human may run (T6226): a Sassato setting or list,
- * a command by its name, or something done under a human's name. Undefined when it speaks of none.
+ * a command a human runs (byHuman) by its name, any two-word command with sassato in front, or something done under a human's
+ * name. A help to the asker, not a limit: what a yes approves is decided by the recorded commands alone. Undefined for none.
  */
-export function asksForCommand(question: string, humans: string[], settings: string[], supervise: string[] = []): string | undefined {
+export function asksForCommand(question: string, humans: string[], settings: string[], commands: string[] = [], byHuman: string[] = []): string | undefined {
   const names = settings.filter(name => name.includes('-')).map(name => name.replaceAll('-', '[-_]')).join('|');
   const flags = settings.filter(name => !name.includes('-')).join('|');
   const people = humans.map(name => name.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')).join('|');
-  const patterns = [/\b(?:workspace|role) set\b/i, /\bsas(?:sato)? workers (?:set|move)\b/i, /\bgrant issue\b/i,
-    ...(supervise.length ? [new RegExp(`\\bsupervise (?:${supervise.join('|')})(?![\\w-])`, 'i')] : []),
+  const patterns = [/\bsas(?:sato)? workers (?:set|move)\b/i,
+    ...(byHuman.length ? [new RegExp(`(?<![\\w-])(?:${byHuman.join('|')})(?![\\w-])`, 'i')] : []),
+    ...(commands.length ? [new RegExp(`\\bsas(?:sato)? (?:${commands.join('|')})(?![\\w-])`, 'i')] : []),
     /\bsassato(?:'s)?(?: [\w-]+){0,2} (?:settings?|lists?|commands?)\b/i,
     ...(names ? [new RegExp(`(?<![\\w-])(?:--)?(?:${names})(?![\\w-])`, 'i')] : []), ...(flags ? [new RegExp(`(?<![\\w-])--(?:${flags})(?![\\w-])`, 'i')] : []),
     ...(people ? [new RegExp(`--as[ =](?:${people})(?![\\p{L}\\p{N}_-])`, 'iu')] : [])];

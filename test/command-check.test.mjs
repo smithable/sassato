@@ -52,7 +52,7 @@ test('a question that asks for a setting and names no command is refused before 
   const { raw, run } = fixture(t), task = run(['add', 'A third task', '--as', 'a']);
   // The two questions whose yes could not be used, and other ways of asking for the same.
   for (const question of ['May the name opus-3 be added to the four sassato lists that let the supervisor start a worker?', 'May astra-3 be added to the roles the supervisor may start (a sassato workspace setting)?',
-    'Put it in open_work_roles?', 'May I run sassato workers move for it?', 'May I run supervise start for opus-3?', 'Shall supervise alternate-check be tried?', 'May I change --open-work-roles?', 'May --orchestrator be b?', 'May I run it --as=human?']) {
+    'Put it in open_work_roles?', 'May I run sassato workers move for it?', 'May I run supervise start for opus-3?', 'Shall supervise alternate-check be tried?', 'May I change --open-work-roles?', 'May I run `sassato grant reconcile G1 GU1 succeeded`?', 'May the grant revoke go ahead?', 'May I run sassato passkey revoke P1?', 'May --orchestrator be b?', 'May I run it --as=human?']) {
     const refused = raw(['ask-human', task.id, question, '--as', 'a']);
     assert.equal(refused.status, 2, question); assert.match(refused.stderr, /Not recorded[^]*--command 'sassato …'[^]*--no-command/);
   }
@@ -61,6 +61,7 @@ test('a question that asks for a setting and names no command is refused before 
     assert.equal(raw(['ask-human', task.id, question, '--as', 'a', '--seen-notes']).status, 0, question);
   assert.equal(raw(['ask-human', task.id, 'Is the Sassato setting for speed clear to you?', '--no-command', '--as', 'a', '--seen-notes']).status, 0);
   assert.equal(asksForCommand('Run it --as ann_b.c now?', ['ann_b.c'], []), '--as ann_b.c'); assert.equal(asksForCommand('Run it --as ann_bxc now?', ['ann_b.c'], []), undefined);
+  assert.equal(raw(['ask-human', task.id, 'Shall I run this in the shell?', '--command', 'export FOO=bar', '--as', 'a', '--seen-notes']).status, 0);
   const bare = raw(['ask-human', task.id, 'Name the orchestrator?', '--command', 'workspace set --orchestrator b', '--as', 'a', '--seen-notes']);
   assert.equal(bare.status, 2); assert.match(bare.stderr, /Command 1: begin it with sassato/);
   assert.match(raw(['ask-human', task.id, 'Both?', '--no-command', '--command', 'sassato drop T9 "x"', '--as', 'a', '--seen-notes']).stderr, /not both/);
