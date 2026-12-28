@@ -2,6 +2,8 @@ import { readIsOf } from './supervisor-reads.js';
 import { claimable, claimedAsSent, claimKindMail, kindDue, noticeUnclaimed, offerKey, sweepClaims, unclaimedNotice } from './kind-mail.js';
 import { kindsOf } from './kinds.js';
 import { WAKEABLE_TASK_SQL, offeredTask } from './pick.js';
+import { delayText, TASK_DUE_SQL } from './task-readiness.js';
+import { settingRefusal } from './workers.js';
 import { kindRefusal, slotsOf } from './kinds.js';
 import { takeRefused } from './placement.js';
 import { currentPing, noticeBody } from './supervisor-notices.js';
@@ -17,7 +19,7 @@ import { resolve } from 'node:path';
 import { BEAT_EVERY, touchBeat } from './waiter-beat.js';
 import { performance } from 'node:perf_hooks';
 import { Store, WATCHERS, type Row, type Param } from './storage.js';
-import { AppError, check, integer } from './errors.js';
+import { AppError, check, integer, now } from './errors.js';
 import { send } from './coordination.js';
 import { stopFilesOf } from './control.js';
 import { DEFAULT_FREE_NUDGE_MINUTES, DEFAULT_FREE_NUDGE_REPEAT_MINUTES, escalateTo, nudgePace, roleWakePolicy, takesOpenWork, workspaceSettings, type WorkspaceSettings } from './workspace-settings.js';
@@ -87,14 +89,15 @@ export function changeMark(s:Store):string {
   return `${Number(s.get('PRAGMA data_version')!.data_version)}:${maximum(s)}`;
 }
 export function idleOpenWork(s:Store,actor:string,spare=false):string[] {
-  const takesOpen=takesOpenWork(workspaceSettings(s),actor)?1:0;
+  const takesOpen=takesOpenWork(workspaceSettings(s),actor)&&!settingRefusal(s,actor)?1:0;
   const rows=s.all(`SELECT t.id,t.for_kind,t.owner,t.status FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND t.spare=?
+    AND ${TASK_DUE_SQL}
     AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?)
     AND (t.owner IS NOT NULL OR t.for_role IS NOT NULL OR ?=1) AND (t.human_only=0 OR ?=1)
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
     AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
     AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
-    ORDER BY t.priority DESC,t.id`,s.ws,spare?1:0,actor,actor,takesOpen,s.role(actor).kind==='human'?1:0);
+    ORDER BY t.priority DESC,t.id`,s.ws,spare?1:0,now(),actor,actor,takesOpen,s.role(actor).kind==='human'?1:0);
   // T4527: work kept for a kind is ready only for a slot that could take it now, and does not crowd out the rest.
   const ready:string[]=[],limit=spare?SPARE_OFFER_LIMIT:IDLE_TASK_LIMIT;
   for(const t of rows){
@@ -114,17 +117,18 @@ function idleSpareWork(s:Store,actor:string):string[] {
 function available(s:Store,actor:string,condition:string,params:Param[],includeDoing=false):string[] {
   // These are the same gates as tasks --available, applied to event candidates only, except that a
   // task neither owned nor routed wakes only the roles that take open work (takesOpenWork).
-  const takesOpen=takesOpenWork(workspaceSettings(s),actor)?1:0;
+  const held=settingRefusal(s,actor),takesOpen=takesOpenWork(workspaceSettings(s),actor)&&!held?1:0;
   return s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.spare=0 AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND (t.status='open'${includeDoing?" OR (t.status='doing' AND t.owner=?)":''})
+    AND ${TASK_DUE_SQL}
     AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?)
     AND (t.human_only=0 OR ?=1) AND (t.owner IS NOT NULL OR t.for_role IS NOT NULL OR t.for_kind IS NOT NULL OR ?=1)
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
     AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
-    AND (${condition}) ORDER BY t.id`,s.ws,...(includeDoing?[actor]:[]),actor,actor,s.role(actor).kind==='human'?1:0,takesOpen,...params)
+    AND (${condition}) ORDER BY t.id`,s.ws,...(includeDoing?[actor]:[]),now(),actor,actor,s.role(actor).kind==='human'?1:0,takesOpen,...params)
     // T4155: work for a kind wakes only a slot that could take it now.
     .filter(t=>!t.for_kind||t.owner||!kindRefusal(s,t,actor))
     // T6294: nor is open work announced to a role that placement refuses it.
-    .filter(t=>t.owner||t.for_role||!takeRefused(s,t,actor)).map(t=>`T${t.id}`);
+    .filter(t=>t.owner||t.for_role||(!held&&!takeRefused(s,t,actor))).map(t=>`T${t.id}`);
 }
 function asked(s:Store,id:number,task:Row):string[] {
   const submitted=s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1",s.ws,`T${id}`);
@@ -253,11 +257,11 @@ function workflow(s:Store,actor:string,event:Row):WaitResult|undefined {
     tasks=available(s,actor,'EXISTS (SELECT 1 FROM dependencies d WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND d.depends_on=?)',[id],true);
   } else {
     // Clearing spare makes the task ready work; marking it spare never wakes anyone (T1102).
-    const updated=event.action==='updated'&&(['for_role','human_only'].some(key=>Object.hasOwn(detail.after??{},key)&&detail.before?.[key]!==detail.after[key])||detail.before?.spare===1&&detail.after?.spare===0);
+    const updated=event.action==='updated'&&(['for_role','human_only','not_before'].some(key=>Object.hasOwn(detail.after??{},key)&&detail.before?.[key]!==detail.after[key])||detail.before?.spare===1&&detail.after?.spare===0);
     const repaired=event.action==='import-repaired'&&(detail.after?.task?.status??detail.after?.status)==='open';
     if(!updated&&!repaired&&!['created','imported','reopened','released','handed-off','dependency-removed'].includes(event.action))return undefined;
     if(['created','imported','handed-off','updated'].includes(event.action)) {
-      const assigned=s.get(`SELECT t.id FROM tasks t WHERE ${WAKEABLE_TASK_SQL} AND workspace_id=? AND id=? AND spare=0 AND kind='work' AND status NOT IN ('done','dropped') AND (owner IS NULL OR owner=?) AND (for_role IS NULL OR for_role=?) AND (owner=? OR for_role=?)`,s.ws,id,actor,actor,actor,actor);
+      const assigned=s.get(`SELECT t.id FROM tasks t WHERE ${WAKEABLE_TASK_SQL} AND workspace_id=? AND id=? AND spare=0 AND kind='work' AND status NOT IN ('done','dropped') AND ${TASK_DUE_SQL} AND (owner IS NULL OR owner=?) AND (for_role IS NULL OR for_role=?) AND (owner=? OR for_role=?)`,s.ws,id,now(),actor,actor,actor,actor);
       if(assigned)return {...base,reason:'task-assigned',task:event.entity_id,tasks:[event.entity_id]};
     }
     tasks=available(s,actor,'t.id=?',[id],event.action==='dependency-removed');
@@ -582,7 +586,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   }
 }
 function idleWork(s:Store,actor:string) {
-  const doing=s.all("SELECT id FROM tasks WHERE workspace_id=? AND owner=? AND status='doing' ORDER BY priority DESC,id LIMIT ?",s.ws,actor,IDLE_TASK_LIMIT).map(r=>`T${r.id}`);
+  const doing=s.all(`SELECT t.id FROM tasks t WHERE t.workspace_id=? AND t.owner=? AND t.status='doing' AND ${TASK_DUE_SQL} ORDER BY t.priority DESC,t.id LIMIT ?`,s.ws,actor,now(),IDLE_TASK_LIMIT).map(r=>`T${r.id}`);
   if(doing.length)return {reason:'own-work' as const,tasks:doing};
   const open=idleOpenWork(s,actor);
   if(open.length)return {reason:'open-work' as const,tasks:open};
@@ -599,15 +603,16 @@ const idleActivity=(s:Store,actor:string,since:number)=>s.get(`SELECT id,created
 
 // Only work the role can do warrants a nudge. An explicit assignment does not
 // need a free worker slot, and unrelated open tasks cannot crowd it out.
-function assignedWork(s: Store, actor: string, limit: number) {
-  return s.all(`SELECT t.id,t.status FROM tasks t WHERE t.workspace_id=? AND t.status IN ('open','doing') AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND t.human_only=0
+function assignedWork(s: Store, actor: string, limit: number, at = now(), future = false) {
+  return s.all(`SELECT t.id,t.status,t.not_before FROM tasks t WHERE t.workspace_id=? AND t.status IN ('open','doing') AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND t.human_only=0
+    AND ${future ? 't.not_before>?' : TASK_DUE_SQL}
     AND ((t.status='doing' AND t.owner=?) OR (t.status='open' AND t.spare=0
       AND (t.owner=? OR (t.owner IS NULL AND t.for_role=?))))
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
     AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
     AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on
       WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
-    ORDER BY t.status='doing' DESC,t.priority DESC,t.id LIMIT ?`,s.ws,actor,actor,actor,limit);
+    ORDER BY t.status='doing' DESC,t.priority DESC,t.id LIMIT ?`,s.ws,at,actor,actor,actor,limit);
 }
 
 export function nudgeWork(s: Store, actor: string) {
@@ -799,8 +804,11 @@ function scanNudge(s:Store,actor:string,minutes:number,wall:number,state:NudgeSt
   const work=scanWork(s,actor,wall);
   if(!work) {
     if(!empty || nudges.some(n=>n.action==='sent'||n.action==='free') ||
-       new Date(empty.created_at).toDateString()!==new Date(wall).toDateString())
-      s.event('nudge',actor,'no-work',{reason:'No actionable task held, assigned or offered by the pick.'});
+       new Date(empty.created_at).toDateString()!==new Date(wall).toDateString()) {
+      const [later] = assignedWork(s, actor, 1, new Date(wall).toISOString(), true);
+      const reason = later ? delayText({ task: `T${later.id}`, not_before: later.not_before }) : settingRefusal(s, actor);
+      s.event('nudge',actor,'no-work',{reason:reason ?? 'No actionable task held, assigned or offered by the pick.'});
+    }
     return undefined;
   }
   if(!sent.length && !waitedEnough(s,actor,work,wall-minutes*60_000))return undefined;

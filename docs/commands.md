@@ -392,6 +392,14 @@ Only a human may downgrade human-only work or remove a required review. To make 
 work human-only, release it first. Setting human-only clears owner and uses `--for`, an existing human target, or the default human routing below. Creating human-only work with `--owner` uses that human as its target unless `--for` is supplied.
 Tasks routed with `--for ROLE` can only be claimed by that role, even if another role
 created them. Untargeted work is available to any otherwise eligible worker.
+
+Use `add TITLE --not-before INSTANT` or `update T1 --expect VERSION --not-before INSTANT`
+to hold a task until a specific time. Supply an ISO instant with `Z` or a UTC offset.
+Use `update T1 --expect VERSION --not-before none` to clear the hold. A held task
+stays visible in ordinary task listings. The pick and available lists report its release
+time and leave it out of ready work, and the task becomes eligible at that time without a
+task update. New claims and idle nudges respect the hold. A model above its configured
+worker count receives no nudges about unassigned work it cannot take.
 An unowned agent task may be edited by its creator or target role.
 Ordinary completion still requires a claim; an authorized editor may reconcile an
 imported item without manufacturing a new claim. Human-only restrictions still apply.

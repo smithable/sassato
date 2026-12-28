@@ -8,7 +8,9 @@ import { more, type ExistingPull } from './existing-work.js';
 import type { Row, Store } from './storage.js';
 import { classesFor, roleClasses, newWorkerKinds, placementCheck, type Finding } from './placement.js';
 import { isModelTier } from './model-needs.js';
-import { wouldDecide } from './workers.js';
+import { settingRefusal, wouldDecide } from './workers.js';
+import { delayText, type TaskDelay } from './task-readiness.js';
+import { now } from './errors.js';
 import type { Recommendation } from './model-recommendation.js';
 import type { PlacementAdvice } from './placement-advice.js';
 import { fresh, kindRefusal, kindSubject, slotsOf } from './kinds.js';
@@ -23,7 +25,7 @@ export interface PickOptions { slots?: number; load?: number; mem?: number; need
   /** T4155: leave work for a kind out (the supervisor's placement step, which has no kind route yet) */ noKinds?: boolean;
   /** T5100: for a caller that takes the tasks and not their reasons: what the workers setting says of each is not worked out. */ plain?: boolean }
 export interface PickLine { task: string; title: string; needs: string; effort: string | null; heavy: boolean; to: string; why: string; /** T4155: a new worker of this kind */ kind?: string; open_pulls?: ExistingPull[]; open_pulls_omitted?: number; usage_advice?: PlacementAdvice; recommendation?: Recommendation }
-export interface PickResult { picked: PickLine[]; reason: string | null; load: number; cores: number; mem_mb: number; pulls_unchecked?: string[]; pulls_unchecked_omitted?: number }
+export interface PickResult { picked: PickLine[]; reason: string | null; load: number; cores: number; mem_mb: number; deferred?: TaskDelay[]; pulls_unchecked?: string[]; pulls_unchecked_omitted?: number }
 
 const areas = (row: Row) => String(row.area ?? '').split(',').filter(Boolean);
 
@@ -33,7 +35,7 @@ export { classesFor };
  * Direct assignments are checked separately, including for coordinators. */
 export function offeredTask(s: Store, role: string, room: Pick<PickOptions, 'load' | 'mem'> = {}, ready?: (task: string) => boolean): string | undefined {
   const settings = workspaceSettings(s);
-  if (coordinators(settings.orchestrator).includes(role) || !takesOpenWork(settings, role)) return;
+  if (coordinators(settings.orchestrator).includes(role) || !takesOpenWork(settings, role) || settingRefusal(s, role)) return;
   const needs = roleClasses(s, role);
   if (!needs.length) return;
   // A waiter must still deliver STOP and mail if machine capacity is unreadable.
@@ -59,9 +61,12 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
   if (mem < PICK_MIN_MB) return { ...base, picked: [], reason: `nothing picked: ${mem} MB available, under ${PICK_MIN_MB} MB` };
   const doing = s.all("SELECT owner,area FROM tasks WHERE workspace_id=? AND status='doing' AND owner IS NOT NULL AND area!='' ORDER BY id", s.ws);
   const heavyRunning = !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1");
-  const { rows: all, barred } = readyRows(s, { heavyRunning, high });
+  const { rows: all, barred, deferred } = readyRows(s, { heavyRunning, high });
   const eligible = (role: string) => !barred.includes(role);
-  const rows = all.filter(r => !options.needs || options.needs.includes(r.needs ?? 'opus'));
+  const fitsClass = (row: Row) => !options.needs || options.needs.includes(row.needs ?? 'opus');
+  const rows = all.filter(fitsClass);
+  const delays = deferred.filter(fitsClass).slice(0, 3).map(row => ({ task: `T${row.id}`, not_before: row.not_before }));
+  const resultBase = { ...base, ...(delays.length ? { deferred: delays } : {}) };
   const picked: PickLine[] = [];
   let used = 0, heavyShown = false;
   // T4727: with names under the workers setting, why it starts no worker for a task now.
@@ -110,8 +115,8 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
     if (kind) why.push(`for ${kind}${slotsOf(s, kind).slots.some(r => fresh(s, r)) ? '' : `: no fresh ${kind} slot is live; one starts when a person asks (supervise start) or a finishing slot in pick_start_roles restarts`}`);
     picked.push({ task: `T${row.id}`, title: row.title, needs: row.needs ?? 'opus', effort: row.effort ?? null, heavy, to: holder ? `to ${holder}` : 'new worker', why: why.join('; '), ...(kind ? { kind } : {}) });
   }
-  if (high) return { ...base, picked, reason: picked.length ? `one-minute load ${load} is at or above ${cores} cores: only a task that is research, review, design or docs and not heavy is given` : `nothing picked: one-minute load ${load} is at or above ${cores} cores, and no eligible task is research, review, design or docs and not heavy` };
-  return { ...base, picked, reason: picked.length ? null : 'nothing picked: no open task fits' };
+  if (high) return { ...resultBase, picked, reason: picked.length ? `one-minute load ${load} is at or above ${cores} cores: only a task that is research, review, design or docs and not heavy is given` : `nothing picked: one-minute load ${load} is at or above ${cores} cores, and no eligible task is research, review, design or docs and not heavy` };
+  return { ...resultBase, picked, reason: picked.length ? null : 'nothing picked: no open task fits' };
 }
 
 /** Humans, coordinators and roles outside open_work_roles that are not under the workers setting (T6207): no task of theirs is picked, and none goes to them. */
@@ -140,18 +145,20 @@ export function placementWarning(s: Store): string | undefined {
  * the supervisor's placement step). `heavyRunning` leaves heavy tasks out; `high` (load at or above the cores) also keeps
  * only light categories. `barred`: humans, coordinators and roles outside open_work_roles, whose tasks are left out.
  */
-export function readyRows(s: Store, filters: { heavyRunning?: boolean; high?: boolean } = {}): { rows: Row[]; barred: string[] } {
+export function readyRows(s: Store, filters: { heavyRunning?: boolean; high?: boolean } = {}): { rows: Row[]; barred: string[]; deferred: Row[] } {
   const { heavyRunning = false, high = false } = filters, light = LIGHT_CATEGORIES.map(c => `'${c}'`).join(',');
   const barred = barredRoles(s);
   const out = barred.map(() => '?').join(',') || "''";
-  // Every exclusion is in SQL and there is no row cap, so skipped rows never hide eligible work.
+  // There is no row cap, so delayed rows never hide eligible work.
   const rows = s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=0 AND ${WAKEABLE_TASK_SQL} AND t.human_only=0${heavyRunning || high ? ' AND t.heavy=0' : ''}${high ? ` AND t.category IN (${light})` : ''}
     AND (t.owner IS NULL OR t.owner NOT IN (${out})) AND (t.for_role IS NULL OR t.for_role NOT IN (${out})) AND (t.owner IS NULL OR t.for_role IS NULL OR t.owner=t.for_role)
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
     AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
     AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
     ORDER BY t.priority DESC,t.id`, s.ws, ...barred, ...barred);
-  return { rows, barred };
+  const at = now(), ready: Row[] = [], deferred: Row[] = [];
+  for (const row of rows) (row.not_before && row.not_before > at ? deferred : ready).push(row);
+  return { rows: ready, barred, deferred };
 }
 
 function placedFor(s: Store, row: Row, role: string | undefined): Finding[] | undefined {
@@ -178,7 +185,8 @@ function renderRecommendation(r?: Recommendation): string {
 }
 
 export function renderPick(r: PickResult): string {
-  if (!r.picked.length) return r.reason ?? 'nothing picked';
+  const delayed = r.deferred?.length ? `\n${r.deferred.map(delayText).join('\n')}` : '';
+  if (!r.picked.length) return (r.reason ?? 'nothing picked') + delayed;
   return (r.reason ? `${r.reason}\n` : '') + r.picked.map(p => `${p.task} ${p.needs}${p.effort ? ` ${p.effort}` : ''}${p.heavy ? ' heavy' : ''} ${p.kind ? `new ${p.kind}` : p.to}: ${p.title} (${p.why})${renderRecommendation(p.recommendation)}${p.usage_advice ? `; advisory: ${p.usage_advice.reason}${p.usage_advice.alternate ? ` → ${p.usage_advice.alternate.role} (${p.usage_advice.alternate.model})` : ''}` : ''}${p.open_pulls?.length ? `; ALREADY OPEN: PR ${p.open_pulls.map(pull => `${pull.pull} (${pull.found})`).join(', ')}${more(p.open_pulls_omitted)}` : ''}`).join('\n')
-    + (r.pulls_unchecked?.length ? `\nOpen pull requests not checked in ${r.pulls_unchecked.join(', ')}${more(r.pulls_unchecked_omitted)}` : '');
+    + delayed + (r.pulls_unchecked?.length ? `\nOpen pull requests not checked in ${r.pulls_unchecked.join(', ')}${more(r.pulls_unchecked_omitted)}` : '');
 }

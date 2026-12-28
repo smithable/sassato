@@ -17,6 +17,8 @@ export const fixtureConfig=fileURLToPath(new URL('./team.json',import.meta.url))
 const stripWriterGuards = [...principalWriteGuards.matchAll(/CREATE TRIGGER (principal_writer_\w+)/g)]
   .map(([,name]) => 'DROP TRIGGER '+name+'; ').join('');
 export const stripCheckoutRebindSql = `
+ALTER TABLE tasks DROP COLUMN not_before;
+DELETE FROM schema_migrations WHERE version=57;
 DROP INDEX registry_active_root;
 DROP INDEX registry_active_git_dir;
 ALTER TABLE registry_checkouts DROP COLUMN superseded_at;

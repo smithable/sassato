@@ -18,7 +18,7 @@ import { processIdentity, send, setRole } from '../dist/coordination.js';
 import { addTask, reviewTask, submitTask, takeTask } from '../dist/tasks.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
 import { readHeld } from '../dist/supervisor-reads.js';
-import { waitForWork } from '../dist/mail-wait.js';
+import { idleOpenWork, nudgeWork, waitForWork } from '../dist/mail-wait.js';
 import { startable } from '../dist/supervisor-start.js';
 import { requestStop, resumeWork } from '../dist/control.js';
 import { setHold } from '../dist/install-hold.js';
@@ -755,6 +755,36 @@ test('an offer is taken only while the setting still allows it; work that names 
     assert.equal(settingRefusal(f.s, 'opus-2'), undefined, 'a name that is not moved is not asked');
     assert.equal(acting(f, 'opus-1', (s) => takeTask(s, named)).status, 'doing');
   }
+});
+
+test('an over-capacity model is not woken or nudged for unassigned work (T6364)', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-22T10:00:00Z') });
+  const f = moved(t, `${NEW}=1`, ['opus-1']);
+  f.live('opus-1', { model: NEW });
+  const since = latest(f), open = f.task('Unassigned document', { category: 'docs' });
+  assert.equal(offeredTask(f.s, 'opus-1', ROOM), open);
+  setModels(f, `${NEW}=0`);
+  assert.equal(offeredTask(f.s, 'opus-1', ROOM), undefined);
+  assert.equal(nudgeWork(f.s, 'opus-1'), undefined);
+  assert.deepEqual(idleOpenWork(f.s, 'opus-1'), []);
+
+  const token = 'fixture-token-'.repeat(4);
+  f.s.run('UPDATE managed_workers SET token_hash=? WHERE role=?', workerTokenHash(token), 'opus-1');
+  const reader = new Store(join(f.dir, 'state.db'), 'opus-1', { managedCredentials: { generation: '1', token } });
+  reader.use('team');
+  const clock = {
+    now: () => Date.now(), monotonic: () => Date.now(),
+    sleep: async ms => { t.mock.timers.tick(Math.max(ms, 1)); await new Promise(setImmediate); },
+  };
+  try {
+    const wake = await waitForWork(reader, { since, settle: 0, timeout: 1800, nudge: true, clock, stopFile: join(f.dir, 'stop') });
+    assert.equal(wake.reason, 'timeout');
+    assert.equal(reader.get("SELECT count(*) AS total FROM events WHERE entity='nudge' AND action='sent'").total, 0);
+    assert.match(JSON.parse(reader.get("SELECT detail FROM events WHERE entity='nudge' AND action='no-work' ORDER BY id DESC LIMIT 1").detail).reason, /more workers than its number/);
+  } finally { reader.close(); }
+
+  const assigned = f.task('Existing explicit route', { forRole: 'opus-1' });
+  assert.deepEqual(nudgeWork(f.s, 'opus-1').tasks, [assigned]);
 });
 
 test('the report says that no name is free, or that a task is on offer, as the round decides (T4727)', (t) => {
