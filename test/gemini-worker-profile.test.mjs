@@ -839,7 +839,9 @@ function assignmentFixture(dir) {
   return { path, digest: createHash('sha256').update(fixtureAssignment).digest('hex') };
 }
 
-function completingWorker(purpose) {
+const lowFinding = { severity: 'low', path: 'sample.txt', line: 1, summary: 'Improve wording in this fixture.' };
+const highFinding = { ...lowFinding, severity: 'high', summary: 'Fixture input is handled incorrectly.' };
+function completingWorker(purpose, review = { verdict: 'approve', findings: [] }, effort = null) {
   const none = { files: 'none', directories: 'none' };
   const requests = [initialize, initialized, call(3, 'read_file', { root: 'worktree', path: 'sample.txt' })];
   if (purpose === 'builder') requests.push(call(4, 'create_file', { root: 'worktree', path: 'result.txt', text: 'fixture result' }));
@@ -850,6 +852,7 @@ function completingWorker(purpose) {
       changed: purpose === 'builder' ? { files: ['result.txt'], directories: ['.'] } : none,
     },
     scratch: { read: none, changed: none },
+    ...(purpose === 'reviewer' && review !== null ? { review } : {}),
   };
   return `
 import { spawn } from 'node:child_process';
@@ -862,6 +865,8 @@ const assignment = readFileSync(0, 'utf8');
 if (assignment !== ${JSON.stringify(fixtureAssignment)} || argv.some(arg => arg.includes(assignment.trim()))) process.exit(1);
 if (argv[argv.indexOf('--output-format') + 1] !== 'json' || argv[argv.indexOf('--approval-mode') + 1] !== 'default' ||
     !argv[argv.indexOf('--prompt') + 1]?.includes('"none" for an empty list')) process.exit(1);
+const effort = ${JSON.stringify(effort)};
+if (effort && !argv[argv.indexOf('--prompt') + 1]?.includes('Task effort ' + effort + '.')) process.exit(1);
 const settings = JSON.parse(readFileSync(join(process.env.HOME, '.gemini', 'settings.json')));
 const { command, args } = settings.mcpServers['sassato-worker-files'];
 const relay = spawn(command, args, { stdio: ['pipe', 'pipe', 'ignore'] });
@@ -882,11 +887,21 @@ console.log(JSON.stringify({ session_id: 'fixture', response: ${JSON.stringify(J
 const runtimeCases = ['sandbox', 'plain'].flatMap(runtimeMode =>
   ['builder', 'reviewer'].map(purpose => ({ runtimeMode, purpose })));
 
-for (const purpose of ['builder', 'reviewer']) {
-  test(`operator CLI runs an approved ${purpose} profile with synthetic Vertex and records completion`, linux, t => {
+for (const [purpose, verdict, review, invalid] of [
+  ['builder', null, null, false],
+  ['reviewer', 'approve', { verdict: 'approve', findings: [lowFinding] }, false],
+  ['reviewer', 'reject', { verdict: 'reject', findings: [highFinding] }, false],
+  ['reviewer', 'incomplete', { verdict: 'incomplete', findings: [] }, false],
+  ['reviewer', 'missing', null, true],
+  ['reviewer', 'invalid', { verdict: 'approve', findings: [highFinding] }, true],
+  ['reviewer', 'private', { verdict: 'reject', findings: [{ ...highFinding, summary: 'Contains private@example.invalid.' }] }, true],
+]) {
+  test(`operator CLI handles the ${purpose} ${verdict ?? 'completion'} result with synthetic Vertex`, linux, t => {
     const f = fixture(t);
     const role = 'gemini-worker';
     const task = purpose === 'builder' ? f.leased(role) : f.review();
+    f.s.run("UPDATE tasks SET effort='high' WHERE workspace_id=? AND id=?", f.s.ws, f.s.task(task).id);
+    const taskVersion = f.s.task(task).version;
     const vertex = vertexCredentialFixture(f.dir);
     const preload = join(f.dir, 'launcher-transport.mjs');
     const event = { candidates: [{ content: { role: 'model', parts: [{ text: 'synthetic inference' }] } }] };
@@ -909,11 +924,23 @@ globalThis.fetch = async (target, init) => {
 const response = await fetch('https://gemini-worker.invalid/v1beta1/publishers/google/models/gemini-helium:streamGenerateContent?alt=sse',
   { method: 'POST', body: ${JSON.stringify(inferenceBody)} });
 if (!(await response.text()).includes('synthetic inference')) process.exit(1);
-` + completingWorker(purpose);
+` + completingWorker(purpose, review, 'high');
     const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, script)) };
     const assignment = assignmentFixture(f.dir);
-    const profile = { purpose, runtimeMode: 'plain', toolPolicy, assignment, vertex, expiresAt: Date.now() + 60_000 };
+    const profile = { purpose, taskVersion, runtimeMode: 'plain', toolPolicy, assignment, vertex, expiresAt: Date.now() + 60_000 };
     const output = f.launch(task, profile, [], preload);
+    if (invalid) {
+      assert.equal(output.status, 4, output.stderr);
+      assert.match(output.stderr, /Invalid Gemini worker completion report/);
+      assert.doesNotMatch(output.stderr, /private@example\.invalid/);
+      assert.equal(f.s.task(task).version, taskVersion);
+      assert.equal(f.s.task(task).reviewed_by, null);
+      assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='task' AND action IN ('gemini-worker-completed','review-approved','review-rejected')").n, 0);
+      assert.equal(f.s.get('SELECT count(*) n FROM sessions WHERE ended_at IS NULL').n, 0);
+      assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings WHERE released_at IS NULL').n, 0);
+      assert.deepEqual(readdirSync(toolPolicy.directory), []);
+      return;
+    }
     assert.equal(output.status, 0, output.stderr);
     const report = JSON.parse(output.stdout);
     assert.equal(report.status, 'matched');
@@ -921,12 +948,24 @@ if (!(await response.text()).includes('synthetic inference')) process.exit(1);
     assert.deepEqual(report.paths.worktree.changed.files, purpose === 'builder' ? ['result.txt'] : []);
     const consumed = f.s.get(`SELECT entity_id FROM events WHERE entity='gemini-worker' AND action='consumed'`);
     const result = f.s.get(`SELECT detail FROM events WHERE entity='task' AND entity_id=? AND action='gemini-worker-completed'`, task);
-    assert.equal(JSON.parse(result.detail).profile_digest, consumed.entity_id);
-    assert.deepEqual(JSON.parse(result.detail).report, report);
+    const evidence = JSON.parse(result.detail);
+    assert.equal(evidence.profile_digest, consumed.entity_id);
+    assert.equal(evidence.task_effort, 'high');
+    assert.deepEqual(evidence.report, report);
     const retired = f.s.get(`SELECT s.ended_at,b.released_at FROM sessions s JOIN checkout_bindings b ON b.session_row_id=s.id WHERE s.role=?`, role);
     assert.ok(retired?.ended_at && retired?.released_at);
     if (purpose === 'reviewer') {
+      assert.deepEqual(report.review, { ...review, head: f.head, taskVersion });
       assert.deepEqual(readdirSync(f.worktree), ['.git', 'sample.txt']);
+      const current = f.s.task(task);
+      assert.equal(current.reviewed_by, verdict === 'approve' ? role : null);
+      assert.equal(current.status, verdict === 'reject' ? 'doing' : 'review');
+      if (verdict === 'incomplete') assert.equal(current.version, taskVersion);
+      else {
+        assert.equal(current.version, taskVersion + 1);
+        assert.ok(current.review_note.includes(f.head));
+        assert.ok(current.review_note.includes(review.findings[0].summary));
+      }
       const repeated = f.launch(task, profile, [], preload);
       assert.equal(repeated.status, 4, repeated.stderr);
       assert.match(repeated.stderr, /profile was already consumed/);

@@ -92,11 +92,12 @@ export async function stageGeminiWorkerRuntime(store: Store, profile: Readonly<W
         ...adapter,
       },
       authenticated: mcp.authenticated, activity: mcp.activity, close,
-      completionInstructions: geminiWorkerCompletionInstructions,
+      completionInstructions: geminiWorkerCompletionInstructions(profile.purpose),
       async reconcileCompletion(text: string) {
         check(closed, 'Close the Gemini worker relay before reconciling its completion report', 4);
         const activity = await closed.then(mcp.activity, () => undefined);
-        return reconcileGeminiWorkerCompletion(profile.task, text, activity, checkoutChanges());
+        const reviewScope = profile.purpose === 'reviewer' ? { head: profile.head, taskVersion: profile.taskVersion } : undefined;
+        return reconcileGeminiWorkerCompletion(profile.task, text, activity, checkoutChanges(), reviewScope);
       },
     };
   } catch (failure) {

@@ -1395,6 +1395,18 @@ starting the worker, then stops the process when the task or profile loses
 authority. It records the reconciled completion report in task history with
 the profile digest after releasing the session and checkout binding.
 
+Reviewer reports include a verdict and bounded findings. Findings use
+reviewed worktree paths when a location is available. The launcher records
+an eligible approval or rejection through the ordinary task review rules
+for the profiled commit and task version. A missing, invalid, or incomplete
+review leaves the submission awaiting review.
+
+The task's `--effort` selects its prompt guidance: `low` focuses on direct
+checks, `medium` adds failures and callers, `high` adds access boundaries
+and regressions, `xhigh` adds retries and recovery, and `max` asks for a full
+review within the assignment scope. The model uses its default inference
+settings. The result records the effort supplied for the run.
+
 For the internal headless completion rehearsal, the profile includes
 `assignment.path` (absolute UTF-8 input file) and `assignment.digest` (SHA-256).
 The launcher verifies the approved bytes before spawning the CLI and delivers
