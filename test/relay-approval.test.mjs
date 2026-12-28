@@ -338,7 +338,7 @@ test('one yes approves each command given with its own --command and --approves,
   const f = fixture(t), both = [line(model('worker')), line(model('other-relay'))], each = (flag, lines) => lines.flatMap(l => [flag, l]);
   const asked = ok(f.run(['ask-human', '--new', 'Two models', 'Change both?', '--for', 'human', ...each('--command', both)], { as: 'relay' }));
   const shown = spawnSync(process.execPath, [cli, '--db', f.db, '--workspace', 'team', '--as', 'human', 'humans', '--for', 'human'], { encoding: 'utf8', env: f.environment('human') }).stdout;
-  for (const command of both) assert.ok(shown.includes(command), shown);
+  assert.ok(shown.includes(`  Command:\n${both.join('\n')}\n`), 'each on its line, as recorded, so that a copy is the same command');
   const entry = f.said({ words: 'yes' }), answered = ok(f.run(['answer', asked.id, 'yes', '--said', String(entry), ...each('--approves', both)]));
   assert.equal(answered.warnings, undefined);
   for (const role of ['worker', 'other-relay']) { ok(f.approved(model(role), asked.id)); assert.match(f.approved(model(role), asked.id).stderr, /already been run/); }
