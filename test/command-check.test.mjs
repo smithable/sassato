@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { COMMAND_NEEDS } from '../dist/command-check.js';
+import { asksForCommand, COMMAND_NEEDS } from '../dist/command-check.js';
 
 // T4317 (from T4313, T4236): ask-human --command refuses a command that would fail for want of a note or a reason.
 const bin = resolve('bin/sassato.js');
@@ -46,6 +46,25 @@ test('a command with a flag that does not apply or a name that is not one is ref
   assert.match(raw(['ask-human', task.id, 'Q1?', '--command', 'sassato drop T9 "x" --reason y', '--as', 'a']).stderr, /--reason does not apply to drop/);
   assert.match(raw(['ask-human', task.id, 'Q2?', '--command', 'sassato frobnicate T9', '--as', 'a']).stderr, /unknown command in this build/);
   assert.equal(raw(['ask-human', task.id, 'Q3?', '--command', 'tofu apply -auto-approve', '--as', 'a']).status, 0);
+});
+
+test('a question that asks for a setting and names no command is refused before it is recorded, with the way to add it (T6226)', t => {
+  const { raw, run } = fixture(t), task = run(['add', 'A third task', '--as', 'a']);
+  // The two questions whose yes could not be used, and other ways of asking for the same.
+  for (const question of ['May the name opus-3 be added to the four sassato lists that let the supervisor start a worker?', 'May astra-3 be added to the roles the supervisor may start (a sassato workspace setting)?',
+    'Put it in open_work_roles?', 'May I run sassato workers move for it?', 'May I run supervise start for opus-3?', 'Shall supervise alternate-check be tried?', 'May I change --open-work-roles?', 'May I run `sassato grant reconcile G1 GU1 succeeded`?', 'May the grant revoke go ahead?', 'May I run sassato passkey revoke P1?', 'May --orchestrator be b?', 'May I run it --as=human?']) {
+    const refused = raw(['ask-human', task.id, question, '--as', 'a']);
+    assert.equal(refused.status, 2, question); assert.match(refused.stderr, /Not recorded[^]*--command 'sassato …'[^]*--no-command/);
+  }
+  assert.equal(run(['show', task.id, '--as', 'a']).questions?.length ?? 0, 0);
+  for (const question of ['Which of the two pictures is better?', 'Shall the price list show VAT?', 'May the workers start at eight?', 'May the workers set their own hours?', 'Who is the orchestrator of the concert?', 'Shall the workspace settings page name who may supervise children?'])
+    assert.equal(raw(['ask-human', task.id, question, '--as', 'a', '--seen-notes']).status, 0, question);
+  assert.equal(raw(['ask-human', task.id, 'Is the Sassato setting for speed clear to you?', '--no-command', '--as', 'a', '--seen-notes']).status, 0);
+  assert.equal(asksForCommand('Run it --as ann_b.c now?', ['ann_b.c'], []), '--as ann_b.c'); assert.equal(asksForCommand('Run it --as ann_bxc now?', ['ann_b.c'], []), undefined);
+  assert.equal(raw(['ask-human', task.id, 'Shall I run this in the shell?', '--command', 'export FOO=bar', '--as', 'a', '--seen-notes']).status, 0);
+  const bare = raw(['ask-human', task.id, 'Name the orchestrator?', '--command', 'workspace set --orchestrator b', '--as', 'a', '--seen-notes']);
+  assert.equal(bare.status, 2); assert.match(bare.stderr, /Command 1: begin it with sassato/);
+  assert.match(raw(['ask-human', task.id, 'Both?', '--no-command', '--command', 'sassato drop T9 "x"', '--as', 'a', '--seen-notes']).stderr, /not both/);
 });
 
 test('every requirement in the table is one the real command refuses without', t => {

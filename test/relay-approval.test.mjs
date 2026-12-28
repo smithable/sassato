@@ -334,6 +334,27 @@ test('unsupported recorded and supplied commands differ from a mismatch, with no
   assert.equal(status(f, question), 'answered');
 });
 
+test('one yes approves each command given with its own --command and --approves, once, and no other (T6226)', t => {
+  const f = fixture(t), both = [line(model('worker')), line(model('other-relay'))], each = (flag, lines) => lines.flatMap(l => [flag, l]);
+  const asked = ok(f.run(['ask-human', '--new', 'Two models', 'Change both?', '--for', 'human', ...each('--command', both)], { as: 'relay' }));
+  const shown = spawnSync(process.execPath, [cli, '--db', f.db, '--workspace', 'team', '--as', 'human', 'humans', '--for', 'human'], { encoding: 'utf8', env: f.environment('human') }).stdout;
+  assert.ok(shown.includes(`  Command:\n${both.join('\n')}\n`), 'each on its line, as recorded, so that a copy is the same command');
+  const entry = f.said({ words: 'yes' }), answered = ok(f.run(['answer', asked.id, 'yes', '--said', String(entry), ...each('--approves', both)]));
+  assert.equal(answered.warnings, undefined);
+  for (const role of ['worker', 'other-relay']) { ok(f.approved(model(role), asked.id)); assert.match(f.approved(model(role), asked.id).stderr, /already been run/); }
+  assert.match(f.approved(model('relay'), asked.id).stderr, /approves another command/);
+  assert.equal(f.s.role('relay').model, null);
+  const open = f.run(['ask-human', '--new', 'Open quote', 'Change both again?', '--for', 'human', '--command', "sassato role set worker --model 'x", '--command', both[1]], { as: 'relay' });
+  assert.equal(open.status, 2); assert.match(open.stderr, /must be a whole command/);
+});
+
+test('a relay is told which commands of the question its recorded answer does not approve (T6226)', t => {
+  const f = fixture(t), both = [line(model('worker')), line(model('other-relay'))], h = ask(f, 'Change these two?', both.join('\n')), entry = f.said({ words: 'yes' });
+  const answered = ok(answering(f, h, entry, 'yes', both[0]));
+  assert.match(answered.warnings.join(), /H1 named a command this answer does not approve \(role set other-relay\)/);
+  assert.match(f.approved(model('other-relay'), h).stderr, /approves another command/);
+});
+
 test('an answer approves some of several commands, and a failed one may be tried again (T3751)', t => {
   const f = fixture(t), add = title => addSchedule(f.s, { title, every: 1440, anchor: iso(100_000) }).id;
   const ids = [add('First'), add('Second'), add('Third')], edit = (id, version) => ['schedule', 'edit', id, '--expect', version, '--title', 'Taken over'];
@@ -396,7 +417,7 @@ test('an approval of a plain role set does not cover the one for the next start,
 
 test('--approves is refused, and the question stays open, when anything about it is unclear (T3751)', t => {
   const f = fixture(t), command = line(model('worker')), h = ask(f, 'Change the worker? Not `sassato role set relay --model x`.', command);
-  const prose = ask(f, `Permission for tonight, please:\n${line(model('relay'))}`, undefined, ['--seen', h]), entry = f.said({ words: 'yes to both' }), say = 'yes to both';
+  const prose = ask(f, `Permission for tonight, please:\n${line(model('relay'))}`, undefined, ['--no-command', '--seen', h]), entry = f.said({ words: 'yes to both' }), say = 'yes to both';
   const late = ask(f, 'Asked after the message?', line(model('other-relay')), ['--seen', `${h},${prose}`]);
   for (const [question, number, words, approves, options, reason] of [
     [h, entry, 'yes', command, {}, /whole message/],

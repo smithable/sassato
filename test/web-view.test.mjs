@@ -218,7 +218,7 @@ test("questions keep sassato's order, mark the recommended option, link only web
       question("H7", { options: ["3", "2", "Later"], recommendation: "2" }),
       question("H8", { options: ["A"], recommendation: "Ask <i>again</i> at https://example.org/z" }),
       question("H5", { title: null, withheld: true, question: null }),
-      question("H4", { question: 'https://example.org/"onmouseover="x' }),
+      question("H4", { question: 'https://example.org/"onmouseover="x', commands: 2 }),
     ] };
   }, "alice");
   const { status, text, headers } = await send(port, "/questions");
@@ -238,6 +238,8 @@ test("questions keep sassato's order, mark the recommended option, link only web
   assert.equal(text.match(/class="recommended"/g).length, 2);
   assert.match(text, /<strong>Recommended:<\/strong> Ask &lt;i&gt;again/);
   assert.equal(text.match(/may hold a password or key/g).length, 2);
+  assert.equal(text.match(/A yes may approve/g).length, 1);
+  assert.match(text, /A yes may approve 2 commands that are not shown here\.<\/strong> Read them first: <code>sassato show H4<\/code>/);
   assert.match(text, /5 open\. For now you answer in a terminal/);
   for (const path of ["/", "/tasks\\?view=all", "/history"]) assert.match(text, new RegExp(`<a href="${path}"`));
   assert.equal((await send(port, "/questions", { method: "POST" })).status, 405);
