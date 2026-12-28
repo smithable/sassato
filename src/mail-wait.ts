@@ -3,6 +3,7 @@ import { claimable, claimedAsSent, claimKindMail, kindDue, noticeUnclaimed, offe
 import { kindsOf } from './kinds.js';
 import { WAKEABLE_TASK_SQL, offeredTask } from './pick.js';
 import { kindRefusal, slotsOf } from './kinds.js';
+import { takeRefused } from './placement.js';
 import { currentPing, noticeBody } from './supervisor-notices.js';
 import { DIGEST_SETTLE_SECONDS, DIGEST_MAX_SECONDS, DIGEST_LIMIT, DigestWindow, digestText, digestGroup, messageSent, MESSAGE_NOW_SQL, type DigestEntry, type WaitDigest } from './wait-digest.js';
 import { releaseLostRunners } from './jobs.js';
@@ -121,7 +122,9 @@ function available(s:Store,actor:string,condition:string,params:Param[],includeD
     AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
     AND (${condition}) ORDER BY t.id`,s.ws,...(includeDoing?[actor]:[]),actor,actor,s.role(actor).kind==='human'?1:0,takesOpen,...params)
     // T4155: work for a kind wakes only a slot that could take it now.
-    .filter(t=>!t.for_kind||t.owner||!kindRefusal(s,t,actor)).map(t=>`T${t.id}`);
+    .filter(t=>!t.for_kind||t.owner||!kindRefusal(s,t,actor))
+    // T6294: nor is open work announced to a role that placement refuses it.
+    .filter(t=>t.owner||t.for_role||!takeRefused(s,t,actor)).map(t=>`T${t.id}`);
 }
 function asked(s:Store,id:number,task:Row):string[] {
   const submitted=s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1",s.ws,`T${id}`);

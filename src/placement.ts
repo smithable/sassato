@@ -385,6 +385,11 @@ export function enforcePlacement(s: Store, input: CheckInput, reason?: string): 
   return { act: input.act, role: input.role, findings: findings.map(x => ({ level: refusals.includes(x) ? 'refuse (human)' : x.level, rule: x.rule, text: x.text })), ...(reason ? { reason } : {}) };
 }
 
+/** Whether placement refuses the role this task as things stand (enforcePlacement's own findings; writes nothing). */
+export function takeRefused(s: Store, task: Row, role: string): boolean {
+  return placementCheck(s, { act: 'take', role, task: { ...task, owner: role, status: 'doing' } }).some(x => x.level === 'refuse');
+}
+
 /** The kinds of worker a new worker for a task could be: the family and advisor of each agent role of the task's class. */
 export function newWorkerKinds(s: Store, needs: string): Who[] {
   const settings = workspaceSettings(s) as unknown as Row, seen = new Map<string, Who>();

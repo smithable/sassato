@@ -1,4 +1,5 @@
 import { check } from './errors.js';
+import { isKind } from './kinds.js';
 import type { Row, Store } from './storage.js';
 
 // T3803: whether a mail asks its reader for a formal review: of a pull request or a head, now. Judged a sentence at a time, and
@@ -65,7 +66,7 @@ export function guardReviewRequest(s: Store, mail: ReviewMail): string {
   if (!task) return mail.text;
   // To all: every agent the mail would go to.
   const readers = (mail.recipients === 'all' ? s.all("SELECT name FROM roles WHERE workspace_id=? AND kind<>'human' AND viewer=0", s.ws).map((row) => String(row.name)) : mail.recipients)
-    .filter((role) => role !== sender && role !== task.owner && s.role(role).kind !== 'human');
+    .filter((role) => role !== sender && role !== task.owner && (isKind(role) || s.role(role).kind !== 'human'));
   if (!readers.length) return mail.text;
   const id = `T${task.id}`, submit = `sassato submit ${id} "summary" --reviewer ${mail.recipients === 'all' ? 'ROLE' : readers[0]}`;
   const holder = task.owner === sender ? 'you' : task.owner;

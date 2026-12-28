@@ -535,12 +535,13 @@ export function handoffTask(s: Store, task: string, to: string, note: string, op
 export function releaseTask(s: Store, task: string, note: string): Row {
   return s.tx(() => { const row = s.task(task); workOnly(row); writable(s, row); active(row); text(note, 'release reason'); check(!pendingHandoff(s,row) && !s.get('SELECT id FROM checkout_bindings WHERE workspace_id=? AND task_id=? AND released_at IS NULL',s.ws,row.id),'Bound work cannot be released before verified retirement and handoff reconciliation',4); return change(s, row, { owner: null, lease_until: null, status: blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open', reviewed_by: null, review_note: null }, 'released', { note }); });
 }
-/** Submits work for review. reviewers names the roles a review is asked of (their waiters wake);
+/** Submits work for review, or again while it is in review (a new head, another reader): the earlier verdict falls away and
+ *  the read starts over. reviewers names the roles a review is asked of (their waiters wake);
  *  without it the task's creator is asked, or every role when the owner created it. */
 export function submitTask(s: Store, task: string, note: string, reviewers?: string[], options: { placementReason?: string; context?: string } = {}): Row {
   return s.tx(() => {
     const row = s.task(task); workOnly(row); writable(s, row); executable(row, human(s)); text(note, 'submission summary');
-    check(row.status === 'doing', 'Only doing work can be submitted for review', 4); unblocked(s, row);
+    check(row.status === 'doing' || row.status === 'review', 'Only doing work, or work in review, can be submitted for review', 4); unblocked(s, row);
     requireWordsCleared(s, row);
     const all = [...new Set((reviewers ?? []).map(r => r.trim()).filter(Boolean))], kinds = all.filter(isKind).map(kindValue), asked = all.filter(r => !isKind(r));
     // T4155: a kind's read is given by one slot of it per submission (reviewTask).
@@ -550,8 +551,23 @@ export function submitTask(s: Store, task: string, note: string, reviewers?: str
     check(options.placementReason === undefined || all.length > 0, '--placement-reason applies only when a role is checked', 2);
     const checks = [...asked.map(r => placed(s, row, r, 'read', options.placementReason, { pending: s.requireActor() }).placement), ...kinds.map(k => placedKind(s, row, k, 'read', options.placementReason, { pending: s.requireActor() }).placement)].filter(Boolean);
     const placement = checks.length ? { placement: checks } : {};
+    // T6294: a reader named before and not now is told, so nobody reads a version that is no longer asked about.
+    // With nobody named the task's creator is asked, or everyone who may read: then nobody is left out.
+    const asksCreator = !all.length && !!row.creator && row.creator !== row.owner && s.role(String(row.creator)).kind !== 'human';
+    if (row.status === 'review' && (all.length || asksCreator)) {
+      const dropped = readersOf(s, row).filter(r => !(asked as string[]).includes(r) && !(asksCreator && r === row.creator) && !kinds.some(k => slotOf(s, r, k)));
+      if (dropped.length) notify(s, dropped, `${task} was submitted again and its read is no longer asked of you.`, row);
+    }
     return change(s, row, { status: 'review', lease_until: null, reviewed_by: null, review_note: null }, 'submitted', withModel(s, { note, ...(asked.length ? { reviewers: asked } : {}), ...(kinds.length ? { reviewer_kinds: kinds } : {}), ...placement, ...contextOf(s, row, asked, options.context, 'submit') }));
   });
+}
+/** Whose the latest submission's read is: the roles it names, and the slots of its kinds that were told of it or gave it. */
+function readersOf(s: Store, row: Row): string[] {
+  const id = taskId(row), e = s.get("SELECT id,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1", s.ws, id);
+  if (!e) return [];
+  const detail = JSON.parse(String(e.detail)), named = detail.reviewers ?? (detail.reviewer_kinds || !row.creator || row.creator === row.owner || s.role(String(row.creator)).kind === 'human' ? [] : [row.creator]), slots = s.all(`SELECT CASE entity WHEN 'task' THEN actor ELSE entity_id END role FROM events_all WHERE workspace_id=? AND id>?
+    AND (entity='task' AND entity_id=? AND action='review-kind-claimed' OR entity='supervisor-read' AND action='given' AND json_extract(detail,'$.task')=?)`, s.ws, Number(e.id), id, id);
+  return [...new Set([...(Array.isArray(named) ? named.map(String) : []), ...slots.map(r => String(r.role))])];
 }
 /** A refused review says what has to happen before the verdict can be recorded (and by whom). */
 function notAwaitingReview(row: Row, actor: string): string {
@@ -883,7 +899,7 @@ const seenTask = (seen: SeenClosed | undefined, task: Row): boolean => seen === 
 export function reachesWorker(s: Store, task: Row, recipients: string[] | 'all'): boolean {
   const relays = workspaceSettings(s).guard_relays;
   const named = recipients === 'all' ? s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(row => String(row.name)) : recipients;
-  return named.some(role => role !== s.actor && role !== task.owner && !relays.includes(role) && s.role(role).kind !== 'human');
+  return named.some(role => isKind(role) || role !== s.actor && role !== task.owner && !relays.includes(role) && s.role(role).kind !== 'human');
 }
 function closedLine(s: Store, task: Row): string {
   const last = s.get("SELECT actor,created_at,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1", s.ws, `T${task.id}`);

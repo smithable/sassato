@@ -2,6 +2,7 @@
 // sessions are not set on one piece of work. A read-only match on text.
 import type { Row, Store } from './storage.js';
 import { AppError, check } from './errors.js';
+import { isKind } from './kinds.js';
 import { lookupPulls, pullName, readReferences, type PullRef } from './pull-requests.js';
 import { workspaceSettings } from './workspace-settings.js';
 
@@ -22,6 +23,7 @@ export interface HandOn {
   refused: 'Not added' | 'Not sent' | 'Not handed on';
   /** The text that hands the work on. */
   text: string;
+  /** Roles, or a kind: any slot of it may take the mail, so work that one of them holds still counts. */
   recipients: string[];
   /** The task being handed on or written about: it names its own work. */
   task?: Row;
@@ -36,7 +38,7 @@ export function guardSameWork(s: Store, handOn: HandOn): void {
   if (s.acts(sender)) return;
   const { guard_relays: relays, pull_repositories: repositories } = workspaceSettings(s);
   const seen = new Set(handOn.seen?.split(',').map(value => { check(/^T?[0-9]+$/i.test(value.trim()), '--seen-tasks takes task numbers separated by commas'); return Number(value.trim().replace(/^T/i, '')); }));
-  const to = handOn.recipients.filter(role => role !== sender && role !== handOn.task?.owner && !relays.includes(role) && s.role(role).kind !== 'human');
+  const to = handOn.recipients.filter(role => role !== sender && role !== handOn.task?.owner && !relays.includes(role) && (isKind(role) || s.role(role).kind !== 'human'));
   if (!to.length) return;
   const mine = references(handOn.text, repositories);
   if (!mine.pulls.length && !mine.plain.size) return;
@@ -52,9 +54,11 @@ export function guardSameWork(s: Store, handOn: HandOn): void {
     if (plain.length || pulls.length) found.push({ task, holder, plain, pulls, note, text });
   }
   // A merged or closed pull request is the --seen-pr guard's business: only an open one is work two could be doing.
-  const open = new Set(lookupPulls([...new Map(found.flatMap(row => row.pulls).map(pull => [pullKey(pull), pull])).values()], 8000)
-    .states.filter(pull => pull.state === 'OPEN').map(pullKey));
-  const matches = found.map(row => ({ ...row, names: [...row.plain, ...row.pulls.filter(pull => open.has(pullKey(pull))).map(pullName)] }))
+  const open = new Map(lookupPulls([...new Map(found.flatMap(row => row.pulls).map(pull => [pullKey(pull), pull])).values()], 8000)
+    .states.filter(pull => pull.state === 'OPEN').map(pull => [pullKey(pull), pull]));
+  // T6294: whose it is, as the pull request itself says: a task that only waits for it is then told apart at a glance.
+  const said = (pull: PullRef) => { const of = open.get(pullKey(pull))?.tasks; return `${pullName(pull)}${of ? ` (itself for ${of.slice(0, SHOWN).map(n => `T${n}`).join(', ')})` : ''}`; };
+  const matches = found.map(row => ({ ...row, names: [...row.plain, ...row.pulls.filter(pull => open.has(pullKey(pull))).map(said)] }))
     .filter(row => row.names.length).sort((a, b) => Number(b.note?.id ?? 0) - Number(a.note?.id ?? 0) || Number(b.task.id) - Number(a.task.id));
   if (!matches.length) return;
   const clean = (value: string) => value.replace(/[\s\x00-\x1f\x7f]+/g, ' ').trim();
