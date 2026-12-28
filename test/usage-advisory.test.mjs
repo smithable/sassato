@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
+import { context, setRole } from '../dist/coordination.js';
+import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { fixtureConfig } from './fixtures/team.mjs';
 import { advisoryUsageStatus, keepUsageSample } from '../dist/usage-advisory.js';
 import { providerHold, readClaudeSummary, readCodexSummary, usageRound, usageStatus } from '../dist/usage-readings.js';
@@ -208,4 +210,55 @@ test('a stale held weekly window stays out until its reset and a missing sample 
   assert.equal(fresh(weekReset + minute, false), 'unknown');
   assert.equal(fresh(weekReset + 2 * minute, true), 'out');
   assert.equal(fresh(weekReset + 3 * minute, true), 'normal');
+});
+
+test('pace advice mails HA once and is shown only in the orchestrator context', (t) => {
+  const { store } = fixture(t);
+  setRole(store, 'hassist', { kind: 'agent' });
+  setWorkspaceSettings(store, { orchestrator: 'lead' });
+  const now = Date.now() - 2 * minute, hour = 60 * minute;
+  const reset = Math.floor((now + 48 * hour) / 1000);
+  const logs = [];
+  const read = (at, used_percent) => usageRound(store, at, entry => logs.push(entry),
+    () => ({ sample: { provider: 'claude', at, windows: { weekly: {
+      provider: 'claude', window: 'seven_day', used_percent, resets_at: reset,
+      read_at: iso(at), source: 'fixture',
+    } } } }), 'lead');
+  read(now - 2 * hour, 64);
+  read(now, 68);
+  read(now, 68);
+  read(now + minute, 68.1);
+  assert.equal(logs.filter(l => l.event === 'usage-pace-warned').length, 1);
+  const mail = store.get("SELECT m.body FROM messages m JOIN receipts r ON m.id=r.message_id AND m.workspace_id=r.workspace_id WHERE r.recipient='hassist'");
+  assert.match(mail.body, /32% left at 2 percentage points per hour/);
+  assert.ok(mail.body.includes(iso(now + 16 * hour)));
+  assert.equal(providerHold(store, 'claude', now), undefined);
+  store.actor = 'lead';
+  for (const options of [{}, { brief: true }, { brief: true, since: 0 }]) {
+    assert.equal(context(store, options).sections.usage_pace[0].text, mail.body);
+  }
+  store.actor = 'a';
+  assert.equal(context(store).sections.usage_pace, undefined);
+});
+
+test('pace that lasts or lacks a known reset gives no advice, and a reset clears an alert', (t) => {
+  const { store } = fixture(t);
+  setRole(store, 'hassist', { kind: 'agent' });
+  const hour = 60 * minute;
+  const read = (at, used_percent, resets_at) => usageRound(store, at, () => {},
+    () => ({ sample: { provider: 'codex', at, windows: { weekly: {
+      provider: 'codex', window: 'weekly', used_percent, resets_at,
+      read_at: iso(at), source: 'fixture',
+    } } } }), 'lead');
+  const changes = () => store.all("SELECT action FROM events WHERE entity='usage-pace' ORDER BY id").map(row => row.action);
+  const reset = (start + 8 * hour) / 1000;
+  read(start, 35, reset);
+  read(start + hour, 36, reset);
+  assert.deepEqual(changes(), []);
+  read(start + 2 * hour, 71, 0);
+  assert.deepEqual(changes(), []);
+  read(start + 3 * hour, 71, reset);
+  assert.deepEqual(changes(), ['warned']);
+  read(start + 8 * hour, 1, (start + 56 * hour) / 1000);
+  assert.deepEqual(changes(), ['warned', 'cleared']);
 });

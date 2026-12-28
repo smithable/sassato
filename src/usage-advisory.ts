@@ -4,6 +4,9 @@ import type { Reading } from './usage-readings.js';
 const providers = ['codex', 'claude'] as const;
 const windows = ['short', 'weekly'] as const;
 const freshnessMs = 15 * 60_000;
+const hourMs = 60 * 60_000;
+const paceLookbackMs = 3 * hourMs;
+const paceMinSpanMs = 30 * 60_000;
 const tiers = ['normal', 'prefer-other', 'reserve', 'out'] as const;
 type Provider = typeof providers[number];
 type Window = typeof windows[number];
@@ -94,11 +97,11 @@ function latest(s: Store, provider: Provider): Snapshot | undefined {
   return row ? JSON.parse(row.detail) : undefined;
 }
 
-export function keepUsageSample(s: Store, sample: UsageSample, now: number): void {
-  if (!Number.isFinite(sample.at) || sample.at > now) return;
-  s.tx(() => {
+export function keepUsageSample(s: Store, sample: UsageSample, now: number): boolean {
+  if (!Number.isFinite(sample.at) || sample.at > now) return false;
+  return s.tx(() => {
     const before = latest(s, sample.provider);
-    if (before && sample.at <= before.at) return;
+    if (before && sample.at <= before.at) return false;
     const snapshot: Snapshot = {
       at: sample.at,
       windows: {
@@ -108,6 +111,7 @@ export function keepUsageSample(s: Store, sample: UsageSample, now: number): voi
       refusal: updateRefusal(before, sample, now),
     };
     s.event('usage-advisory', sample.provider, 'sample', snapshot);
+    return true;
   });
 }
 
@@ -152,4 +156,63 @@ export function describeUsageSnapshot(provider: Provider, snapshot: Snapshot | u
 /** Advisory only. A missing window cannot qualify a provider as healthy for new work. */
 export function advisoryUsageStatus(s: Store, now = Date.now()) {
   return providers.map(provider => describeUsageSnapshot(provider, latest(s, provider), now));
+}
+
+interface PaceAdvice {
+  window: Window;
+  reset: number;
+  runsOut: number;
+  text: string;
+}
+
+export function usagePaceTransition(s: Store, provider: Provider, now: number): PaceAdvice | null | undefined {
+  const prior = activePaceAdvice(s, provider);
+  const recent = s.all(`SELECT detail FROM events
+    WHERE workspace_id=? AND entity='usage-advisory' AND entity_id=? ORDER BY id DESC LIMIT 512`, s.ws, provider)
+    .map(row => JSON.parse(row.detail) as Snapshot);
+  const [current] = recent;
+  const assessed = new Set<Window>();
+  let next: PaceAdvice | undefined;
+  for (const window of windows) {
+    const reading = current?.windows[window]?.reading;
+    if (!reading || unknownReason(reading, now)) continue;
+    const at = Date.parse(reading.read_at), reset = reading.resets_at * 1000;
+    const oldest = recent.findLast(snapshot => {
+      const earlier = snapshot.windows[window]?.reading;
+      if (!earlier || earlier.resets_at !== reading.resets_at) return false;
+      const span = at - Date.parse(earlier.read_at);
+      return span >= paceMinSpanMs && span <= paceLookbackMs &&
+        Number.isFinite(earlier.used_percent) && earlier.used_percent >= 0 && earlier.used_percent <= 100;
+    })?.windows[window]?.reading;
+    const left = 100 - reading.used_percent;
+    if (left <= 0) assessed.add(window);
+    if (!oldest) continue;
+    assessed.add(window);
+    const rate = (reading.used_percent - oldest.used_percent) * hourMs / (at - Date.parse(oldest.read_at));
+    const runsOut = at + left * hourMs / rate;
+    if (left <= 0 || rate <= 0 || runsOut >= reset) continue;
+    if (prior?.window === window && prior.reset === reset) return undefined;
+    if (next && runsOut >= next.runsOut) continue;
+    const number = (value: number) => Number(value.toFixed(2));
+    next = { window, reset, runsOut, text: `${provider} ${window} usage has ${number(left)}% left at ${number(rate)} percentage points per hour. Projected to run out at ${new Date(runsOut).toISOString()}, before reset at ${new Date(reset).toISOString()}.` };
+  }
+  if (next) return next;
+  if (prior && (prior.reset <= now || assessed.has(prior.window))) return null;
+  return undefined;
+}
+
+function activePaceAdvice(s: Store, provider: Provider): PaceAdvice | undefined {
+  const last = s.get(`SELECT action,detail FROM events
+    WHERE workspace_id=? AND entity='usage-pace' AND entity_id=? ORDER BY id DESC LIMIT 1`, s.ws, provider);
+  return last?.action === 'warned' ? JSON.parse(last.detail) as PaceAdvice : undefined;
+}
+
+export function usagePaceContext(s: Store, now = Date.now()) {
+  return providers.flatMap(provider => {
+    const advice = activePaceAdvice(s, provider);
+    if (!advice || now >= advice.reset) return [];
+    const reading = latest(s, provider)?.windows[advice.window]?.reading;
+    return reading && reading.resets_at * 1000 === advice.reset && !unknownReason(reading, now)
+      ? [{ id: provider, text: advice.text }] : [];
+  });
 }
