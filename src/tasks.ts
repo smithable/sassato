@@ -565,7 +565,7 @@ export function submitTask(s: Store, task: string, note: string, reviewers?: str
 function readersOf(s: Store, row: Row): string[] {
   const id = taskId(row), e = s.get("SELECT id,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1", s.ws, id);
   if (!e) return [];
-  const named = JSON.parse(String(e.detail)).reviewers, slots = s.all(`SELECT CASE entity WHEN 'task' THEN actor ELSE entity_id END role FROM events_all WHERE workspace_id=? AND id>?
+  const detail = JSON.parse(String(e.detail)), named = detail.reviewers ?? (detail.reviewer_kinds || !row.creator || row.creator === row.owner || s.role(String(row.creator)).kind === 'human' ? [] : [row.creator]), slots = s.all(`SELECT CASE entity WHEN 'task' THEN actor ELSE entity_id END role FROM events_all WHERE workspace_id=? AND id>?
     AND (entity='task' AND entity_id=? AND action='review-kind-claimed' OR entity='supervisor-read' AND action='given' AND json_extract(detail,'$.task')=?)`, s.ws, Number(e.id), id, id);
   return [...new Set([...(Array.isArray(named) ? named.map(String) : []), ...slots.map(r => String(r.role))])];
 }

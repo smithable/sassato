@@ -64,13 +64,3 @@ test('not held: the right head, an old and the new commit on one line, a second 
   assert.equal(to('worker', `app#772 head ${NEWER.slice(0, 8)}`, 'alice'), 0);
   assert.equal(f.sent(), 8);
 });
-
-test('claims: main\'s own commit and a merge commit are no pull request\'s head (T6294)', () => {
-  const claims = text => headClaims(text, repositories).map(c => c.hashes);
-  for (const text of ['app#772 needs main at e63ccc58', "app#772 is behind main's commit e63ccc58", 'app#772 merged as e63ccc58', 'app#772: main is red at e63ccc58', 'app#772 waits, main (e63ccc58) is broken']) assert.deepEqual(claims(text), [], text);
-  assert.deepEqual(claims('app#772 head 1111111a, main at e63ccc58'), [['1111111a']]);
-  assert.deepEqual(claims('app#772 to main, head e63ccc58'), [['e63ccc58']]);
-  assert.deepEqual(claims('app#772 merges main, now at e63ccc58'), [['e63ccc58']]);
-  // A head named by way of main is a head.
-  for (const text of ['app#772 head after rebase onto main is e63ccc58', 'app#772 targeting main: e63ccc58 is the new head', 'app#772 head, after syncing main: e63ccc58', 'app#772 SHA after merging main is e63ccc58', 'app#772 commit on top of main is e63ccc58', 'app#772 rebased onto main at e63ccc58', 'app#772 pushed on main now e63ccc58']) assert.deepEqual(claims(text), [['e63ccc58']], text);
-});

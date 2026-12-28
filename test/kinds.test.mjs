@@ -571,6 +571,14 @@ test('work in review is submitted again: another reader, a new head; the earlier
   assert.equal(as(s, 'astra-3', () => reviewTask(s, row.id, { approve: true, note: 'fine', expected_version: sub.version })).reviewed_by, 'astra-3');
 });
 
+test('a creator who was asked without being named is told when another reader is (T6294)', t => {
+  const { s } = fixture(t);
+  const row = as(s, 'astra-2', () => addTask(s, { title: 'Made by a worker', forRole: 'opus-1' }));
+  as(s, 'opus-1', () => takeTask(s, row.id)); as(s, 'opus-1', () => submitTask(s, row.id, 'first'));
+  as(s, 'opus-1', () => submitTask(s, row.id, 'second', ['astra-1']));
+  assert.deepEqual(s.all("SELECT r.recipient FROM messages m JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id WHERE m.body LIKE '%no longer asked of you%'").map(m => m.recipient), ['astra-2']);
+});
+
 test('the CLI sends to a kind alone, about a task and flagged; a review not up for reading is still refused in its words (T6294)', t => {
   const { s, path } = fixture(t);
   const row = as(s, 'human', () => addTask(s, { title: 'Work', forRole: 'opus-1' }));

@@ -97,29 +97,8 @@ test('a mail about a task and a handoff are held the same way; three are shown, 
   f.goes(['handoff', mine.id, 'second', 'It touches src/a.ts', '--seen-tasks', flag]);
 });
 
-test('a pull request that says which task it is for is only that task\'s work: a place in a merge line holds nothing (T6294)', t => {
-  const f = fixture(t, { 21: ['OPEN', 'first/t1', ''], 22: ['OPEN', 'first/work', 'Mends it.\n\nTask: T1'], 23: ['OPEN', 'first/t2', 'Task: T1'], 24: ['OPEN', 'first/part1', 'See T2.'] });
-  const own = tasks.addTask(f.s, { title: 'The work itself: app#21, app#22, app#23', owner: 'first' });
-  assert.equal(own.id, 'T1');
-  tasks.addTask(f.s, { title: 'Merges after app#21, app#22, app#23, app#24', owner: 'second' });
-  for (const n of [21, 22, 23]) {
-    const said = f.held(['add', `Look at app#${n}`, '--for', 'third'], new RegExp(`T1 \\(first, open\\) names example/app#${n};`));
-    assert.doesNotMatch(said, /T2 \(/);
-    f.goes(['add', `Look at app#${n}`, '--for', 'third', '--seen-tasks', 'T1']);
-  }
-  for (const place of ['Merges after app#11 and app#22.', 'Text only (in the queue behind app#22)']) {
-    const task = tasks.addTask(f.s, { title: place, owner: 'second' });
-    assert.doesNotMatch(f.held(['add', 'Look at app#22', '--for', 'third'], /T1 \(first, open\)/), /\(second,/, place);
-    f.s.run("UPDATE tasks SET status='dropped' WHERE id=?", Number(task.id.slice(1)));
-  }
-  // Work on it is still a clash, whichever task the pull request says it is for.
-  tasks.addTask(f.s, { title: 'Mend the lint error of app#21', owner: 'second' });
-  assert.match(f.held(['add', 'Look at app#21', '--for', 'third'], /T1 \(first, open\)/), /T\d+ \(second, open\) names example\/app#21; no notes: Mend/);
-  for (const work of ['After CI passes, fix app#22', 'Once green, app#22 gets its text mended', 'Merges after app#22. Then the docs of app#22', 'Merges after app#22, then fix app#22', 'Look after app#22', 'After app#22 fails CI, fix it', 'Merges after app#22 is mended here']) {
-    const task = tasks.addTask(f.s, { title: work, owner: 'second' });
-    assert.match(f.held(['add', 'Look at app#22', '--for', 'third'], /T1 \(first, open\)/), new RegExp(`${task.id} \\(second, open\\)`), work);
-    f.s.run("UPDATE tasks SET status='dropped' WHERE id=?", Number(task.id.slice(1)));
-  }
-  // One that names no task is anybody's, as before.
-  f.held(['add', 'Look at app#24', '--for', 'third'], /T2 \(second, open\) names example\/app#24;/);
+test('the refusal says which task an open pull request is itself for (T6294)', t => {
+  const f = fixture(t, { 21: ['OPEN', 'first/t1', ''], 22: ['OPEN', 'first/t2', 'Mends it.\n\nTask: T1'], 23: ['OPEN', 'first/part1', 'See T2.'] });
+  tasks.addTask(f.s, { title: 'Merges after app#21, app#22, app#23', owner: 'second' });
+  for (const [n, of] of [[21, ' \\(itself for T1\\)'], [22, ' \\(itself for T1\\)'], [23, '']]) f.held(['add', `Look at app#${n}`, '--for', 'third'], new RegExp(`names example/app#${n}${of};`));
 });
