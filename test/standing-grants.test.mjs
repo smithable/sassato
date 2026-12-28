@@ -20,6 +20,7 @@ import { coordinationIdentity } from '../dist/standing-install-identity.js';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const cli = resolve('bin/sassato.js');
+const fixtureModel = 'gemini-4-neon';
 const linux = { skip: process.platform !== 'linux' };
 const ok = result => { assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
 const refused = (result, message) => { assert.notEqual(result.status, 0); assert.match(result.stderr, message); };
@@ -37,7 +38,7 @@ function fixture(t) {
   initWorkspace(s, 'fixture', { roles: [
     { name: 'human', kind: 'human' }, { name: 'other-human', kind: 'human' },
     { name: 'hassist', kind: 'agent' }, { name: 'other-relay', kind: 'agent' },
-    { name: 'gemini-reviewer', kind: 'agent', provider: 'gemini', model: 'gemini-fixture', working_dir: worktree },
+    { name: 'gemini-reviewer', kind: 'agent', provider: 'gemini', model: fixtureModel, working_dir: worktree },
   ] });
   setWorkspaceSettings(s, { human_relays: { human: ['hassist', 'other-relay'] }, said_relays: ['hassist', 'other-relay'] });
   const checkout = registerCheckout(s, worktree);
@@ -67,7 +68,7 @@ else console.log(JSON.stringify({response:JSON.stringify({covered:['fixture'],un
   writeFileSync(join(runtime, 'package.json'), JSON.stringify({ name: '@google/gemini-cli', version: '0.74.1' }));
   writeFileSync(join(runtime, 'bundle', 'gemini.js'), script);
   const profile = { version: 1, workspace: 'fixture', role: 'gemini-reviewer', task: task.id,
-    taskVersion: task.version, checkout: checkout.checkout_id, worktree, model: 'gemini-fixture',
+    taskVersion: task.version, checkout: checkout.checkout_id, worktree, model: fixtureModel,
     expiresAt: Date.now() + 60_000, input, inputDigest: sha('Synthetic approved packet'), runtime,
     bundleDigest: sha(JSON.stringify(['gemini.js', sha(script)])+'\n'), guards: [{ path: guard, digest: sha('process.exit(0)') }],
     claimOpen: true, runtimeMode: 'plain', vertex: { project: 'fixture-project', location: 'global', serviceAccount, adc, adcDigest: sha(fakeAdc) } };
@@ -113,7 +114,7 @@ test('one preview decision binds the named relay and the immutable effective rev
   const shown = ok(f.run(['grant','show',draft.grant]));
   assert.equal(shown.uses.length, 0);
   assert.equal(shown.history.filter(event => event.action === 'refused').length, 4);
-  assert.equal(f.s.role('gemini-reviewer').model, 'gemini-fixture');
+  assert.equal(f.s.role('gemini-reviewer').model, fixtureModel);
   assert.doesNotMatch(JSON.stringify(shown), /private-adc\.json|synthetic-standing-test-(secret|token)/);
 });
 

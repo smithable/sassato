@@ -38,7 +38,7 @@ export function slotsOf(s: Store, kind: string): Slots {
     if (r?.kind !== 'agent') continue;
     if (out.has(role)) { result.left.push({ role, why: 'kept out: the orchestrator, a coordinator, the controller, an asker or in named_roles' }); continue; }
     const has = familyOf(r.model), with_ = familyOf(roleAdvisor(settings, role));
-    if (r.provider === 'gemini' && has === 'gemini') { result.left.push({ role, why: 'Gemini Helium requires a named assignment' }); continue; }
+    if (r.provider === 'gemini' && has === 'gemini') { result.left.push({ role, why: 'Gemini requires a named assignment' }); continue; }
     if (more.length || has !== family || (advisor !== undefined && with_ !== advisor))
       result.left.push({ role, why: `its model ${r.model ?? '(unset)'}${advisor !== undefined ? ` with advisor ${roleAdvisor(settings, role) ?? '(none)'}` : ''} does not fit ${kind}` });
     else result.slots.push(role);
