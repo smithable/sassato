@@ -70,7 +70,7 @@ export async function rehearseGeminiWorkerCompletion(store: Store, profile: Read
     return staged.reconcileCompletion(envelope.response);
   }, transport);
   return store.tx(() => {
-    checkGeminiWorkerAuthority(store, profile.role, profile);
+    checkGeminiWorkerAuthority(store, profile.role, profile, transport ? true : undefined);
     store.event('task', profile.task, 'gemini-worker-completion-rehearsed', {
       role: profile.role, purpose: profile.purpose, task_version: profile.taskVersion,
       checkout: profile.checkout, head: profile.head, runtime_mode: profile.runtimeMode, report,
