@@ -51,9 +51,9 @@ test('a process that has ended is over, collected or not; a live one is not (T62
 
 test('processes that come and go in the directory never make its liveness uncertain (T6210)',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'sassato-churn-'));
-  const churn=spawn('/bin/sh',['-c','while :; do /bin/true; done'],{cwd:'/',stdio:'ignore'});
+  const churn=spawn('/bin/sh',['-c','while kill -0 $PPID 2>/dev/null; do /bin/true; done'],{cwd:'/',stdio:'ignore'});
   // The short-lived ones work in the directory; the loop that starts them does not.
-  const inside=spawn('/bin/sh',['-c','while :; do (cd "$1" && exec /bin/true); done','sh',dir],{cwd:'/',stdio:'ignore'});
+  const inside=spawn('/bin/sh',['-c','while kill -0 $PPID 2>/dev/null; do (cd "$1" && exec /bin/true); done','sh',dir],{cwd:'/',stdio:'ignore'});
   t.after(()=>{churn.kill('SIGKILL');inside.kill('SIGKILL');rmSync(dir,{recursive:true,force:true});});
   for(let i=0;i<25;i++)assertRawSessionsGone(dir);
 });
