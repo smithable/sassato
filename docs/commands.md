@@ -706,14 +706,14 @@ may set a second session on one piece of work: an open, doing or in-review task 
 neither the sender nor the recipient names, in its title, body or last note, the same workflow run (`run 12345678901`
 or its URL), the same file path (with a directory and an extension) or the same pull request, while that one is open.
 Task numbers are not matched, and a pull request that cannot be looked up matches nothing. One that says which task it
-is for, in a `Task: T1` line of its description or else in its branch's name (`opus-1/t1`), matches only that task: another
-task may name it as its place in a merge line. The refusal (exit 4) shows
+is for, in a `Task: T1` line of its description or else in its branch's name (`opus-1/t1`), does not match another
+task that names it only as its place in a merge line (`after #12`, `waits for #12`). The refusal (exit 4) shows
 up to three such tasks, newest note first, and is repeated with `--seen-tasks T1,T2`, naming all of them. Mail to a
 human or a relay, to yourself, or to the `--re` task's owner is not held.
 
 `send` from an agent session also holds once (exit 4, nothing sent) a mail that names a commit as an open pull
 request's head when none of the commits named on that line is GitHub's head of it (a push that failed, an old
-head). A commit after `was`, `from`, `old`, `previous` or `not` is not a claim, nor one named as main's or as a merge (`main at …`, `merged as …`); a merged or closed pull request,
+head). A commit after `was`, `from`, `old`, `previous` or `not` is not a claim, nor one named as main's or as a merge (`main at …`, `merged as …`) unless its clause speaks of a head first; a merged or closed pull request,
 mail to yourself and a failed lookup are never held. It reads a line that names exactly one pull request and a hex
 commit of 7 to 40 characters (with a letter and a digit) beside the word head, commit, sha, at, fix, pushed or now
 (up to three such lines; one lookup per pull request). If the commit is right, repeat the mail with `--seen-head`.

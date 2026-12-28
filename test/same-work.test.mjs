@@ -107,6 +107,9 @@ test('a pull request that says which task it is for is only that task\'s work: a
     assert.doesNotMatch(said, /T2 \(/);
     f.goes(['add', `Look at app#${n}`, '--for', 'third', '--seen-tasks', 'T1']);
   }
+  // Work on it is still a clash, whichever task the pull request says it is for.
+  tasks.addTask(f.s, { title: 'Mend the lint error of app#21', owner: 'second' });
+  assert.match(f.held(['add', 'Look at app#21', '--for', 'third'], /T1 \(first, open\)/), /T\d+ \(second, open\) names example\/app#21; no notes: Mend/);
   // One that names no task is anybody's, as before.
   f.held(['add', 'Look at app#24', '--for', 'third'], /T2 \(second, open\) names example\/app#24;/);
 });

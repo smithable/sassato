@@ -547,9 +547,17 @@ test('work in review is submitted again: another reader, a new head; the earlier
   assert.deepEqual([sub.status, sub.reviewed_by], ['review', null], 'the approval was of the earlier head');
   const told = s.all("SELECT r.recipient, m.body FROM messages m JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id WHERE m.body LIKE '%no longer asked of you%'");
   assert.deepEqual(told.map(m => m.recipient), ['astra-1']);
+  // The slot of a kind that gave the read is told when another kind is asked.
+  sub = as(s, 'opus-1', () => submitTask(s, row.id, 'to a kind', ['astra-*']));
+  as(s, 'astra-2', () => reviewTask(s, row.id, { approve: true, note: 'fine', expected_version: sub.version }));
+  as(s, 'opus-1', () => submitTask(s, row.id, 'to the same kind', ['astra-*']));
+  assert.equal(s.all("SELECT 1 FROM messages WHERE body LIKE '%no longer asked of you%'").length, 1, 'astra-3 and astra-2 are slots of the kind asked');
+  as(s, 'astra-2', () => reviewTask(s, row.id, { approve: true, note: 'fine', expected_version: s.task(row.id).version }));
+  as(s, 'opus-1', () => submitTask(s, row.id, 'to one of them', ['astra-3']));
+  assert.deepEqual(s.all("SELECT r.recipient FROM messages m JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id WHERE m.body LIKE '%no longer asked of you%' ORDER BY m.id").map(m => m.recipient), ['astra-1', 'astra-2']);
   // The same reader for a new head: nobody was left out.
   sub = as(s, 'opus-1', () => submitTask(s, row.id, 'at 9a8b7c6', ['astra-3']));
-  assert.equal(s.all("SELECT 1 FROM messages WHERE body LIKE '%no longer asked of you%'").length, 1);
+  assert.equal(s.all("SELECT 1 FROM messages WHERE body LIKE '%no longer asked of you%'").length, 2);
   assert.equal(as(s, 'astra-3', () => reviewTask(s, row.id, { approve: true, note: 'fine', expected_version: sub.version })).reviewed_by, 'astra-3');
 });
 

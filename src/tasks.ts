@@ -553,18 +553,19 @@ export function submitTask(s: Store, task: string, note: string, reviewers?: str
     const placement = checks.length ? { placement: checks } : {};
     // T6294: a reader named before and not now is told, so nobody reads a version that is no longer asked about.
     if (row.status === 'review') {
-      const before = lastSubmission(s, row), dropped = (before?.reviewers ?? []).filter(r => !all.includes(r));
+      const dropped = readersOf(s, row).filter(r => !(asked as string[]).includes(r) && !kinds.some(k => slotOf(s, r, k)));
       if (dropped.length) notify(s, dropped, `${task} was submitted again and its read is no longer asked of you.`, row);
     }
     return change(s, row, { status: 'review', lease_until: null, reviewed_by: null, review_note: null }, 'submitted', withModel(s, { note, ...(asked.length ? { reviewers: asked } : {}), ...(kinds.length ? { reviewer_kinds: kinds } : {}), ...placement, ...contextOf(s, row, asked, options.context, 'submit') }));
   });
 }
-/** Who the latest submission asked: the roles and kinds it names. */
-export function lastSubmission(s: Store, row: Row): { reviewers: string[]; kinds: string[] } | undefined {
-  const e = s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1", s.ws, taskId(row));
-  if (!e) return undefined;
-  const d = JSON.parse(String(e.detail)), list = (v: unknown): string[] => Array.isArray(v) ? v.map(String) : [];
-  return { reviewers: list(d.reviewers), kinds: list(d.reviewer_kinds) };
+/** Whose the latest submission's read is: the roles it names, and the slots of its kinds that were told of it or gave it. */
+function readersOf(s: Store, row: Row): string[] {
+  const id = taskId(row), e = s.get("SELECT id,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1", s.ws, id);
+  if (!e) return [];
+  const named = JSON.parse(String(e.detail)).reviewers, slots = s.all(`SELECT CASE entity WHEN 'task' THEN actor ELSE entity_id END role FROM events_all WHERE workspace_id=? AND id>?
+    AND (entity='task' AND entity_id=? AND action='review-kind-claimed' OR entity='supervisor-read' AND action='given' AND json_extract(detail,'$.task')=?)`, s.ws, Number(e.id), id, id);
+  return [...new Set([...(Array.isArray(named) ? named.map(String) : []), ...slots.map(r => String(r.role))])];
 }
 /** A refused review says what has to happen before the verdict can be recorded (and by whom). */
 function notAwaitingReview(row: Row, actor: string): string {

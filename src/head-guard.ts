@@ -8,8 +8,14 @@ import { pullName, readReferences, type PullRef } from './pull-requests.js';
 const HASH = /(?<![0-9a-zA-Z])(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![0-9a-zA-Z])/gi;
 // A commit named as the old one ("was e63ccc58", "from e63ccc58 to …") is not a claim about the head.
 const OLD = /\b(was|from|old|previous|prev|not|instead of|replaces?)\s*\(?\s*$/i;
-// Main's own commit or a merge commit ("main at 1a2b3c4", "main's commit 1a2b3c4", "merged as 1a2b3c4") is no pull request's head.
+// Main's own commit or a merge commit ("main at 1a2b3c4", "main's commit 1a2b3c4", "merged as 1a2b3c4") is no pull request's head,
+// unless the same clause speaks of a head before it ("head after a rebase onto main is 1a2b3c4").
 const MAIN = /\b(?:main(?:['’]s)?|merged?)(?:\s+(?:commit|is|now|at|as|tip|branch|run|red|green|on))*\s*[(:]?\s*$/i;
+const HEAD_FIRST = /\b(?:head|heads|pushed|rebased?)\b[^,;.(]*$/i;
+const mainsOwn = (before: string): boolean => {
+  const at = MAIN.exec(before);
+  return !!at && !HEAD_FIRST.test(before.slice(0, at.index));
+};
 const CLAIM = /\b(head|heads|sha|commit|at|fix|pushed|now)\b/i;
 const MAX_LINES = 3;
 
@@ -19,7 +25,7 @@ export interface HeadClaim { pull: PullRef; hashes: string[] }
 export function headClaims(text: string, repositories: Record<string, string>): HeadClaim[] {
   const claims: HeadClaim[] = [];
   for (const line of text.split('\n')) {
-    const hashes = [...line.matchAll(HASH)].filter(m => !OLD.test(line.slice(Math.max(0, m.index - 14), m.index)) && !MAIN.test(line.slice(Math.max(0, m.index - 60), m.index))).map(m => m[0].toLowerCase());
+    const hashes = [...line.matchAll(HASH)].filter(m => !OLD.test(line.slice(Math.max(0, m.index - 14), m.index)) && !mainsOwn(line.slice(0, m.index))).map(m => m[0].toLowerCase());
     if (!hashes.length || !CLAIM.test(line)) continue;
     const refs = readReferences(line, repositories, text).refs;
     if (refs.length === 1) claims.push({ pull: refs[0], hashes });
