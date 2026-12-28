@@ -324,7 +324,7 @@ start. Any role can read the checklist. It reports the workspace switches, role
 and provider settings, assignment, checkout, reservations, sessions, STOP and
 holds, job and lock checks, policy membership, handled notification cursor and
 running supervisor executable path. If the role has never had a session, a
-verified first start can seed a missing cursor at zero. The executable check
+verified first start can seed a missing cursor, just before its own request. The executable check
 requires the running service to match this CLI and the release it loaded.
 An npm link can change while the old process continues to run.
 The runtime directory check observes this CLI's environment. Configured busy

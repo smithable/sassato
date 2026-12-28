@@ -9,18 +9,20 @@ import { initWorkspace } from '../dist/admin.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import * as tasks from '../dist/tasks.js';
 
+// states: a pull request's number to its state, or to [state, branch, body].
 function fixture(t, states = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'sassato-same-work-')), db = join(dir, 'state.db');
   const s = new Store(db, undefined, { create: true });
   initWorkspace(s, 'team', undefined, ['alice']); s.actor = 'alice';
-  for (const role of ['lead', 'first', 'second', 'relay']) s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,'agent')", s.ws, role);
+  for (const role of ['lead', 'first', 'second', 'relay', 'third']) s.run("INSERT INTO roles(workspace_id,name,kind) VALUES(?,?,'agent')", s.ws, role);
   setWorkspaceSettings(s, { pull_repositories: { app: 'example/app' }, guard_relays: ['relay'] });
   s.actor = 'lead';
   t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
   writeFileSync(join(dir, 'gh'), `#!${process.execPath}
-const state = ${JSON.stringify(states)}[process.argv[4]];
-if (!state) process.exit(1);
-console.log(JSON.stringify({ state, mergedAt: null, closedAt: null }));
+const found = ${JSON.stringify(states)}[process.argv[4]];
+if (!found) process.exit(1);
+const [state, headRefName, body] = [found].flat();
+console.log(JSON.stringify({ state, mergedAt: null, closedAt: null, headRefName, body }));
 `);
   chmodSync(join(dir, 'gh'), 0o755);
   const run = (args, as = 'lead') => spawnSync(process.execPath, [resolve('bin/sassato.js'), '--db', db, '--workspace', 'team', '--as', as, ...args], {
@@ -93,4 +95,18 @@ test('a mail about a task and a handoff are held the same way; three are shown, 
   f.goes(['send', 'second', 'Please take src/a.ts', '--re', mine.id, '--seen-tasks', flag]);
   f.held(['handoff', mine.id, 'second', 'It touches src/a.ts'], /Not handed on: another session/);
   f.goes(['handoff', mine.id, 'second', 'It touches src/a.ts', '--seen-tasks', flag]);
+});
+
+test('a pull request that says which task it is for is only that task\'s work: a place in a merge line holds nothing (T6294)', t => {
+  const f = fixture(t, { 21: ['OPEN', 'first/t1', ''], 22: ['OPEN', 'first/work', 'Mends it.\n\nTask: T1'], 23: ['OPEN', 'first/t2', 'Task: T1'], 24: ['OPEN', 'first/part1', 'See T2.'] });
+  const own = tasks.addTask(f.s, { title: 'The work itself: app#21, app#22, app#23', owner: 'first' });
+  assert.equal(own.id, 'T1');
+  tasks.addTask(f.s, { title: 'Merges after app#21, app#22, app#23, app#24', owner: 'second' });
+  for (const n of [21, 22, 23]) {
+    const said = f.held(['add', `Look at app#${n}`, '--for', 'third'], new RegExp(`T1 \\(first, open\\) names example/app#${n};`));
+    assert.doesNotMatch(said, /T2 \(/);
+    f.goes(['add', `Look at app#${n}`, '--for', 'third', '--seen-tasks', 'T1']);
+  }
+  // One that names no task is anybody's, as before.
+  f.held(['add', 'Look at app#24', '--for', 'third'], /T2 \(second, open\) names example\/app#24;/);
 });

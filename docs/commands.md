@@ -373,7 +373,7 @@ words: none of it goes into a repository, CI, a pull request or a reviewer's inp
 | `update T1 --expect VERSION [--title TEXT] [--body TEXT] [--priority N\|now\|normal] [--for ROLE\|none]` | Reject stale client versions; only a human moves a task into or out of 90 and above |
 | `handoff T1 ROLE SUMMARY` | Transfer ownership/target with notification; recipient explicitly claims; the assigner's own blockers (made by it, waiting on it) are resolved with it |
 | `release T1 REASON` | Remove ownership/lease, keep routing target; clear --for separately if needed |
-| `submit T1 SUMMARY [--reviewer ROLE[,ROLE]]` | Doing → review; summary should include refs/tests/handoff details. The waiters of the named reviewers wake; without `--reviewer`, the task's creator's waiter wakes when an agent other than the owner created it, else every eligible role's |
+| `submit T1 SUMMARY [--reviewer ROLE[,ROLE]]` | Doing → review; summary should include refs/tests/handoff details. Work already in review is submitted again the same way, for a new head or another reader: an earlier approval no longer counts, and a named reader who is not asked this time is told. The waiters of the named reviewers wake; without `--reviewer`, the task's creator's waiter wakes when an agent other than the owner created it, else every eligible role's |
 | `review T1 --approve\|--reject --expect VERSION --note TEXT` | Review the inspected task version; stale approvals/rejections fail; rejection returns to doing and notifies owner. Work not yet submitted is refused with the `submit` command its owner runs first |
 | `done T1 [--ref TEXT] [--result TEXT] [--evidence TEXT \| --no-evidence REASON] [--verify TEXT]` | Complete owned doing/review task, with blockers/dependencies and required review checked. `--result`, `--evidence` or `--no-evidence`, and `--verify` write the closing note and close in one step (T3758): each line is one line, with or without its label, any may be left out when an earlier note holds it, and a close that is refused for any reason writes no note. A refusal for a missing line names every line that is missing, why this task needs it and the command that adds it; adding it and repeating is the way on, not a hand-over. An agent's `done` is refused unless a note or a submission for review on the task by that role holds a line `Evidence: …` or `No evidence: <why>` of at least 10 characters after the label (T2835; the refusal gives the form and an example of each). Evidence is text (pull request and merge commit, the test that now passes, a line of output, figures) or the path of a file, a picture; a path that is not on disk draws a warning, not a refusal; the one form that cites a file at revisions, not on disk, is not warned about: `git diff <commit> <commit> -- <relative/file.ext>` with two hex commits (7 to 40 digits) and one relative file with a slash and an extension, never `..` or `.` parts. In the Evidence text as written (not as a Markdown display), the command must start the line, follow a space, or follow an opening parenthesis `(`, and the file must be followed by a space, a comma, a semicolon, a closing parenthesis `)` or the end of the line: so `(git diff abc1234 def5678 -- src/a.ts)` is not warned about, while the same command inside backticks, or with an opening parenthesis straight after the file, still is. Sassato never runs Git on it; `main`, `HEAD` or any other revision name still draws the warning, and so does a local path written beside it (T3832, T4363). A human is never refused, and `drop` is not touched. It sits beside the Johan-feedback Verify line, which is checked the same way. |
 | `confirm T1@VERSION [T2@VERSION …]` | Confirm closes that wait for a second session (below), each at the version `tasks --closing` printed: a close proposed again since is refused. All or none: one refusal confirms nothing |
@@ -705,13 +705,15 @@ merged` for each. `--seen-pr 12,13` is still taken, and needed only by `ask-huma
 may set a second session on one piece of work: an open, doing or in-review task whose owner (or, unowned, the role it is for) is
 neither the sender nor the recipient names, in its title, body or last note, the same workflow run (`run 12345678901`
 or its URL), the same file path (with a directory and an extension) or the same pull request, while that one is open.
-Task numbers are not matched, and a pull request that cannot be looked up matches nothing. The refusal (exit 4) shows
+Task numbers are not matched, and a pull request that cannot be looked up matches nothing. One that says which task it
+is for, in a `Task: T1` line of its description or else in its branch's name (`opus-1/t1`), matches only that task: another
+task may name it as its place in a merge line. The refusal (exit 4) shows
 up to three such tasks, newest note first, and is repeated with `--seen-tasks T1,T2`, naming all of them. Mail to a
 human or a relay, to yourself, or to the `--re` task's owner is not held.
 
 `send` from an agent session also holds once (exit 4, nothing sent) a mail that names a commit as an open pull
 request's head when none of the commits named on that line is GitHub's head of it (a push that failed, an old
-head). A commit after `was`, `from`, `old`, `previous` or `not` is not a claim; a merged or closed pull request,
+head). A commit after `was`, `from`, `old`, `previous` or `not` is not a claim, nor one named as main's or as a merge (`main at …`, `merged as …`); a merged or closed pull request,
 mail to yourself and a failed lookup are never held. It reads a line that names exactly one pull request and a hex
 commit of 7 to 40 characters (with a letter and a digit) beside the word head, commit, sha, at, fix, pushed or now
 (up to three such lines; one lookup per pull request). If the commit is right, repeat the mail with `--seen-head`.
@@ -1661,7 +1663,7 @@ submissions (`review-submitted`), and owner review results (`review-approved` or
 `review-rejected`). Ordinary mail and the waiting role's own actions do not wake it. Self-authored
 workflow events still advance the returned cursor; their effects remain visible
 in context and history. STOP always takes precedence, including self-requested STOP. An assigned task may still be blocked; `task-ready` means currently claimable work or already-owned work whose dependency
-has cleared. Check current state before claiming, since another role may act.
+has cleared. Open work that a placement rule refuses the role is not announced to it. Check current state before claiming, since another role may act.
 The optional `--urgent` flag remains accepted for compatibility and does not disable
 workflow notifications. Reviews are currently untargeted: an unapproved submission
 wakes any independent agent role or a human role in the workspace; humans retain

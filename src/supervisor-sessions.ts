@@ -33,6 +33,15 @@ export function processOver(pid: number): boolean {
   } catch (error) { return ['ENOENT', 'ESRCH'].includes(String((error as NodeJS.ErrnoException).code)); }
 }
 
+/** The same for one that is just ending: it gets a moment to be over. Asked only where it could not be read. */
+function endsSoon(pid: number): boolean {
+  for (let i = 0; i < 4; i++) {
+    if (processOver(pid)) return true;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+  return processOver(pid);
+}
+
 /** Observe local sessions in the role's directory as well as registered ones. A raw launcher
  * does not participate in the trusted lock: this is a refusal check, never a lock on that process. */
 export function assertRawSessionsGone(directory: string): void {
@@ -67,7 +76,7 @@ export function assertRawSessionsGone(directory: string): void {
       // Disappearance is expected in a process inventory. An unreadable surviving process
       // cannot serve as evidence that the workspace has no live raw session. One that ended while it was
       // read loses its command, folder and program before its entry (T6210): it is over, not uncertain.
-      if (processOver(pid)) continue;
+      if (endsSoon(pid)) continue;
       const code = (error as NodeJS.ErrnoException).code;
       if (typeof code === 'string') check(false, 'Local provider liveness is uncertain', 4);
       throw error;

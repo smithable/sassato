@@ -902,7 +902,7 @@ test('a first start brings up the role on an open task it owns',async t=>{
   assert.equal(f.s.task(f.task.id).status,'doing');
 });
 
-test('a human first start seeds zero and the first wake replays a bounded page of old work',async t=>{
+test('a human first start seeds the cursor just before its request: the first wake brings what came after, not all history (T6294)',async t=>{
   const {f,fake,io,ask,outcome}=unstarted(t,fixture(t,false,{withProgress:false}));
   f.s.actor='human';
   setWorkspaceSettings(f.s,{wake_mode:'scored'});
@@ -922,19 +922,20 @@ test('a human first start seeds zero and the first wake replays a bounded page o
   assert.deepEqual(outcome().map(row=>row.action),['requested','started']);
   const [seed]=f.s.all("SELECT actor,detail FROM events WHERE entity='notification-progress' AND entity_id='builder'");
   assert.equal(seed.actor,'reviewer');
-  assert.equal(JSON.parse(seed.detail).cursor,0);
+  const from=JSON.parse(seed.detail).cursor;
+  assert.equal(from,f.s.get("SELECT id FROM events WHERE entity='supervisor-start' AND entity_id='builder' AND action='requested'").id-1);
   assert.match(JSON.parse(seed.detail).reason,/first supervised launch/);
   assert.deepEqual(JSON.parse(worker(f).context).notification_progress,getNotificationProgress(f.s,'builder'));
   await until(()=>existsSync(fake.seen),'the provider started');
-  assert.equal(json(await fake.ask(1,'supervise','assignment')).handled_cursor,0);
-  assert.equal(json(await fake.ask(1,'supervise','reconcile','--session-id','seeded-conversation')).handled_cursor,0);
+  assert.equal(json(await fake.ask(1,'supervise','assignment')).handled_cursor,from);
+  assert.equal(json(await fake.ask(1,'supervise','reconcile','--session-id','seeded-conversation')).handled_cursor,from);
   assert.equal(f.s.task(f.task.id).status,'open');
+  // What came before is there to read, as the start prompt says: the unread mail and the answered task.
+  assert.equal(f.s.all("SELECT 1 FROM receipts WHERE recipient='builder' AND state='unread'").length>=DIGEST_LIMIT+5,true);
+  f.s.actor='reviewer';const later=send(f.s,['builder'],'After the start');
   const first=json(await fake.ask(1,'wait','--timeout','2'));
-  assert.equal(first.reason,'answer');
-  assert.equal(first.question,question.id);
-  assert.equal(first.digest.entries.length,DIGEST_LIMIT);
-  assert.equal(first.digest.has_more,true);
-  assert.ok(first.digest.entries.every(entry=>entry.task!==unrelated.id));
+  assert.deepEqual(first.digest.entries.map(entry=>entry.id),[later.id]);
+  assert.equal(first.digest.has_more,false);
 });
 
 test('a failed first launch intent rolls back its notification seed',async t=>{

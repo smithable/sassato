@@ -2,6 +2,7 @@ import { fixtureConfig, stripKindSql } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SCHEMA_VERSION, Store } from '../dist/storage.js';
@@ -533,4 +534,50 @@ test('feedback routed to a kind is work for it, unless blocked; unrouted feedbac
   as(s, 'human', () => resolveBlocker(s, `B${blocker}`, 'Ready'));
   assert.deepEqual(picks().map(p => p.task), [row.id]);
   assert.ok(!picks().some(p => p.task === unrouted.id));
+});
+
+test('work in review is submitted again: another reader, a new head; the earlier verdict falls away and the reader left out is told (T6294)', t => {
+  const { s } = fixture(t);
+  const row = as(s, 'human', () => addTask(s, { title: 'Read me', forRole: 'opus-1' }));
+  as(s, 'opus-1', () => takeTask(s, row.id));
+  let sub = as(s, 'opus-1', () => submitTask(s, row.id, 'at 1a2b3c4', ['astra-1']));
+  assert.equal(as(s, 'astra-1', () => reviewTask(s, row.id, { approve: true, note: 'fine', expected_version: sub.version })).reviewed_by, 'astra-1');
+  code(() => as(s, 'opus-2', () => submitTask(s, row.id, 'not mine', ['astra-1'])), 3);
+  sub = as(s, 'opus-1', () => submitTask(s, row.id, 'at 5d6e7f8', ['astra-3']));
+  assert.deepEqual([sub.status, sub.reviewed_by], ['review', null], 'the approval was of the earlier head');
+  const told = s.all("SELECT r.recipient, m.body FROM messages m JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id WHERE m.body LIKE '%no longer asked of you%'");
+  assert.deepEqual(told.map(m => m.recipient), ['astra-1']);
+  // The same reader for a new head: nobody was left out.
+  sub = as(s, 'opus-1', () => submitTask(s, row.id, 'at 9a8b7c6', ['astra-3']));
+  assert.equal(s.all("SELECT 1 FROM messages WHERE body LIKE '%no longer asked of you%'").length, 1);
+  assert.equal(as(s, 'astra-3', () => reviewTask(s, row.id, { approve: true, note: 'fine', expected_version: sub.version })).reviewed_by, 'astra-3');
+});
+
+test('the CLI sends to a kind alone, about a task and flagged; a review not up for reading is still refused in its words (T6294)', t => {
+  const { s, path } = fixture(t);
+  const row = as(s, 'human', () => addTask(s, { title: 'Work', forRole: 'opus-1' }));
+  as(s, 'opus-1', () => takeTask(s, row.id));
+  const run = (...args) => spawnSync(process.execPath, [join(process.cwd(), 'bin/sassato.js'), 'send', ...args, '--db', path, '--workspace', 'team', '--as', 'opus-1'], { encoding: 'utf8' });
+  const other = as(s, 'human', () => addTask(s, { title: 'Theirs', forRole: 'opus-2' }));
+  for (const args of [['astra-*', 'A new head is up.', '--re', row.id], ['astra-*', 'A new head is up.', '--re', other.id], ['astra-*', 'Is the interface settled?', '--needs-reply']]) {
+    const out = run(...args);
+    assert.equal(out.status, 0, out.stderr);
+  }
+  assert.equal(s.all("SELECT 1 FROM kind_mail WHERE kind='astra-*'").length, 3);
+  const held = run('astra-*', `Please review ${row.id} at head 1a2b3c4d.`, '--re', row.id, '--needs-reply');
+  assert.equal(held.status, 4, held.stderr);
+  assert.match(held.stderr, /--reviewer astra-\*/);
+});
+
+test('open work is announced to a role only when placement lets it take it (T6294)', async t => {
+  const { s, path } = fixture(t);
+  setWorkspaceSettings(s, { open_work_roles: ['opus-1', 'astra-1'] });
+  for (const r of ['opus-1', 'astra-1']) live(s, r);
+  const since = s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?', s.ws).n;
+  const row = as(s, 'human', () => addTask(s, { title: 'Open work', needs: 'tier-1' }));
+  for (const [role, expected] of [['astra-1', 'task-ready'], ['opus-1', 'timeout']]) {
+    const r = new Store(path, role, { readonly: true }); r.use('team');
+    try { assert.equal((await waitForWork(r, { settle: 0, timeout: 1, since, stopFile: join(tmpdir(), 'no-such-stop-file') })).reason, expected, role); } finally { r.close(); }
+  }
+  assert.throws(() => as(s, 'opus-1', () => takeTask(s, row.id)), /Placement refused/);
 });

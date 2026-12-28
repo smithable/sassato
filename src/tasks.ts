@@ -896,7 +896,7 @@ const seenTask = (seen: SeenClosed | undefined, task: Row): boolean => seen === 
 export function reachesWorker(s: Store, task: Row, recipients: string[] | 'all'): boolean {
   const relays = workspaceSettings(s).guard_relays;
   const named = recipients === 'all' ? s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(row => String(row.name)) : recipients;
-  return named.some(role => role !== s.actor && role !== task.owner && !relays.includes(role) && s.role(role).kind !== 'human');
+  return named.some(role => isKind(role) || role !== s.actor && role !== task.owner && !relays.includes(role) && s.role(role).kind !== 'human');
 }
 function closedLine(s: Store, task: Row): string {
   const last = s.get("SELECT actor,created_at,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1", s.ws, `T${task.id}`);
