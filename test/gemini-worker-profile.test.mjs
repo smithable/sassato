@@ -850,14 +850,17 @@ console.log(JSON.stringify({ session_id: 'fixture', response: ${JSON.stringify(J
 `;
 }
 
-for (const purpose of ['builder', 'reviewer']) {
-  test(`offline ${purpose} completion uses approved stdin and reconciles the CLI response`, { skip: !namespaces, timeout: 15_000 }, async t => {
+const runtimeCases = ['sandbox', 'plain'].flatMap(runtimeMode =>
+  ['builder', 'reviewer'].map(purpose => ({ runtimeMode, purpose })));
+
+for (const { runtimeMode, purpose } of runtimeCases) {
+  test(`offline ${purpose} completion uses approved stdin and reconciles the CLI response (${runtimeMode})`, { skip: linux.skip || (runtimeMode === 'sandbox' && !namespaces), timeout: 15_000 }, async t => {
     const f = fixture(t);
     const role = 'gemini-worker';
     const task = purpose === 'builder' ? f.leased(role) : f.review();
     const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, completingWorker(purpose))) };
     const assignment = assignmentFixture(f.dir);
-    const ref = f.write(task, { purpose, toolPolicy, assignment });
+    const ref = f.write(task, { purpose, runtimeMode, toolPolicy, assignment });
     const profile = readGeminiWorkerProfile(f.s, ref.file, ref.digest);
     const result = await rehearseGeminiWorkerCompletion(f.s, profile, python);
     assert.equal(result.task, task);
@@ -940,14 +943,14 @@ for await (const line of createInterface({ input: relay.stdout })) {
 `;
 }
 
-for (const purpose of ['builder', 'reviewer']) {
-  test(`offline worker preflight reaps the ${purpose} on ${purpose === 'builder' ? 'lease expiry' : 'STOP'}`,
-    { skip: !namespaces, timeout: 15_000 }, async t => {
+for (const { runtimeMode, purpose } of runtimeCases) {
+  test(`offline worker preflight reaps the ${purpose} on ${purpose === 'builder' ? 'lease expiry' : 'STOP'} (${runtimeMode})`,
+    { skip: linux.skip || (runtimeMode === 'sandbox' && !namespaces), timeout: 15_000 }, async t => {
       const f = fixture(t);
       const role = 'gemini-worker';
       const task = purpose === 'builder' ? f.leased(role) : f.review();
       const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, stayingWorker(purpose))) };
-      const reference = f.write(task, { purpose, toolPolicy });
+      const reference = f.write(task, { purpose, runtimeMode, toolPolicy });
       const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
       const run = preflightGeminiWorker(f.s, profile, python);
       void run.catch(() => {});

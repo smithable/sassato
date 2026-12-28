@@ -16,21 +16,30 @@ interface WorkerProcess {
   pid: number;
   start: string;
 }
+interface WorkerExecutable { dev: bigint; ino: bigint }
 type StagedRuntime = Awaited<ReturnType<typeof stageGeminiWorkerRuntime>>;
 interface OfflineCommand { args: readonly string[]; input?: Buffer; maxBuffer?: number }
 interface OfflineOutput { stdout: string; stderr: string }
 
-function providerChild(launcher: WorkerProcess, command: Buffer, executable: { dev: bigint; ino: bigint }): WorkerProcess | undefined {
+function verifyProvider(process: WorkerProcess, command: Buffer, executable: WorkerExecutable): WorkerProcess | undefined {
+  const { pid, start } = process;
+  try {
+    if (processIdentity(pid) !== start || !readFileSync(`/proc/${pid}/cmdline`).equals(command)) return;
+    const running = statSync(`/proc/${pid}/exe`, { bigint: true });
+    if (running.dev === executable.dev && running.ino === executable.ino && processIdentity(pid) === start) return process;
+  } catch { /* Missing process evidence never authorizes tools. */ }
+}
+
+function providerChild(launcher: WorkerProcess, command: Buffer, executable: WorkerExecutable): WorkerProcess | undefined {
   try {
     const children = `/proc/${launcher.pid}/task/${launcher.pid}/children`;
     const pid = Number(readFileSync(children, 'utf8').trim());
     if (!Number.isSafeInteger(pid) || pid < 1) return;
     const start = processIdentity(pid);
-    if (!start || !readFileSync(`/proc/${pid}/cmdline`).equals(command)) return;
-    const running = statSync(`/proc/${pid}/exe`, { bigint: true });
-    if (running.dev !== executable.dev || running.ino !== executable.ino) return;
+    if (!start) return;
+    const provider = verifyProvider({ pid, start }, command, executable);
     if (readFileSync(children, 'utf8').trim() === String(pid) &&
-      processIdentity(pid) === start && processIdentity(launcher.pid) === launcher.start) return { pid, start };
+      processIdentity(pid) === start && processIdentity(launcher.pid) === launcher.start) return provider;
   } catch { /* Missing process evidence never authorizes tools. */ }
 }
 
@@ -132,14 +141,16 @@ async function runGeminiWorkerOffline<T>(store: Store, profile: Readonly<WorkerP
     const argv = [staged.executable, ...staged.args, ...invocation.args];
     const command = Buffer.from(argv.join('\0') + '\0');
     const executable = statSync(staged.executable, { bigint: true });
+    const sandbox = profile.runtimeMode === 'sandbox';
+    const [program, ...args] = sandbox ? [
+      '/usr/bin/unshare', '--user', '--map-root-user', '--net', '--pid', '--fork', '--kill-child=SIGKILL',
+      '--', ...argv,
+    ] : argv;
     const result = await new Promise<OfflineOutput | null>(resolve => {
       store.tx(() => {
         checkGeminiWorkerAssignment(store, profile.role, profile);
         check(!abort.signal.aborted, 'Gemini worker preflight was interrupted before launch', 4);
-        const child = execFile('/usr/bin/unshare', [
-          '--user', '--map-root-user', '--net', '--pid', '--fork', '--kill-child=SIGKILL',
-          '--', ...argv,
-        ], {
+        const child = execFile(program, args, {
           cwd: staged.cwd, env: staged.env, timeout: 20_000,
           maxBuffer: invocation.maxBuffer ?? 64 * 1024, killSignal: 'SIGKILL',
         }, (error, stdout, stderr) => resolve(error ? null : { stdout, stderr }));
@@ -148,7 +159,7 @@ async function runGeminiWorkerOffline<T>(store: Store, profile: Readonly<WorkerP
         abort.signal.addEventListener('abort', () => {
           if (child.exitCode !== null || child.signalCode !== null) return;
           // Keep the namespace launcher alive to reap the verified provider.
-          if (provider && processIdentity(provider.pid) === provider.start) {
+          if (sandbox && provider && processIdentity(provider.pid) === provider.start) {
             try { process.kill(provider.pid, 'SIGKILL'); return; }
             catch { /* The namespace launcher still owns the child. */ }
           }
@@ -158,8 +169,11 @@ async function runGeminiWorkerOffline<T>(store: Store, profile: Readonly<WorkerP
         child.stdin?.end(invocation.input);
         const pid = child.pid;
         const start = pid === undefined ? null : processIdentity(pid);
-        check(pid && start, 'Gemini worker preflight could not verify its namespace launcher', 4);
-        observeProvider = () => providerChild({ pid, start }, command, executable);
+        check(pid && start, 'Gemini worker preflight could not verify its launch process', 4);
+        const launched = { pid, start };
+        observeProvider = sandbox
+          ? () => providerChild(launched, command, executable)
+          : () => verifyProvider(launched, command, executable);
       });
       timer = setInterval(() => {
         try {

@@ -1386,8 +1386,12 @@ leaves the worktree and launch reservations untouched.
 For the internal headless completion rehearsal, the profile includes
 `assignment.path` (absolute UTF-8 input file) and `assignment.digest` (SHA-256).
 The launcher verifies the approved bytes before spawning the CLI and delivers
-them on standard input. The rehearsal runs without provider credentials in the
-offline namespace and reconciles only the CLI's JSON response field.
+them on standard input. The rehearsal uses the approved runtime mode and
+reconciles only the CLI's JSON response field. Both modes use a fresh staged
+environment without provider credentials. Sandbox mode uses an offline
+namespace. A plain profile uses the registered worktree through the same file
+relay and guards. A failed sandbox launch requires a separately approved plain
+profile before the launcher can use plain mode.
 
 A profile may also include `toolPolicy` with `directory` (an existing private
 launcher directory outside the worktree) and `guards` (one or more approved
@@ -1401,11 +1405,11 @@ advisory launcher). Runtime staging verifies this pin before opening the relay.
 Before each file operation, the staged runtime checks the launcher's process
 authorization and rechecks the approved assignment, including STOP and the
 builder's lease.
-The internal offline preflight holds the role lock while the pinned CLI lists
-its MCP servers in a network and PID namespace. It verifies the CLI child
-separately from the namespace launcher using its executable, exact arguments
-and process start identity. It checks relay discovery and disposes the child
-and staging when admission changes.
+The internal preflight holds the role lock while the pinned CLI lists its MCP
+servers. It verifies the CLI process by its executable, exact arguments and
+process start identity. In sandbox mode it also verifies the namespace
+launcher and confirms that the CLI is its child. It checks relay discovery
+and disposes the child and staging when admission changes.
 The preflight creates the provider session and checkout binding in one
 transaction before allowing file operations. The reviewer binding requires the
 current eligible review assignment and allows only reads from its worktree.
