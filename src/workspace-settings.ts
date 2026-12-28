@@ -430,6 +430,9 @@ export function saveWorkers(s:Store,workers:WorkerEntry[]):void {
  * placement_roles and placement_start_roles, wherever they are read, and the setting decides in their place. The lists
  * that let the supervisor act on a role at all (supervised, replace, actuate, real) and its restart lists still hold. */
 export const underWorkers=(s:Store,role:string):boolean=>!!workspaceSettings(s).workers_names?.includes(role);
+/** Whether a role takes work nobody owns: every role while open_work_roles is unset, else those in it and, by itself, every
+ * name a human moved under the workers setting (T6207). Humans and coordinators are left out where it is asked. */
+export const takesOpenWork=({open_work_roles:open,workers_names:names}:WorkspaceSettings,role:string):boolean=>open===null||open.includes(role)||!!names?.includes(role);
 /** The roles told, in order (T2227): nudge_chain, else the one in nudge_escalate. */
 export const nudgeChain=(settings:WorkspaceSettings):string[]=>settings.nudge_chain??(settings.nudge_escalate?[settings.nudge_escalate]:[]);
 /** Who hears of `subject` standing still: the first role in the chain that is not the subject (T2227). */

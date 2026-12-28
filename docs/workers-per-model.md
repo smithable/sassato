@@ -92,6 +92,9 @@ two tasks on the same files. Nothing else hangs on it.
   out cancels a start that is asked for and not yet made, and nothing new starts on it. A name a
   human has not moved keeps the eight lists exactly as they are, so no name gains a real start or a
   finish it does not have today. Named roles and the coordinator stay outside whatever they are called.
+- A name under the setting takes open work, reads and starts without a place in `open_work_roles`, `placement_roles` or
+  `placement_start_roles` (T6207). Those lists matter only for names outside the setting. A human's word is still what
+  puts a name under it.
 - Restarting a dead generation and ending a silent one keep their own human switches. The setting
   decides fresh starts and task boundaries only.
 - A name is used again only after its last session is verified gone with nothing left of it (process,

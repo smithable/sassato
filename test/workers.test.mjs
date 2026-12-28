@@ -9,7 +9,9 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { pick } from '../dist/pick.js';
+import { barredRoles, offeredTask, pick } from '../dist/pick.js';
+import { pickWithAdvice } from '../dist/placement-advice.js';
+import { keepUsageSample } from '../dist/usage-advisory.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { processIdentity, send, setRole } from '../dist/coordination.js';
@@ -549,6 +551,40 @@ const acting = (f, role, fn) => {
 };
 const verdict = (f, role, id, approve) => acting(f, role, (s) => reviewTask(s, id, { approve, note: 'read it', expected_version: f.s.task(id).version }));
 const setModels = (f, workers) => setWorkspaceSettings(f.s, { workers: parseWorkers(workers) });
+
+test('a name under the setting needs no place in open_work_roles, and a name outside it is refused as before (T6207)', (t) => {
+  const f = moved(t, `${NEW}=2,${SOL}=1`, ['opus-1', 'sol-1']);
+  setWorkspaceSettings(f.s, { open_work_roles: ['opus-3'], placement_roles: [], placement_start_roles: [] });
+  const barred = barredRoles(f.s);
+  assert.deepEqual(['opus-1', 'opus-2', 'opus-3', 'sol-1', 'lead', 'human'].filter((r) => !barred.includes(r)), ['opus-1', 'opus-3', 'sol-1'], 'a person and a name outside the setting stay out');
+  // A ready task and a read each start, and nothing is said of the list.
+  const ready = f.task('Ready'), read = submitted(f, 'opus-3', ['sol-1']), outside = f.task('Named for a name outside', { owner: 'opus-2' });
+  assert.equal(offeredTask(f.s, 'opus-1', ROOM), ready); assert.equal(offeredTask(f.s, 'opus-2', ROOM), undefined);
+  assert.doesNotMatch(JSON.stringify(f.says()), /open_work_roles/);
+  assert.ok(!f.would().some((x) => x.id === outside), 'its task is left out of the pick');
+  assert.deepEqual([...f.round()], [`${read} sol-1 ${SOL}`, `${ready} opus-1 ${NEW}`]);
+  // STOP holds as before, and a name taken out of the setting is outside again.
+  const g = moved(t, `${NEW}=1`, ['opus-1']); setWorkspaceSettings(g.s, { open_work_roles: [] });
+  const own = g.task('Named', { owner: 'opus-1' });
+  requestStop(g.s, ['opus-1']); assert.deepEqual([...g.round()], []);
+  resumeWork(g.s, ['opus-1']); setWorkspaceSettings(g.s, { workers_names: [] });
+  assert.ok(barredRoles(g.s).includes('opus-1')); assert.deepEqual([...g.round()], []);
+  setWorkspaceSettings(g.s, { workers_names: ['opus-1'] });
+  assert.deepEqual([...g.round()], [`${own} opus-1 ${NEW}`]);
+});
+
+test('the usage advice names a live worker under the setting that is in no placement list (T6207)', (t) => {
+  const f = fixture(t, { workers: `${NEW}=1,${SOL}=1` }), now = Date.now();
+  for (const [provider, used] of [['claude', 96], ['codex', 10]]) {
+    const reading = { provider, window: 'fixture', used_percent: used, resets_at: now / 1000 + 3600, read_at: new Date(now).toISOString(), source: 'fixture' };
+    keepUsageSample(f.s, { provider, at: now, windows: { short: reading, weekly: reading } }, now);
+  }
+  const id = f.task('Ready'); f.live('sol-1', { model: SOL });
+  const names = () => pickWithAdvice(f.s, { ...ROOM, slots: 4 }, now).picked.find((x) => x.task === id).usage_advice.alternate?.role;
+  assert.equal(names(), undefined);
+  setWorkspaceSettings(f.s, { open_work_roles: [], workers_names: ['sol-1'] });
+  assert.equal(names(), 'sol-1');
+});
 
 test('a requested read starts its reader before a task to do, on an entry for reviews only too, and its task stays its author\'s (T4727)', (t) => {
   const f = moved(t, `${NEW}=1,${SOL}=1:reviews-only`, ['opus-1', 'opus-2', 'sol-1', 'sol-2']);
