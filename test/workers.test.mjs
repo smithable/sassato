@@ -3,7 +3,7 @@
 import { fixtureConfig } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -437,6 +437,56 @@ function moved(t, workers, names, more = {}) {
   return f;
 }
 const model = (f, role, value) => f.s.run('UPDATE roles SET model=? WHERE name=?', value, role);
+
+test('a fresh worker uses the registered checkout of its configured start folder, not the retired checkout (T6346)', (t) => {
+  const f = moved(t, `${NEW}=1`, ['opus-1']);
+  const repo = join(f.dir, 'new-start'); spawnSync('git', ['init', '-q', repo]);
+  const current = registerCheckout(f.s, repo).checkout_id;
+  setRole(f.s, 'opus-1', { kind: 'agent', provider: 'claude', model: NEW, working_dir: repo });
+  const task = f.task('Ready');
+  assert.deepEqual([...f.round()], [`${task} opus-1 ${NEW}`]);
+  assert.equal(openStart(f.s, 'opus-1').checkout, current);
+  assert.notEqual(current, f.checkouts['opus-1']);
+});
+
+test('a configured folder inside a registered checkout selects that checkout (T6346)', (t) => {
+  const f = moved(t, `${NEW}=1`, ['opus-1']);
+  const repo = join(f.dir, 'new-start'); spawnSync('git', ['init', '-q', repo]);
+  const current = registerCheckout(f.s, repo).checkout_id, inner = join(repo, 'src'); mkdirSync(inner);
+  setRole(f.s, 'opus-1', { kind: 'agent', provider: 'claude', model: NEW, working_dir: inner });
+  f.task('Ready');
+  assert.equal(f.round().length, 1);
+  assert.equal(openStart(f.s, 'opus-1').checkout, current);
+});
+
+test('a configured start folder without a registered checkout does not fall back to the retired one (T6346)', (t) => {
+  const f = moved(t, `${NEW}=1`, ['opus-1']);
+  const repo = join(f.dir, 'unregistered'); spawnSync('git', ['init', '-q', repo]);
+  setRole(f.s, 'opus-1', { kind: 'agent', provider: 'claude', model: NEW, working_dir: repo });
+  f.task('Ready');
+  assert.deepEqual([...f.round()], []);
+  assert.equal(openStart(f.s, 'opus-1'), undefined);
+  assert.match(f.waits().join(' '), /no unique registered checkout matches/);
+});
+
+test('a configured registered checkout does not replace the required retirement (T6346)', (t) => {
+  const f = fixture(t, { workers: `${NEW}=1` });
+  setWorkspaceSettings(f.s, { finish_roles: [], workers_names: ['opus-1'] });
+  const repo = join(f.dir, 'new-start'); spawnSync('git', ['init', '-q', repo]);
+  registerCheckout(f.s, repo);
+  setRole(f.s, 'opus-1', { kind: 'agent', provider: 'claude', model: NEW, working_dir: repo });
+  f.task('Ready');
+  assert.deepEqual(f.as('lead', () => workersRound(f.s, { log() {}, room: ROOM, blocked: () => false })), []);
+  assert.equal(openStart(f.s, 'opus-1'), undefined);
+});
+
+test('a refused start records the requested checkout in its actuation log (T6346)', (t) => {
+  const f = fixture(t), log = [];
+  f.asked('opus-1');
+  const request = openStart(f.s, 'opus-1');
+  startOutcome(f.s, 'opus-1', { log: (entry) => log.push(entry) }, request, 'refused', { reason: 'identity changed' });
+  assert.equal(log.find((entry) => entry.step === 'start-refused')?.checkout, f.checkout);
+});
 
 test('a ready task gets a fresh start of the first model with a free place, on the lowest free name, with the model written on it (T4727)', (t) => {
   const f = moved(t, `${NEW}=2,${SOL}=1,${OLD}=0`, ['opus-3', 'opus-2', 'opus-1', 'sol-1', 'sonnet-opus-1']);

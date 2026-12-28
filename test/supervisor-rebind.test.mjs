@@ -13,7 +13,7 @@ import { launchLockPath } from '../dist/launch-admission.js';
 import { Store, SCHEMA_VERSION } from '../dist/storage.js';
 import { FIXTURE } from '../dist/supervisor-kind.js';
 import { acquireSupervisorLock } from '../dist/supervisor-locks.js';
-import { lastCheckout } from '../dist/supervisor-placement.js';
+import { freshCheckout } from '../dist/supervisor-placement.js';
 import { setSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { previewCheckoutRebind, rebindCheckout } from '../dist/supervisor-rebind.js';
 import { retireGeneration } from '../dist/supervisor-retire.js';
@@ -110,7 +110,7 @@ test('a human rebinds the recreated start folder after retirement, with a fresh 
   assert.deepEqual(f.ctx.get('SELECT * FROM checkout_bindings WHERE id=?', f.bind), history);
   assert.ok(history.released_at);
   assert.deepEqual(f.ctx.role('worker'), role);
-  assert.equal(lastCheckout(f.ctx, 'worker'), after.checkout);
+  assert.equal(freshCheckout(f.ctx, 'worker'), after.checkout);
   assert.equal(f.ctx.get('SELECT count(*) n FROM managed_workers').n, 0);
   assert.equal(f.ctx.get("SELECT count(*) n FROM events WHERE entity='supervisor-start'").n, 0);
   const [event] = f.events();

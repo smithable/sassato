@@ -12,7 +12,7 @@ import { providerOfFamily } from './model-needs.js';
 import { familyOf } from './placement.js';
 import { barredRoles } from './pick.js';
 import { WORKERS_BY } from './supervisor-next.js';
-import { bound, lastCheckout, lastRetired, noRoomNow, once, readOnce, standingOfferOf, startAskedFor, startBlock, type Room } from './supervisor-placement.js';
+import { bound, freshCheckout, lastRetired, noRoomNow, once, readOnce, standingOfferOf, startAskedFor, startBlock, type Room } from './supervisor-placement.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { assertRead, tellReaders } from './supervisor-reads.js';
 import { blockedRole } from './supervisor-successor.js';
@@ -68,7 +68,7 @@ export const taskHeld = (s: Store, row: Row, now: number): string | undefined =>
 
 /** Asks for one start, in the transaction that decided it: the model on the name, the task given to it, the request. */
 function start(s: Store, x: Would): Row {
-  const role = x.role!, row = s.task(x.id), checkout = lastCheckout(s, role)!, named = !!(row.owner ?? row.for_role);
+  const role = x.role!, row = s.task(x.id), checkout = freshCheckout(s, role)!, named = !!(row.owner ?? row.for_role);
   // First, so that the request says what the start runs on.
   writeChosen(s, role, { model: x.start!.model, advisor: x.start!.advisor });
   const note = `Given to ${role} by the supervisor for a fresh start on ${label(x.start!)}, by the workers setting`;

@@ -7,7 +7,8 @@
 // transaction.
 import type { Row, Store } from './storage.js';
 import { activeStop } from './control.js';
-import { CHECKOUT_REBIND } from './checkouts.js';
+import { CHECKOUT_REBIND, listCheckouts } from './checkouts.js';
+import { probeRepositoryIdentity } from './repository-identity.js';
 import { send } from './coordination.js';
 import { holdActive, holdReason } from './install-hold.js';
 import { placementCheck, roleClasses } from './placement.js';
@@ -135,12 +136,19 @@ const saidWait = (s: Store, task: string, version: number, reason: string): bool
   !!s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='waiting'
     AND json_extract(detail,'$.version')=? AND json_extract(detail,'$.reason')=? LIMIT 1`, s.ws, PLACEMENT, task, version, reason);
 
-/** The checkout the role's last generation worked in: a fresh start goes back to it. */
-export function lastCheckout(s: Store, role: string): string | undefined {
+/** A fresh start still needs a verified retirement; a configured start folder chooses its checkout. */
+export function freshCheckout(s: Store, role: string): string | undefined {
   const e = s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='retired' ORDER BY id DESC LIMIT 1", s.ws, role);
   if (!e) return;
   const id = JSON.parse(e.detail).checkout_id;
   if (typeof id !== 'string') return;
+  const directory = s.role(role).working_dir;
+  if (typeof directory === 'string') {
+    let root: string;
+    try { root = probeRepositoryIdentity(directory).checkout_root; } catch { return; }
+    const matches = listCheckouts(s).filter((checkout) => checkout.root === root);
+    return matches.length === 1 ? matches[0].checkout_id : undefined;
+  }
   const rebound = s.get(`SELECT json_extract(detail,'$.checkout') AS checkout FROM events
     WHERE workspace_id=? AND entity=? AND entity_id=? AND action='rebound' AND id>?
       AND json_extract(detail,'$.retirement')=? AND json_extract(detail,'$.previous_checkout')=?
@@ -180,7 +188,7 @@ function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: st
     // T4268: no third request after two the start refused, until the task or the role changes or a day passes.
     if (refusedStarts(s, `T${row.id}`, role, now) >= 2) { reasons.push(`a fresh start of ${role} for it was refused twice`); continue; }
     const no = fresh(role, `T${row.id}`);
-    if (!no) return { outcome: 'fresh-start', reason: 'no live context; a fresh generation', role, checkout: lastCheckout(s, role) };
+    if (!no) return { outcome: 'fresh-start', reason: 'no live context; a fresh generation', role, checkout: freshCheckout(s, role) };
     reasons.push(no);
   }
   return { outcome: 'waiting', reason: reasons.join('; ') };
@@ -312,7 +320,7 @@ function planKind(s: Store, row: Row, now: number, round: Round, start: (role: s
     if (failedHolds(s, task, role, now) >= 2) { reasons.push(`${role} was started for it twice and did not take it`); continue; }
     if (refusedStarts(s, task, role, now) >= 2) { reasons.push(`a fresh start of ${role} for it was refused twice`); continue; }
     const no = start(role, row);
-    if (!no) return { outcome: 'fresh-start', reason: `a fresh ${kind} slot`, role, checkout: lastCheckout(s, role), kind };
+    if (!no) return { outcome: 'fresh-start', reason: `a fresh ${kind} slot`, role, checkout: freshCheckout(s, role), kind };
     reasons.push(no);
   }
   if (!fits.some((r) => startRoles(s).includes(r))) reasons.push(`no fitting slot of ${kind} is in placement_start_roles`);
@@ -426,8 +434,10 @@ export function startBlock(s: Store, role: string): string | undefined {
   // Every start asked for and not answered counts, whoever asked for it.
   const full = noPlace(s, role);
   if (full) return full;
-  const checkout = lastCheckout(s, role);
-  if (!checkout) return `no checkout is known for ${role}`;
+  const checkout = freshCheckout(s, role);
+  if (!checkout) return s.role(role).working_dir
+    ? `no unique registered checkout matches ${role}'s configured start folder, or no verified retirement exists; register the checkout and verify retirement`
+    : `no checkout is known for ${role}`;
   // T4268: the launch's own reservation check (supervisor-check's checkout-reservation), which startable does not make.
   if (s.get('SELECT 1 FROM checkout_bindings WHERE released_at IS NULL AND (role=? OR checkout_id=?)', role, checkout)
     || s.get('SELECT 1 FROM managed_workers WHERE checkout_id=?', checkout)) return `${role}'s checkout is bound or reserved by a launch`;
