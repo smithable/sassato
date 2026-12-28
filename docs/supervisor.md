@@ -423,6 +423,26 @@ stands the retired role down (no report of its dead session or of its last waite
 waiter at the retirement (T4192). As with the other finders, a process that has left the unit and
 scrubbed its environment is not seen.
 
+### Rebinding a recreated start folder
+
+After verified retirement, recreate the worker's linked worktree at its configured start path in the
+same registered Git repository. The folder and its Git worktree directory must both have fresh
+identities. Preview the binding, then use the three values returned by the preview in the approval command.
+
+```sh
+sassato supervise rebind-checkout ROLE --dry-run --as OPERATOR --workspace NAME
+sassato supervise rebind-checkout ROLE --checkout OLD_ID --retirement E1 --fingerprint FINGERPRINT --reason "Recreated the retired start folder" --as HUMAN --workspace NAME
+```
+
+A human can run the second command from their own terminal. A named relay needs the exact command
+on the question and its recorded answer, and supplies `--approved-by-human H1`. Rebinding takes both
+supervisor locks and refuses STOP, open starts, remaining sessions, launchers, waiters, jobs or conflicting
+checkout reservations. A different retirement, a changed replacement fingerprint or a checkout shared
+with another project also refuses the command. The new checkout ID is returned and becomes the one
+to use for a later start. The old ID and its historical bindings remain in the database, and the audit
+links both IDs and fingerprints to the retirement and the human actor. Grants and bindings for the old ID
+cannot be used for the replacement. The command starts no session and preserves the role's settings.
+
 ### Cooperative idle shutdown
 
 Only a human can enable idle shutdown with `workspace set --finish-roles ROLE[,ROLE]`.

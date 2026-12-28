@@ -10,6 +10,8 @@ import { listBlockers, taskId } from './tasks.js';
 import type { CaptureBudget } from './capture-budget.js';
 import { probeRepositoryIdentity, repositoryFingerprint, checkoutFingerprint, insideCheckout, assertPhysicalIdentity, type RepositoryIdentity } from './repository-identity.js';
 
+export const CHECKOUT_REBIND = 'supervisor-checkout-rebind';
+
 export function registerCheckout(s:Store,directory:string):Row {
   const actor=s.requireActor(),identity=probeRepositoryIdentity(directory);
   return s.tx(()=>{
@@ -26,11 +28,11 @@ export function registerCheckout(s:Store,directory:string):Row {
       repository={id:randomUUID()};
       s.run('INSERT INTO registry_repositories VALUES(?,?,?,?,?)',repository.id,repositoryKey,identity.git_common_dir,JSON.stringify(identity),now());
     }
-    let checkout=s.get('SELECT * FROM registry_checkouts WHERE root=? OR git_dir=?',identity.checkout_root,identity.git_dir);
+    let checkout=s.get('SELECT * FROM registry_checkouts WHERE superseded_at IS NULL AND (root=? OR git_dir=?)',identity.checkout_root,identity.git_dir);
     check(!checkout || checkout.fingerprint===checkoutKey,'Registered checkout moved or was replaced; explicit rebind is required',4);
     if(!checkout) {
       checkout={id:randomUUID()};
-      s.run('INSERT INTO registry_checkouts VALUES(?,?,?,?,?,?,?)',checkout.id,repository.id,checkoutKey,identity.checkout_root,identity.git_dir,JSON.stringify(identity),now());
+      s.run('INSERT INTO registry_checkouts(id,repository_id,fingerprint,root,git_dir,identity,created_at) VALUES(?,?,?,?,?,?,?)',checkout.id,repository.id,checkoutKey,identity.checkout_root,identity.git_dir,JSON.stringify(identity),now());
     }
     const linked=s.run('INSERT OR IGNORE INTO project_checkouts VALUES(?,?)',project.id,checkout.id);
     if(linked.changes)s.event('checkout',checkout.id,'registered',{project_id:project.id,repository_id:repository.id,identity});
@@ -39,7 +41,10 @@ export function registerCheckout(s:Store,directory:string):Row {
 }
 export function registeredCheckout(s:Store,checkoutId:string):Row {
   const row=s.get('SELECT c.*,p.id AS project_id FROM registry_checkouts c JOIN project_checkouts pc ON pc.checkout_id=c.id JOIN registry_projects p ON p.id=pc.project_id WHERE p.workspace_id=? AND c.id=?',s.ws,text(checkoutId,'checkout id',100));
-  check(row,'Checkout is not registered in this project',3);return row;
+  check(row,'Checkout is not registered in this project',3);
+  const {superseded_at, ...checkout}=row;
+  check(!superseded_at,'Checkout was superseded; use its replacement ID from checkout list',4);
+  return checkout;
 }
 export function inspectCheckout(s:Store,checkoutId:string,directory?:string,budget?:CaptureBudget):RepositoryIdentity {
   const row=registeredCheckout(s,checkoutId),identity=probeRepositoryIdentity(directory??row.root,budget);
@@ -47,7 +52,7 @@ export function inspectCheckout(s:Store,checkoutId:string,directory?:string,budg
   return identity;
 }
 export function listCheckouts(s:Store):Row[] {
-  return s.all('SELECT p.id AS project_id,c.id AS checkout_id,c.repository_id,c.root,c.git_dir,c.fingerprint,c.created_at FROM registry_checkouts c JOIN project_checkouts pc ON pc.checkout_id=c.id JOIN registry_projects p ON p.id=pc.project_id WHERE p.workspace_id=? ORDER BY c.root LIMIT 1000',s.ws);
+  return s.all('SELECT p.id AS project_id,c.id AS checkout_id,c.repository_id,c.root,c.git_dir,c.fingerprint,c.created_at FROM registry_checkouts c JOIN project_checkouts pc ON pc.checkout_id=c.id JOIN registry_projects p ON p.id=pc.project_id WHERE p.workspace_id=? AND c.superseded_at IS NULL ORDER BY c.root LIMIT 1000',s.ws);
 }
 export interface BindCheckoutInput {checkout:string;directory:string;task:string;provider:string;session:string;mode?:'coding'|'review'}
 export function isOwnedUnblockedOpenTask(s:Store,task:Row,role:string):boolean {

@@ -102,7 +102,7 @@ export function reconcileGeminiReview(store: Store, role: string, task: string, 
     workOnly(store.task(followUp));
     const worker = store.workRole(role);
     check(worker.kind === 'agent' && worker.provider === 'gemini', 'The advisory must name a Gemini worker', 3);
-    const checkout = store.get('SELECT id FROM registry_checkouts WHERE root=?', worker.working_dir);
+    const checkout = store.get('SELECT id FROM registry_checkouts WHERE root=? AND superseded_at IS NULL', worker.working_dir);
     check(checkout && (!evidence.checkout || evidence.checkout === checkout.id),
       'The registered Gemini checkout is missing or changed', 4);
     registeredCheckout(store, checkout.id);

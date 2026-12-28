@@ -10,7 +10,7 @@ import test from 'node:test';
 import { initWorkspace } from '../dist/admin.js';
 import { registerCheckout } from '../dist/checkouts.js';
 import { requestStop } from '../dist/control.js';
-import { Store } from '../dist/storage.js';
+import { SCHEMA_VERSION, Store } from '../dist/storage.js';
 import { addTask, reviewTask, submitTask, takeTask } from '../dist/tasks.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { checkRunningStandingUse, checkStandingGrant, endStandingGrantBeta, finishStandingUse, issueStandingGrant, previewStandingGrant, recordStandingRefusal, reserveStandingUse, revokeStandingGrant, showStandingGrant, startStandingUse } from '../dist/standing-grants.js';
@@ -323,7 +323,7 @@ test('upgrading schema 53 retains one-shot use and creates no standing grant', t
   f.s.run(`INSERT INTO relay_actions(entry,workspace_id,human,relay,command,action,invoked_at,finished_at,exit_code)
     VALUES(?,?,?,?,?,?,?,?,?)`,entry,f.s.ws,'human','hassist','[]','[]',new Date().toISOString(),new Date().toISOString(),0);
   f.s.db.exec(stripStandingGrantsSql+'PRAGMA user_version=53;');
-  assert.equal(ok(f.run(['migrate'])).schema,55);
+  assert.equal(ok(f.run(['migrate'])).schema,SCHEMA_VERSION);
   assert.equal(f.s.get('SELECT exit_code FROM relay_actions WHERE entry=?',entry).exit_code,0);
   refused(f.run(['role','set','gemini-reviewer','--model','changed','--approved-by-human',String(entry)],remote),/already been used/);
   assert.deepEqual(ok(f.run(['grant','list'])),[]);
