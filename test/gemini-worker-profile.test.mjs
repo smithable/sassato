@@ -1,0 +1,1251 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync,
+  statSync, writeFileSync } from 'node:fs';
+import { request as requestHttp } from 'node:http';
+import { createConnection } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { PassThrough, Readable, Writable } from 'node:stream';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { initWorkspace } from '../dist/admin.js';
+import { bindCheckout, registerCheckout } from '../dist/checkouts.js';
+import { processIdentity } from '../dist/coordination.js';
+import { requestStop } from '../dist/control.js';
+import { readGeminiAdcSource } from '../dist/gemini-review-runtime.js';
+import { checkGeminiWorkerAssignment, checkGeminiWorkerAuthority, checkGeminiWorkerCheckout, previewGeminiWorker,
+  readGeminiWorkerProfile } from '../dist/gemini-worker-profile.js';
+import { stageGeminiWorkerTools } from '../dist/gemini-worker-tools.js';
+import { serveGeminiWorkerMcp } from '../dist/gemini-worker-mcp.js';
+import { openGeminiWorkerMcpChannel } from '../dist/gemini-worker-mcp-channel.js';
+import { geminiWorkerVertexTicketHeader, openGeminiWorkerVertexChannel } from '../dist/gemini-worker-vertex-channel.js';
+import { createGeminiWorkerVertexAuthorization } from '../dist/gemini-worker-vertex-auth.js';
+import { stageGeminiWorkerRuntime } from '../dist/gemini-worker-runtime.js';
+import { preflightGeminiWorker, rehearseGeminiWorkerCompletion } from '../dist/gemini-worker-preflight.js';
+import { reconcileGeminiWorkerCompletion } from '../dist/gemini-worker-completion.js';
+import { acquireLaunchLock } from '../dist/launch.js';
+import { Store } from '../dist/storage.js';
+import { addTask, noteTask, submitTask } from '../dist/tasks.js';
+
+const linux = { skip: process.platform !== 'linux' };
+const python = '/usr/bin/python3';
+const cli = fileURLToPath(new URL('../bin/sassato.js', import.meta.url));
+
+function fixture(t, model = 'gemini-helium') {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'sassato-gemini-worker-')));
+  const root = join(dir, 'source');
+  const worktree = join(dir, 'worker');
+  const git = (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q', root);
+  writeFileSync(join(root, 'sample.txt'), 'fixture\n');
+  git('-C', root, 'add', 'sample.txt');
+  git('-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Fixture');
+  git('-C', root, 'worktree', 'add', '-q', '--detach', worktree, 'HEAD');
+  const head = git('-C', root, 'rev-parse', 'HEAD');
+  const s = new Store(join(dir, 'state.db'), 'human', { create: true });
+  t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
+  initWorkspace(s, 'fixture', { defaultHuman: 'human' });
+  s.run(`INSERT INTO roles(workspace_id,name,kind,provider,model,working_dir) VALUES
+    (?,'gemini-worker','agent','gemini',?,?),
+    (?,'author','agent','codex','gpt-5.3-codex',?),
+    (?,'author-other','agent','claude','claude-opus-4-7',?)`, s.ws, model, worktree, s.ws, root, s.ws, root);
+  const { checkout_id: checkout } = registerCheckout(s, worktree);
+
+  function leased(to) {
+    const task = addTask(s, { title: 'Synthetic worker assignment', forRole: to });
+    // Fixture starts with an existing assignment independently of the placement flow.
+    s.run("UPDATE tasks SET owner=?,status='doing',lease_until=? WHERE workspace_id=? AND id=?",
+      to, new Date(Date.now() + 60_000).toISOString(), s.ws, s.task(task.id).id);
+    return task.id;
+  }
+  function review(reviewers = ['gemini-worker']) {
+    const task = leased('author');
+    s.actor = 'author';
+    try { submitTask(s, task, 'Submit fixture for review', reviewers); }
+    finally { s.actor = 'human'; }
+    return task;
+  }
+  function write(task, overrides = {}) {
+    const profile = { version: 1, purpose: 'builder', workspace: 'fixture', role: 'gemini-worker', task,
+      taskVersion: s.task(task).version, worktree, checkout, head, model,
+      expiresAt: Date.now() + 60_000, runtimeMode: 'sandbox', ...overrides };
+    const body = JSON.stringify(profile);
+    const file = join(dir, 'worker-profile.json');
+    writeFileSync(file, body);
+    return { file, digest: createHash('sha256').update(body).digest('hex') };
+  }
+  function preview(task, overrides) {
+    const { file, digest } = write(task, overrides);
+    return previewGeminiWorker(s, 'gemini-worker', file, digest);
+  }
+  function launch(task, overrides, args = ['--dry-run'], preload) {
+    const { file, digest } = write(task, overrides);
+    return spawnSync(process.execPath, [...(preload ? ['--import', preload] : []), cli, 'launch', 'gemini-worker', '--gemini-worker-profile', file,
+      '--profile-digest', digest, '--db', s.path, '--as', 'human', '--workspace', 'fixture', '--json', ...args], { encoding: 'utf8' });
+  }
+  function toolPolicy(...scripts) {
+    const directory = join(dir, 'tool-policy');
+    mkdirSync(directory, { mode: 0o700 });
+    const guards = scripts.map((script, index) => {
+      const path = join(dir, index ? `file-guard-${index}.mjs` : 'file-guard.mjs');
+      writeFileSync(path, script);
+      return { path, digest: createHash('sha256').update(script).digest('hex') };
+    });
+    return { directory, guards };
+  }
+  return { s, dir, head, worktree, leased, review, write, preview, launch, toolPolicy };
+}
+
+test('previews leased builders and submitted reviewers without starting or reserving a worker', linux, t => {
+  const f = fixture(t);
+  const builder = f.leased('gemini-worker');
+  const reviewer = f.review();
+  const before = f.s.get('SELECT count(*) n FROM events').n;
+  for (const [task, purpose, requiredAccess, runtimeMode] of [
+    [builder, 'builder', 'worktree-write', 'sandbox'], [reviewer, 'reviewer', 'read-only', 'plain'],
+  ]) {
+    const output = f.launch(task, { purpose, runtimeMode });
+    assert.equal(output.status, 0, output.stderr);
+    assert.deepEqual(JSON.parse(output.stdout), {
+      status: 'profile-checked', provider: 'gemini', role: 'gemini-worker', task,
+      taskVersion: f.s.task(task).version, purpose, head: f.head, runtimeMode, requiredAccess,
+    });
+  }
+  assert.equal(f.s.get('SELECT count(*) n FROM events').n, before);
+  assert.equal(f.s.get('SELECT count(*) n FROM sessions').n, 0);
+  assert.equal(existsSync(f.s.path + '.launch'), false);
+  const refused = f.launch(builder, {}, []);
+  assert.equal(refused.status, 4, refused.stderr);
+  assert.match(refused.stderr, /requires an approved Vertex scope, assignment and pinned CLI/);
+  assert.equal(f.s.get('SELECT count(*) n FROM sessions').n, 0);
+});
+
+test('worker preview accepts approved models and refuses Carbon and unknown models', linux, async t => {
+  for (const [model, eligible] of [
+    ['gemini-4-argon', true], ['gemini-4-neon', true], ['gemini-helium', true],
+    ['gemini-4-carbon', false], ['gemini-unknown', false],
+  ]) {
+    await t.test(model, t => {
+      const f = fixture(t, model);
+      const task = f.leased('gemini-worker');
+      if (eligible) assert.equal(f.preview(task).status, 'profile-checked');
+      else assert.throws(() => f.preview(task), /Gemini model .* is not eligible/);
+      assert.equal(f.s.get('SELECT count(*) n FROM sessions').n, 0);
+    });
+  }
+});
+
+test('worker authority requires a pinned Vertex scope when inference transport is used', linux, t => {
+  const f = fixture(t, 'gemini-4-argon');
+  const role = 'gemini-worker', task = f.leased(role);
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const inert = f.write(task, { toolPolicy });
+  const unscoped = readGeminiWorkerProfile(f.s, inert.file, inert.digest);
+  assert.doesNotThrow(() => checkGeminiWorkerAuthority(f.s, role, unscoped));
+  assert.throws(() => checkGeminiWorkerAuthority(f.s, role, unscoped, true), /approved Vertex scope/);
+  const scoped = f.write(task, { toolPolicy, vertex: vertexCredentialFixture(f.dir) });
+  const profile = readGeminiWorkerProfile(f.s, scoped.file, scoped.digest);
+  assert.doesNotThrow(() => checkGeminiWorkerAuthority(f.s, role, profile, true));
+});
+
+test('refuses stale, altered, expired or dirty worker profiles', linux, t => {
+  const f = fixture(t);
+  const task = f.leased('gemini-worker');
+  const { file } = f.write(task);
+  assert.throws(() => previewGeminiWorker(f.s, 'gemini-worker', file, '0'.repeat(64)), /profile digest differs/);
+  assert.throws(() => f.preview(task, { workspace: 'other' }), /different role or workspace/);
+  assert.throws(() => f.preview(task, { taskVersion: f.s.task(task).version + 1 }), /current, unblocked task/);
+  assert.throws(() => f.preview(task, { expiresAt: Date.now() - 1 }), /expired/);
+  assert.throws(() => f.preview(task, { head: '0'.repeat(40) }), /profiled commit/);
+  writeFileSync(join(f.worktree, 'scratch.txt'), 'unexpected');
+  assert.throws(() => f.preview(task), /clean linked worktree/);
+});
+
+test('refuses incompatible task purposes, unassigned reviewers and own work', linux, t => {
+  const f = fixture(t);
+  const builder = f.leased('gemini-worker');
+  const reviewer = f.review(['author-other']);
+  const ownWork = f.review();
+  f.s.event('task', ownWork, 'submitted', { reviewers: ['gemini-worker'], actor_model: { family: 'gemini' } });
+  assert.throws(() => f.preview(builder, { purpose: 'reviewer' }), /submitted task owned by another role/);
+  assert.throws(() => f.preview(reviewer), /leased build assignment/);
+  assert.throws(() => f.preview(reviewer, { purpose: 'reviewer' }), /outside the submitted review assignment/);
+  assert.throws(() => f.preview(ownWork, { purpose: 'reviewer' }), /cannot review their own work/);
+});
+
+test('refuses a stopped worker or a builder with an expired lease', linux, t => {
+  const f = fixture(t);
+  const task = f.leased('gemini-worker');
+  f.s.run('UPDATE tasks SET lease_until=? WHERE workspace_id=? AND id=?', new Date(0).toISOString(), f.s.ws, f.s.task(task).id);
+  assert.throws(() => f.preview(task), /leased build assignment/);
+  requestStop(f.s, ['gemini-worker']);
+  assert.throws(() => f.preview(task), /STOP or an install hold/);
+});
+
+test('refuses an occupied launch lock or checkout reservation', linux, t => {
+  const f = fixture(t);
+  const task = f.leased('gemini-worker');
+  const lockDirectory = join(f.s.path + '.launch', 'fixture');
+  mkdirSync(lockDirectory, { recursive: true });
+  const lock = join(lockDirectory, 'gemini-worker.lock');
+  writeFileSync(lock, '{}');
+  assert.throws(() => f.preview(task), /launch lock already exists/);
+  rmSync(lock);
+  f.s.event('supervisor-start', 'gemini-worker', 'requested', { task });
+  assert.throws(() => f.preview(task), /existing session, start or checkout binding/);
+});
+
+test('checks builder and reviewer state again under the role lock', linux, t => {
+  const f = fixture(t);
+  const role = 'gemini-worker';
+  const operator = new Store(f.s.path, 'human');
+  t.after(() => operator.close());
+  operator.use('fixture');
+
+  for (const [task, purpose] of [[f.leased(role), 'builder'], [f.review(), 'reviewer']]) {
+    const { file, digest } = f.write(task, { purpose });
+    const profile = readGeminiWorkerProfile(f.s, file, digest);
+    const release = acquireLaunchLock(f.s, role);
+    try {
+      assert.equal(Object.isFrozen(profile), true);
+      checkGeminiWorkerCheckout(f.s, profile);
+      f.s.tx(() => checkGeminiWorkerAssignment(f.s, role, profile));
+      noteTask(operator, task, 'Change after profile approval');
+      assert.throws(() => f.s.tx(() => checkGeminiWorkerAssignment(f.s, role, profile)), /current, unblocked task/);
+    } finally { release(); }
+  }
+
+  const { file, digest } = f.write(f.leased(role));
+  const profile = readGeminiWorkerProfile(f.s, file, digest);
+  const release = acquireLaunchLock(f.s, role);
+  try {
+    checkGeminiWorkerCheckout(f.s, profile);
+    requestStop(operator, [role]);
+    assert.throws(() => f.s.tx(() => checkGeminiWorkerAssignment(f.s, role, profile)), /STOP or an install hold/);
+  } finally { release(); }
+});
+
+test('binds immutable guard digests and the policy directory to the operator-approved profile', linux, t => {
+  const f = fixture(t);
+  const task = f.leased('gemini-worker');
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const reference = f.write(task, { toolPolicy });
+  const approved = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  assert.deepEqual(approved.toolPolicy, toolPolicy);
+  assert(Object.isFrozen(approved.toolPolicy));
+  assert(Object.isFrozen(approved.toolPolicy.guards));
+  assert(Object.isFrozen(approved.toolPolicy.guards[0]));
+  assert.throws(() => stageGeminiWorkerTools({ ...approved }, python, () => true), /not loaded from operator-approved bytes/);
+  const preview = f.launch(task, { toolPolicy });
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.equal(JSON.parse(preview.stdout).toolPolicy, 'verified');
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+
+  const changed = f.write(task, { toolPolicy: { ...toolPolicy, directory: f.worktree } });
+  assert.throws(() => readGeminiWorkerProfile(f.s, changed.file, reference.digest), /profile digest differs/);
+  assert.throws(() => f.preview(task, { toolPolicy: { ...toolPolicy, directory: f.worktree } }), /private launcher directory/);
+  writeFileSync(toolPolicy.guards[0].path, 'process.exit(2)');
+  assert.throws(() => f.preview(task, { toolPolicy }), /guard changed/);
+  assert.throws(() => stageGeminiWorkerTools(approved, python, () => true), /guard changed/);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+test('file tools use the profile guards and close their disposable state', linux, t => {
+  const f = fixture(t);
+  const toolPolicy = f.toolPolicy(`
+import { readFileSync } from 'node:fs';
+const event = JSON.parse(readFileSync(0, 'utf8'));
+if (event.tool_input.file_path.endsWith('/denied.txt')) process.exit(2);
+`);
+  const builder = f.leased('gemini-worker');
+  const review = f.review();
+  const previewOnly = f.write(builder);
+  const unguarded = readGeminiWorkerProfile(f.s, previewOnly.file, previewOnly.digest);
+  assert.throws(() => stageGeminiWorkerTools(unguarded, python, () => true), /approved tool policy/);
+
+  for (const [task, purpose] of [[review, 'reviewer'], [builder, 'builder']]) {
+    const reference = f.write(task, { purpose, toolPolicy });
+    const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+    const session = stageGeminiWorkerTools(profile, python, () => true);
+    try {
+      assert.equal(session.run({ operation: 'read', path: 'sample.txt', root: 'worktree' }).text, 'fixture\n');
+      assert.deepEqual(session.run({ operation: 'create', path: 'notes.txt', root: 'scratch', text: 'fixture' }), { status: 'ok' });
+      assert.deepEqual(session.run({ operation: 'create', path: 'denied.txt', root: 'scratch', text: 'fixture' }), { status: 'denied' });
+      const expected = purpose === 'builder' ? 'ok' : 'denied';
+      assert.deepEqual(session.run({ operation: 'create', path: 'change.txt', root: 'worktree', text: 'fixture' }), { status: expected });
+    } finally { session.close(); }
+    assert.deepEqual(session.run({ operation: 'read', path: 'sample.txt', root: 'worktree' }), { status: 'unavailable' });
+    assert.deepEqual(readdirSync(toolPolicy.directory), []);
+  }
+  assert.equal(readFileSync(join(f.worktree, 'change.txt'), 'utf8'), 'fixture');
+});
+
+test('slow guards share the file request deadline and fail closed on expiry', linux, t => {
+  const f = fixture(t);
+  const toolPolicy = f.toolPolicy(
+    `import { setTimeout as delay } from 'node:timers/promises'; await delay(700);`,
+    `import { readFileSync } from 'node:fs';
+     import { setTimeout as delay } from 'node:timers/promises';
+     const event = JSON.parse(readFileSync(0, 'utf8'));
+     if (event.tool_input.file_path.endsWith('/late.txt')) await delay(1600);`,
+  );
+  const ref = f.write(f.leased('gemini-worker'), { toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, ref.file, ref.digest);
+  const session = stageGeminiWorkerTools(profile, python, () => true);
+  try {
+    assert.deepEqual(session.run({ operation: 'create', path: 'allowed.txt', root: 'worktree', text: 'fixture' }), { status: 'ok' });
+    assert.deepEqual(session.run({ operation: 'create', path: 'late.txt', root: 'worktree', text: 'fixture' }), { status: 'denied' });
+    assert.equal(readFileSync(join(f.worktree, 'allowed.txt'), 'utf8'), 'fixture');
+    assert.equal(existsSync(join(f.worktree, 'late.txt')), false);
+  } finally { session.close(); }
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+test('a staged session refuses a worktree moved after descriptors were opened', linux, t => {
+  const f = fixture(t);
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  const session = stageGeminiWorkerTools(profile, python, () => true);
+  try {
+    renameSync(f.worktree, f.worktree + '-moved');
+    mkdirSync(f.worktree);
+    assert.deepEqual(session.run({ operation: 'create', path: 'change.txt', root: 'worktree', text: 'fixture' }), { status: 'denied' });
+    assert.deepEqual(readdirSync(f.worktree), []);
+    assert(!existsSync(join(f.worktree + '-moved', 'change.txt')));
+  } finally { session.close(); }
+});
+
+const rpc = (id, method, params) => ({ jsonrpc: '2.0', id, method, params });
+const initialize = rpc(2, 'initialize', { protocolVersion: '2025-11-25', capabilities: {},
+  clientInfo: { name: 'inert-gemini', version: '0.74.1' } });
+const initialized = { jsonrpc: '2.0', method: 'notifications/initialized' };
+const call = (id, name, args) => rpc(id, 'tools/call', { name, arguments: args });
+
+test('an inert Gemini MCP client reaches only the approved file tools', linux, async t => {
+  const f = fixture(t);
+  mkdirSync(join(f.worktree, 'nested'));
+  writeFileSync(join(f.worktree, 'nested', 'sample.txt'), 'fixture\n');
+  const stopped = join(f.dir, 'fixture-authority-ended');
+  const toolPolicy = f.toolPolicy(`
+import { readFileSync, writeFileSync } from 'node:fs';
+const request = JSON.parse(readFileSync(0, 'utf8'));
+if (request.tool_input.file_path.endsWith('/policy-denied.txt')) process.exit(2);
+if (request.tool_input.file_path.endsWith('/after-stop.txt')) writeFileSync(${JSON.stringify(stopped)}, '');
+`);
+  for (const [task, purpose] of [[f.review(), 'reviewer'], [f.leased('gemini-worker'), 'builder']]) {
+    const ref = f.write(task, { purpose, toolPolicy });
+    const profile = readGeminiWorkerProfile(f.s, ref.file, ref.digest);
+    const requests = [
+      initialized, call(1, 'create_file', { root: 'worktree', path: 'too-early.txt', text: 'fixture' }),
+      initialize, rpc(3, 'tools/list'), initialized, rpc(4, 'tools/list'),
+      call(5, 'read_file', { root: 'worktree', path: 'nested/sample.txt' }),
+      call(6, 'create_file', { root: 'worktree', path: 'change.txt', text: 'fixture café' }),
+      call(7, 'create_file', { root: 'scratch', path: 'notes.txt', text: 'fixture' }),
+      call(8, 'create_file', { root: 'scratch', path: 'policy-denied.txt', text: 'fixture' }),
+      call(9, 'run_shell_command', { command: 'fixture' }),
+      call(10, 'read_file', { root: 'worktree', path: 'sample.txt', operation: 'create' }),
+      call(11, 'create_file', { root: 'scratch', path: 'after-stop.txt', text: 'fixture' }),
+      call(12, 'read_file', { root: 'worktree', path: 'nested/sample.txt' }),
+    ];
+    const bytes = Buffer.from(requests.map(request => JSON.stringify(request)).join('\n') + '\n{\n');
+    const split = bytes.indexOf(Buffer.from('é')) + 1;
+    const output = [];
+    let activity;
+    await serveGeminiWorkerMcp(profile, python, {
+      input: Readable.from([bytes.subarray(0, split), bytes.subarray(split)]),
+      output: new Writable({ write(chunk, _encoding, done) { output.push(chunk); done(); } }),
+      signal: new AbortController().signal, canRun: () => !existsSync(stopped),
+      reportActivity: report => { activity = report; },
+    });
+    const replies = new Map(Buffer.concat(output).toString('utf8').trim().split('\n').map(line => {
+      const envelope = JSON.parse(line);
+      return [envelope.id, envelope];
+    }));
+    assert.equal(replies.size, 13);
+    assert.equal(replies.get(null).error.code, -32700);
+    assert.equal(replies.get(1).error.code, -32002);
+    assert.equal(replies.get(2).result.protocolVersion, '2025-11-25');
+    assert.equal(replies.get(3).error.code, -32002);
+    const listed = replies.get(4).result.tools;
+    assert.deepEqual(listed.map(tool => tool.name), ['read_file', 'create_file', 'replace_file']);
+    assert.deepEqual(listed[1].inputSchema.properties.root.enum, purpose === 'builder' ? ['worktree', 'scratch'] : ['scratch']);
+    assert.equal(JSON.parse(replies.get(5).result.content[0].text).text, 'fixture\n');
+    assert.equal(replies.get(6).result.isError, purpose === 'reviewer');
+    assert.equal(replies.get(7).result.isError, false);
+    assert.equal(replies.get(8).result.isError, true);
+    assert.equal(replies.get(9).error.code, -32602);
+    assert.equal(replies.get(10).error.code, -32602);
+    assert.equal(existsSync(stopped), true);
+    assert.equal(JSON.parse(replies.get(11).result.content[0].text).status, 'denied');
+    assert.equal(JSON.parse(replies.get(12).result.content[0].text).status, 'denied');
+    rmSync(stopped);
+    const empty = { files: [], directories: [] };
+    assert.deepEqual(activity, {
+      worktree: {
+        read: { files: ['nested/sample.txt'], directories: ['nested'] },
+        changed: purpose === 'builder' ? { files: ['change.txt'], directories: ['.'] } : empty,
+      },
+      scratch: { read: empty, changed: { files: ['notes.txt'], directories: ['.'] } },
+      truncated: false,
+    });
+    assert(!existsSync(join(f.worktree, 'too-early.txt')));
+    assert.deepEqual(readdirSync(toolPolicy.directory), []);
+  }
+  assert.equal(readFileSync(join(f.worktree, 'change.txt'), 'utf8'), 'fixture café');
+});
+
+test('the MCP channel bounds frames and disposes tools on abort', linux, async t => {
+  const f = fixture(t);
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  const output = new Writable({ write(_chunk, _encoding, done) { done(); } });
+  await assert.rejects(serveGeminiWorkerMcp(profile, '/usr/bin/python3', {
+    input: Readable.from([Buffer.alloc(512 * 1024 + 1, 120)]), output,
+    signal: new AbortController().signal, canRun: () => true,
+  }), /message is too large/);
+  assert(output.destroyed);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+
+  const controller = new AbortController();
+  const input = new PassThrough();
+  const stopped = assert.rejects(serveGeminiWorkerMcp(profile, '/usr/bin/python3', {
+    input, output: new PassThrough(), signal: controller.signal, canRun: () => true,
+  }), { name: 'AbortError' });
+  assert.equal(readdirSync(toolPolicy.directory).length, 1);
+  controller.abort();
+  await stopped;
+  assert(input.destroyed);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+test('a configured MCP relay consumes one private launcher ticket', linux, async t => {
+  const f = fixture(t);
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  const channel = await openGeminiWorkerMcpChannel(profile, '/usr/bin/python3', () => true);
+  try {
+    const { command, args } = channel.config;
+    const [address, ticket] = args.slice(-2);
+    assert.equal(statSync(address).mode & 0o777, 0o600);
+    assert.equal(statSync(ticket).mode & 0o777, 0o400);
+    assert.equal(statSync(ticket).size, 32);
+    assert.equal(args[0], '-i');
+
+    const wrong = readFileSync(ticket);
+    wrong[0] ^= 1;
+    const rejected = createConnection(address);
+    const rejectedClose = once(rejected, 'close');
+    const rejectedOutput = [];
+    rejected.on('data', chunk => rejectedOutput.push(chunk));
+    await once(rejected, 'connect');
+    rejected.end(wrong);
+    await rejectedClose;
+    assert.deepEqual(rejectedOutput, []);
+    assert(existsSync(ticket));
+
+    const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { GEMINI_API_KEY: 'synthetic-fixture' },
+      timeout: 12_000, killSignal: 'SIGKILL' });
+    const output = [], diagnostics = [];
+    child.stdout.on('data', chunk => output.push(chunk));
+    child.stderr.on('data', chunk => diagnostics.push(chunk));
+    child.stdin.end([initialize, initialized, rpc(4, 'tools/list'),
+      call(5, 'read_file', { root: 'worktree', path: 'sample.txt' })].map(value => JSON.stringify(value)).join('\n') + '\n');
+    const [code] = await once(child, 'close');
+    assert.equal(code, 0, Buffer.concat(diagnostics).toString('utf8'));
+    const replies = Buffer.concat(output).toString('utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(replies.map(value => value.id), [2, 4, 5]);
+    assert.equal(JSON.parse(replies[2].result.content[0].text).text, 'fixture\n');
+    assert.equal(existsSync(ticket), false);
+
+    const replay = spawn(command, args, { stdio: ['ignore', 'ignore', 'ignore'], timeout: 12_000, killSignal: 'SIGKILL' });
+    const [replayCode] = await once(replay, 'close');
+    assert.equal(replayCode, 1);
+  } finally { await channel.close(); }
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+test('closing a worker MCP channel disposes an unused ticket and listener', linux, async t => {
+  const f = fixture(t);
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  const channel = await openGeminiWorkerMcpChannel(profile, '/usr/bin/python3', () => true);
+  const [address, ticket] = channel.config.args.slice(-2);
+  await channel.close();
+  await channel.close();
+  assert.equal(existsSync(address), false);
+  assert.equal(existsSync(ticket), false);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+const inferencePath = '/v1/projects/fixture-project/locations/global/publishers/google/models/gemini-helium:streamGenerateContent?alt=sse';
+const inferenceBody = JSON.stringify({ contents: [{ parts: [{ text: 'Read the fixture.' }] }] });
+
+function vertexFixture(dir) {
+  return { project: 'fixture-project', location: 'global', serviceAccount: 'fixture-account@fixture-project.iam.gserviceaccount.com',
+    adc: join(dir, 'launcher-credential.json'), adcDigest: 'a'.repeat(64) };
+}
+
+const adcSource = {
+  clientId: 'fixture-client', clientSecret: 'synthetic_client_secret_fixture', refreshToken: 'synthetic_refresh_token_fixture',
+};
+const userAccessToken = 'synthetic_oauth_user_fixture';
+const vertexAccessToken = 'synthetic_launcher_fixture';
+const refreshedFixture = { token_type: 'Bearer', access_token: userAccessToken };
+
+function issuedFixture() {
+  return { accessToken: vertexAccessToken, expireTime: new Date(Date.now() + 300_000).toISOString() };
+}
+
+function vertexCredentialFixture(dir) {
+  const vertex = vertexFixture(dir);
+  const adc = JSON.stringify({
+    type: 'impersonated_service_account',
+    service_account_impersonation_url:
+      'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/' + vertex.serviceAccount + ':generateAccessToken',
+    quota_project_id: vertex.project,
+    source_credentials: { type: 'authorized_user', client_id: adcSource.clientId,
+      client_secret: adcSource.clientSecret, refresh_token: adcSource.refreshToken },
+  });
+  writeFileSync(vertex.adc, adc, { mode: 0o600, flag: 'wx' });
+  return { ...vertex, adcDigest: createHash('sha256').update(adc).digest('hex') };
+}
+
+test('launcher reads only the pinned private Vertex ADC source', linux, t => {
+  const f = fixture(t);
+  const vertex = vertexCredentialFixture(f.dir);
+  assert.deepEqual(readGeminiAdcSource(vertex), adcSource);
+  for (const change of [{ adcDigest: 'b'.repeat(64) }, { serviceAccount: 'other-account@fixture-project.iam.gserviceaccount.com' },
+    { project: 'other-project' }]) {
+    assert.throws(() => readGeminiAdcSource({ ...vertex, ...change }), /Could not verify the private impersonated Google ADC/);
+  }
+  chmodSync(vertex.adc, 0o644);
+  assert.throws(() => readGeminiAdcSource(vertex), /Could not verify the private impersonated Google ADC/);
+});
+
+test('Vertex token exchange refuses revoked, invalid and interrupted authorization', linux, async t => {
+  const f = fixture(t);
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const vertex = vertexCredentialFixture(f.dir);
+  const { file, digest } = f.write(f.leased('gemini-worker'), { toolPolicy, vertex });
+  const profile = readGeminiWorkerProfile(f.s, file, digest);
+  const refused = /^Gemini worker Vertex authorization was refused or unavailable$/;
+  for (const response of [
+    () => new Response(null, { status: 302, headers: { location: 'https://outside.invalid' } }),
+    () => Response.json({ error: adcSource.refreshToken }, { status: 400 }),
+    () => Response.json({ ...refreshedFixture, padding: 'x'.repeat(16 * 1024) }),
+    () => Response.json({ ...refreshedFixture, access_token: adcSource.refreshToken }),
+  ]) {
+    let sent = 0;
+    const authorize = createGeminiWorkerVertexAuthorization(profile, () => true, async (_target, init) => {
+      sent++;
+      assert.equal(init.redirect, 'error');
+      return response();
+    });
+    await assert.rejects(authorize(new AbortController().signal), { message: refused });
+    assert.equal(sent, 1);
+  }
+  let allowed = true, sent = 0;
+  const revoked = createGeminiWorkerVertexAuthorization(profile, () => allowed, async () => {
+    sent++;
+    allowed = false;
+    return Response.json(refreshedFixture);
+  });
+  await assert.rejects(revoked(new AbortController().signal), { message: refused });
+  await assert.rejects(revoked(new AbortController().signal), { message: refused });
+  assert.equal(sent, 1);
+  const abort = new AbortController();
+  const canceled = createGeminiWorkerVertexAuthorization(profile, () => true, async (_target, init) => {
+    assert.equal(init.signal, abort.signal);
+    abort.abort();
+    return Response.json(refreshedFixture);
+  });
+  await assert.rejects(canceled(abort.signal), { message: refused });
+  let issued = 0;
+  const expired = createGeminiWorkerVertexAuthorization(profile, () => true, async () =>
+    Response.json(issued++ === 0 ? refreshedFixture : { ...issuedFixture(), expireTime: new Date(0).toISOString() }));
+  await assert.rejects(expired(new AbortController().signal), { message: refused });
+  assert.equal(issued, 2);
+});
+
+test('Vertex inference requires a scope and credential descriptor pinned in the worker profile', linux, async t => {
+  const f = fixture(t);
+  const task = f.leased('gemini-worker');
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const vertex = vertexFixture(f.dir);
+  assert.throws(() => f.preview(task, { vertex }), /Invalid private Vertex AI worker profile/);
+  for (const change of [{ project: '../project' }, { location: 'evil.example' },
+    { serviceAccount: 'other@example.invalid' }, { adc: 'relative.json' },
+    { adc: join(f.dir, 'invalid\0name') }, { adcDigest: 'bad' }, { extra: true }]) {
+    assert.throws(() => f.preview(task, { toolPolicy, vertex: { ...vertex, ...change } }), /Invalid private Vertex AI worker profile/);
+  }
+  const missingScope = f.write(task, { toolPolicy });
+  const offline = readGeminiWorkerProfile(f.s, missingScope.file, missingScope.digest);
+  const unexpected = () => assert.fail('an unapproved channel must not consult the transport');
+  await assert.rejects(openGeminiWorkerVertexChannel(offline, {
+    canRun: unexpected, accessToken: unexpected, send: unexpected,
+  }), /needs an approved Vertex scope/);
+  const expiresAt = Date.now() + 60_000;
+  const { file, digest } = f.write(task, { toolPolicy, vertex, expiresAt });
+  const profile = readGeminiWorkerProfile(f.s, file, digest);
+  assert.deepEqual(profile.vertex, vertex);
+  assert(Object.isFrozen(profile.vertex));
+  assert.equal(f.preview(task, { toolPolicy, vertex }).status, 'profile-checked');
+  f.write(task, { toolPolicy, vertex: { ...vertex, adcDigest: 'b'.repeat(64) }, expiresAt });
+  assert.throws(() => readGeminiWorkerProfile(f.s, file, digest), /profile digest differs/);
+  assert.equal(existsSync(vertex.adc), false);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+function requestInference(channel, proof, path = inferencePath, extraHeaders = {}) {
+  return new Promise((resolve, reject) => {
+    const request = requestHttp({
+      socketPath: channel.socketPath, path, method: 'POST', agent: false,
+      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(inferenceBody),
+        ...(proof ? { [geminiWorkerVertexTicketHeader]: proof } : {}), ...extraHeaders },
+    }, response => {
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('error', reject);
+      response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks).toString() }));
+    });
+    request.on('error', reject);
+    request.end(inferenceBody);
+  });
+}
+
+test('private Vertex inference channel authenticates each scoped request and hides upstream credentials', linux, async t => {
+  const f = fixture(t);
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy, vertex: vertexFixture(f.dir) });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  const syntheticCredential = 'synthetic_launcher_fixture';
+  const outgoing = [];
+  let tokenReads = 0, allowed = true;
+  const channel = await openGeminiWorkerVertexChannel(profile, {
+    canRun: () => allowed,
+    accessToken: async () => { tokenReads++; return syntheticCredential; },
+    send: async (target, init) => {
+      outgoing.push({ target, init });
+      return new Response('data: {"fixture":true}\n\n', {
+        headers: { 'content-type': 'text/event-stream', 'x-private-fixture': syntheticCredential },
+      });
+    },
+  });
+  t.after(() => channel.close());
+  const proof = readFileSync(channel.ticketFile).toString('hex');
+  assert.equal(statSync(channel.socketPath).mode & 0o777, 0o600);
+  assert.equal(statSync(channel.ticketFile).mode & 0o777, 0o400);
+  assert.equal((await requestInference(channel)).status, 403);
+  const wrong = (proof[0] === '0' ? '1' : '0') + proof.slice(1);
+  assert.equal((await requestInference(channel, wrong)).status, 403);
+  assert.equal((await requestInference(channel, proof, inferencePath + '&wrong=true')).status, 502);
+  assert.equal((await requestInference(channel, proof, inferencePath.replace('/fixture-project/', '/other-project/'))).status, 502);
+  assert.equal((await requestInference(channel, proof, inferencePath, { 'content-length': 512 * 1024 + 1 })).status, 413);
+  assert.equal(tokenReads, 0);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await requestInference(channel, proof, inferencePath, { authorization: 'worker supplied' });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers['content-type'], 'text/event-stream');
+    assert.equal(response.headers['x-private-fixture'], undefined);
+    assert.equal(response.body, 'data: {"fixture":true}\n\n');
+  }
+  assert.equal(tokenReads, 2);
+  assert.equal(outgoing.length, 2);
+  assert.equal(outgoing[0].target.href, 'https://aiplatform.googleapis.com' + inferencePath);
+  assert.equal(outgoing[0].init.headers.authorization, 'Bearer ' + syntheticCredential);
+  assert.equal(outgoing[0].init.headers[geminiWorkerVertexTicketHeader], undefined);
+  allowed = false;
+  assert.equal((await requestInference(channel, proof)).status, 403);
+  assert.equal(tokenReads, 2);
+  await channel.close();
+  await channel.close();
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+test('closing a private Vertex inference channel aborts the active request', { ...linux, timeout: 15_000 }, async t => {
+  const f = fixture(t);
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy, vertex: vertexFixture(f.dir) });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  let accepted, aborted = false;
+  const started = new Promise(resolve => { accepted = resolve; });
+  const channel = await openGeminiWorkerVertexChannel(profile, {
+    canRun: () => true,
+    accessToken: async () => 'synthetic_launcher_fixture',
+    send: (_target, { signal }) => new Promise((_resolve, reject) => {
+      const stop = () => { aborted = true; reject(new Error('Synthetic upstream aborted')); };
+      if (signal.aborted) stop();
+      else signal.addEventListener('abort', stop, { once: true });
+      accepted();
+    }),
+  });
+  t.after(() => channel.close());
+  const request = requestInference(channel, readFileSync(channel.ticketFile).toString('hex'))
+    .then(result => result.status >= 400, () => true);
+  await started;
+  await channel.close();
+  assert.equal(await request, true);
+  assert.equal(aborted, true);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+function cliPin(runtime) {
+  const hash = createHash('sha256');
+  const bundle = join(runtime, 'bundle');
+  function walk(prefix) {
+    for (const name of readdirSync(join(bundle, prefix)).sort()) {
+      const file = join(prefix, name);
+      const absolute = join(bundle, file);
+      const info = statSync(absolute);
+      if (info.isDirectory()) walk(file);
+      else hash.update(JSON.stringify([file, createHash('sha256').update(readFileSync(absolute)).digest('hex')]) + '\n');
+    }
+  }
+  walk('');
+  return { runtime, bundleDigest: hash.digest('hex') };
+}
+
+function fixtureRuntime(dir, source = 'process.exit(0)') {
+  const runtime = join(dir, 'fixture-runtime');
+  mkdirSync(join(runtime, 'bundle'), { recursive: true });
+  writeFileSync(join(runtime, 'package.json'), JSON.stringify({ name: '@google/gemini-cli', version: '0.74.1' }));
+  writeFileSync(join(runtime, 'bundle', 'gemini.js'), source);
+  return runtime;
+}
+
+test('stages the pinned CLI bundle and rechecks worker authority on each tool call', { ...linux, timeout: 15_000 }, async t => {
+  const f = fixture(t);
+  const runtime = fixtureRuntime(f.dir);
+  const task = f.leased('gemini-worker');
+  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(runtime) };
+  const reference = f.write(task, { toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  let processIsCurrent = true;
+  const cli = await stageGeminiWorkerRuntime(f.s, profile, python, () => processIsCurrent);
+  try {
+    assert.match(cli.completionInstructions, /"none" for an empty list/);
+    await assert.rejects(cli.reconcileCompletion('{}'), /Close the Gemini worker relay/);
+    const settings = JSON.parse(readFileSync(join(cli.env.HOME, '.gemini', 'settings.json'), 'utf8'));
+    assert.deepEqual(settings.tools, { core: [], allowed: ['read_file', 'create_file', 'replace_file']
+      .map(name => `mcp_sassato-worker-files_${name}`) });
+    assert.deepEqual(settings.mcp, { allowed: ['sassato-worker-files'] });
+    assert.deepEqual(settings.mcpServers['sassato-worker-files'].includeTools, ['read_file', 'create_file', 'replace_file']);
+    assert.deepEqual(Object.keys(settings.mcpServers), ['sassato-worker-files']);
+    for (const name of ['GOOGLE_APPLICATION_CREDENTIALS', 'GEMINI_API_KEY', 'GOOGLE_API_KEY']) assert(!Object.hasOwn(cli.env, name));
+    assert.deepEqual(JSON.parse(readFileSync(cli.env.GEMINI_CLI_TRUSTED_FOLDERS_PATH, 'utf8')), { [cli.cwd]: 'TRUST_FOLDER' });
+    assert.equal(cli.authenticated(), false);
+
+    const [address, ticket] = settings.mcpServers['sassato-worker-files'].args.slice(-2);
+    const client = createConnection(address);
+    await once(client, 'connect');
+    const lines = createInterface({ input: client })[Symbol.asyncIterator]();
+    const send = request => client.write(JSON.stringify(request) + '\n');
+    const receive = async () => JSON.parse((await lines.next()).value);
+    client.write(readFileSync(ticket));
+    send(initialize);
+    assert.equal((await receive()).id, initialize.id);
+    send(initialized);
+    const read = call(3, 'read_file', { root: 'worktree', path: 'sample.txt' });
+    const create = call(4, 'create_file', { root: 'worktree', path: 'denied.txt', text: 'fixture' });
+    const status = async request => {
+      send(request);
+      return JSON.parse((await receive()).result.content[0].text).status;
+    };
+    assert.equal(await status(read), 'ok');
+    processIsCurrent = false;
+    assert.equal(await status(create), 'denied');
+    processIsCurrent = true;
+    const { id, lease_until } = f.s.task(task);
+    f.s.run('UPDATE tasks SET lease_until=? WHERE workspace_id=? AND id=?', new Date(0).toISOString(), f.s.ws, id);
+    assert.equal(await status(create), 'denied');
+    f.s.run('UPDATE tasks SET lease_until=? WHERE workspace_id=? AND id=?', lease_until, f.s.ws, id);
+    assert.equal(await status(read), 'ok');
+    requestStop(f.s, ['gemini-worker']);
+    assert.equal(await status(read), 'denied');
+    assert.equal(existsSync(join(f.worktree, 'denied.txt')), false);
+    client.end();
+  } finally { await cli.close(); }
+  const empty = { files: [], directories: [] };
+  assert.deepEqual(cli.activity(), {
+    worktree: { read: { files: ['sample.txt'], directories: ['.'] }, changed: empty },
+    scratch: { read: empty, changed: empty },
+    truncated: false,
+  });
+  const none = { files: 'none', directories: 'none' };
+  const declared = {
+    outcome: 'completed', validation: 'passed',
+    worktree: { read: { files: ['sample.txt'], directories: ['.'] }, changed: none },
+    scratch: { read: none, changed: none },
+  };
+  const matched = await cli.reconcileCompletion(JSON.stringify(declared));
+  assert.equal(matched.status, 'matched');
+  assert.deepEqual(matched.paths.worktree.read, { files: ['sample.txt'], directories: ['.'] });
+  writeFileSync(join(f.worktree, 'outside-relay.txt'), 'fixture');
+  declared.worktree.changed = { files: ['unverified.txt'], directories: ['.'] };
+  const mismatched = await cli.reconcileCompletion(JSON.stringify(declared));
+  assert.equal(mismatched.status, 'discrepant');
+  assert.deepEqual(mismatched.checkoutChangesWithoutToolEvidence, ['outside-relay.txt']);
+  assert.deepEqual(mismatched.differences, [{
+    root: 'worktree', action: 'changed', kind: 'files', omitted: ['outside-relay.txt'], unverifiedCount: 1,
+  }]);
+  assert.doesNotMatch(JSON.stringify(mismatched), /unverified\.txt/);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+test('worker completion distinguishes explicit none, incomplete evidence and unsafe declarations', () => {
+  const none = { files: 'none', directories: 'none' };
+  const empty = { files: [], directories: [] };
+  const report = { outcome: 'blocked', validation: 'not-run', worktree: { read: none, changed: none }, scratch: { read: none, changed: none } };
+  const observed = { worktree: { read: empty, changed: empty }, scratch: { read: empty, changed: empty }, truncated: false };
+  const text = JSON.stringify(report);
+  assert.equal(reconcileGeminiWorkerCompletion('T1', text, observed, []).status, 'matched');
+  assert.deepEqual(reconcileGeminiWorkerCompletion('T1', text).evidence, { relay: 'unavailable', checkout: 'unavailable' });
+  assert.equal(reconcileGeminiWorkerCompletion('T1', text, { ...observed, truncated: true }, []).status, 'incomplete');
+  const sensitiveCheckout = reconcileGeminiWorkerCompletion('T1', text, observed, ['.env']);
+  assert.equal(sensitiveCheckout.status, 'incomplete');
+  assert.doesNotMatch(JSON.stringify(sensitiveCheckout), /\.env/);
+  report.worktree.read = { files: ['.git/config'], directories: ['.git'] };
+  assert.throws(() => reconcileGeminiWorkerCompletion('T1', JSON.stringify(report)), /Invalid Gemini worker completion report/);
+});
+
+test('rejects a changed worker CLI bundle before opening the relay', linux, async t => {
+  const f = fixture(t);
+  const runtime = fixtureRuntime(f.dir);
+  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(runtime) };
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  writeFileSync(join(runtime, 'bundle', 'gemini.js'), 'process.exit(1)');
+  await assert.rejects(stageGeminiWorkerRuntime(f.s, profile, python, () => false), /approved 0.74.1 runtime bundle/);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+const namespaces = !linux.skip && spawnSync('/usr/bin/unshare', [
+  '--user', '--map-root-user', '--net', '--pid', '--fork', '--kill-child=SIGKILL', '--', '/usr/bin/true',
+]).status === 0;
+const fixtureAssignment = 'Read the fixture file and report the paths touched.\n';
+
+function assignmentFixture(dir) {
+  const path = join(dir, 'assignment.txt');
+  writeFileSync(path, fixtureAssignment);
+  return { path, digest: createHash('sha256').update(fixtureAssignment).digest('hex') };
+}
+
+const lowFinding = { severity: 'low', path: 'sample.txt', line: 1, summary: 'Improve wording in this fixture.' };
+const highFinding = { ...lowFinding, severity: 'high', summary: 'Fixture input is handled incorrectly.' };
+function completingWorker(purpose, review = { verdict: 'approve', findings: [] }, effort = null) {
+  const none = { files: 'none', directories: 'none' };
+  const requests = [initialize, initialized, call(3, 'read_file', { root: 'worktree', path: 'sample.txt' })];
+  if (purpose === 'builder') requests.push(call(4, 'create_file', { root: 'worktree', path: 'result.txt', text: 'fixture result' }));
+  const response = {
+    outcome: 'completed', validation: 'passed',
+    worktree: {
+      read: { files: ['sample.txt'], directories: ['.'] },
+      changed: purpose === 'builder' ? { files: ['result.txt'], directories: ['.'] } : none,
+    },
+    scratch: { read: none, changed: none },
+    ...(purpose === 'reviewer' && review !== null ? { review } : {}),
+  };
+  return `
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+const argv = process.argv.slice(2);
+const assignment = readFileSync(0, 'utf8');
+if (assignment !== ${JSON.stringify(fixtureAssignment)} || argv.some(arg => arg.includes(assignment.trim()))) process.exit(1);
+if (argv[argv.indexOf('--output-format') + 1] !== 'json' || argv[argv.indexOf('--approval-mode') + 1] !== 'default' ||
+    !argv[argv.indexOf('--prompt') + 1]?.includes('"none" for an empty list')) process.exit(1);
+const effort = ${JSON.stringify(effort)};
+if (effort && !argv[argv.indexOf('--prompt') + 1]?.includes('Task effort ' + effort + '.')) process.exit(1);
+const settings = JSON.parse(readFileSync(join(process.env.HOME, '.gemini', 'settings.json')));
+const { command, args } = settings.mcpServers['sassato-worker-files'];
+const relay = spawn(command, args, { stdio: ['pipe', 'pipe', 'ignore'] });
+const closed = once(relay, 'close');
+const requests = ${JSON.stringify(requests)};
+relay.stdin.end(requests.map(request => JSON.stringify(request)).join('\\n') + '\\n');
+const confirmed = [];
+for await (const line of createInterface({ input: relay.stdout })) {
+  const reply = JSON.parse(line);
+  if (reply.id >= 3 && JSON.parse(reply.result.content[0].text).status === 'ok') confirmed.push(reply.id);
+}
+const [exit] = await closed;
+if (exit !== 0 || confirmed.length !== requests.length - 2) process.exit(1);
+console.log(JSON.stringify({ session_id: 'fixture', response: ${JSON.stringify(JSON.stringify(response))}, stats: {} }));
+`;
+}
+
+const runtimeCases = ['sandbox', 'plain'].flatMap(runtimeMode =>
+  ['builder', 'reviewer'].map(purpose => ({ runtimeMode, purpose })));
+
+for (const [purpose, verdict, review, invalid] of [
+  ['builder', null, null, false],
+  ['reviewer', 'approve', { verdict: 'approve', findings: [lowFinding] }, false],
+  ['reviewer', 'reject', { verdict: 'reject', findings: [highFinding] }, false],
+  ['reviewer', 'incomplete', { verdict: 'incomplete', findings: [] }, false],
+  ['reviewer', 'missing', null, true],
+  ['reviewer', 'invalid', { verdict: 'approve', findings: [highFinding] }, true],
+  ['reviewer', 'private', { verdict: 'reject', findings: [{ ...highFinding, summary: 'Contains private@example.invalid.' }] }, true],
+]) {
+  test(`operator CLI handles the ${purpose} ${verdict ?? 'completion'} result with synthetic Vertex`, linux, t => {
+    const f = fixture(t);
+    const role = 'gemini-worker';
+    const task = purpose === 'builder' ? f.leased(role) : f.review();
+    f.s.run("UPDATE tasks SET effort='high' WHERE workspace_id=? AND id=?", f.s.ws, f.s.task(task).id);
+    const taskVersion = f.s.task(task).version;
+    const vertex = vertexCredentialFixture(f.dir);
+    const preload = join(f.dir, 'launcher-transport.mjs');
+    const event = { candidates: [{ content: { role: 'model', parts: [{ text: 'synthetic inference' }] } }] };
+    writeFileSync(preload, `
+globalThis.fetch = async (target, init) => {
+  if (init.method !== 'POST' || init.redirect !== 'error') throw new Error('Unexpected fixture request options');
+  if (target.href === 'https://oauth2.googleapis.com/token') return Response.json(${JSON.stringify(refreshedFixture)});
+  if (target.href === ${JSON.stringify('https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/' + vertex.serviceAccount + ':generateAccessToken')} &&
+      init.headers.authorization === ${JSON.stringify('Bearer ' + userAccessToken)}) return Response.json(${JSON.stringify(issuedFixture())});
+  if (target.href === ${JSON.stringify('https://aiplatform.googleapis.com' + inferencePath.replace('/v1/', '/v1beta1/'))} &&
+      init.headers.authorization === ${JSON.stringify('Bearer ' + vertexAccessToken)}) {
+    return new Response(${JSON.stringify('data: ' + JSON.stringify(event) + '\n\n')}, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  }
+  throw new Error('Unexpected fixture target');
+};
+`);
+    const script = `
+const response = await fetch('https://gemini-worker.invalid/v1beta1/publishers/google/models/gemini-helium:streamGenerateContent?alt=sse',
+  { method: 'POST', body: ${JSON.stringify(inferenceBody)} });
+if (!(await response.text()).includes('synthetic inference')) process.exit(1);
+` + completingWorker(purpose, review, 'high');
+    const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, script)) };
+    const assignment = assignmentFixture(f.dir);
+    const profile = { purpose, taskVersion, runtimeMode: 'plain', toolPolicy, assignment, vertex, expiresAt: Date.now() + 60_000 };
+    const output = f.launch(task, profile, [], preload);
+    if (invalid) {
+      assert.equal(output.status, 4, output.stderr);
+      assert.match(output.stderr, /Invalid Gemini worker completion report/);
+      assert.doesNotMatch(output.stderr, /private@example\.invalid/);
+      assert.equal(f.s.task(task).version, taskVersion);
+      assert.equal(f.s.task(task).reviewed_by, null);
+      assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='task' AND action IN ('gemini-worker-completed','review-approved','review-rejected')").n, 0);
+      assert.equal(f.s.get('SELECT count(*) n FROM sessions WHERE ended_at IS NULL').n, 0);
+      assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings WHERE released_at IS NULL').n, 0);
+      assert.deepEqual(readdirSync(toolPolicy.directory), []);
+      return;
+    }
+    assert.equal(output.status, 0, output.stderr);
+    const report = JSON.parse(output.stdout);
+    assert.equal(report.status, 'matched');
+    assert.equal(report.outcome, 'completed');
+    assert.deepEqual(report.paths.worktree.changed.files, purpose === 'builder' ? ['result.txt'] : []);
+    const consumed = f.s.get(`SELECT entity_id FROM events WHERE entity='gemini-worker' AND action='consumed'`);
+    const result = f.s.get(`SELECT detail FROM events WHERE entity='task' AND entity_id=? AND action='gemini-worker-completed'`, task);
+    const evidence = JSON.parse(result.detail);
+    assert.equal(evidence.profile_digest, consumed.entity_id);
+    assert.equal(evidence.task_effort, 'high');
+    assert.deepEqual(evidence.report, report);
+    const retired = f.s.get(`SELECT s.ended_at,b.released_at FROM sessions s JOIN checkout_bindings b ON b.session_row_id=s.id WHERE s.role=?`, role);
+    assert.ok(retired?.ended_at && retired?.released_at);
+    if (purpose === 'reviewer') {
+      assert.deepEqual(report.review, { ...review, head: f.head, taskVersion });
+      assert.deepEqual(readdirSync(f.worktree), ['.git', 'sample.txt']);
+      const current = f.s.task(task);
+      assert.equal(current.reviewed_by, verdict === 'approve' ? role : null);
+      assert.equal(current.status, verdict === 'reject' ? 'doing' : 'review');
+      if (verdict === 'incomplete') assert.equal(current.version, taskVersion);
+      else {
+        assert.equal(current.version, taskVersion + 1);
+        assert.ok(current.review_note.includes(f.head));
+        assert.ok(current.review_note.includes(review.findings[0].summary));
+      }
+      const repeated = f.launch(task, profile, [], preload);
+      assert.equal(repeated.status, 4, repeated.stderr);
+      assert.match(repeated.stderr, /profile was already consumed/);
+      assert.equal(f.s.get(`SELECT count(*) n FROM events WHERE entity='gemini-worker' AND action='consumed'`).n, 1);
+    }
+    assert.deepEqual(readdirSync(toolPolicy.directory), []);
+  });
+}
+
+for (const { runtimeMode, purpose } of runtimeCases) {
+  test(`offline ${purpose} completion uses approved stdin and reconciles the CLI response (${runtimeMode})`, { skip: linux.skip || (runtimeMode === 'sandbox' && !namespaces), timeout: 15_000 }, async t => {
+    const f = fixture(t);
+    const role = 'gemini-worker';
+    const task = purpose === 'builder' ? f.leased(role) : f.review();
+    const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, completingWorker(purpose))) };
+    const assignment = assignmentFixture(f.dir);
+    const ref = f.write(task, { purpose, runtimeMode, toolPolicy, assignment });
+    const profile = readGeminiWorkerProfile(f.s, ref.file, ref.digest);
+    const result = await rehearseGeminiWorkerCompletion(f.s, profile, python);
+    assert.equal(result.task, task);
+    assert.equal(result.status, 'matched');
+    assert.equal(result.outcome, 'completed');
+    assert.deepEqual(result.paths.worktree.read.files, ['sample.txt']);
+    assert.deepEqual(result.paths.worktree.changed.files, purpose === 'builder' ? ['result.txt'] : []);
+    assert.deepEqual(result.checkoutChangesWithoutToolEvidence, []);
+    const retired = f.s.get('SELECT s.ended_at,b.released_at FROM sessions s JOIN checkout_bindings b ON b.session_row_id=s.id WHERE s.role=?', role);
+    assert.ok(retired?.ended_at && retired?.released_at);
+    const audit = f.s.get(`SELECT detail FROM events WHERE workspace_id=? AND entity='task'
+      AND entity_id=? AND action='gemini-worker-completion-rehearsed'`, f.s.ws, task);
+    assert.deepEqual(JSON.parse(audit.detail), {
+      role, purpose, task_version: profile.taskVersion, checkout: profile.checkout, head: f.head,
+      runtime_mode: runtimeMode, report: result,
+    });
+    assert.deepEqual(readdirSync(toolPolicy.directory), []);
+  });
+}
+
+test('worker completion refuses assignment bytes changed after profile approval', linux, async t => {
+  const f = fixture(t);
+  const task = f.leased('gemini-worker');
+  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir)) };
+  const assignment = assignmentFixture(f.dir);
+  const ref = f.write(task, { toolPolicy, assignment });
+  const profile = readGeminiWorkerProfile(f.s, ref.file, ref.digest);
+  assert(Object.isFrozen(profile.assignment));
+  writeFileSync(assignment.path, 'Different fixture assignment');
+  await assert.rejects(rehearseGeminiWorkerCompletion(f.s, profile, python), /assignment input differs from its profile/);
+  assert.equal(f.s.get('SELECT count(*) n FROM sessions').n, 0);
+  assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings').n, 0);
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='task' AND action='gemini-worker-completion-rehearsed'").n, 0);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+test('worker completion discards a report when assignment changes during checkout release', linux, async t => {
+  const f = fixture(t);
+  const task = f.leased('gemini-worker');
+  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, completingWorker('builder'))) };
+  const ref = f.write(task, { runtimeMode: 'plain', toolPolicy, assignment: assignmentFixture(f.dir) });
+  const profile = readGeminiWorkerProfile(f.s, ref.file, ref.digest);
+  f.s.run(`CREATE TRIGGER change_task_on_release AFTER UPDATE OF released_at ON checkout_bindings
+    WHEN NEW.released_at IS NOT NULL BEGIN
+      UPDATE tasks SET version=version+1 WHERE workspace_id=NEW.workspace_id AND id=NEW.task_id;
+    END`);
+  await assert.rejects(rehearseGeminiWorkerCompletion(f.s, profile, python), /current, unblocked task assignment/);
+  assert.equal(f.s.get('SELECT count(*) n FROM sessions WHERE ended_at IS NULL').n, 0);
+  assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings WHERE released_at IS NULL').n, 0);
+  assert.equal(f.s.get("SELECT count(*) n FROM events WHERE entity='task' AND action='gemini-worker-completion-rehearsed'").n, 0);
+});
+
+test('Vertex CLI adapter refuses requests outside its local SDK route', { skip: !namespaces, timeout: 15_000 }, async t => {
+  const f = fixture(t);
+  const script = `
+if (Object.hasOwn(process.env, 'GOOGLE_APPLICATION_CREDENTIALS')) process.exit(1);
+for (const [url, method] of [
+  ['https://outside.invalid/resource', 'POST'],
+  ['https://gemini-worker.invalid/v1beta1/publishers/google/models/other:streamGenerateContent?alt=sse', 'POST'],
+  ['https://gemini-worker.invalid/v1beta1/publishers/google/models/gemini-helium:streamGenerateContent?alt=sse', 'GET'],
+]) {
+  let refusal;
+  try { await fetch(url, { method, body: '{}' }); } catch (error) { refusal = error.message; }
+  if (refusal !== 'Gemini worker inference was refused or unavailable') process.exit(1);
+}
+` + completingWorker('reviewer');
+  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, script)) };
+  const assignment = assignmentFixture(f.dir);
+  const reference = f.write(f.review(), { purpose: 'reviewer', toolPolicy, assignment, vertex: vertexCredentialFixture(f.dir) });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  let upstreamCalls = 0;
+  const unexpected = async () => { upstreamCalls++; throw new Error('Unexpected upstream call'); };
+  const result = await rehearseGeminiWorkerCompletion(f.s, profile, python, {
+    canRun: () => true,
+    send: unexpected,
+  });
+  assert.equal(result.status, 'matched');
+  assert.equal(upstreamCalls, 0);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+function stayingWorker(purpose = 'builder') {
+  const requests = [initialize, initialized, call(3, 'read_file', { root: 'worktree', path: 'sample.txt' })];
+  if (purpose === 'reviewer') requests.push(call(4, 'create_file', { root: 'worktree', path: 'forbidden.txt', text: 'fixture' }));
+  return `
+import { spawn } from 'node:child_process';
+import { readFileSync, readlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+const settings = JSON.parse(readFileSync(join(process.env.HOME, '.gemini', 'settings.json')));
+const { command, args } = settings.mcpServers['sassato-worker-files'];
+const relay = spawn(command, args, { stdio: ['pipe', 'pipe', 'ignore'] });
+const requests = ${JSON.stringify(requests)};
+relay.stdin.write(requests.map(request => JSON.stringify(request)).join('\\n') + '\\n');
+for await (const line of createInterface({ input: relay.stdout })) {
+  const reply = JSON.parse(line);
+  if (reply.id !== 3 && reply.id !== 4) continue;
+  const result = JSON.parse(reply.result.content[0].text);
+  if (reply.id === 3 && (result.status !== 'ok' || result.text !== 'fixture\\n')) process.exit(1);
+  if (reply.id === 4 && result.status !== 'denied') process.exit(1);
+  if (reply.id === requests.at(-1).id) writeFileSync(join(process.env.HOME, 'ready'), readlinkSync('/proc/self'));
+}
+`;
+}
+
+for (const { runtimeMode, purpose } of runtimeCases) {
+  test(`offline worker preflight reaps the ${purpose} on ${purpose === 'builder' ? 'lease expiry' : 'STOP'} (${runtimeMode})`,
+    { skip: linux.skip || (runtimeMode === 'sandbox' && !namespaces), timeout: 15_000 }, async t => {
+      const f = fixture(t);
+      const role = 'gemini-worker';
+      const task = purpose === 'builder' ? f.leased(role) : f.review();
+      const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, stayingWorker(purpose))) };
+      const reference = f.write(task, { purpose, runtimeMode, toolPolicy });
+      const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+      const run = preflightGeminiWorker(f.s, profile, python);
+      void run.catch(() => {});
+      let cliPid;
+      try {
+        const deadline = Date.now() + 8_000;
+        while (!cliPid) {
+          const stage = readdirSync(toolPolicy.directory).find(name => name.startsWith('runtime-'));
+          const marker = stage && join(toolPolicy.directory, stage, 'home', 'ready');
+          if (marker && existsSync(marker)) cliPid = Number(readFileSync(marker, 'utf8'));
+          assert.ok(Date.now() < deadline, 'waiting for an authorized file read from the isolated child');
+          if (!cliPid) await delay(20);
+        }
+        assert.ok(processIdentity(cliPid));
+        assert.throws(() => acquireLaunchLock(f.s, role), /Launch lock exists/);
+        const bound = f.s.get(`SELECT s.pid,s.process_start,s.ended_at,b.mode,b.checkout_id,b.task_id,b.released_at
+          FROM sessions s JOIN checkout_bindings b ON b.session_row_id=s.id WHERE s.role=?`, role);
+        assert.deepEqual({ ...bound }, {
+          pid: cliPid, process_start: processIdentity(cliPid), ended_at: null,
+          mode: purpose === 'builder' ? 'coding' : 'review',
+          checkout_id: profile.checkout, task_id: f.s.task(task).id, released_at: null,
+        });
+        if (purpose === 'reviewer') {
+          assert.equal(f.s.task(task).owner, 'author');
+          assert.equal(existsSync(join(f.worktree, 'forbidden.txt')), false);
+          const session = f.s.get('SELECT external_id FROM sessions WHERE workspace_id=? AND role=?', f.s.ws, role).external_id;
+          f.s.actor = role;
+          try {
+            assert.throws(() => bindCheckout(f.s, { checkout: profile.checkout, directory: f.worktree,
+              task, provider: 'gemini', session, mode: 'review' }), /Only the current active task owner/);
+          } finally { f.s.actor = 'human'; }
+        }
+      } finally {
+        if (purpose === 'builder') f.s.run('UPDATE tasks SET lease_until=? WHERE workspace_id=? AND id=?',
+          new Date(0).toISOString(), f.s.ws, f.s.task(task).id);
+        else requestStop(f.s, [role]);
+        await assert.rejects(run, /preflight stopped because admission changed/);
+      }
+      assert.equal(processIdentity(cliPid), null);
+      assert.equal(existsSync(join(f.s.path + '.launch', 'fixture', role + '.lock')), false);
+      assert.deepEqual(readdirSync(toolPolicy.directory), []);
+      assert.equal(f.s.actor, 'human');
+      const ended = f.s.get(`SELECT s.ended_at,b.released_at FROM sessions s
+        JOIN checkout_bindings b ON b.session_row_id=s.id WHERE s.role=?`, role);
+      assert.ok(ended?.ended_at && ended?.released_at);
+    });
+}
+
+test('a checkout reservation failure rolls back builder session registration', { skip: !namespaces, timeout: 15_000 }, async t => {
+  const f = fixture(t);
+  const role = 'gemini-worker';
+  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, stayingWorker())) };
+  const reference = f.write(f.leased(role), { toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  f.s.run(`CREATE TRIGGER refuse_worker_checkout BEFORE INSERT ON checkout_bindings
+    BEGIN SELECT RAISE(ABORT, 'fixture checkout reservation failed'); END`);
+  await assert.rejects(preflightGeminiWorker(f.s, profile, python), /fixture checkout reservation failed/);
+  assert.equal(f.s.actor, 'human');
+  assert.equal(f.s.get('SELECT count(*) n FROM sessions').n, 0);
+  assert.equal(f.s.get('SELECT count(*) n FROM checkout_bindings').n, 0);
+  assert.equal(existsSync(join(f.s.path + '.launch', 'fixture', role + '.lock')), false);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+const installedRuntime = process.env.SASSATO_TEST_GEMINI_RUNTIME;
+test('pinned Gemini CLI connects to the private worker relay offline', { skip: !namespaces || !installedRuntime }, async t => {
+  const f = fixture(t);
+  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(installedRuntime) };
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  const provider = await preflightGeminiWorker(f.s, profile, python);
+  assert.notEqual(provider.pid, process.pid);
+  assert.match(provider.start, /^[a-f0-9-]+:\d+$/);
+  assert.equal(processIdentity(provider.pid), null);
+  const record = f.s.get(`SELECT s.pid,s.process_start,s.ended_at,b.released_at FROM sessions s
+    JOIN checkout_bindings b ON b.session_row_id=s.id WHERE s.role='gemini-worker'`);
+  assert.equal(record?.pid, provider.pid);
+  assert.equal(record?.process_start, provider.start);
+  assert.ok(record?.ended_at && record?.released_at);
+  assert.deepEqual(readdirSync(f.worktree), ['.git', 'sample.txt']);
+  assert.equal(existsSync(join(f.s.path + '.launch', 'fixture', 'gemini-worker.lock')), false);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});
+
+test('pinned Gemini CLI uses the private Vertex channel with a synthetic upstream', {
+  skip: !namespaces || !installedRuntime, timeout: 35_000,
+}, async t => {
+  const f = fixture(t);
+  const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(installedRuntime) };
+  const assignment = assignmentFixture(f.dir);
+  const vertex = vertexCredentialFixture(f.dir);
+  const reference = f.write(f.leased('gemini-worker'), { toolPolicy, assignment, vertex });
+  const profile = readGeminiWorkerProfile(f.s, reference.file, reference.digest);
+  const none = { files: 'none', directories: 'none' };
+  const report = { outcome: 'completed', validation: 'not-run',
+    worktree: { read: { files: ['sample.txt'], directories: ['.'] }, changed: none },
+    scratch: { read: none, changed: none } };
+  const tool = 'mcp_sassato-worker-files_read_file';
+  const forwarded = [];
+  const hops = [];
+  let sawRead = false;
+  const result = await rehearseGeminiWorkerCompletion(f.s, profile, python, {
+    canRun: () => true,
+    send: async (target, init) => {
+      assert.equal(init.method, 'POST');
+      assert.equal(init.redirect, 'error');
+      assert.equal(init.signal.aborted, false);
+      if (target.href === 'https://oauth2.googleapis.com/token') {
+        hops.push('refresh');
+        assert.deepEqual(Object.fromEntries(new URLSearchParams(String(init.body))), {
+          client_id: adcSource.clientId, client_secret: adcSource.clientSecret,
+          refresh_token: adcSource.refreshToken, grant_type: 'refresh_token',
+        });
+        return Response.json(refreshedFixture);
+      }
+      if (target.href === 'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/' +
+        vertex.serviceAccount + ':generateAccessToken') {
+        hops.push('impersonate');
+        assert.equal(init.headers.authorization, 'Bearer ' + userAccessToken);
+        assert.equal(init.headers['x-goog-user-project'], vertex.project);
+        assert.deepEqual(JSON.parse(init.body), { scope: ['https://www.googleapis.com/auth/aiplatform'], lifetime: '300s' });
+        return Response.json(issuedFixture());
+      }
+      hops.push('inference');
+      forwarded.push({ target, init });
+      const parts = JSON.parse(init.body).contents.flatMap(content => content.parts);
+      const read = parts.find(part => part.functionResponse?.name === tool);
+      sawRead ||= Boolean(read && JSON.stringify(read.functionResponse.response).includes('fixture'));
+      const reply = sawRead ? { text: JSON.stringify(report) } : { functionCall: { name: tool,
+        args: { root: 'worktree', path: 'sample.txt' } } };
+      const chunk = { candidates: [{ content: { role: 'model', parts: [reply] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 2, totalTokenCount: 4 } };
+      return new Response('data: ' + JSON.stringify(chunk) + '\n\n', {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    },
+  });
+  assert.equal(result.status, 'matched');
+  assert.equal(result.outcome, 'completed');
+  assert.equal(sawRead, true);
+  assert.deepEqual(hops, forwarded.flatMap(() => ['refresh', 'impersonate', 'inference']));
+  assert.deepEqual(result.paths.worktree.read.files, ['sample.txt']);
+  for (const { target, init } of forwarded) {
+    assert.equal(target.href, 'https://aiplatform.googleapis.com' + inferencePath.replace('/v1/', '/v1beta1/'));
+    assert.equal(init.headers.authorization, 'Bearer ' + vertexAccessToken);
+    for (const descriptor of [vertex.adc, vertex.adcDigest, vertex.serviceAccount, ...Object.values(adcSource),
+      userAccessToken, vertexAccessToken, 'sassato-local-inference-mode']) {
+      assert.equal(init.body.includes(descriptor), false);
+    }
+  }
+  assert.deepEqual(readdirSync(f.worktree), ['.git', 'sample.txt']);
+  assert.deepEqual(readdirSync(toolPolicy.directory), []);
+});

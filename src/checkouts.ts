@@ -5,6 +5,7 @@ import { type Store, type Row } from './storage.js';
 import { check, id, name, now, text } from './errors.js';
 import { assertWorkAllowed } from './control.js';
 import { sessionState } from './coordination.js';
+import { checkGeminiWorkerReviewer, checkGeminiWorkerTask } from './gemini-worker-task-admission.js';
 import { listBlockers, taskId } from './tasks.js';
 import type { CaptureBudget } from './capture-budget.js';
 import { probeRepositoryIdentity, repositoryFingerprint, checkoutFingerprint, insideCheckout, assertPhysicalIdentity, type RepositoryIdentity } from './repository-identity.js';
@@ -57,21 +58,38 @@ export interface BindCheckoutInput {checkout:string;directory:string;task:string
 export function isOwnedUnblockedOpenTask(s:Store,task:Row,role:string):boolean {
   return task.status==='open' && task.owner===role && !task.human_only && !listBlockers(s,{task:taskId(task),limit:1}).length;
 }
-/** The optional exceptions are for the verified first supervised reconciliation, and for a reader (T4727): it binds its own
- * checkout for the read its launch record names, and never the task, which stays its author's. */
+/** A first supervised reconciliation may bind owned work. A supervised reader binds only its assigned checkout. */
 export function bindCheckout(s:Store,input:BindCheckoutInput,admission?:'first-supervised-reconcile'|'supervised-read'):Row {
+  return reserveCheckout(s,input,admission??'owned');
+}
+
+/** Used by the Gemini launcher inside the transaction that registers its verified reviewer. */
+export function bindGeminiReviewerCheckout(s:Store,input:Omit<BindCheckoutInput,'mode'|'provider'>,version:number):Row {
+  return reserveCheckout(s,{...input,provider:'gemini',mode:'review'},{version});
+}
+
+function reserveCheckout(s:Store,input:BindCheckoutInput,admission:'owned'|'first-supervised-reconcile'|'supervised-read'|{version:number}):Row {
   const actor=s.requireActor(),provider=name(input.provider),session=text(input.session,'provider session id',200),mode=input.mode??'coding';
   check(['coding','review'].includes(mode),'Binding mode must be coding or review');
   const identity=inspectCheckout(s,input.checkout,input.directory);
   return s.tx(()=>{
     assertWorkAllowed(s,actor);
     const task=s.task(input.task);
-    const launched=admission==='supervised-read'?s.get('SELECT context FROM managed_workers WHERE workspace_id=? AND role=? AND checkout_id=?',s.ws,actor,input.checkout):undefined;
-    const reads=!!launched && mode==='review' && ((c:Row)=>!!c.read && c.task_id===taskId(task))(JSON.parse(launched.context));
-    check(reads || task.owner===actor && ['doing','review'].includes(task.status) ||
-      admission==='first-supervised-reconcile' && isOwnedUnblockedOpenTask(s,task,actor),'Only the current active task owner can bind its checkout',3);
+    const role=s.role(actor);
+    if(typeof admission==='object') {
+      check(role.kind==='agent' && !role.viewer && role.provider==='gemini' &&
+        role.working_dir===identity.working_dir && identity.working_dir===identity.checkout_root,
+        'Gemini reviewer requires its configured checkout',4);
+      checkGeminiWorkerTask(s,task,admission.version);
+      checkGeminiWorkerReviewer(s,actor,task);
+    } else {
+      const launched=admission==='supervised-read'?s.get('SELECT context FROM managed_workers WHERE workspace_id=? AND role=? AND checkout_id=?',s.ws,actor,input.checkout):undefined;
+      const reads=!!launched && mode==='review' && ((c:Row)=>!!c.read && c.task_id===taskId(task))(JSON.parse(launched.context));
+      check(reads || task.owner===actor && ['doing','review'].includes(task.status) ||
+        admission==='first-supervised-reconcile' && isOwnedUnblockedOpenTask(s,task,actor),'Only the current active task owner can bind its checkout',3);
+    }
     check(!task.human_only || s.acts(actor),'Human-only work cannot be bound by an agent',3);
-    const configured=s.role(actor).provider;
+    const configured=role.provider;
     check(configured===null || configured===provider,'Provider differs from the configured role',4);
     assertPhysicalIdentity(identity);
     const managed=s.get('SELECT role,workspace_id FROM managed_workers WHERE checkout_id=?',input.checkout);
