@@ -7,13 +7,18 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { initWorkspace } from '../dist/admin.js';
 import { processIdentity, setRole } from '../dist/coordination.js';
-import { classesFor, placementCheck, roleClasses, tierMap } from '../dist/placement.js';
+import { classesFor, familyOf, placementCheck, roleClasses, tierMap } from '../dist/placement.js';
 import { pickWithAdvice } from '../dist/placement-advice.js';
 import { offeredTask, pick } from '../dist/pick.js';
 import { Store, SCHEMA_VERSION } from '../dist/storage.js';
-import { addTask, takeTask, updateTask } from '../dist/tasks.js';
+import { addTask, submitTask, takeTask, updateTask } from '../dist/tasks.js';
 import { keepUsageSample } from '../dist/usage-advisory.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
+import { geminiModelRefusal } from '../dist/model-needs.js';
+import { startable } from '../dist/supervisor-start.js';
+import { assertFinishStart } from '../dist/supervisor-next.js';
+import { readRefused } from '../dist/supervisor-reads.js';
+import { recordMerge } from '../dist/merges.js';
 import { fixtureConfig, stripTierNeedsSql } from './fixtures/team.mjs';
 
 const opus = { provider: 'claude', model: 'claude-opus-5-5' };
@@ -46,6 +51,118 @@ test('model tiers require the correct provider and the approved Sonnet advisor, 
   assert.deepEqual(classesFor('claude', sonnet.model), ['sonnet']);
   assert.deepEqual(classesFor('claude', sonnet.model, 'claude-haiku-5'), ['sonnet']);
   assert.deepEqual(classesFor('codex', opus.model), ['review']);
+});
+
+const gemini = [
+  ['gemini-4-argon', 'tier-1'], ['gemini-4-neon', 'tier-2'], ['gemini-helium', 'tier-3'],
+];
+
+test('Gemini model and backend eligibility use exact versions while preserving family independence', () => {
+  for (const [model, tier] of gemini) {
+    assert.equal(familyOf(model), 'gemini');
+    assert.deepEqual(classesFor('gemini', model), [tier]);
+    assert.equal(geminiModelRefusal(model, true), undefined);
+  }
+  assert.match(geminiModelRefusal('gemini-4-argon', false), /Vertex AI/);
+  assert.equal(geminiModelRefusal('gemini-4-argon'), undefined);
+  assert.equal(geminiModelRefusal('gemini-4-neon', false), undefined);
+  for (const model of ['gemini', 'gemini-helium-preview', 'gemini-4-carbon', 'gpt-6.3-astra', null]) {
+    assert.match(geminiModelRefusal(model, true), /not eligible/);
+    assert.deepEqual(classesFor('gemini', model), []);
+  }
+  assert.equal(familyOf('gemini-4-carbon'), 'gemini');
+});
+
+test('named Gemini pick, take, start and resume agree on the exact tier', (t) => {
+  const { s } = fixture(t);
+  const room = { load: 0, mem: 8192, slots: 30 };
+  for (const [i, [model, tier]] of gemini.entries()) {
+    const role = `gemini-${i + 1}`;
+    setRole(s, role, { provider: 'gemini', model });
+    const good = addTask(s, { title: `Named ${model}`, forRole: role, needs: tier });
+    const wrongTier = gemini[(i + 1) % gemini.length][1];
+    const wrong = addTask(s, { title: `Wrong tier for ${model}`, forRole: role, needs: wrongTier });
+    assert.ok(pick(s, room).picked.some(line => line.task === good.id && line.to === `to ${role}`));
+    assert.ok(!pick(s, room).picked.some(line => line.task === wrong.id));
+    s.actor = role;
+    assert.throws(() => takeTask(s, wrong.id), new RegExp(`${model}.*does not fit ${wrongTier}`));
+    assert.equal(takeTask(s, good.id).owner, role);
+    s.actor = 'human';
+    const denied = placementCheck(s, { act: 'route', role, task: s.task(wrong.id) });
+    assert.ok(denied.some(finding => finding.rule === 'model-tier' && finding.level === 'refuse'));
+    const start = () => {
+      const checks = new Map();
+      startable(s, role, good.id, undefined, true, (condition, verify) => {
+        try { verify(); checks.set(condition, null); }
+        catch (error) { checks.set(condition, error.message); }
+      });
+      return checks;
+    };
+    assert.equal(start().get('task'), null);
+    assert.match(start().get('provider'), /Only a claude or a codex role/);
+    const resume = (resumeModel) => assertFinishStart(s, role, {
+      by: 'workers', task: good.id, picked: true, provider: 'gemini', model: resumeModel,
+    });
+    assert.doesNotThrow(() => resume(model));
+    const replacement = gemini[(i + 1) % gemini.length][0];
+    setRole(s, role, { model: replacement });
+    assert.match(start().get('task'), new RegExp(`${replacement}.*does not fit ${tier}`));
+    assert.throws(() => resume(replacement), new RegExp(`now needs ${tier}.*${replacement}`));
+  }
+});
+
+test('Gemini role IDs must be literal while historical author annotations still count', (t) => {
+  const { s } = fixture(t);
+  const room = { load: 0, mem: 8192, slots: 30 };
+  const reviewer = 'gemini-1';
+  setRole(s, reviewer, { provider: 'gemini', model: 'gemini-helium' });
+  for (const [i, [raw, model, tier]] of [
+    ['GEMINI-4-ARGON', 'gemini-4-argon', 'tier-1'],
+    ['gemini-4-neon <fixture@example.invalid>', 'gemini-4-neon', 'tier-2'],
+  ].entries()) {
+    const role = `gemini-${i + 2}`;
+    setRole(s, role, { provider: 'gemini', model });
+    const task = addTask(s, { title: `Named ${model}`, forRole: role, needs: tier });
+    assert.ok(pick(s, room).picked.some(line => line.task === task.id));
+    const read = { task: task.id, row: s.task(task.id) };
+    assert.equal(readRefused(s, read, role, { model, advisor: null }), undefined);
+
+    setRole(s, role, { model: raw });
+    assert.equal(s.role(role).model, raw);
+    assert.deepEqual(roleClasses(s, role), []);
+    assert.ok(!pick(s, room).picked.some(line => line.task === task.id));
+    const route = placementCheck(s, { act: 'route', role, task: s.task(task.id) });
+    assert.ok(route.some(finding => finding.rule === 'gemini-model' && finding.level === 'refuse'));
+    assert.match(readRefused(s, read, role, { model: raw, advisor: null }), /not eligible/);
+    s.actor = role;
+    assert.throws(() => takeTask(s, task.id), /not eligible/);
+    s.actor = 'human';
+
+    recordMerge(s, `example/repo#${i + 1}`, { commit: String(i + 1).repeat(40), tasks: [task.id], models: [raw] });
+    assert.match(readRefused(s, read, reviewer, { model: 'gemini-helium', advisor: null }), /counts gemini as its own/);
+  }
+});
+
+test('Gemini reviews apply model eligibility without counting another Gemini model as independent', (t) => {
+  const { s } = fixture(t);
+  setRole(s, 'g-argon', { provider: 'gemini', model: 'gemini-4-argon' });
+  setRole(s, 'g-neon', { provider: 'gemini', model: 'gemini-4-neon' });
+  setRole(s, 'g-carbon', { provider: 'gemini', model: 'gemini-4-carbon' });
+  setRole(s, 'a', astra);
+  const authored = addTask(s, { title: 'Gemini work', forRole: 'g-argon', needs: 'tier-1' });
+  s.actor = 'g-argon';
+  takeTask(s, authored.id);
+  submitTask(s, authored.id, 'Ready for read');
+  s.actor = 'human';
+  const reason = (task, role, model) => readRefused(s, { task: task.id, row: s.task(task.id) }, role, { model, advisor: null });
+  assert.match(reason(authored, 'g-neon', 'gemini-4-neon'), /counts gemini as its own/);
+  assert.equal(reason(authored, 'a', astra.model), undefined);
+  const ordinary = addTask(s, { title: 'Ordinary human fixture' });
+  assert.match(reason(ordinary, 'g-carbon', 'gemini-4-carbon'), /not eligible/);
+  assert.match(reason(ordinary, 'g-neon', 'gemini-helium-preview'), /no known family/);
+  const critical = addTask(s, { title: 'Core fixture', needs: 'core' });
+  assert.match(reason(critical, 'g-argon', 'gemini-4-argon'), /critical or core/);
+  assert.equal(reason(ordinary, 'g-neon', 'gemini-4-neon'), undefined);
 });
 
 test('placements respect explicit tiers and the specialist UI and decision signals', (t) => {

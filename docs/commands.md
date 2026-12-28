@@ -1499,11 +1499,11 @@ Once started, the child can run until it finishes or loses task admission.
 The launcher still checks STOP, the task claim and lease, and standing grant
 expiry or revocation during the run. Failed reviews require an operator to retry.
 
-To place a tier-2 advisory by hand, use a role configured with
+To place a tier-3 advisory by hand, use a role configured with
 `role set ROLE --provider gemini --model gemini-helium --dir WORKTREE`.
 If `open_work_roles` is a list and the role should appear in `pick`, add it
-with `workspace set --open-work-roles EXISTING_ROLES,ROLE`. Gemini Helium
-requires a named assignment. Keep the role out of the supervisor lists,
+with `workspace set --open-work-roles EXISTING_ROLES,ROLE`. Every eligible Gemini model
+requires a named assignment. See [the exact tier and backend requirements](placement.md#built-in-checks). Keep the role out of the supervisor lists,
 including `placement_roles` and `placement_start_roles`.
 
 Run these commands as the authorized human after the task and provider access

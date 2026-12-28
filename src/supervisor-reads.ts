@@ -34,7 +34,7 @@ type Runs = { model: string | null; advisor: string | null };
 /** Why the review rules keep this model from the read: its author's own model, or a placement rule. */
 export function readRefused(s: Store, read: OpenRead, role: string, { model, advisor }: Runs): string | undefined {
   if (read.row.owner === role) return `${role} owns ${read.task}`;
-  const family = familyOf(model), subject = { provider: providerOfFamily(family) ?? null, family, advisor_family: familyOf(advisor) };
+  const family = familyOf(model), subject = { provider: providerOfFamily(family) ?? null, family, advisor_family: familyOf(advisor), model };
   if (!family) return 'its model has no known family';
   return placementCheck(s, { act: 'read', role, task: read.row, subject }).find((f) => f.level === 'refuse')?.text;
 }

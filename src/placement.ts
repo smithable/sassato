@@ -7,7 +7,7 @@
 import { currentPrincipal } from './principal-history.js';
 import { AppError, check } from './errors.js';
 import { modelKey } from './merges.js';
-import { isModelTier, modelTier, TASK_SCOPES } from './model-needs.js';
+import { geminiModelRefusal, isGeminiModel, isModelTier, modelTier, TASK_SCOPES } from './model-needs.js';
 import { type Row, type Store } from './storage.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { assertTakes, CATEGORIES, NEEDS, TYPES } from './tasks.js';
@@ -24,7 +24,7 @@ export const RULE_PREFIX = 'placement.';
 export interface Finding { level: 'warn' | 'refuse'; rule: string; text: string; report?: boolean }
 export interface Snapshot { principal_id?: string; incarnation?: number; generation?: number; alias?: string; model: string | null; advisor: string | null; family: string | null; advisor_family: string | null; session: string | null }
 /** advisor_unknown: no record says whether there was an advisor (advisor_family is then null, and not "none"). */
-interface Who { family: string | null; advisor_family: string | null; advisor_unknown?: boolean; provider?: string | null }
+interface Who { family: string | null; advisor_family: string | null; advisor_unknown?: boolean; provider?: string | null; model?: string | null }
 interface Author extends Who { role: string | null; session: string | null; at: string; source: string }
 
 /** A model's family: claude-opus-5-5 is opus, gpt-6.3-astra is astra, a bare family word is itself; anything else is unknown (null). */
@@ -35,7 +35,7 @@ export function familyOf(value: unknown): string | null {
   const claude = /^claude-(opus|sonnet|haiku|fable)(?:-|$)/.exec(key), gpt = /^gpt-[0-9.]+-([a-z]+)$/.exec(key);
   if (claude) return claude[1];
   if (gpt && gpt[1] !== 'gemini') return gpt[1];
-  if (key === 'gemini-helium') return 'gemini';
+  if (isGeminiModel(key)) return 'gemini';
   return /^(opus|sonnet|haiku|fable|astra|sol|terra)$/.test(key) ? key : null;
 }
 
@@ -256,14 +256,22 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   const primary = new Set(authors.map(a => a.family).filter((x): x is string => !!x));
   const families = [...new Set(authors.flatMap(a => [a.family, a.advisor_family]).filter((x): x is string => !!x))];
   const f: Facts = { task, build: isBuild(task), critical: isCritical(task), authors, families, mixed: primary.size > 1, unknown: act === 'read' && (!authors.length || authors.some(a => !a.family || a.advisor_unknown)) };
-  const me = input.subject ? { ...input.subject, session: null, model: null, advisor: null } : snapshotOf(s, role), who = { role, family: me.family, advisor_family: me.advisor_family };
+  const me = input.subject ? { ...input.subject, session: null, advisor: null } : snapshotOf(s, role), who = { role, family: me.family, advisor_family: me.advisor_family };
   const provider = input.subject ? input.subject.provider : r.provider;
-  if (act === 'take' && provider === 'gemini' && me.family === 'gemini' && task.for_role !== role) {
-    out.push({ level: 'refuse', rule: 'gemini-manual', text: 'Gemini Helium requires a named assignment' });
+  const geminiModel = provider === 'gemini' ? me.model ?? null : null;
+  if (me.family === 'gemini' && provider && provider !== 'gemini')
+    out.push({ level: 'refuse', rule: 'gemini-model', text: 'A Gemini model requires the Gemini provider' });
+  if (provider === 'gemini') {
+    const why = geminiModelRefusal(geminiModel);
+    if (why) out.push({ level: 'refuse', rule: 'gemini-model', text: why });
+    if (act === 'take' && task.for_role !== role)
+      out.push({ level: 'refuse', rule: 'gemini-manual', text: 'Gemini requires a named assignment' });
+    if (act === 'read' && f.critical)
+      out.push({ level: 'refuse', rule: 'gemini-critical', text: 'Gemini cannot provide the required read for critical or core work' });
   }
   if (isModelTier(task.needs)) {
-    if (act !== 'read' && modelTier(provider ?? null, me.family, me.advisor_family) !== task.needs) {
-      out.push({ level: 'refuse', rule: 'model-tier', text: `${role} (${me.family ?? 'unknown'}${me.advisor_family ? ` with ${me.advisor_family}` : ''}) does not fit ${task.needs}` });
+    if (act !== 'read' && modelTier(provider ?? null, me.family, me.advisor_family, geminiModel) !== task.needs) {
+      out.push({ level: 'refuse', rule: 'model-tier', text: `${role} (${(provider === 'gemini' ? me.model : me.family) ?? 'unknown'}${me.advisor_family ? ` with ${me.advisor_family}` : ''}) does not fit ${task.needs}` });
     }
     const astraUi = (task.ui === 'draft' && act !== 'read') ||
       (task.ui === 'final-look' && (task.work_type === 'review' ? act !== 'read' : act === 'read'));
@@ -316,7 +324,7 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
 export function classesFor(provider: string | null, model: string | null, advisor: string | null = null): string[] {
   const legacy = provider === 'codex' ? ['review'] : provider === 'claude' && /sonnet/.test(model ?? '') ? ['sonnet'] :
     provider === 'claude' && /opus/.test(model ?? '') ? ['opus', 'core'] : [];
-  const tier = modelTier(provider, familyOf(model), familyOf(advisor));
+  const tier = modelTier(provider, familyOf(model), familyOf(advisor), model);
   return tier ? [...legacy, tier] : legacy;
 }
 
@@ -396,7 +404,7 @@ export function newWorkerKinds(s: Store, needs: string): Who[] {
   for (const r of s.all("SELECT name,provider,model FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0 AND name NOT GLOB '@*' ORDER BY name", s.ws)) {
     const advisor = settingsAdvisor(settings, r.name);
     if (!classesFor(r.provider, r.model, advisor).includes(needs)) continue;
-    const who = { provider: r.provider, family: familyOf(r.model), advisor_family: familyOf(advisor) };
+    const who = { provider: r.provider, family: familyOf(r.model), advisor_family: familyOf(advisor), model: r.model };
     seen.set(`${who.provider}/${who.family}/${who.advisor_family}`, who);
   }
   return [...seen.values()];
