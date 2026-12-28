@@ -258,7 +258,7 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   const f: Facts = { task, build: isBuild(task), critical: isCritical(task), authors, families, mixed: primary.size > 1, unknown: act === 'read' && (!authors.length || authors.some(a => !a.family || a.advisor_unknown)) };
   const me = input.subject ? { ...input.subject, session: null, advisor: null } : snapshotOf(s, role), who = { role, family: me.family, advisor_family: me.advisor_family };
   const provider = input.subject ? input.subject.provider : r.provider;
-  const geminiModel = provider === 'gemini' ? geminiKey(me.model) ?? me.model ?? null : null;
+  const geminiModel = provider === 'gemini' ? me.model ?? null : null;
   if (me.family === 'gemini' && provider && provider !== 'gemini')
     out.push({ level: 'refuse', rule: 'gemini-model', text: 'A Gemini model requires the Gemini provider' });
   if (provider === 'gemini') {
@@ -320,15 +320,11 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   }
   return out;
 }
-function geminiKey(model: string | null | undefined): string | null {
-  try { return model ? modelKey(model) : null; } catch { return null; }
-}
-
 /** Preserve every legacy class and add the explicitly requested tier where it fits. */
 export function classesFor(provider: string | null, model: string | null, advisor: string | null = null): string[] {
   const legacy = provider === 'codex' ? ['review'] : provider === 'claude' && /sonnet/.test(model ?? '') ? ['sonnet'] :
     provider === 'claude' && /opus/.test(model ?? '') ? ['opus', 'core'] : [];
-  const tier = modelTier(provider, familyOf(model), familyOf(advisor), provider === 'gemini' ? geminiKey(model) : null);
+  const tier = modelTier(provider, familyOf(model), familyOf(advisor), model);
   return tier ? [...legacy, tier] : legacy;
 }
 
