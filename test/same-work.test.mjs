@@ -107,10 +107,15 @@ test('a pull request that says which task it is for is only that task\'s work: a
     assert.doesNotMatch(said, /T2 \(/);
     f.goes(['add', `Look at app#${n}`, '--for', 'third', '--seen-tasks', 'T1']);
   }
+  for (const place of ['Merges after app#11 and app#22.', 'Text only (in the queue behind app#22)']) {
+    const task = tasks.addTask(f.s, { title: place, owner: 'second' });
+    assert.doesNotMatch(f.held(['add', 'Look at app#22', '--for', 'third'], /T1 \(first, open\)/), /\(second,/, place);
+    f.s.run("UPDATE tasks SET status='dropped' WHERE id=?", Number(task.id.slice(1)));
+  }
   // Work on it is still a clash, whichever task the pull request says it is for.
   tasks.addTask(f.s, { title: 'Mend the lint error of app#21', owner: 'second' });
   assert.match(f.held(['add', 'Look at app#21', '--for', 'third'], /T1 \(first, open\)/), /T\d+ \(second, open\) names example\/app#21; no notes: Mend/);
-  for (const work of ['After CI passes, fix app#22', 'Once green, app#22 gets its text mended', 'Merges after app#22. Then the docs of app#22', 'Merges after app#22, then fix app#22']) {
+  for (const work of ['After CI passes, fix app#22', 'Once green, app#22 gets its text mended', 'Merges after app#22. Then the docs of app#22', 'Merges after app#22, then fix app#22', 'Look after app#22', 'After app#22 fails CI, fix it', 'Merges after app#22 is mended here']) {
     const task = tasks.addTask(f.s, { title: work, owner: 'second' });
     assert.match(f.held(['add', 'Look at app#22', '--for', 'third'], /T1 \(first, open\)/), new RegExp(`${task.id} \\(second, open\\)`), work);
     f.s.run("UPDATE tasks SET status='dropped' WHERE id=?", Number(task.id.slice(1)));

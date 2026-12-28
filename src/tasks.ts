@@ -552,8 +552,10 @@ export function submitTask(s: Store, task: string, note: string, reviewers?: str
     const checks = [...asked.map(r => placed(s, row, r, 'read', options.placementReason, { pending: s.requireActor() }).placement), ...kinds.map(k => placedKind(s, row, k, 'read', options.placementReason, { pending: s.requireActor() }).placement)].filter(Boolean);
     const placement = checks.length ? { placement: checks } : {};
     // T6294: a reader named before and not now is told, so nobody reads a version that is no longer asked about.
-    if (row.status === 'review') {
-      const dropped = readersOf(s, row).filter(r => !(asked as string[]).includes(r) && !kinds.some(k => slotOf(s, r, k)));
+    // With nobody named the task's creator is asked, or everyone who may read: then nobody is left out.
+    const asksCreator = !all.length && !!row.creator && row.creator !== row.owner && s.role(String(row.creator)).kind !== 'human';
+    if (row.status === 'review' && (all.length || asksCreator)) {
+      const dropped = readersOf(s, row).filter(r => !(asked as string[]).includes(r) && !(asksCreator && r === row.creator) && !kinds.some(k => slotOf(s, r, k)));
       if (dropped.length) notify(s, dropped, `${task} was submitted again and its read is no longer asked of you.`, row);
     }
     return change(s, row, { status: 'review', lease_until: null, reviewed_by: null, review_note: null }, 'submitted', withModel(s, { note, ...(asked.length ? { reviewers: asked } : {}), ...(kinds.length ? { reviewer_kinds: kinds } : {}), ...placement, ...contextOf(s, row, asked, options.context, 'submit') }));

@@ -707,7 +707,7 @@ neither the sender nor the recipient names, in its title, body or last note, the
 or its URL), the same file path (with a directory and an extension) or the same pull request, while that one is open.
 Task numbers are not matched, and a pull request that cannot be looked up matches nothing. One that says which task it
 is for, in a `Task: T1` line of its description or else in its branch's name (`opus-1/t1`), does not match another
-task that names it only as its place in a merge line (`after #12`, `waits for #12`). The refusal (exit 4) shows
+task that names it only as its place in a merge line (`merges after #12`, `in the queue behind #12`). The refusal (exit 4) shows
 up to three such tasks, newest note first, and is repeated with `--seen-tasks T1,T2`, naming all of them. Mail to a
 human or a relay, to yourself, or to the `--re` task's owner is not held.
 

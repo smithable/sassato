@@ -561,6 +561,10 @@ test('work in review is submitted again: another reader, a new head; the earlier
   as(s, 'astra-2', () => reviewTask(s, row.id, { approve: true, note: 'fine', expected_version: s.task(row.id).version }));
   as(s, 'opus-1', () => submitTask(s, row.id, 'to one of them', ['astra-3']));
   assert.deepEqual(s.all("SELECT r.recipient FROM messages m JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id WHERE m.body LIKE '%no longer asked of you%' ORDER BY m.id").map(m => m.recipient), ['astra-1', 'astra-2']);
+  // Nobody named: a person made the task, so everyone who may read it is asked and nobody is left out.
+  as(s, 'opus-1', () => submitTask(s, row.id, 'to anyone'));
+  assert.equal(s.all("SELECT 1 FROM messages WHERE body LIKE '%no longer asked of you%'").length, 2);
+  as(s, 'opus-1', () => submitTask(s, row.id, 'to astra-3 again', ['astra-3']));
   // The same reader for a new head: nobody was left out.
   sub = as(s, 'opus-1', () => submitTask(s, row.id, 'at 9a8b7c6', ['astra-3']));
   assert.equal(s.all("SELECT 1 FROM messages WHERE body LIKE '%no longer asked of you%'").length, 2);

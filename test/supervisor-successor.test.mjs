@@ -932,6 +932,7 @@ test('a human first start seeds the cursor just before its request: the first wa
   assert.equal(f.s.task(f.task.id).status,'open');
   // What came before is there to read, as the start prompt says: the unread mail and the answered task.
   assert.equal(f.s.all("SELECT 1 FROM receipts WHERE recipient='builder' AND state='unread'").length>=DIGEST_LIMIT+5,true);
+  assert.match(JSON.stringify(json(await fake.ask(1,'show',f.task.id))),/Proceed/);
   f.s.actor='reviewer';const later=send(f.s,['builder'],'After the start',{urgent:true});
   const first=json(await fake.ask(1,'wait','--timeout','2'));
   assert.notEqual(first.reason,'timeout');

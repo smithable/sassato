@@ -9,8 +9,11 @@ import { workspaceSettings } from './workspace-settings.js';
 const RUN = /(?:\/actions\/runs\/|\brun[ \t]+#?)(\d{9,14})(?!\w)/gi;
 // A file path with a directory and an extension; the lookbehind leaves out URLs, home and absolute paths.
 const PATH = /(?<![\w/.~-])(?:\.\/)?((?:[\w.-]+\/)+[\w.-]+\.(?:ts|tsx|mjs|js|sh|py|sql|md|yml|yaml|json|toml|tf|css|html))(?![\w/-]|\.\w)/g;
-// Words that give a pull request's place in a merge line, directly before its number or before others listed with it.
-const ORDER = /\b(?:after|before|behind|ahead of|waits? (?:for|on)|waiting (?:for|on)|until|once|merge (?:order|line|queue):?|queue:)(?:[\s,]+(?:and|the|pull|requests?|PRs?|[\w./-]*#?\d+)(?![\w#]))*[\s,]*[\w./-]*#?$/i;
+// A place in a merge line, said outright: "merges after #1 and #2.", "in the queue behind #1". The words stand directly
+// before the number, or before others listed with it, and nothing but such a list follows. Any other wording may be work on it.
+const LISTED = String.raw`(?:[\s,]+(?:and\s+)?(?:PR\s+)?[\w./-]*#?\d+(?![\w#]))*`;
+const LINE = new RegExp(String.raw`\b(?:merg(?:es?|ed|ing)|lands?|queued?|merge (?:line|order|queue)|queue) (?:after|before|behind)${LISTED}[\s,]+(?:and\s+)?(?:PR\s+)?[\w./-]*#?$`, 'i');
+const LINE_END = new RegExp(String.raw`^${LISTED}\s*(?:[.;)]|$)`, 'i');
 const SHOWN = 3;
 const pullKey = (pull: PullRef) => `${pull.repo.toLowerCase()}#${pull.number}`;
 
@@ -24,7 +27,7 @@ function references(text: string, repositories: Record<string, string>) {
 /** Whether every place that names the pull request names it as a place in a merge line. */
 function onlyInLine(text: string, pull: PullRef, repositories: Record<string, string>): boolean {
   const named = text.split(/(?<=[.;!?])\s+|\n+/).filter(part => readReferences(part, repositories, text).refs.some(ref => pullKey(ref) === pullKey(pull)));
-  return named.length > 0 && named.every(part => [...part.matchAll(new RegExp(`(?<!\\d)${pull.number}(?!\\d)`, 'g'))].every(at => ORDER.test(part.slice(0, at.index))));
+  return named.length > 0 && named.every(part => [...part.matchAll(new RegExp(`(?<!\\d)${pull.number}(?!\\d)`, 'g'))].every(at => LINE.test(part.slice(0, at.index)) && LINE_END.test(part.slice(at.index + at[0].length))));
 }
 
 export interface HandOn {
