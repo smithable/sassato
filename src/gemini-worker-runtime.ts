@@ -18,7 +18,8 @@ import type { Store } from './storage.js';
 /** Prepare a CLI environment with only the profile-bound tools and no provider credentials. */
 export async function stageGeminiWorkerRuntime(store: Store, profile: Readonly<WorkerProfile>, python: string,
   ownsProcess: () => boolean, transport?: Pick<VertexLauncherTransport, 'canRun' | 'send'>) {
-  const checkAuthority = () => store.snapshot(() => checkGeminiWorkerAuthority(store, profile.role, profile));
+  const vertex = transport ? true : undefined;
+  const checkAuthority = () => store.snapshot(() => checkGeminiWorkerAuthority(store, profile.role, profile, vertex));
   checkAuthority();
   const { toolPolicy, worktree } = profile;
   check(toolPolicy?.cli, 'Gemini worker needs a pinned CLI bundle', 4);

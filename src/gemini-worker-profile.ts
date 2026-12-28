@@ -10,6 +10,7 @@ import { readGeminiFile, type GeminiGuard, type PinnedGeminiRuntime, type Vertex
 import { checkGeminiWorkerGuards } from './gemini-worker-guards.js';
 import { checkGeminiWorkerReviewer, checkGeminiWorkerTask } from './gemini-worker-task-admission.js';
 import { launchLockPath } from './launch-admission.js';
+import { geminiModelRefusal } from './model-needs.js';
 import type { Store } from './storage.js';
 
 interface WorkerToolPolicy {
@@ -122,10 +123,13 @@ export function readGeminiWorkerAssignment(profile: Readonly<WorkerProfile>): Bu
   return bytes;
 }
 
-export function checkGeminiWorkerAuthority(store: Store, role: string, profile: Readonly<WorkerProfile>): void {
+export function checkGeminiWorkerAuthority(store: Store, role: string, profile: Readonly<WorkerProfile>, vertex?: true): void {
   requireApprovedGeminiWorkerProfile(profile);
   check(Date.now() < profile.expiresAt, 'Gemini worker profile is expired', 4);
   checkGeminiLaunchContext(store, profile, role, 'worker', true);
+  check(!vertex || profile.vertex, 'Gemini worker transport requires an approved Vertex scope', 4);
+  const refusal = geminiModelRefusal(profile.model, vertex);
+  check(refusal === undefined, refusal ?? '', 4);
   const task = store.task(profile.task);
   checkGeminiWorkerTask(store, task, profile.taskVersion);
   if (profile.purpose === 'reviewer') checkGeminiWorkerReviewer(store, role, task);
@@ -135,8 +139,8 @@ export function checkGeminiWorkerAuthority(store: Store, role: string, profile: 
 }
 
 /** A launcher repeats these checks under the role lock and a database transaction before starting a process. */
-export function checkGeminiWorkerAssignment(store: Store, role: string, profile: Readonly<WorkerProfile>): void {
-  checkGeminiWorkerAuthority(store, role, profile);
+export function checkGeminiWorkerAssignment(store: Store, role: string, profile: Readonly<WorkerProfile>, vertex?: true): void {
+  checkGeminiWorkerAuthority(store, role, profile, vertex);
   checkGeminiLaunchReservations(store, profile, 'worker');
   check(!store.get(`SELECT 1 FROM checkout_bindings WHERE checkout_id=?
     AND (workspace_id<>? OR task_id<>? OR role<>?) LIMIT 1`, profile.checkout, store.ws, id(profile.task, 'T'), role),

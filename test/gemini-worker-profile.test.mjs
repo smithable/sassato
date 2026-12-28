@@ -18,7 +18,7 @@ import { bindCheckout, registerCheckout } from '../dist/checkouts.js';
 import { processIdentity } from '../dist/coordination.js';
 import { requestStop } from '../dist/control.js';
 import { readGeminiAdcSource } from '../dist/gemini-review-runtime.js';
-import { checkGeminiWorkerAssignment, checkGeminiWorkerCheckout, previewGeminiWorker,
+import { checkGeminiWorkerAssignment, checkGeminiWorkerAuthority, checkGeminiWorkerCheckout, previewGeminiWorker,
   readGeminiWorkerProfile } from '../dist/gemini-worker-profile.js';
 import { stageGeminiWorkerTools } from '../dist/gemini-worker-tools.js';
 import { serveGeminiWorkerMcp } from '../dist/gemini-worker-mcp.js';
@@ -36,7 +36,7 @@ const linux = { skip: process.platform !== 'linux' };
 const python = '/usr/bin/python3';
 const cli = fileURLToPath(new URL('../bin/sassato.js', import.meta.url));
 
-function fixture(t) {
+function fixture(t, model = 'gemini-helium') {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'sassato-gemini-worker-')));
   const root = join(dir, 'source');
   const worktree = join(dir, 'worker');
@@ -51,9 +51,9 @@ function fixture(t) {
   t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
   initWorkspace(s, 'fixture', { defaultHuman: 'human' });
   s.run(`INSERT INTO roles(workspace_id,name,kind,provider,model,working_dir) VALUES
-    (?,'gemini-worker','agent','gemini','gemini-helium',?),
+    (?,'gemini-worker','agent','gemini',?,?),
     (?,'author','agent','codex','gpt-5.3-codex',?),
-    (?,'author-other','agent','claude','claude-opus-4-7',?)`, s.ws, worktree, s.ws, root, s.ws, root);
+    (?,'author-other','agent','claude','claude-opus-4-7',?)`, s.ws, model, worktree, s.ws, root, s.ws, root);
   const { checkout_id: checkout } = registerCheckout(s, worktree);
 
   function leased(to) {
@@ -72,7 +72,7 @@ function fixture(t) {
   }
   function write(task, overrides = {}) {
     const profile = { version: 1, purpose: 'builder', workspace: 'fixture', role: 'gemini-worker', task,
-      taskVersion: s.task(task).version, worktree, checkout, head, model: 'gemini-helium',
+      taskVersion: s.task(task).version, worktree, checkout, head, model,
       expiresAt: Date.now() + 60_000, runtimeMode: 'sandbox', ...overrides };
     const body = JSON.stringify(profile);
     const file = join(dir, 'worker-profile.json');
@@ -122,6 +122,34 @@ test('previews leased builders and submitted reviewers without starting or reser
   const refused = f.launch(builder, {}, []);
   assert.equal(refused.status, 4, refused.stderr);
   assert.match(refused.stderr, /--dry-run only/);
+});
+
+test('worker preview accepts approved models and refuses Carbon and unknown models', linux, async t => {
+  for (const [model, eligible] of [
+    ['gemini-4-argon', true], ['gemini-4-neon', true], ['gemini-helium', true],
+    ['gemini-4-carbon', false], ['gemini-unknown', false],
+  ]) {
+    await t.test(model, t => {
+      const f = fixture(t, model);
+      const task = f.leased('gemini-worker');
+      if (eligible) assert.equal(f.preview(task).status, 'profile-checked');
+      else assert.throws(() => f.preview(task), /Gemini model .* is not eligible/);
+      assert.equal(f.s.get('SELECT count(*) n FROM sessions').n, 0);
+    });
+  }
+});
+
+test('worker authority requires a pinned Vertex scope when inference transport is used', linux, t => {
+  const f = fixture(t, 'gemini-4-argon');
+  const role = 'gemini-worker', task = f.leased(role);
+  const toolPolicy = f.toolPolicy('process.exit(0)');
+  const inert = f.write(task, { toolPolicy });
+  const unscoped = readGeminiWorkerProfile(f.s, inert.file, inert.digest);
+  assert.doesNotThrow(() => checkGeminiWorkerAuthority(f.s, role, unscoped));
+  assert.throws(() => checkGeminiWorkerAuthority(f.s, role, unscoped, true), /approved Vertex scope/);
+  const scoped = f.write(task, { toolPolicy, vertex: vertexCredentialFixture(f.dir) });
+  const profile = readGeminiWorkerProfile(f.s, scoped.file, scoped.digest);
+  assert.doesNotThrow(() => checkGeminiWorkerAuthority(f.s, role, profile, true));
 });
 
 test('refuses stale, altered, expired or dirty worker profiles', linux, t => {
