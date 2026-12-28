@@ -6,9 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { send, inbox, processIdentity, setRole } from '../dist/coordination.js';
+import { context, send, inbox, processIdentity, setRole } from '../dist/coordination.js';
 import { waitForWork, idleOpenWork } from '../dist/mail-wait.js';
-import { addTask, takeTask, handoffTask, noteTask, blockTask, resolveBlocker, askHuman, answerQuestion } from '../dist/tasks.js';
+import { addTask, listTaskPage, takeTask, updateTask, handoffTask, noteTask, blockTask, resolveBlocker, askHuman, answerQuestion } from '../dist/tasks.js';
+import { pick, renderPick } from '../dist/pick.js';
 import { setWorkspaceSettings, setRoleNudge, workspaceSettings } from '../dist/workspace-settings.js';
 import { getNotificationProgress, saveNotificationProgress, IDLE_TASK_LIMIT } from '../dist/notification-progress.js';
 import { idleReason, wake } from '../dist/wake.js';
@@ -37,6 +38,45 @@ function fixture(t) {
   const nudges = (role, action = 'sent') => s.all("SELECT detail FROM events WHERE workspace_id=? AND entity='nudge' AND entity_id=? AND action=? ORDER BY id", s.ws, role, action).map((e) => JSON.parse(e.detail));
   return { s, dir, path, clock, as, latest, wait, nudges };
 }
+
+test('a not-before task enters ready lists at the instant and then starts its quiet interval (T6364)', async t => {
+  const f = fixture(t), initialCursor = f.latest();
+  const task = addTask(f.s, { title: 'Future work', forRole: 'b', notBefore: '2026-11-22T13:00:00+02:00' });
+  const time = '2026-11-22T11:00:00.000Z', room = { load: 0, mem: 64_000 };
+  const available = () => f.as('b', () => listTaskPage(f.s, { available: true }));
+  assert.equal(task.not_before, time);
+  assert.deepEqual(pick(f.s, room).picked, []);
+  assert.match(renderPick(pick(f.s, room)), new RegExp(`${task.id} is held until`));
+  assert.deepEqual(available().items, []);
+  assert.deepEqual(available().deferred, [{ task: task.id, not_before: time }]);
+  assert.equal(f.as('b', () => context(f.s)).sections.deferred[0].id, task.id);
+  assert.throws(() => f.as('b', () => takeTask(f.s, task.id)), /held until/);
+  const first = await f.as('b', () => waitForWork(f.s, { settle: 0, timeout: 3600, since: initialCursor,
+    nudge: true, clock: f.clock, stopFile: join(f.dir, 'stop') }));
+  assert.equal(first.reason, 'timeout', 'assignment and nudge both stayed quiet');
+  assert.equal(Date.now(), Date.parse(time));
+  assert.equal(f.nudges('b').length, 0);
+  assert.equal(f.nudges('b', 'no-work')[0].reason, `${task.id} is held until ${time} (--not-before).`);
+  assert.deepEqual(pick(f.s, room).picked.map(line => line.task), [task.id]);
+  assert.deepEqual(available().items.map(item => item.id), [task.id]);
+  assert.equal(available().deferred, undefined);
+  const next = await f.wait('b', 1200);
+  assert.equal(next.reason, 'nudge');
+  assert.deepEqual(next.tasks, [task.id]);
+  assert.equal(Date.now(), Date.parse(time) + 15 * 60_000);
+});
+
+test('setting a later hold removes an open task, and clearing it allows a claim (T6364)', t => {
+  const f = fixture(t);
+  assert.throws(() => addTask(f.s, { title: 'Bad date', notBefore: '2026-11-23T12:00' }), /ISO instant/);
+  const task = addTask(f.s, { title: 'Ready now' });
+  assert.deepEqual(idleOpenWork(f.s, 'b'), [task.id]);
+  const postponed = updateTask(f.s, task.id, { version: task.version, notBefore: '2026-11-23T12:00Z' });
+  assert.deepEqual(idleOpenWork(f.s, 'b'), []);
+  const cleared = updateTask(f.s, task.id, { version: postponed.version, notBefore: null });
+  assert.equal(cleared.not_before, null);
+  assert.equal(f.as('b', () => takeTask(f.s, task.id)).status, 'doing');
+});
 
 test('a quiet agent is nudged twice, then the escalation role gets one mail and the nudges stop', async (t) => {
   const f = fixture(t);

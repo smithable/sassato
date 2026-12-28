@@ -56,7 +56,7 @@ export function listCheckouts(s:Store):Row[] {
 }
 export interface BindCheckoutInput {checkout:string;directory:string;task:string;provider:string;session:string;mode?:'coding'|'review'}
 export function isOwnedUnblockedOpenTask(s:Store,task:Row,role:string):boolean {
-  return task.status==='open' && task.owner===role && !task.human_only && !listBlockers(s,{task:taskId(task),limit:1}).length;
+  return task.status==='open' && task.owner===role && !task.human_only && (!task.not_before || task.not_before<=now()) && !listBlockers(s,{task:taskId(task),limit:1}).length;
 }
 /** A first supervised reconciliation may bind owned work. A supervised reader binds only its assigned checkout. */
 export function bindCheckout(s:Store,input:BindCheckoutInput,admission?:'first-supervised-reconcile'|'supervised-read'):Row {

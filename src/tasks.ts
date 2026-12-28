@@ -1,5 +1,7 @@
 import { readIsOf } from './supervisor-reads.js';
 import { settingRefusal } from './workers.js';
+import { strictInstant } from './instant.js';
+import { delayText, TASK_DUE_SQL, type TaskDelay } from './task-readiness.js';
 import { mayHoldSecret, plain } from './withhold.js';
 import { similarQuestions } from './similar.js';
 import { markWork, openTopicsOf, requireWordsCleared } from './words.js';
@@ -203,7 +205,7 @@ function kindWork(row: Row): void {
   check(!row.for_kind || (!row.human_only && !row.spare && !isTopic(row)), `A task for a kind is open work for any fresh slot: not human-only, spare or a topic`, 2);
 }
 const withModel = (s: Store, detail: Row): Row => ({ ...detail, actor_model: snapshotOf(s, s.requireActor()) });
-export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string; causedBy?: string; ui?: string; scope?: string; critical?: boolean; placementReason?: string; /** T4155: what a named slot of a kind brings */ context?: string }
+export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string; causedBy?: string; ui?: string; scope?: string; critical?: boolean; notBefore?: string; placementReason?: string; /** T4155: what a named slot of a kind brings */ context?: string }
 /** `from.watcher` marks a task a waiter's tick issued (T1805): the role did not write it. */
 /** `from.unplaced` is for a task sassato makes for its own record, such as a rule proposal's for its proposer: no placement check applies. */
 export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean; creator?: string; unplaced?: boolean } = {}): Row {
@@ -235,6 +237,7 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     if (options.ui !== undefined) s.run('UPDATE tasks SET ui=? WHERE workspace_id=? AND id=?', uiValue(options.ui), s.ws, n);
     if (options.scope !== undefined) s.run('UPDATE tasks SET scope=? WHERE workspace_id=? AND id=?', scopeValue(options.scope), s.ws, n);
     if (options.critical) s.run('UPDATE tasks SET critical=1 WHERE workspace_id=? AND id=?', s.ws, n);
+    if (options.notBefore !== undefined) s.run('UPDATE tasks SET not_before=? WHERE workspace_id=? AND id=?', strictInstant(options.notBefore, '--not-before'), s.ws, n);
     const row = s.task(`T${n}`), placement = from.unplaced ? {} : kind ? placedKind(s, row, kind, 'route', options.placementReason) : placedTargets(s, row, options.placementReason);
     const named = contextOf(s, row, [row.owner, row.for_role], options.context, 'add');
     s.event('task', `T${n}`, 'created', { ...taskView(row), ...(from.watcher ? { watcher: true } : {}), ...placement, ...named }); indexTask(s, row);
@@ -245,7 +248,7 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
 }
 // spare: true lists only spare tasks, false only the others; unset lists both (T1102).
 export interface ListTaskOptions { status?: string; owner?: string; forRole?: string; available?: boolean; limit?: number; after?: string; spare?: boolean; kind?: string; area?: string; type?: string; uncategorised?: boolean; johanFeedback?: boolean }
-function queryTasks(s: Store, options: ListTaskOptions, fetchLimit: number): Row[] {
+function queryTasks(s: Store, options: ListTaskOptions, fetchLimit: number, at = now(), future = false): Row[] {
   const clauses = ['t.workspace_id=?'], params: Param[] = [s.ws];
   if (options.status && options.status !== 'all') {
     const statuses = options.status.split(','); check(statuses.every(v => STATUSES.includes(v as TaskStatus) || v === 'closing'), 'Invalid task status');
@@ -267,7 +270,7 @@ function queryTasks(s: Store, options: ListTaskOptions, fetchLimit: number): Row
   if (options.after) { const cursor = s.task(options.after); clauses.push('(t.priority<? OR (t.priority=? AND t.id>?))'); params.push(cursor.priority, cursor.priority, cursor.id); }
   if (options.available) {
     const actor = s.requireActor();
-    clauses.push("t.status='open'", '(t.owner IS NULL OR t.owner=?)', '(t.for_role IS NULL OR t.for_role=?)'); params.push(actor, actor);
+    clauses.push("t.status='open'", '(t.owner IS NULL OR t.owner=?)', '(t.for_role IS NULL OR t.for_role=?)', future ? 't.not_before>?' : TASK_DUE_SQL); params.push(actor, actor, at);
     // T4155: work for a kind is listed for a slot that could take it now; take checks again.
     if (!human(s)) { const kinds = [...new Set((s.all("SELECT DISTINCT for_kind k FROM tasks WHERE workspace_id=? AND for_kind IS NOT NULL AND owner IS NULL AND status='open'", s.ws)).map(r => String(r.k)))], ids = kinds.length ? s.all(`SELECT id FROM tasks WHERE workspace_id=? AND owner IS NULL AND status='open' AND for_kind IN (${kinds.map(() => '?').join(',')})`, s.ws, ...kinds).filter(r => !kindRefusal(s, s.task(`T${r.id}`), actor)).map(r => Number(r.id)) : [];
       clauses.push(`(t.for_kind IS NULL OR t.owner IS NOT NULL OR t.id IN (${ids.map(() => '?').join(',') || 'NULL'}))`); params.push(...ids); }
@@ -282,18 +285,22 @@ export function listTasks(s: Store, options: ListTaskOptions = {}): Row[] {
   const limit = integer(options.limit ?? 50, 'limit', 1, 1000);
   return s.snapshot(() => queryTasks(s, options, limit));
 }
-export interface TaskPage { items: Row[]; has_more: boolean; next_after: string | null; spare?: Row[] }
+export interface TaskPage { items: Row[]; has_more: boolean; next_after: string | null; spare?: Row[]; deferred?: TaskDelay[] }
 const SPARE_LIST_LIMIT = 50;
 export function listTaskPage(s: Store, options: ListTaskOptions = {}): TaskPage {
   const limit = integer(options.limit ?? 50, 'limit', 1, 1000);
   return s.snapshot(() => {
     // Without --spare, spare tasks are listed apart from the rest, so they never pass for ready work (T1102).
     check(!(options.available && options.spare), 'Spare tasks are never available work; list them with --spare alone', 2);
-    const split = options.spare === undefined && !options.available, rows = queryTasks(s, split ? { ...options, spare: false } : options, limit + 1), items = rows.slice(0, limit);
+    const at = now(), split = options.spare === undefined && !options.available, rows = queryTasks(s, split ? { ...options, spare: false } : options, limit + 1, at), items = rows.slice(0, limit);
     const hasMore = rows.length > limit;
     const page: TaskPage = { items, has_more: hasMore, next_after: hasMore ? items[items.length - 1].id as string : null };
     const spare = split && !options.after ? queryTasks(s, { ...options, spare: true }, SPARE_LIST_LIMIT) : [];
     if (spare.length) page.spare = spare;
+    if (options.available && !options.after) {
+      const deferred = queryTasks(s, options, 3, at, true).map(r => ({ task: r.id, not_before: r.not_before }));
+      if (deferred.length) page.deferred = deferred;
+    }
     return page;
   });
 }
@@ -319,6 +326,7 @@ export function assertTakes(s: Store, row: Row, role: string, hours?: number): {
   const mine = row.status === 'doing' && row.owner === role;
   const expired = mine && taskView(row).stale;
   check(row.status === 'open' || expired, `Task is not open for claiming: ${notWorkable(s, row, 'take it')}${mine ? ', and you already hold it' : ''}`, 4);
+  if (!expired && row.not_before && row.not_before > now()) check(false, delayText({ task, not_before: row.not_before }), 4);
   requireRulesLoaded(s, role);
   if (expired) return { action: 'renewed', patch: { lease_until: lease(hours) } };
   check(!row.owner || row.owner === role, 'Task is assigned to another role', 4);
@@ -426,7 +434,7 @@ export function markFactAnswer(s: Store, task: string, fact: { id: string; key: 
     return change(s, row, {}, 'answered-in-fact', { fact: fact.id, key: fact.key });
   });
 }
-export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string | null; type?: string | null; needs?: string | null; effort?: string | null; heavy?: boolean; category?: string | null; size?: string | null; causedBy?: string | null; ui?: string | null; scope?: string | null; critical?: boolean; placementReason?: string; /** T4155: what a named slot of a kind brings */ context?: string }
+export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string | null; type?: string | null; needs?: string | null; effort?: string | null; heavy?: boolean; category?: string | null; size?: string | null; causedBy?: string | null; ui?: string | null; scope?: string | null; critical?: boolean; notBefore?: string | null; placementReason?: string; /** T4155: what a named slot of a kind brings */ context?: string }
 // T4181: the orchestrator and HA retarget any open, unowned work task (a topic's keeper stays its own), also one a script made or one for a role that is gone, and nothing else of it; the update's event keeps who did it. A human-only task stays with its own editors.
 function retargetsOnly(s: Store, row: Row, options: UpdateTaskOptions): boolean {
   const actor = s.requireActor();
@@ -487,6 +495,7 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions, r
     if (options.causedBy !== undefined) patch.caused_by = options.causedBy === null ? null : pullName(pullRef(s, options.causedBy));
     if (options.ui !== undefined) patch.ui = options.ui === null ? null : uiValue(options.ui);
     if (options.scope !== undefined) patch.scope = options.scope === null ? null : scopeValue(options.scope);
+    if (options.notBefore !== undefined) patch.not_before = options.notBefore === null ? null : strictInstant(options.notBefore, '--not-before');
     if (options.critical !== undefined && (options.critical ? 1 : 0) !== row.critical) { check(options.critical || human(s), 'Only a human may clear the critical mark', 3); patch.critical = options.critical ? 1 : 0; }
     const target = patch.for_role !== undefined ? patch.for_role : row.for_role;
     const onlyHuman = patch.human_only ?? row.human_only;

@@ -21,6 +21,7 @@ import { getCheckpoint } from './checkpoints.js';
 import { aged } from './tasks.js';
 import { topicCounts } from './topics.js';
 import { getNotificationProgress } from './notification-progress.js';
+import { delayText, TASK_DUE_SQL } from './task-readiness.js';
 import { normalizeOption, ROLE_OPTION_KEYS, validateRoleOptions, type RoleOptions } from './role-options.js';
 import { closesLine } from './close-confirm.js';
 import { acknowledgeClaim, claimKindMail, claimsFor, claimsOf, confirmDelivered, kindOf, kindPool, sweepOwn, visibleReceipt } from './kind-mail.js';
@@ -524,7 +525,11 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
     sections.wip = wip ? [{stale:!Number.isFinite(Date.parse(wip.updated_at))||Date.now()-Date.parse(wip.updated_at)>24*60*60_000,updated_at:wip.updated_at,version:wip.version,current:clip(wip.current),next:clip(wip.next),notes:clip(wip.notes)}] : [];
     const checkpoint = getCheckpoint(s,actor);
     if (checkpoint) sections.checkpoint = [{id:checkpoint.id,state:checkpoint.state,stale:checkpoint.state!=='current',saved_at:checkpoint.saved_at,own_changes_since:checkpoint.own_changes_since||null,read:'sassato checkpoint show'}];
-    section('available',`SELECT t.id,t.title,t.status,t.owner,t.lease_until,t.priority,t.creator FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=0 AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?) AND (t.human_only=0 OR ?='human') AND NOT EXISTS(SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open') AND NOT EXISTS(SELECT 1 FROM dependencies d JOIN tasks dep ON dep.workspace_id=d.workspace_id AND dep.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND dep.status!='done') ORDER BY t.priority DESC,t.id`,[s.ws,actor,actor,s.role(actor).kind],taskRow);
+    const openTasks = `SELECT t.id,t.title,t.status,t.owner,t.lease_until,t.priority,t.creator,t.not_before FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND t.spare=0 AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?) AND (t.human_only=0 OR ?='human') AND NOT EXISTS(SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open') AND NOT EXISTS(SELECT 1 FROM dependencies d JOIN tasks dep ON dep.workspace_id=d.workspace_id AND dep.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND dep.status!='done')`;
+    const openParams = [s.ws,actor,actor,s.role(actor).kind,now()];
+    section('available', `${openTasks} AND ${TASK_DUE_SQL} ORDER BY t.priority DESC,t.id`, openParams, taskRow);
+    section('deferred', `${openTasks} AND t.not_before>? ORDER BY t.not_before,t.id`, openParams, r => ({ id: `T${r.id}`, not_before: r.not_before }));
+    if (!sections.deferred!.length) { delete sections.deferred; delete counts.deferred; }
     section('reviews',"SELECT id,title,status,owner,lease_until,priority,creator FROM tasks WHERE workspace_id=? AND status='review' AND reviewed_by IS NULL AND (owner IS NULL OR owner!=? OR ?='human') ORDER BY priority DESC,id",[s.ws,actor,s.role(actor).kind],taskRow);
     // T4245: a kind's mail is previewed only once a wake delivered it to this caller.
     const seen = visibleReceipt(s, actor, true);
@@ -619,6 +624,7 @@ export function renderContext(data: ContextData): string {
   }
   if (data.counts.topics_open) lines.push(`Topics: ${data.counts.topics_open} open (${data.counts.topics_questions ?? 0} pending questions); sas topics to read them.`);
   for (const [section,rows] of Object.entries(data.sections)) if (section !== 'stop' && section !== 'hold') for (const row of rows) {
+    if (section === 'deferred') { lines.push(delayText({ task: row.id, not_before: row.not_before })); continue; }
     const values = Object.entries(row).filter(([,value])=>value !== null && value !== '' && value !== false).map(([key,value])=>key === 'id' ? value : `${key}=${value}`).join(' · ');
     lines.push(`${section}: ${clip(values,300)}`);
   }

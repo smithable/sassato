@@ -16,7 +16,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 56;
+export const SCHEMA_VERSION = 57;
 // Prepared statements kept per connection; bounded because some SQL embeds a variable number of placeholders.
 const STATEMENT_CACHE = 256;
 export function databasePath(value?: string): string {
@@ -222,7 +222,7 @@ export class Store {
         // Verify every reference before resetting that deferred check. Foreign keys stay enabled.
         check(!this.get('PRAGMA foreign_key_check'), 'Checkout migration left an invalid database reference', 4);
         this.db.exec('PRAGMA defer_foreign_keys=OFF;');
-      }];
+      }, MIGRATION_57];
       for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
     }); } catch (error) {
       // Nothing changed, so the copy says nothing the database does not.
@@ -1024,4 +1024,10 @@ CREATE UNIQUE INDEX registry_active_root ON registry_checkouts(root) WHERE super
 CREATE UNIQUE INDEX registry_active_git_dir ON registry_checkouts(git_dir) WHERE superseded_at IS NULL;
 INSERT INTO schema_migrations VALUES(56,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=56;
+`;
+
+const MIGRATION_57 = `
+ALTER TABLE tasks ADD COLUMN not_before TEXT;
+INSERT INTO schema_migrations VALUES(57,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=57;
 `;

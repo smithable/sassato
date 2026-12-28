@@ -7,7 +7,8 @@ import { realpathSync } from 'node:fs';
 import type { Row, Store } from './storage.js';
 import { resolveExecutable } from './launch.js';
 import { checkSettings, settings } from './launch-watched.js';
-import { check, name } from './errors.js';
+import { check, name, now } from './errors.js';
+import { delayText } from './task-readiness.js';
 import { sessionsGone } from './supervisor-sessions.js';
 import { isOwnedUnblockedOpenTask, registeredCheckout } from './checkouts.js';
 import { attendedConfiguration } from './attended.js';
@@ -128,6 +129,7 @@ export function startable(s: Store, role: string, task: string | undefined, chec
     if (asked?.read) return assertRead(s, role, task, asked.read, { model: asked.model ?? null, advisor: asked.advisor ?? null });
     const t = s.task(task);
     check(t.owner === role && ['open', 'doing', 'review'].includes(t.status) && !t.human_only, 'The task must be assigned to the role and open, doing or in review', 4);
+    if (t.status === 'open' && t.not_before && t.not_before > now()) check(false, delayText({ task, not_before: t.not_before }), 4);
     if (t.status === 'open') check(isOwnedUnblockedOpenTask(s, t, role), 'The open task has an unresolved blocker', 4);
     if (isModelTier(t.needs) || t.scope === 'architecture' || t.scope === 'business') {
       const refusal = placementCheck(s, { act: 'take', role, task: t }).find(f => f.level === 'refuse');

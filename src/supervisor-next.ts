@@ -2,7 +2,8 @@
 // of a finished generation also asks for one fresh start, on the next task the pick gives; a generation younger than
 // eight hours is first offered a task on the same files. A generation at work for a day is reported once, never ended.
 import { pick, type PickLine, type PickOptions } from './pick.js';
-import { check } from './errors.js';
+import { check, now as instantNow } from './errors.js';
+import { TASK_DUE_SQL } from './task-readiness.js';
 import type { Row, Store } from './storage.js';
 import { activeStop } from './control.js';
 import { send } from './coordination.js';
@@ -93,7 +94,7 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
     if (full) return { reason: full };
     startable(s, role, undefined, checkout, true, (condition, verify) => { if (condition !== 'task') verify(); });
     // Work that came for the role after the last guard goes first: there is no session left to see it.
-    const arrived = s.get("SELECT * FROM tasks WHERE workspace_id=? AND (owner=? OR (owner IS NULL AND for_role=?)) AND status NOT IN ('done','dropped') ORDER BY priority DESC,id LIMIT 1", s.ws, role, role);
+    const arrived = s.get(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND (t.owner=? OR (t.owner IS NULL AND t.for_role=?)) AND t.status NOT IN ('done','dropped') AND ${TASK_DUE_SQL} ORDER BY t.priority DESC,t.id LIMIT 1`, s.ws, role, role, instantNow());
     if (arrived) {
       if (!isOwnedUnblockedOpenTask(s, { ...arrived, owner: role }, role)) return { reason: `T${arrived.id} came for the role and cannot be started` };
       row = arrived; picked = false; reason = 'came for the role';

@@ -193,6 +193,7 @@ export function becameReady(s: Store, id: string): number {
   const task = Number(id.slice(1));
   const at = s.get(`SELECT max(at) AS at FROM (
       SELECT created_at AS at FROM tasks WHERE workspace_id=? AND id=?
+      UNION ALL SELECT not_before FROM tasks WHERE workspace_id=? AND id=?
       UNION ALL SELECT resolved_at FROM blockers WHERE workspace_id=? AND task_id=?
       UNION ALL SELECT p.completed_at FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=? AND d.task_id=?
       -- A removed prerequisite that was already finished freed the task when it finished, not when it was removed.
@@ -203,8 +204,9 @@ export function becameReady(s: Store, id: string): number {
         OR (action='updated' AND CASE WHEN json_valid(detail) THEN
           json_extract(detail,'$.before.for_role') IS NOT json_extract(detail,'$.after.for_role') OR
           json_extract(detail,'$.before.human_only') IS NOT json_extract(detail,'$.after.human_only') OR
-          json_extract(detail,'$.before.spare') IS NOT json_extract(detail,'$.after.spare') ELSE 0 END)))`,
-    s.ws, task, s.ws, task, s.ws, task, s.ws, id)!.at;
+          json_extract(detail,'$.before.spare') IS NOT json_extract(detail,'$.after.spare') OR
+          json_extract(detail,'$.before.not_before') IS NOT json_extract(detail,'$.after.not_before') ELSE 0 END)))`,
+    s.ws, task, s.ws, task, s.ws, task, s.ws, task, s.ws, id)!.at;
   return Date.parse(String(at));
 }
 
