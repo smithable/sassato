@@ -377,6 +377,8 @@ export function splitCommand(positionals:string[],attended:boolean):{command:str
   if (command==='wip') command+=' '+(p[0]==='show'||p[0]==='set'?p.shift():p[0]==='get'?(p.shift(),'show'):'show');
   return {command,rest:p};
 }
+/** The supervise commands a human runs; the others are reads or a worker's own answers. */
+const SUPERVISE_HUMAN=['policy','add-roles','enroll','attach','start','retire','withdraw','unblock','alternate-check'];
 /** T6226: each --command, or --approves, on a line of its own, as shellCommands reads them. One that would run into the next is refused. */
 function joinCommands(key: string, values: string[]): string {
   const joined = values.join('\n');
@@ -999,7 +1001,7 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           check(ask.command===undefined||!bool('no-command'),'Give either --command or --no-command, not both');
           t.checkAsk(s,task,ask,title);
           // Said before anyone reads the question: a yes to it could not be carried out (T6226).
-          const wants=ask.command===undefined&&!bool('no-command')?asksForCommand(question,s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human'",s.ws).map(r=>String(r.name)),allowed['workspace set']):undefined;
+          const wants=ask.command===undefined&&!bool('no-command')?asksForCommand(question,s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human'",s.ws).map(r=>String(r.name)),allowed['workspace set'],SUPERVISE_HUMAN):undefined;
           check(wants===undefined,`Not recorded: the question speaks of "${wants}", which takes a command under a human's name, and names no command. A yes approves only commands the question names. Add each with --command 'sassato …' (more than once for several), or --no-command when a yes needs none`);
           // Looked up here, before the transaction that records the question.
           const text=[task===undefined?title:taskText(s,s.task(task)),question].join('\n');

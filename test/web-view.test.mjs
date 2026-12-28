@@ -176,6 +176,8 @@ test("what was said shows each reply, what waits and what is open, escaped, with
   assert.match(text, /\/tasks\?q=T5">T5<\/a> &lt;u&gt;Build/);
   assert.equal(text.match(/No reply yet/g).length, 2, "the plain one and the withheld one, not the older or the removed");
   assert.equal(text.match(/may hold a password or key/g).length, 2);
+  assert.equal(text.match(/A yes may approve/g).length, 1);
+  assert.match(text, /A yes may approve 2 commands that are not shown here\.<\/strong> Read them first: <code>sassato show H4<\/code>/);
   assert.match(text, /from before replies were/);
   assert.match(text, /\/said\?q=--as\+x&amp;questions=1&amp;page=3">Older/);
   assert.match(text, /4 sent again and again/);
@@ -218,7 +220,7 @@ test("questions keep sassato's order, mark the recommended option, link only web
       question("H7", { options: ["3", "2", "Later"], recommendation: "2" }),
       question("H8", { options: ["A"], recommendation: "Ask <i>again</i> at https://example.org/z" }),
       question("H5", { title: null, withheld: true, question: null }),
-      question("H4", { question: 'https://example.org/"onmouseover="x' }),
+      question("H4", { question: 'https://example.org/"onmouseover="x', commands: 2 }),
     ] };
   }, "alice");
   const { status, text, headers } = await send(port, "/questions");

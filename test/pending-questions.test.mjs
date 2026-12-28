@@ -83,7 +83,7 @@ test('only pending questions, highest task priority first, with the fields a pag
   assert.equal(grant({ eye: ['human'] }).status, 0);
   const result = read('eye', 'human'), { for: who, questions } = JSON.parse(result.stdout);
   assert.deepEqual([who, questions.map((q) => [q.question.split('\n')[0], q.asked_by_self])], ['human', [['High question?', false], ['Low question?', false], ['An old question?', true]]]);
-  assert.deepEqual(questions[0], { id: high.id, task_id: high.task_id, title: 'High task', withheld: false, question: 'High question?\nSee http://localhost:8765/x', options: ['Yes', 'No'], recommendation: '1', asked_by_self: false });
+  assert.deepEqual(questions[0], { id: high.id, task_id: high.task_id, title: 'High task', withheld: false, question: 'High question?\nSee http://localhost:8765/x', options: ['Yes', 'No'], recommendation: '1', asked_by_self: false, commands: 1 });
   for (const hidden of ['secretcommand', 'theansweritself', 'Answered', 'waits on the human', '"b"']) assert.ok(!result.stdout.includes(hidden), hidden);
 });
 
@@ -117,4 +117,13 @@ test('the line about how to answer is the workspace\'s own, only when a human se
   assert.equal(run(['workspace', 'settings', '--as', 'human']).answer_line, 'You answer in the assistant chat.');
   assert.equal(set('none').status, 0);
   assert.equal(line(), undefined);
+});
+
+test('a question that names commands says how many a yes may approve, and gives none of their words (T6226)', (t) => {
+  const { ask, grant, read, raw } = fixture(t);
+  ask('Two things', 10, 'May I do the first?', ['--for', 'human', '--command', "sassato drop T9 'not wanted'", '--command', 'tofu apply $PLAN']);
+  assert.equal(grant({ eye: ['human'] }).status, 0);
+  const r = read('eye', 'human'); assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).questions[0].commands, 2); assert.doesNotMatch(r.stdout, /drop T9|tofu/);
+  assert.match(raw(['pending-questions', '--for', 'human', '--as', 'eye']).stdout, /Commands a yes may approve, not shown here: 2\. Read them first: sassato show H\d+/);
 });
