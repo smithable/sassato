@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Row, Store } from './storage.js';
 import { send } from './coordination.js';
-import { keepUsageSample, type UsageSample } from './usage-advisory.js';
+import { keepUsageSample, usagePaceTransition, type UsageSample } from './usage-advisory.js';
 
 export const WARN_USED = 85, OUT_USED = 99, TAIL_BYTES = 512 * 1024, HOUR = 3600_000;
 /** A reading under the hold level counts as unknown after this; a reading that says out stays valid until its resets_at. */
@@ -167,5 +167,15 @@ export function usageRound(s: Store, now: number, log: (e: Row) => void, reads: 
       }
     }
   }
-  for (const sample of samples) keepUsageSample(s, sample, now);
+  for (const sample of samples) s.tx(() => {
+    if (!keepUsageSample(s, sample, now)) return;
+    const advice = usagePaceTransition(s, sample.provider, now);
+    if (advice === null) s.event('usage-pace', sample.provider, 'cleared', {});
+    if (!advice) return;
+    if (s.get("SELECT 1 FROM roles WHERE workspace_id=? AND name='hassist' AND viewer=0", s.ws)) {
+      const mail = send(s, ['hassist'], advice.text, { watcher: true });
+      log({ event: 'usage-pace-warned', provider: sample.provider, mail: mail.id });
+    }
+    s.event('usage-pace', sample.provider, 'warned', advice);
+  });
 }

@@ -14,6 +14,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { Store, type Row } from './storage.js';
 import { AppError, check, id, integer, name, now, text } from './errors.js';
 import { workspaceSettings } from './workspace-settings.js';
+import { usagePaceContext } from './usage-advisory.js';
 import { isRelay } from './said.js';
 import { feedbackSummary } from './feedback.js';
 import { getCheckpoint } from './checkpoints.js';
@@ -480,7 +481,7 @@ export interface ContextData {
 /** A consistent, bounded read snapshot. The cursor stops before omitted fact/answer events; repeat delivery is possible, lost delivery is not. It is never an acknowledgement. */
 export function context(s: Store, options: { since?: number; limit?: number; brief?:boolean; lineLength?:number } = {}): ContextData {
   const since0=options.since;
-  if(options.brief&&since0!==undefined)return s.snapshot(()=>{const data=contextDelta(s,{...options,since:since0}),rules=ruleBrief(s,data.role);withCloses(s,data);data.standing_notes=roleNotesPointer(s,data.role);if(rules.set_version!==0&&rules.loaded!==rules.set_version)data.rules={set_version:rules.set_version,loaded:rules.loaded};return data;});
+  if(options.brief&&since0!==undefined)return s.snapshot(()=>{const data=contextDelta(s,{...options,since:since0}),rules=ruleBrief(s,data.role);withCloses(s,data);withUsagePace(s,data);data.standing_notes=roleNotesPointer(s,data.role);if(rules.set_version!==0&&rules.loaded!==rules.set_version)data.rules={set_version:rules.set_version,loaded:rules.loaded};return data;});
   const lineLength=integer(options.lineLength??200,'line length',80,500);
   const actor = s.requireActor(), since = integer(options.since ?? 0,'since cursor'), count = integer(options.limit ?? 3,'context limit',1,5);
   const rowBudget = 33;
@@ -509,6 +510,7 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
     };
     const hold = holdContext(s);
     if (hold) sections.hold = hold;
+    withUsagePace(s, data);
     const stop = s.get('SELECT id,requested_at,acknowledged_at FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL',s.ws,actor);
     if (stop) sections.stop = [{id:`R${stop.id}`,requested_at:stop.requested_at,acknowledged:!!stop.acknowledged_at,
       instruction:stop.acknowledged_at ? 'Checkpoint acknowledged. Stay stopped until a human resumes work.' : `Stop new work. Finish safely; wait for your tools/background jobs to stop; save a resumable checkpoint; then run sas stopped R${stop.id} --as ${actor}.`}];
@@ -562,7 +564,7 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
       // Keep delta notifications ahead of snapshots: a bounded snapshot must not prevent the
       // next cursor from making progress, nor hide a returned delta in terminal rendering.
       const delta = (key: string) => key === 'facts' || key === 'answers' || key === 'replies';
-      const candidates = Object.entries(sections).filter(([key,rows])=>key !== 'session' && key !== 'stop' && key !== 'hold' && key !== 'wip' && key !== 'checkpoint' && key !== 'notification_progress' && rows.length > 0)// The feedback count goes first: it is never work (T1113).
+      const candidates = Object.entries(sections).filter(([key,rows])=>key !== 'session' && key !== 'stop' && key !== 'hold' && key !== 'wip' && key !== 'checkpoint' && key !== 'notification_progress' && key !== 'usage_pace' && rows.length > 0)// The feedback count goes first: it is never work (T1113).
       .sort((a,b)=>Number(b[0]==='feedback')-Number(a[0]==='feedback') || Number(delta(a[0]))-Number(delta(b[0]))
         || (paging ? (b[1].at(-1)?.event_id??0)-(a[1].at(-1)?.event_id??0) : 0)
         || JSON.stringify(b[1]).length-JSON.stringify(a[1]).length);
@@ -577,6 +579,15 @@ export function context(s: Store, options: { since?: number; limit?: number; bri
     return data;
   });
 }
+function withUsagePace(s: Store, data: ContextData): void {
+  if (workspaceSettings(s).orchestrator !== data.role) return;
+  const advice = usagePaceContext(s);
+  if (advice.length) {
+    data.sections.usage_pace = advice;
+    data.counts.usage_pace = advice.length;
+  }
+}
+
 /** T3200: the closes waiting for this role's confirm, as a count and the oldest's age: one quiet line, read before the rest. */
 function withCloses(s: Store, data: ContextData): void {
   const line = closesLine(s, data.role);
