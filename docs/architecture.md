@@ -84,7 +84,8 @@ Durable role ownership never depends on external transcript IDs. The runtime reg
 replaceable provider/session metadata and heartbeat times. A Linux PID fingerprint combines
 boot ID with process start time; provider argv is also checked. A heartbeat alone does not
 prove a process is alive. Unknown state prevents automatic duplication. The optional launcher
-uses argv arrays, per-role exclusive locks and explicit foreground supervision. No daemon, LLM calls, resident scheduler, remote API or direct provider wake-up is involved.
+uses argv arrays, per-role exclusive locks and explicit foreground supervision. No daemon, LLM calls, resident scheduler or direct provider wake-up is involved.
+The optional [server](server.md) runs the same CLI for remote callers: one process per command, on the one database.
 The optional mail waiter polls only for the lifetime of an explicit CLI invocation.
 Each poll first reads `PRAGMA data_version` and the newest event id; while neither moved it reads nothing else. It reads only the events that can concern its role (tasks, questions, its own pings, mail it received), in SQL, and looks for urgent mail, answers and pings again only after such an event (T3107).
 

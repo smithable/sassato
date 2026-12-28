@@ -4,30 +4,92 @@ Sassato is a local task and state coordinator for coding agents and humans. Give
 worker a durable role, and it can recover its tasks, decisions, inbox and work in progress
 after a session reset or a change of provider.
 
-One SQLite file. No server, daemon, model calls or runtime npm dependencies.
+One SQLite file. No daemon, model calls or runtime npm dependencies. An optional
+[server](docs/server.md) shares the workspace with agents on other machines, by API key,
+and gives you a web app you sign in to with a passkey.
 Works with Claude Code, Codex and manually started workers. MIT licensed.
 
 The optional [repository code map](docs/index.md) indexes TypeScript/JavaScript
 symbols, imports and related tests without a workspace database or model calls.
 Its parser is bundled; ordinary coordination commands do not load it.
 
-## Install from source
+## Install
 
 Requires Node.js **24.13 or later**. The test matrix covers Node 24 and 26 on Linux.
+The ready file of the latest [release](https://github.com/smithable/sassato/releases) needs no build tools:
+
+```sh
+npm install --global https://github.com/smithable/sassato/releases/latest/download/sassato.tgz
+```
+
+While no release is listed there, install from source.
+
+## Install from source
+
 The optional process launcher is supported on Linux and WSL; other platforms can start
 providers manually. Install provider CLIs separately if you want Sassato to launch them.
 
 ```sh
-git clone https://github.com/smithable/sassato.git
-cd sassato
-npm ci
-npm run build
-npm pack
-npm install --global ./sassato-0.1.2.tgz
+git clone https://github.com/smithable/sassato.git &&
+cd sassato &&
+npm ci &&
+npm run build &&
+tarball="$(npm pack --ignore-scripts --silent)" && [ -f "$tarball" ] &&
+npm install --global "./$tarball"
 ```
 
-`sas` and `sassato` are the same executable. This release is prepared for source
-installation; npm registry publication is a separate step.
+The lines are joined with `&&`: when one fails, the rest are not run.
+
+`sas` and `sassato` are the same executable. Sassato is not in the npm registry.
+
+## Update
+
+A new version may change the database format the first time it writes, and an older
+version then refuses the database. Before that change sassato copies the database by itself,
+to a file beside it with the older format's number in its name (`sassato.db.format-54-….db`), and
+prints where. Such a copy is as private as the database, and stays until you delete it. It holds
+what was there when the new version first wrote; the way back below needs one of a quiet
+moment. So stop the workers and take a backup with the version
+you have, before installing the new one. Run this in your checkout, with your workspace
+and your human role in place of `demo` and `alice`. Note the commit you are on first
+(`git rev-parse HEAD`), in case you want to go back.
+
+One database holds every workspace. If you have more than one, first stop each of the
+others (`sassato stop --workspace NAME --as alice`), and go on only when every one has
+stopped. Then:
+
+```sh
+sassato stop --workspace demo --as alice &&
+sassato backup "$HOME/sassato-before-update-$(date +%Y-%m-%d-%H%M%S).db" --workspace demo --as alice &&
+git pull &&
+npm ci &&
+npm run build &&
+tarball="$(npm pack --ignore-scripts --silent)" && [ -f "$tarball" ] &&
+npm install --global "./$tarball" &&
+sassato migrate &&
+sassato doctor --workspace demo &&
+sassato resume-work --workspace demo --as alice
+```
+
+If you installed the ready file, run its install command in place of the lines from `git pull`
+to `npm install`, and note `sassato --version` instead of the commit.
+
+A failed step ends the run there, and the work stays stopped. When `doctor` has reported
+`ok`, run `resume-work` for your other workspaces too, and start your workers again.
+
+To go back, keep everything stopped, check out the commit you noted and run the lines
+under "Install from source" from `npm ci` on (with the ready file: the install command with
+`download/vX.Y.Z` in place of `latest/download`). Then move `sassato.db`, `sassato.db-wal` and
+`sassato.db-shm` aside (they are in `~/.local/share/sassato/` unless you chose another
+place). Put the path the backup printed in place of `BACKUP_FILE`. What was written after
+the backup is not in it. The backup was taken while the work was stopped, so the last step
+resumes it:
+
+```sh
+sassato restore BACKUP_FILE --db ~/.local/share/sassato/sassato.db &&
+sassato doctor --workspace demo &&
+sassato resume-work --workspace demo --as alice
+```
 
 ## Five-minute example
 
@@ -44,7 +106,7 @@ sassato ask-human T1 'Which greeting?' --options 'Hello|Welcome' --as builder
 sassato humans --as alice
 sassato answer H1 2 --as alice
 sassato note T1 'Changed the greeting and verified it' --as builder
-sassato done T1 --as builder
+sassato done T1 --result 'New greeting' --evidence 'The welcome page shows it' --as builder
 sassato context --as builder --brief
 ```
 
@@ -53,7 +115,7 @@ workers are `builder` (Claude Code) and `reviewer` (Codex), with provider model 
 permission settings inherited. Their working directory is the directory where you ran
 init. No providers are started automatically.
 
-Bare `sassato init` in a terminal asks for the workspace and human names. Options and
+Bare `sassato init` in a terminal asks for the workspace and human names, and a name for the machine. Options and
 JSON invocations remain noninteractive. Without `--humans` or a config, noninteractive
 initialization creates a human role named `human`. You can name humans however you like:
 

@@ -1,7 +1,9 @@
+import { readIsOf } from './supervisor-reads.js';
 import { claimable, claimedAsSent, claimKindMail, kindDue, noticeUnclaimed, offerKey, sweepClaims, unclaimedNotice } from './kind-mail.js';
 import { kindsOf } from './kinds.js';
 import { WAKEABLE_TASK_SQL, offeredTask } from './pick.js';
 import { kindRefusal, slotsOf } from './kinds.js';
+import { takeRefused } from './placement.js';
 import { currentPing, noticeBody } from './supervisor-notices.js';
 import { DIGEST_SETTLE_SECONDS, DIGEST_MAX_SECONDS, DIGEST_LIMIT, DigestWindow, digestText, digestGroup, messageSent, MESSAGE_NOW_SQL, type DigestEntry, type WaitDigest } from './wait-digest.js';
 import { releaseLostRunners } from './jobs.js';
@@ -18,7 +20,7 @@ import { Store, WATCHERS, type Row, type Param } from './storage.js';
 import { AppError, check, integer } from './errors.js';
 import { send } from './coordination.js';
 import { stopFilesOf } from './control.js';
-import { DEFAULT_FREE_NUDGE_MINUTES, DEFAULT_FREE_NUDGE_REPEAT_MINUTES, escalateTo, nudgePace, roleWakePolicy, workspaceSettings, type WorkspaceSettings } from './workspace-settings.js';
+import { DEFAULT_FREE_NUDGE_MINUTES, DEFAULT_FREE_NUDGE_REPEAT_MINUTES, escalateTo, nudgePace, roleWakePolicy, takesOpenWork, workspaceSettings, type WorkspaceSettings } from './workspace-settings.js';
 import { becameReady, lasted, quietAt, nextLook, tellStalls } from './stalls.js';
 import { tickIfDue } from './schedules.js';
 import { getNotificationProgress, IDLE_TASK_LIMIT, lastIdleDelivery, scoredDeliveryState, type IdleDelivery, type ScoredDelivery } from './notification-progress.js';
@@ -85,14 +87,21 @@ export function changeMark(s:Store):string {
   return `${Number(s.get('PRAGMA data_version')!.data_version)}:${maximum(s)}`;
 }
 export function idleOpenWork(s:Store,actor:string,spare=false):string[] {
-  const roles=workspaceSettings(s).open_work_roles,takesOpen=roles===null||roles.includes(actor)?1:0;
-  return s.all(`SELECT t.id FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND t.spare=?
+  const takesOpen=takesOpenWork(workspaceSettings(s),actor)?1:0;
+  const rows=s.all(`SELECT t.id,t.for_kind,t.owner,t.status FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND t.spare=?
     AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?)
     AND (t.owner IS NOT NULL OR t.for_role IS NOT NULL OR ?=1) AND (t.human_only=0 OR ?=1)
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')
     AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.workspace_id=t.workspace_id AND q.task_id=t.id AND q.status='pending')
     AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
-    ORDER BY t.priority DESC,t.id LIMIT ?`,s.ws,spare?1:0,actor,actor,takesOpen,s.role(actor).kind==='human'?1:0,spare?SPARE_OFFER_LIMIT:IDLE_TASK_LIMIT).map(r=>`T${r.id}`);
+    ORDER BY t.priority DESC,t.id`,s.ws,spare?1:0,actor,actor,takesOpen,s.role(actor).kind==='human'?1:0);
+  // T4527: work kept for a kind is ready only for a slot that could take it now, and does not crowd out the rest.
+  const ready:string[]=[],limit=spare?SPARE_OFFER_LIMIT:IDLE_TASK_LIMIT;
+  for(const t of rows){
+    if(ready.length===limit)break;
+    if(!t.for_kind||t.owner||!kindRefusal(s,t,actor))ready.push(`T${t.id}`);
+  }
+  return ready;
 }
 // Spare work goes only to a role whose provider the human listed (any, when the list is empty), and not at all
 // while spare_work is off (T1102).
@@ -104,8 +113,8 @@ function idleSpareWork(s:Store,actor:string):string[] {
 }
 function available(s:Store,actor:string,condition:string,params:Param[],includeDoing=false):string[] {
   // These are the same gates as tasks --available, applied to event candidates only, except that a
-  // task neither owned nor routed wakes only the roles in open_work_roles (every role when unset).
-  const roles=workspaceSettings(s).open_work_roles,takesOpen=roles===null||roles.includes(actor)?1:0;
+  // task neither owned nor routed wakes only the roles that take open work (takesOpenWork).
+  const takesOpen=takesOpenWork(workspaceSettings(s),actor)?1:0;
   return s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.spare=0 AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND (t.status='open'${includeDoing?" OR (t.status='doing' AND t.owner=?)":''})
     AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?)
     AND (t.human_only=0 OR ?=1) AND (t.owner IS NOT NULL OR t.for_role IS NOT NULL OR t.for_kind IS NOT NULL OR ?=1)
@@ -113,7 +122,9 @@ function available(s:Store,actor:string,condition:string,params:Param[],includeD
     AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.workspace_id=d.workspace_id AND p.id=d.depends_on WHERE d.workspace_id=t.workspace_id AND d.task_id=t.id AND p.status!='done')
     AND (${condition}) ORDER BY t.id`,s.ws,...(includeDoing?[actor]:[]),actor,actor,s.role(actor).kind==='human'?1:0,takesOpen,...params)
     // T4155: work for a kind wakes only a slot that could take it now.
-    .filter(t=>!t.for_kind||t.owner||!kindRefusal(s,t,actor)).map(t=>`T${t.id}`);
+    .filter(t=>!t.for_kind||t.owner||!kindRefusal(s,t,actor))
+    // T6294: nor is open work announced to a role that placement refuses it.
+    .filter(t=>t.owner||t.for_role||!takeRefused(s,t,actor)).map(t=>`T${t.id}`);
 }
 function asked(s:Store,id:number,task:Row):string[] {
   const submitted=s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1",s.ws,`T${id}`);
@@ -190,7 +201,7 @@ function workflow(s:Store,actor:string,event:Row):WaitResult|undefined {
       // when someone other than its owner created it, else every eligible role as before.
       const reviewers=asked(s,id,task);
       if(task.status==='review'&&task.reviewed_by===null&&(task.owner!==actor||s.role(actor).kind==='human')&&
-        (!reviewers.length||reviewers.includes(actor)))
+        (!reviewers.length||reviewers.includes(actor))&&!readIsOf(s,event.entity_id,actor,true))
         return {...base,reason:'review-submitted',task:event.entity_id,version};
       // The owner still needs its blocker/answer notification below, even though
       // an agent owner is not an eligible reviewer of the restored submission.
@@ -399,7 +410,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   let stallsNext=options.nudge?nextLook(clock.now()):Infinity;
   // The waiters that look for stalls issue the due schedules too (T1805), from their first look on.
   const ticks=!!options.nudge;
-  const checkRunners=runnerPoll(s,clock);
+  const checkRunners=runnerPoll(s,clock);let ticksNext=0;
   const nudgeState:NudgeState={next:nudgeMinutes?clock.now():Infinity,start:{id:latest,at:clock.now()},checked:0,answer:0};
   let freeNext=nudgeMinutes?clock.now():Infinity;
   let nudged=false,beatNext=0,seenMark='',scanned:number|undefined;
@@ -409,7 +420,9 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
   for(;;) {
     options.onPoll?.();
     priority=undefined;
-    if(kindMode&&(changeMark(s)!==seenMark||clock.now()>=kindNext)) {
+    // Read once, before every other read of the pass: what is written after it, a claim of its own too, is seen by the next pass (T5100).
+    const mark=changeMark(s);
+    if(kindMode&&(mark!==seenMark||clock.now()>=kindNext)) {
       const at=clock.now(),look=s.snapshot(()=>({open:claimable(s,actor,at),due:kindDue(s,actor,at)}));
       kindNext=look.due;
       if(kindMode==='offer') {
@@ -436,7 +449,7 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
     observer?.inspect();
     let more=false;
     // Nothing committed since the last full pass: its reads would come out the same (T3107).
-    const mark=changeMark(s),unchanged=mark===seenMark;
+    const unchanged=mark===seenMark;
     const result=unchanged?undefined:s.snapshot(():WaitResult|undefined=>{
       const stop=s.get('SELECT id,acknowledged_at FROM stop_requests WHERE workspace_id=? AND role=? AND cleared_at IS NULL',s.ws,actor);
       if(stop)return digest('immediate',{reason:'stop',role:actor,cursor,stop:{id:`R${stop.id}`,acknowledged:!!stop.acknowledged_at}});
@@ -491,7 +504,8 @@ export async function waitForWork(s:Store, options:WaitOptions={}, observer?:Wai
     });
     // Before the return: a waiter that wakes at each mark would otherwise never look.
     if(clock.now()>=stallsNext) {const busy=tellStalls(s,Math.floor(clock.now()))==='busy';stallsNext=busy&&nextLook(clock.now())-clock.now()>20000?clock.now()+10000:nextLook(clock.now());}
-    if(ticks){checkRunners();tickIfDue(s,Math.floor(clock.now()));}
+    // A schedule or reminder just made is seen at once; one that only came due is seen within five seconds (T5100).
+    if(ticks){checkRunners();if(!unchanged||clock.monotonic()>=ticksNext){tickIfDue(s,Math.floor(clock.now()));ticksNext=clock.monotonic()+5000;}}
     if(result)return result;
     // A pass that ran to its end has read everything up to the mark; a full page has more to read at once.
     if(!unchanged)seenMark=more?'':mark;
@@ -586,7 +600,7 @@ const idleActivity=(s:Store,actor:string,since:number)=>s.get(`SELECT id,created
 // Only work the role can do warrants a nudge. An explicit assignment does not
 // need a free worker slot, and unrelated open tasks cannot crowd it out.
 function assignedWork(s: Store, actor: string, limit: number) {
-  return s.all(`SELECT t.id,t.status FROM tasks t WHERE t.workspace_id=? AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND t.human_only=0
+  return s.all(`SELECT t.id,t.status FROM tasks t WHERE t.workspace_id=? AND t.status IN ('open','doing') AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND t.human_only=0
     AND ((t.status='doing' AND t.owner=?) OR (t.status='open' AND t.spare=0
       AND (t.owner=? OR (t.owner IS NULL AND t.for_role=?))))
     AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace_id=t.workspace_id AND b.task_id=t.id AND b.status='open')

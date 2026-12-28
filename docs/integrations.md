@@ -2,6 +2,7 @@
 
 Sassato is pull-based. Workers read `context --brief` at startup, task transitions and
 safe checkpoints; they inspect `inbox` explicitly. No daemon is installed.
+Workers on other machines use the same commands through a [server](server.md).
 
 ## Configure and launch
 

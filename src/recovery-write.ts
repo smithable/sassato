@@ -14,7 +14,9 @@ export function saveCheckpoint(s: Store, input: RecoveryInput): Row {
   text(input.notes,'checkpoint notes',10_000);
   const reported=input.evidence===undefined?null:validateRecoveryEvidence(input.evidence);
   const role=s.requireActor(), configuredDirectory=s.role(role).working_dir??null;
-  const repository=observeRepository(configuredDirectory);
+  const remote=process.env.SASSATO_THROUGH_SERVER==='1';
+  const repository=observeRepository(remote?null:configuredDirectory);
+  if(remote)repository.reason='Saved through a server, which cannot see the worker\'s checkout; inspect it there.';
   return s.tx(()=>{
     check((s.role(role).working_dir??null)===configuredDirectory,'Role working directory changed during checkpoint capture; retry',4);
     const {wip,event}=setWipEvent(s,input);

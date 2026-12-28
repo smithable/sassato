@@ -25,6 +25,7 @@ import { workspaceSettings } from './workspace-settings.js';
 import { askChecks, type Ask } from './checks.js';
 import { ownBuild } from './urgent-confirm.js';
 import { closesLine } from './close-confirm.js';
+import { verifiedLine } from './signed-writes.js';
 
 export const WAKE_TEXT_LIMIT = 1500;
 const quote = (value: string) => /^[\w./~:@%+=,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
@@ -64,13 +65,15 @@ function detail(s: Store, entry: DigestEntry, since: number, until: number, merg
   if (entry.kind==='unclaimed') return entry.summary;
   if (/^M\d+$/.test(entry.id)) {
     const message = s.get('SELECT body FROM messages WHERE workspace_id=? AND id=?', s.ws, Number(entry.id.slice(1)));
-    return message ? wakeText(noticeBody(s,Number(entry.id.slice(1)),message.body), entry.id) : entry.summary;
+    return message ? [wakeText(noticeBody(s,Number(entry.id.slice(1)),message.body), entry.id), verifiedLine(s, entry.id)].filter(Boolean).join('\n') : entry.summary;
   }
   if (/^H\d+$/.test(entry.id)) {
     const number = Number(entry.id.slice(1));
     const q = s.get('SELECT question,answer,asked_by FROM questions WHERE workspace_id=? AND id=?', s.ws, number);
     if (!q) return entry.summary;
     const lines = [`Q: ${wakeText(q.question, entry.id, 600)}`, `A: ${wakeText(q.answer, entry.id)}`];
+    const signed = verifiedLine(s, entry.id);
+    if (signed) lines.push(signed);
     const steps = questionNextSteps(s, number, q.asked_by);
     if (steps.next_steps) lines.push(`Asker's next steps: ${wakeText(steps.next_steps, entry.id)}`);
     return lines.join('\n');

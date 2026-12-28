@@ -1,3 +1,5 @@
+import { readIsOf } from './supervisor-reads.js';
+import { settingRefusal } from './workers.js';
 import { mayHoldSecret, plain } from './withhold.js';
 import { similarQuestions } from './similar.js';
 import { markWork, openTopicsOf, requireWordsCleared } from './words.js';
@@ -80,7 +82,7 @@ export function pendingHandoff(s:Store,row:Row):boolean {
 export const isTopic = (row: Row): boolean => row.kind === 'topic';
 export function workOnly(row: Row): void { check(!isTopic(row), `${taskId(row)} is a topic: note it, link it, or close it with sas topic close`, 4); }
 function active(row: Row): void { check(!terminal(row), 'Task is closed; reopen it before changing work state', 4); }
-function executable(s: Store, row: Row): void { check(!row.human_only || human(s), 'Human-only work cannot be claimed or completed by an agent', 3); }
+function executable(row: Row, person: boolean): void { check(!row.human_only || person, 'Human-only work cannot be claimed or completed by an agent', 3); }
 function indexTask(s: Store, row: Row): void { s.index('task', taskId(row), row.title, row.body, { role: row.owner ?? row.for_role, status: row.status, updated_at: row.updated_at }); }
 export function change(s: Store, row: Row, patch: Row, action: string, detail: Row = {}): Row {
   safe(patch); safe(detail);
@@ -102,6 +104,7 @@ function clearing(s: Store, task: Row, held: Row[]): string {
   const role = (name: string) => s.get('SELECT kind FROM roles WHERE workspace_id=? AND name=?', s.ws, name) as Row | undefined;
   const answered: string[] = [], resolvable: Row[] = [];
   for (const b of explicit) {
+    if (exportHold(s, taskId(task), b.id)) { steps.push(`a PC has it: sas remote import lifts ${b.id} once the report is read or the issue is closed`); continue; }
     const q = s.get("SELECT id FROM questions WHERE workspace_id=? AND blocker_id=? AND status='pending'", s.ws, Number(String(b.id).slice(1)));
     if (q) answered.push(`${b.id}: answer H${q.id} (sas answer H${q.id} ANSWER; resolve refuses it until then)`); else resolvable.push(b);
   }
@@ -122,7 +125,8 @@ function clearing(s: Store, task: Row, held: Row[]): string {
 function notWorkable(s: Store, row: Row, doing: string): string {
   const id = taskId(row);
   if (row.status === 'blocked') {
-    const held = blocking(s, row);
+    // A PC that has the task is named first, before the list is cut.
+    const held = blocking(s, row).sort((a, b) => Number(exportHold(s, id, b.id)) - Number(exportHold(s, id, a.id)));
     if (!held.length) return `${id} is blocked with no open blocker, which should not happen: run sas show ${id} and put its output in a sassato issue`;
     return `${id} is blocked by ${held.slice(0,3).map(b => b.kind === 'dependency' ? `${b.waiting_on} (not done)` : `${b.id} (${b.kind}, waiting on ${b.waiting_on})`).join(', ')}${held.length > 3 ? ` and ${held.length - 3} more` : ''}: ${clearing(s, row, held)}, then ${doing}`;
   }
@@ -304,29 +308,38 @@ const claimPatch = (role: string, hours?: number) => ({
   owner: role, status: 'doing', lease_until: lease(hours), reviewed_by: null, review_note: null,
 });
 
+/**
+ * T4554: everything a take asks of the task and the role before the placement check, the same for the take and for
+ * `placement check --act take`: it throws the take's own refusal and writes nothing. The answer is what the take would write,
+ * a renewal of the role's own lapsed claim or a claim. It reads `role`, never who asks.
+ */
+export function assertTakes(s: Store, row: Row, role: string, hours?: number): { action: 'claimed' | 'renewed'; patch: Row } {
+  const task = taskId(row), person = s.acts(role); workOnly(row); assertWorkAllowed(s, role); executable(row, person);
+  // The owner whose lease ran out takes it again: the claim is renewed, not made anew (T1915).
+  const mine = row.status === 'doing' && row.owner === role;
+  const expired = mine && taskView(row).stale;
+  check(row.status === 'open' || expired, `Task is not open for claiming: ${notWorkable(s, row, 'take it')}${mine ? ', and you already hold it' : ''}`, 4);
+  requireRulesLoaded(s, role);
+  if (expired) return { action: 'renewed', patch: { lease_until: lease(hours) } };
+  check(!row.owner || row.owner === role, 'Task is assigned to another role', 4);
+  check(!row.for_role || row.for_role === role, `Task is for ${row.for_role}. ${retarget(row, role)}`, 3);
+  if (row.for_kind && !person) {
+    if (row.owner === role && holdOf(s, row)) {
+      // T4155: a start's reservation is claimed only by the generation that start launched, while it stands; a refusal writes nothing.
+      const r = currentReservation(s, row);
+      check(r, `${task} was held for a start of ${role} that no longer stands; the supervisor gives it back to ${row.for_kind}`, 4);
+      check(launchedBy(s, role, r!.request), `${task} is held for the session that the supervisor's start request ${r!.request} launches; this session of ${role} is not it`, 4);
+      check(slotOf(s, role, r!.kind), `${task} is for ${r!.kind}, and ${role} is no longer a slot of it; the supervisor gives it back`, 4);
+    } else if (row.owner !== role) { const why = kindRefusal(s, row, role); check(!why, why ?? '', 3); }
+  }
+  if (!row.owner && !row.for_role && !person) { const why = settingRefusal(s, role); check(!why, why ?? '', 4); }
+  unblocked(s, row);
+  return { action: 'claimed', patch: claimPatch(role, hours) };
+}
 export function takeTask(s: Store, task: string, options: { hours?: number; placementReason?: string } = {}): Row {
   return s.tx(() => {
-    const row = s.task(task), actor = s.requireActor(); workOnly(row); assertWorkAllowed(s, actor); executable(s, row);
-    // The owner whose lease ran out takes it again: the claim is renewed, not made anew (T1915).
-    const mine = row.status === 'doing' && row.owner === actor;
-    const expired = mine && taskView(row).stale;
-    check(row.status === 'open' || expired, `Task is not open for claiming: ${notWorkable(s, row, 'take it')}${mine ? ', and you already hold it' : ''}`, 4);
-    requireRulesLoaded(s, actor);
-    if (expired) return change(s, row, { lease_until: lease(options.hours) }, 'renewed', withModel(s, placed(s, row, actor, 'take', options.placementReason)));
-    check(!row.owner || row.owner === actor, 'Task is assigned to another role', 4);
-    check(!row.for_role || row.for_role === actor, `Task is for ${row.for_role}. ${retarget(row, actor)}`, 3);
-    if (row.for_kind && !human(s)) {
-      if (row.owner === actor && holdOf(s, row)) {
-        // T4155: a start's reservation is claimed only by the generation that start launched, while it stands; a refusal writes nothing.
-        const r = currentReservation(s, row);
-        check(r, `${task} was held for a start of ${actor} that no longer stands; the supervisor gives it back to ${row.for_kind}`, 4);
-        check(launchedBy(s, actor, r!.request), `${task} is held for the session that the supervisor's start request ${r!.request} launches; this session of ${actor} is not it`, 4);
-        check(slotOf(s, actor, r!.kind), `${task} is for ${r!.kind}, and ${actor} is no longer a slot of it; the supervisor gives it back`, 4);
-      } else if (row.owner !== actor) { const why = kindRefusal(s, row, actor); check(!why, why ?? '', 3); }
-    }
-    unblocked(s, row);
-    const patch = claimPatch(actor, options.hours);
-    return change(s, row, patch, 'claimed', withModel(s, placed(s, { ...row, ...patch }, actor, 'take', options.placementReason)));
+    const row = s.task(task), actor = s.requireActor(), { action, patch } = assertTakes(s, row, actor, options.hours);
+    return change(s, row, patch, action, withModel(s, placed(s, { ...row, ...patch }, actor, 'take', options.placementReason)));
   });
 }
 export function checkGeminiReviewClaim(s: Store, row: Row, role: string, version: number, authorizeStanding?: () => void) {
@@ -360,14 +373,15 @@ export function claimGeminiReview(s: Store, task: string, role: string, version:
     const claimed = change(s, row, claimPatch(role), 'gemini-review-claimed', { role, placement });
     return {
       version: Number(claimed.version),
-      release: () => s.tx(() => {
+      release: (advisoryEvent?: string) => s.tx(() => {
         s.requireHuman(authorizeStanding !== undefined);
         const current = s.task(task);
         if (current.version !== claimed.version || current.status !== 'doing' || current.owner !== role) return;
         change(s, current, {
           owner: row.owner, status: 'open', lease_until: null,
           reviewed_by: row.reviewed_by, review_note: row.review_note,
-        }, 'gemini-review-claim-released', { role, claimed_version: claimed.version });
+        }, 'gemini-review-claim-released', { role, claimed_version: claimed.version,
+          ...(advisoryEvent ? { advisory_event: advisoryEvent } : {}) });
       }),
     };
   });
@@ -375,7 +389,7 @@ export function claimGeminiReview(s: Store, task: string, role: string, version:
 
 export function renewTask(s: Store, task: string, options: { hours?: number; placementReason?: string } = {}): Row {
   return s.tx(() => {
-    const row = s.task(task); workOnly(row); writable(s, row); executable(s, row); active(row);
+    const row = s.task(task); workOnly(row); writable(s, row); executable(row, human(s)); active(row);
     check(row.owner && row.lease_until, 'Task has no claim to renew', 4);
     return change(s, row, { lease_until: lease(options.hours) }, 'renewed', withModel(s, placed(s, row, row.owner, 'take', options.placementReason)));
   });
@@ -521,12 +535,13 @@ export function handoffTask(s: Store, task: string, to: string, note: string, op
 export function releaseTask(s: Store, task: string, note: string): Row {
   return s.tx(() => { const row = s.task(task); workOnly(row); writable(s, row); active(row); text(note, 'release reason'); check(!pendingHandoff(s,row) && !s.get('SELECT id FROM checkout_bindings WHERE workspace_id=? AND task_id=? AND released_at IS NULL',s.ws,row.id),'Bound work cannot be released before verified retirement and handoff reconciliation',4); return change(s, row, { owner: null, lease_until: null, status: blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open', reviewed_by: null, review_note: null }, 'released', { note }); });
 }
-/** Submits work for review. reviewers names the roles a review is asked of (their waiters wake);
+/** Submits work for review, or again while it is in review (a new head, another reader): the earlier verdict falls away and
+ *  the read starts over. reviewers names the roles a review is asked of (their waiters wake);
  *  without it the task's creator is asked, or every role when the owner created it. */
 export function submitTask(s: Store, task: string, note: string, reviewers?: string[], options: { placementReason?: string; context?: string } = {}): Row {
   return s.tx(() => {
-    const row = s.task(task); workOnly(row); writable(s, row); executable(s, row); text(note, 'submission summary');
-    check(row.status === 'doing', 'Only doing work can be submitted for review', 4); unblocked(s, row);
+    const row = s.task(task); workOnly(row); writable(s, row); executable(row, human(s)); text(note, 'submission summary');
+    check(row.status === 'doing' || row.status === 'review', 'Only doing work, or work in review, can be submitted for review', 4); unblocked(s, row);
     requireWordsCleared(s, row);
     const all = [...new Set((reviewers ?? []).map(r => r.trim()).filter(Boolean))], kinds = all.filter(isKind).map(kindValue), asked = all.filter(r => !isKind(r));
     // T4155: a kind's read is given by one slot of it per submission (reviewTask).
@@ -536,8 +551,23 @@ export function submitTask(s: Store, task: string, note: string, reviewers?: str
     check(options.placementReason === undefined || all.length > 0, '--placement-reason applies only when a role is checked', 2);
     const checks = [...asked.map(r => placed(s, row, r, 'read', options.placementReason, { pending: s.requireActor() }).placement), ...kinds.map(k => placedKind(s, row, k, 'read', options.placementReason, { pending: s.requireActor() }).placement)].filter(Boolean);
     const placement = checks.length ? { placement: checks } : {};
+    // T6294: a reader named before and not now is told, so nobody reads a version that is no longer asked about.
+    // With nobody named the task's creator is asked, or everyone who may read: then nobody is left out.
+    const asksCreator = !all.length && !!row.creator && row.creator !== row.owner && s.role(String(row.creator)).kind !== 'human';
+    if (row.status === 'review' && (all.length || asksCreator)) {
+      const dropped = readersOf(s, row).filter(r => !(asked as string[]).includes(r) && !(asksCreator && r === row.creator) && !kinds.some(k => slotOf(s, r, k)));
+      if (dropped.length) notify(s, dropped, `${task} was submitted again and its read is no longer asked of you.`, row);
+    }
     return change(s, row, { status: 'review', lease_until: null, reviewed_by: null, review_note: null }, 'submitted', withModel(s, { note, ...(asked.length ? { reviewers: asked } : {}), ...(kinds.length ? { reviewer_kinds: kinds } : {}), ...placement, ...contextOf(s, row, asked, options.context, 'submit') }));
   });
+}
+/** Whose the latest submission's read is: the roles it names, and the slots of its kinds that were told of it or gave it. */
+function readersOf(s: Store, row: Row): string[] {
+  const id = taskId(row), e = s.get("SELECT id,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id DESC LIMIT 1", s.ws, id);
+  if (!e) return [];
+  const detail = JSON.parse(String(e.detail)), named = detail.reviewers ?? (detail.reviewer_kinds || !row.creator || row.creator === row.owner || s.role(String(row.creator)).kind === 'human' ? [] : [row.creator]), slots = s.all(`SELECT CASE entity WHEN 'task' THEN actor ELSE entity_id END role FROM events_all WHERE workspace_id=? AND id>?
+    AND (entity='task' AND entity_id=? AND action='review-kind-claimed' OR entity='supervisor-read' AND action='given' AND json_extract(detail,'$.task')=?)`, s.ws, Number(e.id), id, id);
+  return [...new Set([...(Array.isArray(named) ? named.map(String) : []), ...slots.map(r => String(r.role))])];
 }
 /** A refused review says what has to happen before the verdict can be recorded (and by whom). */
 function notAwaitingReview(row: Row, actor: string): string {
@@ -583,35 +613,71 @@ function kindRead(s: Store, row: Row, actor: string): Row | undefined {
   const d = JSON.parse(String(sub.detail)), named: string[] = Array.isArray(d.reviewers) ? d.reviewers : [];
   const kind = (Array.isArray(d.reviewer_kinds) ? d.reviewer_kinds as string[] : []).find(k => slotOf(s, actor, k));
   if (!kind || named.includes(actor)) return undefined;
+  // T4727: among names under the workers setting the read has one reader.
+  const reader = readIsOf(s, `T${row.id}`, actor);
+  check(!reader, `The ${kind} read of T${row.id} is ${reader}'s: its reader is chosen by the workers setting`, 4);
   const given = s.get("SELECT id,detail FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='review-kind-claimed' AND json_extract(detail,'$.submission')=? AND json_extract(detail,'$.kind')=? LIMIT 1", s.ws, taskId(row), Number(sub.id), kind);
   check(!given, given ? `The ${kind} read of this submission was given by ${JSON.parse(String(given.detail)).slot} (E${given.id}); a new submission asks again` : '', 4);
   return { submission: Number(sub.id), kind, slot: actor };
 }
-function completeTask(s: Store, row: Row, options: { ref?: string; evidence?: boolean; disposition?: string }, allowOpen: boolean): Row {
+interface CompletionOptions { ref?: string; evidence?: boolean; disposition?: string }
+interface AdvisoryCompletion { role: string; claimVersion: number; event: string }
+
+function checkCompletion(s: Store, row: Row, options: CompletionOptions, allowOpen: boolean, advisory = false): void {
   // Every way to finish work (done, answer --close) refuses a topic: it closes with topic close.
-  workOnly(row); writable(s, row); executable(s, row);
+  workOnly(row);
+  if (!advisory) writable(s, row);
+  executable(row, human(s));
   check(row.status === 'doing' || row.status === 'review' || (allowOpen && row.status === 'open' && !row.lease_until), row.status === 'blocked' ? `Cannot complete: ${notWorkable(s, row, 'take it and complete it')}` : row.status === 'done' || row.status === 'dropped' ? `Cannot complete: ${taskId(row)} is already ${row.status}` : 'Claim the task before completing it, or reconcile eligible imported/human-only work', 4);
   unblocked(s, row);
-  // A human may always close.
-  if (!human(s)) requireWordsCleared(s, row);
-  // T2436: Johan's feedback is closed with a line that says where he can check it. T2835: beside it, an agent's own closing
+  if (advisory || !human(s)) requireWordsCleared(s, row);
+  // T2436: a human's feedback is closed with a line that says where he can check it. T2835: beside it, an agent's own closing
   // note holds an Evidence or No evidence line (asked by the done command). A human is never refused.
-  if (!human(s)) requireLines(taskId(row), {
-    evidence: Boolean(options.evidence) && !evidenceOf(closingNotes(s, taskId(row), s.requireActor())),
+  if (advisory || !human(s)) requireLines(taskId(row), {
+    evidence: !advisory && Boolean(options.evidence) && !evidenceOf(closingNotes(s, taskId(row), s.requireActor())),
     verify: Boolean(row.johan_feedback) && !verifyOf(closingNotes(s, taskId(row))),
   });
   check(!row.review_required || row.reviewed_by, 'This task needs an approved review before completion', 4);
   if (options.ref !== undefined) text(options.ref, 'reference', 1000);
   check(options.disposition === undefined || CLOSE_DISPOSITIONS.includes(options.disposition), `--disposition takes ${CLOSE_DISPOSITIONS.join(' or ')}`, 2);
+}
+
+function writeCompletion(s: Store, row: Row, options: CompletionOptions, advisory?: AdvisoryCompletion): Row {
   // T3105: with close confirmers named, an agent's done is a proposal: the task is done (its role is free, the tasks
   // after it are released) and closing until a second session confirms it. A human's done is the close itself.
-  const at = now(), proposed = workspaceSettings(s).close_confirmers.length > 0 && !human(s);
-  const done = change(s, row, { status: 'done', lease_until: null, completed_at: at, closing_since: proposed ? at : null, closed_by: s.requireActor(), confirmed_at: null }, 'completed', {
+  const at = now(), proposed = workspaceSettings(s).close_confirmers.length > 0 && (advisory || !human(s));
+  const done = change(s, row, { status: 'done', lease_until: null, completed_at: at, closing_since: proposed ? at : null, closed_by: advisory?.role ?? s.requireActor(), confirmed_at: null }, 'completed', {
     ref: options.ref ?? null, ...(proposed ? { closing: true } : {}), ...(options.disposition === undefined ? {} : { disposition: options.disposition }),
+    ...(advisory ? { advisory_event: advisory.event, claimed_version: advisory.claimVersion, role: advisory.role } : {}),
   });
   // T3033: the figures of this closing, in the same transaction as the done itself.
   recordClosing(s, s.task(taskId(row)));
   return done;
+}
+
+function completeTask(s: Store, row: Row, options: CompletionOptions, allowOpen: boolean): Row {
+  checkCompletion(s, row, options, allowOpen);
+  return writeCompletion(s, row, options);
+}
+
+/** Called under the writer lock after the launcher or reconciler verifies acceptance for this claim. */
+export function completeGeminiReviewClaim(s: Store, task: string, advisory: AdvisoryCompletion, followUp?: string, allowRelease = false): Row | undefined {
+  const row = s.task(task);
+  check(row.version === advisory.claimVersion && row.status === 'doing' && row.owner === advisory.role &&
+    row.for_role === advisory.role && row.lease_until && row.work_type === 'review' && !row.human_only &&
+    !pendingHandoff(s, row), 'Gemini advisory claim changed; inspect the task', 4);
+  const options = { ref: followUp ?? advisory.event, disposition: 'work' };
+  try { checkCompletion(s, row, options, false, true); }
+  catch (error) {
+    if (allowRelease && error instanceof AppError && error.code === 4) return;
+    throw error;
+  }
+  // Keep the operator as the audit actor and the Gemini worker as the closer for confirmation.
+  change(s, row, {}, 'note', { note: closingNote({
+    result: followUp ? `Gemini advisory completed for ${followUp}.` : 'Gemini advisory completed.',
+    evidence: `Accepted Gemini advisory recorded in ${advisory.event}.`,
+  }) });
+  return writeCompletion(s, s.task(task), options, advisory);
 }
 /** T2835: the warnings of the Evidence line a done task was closed with: paths in it that are not on disk. */
 export function evidenceWarnings(s: Store, task: string): string[] {
@@ -682,6 +748,29 @@ export interface BlockOptions { kind: string; waitingOn: string; body: string }
 export function blockTask(s: Store, task: string, options: BlockOptions): Row {
   return s.tx(() => { const row = s.task(task); workOnly(row); return block(s, row, options, writable(s, row)); });
 }
+/** A hold a command puts on a task by itself, whoever may edit the task (T4938: an export to a PC). The caller checks who may run it. */
+export function holdTask(s: Store, row: Row, waitingOn: string, body: string): string {
+  workOnly(row);
+  return String(block(s, row, { kind: 'other', waitingOn, body }, s.requireActor()).id);
+}
+const openHold = (s: Store, hold: string | undefined): Row | undefined => hold ? s.get("SELECT * FROM blockers WHERE workspace_id=? AND id=? AND status='open'", s.ws, id(hold, 'B')) : undefined;
+export const holdOpen = (s: Store, hold: string | undefined): boolean => !!openHold(s, hold);
+/** Whether a blocker is an export's hold: a PC may be doing the task, so only the import or a human ends it. */
+const exportHold = (s: Store, task: string, hold: string): boolean => !!s.get("SELECT 1 FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='remote-export-start' AND json_extract(detail,'$.hold')=? LIMIT 1", s.ws, task, hold);
+/** What an open hold waits on, once that has a name of its own. */
+export function nameHold(s: Store, hold: string, waitingOn: string): void {
+  const b = openHold(s, hold);
+  if (!b) return;
+  text(waitingOn, 'waiting on', 500);
+  s.run('UPDATE blockers SET waiting_on=? WHERE workspace_id=? AND id=?', waitingOn, s.ws, b.id);
+  s.index('blocker', hold, `T${b.task_id} waits on ${waitingOn}`, b.body, { role: waitingOn, status: 'open', updated_at: now() });
+}
+/** Lifts a hold of holdTask's; false when somebody has resolved it already. */
+export function liftHold(s: Store, hold: string | undefined, note: string): boolean {
+  const b = openHold(s, hold);
+  if (b) resolve(s, b, note);
+  return !!b;
+}
 // A question on a topic keeps its blocker for the human queue, but the topic stays open (T1419).
 function block(s: Store, row: Row, options: BlockOptions, actor: string): Row {
   const task = taskId(row);
@@ -732,6 +821,7 @@ export function resolveBlocker(s: Store, blockerId: string, note: string): Row {
     // A hold a human placed is cleared by a human or the role it waits on, not by the task's holder (T2989).
     // The role that made a blocker knows what it waited for, so it may clear it after the task went on to others (T3124).
     const heldByHuman = s.role(blocker.created_by).kind === 'human';
+    check(human(s) || !exportHold(s, taskId(task), `B${blocker.id}`), `${taskId(task)} is with a PC (${blocker.waiting_on}): sassato remote import lifts this block once the report is read. To take the work back, close the issue on GitHub and have the import run; only a human may resolve it here`, 3);
     check(human(s) || blocker.waiting_on === actor || blocker.created_by === actor || (!heldByHuman && (task.owner === actor || unownedEditor(task, actor))), heldByHuman ? 'A hold a human placed is resolved by a human or the role it waits on' : 'Only a task editor, the role that made the blocker, the waiting role or a human can resolve this blocker', 3);
     check(!s.get("SELECT 1 FROM questions WHERE workspace_id=? AND blocker_id=? AND status='pending'", s.ws, blocker.id), 'Answer the linked human question instead of resolving its blocker directly', 4);
     return resolve(s, blocker, note);
@@ -809,7 +899,7 @@ const seenTask = (seen: SeenClosed | undefined, task: Row): boolean => seen === 
 export function reachesWorker(s: Store, task: Row, recipients: string[] | 'all'): boolean {
   const relays = workspaceSettings(s).guard_relays;
   const named = recipients === 'all' ? s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(row => String(row.name)) : recipients;
-  return named.some(role => role !== s.actor && role !== task.owner && !relays.includes(role) && s.role(role).kind !== 'human');
+  return named.some(role => isKind(role) || role !== s.actor && role !== task.owner && !relays.includes(role) && s.role(role).kind !== 'human');
 }
 function closedLine(s: Store, task: Row): string {
   const last = s.get("SELECT actor,created_at,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='note' ORDER BY id DESC LIMIT 1", s.ws, `T${task.id}`);
@@ -1151,7 +1241,7 @@ export function aged(row: Row, askedAt: string, touchedAt: string, at = Date.now
   return { ...row, age_days: age, touched_at: touchedAt, untouched: at - Date.parse(touchedAt) > UNTOUCHED_DAYS * day };
 }
 // A human's queue is shown whole unless --limit asks for fewer, and a cut says how many it left out:
-// a silent default of 50 hid three of Johan's 53 questions (T1379).
+// a silent default of 50 hid three of a human's 53 questions (T1379).
 export function humanQueue(s: Store, options: { limit?: number; forRole?: string; untouched?: boolean; agentNextSteps?: boolean; cut?: (hidden: number) => void } = {}): Row[] {
   const limit = options.limit === undefined ? null : integer(options.limit, 'limit', 1, 1000);
   return s.snapshot(() => {

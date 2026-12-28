@@ -26,7 +26,7 @@ export function installReplayConfiguration(s: Store): Row {
   const settings = workspaceSettings(s) as unknown as Row;
   const keys = ['default_human','orchestrator','human_relays','open_work_roles','named_roles','placement_roles',
     'placement_start_roles','supervised_roles','replace_roles','actuate_roles','real_roles','finish_roles','restart_roles',
-    'guard_relays','said_relays','advisor','checks','close_confirmers'];
+    'guard_relays','said_relays','advisor','checks','close_confirmers','workers','workers_names'];
   const config = {
     ...Object.fromEntries(keys.map(key => [key, settings[key]])),
     roles: s.all(`SELECT name,kind,provider,model,reasoning_effort,sandbox_mode,approval_policy,permission_mode,viewer

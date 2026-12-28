@@ -1,3 +1,6 @@
+import { releaseWait } from './supervisor-release.js';
+import { verifyReservations, type Observation } from './supervisor-isolation.js';
+import type { Asked } from './supervisor-start.js';
 // Experimental fixture protocol only. No CLI path supplies a real-provider
 // adapter here; production providers remain observe-only until independently gated.
 import { randomBytes,randomUUID } from 'node:crypto';
@@ -8,6 +11,7 @@ import { check,now,text } from './errors.js';
 import { activeStop,stopStatus } from './control.js';
 import { processIdentity,sessionState } from './coordination.js';
 import { isOwnedUnblockedOpenTask, registeredCheckout } from './checkouts.js';
+import { assertRead, type ReadRef } from './supervisor-reads.js';
 import { workerTokenHash } from './managed-generation.js';
 import { getSupervisorPolicy,type SupervisorPolicy } from './supervisor-policy.js';
 import { requireSupervisorLease,type SupervisorLease } from './supervisor-locks.js';
@@ -20,10 +24,11 @@ import { firstBusyJob,settleOrphans } from './jobs.js';
 import { positivelyGone } from './supervisor-monitor.js';
 import { assertNoOrdinaryLauncher } from './launch-admission.js';
 import { getNotificationProgress,seedFirstLaunchProgress } from './notification-progress.js';
-import { openStart } from './supervisor-start.js';
+import { noPlace, openStart, takesPlace } from './supervisor-start.js';
+import { applyNext,configurationWith,remoteControlNow } from './role-next.js';
 
 const canonicalLock=(path:string)=>resolve(realpathSync(dirname(path)),basename(path));
-export interface FixtureLaunch {role:string;task:string;checkout:string;directory:string;configuration:Row;idempotency_key:string;start_request?:number}
+export interface FixtureLaunch {role:string;task:string;checkout:string;directory:string;configuration:Row;idempotency_key:string;start_request?:number;/** T4727: the read this start is for, as its request has it */read?:ReadRef}
 export interface FixtureLaunchSecret {worker_id:string;transition_id:string;generation:number;new_intent:boolean;worker_token?:string;launch_token?:string}
 // Supplied only by a deterministic fixture adapter. This is never real-provider
 // containment evidence and cannot enable a production adapter or signaling path.
@@ -43,6 +48,7 @@ export function pendingStoppedRecovery(s:Store,controller:string):string[] {
 export class FixtureController {
   private readonly policy:SupervisorPolicy;
   private recoveryPending=false;
+  get needsRecovery():boolean { return this.recoveryPending; }
   private existingIntent(transition:Row):FixtureLaunchSecret {
     return {worker_id:transition.worker_id,transition_id:transition.id,generation:transition.generation,new_intent:false};
   }
@@ -53,6 +59,8 @@ export class FixtureController {
   }
   /** What moved a live generation's assignment from under it, if anything: its task closed, handed on or made human-only. */
   private assignmentMoved(worker:Row,context:Row):string|undefined {
+    // T4727: a reader's assignment is a submission, which its author's later steps on the task do not move.
+    if(context.read)return undefined;
     const task=this.s.task(context.task_id);
     if(task.owner===worker.role && ['doing','review'].includes(task.status) && !task.human_only)return undefined;
     return `${worker.role}'s task T${task.id} is ${task.status}${task.owner===worker.role?'':`, owned by ${task.owner??'nobody'}`}${task.human_only?', human-only':''}`;
@@ -60,7 +68,7 @@ export class FixtureController {
   private refreshActiveContext(worker:Row,context:Row):Row {
     const moved=this.assignmentMoved(worker,context);
     check(!moved,`Active assignment changed (${moved}); human reconciliation is required: once the role's session has ended, a human runs 'sassato supervise retire ${worker.role} --reason TEXT'`,4);
-    return {...captureHandoverSnapshot(this.s,worker.role,context,'handover').snapshot,task_id:context.task_id,evidence_kind:context.evidence_kind};
+    return {...captureHandoverSnapshot(this.s,worker.role,context,'handover').snapshot,task_id:context.task_id,evidence_kind:context.evidence_kind,...(context.read?{read:context.read}:{})};
   }
   constructor(private readonly s:Store,private readonly controllerLease:SupervisorLease) {
     const policy=getSupervisorPolicy(s);check(policy,'A human must configure bounded supervisor policy first',3);this.policy=policy;
@@ -71,6 +79,12 @@ export class FixtureController {
       if(prior && (prior.pid!==process.pid || prior.process_start!==processIdentity(process.pid))) {
         check(prior.pid && prior.process_start && positivelyGone(prior.pid,prior.process_start),'Previous controller identity is live or uncertain; the OS lock alone does not grant takeover',4);
         this.recoveryPending=!!s.get("SELECT id FROM managed_workers WHERE controller_id=? LIMIT 1",policy.controller_id);
+      }
+      // A partial recovery belongs to just the first start under these leases. The next
+      // controller, even in this process, must reconcile again before any lifecycle work.
+      if(prior && !this.recoveryPending){
+        const last=s.get("SELECT detail FROM events_all WHERE workspace_id=? AND entity='managed-controller' AND entity_id=? AND action='fixture-reconciled' ORDER BY id DESC LIMIT 1",s.ws,policy.controller_id);
+        this.recoveryPending=!!last && JSON.parse(last.detail).workers.some((worker:Row)=>worker.reserved);
       }
       if(!prior)s.run('INSERT INTO managed_controllers(id,workspace_id,role,lock_path,pid,process_start,created_at) VALUES(?,?,?,?,?,?,?)',policy.controller_id,s.ws,s.requireActor(),controllerLease.path,process.pid,processIdentity(process.pid),now());
       else if(!this.recoveryPending)s.run('UPDATE managed_controllers SET pid=?,process_start=? WHERE id=?',process.pid,processIdentity(process.pid),policy.controller_id);
@@ -84,13 +98,14 @@ export class FixtureController {
     check(!this.recoveryPending || recovery,'Controller recovery must reconcile existing generations before lifecycle work',4);
     if(maintenance) {requireSupervisorLease(maintenance,'exclusive');check(maintenance.path===canonicalLock(this.policy.maintenance_lock),'Maintenance lock differs from human policy',4);}
   }
-  async reconcileController(maintenance:SupervisorLease,resumedRole?:string):Promise<Row[]> {
+  async reconcileController(maintenance:SupervisorLease,resumedRole?:string,first?:{role:string;request:Asked;io:Observation}):Promise<Row[]> {
     const takeover=resumedRole===undefined;
     this.authorize(maintenance,takeover);
     const actor=this.s.requireActor();
     check(!activeStop(this.s,[actor]),`STOP covers the controller ${actor}`,4);
     const workers=this.s.all('SELECT * FROM managed_workers WHERE workspace_id=? AND controller_id=? AND (? IS NULL OR role=?) ORDER BY role',this.s.ws,this.policy.controller_id,resumedRole??null,resumedRole??null);
-    check(workers.length<=this.policy.maximum_workers,'Existing worker count exceeds human policy',4);
+    check(workers.map(w=>w.role as string).filter(takesPlace(this.s)).length<=this.policy.maximum_workers,'Existing worker count exceeds human policy',4);
+    const reserved=first && takeover ? verifyReservations(this.s,first.role,first.request,first.io) : [];
     const observations:Row[]=[];
     const stopped=new Set<string>();
     const skipStopped=(role:string):boolean=>{
@@ -102,6 +117,7 @@ export class FixtureController {
       check(this.policy.worker_roles.includes(worker.role),'Existing role is outside human policy',4);
       // Its role and checkout stay reserved. Recovery for other roles must leave this generation alone.
       if(skipStopped(worker.role))continue;
+      if(reserved.some(r=>r.worker===worker.id))continue;
       const transition=this.s.get('SELECT * FROM managed_transitions WHERE worker_id=? AND generation=? ORDER BY created_at DESC,rowid DESC LIMIT 1',worker.id,worker.generation);
       check(transition,'Generation has no durable transition; ownership is unproven',4);
       const payload=JSON.parse(transition.payload),effectiveState=payload.suspended_from??worker.state;
@@ -113,7 +129,7 @@ export class FixtureController {
       // and its record keeps its role and checkout from any launch.
       // T3151 and T3196: a record whose task moved on, or that was recorded under another configuration (a provider
       // setting changed since), is left as recorded, for a human, named, instead of holding up recovery
-      // for every role. That holds in every state, a ready record with no process as much as a live one (T3196, Fable): the
+      // for every role. That holds in every state, a ready record with no process as much as a live one (T3196): the
       // recovery only reads it, and every step that would act on it (its drain, its retirement, its release) runs its own
       // snapshot check and refuses with the same named message, while its record keeps its role and checkout from any launch.
       // A supervised version update keeps the original launch evidence until generation advance.
@@ -171,8 +187,9 @@ export class FixtureController {
         const {context,...rest}=observation;
         recovered.push(rest);
       }
-      const workers=[...recovered,...Array.from(stopped,role=>({role,stopped:true}))];
-      const evidence_kind=recovered.every(o=>o.evidence_kind===FIXTURE)?FIXTURE:SUPERVISED;
+      if(first && takeover)verifyReservations(this.s,first.role,first.request,first.io,reserved);
+      const workers=[...recovered,...reserved.map(r=>({...r,reserved:true})), ...Array.from(stopped,role=>({role,stopped:true}))];
+      const evidence_kind=!reserved.length && recovered.every(o=>o.evidence_kind===FIXTURE)?FIXTURE:SUPERVISED;
       if(takeover){
         this.s.run('UPDATE managed_controllers SET pid=?,process_start=? WHERE id=?',process.pid,processIdentity(process.pid),this.policy.controller_id);
         this.s.event('managed-controller',this.policy.controller_id,'fixture-reconciled',{workers,evidence_kind});
@@ -198,27 +215,35 @@ export class FixtureController {
     check(!activeStop(this.s,[role,this.s.requireActor()]),'STOP prevents fixture lifecycle work',4);
   }
   /** `start` is the human start command: without it only a fixture generation is ever launched first. */
-  /** `still`: the caller's own conditions, read in the transaction that writes the intent; it throws to refuse. */
-  async beginLaunch(input:FixtureLaunch,maintenance:SupervisorLease,start=false,still?:()=>void):Promise<FixtureLaunchSecret> {
+  /** Observe after the final await, then validate inside the intent transaction. */
+  async beginLaunch(input:FixtureLaunch,maintenance:SupervisorLease,start=false,observe?:()=>()=>void):Promise<FixtureLaunchSecret> {
     this.authorize(maintenance);this.permitted(input.role,input.checkout);text(input.idempotency_key,'idempotency key',200);
     const kind=input.configuration.evidence_kind,permittedKind=()=>check(kind===FIXTURE || start && allowedKind(this.s,input.role,{evidence_kind:kind,configuration:input.configuration}),'Real providers have no enabled management adapter',4);
     permittedKind();
     const task=this.s.task(input.task),open=start && kind===SUPERVISED && isOwnedUnblockedOpenTask(this.s,task,input.role);
-    check(open || task.owner===input.role && ['doing','review'].includes(task.status) && !task.human_only,'Launch must preserve an existing agent-owned assignment',3);
+    // T4727: a read is started on the request that names its submission, never on the ownership of the task.
+    const reading=()=>{
+      const request=start && kind===SUPERVISED && input.read?openStart(this.s,input.role):undefined;
+      if(!request?.read || request.id!==input.start_request || request.task!==input.task || request.read.submission!==input.read!.submission || request.read.kind!==input.read!.kind)return false;
+      assertRead(this.s,input.role,input.task,request.read,{model:request.model??null,advisor:request.advisor??null});return true;
+    };
+    check(input.read?reading():open || task.owner===input.role && ['doing','review'].includes(task.status) && !task.human_only,'Launch must preserve an existing agent-owned assignment',3);
     const humanStart=()=>{
       if(!start || kind!==SUPERVISED || input.start_request===undefined)return false;
       const request=openStart(this.s,input.role);
       return request?.id===input.start_request && request.task===input.task && request.checkout===input.checkout &&
         !!this.s.get("SELECT 1 FROM events e JOIN roles r ON r.workspace_id=e.workspace_id AND r.name=e.actor WHERE e.workspace_id=? AND e.id=? AND r.kind='human'",this.s.ws,request.id);
     };
-    const capture=():Row=>({...captureSupervisorSnapshot(this.s,input.role,input.checkout,input.directory,input.configuration),task_id:input.task,evidence_kind:kind});
+    const capture=():Row=>({...captureSupervisorSnapshot(this.s,input.role,input.checkout,input.directory,input.configuration),task_id:input.task,evidence_kind:kind,...(input.read?{read:input.read}:{})});
     const needsSeed=humanStart() && !getNotificationProgress(this.s,input.role) && !this.s.get('SELECT 1 FROM sessions WHERE role=? LIMIT 1',input.role);
     let context=needsSeed?null:capture();
     await this.assertIdle(input.role,maintenance);
+    const still=observe?.();
     return this.s.tx(()=>{
       this.authorize(maintenance);this.permitted(input.role,input.checkout);permittedKind();still?.();
       if(context)assertSupervisorReservation(this.s,input.role,context);
-      if(open)check(isOwnedUnblockedOpenTask(this.s,this.s.task(input.task),input.role),'The open task is no longer available for first launch',4);
+      if(input.read)check(reading(),'The read this start was asked for is no longer the one requested',4);
+      else if(open)check(isOwnedUnblockedOpenTask(this.s,this.s.task(input.task),input.role),'The open task is no longer available for first launch',4);
       const existing=this.s.get('SELECT * FROM managed_workers WHERE role=?',input.role);
       if(existing){
         const prior=this.s.get('SELECT * FROM managed_transitions WHERE worker_id=? AND idempotency_key=?',existing.id,input.idempotency_key);
@@ -232,7 +257,7 @@ export class FixtureController {
       assertNoOrdinaryLauncher(this.s,input.role);
       const sessions=this.s.all('SELECT * FROM sessions WHERE role=?',input.role);
       check(sessions.every(row=>row.pid && row.process_start && ['ended','stale'].includes(sessionState(row))),'Existing live or unknown terminals are observe-only',4);
-      check(Number(this.s.get("SELECT count(*) n FROM managed_workers WHERE controller_id=? AND state NOT IN ('exited','stopped')",this.policy.controller_id)!.n)<this.policy.maximum_workers,'Human worker limit reached',4);
+      const full=noPlace(this.s,input.role);check(!full,`Human worker limit reached: ${full}`,4);
       if(!context){
         const fresh=this.s.task(input.task);
         check(fresh.owner===input.role && fresh.status===task.status && !fresh.human_only,'Launch assignment changed during idle checks',4);
@@ -383,14 +408,22 @@ export class FixtureController {
     await this.assertIdle(worker.role,maintenance);
     return this.s.tx(()=>{
       this.authorize(maintenance);const fresh=this.transition(id),current=this.worker(worker.id);this.permitted(worker.role,context.checkout_id);permittedKind();
+      check(!releaseWait(this.s),'Supervisor build changed before generation advance',4);
       check(fresh.state===transition.state && current.state===worker.state && fresh.retry_count===transition.retry_count && fresh.bootstrap_released_at===transition.bootstrap_released_at,'Transition changed before generation advance',4);
       check(retry?fresh.bootstrap_pid && fresh.bootstrap_start && positivelyGone(fresh.bootstrap_pid,fresh.bootstrap_start):current.pid && current.process_start && positivelyGone(current.pid,current.process_start),'Old process exit is no longer conclusive',4);
       assertSupervisorReservation(this.s,worker.role,context);
+      // T4672: a change a human stored for the next start. Every check above was made with the role as it was.
+      const settings=retry?undefined:applyNext(this.s,worker.role,{worker_id:worker.id,generation:worker.generation+1});
+      const settled=settings?configurationWith(this.s,worker.role,context.configuration,settings):context.configuration;
+      const configuration=retry?settled:remoteControlNow(this.s,worker.role,settled);
+      if(configuration!==context.configuration){
+        context={...context,configuration,configuration_digest:supervisorDigest(configuration)};
+      }
       const secret={worker_id:worker.id,transition_id:id,generation:worker.generation+1,new_intent:true,worker_token:randomBytes(32).toString('hex'),launch_token:randomBytes(32).toString('hex')},at=now();
       this.s.run("UPDATE managed_workers SET generation=?,token_hash=?,state='starting',pid=NULL,process_start=NULL,context=?,configuration_digest=?,updated_at=? WHERE id=?",secret.generation,workerTokenHash(secret.worker_token),JSON.stringify(context),context.configuration_digest,at,worker.id);
       const {ready_context,ready_barrier,ready_declaration,exit_observation,drain_nonce,holder_pid,holder_start,...rest}=payload;
       this.s.run("UPDATE managed_transitions SET generation=?,state='starting',launch_token_hash=?,bootstrap_pid=NULL,bootstrap_start=NULL,bootstrap_released_at=NULL,retry_count=?,payload=?,updated_at=? WHERE id=?",secret.generation,workerTokenHash(secret.launch_token),retry?1:0,JSON.stringify({...rest,context,previous_handoff:payload.previous_handoff??(ready_context?{ready_context,ready_barrier,ready_declaration,exit_observation,drain_nonce}:undefined),bootstrap_deadline:new Date(Date.now()+120000).toISOString(),previous_generation:worker.generation}),at,id);
-      this.s.event('managed-transition',id,retry?'fixture-startup-retry-intent':'fixture-replacement-intent',{generation:secret.generation,previous_generation:worker.generation,provider_update:update,evidence_kind:context.evidence_kind});return secret;
+      this.s.event('managed-transition',id,retry?'fixture-startup-retry-intent':'fixture-replacement-intent',{generation:secret.generation,previous_generation:worker.generation,provider_update:update,...(settings?{settings:{from:settings.from,to:settings.to}}:{}),evidence_kind:context.evidence_kind});return secret;
     });
   }
   async releaseBootstrap(transitionId:string,maintenance:SupervisorLease):Promise<Row> {
@@ -401,6 +434,7 @@ export class FixtureController {
     assertSupervisorSnapshot(this.s,worker.role,payload.context);await this.assertIdle(worker.role,maintenance);
     return this.s.tx(()=>{
       this.authorize(maintenance);const fresh=this.transition(transitionId);
+      check(!releaseWait(this.s),'Supervisor build changed before bootstrap release',4);
       assertSupervisorReservation(this.s,worker.role,payload.context);
       check(allowedKind(this.s,worker.role,payload.context),'Real provider release is disabled',4);
       check(fresh.state==='starting' && fresh.bootstrap_pid && fresh.bootstrap_start && processIdentity(fresh.bootstrap_pid)===fresh.bootstrap_start,'Bootstrap self-registration is missing or uncertain; do not spawn another',4);

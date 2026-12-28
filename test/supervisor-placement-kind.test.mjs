@@ -17,7 +17,7 @@ import { registerCheckout } from '../dist/checkouts.js';
 import { workerTokenHash } from '../dist/managed-generation.js';
 import { endUnclaimedHolds, HOLD_TAKE_MS, OFFER_MS, placementRound, PLACEMENT } from '../dist/supervisor-placement.js';
 import { assertFinishStart, startNext } from '../dist/supervisor-next.js';
-import { openStart } from '../dist/supervisor-start.js';
+import { openStart, placesTaken } from '../dist/supervisor-start.js';
 import { holdOf } from '../dist/kinds.js';
 
 // T4240: work for a kind (NAME-*) through the placement step, in synthetic rounds. Slots are opus-1..3 (opus) and
@@ -119,6 +119,7 @@ test('a fresh live slot is offered kind work once, nothing assigned; the offer l
   const id = f.kind('Offer me'), now = Date.now();
   const [o] = f.round(now);
   assert.equal(o.outcome, 'offered'); assert.equal(o.role, 'opus-2'); assert.equal(o.until, now + OFFER_MS);
+  assert.deepEqual([...placesTaken(f.s)], ['opus-2'], 'an offer takes no place of its own (T4726)');
   assert.equal(f.s.task(id).owner, null);
   assert.equal(f.mails('opus-2', id).length, 1);
   // Still standing a moment before its end: a wait, said once, and no second mail.
@@ -128,6 +129,7 @@ test('a fresh live slot is offered kind work once, nothing assigned; the offer l
   // At its end it lapses; the same generation is not offered it again, and a fresh slot is started.
   const [s] = f.round(now + OFFER_MS);
   assert.equal(s.outcome, 'fresh-start'); assert.equal(s.role, 'opus-3');
+  assert.deepEqual([...placesTaken(f.s)], ['opus-2', 'opus-3'], 'the lapse gives none back: the worker still runs');
   assert.equal(f.mails('opus-2', id).length, 1);
 });
 
@@ -181,12 +183,13 @@ test('a claim between the plan and its write leaves placement writing nothing (T
   f.live('opus-2');
   const id = f.kind('Raced');
   const mine = f.slot('opus-2'), real = f.s.tx.bind(f.s);
-  // The round's first transaction settles offers; the second is the write: the claim lands between plan and write.
+  // With no offer to settle the round's first transaction is the write (T5100): the claim lands between plan and write.
   let n = 0;
-  f.s.tx = (fn) => { if (++n === 2) takeTask(mine, id); return real(fn); };
+  f.s.tx = (fn) => { if (++n === 1) takeTask(mine, id); return real(fn); };
   const placed = f.round();
   f.s.tx = real;
   assert.deepEqual(placed.filter((p) => p.task === id), []);
+  assert.ok(n >= 1, 'the round went as far as the write');
   assert.equal(f.s.task(id).owner, 'opus-2'); assert.equal(f.events('offered').length, 0);
 });
 

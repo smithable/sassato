@@ -6,15 +6,15 @@
 import type { Row, Store } from './storage.js';
 import { getCheckpoint } from './checkpoints.js';
 import { SUPERVISED } from './supervisor-kind.js';
-import { openStart, START } from './supervisor-start.js';
+import { askStart, openStart } from './supervisor-start.js';
 import { retireHeld, type RetireIo } from './supervisor-retire.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { coordinators, workspaceSettings } from './workspace-settings.js';
 import { activeStop } from './control.js';
 import { check } from './errors.js';
 import { inspectCheckout, isOwnedUnblockedOpenTask } from './checkouts.js';
 
 export const RESTART = 'supervisor-restart';
-/** Tries before the role is blocked and the chain told (Fable, M10106). */
+/** Tries before the role is blocked and the chain told (M10106). */
 export const RESTART_TRIES = 3;
 /** Between two tries for one role. */
 export const RESTART_GAP_MS = 5 * 60_000;
@@ -86,6 +86,11 @@ export function restartDead(s: Store, w: Row, now: number, io: RestartIo): void 
     io.log({ event: 'restart', ...base, step: 'tries-reset', lived_minutes: Math.floor(lived_ms / 60_000) });
   }
   const launched = context.task_id as string, task = heldTask(s, role, launched), checkout = context.checkout_id as string;
+  // T4728: a worker that holds nothing is free for its next task; the orchestrator without one would be gone with nobody told.
+  if (!task && coordinators(workspaceSettings(s).orchestrator).includes(role)) {
+    io.log({ event: 'restart', ...base, step: 'stand-down', reason: 'the orchestrator holds no task' });
+    return io.block('restart refused', 'the generation is dead and the role holds no task to be started on: give it its standing task and start it again', { dead: `${w.id}:${generation}` });
+  }
   if (task && tries >= RESTART_TRIES) {
     // The block first: cut off between the two, the role stays blocked, never back to a fresh budget.
     io.block('restart gave up', `the generation died ${tries + 1} times; ${tries} restarts did not hold`, { dead: `${w.id}:${generation}` });
@@ -116,7 +121,8 @@ export function restartDead(s: Store, w: Row, now: number, io: RestartIo): void 
     check(!moved, 'The tasks of the role changed while the generation was looked at', 4);
     if (!task) return void s.event(RESTART, role, 'retired-idle', { ...base, reason });
     const ending = s.get("SELECT id,action FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action IN ('ending-silent','back-to-running') AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? ORDER BY id DESC LIMIT 1", s.ws, RESTART, role, w.id, generation);
-    s.event(START, role, 'requested', { task, checkout, by: 'restart', provider: w.provider, try: tries + 1, ...(ending?.action === 'ending-silent' ? { silent_record: ending.id } : {}) });
+    // No place is asked for: the dead generation's goes over to its restart in this transaction (T4726).
+    askStart(s, role, { task, checkout, by: 'restart', try: tries + 1, ...(ending?.action === 'ending-silent' ? { silent_record: ending.id } : {}) });
     s.event(RESTART, role, 'asked', { ...base, try: tries + 1, task, checkout, reason });
   };
   try { retireHeld(s, role, reason, io, 'restart', ask); }

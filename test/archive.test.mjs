@@ -11,6 +11,8 @@ import * as t from '../dist/tasks.js';
 import * as t_ from '../dist/tasks.js';
 import { taskText } from '../dist/pull-requests.js';
 import { saveNotificationProgress } from '../dist/notification-progress.js';
+import { tookSince } from '../dist/kinds.js';
+import { searchLog } from '../dist/log-search.js';
 import { dryRunArchive, runArchive, checkArchive, searchArchived, ARCHIVE_DAYS } from '../dist/archive.js';
 
 const OLD = new Date(Date.now() - 60 * 86_400_000).toISOString();
@@ -108,6 +110,43 @@ test('archive moves a copy, keeps the rest, and the check proves it', async t =>
   assert.throws(() => s.db.exec('DELETE FROM events WHERE id=1'), /append-only/);
 });
 function t_history(s, id) { return Number(s.get("SELECT count(*) AS n FROM events_all WHERE entity='task' AND entity_id=?", id).n); }
+
+test('a connection that remembered a search answers after an archive by another as a new one does (T5100)', async t => {
+  const { s, dir, db, ids } = build(t), open = () => { const x = new Store(db, 'reviewer'); x.use('demo'); return x; };
+  const running = open(), since = new Date(Date.parse(OLD) - 1000).toISOString();
+  t.after(() => running.close());
+  const both = (say) => { const fresh = open(); try { const answer = tookSince(fresh, 'builder', since); assert.equal(tookSince(running, 'builder', since), answer, say); return answer; } finally { fresh.close(); } };
+  assert.equal(both('before'), ids.done);
+  const file = await backup(s, dir);
+  // An archive that is rolled back: neither its own connection nor the running one keeps what was read meanwhile.
+  assert.equal(tookSince(s, 'builder', since), ids.done);
+  assert.throws(() => s.tx(() => {
+    as(s, 'human', () => runArchive(s, { backup: file, whileRunning: true }));
+    assert.notEqual(tookSince(s, 'builder', since), ids.done, 'seen as archived inside the transaction');
+    assert.equal(tookSince(running, 'builder', since), ids.done, 'and not outside it');
+    throw new Error('rolled back');
+  }), /rolled back/);
+  assert.equal(tookSince(s, 'builder', since), ids.done);
+  assert.equal(both('after an archive that was rolled back'), ids.done);
+  as(s, 'human', () => runArchive(s, { backup: file, whileRunning: true }));
+  assert.equal(s.get("SELECT 1 x FROM events WHERE entity='task' AND entity_id=? AND action='claimed'", ids.done), undefined, 'the claim was archived');
+  assert.notEqual(both('after the archive'), ids.done);
+  const last = as(s, 'reviewer', () => { const row = t_.addTask(s, { title: 'later', forRole: 'reviewer' }); t_.takeTask(s, row.id); return row.id; });
+  assert.equal(tookSince(running, 'reviewer', since), last, 'and new events are still seen');
+});
+
+test('nothing a rolled-back transaction wrote is remembered, however it was written (T5100)', t => {
+  const { s } = setup(t), find = () => searchLog(s, 'probe', (after, upto, found) => found ?? s.get("SELECT entity_id FROM events WHERE entity='probe' AND id>? AND id<=?", after, upto))?.entity_id;
+  assert.equal(find(), undefined);
+  const write = { store: () => s.event('probe', 'undone', 'seen'),
+    'the database itself': () => s.db.prepare("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,'probe','undone','builder','seen','{}',?)").run(s.ws, OLD) };
+  for (const [by, put] of Object.entries(write)) {
+    assert.throws(() => s.tx(() => { put(); assert.equal(find(), 'undone', by); throw new Error('undone'); }), /undone/);
+    assert.equal(find(), undefined, by);
+  }
+  s.event('probe', 'kept', 'seen'); // under a number the undone one had
+  assert.equal(find(), 'kept');
+});
 
 test('archive refuses without a fresh backup, for a non-human, while a waiter is armed, and moves nothing then', async t => {
   const { s, dir } = build(t);

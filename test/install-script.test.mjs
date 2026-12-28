@@ -316,3 +316,13 @@ ${fault}
     f.untouched();
   }
 });
+
+test('with no --into the export goes under the data folder, made when it is not there (T5289)', (t) => {
+  const f = fixture(t, { fake: true });
+  const data = join(f.dir, 'data'); const before = process.env.XDG_DATA_HOME;
+  process.env.XDG_DATA_HOME = data;
+  t.after(() => { if (before === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = before; });
+  const r = f.run('--commit', f.onMain, '--dry-run');
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.equal(existsSync(join(data, 'sassato', 'installs', `install-${f.onMain.slice(0, 8)}`, 'done')), true);
+});

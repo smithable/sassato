@@ -35,3 +35,8 @@ jobs:
         env:
           PLAYWRIGHT_CHANNEL: chrome
         run: node test/question-review.browser.mjs
+      - name: Sign in to the server's web app with a virtual passkey
+        if: ${{ !cancelled() }}
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
+        run: node test/server.browser.mjs

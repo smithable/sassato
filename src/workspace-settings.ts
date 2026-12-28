@@ -7,9 +7,17 @@ import { validateBusyChecks, type BusyCheck } from './busy-checks.js';
 /** The roles that coordinate (T4181): Fable, HA and the workspace's orchestrator. */
 export const coordinators = (role?: string | null) => role ? ['fable', 'hassist', role] : ['fable', 'hassist'];
 
-export interface WorkspaceSettings { orchestrator?: string | null; checks?: boolean; default_human: string | null; import_timezone: string; stop_file: string | null; busy_checks:BusyCheck[]; import_answer_markers:string[]; import_role_aliases:Record<string,string>; import_timezone_aliases:Record<string,string>; open_work_roles:string[]|null; digest_skip:Record<string,string[]>; autocompact:Record<string,number>; advisor:Record<string,string>; wake_mode:WakeMode; speed:WakeSpeed; wake_roles:Record<string,RoleWakePolicy>; codex_versions:string[]; spare_work:boolean; spare_providers:string[]; feedback_closers:string[]; close_confirmers:string[]; rule_relays:string[]; guard_relays:string[]; said_relays:string[]; said_viewers?:string[]; question_viewers?:Record<string,string[]>; changes_viewers?:string[]; stats_viewers?:string[]; release_evidence?:string; said_importers?:string[]; session_role_grant?:SessionRoleGrant; human_relays:Record<string,string[]>; pull_repositories:Record<string,string>; nudge_minutes:number; nudge_escalate:string|null; nudge_chain?:string[]; supervised_roles?:string[];urgent_confirm_seconds?:number;busy_cap_minutes?:number;free_nudge_minutes?:number;free_nudge_repeat_minutes?:number;replace_roles?:string[];real_roles?:string[]; finish_roles?:string[]; pick_start_roles?:string[]; placement_roles?:string[]; placement_start_roles?:string[]; restart_roles?:string[]; end_silent_roles?:string[]; actuate_roles?:string[]; handover_askers?:string[];
+export interface WorkspaceSettings { orchestrator?: string | null; checks?: boolean; default_human: string | null; import_timezone: string; stop_file: string | null; busy_checks:BusyCheck[]; import_answer_markers:string[]; import_role_aliases:Record<string,string>; import_timezone_aliases:Record<string,string>; open_work_roles:string[]|null; digest_skip:Record<string,string[]>; autocompact:Record<string,number>; advisor:Record<string,string>; wake_mode:WakeMode; speed:WakeSpeed; wake_roles:Record<string,RoleWakePolicy>; codex_versions:string[]; spare_work:boolean; spare_providers:string[]; feedback_closers:string[]; close_confirmers:string[]; rule_relays:string[]; guard_relays:string[]; said_relays:string[]; said_viewers?:string[]; question_viewers?:Record<string,string[]>; changes_viewers?:string[]; stats_viewers?:string[]; waits_viewers?:string[]; release_evidence?:string; answer_line?:string; said_importers?:string[]; session_role_grant?:SessionRoleGrant; human_relays:Record<string,string[]>; pull_repositories:Record<string,string>; nudge_minutes:number; nudge_escalate:string|null; nudge_chain?:string[]; supervised_roles?:string[];urgent_confirm_seconds?:number;busy_cap_minutes?:number;free_nudge_minutes?:number;free_nudge_repeat_minutes?:number;replace_roles?:string[];real_roles?:string[]; finish_roles?:string[]; pick_start_roles?:string[]; placement_roles?:string[]; placement_start_roles?:string[]; restart_roles?:string[]; end_silent_roles?:string[]; actuate_roles?:string[]; handover_askers?:string[];
   /** T4155: roles never counted as slots of a kind, besides the orchestrator, coordinators, controller and askers; and whether a slot named without --context is refused (warn by default). */
-  named_roles?:string[]; slot_context?:'warn'|'refuse'; replace_tells?:string[]; nudge_off:string[]; pace:Pace; pace_setters:string[]; quiet_hours:QuietHours|null }
+  named_roles?:string[]; slot_context?:'warn'|'refuse'; replace_tells?:string[]; nudge_off:string[]; remote_control?:string[]; pace:Pace; pace_setters:string[]; quiet_hours:QuietHours|null;
+  /** T4725: how many workers may run per model, in order of preference (docs/workers-per-model.md), and the roles that may change a number. */
+  workers?:WorkerEntry[]; workers_setters?:string[];
+  /** T4727: the names a human has moved under the setting: for these it decides, for every other name the lists above do. */
+  workers_names?:string[] }
+/** reviews_only (T4727): its workers are started for reads, never for build tasks. */
+export interface WorkerEntry { model:string; advisor:string|null; number:number; reviews_only?:true }
+/** The most a policy allows workers, so the most one number can be. */
+export const MAX_WORKERS=32;
 /** How hard quiet work is chased (T1800): the nudge's interval (null: nudge_minutes) and count, and the hours after
  * which a doing task with no write counts as standing still. Not the wake mode's speed. */
 export const PACES={low:{minutes:30,nudges:1,stallHours:8},normal:{minutes:null,nudges:2,stallHours:4},high:{minutes:5,nudges:3,stallHours:2}} as const;
@@ -95,7 +103,7 @@ export function validateSettings(s: Store, input: Row): WorkspaceSettings {
   const advisor:Record<string,string>={};
   for(const [role,model] of Object.entries(advice)) {
     if(!claude.has(role))continue;
-    check(validAdvisor(model),`advisor.${role} must be a model name such as opus or claude-opus-5-5`);
+    check(validAdvisor(model),`advisor.${role} must be a model name such as claude-opus-5-6`);
     advisor[role]=model as string;
   }
   // codex_versions (T1098): the Codex CLI versions a human has marked tested; a record only since T1193.
@@ -109,7 +117,7 @@ export function validateSettings(s: Store, input: Row): WorkspaceSettings {
   const closers=input.feedback_closers??[];
   check(Array.isArray(closers)&&closers.length<=16,'feedback_closers must list at most 16 role names');
   for(const role of closers)s.role(name(role));
-  // close_confirmers (T3105, Johan's H422): none, or two agent roles. The first confirms the close of any other role's task;
+  // close_confirmers (T3105, H422): none, or two agent roles. The first confirms the close of any other role's task;
   // the second the first's own and a human-only task's. Empty, a done closes at once, as before. Set by a human.
   const confirmers=input.close_confirmers??[];
   check(Array.isArray(confirmers)&&(confirmers.length===0||confirmers.length===2),'close_confirmers names two roles (the one that confirms the others\' closes, then the one that confirms its own), or none');
@@ -136,12 +144,17 @@ export function validateSettings(s: Store, input: Row): WorkspaceSettings {
   check(questionViewers!==null&&typeof questionViewers==='object'&&!Array.isArray(questionViewers)&&Object.keys(questionViewers).length<=4,'question_viewers must map at most 4 viewer roles to the humans whose questions they read');
   for(const [viewer,list] of Object.entries(questionViewers)){check(s.role(name(viewer)).viewer===1,'question_viewers is keyed by viewer roles only (role set NAME --viewer)');check(Array.isArray(list)&&list.length>=1&&list.length<=4&&new Set(list).size===list.length,'question_viewers names 1 to 4 humans per viewer, each once');for(const human of list)check(s.role(name(human)).kind==='human','question_viewers names humans, not agent roles');}
   // changes_viewers (T3798): the viewer roles that may run changes-page; release_evidence: the file the release timer writes. Both set by a human, none until then.
-  // stats_viewers (T3799): the same for stats-page.
-  const changesViewers=input.changes_viewers??[],statsViewers=input.stats_viewers??[],releaseEvidence=input.release_evidence??null;
+  // stats_viewers (T3799): the same for stats-page. waits_viewers (T5041): the same for waits-page.
+  const changesViewers=input.changes_viewers??[],statsViewers=input.stats_viewers??[],waitsViewers=input.waits_viewers??[],releaseEvidence=input.release_evidence??null;
   check(Array.isArray(changesViewers)&&changesViewers.length<=4,'changes_viewers must list at most 4 role names');
   for(const role of changesViewers)check(s.role(name(role)).viewer===1,'changes_viewers lists viewer roles only (role set NAME --viewer)');
   check(Array.isArray(statsViewers)&&statsViewers.length<=4,'stats_viewers must list at most 4 role names');
   for(const role of statsViewers)check(s.role(name(role)).viewer===1,'stats_viewers lists viewer roles only (role set NAME --viewer)');
+  check(Array.isArray(waitsViewers)&&waitsViewers.length<=4,'waits_viewers must list at most 4 role names');
+  for(const role of waitsViewers)check(s.role(name(role)).viewer===1,'waits_viewers lists viewer roles only (role set NAME --viewer)');
+  // answer_line (T5315): what the web view's questions page says about how the human answers; the terminal line until a human sets one.
+  const answerLine=input.answer_line??null;
+  check(answerLine===null||typeof answerLine==='string'&&answerLine.trim().length>0&&answerLine.length<=200&&!/[\u0000-\u001f\u007f]/.test(answerLine),'answer_line takes one line of at most 200 characters, or none');
   check(releaseEvidence===null||typeof releaseEvidence==='string'&&releaseEvidence.length<=1000&&releaseEvidence.startsWith('/')&&!/[\u0000-\u001f\u007f]/.test(releaseEvidence),'release_evidence takes the absolute path of the file the release timer writes, or none');
   // said_importers (T3649): the agent roles whose session may run said replies, which reads a transcript; set by a human, none until then.
   const saidImporters=input.said_importers??[];
@@ -197,7 +210,7 @@ export function validateSettings(s: Store, input: Row): WorkspaceSettings {
   const restart=input.restart_roles??[];
   check(Array.isArray(restart)&&restart.every(r=>typeof r==="string"&&real.includes(r))&&new Set(restart).size===restart.length,"restart_roles lists only roles in real_roles, each once");
   // end_silent_roles (T2425 slice 3 B): the roles among those whose live generation, silent past an unanswered ping and half an
-  // hour, the supervisor ends by TERM so that the restart takes over. Empty by default; on only after Johan's answer (H433).
+  // hour, the supervisor ends by TERM so that the restart takes over. Empty by default; on only after a human's answer (H433).
   const silentEnd=input.end_silent_roles??[];
   check(Array.isArray(silentEnd)&&silentEnd.every(r=>typeof r==="string"&&restart.includes(r))&&new Set(silentEnd).size===silentEnd.length,"end_silent_roles lists only roles in restart_roles, each once");
   // replace_tells (T2228 step 2b-ii): who is told when a replacement stops, the first urgently; else the nudge chain.
@@ -215,6 +228,11 @@ export function validateSettings(s: Store, input: Row): WorkspaceSettings {
   for(const role of named)s.role(name(role));
   const slotContext=input.slot_context??'warn';
   check(slotContext==='warn'||slotContext==='refuse','slot_context is warn or refuse');
+  // remote_control (T5833): the Claude roles launch starts with --remote-control, so a human reaches them from another
+  // device; nobody else gets it. A human sets it (role set ROLE --remote-control on|off). Not shown while empty.
+  const remote=input.remote_control??[];
+  check(Array.isArray(remote)&&remote.length<=64&&remote.every(r=>typeof r==='string'),'remote_control must list at most 64 role names');
+  const reached=[...new Set(remote)].filter(role=>claude.has(role));
   // nudge_off (T1539): roles never nudged, such as a role on demand for a human; a human sets it (role set ROLE
   // --nudge off). An entry for a role that no longer exists is dropped.
   const off=input.nudge_off??[];
@@ -225,10 +243,20 @@ export function validateSettings(s: Store, input: Row): WorkspaceSettings {
   check(isPace(pace),'pace must be low, normal or high');
   check(Array.isArray(setters)&&setters.length<=16,'pace_setters must list at most 16 role names');
   for(const role of setters)s.role(name(role));
+  // workers (T4725): the list and its setters by a human, a number by a role in workers_setters too (workers.ts reads the names).
+  const workers=input.workers??[],workersSetters=input.workers_setters??[];
+  check(Array.isArray(workers)&&workers.length<=MAX_WORKERS&&workers.every(e=>e&&typeof e==='object'&&validAdvisor(e.model)&&(e.advisor===null||validAdvisor(e.advisor))&&Number.isSafeInteger(e.number)&&e.number>=0&&e.number<=MAX_WORKERS&&(e.reviews_only===undefined||e.reviews_only===true)),`workers lists at most ${MAX_WORKERS} models, each with a number from 0 to ${MAX_WORKERS}`);
+  check(new Set(workers.map(e=>JSON.stringify([e.model,e.advisor]))).size===workers.length,'workers lists each model once');
+  check(Array.isArray(workersSetters)&&workersSetters.length<=16&&workersSetters.every(r=>typeof r==='string')&&new Set(workersSetters).size===workersSetters.length,'workers_setters lists at most 16 distinct role names');
+  for(const role of workersSetters)s.role(name(role));
+  // workers_names (T4727): a human's list, never a pattern. A coordinator, a named role and a person stay outside whatever they are called.
+  const workersNames=input.workers_names??[],apart=new Set([...coordinators(orchestrator),...named]);
+  check(Array.isArray(workersNames)&&workersNames.length<=64&&workersNames.every(r=>typeof r==='string')&&new Set(workersNames).size===workersNames.length,'workers_names lists at most 64 distinct role names');
+  for(const role of workersNames)check(s.role(name(role)).kind==='agent'&&!apart.has(role),`workers_names lists only workers; ${role} is a person, a coordinator or a named role`);
   // checks (docs/session-checks.md): off until a human turns it on.
   const checks=input.checks??false;
   check(typeof checks==='boolean','checks must be true or false');
-  return {...(orchestrator?{orchestrator}:{}),...(named.length?{named_roles:[...named]}:{}),...(slotContext==='refuse'?{slot_context:'refuse' as const}:{}),checks,pace,pace_setters:[...new Set(setters as string[])],quiet_hours:quietHours(input.quiet_hours??null),pull_repositories:{...repositories},nudge_minutes:nudge,nudge_escalate:escalate,...(chain.length>1?{nudge_chain:[...chain]}:{}),...(supervised.length?{supervised_roles:[...supervised]}:{}),...(input.urgent_confirm_seconds===undefined?{}:{urgent_confirm_seconds:urgentSeconds(input.urgent_confirm_seconds)}),...(input.busy_cap_minutes===undefined?{}:{busy_cap_minutes:busyCapMinutes(input.busy_cap_minutes)}),...(input.free_nudge_minutes===undefined?{}:{free_nudge_minutes:freeNudgeMinutes(input.free_nudge_minutes,'free_nudge_minutes',0)}),...(input.free_nudge_repeat_minutes===undefined?{}:{free_nudge_repeat_minutes:freeNudgeMinutes(input.free_nudge_repeat_minutes,'free_nudge_repeat_minutes',1)}),...(replace.length?{replace_roles:[...replace]}:{}),...(actuate.length?{actuate_roles:[...actuate]}:{}),...(real.length?{real_roles:[...real]}:{}),...(finish.length?{finish_roles:[...finish]}:{}),...(pickStart.length?{pick_start_roles:[...pickStart]}:{}),...(placement.length?{placement_roles:[...placement]}:{}),...(placementStart.length?{placement_start_roles:[...placementStart]}:{}),...(restart.length?{restart_roles:[...restart]}:{}),...(silentEnd.length?{end_silent_roles:[...silentEnd]}:{}),...(askers!==undefined?{handover_askers:[...askers]}:{}),...(tells.length?{replace_tells:[...tells]}:{}),nudge_off:[...new Set((off as string[]).filter(r=>roleNames.has(r)))],feedback_closers:[...new Set(closers as string[])],close_confirmers:[...confirmers as string[]],rule_relays:[...new Set(relays as string[])],guard_relays:[...new Set(guardRelays as string[])],said_relays:[...new Set(saidRelays as string[])],...(saidViewers.length?{said_viewers:[...new Set(saidViewers as string[])]}:{}),...(Object.keys(questionViewers).length?{question_viewers:Object.fromEntries(Object.entries(questionViewers).map(([viewer,list])=>[viewer,[...list]]))}:{}),...(changesViewers.length?{changes_viewers:[...new Set(changesViewers as string[])]}:{}),...(statsViewers.length?{stats_viewers:[...new Set(statsViewers as string[])]}:{}),...(releaseEvidence===null?{}:{release_evidence:releaseEvidence}),...(saidImporters.length?{said_importers:[...new Set(saidImporters as string[])]}:{}),...(sessionRoles?{session_role_grant:sessionRoles}:{}),human_relays:Object.fromEntries(Object.entries(humanRelays as Record<string,string[]>).map(([human,list])=>[human,[...new Set(list)]])),spare_work:spareWork,spare_providers:[...new Set(spareProviders as string[])],codex_versions:[...new Set(codex as string[])],wake_mode:wakeMode,speed,wake_roles,autocompact:kept,advisor,digest_skip:Object.fromEntries(Object.entries(skip).map(([role,kinds])=>[role,[...new Set(kinds as string[])]])),open_work_roles:openWork===null?null:[...new Set((openWork as unknown[]).map(String))],default_human:human,import_timezone:validateTimezone(input.import_timezone ?? 'UTC'),stop_file:input.stop_file == null ? null : text(input.stop_file,'stop file',4096),busy_checks:validateBusyChecks(input.busy_checks??[]),import_answer_markers:markers.map(marker=>text(marker,'import answer marker',200)),import_role_aliases:roleAliases,import_timezone_aliases:timezoneAliases};
+  return {...(orchestrator?{orchestrator}:{}),...(reached.length?{remote_control:reached}:{}),...(named.length?{named_roles:[...named]}:{}),...(slotContext==='refuse'?{slot_context:'refuse' as const}:{}),...(workers.length?{workers:workers.map(({model,advisor,number,reviews_only})=>({model,advisor,number,...(reviews_only?{reviews_only}:{})}))}:{}),...(workersNames.length?{workers_names:[...workersNames]}:{}),...(workersSetters.length?{workers_setters:[...workersSetters]}:{}),checks,pace,pace_setters:[...new Set(setters as string[])],quiet_hours:quietHours(input.quiet_hours??null),pull_repositories:{...repositories},nudge_minutes:nudge,nudge_escalate:escalate,...(chain.length>1?{nudge_chain:[...chain]}:{}),...(supervised.length?{supervised_roles:[...supervised]}:{}),...(input.urgent_confirm_seconds===undefined?{}:{urgent_confirm_seconds:urgentSeconds(input.urgent_confirm_seconds)}),...(input.busy_cap_minutes===undefined?{}:{busy_cap_minutes:busyCapMinutes(input.busy_cap_minutes)}),...(input.free_nudge_minutes===undefined?{}:{free_nudge_minutes:freeNudgeMinutes(input.free_nudge_minutes,'free_nudge_minutes',0)}),...(input.free_nudge_repeat_minutes===undefined?{}:{free_nudge_repeat_minutes:freeNudgeMinutes(input.free_nudge_repeat_minutes,'free_nudge_repeat_minutes',1)}),...(replace.length?{replace_roles:[...replace]}:{}),...(actuate.length?{actuate_roles:[...actuate]}:{}),...(real.length?{real_roles:[...real]}:{}),...(finish.length?{finish_roles:[...finish]}:{}),...(pickStart.length?{pick_start_roles:[...pickStart]}:{}),...(placement.length?{placement_roles:[...placement]}:{}),...(placementStart.length?{placement_start_roles:[...placementStart]}:{}),...(restart.length?{restart_roles:[...restart]}:{}),...(silentEnd.length?{end_silent_roles:[...silentEnd]}:{}),...(askers!==undefined?{handover_askers:[...askers]}:{}),...(tells.length?{replace_tells:[...tells]}:{}),nudge_off:[...new Set((off as string[]).filter(r=>roleNames.has(r)))],feedback_closers:[...new Set(closers as string[])],close_confirmers:[...confirmers as string[]],rule_relays:[...new Set(relays as string[])],guard_relays:[...new Set(guardRelays as string[])],said_relays:[...new Set(saidRelays as string[])],...(saidViewers.length?{said_viewers:[...new Set(saidViewers as string[])]}:{}),...(Object.keys(questionViewers).length?{question_viewers:Object.fromEntries(Object.entries(questionViewers).map(([viewer,list])=>[viewer,[...list]]))}:{}),...(changesViewers.length?{changes_viewers:[...new Set(changesViewers as string[])]}:{}),...(statsViewers.length?{stats_viewers:[...new Set(statsViewers as string[])]}:{}),...(waitsViewers.length?{waits_viewers:[...new Set(waitsViewers as string[])]}:{}),...(releaseEvidence===null?{}:{release_evidence:releaseEvidence}),...(answerLine===null?{}:{answer_line:answerLine}),...(saidImporters.length?{said_importers:[...new Set(saidImporters as string[])]}:{}),...(sessionRoles?{session_role_grant:sessionRoles}:{}),human_relays:Object.fromEntries(Object.entries(humanRelays as Record<string,string[]>).map(([human,list])=>[human,[...new Set(list)]])),spare_work:spareWork,spare_providers:[...new Set(spareProviders as string[])],codex_versions:[...new Set(codex as string[])],wake_mode:wakeMode,speed,wake_roles,autocompact:kept,advisor,digest_skip:Object.fromEntries(Object.entries(skip).map(([role,kinds])=>[role,[...new Set(kinds as string[])]])),open_work_roles:openWork===null?null:[...new Set((openWork as unknown[]).map(String))],default_human:human,import_timezone:validateTimezone(input.import_timezone ?? 'UTC'),stop_file:input.stop_file == null ? null : text(input.stop_file,'stop file',4096),busy_checks:validateBusyChecks(input.busy_checks??[]),import_answer_markers:markers.map(marker=>text(marker,'import answer marker',200)),import_role_aliases:roleAliases,import_timezone_aliases:timezoneAliases};
 }
 /** Digest entries a role may choose not to be woken by. Urgent mail, replies, answers, blockers, reviews and
  * stops are never skippable: they always need the role. */
@@ -260,21 +288,38 @@ export function setRoleNudge(s:Store,role:string,value:string):boolean {
     return value==='on';
   });
 }
+/** Whether launch starts a Claude role with Remote Control (T5833): off unless a human sets it for that role. */
+export function setRoleRemoteControl(s:Store,role:string,value:string):boolean {
+  check(value==='on'||value==='off','--remote-control takes on or off');
+  return s.tx(()=>{
+    s.requireHuman();
+    check(value==='off'||s.role(name(role)).provider==='claude',`remote-control is for Claude roles; ${role} is not one`);
+    const on=new Set(workspaceSettings(s).remote_control??[]);
+    if(value==='on')on.add(role);else on.delete(role);
+    setWorkspaceSettings(s,{remote_control:[...on]});
+    return value==='on';
+  });
+}
+export const roleRemoteControl=(settings:WorkspaceSettings,role:string):boolean=>(settings.remote_control??[]).includes(role);
 export const roleNudged=(settings:WorkspaceSettings,role:string):boolean=>!(settings.nudge_off??[]).includes(role);
 /** A model name for --advisor: letters, digits and . _ : [ ] -, never starting with a dash (so never a flag). */
 export const validAdvisor=(model:unknown):boolean=>typeof model==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,199}$/.test(model);
 /** A Claude role's advisor model (T1224): a model name, or 'off' to clear it. A human sets it. */
 export function setRoleAdvisor(s:Store,role:string,value:string):string|null {
-  check(value==='off'||validAdvisor(value),'--advisor takes a model name such as opus or claude-opus-5-5, or off');
+  check(value==='off'||validAdvisor(value),'--advisor takes a model name such as claude-opus-5-6 (a launch needs a full id), or off');
   const model=value==='off'?null:value;
   return s.tx(()=>{
     s.requireHuman();
     check(model===null||s.role(name(role)).provider==='claude',`advisor is for Claude roles; ${role} is not one`);
-    const advisor={...(workspaceSettings(s).advisor??{})};
-    if(model===null)delete advisor[role];else advisor[role]=model;
-    setWorkspaceSettings(s,{advisor});
+    writeRoleAdvisor(s,role,model);
     return model;
   });
+}
+/** For setRoleAdvisor, and for a change a human stored for the role's next start (role-next.ts). */
+export function writeRoleAdvisor(s:Store,role:string,model:string|null):void {
+  const advisor={...(workspaceSettings(s).advisor??{})};
+  if(model===null)delete advisor[role];else advisor[role]=model;
+  saveSettings(s,{advisor});
 }
 export const roleAdvisor=(settings:WorkspaceSettings,role:string):string|null=>settings.advisor&&Object.hasOwn(settings.advisor,role)?settings.advisor[role]:null;
 /** Own entries only: a role named like an Object property never inherits a value. */
@@ -326,6 +371,17 @@ export const DIGEST_SKIPPABLE=['own-work','open-work','spare-work','task-finishe
 const defaults=():Omit<WorkspaceSettings,'default_human'|'import_timezone'|'stop_file'>=>({busy_checks:[],import_answer_markers:[],import_role_aliases:{},import_timezone_aliases:{},open_work_roles:null,digest_skip:{},autocompact:{},advisor:{},wake_mode:'legacy',speed:'normal',wake_roles:{},codex_versions:[...DEFAULT_CODEX_VERSIONS],spare_work:true,spare_providers:[],rule_relays:[],guard_relays:[],human_relays:{},said_relays:[],pull_repositories:{},feedback_closers:[],close_confirmers:[],nudge_minutes:DEFAULT_NUDGE_MINUTES,nudge_escalate:null,nudge_off:[],pace:'normal',pace_setters:[],quiet_hours:null,checks:false});
 /** Workspace configuration is recorded in its existing append-only audit history. */
 export function workspaceSettings(s: Store): WorkspaceSettings {
+  return held?.s===s&&held.ws===s.ws?held.settings:readSettings(s);
+}
+let held:{s:Store;ws:number;settings:WorkspaceSettings}|undefined;
+const frozen=<T>(value:T):T=>{if(value&&typeof value==='object'){Object.values(value).forEach(frozen);Object.freeze(value);}return value;};
+/** T5100: many readings that write nothing, with the settings read once for all of them. They are frozen: nobody changes what others read. */
+export const settingsNow=(s:Store):WorkspaceSettings=>frozen(readSettings(s));
+export function withSettings<T>(s:Store,settings:WorkspaceSettings,fn:()=>T):T {
+  const before=held;held={s,ws:s.ws,settings};
+  try{return fn();}finally{held=before;}
+}
+function readSettings(s: Store): WorkspaceSettings {
   const event=s.get("SELECT actor,detail FROM events WHERE workspace_id=? AND entity='workspace' AND action IN ('created','settings-updated') ORDER BY id DESC LIMIT 1",s.ws);
   if (!event) return {default_human:null,import_timezone:'UTC',stop_file:null,...defaults()};
   const detail=JSON.parse(event.detail);
@@ -341,15 +397,17 @@ export function workspaceSettings(s: Store): WorkspaceSettings {
   return {default_human:human,import_timezone:'UTC',stop_file:null,...defaults()};
 }
 export function setWorkspaceSettings(s: Store, patch: Partial<WorkspaceSettings>): WorkspaceSettings {
-  return s.tx(()=>{
-    s.requireHuman();check(Object.keys(patch).length,'Provide a workspace setting');
+  return s.tx(()=>{s.requireHuman();return saveSettings(s,patch);});
+}
+/** The write itself. Its caller has a human's word for it and is in a transaction. */
+function saveSettings(s: Store, patch: Partial<WorkspaceSettings>): WorkspaceSettings {
+    check(Object.keys(patch).length,'Provide a workspace setting');
     const before=workspaceSettings(s),merged:Partial<WorkspaceSettings>&Record<string,unknown>={...before,...patch};
     // The chain and its first role are one setting: whichever the patch names decides the other (T2227).
     if("nudge_chain" in patch&&!("nudge_escalate" in patch))merged.nudge_escalate=patch.nudge_chain?.[0]??null;
     if("nudge_escalate" in patch&&!("nudge_chain" in patch))delete merged.nudge_chain;
     const settings=validateSettings(s,merged);
     s.event('workspace',s.workspace,'settings-updated',{before,settings});return settings;
-  });
 }
 
 /** The pace, by a human or one of the roles a human named in pace_setters. */
@@ -362,6 +420,19 @@ export function setPace(s:Store,value:string):Pace {
     return value;
   });
 }
+/** The numbers of workers.ts's setWorkers, by a human or one of the roles a human named in workers_setters. In its transaction. */
+export function saveWorkers(s:Store,workers:WorkerEntry[]):void {
+  const actor=s.requireActor(),before=workspaceSettings(s);
+  check(s.acts(actor)||(before.workers_setters??[]).includes(actor),'Only a human or a role in workers_setters sets a number of workers',3);
+  s.event('workspace',s.workspace,'settings-updated',{before,settings:validateSettings(s,{...before,workers})});
+}
+/** T4727: whether a human has moved this name under the workers setting: it then leaves finish_roles, pick_start_roles,
+ * placement_roles and placement_start_roles, wherever they are read, and the setting decides in their place. The lists
+ * that let the supervisor act on a role at all (supervised, replace, actuate, real) and its restart lists still hold. */
+export const underWorkers=(s:Store,role:string):boolean=>!!workspaceSettings(s).workers_names?.includes(role);
+/** Whether a role takes work nobody owns: every role while open_work_roles is unset, else those in it and, by itself, every
+ * name a human moved under the workers setting (T6207). Humans and coordinators are left out where it is asked. */
+export const takesOpenWork=({open_work_roles:open,workers_names:names}:WorkspaceSettings,role:string):boolean=>open===null||open.includes(role)||!!names?.includes(role);
 /** The roles told, in order (T2227): nudge_chain, else the one in nudge_escalate. */
 export const nudgeChain=(settings:WorkspaceSettings):string[]=>settings.nudge_chain??(settings.nudge_escalate?[settings.nudge_escalate]:[]);
 /** Who hears of `subject` standing still: the first role in the chain that is not the subject (T2227). */

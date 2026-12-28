@@ -29,7 +29,8 @@ try {
   if(!role||!process.env.SASSATO_WORKSPACE) throw new Error('SASSATO_ROLE and SASSATO_WORKSPACE are required');
   if(event.hook_event_name==='SessionStart') {
     if(typeof event.session_id!=='string') throw new Error('Missing session ID');
-    const pid=providerPid();
+    // A server cannot check a process on this machine.
+    const pid=process.env.SASSATO_SERVER?undefined:providerPid();
     // /clear can replace the external ID while the verified provider PID stays the same.
     // A missing process ID is kept explicit: it cannot prove that another session stopped.
     run(['session','register','--as',role,'--provider','claude','--session-id',event.session_id,...(pid?['--pid',String(pid)]:[]),'--replace','--json']);

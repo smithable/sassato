@@ -56,12 +56,22 @@ of commits. Do not paste secrets into issues or test fixtures.
 
 ## Changelog
 
-Put the entry for your change in a file of its own, `changes/T123.md` (its form: [changes/README.md](changes/README.md)),
+Put the entry for your change in a file of its own, `changes/T123.md` (its form: [changes/README.md](https://github.com/smithable/sassato/blob/main/changes/README.md)),
 never in `CHANGELOG.md`, where two branches would clash. `npm run lint` checks this.
 
 At a release: run `npm run changelog`, which moves every entry into the unreleased section, each once, and removes the
 files; take "— unreleased" and the comment under it off that section's heading; add the next version's
-`## VERSION — unreleased` above it and run `node scripts/changelog.mjs --seal`.
+`## VERSION — unreleased` above it and run `node scripts/changelog.mjs --seal`. Set the version in `package.json` and
+the lock file (`npm version VERSION --no-git-tag-version`). When that is merged, a human tags the merge commit and pushes
+the tag:
+
+```sh
+git tag vX.Y.Z COMMIT && git push origin vX.Y.Z
+```
+
+The Release workflow refuses a tag that is not the package's version, not on main or without its section in the
+changelog. It runs the checks, packs `sassato.tgz` and leaves it on a draft release, which a human reads and publishes.
+From then on the README's install command gives that version.
 
 ## Contribution terms
 
@@ -85,3 +95,9 @@ The check compares rendered fields with the synthetic proof and exercises
 keyboard focus, status messages, narrow and rotated viewports and CSS zoom.
 Physical device keyboards, browser zoom and screen reader behavior still need
 separate testing before any live integration.
+
+### Server browser check
+
+The same CI job then runs `PLAYWRIGHT_CHANNEL=chrome node test/server.browser.mjs`, with the same options. It starts a server on
+localhost with a temporary database, and Chrome's virtual authenticator registers a passkey, signs in, answers, stops a machine
+and manages keys. Set `SCREENSHOTS` to a folder to keep pictures of the pages.

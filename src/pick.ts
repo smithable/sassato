@@ -3,23 +3,25 @@
 import { holdActive, holdReason } from './install-hold.js';
 import { loadavg } from 'node:os';
 import { machine } from './jobs.js';
-import { coordinators, workspaceSettings } from './workspace-settings.js';
+import { coordinators, takesOpenWork, workspaceSettings } from './workspace-settings.js';
 import { more, type ExistingPull } from './existing-work.js';
 import type { Row, Store } from './storage.js';
 import { classesFor, roleClasses, newWorkerKinds, placementCheck, type Finding } from './placement.js';
 import { isModelTier } from './model-needs.js';
+import { wouldDecide } from './workers.js';
 import type { Recommendation } from './model-recommendation.js';
 import type { PlacementAdvice } from './placement-advice.js';
 import { fresh, kindRefusal, kindSubject, slotsOf } from './kinds.js';
 
 export const PICK_MIN_MB = 3000;
-// Daily feedback stays in task listings. Explicit ownership turns it into work.
-export const WAKEABLE_TASK_SQL = "(t.owner IS NOT NULL OR t.title NOT LIKE 'Feedback%')";
+// Daily feedback stays in task listings. Explicit ownership, or routing it to a kind of worker, turns it into work.
+export const WAKEABLE_TASK_SQL = "(t.owner IS NOT NULL OR t.for_kind IS NOT NULL OR t.title NOT LIKE 'Feedback%')";
 // T3220: what adds almost no load (a read, a document, research, a design note) is still given at a high load, if not heavy.
 export const LIGHT_CATEGORIES = ['research', 'review', 'design', 'docs'];
 /** `needs`: only tasks of these model classes (T3577); unset on a task reads opus. */
 export interface PickOptions { slots?: number; load?: number; mem?: number; needs?: string[]; /** T4154: the role a new-worker line would go to (offeredTask) */ candidate?: string;
-  /** T4155: leave work for a kind out (the supervisor's placement step, which has no kind route yet) */ noKinds?: boolean }
+  /** T4155: leave work for a kind out (the supervisor's placement step, which has no kind route yet) */ noKinds?: boolean;
+  /** T5100: for a caller that takes the tasks and not their reasons: what the workers setting says of each is not worked out. */ plain?: boolean }
 export interface PickLine { task: string; title: string; needs: string; effort: string | null; heavy: boolean; to: string; why: string; /** T4155: a new worker of this kind */ kind?: string; open_pulls?: ExistingPull[]; open_pulls_omitted?: number; usage_advice?: PlacementAdvice; recommendation?: Recommendation }
 export interface PickResult { picked: PickLine[]; reason: string | null; load: number; cores: number; mem_mb: number; pulls_unchecked?: string[]; pulls_unchecked_omitted?: number }
 
@@ -30,8 +32,8 @@ export { classesFor };
 /** An unassigned task must fit this worker and still be offered by the pick.
  * Direct assignments are checked separately, including for coordinators. */
 export function offeredTask(s: Store, role: string, room: Pick<PickOptions, 'load' | 'mem'> = {}, ready?: (task: string) => boolean): string | undefined {
-  const { open_work_roles: open, orchestrator } = workspaceSettings(s);
-  if (coordinators(orchestrator).includes(role) || (open !== null && !open.includes(role))) return;
+  const settings = workspaceSettings(s);
+  if (coordinators(settings.orchestrator).includes(role) || !takesOpenWork(settings, role)) return;
   const needs = roleClasses(s, role);
   if (!needs.length) return;
   // A waiter must still deliver STOP and mail if machine capacity is unreadable.
@@ -39,7 +41,7 @@ export function offeredTask(s: Store, role: string, room: Pick<PickOptions, 'loa
   try { capacity = machine(); } catch { return; }
   // T4154: an offer the placement check refuses for this role is passed over; the pick offers nothing new.
   // T4154: the placement check of this very role is applied in the pick, before any slot is counted.
-  return pickWithCapacity(s, { ...room, needs, candidate: role }, capacity, ready).picked.find(p => p.to === 'new worker' || p.to === `to ${role}`)?.task;
+  return pickWithCapacity(s, { ...room, needs, candidate: role, plain: true }, capacity, ready).picked.find(p => p.to === 'new worker' || p.to === `to ${role}`)?.task;
 }
 
 export function pick(s: Store, options: PickOptions = {}): PickResult {
@@ -62,6 +64,8 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
   const rows = all.filter(r => !options.needs || options.needs.includes(r.needs ?? 'opus'));
   const picked: PickLine[] = [];
   let used = 0, heavyShown = false;
+  // T4727: with names under the workers setting, why it starts no worker for a task now.
+  const waits = new Map(!options.plain && workspaceSettings(s).workers_names?.length ? (wouldDecide(s) ?? []).filter((x) => x.kind === 'ready' && x.setting === 'wait').map((x) => [Number(x.id.slice(1)), x.reason]) : []);
   const given = new Set<string>(); // one line per existing role: it takes one task at a time
   for (const row of rows) {
     if (ready && !ready(`T${row.id}`)) continue;
@@ -101,6 +105,7 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
     else used++;
     if (heavy) heavyShown = true;
     for (const f of findings) if (!['not-running', 'stale', 'busy', 'usage'].includes(f.rule)) why.push(`placement: ${f.text}`);
+    if (waits.has(row.id)) why.push(`the workers setting starts none now: ${waits.get(row.id)}`);
     if (high) why.push(`given at one-minute load ${load} on ${cores} cores because it is ${row.category} and not heavy`);
     if (kind) why.push(`for ${kind}${slotsOf(s, kind).slots.some(r => fresh(s, r)) ? '' : `: no fresh ${kind} slot is live; one starts when a person asks (supervise start) or a finishing slot in pick_start_roles restarts`}`);
     picked.push({ task: `T${row.id}`, title: row.title, needs: row.needs ?? 'opus', effort: row.effort ?? null, heavy, to: holder ? `to ${holder}` : 'new worker', why: why.join('; '), ...(kind ? { kind } : {}) });
@@ -109,12 +114,12 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
   return { ...base, picked, reason: picked.length ? null : 'nothing picked: no open task fits' };
 }
 
-/** Humans, coordinators and roles outside open_work_roles: no task of theirs is picked, and none goes to them. */
+/** Humans, coordinators and roles outside open_work_roles that are not under the workers setting (T6207): no task of theirs is picked, and none goes to them. */
 export function barredRoles(s: Store): string[] {
-  const { open_work_roles: open, orchestrator } = workspaceSettings(s);
+  const settings = workspaceSettings(s);
   const humans = s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human'", s.ws).map(r => r.name as string);
-  // Fable's decision on T2834: tasks for humans or coordinators are left out.
-  return [...new Set([...humans, ...coordinators(orchestrator), ...(open === null ? [] : s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(r => r.name as string).filter(n => !open.includes(n)))])];
+  // Decided on T2834: tasks for humans or coordinators are left out.
+  return [...new Set([...humans, ...coordinators(settings.orchestrator), ...s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(r => r.name as string).filter(n => !takesOpenWork(settings, n))])];
 }
 
 /**
@@ -126,7 +131,7 @@ export function placementWarning(s: Store): string | undefined {
   if (!placed?.length) return undefined;
   const barred = barredRoles(s);
   if (placed.some(r => !barred.includes(r))) return undefined;
-  const outside = open === null ? '' : ` = ${open.length ? open.join(', ') : 'empty: no worker'}`;
+  const outside = open === null ? '' : ` = ${open.length ? open.join(', ') : 'empty: no worker outside the workers setting'}`;
   return `every role in placement_roles (${placed.join(', ')}) is barred by pick (a human, a coordinator, or outside open_work_roles${outside}), so placement gives them nothing: add them to open_work_roles or take them out of placement_roles`;
 }
 

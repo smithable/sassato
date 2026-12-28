@@ -38,9 +38,11 @@ export function checkGeminiLaunchContext(store: Store, profile: GeminiLaunchProf
     `Gemini role configuration or worktree differs from the ${purpose} profile`, 4);
 }
 
-export function checkGeminiLaunchReservations(store: Store, profile: GeminiLaunchProfile, purpose: LaunchPurpose): void {
+export function checkGeminiLaunchReservations(store: Store, profile: Pick<GeminiLaunchProfile, 'role' | 'checkout' | 'task'>, purpose: LaunchPurpose): void {
   const { role, checkout, task } = profile;
   check(sessionsGone(store, role) &&
+    !store.get(`SELECT 1 FROM managed_workers WHERE role=? OR checkout_id=? OR
+      (workspace_id=? AND json_extract(context,'$.task_id')=?)`, role, checkout, store.ws, task) &&
     !store.get(`SELECT 1 FROM events WHERE id IN (SELECT max(id) FROM events
       WHERE entity='supervisor-start' GROUP BY workspace_id,entity_id) AND action='requested'
       AND (entity_id=? OR json_extract(detail,'$.checkout')=? OR (workspace_id=? AND json_extract(detail,'$.task')=?)) LIMIT 1`,

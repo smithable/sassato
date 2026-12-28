@@ -4,7 +4,7 @@ Status: contract for foundations, cooperative attended replacement (release 1),
 and enforced unattended replacement (release 2). Ordinary
 Sassato commands remain standalone, deterministic and usable without a supervisor
 or model calls. This document authorizes no installation or live-session takeover.
-Existing [provider probes](provider-capabilities.md) do not prove production handoff.
+Existing [provider probes](https://github.com/smithable/sassato/blob/main/docs/provider-capabilities.md) do not prove production handoff.
 
 ### Current source implementation
 
@@ -223,12 +223,11 @@ provider evidence and still-disabled release-2 capabilities.
 
 ## Unattended same-role replacement (step 2b-ii)
 
-Johan's decision (H332, 2026-12-04), his words: "2 / Make sure it logs everything so we can troubleshoot. Also try
-to make it stateless and it uses sassato and process info under the hood". Option 2 of that question is that the
-supervisor may restart and give a fresh start to every session, Claude too, accepting that an unproven restart may
-now and then lose a session's step in progress, under these rules: it acts only after a saved checkpoint, never
-during a gate, merge, release or heavy job, stands down on a stop or anything unknown, and HA switches it on, on
-Johan's word. It logs everything it sees and does and keeps no state of its own where it can avoid it.
+The decision (H332, 2026-12-04): the supervisor may restart and give a fresh start to every session, Claude too,
+accepting that an unproven restart may now and then lose a session's step in progress, under these rules: it acts
+only after a saved checkpoint, never during a gate, merge, release or heavy job, stands down on a stop or anything
+unknown, and HA switches it on, when a human says so. It logs everything it sees and does, so that a fault can be
+traced, and keeps no state of its own where it can avoid it: it uses sassato and process information.
 
 Step 2b-ii carried that out for **fixture providers**. Slice 3 adds a supervised Claude role: its first generation on
 a human's request, and its replacement (below). A dead Codex generation is started again only for a role in `restart_roles` ("Restarting a dead generation", below). The release-2 provider gate of section 4
@@ -325,11 +324,34 @@ start. Any role can read the checklist. It reports the workspace switches, role
 and provider settings, assignment, checkout, reservations, sessions, STOP and
 holds, job and lock checks, policy membership, handled notification cursor and
 running supervisor executable path. If the role has never had a session, a
-verified first start can seed a missing cursor at zero. The executable check
-compares the path of the running `sassato-supervisor.service` to the current CLI.
+verified first start can seed a missing cursor, just before its own request. The executable check
+requires the running service to match this CLI and the release it loaded.
+An npm link can change while the old process continues to run.
 The runtime directory check observes this CLI's environment. Configured busy
 commands and the Codex app-server settings probe run at start time. The checklist
 does not start a provider session, acquire locks, or write a request.
+
+**A blocked first start on another role.** The checklist and a new human request
+inspect the controller's other reservations. An unregistered generation normally
+prevents takeover. One narrow case can remain blocked in place. Its only first
+launch must be explicitly cancelled before registration and release, with the
+launch token revoked and a matching replacement block. The service requires
+the same process, unit and control group exit evidence as retirement. It checks
+sessions, waiters, jobs, STOP, pending starts, launch locks, tasks and physical
+checkout separation. Every retained worker counts toward the limit.
+
+A fresh human request records which reservations it saw. Under both locks the
+service checks those reservations again during recovery and before launch.
+A stale or automatic request cannot use this exception. No operation on the
+other worker is authorized. Its worker, block, transition, task, lease and
+checkout stay reserved. The recovery audit names the retained generation.
+Partial recovery applies only to this request. A later controller must reconcile
+again, even in the same process. An interrupted intent is closed from its own
+evidence without requesting another slot or spawning anything. The service
+records a new incident when the reason changes for that generation.
+Check the named role and generation before requesting another start. A human
+who wants to release its reservation must separately verify exit and decide
+whether to retire it. Retirement clears its block.
 
 **A supervised worker's own steps.** The generation's first words tell it to read `supervise assignment` and its saved
 state, then `supervise reconcile --session-id ID`; every other write is refused until then. It works as any worker
@@ -404,7 +426,7 @@ scrubbed its environment is not seen.
 ### Cooperative idle shutdown
 
 Only a human can enable idle shutdown with `workspace set --finish-roles ROLE[,ROLE]`.
-This subset of `real_roles` defaults to empty. Omit persistent roles such as the orchestrator.
+This subset of `real_roles` defaults to empty. The orchestrator and the coordinators are never asked, listed or not (T4728).
 Use `--finish-roles none` to disable it independently of restart policy.
 
 A supervised worker on this list can finish when its launch task is done, dropped, or has
@@ -458,6 +480,27 @@ checkpoint intact. It writes no ready transition or brief and requests no new wo
    Retirement requires both supervisor locks and proof that the generation is gone (see
    “Retiring a record”). Respect any refusal. This command starts nothing. A new start
    requires separate authorization and the usual launch checks.
+
+### Another model at the next start (T4672)
+
+`role set` on a role whose supervised generation is running changes the role under it, and the hand-over is then refused
+(above). To move such a role to another model, advisor or effort without ending its session, store the change:
+
+`sassato role set ROLE --model MODEL [--advisor MODEL|off] [--effort LEVEL] --at-next-start --as HUMAN`
+
+- **Who.** A human, or a relay with an approved question that names this command, `--at-next-start` included. An approval
+  of a plain `role set` does not cover it. It is refused for a role without a supervised generation: use plain `role set`.
+- **Until then** the role is unchanged. The running generation keeps its model, still matches its record and can declare
+  ready. Nothing asks it to end: it takes effect at its next hand-over (`send ROLE --handover`) or idle finish.
+- **When it takes effect.** In the transaction that makes the next generation, after every check of the hand-over was made
+  with the role as it was; or in the one that retires the record (an idle finish, a restart of a dead generation, a human's
+  `supervise retire`), before the next task is picked, so that the pick is for the new model. The successor's recorded
+  launch arguments get the new model, advisor and effort, and nothing else in them moves. A task's own effort still wins.
+- **What still refuses.** Every other difference, a STOP and all guards. The change then stays stored.
+- **Seeing it.** `roles` shows `at_next_start`. The log line `settings` (or `retired`) and the events
+  `role-next applied` and `fixture-replacement-intent` name the values before and after.
+- **Changing one's mind.** A second change joins the first. A human's plain `role set` of the same option is the newer
+  word and takes it out; a role that sets its own model takes nothing out. `role set ROLE --cancel-next-start --as HUMAN` drops it all. A change is dropped if the provider differs.
 
 ### The next start after a finish (T3577)
 
@@ -562,13 +605,128 @@ released (`HOLD_TAKE_MS`) goes back to the kind. It is never ended:
 
 Holds the finish path wrote are left to the round's existing check.
 
+### Workers per model: the report (T4725)
+
+`workers` is an ordered list of `MODEL[+ADVISOR]=N`: how many workers may run on each model, in order of preference. It is
+the first step of [workers-per-model.md](workers-per-model.md), where a number per model replaces the lists of role names. **It decides only for the names a human has moved
+under it (T4727, below), and none is moved by default.** For every other name
+the supervisor logs what it would decide beside what it decided, and `sassato workers` shows the same.
+
+- **Who sets it.** `workspace set --workers LIST|none` and `--workers-setters ROLE,ROLE|none` are a human's.
+  `workers set MODEL[+ADVISOR] N` changes one number, by a human or a role in `workers_setters`; a model not listed yet
+  goes last. Each name is an exact version (`claude-opus-5-6`): an alias such as `opus` moves by itself. A number changes
+  nothing that runs. A model that is not listed has the number 0.
+- **A place** is taken by every managed record of a worker, in any state, and by every start asked for with no outcome. A
+  refused start or a verified retirement gives it back; a replacement keeps its record and takes no second place. The model
+  is the one in the generation's launch record, not the role's. The controller, the orchestrator (`--orchestrator`) and the
+  other coordinators take none. A session outside the supervisor takes none either.
+- **A finished worker** (it holds nothing and nothing waits for it) would be retired when its model's count is above its
+  number; else offered a ready task on the same files when its generation is under eight hours old; else retired.
+- **A ready task with no worker** would start on the first entry that does its class, that the placement rules accept and
+  that has a free place, within `maximum_workers` and the room on the machine; else it waits, with the reason per model. A
+  task named for a role with no session waits for a place of that role's model. No role name is chosen for a start.
+- **The log.** An event `workers` with `acted: false`, `finished` or `ready`, `setting`, `reason` and `today`: once for each
+  pair of decisions while the task's version (or the generation) stands and the service runs. It is made in the service's
+  first round and in every tenth after it (T5214), so what stood only between two of those is not in it; `sassato workers`
+  shows the present at any time. With no number set, during
+  a STOP of the supervisor or during an install hold there is none. A failure is logged as `skipped` and the round goes on.
+
+### A start's place, and what it runs on (T4726)
+
+The second step of [workers-per-model.md](workers-per-model.md). For a name that is not under the setting the limit is the
+policy's `maximum_workers` alone.
+
+- **The place is taken in the transaction that asks.** `supervise start`, start-all, the start after a finish and the
+  placement step all count there, so of two requests for the last place one is refused, at once and with the reason. The count
+  is one place a role: a managed record in any state, `exited` and `stopped` included, or a start asked for with no outcome.
+  The launch intent counts the same way. A refusal or a verified retirement gives the place back.
+- **What keeps its place.** A replacement keeps its record. A restart of a dead generation takes over that generation's
+  place in the transaction that retires it, and is held to the limit at its launch intent, as before. An offer takes none.
+- **What the start runs on** is on the request: `provider`, `model`, `advisor` and `effort` (the task's, else the role's).
+  They are compared with the role and the task before the checks and again in the transaction of the launch intent, and in
+  between with the configuration and the effort the launch captured; a difference refuses the start and gives its place and its picked task back. A request an older build wrote has no `advisor`
+  and is not compared.
+- The attended probe is a person at a terminal: its record takes a place, and it is not held to the limit.
+
+### The setting decides for the names under it (T4727)
+
+The third step of [workers-per-model.md](workers-per-model.md). `workers_names` lists the names a human has moved under the
+setting: distinct agent roles, never a coordinator or a named role, only a human's to change (`workers move`, below). It is
+empty by default, and with it empty nothing below is reached. For a name in it the setting takes the place of
+`finish_roles`, `pick_start_roles`, `placement_roles` and `placement_start_roles`; `supervised_roles`, `replace_roles`,
+`actuate_roles`, `real_roles` and the restart lists still have to hold it. STOP, an install hold, a block and a recovery
+stand before the setting as they do before the lists.
+
+- **A finished worker** is asked to finish when its model has more places taken than its number, else offered a ready task on
+  the same files as before, else asked to finish. A task on offer to one worker is offered to no other. When a worker under
+  the setting takes a task that names no role, the setting is asked again: above its number, on an entry for reviews only,
+  or started for a read, it is refused; work that names it goes on. A worker is never asked while it holds work. A **parked task does not keep
+  its generation**: the task stays the name's, and `ready`, the replacement's read and the check before the signal let it pass
+  for this finish only. A hand-over to a new generation, and every name outside the setting, keep the rule of T3664 and T3779.
+- **A requested read** comes before any task to do. It is a task in review at its latest submission with no verdict, asked of a
+  name under the setting or of a kind that has one. The first entry in order that fits the name or the kind, that the review
+  rules let read that author, and that has a free place starts it, entries for reviews only included.
+  - *The start* has `read: {submission, kind?}` on its request and no ownership: the task stays its author's. The controller
+    accepts it in place of the ownership when the task is in review at that submission with no verdict, this role is the one
+    asked, and the review rules pass for the provider, model and advisor on the request. That is asked at the request, at the
+    claim and in the transaction of the launch intent. For any other name a start on a task it does not own is refused as before.
+  - *The reader* binds its own checkout in the mode `review` and is told to give its verdict and take nothing else. It keeps
+    its generation while a read is asked of it, at number 0 too, so a reread goes on with it while the rules still let it read
+    that author. Then it is asked to finish and is offered no task; it is never ended by age.
+  - *A kind's read* has one reader: the slot started for it or told of it, else the one that gave the task's last verdict,
+    else one with no work and no other read to give, whose model is not above its number; only with none of these is a reader
+    started. A slot started for one read gets no other task's, and ends after its verdict. Among names under
+    the setting only that one is woken by the submission, and a verdict of another is refused with the reader's name. A slot
+    that is only free is told by one mail in the supervisor's round (event `supervisor-read`), since it may be chosen long
+    after the submission. A slot outside the setting is woken and heard as before.
+  - Two starts for one submission that brought no verdict are followed by no third until the settings change.
+- **A ready task with no worker** starts on the first entry in order that may do it and has a free place, on the lowest free
+  name of the entry's family (`opus-2`; `sonnet-opus-1` with an advisor). The entry's model and advisor are written on that
+  name in the transaction that asks for the start. A task named for a name under the setting starts that name, on an entry of
+  its family. The number, the name's place under the setting and the task's needs are asked again at the claim and in the
+  transaction of the launch intent; a refusal frees the task and the place. A task on offer, with a hand-over open, or
+  refused twice in a day since it or the settings changed is left alone.
+- `role set --at-next-start` is refused for a name under the setting: the numbers choose its model.
+- **The log** has `workers` with `acted: true`: `finished` with what was decided, or `step: start-asked` with the task, the
+  role, the model and, for a read, the submission. `sassato workers` and `pick` ask the same questions
+  as the round, free names and standing offers included, and give the reason a task waits. Only a recovery in progress is
+  known to the round alone.
+
+### Moving names under the setting and back (T4728)
+
+The fourth step of [workers-per-model.md](workers-per-model.md). `sassato workers move ROLE[,ROLE] --as HUMAN` puts names
+under the setting and `--back` takes them out, all of them or none, in one transaction. `--dry-run` says the same, writes
+nothing and is open to every role. No list is changed, so a name moved back is run by its lists again.
+
+- **What it says**, for each name: its model and session, what the supervisor may do with it by the rules it leaves, what by
+  the rules it comes under with the numbers as they are now, what is cancelled and what goes on. A name outside
+  `supervised_roles`, `replace_roles`, `actuate_roles` or `real_roles` is said not to be started, with the list it lacks: the
+  move adds it to none.
+- **What it cancels.** A change stored for the name's next start (`role set --at-next-start`). A start asked for and not yet
+  made, whoever asked: its outcome is `refused` with `cancelled: true`, a task the supervisor picked for it is free again, and
+  a task a person gave the name stays the name's. With `--back`, the setting's request to finish, when the name is not in
+  `finish_roles`; a hand-over someone else asked for stands.
+- **What goes on.** The session and its work: a name is touched at its next task boundary only. A start whose launch intent is
+  written. A start after a dead generation or at the service's start on a task in progress or in review, which has its own
+  switches; the same start on a task that is only assigned is new work and is cancelled, and the task stays assigned.
+- **A start that is being made.** The transaction of the launch intent asks that the request still has no outcome, so a start
+  cancelled between its claim and its intent launches nothing, and its outcome is written once.
+
+**The orchestrator** (`--orchestrator`) can run under the supervisor as the one session that runs long, and with it the other
+coordinators. It is never asked to finish, in whatever list it is, and the 24-hour report leaves it out. It takes no place of
+`maximum_workers` and waits for none, wherever that limit is asked: a start, a reservation kept beside it, the controller's
+takeover and an install's inventory. Its record is checked there like any other. It is started, replaced by a hand-over and, in `restart_roles`, started again when it is
+dead, by the rules of any supervised role, so it needs a standing task that stays in progress. When it is dead and holds no
+task, its role is blocked and the chain told, where a worker's record would be retired in silence. A hand-over when its
+context fills is asked for as today, by one who may ask (`--handover-askers`).
+
 ### Restarting a dead generation (T2425 slice 3)
 
 `sassato workspace set --restart-roles ROLE --as HUMAN` (human only, a subset of `real_roles`, empty by default) is the
 switch for a supervised **Codex or Claude** role whose generation the supervisor started: when the round finds it dead (the
 recorded process positively gone), the supervisor starts it again by itself. A fixture, an attended or a
 hand-started role is untouched, and a live generation is never ended here: ending a silent one is a separate switch,
-off until Johan's answer (H433).
+off until a human's answer (H433).
 
 For each dead generation, under both supervisor locks:
 1. **Tries.** At most three, five minutes apart, counted from the `supervisor-restart` events since the role last gave up
@@ -612,7 +770,7 @@ the work again before asking for a response. A different generation keeps its ow
 A resume between observation and action cannot trigger a silent restart on the deferred ping (T4097).
 
 **A silent live generation** (part B). `sassato workspace set --end-silent-roles ROLE --as HUMAN` (human only, a subset of
-`restart_roles`, empty by default; on only after Johan's answer to H433, since H332 forbids a forced end of a worker that
+`restart_roles`, empty by default; on only after a human's answer to H433, since H332 forbids a forced end of a worker that
 has not declared ready) lets the round end a live generation that is silent: running, released half an hour or more ago,
 no write of its own for half an hour, and the observation's verdict `unanswered` (ready work, alive, no job, a ping past
 its deadline). Anything unreadable is not silent. Under both supervisor locks, with STOP clear and no protected lock held
@@ -661,7 +819,7 @@ A stalled report never authorizes ending or replacing a session.
 
 ### Start at service start, and the runbook for hand-started Codex roles (T2426)
 
-When `supervise run` starts (boot, a WSL restart, its own restart) it asks, once, for every Claude or Codex role that is in all four of `--supervised`, `--replace-roles`, `--actuate-roles` and `--real-roles` and has no managed generation. It writes the same request a human's `supervise start` writes (marked `by: service-start`) and the round acts on it under every check of a first start (STOP, protected locks, jobs, the switch). The role is left alone, with the reason in the log line `start-all`, when: its checkpoint is missing or not current; it has multiple tasks doing or in review, or, with none active, it lacks a unique owned, unblocked open task; no registered checkout matches its working directory; its record, a start, or a block is open; a session of it may still be alive; Codex or its settings are unusable. It never guesses a task, a checkout or a checkpoint. Known limits: a request refused before its intent for a passing reason (a lock, a job, the controller not taken, older than 15 minutes because one role is acted on per round) is not asked again until the service restarts or a human asks; the controller role of the policy must be the supervisor's actor, or nothing is asked.
+Except during the maintenance restart below, when `supervise run` starts (boot, a WSL restart, its own restart) it asks, once, for every Claude or Codex role that is in all four of `--supervised`, `--replace-roles`, `--actuate-roles` and `--real-roles` and has no managed generation. It writes the same request a human's `supervise start` writes (marked `by: service-start`) and the round acts on it under every check of a first start (STOP, protected locks, jobs, the switch). The role is left alone, with the reason in the log line `start-all`, when: its checkpoint is missing or not current; it has multiple tasks doing or in review, or, with none active, it lacks a unique owned, unblocked open task; no registered checkout matches its working directory; its record, a start, or a block is open; a session of it may still be alive; Codex or its settings are unusable. It never guesses a task, a checkout or a checkpoint. Known limits: a request refused before its intent for a passing reason (a lock, a job, the controller not taken, older than 15 minutes because one role is acted on per round) is not asked again until the service restarts or a human asks; the controller role of the policy must be the supervisor's actor, or nothing is asked.
 
 `supervise status [--log PATH]` adds `supervised_roles`: per role the generation and its state, the process and its state, the last heartbeat, the last supervisor action, whether a start is asked or the role is blocked, and the log path.
 
@@ -688,6 +846,104 @@ Without matching evidence an approval contributes a neutral factor of 1. Critica
 5 in the shadow comparison and include a qualifying top reader and any other required readers.
 The existing review, findings, CI and merge rules govern every merge.
 
+### Finishing a supervisor upgrade
+
+A successful migration and doctor check cover the installed CLI. Before declaring
+the supervisor healthy, the authorized operator must also restart and verify
+`sassato-supervisor.service`. Use the stable global CLI path in the unit. Record
+the reviewed full commit and build ID **before** the install. Confirm that there
+are no pending starts, transitions, STOPs or protected jobs. Keep requests paused
+through verification, especially when upgrading an older service that cannot
+read the new inhibition file.
+
+Before the install check the service runs Node directly with the global CLI
+followed by `supervise run`, the controller, workspace and protected locks.
+Check the CLI beside Node resolves to the same entry point as the global npm
+package. The unit must have empty `ConsistsOf`, `BoundBy`, `PropagatesStopTo`,
+`RequiredBy` and `RequisiteOf`. The installer must record the coordination
+database identity. Keep the pause in place if any of these checks fail.
+
+Run the supervisor step only after a successful live install has exited and
+released its lock. Both operator paths require it. Choose the applicable path
+with the reviewed `sha` and `build`, the configured `workspace`, and the approved
+installer directory `ops`. The backup wrapper takes its scheduled time as the
+second argument. Use the same Node installation and coordination database for
+both steps.
+
+```sh
+finish_supervisor_install() {
+  node "$(npm prefix -g)/lib/node_modules/sassato/scripts/finish-supervisor-install.mjs" \
+    "$1" "$workspace" "$sha" "$build"
+}
+
+# Scheduled path
+"$ops/install-after-backup.sh" "$sha" "$not_before" && finish_supervisor_install restart
+
+# Direct path, as a separate alternative
+"$ops/install-repo.sh" --repo "$repo" --commit "$sha" --workspace "$workspace" &&
+  finish_supervisor_install restart
+```
+
+A dry run, a failed install or an unattended installation grant never authorizes
+this action. The script opens the database read-only and takes the installer,
+controller and maintenance locks. It refuses an uncertain controller, a shared
+service group, stop propagation to other units, a busy or unknown check, an
+active hold, pending starts or unsettled transitions. Running workers must be
+in separate generation units. A cancelled, blocked and unregistered start must
+have an empty inactive unit and remains reserved. The operator script checks
+for a human terminal or an inherited install assistant role. This helps prevent
+accidental use. Same-user processes can imitate the origin and write files.
+The verification record checks consistency only. Separate authorization is
+required for each operator action.
+
+The script checks stop propagation before publishing the inhibition file
+and again before restarting the supervisor alone. It flushes a complete
+record before publishing it exclusively beside the database. An unreadable
+record stops recovery and requires separate operator investigation.
+The replacement skips the boot-time start sweep. At startup
+the service records its PID, boot identity and start ticks, workspace, controller,
+database identity, release directory, commit, build and the digests of both
+bootstrap programs. Verification checks the old process exited, the new service
+matches the intended release and the worker inventory is unchanged before
+removing inhibition. It records the verified release, workspace, controller role
+and database identity beside the database. An installed service that starts
+before this step, even automatically before the restart script runs, skips
+the startup sweep and waits for verification before taking any round. An
+ordinary reboot of the same verified installation retains the startup sweep.
+Keep the returned JSON with the install record. A successful
+check gives no permission to start, retire or unblock a worker.
+
+On any failure keep starts paused. Inspect the unit and the reported condition.
+If the original service still runs, an authorized retry of
+`finish_supervisor_install restart` checks it again. If a replacement is running,
+use `finish_supervisor_install verify` for the same reviewed build. This never
+restarts a second time. If a worker exits before or during this step, verification
+requires proof of exit and an empty inactive or failed generation unit. Its
+unchanged reservation stays with the controller for reconciliation.
+
+If restart stopped the supervisor but the replacement failed to start, keep
+requests paused. Confirm the unit still runs the reviewed entry point with
+the recorded controller, workspace and protected locks. With separate
+authorization use `finish_supervisor_install start` for the same target.
+This requires a pending inhibition record, an inactive or failed unit, a
+zero main PID, an empty supervisor group and proof that the original process
+exited. The script starts only that unit under the locks and checks the new
+process, release and workers before lifting inhibition. A failed check leaves
+the guard in place. If the service has since started, use `verify` instead.
+
+If a separately authorized installation or rollback changes the target while
+verification is pending, use the newly reviewed script with the new commit and
+build and explicit authorization for `finish_supervisor_install recover`. It
+requires the original database and controller, unchanged worker records and
+proof that the original supervisor is still current or has exited. It replaces
+the inhibition record under all three locks before restarting and verifying
+the current installation. After retargeting, use the normal retry or verify
+step for that target. A missing unit definition, changed workers, a build without
+this recovery mechanism or uncertain ownership requires operator reconciliation.
+Never remove the inhibition file by hand or restart the unit directly.
+A legacy daemon cannot enforce this file. Never use a cleared
+hold or a changed symlink as evidence of recovery.
+
 **Delayed starts after an install (T3884)**
 
 When a new build ended the latest install hold, `supervise status` includes `install_advice`. This describes
@@ -697,7 +953,7 @@ a separate process. Check `sassato supervise log --since 30m` without a role fil
 
 - `fresh supervisor round after install` means the clearing round deferred starts. Let the next round run.
 - `Restart the supervisor on the new build to resume starts` means the running service cannot establish
-  that it has loaded the new build. An operator should restart the supervisor on the installed build.
+  that it has loaded the new build. Follow the supervisor upgrade procedure above.
   A cleared hold alone does not update a running process.
 
 If the install intervenes after a first launch intent but before spawn, the start is refused with
@@ -712,11 +968,11 @@ request a fresh start under the usual checks. Retirement also clears an outstand
 
 1. A role of its own for the service: `sassato role set supervisor --as HUMAN --workspace NAME` (an agent role in no chain).
 2. Register the checkouts the supervised roles work in: `sassato checkout register --dir PATH`; `sassato checkout list` shows the repository ids.
-3. The supervisor policy, a JSON file, set with `sassato supervise policy --file policy.json --as HUMAN --workspace NAME` (`sassato supervise policy` shows it). **It is final once the first generation exists, with one exception (T3016)**: a human adds worker roles with `sassato supervise add-roles --roles ROLE,ROLE [--maximum N] --as HUMAN --workspace NAME`, at any time. The roles must exist as agent roles and not be in the list or the controller; the limit rises by the number added (or to `--maximum`, never lower, never past the number of roles; 32 roles at most); nothing else of the policy changes and no role is ever removed. An agent's call is refused; the policy event and a `roles-added` line in the supervisor's log name who and the roles (the log line's own time says when). A running controller then asks to reacquire, as for any policy change. Otherwise: after any managed worker record of the workspace (an exited one too) only the identical policy is accepted, so name every role that may ever be supervised now, the ones of later (Claude roles too), and the disposable role of the first trial, which must exist as an agent role (`sassato role set <DISPOSABLE> --provider codex --dir PATH`) before the policy is set. Create it first: `{"version":1,"controller_id":"<a new UUID>","controller_role":"supervisor","worker_roles":["<DISPOSABLE>","codex","sol","astra","astra2","a","b","c","hassist","fable"],"repository_ids":["<every repository id from checkout list>"],"controller_lock":"/home/USER/repos/.sassato-controller.lock","maintenance_lock":"/home/USER/repos/.sassato-git.lock","maximum_workers":10}`. `worker_roles` only bounds what the controller may touch; a listed role is not acted on until it is in the four lists of the per-role steps below (the round reads `--supervised`, not `worker_roles`). `maximum_workers` is final too: set it to the number of roles listed (10 here), never lower, or a role added later could not run; what limits how many run is the per-role lists below. The policy can be set only while no generation is live or asked for, and no job runs.
+3. The supervisor policy, a JSON file, set with `sassato supervise policy --file policy.json --as HUMAN --workspace NAME` (`sassato supervise policy` shows it). **It is final once the first generation exists, with one exception (T3016)**: a human adds worker roles with `sassato supervise add-roles --roles ROLE,ROLE [--maximum N] --as HUMAN --workspace NAME`, at any time. The roles must exist as agent roles and not be in the list or the controller; the limit rises by the number added (or to `--maximum`, never lower, never past the number of roles; 32 roles at most); nothing else of the policy changes and no role is ever removed. An agent's call is refused; the policy event and a `roles-added` line in the supervisor's log name who and the roles (the log line's own time says when). A running controller then asks to reacquire, as for any policy change. Otherwise: after any managed worker record of the workspace (an exited one too) only the identical policy is accepted, so name every role that may ever be supervised now, the ones of later (Claude roles too), and the disposable role of the first trial, which must exist as an agent role (`sassato role set <DISPOSABLE> --provider codex --dir PATH`) before the policy is set. Create it first: `{"version":1,"controller_id":"<a new UUID>","controller_role":"supervisor","worker_roles":["<DISPOSABLE>","builder","reviewer"],"repository_ids":["<every repository id from checkout list>"],"controller_lock":"/home/USER/repos/.sassato-controller.lock","maintenance_lock":"/home/USER/repos/.sassato-git.lock","maximum_workers":3}`. `worker_roles` only bounds what the controller may touch; a listed role is not acted on until it is in the four lists of the per-role steps below (the round reads `--supervised`, not `worker_roles`). `maximum_workers` is final too: set it to the number of roles listed (3 here), never lower, or a role added later could not run; what limits how many run is the per-role lists below. The policy can be set only while no generation is live or asked for, and no job runs.
 4. At least one protected-job check: `sassato workspace set --busy-checks '[{"name":"merge","type":"flock","path":"/home/USER/repos/.merge-lock"}]' --as HUMAN --workspace NAME` (the format is in configuration.md).
 5. The service, from `deploy/sassato-supervisor.service` (`--as supervisor`; the role has no session of its own and is in no list, so the round looks at it never and no idle nudge or stall alert concerns it; `--locks`).
 
-**Moving astra, codex and sol from hand-started to supervised** (HA, one role at a time, on Johan's word):
+**Moving astra, codex and sol from hand-started to supervised** (HA, one role at a time, on a human's word):
 
 1. The role saves a checkpoint; whoever runs its session (HA) ends it, the role does not end its own session. Its waiter ends with it. Wait until `supervise status` shows no live process for it.
 2. A human enrols the role: `sassato supervise enroll` is for attended roles; for this path put the role in `--supervised`, `--replace-roles`, `--actuate-roles` and `--real-roles` with `sassato workspace set --supervised … --replace-roles … --actuate-roles … --real-roles …` and register its checkout (`sassato checkout register`) if it is not.

@@ -10,6 +10,7 @@ import { activeStop } from './control.js';
 import { supervisedPrompt } from './supervised.js';
 import { allowedKind, SUPERVISED } from './supervisor-kind.js';
 import { settings, windowArgs } from './launch-watched.js';
+import { askedEnvironment } from './model-ran.js';
 import { launchEffort, withEffort } from './task-effort.js';
 import { runtimeDirectory } from './supervised-launch.js';
 import { compileCacheFolder } from './compile-cache.js';
@@ -76,7 +77,7 @@ async function main(): Promise<void> {
       check(false, 'The app server or the sidecar has ended; no window launched', 4);
     }
     if (t.bootstrap_released_at && t.state === 'reconciling') {
-      const { configuration, task_id } = JSON.parse(t.payload).context as Row, prompt = supervisedPrompt(s, role, task_id, t.generation);
+      const { configuration, task_id, read } = JSON.parse(t.payload).context as Row, prompt = supervisedPrompt(s, role, task_id, t.generation, undefined, read);
       const environment = childEnvironment();
       check(process.execve, 'Provider exec requires Node execve on Linux', 4);
       process.chdir(configuration.cwd);
@@ -90,7 +91,8 @@ async function main(): Promise<void> {
         process.execve(configuration.executable, [configuration.executable, ...windowArgs(children.endpoint, thread!)], environment);
       }
       s.close();
-      process.execve(configuration.executable, [configuration.executable, ...withEffort('claude', configuration.argv_template, effort.effort), prompt], environment);
+      const args = withEffort('claude', configuration.argv_template, effort.effort);
+      process.execve(configuration.executable, [configuration.executable, ...args, prompt], { ...environment, ...askedEnvironment(args) });
     }
     check(Date.now() < deadline, 'Bootstrap release deadline elapsed; no provider launched', 4);
     await new Promise((resolve) => setTimeout(resolve, 50));

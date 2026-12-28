@@ -8,12 +8,12 @@ import { activeStop } from './control.js';
 import { send } from './coordination.js';
 import { isOwnedUnblockedOpenTask } from './checkouts.js';
 import { holdActive, holdReason } from './install-hold.js';
-import { openStart, startable, START, type Asked } from './supervisor-start.js';
+import { askStart, noPlace, openStart, startable, type Asked } from './supervisor-start.js';
 import { change, pendingHandoff } from './tasks.js';
 import { currentReservation, holdOf, liveFor, slotOf } from './kinds.js';
 import { placementCheck, roleClasses } from './placement.js';
 import { isModelTier } from './model-needs.js';
-import { nudgeChain, workspaceSettings } from './workspace-settings.js';
+import { coordinators, nudgeChain, underWorkers, workspaceSettings } from './workspace-settings.js';
 
 /** A generation older than this is not offered the same files again: at its next task boundary it ends (astra-2, M15123). */
 export const SAME_FILES_MS = 8 * 3_600_000;
@@ -21,13 +21,16 @@ export const LONG_MS = 24 * 3_600_000;
 const FINISH = 'finish';
 /** T4227: a start the placement step asked for (supervisor-placement.ts). */
 const PLACEMENT_BY = 'placement';
+/** T4727: a start the workers setting asked for (supervisor-workers.ts), for a name a human moved under it. */
+export const WORKERS_BY = 'workers';
 const IDLE = 'supervisor-idle';
 /** The machine's readings, given by a test; read from the machine otherwise. */
 export type Room = Pick<PickOptions, 'load' | 'mem'>;
 
-const enabled = (s: Store, role: string): boolean => !!workspaceSettings(s).pick_start_roles?.includes(role);
+/** T4727: a name under the workers setting is in neither list, whatever they say: that setting gives it its next work. */
+const enabled = (s: Store, role: string): boolean => !underWorkers(s, role) && !!workspaceSettings(s).pick_start_roles?.includes(role);
 /** T4227: a role in placement_roles gets its next work from the placement step, never also from the legacy offer or pick here. */
-const placementRole = (s: Store, role: string): boolean => !!workspaceSettings(s).placement_roles?.includes(role);
+const placementRole = (s: Store, role: string): boolean => !underWorkers(s, role) && !!workspaceSettings(s).placement_roles?.includes(role);
 
 /** The pick's tasks for a new worker that this role's model does, in the pick's order, and the pick's reason for none. */
 function free(s: Store, role: string, room: Room): { lines: PickLine[]; reason: string } {
@@ -38,12 +41,15 @@ function free(s: Store, role: string, room: Room): { lines: PickLine[]; reason: 
   return { lines: got.picked.filter((p) => p.to === 'new worker' && fits(p)), reason: got.reason ?? 'no open task fits' };
 }
 
-const releasedAt = (s: Store, w: Row): number =>
+export const releasedAt = (s: Store, w: Row): number =>
   Date.parse(String(s.get('SELECT max(bootstrap_released_at) at FROM managed_transitions WHERE worker_id=? AND generation=?', w.id, w.generation)?.at));
-const said = (s: Store, w: Row, action: string, task?: string): boolean =>
+export const said = (s: Store, w: Row, action: string, task?: string): boolean =>
   !!s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action=? AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=?
     AND (? IS NULL OR json_extract(detail,'$.task')=?) LIMIT 1`, s.ws, IDLE, w.role, action, w.id, w.generation, task ?? null, task ?? null);
 const areas = (row: Row | undefined): string[] => String(row?.area ?? '').split(',').filter(Boolean);
+/** The areas of the task the role closed last. */
+export const areasClosedLast = (s: Store, role: string): string[] =>
+  areas(s.get("SELECT area FROM tasks WHERE workspace_id=? AND owner=? AND status='done' ORDER BY updated_at DESC,id DESC LIMIT 1", s.ws, role));
 
 /**
  * A finished generation's next task on the same files, offered once by mail; the worker takes it or not, nothing is
@@ -52,13 +58,18 @@ const areas = (row: Row | undefined): string[] => String(row?.area ?? '').split(
 export function offerSameFiles(s: Store, w: Row, now: number, room: Room = {}): boolean {
   // An age that cannot be read gives no offer.
   if (!enabled(s, w.role) || placementRole(s, w.role) || !(now - releasedAt(s, w) < SAME_FILES_MS)) return false;
-  const last = areas(s.get("SELECT area FROM tasks WHERE workspace_id=? AND owner=? AND status='done' ORDER BY updated_at DESC,id DESC LIMIT 1", s.ws, w.role));
+  const last = areasClosedLast(s, w.role);
   if (!last.length) return false;
   const next = free(s, w.role, room).lines.find((p) => areas(s.task(p.task)).some((a) => last.includes(a)) && !said(s, w, 'offered', p.task));
   if (!next) return false;
-  const mail = send(s, [w.role], `Your task is done, and ${next.task} (${next.title}) is on the same files. If you go on with it, take it before you acknowledge this mail: sassato take ${next.task}. If not, acknowledge this mail; a fresh worker gets it.`, {});
-  s.event(IDLE, w.role, 'offered', { worker_id: w.id, generation: w.generation, task: next.task, message: mail.id, for_kind: s.task(next.task).for_kind ?? null });
+  sendOffer(s, w, next.task);
   return true;
+}
+/** The offer itself: a mail the worker answers by taking the task or acknowledging. Nothing is assigned. */
+export function sendOffer(s: Store, w: Row, task: string): void {
+  const row = s.task(task);
+  const mail = send(s, [w.role], `Your task is done, and ${task} (${row.title}) is on the same files. If you go on with it, take it before you acknowledge this mail: sassato take ${task}. If not, acknowledge this mail; a fresh worker gets it.`, {});
+  s.event(IDLE, w.role, 'offered', { worker_id: w.id, generation: w.generation, task, message: mail.id, for_kind: row.for_kind ?? null });
 }
 
 /**
@@ -78,6 +89,8 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
     if (placementRole(s, role)) return { reason: 'the placement step gives this role its next work' };
     const held = holdActive(s);
     if (held) return { reason: holdReason(held) };
+    const full = noPlace(s, role);
+    if (full) return { reason: full };
     startable(s, role, undefined, checkout, true, (condition, verify) => { if (condition !== 'task') verify(); });
     // Work that came for the role after the last guard goes first: there is no session left to see it.
     const arrived = s.get("SELECT * FROM tasks WHERE workspace_id=? AND (owner=? OR (owner IS NULL AND for_role=?)) AND status NOT IN ('done','dropped') ORDER BY priority DESC,id LIMIT 1", s.ws, role, role);
@@ -90,21 +103,21 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
       row = s.task(lines[0].task); reason = lines[0].why;
     }
   } catch (error) { return { reason: String((error as Error).message ?? error).slice(0, 1000) }; }
-  const task = `T${row.id}`, { provider, model } = s.role(role);
+  const task = `T${row.id}`;
   if (row.for_kind && !row.owner) {
     // T4155: work for a kind is held for this start, its request written first and kept the role's last START event.
-    const request = s.event(START, role, 'requested', { task, checkout, by: FINISH, picked, provider, model, reserved: { kind: row.for_kind, retired: retiring ?? null } });
+    const request = askStart(s, role, { task, checkout, by: FINISH, picked, reserved: { kind: row.for_kind, retired: retiring ?? null } });
     change(s, row, { owner: role }, 'assigned', { note: `Held for ${role}'s fresh start by the supervisor: ${reason}`, reservation: { request, kind: row.for_kind, slot: role } });
     return { task, reason };
   }
   if (row.owner !== role) change(s, row, { owner: role, for_role: role }, 'assigned', { note: `Given to ${role} by the supervisor for a fresh start: ${reason}` });
-  s.event(START, role, 'requested', { task, checkout, by: FINISH, picked, provider, model });
+  askStart(s, role, { task, checkout, by: FINISH, picked });
   return { task, reason };
 }
 
 type Finish = Asked & { picked?: boolean; model?: string | null; reserved?: { kind: string; retired?: { worker_id: string; generation: number } | null } };
 /** A start asked for by a finish: it may wait for a lock or a job. */
-export const byFinish = (asked: Asked): boolean => asked.by === FINISH || asked.by === PLACEMENT_BY;
+export const byFinish = (asked: Asked): boolean => asked.by === FINISH || asked.by === PLACEMENT_BY || asked.by === WORKERS_BY;
 
 /**
  * Refuses a start after a finish that would no longer be asked for. Read before the waits and again in the transaction
@@ -113,7 +126,8 @@ export const byFinish = (asked: Asked): boolean => asked.by === FINISH || asked.
 export function assertFinishStart(s: Store, role: string, asked: Finish): void {
   if (!byFinish(asked)) return;
   if (asked.by === PLACEMENT_BY) check(!!workspaceSettings(s).placement_start_roles?.includes(role), 'A start the placement step asked for is for a role no longer in placement_start_roles', 4);
-  else {
+  // Whether the setting still allows its own start is asked beside this (assertBySetting).
+  else if (asked.by !== WORKERS_BY) {
     check(enabled(s, role), 'A start after a finish is asked for a role no longer in pick_start_roles', 4);
     // T4227: a role that entered placement_roles since is started only under placement_start_roles.
     check(!placementRole(s, role), 'A start after a finish is asked for a role now in placement_roles; only the placement step starts it', 4);
@@ -199,7 +213,7 @@ export function endEndedHolds(s: Store, which: (role: string) => boolean = () =>
 export function reportLong(s: Store, role: string, now: number): string | undefined {
   return s.tx(() => {
     const w = s.get("SELECT * FROM managed_workers WHERE workspace_id=? AND role=? AND state='running'", s.ws, role), settings = workspaceSettings(s);
-    if (!w || !settings.finish_roles?.includes(role) || !(now - releasedAt(s, w) >= LONG_MS) || said(s, w, 'long')) return undefined;
+    if (!w || coordinators(settings.orchestrator).includes(role) || !(underWorkers(s, role) || settings.finish_roles?.includes(role)) || !(now - releasedAt(s, w) >= LONG_MS) || said(s, w, 'long')) return undefined;
     const held = s.all("SELECT id FROM tasks WHERE workspace_id=? AND owner=? AND status IN ('doing','review') ORDER BY id", s.ws, role).map((t) => `T${t.id}`);
     const to = (settings.replace_tells ?? nudgeChain(settings)).find((r) => r !== role && r !== s.actor);
     if (!held.length || !to) return undefined;

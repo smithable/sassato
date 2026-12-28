@@ -10,6 +10,10 @@ if (major < 24 || (major === 24 && minor < 13)) {
     const folder = compileCacheFolder();
     if (folder) enableCompileCache(folder);
   }
-  const { main } = await import('../dist/cli.js');
-  await main();
+  const { runOnServer, runsHere } = process.env.SASSATO_SERVER ? await import('../dist/server-client.js') : {};
+  if (runsHere && !runsHere(process.argv.slice(2))) await runOnServer(process.argv.slice(2));
+  else {
+    const { main } = await import('../dist/cli.js');
+    await main();
+  }
 }

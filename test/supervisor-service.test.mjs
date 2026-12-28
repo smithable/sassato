@@ -37,6 +37,31 @@ function fixture(t) {
 const base = { role: 'b', at: '2026-12-04T10:00:00.000Z', session: 'running', pid: 1, waiter: 'armed', last_write: null, checkpoint_minutes: 5, tasks: 1, ready: 1, unread: 0, jobs: 0, ping: 'none', nudged: true, stop: false, quiet: false, silent_enough: true, locks: [] };
 const look = (over) => ({ ...base, ...over });
 
+// T5100: what a look has read of the log it does not read again.
+test('the last write of a role is found once and then only looked for among newer events', (t) => {
+  const f = fixture(t), at = () => lookAt(f.s, 'b', Date.now(), []).last_write;
+  assert.equal(at(), null);
+  f.doing('b', 'first');
+  const first = at();
+  assert.equal(first, new Date().toISOString());
+  mock.timers.tick(HOUR);
+  f.doing('a', 'of another role');
+  const others = new Date().toISOString();
+  f.as('b', () => f.s.event('waiter', 'b', 'armed', { pid: 1 })); // no write of its own
+  assert.equal(f.s.snapshot(at), first); // as the service looks
+  const read = [], get = f.s.get.bind(f.s);
+  f.s.get = (sql, ...p) => { if (sql.includes('actor=? AND id>?')) read.push(p); return get(sql, ...p); };
+  assert.equal(at(), first);
+  assert.equal(read[0][2], f.s.get('SELECT max(id) n FROM events').n, 'only the events since the look before');
+  // A look inside a transaction that is rolled back keeps nothing: the next events get its numbers.
+  mock.timers.tick(HOUR);
+  assert.throws(() => f.s.tx(() => { f.as('b', () => noteTask(f.s, f.s.get("SELECT 'T'||id id FROM tasks WHERE owner='b'").id, 'undone')); assert.notEqual(at(), first); throw new Error('undone'); }), /undone/);
+  assert.equal(at(), first);
+  f.doing('b', 'second');
+  assert.equal(at(), new Date().toISOString());
+  assert.equal(lookAt(f.s, 'a', Date.now(), []).last_write, others, 'each role has its own');
+});
+
 test('a lost waiter is reported to HA once for its arm and a new arm clears the look (T3929)', { skip: process.platform !== 'linux' }, async (t) => {
   const f = fixture(t);
   setRole(f.s, 'hassist', { kind: 'agent', provider: 'claude' });

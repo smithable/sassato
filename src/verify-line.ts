@@ -4,7 +4,7 @@ import { AppError, check, text } from './errors.js';
 import type { Row, Store } from './storage.js';
 
 /**
- * T2436: work that began as Johan's feedback is closed with a line that says where he can check it.
+ * T2436: work that began as a human's feedback is closed with a line that says where he can check it.
  * 'Verify: <a smithable.ai page and the release it is in> | <a local command>', or 'Verify: nothing to see: <why>'.
  */
 export const VERIFY_FORM = [

@@ -2,6 +2,7 @@ import { fixtureConfig, stripKindSql } from './fixtures/team.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SCHEMA_VERSION, Store } from '../dist/storage.js';
@@ -13,6 +14,8 @@ import { setRoleAdvisor, setWorkspaceSettings, workspaceSettings } from '../dist
 import { pick, offeredTask } from '../dist/pick.js';
 import { slotsOf, kindsOf, fresh, currentReservation, launchedBy } from '../dist/kinds.js';
 import { waitForWork } from '../dist/mail-wait.js';
+import { checkCommand } from '../dist/placement.js';
+import { requestStop } from '../dist/control.js';
 import { wake } from '../dist/wake.js';
 import { enrollPendingWake, readPendingWake, stagePendingWake } from '../dist/pending-wake.js';
 import { getNotificationProgress, saveNotificationProgress } from '../dist/notification-progress.js';
@@ -373,6 +376,21 @@ test('a launch task handed back to its kind counts as passed on for idle shutdow
   assert.equal(idleWorkFinished(s, w), false, 'taken back after the handoff, then only released');
 });
 
+test('the task-ready wake reaches a slot for feedback routed to its kind, and nobody for unrouted feedback (T5053)', async t => {
+  const { s, path } = fixture(t);
+  live(s, 'opus-1');
+  const since = s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?', s.ws).n;
+  const read = async () => {
+    const r = new Store(path, 'opus-1', { readonly: true }); r.use('team');
+    try { return await waitForWork(r, { settle: 0, timeout: 1, since, stopFile: join(tmpdir(), 'no-such-stop-file') }); } finally { r.close(); }
+  };
+  as(s, 'human', () => addTask(s, { title: 'Feedback (tokens): unrouted' }));
+  assert.equal((await read()).reason, 'timeout');
+  const row = as(s, 'human', () => addTask(s, { title: 'Feedback (workflow): routed', forRole: 'opus-*' }));
+  const got = await read();
+  assert.deepEqual([got.reason, got.tasks], ['task-ready', [row.id]]);
+});
+
 // T4315 (from T4312): a task-ready wake for kind work reaches only a slot that could take it now.
 test('the task-ready wake for kind work skips a slot the fresh-session rule would refuse', async t => {
   const { s, path } = fixture(t);
@@ -440,4 +458,156 @@ test('a staged digest entry for two ready tasks shows only the one still takeabl
   assert.ok(!new RegExp(`${first.id} · from [^\\n]* · task-ready`).test(out.text), out.text);
   assert.match(out.text, new RegExp(`${second.id} · from [^\\n]* · task-ready`), out.text);
   assert.equal(out.commit().saved, true);
+});
+
+/**
+ * T4554: the check's answer and the take's own at the same state: refused with the take's words, or not refused and taken. The
+ * check writes nothing, and is asked by someone else than the taker.
+ */
+function agree(s, task, role, why, take = () => as(s, role, () => takeTask(s, task))) {
+  const state = () => JSON.stringify([s.get('SELECT total_changes() n').n, s.get('SELECT max(id) id FROM events').id, s.task(task)]), before = state();
+  const said = as(s, 'human', () => checkCommand(s, task, role, 'take')); assert.equal(state(), before, 'the check writes nothing');
+  const refusals = said.findings.filter(f => f.level === 'refuse');
+  if (!why) { assert.deepEqual([said.refused, refusals], [false, []]); assert.equal(take().owner, role); return; }
+  assert.equal(said.refused, true); const claim = refusals.filter(f => f.rule === 'claim'); assert.equal(claim.length, 1); assert.match(claim[0].text, why);
+  assert.throws(take, e => e.message === claim[0].text || assert.fail(e.message)); assert.equal(state(), before, 'the refused take writes nothing');
+}
+
+test('placement check --act take says what the take says: kinds, names, state, blockers, STOP (T4554)', t => {
+  const { s } = fixture(t), add = (more = {}) => as(s, 'human', () => addTask(s, { title: `Task ${Math.random()}`, ...more })).id;
+  for (const r of ['opus-1', 'opus-2', 'opus-3', 'astra-1']) live(s, r);
+  // Kept for a kind: another kind's slot, a slot with no session, one that already took work, a fresh one.
+  const kind = kindTask(s).id, earlier = add({ forRole: 'opus-2' });
+  agree(s, kind, 'astra-1', /not a slot of it/); agree(s, kind, 'opus-9', /not a slot of it/); agree(s, kind, 'sonnet-opus-1', /not a slot of it/);
+  agree(s, earlier, 'opus-2'); agree(s, kind, 'opus-2', /wants a fresh session: opus-2's took T/);
+  // Rerouted by name, it is that role's, fresh or not, and nobody else's.
+  as(s, 'human', () => updateTask(s, kind, { version: s.task(kind).version, forRole: 'opus-2', context: 'opus-2 wrote what this task changes last week' }));
+  agree(s, kind, 'opus-1', /is for opus-2/); agree(s, kind, 'opus-2'); agree(s, kind, 'opus-1', /not open for claiming/); agree(s, kind, 'opus-2', /you already hold it/);
+  const fresh = kindTask(s).id; agree(s, fresh, 'opus-1');
+  // Ordinary work, work of another role, human-only work, and one that waits on another.
+  agree(s, add(), 'opus-2'); agree(s, add({ forRole: 'opus-3' }), 'opus-1', /is for opus-3/); agree(s, add({ humanOnly: true }), 'opus-1', /Human-only/);
+  const first = add(), next = add(); as(s, 'human', () => addDependency(s, next, first)); agree(s, next, 'opus-3', /unresolved blockers: D/);
+  agree(s, kindTask(s).id, 'human');
+  // Its own lapsed claim is renewed, not refused.
+  s.run('UPDATE tasks SET lease_until=? WHERE id=?', iso(Date.now() - 1000), Number(fresh.slice(1))); agree(s, fresh, 'opus-1');
+  // A STOP on the role; the other acts are answered as before.
+  const last = add(); as(s, 'human', () => requestStop(s, ['opus-3'])); agree(s, last, 'opus-3', /Stop requested for opus-3/);
+  assert.ok(!checkCommand(s, last, 'opus-3', 'route').findings.some(f => f.rule === 'claim')); assert.ok(!checkCommand(s, last, 'opus-3', 'read').findings.some(f => f.rule === 'claim'));
+});
+
+test('placement check --act take: a start\'s reservation, a placement refusal beside the claim, and a take that asks again (T4554)', t => {
+  const { s, path } = fixture(t);
+  as(s, 'human', () => setWorkspaceSettings(s, finishing(['opus-1', 'opus-2'])));
+  const id = kindTask(s).id, n = Number(id.slice(1));
+  const asked = s.tx(() => as(s, 'human', () => {
+    const r = s.event('supervisor-start', 'opus-1', 'requested', { task: id, checkout: 'c', by: 'finish', picked: true, provider: 'claude', model: 'claude-opus-5-5', reserved: { kind: 'opus-*', retired: { worker_id: 'w-old', generation: 1 } } });
+    s.run("UPDATE tasks SET owner='opus-1',version=version+1 WHERE id=?", n);
+    s.event('task', id, 'assigned', { before: { owner: null }, after: { owner: 'opus-1' }, reservation: { request: r, kind: 'opus-*', slot: 'opus-1' } });
+    return r;
+  }));
+  live(s, 'opus-1'); live(s, 'opus-2'); agree(s, id, 'opus-2', /assigned to another role/); agree(s, id, 'opus-1', /this session of opus-1 is not it/);
+  const own = made => () => byGeneration(path, 'opus-1', made, x => takeTask(x, id));
+  agree(s, id, 'opus-1', /this session of opus-1 is not it/, own(generation(s, 'opus-1', { key: 'start-99999' })));
+  agree(s, id, 'opus-1', undefined, own(generation(s, 'opus-1', { key: `start-${asked}`, generation: 2 })));
+  // Both reasons are told; the take stops at the first.
+  const tier = as(s, 'human', () => addTask(s, { title: 'Tier', needs: 'tier-1', forRole: 'astra-2' })).id;
+  assert.deepEqual(checkCommand(s, tier, 'opus-2', 'take').findings.filter(f => f.level === 'refuse').map(f => f.rule), ['claim', 'model-tier']);
+  // An answer binds nothing: what changed since is asked again as the take writes.
+  const race = kindTask(s).id; assert.equal(checkCommand(s, race, 'opus-2', 'take').refused, false);
+  as(s, 'opus-2', () => takeTask(s, as(s, 'human', () => addTask(s, { title: 'In between', forRole: 'opus-2' })).id)); agree(s, race, 'opus-2', /wants a fresh session/);
+});
+
+test('feedback routed to a kind is work for it, unless blocked; unrouted feedback waits for the daily read (T5053)', t => {
+  const { s } = fixture(t);
+  live(s, 'opus-1'); live(s, 'astra-1');
+  const picks = () => pick(s, { slots: 5, load: 0, mem: 9000 }).picked;
+  const unrouted = as(s, 'human', () => addTask(s, { title: 'Feedback (tokens): unrouted' }));
+  assert.deepEqual(picks(), []);
+  assert.equal(offeredTask(s, 'opus-1', { load: 0, mem: 9000 }), undefined);
+  const row = as(s, 'human', () => addTask(s, { title: 'Feedback (workflow): routed', forRole: 'opus-*' }));
+  assert.deepEqual(picks().map(p => [p.task, p.kind]), [[row.id, 'opus-*']]);
+  assert.equal(offeredTask(s, 'opus-1', { load: 0, mem: 9000 }), row.id);
+  assert.equal(offeredTask(s, 'astra-1', { load: 0, mem: 9000 }), undefined);
+  as(s, 'human', () => blockTask(s, row.id, { kind: 'other', waitingOn: 'human', body: 'Parked' }));
+  assert.deepEqual(picks(), []);
+  const blocker = s.get('SELECT id FROM blockers WHERE task_id=? ORDER BY id DESC LIMIT 1', Number(row.id.slice(1))).id;
+  as(s, 'human', () => resolveBlocker(s, `B${blocker}`, 'Ready'));
+  assert.deepEqual(picks().map(p => p.task), [row.id]);
+  assert.ok(!picks().some(p => p.task === unrouted.id));
+});
+
+test('work in review is submitted again: another reader, a new head; the earlier verdict falls away and the reader left out is told (T6294)', t => {
+  const { s } = fixture(t);
+  const row = as(s, 'human', () => addTask(s, { title: 'Read me', forRole: 'opus-1' }));
+  as(s, 'opus-1', () => takeTask(s, row.id));
+  let sub = as(s, 'opus-1', () => submitTask(s, row.id, 'at 1a2b3c4', ['astra-1']));
+  assert.equal(as(s, 'astra-1', () => reviewTask(s, row.id, { approve: true, note: 'fine', expected_version: sub.version })).reviewed_by, 'astra-1');
+  code(() => as(s, 'opus-2', () => submitTask(s, row.id, 'not mine', ['astra-1'])), 3);
+  sub = as(s, 'opus-1', () => submitTask(s, row.id, 'at 5d6e7f8', ['astra-3']));
+  assert.deepEqual([sub.status, sub.reviewed_by], ['review', null], 'the approval was of the earlier head');
+  const told = s.all("SELECT r.recipient, m.body FROM messages m JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id WHERE m.body LIKE '%no longer asked of you%'");
+  assert.deepEqual(told.map(m => m.recipient), ['astra-1']);
+  // The slot of a kind that gave the read is told when another kind is asked.
+  sub = as(s, 'opus-1', () => submitTask(s, row.id, 'to a kind', ['astra-*']));
+  as(s, 'astra-2', () => reviewTask(s, row.id, { approve: true, note: 'fine', expected_version: sub.version }));
+  const running = s.task(row.id).version;
+  as(s, 'opus-1', () => submitTask(s, row.id, 'to the same kind', ['astra-*']));
+  // A reader still on the earlier version is refused; the new read may be another slot's, and is given once.
+  code(() => as(s, 'astra-2', () => reviewTask(s, row.id, { approve: true, note: 'late', expected_version: running })), 4, /changed/);
+  as(s, 'astra-1', () => reviewTask(s, row.id, { approve: true, note: 'fine', expected_version: s.task(row.id).version }));
+  code(() => as(s, 'astra-2', () => reviewTask(s, row.id, { approve: true, note: 'second', expected_version: s.task(row.id).version })), 4, /given by astra-1/);
+  as(s, 'opus-1', () => submitTask(s, row.id, 'to the same kind once more', ['astra-*']));
+  assert.equal(s.all("SELECT 1 FROM messages WHERE body LIKE '%no longer asked of you%'").length, 1, 'astra-3 and astra-2 are slots of the kind asked');
+  as(s, 'astra-2', () => reviewTask(s, row.id, { approve: true, note: 'fine', expected_version: s.task(row.id).version }));
+  as(s, 'opus-1', () => submitTask(s, row.id, 'to one of them', ['astra-3']));
+  assert.deepEqual(s.all("SELECT r.recipient FROM messages m JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id WHERE m.body LIKE '%no longer asked of you%' ORDER BY m.id").map(m => m.recipient), ['astra-1', 'astra-2']);
+  // Nobody named: a person made the task, so everyone who may read it is asked and nobody is left out.
+  as(s, 'opus-1', () => submitTask(s, row.id, 'to anyone'));
+  assert.equal(s.all("SELECT 1 FROM messages WHERE body LIKE '%no longer asked of you%'").length, 2);
+  as(s, 'opus-1', () => submitTask(s, row.id, 'to astra-3 again', ['astra-3']));
+  // The same reader for a new head: nobody was left out.
+  sub = as(s, 'opus-1', () => submitTask(s, row.id, 'at 9a8b7c6', ['astra-3']));
+  assert.equal(s.all("SELECT 1 FROM messages WHERE body LIKE '%no longer asked of you%'").length, 2);
+  assert.equal(as(s, 'astra-3', () => reviewTask(s, row.id, { approve: true, note: 'fine', expected_version: sub.version })).reviewed_by, 'astra-3');
+});
+
+test('a creator who was asked without being named is told when another reader is (T6294)', t => {
+  const { s } = fixture(t);
+  const row = as(s, 'astra-2', () => addTask(s, { title: 'Made by a worker', forRole: 'opus-1' }));
+  as(s, 'opus-1', () => takeTask(s, row.id)); as(s, 'opus-1', () => submitTask(s, row.id, 'first'));
+  as(s, 'opus-1', () => submitTask(s, row.id, 'second', ['astra-1']));
+  assert.deepEqual(s.all("SELECT r.recipient FROM messages m JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id WHERE m.body LIKE '%no longer asked of you%'").map(m => m.recipient), ['astra-2']);
+});
+
+test('the CLI sends to a kind alone, about a task and flagged; a review not up for reading is still refused in its words (T6294)', t => {
+  const { s, path } = fixture(t);
+  const row = as(s, 'human', () => addTask(s, { title: 'Work', forRole: 'opus-1' }));
+  as(s, 'opus-1', () => takeTask(s, row.id));
+  const run = (...args) => spawnSync(process.execPath, [join(process.cwd(), 'bin/sassato.js'), 'send', ...args, '--db', path, '--workspace', 'team', '--as', 'opus-1'], { encoding: 'utf8' });
+  const other = as(s, 'human', () => addTask(s, { title: 'Theirs', forRole: 'opus-2' }));
+  for (const args of [['astra-*', 'A new head is up.', '--re', row.id], ['astra-*', 'A new head is up.', '--re', other.id], ['astra-*', 'Is the interface settled?', '--needs-reply']]) {
+    const out = run(...args);
+    assert.equal(out.status, 0, out.stderr);
+  }
+  assert.equal(s.all("SELECT 1 FROM kind_mail WHERE kind='astra-*'").length, 3);
+  // Work one slot holds is still a clash: another may take the mail.
+  as(s, 'human', () => addTask(s, { title: 'Mend src/a.ts', forRole: 'astra-1' }));
+  const clash = run('astra-*', 'Look at src/a.ts', '--re', row.id);
+  assert.equal(clash.status, 4, clash.stderr); assert.match(clash.stderr, /\(astra-1, open\) names src\/a\.ts/);
+  const held = run('astra-*', `Please review ${row.id} at head 1a2b3c4d.`, '--re', row.id, '--needs-reply');
+  assert.equal(held.status, 4, held.stderr);
+  assert.match(held.stderr, /--reviewer astra-\*/);
+});
+
+test('open work is announced to a role only when placement lets it take it (T6294)', async t => {
+  const { s, path } = fixture(t);
+  setWorkspaceSettings(s, { open_work_roles: ['opus-1', 'astra-1'] });
+  for (const r of ['opus-1', 'astra-1']) live(s, r);
+  const since = s.get('SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=?', s.ws).n;
+  const row = as(s, 'human', () => addTask(s, { title: 'Open work', needs: 'tier-1' }));
+  for (const [role, expected] of [['astra-1', 'task-ready'], ['opus-1', 'timeout']]) {
+    const r = new Store(path, role, { readonly: true }); r.use('team');
+    try { assert.equal((await waitForWork(r, { settle: 0, timeout: 1, since, stopFile: join(tmpdir(), 'no-such-stop-file') })).reason, expected, role); } finally { r.close(); }
+  }
+  assert.throws(() => as(s, 'opus-1', () => takeTask(s, row.id)), /Placement refused/);
 });

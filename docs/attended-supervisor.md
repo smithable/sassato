@@ -41,7 +41,7 @@ test -f "$PREVIOUS_PACKAGE"
 sassato --version --json > "$INSTALL_EVIDENCE/before-install-version.json"
 export INSTALL_BACKUP="$INSTALL_EVIDENCE/before-install.db"
 export INSTALL_VERSION="$INSTALL_EVIDENCE/before-install-version.json"
-sassato backup "$INSTALL_BACKUP" --db "$PROBE_DB" --workspace smithable --as "$LIVE_HUMAN"
+sassato backup "$INSTALL_BACKUP" --db "$PROBE_DB" --workspace my-project --as "$LIVE_HUMAN"
 python3 - <<'PY_INSTALL_STATE'
 import json, os, pathlib
 state = {key: os.environ[key] for key in ('PROBE_DB', 'LIVE_HUMAN', 'PREVIOUS_PACKAGE')}
@@ -49,8 +49,8 @@ for key in ('PROBE_DB', 'PREVIOUS_PACKAGE'):
     assert pathlib.Path(state[key]).is_absolute(), key + ' must be absolute'
 (pathlib.Path(os.environ['INSTALL_EVIDENCE']) / 'install-state.json').write_text(json.dumps(state))
 PY_INSTALL_STATE
-sassato stop --all --db "$PROBE_DB" --workspace smithable --as "$LIVE_HUMAN"
-sassato stop-status --db "$PROBE_DB" --workspace smithable --as "$LIVE_HUMAN"
+sassato stop --all --db "$PROBE_DB" --workspace my-project --as "$LIVE_HUMAN"
+sassato stop-status --db "$PROBE_DB" --workspace my-project --as "$LIVE_HUMAN"
 ```
 
 Wait for every session/job to checkpoint and stop; do not mark live sessions ended
@@ -68,7 +68,7 @@ npm pack --pack-destination "$INSTALL_EVIDENCE"
 npm install --global "$INSTALL_EVIDENCE"/sassato-*.tgz
 sassato --version --json
 sassato migrate --db "$PROBE_DB"
-sassato doctor --db "$PROBE_DB" --workspace smithable --as "$LIVE_HUMAN" --json
+sassato doctor --db "$PROBE_DB" --workspace my-project --as "$LIVE_HUMAN" --json
 ```
 
 Save the version/build, migration and doctor output. Confirm doctor reports
@@ -81,7 +81,7 @@ Do not launch ordinary workers during the controlled trial window.
 
 When ordinary sessions restart after the trial window, their first coordination
 step is the digest waiter, after reading checkpoint/context/inbox and their saved
-notification cursor: `sassato wait --since CURSOR --as ROLE --workspace smithable`.
+notification cursor: `sassato wait --since CURSOR --as ROLE --workspace my-project`.
 It batches urgent/needs-reply mail and workflow events after 120 seconds of quiet,
 600 seconds at most. STOP, human answers and `--now` mail wake it immediately;
 reserve `--now` for an outage, broken main or a stop that cannot wait. Handle each
@@ -128,8 +128,8 @@ with tarfile.open(package, 'r:gz') as archive:
     assert metadata['name'] == 'sassato' and metadata['version'] == version['version']
 print('Backup schema/integrity and rollback package preflight passed')
 PY_PREFLIGHT
-sassato stop --all --db "$PROBE_DB" --workspace smithable --as "$LIVE_HUMAN"
-sassato stop-status --db "$PROBE_DB" --workspace smithable --as "$LIVE_HUMAN"
+sassato stop --all --db "$PROBE_DB" --workspace my-project --as "$LIVE_HUMAN"
+sassato stop-status --db "$PROBE_DB" --workspace my-project --as "$LIVE_HUMAN"
 ```
 
 Wait for every worker/job to settle and every other database client to close.
@@ -151,7 +151,7 @@ assert all(actual[key] == expected[key] for key in ('version', 'build', 'schema'
 PY_VERSION
 export RESTORED_DB="$PROBE_DB.rollback-$(date +%Y-%m-%d-%H%M%S)"
 sassato restore "$INSTALL_BACKUP" --db "$RESTORED_DB"
-sassato doctor --db "$RESTORED_DB" --workspace smithable --as "$LIVE_HUMAN" --json > "$ROLLBACK_EVIDENCE/doctor.json"
+sassato doctor --db "$RESTORED_DB" --workspace my-project --as "$LIVE_HUMAN" --json > "$ROLLBACK_EVIDENCE/doctor.json"
 python3 - <<'PY_PLACE'
 import json, os, pathlib, sqlite3
 expected = json.loads(pathlib.Path(os.environ['INSTALL_VERSION']).read_text())
@@ -181,7 +181,7 @@ for suffix in ('-wal', '-shm', '-journal'):
         path.rename(preserved / path.name)
 print('Migrated database preserved at', preserved)
 PY_PLACE
-sassato doctor --db "$PROBE_DB" --workspace smithable --as "$LIVE_HUMAN" --json
+sassato doctor --db "$PROBE_DB" --workspace my-project --as "$LIVE_HUMAN" --json
 ```
 
 Verify the CLI build matches `INSTALL_VERSION`, doctor reports `ok`
@@ -218,7 +218,7 @@ export PROBE_ROLE="probe-$PROVIDER"
 export PROBE_REPO="$HOME/repos/wt/$PROBE_ROLE"
 export TRIAL_EVIDENCE="$HOME/repos/.session-scripts/supervisor-test/$(date +%Y-%m-%d-%H%M%S)-$PROVIDER"
 mkdir -m 700 -p "$TRIAL_EVIDENCE"
-sassato roles --db "$PROBE_DB" --workspace smithable --as "$LIVE_HUMAN" --json > "$TRIAL_EVIDENCE/source-roles.json"
+sassato roles --db "$PROBE_DB" --workspace my-project --as "$LIVE_HUMAN" --json > "$TRIAL_EVIDENCE/source-roles.json"
 sassato init --db "$PROBE_DB" --workspace supervisor-probe --humans operator --as operator --no-interactive
 mkdir -m 700 "$PROBE_REPO"
 git -C "$PROBE_REPO" init -b main
@@ -249,10 +249,10 @@ for key, flag in [('model','model'),('reasoning_effort','effort'),('sandbox_mode
         args += ['--' + flag, source[key]]
 sas(*args)
 sas('role','set','probe-controller','--kind','agent')
-# Actual house guards: merge-green uses exclusive-create, not flock.
-# Check both gate lock locations, because the runner can use the system path.
+# Example guards: name the locks and jobs of your own setup. A lock made by
+# exclusive create needs a command check, not flock.
 checks = [
-    {'name':'gate-system','type':'flock','path':'/var/lib/smithable-gate/.gate-lock'},
+    {'name':'gate-system','type':'flock','path':'/var/lib/my-ci/.gate-lock'},
     {'name':'gate-user','type':'flock','path':str(pathlib.Path.home() / 'repos/.gate-lock')},
     {'name':'merge','type':'command','argv':['python3','-c',
       'import os,sys;sys.exit(0 if os.path.lexists(sys.argv[1]) else 1)',

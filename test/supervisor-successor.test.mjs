@@ -1,7 +1,7 @@
 import { setHold, settleHold } from '../dist/install-hold.js';
 import { reportLong,startNext } from '../dist/supervisor-next.js';
 import { withdrawHandover } from '../dist/supervisor-handover.js';
-import { openStart } from '../dist/supervisor-start.js';
+import { openStart,placesTaken } from '../dist/supervisor-start.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
 import { addTask,answerQuestion,askHuman,handoffTask,takeTask,noteTask,updateTask } from '../dist/tasks.js';
@@ -631,6 +631,45 @@ test('a refused start leaves a task that was handed to the role since, and frees
   });
 });
 
+test('a name under the workers setting is finished by it, in none of the lists of today, with parked work left to the name (T4727)',async t=>{
+  let parked;
+  const arrange=({f})=>{
+    asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[],pick_start_roles:[],workers_names:['builder'],workers:[{model:'claude-opus-5-5',advisor:null,number:0}]}));
+    parked=newTask(f,'Parked',{owner:'builder'});f.s.run("UPDATE tasks SET status='blocked' WHERE id=?",Number(parked.slice(1)));
+    return newTask(f,'Next work');
+  };
+  const {f,made,log,retire}=await finished(t,arrange);
+  await retire();
+  assert.equal(worker(f),undefined,JSON.stringify(log));
+  assert.deepEqual(starts(f),[],'the retirement asks for no start by the pick');
+  assert.deepEqual([f.s.task(parked).owner,f.s.task(parked).status,f.s.task(made).owner],['builder','blocked',null]);
+});
+
+test('a hand-over under the workers setting still refuses a parked task, and a parked launch task lets the finish go (T4727)',async t=>{
+  const moved=f=>asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[],pick_start_roles:[],workers_names:['builder'],workers:[{model:'claude-opus-5-5',advisor:null,number:0}]}));
+  const run=await successor(t,'claude-opus-5-5'),{f,fake,io,log}=run,{ready,endWaiter}=await handingOver(run,2);await endWaiter();moved(f);
+  const held=newTask(f,'Parked',{owner:'builder'});f.s.run("UPDATE tasks SET status='blocked' WHERE id=?",Number(held.slice(1)));
+  // Its launch task is in progress: this is a replacement, whose next generation would take the parked task over.
+  refused(await ready(),new RegExp(`Not ready: ${held} is blocked`));
+  f.s.run("UPDATE tasks SET status='blocked' WHERE id=?",Number(f.task.id.slice(1)));f.s.run("UPDATE receipts SET state='done' WHERE recipient='builder'");
+  await successorRound(f.s,Date.now(),io);
+  json(await fake.ask(2,'ack','M'+f.s.get('SELECT max(id) id FROM messages WHERE handover=1').id));json(await ready());
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f),undefined,JSON.stringify(log));
+  assert.deepEqual([f.s.task(f.task.id).owner,f.s.task(f.task.id).status],['builder','blocked']);
+});
+
+test('a parked task keeps the generation of a name outside the workers setting, as today (T4727)',async t=>{
+  const started=await successor(t,'claude-opus-5-5'),{f,io}=started;await (await handingOver(started,2)).endWaiter();
+  f.s.run("UPDATE receipts SET state='done' WHERE recipient='builder'");f.s.run("UPDATE tasks SET status='done' WHERE id=?",Number(f.task.id.slice(1)));
+  pickStart(started);const parked=newTask(f,'Parked',{owner:'builder'});f.s.run("UPDATE tasks SET status='blocked' WHERE id=?",Number(parked.slice(1)));
+  asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),workers:[{model:'claude-opus-5-5',advisor:null,number:0}]}));
+  const asked=()=>f.s.get("SELECT count(*) n FROM messages WHERE handover=1 AND body LIKE '%assigned work is complete%'").n;
+  await successorRound(f.s,Date.now(),io);assert.equal(asked(),0);
+  asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),workers_names:['builder']}));
+  await successorRound(f.s,Date.now(),io);assert.equal(asked(),1,'moved under the setting, it is let go');
+});
+
 test('a finished worker under eight hours is offered a task on the same files once, an older one is asked to finish (T3577)',async t=>{
   const offers=f=>f.s.all("SELECT detail FROM events WHERE entity='supervisor-idle' AND action='offered'").map(e=>JSON.parse(e.detail).task);
   const asked=f=>f.s.get("SELECT count(*) n FROM messages WHERE handover=1 AND body LIKE '%assigned work is complete%'").n;
@@ -820,6 +859,10 @@ test('a human\'s start brings up a first supervised generation, once, which take
   assert.ok(f.s.get("SELECT 1 FROM events WHERE entity='supervisor-replace' AND entity_id='builder' AND action='effort'"),'the effort is kept for the generation');
   const chosen=log.filter(e=>e.event==='start-mode');assert.equal(chosen.length,1,'the choice is logged once');assert.deepEqual([chosen[0].role,chosen[0].mode,chosen[0].conditions.task],['builder','clean',f.task.id]);assert.match(chosen[0].reason,/no earlier session/);
   await until(()=>existsSync(fake.seen),'the provider started');
+  // T4733: told in its environment exactly what its own arguments ask for.
+  const born=JSON.parse(readFileSync(fake.seen,'utf8')),given=name=>born.argv.includes(name)?born.argv[born.argv.indexOf(name)+1]:'';
+  assert.equal(given('--model'),'claude-opus-5-6');
+  assert.deepEqual([born.env.SASSATO_ASKED_MODEL,born.env.SASSATO_ASKED_EFFORT],[given('--model'),given('--effort')]);
   log.length=0;await successorRound(f.s,Date.now(),io);
   assert.equal(units.started.length,1,JSON.stringify(log));
   refused(ask(),/managed generation already/);
@@ -859,7 +902,7 @@ test('a first start brings up the role on an open task it owns',async t=>{
   assert.equal(f.s.task(f.task.id).status,'doing');
 });
 
-test('a human first start seeds zero and the first wake replays a bounded page of old work',async t=>{
+test('a human first start seeds the cursor just before its request: the first wake brings what came after, not all history (T6294)',async t=>{
   const {f,fake,io,ask,outcome}=unstarted(t,fixture(t,false,{withProgress:false}));
   f.s.actor='human';
   setWorkspaceSettings(f.s,{wake_mode:'scored'});
@@ -879,19 +922,23 @@ test('a human first start seeds zero and the first wake replays a bounded page o
   assert.deepEqual(outcome().map(row=>row.action),['requested','started']);
   const [seed]=f.s.all("SELECT actor,detail FROM events WHERE entity='notification-progress' AND entity_id='builder'");
   assert.equal(seed.actor,'reviewer');
-  assert.equal(JSON.parse(seed.detail).cursor,0);
+  const from=JSON.parse(seed.detail).cursor;
+  assert.equal(from,f.s.get("SELECT id FROM events WHERE entity='supervisor-start' AND entity_id='builder' AND action='requested'").id-1);
   assert.match(JSON.parse(seed.detail).reason,/first supervised launch/);
   assert.deepEqual(JSON.parse(worker(f).context).notification_progress,getNotificationProgress(f.s,'builder'));
   await until(()=>existsSync(fake.seen),'the provider started');
-  assert.equal(json(await fake.ask(1,'supervise','assignment')).handled_cursor,0);
-  assert.equal(json(await fake.ask(1,'supervise','reconcile','--session-id','seeded-conversation')).handled_cursor,0);
+  assert.equal(json(await fake.ask(1,'supervise','assignment')).handled_cursor,from);
+  assert.equal(json(await fake.ask(1,'supervise','reconcile','--session-id','seeded-conversation')).handled_cursor,from);
   assert.equal(f.s.task(f.task.id).status,'open');
+  // What came before is there to read, as the start prompt says: the unread mail and the answered task.
+  assert.equal(f.s.all("SELECT 1 FROM receipts WHERE recipient='builder' AND state='unread'").length>=DIGEST_LIMIT+5,true);
+  assert.match(JSON.stringify(json(await fake.ask(1,'show',f.task.id))),/Proceed/);
+  f.s.actor='reviewer';const later=send(f.s,['builder'],'After the start',{now:true});
   const first=json(await fake.ask(1,'wait','--timeout','2'));
-  assert.equal(first.reason,'answer');
-  assert.equal(first.question,question.id);
-  assert.equal(first.digest.entries.length,DIGEST_LIMIT);
-  assert.equal(first.digest.has_more,true);
-  assert.ok(first.digest.entries.every(entry=>entry.task!==unrelated.id));
+  assert.notEqual(first.reason,'timeout');
+  // The new mail, and nothing of what was sent before the start.
+  assert.deepEqual([...new Set(JSON.stringify(first).match(/\bM\d+\b/g))],[later.id]);
+  assert.ok(!JSON.stringify(first).includes('Old mail'));
 });
 
 test('a failed first launch intent rolls back its notification seed',async t=>{
@@ -1097,10 +1144,45 @@ test('a first start cut off before its outcome was written is closed from what w
   f.s.run("CREATE TRIGGER no_outcome BEFORE INSERT ON events WHEN NEW.entity='supervisor-start' AND NEW.action!='requested' BEGIN SELECT RAISE(ABORT,'cut off'); END");
   await successorRound(f.s,Date.now(),io);
   assert.deepEqual(outcome().map(row=>row.action),['requested'],JSON.stringify(log));
+  assert.deepEqual([...placesTaken(f.s)],['builder'],'its record and its open request are one place (T4726)');
   f.s.run('DROP TRIGGER no_outcome');
   await successorRound(f.s,Date.now(),io);
   assert.deepEqual(outcome().map(row=>row.action),['requested','started'],JSON.stringify(log));
   assert.equal(units.started.length,1);assert.equal(mailTo(f,'first').length,0);
+});
+
+test('a start is refused, and its place given back, when what it runs on changed since it was asked for (T4726)',async t=>{
+  const real=FixtureController.prototype.assertIdle;t.after(()=>{FixtureController.prototype.assertIdle=real;});
+  const effort=f=>f.s.run("UPDATE roles SET reasoning_effort='max' WHERE name='builder'");
+  const advisor=f=>asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),advisor:{builder:'claude-opus-5-6'}}));
+  for(const [name,alter,late,reason] of [
+    ['the effort',effort,false,/asked for with effort .*, and builder would now run with max/],
+    ['the advisor',advisor,false,/asked for with advisor not set, and builder would now run with claude-opus-5-6/],
+    ['the advisor, during the last idle checks',advisor,true,/asked for with advisor not set/],
+  ])await t.test(name,async t=>{
+    const {f,log,units,io,ask,outcome}=unstarted(t);json(ask());let altered=0;
+    if(late)FixtureController.prototype.assertIdle=async function(...args){await real.apply(this,args);if(!altered++)alter(f);};else alter(f);
+    await successorRound(f.s,Date.now(),io);FixtureController.prototype.assertIdle=real;
+    assert.deepEqual(outcome().map(row=>row.action),['requested','refused'],JSON.stringify(log));assert.match(outcome()[1].reason,reason);
+    assert.equal(worker(f),undefined);assert.equal(units.started.length,0);assert.equal(placesTaken(f.s).size,0);
+  });
+});
+
+test('a start is refused when what it captured is not what was asked for, though the records say so again (T4726)',async t=>{
+  const settings=(f,advisor)=>asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),advisor}));
+  for(const [name,set,reason] of [
+    ['the task\'s effort',(f,away)=>f.s.run('UPDATE tasks SET effort=? WHERE id=?',away?'medium':'high',f.s.task(f.task.id).id),/asked for with effort high, and builder would now run with medium/],
+    ['the advisor',(f,away)=>settings(f,away?{builder:'claude-opus-5-6'}:{}),/asked for with advisor not set, and builder would now run with claude-opus-5-6/],
+    ['the model',(f,away)=>f.s.run("UPDATE roles SET model=? WHERE name='builder'",away?'claude-opus-5-5':'claude-opus-5-6'),/asked for with model claude-opus-5-6, and builder would now run with claude-opus-5-5/],
+  ])await t.test(name,async t=>{
+    const {f,log,units,io,ask,outcome}=unstarted(t);set(f,false);json(ask());
+    // Changed after the first check, and back before the launch intent's.
+    const plain=io.log;let seen=0;
+    io.log=e=>{plain(e);if(e.event==='start-mode'){seen++;set(f,true);}if(e.event==='effort'){seen++;set(f,false);}};
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(seen,2);assert.deepEqual(outcome().map(row=>row.action),['requested','refused'],JSON.stringify(log));assert.match(outcome()[1].reason,reason);
+    assert.equal(worker(f),undefined);assert.equal(units.started.length,0);assert.equal(placesTaken(f.s).size,0);
+  });
 });
 
 test('a request is as old as the clock says, also where the round began long before',async t=>{
@@ -1365,6 +1447,7 @@ test('from an empty workspace, only CLI commands reach a started first generatio
   const cli=(args,as='human')=>{const r=spawnSync(process.execPath,[resolve('bin/sassato.js'),...args,'--as',as,'--workspace','demo','--json'],{env:{...process.env,SASSATO_DB:db},encoding:'utf8'});return {code:r.status,out:r.stdout,err:r.stderr};};
   const registered=json(cli(['checkout','register','--dir',root]));
   json(cli(['role','set','supervisor']));
+  json(cli(['role','set','builder','--model','claude-opus-5-6'])); // a Claude start needs a full model id (T4624)
   const policyFile=join(dir,'policy.json');
   writeFileSync(policyFile,JSON.stringify({version:1,controller_id:randomUUID(),controller_role:'supervisor',worker_roles:['builder'],repository_ids:[registered.repository_id],controller_lock:join(dir,'controller.lock'),maintenance_lock:join(dir,'maintenance.lock'),maximum_workers:1}));
   json(cli(['supervise','policy','--file',policyFile]));assert.equal(json(cli(['supervise','policy'])).controller_role,'supervisor');
@@ -1473,6 +1556,7 @@ test('an enrolled dead Claude worker starts again with the same provider',async 
   assert.equal(request.by,'restart');
   assert.equal(request.provider,'claude');
   assert.equal(request.task,f.task.id);
+  assert.deepEqual([...placesTaken(f.s)],['builder'],'the restart has the place of the dead generation (T4726)');
 
   await successorRound(f.s,Date.now(),io);
   assert.equal(outcome().at(-1).action,'started',JSON.stringify(outcome()));
@@ -1815,4 +1899,15 @@ test('resume between sleep observation and actuation cannot end a stopped genera
   assert.equal(worker(f).pid,pid);
   assert.equal(worker(f).state,'running');
   assert.ok(!log.some(e=>e.step==='signal'));
+});
+
+test('a dead orchestrator that holds no task is blocked and told, never retired in silence (T4728)',async t=>{
+  const {f,log,io,outcome,id}=await deadGeneration(t);done(f);
+  asHuman(f,()=>setWorkspaceSettings(f.s,{orchestrator:'builder'}));
+  const mails=toldOf(f),asks=outcome().length;
+  await successorRound(f.s,Date.now(),io);
+  assert.equal(worker(f)?.id,id,JSON.stringify(log));assert.equal(outcome().length,asks);
+  assert.equal(blockedRole(f.s,'builder'),true);assert.equal(toldOf(f),mails+2,'the first two of the chain, as any block');
+  assert.match(JSON.stringify(log),/holds no task to be started on/);
+  await successorRound(f.s,Date.now(),io);assert.equal(toldOf(f),mails+2,'once');
 });

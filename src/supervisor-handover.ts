@@ -22,11 +22,14 @@ export function lateHandover(s: Store, role: string, now: number, answer: Replac
   const old = (at: string) => now - Date.parse(at) >= HANDOVER_LATE_MS;
   const said = (key: string) => !!s.get("SELECT 1 FROM events WHERE workspace_id=? AND entity='supervisor' AND entity_id=? AND action='handover-late' AND json_extract(detail,'$.key')=? LIMIT 1", s.ws, role, key);
   if (w.state === 'running') {
+    // T5100: only mail sent since the launch, by its number: messages and their events are numbered in the same order.
+    const first = s.get("SELECT entity_id FROM events WHERE workspace_id=? AND entity='message' AND action='sent' AND id>? ORDER BY id LIMIT 1", s.ws, anchor);
+    if (!first) return undefined;
     const askers = askerRoles(s, role);
     const asked = s.all(`SELECT m.id,m.sender,m.body,e.created_at FROM messages m
       JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id AND r.recipient=?
       JOIN events e ON e.workspace_id=m.workspace_id AND e.entity='message' AND e.entity_id='M'||m.id AND e.action='sent'
-      WHERE m.workspace_id=? AND m.urgent=1 AND m.handover=1 AND e.id>? AND ${NOT_WITHDRAWN} ORDER BY m.id DESC`, role, s.ws, anchor)
+      WHERE m.workspace_id=? AND m.urgent=1 AND m.handover=1 AND m.id>=? AND e.id>? AND ${NOT_WITHDRAWN} ORDER BY m.id DESC`, role, s.ws, Number(String(first.entity_id).slice(1)), anchor)
       // T3154: only a marked request (send --handover) counts; a mail that only mentions a hand-over is none. The newest one old enough.
       .find((m: Row) => askers.includes(m.sender) && old(m.created_at));
     if (!asked || said(`asked:${w.generation}:M${asked.id}`)) return undefined;
@@ -47,9 +50,9 @@ export function lateHandover(s: Store, role: string, now: number, answer: Replac
  * T3259: a request to hand over sent by mistake is withdrawn by its asker or a human: each open request from the actor (a
  * human, any) to the role's current generation is marked withdrawn, one event each, and the worker gets one urgent mail
  * to write no ready for it. The generation is then as never asked. A request already acted on is refused: the generation
- * wrote ready, or it was sent to an earlier generation, which a replacement followed.
+ * wrote ready, or it was sent to an earlier generation, which a replacement followed. `only` names one request (T4728).
  */
-export function withdrawHandover(s: Store, role: string, reason: string): Row {
+export function withdrawHandover(s: Store, role: string, reason: string, only?: string): Row {
   const actor = s.requireActor(), why = text(reason, 'reason', 500).trim(), human = s.acts(actor);
   return s.tx(() => {
     const w = s.get('SELECT id,generation,state FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role);
@@ -59,7 +62,7 @@ export function withdrawHandover(s: Store, role: string, reason: string): Row {
       JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id AND r.recipient=?
       JOIN events e ON e.workspace_id=m.workspace_id AND e.entity='message' AND e.entity_id='M'||m.id AND e.action='sent'
       WHERE m.workspace_id=? AND m.handover=1 AND (?=1 OR m.sender=?) AND ${NOT_WITHDRAWN} ORDER BY m.id`, role, s.ws, human ? 1 : 0, actor);
-    const mine = open.filter((m: Row) => m.event > anchor), names = mine.map((m: Row) => `M${m.id}`);
+    const mine = open.filter((m: Row) => m.event > anchor && (!only || only === `M${m.id}`)), names = mine.map((m: Row) => `M${m.id}`);
     if (!mine.length) {
       const earlier = open.at(-1);
       check(!earlier, `Not withdrawn: M${earlier?.id} was sent to an earlier generation of ${role}, and generation ${w.generation} started after it: it was acted on`, 4);

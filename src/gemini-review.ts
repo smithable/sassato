@@ -2,11 +2,16 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, mkdtempSync, openSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Store } from './storage.js';
-import { AppError, check, name, safe } from './errors.js';
-import { launchDirectory } from './launch-admission.js';
+import type { Row, Store } from './storage.js';
+import { AppError, check, id, integer, name, now, safe } from './errors.js';
+import { launchDirectory, assertNoOrdinaryLauncher } from './launch-admission.js';
 import { checkGeminiLaunchContext, checkGeminiLaunchReservations } from './gemini-launch-admission.js';
-import { checkGeminiReviewClaim, claimGeminiReview, pendingHandoff } from './tasks.js';
+import { activeStop } from './control.js';
+import { holdActive } from './install-hold.js';
+import { checkGeminiReviewClaim, claimGeminiReview, completeGeminiReviewClaim, pendingHandoff, taskView, workOnly } from './tasks.js';
+import { registeredCheckout } from './checkouts.js';
+import { countBusyJobs } from './jobs.js';
+import { runningWaiter } from './waiter-beat.js';
 import { openReviewCredential, readGeminiFile, stageGeminiReview, type ReviewCredential, type ReviewFiles } from './gemini-review-runtime.js';
 import { parseReviewProfile, type ReviewProfile } from './gemini-review-profile.js';
 import { checkRunningStandingUse, checkStandingGrant, finishStandingUse, recordStandingRefusal, reserveStandingUse, startStandingUse, type EffectiveAction } from './standing-grants.js';
@@ -28,6 +33,88 @@ function allowed(store: Store, p: ReviewProfile, role: string, claimVersion?: nu
     !store.get("SELECT id FROM blockers WHERE workspace_id=? AND task_id=? AND status='open'", store.ws, row.id),
     'Gemini review requires the current, unblocked named assignment', 4);
   checkGeminiLaunchReservations(store, p, 'review');
+}
+
+function acceptedClaim(store: Store, role: string, task: string, version: number, event: string): Row {
+  const verified = store.get(`SELECT id,entity_id,actor,detail FROM events_all WHERE workspace_id=? AND id=?
+    AND entity='gemini-review' AND action='advisory-verified'`, store.ws, id(event, 'E'));
+  const result = verified && JSON.parse(verified.detail);
+  check(verified && result?.role === role && result.task === task && result.profile_version === version - 1 &&
+    result.advisory_withheld === undefined && (result.claim_version ?? version) === version,
+    'No accepted Gemini advisory matches this role, task and claim', 4);
+  const consumed = store.get(`SELECT id,actor,detail FROM events_all WHERE workspace_id=? AND entity='gemini-review'
+    AND entity_id=? AND action='consumed' AND id<?`, store.ws, verified.entity_id, verified.id);
+  const launch = consumed && JSON.parse(consumed.detail);
+  check(consumed && launch?.mode === 'vertex' && launch.role === role && launch.task === task &&
+    launch.version === result.profile_version && launch.claim_version === version &&
+    consumed.actor === verified.actor && launch.relayed_by === result.relayed_by,
+    'Accepted advisory does not prove a launcher-owned claim', 4);
+  const claim = store.get(`SELECT actor,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=?
+    AND action='gemini-review-claimed' AND id<? AND json_extract(detail,'$.after.version')=?`,
+    store.ws, task, consumed.id, version);
+  const claimed = claim && JSON.parse(claim.detail);
+  check(claim?.actor === verified.actor && claimed?.role === role && claimed.relayed_by === result.relayed_by &&
+    claimed.before?.version === launch.version && claimed.before?.status === 'open' &&
+    claimed.after?.owner === role && claimed.after?.status === 'doing',
+    'Accepted advisory does not match the recorded Gemini claim', 4);
+  return { digest: verified.entity_id, checkout: launch.checkout, actor: verified.actor, relay: result.relayed_by };
+}
+
+function assertSettledReviewUse(store: Store, role: string, task: string, evidence: Row, checkout: string): void {
+  const uses = store.all(`SELECT u.request_digest,u.started_at,u.finished_at,u.outcome,g.human,g.relay,
+      json_extract(g.scope,'$.actions[' || u.action_index || ']') AS target
+    FROM standing_grant_uses u JOIN standing_grants g ON u.grant_id=g.id
+    WHERE g.workspace_id=? AND (u.request_digest=? OR u.finished_at IS NULL)`, store.ws, evidence.digest);
+  for (const use of uses) {
+    const target = JSON.parse(use.target);
+    if (use.request_digest === evidence.digest) {
+      check(use.started_at && use.finished_at && use.outcome === 'succeeded' && use.human === evidence.actor &&
+        use.relay === evidence.relay && target?.kind === 'gemini-review' && target.role === role &&
+        target.task === id(task, 'T') && target.checkout === checkout,
+        'The matching standing grant use did not finish as a successful review', 4);
+    } else {
+      check(target?.kind !== 'gemini-review' || (target.role !== role && target.task !== id(task, 'T') &&
+        target.checkout !== checkout), 'A standing review use is still in flight or unreconciled', 4);
+    }
+  }
+}
+
+export function reconcileGeminiReview(store: Store, role: string, task: string, event: string, version: number, followUp: string): Row {
+  const operator = store.requireHuman();
+  name(role); id(task, 'T'); id(followUp, 'T'); integer(version, 'claim version', 2);
+  check(task !== followUp, 'Name the task that received the advisory as the follow-up', 2);
+  check(process.platform === 'linux' && store.path !== ':memory:', 'Gemini reconciliation requires persistent Linux launch admission', 4);
+  return store.tx(() => {
+    check(!activeStop(store, [role, operator]) && !holdActive(store), 'STOP or an install hold prevents Gemini reconciliation', 4);
+    const evidence = acceptedClaim(store, role, task, version, event);
+    const row = store.task(task);
+    if (row.status === 'done') {
+      const last = store.get(`SELECT detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=?
+        AND action='completed' ORDER BY id DESC LIMIT 1`, store.ws, task);
+      const closed = last && JSON.parse(last.detail);
+      check(closed?.advisory_event === event && closed.claimed_version === version && closed.role === role &&
+        closed.ref === followUp && closed.after?.completed_at === row.completed_at && row.closed_by === role,
+        'This task was completed under a different claim or disposition', 4);
+      return taskView(row);
+    }
+    check(row.version === version && row.owner === role && row.for_role === role && row.status === 'doing' &&
+      Date.parse(row.lease_until) <= Date.now(), 'Gemini reconciliation requires the exact expired, unchanged claim', 4);
+    workOnly(store.task(followUp));
+    const worker = store.workRole(role);
+    check(worker.kind === 'agent' && worker.provider === 'gemini', 'The advisory must name a Gemini worker', 3);
+    const checkout = store.get('SELECT id FROM registry_checkouts WHERE root=?', worker.working_dir);
+    check(checkout && (!evidence.checkout || evidence.checkout === checkout.id),
+      'The registered Gemini checkout is missing or changed', 4);
+    registeredCheckout(store, checkout.id);
+    assertNoOrdinaryLauncher(store, role);
+    checkGeminiLaunchReservations(store, { role, task, checkout: checkout.id }, 'review');
+    check(!runningWaiter(store, role), 'A waiter is still active for the Gemini role', 4);
+    check(countBusyJobs(store, role) === 0, 'Waiting, running or unreconciled jobs block Gemini reconciliation', 4);
+    check(!store.get(`SELECT 1 FROM tasks WHERE owner=? AND status IN ('doing','review') AND lease_until>?
+      AND (workspace_id!=? OR id!=?) LIMIT 1`, role, now(), store.ws, row.id), 'The Gemini role has another active claim', 4);
+    assertSettledReviewUse(store, role, task, evidence, checkout.id);
+    return completeGeminiReviewClaim(store, task, { role, claimVersion: version, event }, followUp)!;
+  });
 }
 
 // With no configured or inherited auth, Gemini CLI 0.74.1 reports this
@@ -204,7 +291,7 @@ export async function launchGeminiReview(store: Store, role: string, path: strin
       store.event('gemini-review', expected, 'consumed', {
         role, task: p.task, version: p.taskVersion, mode: live ? 'vertex' : 'offline',
         ...(p.runtimeMode ? { runtime_mode: p.runtimeMode } : {}),
-        ...(claim ? { claim_version: claim.version } : {}),
+        ...(claim ? { claim_version: claim.version, checkout: p.checkout } : {}),
       });
       return { claim, use };
     });
@@ -214,34 +301,41 @@ export async function launchGeminiReview(store: Store, role: string, path: strin
       verified = await run(store, p, staged, credential, claim?.version, standing);
     } catch (error) {
       if (standing?.started && !standing.closed) throw error;
-      try { claim?.release(); }
+      try {
+        store.tx(() => {
+          claim?.release();
+          if (standing) finishStandingUse(store, standing.grant, standing.use, 'failed');
+        });
+      }
       catch { check(false, 'Gemini review failed and its claim could not be released; inspect the task before retrying', 4); }
-      if (standing) finishStandingUse(store, standing.grant, standing.use, 'failed');
       throw error;
     }
     if (!verified) return { role, task: p.task, provider: 'gemini', status: 'offline-preflight-verified', modelResponse: false };
     const { advisory, admissionStopped } = verified;
     const denied = store.tx(() => {
       let denied: AppError | undefined;
+      try {
+        check(!admissionStopped, reviewAbort.admission, 4);
+        allowed(store, p, role, claim?.version);
+        if (standing) checkRunningStandingUse(store, standing.grant, standing.use, standing.action);
+      } catch (error) {
+        if (!(error instanceof AppError)) throw error;
+        denied = error;
+      }
       if (standing) {
-        try {
-          check(!admissionStopped, reviewAbort.admission, 4);
-          allowed(store, p, role, claim?.version);
-          checkRunningStandingUse(store, standing.grant, standing.use, standing.action);
-        } catch (error) {
-          if (!(error instanceof AppError)) throw error;
-          denied = error;
-        }
         // A verified provider result ends the action even if release is denied.
         finishStandingUse(store, standing.grant, standing.use, 'succeeded');
-        if (denied) {
-          claim?.release();
-          recordStandingRefusal(store, standing.grant, 'admission', denied.code);
-        }
+        if (denied) recordStandingRefusal(store, standing.grant, 'admission', denied.code);
       }
-      store.event('gemini-review', expected, 'advisory-verified', {
-        role, task: p.task, profile_version: p.taskVersion, ...(denied ? { advisory_withheld: true } : {}),
-      });
+      const event = `E${store.event('gemini-review', expected, 'advisory-verified', {
+        role, task: p.task, profile_version: p.taskVersion,
+        ...(claim ? { claim_version: claim.version } : {}),
+        ...(denied ? { advisory_withheld: true } : { advisory_digest: digest(JSON.stringify(advisory)) }),
+      })}`;
+      if (denied) claim?.release();
+      else if (claim && !completeGeminiReviewClaim(store, p.task, { role, claimVersion: claim.version, event }, undefined, true)) {
+        claim.release(event);
+      }
       return denied;
     });
     if (denied) check(false, 'Gemini advisory withheld because authorization changed before acceptance', denied.code);

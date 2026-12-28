@@ -9,7 +9,9 @@ function walk(dir) {
     const path=join(dir,entry.name);if(entry.isDirectory())walk(path);else add(path);
   }
 }
-for(const dir of ['src','bin','scripts','examples'])walk(dir);
+for(const dir of ['src','bin','scripts','examples','web'])walk(dir);
 add('package.json');add('package-lock.json');add('tsconfig.json');
 const {version}=JSON.parse(readFileSync('package.json','utf8'));
-writeFileSync('dist/build-info.json',JSON.stringify({version,build:hash.digest('hex').slice(0,16),built_at:new Date().toISOString()})+'\n');
+const bootstrap=Object.fromEntries(['supervised-bootstrap.js','supervisor-unit-bootstrap.js'].map(file=>
+  [file,createHash('sha256').update(readFileSync(join('dist',file))).digest('hex')]));
+writeFileSync('dist/build-info.json',JSON.stringify({version,bootstrap,build:hash.digest('hex').slice(0,16),built_at:new Date().toISOString()})+'\n');

@@ -101,12 +101,14 @@ export function getNotificationProgress(s: Store, target?: string): Notification
   });
 }
 
-/** Only called in the verified first launch's intent transaction. Zero leaves all prior events replayable. */
+/** Only called in the verified first launch's intent transaction. It begins at the request, not at the
+ * workspace's first event (T6294: a new worker read through all history): what was there before is read from the context,
+ * the inbox and the task, as its start prompt says. */
 export function seedFirstLaunchProgress(s: Store, role: string, request: number): void {
   if (getNotificationProgress(s, role)) return;
   check(!s.get('SELECT 1 FROM sessions WHERE role=? LIMIT 1', role),
     'Worker must retain its handled notification cursor before managed launch or handoff',4);
-  s.event('notification-progress', role, 'saved', {format:1,cursor:0,version:1,
+  s.event('notification-progress', role, 'saved', {format:1,cursor:Math.max(0,request-1),version:1,
     reason:'human requested first supervised launch of a role without a prior session',launch_request:request});
 }
 

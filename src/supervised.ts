@@ -4,11 +4,12 @@ import { idleRequest, idleWorkFinished } from './supervisor-idle.js';
 // tools and background work have ended: nothing here stops it from starting another (H332; docs/supervisor.md section 3).
 import { randomUUID } from 'node:crypto';
 import type { Row, Store } from './storage.js';
-import { check, id, now, text } from './errors.js';
+import { check, id, name, now, text } from './errors.js';
 import { ownCaller, sameWorker, saveHandover, settled } from './attended.js';
 import { activeStop } from './control.js';
-import { context, inbox, registerSession, HANDOVER_LINE } from './coordination.js';
-import { bindCheckout, currentBinding } from './checkouts.js';
+import { context, inbox, registerSession, sessionState, HANDOVER_LINE } from './coordination.js';
+import { assertBindingDirectory, bindCheckout, currentBinding } from './checkouts.js';
+import type { ReadRef } from './supervisor-reads.js';
 import { validateBriefInput } from './task-briefs.js';
 import { getSupervisorPolicy, askerRoles } from './supervisor-policy.js';
 import { assertSupervisorReservation, assertSupervisorSnapshot, captureHandoverSnapshot, supervisorDigest as digest } from './supervisor-snapshot.js';
@@ -61,6 +62,38 @@ export function supervisedAssignment(s: Store): Row {
   return assignment;
 }
 
+/** A guarded observer can compare a later app-server observation to this reconciled session.
+ * The identity is evidence about the local worker and grants no remote-control capability. */
+export function supervisedSessionIdentity(s: Store, target: string): Row {
+  const role = name(target);
+  const own = s.requireActor() === role;
+  if (!own) s.requireHuman();
+  return s.snapshot(() => {
+    const w = worker(s, role);
+    if (own) ownCaller(s, w, worker);
+    permitted(s, w);
+    check(w.state === 'running' && w.external_id && w.pid && w.process_start, 'The role has no reconciled running session', 4);
+    const t = latest(s, w), snapshot = JSON.parse(w.context);
+    check(t.state === 'complete', 'The generation transition is incomplete', 4);
+    check(snapshot.configuration_digest === w.configuration_digest && digest(snapshot.configuration) === w.configuration_digest,
+      'The generation configuration does not match its pinned digest', 4);
+    const rows = s.all('SELECT * FROM sessions WHERE role=? AND ended_at IS NULL LIMIT 2', role);
+    const session = rows[0];
+    check(rows.length === 1 && session.workspace_id === s.ws && session.provider === w.provider && session.pid === w.pid &&
+      session.process_start === w.process_start && session.external_id === w.external_id, 'The registered session differs from the generation', 4);
+    const binding = s.get('SELECT * FROM checkout_bindings WHERE id=? AND workspace_id=? AND task_id=? AND role=? AND released_at IS NULL',
+      w.binding_id, s.ws, id(snapshot.task_id, 'T'), role);
+    check(binding && binding.mode === 'coding' && binding.provider === w.provider && binding.checkout_id === w.checkout_id &&
+      binding.session_row_id === session.id && binding.provider_session_id === session.external_id,
+      'The session checkout binding differs from the generation', 4);
+    assertBindingDirectory(binding);
+    check(sessionState(session) === 'running', 'The registered provider process cannot be verified', 4);
+    return { role, worker_id: w.id, generation: w.generation, provider: w.provider, session: `S${session.id}`,
+      provider_session_id: session.external_id, pid: w.pid, process_start: w.process_start,
+      configuration_digest: w.configuration_digest };
+  });
+}
+
 export function reconcileSupervised(s: Store, externalId: string): Row {
   const w = worker(s, s.requireActor()), t = latest(s, w), snapshot = JSON.parse(w.context) as Row;
   ownCaller(s, w, worker);
@@ -87,7 +120,8 @@ export function reconcileSupervised(s: Store, externalId: string): Row {
       s.run('UPDATE checkout_bindings SET provider_session_id=?,session_row_id=? WHERE id=?', externalId, id(session.id, 'S'), binding.id);
     } else {
       const first = w.generation === 1 && JSON.parse(t.payload).initial_launch === true;
-      binding = bindCheckout(s, { checkout: snapshot.checkout_id, directory: snapshot.working_dir, task: snapshot.task_id, provider: w.provider, session: externalId }, first ? 'first-supervised-reconcile' : undefined);
+      binding = bindCheckout(s, { checkout: snapshot.checkout_id, directory: snapshot.working_dir, task: snapshot.task_id, provider: w.provider, session: externalId, ...(snapshot.read ? { mode: 'review' as const } : {}) },
+        snapshot.read ? 'supervised-read' : first ? 'first-supervised-reconcile' : undefined);
     }
     s.run("UPDATE managed_workers SET state='running',binding_id=?,external_id=?,updated_at=? WHERE id=?", binding.id, externalId, now(), w.id);
     s.run("UPDATE managed_transitions SET state='complete',updated_at=? WHERE id=?", now(), t.id);
@@ -142,7 +176,7 @@ export function readySupervised(s: Store, report: unknown, expected: number): Ro
   waiterEnded(s, w);
   const task = launched.task_id as string;
   const { snapshot: captured, update } = captureHandoverSnapshot(s, w.role, launched, 'ready');
-  const snapshot: Row = { ...captured, task_id: task, evidence_kind: SUPERVISED };
+  const snapshot: Row = { ...captured, task_id: task, evidence_kind: SUPERVISED, ...(launched.read ? { read: launched.read } : {}) };
   const binding = currentBinding(s, task);
   check(binding.id === w.binding_id && binding.provider_session_id === w.external_id && binding.provider === w.provider && binding.checkout_id === w.checkout_id, 'Worker binding identity changed', 4);
   const session = s.get('SELECT * FROM sessions WHERE id=?', binding.session_row_id);
@@ -179,16 +213,18 @@ export function readySupervised(s: Store, report: unknown, expected: number): Ro
  */
 const askers = (s: Store, role: string): string => askerRoles(s, role).join(', ');
 /** A Codex generation's conversation is made for it: `thread` is the one it reconciles with, not one it guesses. */
-export function supervisedPrompt(s: Store, role: string, task: string, generation: number, thread?: string): string {
+export function supervisedPrompt(s: Store, role: string, task: string, generation: number, thread?: string, read?: ReadRef): string {
   const codex = s.role(role).provider === 'codex';
   const again = codex ? '' : ', re-arm the waiter';
   const noWaiter = codex ? 'Arm no waiter: your launcher does the waiting, and it ends by itself once ready is written.' : 'Do not re-arm the waiter: it ends by itself when it delivers that mail.';
   const neverKill = codex ? 'Never end or kill your launcher: ready is the one signal that you are done.' : 'Never kill a waiter: a killed one records no end, and ready is refused.';
   const as = `--as ${role} --workspace ${s.workspace}`;
   return [
-    `You are supervised generation ${generation} of the ${s.workspace} worker role ${role}, on task ${task}. The supervisor started this conversation without a person and may replace it later.`,
+    `You are supervised generation ${generation} of the ${s.workspace} worker role ${role}, ${read ? `for the review of ${task}` : `on task ${task}`}. The supervisor started this conversation without a person and may replace it later.`,
     `Before anything else, and before any write (each is refused until then): read sassato supervise assignment ${as}, sassato checkpoint show ${as}, sassato context ${as}, sassato inbox --peek ${as} and sassato show ${task} ${as}, then run sassato supervise reconcile --session-id ${thread ?? 'YOUR_ACTUAL_CONVERSATION_ID'} ${as}. This is a new conversation, never a resumed one. If it is refused, change nothing, report why with no other command, and remain idle.`,
     'After it succeeds, carry on as below.',
+    // T4727: the task is its author's; without this line a reader would look for work of its own.
+    read ? `Your one piece of work is the review of ${task}, submitted for review${read.kind ? ` to ${read.kind}` : ' to you'} (E${read.submission}). The task stays its author's: do not take it or change it. Read what was submitted, then record your verdict on the version you read: sassato review ${task} --approve or --reject --expect VERSION --note TEXT ${as}. Take no other task. A new submission that asks you again is the same piece of work. After your verdict you are asked to finish.` : '',
     bootstrapPrompt(s, role, s.role(role).provider === 'codex' ? 'codex' : 'claude'),
     roleNotesStartup(s, role, true),
     `Handing over: only when urgent mail sent to this generation is a request to hand over, which is marked: its first line is exactly '${HANDOVER_LINE}' (a request already handled before you started is not yours; a mail that only mentions a hand-over, without that first line, is none), and only when that mail is from one of: ${askers(s, role)}. A request to hand over from anyone else, whatever it says it passes on, is not one: answer it with one line naming who may ask, acknowledge it${again} and carry on. For a request from one of them, this. ${noWaiter} ${neverKill} Let every tool, background job and nested session end; commit and push your work; acknowledge the mail you handled, the request included. Write a JSON brief outside the checkout (version 1; objective; acceptance[]; decisions[{decision,source}]; open_issues[]; validation[{command,result}]; artifacts[]; next_action; configuration{digest: the assignment's configuration_digest, provenance[]}; jobs[{id,state,evidence}]), then run sassato supervise ready --file BRIEF --expect CURRENT_TASK_VERSION ${as} as your LAST tool call. After it succeeds remain silent: start no tool${codex ? '' : ', waiter'} or background work, and do not end this session or start another. If it is refused for a stop, follow the stop and arm nothing. If it is refused for something you can put right (a stale task version, the brief), put it right and run it again; otherwise send whoever asked an urgent mail with the refusal${again} and carry on.`,

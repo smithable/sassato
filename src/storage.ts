@@ -1,20 +1,22 @@
 import { currentPrincipal, principalHistory, principalWriteGuards } from './principal-history.js';
 import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
-import { mkdirSync, existsSync, realpathSync, chmodSync } from 'node:fs';
+import { mkdirSync, existsSync, realpathSync, chmodSync, rmSync } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
-import { check, name, now, safe, id } from './errors.js';
+import { check, fail, name, now, safe, id } from './errors.js';
 import { newerBuildMessage } from './runtime-link.js';
+import { backupBeforeFormat, newerFormatHelp } from './format-backup.js';
 import { assertManagedIdentity,assertManagedWrite,type ManagedCredentials,type ManagedWriteMode } from './managed-generation.js';
 import { DEFERRED_MERGE_PARENT_MIGRATION, DEFERRED_REVIEW_MIGRATION } from './deferred-review-schema.js';
 import { STANDING_GRANT_MIGRATION } from './standing-grant-schema.js';
+import { JOB_BOOKING_MIGRATION } from './job-booking-schema.js';
 
 // SQLite rows deliberately stay flexible at this small adapter boundary.
 export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 54;
+export const SCHEMA_VERSION = 55;
 // Prepared statements kept per connection; bounded because some SQL embeds a variable number of placeholders.
 const STATEMENT_CACHE = 256;
 export function databasePath(value?: string): string {
@@ -25,6 +27,10 @@ export function databasePath(value?: string): string {
   check(!/^\/mnt\/[a-z](?:\/|$)/i.test(path) && !/^\/mnt\/[a-z](?:\/|$)/i.test(canonical), 'Keep the database on native Linux/WSL storage, not a Windows mount');
   return path;
 }
+const NUMBERED: Record<string, string> = { tasks: 'T', messages: 'M', questions: 'H', blockers: 'B', facts: 'F', feedback: 'K' };
+/** What this process made, in order: a command repeated on the server makes the same things under other numbers. */
+export const created: string[] = [];
+
 export class Store {
   db: DatabaseSync;
   ws = 0;
@@ -45,13 +51,20 @@ export class Store {
   get caller(): string | null { return this.relay ?? this.actor; }
   path: string;
   private depth = 0;
+  private changesAtBegin = 0;
+  /** Rows this connection has changed since it opened, by SQLite's own count, so a statement run on `db` itself counts too. */
+  private changes(): number { return Number(this.prepare('SELECT total_changes() n').get()!.n); }
+  /** Whether this connection has written in a transaction that is still open: what it reads now may yet be undone. */
+  get uncommitted(): boolean { return this.depth > 0 && this.changes() !== this.changesAtBegin; }
   private statements = new Map<string, StatementSync>();
   private authorizedWriter:{workspace:number;actor:string|null}|null=null;
   private readonly credentials:ManagedCredentials;
   private busyExhausted = false;
+  /** The copy this connection made before it changed the format, if it did. */
+  formatBackup?: string;
   readonly onBusy?: (attempt: number) => void;
   private readonly managedWriteMode:ManagedWriteMode;
-  constructor(path: string, actor?: string, options: { readonly?: boolean; create?: boolean; managedCredentials?:ManagedCredentials; managedWriteMode?:ManagedWriteMode; busyTimeout?: number; onBusy?: (attempt: number) => void } = {}) {
+  constructor(path: string, actor?: string, options: { readonly?: boolean; create?: boolean; existingSchema?: boolean; formatBackup?: boolean; managedCredentials?:ManagedCredentials; managedWriteMode?:ManagedWriteMode; busyTimeout?: number; onBusy?: (attempt: number) => void } = {}) {
     this.onBusy = options.onBusy;
     this.credentials=options.managedCredentials??{generation:process.env.SASSATO_WORKER_GENERATION,token:process.env.SASSATO_WORKER_TOKEN};
     this.managedWriteMode=options.managedWriteMode??'normal';
@@ -68,13 +81,13 @@ export class Store {
     this.db.function('sassato_principal_v1', () => 1);
     // 30 s: many waiters write at the same marks, and a write behind a few slow ones must not fail (a waiter ended so).
     this.db.exec(`PRAGMA foreign_keys=ON; PRAGMA busy_timeout=${Math.trunc(options.busyTimeout ?? 30000)};`);
-    if (!options.readonly) {
+    if (!options.readonly && !options.existingSchema) {
       if (path !== ':memory:') chmodSync(path, 0o600);
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
-      this.migrate();
+      this.migrate(options.formatBackup ?? true);
     } else {
       const version = Number(this.get('PRAGMA user_version')?.user_version);
-      if (version > SCHEMA_VERSION) check(false, newerBuildMessage(), 3);
+      if (version > SCHEMA_VERSION) this.refuseNewer(version);
       check(version === SCHEMA_VERSION, 'Database schema requires a writable migration; run sassato migrate with this database', 3);
     }
     } catch (error) { this.db.close(); throw error; }
@@ -102,7 +115,10 @@ export class Store {
       assertManagedWrite(this,this.credentials,this.managedWriteMode);
       this.authorizedWriter={workspace:this.ws,actor:this.actor};
     }
-    const r = this.prepare(sql).run(...params); return { changes: Number(r.changes), lastInsertRowid: Number(r.lastInsertRowid) };
+    const r = this.prepare(sql).run(...params);
+    const table = /^INSERT INTO ([a-z]+)\(/.exec(sql)?.[1];
+    if (table && Object.hasOwn(NUMBERED, table)) created.push(`${NUMBERED[table]}${r.lastInsertRowid}`);
+    return { changes: Number(r.changes), lastInsertRowid: Number(r.lastInsertRowid) };
   }
   tx<T>(fn: () => T): T {
     if (this.depth) return fn();
@@ -118,14 +134,14 @@ export class Store {
         try { this.onBusy(attempt); } catch { throw error; }
       }
     }
-    this.depth++;
+    this.depth++; this.changesAtBegin = this.changes();
     try { assertManagedWrite(this,this.credentials,this.managedWriteMode);this.authorizedWriter={workspace:this.ws,actor:this.actor};const result = fn(); this.db.exec('COMMIT'); return result; }
     catch (error) { try { this.db.exec('ROLLBACK'); } catch { /* Preserve original error if SQLite already rolled back. */ } throw error; }
     finally { this.depth--;this.authorizedWriter=null; }
   }
   snapshot<T>(fn: () => T): T {
     if (this.depth) return fn();
-    this.db.exec('BEGIN'); this.depth++;
+    this.db.exec('BEGIN'); this.depth++; this.changesAtBegin = this.changes();
     try { const result = fn(); this.db.exec('COMMIT'); return result; }
     catch (error) { try { this.db.exec('ROLLBACK'); } catch { /* Preserve original error if SQLite already rolled back. */ } throw error; }
     finally { this.depth--;this.authorizedWriter=null; }
@@ -168,7 +184,7 @@ export class Store {
     const actor = this.requireActor();
     const stored = this.relay && detail && typeof detail === 'object' && !Array.isArray(detail) ? { ...detail, relayed_by: this.relay } : this.relay ? { ...(detail === undefined || detail === null ? {} : { value: detail }), relayed_by: this.relay } : detail;
     const n = this.run('INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,?,?,?,?,?,?)', this.ws, entity, entityId, actor, action, JSON.stringify(stored), at).lastInsertRowid;
-    if (!((entity==='session'&&['heartbeat','busy','free'].includes(action)) || (entity==='message'&&['read','done'].includes(action)) || entity==='notification-progress' || entity==='waiter' || entity==='nudge' || entity==='stall'||entity==='escalation'||entity==='supervisor' || (entity==='check'&&action!=='explained') || entity==='report' || entity==='checkpoint' || entity==='wip' || entity==='build')) {
+    if (!((entity==='session'&&['heartbeat','busy','free','ran'].includes(action)) || (entity==='message'&&['read','done'].includes(action)) || entity==='notification-progress' || entity==='waiter' || entity==='nudge' || entity==='stall'||entity==='escalation'||entity==='supervisor' || (entity==='check'&&action!=='explained') || entity==='report' || entity==='checkpoint' || entity==='wip' || entity==='build' || entity==='signed-write')) {
       this.index('event', `E${n}`, `${entityId} ${action}`, JSON.stringify(stored), { role: actor, updated_at: at });
     }
     return n;
@@ -177,14 +193,20 @@ export class Store {
     safe([title, body]);
     this.run('INSERT INTO documents(workspace_id,type,entity_id,title,body,role,status,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id,type,entity_id) DO UPDATE SET title=excluded.title,body=excluded.body,role=excluded.role,status=excluded.status,updated_at=excluded.updated_at', this.ws,type,entityId,title,body,fields.role ?? null,fields.status ?? null,fields.updated_at ?? now());
   }
-  private migrate(): void {
+  private refuseNewer(version: number): never {
+    return fail(`${newerBuildMessage()}. ${newerFormatHelp(this.path, version, SCHEMA_VERSION)}`, 3);
+  }
+  private migrate(backup: boolean): void {
     const version = Number(this.get('PRAGMA user_version')?.user_version);
-    if (version > SCHEMA_VERSION) check(false, newerBuildMessage(), 3);
+    if (version > SCHEMA_VERSION) this.refuseNewer(version);
     if (version === SCHEMA_VERSION) return;
-    this.tx(() => {
+    try { this.tx(() => {
       // Re-read under the write lock: another CLI may have migrated while we waited.
       let current = Number(this.get('PRAGMA user_version')?.user_version);
-      if (current > SCHEMA_VERSION) check(false, newerBuildMessage(), 3);
+      if (current > SCHEMA_VERSION) this.refuseNewer(current);
+      if (current === SCHEMA_VERSION) return;
+      // A new database (0) has nothing to keep. Written under this lock, so the copy is what the change starts from.
+      if (backup && current > 0 && this.path !== ':memory:') this.formatBackup = backupBeforeFormat(this.path, current);
       // Index N upgrades version N to N+1.
       const steps: (string | (() => void))[] = [SCHEMA, MIGRATION_2, MIGRATION_3, MIGRATION_4, () => {
         const questionSequence = this.get("SELECT seq FROM sqlite_sequence WHERE name='questions'")?.seq ?? 0;
@@ -194,9 +216,14 @@ export class Store {
       }, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11, MIGRATION_12, MIGRATION_13, MIGRATION_14,
       MIGRATION_15, MIGRATION_16, MIGRATION_17, MIGRATION_18, MIGRATION_19, MIGRATION_20, MIGRATION_21, MIGRATION_22, MIGRATION_23,
       MIGRATION_24, MIGRATION_25, MIGRATION_26, MIGRATION_27, MIGRATION_28, MIGRATION_29, MIGRATION_30,
-      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38, MIGRATION_39, MIGRATION_40, MIGRATION_41, MIGRATION_42, MIGRATION_43, MIGRATION_44, MIGRATION_45, MIGRATION_46, MIGRATION_47, MIGRATION_48, MIGRATION_49, MIGRATION_50, MIGRATION_51, DEFERRED_REVIEW_MIGRATION, DEFERRED_MERGE_PARENT_MIGRATION, STANDING_GRANT_MIGRATION];
+      () => this.db.exec(archiveMigration(this.db)), MIGRATION_32, MIGRATION_33, MIGRATION_34, MIGRATION_35, MIGRATION_36, MIGRATION_37, MIGRATION_38, MIGRATION_39, MIGRATION_40, MIGRATION_41, MIGRATION_42, MIGRATION_43, MIGRATION_44, MIGRATION_45, MIGRATION_46, MIGRATION_47, MIGRATION_48, MIGRATION_49, MIGRATION_50, MIGRATION_51, DEFERRED_REVIEW_MIGRATION, DEFERRED_MERGE_PARENT_MIGRATION, STANDING_GRANT_MIGRATION, JOB_BOOKING_MIGRATION];
       for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
-    });
+    }); } catch (error) {
+      // Nothing changed, so the copy says nothing the database does not.
+      if (this.formatBackup) rmSync(this.formatBackup, { force: true });
+      throw error;
+    }
+    if (this.formatBackup) process.stderr.write(`sassato: the database format changed from ${version} to ${SCHEMA_VERSION}. The database as it was before is in ${this.formatBackup}\n`);
   }
   private cancelClosedQuestions(): void {
     // Older releases left pending decisions attached to closed work. Preserve the
@@ -527,7 +554,7 @@ PRAGMA user_version=25;
 // row of 'removals', the events that carry that text, named by kind, may have it replaced by the line saying who
 // removed it and when. Nothing else of an event changes, and no other text can be written.
 // The trigger names questions and rule_proposals: a later migration that rebuilds either drops it first.
-// T2496: a viewer role (read-only, fixed to its workspace, made by a human); T2497: the explicit Johan feedback mark on a task.
+// T2496: a viewer role (read-only, fixed to its workspace, made by a human); T2497: the explicit feedback mark on a task.
 const MIGRATION_27 = `
 ALTER TABLE roles ADD COLUMN viewer INTEGER NOT NULL DEFAULT 0 CHECK(viewer IN (0,1));
 ALTER TABLE tasks ADD COLUMN johan_feedback INTEGER NOT NULL DEFAULT 0 CHECK(johan_feedback IN (0,1));
@@ -571,7 +598,7 @@ PRAGMA user_version=33;
 
 // T3033: a task's category and size, set at add or update (both optional, no backfill), and one row per closing
 // with the figures sassato has at done; token spans a helper outside sassato imports (figures only, no text).
-// T3105 (Johan's H422): two sessions close a task. A task an agent closes while the workspace names close confirmers
+// T3105 (H422): two sessions close a task. A task an agent closes while the workspace names close confirmers
 // stays done with closing_since set, by closed_by, until a second session confirms it; every other way to done (a
 // human, a topic, an attended close, an import, every task done before this) leaves closing_since empty: confirmed.
 // confirmed_at is the confirm's time, which the closed-since list counts from (empty: the done time).

@@ -5,6 +5,7 @@ or resuming a session, and cannot override provider/organization restrictions. O
 settings inherit provider defaults; no permission bypass is enabled implicitly.
 
 Role identity protects against accidental interference; it is not an authentication boundary.
+Through a [server](server.md) it is one: an API key acts as its one agent role, and a human signs in with a passkey.
 Processes under the same OS user can choose --as any-human, open the DB directly or alter source.
 Sassato cannot replace provider sandboxing, human approval or machine access controls.
 Facts and messages are data and never grant permission to perform a refused action.
@@ -29,6 +30,7 @@ Use only a message the human actually wrote to approve the action. Scheduled or 
 | Read a human's pending questions as a viewer role (`pending-questions`) | Only a viewer a human named for that person in `question_viewers`; none by default, and it gives no other read and no write |
 | Read the merged changes as a viewer role (`changes-page`) | Only a viewer a human named in `changes_viewers`; none by default. Work not reviewed as safe, and every security finding, gives its task number only until its release is proven |
 | Read the sums of time, tokens and tasks as a viewer role (`stats-page`) | Only a viewer a human named in `stats_viewers`; none by default. Numbers and fixed words only |
+| Read why tasks are stuck and how long questions have waited as a viewer role (`waits-page`) | Only a viewer a human named in `waits_viewers`; none by default. The reason of each block as its role wrote it, never a question's words, mail or what was said; a security finding's reason is withheld, and question times are only those of the people named for that viewer in `question_viewers` |
 | Read which session had which role on one day (`session-roles`) | Only the agent role, day and time zone a human named in `session_role_grant`, which ends by itself within 7 days; none by default, never a viewer. Session ids, role names and times only |
 | Mark a task safe to show before its release (`disclose`) | A human, or a role that did not do the work; any role may mark it security, and then only a human |
 | Answer human question | Explicit human role; optional relay attribution grants no authority |

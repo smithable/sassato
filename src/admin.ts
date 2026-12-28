@@ -17,7 +17,7 @@ import { loadConfig, workingDirectory } from './config.js';
 import { validateSettings } from './workspace-settings.js';
 import { EMPTY_SET_DIGEST, exportRules, readExport, ruleSet, rulesExportPath } from './rules.js';
 
-export function initWorkspace(s: Store, workspace: string, configPath?: string | Row, humans?: string[]): Row {
+export function initWorkspace(s: Store, workspace: string, configPath?: string | Row, humans?: string[], machineName?: string): Row {
   name(workspace);
   check(!configPath || humans === undefined, 'Choose --config or --humans, not both');
   const config = typeof configPath === 'string' ? loadConfig(configPath) : configPath ?? {};
@@ -32,7 +32,8 @@ export function initWorkspace(s: Store, workspace: string, configPath?: string |
   check(Array.isArray(configs) && configs.length > 0 && configs.length <= 100, 'Config needs 1–100 roles');
   check(configs.every(r => r && typeof r === 'object' && !Array.isArray(r)), 'Each role config must be an object');
   check(configs.some(r => r.kind === 'human'), 'Config must include at least one human role');
-  const names = new Set<string>();
+  const machine = machineName ?? config.machine, names = new Set<string>();
+  if (machine !== undefined) { name(machine); for (const r of configs) if (r.kind !== 'human') r.name = `${machine}-${name(r.name)}`; }
   for (const r of configs) {
     name(r.name); check(!names.has(r.name), `Duplicate role ${r.name}`); names.add(r.name);
     check(['human','agent'].includes(r.kind ?? 'agent'), 'Role kind must be human or agent');
@@ -149,7 +150,9 @@ export async function backupDatabase(s: Store, output: string): Promise<Row> {
   mkdirSync(dirname(destination),{recursive:true,mode:0o700});
   // Reserve exclusively: no overwrite of an existing backup or database.
   closeSync(openSync(destination,'wx',0o600));
-  try {await backup(s.db,destination);return {path:destination,scope:'all workspaces',schema:SCHEMA_VERSION};}
+  // T5100: every page in one step, which reads one moment of the database and holds up no writer (WAL). In steps SQLite
+  // starts over whenever another process has written, so with sessions at work a copy of 100 pages a step never ended.
+  try {await backup(s.db,destination,{rate:2_147_483_647});return {path:destination,scope:'all workspaces',schema:SCHEMA_VERSION};}
   catch (error) {unlinkSync(destination);throw error;}
 }
 // A restore whose rules differ from the export beside its destination (T1276) is refused: every export
@@ -201,7 +204,7 @@ export async function restoreDatabase(source: string, target: string, options: {
     const building=`${dest}.${process.pid}.restoring`;closeSync(openSync(building,'wx',0o600));
     try {
       await backup(db,building);
-      const restored = new Store(building);
+      const restored = new Store(building, undefined, { formatBackup: false });
       try {
         restored.run('INSERT OR IGNORE INTO restored_generations SELECT principal_id,generation FROM principal_generations');
       } finally { restored.close(); }

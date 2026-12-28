@@ -249,7 +249,7 @@ function watchedByLaunch(s: Store, role: string, session: number): boolean {
 /**
  * T2419: a session that heartbeats (a codex one, whose watcher does; a claude one never registers a heartbeat, so
  * it is never named here) and has not for STALE_SESSION, or whose process is gone without its end, is told in
- * Johan's order: the session itself, then each role of the nudge chain, urgent, one step every STALE_STEP while it
+ * The order: the session itself, then each role of the nudge chain, urgent, one step every STALE_STEP while it
  * stays quiet; those told hear when it is back. Nothing in a STOP or, for the alarm, inside the quiet hours.
  */
 export function tellStaleSessions(s: Store, now: number): void {
@@ -277,7 +277,7 @@ export function tellStaleSessions(s: Store, now: number): void {
       const was = last?.action === "told" ? JSON.parse(last.detail ?? "{}") : undefined, told = was?.session === id ? was : undefined, earlier = was?.session !== id ? was : undefined;
       // T2456: a Codex session that never beat is gone as well when its process is (a watch cannot outlive it).
       const quietFor = now - at > STALE_SESSION, gone = row.state === "stale", sick = gone || (!watched && row.state === "running" && quietFor);
-      // Johan's order: the session itself, then each role of the chain in turn, a step every STALE_STEP while it stays
+      // The order: the session itself, then each role of the chain in turn, a step every STALE_STEP while it stays
       // quiet. One fixed order for every looking role; when the next one is the looking role itself, another waiter's look sends it.
       const steps = [role, ...chain.filter((r) => r !== role)], heard: string[] = told?.told ?? [];
       const target = steps.find((r) => !heard.includes(r)), next = heard.length;
@@ -430,7 +430,7 @@ function forwardUnacked(s: Store, now: number, actor: string): void {
     if (!pace.minutes || nudgeChain(settings).length + (settings.orchestrator ? 1 : 0) < 2 || quiet(now)) return [];
     const window = pace.minutes * (pace.nudges + 1) * MINUTE;
     // A report older than the window is still looked at, however long the pace makes the window (T2227 review).
-    const reports = s.all(`SELECT entity,entity_id,detail FROM events WHERE workspace_id=? AND created_at>? AND
+    const reports = s.all(`SELECT id,entity,entity_id,detail FROM events WHERE workspace_id=? AND created_at>? AND
       ((entity='stall' AND action='told') OR (entity='nudge' AND action='escalated') OR (entity='escalation' AND action='forwarded')) ORDER BY id`, s.ws, new Date(now - window - 2 * DAY).toISOString());
     // A forward is a report too, so it goes on from the role it went to: a chain of three or more reaches its end.
     const byMail = new Map<number, { to: string; keys: string[] }>();
@@ -441,11 +441,19 @@ function forwardUnacked(s: Store, now: number, actor: string): void {
       const found = byMail.get(detail.mail) ?? { to: detail.to, keys: [] };
       byMail.set(detail.mail, { ...found, keys: [...found.keys, key] });
     }
+    // Each recipient's newest write of its own, read once and only from the first report on: a role that writes nothing any
+    // more had the whole log read for it, for every report, by every waiter at every mark (T5100).
+    const wrote = new Map<string, string>();
+    const lastWrite = (role: string): string => {
+      let at = wrote.get(role);
+      if (at === undefined) wrote.set(role, at = String(s.get(`SELECT created_at FROM events WHERE workspace_id=? AND id>? AND actor=? AND ${OWN_WRITE} ORDER BY id DESC LIMIT 1`, s.ws, Number(reports[0].id), role)?.created_at ?? ""));
+      return at;
+    };
     const out: Out[] = [], reserved = new Set<string>(), retired = new Date(now - RETIRED_DAYS * DAY).toISOString();
     for (const [mail, { to, keys }] of byMail) {
       const sent = s.get("SELECT m.created_at,m.body,r.state FROM messages m JOIN receipts r ON r.workspace_id=m.workspace_id AND r.message_id=m.id AND r.recipient=? WHERE m.workspace_id=? AND m.id=?", to, s.ws, mail);
       if (!sent || sent.state === "done" || !lasted(Date.parse(sent.created_at), now, window, quiet)) continue;
-      if (s.get(`SELECT 1 FROM events WHERE workspace_id=? AND actor=? AND created_at>? AND ${OWN_WRITE} LIMIT 1`, s.ws, to, sent.created_at)) continue;
+      if (lastWrite(to) > String(sent.created_at)) continue;
       // Each key goes to the next role after this one that it is not about; one hop per key a week, reserved as the list is built.
       const nexts = new Map<string, string[]>();
       for (const key of keys) {

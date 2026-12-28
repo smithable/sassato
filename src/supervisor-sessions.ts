@@ -1,7 +1,10 @@
 // Whether any provider session of a role may still be running, as a supervised first start and retire ask it.
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
+import { basename } from 'node:path';
 import type { Row, Store } from './storage.js';
-import { sessionState } from './coordination.js';
+import { processIdentity, providerProcess, sessionState } from './coordination.js';
+import { check } from './errors.js';
+import { insideCheckout } from './repository-identity.js';
 
 /** Room for a wall clock that was stepped between a recorded time and now. */
 export const CLOCK_MARGIN_S = 300;
@@ -20,4 +23,63 @@ export function sessionsGone(s: Store, role: string, read: (path: string) => str
   return s.all('SELECT * FROM sessions WHERE role=?', role).every((row: Row) => row.pid && row.process_start
     ? ['ended', 'stale'].includes(sessionState(row))
     : Date.parse(row.ended_at) / 1000 < bootedAt(read) - CLOCK_MARGIN_S);
+}
+
+/** Whether a process is over: gone from the inventory, or ended and only waiting to be collected. */
+export function processOver(pid: number): boolean {
+  try {
+    const state = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return ['Z', 'X'].includes(state[state.lastIndexOf(')') + 2]);
+  } catch (error) { return ['ENOENT', 'ESRCH'].includes(String((error as NodeJS.ErrnoException).code)); }
+}
+
+/** The same for one that is just ending: it gets a moment to be over. Asked only where it could not be read. */
+function endsSoon(pid: number): boolean {
+  for (let i = 0; i < 4; i++) {
+    if (processOver(pid)) return true;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+  return processOver(pid);
+}
+
+/** Observe local sessions in the role's directory as well as registered ones. A raw launcher
+ * does not participate in the trusted lock: this is a refusal check, never a lock on that process. */
+export function assertRawSessionsGone(directory: string): void {
+  const uid = process.getuid?.();
+  check(process.platform === 'linux' && uid !== undefined, 'Cannot verify local provider liveness', 4);
+  for (const entry of readdirSync('/proc')) {
+    if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
+    const pid = Number(entry), proc = `/proc/${entry}`;
+    try {
+      if (statSync(proc).uid !== uid) continue;
+      if (processOver(pid)) continue;
+      const before = processIdentity(pid);
+      const argv = readFileSync(`${proc}/cmdline`, 'utf8').split('\0').filter(Boolean);
+      const comm = readFileSync(`${proc}/comm`, 'utf8').trim();
+      const possibleProvider = [comm, ...argv.slice(0, 2)].some(part =>
+        /^(claude|codex)([.-]|$)|^\d+(\.\d+){2}/.test(basename(part)));
+      let cwd: string;
+      try { cwd = readlinkSync(`${proc}/cwd`); } catch (error) {
+        // Some unrelated local daemons conceal their cwd despite exposing their command.
+        if ((error as NodeJS.ErrnoException).code === 'EACCES' && argv.length && !possibleProvider &&
+          !providerProcess(pid, 'claude') && !providerProcess(pid, 'codex')) continue;
+        throw error;
+      }
+      if (!insideCheckout(directory, cwd.replace(/ \(deleted\)$/, ''))) continue;
+      check(before && !cwd.endsWith(' (deleted)') && argv.length && readlinkSync(`${proc}/exe`),
+        'Local provider liveness is uncertain', 4);
+      const provider = providerProcess(pid, 'claude') || providerProcess(pid, 'codex');
+      check(before === processIdentity(pid), 'Local provider liveness changed during the check', 4);
+      check(!provider, 'A live provider process shares the role working directory', 4);
+      check(!possibleProvider, 'Local provider liveness is uncertain', 4);
+    } catch (error) {
+      // Disappearance is expected in a process inventory. An unreadable surviving process
+      // cannot serve as evidence that the workspace has no live raw session. One that ended while it was
+      // read loses its command, folder and program before its entry (T6210): it is over, not uncertain.
+      if (endsSoon(pid)) continue;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (typeof code === 'string') check(false, 'Local provider liveness is uncertain', 4);
+      throw error;
+    }
+  }
 }

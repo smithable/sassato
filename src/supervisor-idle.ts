@@ -2,17 +2,19 @@
 // T4227: for a role in placement_roles a generation that holds nothing is idle whatever its launch task is, and a request
 // it withdrew lets a new one go out an hour later. Every other guard stays, for every role.
 import type { Row, Store } from './storage.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { coordinators, underWorkers, workspaceSettings } from './workspace-settings.js';
 import { terminal } from './tasks.js';
 import { send } from './coordination.js';
 import { openStart } from './supervisor-start.js';
+import { readHeld } from './supervisor-reads.js';
 
 /** After a request the worker withdrew, a new one waits this long (T4227). */
 export const IDLE_RETRY_MS = 3_600_000;
-const placed = (s: Store, role: string): boolean => !!workspaceSettings(s).placement_roles?.includes(role);
+/** Idle is what it holds, not its launch task: a role in placement_roles, or a name under the workers setting (T4727). */
+const placed = (s: Store, role: string): boolean => underWorkers(s, role) || !!workspaceSettings(s).placement_roles?.includes(role);
 
 export function idleRequest(s: Store, w: Row): Row | undefined {
-  return s.get(`SELECT e.id FROM events e
+  return s.get(`SELECT e.id,json_extract(e.detail,'$.message') message FROM events e
     WHERE e.workspace_id=? AND e.entity='supervisor-idle' AND e.entity_id=? AND e.action='requested'
       AND json_extract(e.detail,'$.worker_id')=? AND json_extract(e.detail,'$.generation')=?
       AND NOT EXISTS (SELECT 1 FROM events x WHERE x.workspace_id=e.workspace_id AND x.entity='message'
@@ -31,10 +33,17 @@ function gaveToKind(s: Store, task: string, role: string): boolean {
 }
 
 export function idleBlocker(s: Store, w: Row): string | undefined {
-  if (!workspaceSettings(s).finish_roles?.includes(w.role)) return 'not in finish_roles';
+  // T4728: the one session that may run long is never ended at a task boundary, whatever list it is in; a hand-over replaces it.
+  if (coordinators(workspaceSettings(s).orchestrator).includes(w.role)) return 'the orchestrator and the coordinators run long';
+  if (!underWorkers(s, w.role) && !workspaceSettings(s).finish_roles?.includes(w.role)) return 'not in finish_roles';
+  return workBlocker(s, w);
+}
+/** The same guards without the human's list: what the generation still has to do. */
+export function workBlocker(s: Store, w: Row): string | undefined {
   const context = JSON.parse(w.context);
   if (context.evidence_kind !== 'supervised') return 'not a supervised generation';
-  if (!placed(s, w.role)) {
+  // T4727: a reader never owned its launch task, so that task says nothing of what it still has to do.
+  if (!placed(s, w.role) && !context.read) {
     const launch = s.task(context.task_id);
     // A handoff moves both fields. A blocker, a pending handoff or a release alone does not.
     const transferred = launch.owner && launch.owner !== w.role && launch.for_role === launch.owner
@@ -42,9 +51,13 @@ export function idleBlocker(s: Store, w: Row): string | undefined {
       || launch.owner !== w.role && launch.for_role !== w.role && gaveToKind(s, `T${launch.id}`, w.role);
     if (!terminal(launch) && !transferred) return `its launch task ${context.task_id} is not finished`;
   }
-  // T3779: parked work keeps the generation, as any other task of its own not done or dropped does.
-  const held = s.get("SELECT id,status FROM tasks WHERE workspace_id=? AND (owner=? OR (owner IS NULL AND for_role=?)) AND status NOT IN ('done','dropped') ORDER BY id LIMIT 1", s.ws,w.role,w.role);
+  // T3779: parked work keeps the generation, as any other task of its own not done or dropped does. T4727: not for a name
+  // under the workers setting, whose task boundary is a task merged, parked or done; the task stays the name's.
+  const parked = underWorkers(s, w.role) ? 'blocked' : 'done';
+  const held = s.get("SELECT id,status FROM tasks WHERE workspace_id=? AND (owner=? OR (owner IS NULL AND for_role=?)) AND status IN ('open','doing','review','blocked') AND status!=? ORDER BY +id LIMIT 1", s.ws,w.role,w.role,parked);
   if (held) return `holds T${held.id} (${held.status})`;
+  const read = readHeld(s, w.role);
+  if (read) return `has the read of ${read} to give`;
   if (s.get("SELECT 1 FROM receipts WHERE workspace_id=? AND recipient=? AND state!='done' LIMIT 1", s.ws,w.role)) return 'has mail not done';
   if (s.get("SELECT 1 FROM jobs WHERE workspace_id=? AND role=? AND status IN ('waiting','running') LIMIT 1", s.ws,w.role)) return 'has a job waiting or running';
   if (placed(s, w.role) && openStart(s, w.role)) return 'has a start asked for';

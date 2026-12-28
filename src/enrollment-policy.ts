@@ -1,7 +1,7 @@
 // T4231: the decision logic for enrolling a passkey for page answers (T3740's design verdict and its 2026-12-16 addendum),
 // as an isolated state machine. Nothing here reads or writes the database, a key store, the command line or HTTP: a caller
 // gives it a clock and a source of random bytes, and it says what may happen. Writes stay off: a key that passes every
-// step is returned as one that *would* be enrolled, never stored. Synthetic keys only until Johan decides enrolment.
+// step is returned as one that *would* be enrolled, never stored. Synthetic keys only until a human decides enrolment.
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, type KeyObject } from 'node:crypto';
 import { answerOrigin, verifyAnswerAssertion, type AnswerAssertion, type AnswerCredential } from './page-answer-proof.js';
 

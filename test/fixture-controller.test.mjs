@@ -451,3 +451,20 @@ test('a supervised snapshot asks the provider for its version only for a role in
   const taken=snapshot();assert.equal(taken.configuration.version,'1.0');assertSupervisorReservation(f.s,'builder',taken);
   install('2.0');assert.throws(snapshot,/Effective configuration changed for builder \(version 1\.0 -> 2\.0\); human reconciliation is required: once builder's session has ended, a human runs 'sassato supervise retire builder --reason TEXT'/);
 });
+test('a takeover counts workers only: the orchestrator beside a full house is recovered, and its record is checked like any other (T4728)',async t=>{
+  const f=fixture(t,true),second=join(f.dir,'second');execFileSync('git',['-C',f.root,'worktree','add','-q','-b','second',second],{stdio:'pipe'});
+  const actor=f.s.actor;f.s.actor='other-worker';const registered=registerCheckout(f.s,second);f.s.actor=actor;
+  const other=captureFixtureConfiguration(f.s,'other-worker',f.program);
+  for(const [secret,extra,cwd] of [[await f.launch(),{},f.root],[await f.controller.beginLaunch({role:'other-worker',task:f.extraTask.id,checkout:registered.checkout_id,directory:second,configuration:other,idempotency_key:'other'},f.maintenance),{SASSATO_FIXTURE_ROLE:'other-worker'},second]]){
+    const child=f.start(secret,extra,cwd);await until(()=>f.s.get('SELECT bootstrap_pid FROM managed_transitions WHERE id=?',secret.transition_id).bootstrap_pid);
+    await f.controller.releaseBootstrap(secret.transition_id,f.maintenance);await until(()=>child.messages.find(row=>row.acting||row.fatal));assert.equal(child.messages.find(row=>row.fatal),undefined);
+  }
+  const policy=(change)=>{const row=f.s.get("SELECT entity_id,detail FROM events WHERE entity='supervisor-policy' ORDER BY id DESC LIMIT 1");f.s.event('supervisor-policy',row.entity_id,'configured',{policy:{...JSON.parse(row.detail).policy,...change}});};
+  policy({maximum_workers:1});f.s.run('UPDATE managed_controllers SET pid=?,process_start=?',2**22+1,'00000000-0000-0000-0000-000000000000:1');f.lock.close();
+  const lock=acquireSupervisorLock(f.controllerPath,'exclusive');t.after(()=>lock.close());
+  const takeover=()=>new FixtureController(f.s,lock).reconcileController(f.maintenance);
+  await assert.rejects(takeover,/exceeds human policy/);
+  f.s.actor='human';setWorkspaceSettings(f.s,{orchestrator:'other-worker'});f.s.actor=actor;
+  policy({worker_roles:['builder']});await assert.rejects(takeover,/outside human policy/,'its record is checked');policy({worker_roles:['builder','other-worker']});
+  assert.deepEqual((await takeover()).map(o=>[o.role,o.live]),[['builder',true],['other-worker',true]]);
+});

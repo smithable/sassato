@@ -11,7 +11,7 @@ export function text(value: unknown, label = 'text', max = 100_000): string {
 }
 export function safe(value: unknown): void {
   const s = typeof value === 'string' ? value : JSON.stringify(value);
-  check(!/(?:-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----|\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16}|ASIA[A-Z0-9]{16})\b|(?:api[_-]?key|access[_-]?token|secret[_-]?key|password|authorization)["']?\s*[=:]\s*["']?(?:Bearer\s+)?[A-Za-z0-9_+\/=-]{16,})/i.test(s), 'Possible secret rejected. Store a file/location reference instead.');
+  check(!/(?:-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----|\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sas_[A-Za-z0-9_-]{40,}|AKIA[A-Z0-9]{16}|ASIA[A-Z0-9]{16})\b|(?:api[_-]?key|access[_-]?token|secret[_-]?key|password|authorization)["']?\s*[=:]\s*["']?(?:Bearer\s+)?[A-Za-z0-9_+\/=-]{16,})/i.test(s), 'Possible secret rejected. Store a file/location reference instead.');
 }
 export function integer(value: unknown, label: string, min = 0, max = Number.MAX_SAFE_INTEGER): number {
   check(typeof value === 'number' || (typeof value === 'string' && /^-?[0-9]+$/.test(value)), `${label} must be a decimal integer`);

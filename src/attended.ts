@@ -63,6 +63,8 @@ export function enrollAttended(s:Store,role:string,input:unknown):Row {
 export function attendedConfiguration(s:Store,role:string):Row {
   const plan=planLaunch(s,[role],{fresh:true,noPrompt:true})[0];
   check(plan.status==='ready','Existing sessions are observe-only; no adoption',4);
+  // Every supervised or attended start is configured here: none leaves its model to Claude Code (T4624).
+  check(!plan.effective?.problems.length,plan.effective?.problems.join(' ')??'',4);
   const executable=realpathSync(resolveExecutable(plan.executable,true));
   const version=spawnSync(executable,['--version'],{encoding:'utf8',timeout:5000,maxBuffer:16384,stdio:['ignore','pipe','pipe'],shell:false});
   check(!version.error && version.status===0,'Provider version is unavailable',4);

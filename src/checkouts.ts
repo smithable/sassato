@@ -53,8 +53,8 @@ export interface BindCheckoutInput {checkout:string;directory:string;task:string
 export function isOwnedUnblockedOpenTask(s:Store,task:Row,role:string):boolean {
   return task.status==='open' && task.owner===role && !task.human_only && !listBlockers(s,{task:taskId(task),limit:1}).length;
 }
-/** The optional exception is for the verified first supervised reconciliation. */
-export function bindCheckout(s:Store,input:BindCheckoutInput,admission?:'first-supervised-reconcile'):Row {
+/** A first supervised reconciliation may bind owned work. A supervised reader binds only its assigned checkout. */
+export function bindCheckout(s:Store,input:BindCheckoutInput,admission?:'first-supervised-reconcile'|'supervised-read'):Row {
   return reserveCheckout(s,input,admission??'owned');
 }
 
@@ -63,7 +63,7 @@ export function bindGeminiReviewerCheckout(s:Store,input:Omit<BindCheckoutInput,
   return reserveCheckout(s,{...input,provider:'gemini',mode:'review'},{version});
 }
 
-function reserveCheckout(s:Store,input:BindCheckoutInput,admission:'owned'|'first-supervised-reconcile'|{version:number}):Row {
+function reserveCheckout(s:Store,input:BindCheckoutInput,admission:'owned'|'first-supervised-reconcile'|'supervised-read'|{version:number}):Row {
   const actor=s.requireActor(),provider=name(input.provider),session=text(input.session,'provider session id',200),mode=input.mode??'coding';
   check(['coding','review'].includes(mode),'Binding mode must be coding or review');
   const identity=inspectCheckout(s,input.checkout,input.directory);
@@ -78,7 +78,9 @@ function reserveCheckout(s:Store,input:BindCheckoutInput,admission:'owned'|'firs
       checkGeminiWorkerTask(s,task,admission.version);
       checkGeminiWorkerReviewer(s,actor,task);
     } else {
-      check(task.owner===actor && ['doing','review'].includes(task.status) ||
+      const launched=admission==='supervised-read'?s.get('SELECT context FROM managed_workers WHERE workspace_id=? AND role=? AND checkout_id=?',s.ws,actor,input.checkout):undefined;
+      const reads=!!launched && mode==='review' && ((c:Row)=>!!c.read && c.task_id===taskId(task))(JSON.parse(launched.context));
+      check(reads || task.owner===actor && ['doing','review'].includes(task.status) ||
         admission==='first-supervised-reconcile' && isOwnedUnblockedOpenTask(s,task,actor),'Only the current active task owner can bind its checkout',3);
     }
     check(!task.human_only || s.acts(actor),'Human-only work cannot be bound by an agent',3);
@@ -107,9 +109,12 @@ function reserveCheckout(s:Store,input:BindCheckoutInput,admission:'owned'|'firs
 export function currentBinding(s:Store,task?:string):Row {
   const row=s.get('SELECT * FROM checkout_bindings WHERE workspace_id=? AND role=? AND released_at IS NULL'+(task?' AND task_id=?':''),s.ws,s.requireActor(),...(task?[id(task,'T')]:[]));
   check(row,'No active checkout binding for this role/task',3);
+  assertBindingDirectory(row);
+  return row;
+}
+export function assertBindingDirectory(row: Row): void {
   const cwd=statSync(row.working_dir,{bigint:true});
   check(String(cwd.dev)===row.cwd_device && String(cwd.ino)===row.cwd_inode && realpathSync(row.working_dir)===row.working_dir,'Bound working directory was replaced or moved; explicit reconciliation is required',4);
-  return row;
 }
 export function resolveWorkerPath(s:Store,relativePath:string,task?:string):Row {
   const binding=currentBinding(s,task),identity=inspectCheckout(s,binding.checkout_id,binding.working_dir);

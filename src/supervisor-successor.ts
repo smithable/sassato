@@ -1,7 +1,9 @@
+import { RecoveryBlocked, verifyReservations } from './supervisor-isolation.js';
 // T2228 step 2b-ii: acting on "would replace", planned replacements of fixture generations only. Off until a human
 // names the role in actuate_roles. The service keeps no state of its own: what it did, and what blocks a role, are
 // sassato events; process facts are read from /proc each time. One actuation per round. Anything unknown stops it,
 // and a replacement that stops half way blocks the role until a human clears it.
+import { verifySupervisedOptions } from './launch.js';
 import { sweepClaims } from './kind-mail.js';
 import { silentEvidence, reportSilentRestart } from './supervisor-silence.js';
 import { OWN_WRITE } from './mail-wait.js';
@@ -11,6 +13,7 @@ import { placementRound } from './supervisor-placement.js';
 import { byFinish, assertFinishStart, endEndedHolds, offerSameFiles, reportLong, returnPicked, startNext } from './supervisor-next.js';
 import { holdActive, holdReason, installTransition, installWait, settleHold } from './install-hold.js';
 import { recordEffort, startEffort, type StartEffort } from './task-effort.js';
+import { changeOf, nextStartProblems, roleAtNextStart } from './role-next.js';
 import { providerHold } from './usage-readings.js';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -29,7 +32,7 @@ import { FixtureController, pendingStoppedRecovery, type FixtureLaunchSecret } f
 import { positivelyGone } from './supervisor-monitor.js';
 import { acquireSupervisorLock, type SupervisorLease } from './supervisor-locks.js';
 import { getSupervisorPolicy, type SupervisorPolicy } from './supervisor-policy.js';
-import { codexReady, openStart, rolesAsked, startable, startConfiguration, START, START_FRESH_MS, type Asked } from './supervisor-start.js';
+import { assertRunsOn, codexReady, launchesOn, openStart, rolesAsked, startable, startConfiguration, START, START_FRESH_MS, type Asked } from './supervisor-start.js';
 import { decideStartMode, readStartEvidence } from './supervisor-startmode.js';
 import { RESTART, restartable, restartDead, restartStillAllowed } from './supervisor-restart.js';
 import { getNotificationProgress } from './notification-progress.js';
@@ -38,7 +41,9 @@ import { allowedKind,SUPERVISED } from './supervisor-kind.js';
 import { supervisedLaunch,supervisedRuntime, parentOf } from './supervised-launch.js';
 import { decide, heldLocks, lookAt, type RoundIo } from './supervisor-service.js';
 import { handOver, mainOfService, systemdUnits, unitName, type UnitHost } from './supervisor-unit.js';
-import { nudgeChain, nudgePace, workspaceSettings } from './workspace-settings.js';
+import { assertBySetting, waitsForRoom, workersRound } from './supervisor-workers.js';
+import { finishBySetting, workersAfter, workersBefore } from './workers.js';
+import { nudgeChain, nudgePace, underWorkers, workspaceSettings } from './workspace-settings.js';
 
 const MARKER = 'SASSATO_SCOPE_MARKER';
 export const scopeMarker = (workerId: string, generation: number): string => `${workerId}:${generation}`;
@@ -413,14 +418,14 @@ function startClear(s: Store, role: string, now: number, io: RoundIo, context?: 
 }
 
 /** The transition a request's launch intent recorded, if it got that far. */
-const intentOf = (s: Store, role: string, asked: Asked): Row | undefined =>
+export const intentOf = (s: Store, role: string, asked: Asked): Row | undefined =>
   s.get('SELECT t.id,t.worker_id,t.bootstrap_released_at FROM managed_transitions t JOIN managed_workers w ON w.id=t.worker_id WHERE w.workspace_id=? AND w.role=? AND t.idempotency_key=?', s.ws, role, `start-${asked.id}`);
 
 export function startOutcome(s: Store, role: string, io: RoundIo, asked: Asked, action: 'started' | 'refused', detail: Record<string, unknown>): void {
   const report = s.tx(() => {
-    // Never after a newer open request: that one would no longer be read.
+    // Never after a newer open request: that one would no longer be read. Nor twice: a human may have cancelled it (T4728).
     const open = openStart(s, role);
-    if (!open || open.id === asked.id) s.event(START, role, action, { request: asked.id, ...detail });
+    if (open?.id === asked.id) s.event(START, role, action, { request: asked.id, ...detail });
     if (action === 'refused' && !detail.transition) returnPicked(s, role, asked, String(detail.reason ?? 'no reason'));
     return action === 'started' && open?.id === asked.id ? open : undefined;
   });
@@ -479,6 +484,13 @@ function giveUpStart(s: Store, role: string, now: number, io: RoundIo, asked: As
   startOutcome(s, role, io, asked, 'refused', { reason: 'it was cut off; the role is blocked', transition: made.id });
 }
 
+/** Closing an existing intent needs no spare slot. A partial takeover cannot authorize a suspension. */
+function closeInterrupted(s: Store, role: string, io: RoundIo, asked: Asked, cut: Row, hold?: Hold): void {
+  if (onlyUnrecorded(s, role, cut)) return startOutcome(s,role,io,asked,'started',{worker_id:cut.worker_id});
+  blockRole(s,io,role,'found half way','an earlier first start did not finish',{transition:cut.id},hold);
+  startOutcome(s,role,io,asked,'refused',{reason:'it was cut off; the role is blocked',transition:cut.id});
+}
+
 /**
  * A first start a human asked for: tried once, its outcome recorded, never again by itself. One that was cut off after
  * its launch intent is found by the intent's key and blocks the role.
@@ -486,12 +498,7 @@ function giveUpStart(s: Store, role: string, now: number, io: RoundIo, asked: As
 async function startFirst(s: Store, role: string, now: number, io: RoundIo, controller: FixtureController, maintenance: SupervisorLease, asked: Asked): Promise<void> {
   const outcome = (action: 'started' | 'refused', detail: Record<string, unknown>): void => startOutcome(s, role, io, asked, action, detail);
   const cut = intentOf(s, role, asked);
-  if (cut) {
-    // Released and recorded as such, it only lacks its outcome. Anything less was cut off on the way.
-    if (onlyUnrecorded(s, role, cut)) return outcome('started', { worker_id: cut.worker_id });
-    blockRole(s, io, role, 'found half way', 'an earlier first start did not finish', { transition: cut.id }, { controller: () => controller, maintenance });
-    return outcome('refused', { reason: 'it was cut off; the role is blocked', transition: cut.id });
-  }
+  if (cut) return closeInterrupted(s,role,io,asked,cut,{controller:()=>controller,maintenance});
   let secret: FixtureLaunchSecret, effort: StartEffort;
   try {
     check(!tooOld(asked, now), TOO_OLD, 4);
@@ -499,11 +506,13 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     check(settings.stop_file !== null, 'A stop file must be configured before the supervisor starts anything', 4);
     check(settings.busy_checks.length > 0, 'Protected-job checks must be configured', 4);
     check(process.env.XDG_RUNTIME_DIR, 'XDG_RUNTIME_DIR is not set: a successor could not be handed its environment', 4);
-    startable(s, role, asked.task, asked.checkout);
+    startable(s, role, asked.task, asked.checkout, false, undefined, asked);
     // Older restart requests were written only for Codex. Keep the provider bound across retirement.
     const restartProvider = asked.provider ?? 'codex';
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider), 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
     assertFinishStart(s, role, asked);
+    assertBySetting(s, role, asked);
+    assertRunsOn(s, role, asked);
     await codexReady(s, role);
     supervisedRuntime(s.path, randomUUID(), 1);
     startClear(s, role, now, io);
@@ -520,10 +529,26 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     // T3133: the effort this start passes, decided now so that one the provider does not know refuses before any intent.
     effort = startEffort(s, role, asked.task);
     io.log({ event: 'effort', role, task: asked.task, effort: effort.effort, source: effort.source });
+    verifySupervisedOptions(configuration, effort.effort);
+    // What was captured, not the records again: a change made and undone between the two reads is seen only here.
+    assertRunsOn(s, role, asked, launchesOn(configuration, effort.effort));
     // Read again after the waits above, from what is launched: the provider must still match the request.
     check((asked as Asked & { by?: string }).by !== 'restart' || restartStillAllowed(s, role, restartProvider) && configuration.role_settings?.provider === restartProvider, 'A restart is asked for a role no longer in restart_roles or whose provider changed', 4);
-    secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}`, start_request: asked.id }, maintenance, true, () => assertFinishStart(s, role, asked));
-  } catch (error) { return outcome('refused', { reason: String((error as Error).message ?? error).slice(0, 1500) }); }
+    secret = await controller.beginLaunch({ role, task: asked.task, checkout: asked.checkout, directory: configuration.cwd, configuration, idempotency_key: `start-${asked.id}`, start_request: asked.id, ...(asked.read ? { read: asked.read } : {}) }, maintenance, true, () => {
+      const confirmed = verifyReservations(s, role, asked, io);
+      return () => {
+        check(!holdActive(s) && !installTransition(s, now), 'An install interrupted first-start admission', 4);
+        verifyReservations(s, role, asked, io, confirmed);
+        check(openStart(s, role)?.id === asked.id, 'The request was cancelled or refused while the start was made', 4);
+        assertFinishStart(s, role, asked);
+        assertBySetting(s, role, asked);
+        assertRunsOn(s, role, asked);
+      };
+    });
+  } catch (error) {
+    if (holdActive(s) || installTransition(s, now)) return;
+    return outcome('refused', { reason: String((error as Error).message ?? error).slice(0, 1500) });
+  }
   record(s, role, 'started', { worker_id: secret.worker_id, generation: secret.generation, transition: secret.transition_id });
   recordEffort(s, role, secret, effort);
   // Read after the intent, outside the refusals above: a failure from here on is never "changes nothing".
@@ -558,10 +583,17 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   // T3133: the successor's effort, from the task the worker holds now; one the provider does not know refuses before the signal.
   const idle = !!idleRequest(s,w);
   if (idle) check(idleWorkFinished(s,w), 'Work arrived after the idle handover request', 4);
-  const effort = idle ? undefined : startEffort(s, role, context.task_id as string);
+  let effort = idle ? undefined : startEffort(s, role, context.task_id as string, roleAtNextStart(s, role));
   if (effort) io.log({ event: 'effort', role, task: context.task_id, generation: old.generation + 1, effort: effort.effort, source: effort.source });
   // A runtime directory or interpreter that cannot be used is found now, not after the predecessor is gone.
   if (supervised && !idle) supervisedRuntime(s.path, old.id, old.generation + 1);
+  // T4624: before the signal, while the generation still runs: the successor's model and advisor, a stored change
+  // included, must be full ids, and its Claude Code must take the --effort it would be given.
+  if (supervised && !idle) {
+    const problems = nextStartProblems(s, role);
+    check(!problems.length, problems.join(' '), 4);
+    verifySupervisedOptions(context.configuration, effort?.effort);
+  }
   const units = unitsOf(io), holder = holderOf(s, old), codex = codexHelpers(s, w, context), before = ownTree(scanTree(s, units, old, holder), w, codex);
   check(before.leader && !before.others.length && !before.unknown.length,
     `The generation's process tree is not known to be the recorded process alone (marked leader ${before.leader}, others ${before.others.join(',') || 'none'}, unreadable ${before.unknown.join(',') || 'none'})`, 4);
@@ -602,9 +634,16 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     mustStillHold(s, role, now, io, context, old);
     const secret = await controller.startReplacement(drain.id, maintenance);
     phase = 'starting';
+    // T4672: what the new generation was recorded with, which differs where a change was stored for it.
+    const own = JSON.parse(s.get('SELECT context FROM managed_workers WHERE id=?', w.id)!.context as string) as Row;
+    const changed = changeOf(s, role, w.id as string, secret.generation);
+    if (changed) {
+      io.log({ event: 'actuation', role, step: 'settings', generation: secret.generation, ...changed });
+      effort = startEffort(s, role, context.task_id as string);
+    }
     recordEffort(s, role, secret, effort);
     check(enrolled(s, role), SWITCHED_OFF, 4);
-    const { unit, pid } = await bringUp(s, role, now, io, controller, maintenance, drain.id, secret, context, () => mustStillHold(s, role, now, io, context, old));
+    const { unit, pid } = await bringUp(s, role, now, io, controller, maintenance, drain.id, secret, own, () => mustStillHold(s, role, now, io, own, old));
     phase = 'released';
     record(s, role, 'replaced', { worker_id: w.id, generation: secret.generation, pid, unit });
     io.log({ event: 'actuation', role, step: 'released', generation: secret.generation, pid });
@@ -756,11 +795,12 @@ function blockHung(s: Store, io: RoundIo, role: string, marker: string): void {
 }
 
 /** A restarted service takes over only through the controller's own recovery, which refuses anything uncertain. */
-async function takeController(s: Store, policy: SupervisorPolicy, lock: SupervisorLease, maintenance: SupervisorLease, io: RoundIo, target?: string): Promise<FixtureController> {
-  const prior = s.get('SELECT pid,process_start FROM managed_controllers WHERE id=?', policy.controller_id);
+async function takeController(s: Store, policy: SupervisorPolicy, lock: SupervisorLease, maintenance: SupervisorLease, io: RoundIo, target?: string, request?: Asked): Promise<FixtureController> {
   const controller = new FixtureController(s, lock);
-  if (prior && (prior.pid !== process.pid || prior.process_start !== processIdentity(process.pid))) {
-    for (const worker of await controller.reconcileController(maintenance)) {
+  if (controller.needsRecovery) {
+    const first = target && request ? { role: target, request, io } : undefined;
+    for (const worker of await controller.reconcileController(maintenance, undefined, first)) {
+      if (worker.reserved) io.log({ event: 'actuation', role: worker.role, generation: worker.generation, step: 'reserved', reason: 'Cancelled first start verified inactive. Keep blocked for human reconciliation.' });
       if (worker.stopped) io.log({ event: 'actuation', role: worker.role, step: 'recovery-skipped', reason: 'a STOP is active' });
     }
   }
@@ -802,7 +842,12 @@ const attempt = (s: Store, role: string, now: number, io: RoundIo): Promise<void
     s.tx(() => {
       const w = s.get('SELECT * FROM managed_workers WHERE workspace_id=? AND role=?',s.ws,role);
       if (w && scopeMarker(w.id,w.generation) === found.marker && enrolled(s,role) && allowedKind(s,role,JSON.parse(w.context))
-          && !activeStop(s,[role,s.requireActor()]) && !holdActive(s) && idleWorkFinished(s,w) && !offerSameFiles(s,w,now,io.room)) requestIdleShutdown(s,w);
+          && !activeStop(s,[role,s.requireActor()]) && !holdActive(s) && idleWorkFinished(s,w)) {
+        // T4727: for a name under the workers setting that setting decides, else today's offer.
+        const by = underWorkers(s, role) ? finishBySetting(s,w,{now,room:io.room}) : undefined;
+        if (by) io.log({ event:'workers', acted:true, finished:role, generation:w.generation, setting:by.setting, reason:by.reason });
+        else if (!underWorkers(s, role) && !offerSameFiles(s,w,now,io.room)) requestIdleShutdown(s,w);
+      }
     });
   } else if (found?.kind === 'dead') {
     // T2425 slice 3: for a role in restart_roles the dead generation is retired and started again, at most three times.
@@ -826,8 +871,15 @@ const unfinished = (s: Store): string[] =>
     return lastStep(s, role) === 'started' || !!unsuspended(s, role) || (block?.action === 'blocked' && !since(s, role, 'told', block.id));
   });
 
-/** After the observation round: at most one role is acted on. */
+/** The acting round, with what the workers setting would have decided logged beside it at every tenth (T4725, T5214); the round never reads that. */
 export async function successorRound(s: Store, now: number, io: RoundIo): Promise<void> {
+  const would = workersBefore(s, now, io);
+  try { await actingRound(s, now, io); }
+  finally { workersAfter(s, would, io); }
+}
+
+/** After the observation round: at most one role is acted on. */
+async function actingRound(s: Store, now: number, io: RoundIo): Promise<void> {
   // T3102: a hold that ended by itself is recorded here once, with the mail; one in force starts no worker below.
   try { const ended = settleHold(s); if (ended) io.log({ event: 'install-hold', cleared: ended.how }); }
   catch (error) { io.log({ event: 'install-hold', error: String((error as Error).message ?? error).slice(0, 500) }); }
@@ -844,13 +896,19 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
   // T4227: ready work is placed before any role is looked at, so a worker given work this round is not asked to finish.
   try { placementRound(s, { log: io.log, room: io.room, now, recovering: pendingRecovery }); }
   catch (error) { io.log({ event: 'placement', step: 'stand-down', reason: String((error as Error).message ?? error).slice(0, 500) }); }
+  // T4727: then the names under the workers setting, by that setting.
+  try { workersRound(s, { log: io.log, room: io.room, now, blocked: (role) => blockedRole(s, role) || pendingRecovery.has(role) }); }
+  catch (error) { io.log({ event: 'workers', step: 'stand-down', reason: String((error as Error).message ?? error).slice(0, 500) }); }
   const settings = workspaceSettings(s), roles = new Set([...(settings.actuate_roles ?? []).filter((r) => settings.replace_roles?.includes(r)), ...unfinished(s), ...rolesAsked(s)]);
   if (!roles.size) return;
   const actor = s.requireActor();
   for (const role of roles) {
     try {
       if (activeStop(s, [role, actor])) { io.log({ event: 'actuation', role, step: 'none', reason: 'a STOP is active' }); continue; }
-      if (openStart(s, role)) closeStale(s, role, now, io);
+      if (openStart(s, role)) {
+        if (installTransition(s, now)) return;
+        closeStale(s, role, now, io);
+      }
       const long = reportLong(s, role, now);
       if (long) io.log({ event: 'actuation', role, step: 'long-running', to: long });
       if (pendingRecovery.has(role)) continue;
@@ -865,16 +923,30 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
       // T3577: nobody is there to ask again for a start after a finish, so it waits for a lock or a job, 15 minutes at most.
       const waiting = openStart(s, role);
       if (waiting && byFinish(waiting) && !intentOf(s, role, waiting)) {
-        try { startClear(s, role, now, io); }
+        try { startClear(s, role, now, io); const full = waitsForRoom(s, waiting, io.room); check(!full, `no room: ${full}`, 4); }
         catch (error) { io.log({ event: 'actuation', role, step: 'waiting', reason: String((error as Error).message ?? error) }); continue; }
       }
       if (waiting) {
         await underLocks(s, async (lock, maintenance, policy) => {
           const asked = openStart(s, role);
           if (!asked || installTransition(s, now)) return;
+          const cut = asked.reservations?.length && intentOf(s, role, asked);
+          if (cut) {
+            if (!activeStop(s,[actor,role])) closeInterrupted(s,role,io,asked,cut);
+            return;
+          }
           let controller: FixtureController;
-          try { controller = await takeController(s, policy, lock, maintenance, io, role); }
-          catch (error) { giveUpStart(s, role, now, io, asked, error); throw error; }
+          try {
+            verifyReservations(s, role, asked, io);
+            controller = await takeController(s, policy, lock, maintenance, io, role, asked);
+          } catch (error) {
+            if (installTransition(s, now)) return;
+            if (error instanceof RecoveryBlocked && !asked.by && !intentOf(s, role, asked) && !activeStop(s,[role,actor,error.role]))
+              startOutcome(s,role,io,asked,'refused',{reason:error.message});
+            else giveUpStart(s, role, now, io, asked, error);
+            throw error;
+          }
+          if (installTransition(s, now)) return;
           await startFirst(s, role, now, io, controller, maintenance, asked);
         });
         return;
@@ -888,6 +960,17 @@ export async function successorRound(s: Store, now: number, io: RoundIo): Promis
       await attempt(s, role, now, io);
       return;
     } catch (error) {
+      if (error instanceof RecoveryBlocked) {
+        const incident = scopeMarker(error.worker, error.generation);
+        const first = s.tx(() => {
+          if (activeStop(s, [actor, role, error.role])) return true; // log only during STOP
+          const last = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-recovery' AND entity_id=? ORDER BY id DESC LIMIT 1", s.ws, incident);
+          if (last && JSON.parse(last.detail).reason === error.message) return false;
+          s.event('supervisor-recovery', incident, 'reserved', { role: error.role, generation: error.generation, reason: error.message, target: role });
+          return true;
+        });
+        if (!first) continue;
+      }
       io.log({ event: 'actuation', role, step: 'stand-down', reason: String((error as Error).message ?? error) });
     }
   }

@@ -1,4 +1,4 @@
-// T3105 (Johan's H422): two sessions close a task. An agent's done, with close confirmers named, leaves the task done and
+// T3105 (H422): two sessions close a task. An agent's done, with close confirmers named, leaves the task done and
 // closing (tasks.ts completeTask); here a second session confirms it, or gives it back to the role that closed it.
 import type { Row, Store } from './storage.js';
 import { check, now, text } from './errors.js';
@@ -44,7 +44,7 @@ export function confirmCloses(s: Store, tasks: string[]): Row[] {
   }));
 }
 
-/** How long a role's last write still counts as a session that runs (T3201, Fable): a role handling a wake has no waiter. */
+/** How long a role's last write still counts as a session that runs (T3201): a role handling a wake has no waiter. */
 export const LIVE_WRITE_MINUTES = 60;
 /** T3201: a role runs a session when its waiter beats, the supervisor has it running, or it wrote anything (a note, a
  * checkpoint, its waiter's arming) in the last hour. Fable and the human assistant are outside the supervisor and have no

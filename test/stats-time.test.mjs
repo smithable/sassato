@@ -85,6 +85,28 @@ test('working wins over a waiter in the background; a session end closes a waite
   assert.equal(c.not_running_minutes, 11 * 60 - 30);
 });
 
+test('the all-role day keeps task holds and nudge answers separate by role', (t) => {
+  const f = fixture(t);
+  f.at('10:05'); f.event('b', 'task', 'T1', 'claimed', {});
+  f.at('10:10'); f.event('a', 'task', 'T1', 'claimed', {});
+  f.at('10:10'); f.event('a', 'task', 'T1', 'claimed', {});
+  f.at('10:11'); f.event('b', 'fact', 'b', 'set', {});
+  f.at('10:11'); f.event('a', 'fact', 'a', 'set', {});
+  f.at('10:45'); f.event('b', 'nudge', 'a', 'sent', {});
+  f.at('10:46'); f.event('b', 'idle', 'b', 'reason', { reason: 'b was idle' });
+  f.at('10:47'); f.event('a', 'idle', 'a', 'reason', { reason: 'a answered' });
+  const day = { day: '2026-11-22', now: new Date('2026-11-22T11:00:00Z') };
+  const roles = timeTable(f.s, day).roles;
+  const a = roles.find(row => row.role === 'a');
+  const b = roles.find(row => row.role === 'b');
+  assert.deepEqual(a.working, [{ what: 'T1', minutes: 16 }]);
+  assert.deepEqual(b.working, [{ what: 'no task', minutes: 15 }, { what: 'T1', minutes: 6 }]);
+  assert.deepEqual(a.nudges, { sent: 1, answered: 1, escalated: 0, reasons: ['a answered'] });
+  assert.deepEqual(b.nudges, { sent: 0, answered: 0, escalated: 0, reasons: ['b was idle'] });
+  assert.deepEqual(a, timeTable(f.s, { ...day, role: 'a' }).roles[0]);
+  assert.deepEqual(b, timeTable(f.s, { ...day, role: 'b' }).roles[0]);
+});
+
 test('the CLI takes --day, refuses a bad day and --day with --since, and lists every agent role', (t) => {
   const f = fixture(t);
   f.s.close();

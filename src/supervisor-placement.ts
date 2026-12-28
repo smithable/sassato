@@ -14,14 +14,14 @@ import { isModelTier } from './model-needs.js';
 import { barredRoles, LIGHT_CATEGORIES, pick, PICK_MIN_MB, placementWarning, readyRows, type PickOptions } from './pick.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { positivelyGone } from './supervisor-monitor.js';
-import { openStart, rolesAsked, START, startable } from './supervisor-start.js';
+import { askStart, noPlace, openStart, placesTaken, START, startable } from './supervisor-start.js';
 import { loadavg } from 'node:os';
 import { machine } from './jobs.js';
 import { change, pendingHandoff } from './tasks.js';
-import { endReservation } from './supervisor-next.js';
+import { endReservation, WORKERS_BY } from './supervisor-next.js';
 import { fresh as kindFresh, holdOf, liveFor, slotOf, slotsOf } from './kinds.js';
 import { idleBlocker } from './supervisor-idle.js';
-import { workspaceSettings } from './workspace-settings.js';
+import { settingsNow, underWorkers, withSettings, workspaceSettings } from './workspace-settings.js';
 
 export const PLACEMENT = 'supervisor-placement';
 /** The start request's `by` for a start the placement step asked for. */
@@ -38,29 +38,30 @@ export type Outcome = 'queued-next' | 'assigned' | 'offered' | 'fresh-start' | '
 export interface Placed { task: string; version: number; outcome: Outcome; reason: string; role?: string; worker_id?: string; generation?: number; request?: number; evidence?: Row }
 export interface PlacementIo { log: (entry: Row) => void; room?: Room; now?: number; /** roles in recovery: their holds are kept */ recovering?: Set<string> }
 
-export const placementRoles = (s: Store): string[] => workspaceSettings(s).placement_roles ?? [];
-const startRoles = (s: Store): string[] => workspaceSettings(s).placement_start_roles ?? [];
+/** T4727: a name under the workers setting is in neither list, whatever they say. */
+export const placementRoles = (s: Store): string[] => (workspaceSettings(s).placement_roles ?? []).filter((role) => !underWorkers(s, role));
+const startRoles = (s: Store): string[] => (workspaceSettings(s).placement_start_roles ?? []).filter((role) => !underWorkers(s, role));
 
 /** The role's managed generation, when it is running and its recorded process is there. */
-export function liveWorker(s: Store, role: string): Row | undefined {
+export const liveWorker = (s: Store, role: string): Row | undefined => once(['live', role], () => {
   const w = s.get("SELECT * FROM managed_workers WHERE workspace_id=? AND role=? AND state='running'", s.ws, role);
   if (!w || !w.pid || !w.process_start || positivelyGone(Number(w.pid), String(w.process_start))) return undefined;
   return w;
-}
+});
 
 /** A task the role works on now: doing or in review. */
-const busyWith = (s: Store, role: string): Row | undefined =>
-  s.get("SELECT id FROM tasks WHERE workspace_id=? AND owner=? AND status IN ('doing','review') ORDER BY id LIMIT 1", s.ws, role);
+const busyWith = (s: Store, role: string): Row | undefined => once(['busy', role], () =>
+  s.get("SELECT id FROM tasks WHERE workspace_id=? AND owner=? AND status IN ('doing','review') ORDER BY +id LIMIT 1", s.ws, role));
 
 /** Work this step gave or queued for the role that is still open and still the role's: at most one at a time. Only the
  * task's latest giving counts (a later wait about the task does not hide it). */
-const queuedFor = (s: Store, role: string): Row | undefined =>
+const queuedFor = (s: Store, role: string): Row | undefined => once(['queued', role], () =>
   s.get(`SELECT t.id FROM tasks t WHERE t.workspace_id=? AND t.owner=? AND t.status='open' AND (SELECT json_extract(e.detail,'$.role') FROM events e
-    WHERE e.workspace_id=t.workspace_id AND e.entity=? AND e.entity_id='T'||t.id AND e.action IN ('queued-next','assigned') ORDER BY e.id DESC LIMIT 1)=? LIMIT 1`, s.ws, role, PLACEMENT, role);
+    WHERE e.workspace_id=t.workspace_id AND e.entity=? AND e.entity_id='T'||t.id AND e.action IN ('queued-next','assigned') ORDER BY e.id DESC LIMIT 1)=? LIMIT 1`, s.ws, role, PLACEMENT, role));
 
 /** Why a task cannot be taken up now on this machine, by the pick's own rules: heavy work beside a running job, or a
  * load at or above the cores for anything but light, not heavy work. Undefined when it can. */
-function noRoomNow(s: Store, row: Row, room: Room | undefined, heavyGiven = false): string | undefined {
+export function noRoomNow(s: Store, row: Row, room: Room | undefined, heavyGiven = false): string | undefined {
   const m = machine(), heavyRunning = !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1"), high = (room?.load ?? loadavg()[0]) >= m.cores;
   const mem = room?.mem ?? m.availableMb;
   if (mem < PICK_MIN_MB) return `${mem} MB available, under ${PICK_MIN_MB} MB`;
@@ -69,6 +70,26 @@ function noRoomNow(s: Store, row: Row, room: Room | undefined, heavyGiven = fals
   if (row.heavy === 1 && (heavyRunning || high)) return high ? 'it is heavy and the load is high' : 'it is heavy and a heavy job runs';
   if (high && !LIGHT_CATEGORIES.includes(String(row.category))) return 'the load is high and it is not light work';
   return undefined;
+}
+
+/**
+ * T5100: what is the same for every ready task (what a slot touched lately, whether it lives, is busy or fresh, a pick) is read once while
+ * a round makes its plans, and again after something was placed. The transaction that writes a plan reads everything anew
+ * (`asked` is unset there), so an answer that no longer holds places nothing.
+ */
+type Answers = Map<string, unknown>;
+let asked: Answers | undefined;
+/** Readings that write nothing, each question asked once: with no memory given, for this one call. */
+export function readOnce<T>(s: Store, read: () => T, answers: Answers = new Map()): T {
+  const before = asked;
+  asked = answers;
+  try { return withSettings(s, once(['settings'], () => settingsNow(s)), read); } finally { asked = before; }
+}
+export function once<T>(question: unknown[], read: () => T): T {
+  if (!asked) return read();
+  const key = JSON.stringify(question);
+  if (!asked.has(key)) asked.set(key, read());
+  return asked.get(key) as T;
 }
 
 const areas = (row: Row | undefined): string[] => String(row?.area ?? '').split(',').filter(Boolean);
@@ -81,30 +102,32 @@ const areas = (row: Row | undefined): string[] => String(row?.area ?? '').split(
 export function contextOf(s: Store, role: string, row: Row, now: number, worker: Row, strong = false): Row | undefined {
   const mine = areas(row), deps = new Set(s.all('SELECT depends_on FROM dependencies WHERE workspace_id=? AND task_id=?', s.ws, row.id).map((d) => Number(d.depends_on)));
   // Only what this generation itself saw: from its own first transition, which an earlier generation's writes precede.
-  const born = s.get('SELECT min(created_at) at FROM managed_transitions WHERE worker_id=? AND generation=?', worker.id, worker.generation)?.at;
+  const born = once(['born', worker.id, worker.generation], () => s.get('SELECT min(created_at) at FROM managed_transitions WHERE worker_id=? AND generation=?', worker.id, worker.generation)?.at);
   const start = born ? Date.parse(String(born)) : NaN;
   if (!Number.isFinite(start)) return undefined;
   const since = new Date(Math.max(now - CONTEXT_MS, start)).toISOString();
-  const touched = s.all(`SELECT t.id,t.area,t.status,max(e.created_at) at FROM tasks t JOIN events e ON e.workspace_id=t.workspace_id AND e.entity='task' AND e.entity_id='T'||t.id
-    WHERE t.workspace_id=? AND t.owner=? AND t.status IN ('done','doing','review','blocked') AND t.id!=? AND e.actor=? AND e.created_at>=?
-    GROUP BY t.id ORDER BY at DESC,t.id DESC`, s.ws, role, row.id, role, since);
+  const touched = once(['touched', role, since], () => s.all(`SELECT t.id,t.area,t.status,max(e.created_at) at FROM tasks t JOIN events e ON e.workspace_id=t.workspace_id AND e.entity='task' AND e.entity_id='T'||t.id
+    WHERE t.workspace_id=? AND t.owner=? AND t.status IN ('done','doing','review','blocked') AND e.actor=? AND e.created_at>=?
+    GROUP BY t.id ORDER BY at DESC,t.id DESC`, s.ws, role, role, since)).filter((t) => t.id !== row.id);
   // T4240: strong evidence, enough to queue kind work on a busy slot, is a dependency or the slot's own current task.
   const hit = touched.find((t) => deps.has(Number(t.id)) || (areas(t).some((a) => mine.includes(a)) && (!strong || ['doing', 'review'].includes(String(t.status)))));
   return hit ? { task: `T${hit.id}`, area: areas(hit).filter((a) => mine.includes(a)).join(',') || null, dependency: deps.has(Number(hit.id)), at: hit.at } : undefined;
 }
 
+const classesOf = (s: Store, role: string): string[] => once(['classes', role], () => roleClasses(s, role));
+
 /** Why the role cannot take this task now, or undefined when it can: model fit, the placement rules, a STOP, the barred roles. */
 function unfit(s: Store, role: string, row: Row, barred: string[]): string | undefined {
   if (barred.includes(role)) return `${role} is a human, a coordinator or outside open_work_roles`;
-  if (activeStop(s, [role])) return `a STOP is active for ${role}`;
-  const r = s.role(role), needs = row.needs ?? 'opus';
-  if (!roleClasses(s, role).includes(needs)) return `${role} (${r.provider} ${r.model ?? 'no model'}) does not do ${needs}`;
+  if (once(['stop', role], () => activeStop(s, [role]))) return `a STOP is active for ${role}`;
+  const r = once(['role', role], () => s.role(role)), needs = row.needs ?? 'opus';
+  if (!classesOf(s, role).includes(needs)) return `${role} (${r.provider} ${r.model ?? 'no model'}) does not do ${needs}`;
   const refused = placementCheck(s, { act: 'take', role, task: row }).find((f) => f.level === 'refuse');
   return refused ? `placement refuses ${role}: ${refused.text}` : undefined;
 }
 
 /** The order of fit: the task's class earlier in the role's own classes first, then the role name. */
-const fitRank = (s: Store, role: string, needs: string): number => isModelTier(needs) ? 0 : roleClasses(s, role).indexOf(needs);
+const fitRank = (s: Store, role: string, needs: string): number => isModelTier(needs) ? 0 : classesOf(s, role).indexOf(needs);
 
 /** Whether this wait was said already for this task version and reason, at any time (A, B, A says A once). */
 const saidWait = (s: Store, task: string, version: number, reason: string): boolean =>
@@ -112,7 +135,7 @@ const saidWait = (s: Store, task: string, version: number, reason: string): bool
     AND json_extract(detail,'$.version')=? AND json_extract(detail,'$.reason')=? LIMIT 1`, s.ws, PLACEMENT, task, version, reason);
 
 /** The checkout the role's last generation worked in: a fresh start goes back to it. */
-function lastCheckout(s: Store, role: string): string | undefined {
+export function lastCheckout(s: Store, role: string): string | undefined {
   const e = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='retired' ORDER BY id DESC LIMIT 1", s.ws, role);
   const id = e ? JSON.parse(e.detail).checkout_id : undefined;
   return typeof id === 'string' ? id : undefined;
@@ -122,11 +145,12 @@ interface Plan { outcome: Outcome; reason: string; role?: string; worker?: Row; 
 
 /** One task's plan, read only. */
 interface Round { room?: Room; heavyGiven: boolean }
-function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: string) => string | undefined, round: Round): Plan {
+function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: string) => string | undefined, round: Round): Plan | undefined {
   // Read afresh each time: the transaction that writes the plan calls this again.
   const barred = barredRoles(s), roles = placementRoles(s), target = (row.owner ?? row.for_role) as string | null;
   // A named route is a person's or a session's choice, never moved: while its role lives it is that role's to take up, and
   // the caller passes over it. With no live generation it waits: the supervisor starts none for an owned or routed task.
+  if (target && (!roles.includes(target) || liveWorker(s, target))) return undefined;
   if (target) return { outcome: 'waiting', reason: `${row.owner ? 'its owner' : 'it is routed to'} ${target}, which has no live generation; the supervisor starts none for a named task` };
   const needs = row.needs ?? 'opus', fits: string[] = [], refusals: string[] = [];
   for (const role of roles) { const why = unfit(s, role, row, barred); if (why) refusals.push(why); else fits.push(role); }
@@ -156,7 +180,7 @@ function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: st
 }
 
 const slotNumber = (role: string): number => Number(/-([0-9]+)$/.exec(role)?.[1] ?? 0);
-const bound = (s: Store, row: Row): boolean => !!s.get('SELECT 1 FROM checkout_bindings WHERE workspace_id=? AND task_id=? AND released_at IS NULL', s.ws, row.id);
+export const bound = (s: Store, row: Row): boolean => !!s.get('SELECT 1 FROM checkout_bindings WHERE workspace_id=? AND task_id=? AND released_at IS NULL', s.ws, row.id);
 
 /** T4240: the placement offers of a task, newest first. */
 const offersOf = (s: Store, task: string): Row[] =>
@@ -184,7 +208,7 @@ function offerLapsed(s: Store, o: Row, now: number): string | undefined {
     return 'a STOP of the slot came after it';
   // Opted out (or named apart) at any point since the offer ends it, even when opted in again before a round saw it.
   const optedOut = s.all(`SELECT detail FROM events WHERE workspace_id=? AND entity='workspace' AND action='settings-updated' AND id>?`, s.ws, Number(o.event))
-    .some((e) => { const set = JSON.parse(String(e.detail)).settings ?? {}; return !(set.placement_roles ?? []).includes(o.role) || (set.named_roles ?? []).includes(o.role); });
+    .some((e) => { const set = JSON.parse(String(e.detail)).settings ?? {}; return !(set.placement_roles ?? []).includes(o.role) || (set.named_roles ?? []).includes(o.role) || (set.workers_names ?? []).includes(o.role); });
   if (optedOut) return 'the slot was opted out of placement since';
   const row = s.get('SELECT for_kind FROM tasks WHERE workspace_id=? AND id=?', s.ws, Number(String(o.task).slice(1)));
   if (row?.for_kind !== o.kind) return 'the task is no longer for this kind';
@@ -198,7 +222,7 @@ function offerLapsed(s: Store, o: Row, now: number): string | undefined {
   return undefined;
 }
 /** The offer standing for the task now, if any. */
-const standingOfferOf = (s: Store, task: string, now: number): Row | undefined => offersOf(s, task).find((o) => !offerLapsed(s, o, now));
+export const standingOfferOf = (s: Store, task: string, now: number): Row | undefined => offersOf(s, task).find((o) => !offerLapsed(s, o, now));
 
 /** B2: a fresh generation that holds a launch task, or has an offer standing for another task, gets no further offer. */
 function outstanding(s: Store, role: string, w: Row, task: string, now: number): boolean {
@@ -221,9 +245,12 @@ const resetMark = (s: Store, task: string, role: string): number => Math.max(0,
 
 /** T4268: placement's own start requests of the role for the task that the start refused, counted as failedHolds counts. */
 function refusedStarts(s: Store, task: string, role: string, now: number): number {
-  return Number(s.get(`SELECT count(*) n FROM events r JOIN events q ON q.id=json_extract(r.detail,'$.request') AND q.workspace_id=r.workspace_id
-    WHERE r.workspace_id=? AND r.entity=? AND r.entity_id=? AND r.action='refused' AND json_extract(q.detail,'$.by')=? AND json_extract(q.detail,'$.task')=?
-    AND r.id>? AND r.created_at>=?`, s.ws, START, role, PLACEMENT_BY, task, resetMark(s, task, role), new Date(now - 86_400_000).toISOString())!.n);
+  const refused = once(['refused', role], () => s.all(`SELECT r.id,json_extract(q.detail,'$.task') task FROM events r JOIN events q ON q.id=json_extract(r.detail,'$.request') AND q.workspace_id=r.workspace_id
+    WHERE r.workspace_id=? AND r.entity=? AND r.entity_id=? AND r.action='refused' AND json_extract(q.detail,'$.by')=?
+    AND r.created_at>=?`, s.ws, START, role, PLACEMENT_BY, new Date(now - 86_400_000).toISOString())).filter((r) => r.task === task);
+  if (!refused.length) return 0;
+  const after = resetMark(s, task, role);
+  return refused.filter((r) => Number(r.id) > after).length;
 }
 
 function failedHolds(s: Store, task: string, role: string, now: number): number {
@@ -233,7 +260,7 @@ function failedHolds(s: Store, task: string, role: string, now: number): number 
 }
 
 /** The retirement a fresh start of the role follows, as startNext names it in a hold. */
-function lastRetired(s: Store, role: string): { worker_id: string; generation: number } | null {
+export function lastRetired(s: Store, role: string): { worker_id: string; generation: number } | null {
   const e = s.get("SELECT detail FROM events WHERE workspace_id=? AND entity='supervisor-replace' AND entity_id=? AND action='retired' ORDER BY id DESC LIMIT 1", s.ws, role);
   const d = e ? JSON.parse(String(e.detail)) : undefined;
   return d?.worker_id && Number.isSafeInteger(Number(d.generation)) ? { worker_id: String(d.worker_id), generation: Number(d.generation) } : null;
@@ -266,7 +293,7 @@ function planKind(s: Store, row: Row, now: number, round: Round, start: (role: s
   const standing = standingOfferOf(s, task, now);
   if (standing) return wait(`offered to ${standing.role} until ${new Date(Number(standing.until)).toISOString()}`);
   const offered = new Set(offersOf(s, task).map((o) => `${o.worker_id}/${o.generation}`));
-  const to = live.filter((c) => kindFresh(s, c.role) && !offered.has(`${c.worker.id}/${c.worker.generation}`) && !outstanding(s, c.role, c.worker, task, now))
+  const to = live.filter((c) => once(['fresh', c.role], () => kindFresh(s, c.role)) && !offered.has(`${c.worker.id}/${c.worker.generation}`) && !outstanding(s, c.role, c.worker, task, now))
     .sort((a, b) => slotNumber(a.role) - slotNumber(b.role))[0];
   const reasons = [`no live slot of ${kind} has context for it`];
   if (to) {
@@ -301,7 +328,7 @@ export function endUnclaimedHolds(s: Store, now: number, recovering: Set<string>
       const r = holdOf(s, s.task(task));
       if (!r || recovering.has(r.slot) || activeStop(s, [r.slot])) return false;
       const asked = s.get("SELECT detail FROM events WHERE workspace_id=? AND id=? AND entity='supervisor-start' AND action='requested'", s.ws, r.request);
-      if (!asked || JSON.parse(String(asked.detail)).by !== PLACEMENT_BY) return false;
+      if (!asked || ![PLACEMENT_BY, WORKERS_BY].includes(JSON.parse(String(asked.detail)).by)) return false;
       const w = liveFor(s, r.request);
       if (!w) return false;
       const released = s.get('SELECT max(bootstrap_released_at) at FROM managed_transitions WHERE worker_id=? AND generation=?', w.worker_id, w.generation)?.at;
@@ -316,11 +343,13 @@ export function endUnclaimedHolds(s: Store, now: number, recovering: Set<string>
 
 /** A start request with no outcome yet names the task. */
 export const startAskedFor = (s: Store, task: string): boolean =>
-  !!s.get(`SELECT 1 FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity=? GROUP BY entity_id)
-    AND action='requested' AND json_extract(detail,'$.task')=? LIMIT 1`, s.ws, START, task);
+  once(['asked'], () => s.all(`SELECT json_extract(detail,'$.task') task FROM events WHERE id IN (SELECT max(id) FROM events WHERE workspace_id=? AND entity=? GROUP BY entity_id)
+    AND action='requested'`, s.ws, START)).some((r) => r.task === task);
 
 /** Writes one plan, after every read that decided it is made again inside this transaction. */
-function apply(s: Store, row: Row, plan: Plan, again: () => Plan, ready = true): Placed | undefined {
+function apply(s: Store, row: Row, plan: Plan, again: () => Plan | undefined, ready = true): Placed | undefined {
+  // T5100: a wait already said writes nothing, so no other session's write is held up while it is planned again.
+  if (plan.outcome === 'waiting' && saidWait(s, `T${row.id}`, row.version, plan.reason)) return undefined;
   return s.tx(() => {
     const current = s.task(`T${row.id}`);
     if (current.version !== row.version) return undefined;
@@ -329,7 +358,7 @@ function apply(s: Store, row: Row, plan: Plan, again: () => Plan, ready = true):
     // Still ready: a dependency reopened or a blocker added since the read changes no version of this task.
     if (ready && !readyRows(s).rows.some((r) => r.id === row.id)) return undefined;
     const now = again();
-    if (now.outcome !== plan.outcome || now.role !== plan.role || now.worker?.id !== plan.worker?.id || now.worker?.generation !== plan.worker?.generation
+    if (!now || now.outcome !== plan.outcome || now.role !== plan.role || now.worker?.id !== plan.worker?.id || now.worker?.generation !== plan.worker?.generation
       || now.checkout !== plan.checkout || now.reason !== plan.reason) return undefined;
     if (activeStop(s, [s.requireActor(), ...(plan.role ? [plan.role] : [])]) || holdActive(s)) return undefined;
     // T4240: work for a kind is placed only while it is unowned, still that kind's, not handed off and not bound.
@@ -345,8 +374,7 @@ function apply(s: Store, row: Row, plan: Plan, again: () => Plan, ready = true):
     const role = plan.role!;
     if (plan.kind && plan.outcome === 'fresh-start') {
       // startNext's hold: the request first, the task held for it, only the generation launched for it may take it.
-      const { provider, model } = s.role(role);
-      const request = s.event(START, role, 'requested', { task, checkout: plan.checkout, by: PLACEMENT_BY, picked: true, provider, model, reserved: { kind: plan.kind, retired: lastRetired(s, role) } });
+      const request = askStart(s, role, { task, checkout: plan.checkout!, by: PLACEMENT_BY, picked: true, reserved: { kind: plan.kind, retired: lastRetired(s, role) } });
       change(s, current, { owner: role }, 'assigned', { note: `Held for ${role}'s fresh start by the supervisor's placement: ${plan.reason}`, reservation: { request, kind: plan.kind, slot: role } });
       const placed = { ...base, request, kind: plan.kind };
       s.event(PLACEMENT, task, 'fresh-start', placed);
@@ -361,8 +389,7 @@ function apply(s: Store, row: Row, plan: Plan, again: () => Plan, ready = true):
     }
     if (plan.outcome === 'fresh-start') {
       change(s, current, { owner: role, for_role: role }, 'assigned', { note: `Given to ${role} by the supervisor's placement for a fresh start: ${plan.reason}` });
-      const { provider, model } = s.role(role);
-      const request = s.event(START, role, 'requested', { task, checkout: plan.checkout, by: PLACEMENT_BY, picked: true, provider, model });
+      const request = askStart(s, role, { task, checkout: plan.checkout!, by: PLACEMENT_BY, picked: true });
       const placed = { ...base, request };
       s.event(PLACEMENT, task, 'fresh-start', placed);
       return placed;
@@ -379,6 +406,27 @@ function apply(s: Store, row: Row, plan: Plan, again: () => Plan, ready = true):
     s.event(PLACEMENT, task, plan.outcome, placed);
     return placed;
   });
+}
+
+/** Why the role may not be started now, before room: the policy, its list and limit (every unanswered start counts), the
+ * checkout and startable. Undefined when it may. */
+export function startBlock(s: Store, role: string): string | undefined {
+  const policy = getSupervisorPolicy(s);
+  if (!policy) return 'there is no supervisor policy';
+  if (!policy.worker_roles.includes(role)) return `${role} is not in the policy's worker_roles`;
+  if (s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)) return `${role} has a generation already`;
+  if (openStart(s, role)) return `${role} has a start asked for already`;
+  // Every start asked for and not answered counts, whoever asked for it.
+  const full = noPlace(s, role);
+  if (full) return full;
+  const checkout = lastCheckout(s, role);
+  if (!checkout) return `no checkout is known for ${role}`;
+  // T4268: the launch's own reservation check (supervisor-check's checkout-reservation), which startable does not make.
+  if (s.get('SELECT 1 FROM checkout_bindings WHERE released_at IS NULL AND (role=? OR checkout_id=?)', role, checkout)
+    || s.get('SELECT 1 FROM managed_workers WHERE checkout_id=?', checkout)) return `${role}'s checkout is bound or reserved by a launch`;
+  try { startable(s, role, undefined, checkout, true, (condition, verify) => { if (condition !== 'task') verify(); }); }
+  catch (error) { return `${role} cannot be started: ${String((error as Error).message ?? error).slice(0, 300)}`; }
+  return undefined;
 }
 
 /**
@@ -400,38 +448,19 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
   // Room for fresh starts, from the pick's own rules (load, memory, heavy work) and the policy's worker limit; the policy is
   // read at each call, so the transaction's second reading sees a change.
   const round: Round = { room: io.room, heavyGiven: false };
-  // Whether the role may be started now, before room: the policy, its list and limit (every unanswered start counts), the
-  // checkout and startable.
-  const startBlock = (role: string): string | undefined => {
-    const policy = getSupervisorPolicy(s);
-    if (!policy) return 'there is no supervisor policy';
-    if (!policy.worker_roles.includes(role)) return `${role} is not in the policy's worker_roles`;
-    if (s.get('SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=?', s.ws, role)) return `${role} has a generation already`;
-    if (openStart(s, role)) return `${role} has a start asked for already`;
-    // Every start asked for and not answered counts, whoever asked for it.
-    const used = Number(s.get('SELECT count(*) n FROM managed_workers WHERE workspace_id=?', s.ws)!.n) + rolesAsked(s).length;
-    if (used >= policy.maximum_workers) return `the policy's ${policy.maximum_workers} workers are all in use or asked for`;
-    const checkout = lastCheckout(s, role);
-    if (!checkout) return `no checkout is known for ${role}`;
-    // T4268: the launch's own reservation check (supervisor-check's checkout-reservation), which startable does not make.
-    if (s.get('SELECT 1 FROM checkout_bindings WHERE released_at IS NULL AND (role=? OR checkout_id=?)', role, checkout)
-      || s.get('SELECT 1 FROM managed_workers WHERE checkout_id=?', checkout)) return `${role}'s checkout is bound or reserved by a launch`;
-    try { startable(s, role, undefined, checkout, true, (condition, verify) => { if (condition !== 'task') verify(); }); }
-    catch (error) { return `${role} cannot be started: ${String((error as Error).message ?? error).slice(0, 300)}`; }
-    return undefined;
-  };
   const fresh = (role: string, task: string): string | undefined => {
     if (round.heavyGiven && s.task(task).heavy === 1) return 'no room: a heavy task was given already this round';
-    const no = startBlock(role);
+    const no = startBlock(s, role);
     if (no) return no;
-    const policy = getSupervisorPolicy(s)!, used = Number(s.get('SELECT count(*) n FROM managed_workers WHERE workspace_id=?', s.ws)!.n) + rolesAsked(s).length;
-    const room = pick(s, { ...io.room, slots: policy.maximum_workers - used, needs: roleClasses(s, role), noKinds: true });
+    const policy = getSupervisorPolicy(s)!, used = placesTaken(s).size;
+    const slots = policy.maximum_workers - used, needs = classesOf(s, role);
+    const room = once(['pick', slots, needs], () => pick(s, { ...io.room, slots, needs, noKinds: true, plain: true }));
     return room.picked.some((p) => p.task === task && p.to === 'new worker') ? undefined : `no room: ${room.reason ?? 'the pick does not give it to a new worker now'}`;
   };
   // T4240: a kind task's start is counted by the round itself, not by pick (which leaves kinds out): only a start actually
   // asked for takes a worker, so a kind task that cannot be started takes no room from the rest.
   const startKind = (role: string, row: Row): string | undefined => {
-    const no = startBlock(role);
+    const no = startBlock(s, role);
     if (no) return no;
     const full = noRoomNow(s, row, io.room, round.heavyGiven);
     return full ? `no room: ${full}` : undefined;
@@ -439,18 +468,19 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
   // T4240: placement holds whose generation never took them go back to their kind first.
   try { for (const task of endUnclaimedHolds(s, now, io.recovering)) io.log({ event: 'placement', step: 'hold-ended', task }); }
   catch (error) { io.log({ event: 'placement', step: 'hold-ended', reason: String((error as Error).message ?? error).slice(0, 500) }); }
+  const answers: Answers = new Map(), reading = <T>(plan: () => T): T => readOnce(s, plan, answers);
   for (const row of rows) {
     const task = `T${row.id}`;
     // A start already on its way for this task is that start's to finish.
-    if (startAskedFor(s, task)) continue;
+    if (reading(() => startAskedFor(s, task))) continue;
     if (row.for_kind) {
       // T4240: owned kind work (a hold, or kept by its owner) is never moved; handed-off or bound work is not placed.
       if (row.owner || pendingHandoff(s, row) || bound(s, row)) continue;
       try {
-        s.tx(() => settleOffers(s, task, now));
-        const plan = planKind(s, row, now, round, startKind);
+        if (offersOf(s, task).length) s.tx(() => settleOffers(s, task, now));
+        const plan = reading(() => planKind(s, row, now, round, startKind));
         const placed = apply(s, row, plan, () => planKind(s, s.task(task), now, round, startKind));
-        if (placed) { out.push(placed); io.log({ event: 'placement', ...placed }); }
+        if (placed) { answers.clear(); out.push(placed); io.log({ event: 'placement', ...placed }); }
         if (placed && row.heavy === 1 && ['assigned', 'offered', 'fresh-start'].includes(placed.outcome)) round.heavyGiven = true;
       } catch (error) {
         io.log({ event: 'placement', task, step: 'skipped', reason: String((error as Error).message ?? error).slice(0, 500) });
@@ -461,9 +491,10 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
     // A task named for a role outside placement_roles stays on its existing path; one for a live role is that role's.
     if (target && (!roles.includes(target) || liveWorker(s, target))) continue;
     try {
-      const plan = planFor(s, row, now, fresh, round);
+      const plan = reading(() => planFor(s, row, now, fresh, round));
+      if (!plan) continue;
       const placed = apply(s, row, plan, () => planFor(s, s.task(task), now, fresh, round));
-      if (placed) { out.push(placed); io.log({ event: 'placement', ...placed }); }
+      if (placed) { answers.clear(); out.push(placed); io.log({ event: 'placement', ...placed }); }
       if (placed && row.heavy === 1 && (placed.outcome === 'assigned' || placed.outcome === 'fresh-start')) round.heavyGiven = true;
     } catch (error) {
       io.log({ event: 'placement', task, step: 'skipped', reason: String((error as Error).message ?? error).slice(0, 500) });
@@ -474,7 +505,7 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
     if (liveWorker(s, row.owner)) continue;
     const plan: Plan = { outcome: 'waiting', reason: `${row.status} for ${row.owner}, which has no live generation; the supervisor starts none for it` };
     try {
-      const placed = apply(s, row, plan, () => liveWorker(s, row.owner) ? { outcome: 'assigned', reason: 'live again' } : plan, false);
+      const placed = apply(s, row, plan, () => !placementRoles(s).includes(row.owner) || liveWorker(s, row.owner) ? { outcome: 'assigned', reason: 'live or outside placement' } : plan, false);
       if (placed) { out.push(placed); io.log({ event: 'placement', ...placed }); }
     } catch (error) {
       io.log({ event: 'placement', task: `T${row.id}`, step: 'skipped', reason: String((error as Error).message ?? error).slice(0, 500) });
@@ -487,9 +518,18 @@ export function placementRound(s: Store, io: PlacementIo): Placed[] {
     const why = idleBlocker(s, w);
     if (!why || s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='ineligible'
       AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? AND json_extract(detail,'$.reason')=? LIMIT 1`, s.ws, PLACEMENT, role, w.id, w.generation, why)) continue;
-    const line = { role, worker_id: w.id, generation: w.generation, reason: why };
-    s.tx(() => s.event(PLACEMENT, role, 'ineligible', line));
-    io.log({ event: 'placement', step: 'not finished', ...line });
+    const line = s.tx(() => {
+      if (!placementRoles(s).includes(role) || activeStop(s, [actor]) || holdActive(s)) return undefined;
+      const current = liveWorker(s, role);
+      if (!current || busyWith(s, role)) return undefined;
+      const reason = idleBlocker(s, current);
+      if (!reason || s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity=? AND entity_id=? AND action='ineligible'
+        AND json_extract(detail,'$.worker_id')=? AND json_extract(detail,'$.generation')=? AND json_extract(detail,'$.reason')=? LIMIT 1`, s.ws, PLACEMENT, role, current.id, current.generation, reason)) return undefined;
+      const entry = { role, worker_id: current.id, generation: current.generation, reason };
+      s.event(PLACEMENT, role, 'ineligible', entry);
+      return entry;
+    });
+    if (line) io.log({ event: 'placement', step: 'not finished', ...line });
   }
   return out;
 }

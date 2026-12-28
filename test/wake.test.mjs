@@ -384,8 +384,9 @@ for (const mode of ['legacy','scored']) test('T3767 one completion per job for i
   }
   const opts={timeout:1,settle:undefined,settleMax:undefined};
   const out=await quick(f,opts);
-  assert.match(out.text,/J2.*exit 0/s);
-  assert.doesNotMatch(out.text,/J1/);
+  assert.match(out.text,/^\s*J2 · .*exit 0/ms);
+  // The job's own row: the digest also names a random folder, which may hold J1.
+  assert.doesNotMatch(out.text,/^\s*J1 · /m);
   assert.equal(out.saved,true);
   assert.equal((await quick(f,opts)).result.reason,'timeout');
 });
