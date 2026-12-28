@@ -2,6 +2,7 @@ import { readIsOf } from './supervisor-reads.js';
 import { settingRefusal } from './workers.js';
 import { strictInstant } from './instant.js';
 import { delayText, TASK_DUE_SQL, type TaskDelay } from './task-readiness.js';
+import { assignmentEstimate, MACHINE_DEMANDS, MAX_EXPECTED_ACTIVE_MINUTES, recordTaskRuntime, taskRuntime } from './task-runtime.js';
 import { mayHoldSecret, plain } from './withhold.js';
 import { similarQuestions } from './similar.js';
 import { markWork, openTopicsOf, requireWordsCleared } from './words.js';
@@ -95,7 +96,8 @@ export function change(s: Store, row: Row, patch: Row, action: string, detail: R
   check(result.changes === 1, 'Task changed; reload it and retry', 4);
   const after = s.task(taskId(row));
   const before = Object.fromEntries(keys.map(k => [k, row[k]]));
-  s.event('task', taskId(row), action, { before, after: values, ...detail });
+  const runtime = recordTaskRuntime(s, row, after, values.updated_at);
+  s.event('task', taskId(row), action, { before, after: values, ...detail, ...runtime }, values.updated_at);
   indexTask(s, after); return taskView(after);
 }
 // What clears a task's hold: each blocker resolved by its own id, and what it depends on finished.
@@ -163,6 +165,8 @@ export const NEEDS = TASK_NEEDS;
 // T2848: the effort level a start uses; unset means the model's own default.
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const effortValue = (v: string) => { check(EFFORTS.includes(v), `--effort takes ${EFFORTS.join(', ')}, or none to clear it`, 2); return v; };
+const activeEstimate = (v: number) => integer(v, '--expected-active-minutes', 1, MAX_EXPECTED_ACTIVE_MINUTES);
+const demandEstimate = (v: string) => { check(MACHINE_DEMANDS.some(demand => demand === v), `--expected-machine-demand takes ${MACHINE_DEMANDS.join(', ')}, or none to clear it`, 2); return v; };
 const needsValue = (v: string) => { check(NEEDS.includes(v), `--needs takes ${NEEDS.join(', ')}`, 2); return v; };
 // T4154: the placement signals; unset is allowed and a check warns where it needs one.
 const uiValue = (v: string) => { check(UI_STAGES.includes(v), `--ui takes ${UI_STAGES.join(', ')}, or none to clear it`, 2); return v; };
@@ -205,7 +209,7 @@ function kindWork(row: Row): void {
   check(!row.for_kind || (!row.human_only && !row.spare && !isTopic(row)), `A task for a kind is open work for any fresh slot: not human-only, spare or a topic`, 2);
 }
 const withModel = (s: Store, detail: Row): Row => ({ ...detail, actor_model: snapshotOf(s, s.requireActor()) });
-export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string; causedBy?: string; ui?: string; scope?: string; critical?: boolean; notBefore?: string; placementReason?: string; /** T4155: what a named slot of a kind brings */ context?: string }
+export interface AddTaskOptions { title: string; body?: string; owner?: string; forRole?: string; priority?: number; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string; type?: string; needs?: string; effort?: string; heavy?: boolean; category?: string; size?: string; causedBy?: string; ui?: string; scope?: string; critical?: boolean; notBefore?: string; expectedActiveMinutes?: number; expectedMachineDemand?: string; placementReason?: string; /** T4155: what a named slot of a kind brings */ context?: string }
 /** `from.watcher` marks a task a waiter's tick issued (T1805): the role did not write it. */
 /** `from.unplaced` is for a task sassato makes for its own record, such as a rule proposal's for its proposer: no placement check applies. */
 export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boolean; creator?: string; unplaced?: boolean } = {}): Row {
@@ -238,9 +242,11 @@ export function addTask(s: Store, options: AddTaskOptions, from: { watcher?: boo
     if (options.scope !== undefined) s.run('UPDATE tasks SET scope=? WHERE workspace_id=? AND id=?', scopeValue(options.scope), s.ws, n);
     if (options.critical) s.run('UPDATE tasks SET critical=1 WHERE workspace_id=? AND id=?', s.ws, n);
     if (options.notBefore !== undefined) s.run('UPDATE tasks SET not_before=? WHERE workspace_id=? AND id=?', strictInstant(options.notBefore, '--not-before'), s.ws, n);
+    if (options.expectedActiveMinutes !== undefined) s.run('UPDATE tasks SET expected_active_minutes=? WHERE workspace_id=? AND id=?', activeEstimate(options.expectedActiveMinutes), s.ws, n);
+    if (options.expectedMachineDemand !== undefined) s.run('UPDATE tasks SET expected_machine_demand=? WHERE workspace_id=? AND id=?', demandEstimate(options.expectedMachineDemand), s.ws, n);
     const row = s.task(`T${n}`), placement = from.unplaced ? {} : kind ? placedKind(s, row, kind, 'route', options.placementReason) : placedTargets(s, row, options.placementReason);
     const named = contextOf(s, row, [row.owner, row.for_role], options.context, 'add');
-    s.event('task', `T${n}`, 'created', { ...taskView(row), ...(from.watcher ? { watcher: true } : {}), ...placement, ...named }); indexTask(s, row);
+    s.event('task', `T${n}`, 'created', { ...taskView(row), ...(from.watcher ? { watcher: true } : {}), ...placement, ...named, ...assignmentEstimate(undefined, row) }); indexTask(s, row);
     if (!row.owner && target && /^Feedback/i.test(row.title))
       notify(s, [target], `T${n}: ${row.title}`, row, { daily_feedback: true });
     return taskView(row);
@@ -308,7 +314,7 @@ export function showTask(s: Store, task: string, options: { historyLimit?: numbe
   return s.snapshot(() => {
     const row = s.task(task), limit = integer(options.historyLimit ?? 100, 'history limit', 1, 1000);
     const history = s.all('SELECT * FROM events_all WHERE workspace_id=? AND entity=? AND entity_id=? AND id<? ORDER BY id DESC LIMIT ?', s.ws, 'task', task, integer(options.beforeEvent ?? Number.MAX_SAFE_INTEGER, 'before event', 1), limit).map(r => ({ ...r, id: `E${r.id}`, detail: JSON.parse(r.detail) }));
-    return { ...taskView(row), blockers: blocking(s, row), dependencies: s.all('SELECT t.* FROM dependencies d JOIN tasks t ON t.workspace_id=d.workspace_id AND t.id=d.depends_on WHERE d.workspace_id=? AND d.task_id=? ORDER BY t.id', s.ws, row.id).map(taskView), questions: s.all('SELECT * FROM questions WHERE workspace_id=? AND task_id=? ORDER BY id', s.ws, row.id).map(questionView), merges: mergesOf(s, Number(row.id)), history };
+    return { ...taskView(row), ...(isTopic(row) ? {} : { runtime: taskRuntime(s, row) }), blockers: blocking(s, row), dependencies: s.all('SELECT t.* FROM dependencies d JOIN tasks t ON t.workspace_id=d.workspace_id AND t.id=d.depends_on WHERE d.workspace_id=? AND d.task_id=? ORDER BY t.id', s.ws, row.id).map(taskView), questions: s.all('SELECT * FROM questions WHERE workspace_id=? AND task_id=? ORDER BY id', s.ws, row.id).map(questionView), merges: mergesOf(s, Number(row.id)), history };
   });
 }
 const claimPatch = (role: string, hours?: number) => ({
@@ -434,7 +440,7 @@ export function markFactAnswer(s: Store, task: string, fact: { id: string; key: 
     return change(s, row, {}, 'answered-in-fact', { fact: fact.id, key: fact.key });
   });
 }
-export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string | null; type?: string | null; needs?: string | null; effort?: string | null; heavy?: boolean; category?: string | null; size?: string | null; causedBy?: string | null; ui?: string | null; scope?: string | null; critical?: boolean; notBefore?: string | null; placementReason?: string; /** T4155: what a named slot of a kind brings */ context?: string }
+export interface UpdateTaskOptions { version: number; title?: string; body?: string; priority?: number; forRole?: string | null; humanOnly?: boolean; reviewRequired?: boolean; spare?: boolean; johanFeedback?: boolean; area?: string | null; type?: string | null; needs?: string | null; effort?: string | null; heavy?: boolean; category?: string | null; size?: string | null; causedBy?: string | null; ui?: string | null; scope?: string | null; critical?: boolean; notBefore?: string | null; expectedActiveMinutes?: number | null; expectedMachineDemand?: string | null; placementReason?: string; /** T4155: what a named slot of a kind brings */ context?: string }
 // T4181: the orchestrator and HA retarget any open, unowned work task (a topic's keeper stays its own), also one a script made or one for a role that is gone, and nothing else of it; the update's event keeps who did it. A human-only task stays with its own editors.
 function retargetsOnly(s: Store, row: Row, options: UpdateTaskOptions): boolean {
   const actor = s.requireActor();
@@ -496,6 +502,8 @@ export function updateTask(s: Store, task: string, options: UpdateTaskOptions, r
     if (options.ui !== undefined) patch.ui = options.ui === null ? null : uiValue(options.ui);
     if (options.scope !== undefined) patch.scope = options.scope === null ? null : scopeValue(options.scope);
     if (options.notBefore !== undefined) patch.not_before = options.notBefore === null ? null : strictInstant(options.notBefore, '--not-before');
+    if (options.expectedActiveMinutes !== undefined) patch.expected_active_minutes = options.expectedActiveMinutes === null ? null : activeEstimate(options.expectedActiveMinutes);
+    if (options.expectedMachineDemand !== undefined) patch.expected_machine_demand = options.expectedMachineDemand === null ? null : demandEstimate(options.expectedMachineDemand);
     if (options.critical !== undefined && (options.critical ? 1 : 0) !== row.critical) { check(options.critical || human(s), 'Only a human may clear the critical mark', 3); patch.critical = options.critical ? 1 : 0; }
     const target = patch.for_role !== undefined ? patch.for_role : row.for_role;
     const onlyHuman = patch.human_only ?? row.human_only;

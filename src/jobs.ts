@@ -28,15 +28,23 @@ export const REFUSED = 75;
 const SAMPLE_MS = 2000;
 
 export interface Machine { availableMb: number; totalMb: number; cores: number; reserveMb: number }
-export function machine(): Machine {
+function machineMemory(): { availableMb: number | null; totalMb: number | null } {
   check(process.platform === 'linux' || process.env.SASSATO_JOB_MEMINFO, 'Jobs need Linux: memory is read from /proc/meminfo');
   // SASSATO_JOB_MEMINFO points at a meminfo-shaped file, for tests.
   const info = readFileSync(process.env.SASSATO_JOB_MEMINFO ?? '/proc/meminfo', 'utf8');
-  const kb = (key: string) => Number(new RegExp(`^${key}:\\s+(\\d+)`, 'm').exec(info)?.[1] ?? 0);
+  const mib = (key: string) => {
+    const kb = Number(new RegExp(`^${key}:\\s+(\\d+)`, 'm').exec(info)?.[1]);
+    return Number.isSafeInteger(kb) ? Math.floor(kb / 1024) : null;
+  };
+  return { availableMb: mib('MemAvailable'), totalMb: mib('MemTotal') };
+}
+export function availableMemoryMiB(): number | null { return machineMemory().availableMb; }
+export function machine(): Machine {
+  const { availableMb, totalMb } = machineMemory();
   const reserve = process.env.SASSATO_JOB_RESERVE_MB;
   return {
-    availableMb: Math.floor(kb('MemAvailable') / 1024),
-    totalMb: Math.floor(kb('MemTotal') / 1024),
+    availableMb: availableMb ?? 0,
+    totalMb: totalMb ?? 0,
     cores: Number(process.env.SASSATO_JOB_CORES) || availableParallelism(),
     reserveMb: reserve === undefined ? RESERVE_MB : Number(reserve),
   };

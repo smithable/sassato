@@ -400,6 +400,26 @@ stays visible in ordinary task listings. The pick and available lists report its
 time and leave it out of ready work, and the task becomes eligible at that time without a
 task update. New claims and idle nudges respect the hold. A model above its configured
 worker count receives no nudges about unassigned work it cannot take.
+
+Use `--expected-active-minutes N` and `--expected-machine-demand light|normal|heavy`
+with `add` or `update` to record planning estimates. Active minutes are whole minutes
+from 1 through 10,080. `update --expect VERSION` accepts `none` on either flag to clear
+that estimate. The existing `--heavy` flag makes the effective demand `heavy` even
+when the estimate is lower or absent. These estimates do not change scheduling.
+
+`tasks --json` exposes current estimates. `show T1 --json` includes assignment snapshots
+in the task history and a `runtime` section with up to 20 recent active attempts and the
+sum of finished attempts. An attempt follows the time the task is recorded as `doing`
+for one owner. It stops at a block, review, handoff, completion, or expiration of its
+lease. A new attempt starts when work resumes. When registered sessions overlap the
+attempt, only their covered time counts, so recorded restart gaps are excluded.
+Attempts without session records use the task and lease timestamps. Older work without
+a recorded start has unknown elapsed time. The sum is unknown if any finished attempt
+has unknown elapsed time.
+
+Finish observations are host one-minute load average and available memory in MiB.
+They describe the host when the attempt ends and when the task closes. Missing samples
+remain null. These observations measure machine conditions, not per-task resource use.
 An unowned agent task may be edited by its creator or target role.
 Ordinary completion still requires a claim; an authorized editor may reconcile an
 imported item without manufacturing a new claim. Human-only restrictions still apply.

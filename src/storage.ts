@@ -16,7 +16,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 57;
+export const SCHEMA_VERSION = 58;
 // Prepared statements kept per connection; bounded because some SQL embeds a variable number of placeholders.
 const STATEMENT_CACHE = 256;
 export function databasePath(value?: string): string {
@@ -222,7 +222,7 @@ export class Store {
         // Verify every reference before resetting that deferred check. Foreign keys stay enabled.
         check(!this.get('PRAGMA foreign_key_check'), 'Checkout migration left an invalid database reference', 4);
         this.db.exec('PRAGMA defer_foreign_keys=OFF;');
-      }, MIGRATION_57];
+      }, MIGRATION_57, MIGRATION_58];
       for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
     }); } catch (error) {
       // Nothing changed, so the copy says nothing the database does not.
@@ -1030,4 +1030,21 @@ const MIGRATION_57 = `
 ALTER TABLE tasks ADD COLUMN not_before TEXT;
 INSERT INTO schema_migrations VALUES(57,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=57;
+`;
+
+const MIGRATION_58 = `
+ALTER TABLE tasks ADD COLUMN expected_active_minutes INTEGER CHECK(expected_active_minutes BETWEEN 1 AND 10080);
+ALTER TABLE tasks ADD COLUMN expected_machine_demand TEXT CHECK(expected_machine_demand IN ('light','normal','heavy'));
+CREATE TABLE task_runtime_attempts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL, task_id INTEGER NOT NULL, owner TEXT NOT NULL,
+  started_at TEXT, ended_at TEXT, start_task_version INTEGER,
+  expected_active_minutes INTEGER, expected_machine_demand TEXT, effective_machine_demand TEXT,
+  active_ms INTEGER CHECK(active_ms>=0), finish_load_1m REAL CHECK(finish_load_1m>=0),
+  finish_available_mib INTEGER CHECK(finish_available_mib>=0),
+  FOREIGN KEY(workspace_id,task_id) REFERENCES tasks(workspace_id,id) ON DELETE CASCADE
+);
+CREATE INDEX task_runtime_history ON task_runtime_attempts(workspace_id,task_id,id);
+CREATE UNIQUE INDEX task_runtime_current ON task_runtime_attempts(workspace_id,task_id) WHERE ended_at IS NULL;
+INSERT INTO schema_migrations VALUES(58,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=58;
 `;
