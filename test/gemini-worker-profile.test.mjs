@@ -83,9 +83,9 @@ function fixture(t, model = 'gemini-helium') {
     const { file, digest } = write(task, overrides);
     return previewGeminiWorker(s, 'gemini-worker', file, digest);
   }
-  function launch(task, overrides, args = ['--dry-run']) {
+  function launch(task, overrides, args = ['--dry-run'], preload) {
     const { file, digest } = write(task, overrides);
-    return spawnSync(process.execPath, [cli, 'launch', 'gemini-worker', '--gemini-worker-profile', file,
+    return spawnSync(process.execPath, [...(preload ? ['--import', preload] : []), cli, 'launch', 'gemini-worker', '--gemini-worker-profile', file,
       '--profile-digest', digest, '--db', s.path, '--as', 'human', '--workspace', 'fixture', '--json', ...args], { encoding: 'utf8' });
   }
   function toolPolicy(...scripts) {
@@ -121,7 +121,8 @@ test('previews leased builders and submitted reviewers without starting or reser
   assert.equal(existsSync(f.s.path + '.launch'), false);
   const refused = f.launch(builder, {}, []);
   assert.equal(refused.status, 4, refused.stderr);
-  assert.match(refused.stderr, /--dry-run only/);
+  assert.match(refused.stderr, /requires an approved Vertex scope, assignment and pinned CLI/);
+  assert.equal(f.s.get('SELECT count(*) n FROM sessions').n, 0);
 });
 
 test('worker preview accepts approved models and refuses Carbon and unknown models', linux, async t => {
@@ -880,6 +881,60 @@ console.log(JSON.stringify({ session_id: 'fixture', response: ${JSON.stringify(J
 
 const runtimeCases = ['sandbox', 'plain'].flatMap(runtimeMode =>
   ['builder', 'reviewer'].map(purpose => ({ runtimeMode, purpose })));
+
+for (const purpose of ['builder', 'reviewer']) {
+  test(`operator CLI runs an approved ${purpose} profile with synthetic Vertex and records completion`, linux, t => {
+    const f = fixture(t);
+    const role = 'gemini-worker';
+    const task = purpose === 'builder' ? f.leased(role) : f.review();
+    const vertex = vertexCredentialFixture(f.dir);
+    const preload = join(f.dir, 'launcher-transport.mjs');
+    const event = { candidates: [{ content: { role: 'model', parts: [{ text: 'synthetic inference' }] } }] };
+    writeFileSync(preload, `
+globalThis.fetch = async (target, init) => {
+  if (init.method !== 'POST' || init.redirect !== 'error') throw new Error('Unexpected fixture request options');
+  if (target.href === 'https://oauth2.googleapis.com/token') return Response.json(${JSON.stringify(refreshedFixture)});
+  if (target.href === ${JSON.stringify('https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/' + vertex.serviceAccount + ':generateAccessToken')} &&
+      init.headers.authorization === ${JSON.stringify('Bearer ' + userAccessToken)}) return Response.json(${JSON.stringify(issuedFixture())});
+  if (target.href === ${JSON.stringify('https://aiplatform.googleapis.com' + inferencePath.replace('/v1/', '/v1beta1/'))} &&
+      init.headers.authorization === ${JSON.stringify('Bearer ' + vertexAccessToken)}) {
+    return new Response(${JSON.stringify('data: ' + JSON.stringify(event) + '\n\n')}, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  }
+  throw new Error('Unexpected fixture target');
+};
+`);
+    const script = `
+const response = await fetch('https://gemini-worker.invalid/v1beta1/publishers/google/models/gemini-helium:streamGenerateContent?alt=sse',
+  { method: 'POST', body: ${JSON.stringify(inferenceBody)} });
+if (!(await response.text()).includes('synthetic inference')) process.exit(1);
+` + completingWorker(purpose);
+    const toolPolicy = { ...f.toolPolicy('process.exit(0)'), cli: cliPin(fixtureRuntime(f.dir, script)) };
+    const assignment = assignmentFixture(f.dir);
+    const profile = { purpose, runtimeMode: 'plain', toolPolicy, assignment, vertex, expiresAt: Date.now() + 60_000 };
+    const output = f.launch(task, profile, [], preload);
+    assert.equal(output.status, 0, output.stderr);
+    const report = JSON.parse(output.stdout);
+    assert.equal(report.status, 'matched');
+    assert.equal(report.outcome, 'completed');
+    assert.deepEqual(report.paths.worktree.changed.files, purpose === 'builder' ? ['result.txt'] : []);
+    const consumed = f.s.get(`SELECT entity_id FROM events WHERE entity='gemini-worker' AND action='consumed'`);
+    const result = f.s.get(`SELECT detail FROM events WHERE entity='task' AND entity_id=? AND action='gemini-worker-completed'`, task);
+    assert.equal(JSON.parse(result.detail).profile_digest, consumed.entity_id);
+    assert.deepEqual(JSON.parse(result.detail).report, report);
+    const retired = f.s.get(`SELECT s.ended_at,b.released_at FROM sessions s JOIN checkout_bindings b ON b.session_row_id=s.id WHERE s.role=?`, role);
+    assert.ok(retired?.ended_at && retired?.released_at);
+    if (purpose === 'reviewer') {
+      assert.deepEqual(readdirSync(f.worktree), ['.git', 'sample.txt']);
+      const repeated = f.launch(task, profile, [], preload);
+      assert.equal(repeated.status, 4, repeated.stderr);
+      assert.match(repeated.stderr, /profile was already consumed/);
+      assert.equal(f.s.get(`SELECT count(*) n FROM events WHERE entity='gemini-worker' AND action='consumed'`).n, 1);
+    }
+    assert.deepEqual(readdirSync(toolPolicy.directory), []);
+  });
+}
 
 for (const { runtimeMode, purpose } of runtimeCases) {
   test(`offline ${purpose} completion uses approved stdin and reconciles the CLI response (${runtimeMode})`, { skip: linux.skip || (runtimeMode === 'sandbox' && !namespaces), timeout: 15_000 }, async t => {

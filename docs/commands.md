@@ -1388,6 +1388,13 @@ Both need a clean linked worktree at the specified commit. The result reports th
 assignment and required source access mode. The dry run starts no worker and
 leaves the worktree and launch reservations untouched.
 
+After approval, the operator runs the same command without `--dry-run` from
+the human terminal. The profile must pin the assignment, guarded CLI bundle
+and private Vertex scope. The launcher consumes the profile once before
+starting the worker, then stops the process when the task or profile loses
+authority. It records the reconciled completion report in task history with
+the profile digest after releasing the session and checkout binding.
+
 For the internal headless completion rehearsal, the profile includes
 `assignment.path` (absolute UTF-8 input file) and `assignment.digest` (SHA-256).
 The launcher verifies the approved bytes before spawning the CLI and delivers

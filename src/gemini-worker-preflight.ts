@@ -6,7 +6,7 @@ import { endSession, processIdentity, registerSession } from './coordination.js'
 import { check } from './errors.js';
 import type { GeminiWorkerCompletion } from './gemini-worker-completion.js';
 import { checkGeminiWorkerAssignment, checkGeminiWorkerAuthority,
-  readGeminiWorkerAssignment, requireApprovedGeminiWorkerProfile, type WorkerProfile } from './gemini-worker-profile.js';
+  readGeminiWorkerAssignment, readGeminiWorkerProfile, requireApprovedGeminiWorkerProfile, type WorkerProfile } from './gemini-worker-profile.js';
 import { stageGeminiWorkerRuntime } from './gemini-worker-runtime.js';
 import type { VertexLauncherTransport } from './gemini-worker-vertex.js';
 import { acquireLaunchLock } from './launch.js';
@@ -18,8 +18,9 @@ interface WorkerProcess {
 }
 interface WorkerExecutable { dev: bigint; ino: bigint }
 type StagedRuntime = Awaited<ReturnType<typeof stageGeminiWorkerRuntime>>;
-interface OfflineCommand { args: readonly string[]; input?: Buffer; maxBuffer?: number }
-interface OfflineOutput { stdout: string; stderr: string }
+type WorkerTransport = Pick<VertexLauncherTransport, 'canRun' | 'send'>;
+interface WorkerCommand { args: readonly string[]; input?: Buffer; maxBuffer?: number }
+interface WorkerOutput { stdout: string; stderr: string }
 
 function verifyProvider(process: WorkerProcess, command: Buffer, executable: WorkerExecutable): WorkerProcess | undefined {
   const { pid, start } = process;
@@ -45,7 +46,7 @@ function providerChild(launcher: WorkerProcess, command: Buffer, executable: Wor
 
 /** Exercise launcher admission and relay discovery without starting a model session. */
 export function preflightGeminiWorker(store: Store, profile: Readonly<WorkerProfile>, python: string): Promise<WorkerProcess> {
-  return runGeminiWorkerOffline(store, profile, python, () => ({ args: ['mcp', 'list'] }), (_staged, output, provider) => {
+  return runGeminiWorker(store, profile, python, () => ({ args: ['mcp', 'list'] }), (_staged, output, provider) => {
     check(/sassato-worker-files:[^\r\n]* - Connected/.test(output.stdout + output.stderr),
       'Gemini worker preflight did not verify relay discovery', 4);
     return provider;
@@ -53,9 +54,26 @@ export function preflightGeminiWorker(store: Store, profile: Readonly<WorkerProf
 }
 
 /** Rehearse the headless completion protocol with the offline launcher and synthetic authorization. */
-export async function rehearseGeminiWorkerCompletion(store: Store, profile: Readonly<WorkerProfile>, python: string,
-  transport?: Pick<VertexLauncherTransport, 'canRun' | 'send'>): Promise<GeminiWorkerCompletion> {
-  const report = await runGeminiWorkerOffline(store, profile, python, staged => ({
+export function rehearseGeminiWorkerCompletion(store: Store, profile: Readonly<WorkerProfile>, python: string,
+  transport?: WorkerTransport): Promise<GeminiWorkerCompletion> {
+  return completeGeminiWorker(store, profile, python, transport);
+}
+
+/** Launch one operator-approved profile with the scoped launcher-owned Vertex transport. */
+export function launchGeminiWorker(store: Store, role: string, file: string, digest: string): Promise<GeminiWorkerCompletion> {
+  const profile = readGeminiWorkerProfile(store, file, digest);
+  check(profile.role === role, 'Gemini worker profile names a different role', 4);
+  check(profile.vertex && profile.assignment && profile.toolPolicy?.cli,
+    'Gemini worker launch requires an approved Vertex scope, assignment and pinned CLI', 4);
+  return completeGeminiWorker(store, profile, '/usr/bin/python3', {
+    canRun: () => true,
+    send: (url, init) => fetch(url, init),
+  }, digest);
+}
+
+async function completeGeminiWorker(store: Store, profile: Readonly<WorkerProfile>, python: string,
+  transport?: WorkerTransport, launchDigest?: string): Promise<GeminiWorkerCompletion> {
+  const report = await runGeminiWorker(store, profile, python, staged => ({
     args: ['--approval-mode', 'default', '--model', profile.model, '--output-format', 'json',
       '--prompt', 'Work on the approved assignment provided on standard input.\n\n' + staged.completionInstructions],
     input: readGeminiWorkerAssignment(profile),
@@ -68,21 +86,23 @@ export async function rehearseGeminiWorkerCompletion(store: Store, profile: Read
       'Invalid Gemini worker CLI completion envelope', 4);
     await staged.close();
     return staged.reconcileCompletion(envelope.response);
-  }, transport);
+  }, transport, launchDigest);
   return store.tx(() => {
     checkGeminiWorkerAuthority(store, profile.role, profile, transport ? true : undefined);
-    store.event('task', profile.task, 'gemini-worker-completion-rehearsed', {
+    const action = launchDigest === undefined ? 'gemini-worker-completion-rehearsed' : 'gemini-worker-completed';
+    store.event('task', profile.task, action, {
       role: profile.role, purpose: profile.purpose, task_version: profile.taskVersion,
       checkout: profile.checkout, head: profile.head, runtime_mode: profile.runtimeMode, report,
+      ...(launchDigest === undefined ? {} : { profile_digest: launchDigest }),
     });
     return report;
   });
 }
 
-async function runGeminiWorkerOffline<T>(store: Store, profile: Readonly<WorkerProfile>, python: string,
-  prepare: (staged: StagedRuntime) => OfflineCommand,
-  finish: (staged: StagedRuntime, output: OfflineOutput, provider: WorkerProcess) => T | Promise<T>,
-  transport?: Pick<VertexLauncherTransport, 'canRun' | 'send'>): Promise<T> {
+async function runGeminiWorker<T>(store: Store, profile: Readonly<WorkerProfile>, python: string,
+  prepare: (staged: StagedRuntime) => WorkerCommand,
+  finish: (staged: StagedRuntime, output: WorkerOutput, provider: WorkerProcess) => T | Promise<T>,
+  transport?: WorkerTransport, launchDigest?: string): Promise<T> {
   requireApprovedGeminiWorkerProfile(profile);
   const operator = store.requireHuman();
   const release = acquireLaunchLock(store, profile.role);
@@ -155,12 +175,20 @@ async function runGeminiWorkerOffline<T>(store: Store, profile: Readonly<WorkerP
       '/usr/bin/unshare', '--user', '--map-root-user', '--net', '--pid', '--fork', '--kill-child=SIGKILL',
       '--', ...argv,
     ] : argv;
-    const result = await new Promise<OfflineOutput | null>(resolve => {
+    const result = await new Promise<WorkerOutput | null>(resolve => {
       store.tx(() => {
         checkGeminiWorkerAssignment(store, profile.role, profile, vertex);
         check(!abort.signal.aborted, 'Gemini worker preflight was interrupted before launch', 4);
+        if (launchDigest !== undefined) {
+          check(!store.get(`SELECT id FROM events_all WHERE workspace_id=? AND entity='gemini-worker'
+            AND entity_id=? AND action='consumed'`, store.ws, launchDigest),
+          'Gemini worker profile was already consumed', 4);
+          store.event('gemini-worker', launchDigest, 'consumed', {
+            role: profile.role, task: profile.task, task_version: profile.taskVersion, checkout: profile.checkout,
+          });
+        }
         const child = execFile(program, args, {
-          cwd: staged.cwd, env: staged.env, timeout: 20_000,
+          cwd: staged.cwd, env: staged.env, ...(launchDigest === undefined ? { timeout: 20_000 } : {}),
           maxBuffer: invocation.maxBuffer ?? 64 * 1024, killSignal: 'SIGKILL',
         }, (error, stdout, stderr) => resolve(error ? null : { stdout, stderr }));
         closed = new Promise(resolveClose => child.once('close', resolveClose));
@@ -195,7 +223,7 @@ async function runGeminiWorkerOffline<T>(store: Store, profile: Readonly<WorkerP
     if (registrationFailure) throw registrationFailure;
     check(!abort.signal.aborted, 'Gemini worker preflight stopped because admission changed or it was interrupted', 4);
     check(provider, 'Gemini worker preflight could not verify the provider process', 4);
-    check(result !== null && staged.authenticated(), 'Gemini worker offline CLI did not complete with a verified relay', 4);
+    check(result !== null && staged.authenticated(), 'Gemini worker CLI did not complete with a verified relay', 4);
     authority();
     const completed = await finish(staged, result, provider);
     check(!abort.signal.aborted, 'Gemini worker preflight stopped before completion was accepted', 4);

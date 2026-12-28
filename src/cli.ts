@@ -341,7 +341,7 @@ Migration:  import --backlog FILE --wip FILE --actions DIR --sessions FILE
             export NEW_DIRECTORY
 Launch:     launch ROLE --gemini-review PROFILE --profile-digest SHA256 (offline Gemini review)
             launch ROLE --gemini-live-review PROFILE --profile-digest SHA256 (Vertex AI Gemini advisory)
-            launch ROLE --gemini-worker-profile PROFILE --profile-digest SHA256 --dry-run
+            launch ROLE --gemini-worker-profile PROFILE --profile-digest SHA256 [--dry-run]
             gemini-review reconcile ROLE TASK VERIFIED_EVENT --expect CLAIM_VERSION --ref FOLLOW_UP_TASK
             launch ROLE [--fresh|--resume] [--dry-run] [--no-prompt]; launch --watched ROLE...|--all [--close-stale] [--dry-run] (as the human)
             [--terminal native|windows-terminal] [--new-window] [--all] | launch-unlock ROLE
@@ -1296,11 +1296,18 @@ export async function main(argv = process.argv.slice(2), origin = { parentRole, 
           const liveGemini=str('gemini-live-review')!==undefined, offlineGemini=str('gemini-review')!==undefined;
           if(str('gemini-worker-profile')!==undefined){
             const {dryRun,...otherOptions}=launchOptions;
-            check(dryRun&&!liveGemini&&!offlineGemini&&!Object.values(otherOptions).some(Boolean)&&!bool('close-stale'),
-              'Use --gemini-worker-profile with --profile-digest and --dry-run only',4);
+            check(!liveGemini&&!offlineGemini&&!Object.values(otherOptions).some(Boolean)&&!bool('close-stale'),
+              'Use --gemini-worker-profile with --profile-digest and optional --dry-run',4);
             const role=arg('role');empty();
-            const {previewGeminiWorker}=await import('./gemini-worker-profile.js');
-            result=previewGeminiWorker(s,role,need('gemini-worker-profile'),need('profile-digest'));break;
+            const file=need('gemini-worker-profile'),digest=need('profile-digest');
+            if(dryRun){
+              const {previewGeminiWorker}=await import('./gemini-worker-profile.js');
+              result=previewGeminiWorker(s,role,file,digest);
+            }else{
+              const {launchGeminiWorker}=await import('./gemini-worker-preflight.js');
+              result=await launchGeminiWorker(s,role,file,digest);
+            }
+            break;
           }
           if(liveGemini||offlineGemini||str('profile-digest')!==undefined){
             check(liveGemini!==offlineGemini,'Choose one Gemini review mode',4);
