@@ -18,6 +18,7 @@ import { geminiModelRefusal } from '../dist/model-needs.js';
 import { startable } from '../dist/supervisor-start.js';
 import { assertFinishStart } from '../dist/supervisor-next.js';
 import { readRefused } from '../dist/supervisor-reads.js';
+import { recordMerge } from '../dist/merges.js';
 import { fixtureConfig, stripTierNeedsSql } from './fixtures/team.mjs';
 
 const opus = { provider: 'claude', model: 'claude-opus-5-5' };
@@ -107,6 +108,38 @@ test('named Gemini pick, take, start and resume agree on the exact tier', (t) =>
     setRole(s, role, { model: replacement });
     assert.match(start().get('task'), new RegExp(`${replacement}.*does not fit ${tier}`));
     assert.throws(() => resume(replacement), new RegExp(`now needs ${tier}.*${replacement}`));
+  }
+});
+
+test('Gemini role IDs must be literal while historical author annotations still count', (t) => {
+  const { s } = fixture(t);
+  const room = { load: 0, mem: 8192, slots: 30 };
+  const reviewer = 'gemini-1';
+  setRole(s, reviewer, { provider: 'gemini', model: 'gemini-helium' });
+  for (const [i, [raw, model, tier]] of [
+    ['GEMINI-4-ARGON', 'gemini-4-argon', 'tier-1'],
+    ['gemini-4-neon <fixture@example.invalid>', 'gemini-4-neon', 'tier-2'],
+  ].entries()) {
+    const role = `gemini-${i + 2}`;
+    setRole(s, role, { provider: 'gemini', model });
+    const task = addTask(s, { title: `Named ${model}`, forRole: role, needs: tier });
+    assert.ok(pick(s, room).picked.some(line => line.task === task.id));
+    const read = { task: task.id, row: s.task(task.id) };
+    assert.equal(readRefused(s, read, role, { model, advisor: null }), undefined);
+
+    setRole(s, role, { model: raw });
+    assert.equal(s.role(role).model, raw);
+    assert.deepEqual(roleClasses(s, role), []);
+    assert.ok(!pick(s, room).picked.some(line => line.task === task.id));
+    const route = placementCheck(s, { act: 'route', role, task: s.task(task.id) });
+    assert.ok(route.some(finding => finding.rule === 'gemini-model' && finding.level === 'refuse'));
+    assert.match(readRefused(s, read, role, { model: raw, advisor: null }), /not eligible/);
+    s.actor = role;
+    assert.throws(() => takeTask(s, task.id), /not eligible/);
+    s.actor = 'human';
+
+    recordMerge(s, `example/repo#${i + 1}`, { commit: String(i + 1).repeat(40), tasks: [task.id], models: [raw] });
+    assert.match(readRefused(s, read, reviewer, { model: 'gemini-helium', advisor: null }), /counts gemini as its own/);
   }
 });
 
