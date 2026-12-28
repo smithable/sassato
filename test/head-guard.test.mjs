@@ -72,5 +72,5 @@ test('claims: main\'s own commit and a merge commit are no pull request\'s head 
   assert.deepEqual(claims('app#772 to main, head e63ccc58'), [['e63ccc58']]);
   assert.deepEqual(claims('app#772 merges main, now at e63ccc58'), [['e63ccc58']]);
   // A head named by way of main is a head.
-  for (const text of ['app#772 head after rebase onto main is e63ccc58', 'app#772 rebased onto main at e63ccc58', 'app#772 pushed on main now e63ccc58']) assert.deepEqual(claims(text), [['e63ccc58']], text);
+  for (const text of ['app#772 head after rebase onto main is e63ccc58', 'app#772 SHA after merging main is e63ccc58', 'app#772 commit on top of main is e63ccc58', 'app#772 rebased onto main at e63ccc58', 'app#772 pushed on main now e63ccc58']) assert.deepEqual(claims(text), [['e63ccc58']], text);
 });

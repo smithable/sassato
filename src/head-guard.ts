@@ -11,7 +11,7 @@ const OLD = /\b(was|from|old|previous|prev|not|instead of|replaces?)\s*\(?\s*$/i
 // Main's own commit or a merge commit ("main at 1a2b3c4", "main's commit 1a2b3c4", "merged as 1a2b3c4") is no pull request's head,
 // unless the same clause speaks of a head before it ("head after a rebase onto main is 1a2b3c4").
 const MAIN = /\b(?:main(?:['’]s)?|merged?)(?:\s+(?:commit|is|now|at|as|tip|branch|run|red|green|on))*\s*[(:]?\s*$/i;
-const HEAD_FIRST = /\b(?:head|heads|pushed|rebased?)\b[^,;.(]*$/i;
+const HEAD_FIRST = /\b(?:heads?|sha|commit|at|fix|pushed|now|rebas\w*|merg\w*)\b[^,;.(]*$/i;
 const mainsOwn = (before: string): boolean => {
   const at = MAIN.exec(before);
   return !!at && !HEAD_FIRST.test(before.slice(0, at.index));

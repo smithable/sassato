@@ -8,8 +8,8 @@ import { workspaceSettings } from './workspace-settings.js';
 const RUN = /(?:\/actions\/runs\/|\brun[ \t]+#?)(\d{9,14})(?!\w)/gi;
 // A file path with a directory and an extension; the lookbehind leaves out URLs, home and absolute paths.
 const PATH = /(?<![\w/.~-])(?:\.\/)?((?:[\w.-]+\/)+[\w.-]+\.(?:ts|tsx|mjs|js|sh|py|sql|md|yml|yaml|json|toml|tf|css|html))(?![\w/-]|\.\w)/g;
-// Words before a pull request's number that give its place in a merge line, and no work on it.
-const ORDER = /\b(?:after|before|behind|ahead of|waits? (?:for|on)|waiting (?:for|on)|until|once|queued?|merge (?:order|line)|train)\b[^.;]*$/i;
+// Words that give a pull request's place in a merge line, directly before its number or before others listed with it.
+const ORDER = /\b(?:after|before|behind|ahead of|waits? (?:for|on)|waiting (?:for|on)|until|once|merge (?:order|line|queue):?|queue:)(?:[\s,]+(?:and|the|pull|requests?|PRs?|[\w./-]*#?\d+)(?![\w#]))*[\s,]*[\w./-]*#?$/i;
 const SHOWN = 3;
 const pullKey = (pull: PullRef) => `${pull.repo.toLowerCase()}#${pull.number}`;
 
