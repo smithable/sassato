@@ -66,7 +66,7 @@ export function pickWithAdvice(s: Store, options: PickOptions = {}, now = Date.n
           if (!source || source.placement === 'unknown') return { state: 'unknown', reason: 'The usual provider or its headroom is uncertain' };
           if (source.placement === 'normal') return { state: 'ordinary', reason: `${source.provider} has normal headroom` };
           const alternate = roles.find(role => {
-            if (role.provider === source.provider || !settings.placement_roles?.includes(role.name)) return false;
+            if (role.provider === source.provider || !(settings.placement_roles?.includes(role.name) || settings.workers_names?.includes(role.name))) return false;
             const advisor = roleAdvisor(settings, role.name), advisorProvider = providerOfFamily(familyOf(advisor));
             if (!providersAvailable(usage, role.provider, advisor) || (advisorProvider && providerHold(s, advisorProvider, now))) return false;
             return eligible(s, task, role, now) && !!liveWorker(s, role.name) &&

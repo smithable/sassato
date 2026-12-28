@@ -3,7 +3,7 @@
 import { holdActive, holdReason } from './install-hold.js';
 import { loadavg } from 'node:os';
 import { machine } from './jobs.js';
-import { coordinators, workspaceSettings } from './workspace-settings.js';
+import { coordinators, takesOpenWork, workspaceSettings } from './workspace-settings.js';
 import { more, type ExistingPull } from './existing-work.js';
 import type { Row, Store } from './storage.js';
 import { classesFor, roleClasses, newWorkerKinds, placementCheck, type Finding } from './placement.js';
@@ -32,8 +32,8 @@ export { classesFor };
 /** An unassigned task must fit this worker and still be offered by the pick.
  * Direct assignments are checked separately, including for coordinators. */
 export function offeredTask(s: Store, role: string, room: Pick<PickOptions, 'load' | 'mem'> = {}, ready?: (task: string) => boolean): string | undefined {
-  const { open_work_roles: open, orchestrator } = workspaceSettings(s);
-  if (coordinators(orchestrator).includes(role) || (open !== null && !open.includes(role))) return;
+  const settings = workspaceSettings(s);
+  if (coordinators(settings.orchestrator).includes(role) || !takesOpenWork(settings, role)) return;
   const needs = roleClasses(s, role);
   if (!needs.length) return;
   // A waiter must still deliver STOP and mail if machine capacity is unreadable.
@@ -114,12 +114,12 @@ function pickWithCapacity(s: Store, options: PickOptions, m: ReturnType<typeof m
   return { ...base, picked, reason: picked.length ? null : 'nothing picked: no open task fits' };
 }
 
-/** Humans, coordinators and roles outside open_work_roles: no task of theirs is picked, and none goes to them. */
+/** Humans, coordinators and roles outside open_work_roles that are not under the workers setting (T6207): no task of theirs is picked, and none goes to them. */
 export function barredRoles(s: Store): string[] {
-  const { open_work_roles: open, orchestrator } = workspaceSettings(s);
+  const settings = workspaceSettings(s);
   const humans = s.all("SELECT name FROM roles WHERE workspace_id=? AND kind='human'", s.ws).map(r => r.name as string);
   // Decided on T2834: tasks for humans or coordinators are left out.
-  return [...new Set([...humans, ...coordinators(orchestrator), ...(open === null ? [] : s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(r => r.name as string).filter(n => !open.includes(n)))])];
+  return [...new Set([...humans, ...coordinators(settings.orchestrator), ...s.all('SELECT name FROM roles WHERE workspace_id=?', s.ws).map(r => r.name as string).filter(n => !takesOpenWork(settings, n))])];
 }
 
 /**
@@ -131,7 +131,7 @@ export function placementWarning(s: Store): string | undefined {
   if (!placed?.length) return undefined;
   const barred = barredRoles(s);
   if (placed.some(r => !barred.includes(r))) return undefined;
-  const outside = open === null ? '' : ` = ${open.length ? open.join(', ') : 'empty: no worker'}`;
+  const outside = open === null ? '' : ` = ${open.length ? open.join(', ') : 'empty: no worker outside the workers setting'}`;
   return `every role in placement_roles (${placed.join(', ')}) is barred by pick (a human, a coordinator, or outside open_work_roles${outside}), so placement gives them nothing: add them to open_work_roles or take them out of placement_roles`;
 }
 

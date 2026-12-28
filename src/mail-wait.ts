@@ -19,7 +19,7 @@ import { Store, WATCHERS, type Row, type Param } from './storage.js';
 import { AppError, check, integer } from './errors.js';
 import { send } from './coordination.js';
 import { stopFilesOf } from './control.js';
-import { DEFAULT_FREE_NUDGE_MINUTES, DEFAULT_FREE_NUDGE_REPEAT_MINUTES, escalateTo, nudgePace, roleWakePolicy, workspaceSettings, type WorkspaceSettings } from './workspace-settings.js';
+import { DEFAULT_FREE_NUDGE_MINUTES, DEFAULT_FREE_NUDGE_REPEAT_MINUTES, escalateTo, nudgePace, roleWakePolicy, takesOpenWork, workspaceSettings, type WorkspaceSettings } from './workspace-settings.js';
 import { becameReady, lasted, quietAt, nextLook, tellStalls } from './stalls.js';
 import { tickIfDue } from './schedules.js';
 import { getNotificationProgress, IDLE_TASK_LIMIT, lastIdleDelivery, scoredDeliveryState, type IdleDelivery, type ScoredDelivery } from './notification-progress.js';
@@ -86,7 +86,7 @@ export function changeMark(s:Store):string {
   return `${Number(s.get('PRAGMA data_version')!.data_version)}:${maximum(s)}`;
 }
 export function idleOpenWork(s:Store,actor:string,spare=false):string[] {
-  const roles=workspaceSettings(s).open_work_roles,takesOpen=roles===null||roles.includes(actor)?1:0;
+  const takesOpen=takesOpenWork(workspaceSettings(s),actor)?1:0;
   const rows=s.all(`SELECT t.id,t.for_kind,t.owner,t.status FROM tasks t WHERE t.workspace_id=? AND t.status='open' AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND t.spare=?
     AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?)
     AND (t.owner IS NOT NULL OR t.for_role IS NOT NULL OR ?=1) AND (t.human_only=0 OR ?=1)
@@ -112,8 +112,8 @@ function idleSpareWork(s:Store,actor:string):string[] {
 }
 function available(s:Store,actor:string,condition:string,params:Param[],includeDoing=false):string[] {
   // These are the same gates as tasks --available, applied to event candidates only, except that a
-  // task neither owned nor routed wakes only the roles in open_work_roles (every role when unset).
-  const roles=workspaceSettings(s).open_work_roles,takesOpen=roles===null||roles.includes(actor)?1:0;
+  // task neither owned nor routed wakes only the roles that take open work (takesOpenWork).
+  const takesOpen=takesOpenWork(workspaceSettings(s),actor)?1:0;
   return s.all(`SELECT t.* FROM tasks t WHERE t.workspace_id=? AND t.spare=0 AND t.kind='work' AND ${WAKEABLE_TASK_SQL} AND (t.status='open'${includeDoing?" OR (t.status='doing' AND t.owner=?)":''})
     AND (t.owner IS NULL OR t.owner=?) AND (t.for_role IS NULL OR t.for_role=?)
     AND (t.human_only=0 OR ?=1) AND (t.owner IS NOT NULL OR t.for_role IS NOT NULL OR t.for_kind IS NOT NULL OR ?=1)

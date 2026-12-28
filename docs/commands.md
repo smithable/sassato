@@ -112,7 +112,8 @@ T4227: `workspace set --placement-roles a,b` (human only, a subset of `real_role
 placement step give or queue ready work for a live generation of those roles; `--placement-start-roles a` (a subset of
 `placement_roles`) also lets it start one afresh for a ready task (docs/supervisor.md, "Placing ready work").
 T4315: placement also honours what `pick` bars (`barredRoles`): humans, coordinators and, once `open_work_roles` is a list,
-every role outside it (an empty list bars every worker). A `placement_roles` list that `pick` bars entirely places nothing;
+every role outside it (an empty list bars every worker outside the workers setting). The names under that setting count as in
+it by themselves (T6207; [workers-per-model.md](workers-per-model.md)): set their model's number to 0 to give them nothing new. A `placement_roles` list that `pick` bars entirely places nothing;
 `workspace set` prints a `warning` beside the settings when that is so, and each placement round logs a `placement` `warning`
 step with the same words.
 
@@ -1272,7 +1273,7 @@ task. It gives up to N picks (default 1), one line each `T1 NEEDS [EFFORT] [heav
 
 - Candidates: open work tasks, not blocked, with no pending question, not human-only, not spare, with every
   `after` dependency done, and not owned by or for a human role or a role outside `open_work_roles` (when it
-  is set). Order: priority, then age.
+  is set) that is not under the workers setting. Order: priority, then age.
 - Affinity: a task owned by or for a role is proposed only to that role (`to ROLE`), never to a new worker; tasks for a human role, fable, hassist or the configured orchestrator are left out. Otherwise, when an eligible role holds a doing task sharing an area with the candidate, the line says `to ROLE`. Such lines use no slot, one per role, and
   every exclusion is in the query, with no row cap, so skipped rows never hide eligible work.
 - Heavy: none while a heavy job is running (the jobs table), and at most one per run.
