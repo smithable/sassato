@@ -932,10 +932,12 @@ test('a human first start seeds the cursor just before its request: the first wa
   assert.equal(f.s.task(f.task.id).status,'open');
   // What came before is there to read, as the start prompt says: the unread mail and the answered task.
   assert.equal(f.s.all("SELECT 1 FROM receipts WHERE recipient='builder' AND state='unread'").length>=DIGEST_LIMIT+5,true);
-  f.s.actor='reviewer';const later=send(f.s,['builder'],'After the start');
+  f.s.actor='reviewer';const later=send(f.s,['builder'],'After the start',{urgent:true});
   const first=json(await fake.ask(1,'wait','--timeout','2'));
-  assert.deepEqual(first.digest.entries.map(entry=>entry.id),[later.id]);
-  assert.equal(first.digest.has_more,false);
+  assert.notEqual(first.reason,'timeout');
+  // The new mail, and nothing of what was sent before the start.
+  assert.deepEqual([...new Set(JSON.stringify(first).match(/\bM\d+\b/g))],[later.id]);
+  assert.ok(!JSON.stringify(first).includes('Old mail'));
 });
 
 test('a failed first launch intent rolls back its notification seed',async t=>{
