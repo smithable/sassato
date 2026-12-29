@@ -581,9 +581,10 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
  * stays is said once (reportWaiting). False when the process or the record is not what it was: then the role is blocked.
  */
 function backToReady(s: Store, role: string, old: { id: string; generation: number; pid: number; process_start: string }, transition: string, locks: readonly [SupervisorLease, SupervisorLease], reason: string): boolean {
-  if (processIdentity(old.pid) !== old.process_start) return false;
   try {
     return s.tx(() => {
+      // Asked with the write lock held: the process may have ended while this waited for it.
+      if (processIdentity(old.pid) !== old.process_start) return false;
       for (const lease of locks) requireSupervisorLease(lease, 'exclusive');
       const at = new Date().toISOString(), one = (sql: string, ...values: (string | number)[]) => check(s.run(sql, at, ...values).changes === 1, 'The record changed', 4);
       one("UPDATE managed_workers SET state='ready',updated_at=? WHERE id=? AND generation=? AND state='retiring' AND pid=? AND process_start=?", old.id, old.generation, old.pid, old.process_start);
@@ -638,14 +639,15 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     check(enrolled(s, role) && allowedKind(s, role, context), SWITCHED_OFF, 4);
     // T6554: read before the signal is logged; the guard takes no other job, and each of these only as it is here.
     const reads = idle ? readsJudged(s, role) : undefined, target = jobTarget(s, w), separate = target ? separateJobs(s, target) : [];
-    io.log({ event: 'actuation', role, step: 'signal', pid: old.pid, signal: 'TERM', generation: old.generation });
-    untouched = false;
-    const gone = processObservation({ ...w, signal_guards: {
+    const guarded = { ...w, signal_guards: {
       separate_jobs: separate, reads,
       db: s.path, workspace: s.ws, roles: [role, policy.controller_role], stop_file: settings.stop_file, worker_id: w.id, generation: w.generation,
       idle_shutdown: idle, ready_event: readyEvent(s, w), task_versions: context.task_versions, notification_progress: context.notification_progress, node: process.execPath,
       busy_helper: fileURLToPath(new URL('./attended-checks.js', import.meta.url)), busy_checks: settings.busy_checks,
-    } }, true, codex);
+    } };
+    io.log({ event: 'actuation', role, step: 'signal', pid: old.pid, signal: 'TERM', generation: old.generation });
+    untouched = false;
+    const gone = processObservation(guarded, true, codex);
     if (gone.codex_steps) io.log({ event: 'actuation', role, step: 'helpers ended', generation: old.generation, ...gone.codex_steps });
     check(gone.exited, 'Exit is not conclusive', 4);
     // The helper ran while our event loop stood still: a child of this process is reaped only once it turns again.

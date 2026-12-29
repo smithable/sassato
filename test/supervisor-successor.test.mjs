@@ -710,6 +710,32 @@ test('a read of its kind that comes before the signal and is another slot\'s cos
   assert.equal(kit.worker(f),undefined,JSON.stringify(log));assert.equal(fake.termed(2),true);
 });
 
+test('a worker is made ready again only while it lives, and also when the guard could not be put together (T6554)',async t=>{
+  await t.test('it ends while the write waits for its turn',async t=>{
+    const {f,io,log,ready}=await idleHandover(t);json(await ready());
+    const {pid,process_start}=worker(f),tx=f.s.tx;let armed=false;
+    atSignal(io,()=>{job(f);armed=true;});t.after(()=>{f.s.tx=tx;});
+    f.s.tx=function(...args){
+      if(armed&&worker(f)?.state==='retiring'){armed=false;process.kill(pid,'SIGKILL');const until=Date.now()+10_000;while(processIdentity(pid)===process_start&&Date.now()<until);}
+      return tx.apply(this,args);
+    };
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(armed,false);assert.equal(log.some(e=>e.step==='back to ready'),false,JSON.stringify(log));
+    assert.notEqual(worker(f).state,'ready');assert.equal(blockedRole(f.s,'builder'),true);
+  });
+  await t.test('the store fails while the guard is put together',async t=>{
+    const {f,io,log,ready,fake}=await idleHandover(t);json(await ready());
+    const {pid}=worker(f),get=f.s.get;let failed=false;t.after(()=>{f.s.get=get;});
+    f.s.get=function(sql,...args){
+      if(!failed&&sql.includes("'supervised-ready'")&&get.call(this,'SELECT state FROM managed_workers WHERE role=?','builder')?.state==='retiring'){failed=true;throw new Error('disk I/O error');}
+      return get.call(this,sql,...args);
+    };
+    await successorRound(f.s,Date.now(),io);
+    assert.equal(failed,true);assert.match(log.find(e=>e.step==='back to ready')?.reason??'',/disk I\/O error/,JSON.stringify(log));
+    assert.equal(worker(f).state,'ready');assert.equal(worker(f).pid,pid);assert.equal(fake.termed(2),false);assert.equal(blockedRole(f.s,'builder'),false);
+  });
+});
+
 test('mail from before ready that is not done still stops the end (T6609)',async t=>{
   for(const when of ['after ready','just before the signal'])await t.test(when,async t=>{
     const {f,io,log,ready}=await idleHandover(t),before=send(f.s,['builder'],'Before ready');
