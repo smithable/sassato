@@ -15,7 +15,7 @@ import { classesFor, familyOf, placementCheck } from './placement.js';
 import { readyRows } from './pick.js';
 import { idleBlocker, requestIdleShutdown, workBlocker } from './supervisor-idle.js';
 import { areasClosedLast, releasedAt, SAME_FILES_MS, sendOffer } from './supervisor-next.js';
-import { liveWorker, machineNow, noRoomOn, PLACEMENT, placementRoles, startsAsked, type Room } from './supervisor-placement.js';
+import { liveWorker, noRoomNow, PLACEMENT, placementRoles, startsAsked, type Room } from './supervisor-placement.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { readOf, readRefused, readsToPlace, startedTwice, type ReadRef } from './supervisor-reads.js';
 import { sessionsGone } from './supervisor-sessions.js';
@@ -143,7 +143,6 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
   const readsOnly = (m: Model): boolean => !!entries.find((e) => same(e, m))?.reviews_only;
   // T6687: what every row asks of the same records is read once in this look.
   const holdOn = (m: Model): string | undefined => { const provider = providerOfFamily(familyOf(m.model))!; return once(s, ['held', provider, now], () => providerHold(s, provider, now)); };
-  const noRoom = (row: Row, heavy = false): string | undefined => noRoomOn(once(s, ['machine', room], () => machineNow(s, room)), row, heavy);
   const allTaken = (): number => once(s, ['places-taken'], () => placesTaken(s).size);
   const taken = (m: Model): number => countOf(places, m) + started.filter((x) => same(x, m)).length;
 
@@ -160,7 +159,7 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
     const last = areasClosedLast(s, place.role);
     // Not one that is on offer already: that worker has not answered yet.
     const next = rows.find((row) => !given.has(row.id) && !onOffer(s, row, now) && !row.owner && !row.for_role && String(row.area ?? '').split(',').some((a) => a && last.includes(a))
-      && !offersTo(s, String(w.role), w).some((o) => o.detail.task === `T${row.id}`) && !readsOnly(place) && !unfit(s, row, place) && !noRoom(row, heavyGiven));
+      && !offersTo(s, String(w.role), w).some((o) => o.detail.task === `T${row.id}`) && !readsOnly(place) && !unfit(s, row, place) && !noRoomNow(s, row, room, heavyGiven));
     if (!next) { say('retire', 'no ready task on the same files', 'none'); continue; }
     give(next);
     say(`offer T${next.id}`, 'on the same files', 'offer');
@@ -186,7 +185,7 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
         chosen = entry; role = free?.role ?? role; break;
       }
     }
-    const no = chosen && (policy && allTaken() + started.length >= policy.maximum_workers ? `the policy's ${policy.maximum_workers} workers are all in use or asked for` : noRoom(light));
+    const no = chosen && (policy && allTaken() + started.length >= policy.maximum_workers ? `the policy's ${policy.maximum_workers} workers are all in use or asked for` : noRoomNow(s, light, room));
     const base = { kind: 'read' as const, id: read.task, version: Number(read.row.version), read: { submission: read.submission, ...(kind ? { kind } : {}) } }, who = target ?? kind;
     if (chosen && !no) {
       out.push({ ...base, start: chosen, ...(role ? { role } : {}), setting: `start ${label(chosen)}${role ? ` as ${role}` : ''} to read it`, reason: `${taken(chosen)} of ${chosen.number} taken`, key: 'start' });
@@ -234,7 +233,7 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
       // The human's ceiling counts every place, coordinators' too, as today's start check does.
       const used = allTaken() + started.length;
       const full = policy && used >= policy.maximum_workers ? `the policy's ${policy.maximum_workers} workers are all in use or asked for` : undefined;
-      const no = full ?? noRoom(row, heavyGiven);
+      const no = full ?? noRoomNow(s, row, room, heavyGiven);
       if (no) { waits.push({ key: full ? 'ceiling' : 'room', text: no }); chosen = undefined; }
     }
     const base = { kind: 'ready' as const, id: `T${row.id}`, version: Number(row.version), needs };
@@ -319,15 +318,14 @@ export function workersAfter(s: Store, would: Would[], io: { log: Log }): void {
   if (!would.length) return;
   try {
     const before = saidBy.get(io.log) ?? new Map<string, Set<string>>(), kept = new Map<string, Set<string>>();
-    const nows = inLook(s, () => would.map((x) => today(s, x)));
-    for (const [i, x] of would.entries()) {
-      const now = nows[i], subject = `${x.kind} ${x.id} ${x.version ?? `${x.worker!.id}/${x.worker!.generation}`}`, key = `${x.setting}|${x.key}|${now.key}`;
+    inLook(s, () => { for (const x of would) {
+      const now = today(s, x), subject = `${x.kind} ${x.id} ${x.version ?? `${x.worker!.id}/${x.worker!.generation}`}`, key = `${x.setting}|${x.key}|${now.key}`;
       const lines = before.get(subject) ?? new Set<string>();
       kept.set(subject, lines);
       if (lines.has(key)) continue;
       lines.add(key);
       io.log({ event: 'workers', acted: false, ...(x.kind === 'finished' ? { finished: x.id, generation: x.worker!.generation } : x.kind === 'read' ? { read: x.id } : { ready: x.id, needs: x.needs }), setting: x.setting, reason: x.reason, today: now.text });
-    }
+    } });
     saidBy.set(io.log, kept);
   } catch (error) { failed(io.log, error); }
 }

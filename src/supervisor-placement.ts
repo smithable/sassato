@@ -65,13 +65,9 @@ const queuedFor = (s: Store, role: string): Row | undefined => once(s, ['queued'
 
 /** Why a task cannot be taken up now on this machine, by the pick's own rules: heavy work beside a running job, or a
  * load at or above the cores for anything but light, not heavy work. Undefined when it can. */
-export const noRoomNow = (s: Store, row: Row, room: Room | undefined, heavyGiven = false): string | undefined => noRoomOn(machineNow(s, room), row, heavyGiven);
-/** T6687: the machine now, read once for a look at many tasks. */
-export function machineNow(s: Store, room: Room | undefined): { heavyRunning: boolean; high: boolean; mem: number } {
-  const m = machine();
-  return { heavyRunning: !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1"), high: (room?.load ?? loadavg()[0]) >= m.cores, mem: room?.mem ?? m.availableMb };
-}
-export function noRoomOn({ heavyRunning, high, mem }: ReturnType<typeof machineNow>, row: Row, heavyGiven: boolean): string | undefined {
+export function noRoomNow(s: Store, row: Row, room: Room | undefined, heavyGiven = false): string | undefined {
+  const m = machine(), heavyRunning = once(s, ['heavy-running'], () => !!s.get("SELECT id FROM jobs WHERE status='running' LIMIT 1")), high = (room?.load ?? loadavg()[0]) >= m.cores;
+  const mem = room?.mem ?? m.availableMb;
   if (mem < PICK_MIN_MB) return `${mem} MB available, under ${PICK_MIN_MB} MB`;
   // One heavy task a round, as the pick shows one: none it gave this round runs yet.
   if (row.heavy === 1 && heavyGiven) return 'a heavy task was given already this round';

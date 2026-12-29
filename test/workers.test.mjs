@@ -730,6 +730,10 @@ test('two readings in one look share no answer that a time, a machine, a check o
     const name = (check) => f.as('lead', () => freeName(f.s, { model: NEW }, null, null, check));
     assert.deepEqual(name(), { role: 'opus-1' }); assert.deepEqual(name(() => false), { role: 'opus-1' }); assert.match(name(blocked).why, /opus-1 is blocked/); assert.deepEqual(name(), { role: 'opus-1' });
   });
+  // The memory of the machine is no record: each task asks it anew.
+  const second = f.task('B', { priority: 1 }); let reads = 0;
+  const got = f.says({ room: { load: 0, get mem() { reads += 1; return reads > 1 ? 64_000 : 1; } } });
+  assert.match(got[second === f.would()[0].id ? second : id], /1 MB available/); assert.equal(Object.values(got).filter((x) => x.startsWith(start)).length, 1);
   initWorkspace(f.s, 'other', fixtureConfig); f.s.use('team');
   const plain = (answer) => askOnce(f.s, ['question'], () => answer), ask = (answer) => inLook(f.s, () => plain(answer));
   readOnce(f.s, () => {
