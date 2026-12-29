@@ -24,7 +24,7 @@ import { requestStop, resumeWork } from '../dist/control.js';
 import { setHold } from '../dist/install-hold.js';
 import { setWorkspaceSettings, workspaceSettings } from '../dist/workspace-settings.js';
 import { getSupervisorPolicy, setSupervisorPolicy } from '../dist/supervisor-policy.js';
-import { noPlace, openStart, placesTaken, requestStart } from '../dist/supervisor-start.js';
+import { assertRunsOn, noPlace, openStart, placesTaken, requestStart } from '../dist/supervisor-start.js';
 import { startAll } from '../dist/supervisor-startall.js';
 import { startNext } from '../dist/supervisor-next.js';
 import { registerCheckout } from '../dist/checkouts.js';
@@ -131,7 +131,7 @@ test('a ready task starts on the first entry with a free place, falls to the nex
   assert.deepEqual(f.says(), {
     [a]: `start ${NEW}: 0 of 1 taken`, [b]: `start ${SOL}: 0 of 1 taken`,
     [c]: `wait: tier-2: ${NEW} 1 of 1, ${SOL} 1 of 1, ${OLD} 0 of 0`,
-    [d]: `start ${PAIR}: 0 of 1 taken`, [e]: 'wait: tier-1: no model in workers does it',
+    [d]: `start ${PAIR}: 0 of 1 taken`, [e]: `wait: tier-1: ${NEW} 1 of 1`,
   });
   // Rotation: the order is the preference, and the places taken by the old model do not count for the new one.
   setWorkspaceSettings(f.s, { workers: parseWorkers(`${SOL}=1,${NEW}=2,${OLD}=0`) });
@@ -505,11 +505,16 @@ test('the setting is asked again at the claim and at the commit of its start, an
     ['a lower number', (f) => setWorkers(f.s, NEW, '0'), /1 places taken of 0/],
     ['the name taken out', (f) => setWorkspaceSettings(f.s, { workers_names: ['opus-2'] }), /no longer under it/],
     ['reviews only', (f) => setWorkspaceSettings(f.s, { workers: parseWorkers(`${NEW}=1:reviews-only`) }), /for reviews only now/],
-    ['the task\'s tier', (f, id) => f.s.run("UPDATE tasks SET needs='tier-1' WHERE id=?", Number(id.slice(1))), /tier-1, which opus-1 .* does not do/],
+    ['the task\'s incompatible tier', (f, id) => f.s.run("UPDATE tasks SET needs='tier-3' WHERE id=?", Number(id.slice(1))), /tier-3, which opus-1 .* does not do/],
+    ['the task\'s new effort from its tier', (f, id) => f.s.run("UPDATE tasks SET needs='tier-1' WHERE id=?", Number(id.slice(1))), /asked for with effort medium.*run with high/],
   ]) {
     const f = moved(t, `${NEW}=1`, ['opus-1', 'opus-2']), id = f.task('A');
     f.round();
-    const asked = openStart(f.s, 'opus-1'), check = () => f.as('lead', () => { assertFinishStart(f.s, 'opus-1', asked); assertBySetting(f.s, 'opus-1', asked); });
+    const asked = openStart(f.s, 'opus-1'), check = () => f.as('lead', () => {
+      assertFinishStart(f.s, 'opus-1', asked);
+      assertBySetting(f.s, 'opus-1', asked);
+      assertRunsOn(f.s, 'opus-1', asked);
+    });
     check(); alter(f, id);
     assert.throws(check, why, name);
     f.as('lead', () => f.s.tx(() => { f.s.event('supervisor-start', 'opus-1', 'refused', { request: asked.id, reason: name }); returnPicked(f.s, 'opus-1', asked, name); }));

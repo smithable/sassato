@@ -9,7 +9,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Store} from '../dist/storage.js';
 import {initWorkspace} from '../dist/admin.js';
-import {send,inbox,context} from '../dist/coordination.js';
+import {send,inbox,context,setRole} from '../dist/coordination.js';
 import {saveNotificationProgress} from '../dist/notification-progress.js';
 import {addTask,takeTask,submitTask,reviewTask,askHuman,showTask,noteTask,doneTask,recordRefusal,updateTask,blockTask,resolveBlocker,reopenTask,answerQuestion,releaseTask} from '../dist/tasks.js';
 const cli=new URL('../bin/sassato.js',import.meta.url).pathname;
@@ -209,7 +209,9 @@ test('a task takes a category and a size at add and update; unknown values are r
 });
 
 test('done writes one row with the holder, its model, minutes, blocked minutes, refusals, verdicts, the Verify line and a human answer (T3033)',t=>{
-  const s=fixture(t);s.actor='lead';
+  const s=fixture(t);s.actor='human';
+  setRole(s,'lead',{provider:'codex',model:'gpt-6.3-astra'});
+  s.actor='lead';
   const task=addTask(s,{title:'Measured',category:'sassato',size:'small',effort:'high',johanFeedback:true,reviewRequired:true,forRole:'a'});
   s.actor='a';takeTask(s,task.id);
   const blocked=blockTask(s,task.id,{body:'Waits on b',kind:'agent',waitingOn:'b'});

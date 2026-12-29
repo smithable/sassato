@@ -30,7 +30,7 @@ export function openReads(s: Store): OpenRead[] {
   return out.sort((a, b) => a.submission - b.submission);
 }
 
-type Runs = { model: string | null; advisor: string | null; effort?: string | null };
+type Runs = { model: string | null; advisor: string | null; effort: string | null };
 /** Why the review rules keep this model from the read: its author's own model, or a placement rule. */
 export function readRefused(s: Store, read: OpenRead, role: string, { model, advisor, effort }: Runs): string | undefined {
   if (read.row.owner === role) return `${role} owns ${read.task}`;

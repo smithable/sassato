@@ -137,7 +137,7 @@ export function assertBySetting(s: Store, role: string, asked: Asked): void {
   check(names.includes(role), `A start by the workers setting is asked for ${role}, which is no longer under it`, 4);
   const m: Model = { model: String(asked.model), advisor: asked.advisor ?? null }, entry = workers.find((e) => same(e, m)), count = countOf(placesOf(s), m);
   check(entry && count <= entry.number, `${label(m)} has ${count} places taken of ${entry?.number ?? 0}, this start's among them: its number was lowered since`, 4);
-  if (asked.read) return assertRead(s, role, asked.task, asked.read, { ...m, effort: asked.effort });
+  if (asked.read) return assertRead(s, role, asked.task, asked.read, { ...m, effort: asked.effort ?? null });
   check(!entry.reviews_only, `${label(m)} is for reviews only now`, 4);
   const row = s.task(asked.task), why = unfit(s, row, m, !(asked as Asked & { picked?: boolean }).picked, role);
   check(!why, `${label(m)} ${why?.text} (${asked.task})`, 4);

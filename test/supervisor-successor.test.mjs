@@ -4,7 +4,7 @@ import { withdrawHandover } from '../dist/supervisor-handover.js';
 import { openStart,placesTaken } from '../dist/supervisor-start.js';
 import { Store } from '../dist/storage.js';
 import { initWorkspace } from '../dist/admin.js';
-import { addTask,answerQuestion,askHuman,handoffTask,pendingHandoff,takeTask,noteTask,updateTask } from '../dist/tasks.js';
+import { addTask,answerQuestion,askHuman,handoffTask,pendingHandoff,submitTask,takeTask,noteTask,updateTask } from '../dist/tasks.js';
 import { bindCheckout,registerCheckout } from '../dist/checkouts.js';
 import { acknowledgeStop,requestStop,resumeWork,stopStatus } from '../dist/control.js';
 import { getNotificationProgress,saveNotificationProgress } from '../dist/notification-progress.js';
@@ -891,6 +891,31 @@ for (const [tier, configured, explicit, expected] of [
   assert.equal(env.SASSATO_ASKED_EFFORT, expected);
   const event = f.s.get("SELECT detail FROM events WHERE entity='supervisor-replace' AND entity_id='builder' AND action='effort'");
   assert.equal(JSON.parse(event.detail).effort, expected);
+});
+
+test('a fresh Opus critical reader keeps the request effort through launch admission', async t => {
+  const role = 'opus-1', kit = successorKit(role), f = fixture(t, false, { role, openTask: true });
+  const fake = kit.supervise(t, f), { io, log } = kit.service(t, f);
+  fake.real();
+  asHuman(f, () => {
+    setRole(f.s, role, { reasoning_effort: 'medium' });
+    setRole(f.s, 'reviewer', { model: 'gpt-6.3-astra' });
+    setWorkspaceSettings(f.s, { workers: [{ model: 'claude-opus-5-6', advisor: null, number: 1 }], workers_names: [role] });
+  });
+  f.s.run("UPDATE tasks SET status='done' WHERE workspace_id=? AND id=?", f.s.ws, f.s.task(f.task.id).id);
+  f.s.event('supervisor-replace', role, 'retired', { checkout_id: f.checkout.checkout_id });
+  const authored = addTask(f.s, { title: 'Review a critical change', category: 'sassato' });
+  takeTask(f.s, authored.id);
+  submitTask(f.s, authored.id, 'Ready for review', [role]);
+  await successorRound(f.s, Date.now(), io);
+  if (openStart(f.s, role)) await successorRound(f.s, Date.now(), io);
+  const requests = f.s.all("SELECT action,detail FROM events WHERE entity='supervisor-start' AND entity_id=? ORDER BY id", role);
+  assert.deepEqual(requests.map(row => row.action), ['requested', 'started'], JSON.stringify(log));
+  assert.equal(JSON.parse(requests[0].detail).effort, 'high');
+  await until(() => existsSync(fake.seen), 'the inert reviewer received its arguments');
+  const { argv } = JSON.parse(readFileSync(fake.seen, 'utf8'));
+  assert.equal(argv[argv.indexOf('--effort') + 1], 'high');
+  assert.equal(f.s.task(authored.id).owner, 'reviewer');
 });
 
 test('a start is refused to anyone but a human, and for a role that is not fully switched on or does not hold the task',async t=>{

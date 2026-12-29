@@ -225,7 +225,7 @@ export class FixtureController {
     const reading=()=>{
       const request=start && kind===SUPERVISED && input.read?openStart(this.s,input.role):undefined;
       if(!request?.read || request.id!==input.start_request || request.task!==input.task || request.read.submission!==input.read!.submission || request.read.kind!==input.read!.kind)return false;
-      assertRead(this.s,input.role,input.task,request.read,{model:request.model??null,advisor:request.advisor??null});return true;
+      assertRead(this.s,input.role,input.task,request.read,{model:request.model??null,advisor:request.advisor??null,effort:request.effort??null});return true;
     };
     check(input.read?reading():open || task.owner===input.role && ['doing','review'].includes(task.status) && !task.human_only,'Launch must preserve an existing agent-owned assignment',3);
     const humanStart=()=>{

@@ -126,7 +126,7 @@ export function startable(s: Store, role: string, task: string | undefined, chec
   }, 'Once the launcher is gone, have a human close the waiter enrollment with watch-close.');
   verify('task', () => {
     check(task, 'Choose a task with --task');
-    if (asked?.read) return assertRead(s, role, task, asked.read, { model: asked.model ?? null, advisor: asked.advisor ?? null, effort: asked.effort });
+    if (asked?.read) return assertRead(s, role, task, asked.read, { model: asked.model ?? null, advisor: asked.advisor ?? null, effort: asked.effort ?? null });
     const t = s.task(task);
     check(t.owner === role && ['open', 'doing', 'review'].includes(t.status) && !t.human_only, 'The task must be assigned to the role and open, doing or in review', 4);
     if (t.status === 'open' && t.not_before && t.not_before > now()) check(false, delayText({ task, not_before: t.not_before }), 4);
