@@ -351,8 +351,16 @@ test('one yes approves each command given with its own --command and --approves,
 test('a relay is told which commands of the question its recorded answer does not approve (T6226)', t => {
   const f = fixture(t), both = [line(model('worker')), line(model('other-relay'))], h = ask(f, 'Change these two?', both.join('\n')), entry = f.said({ words: 'yes' });
   const answered = ok(answering(f, h, entry, 'yes', both[0]));
-  assert.match(answered.warnings.join(), /H1 named a command this answer does not approve \(role set other-relay\)/);
+  assert.match(answered.warnings.join(), /H1 named a command this answer does not approve \(command 2 of 2, role set other-relay\)/);
   assert.match(f.approved(model('other-relay'), h).stderr, /approves another command/);
+});
+
+test('two commands on one role are told apart by their place in the question, without their values (T6279)', t => {
+  const f = fixture(t), both = [line(model('worker', 'first-model')), line(['role', 'set', 'worker', '--effort', 'high'])];
+  const h = ask(f, 'Change these two?', both.join('\n')), entry = f.said({ words: 'the first' });
+  const warnings = ok(answering(f, h, entry, 'the first', both[0])).warnings.join();
+  assert.match(warnings, /\(command 2 of 2, role set worker\)/);
+  assert.doesNotMatch(warnings, /high|first-model/);
 });
 
 test('an answer approves some of several commands, and a failed one may be tried again (T3751)', t => {

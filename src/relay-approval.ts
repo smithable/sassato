@@ -128,7 +128,10 @@ export function unapprovedCommands(s: Store, question: string, approves: string 
   if (!asked?.command) return [];
   try {
     const given = approves === undefined ? new Map() : sassatoCommands(s, approves, read, 'given with --approves');
-    const left = [...sassatoCommands(s, asked.command, read, `recorded on ${question}`)].filter(([does]) => does !== null && !given.has(does)).map(([, argv]) => argv.slice(0, 3).join(' '));
+    // Its place among the question's commands, as two that differ only in a value read the same without it.
+    const all = shellCommands(asked.command);
+    const left = [...sassatoCommands(s, asked.command, read, `recorded on ${question}`)].filter(([does]) => does !== null && !given.has(does))
+      .map(([does, argv]) => `command ${all.findIndex(([, ...other]) => meaning(other, read) === does) + 1} of ${all.length}, ${argv.slice(0, 3).join(' ')}`);
     return left.length ? [`${question} named ${left.length === 1 ? 'a command' : `${left.length} commands`} this answer does not approve (${left.join('; ')}). It cannot be added now. For a yes, give --approves for each as the answer is recorded.`] : [];
   } catch { return []; }
 }

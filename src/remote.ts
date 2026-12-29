@@ -119,6 +119,8 @@ export function remoteExport(s: Store, task: string, options: { repo?: string; q
     check(holdOpen(s, hold), `The block on ${id} was lifted during its export, so it is not exported; look for an issue it may have made already`, 4);
   };
   const watched: Gh = (args, input) => {
+    // A missing label hands out nothing, so it keeps no claim; an export that was taken over makes none all the same.
+    if (args[0] === 'label' && args[1] === 'create') stillMine();
     if (args[0] === 'issue' && args[1] !== 'list') {
       stillMine();
       asked = true;
@@ -150,6 +152,8 @@ function publish(gh: Gh, repo: string, queue: Queue, id: string, row: Row): { is
   check(all.length < LOOKUP, `${repo} has ${LOOKUP} issues or more, so an earlier one for ${id} may be missed; nothing is sent`, 4);
   const found = all.filter(i => i.title.startsWith(`${id} `));
   const open = found.filter(i => i.state !== 'CLOSED');
+  // Two open for one task is work given out twice (a request that went out late), and taking one would hide the other.
+  check(open.length < 2, `${id} has ${open.length} open issues (${open.map(i => i.number).join(', ')}): close all but one, then export again`, 4);
   for (const other of queueNames) {
     const taken = other === queue ? undefined : open.find(i => inQueue(i, other));
     check(!taken, `${id} has issue ${taken?.number} already, in the queue ${other}`, 4);

@@ -603,3 +603,36 @@ test('a task that waits on more stays blocked, and its refusal names the PC firs
   assert.deepEqual(remoteImport(fable, {}).released, [task.id]);
   assert.equal(human.task(task.id).status, 'blocked');
 });
+
+test('a task with two open issues is not exported, and both are named (T4867)', t_ => {
+  const { as, state, file } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {});
+  const st = state();
+  for (const number of [1, 2]) st.issues.push({ number, title: `${task.id} Fix the parser`, body: 'x', labels: number === 1 ? ['pc-ready'] : [], updatedAt: new Date().toISOString(), comments: [] });
+  writeFileSync(file, JSON.stringify(st));
+  assert.throws(() => remoteExport(fable, task.id, {}), /has 2 open issues \(1, 2\): close all but one/);
+  assert.equal(state().calls.filter(c => c === 'issue create' || c === 'issue edit').length, 0);
+  // Nothing was sent, so the claim is given back: with one closed, the other is taken.
+  const after = state();
+  after.issues[1].state = 'CLOSED';
+  writeFileSync(file, JSON.stringify(after));
+  assert.equal(remoteExport(fable, task.id, {}).issue, 1);
+});
+
+test('an export that was taken over makes no missing label (T4867)', t_ => {
+  const { as } = setup(t_), fable = as('fable');
+  const task = addTask(fable, {});
+  const made = [];
+  const gh = args => {
+    if (args[0] === 'repo') return '{"isPrivate":true}';
+    if (args[0] === 'label' && args[1] === 'list') {
+      // While this one waited for the list, another export claimed the task.
+      fable.tx(() => { fable.event('task', task.id, 'remote-export-start', { repo: 'smithable/smithable-private', queue: 'pc' }); });
+      return '[]';
+    }
+    made.push(args.slice(0, 2).join(' '));
+    return '';
+  };
+  assert.throws(() => remoteExport(fable, task.id, { gh }), /Another export of T1 took over/);
+  assert.deepEqual(made, []);
+});
