@@ -123,7 +123,7 @@ export function settingRefusal(s: Store, role: string): string | undefined {
 
 /** What the setting would decide for one worker or task. `key` names the decision without figures that move each round. */
 export interface Would { kind: 'finished' | 'read' | 'ready'; id: string; version?: number; needs?: string; worker?: Row; /** what is read */ read?: ReadRef; /** the entry that starts, and on which name when it is acted on */ start?: WorkerEntry; role?: string; setting: string; reason: string; key: string }
-interface Io { now?: number; room?: Room; /** T4727: decide for the names under the setting only, to act on it */ acting?: boolean; /** when acting: the free name for a start of this model, or why there is none */ nameOf?: (m: Model, kind: string | null, target: string | null) => { role: string } | { why: string }; /** when acting: a task that is not to be started now */ skip?: (row: Row) => boolean; heavyGiven?: boolean }
+interface Io { now?: number; room?: Room; /** T4727: decide for the names under the setting only, to act on it */ acting?: boolean; /** when acting: the free name for a start of this model, or why there is none */ nameOf?: (m: Model, kind: string | null, target: string | null, refused?: (role: string) => string | undefined) => { role: string } | { why: string }; /** when acting: a task that is not to be started now */ skip?: (row: Row) => boolean; heavyGiven?: boolean }
 
 /**
  * What the setting would decide now, for every worker at a task boundary and every ready task with no worker. Read only.
@@ -135,7 +135,7 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
   const { workers: entries = [], workers_names: names = [] } = workspaceSettings(s);
   if (!(acting ? names : entries).length || activeStop(s, [s.requireActor()]) || holdActive(s)) return undefined;
   // With names under the setting a start needs a free one of them, in a report as in a round (which knows of a recovery too).
-  if (names.length) nameOf ??= (m, kind, target) => target && !names.includes(target) ? { role: target } : freeName(s, m, kind, target);
+  if (names.length) nameOf ??= (m, kind, target, refused) => target && !names.includes(target) ? { role: target } : freeName(s, m, kind, target, undefined, refused);
   const places = placesOf(s), rows = readyRows(s).rows, out: Would[] = [], given = new Set<number>();
   const started: Model[] = [], policy = getSupervisorPolicy(s);
   // A heavy task given in this same look counts as the round counts it: one at a time.
@@ -227,7 +227,7 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
       if (count >= entry.number) waits.push({ key: `full:${label(entry)}`, text: `${label(entry)} ${count} of ${entry.number}` });
       else if (held) waits.push({ key: `held:${label(entry)}`, text: `${label(entry)} held, ${held}` });
       else {
-        const free = nameOf?.(entry, row.for_kind, target);
+        const refusedAs = (role: string) => target ? undefined : unfit(s, row, entry, false, role)?.text, free = nameOf?.(entry, row.for_kind, target, refusedAs);
         if (free && 'why' in free) { waits.push({ key: `name:${label(entry)}`, text: `${label(entry)} ${free.why}` }); continue; }
         const slot = free?.role ?? target ?? undefined;
         if (row.needs === 'tier-2' && isOpus56(entry.model) &&

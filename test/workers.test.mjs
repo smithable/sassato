@@ -470,7 +470,15 @@ for (const [whom, clause] of [['an unnamed start', { allow: [{ role: 'opus-1' }]
   const first = f.waits();
   assert.ok(first.some((x) => x.startsWith(`${middle} `) && x.includes(top)), first.join(' | '));
   answerQuestion(f.s, question, 'approve');
+  // Also when the tier-one work comes first: it takes no place that it cannot use.
+  if (whom === 'the slot') f.s.run('UPDATE tasks SET priority=20 WHERE id=?', Number(top.slice(1)));
   assert.deepEqual([...f.round()], [`${middle} opus-1 ${NEW}`]);
+});
+
+test('work that a rule keeps from the lowest free slot starts on the next one (T6615)', (t) => {
+  const f = moved(t, `${NEW}=2`, ['opus-1', 'opus-2']), top = f.task('Tier one', { needs: 'tier-1' });
+  answerQuestion(f.s, f.as('lead', () => proposeRule(f.s, 'placement.one-slot', JSON.stringify({ act: 'take', level: 'refuse', match: { needs: ['tier-1'] }, deny: [{ role: 'opus-1' }] }))).question_id, 'approve');
+  assert.deepEqual([...f.round()], [`${top} opus-2 ${NEW}`]);
 });
 
 test('with no name moved nothing is started, and a name that is not moved is never used (T4727)', (t) => {

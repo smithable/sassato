@@ -26,8 +26,9 @@ export interface WorkersIo { log: (entry: Row) => void; room?: Room; now?: numbe
 
 const number = (role: string): number => Number(/\d+$/.exec(role)?.[0] ?? 0);
 
-/** The lowest free name for a start of this model, or why there is none. A name in any uncertain state is not free. */
-export function freeName(s: Store, m: Model, kind: string | null, target: string | null, blocked?: (role: string) => boolean): { role: string } | { why: string } {
+/** The lowest free name for a start of this model, or why there is none. A name in any uncertain state is not free, nor one
+ * that `refused` gives a reason for: a placement rule may keep the work from one slot and not from the next (T6615). */
+export function freeName(s: Store, m: Model, kind: string | null, target: string | null, blocked?: (role: string) => boolean, refused?: (role: string) => string | undefined): { role: string } | { why: string } {
   const provider = providerOfFamily(familyOf(m.model)), barred = once(s, ['barred'], () => barredRoles(s)), family = [familyOf(m.model), ...(m.advisor ? [familyOf(m.advisor)] : [])].join('-');
   const names = (workspaceSettings(s).workers_names ?? []).filter((role) => target ? role === target : nameFits(role, m)).sort((a, b) => number(a) - number(b) || a.localeCompare(b));
   if (!names.length) return { why: `has no ${family} name under the setting` };
@@ -40,7 +41,7 @@ export function freeName(s: Store, m: Model, kind: string | null, target: string
       : (blocked ? blocked(role) : once(s, ['blocked', role], () => blockedRole(s, role))) ? `${role} is blocked or in recovery`
       : runs() !== provider ? `${role} is a ${runs() ?? 'providerless'} role`
       : kind && !target && !slotOf(s, role, kind) ? `${role} is no slot of ${kind}`
-      : once(s, ['start-block', role], () => startBlock(s, role));
+      : once(s, ['start-block', role], () => startBlock(s, role)) ?? refused?.(role);
     if (!why) return { role };
     reasons.push(why);
   }
@@ -113,7 +114,7 @@ export function workersRound(s: Store, io: WorkersIo): Row[] {
       const line = s.tx(() => {
         // The supervisor's own check of a role, asked once in this look: inside this write transaction no one else changes its answer.
         const seen = new Map<string, boolean>(), blocked = (role: string): boolean => { if (!seen.has(role)) seen.set(role, io.blocked(role)); return seen.get(role)!; };
-        const x = readOnce(s, () => wouldDecide(s, { now, room: io.room, acting: true, heavyGiven, skip, nameOf: (m, kind, target) => freeName(s, m, kind, target, blocked) }))?.find((d) => d.kind !== 'finished' && d.start);
+        const x = readOnce(s, () => wouldDecide(s, { now, room: io.room, acting: true, heavyGiven, skip, nameOf: (m, kind, target, refused) => freeName(s, m, kind, target, blocked, refused) }))?.find((d) => d.kind !== 'finished' && d.start);
         if (!x) return undefined;
         at = x.id;
         const heavy = !x.read && s.task(x.id).heavy === 1, made = start(s, x);
