@@ -732,6 +732,14 @@ test('a worker is made ready again only while it lives, and also when the guard 
     assert.equal(armed,false);assert.equal(log.some(e=>e.step==='back to ready'),false,JSON.stringify(log));
     assert.notEqual(worker(f).state,'ready');assert.equal(blockedRole(f.s,'builder'),true);
   });
+  await t.test('the helper cannot be started',async t=>{
+    const {f,io,log,ready,fake}=await idleHandover(t);json(await ready());
+    const {pid}=worker(f),path=process.env.PATH;t.after(()=>{process.env.PATH=path;});
+    atSignal(io,()=>{process.env.PATH='/nonexistent';});
+    await successorRound(f.s,Date.now(),io);process.env.PATH=path;
+    assert.match(log.find(e=>e.step==='back to ready')?.reason??'',/did not start \(ENOENT\)/,JSON.stringify(log));
+    assert.equal(worker(f).state,'ready');assert.equal(worker(f).pid,pid);assert.equal(fake.termed(2),false);assert.equal(blockedRole(f.s,'builder'),false);
+  });
   await t.test('the store fails while the guard is put together',async t=>{
     const {f,io,log,ready,fake}=await idleHandover(t);json(await ready());
     const {pid}=worker(f),get=f.s.get;let failed=false;t.after(()=>{f.s.get=get;});
