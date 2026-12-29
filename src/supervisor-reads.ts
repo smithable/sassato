@@ -6,7 +6,7 @@ import { send } from './coordination.js';
 import { activeStop } from './control.js';
 import { check } from './errors.js';
 import { holdActive } from './install-hold.js';
-import { slotOf, slotsOf } from './kinds.js';
+import { kindsOf, slotOf, slotsOf } from './kinds.js';
 import { providerOfFamily } from './model-needs.js';
 import { familyOf, placementCheck } from './placement.js';
 import { idleRequest } from './supervisor-idle.js';
@@ -120,6 +120,14 @@ const takesNew = (s: Store, role: string): boolean => {
 /** The read a live worker under the setting still has to give. It keeps its generation, at number 0 too. */
 export const readHeld = (s: Store, role: string): string | undefined => !underWorkers(s, role) ? undefined
   : openReads(s).find((read) => read.named.includes(role) ? mayGive(s, read, role) : read.kinds.some((kind) => readerOf(s, read, kind)?.role === role))?.task;
+
+/** For the last guard before a signal (T6690): every read asked for up to this event is judged here, by the rules above and
+ * the slots there are, and none is the role's. The guard looks only at what came after it, and of a kind only at these. */
+export const readsJudged = (s: Store, role: string): { upto: number; kinds: string[] } => s.snapshot(() => {
+  const read = readHeld(s, role);
+  check(!read, `The read of ${read} arrived before the signal`, 4);
+  return { upto: Number(s.get('SELECT max(id) id FROM events')!.id), kinds: kindsOf(s, role) };
+});
 
 /** The reads with no reader: `role` for one asked by name, `kind` for one asked of a kind. Only names under the setting. */
 export function readsToPlace(s: Store): (OpenRead & { role?: string; kind?: string })[] {

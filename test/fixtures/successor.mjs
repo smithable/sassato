@@ -133,7 +133,7 @@ setInterval(()=>{for(const name of fs.readdirSync(box)){const m=/^(\\d+-\\d+)\\.
     await successorRound(f.s,Date.now(),io);
     io.room={load:0,mem:9000};
     asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[role],pick_start_roles:[role]}));
-    const made=arrange?.(run);
+    const made=await arrange?.(run);
     await successorRound(f.s,Date.now(),io);
     const request=f.s.get("SELECT id FROM messages WHERE workspace_id=? AND handover=1 ORDER BY id DESC LIMIT 1",f.s.ws);
     assert.ok(request,'the idle request');

@@ -30,7 +30,7 @@ import { blockedRole,clearReplacementBlock,scanScope,startOutcome,successorRound
 import { retireGeneration } from '../dist/supervisor-retire.js';
 import { assertOrdinaryLaunchAllowed } from '../dist/launch-admission.js';
 import { acquireSupervisorLock } from '../dist/supervisor-locks.js';
-import { getSupervisorPolicy } from '../dist/supervisor-policy.js';
+import { addSupervisorRoles,getSupervisorPolicy } from '../dist/supervisor-policy.js';
 import { heldLocks,lookAt } from '../dist/supervisor-service.js';
 import { positivelyGone } from '../dist/supervisor-monitor.js';
 import { namespaces } from '../dist/jobs.js';
@@ -646,22 +646,48 @@ test('a failure after the signal blocks the role, whatever its words (T6554)',as
 test('a review asked of the role after ready still stops the end of a name under the workers setting (T6609)',async t=>{
   const moved=run=>asHuman(run.f,()=>setWorkspaceSettings(run.f.s,{...workspaceSettings(run.f.s),finish_roles:[],pick_start_roles:[],workers_names:['builder'],workers:[{model:'claude-opus-5-5',advisor:null,number:0}]}));
   const review=(f,reviewers)=>{const id=newTask(f,'To be read'),actor=f.s.actor;f.s.run("UPDATE roles SET model='claude-sonnet-5-5' WHERE name='first'");f.s.actor='first';takeTask(f.s,id);submitTask(f.s,id,'Ready to read',reviewers);f.s.actor=actor;return Number(id.slice(1));};
-  // The role is no slot of a kind here: its last verdict and the submission asked of a kind are written as events.
-  const ofKind=(f,verdict)=>{const task=`T${review(f,[])}`,add=(actor,action,detail)=>f.s.run("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,'task',?,?,?,?,?)",f.s.ws,task,actor,action,JSON.stringify(detail),new Date().toISOString());
-    add(verdict,'review-rejected',{});add('first','submitted',{reviewer_kinds:['opus-*']});};
-  for(const [name,when,arrive,ends] of [
-    ['by name, after ready','round',f=>review(f,['builder']),false],
-    ['by name, just before the signal','signal',f=>review(f,['builder']),false],
-    ['a reread of a kind it last gave, just before the signal','signal',f=>ofKind(f,'builder'),false],
-    ['a kind whose last verdict is another role\'s, just before the signal','signal',f=>ofKind(f,'first'),true],
+  for(const [name,when,arrive] of [
+    ['by name, after ready','round',f=>review(f,['builder'])],
+    ['by name, just before the signal','signal',f=>review(f,['builder'])],
   ])await t.test(name,async t=>{
     const {f,io,log,ready}=await idleHandover(t,{model:'claude-opus-5-5',before:moved});json(await ready());
     const pid=worker(f).pid;log.length=0;
     if(when==='round')arrive(f);else atSignal(io,()=>arrive(f));
     await successorRound(f.s,Date.now(),io);
-    if(ends)return assert.equal(worker(f),undefined,JSON.stringify(log));
     assert.match(JSON.stringify(log),when==='round'?/Work arrived after the idle handover request/:/Work arrived before idle shutdown/);
     assert.equal(worker(f).pid,pid);assert.doesNotThrow(()=>process.kill(pid,0));
+  });
+});
+
+test('a reviewer that wrote ready ends when the reread is asked of another kind, and stays for one of its own (T6690)',async t=>{
+  const role='opus-1',kit=successorKit(role);
+  for(const [name,when,kind,ends] of [
+    ['another kind, after ready','round','astra-*',true],
+    ['another kind, just before the signal','signal','astra-*',true],
+    ['its own kind, after ready','round','opus-*',false],
+    ['its own kind, just before the signal','signal','opus-*',false],
+  ])await t.test(name,async t=>{
+    const as=(f,actor,act)=>{const was=f.s.actor;f.s.actor=actor;try{return act();}finally{f.s.actor=was;}};
+    // A real slot under the workers setting that gave a real verdict; its author asks again once it wrote ready.
+    const {f,io,log,fake,made,retire}=await kit.finished(t,{model:'claude-opus-5-6',arrange:async({f,fake})=>{
+      asHuman(f,()=>{
+        setRole(f.s,'first',{model:'claude-sonnet-5-5'});setRole(f.s,'astra-1',{kind:'agent',provider:'codex',model:'gpt-6.3-astra'});
+        addSupervisorRoles(f.s,['astra-1']);
+        setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[],pick_start_roles:[],workers_names:[role],workers:[{model:'claude-opus-5-6',advisor:null,number:1}]});
+      });
+      const id=newTask(f,'To be read');
+      as(f,'first',()=>{takeTask(f.s,id);submitTask(f.s,id,'Ready to read',['opus-*']);});
+      json(await fake.ask(2,'review',id,'--reject','--expect',String(f.s.task(id).version),'--note','Please mend it'));
+      f.s.run("UPDATE receipts SET state='done' WHERE recipient=?",role);
+      return id;
+    }});
+    const {pid}=kit.worker(f),arrive=()=>as(f,'first',()=>submitTask(f.s,made,'Mended',[kind]));
+    if(when==='round')arrive();else atSignal(io,arrive);
+    await retire();
+    if(ends){assert.equal(kit.worker(f),undefined,JSON.stringify(log));return assert.equal(fake.termed(2),true);}
+    assert.match(JSON.stringify(log),when==='round'?/Work arrived after the idle handover request/:/Work arrived before idle shutdown/);
+    assert.equal(kit.worker(f).state,'ready');assert.equal(blockedRole(f.s,role),false);
+    assert.equal(kit.worker(f).pid,pid);assert.equal(fake.termed(2),false);
   });
 });
 
