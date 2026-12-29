@@ -11,7 +11,8 @@ import { kindSubject, offersTo, slotOf } from './kinds.js';
 import { inLook, once } from './look.js';
 import { modelKey } from './merges.js';
 import { isModelTier, isOpus56, providerOfFamily } from './model-needs.js';
-import { classesFor, familyOf, placementCheck, waitingTierOne } from './placement.js';
+import { classesFor, doesTask, familyOf, isPreferredBy, placementCheck, waitingTierOne } from './placement.js';
+import { levelText, mustOf, taskLevels } from './task-levels.js';
 import { readyRows } from './pick.js';
 import { idleBlocker, requestIdleShutdown, workBlocker } from './supervisor-idle.js';
 import { areasClosedLast, releasedAt, SAME_FILES_MS, sendOffer } from './supervisor-next.js';
@@ -132,7 +133,7 @@ export function settingRefusal(s: Store, role: string): string | undefined {
 }
 
 /** What the setting would decide for one worker or task. `key` names the decision without figures that move each round. */
-export interface Would { kind: 'finished' | 'read' | 'ready'; id: string; version?: number; needs?: string; worker?: Row; /** what is read */ read?: ReadRef; /** the entry that starts, and on which name when it is acted on */ start?: WorkerEntry; role?: string; setting: string; reason: string; key: string }
+export interface Would { kind: 'finished' | 'read' | 'ready'; id: string; version?: number; needs?: string; worker?: Row; /** what is read */ read?: ReadRef; /** the entry that starts, and on which name when it is acted on */ start?: WorkerEntry; role?: string; /** T6781: why the task's SHOULD does not start */ left?: string; setting: string; reason: string; key: string }
 interface Io { now?: number; room?: Room; /** T4727: decide for the names under the setting only, to act on it */ acting?: boolean; /** when acting: the free name for a start of this model, or why there is none */ nameOf?: (m: Model, kind: string | null, target: string | null, refused?: (role: string) => string | undefined) => { role: string } | { why: string }; /** when acting: a task that is not to be started now */ skip?: (row: Row) => boolean; heavyGiven?: boolean }
 
 /**
@@ -170,7 +171,7 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
     if (readOf(w)) { say('retire', 'its read is given, or no longer asked of it', 'read'); continue; }
     const last = areasClosedLast(s, place.role);
     // Not one that is on offer already: that worker has not answered yet.
-    const next = rows.find((row) => !given.has(row.id) && !onOffer(s, row, now) && !row.owner && !row.for_role && String(row.area ?? '').split(',').some((a) => a && last.includes(a))
+    const next = rows.find((row) => !given.has(row.id) && !onOffer(s, row, now) && !row.owner && !row.for_role && isPreferredBy(row, place.model, place.advisor) && String(row.area ?? '').split(',').some((a) => a && last.includes(a))
       && !offersTo(s, String(w.role), w).some((o) => o.detail.task === `T${row.id}`) && !readsOnly(place) && !placementCheck(s, { act: 'take', role: place.role, task: row }).some(f => f.level === 'refuse') &&
       !unfit(s, row, place) && !noRoomNow(s, row, room, heavyGiven));
     if (!next) { say('retire', 'no ready task on the same files', 'none'); continue; }
@@ -207,7 +208,9 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
   }
 
   // A ready task with no worker: the first entry that may do it and has a free place starts fresh; else it waits.
-  for (const row of rows) {
+  const queue = [...rows], behind = new Set<Row>();
+  next: for (let turn = 0; turn < queue.length; turn++) {
+    const row = queue[turn];
     if (given.has(row.id) || skip?.(row)) continue;
     const target = (row.owner ?? row.for_role) as string | null, needs = String(row.needs ?? 'opus');
     let models: WorkerEntry[] = entries;
@@ -225,6 +228,10 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
     }
     const waits: { key: string; text: string }[] = [];
     let chosen: WorkerEntry | undefined, role: string | undefined;
+    // T6781: the SHOULD's model first; the others that meet the MUST after it, and why it was left is kept.
+    const { model: wanted } = taskLevels(row).should, preferred = (m: Model): boolean => isPreferredBy(row, m.model, m.advisor);
+    let left = wanted && !models.some(preferred) ? `${wanted} is not in the workers setting for it` : undefined;
+    if (wanted) models = [...models.filter(preferred), ...models.filter((m) => !preferred(m))];
     const kept = names.length && (!target || names.includes(target)) ? taskHeld(s, row, now) : undefined;
     if (kept) { waits.push({ key: 'kept', text: kept }); models = []; }
     if (target && once(s, ['stop', target], () => activeStop(s, [target]))) { waits.push({ key: 'stop', text: `a STOP is active for ${target}` }); models = []; }
@@ -250,6 +257,12 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
             return !unfit(s, candidate, entry, !!named, named ?? undefined) && !(slot && unfit(s, candidate, entry, !!named, slot));
           });
           if (higher) {
+            // T6781: tier-1 work goes first, and the SHOULD has the next place when there is one: it steps behind that task.
+            let after = wanted && preferred(entry) ? queue.indexOf(higher, turn + 1) : -1;
+            if (after > 0) {
+              while (behind.has(queue[after + 1])) after += 1;
+              behind.add(row); queue.splice(after + 1, 0, row); continue next;
+            }
             waits.push({ key: `tier-1:${label(entry)}`, text: `Tier-1 task T${higher.id} is ready for ${slot ?? label(entry)}` });
             continue;
           }
@@ -257,6 +270,8 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
         chosen = entry; role = free?.role; break;
       }
     }
+    if (chosen && wanted && !preferred(chosen)) left ??= waits.find((x) => models.some((m) => preferred(m) && x.key.endsWith(`:${label(m)}`)))?.text ?? `${wanted} does not do it`;
+    else left = undefined;
     if (chosen) {
       // The human's ceiling counts every place, coordinators' too, as today's start check does.
       const used = allTaken() + started.length;
@@ -267,7 +282,8 @@ function decide(s: Store, { now = Date.now(), room, acting = false, nameOf, skip
     const base = { kind: 'ready' as const, id: `T${row.id}`, version: Number(row.version), needs };
     if (chosen) {
       const count = taken(chosen);
-      out.push({ ...base, start: chosen, ...(role ? { role } : {}), setting: `start ${label(chosen)}${role ?? target ? ` as ${role ?? target}` : ''}`, reason: `${count} of ${chosen.number} taken`, key: 'start' });
+      out.push({ ...base, start: chosen, ...(role ? { role } : {}), ...(left ? { left } : {}), setting: `start ${label(chosen)}${role ?? target ? ` as ${role ?? target}` : ''}`,
+        reason: `${count} of ${chosen.number} taken${left ? `; its SHOULD is left: ${left}` : ''}`, key: left ? 'start-other' : 'start' });
       started.push(chosen); give(row);
     } else out.push({ ...base, setting: 'wait', reason: `${needs}: ${waits.map((x) => x.text).join(', ') || 'no model in workers does it'}`, key: waits.map((x) => x.key).join(' ') || 'none' });
   }
@@ -291,8 +307,8 @@ export function finishBySetting(s: Store, w: Row, io: Io = {}): Would | undefine
  * named for a role keeps an older class or a kind that does not fit: whoever named it chose so. A tier always holds. */
 export function unfit(s: Store, row: Row, m: Model, named = false, role = 'new worker'): { rule: boolean; text: string } | undefined {
   const family = familyOf(m.model), advisor_family = familyOf(m.advisor), provider = providerOfFamily(family) ?? null, needs = String(row.needs ?? 'opus');
-  const { effort } = effortForTask(row, { provider, model: m.model });
-  if ((!named || isModelTier(needs)) && !classesFor(provider, m.model, m.advisor, effort).includes(needs)) return { rule: false, text: `does not do ${needs}` };
+  const { effort } = effortForTask(row, { provider, model: m.model, advisor: m.advisor }), must = mustOf(row);
+  if ((!named || isModelTier(needs)) && !doesTask(row, { provider, model: m.model, advisor: m.advisor, effort })) return { rule: false, text: `does not do ${must ? levelText(must) : needs}` };
   if (row.for_kind && !named) {
     const kind = kindSubject(String(row.for_kind));
     if (kind.family !== family || kind.advisor_family && kind.advisor_family !== advisor_family) return { rule: false, text: `is not ${row.for_kind}` };

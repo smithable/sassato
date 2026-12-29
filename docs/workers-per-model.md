@@ -69,6 +69,8 @@ no session starts only when the model has a free place, and waits with the reaso
 1. Its tier gives the models that may do it. An exception rule (below) may narrow them.
 2. Of those, the first entry in the setting's order whose count is below its number, and for which the
    checks of a first start pass (STOP, holds, provider limit, memory, load), gets a fresh start.
+   For a task with a SHOULD (T6781) its model's entry is asked first, whatever the order, and then the others that
+   meet the MUST. When another entry is chosen the task keeps the reason the SHOULD was left.
 3. If none does, the task waits. `sassato workers` and `pick` say why, per model:
    `tier-2: claude-opus-5-6 4 of 4, sol reviews only`.
 
@@ -88,7 +90,7 @@ two tasks on the same files. Nothing else hangs on it.
   for tier-1 work and at high for a critical read. A fresh Opus generation starts at medium for
   tier-2 work unless the task sets its own effort. A live Opus 5.6 generation counts as tier-1
   when its recorded launch effort is high. It can take tier-2 work when no eligible tier-1 task
-  is ready. Fable takes only untiered business or whole-setup architecture work named for it
+  is ready. Fable takes only business or whole-setup architecture work, untiered or within a MUST it meets, named for it
   by a human or the orchestrator. Fable cannot review work or advise another model.
 - No name is created by the supervisor. A human adds names (`supervise add-roles`), as today. When
   every name of a family is in use the task waits and says so.
@@ -129,6 +131,29 @@ the start request, before the start and again at its commit.
 
 A provider that is limited to reviews for a time is one flag on its entries (`reviews only`): its
 workers are started for reads and never for build tasks.
+
+## Proposed numbers
+
+Status: built (T6237). Beside the numbers set, the supervisor proposes a number for each model. It is a suggestion:
+nothing starts, ends or places a worker by it, and a number changes only when someone sets it (`sassato workers set`).
+`sassato workers` shows the last proposal with its reasons, the readings it rests on and when it ends.
+
+- **When.** A reading every ten minutes, and at once after a change of a setting. It is good for 25 minutes, or until a
+  usage window it was read in is reset, whichever is first. None is made or shown during a STOP or an install hold.
+- **Fewer.** All models of a provider share its allowance. When today's pace uses a window up before its reset, the
+  provider bears that share of the workers that made the pace; a provider out of its limit bears none. Free places go
+  first, then the end of the list, which is in order of preference. The same is done when less than 3000 MB of memory is
+  available, or the load is at 5/4 of the cores or more.
+- **More.** One place for each task or read that waits because its model is full, and only while every reading allows it:
+  both windows known with a pace that lasts, memory and load with room, no heavy job, the policy's maximum, and a free name.
+  What is missing or old never raises a number.
+- **A human's limits.** `workspace set --workers-limits MODEL[+ADVISOR]=LEAST-MOST,...|none` bounds what is proposed. For a
+  model without limits no more than its number is proposed. They change no number, and a number may be set outside them.
+- **Steady.** A change is proposed when two readings in a row say it, and then the smaller of the two. A number that
+  someone set stands as the proposal for four hours.
+
+What it does not see: a task that was started on another model because its SHOULD was full ([T6781](commands.md#reassigning-a-task-t6781))
+waits for nothing any more, so it asks for no place.
 
 ## Exceptions
 

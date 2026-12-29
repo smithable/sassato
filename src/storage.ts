@@ -16,7 +16,7 @@ export type Row = Record<string, any>;
 export type Param = SQLInputValue;
 /** SQL: an event a waiter wrote on its own (a mail or a schedule's tick), which is not its role's work. */
 export const WATCHERS = "(CASE WHEN json_valid(detail) THEN json_extract(detail,'$.watcher') IS 1 ELSE 0 END)";
-export const SCHEMA_VERSION = 59;
+export const SCHEMA_VERSION = 60;
 // Prepared statements kept per connection; bounded because some SQL embeds a variable number of placeholders.
 const STATEMENT_CACHE = 256;
 export function databasePath(value?: string): string {
@@ -235,7 +235,7 @@ export class Store {
         // Verify every reference before resetting that deferred check. Foreign keys stay enabled.
         check(!this.get('PRAGMA foreign_key_check'), 'Checkout migration left an invalid database reference', 4);
         this.db.exec('PRAGMA defer_foreign_keys=OFF;');
-      }, MIGRATION_57, MIGRATION_58, MIGRATION_59];
+      }, MIGRATION_57, MIGRATION_58, MIGRATION_59, MIGRATION_60];
       for (; current < SCHEMA_VERSION; current++) { const step = steps[current]; if (typeof step === 'string') this.db.exec(step); else step(); }
     }); } catch (error) {
       // Nothing changed, so the copy says nothing the database does not.
@@ -1068,4 +1068,15 @@ ALTER TABLE jobs ADD COLUMN scoped_generation INTEGER CHECK(scoped_generation > 
 ALTER TABLE jobs ADD COLUMN scoped_checkout_id TEXT;
 INSERT INTO schema_migrations VALUES(59,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 PRAGMA user_version=59;
+`;
+
+// T6781: the MUST's effort (its tier is needs), the SHOULD's model (its effort is effort), and the event of a reassignment that
+// waits for the session that holds the task. No backfill: a task without them means what needs and effort said before.
+const MIGRATION_60 = `
+ALTER TABLE tasks ADD COLUMN must_effort TEXT CHECK(must_effort IN ('medium','high','xhigh','max'));
+ALTER TABLE tasks ADD COLUMN should_model TEXT;
+ALTER TABLE tasks ADD COLUMN reassign_event INTEGER;
+CREATE INDEX tasks_reassign ON tasks(workspace_id,id) WHERE reassign_event IS NOT NULL;
+INSERT INTO schema_migrations VALUES(60,strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+PRAGMA user_version=60;
 `;

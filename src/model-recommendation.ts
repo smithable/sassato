@@ -1,6 +1,6 @@
 import { activeStop } from './control.js';
 import { isFableScope, isUiSpecialistWork, MODEL_TIERS, modelTier, providerOfFamily } from './model-needs.js';
-import { authorsOf, classesFor, familyOf, isCritical, placementCheck, startSubject } from './placement.js';
+import { authorsOf, doesTask, familyOf, isCritical, placementCheck, startSubject } from './placement.js';
 import type { Usage } from './placement-advice.js';
 import type { Row, Store } from './storage.js';
 import { EFFORTS } from './tasks.js';
@@ -75,7 +75,7 @@ export function recommend(s: Store, task: Row, roles: Row[], settings: Workspace
       const advisor = roleAdvisor(settings, role.name), family = familyOf(advisor);
       if ((advisor && !family) || (model === 'sonnet' && family !== 'opus')) continue;
       const subject = startSubject(s, role.name, task, review);
-      if (task.needs && !classesFor(role.provider, role.model, advisor, subject.effort).includes(task.needs) && !(review && isCritical(task))) continue;
+      if (task.needs && !doesTask(task, { provider: role.provider, model: role.model, advisor, effort: subject.effort ?? null }) && !(review && isCritical(task))) continue;
       if (!ui && !task.needs?.startsWith('tier-') && !(review && isCritical(task)) && (task.effort || role.reasoning_effort) && role.reasoning_effort !== 'ultra' &&
           EFFORTS.indexOf(role.reasoning_effort) < EFFORTS.indexOf(effort)) continue;
       if (activeStop(s, [role.name]) || Date.parse(role.usage_until) > now) continue;

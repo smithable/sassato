@@ -24,7 +24,9 @@ test('the orchestrator retargets an open, unowned task made by another role for 
   // Neither the maker's target's peer nor an ordinary role may.
   assert.throws(() => updateTask(as('b'), task.id, { version: task.version, forRole: 'b' }), /Only the owner, an unowned task's creator or target, or a human role may modify this task/);
   const lead = as('lead');
-  const moved = updateTask(lead, task.id, { version: task.version, forRole: 'b' });
+  // T6781: moving another's task takes a reason, and it is kept.
+  assert.throws(() => updateTask(lead, task.id, { version: task.version, forRole: 'b' }), /Say why T\d+ moves: sassato reassign/);
+  const moved = updateTask(lead, task.id, { version: task.version, forRole: 'b', placementReason: 'b has the context' });
   assert.equal(moved.for_role, 'b');
   const event = lead.all("SELECT actor, action FROM events WHERE entity='task' AND entity_id=? ORDER BY id DESC LIMIT 1", task.id)[0];
   assert.deepEqual({ actor: event.actor, action: event.action }, { actor: 'lead', action: 'updated' });
