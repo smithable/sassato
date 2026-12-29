@@ -215,6 +215,8 @@ export function claimJob(s: Store, claim: Claim, role: string, assertLease: () =
       ['running','draining'].includes(worker.state), 'Detached job worker generation is stale', 4);
     assertCanStart(s, role);
     assertLease();
+    // The old runner may have disappeared while this booking waited for its gate.
+    releaseStale(s);
     const { kind, command, estimate } = claim.request;
     const capacity = machine();
     const id = insertWaitingJob(s, role, kind, command, capacity, process.pid, estimate);

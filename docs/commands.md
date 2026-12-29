@@ -1268,7 +1268,7 @@ A job that has already started remains registered as busy and retains the existi
   `job run` go to every process of the job (the scope, or the process group); the job's log and
   its record's reason say which signal came, when, the parent chain `job run` started under and
   its parent then (pid and program name, never arguments), since the sender itself cannot be read; the
-  signal is passed on before the report, which never delays it. A sampler fault or a failed gate
+  signal is passed on before the report, which never delays it. A sampler fault or a failure of a job run through the gate
   stops the scope or process group. Processes left after a normal end are named. Bookings with
   leftover processes hold admission until cleanup is verified. A job whose `job run` process
   is gone is released by its role's active wake loop (checked every five seconds) or

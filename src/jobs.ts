@@ -199,7 +199,14 @@ export function settleOrphans(s: Store, { watcher = false }: { watcher?: boolean
       try { const read = JSON.parse(row.orphans); if (Array.isArray(read)) orphans = read; } catch { /* unreadable: kept */ }
       if (orphans?.every(o => provenGone(o, row)) && (!row.cgroup || cgroupEmpty(row.cgroup))) {
         s.run("UPDATE jobs SET orphans='[]' WHERE id=?", row.id);
-        s.event('job', `J${row.id}`, 'orphans-settled', { role: row.role, workspace_id: row.workspace_id, orphans, ...(watcher ? { watcher } : {}) });
+        const detail = { role: row.role, workspace_id: row.workspace_id, orphans, ...(watcher || !s.actor ? { watcher: true } : {}) };
+        if (s.actor) s.event('job', `J${row.id}`, 'orphans-settled', detail);
+        else {
+          // A detached claim has no acting role. Keep this bookkeeping with the original job.
+          safe(detail);
+          s.run(`INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at)
+            VALUES(?,'job',?,?,'orphans-settled',?,?)`, row.workspace_id, `J${row.id}`, row.role, JSON.stringify(detail), now());
+        }
         settled.push(`J${row.id}`);
       } else kept.push({ id: `J${row.id}`, role: row.role, orphans: orphans ?? row.orphans });
     }
@@ -556,7 +563,9 @@ export async function runStartedJob(s: Store, id: number, options: RunOptions, c
     clearTimeout(initial);
     clearInterval(timer);
     if (!fault) sample();
-    const stop = fault ?? (options.kind === 'gate' && status ? `gate exited with status ${status}` : undefined);
+    // A detached claim has passed the gate regardless of its measurement kind.
+    const gated = options.kind === 'gate' || claimedRole !== undefined;
+    const stop = fault ?? (gated && status ? `gate exited with status ${status}` : undefined);
     if (stop) {
       report(`J${id} ${stop}; stopping the job`);
       signalJob('SIGKILL');
