@@ -262,6 +262,15 @@ test('a provider that is also a role is warned about, and a warning that cannot 
   assert.equal(mails('hassist').length, 2);
 });
 
+test('the warning of a used window goes to HA, and to Fable where there is no HA (T6740)', (t) => {
+  for (const roles of [['fable', 'hassist'], ['fable']]) {
+    const { store } = fixture(t);
+    for (const role of roles) setRole(store, role, { kind: 'agent' });
+    usageRound(store, start, () => {}, () => ({ provider: 'codex', window: '10080m', used_percent: 90, resets_at: weekReset / 1000, read_at: iso(start), out: false, source: 'fixture' }));
+    assert.deepEqual(store.all('SELECT recipient FROM receipts').map(row => row.recipient), [roles.at(-1)]);
+  }
+});
+
 test('a pace warning that could not be sent is tried again on the same reading, and told once (T6740)', (t) => {
   const { store } = fixture(t), hour = 60 * minute, logs = [];
   setRole(store, 'hassist', { kind: 'agent' });
