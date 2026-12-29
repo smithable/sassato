@@ -92,7 +92,8 @@ test('one more is proposed for work that waits for a full model, within a human\
   assert.equal(of(f.round(f.t0 + 10 * MINUTE)).proposed, 3);
   // Two more tasks: up to the limit of four and no further.
   f.task('B'); f.task('C');
-  assert.equal(of(f.look()).raw, 4); assert.match(why(f.look(), NEW), /a human's limit is 4/);
+  const then = f.t0 + 10 * MINUTE;
+  assert.equal(of(f.look(then)).raw, 4); assert.match(why(f.look(then), NEW), /a human's limit is 4/);
   // Without limits a number is never raised.
   const g = waiting(t, { limits: undefined }); g.healthy();
   assert.equal(of(g.look()).raw, 2); assert.match(why(g.look(), NEW), /workspace set --workers-limits/);
@@ -119,10 +120,10 @@ test('what is missing, old or not known yet never raises a number', (t) => {
 test('a provider\'s models share one budget: what its pace does not bear comes off the end of the list, and the other provider keeps its number', (t) => {
   const f = fixture(t, { workers: `${PAIR}=2,${NEW}=4,${SOL}=2` }); f.healthy();
   for (const role of ['opus-1', 'opus-2', 'sonnet-opus-1', 'sonnet-opus-2']) f.live(role);
-  // A second hour at 20 points: 60 left lasts three hours of the four to the reset... at half that pace it would last.
-  f.use('claude', f.t0 + 30 * MINUTE, 40, 20.1); f.use('codex', f.t0 + 30 * MINUTE, 21, 20.1);
+  // 25 points in an hour and a half: the 55 left last 3.3 of the 3.5 hours to the reset, so three of the four workers.
+  f.use('claude', f.t0 + 30 * MINUTE, 45, 20.1); f.use('codex', f.t0 + 30 * MINUTE, 21, 20.1);
   const made = f.look(f.t0 + 30 * MINUTE), total = of(made, PAIR).raw + of(made).raw;
-  assert.match(why(made, NEW), /claude, short: at today's pace the 60% left ends at .*, before the reset at .*, so it bears about \d of the 4 workers/);
+  assert.match(why(made, NEW), /claude, short: at today's pace the 55% left ends at .*, before the reset at .*, so it bears about \d of the 4 workers/);
   const bears = Number(/bears about (\d)/.exec(why(made, NEW))[1]);
   assert.ok(bears < 4 && bears > 1); assert.equal(total, bears); assert.equal(of(made, PAIR).raw, 2, 'the first of the list is kept longest');
   assert.equal(of(made, SOL).raw, 2);
@@ -163,10 +164,12 @@ test('a provider out of its limit has the number 0 until its reset, and the prop
   assert.equal(made.until, iso(reset));
   assert.ok('numbers' in f.as('lead', () => currentProposal(f.s, reset - 1)));
   assert.match(f.as('lead', () => currentProposal(f.s, reset)).none, /ended at/);
-  // After the reset the numbers are those set: the new window has no pace yet, so nothing is raised either.
-  f.use('claude', reset + MINUTE, 1, 20, { shortReset: reset + 5 * HOUR });
-  const after = f.round(reset + MINUTE);
-  assert.deepEqual(raws(after), { [PAIR]: 1, [NEW]: 2, [SOL]: 1 }); assert.equal(of(after).proposed, 2);
+  // After the reset a provider that was out is back with its second good reading, as for placement; until then nothing changes.
+  const good = (at) => { f.use('claude', at, 1, 20, { shortReset: reset + 5 * HOUR }); return f.round(at); };
+  const one = good(reset + MINUTE); assert.deepEqual([of(one).raw, of(one).proposed, of(one, PAIR).proposed], [1, 2, 1]);
+  // The new window has no pace yet, so nothing is raised either.
+  const two = good(reset + 11 * MINUTE);
+  assert.deepEqual(raws(two), { [PAIR]: 1, [NEW]: 2, [SOL]: 1 }); assert.equal(of(two).proposed, 2);
 });
 
 test('a number set by hand stands for four hours over the readings and the limits, and ends the proposal before it', (t) => {
@@ -223,9 +226,9 @@ test('no more than the policy\'s workers or the free names under the setting', (
 
 test('work named for a role asks for a place only when that name is free', (t) => {
   const f = fixture(t, { limits: `${NEW}=1-4` }); f.live('opus-1'); f.live('opus-2'); f.healthy();
-  f.task('Named', { for_role: 'opus-4' });
+  f.task('Named', { forRole: 'opus-4' });
   assert.equal(of(f.look()).raw, 3);
-  f.task('Named too', { for_role: 'opus-4' });
+  f.task('Named too', { forRole: 'opus-4' });
   assert.equal(of(f.look()).raw, 3); assert.match(why(f.look(), NEW), /opus-4 is counted for other work/);
 });
 
@@ -254,7 +257,7 @@ test('only a human sets the limits; the report shows them, the proposal and why 
   f.as('lead', () => proposalRound(f.s, Date.now(), () => {}, ROOM));
   const text = f.run(['workers'], 'opus-2'), json = JSON.parse(f.run(['workers', '--json'], 'opus-2').stdout);
   assert.match(text.stdout, new RegExp(`Suggestions only.*\\n  .*\\n  ${NEW}: 3, as set\\. set by lead`), text.stderr);
-  assert.match(text.stdout, /From: claude short unknown \(missing window\).*load 1 on 16 cores, 32000 MB available; no heavy job; 0 waiting/);
+  assert.match(text.stdout, /From: .*claude short unknown \(missing window\).*load 1 on 16 cores, 32000 MB available; no heavy job; 0 waiting/);
   assert.deepEqual(json.limits, [{ model: NEW, least: 1, most: 4 }]); assert.equal(json.proposal.numbers.length, 3);
   assert.equal(f.run(['workspace', 'set', '--workers-limits', 'none']).status, 0); assert.equal(workspaceSettings(f.s).workers_limits, undefined);
   assert.deepEqual(renderProposal({ none: 'x' }), ['Proposed numbers: none (x).']);
