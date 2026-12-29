@@ -12,6 +12,8 @@ import { requestStop, acknowledgeStop, resumeWork } from '../dist/control.js';
 import { setWorkspaceSettings } from '../dist/workspace-settings.js';
 import { saveCheckpoint } from '../dist/recovery-write.js';
 import { getCheckpoint } from '../dist/checkpoints.js';
+import { supervisorStatus } from '../dist/supervisor-monitor.js';
+import { roleStatus } from '../dist/supervisor-rolestatus.js';
 
 function setup(test) {
   const dir=mkdtempSync(join(tmpdir(),'sassato-checkpoints-')), db=join(dir,'state.db');
@@ -220,4 +222,32 @@ test('a reference to a wip event that was written after the checkpoint never giv
   const written=s.tx(()=>s.event('wip','builder','updated',{after:{version:detail.wip.version,current:w.current,next:w.next,notes:w.notes}}));
   assert.equal(written,next+1,'the wip event the checkpoint named now exists, after the checkpoint');
   const shown=getCheckpoint(s);assert.equal(shown.state,'stale');assert.deepEqual([shown.current,shown.next,shown.notes],[null,null,null]);
+});
+
+test('the supervisor status reads own writes, heartbeats and open work once for all roles, with the same answer as for each alone (T6711)',test=>{
+  const {s}=setup(test),roles=Array.from({length:12},(_,i)=>`w${i}`);
+  const status=()=>{const asked=[],all=s.all,get=s.get;
+    for (const [op,was] of [['all',all],['get',get]]) s[op]=function(sql,...params){asked.push(sql);return was.call(this,sql,...params);};
+    try{return {workers:supervisorStatus(s).workers,supervised:roleStatus(s,'log'),asked};}finally{delete s.all;delete s.get;}};
+  const dear=asked=>asked.filter(sql=>/FROM events WHERE workspace_id=\? AND id>\?.*NOT IN \('checkpoint'|\$\.role'\)|SELECT id,status,version.* FROM tasks WHERE workspace_id=\? AND owner/.test(sql));
+  const heart=(role,at)=>s.run("INSERT INTO events(workspace_id,entity,entity_id,actor,action,detail,created_at) VALUES(?,'session','S1',?,'heartbeat',?,?)",s.ws,role,JSON.stringify({role}),at);
+  const add=(role,i)=>{as(s,'human',()=>c.setRole(s,role,{kind:'agent'}));as(s,role,()=>{
+    const {id}=t.addTask(s,{title:`Before the checkpoint of ${role}`});t.takeTask(s,id);
+    if(i%4) save(s); // Every fourth has none.
+    for(let n=0;n<i;n++) t.noteTask(s,id,`note ${n}`);
+    if(i%3===0&&i%4) save(s); // Some a newer one, after which only what follows counts.
+    t.renewTask(s,id);if(i%2) t.noteTask(s,id,'last');
+  });heart(role,`2026-01-01T00:00:${String(10+i)}.000Z`);heart(role,`2026-01-02T00:00:${String(10+i)}.000Z`);};
+  roles.slice(0,2).forEach(add);as(s,'human',()=>setWorkspaceSettings(s,{supervised_roles:roles.slice(0,2)}));const few=status();
+  roles.slice(2).forEach((role,i)=>add(role,i+2));as(s,'human',()=>setWorkspaceSettings(s,{supervised_roles:roles}));const many=status();
+  assert.equal(dear(few.asked).length,3);assert.equal(dear(many.asked).length,3,'ten more roles ask none of them again');
+  let behind=0;
+  for (const role of roles) {
+    const worker=many.workers.find(w=>w.role===role),alone=as(s,role,()=>getCheckpoint(s));
+    assert.deepEqual(worker.checkpoint,alone&&{id:alone.id,state:alone.state,reasons:alone.reasons},role);
+    if(worker.checkpoint?.reasons.some(reason=>/of your own changes/.test(reason))) behind++;
+    assert.deepEqual(worker.work,s.all("SELECT id,status,version FROM tasks WHERE workspace_id=? AND owner=? ORDER BY id",s.ws,role).map(row=>({...row,id:`T${row.id}`})));
+    const i=roles.indexOf(role);assert.equal(many.supervised.find(r=>r.role===role).last_heartbeat,`2026-01-02T00:00:${10+i}.000Z`);
+  }
+  assert.ok(behind>0&&behind<9,`${behind} behind`);
 });

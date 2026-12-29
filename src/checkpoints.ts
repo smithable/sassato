@@ -27,10 +27,26 @@ export function checkpointFingerprint(s: Store, role: string): string {
 // there are this many, or once the first is this old (T674).
 const OWN_CHANGES_MAX=10, OWN_CHANGES_MINUTES=30;
 
-/** The role's own writes after a checkpoint event: not reads, acks, lease renewals, heartbeats, progress, WIP, its waiter, its nudges, standing notes or the ask guard's marks. */
-export function ownChangesSince(s: Store, role: string, eventId: number): { count: number; first: string } {
-  const row=s.get(`SELECT count(*) AS n,min(created_at) AS first FROM events WHERE workspace_id=? AND id>? AND actor=? AND entity NOT IN ('checkpoint','notification-progress','session','wip','stop','waiter','nudge','stall','escalation','check','report','ask-guard','role-notes') AND NOT (entity='message' AND action IN ('read','done')) AND NOT (entity='task' AND action='renewed') AND NOT ${WATCHERS}`,s.ws,eventId,role)!;
+/** A role's own writes: not reads, acks, lease renewals, heartbeats, progress, WIP, its waiter, its nudges, standing notes or the ask guard's marks. */
+const OWN_WRITE=`entity NOT IN ('checkpoint','notification-progress','session','wip','stop','waiter','nudge','stall','escalation','check','report','ask-guard','role-notes') AND NOT (entity='message' AND action IN ('read','done')) AND NOT (entity='task' AND action='renewed') AND NOT ${WATCHERS}`;
+export interface OwnChanges { count: number; first: string }
+
+/** The role's own writes after a checkpoint event. */
+export function ownChangesSince(s: Store, role: string, eventId: number): OwnChanges {
+  const row=s.get(`SELECT count(*) AS n,min(created_at) AS first FROM events WHERE workspace_id=? AND id>? AND actor=? AND ${OWN_WRITE}`,s.ws,eventId,role)!;
   return {count:Number(row.n),first:String(row.first??'')};
+}
+
+/** T6711: the same for many roles, each since its newest checkpoint, in one pass over the events after the oldest of them. */
+export function ownChangesOf(s: Store, roles: string[]): (s: Store, role: string, eventId: number) => OwnChanges {
+  const since=new Map(roles.flatMap(role=>{
+    const id=s.get("SELECT max(id) AS id FROM events WHERE workspace_id=? AND entity='checkpoint' AND entity_id=? AND action='saved'",s.ws,role)?.id;
+    return id?[[role,Number(id)] as const]:[];
+  }));
+  const found=since.size?s.all(`SELECT actor,count(*) AS n,min(created_at) AS first FROM events WHERE workspace_id=? AND id>? AND id>CASE actor ${'WHEN ? THEN ? '.repeat(since.size)}END AND ${OWN_WRITE} GROUP BY actor`,
+    s.ws,Math.min(...since.values()),...[...since].flat()):[];
+  const by=new Map(found.map(row=>[row.actor,{count:Number(row.n),first:String(row.first??'')}]));
+  return (store,role,eventId)=>since.get(role)===eventId?by.get(role)??{count:0,first:''}:ownChangesSince(store,role,eventId);
 }
 
 /** The texts a newer checkpoint refers to: the wip event's own record, only when its version and lengths are the ones the checkpoint saved. */
@@ -44,7 +60,7 @@ function referencedWip(s: Store, role: string, ref: Row, checkpointEvent: number
   return same?{version:after.version,current:after.current,next:after.next,notes:after.notes}:{version:ref.version};
 }
 
-export function getCheckpoint(s: Store, target?: string): Row | null {
+export function getCheckpoint(s: Store, target?: string, changesSince = ownChangesSince): Row | null {
   const role=target && target !== s.actor ? name(target) : s.requireActor();s.role(role);
   return s.snapshot(()=>{
     const event=s.get("SELECT id,created_at,detail FROM events WHERE workspace_id=? AND entity='checkpoint' AND entity_id=? AND action='saved' ORDER BY id DESC LIMIT 1",s.ws,role);
@@ -57,7 +73,7 @@ export function getCheckpoint(s: Store, target?: string): Row | null {
     if (!supported) reasons.push(`Checkpoint format ${detail.format??'unknown'} is unsupported; review and save a new checkpoint in format ${CHECKPOINT_FORMAT}.`);
     if (supported && detail.fingerprint!==checkpointFingerprint(s,role)) reasons.push('Saved work, mail, decisions or configuration changed since the checkpoint.');
     if (!Number.isFinite(Date.parse(event.created_at)) || Date.now()-Date.parse(event.created_at)>24*60*60_000) reasons.push('Checkpoint is older than 24 hours; review and refresh it.');
-    const since=ownChangesSince(s,role,event.id);
+    const since=changesSince(s,role,event.id);
     if (since.count>=OWN_CHANGES_MAX || (since.count>0 && Date.now()-Date.parse(since.first)>OWN_CHANGES_MINUTES*60_000))
       reasons.push(`${since.count} of your own changes (sent mail, tasks, reviews, facts) since the checkpoint, the first at ${since.first}; save a new checkpoint.`);
     let wip:Row=detail.wip && typeof detail.wip==='object' && !Array.isArray(detail.wip)?detail.wip:{};
