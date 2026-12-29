@@ -243,7 +243,8 @@ def signal_guards(fd):
             if not moved and role not in lists.get('finish_roles', []):
                 raise RuntimeError('Idle shutdown permission removed before signal')
             targeted = connection.execute("SELECT 1 FROM tasks WHERE workspace_id=? AND owner IS NULL AND for_role=? AND status NOT IN ('done','dropped',?) LIMIT 1", (guards['workspace'], role, parked)).fetchone()
-            mail = connection.execute("SELECT 1 FROM receipts WHERE workspace_id=? AND recipient=? AND state!='done' LIMIT 1", (guards['workspace'], role)).fetchone()
+            # T6609: mail sent after ready waits for the next generation; without a ready event all of it counts.
+            mail = connection.execute("SELECT 1 FROM receipts r WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND NOT EXISTS (SELECT 1 FROM events e WHERE e.workspace_id=r.workspace_id AND e.entity='message' AND e.entity_id='M'||r.message_id AND e.action='sent' AND e.id>?) LIMIT 1", (guards['workspace'], role, guards.get('ready_event'))).fetchone()
             if working or targeted or mail:
                 raise RuntimeError('Work arrived before idle shutdown')
         progress = connection.execute("SELECT id,detail FROM events WHERE workspace_id=? AND entity='notification-progress' AND entity_id=? AND action='saved' ORDER BY id DESC LIMIT 1", (guards['workspace'], guards['roles'][0])).fetchone()

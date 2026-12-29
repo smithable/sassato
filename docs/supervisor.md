@@ -459,7 +459,10 @@ owned or assigned tasks, unacknowledged mail and pending jobs. When these are cl
 one marked handover request for that generation. The worker acknowledges it, finishes its tools
 and submits the usual ready brief. Withdrawing the request prevents an automatic repeat.
 The ready snapshot, process-tree checks, protected jobs and STOP guards apply through retirement.
-The final signal guard also checks for newly assigned work and mail. A verified idle exit is
+The final signal guard also checks for newly assigned work and mail. Mail sent after the worker
+wrote ready does not hold up its end (T6609): a ready session can acknowledge nothing more, so that
+mail stays unread for the role's next generation, urgent or not. A task given to the role after
+ready, a job, or earlier mail that is not done still stops the end. A verified idle exit is
 recorded as a retirement and releases the role without starting a successor.
 
 ### Provider updates during supervised handover (T3932)
