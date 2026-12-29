@@ -47,13 +47,14 @@ const COMMANDS = (role) => [
   ['workers', ['workers', '--as', role]], ['supervise-status', ['supervise', 'status', '--as', role]], ['look', 'look'], ['round', 'round'],
 ];
 
+const running = new Set();
 function run(args, env, seconds = 120) {
   return new Promise((done) => {
-    const p = spawn(process.execPath, args, { env, stdio: ['ignore', 'ignore', 'pipe'] }); let lines = 0;
+    const p = spawn(process.execPath, args, { env, stdio: ['ignore', 'ignore', 'pipe'] }); let lines = 0; running.add(p);
     const timer = setTimeout(() => p.kill('SIGKILL'), seconds * 1000);
     // Error text can carry a row: only its length is kept.
     p.stderr.on('data', (d) => { lines += String(d).split('\n').length - 1; });
-    p.once('close', (exit) => { clearTimeout(timer); done({ exit: exit ?? -1, lines }); });
+    p.once('close', (exit) => { clearTimeout(timer); running.delete(p); done({ exit: exit ?? -1, lines }); });
   });
 }
 
@@ -86,7 +87,7 @@ async function main(given) {
   const allowed = allowedFrom(existsSync(join(build, 'scripts/real-db-allowed.txt')) ? readFileSync(join(build, 'scripts/real-db-allowed.txt'), 'utf8') : '');
   const state = join(process.env.XDG_STATE_HOME ?? join(homedir(), '.local/state'), 'sassato-real-db-check');
   mkdirSync(state, { recursive: true, mode: 0o700 }); chmodSync(state, 0o700);
-  const folder = mkdtempSync(join(state, 'compare.')), gone = () => rmSync(folder, { recursive: true, force: true });
+  const folder = mkdtempSync(join(state, 'compare.')), gone = () => { for (const p of running) p.kill('SIGKILL'); rmSync(folder, { recursive: true, force: true }); };
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => { gone(); process.exit(130); });
   try {
     const started = performance.now(), source = new DatabaseSync(db, { readOnly: true }), sides = {};

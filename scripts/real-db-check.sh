@@ -14,12 +14,12 @@ usage() { echo "usage: $0 BUILD_DIR DB_PATH [--workspace NAME] [--role ROLE] [--
 [ $# -ge 2 ] || usage
 BUILD=$(cd "$1" 2>/dev/null && pwd) || { echo "no build directory: $1" >&2; exit 2; }
 DB=$2; shift 2
-WORKSPACE=smithable ROLE=c FROM=fable INSTALLED=
+WORKSPACE=smithable ROLE=c FROM=fable INSTALLED= AS=()
 HERE=$(cd "$(dirname "$0")" && pwd)
 while [ $# -gt 0 ]; do
   case $1 in
     --workspace) [ $# -ge 2 ] || usage; WORKSPACE=$2; shift 2 ;;
-    --role) [ $# -ge 2 ] || usage; ROLE=$2; shift 2 ;;
+    --role) [ $# -ge 2 ] || usage; ROLE=$2 AS=(--role "$2"); shift 2 ;;
     --from) [ $# -ge 2 ] || usage; FROM=$2; shift 2 ;;
     --installed) [ $# -ge 2 ] || usage; INSTALLED=$2; shift 2 ;;
     *) usage ;;
@@ -140,6 +140,6 @@ WAKE_PID=
 HEAD_ID=$(cd "$BUILD" && git rev-parse --short HEAD 2>/dev/null || echo unknown)
 rm -rf "$DIR"; [ ! -e "$DIR" ] || { echo "real-db-check FAIL the copy could not be deleted: $DIR"; exit 1; }
 # Does this build ask more of the database than the installed one? The first copy is gone, so there are never three.
-env -u SASSATO_DB node "$HERE/real-db-compare.mjs" "$BUILD" "$DB" --workspace "$WORKSPACE" --role "$ROLE" ${INSTALLED:+--installed "$INSTALLED"} || fail "compared with the installed build (above)"
+env -u SASSATO_DB node "$HERE/real-db-compare.mjs" "$BUILD" "$DB" --workspace "$WORKSPACE" "${AS[@]}" ${INSTALLED:+--installed "$INSTALLED"} || fail "compared with the installed build (above)"
 if [ "$FAILS" -eq 0 ]; then echo "real-db-check PASS $(date -u +%FT%TZ) build $HEAD_ID"; exit 0; fi
 echo "real-db-check FAIL $FAILS check(s) $(date -u +%FT%TZ) build $HEAD_ID"; exit 1

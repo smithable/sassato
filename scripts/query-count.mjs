@@ -1,7 +1,7 @@
 // T6784: node --import scripts/query-count.mjs … counts the SQL statements a process runs, whatever build of sassato it is, so an
 // installed build without a counter of its own is counted the same way. At exit it writes counts, never a statement or a row, to
 // QUERY_COUNT_FILE. QUERY_COUNT_CLOCK sets the clock the process starts at. With QUERY_COUNT_INERT, a folder, the process can start
-// no program, signal nobody, connect nowhere and write no file outside that folder: the supervisor's round is measured so.
+// no program, signal nobody, connect nowhere and write no file or database outside that folder: the supervisor's round is measured so.
 import child from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -62,6 +62,19 @@ if (inert) {
     for (const [from, called] of [[fs, name], [fs, `${name}Sync`], [fs.promises, name]]) if (typeof from[called] === 'function') guard(from, called, paths);
   }
   guard(fs, 'createWriteStream', first);
+  // node:sqlite cannot be replaced, so a connection is judged when it is used: one outside the folder only reads,
+  // and a new one there stays the empty file that opening it makes.
+  // backup() is out of reach: sassato makes one only beside its database, which is the copy.
+  const seen = new WeakSet(), { exec: execute, prepare } = DatabaseSync.prototype;
+  const only = (db, sql) => {
+    if (/^\s*ATTACH\b|;\s*ATTACH\b|\bVACUUM\b[^;]*\bINTO\b/i.test(sql)) throw denied('writing another database');
+    if (seen.has(db)) return;
+    const path = db.location();
+    if (path && !inside(path)) { if (!fs.statSync(path, { throwIfNoEntry: false })?.size) throw denied('writing outside the copy'); exec.call(db, 'PRAGMA query_only=ON'); }
+    seen.add(db);
+  };
+  DatabaseSync.prototype.exec = function (sql) { only(this, sql); return execute.call(this, sql); };
+  DatabaseSync.prototype.prepare = function (sql, ...rest) { only(this, sql); return prepare.call(this, sql, ...rest); };
   const kill = process.kill;
   process.kill = function (pid, signal) { if (signal === 0) return kill.call(process, pid, 0); throw denied('signalling a process'); };
   net.Socket.prototype.connect = () => { throw denied('connecting'); };
