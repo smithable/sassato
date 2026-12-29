@@ -193,7 +193,8 @@ export function usagePaceTransition(s: Store, provider: Provider, now: number): 
     if (left <= 0 || rate <= 0 || runsOut >= reset) continue;
     if (next && runsOut >= next.runsOut) continue;
     const number = (value: number) => Number(value.toFixed(2));
-    next = { window, reset, runsOut, text: `${provider} ${window} usage has ${number(left)}% left at ${number(rate)} percentage points per hour. Projected to run out at ${new Date(runsOut).toISOString()}, before reset at ${new Date(reset).toISOString()}.` };
+    next = { window, reset, runsOut, // Not the provider first: a mail may not begin with a role's name, and codex can be one (T6740).
+      text: `Usage of ${provider}, ${window}: ${number(left)}% left at ${number(rate)} percentage points per hour. Projected to run out at ${new Date(runsOut).toISOString()}, before reset at ${new Date(reset).toISOString()}.` };
   }
   if (next) return prior?.window === next.window && prior.reset === next.reset ? undefined : next;
   if (prior && (prior.reset <= now || assessed.has(prior.window))) return null;
