@@ -10,6 +10,7 @@ import { send } from './coordination.js';
 import { isOwnedUnblockedOpenTask } from './checkouts.js';
 import { holdActive, holdReason } from './install-hold.js';
 import { askStart, noPlace, openStart, startable, type Asked } from './supervisor-start.js';
+import { settleReassign } from './reassign.js';
 import { change, pendingHandoff } from './tasks.js';
 import { readyEvent } from './supervisor-idle.js';
 import { currentReservation, holdOf, liveFor, slotOf } from './kinds.js';
@@ -182,6 +183,7 @@ export function returnPicked(s: Store, role: string, asked: Finish, reason: stri
   // Handed or directed by anyone since, to this role too, it is their assignment and stays.
   if (s.get(`SELECT 1 FROM events WHERE workspace_id=? AND entity='task' AND entity_id=? AND id>?
     AND (json_type(detail,'$.after.owner') IS NOT NULL OR json_type(detail,'$.after.for_role') IS NOT NULL) LIMIT 1`, s.ws, asked.task, asked.id)) return;
+  if (settleReassign(s, row, { note: `The supervisor's start of ${role} was refused: ${reason}` })) return;
   change(s, row, { owner: null, for_role: null }, 'released', { note: `The supervisor's start of ${role} was refused, so the task is free again: ${reason}` });
 }
 

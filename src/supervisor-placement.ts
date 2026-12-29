@@ -151,12 +151,13 @@ function planFor(s: Store, row: Row, now: number, fresh: (role: string, task: st
   for (const role of roles) { const why = unfit(s, role, row, barred, now, round); if (why) refusals.push(why); else fits.push(role); }
   if (!fits.length) return { outcome: 'waiting', reason: `no role in placement_roles fits: ${refusals.join('; ') || 'none listed'}` };
   // Model first: the best-fitting class; within it, live context, newest first, then the role name.
-  const best = Math.min(...fits.map((r) => fitRank(s, r, needs))), fit = fits.filter((r) => fitRank(s, r, needs) === best).sort();
   // T6781: the roles on the SHOULD's model first; another that meets the MUST only when none of those can have it, with the reason.
-  const wanted = taskLevels(row).should.model, preferred = fit.filter((r) => isPreferredBy(row, s.role(r).model, roleAdvisor(workspaceSettings(s), r)));
-  const plan = preferred.length ? planAmong(s, row, preferred, now, fresh, round) : undefined, others = fit.filter((r) => !preferred.includes(r));
+  const wanted = taskLevels(row).should.model, preferred = wanted ? fits.filter((r) => isPreferredBy(row, s.role(r).model, roleAdvisor(workspaceSettings(s), r))).sort() : [];
+  const plan = preferred.length ? planAmong(s, row, preferred, now, fresh, round) : undefined, rest = fits.filter((r) => !preferred.includes(r));
+  const best = Math.min(...rest.map((r) => fitRank(s, r, needs))), others = rest.filter((r) => fitRank(s, r, needs) === best).sort();
   if (plan && plan.outcome !== 'waiting' || !others.length) return plan;
   const other = planAmong(s, row, others, now, fresh, round);
+  if (!wanted) return other;
   if (other.outcome === 'waiting') return { ...other, reason: plan ? `${plan.reason}; ${other.reason}` : other.reason };
   return { ...other, reason: `${other.reason}; its SHOULD ${wanted} is left: ${plan?.reason ?? 'no role in placement_roles runs on it'}` };
 }

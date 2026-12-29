@@ -1361,13 +1361,15 @@ and lowered by a human only.
   the marks away.
 
 **A task in a session's hands** has one holder throughout. The change is recorded at once, the holder is told, and it
-takes effect when the holder has given the task up (`release`, or its hand-over), or its session is proved gone. The
+takes effect when the holder has given the task up (`release`, or its hand-over), or its session is proved gone. A
+worker started for the task is asked to hand over, by the orchestrator or, where it may not ask, by the supervisor's
+next round; one that holds other work too is asked once that is closed. A start that was asked for and not yet made is
+refused, and the task goes where it was given. During an install hold a change is recorded, and no held task moves. The
 task's version does not change until then, so the holder's own writes are not refused; `show` prints it as
-`reassigning`. A new `reassign` replaces a waiting one, `--to` the holder takes it back, and it lapses when the task
+`reassigning`. A new `reassign` replaces a waiting one, `--to` the holder takes it back and tells it, and it lapses when the task
 is closed, approved or handed on by a human. A holder that already meets the new marks goes on with the task.
 
-A reason passes no refusal: review independence, a role that is stopped or on hold, a STOP, an install hold, the
-model barred from the core, and an approved change (whose author stays its author) are refused as before.
+A reason passes no refusal: review independence, a role that is stopped or on hold, a STOP, the model barred from the core, and an approved change (whose author stays its author) are refused as before.
 
 `update T1 --for ROLE` by a coordinator on a task that is neither made by it nor for it needs `--placement-reason`.
 

@@ -101,7 +101,9 @@ function executable(row: Row, person: boolean): void { check(!row.human_only || 
 function indexTask(s: Store, row: Row): void { s.index('task', taskId(row), row.title, row.body, { role: row.owner ?? row.for_role, status: row.status, updated_at: row.updated_at }); }
 export function change(s: Store, row: Row, patch: Row, action: string, detail: Row = {}): Row {
   safe(patch); safe(detail);
-  const values = { ...patch, version: row.version + 1, updated_at: now() };
+  // T6781: a reassignment that lapses with this write is over for good: nothing later brings it back.
+  const lapsed = row.reassign_event && patch.reassign_event === undefined && !pendingReassign(s, { ...row, ...patch });
+  const values = { ...patch, ...(lapsed ? { reassign_event: null } : {}), version: row.version + 1, updated_at: now() };
   const keys = Object.keys(values);
   // Keys only come from the module's fixed patches, never from user input.
   const result = s.run(`UPDATE tasks SET ${keys.map(k => `${k}=?`).join(',')} WHERE workspace_id=? AND id=? AND version=?`, ...Object.values(values) as Param[], s.ws, row.id, row.version);
@@ -561,7 +563,7 @@ export function handoffTask(s: Store, task: string, to: string, note: string, op
       const kind = kindValue(to); check(options.context === undefined, '--context goes with a slot named by role', 2);
       if (clearOwnBlockers(s, row, to, note)) row = s.task(task);
       const status = blocking(s, row).some(b => b.kind !== 'dependency') ? 'blocked' : 'open';
-      const patch = { owner: null, for_role: null, for_kind: kind, lease_until: null, status, reviewed_by: null, review_note: null };
+      const patch = { owner: null, for_role: null, for_kind: kind, lease_until: null, status, reviewed_by: null, review_note: null, ...(row.reassign_event ? { reassign_event: null } : {}) };
       kindWork({ ...row, ...patch }); requireSlots(s, kind);
       return change(s, row, patch, 'handed-off', withModel(s, { note, ...placedKind(s, { ...row, ...patch }, kind, 'route', options.placementReason) }));
     }

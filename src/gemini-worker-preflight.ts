@@ -88,7 +88,7 @@ function requireUnusedGeminiWorkerProfile(store: Store, digest: string): void {
 
 async function completeGeminiWorker(store: Store, profile: Readonly<WorkerProfile>, python: string,
   transport?: WorkerTransport, launchDigest?: string): Promise<GeminiWorkerCompletion> {
-  const effort = store.task(profile.task).effort as string | null;
+  const { effort: wanted, must_effort } = store.task(profile.task), effort = (wanted ?? must_effort ?? null) as string | null;
   const guidance = effort === null ? undefined : effortGuidance.get(effort);
   check(effort === null || guidance, 'Unsupported Gemini worker task effort', 4);
   const report = await runGeminiWorker(store, profile, python, staged => ({
