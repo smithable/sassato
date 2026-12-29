@@ -666,6 +666,9 @@ test('a read asked by name of a session that has declared ready to end is asked 
   const { id, said } = words(['opus-1', 'sonnet-opus-1']);
   assert.match(said, new RegExp(`opus-1 has declared ready and ends: the read of ${id} is asked of 'opus-\\*' instead`));
   assert.deepEqual(asks(id), { named: ['sonnet-opus-1'], kinds: ['opus-*'] });
+  // Two reads asked are two reads: the name keeps its own beside a kind that is asked too.
+  const both = words(['opus-1', 'opus-*']); assert.equal(both.said.includes('declared ready'), false); assert.deepEqual(asks(both.id), { named: ['opus-1'], kinds: ['opus-*'] });
+  f.s.run("UPDATE tasks SET status='doing' WHERE id=?", Number(both.id.slice(1)));
   assert.equal(readHeld(f.s, 'opus-1'), undefined, 'neither it nor the read by name holds the session');
   f.live('opus-2', { model: NEW, launch: id });
   assert.equal(readHeld(f.s, 'opus-2'), id, 'the slot that runs gives it');

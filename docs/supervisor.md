@@ -469,8 +469,8 @@ was started for that submission, or was told that the read is its own. A review 
 that it has not begun goes over to its kind in the write in which it declares ready
 (`reads_passed_on` in the answer, `read-passed-on` in the task's history), and `submit --reviewer`
 with the name of a session that has declared ready to end asks its kind instead, and says so. The
-submission stays the same one, with its version and its authors. A name that is a slot of no kind
-keeps its review for a start by that name. A session that is replaced by a successor keeps its reviews.
+submission stays the same one, with its version and its authors. A name that is a slot of no kind,
+or whose kind is asked for a read of its own already, keeps its review for a start by that name. A session that is replaced by a successor keeps its reviews.
 
 A verified idle exit is
 recorded as a retirement and releases the role without starting a successor.

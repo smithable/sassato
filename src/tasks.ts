@@ -1,4 +1,4 @@
-import { ending, readIsOf } from './supervisor-reads.js';
+import { readIsOf, readsPassTo } from './supervisor-reads.js';
 import { submissionOf } from './submission.js';
 import { settingRefusal } from './workers.js';
 import { strictInstant } from './instant.js';
@@ -22,7 +22,7 @@ import { recordClosing } from './stats.js';
 import { mergesOf, pullRef } from './merges.js';
 import { isModelTier, TASK_NEEDS, type ModelTier } from './model-needs.js';
 import { enforcePlacement, placementCheck, reportLine, snapshotOf, SCOPES, UI_STAGES, type Act } from './placement.js';
-import { currentReservation, holdOf, isKind, kindRefusal, kindSubject, kindsOf, kindValue, launchedBy, namedSlot, requireSlots, slotOf, tierKindSubject } from './kinds.js';
+import { currentReservation, holdOf, isKind, kindRefusal, kindSubject, kindValue, launchedBy, namedSlot, requireSlots, slotOf, tierKindSubject } from './kinds.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { verifyAnswerAssertion, type AnswerAssertion, type AnswerCredential } from './page-answer-proof.js';
 
@@ -582,12 +582,13 @@ export function submitTask(s: Store, task: string, note: string, reviewers?: str
     check(row.status === 'doing' || row.status === 'review', 'Only doing work, or work in review, can be submitted for review', 4); unblocked(s, row);
     requireWordsCleared(s, row);
     // T6719: a session that has declared ready gives no read; its kind is asked in its place.
-    const passed: Row[] = [], all = [...new Set((reviewers ?? []).map(r => r.trim()).filter(Boolean).map(r => {
-      const kind = !isKind(r) && ending(s, r) ? kindsOf(s, r)[0] : undefined;
-      if (!kind) return r;
+    const passed: Row[] = [], named = [...new Set((reviewers ?? []).map(r => r.trim()).filter(Boolean))], all = named.map(r => {
+      const kind = isKind(r) ? undefined : readsPassTo(s, r);
+      // Two reads asked are two reads given: a kind that is asked already takes no second one, and the name keeps it.
+      if (!kind || named.includes(kind) || passed.some(p => p.kind === kind)) return r;
       reportLine(`${r} has declared ready and ends: the read of ${task} is asked of '${kind}' instead`);
       passed.push({ from: r, kind }); return kind;
-    }))], kinds = all.filter(isKind).map(kindValue), asked = all.filter(r => !isKind(r));
+    }), kinds = all.filter(isKind).map(kindValue), asked = all.filter(r => !isKind(r));
     // T4155: a kind's read is given by one slot of it per submission (reviewTask).
     for (const k of kinds) requireSlots(s, k);
     for (const r of asked) { s.role(r); check(r !== row.owner || s.acts(r), `${r} owns ${task} and cannot review it`, 3); }

@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 
 process.env.INSTALL_LOAD_WAIT = '0';   // T2812: no test waits for the real load; the wait test sets its own
 
+/** An installed build from before T6716, which answers its question as any command it does not know. */
+const OLDER = "if(process.argv[3]==='restart-check'){console.error('sassato: Unknown command supervise restart-check. Run sassato --help.');process.exit(2);}";
 // scripts/install.sh (T2564): every refusal before the switch leaves the installed build and the database alone.
 function fixture(t, { folder = false, fake = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'sassato-install-'));
@@ -31,7 +33,7 @@ function fixture(t, { folder = false, fake = false } = {}) {
   // With folder, the installed package is a real folder at the prefix (as on the real machine), not a link.
   const pkg = join(prefix, 'lib', 'node_modules', 'sassato'), at = folder ? pkg : installed;
   mkdirSync(join(prefix, 'lib', 'node_modules'), { recursive: true }); mkdirSync(join(at, 'dist'), { recursive: true }); mkdirSync(join(at, 'bin'), { recursive: true });
-  writeFileSync(join(at, 'dist', 'cli.js'), ''); writeFileSync(join(at, 'bin', 'sassato.js'), '');
+  writeFileSync(join(at, 'dist', 'cli.js'), ''); writeFileSync(join(at, 'bin', 'sassato.js'), OLDER);
   if (!folder) symlinkSync(installed, pkg);
   const db = join(dir, 'state.db'); writeFileSync(db, '');
   // The `sassato` command the script calls after the switch: whatever the global package then is.
@@ -102,8 +104,8 @@ test('a worker that would refuse the supervisor\'s restart stops the install bef
   t.after(() => { delete process.env.HELD_WORKER; delete process.env.INSTALL_RESTART_WAIT; });
   const asked = join(f.dir, 'asked'), runs = () => existsSync(asked) ? readFileSync(asked, 'utf8').length : 0;
   // The installed build's answer by the number of the question; without one it does not know the command.
-  const installed = (answer) => writeFileSync(join(f.pkg, 'bin', 'sassato.js'), answer === undefined ? 'process.exit(2);' :
-    `if(process.argv[3]==='restart-check'){const f=require('fs');f.appendFileSync(${JSON.stringify(asked)},'.');const n=f.readFileSync(${JSON.stringify(asked)},'utf8').length;if(${answer}){console.error(process.env.HELD_WORKER);process.exit(4);}console.log('{"clear": true}');}`);
+  const installed = (answer, code = 4) => writeFileSync(join(f.pkg, 'bin', 'sassato.js'), answer === undefined ? OLDER :
+    `if(process.argv[3]==='restart-check'){const f=require('fs');f.appendFileSync(${JSON.stringify(asked)},'.');const n=f.readFileSync(${JSON.stringify(asked)},'utf8').length;if(${answer}){console.error(process.env.HELD_WORKER);process.exit(${code});}console.log('{"clear": true}');}`);
   const refused = (into, ...more) => {
     rmSync(asked, { force: true });
     const r = f.run('--commit', f.onMain, '--into', join(f.dir, into), ...more);
@@ -113,6 +115,8 @@ test('a worker that would refuse the supervisor\'s restart stops the install bef
   installed(undefined); assert.match(refused('copy', '--dry-run').stdout, /proof on a copy/); refused('copy');
   installed('true'); assert.doesNotMatch(refused('first', '--dry-run').stdout, /export/); assert.equal(runs(), 3, 'asked again before it counts');
   installed('n>1'); assert.match(refused('late').stdout, /proof on a copy/); assert.equal(runs(), 4);
+  // A last question that fails in any other way is no yes, and the copy's answer from before does not stand in for it.
+  installed('n>1', 1); refused('fails'); assert.equal(runs(), 4);
   // One that was only between two states holds nothing back, and the installed build's word is enough.
   installed('n===1'); rmSync(asked);
   const r = f.run('--commit', f.onMain, '--into', join(f.dir, 'through')); assert.equal(r.status, 0, r.stderr);

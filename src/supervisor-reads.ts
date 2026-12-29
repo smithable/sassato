@@ -50,7 +50,7 @@ export const readOf = (w: Row): (ReadRef & { task: string }) | undefined => {
 };
 
 /** T6719: the role's session was asked to end and has declared ready: it gives no read any more, and no successor comes. */
-export function ending(s: Store, role: string): boolean {
+function ending(s: Store, role: string): boolean {
   const w = live(s, role);
   return !!w && ['ready', 'retiring'].includes(w.state) && !!idleRequest(s, w);
 }
@@ -59,14 +59,19 @@ const begun = (s: Store, read: OpenRead, role: string): boolean => {
   const w = live(s, role);
   return !!w && readOf(w)?.submission === read.submission || told(s, read, role);
 };
+/** Whom a read of the role goes over to when its session ends. */
+const passesTo = (s: Store, role: string): string | undefined => underWorkers(s, role) ? kindsOf(s, role)[0] : undefined;
+/** The kind asked in place of a role whose session has declared ready to end (tasks.ts, submitTask). */
+export const readsPassTo = (s: Store, role: string): string | undefined => ending(s, role) ? passesTo(s, role) : undefined;
 /**
  * T6719: the reads asked of the role by name that it has not begun go over to its kind, in the write in which it declares
- * ready to end. A name that is a slot of no kind keeps its read: a start by that name takes it up once the session is gone.
+ * ready to end. A name that is a slot of no kind keeps its read, and so does one whose kind is asked already, for two reads
+ * asked are two reads given: a start by that name takes it up once the session is gone.
  */
 export function passOnReads(s: Store, role: string): { task: string; kind: string }[] {
-  const kind = kindsOf(s, role)[0];
-  if (!kind || !underWorkers(s, role)) return [];
-  return openReads(s).filter((read) => read.named.includes(role) && !begun(s, read, role)).map(({ task, submission }) => {
+  const kind = passesTo(s, role);
+  if (!kind) return [];
+  return openReads(s).filter((read) => read.named.includes(role) && !read.kinds.includes(kind) && !begun(s, read, role)).map(({ task, submission }) => {
     s.event('task', task, 'read-passed-on', { submission, from: role, kind });
     return { task, kind };
   });

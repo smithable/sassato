@@ -70,15 +70,15 @@ elif [ "$count" -gt 0 ]; then grep -qxF -- "$ws" <<<"$names" || die "the databas
 exec 9>"$global.lock" && flock -n 9 || die "another install holds $global.lock"
 old=$(readlink -f "$global")   # read again under the lock
 # T6716: a worker that would refuse the supervisor's restart is said before anything is changed: by the installed build on
-# the live database, now and again just before the switch. An installed build that does not know the question leaves it to
-# the new one, on the copy. A worker between two states is asked about again before it counts.
-restart_asked=0; restart_refused="the supervisor could not be restarted after this install (the workers named above); nothing was installed"
+# the live database, now and again just before the switch. Only an installed build that does not know the command leaves
+# it to the new one, on the copy; any other failure is a refusal. A worker between two states is asked about again first.
+restart_asked=0; restart_refused="the supervisor could not be restarted after this install, or that could not be asked (see above); nothing was installed"
 restart_check() {
   local try code said
   for try in 1 2 3; do
     code=0; said=$(onws "$node_bin" "$old/bin/sassato.js" supervise restart-check 2>&1) || code=$?
     if [ "$code" = 0 ] && [[ "$said" == *'"clear"'* ]]; then restart_asked=1; return 0; fi
-    [ "$code" = 4 ] || { restart_asked=0; return 0; }
+    if [ "$code" = 2 ] && [ "$restart_asked" = 0 ] && [[ "$said" == *"Unknown command supervise restart-check"* ]]; then return 0; fi
     [ "$try" = 3 ] || sleep "${INSTALL_RESTART_WAIT:-20}"
   done
   printf '%s\n' "$said" >&2; die "$restart_refused"
