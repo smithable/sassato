@@ -236,10 +236,13 @@ def separate_job(row, known):
     if row["status"] != "running" or row["orphans"] not in (None, "[]") or not any(all(row[key] == job[key] for key in job) for job in known):
         return False
     boot, start = row["process_start"].split(":")
-    runner = record(row["pid"])
-    names = " ".join(os.readlink(f"/proc/{row['pid']}/ns/{kind}") for kind in ("pid", "cgroup"))
-    return bool(runner and runner["state"] not in ("Z", "X") and runner["start"] == start and names == row["runner_ns"]
-                and Path("/proc/sys/kernel/random/boot_id").read_text().strip() == boot)
+    runner = record(row["pid"], scanning=True)
+    if not runner or runner["state"] in ("Z", "X") or runner["start"] != start or Path("/proc/sys/kernel/random/boot_id").read_text().strip() != boot:
+        return False
+    try:
+        return " ".join(os.readlink(f"/proc/{row['pid']}/ns/{kind}") for kind in ("pid", "cgroup")) == row["runner_ns"]
+    except OSError:  # it ended between the two reads
+        return False
 
 
 def signal_guards(fd):
