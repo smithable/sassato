@@ -710,6 +710,15 @@ test('a read of its kind that comes before the signal and is another slot\'s cos
   assert.equal(kit.worker(f),undefined,JSON.stringify(log));assert.equal(fake.termed(2),true);
 });
 
+test('a role moved from the workers setting to finish_roles just before the signal is judged again (T6690)',async t=>{
+  const under=({f})=>asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),finish_roles:[],pick_start_roles:[],workers_names:['builder'],workers:[{model:'claude-opus-5-5',advisor:null,number:0}]}));
+  const {f,io,log,ready,fake}=await idleHandover(t,{model:'claude-opus-5-5',before:under});json(await ready());
+  atSignal(io,()=>asHuman(f,()=>setWorkspaceSettings(f.s,{...workspaceSettings(f.s),workers_names:[],finish_roles:['builder']})));
+  await successorRound(f.s,Date.now(),io);
+  assert.match(log.find(e=>e.step==='back to ready')?.reason??'',/settings or the role changed before signal/,JSON.stringify(log));
+  assert.equal(worker(f).state,'ready');assert.equal(fake.termed(2),false);
+});
+
 test('a worker is made ready again only while it lives, and also when the guard could not be put together (T6554)',async t=>{
   await t.test('it ends while the write waits for its turn',async t=>{
     const {f,io,log,ready}=await idleHandover(t);json(await ready());

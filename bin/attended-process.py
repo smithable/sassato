@@ -215,7 +215,7 @@ def read_asked(connection, workspace, role, judged):
     """A read that may be this role's, asked for since the round judged them all (T6609, T6690; readsJudged in
     src/supervisor-reads.ts): the submission names the role, or asks the kind it is a slot of. Whether it is the role's to
     give is not worked out here: nothing is signalled, and the next round judges it by its own rules."""
-    # The same when who is a slot of what may have changed.
+    # The same when who is a slot of what may have changed, or whether the role is under the workers setting at all.
     if connection.execute("SELECT 1 FROM events WHERE workspace_id=? AND id>? AND (entity='workspace' AND action='settings-updated' OR entity='supervisor-policy' OR entity='role' AND entity_id=?) LIMIT 1", (workspace, judged['upto'], role)).fetchone():
         raise RuntimeError('The settings or the role changed before signal')
     for (detail,) in connection.execute("SELECT detail FROM events WHERE workspace_id=? AND id>? AND entity='task' AND action='submitted'", (workspace, judged['upto'])):
@@ -283,7 +283,7 @@ def signal_guards(fd):
             targeted = connection.execute("SELECT 1 FROM tasks WHERE workspace_id=? AND owner IS NULL AND for_role=? AND status NOT IN ('done','dropped',?) LIMIT 1", (guards['workspace'], role, parked)).fetchone()
             # T6609: mail sent after ready waits for the next generation; without a ready event all of it counts.
             mail = connection.execute("SELECT 1 FROM receipts r WHERE r.workspace_id=? AND r.recipient=? AND r.state!='done' AND NOT EXISTS (SELECT 1 FROM events e WHERE e.workspace_id=r.workspace_id AND e.entity='message' AND e.entity_id='M'||r.message_id AND e.action='sent' AND e.id>?) LIMIT 1", (guards['workspace'], role, guards.get('ready_event'))).fetchone()
-            if working or targeted or mail or (moved and read_asked(connection, guards['workspace'], role, guards['reads'])):
+            if working or targeted or mail or read_asked(connection, guards['workspace'], role, guards['reads']):
                 raise RuntimeError('Work arrived before idle shutdown')
         progress = connection.execute("SELECT id,detail FROM events WHERE workspace_id=? AND entity='notification-progress' AND entity_id=? AND action='saved' ORDER BY id DESC LIMIT 1", (guards['workspace'], guards['roles'][0])).fetchone()
         expected = guards['notification_progress']
