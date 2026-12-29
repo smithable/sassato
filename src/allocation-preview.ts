@@ -22,7 +22,7 @@ export interface AllocationSnapshot {
   candidates: readonly Candidate[];
   template: {
     workspace: string; enabled: boolean; provider: string; model: string;
-    advisor: string | null; first: number; last: number;
+    advisor: string | null; modelVersion?: string; first: number; last: number;
     placementAllowed: boolean; providerReady: boolean; held: boolean;
   };
   checkout: { workspace: string; registered: boolean; allowed: boolean; free: boolean };
@@ -112,11 +112,11 @@ export function previewAllocation(s: AllocationSnapshot): Decision {
   if (template.enabled !== true || template.placementAllowed !== true) return refuse('template disabled or barred');
   const { model, provider, advisor, first, last } = template;
   const tier = isModelTier(task.needs);
-  if (!(tier ? modelTier(provider, model, advisor) === task.needs : fits(model, task.needs)) || provider !== providerOfFamily(model) ||
+  if (!(tier ? modelTier(provider, model, advisor, template.modelVersion ?? null, task.needs === 'tier-1' ? 'high' : null) === task.needs : fits(model, task.needs)) || provider !== providerOfFamily(model) ||
       (advisor !== null && (provider !== 'claude' || !['opus', 'sonnet'].includes(advisor))))
     return refuse('unsupported model, advisor or task class');
   if (tier && (task.ui === 'draft' || (task.ui === 'final-look' && task.workType === 'review')) && model !== 'astra') return refuse('UI drafts and final look are reserved for Astra');
-  if ((task.scope === 'architecture' || task.scope === 'business') && model !== 'fable') return refuse('decision is reserved for Fable');
+  if (task.scope === 'architecture' || task.scope === 'business') return refuse('Fable decisions require a named assignment');
   const prefix = advisor === null ? model : model + '-' + advisor;
   if (task.kind !== null && task.kind !== prefix + '-*') return refuse('preserve kind route');
   if (s.supervised >= 16 || s.policyRoles >= 32) return wait('enrollment limit');

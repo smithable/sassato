@@ -52,14 +52,14 @@ test('only pure model matching, with no ambient probes, writes or reservations',
 });
 
 test('synthetic allocation matches both tier providers and refuses missing advisors and reserved work', () => {
-  for (const [needs, provider, model, advisor] of [
-    ['tier-1', 'codex', 'astra', null], ['tier-1', 'claude', 'fable', null],
+  for (const [needs, provider, model, advisor, modelVersion] of [
+    ['tier-1', 'codex', 'astra', null], ['tier-1', 'claude', 'opus', null, 'claude-opus-5-6'],
     ['tier-2', 'codex', 'sol', null], ['tier-2', 'claude', 'opus', null],
     ['tier-3', 'codex', 'terra', null], ['tier-3', 'claude', 'sonnet', 'opus'],
   ]) {
     const s = snapshot();
     s.task.needs = needs;
-    Object.assign(s.template, { provider, model, advisor });
+    Object.assign(s.template, { provider, model, advisor, modelVersion });
     assert.equal(preview(s).outcome, 'proposed');
   }
   const s = snapshot();
@@ -70,6 +70,8 @@ test('synthetic allocation matches both tier providers and refuses missing advis
   s.task.ui = 'final-look';
   s.task.workType = 'review';
   Object.assign(s.template, { provider: 'claude', model: 'fable' });
+  assert.equal(preview(s).outcome, 'refused');
+  Object.assign(s.template, { model: 'opus', modelVersion: 'claude-opus-5-6' });
   assert.match(preview(s).reason, /Astra/);
   s.task.target = 'fable-1';
   assert.equal(preview(s).reason, 'preserve named route');

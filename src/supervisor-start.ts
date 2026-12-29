@@ -15,7 +15,7 @@ import { attendedConfiguration } from './attended.js';
 import { checkCodexVersion, coordinators, roleAdvisor, workspaceSettings } from './workspace-settings.js';
 import { SUPERVISED } from './supervisor-kind.js';
 import { isModelTier } from './model-needs.js';
-import { placementCheck } from './placement.js';
+import { familyOf, placementCheck } from './placement.js';
 import { startEffort } from './task-effort.js';
 import { getSupervisorPolicy } from './supervisor-policy.js';
 import { assertRead, type ReadRef } from './supervisor-reads.js';
@@ -44,16 +44,16 @@ export interface Asked extends Partial<RunsOn> { /** T4727: a start for the read
 
 /** What a start runs on (T4726). No effort here: the task's is one the provider does not know, which the start refuses. */
 export interface RunsOn { provider: string; model: string | null; advisor: string | null; effort?: string | null }
-export function runsOn(s: Store, role: string, task: string): RunsOn {
+export function runsOn(s: Store, role: string, task: string, read = false): RunsOn {
   const { provider, model } = s.role(role);
   let effort: string | null | undefined;
-  try { effort = startEffort(s, role, task).effort; } catch { /* said by the start itself, with its reason */ }
+  try { effort = startEffort(s, role, task, s.role(role), read).effort; } catch { /* said by the start itself, with its reason */ }
   return { provider, model: model ?? null, advisor: roleAdvisor(workspaceSettings(s), role), ...(effort === undefined ? {} : { effort }) };
 }
 
 /** The one writer of a request, for every route that asks for a start: inside the caller's transaction. Returns its id. */
 export const askStart = (s: Store, role: string, detail: Row & { task: string; checkout: string }): number =>
-  s.event(START, role, 'requested', { ...detail, ...runsOn(s, role, detail.task) });
+  s.event(START, role, 'requested', { ...detail, ...runsOn(s, role, detail.task, !!detail.read) });
 
 /** What a captured configuration and the effort chosen for it really launch: a later read of the role says nothing of them. */
 export function launchesOn(configuration: Row, effort: string | null): RunsOn {
@@ -63,7 +63,7 @@ export function launchesOn(configuration: Row, effort: string | null): RunsOn {
 
 /** The start runs on what its request says, or it is refused: by the records, or by what was captured. A request of an older
  * build does not say. */
-export function assertRunsOn(s: Store, role: string, asked: Asked, now = runsOn(s, role, asked.task)): void {
+export function assertRunsOn(s: Store, role: string, asked: Asked, now = runsOn(s, role, asked.task, !!asked.read)): void {
   if (asked.advisor === undefined) return;
   for (const key of ['provider', 'model', 'advisor', 'effort'] as const)
     check(now[key] === asked[key], `The start was asked for with ${key} ${asked[key] ?? 'not set'}, and ${role} would now run with ${now[key] ?? 'not set'}: ask again`, 4);
@@ -126,13 +126,13 @@ export function startable(s: Store, role: string, task: string | undefined, chec
   }, 'Once the launcher is gone, have a human close the waiter enrollment with watch-close.');
   verify('task', () => {
     check(task, 'Choose a task with --task');
-    if (asked?.read) return assertRead(s, role, task, asked.read, { model: asked.model ?? null, advisor: asked.advisor ?? null });
+    if (asked?.read) return assertRead(s, role, task, asked.read, { model: asked.model ?? null, advisor: asked.advisor ?? null, effort: asked.effort });
     const t = s.task(task);
     check(t.owner === role && ['open', 'doing', 'review'].includes(t.status) && !t.human_only, 'The task must be assigned to the role and open, doing or in review', 4);
     if (t.status === 'open' && t.not_before && t.not_before > now()) check(false, delayText({ task, not_before: t.not_before }), 4);
     if (t.status === 'open') check(isOwnedUnblockedOpenTask(s, t, role), 'The open task has an unresolved blocker', 4);
-    if (isModelTier(t.needs) || t.scope === 'architecture' || t.scope === 'business') {
-      const refusal = placementCheck(s, { act: 'take', role, task: t }).find(f => f.level === 'refuse');
+    if (isModelTier(t.needs) || t.scope === 'architecture' || t.scope === 'business' || familyOf(s.role(role).model) === 'fable') {
+      const refusal = placementCheck(s, { act: 'take', role, task: t, starting: true }).find(f => f.level === 'refuse');
       check(!refusal, `Placement refuses ${role} for ${task}: ${refusal?.text}`, 4);
     }
   }, 'Assign the role an eligible task, resolve its blockers, and use --task to select it if needed.');

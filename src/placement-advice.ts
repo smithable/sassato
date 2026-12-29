@@ -61,7 +61,7 @@ export function pickWithAdvice(s: Store, options: PickOptions = {}, now = Date.n
             return { state: 'preserve', reason: 'Existing task route, kind or reservation' };
           }
           // Use the ordinary pick's first fitting model class for this line.
-          const usual = newWorkerKinds(s, line.needs).find(subject => !placementCheck(s, { act: 'take', role: 'new worker', task, subject }).some(f => f.level === 'refuse'));
+          const usual = newWorkerKinds(s, task).find(subject => !placementCheck(s, { act: 'take', role: 'new worker', task, subject }).some(f => f.level === 'refuse'));
           const source = usual ? usage.find(entry => entry.provider === providerOfFamily(usual.family)) : undefined;
           if (!source || source.placement === 'unknown') return { state: 'unknown', reason: 'The usual provider or its headroom is uncertain' };
           if (source.placement === 'normal') return { state: 'ordinary', reason: `${source.provider} has normal headroom` };

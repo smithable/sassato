@@ -17,6 +17,7 @@ import { getSupervisorPolicy } from './supervisor-policy.js';
 import { assertRead, tellReaders } from './supervisor-reads.js';
 import { blockedRole } from './supervisor-successor.js';
 import { askStart, START, type Asked } from './supervisor-start.js';
+import { startEffort } from './task-effort.js';
 import { change, pendingHandoff } from './tasks.js';
 import { countOf, label, nameFits, placesOf, same, unfit, wouldDecide, type Model, type Would } from './workers.js';
 import { MAX_WORKERS, workspaceSettings } from './workspace-settings.js';
@@ -75,7 +76,7 @@ function start(s: Store, x: Would): Row {
   let request: number;
   // A read: the task stays its author's, and the request names the submission instead.
   if (x.read) {
-    assertRead(s, role, x.id, x.read, x.start!);
+    assertRead(s, role, x.id, x.read, { ...x.start!, effort: startEffort(s, role, x.id, s.role(role), true).effort });
     return { task: x.id, role, model: label(x.start!), read: x.read.submission, request: askStart(s, role, { task: x.id, checkout, by: WORKERS_BY, read: x.read }) };
   }
   if (row.for_kind && !named) {
@@ -136,8 +137,8 @@ export function assertBySetting(s: Store, role: string, asked: Asked): void {
   check(names.includes(role), `A start by the workers setting is asked for ${role}, which is no longer under it`, 4);
   const m: Model = { model: String(asked.model), advisor: asked.advisor ?? null }, entry = workers.find((e) => same(e, m)), count = countOf(placesOf(s), m);
   check(entry && count <= entry.number, `${label(m)} has ${count} places taken of ${entry?.number ?? 0}, this start's among them: its number was lowered since`, 4);
-  if (asked.read) return assertRead(s, role, asked.task, asked.read, m);
+  if (asked.read) return assertRead(s, role, asked.task, asked.read, { ...m, effort: asked.effort });
   check(!entry.reviews_only, `${label(m)} is for reviews only now`, 4);
-  const row = s.task(asked.task), why = unfit(s, row, m, !(asked as Asked & { picked?: boolean }).picked);
+  const row = s.task(asked.task), why = unfit(s, row, m, !(asked as Asked & { picked?: boolean }).picked, role);
   check(!why, `${label(m)} ${why?.text} (${asked.task})`, 4);
 }

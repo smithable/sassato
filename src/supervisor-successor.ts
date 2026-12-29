@@ -527,7 +527,7 @@ async function startFirst(s: Store, role: string, now: number, io: RoundIo, cont
     units.show(probe);
     const configuration = startConfiguration(s, role);
     // T3133: the effort this start passes, decided now so that one the provider does not know refuses before any intent.
-    effort = startEffort(s, role, asked.task);
+    effort = startEffort(s, role, asked.task, s.role(role), !!asked.read);
     io.log({ event: 'effort', role, task: asked.task, effort: effort.effort, source: effort.source });
     verifySupervisedOptions(configuration, effort.effort);
     // What was captured, not the records again: a change made and undone between the two reads is seen only here.
@@ -584,7 +584,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
   const idle = !!idleRequest(s,w);
   const transferring = hasPendingRetirementHandoff(s, w);
   if (idle) check(idleWorkFinished(s,w), 'Work arrived after the idle handover request', 4);
-  let effort = idle || transferring ? undefined : startEffort(s, role, context.task_id as string, roleAtNextStart(s, role));
+  let effort = idle || transferring ? undefined : startEffort(s, role, context.task_id as string, roleAtNextStart(s, role), !!context.read);
   if (effort) io.log({ event: 'effort', role, task: context.task_id, generation: old.generation + 1, effort: effort.effort, source: effort.source });
   // A runtime directory or interpreter that cannot be used is found now, not after the predecessor is gone.
   if (supervised && !idle && !transferring) supervisedRuntime(s.path, old.id, old.generation + 1);
@@ -643,7 +643,7 @@ async function replace(s: Store, role: string, now: number, io: RoundIo, policy:
     const changed = changeOf(s, role, w.id as string, secret.generation);
     if (changed) {
       io.log({ event: 'actuation', role, step: 'settings', generation: secret.generation, ...changed });
-      effort = startEffort(s, role, context.task_id as string);
+      effort = startEffort(s, role, context.task_id as string, s.role(role), !!context.read);
     }
     recordEffort(s, role, secret, effort);
     check(enrolled(s, role), SWITCHED_OFF, 4);

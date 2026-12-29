@@ -115,7 +115,7 @@ export function contextOf(s: Store, role: string, row: Row, now: number, worker:
   return hit ? { task: `T${hit.id}`, area: areas(hit).filter((a) => mine.includes(a)).join(',') || null, dependency: deps.has(Number(hit.id)), at: hit.at } : undefined;
 }
 
-const classesOf = (s: Store, role: string): string[] => once(['classes', role], () => roleClasses(s, role));
+const classesOf = (s: Store, role: string): string[] => once(['classes', role], () => roleClasses(s, role, !liveWorker(s, role)));
 
 /** Why the role cannot take this task now, or undefined when it can: model fit, the placement rules, a STOP, the barred roles. */
 function unfit(s: Store, role: string, row: Row, barred: string[]): string | undefined {
@@ -123,7 +123,7 @@ function unfit(s: Store, role: string, row: Row, barred: string[]): string | und
   if (once(['stop', role], () => activeStop(s, [role]))) return `a STOP is active for ${role}`;
   const r = once(['role', role], () => s.role(role)), needs = row.needs ?? 'opus';
   if (!classesOf(s, role).includes(needs)) return `${role} (${r.provider} ${r.model ?? 'no model'}) does not do ${needs}`;
-  const refused = placementCheck(s, { act: 'take', role, task: row }).find((f) => f.level === 'refuse');
+  const refused = placementCheck(s, { act: 'take', role, task: row, starting: !liveWorker(s, role) }).find((f) => f.level === 'refuse');
   return refused ? `placement refuses ${role}: ${refused.text}` : undefined;
 }
 

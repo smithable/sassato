@@ -872,6 +872,27 @@ test('a human\'s start brings up a first supervised generation, once, which take
   assert.equal(worker(f).generation,2);
 });
 
+for (const [tier, configured, explicit, expected] of [
+  ['tier-1', 'medium', 'medium', 'high'],
+  ['tier-2', 'high', undefined, 'medium'],
+]) test(`an Opus ${tier} start records and passes ${expected} effort`, async t => {
+  const { f, fake, io, ask, outcome } = unstarted(t);
+  asHuman(f, () => {
+    setRole(f.s, 'builder', { reasoning_effort: configured });
+    updateTask(f.s, f.task.id, { version: f.s.task(f.task.id).version, needs: tier, effort: explicit });
+  });
+  json(ask());
+  assert.equal(outcome()[0].effort, expected);
+  await successorRound(f.s, Date.now(), io);
+  assert.deepEqual(outcome().map(row => row.action), ['requested', 'started']);
+  await until(() => existsSync(fake.seen), 'the inert provider received its arguments');
+  const { argv, env } = JSON.parse(readFileSync(fake.seen, 'utf8'));
+  assert.equal(argv[argv.indexOf('--effort') + 1], expected);
+  assert.equal(env.SASSATO_ASKED_EFFORT, expected);
+  const event = f.s.get("SELECT detail FROM events WHERE entity='supervisor-replace' AND entity_id='builder' AND action='effort'");
+  assert.equal(JSON.parse(event.detail).effort, expected);
+});
+
 test('a start is refused to anyone but a human, and for a role that is not fully switched on or does not hold the task',async t=>{
   const {f,ask,outcome}=unstarted(t);
   refused(ask(['--as','reviewer']),/human/i);

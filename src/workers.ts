@@ -21,6 +21,7 @@ import { sessionsGone } from './supervisor-sessions.js';
 import { openStart, placesTaken, rolesAsked } from './supervisor-start.js';
 import { providerHold } from './usage-readings.js';
 import { freeName, onOffer, taskHeld } from './supervisor-workers.js';
+import { effortForTask } from './task-effort.js';
 import { coordinators, MAX_WORKERS, roleAdvisor, saveWorkers, underWorkers, workspaceSettings, type WorkerEntry } from './workspace-settings.js';
 
 export type Model = Pick<WorkerEntry, 'model' | 'advisor'>;
@@ -41,7 +42,7 @@ export function parseModel(value: string): Model {
   const provider = providerOfFamily(familyOf(model));
   check(provider === 'claude' || provider === 'codex', `${model}: only Claude and Codex workers run under the supervisor`);
   check(!advisor || provider === 'claude' && providerOfFamily(familyOf(advisor)) === 'claude', 'Only a Claude model has an advisor, a Claude model too');
-  check(classesFor(provider, model, advisor).length, `${label({ model, advisor })} does no class of task`);
+  check(familyOf(model) === 'fable' || classesFor(provider, model, advisor).length, `${label({ model, advisor })} does no class of task`);
   return { model, advisor };
 }
 export function parseNumber(value: string): number {
@@ -154,7 +155,8 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
     const last = areasClosedLast(s, place.role);
     // Not one that is on offer already: that worker has not answered yet.
     const next = rows.find((row) => !given.has(row.id) && !onOffer(s, row, now) && !row.owner && !row.for_role && String(row.area ?? '').split(',').some((a) => a && last.includes(a))
-      && !said(s, w, 'offered', `T${row.id}`) && !readsOnly(place) && !unfit(s, row, place) && !noRoomNow(s, row, room, heavyGiven));
+      && !said(s, w, 'offered', `T${row.id}`) && !readsOnly(place) && !placementCheck(s, { act: 'take', role: place.role, task: row }).some(f => f.level === 'refuse') &&
+      !unfit(s, row, place) && !noRoomNow(s, row, room, heavyGiven));
     if (!next) { say('retire', 'no ready task on the same files', 'none'); continue; }
     give(next);
     say(`offer T${next.id}`, 'on the same files', 'offer');
@@ -170,7 +172,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
     else for (const entry of entries) {
       const slot = kind ? kindSubject(kind) : undefined, family = familyOf(entry.model);
       if (target ? !nameFits(target, entry) : slot!.family !== family || slot!.advisor_family && slot!.advisor_family !== familyOf(entry.advisor)) continue;
-      const why = readRefused(s, read, target ?? 'new reader', entry), count = taken(entry), held = providerHold(s, providerOfFamily(family)!, now);
+      const why = readRefused(s, read, target ?? 'new reader', { ...entry, effort: effortForTask(read.row, { provider: providerOfFamily(family), model: entry.model }, true).effort }), count = taken(entry), held = providerHold(s, providerOfFamily(family)!, now);
       if (why) waits.push({ key: `unfit:${label(entry)}`, text: `${label(entry)} may not read it: ${why}` });
       else if (count >= entry.number) waits.push({ key: `full:${label(entry)}`, text: `${label(entry)} ${count} of ${entry.number}` });
       else if (held) waits.push({ key: `held:${label(entry)}`, text: `${label(entry)} held, ${held}` });
@@ -210,7 +212,7 @@ export function wouldDecide(s: Store, { now = Date.now(), room, acting = false, 
     if (kept) { waits.push({ key: 'kept', text: kept }); models = []; }
     if (target && activeStop(s, [target])) { waits.push({ key: 'stop', text: `a STOP is active for ${target}` }); models = []; }
     for (const entry of models) {
-      const why = unfit(s, row, entry, !!target);
+      const why = unfit(s, row, entry, !!target, target ?? undefined);
       if (why) { if (why.rule || target) waits.push({ key: `unfit:${label(entry)}`, text: `${label(entry)} ${why.text}` }); continue; }
       // T4727: what is ready here is a task to do, never a read of someone's work.
       if (entry.reviews_only) { waits.push({ key: `reads:${label(entry)}`, text: `${label(entry)} reviews only` }); continue; }
@@ -255,14 +257,17 @@ export function finishBySetting(s: Store, w: Row, io: Io = {}): Would | undefine
 
 /** Why this model may not do the task: its class or kind (`rule` false: another kind of work), or a placement rule. Work
  * named for a role keeps an older class or a kind that does not fit: whoever named it chose so. A tier always holds. */
-export function unfit(s: Store, row: Row, m: Model, named = false): { rule: boolean; text: string } | undefined {
+export function unfit(s: Store, row: Row, m: Model, named = false, role = 'new worker'): { rule: boolean; text: string } | undefined {
   const family = familyOf(m.model), advisor_family = familyOf(m.advisor), provider = providerOfFamily(family) ?? null, needs = String(row.needs ?? 'opus');
-  if ((!named || isModelTier(needs)) && !classesFor(provider, m.model, m.advisor).includes(needs)) return { rule: false, text: `does not do ${needs}` };
+  let effort: string | null;
+  try { effort = effortForTask(row, { provider, model: m.model }).effort; }
+  catch (error) { return { rule: true, text: (error as Error).message }; }
+  if ((!named || isModelTier(needs)) && !classesFor(provider, m.model, m.advisor, effort).includes(needs)) return { rule: false, text: `does not do ${needs}` };
   if (row.for_kind && !named) {
     const kind = kindSubject(String(row.for_kind));
     if (kind.family !== family || kind.advisor_family && kind.advisor_family !== advisor_family) return { rule: false, text: `is not ${row.for_kind}` };
   }
-  const refused = placementCheck(s, { act: 'take', role: 'new worker', task: row, subject: { provider, family, advisor_family, model: m.model } }).find((f) => f.level === 'refuse');
+  const refused = placementCheck(s, { act: 'take', role, task: row, subject: { provider, family, advisor_family, model: m.model, effort } }).find((f) => f.level === 'refuse');
   return refused ? { rule: true, text: `refused: ${refused.text}` } : undefined;
 }
 

@@ -34,11 +34,11 @@ const enabled = (s: Store, role: string): boolean => !underWorkers(s, role) && !
 const placementRole = (s: Store, role: string): boolean => !underWorkers(s, role) && !!workspaceSettings(s).placement_roles?.includes(role);
 
 /** The pick's tasks for a new worker that this role's model does, in the pick's order, and the pick's reason for none. */
-function free(s: Store, role: string, room: Room): { lines: PickLine[]; reason: string } {
-  const got = pick(s, { ...room, slots: 1000, needs: roleClasses(s, role) });
+function free(s: Store, role: string, room: Room, starting = false): { lines: PickLine[]; reason: string } {
+  const got = pick(s, { ...room, slots: 1000, needs: roleClasses(s, role, starting) });
   // T4155: work for a kind only for a slot of it that its placement takes.
   const fits = (p: PickLine) => (!p.kind || slotOf(s, role, p.kind)) &&
-    ((!p.kind && !isModelTier(p.needs)) || !placementCheck(s, { act: 'take', role, task: s.task(p.task) }).some((f) => f.level === 'refuse'));
+    ((!p.kind && !isModelTier(p.needs)) || !placementCheck(s, { act: 'take', role, task: s.task(p.task), starting }).some((f) => f.level === 'refuse'));
   return { lines: got.picked.filter((p) => p.to === 'new worker' && fits(p)), reason: got.reason ?? 'no open task fits' };
 }
 
@@ -99,7 +99,7 @@ export function startNext(s: Store, role: string, checkout: string, room: Room =
       if (!isOwnedUnblockedOpenTask(s, { ...arrived, owner: role }, role)) return { reason: `T${arrived.id} came for the role and cannot be started` };
       row = arrived; picked = false; reason = 'came for the role';
     } else {
-      const { lines, reason: none } = free(s, role, room);
+      const { lines, reason: none } = free(s, role, room, true);
       if (!lines[0]) return { reason: none };
       row = s.task(lines[0].task); reason = lines[0].why;
     }
@@ -150,15 +150,15 @@ export function assertFinishStart(s: Store, role: string, asked: Finish): void {
         `${asked.task} was held after ${role}'s generation ${retired.generation} retired, and that is no longer the role's latest retirement`, 4);
     }
     check(slotOf(s, role, asked.reserved.kind), `${role} is no longer a slot of ${asked.reserved.kind}`, 4);
-    const refusal = placementCheck(s, { act: 'take', role, task: row }).find((f) => f.level === 'refuse');
+    const refusal = placementCheck(s, { act: 'take', role, task: row, starting: true }).find((f) => f.level === 'refuse');
     check(!refusal, `Placement refuses ${role} for ${asked.task}: ${refusal?.text}`, 4);
   }
   if (!asked.picked) return;
   const r = s.role(role), needs = s.task(asked.task).needs ?? 'opus';
   check(r.provider === asked.provider && r.model === asked.model, `${asked.task} was picked for ${asked.provider} ${asked.model}, and ${role} is now ${r.provider} ${r.model}`, 4);
-  check(roleClasses(s, role).includes(needs), `${asked.task} now needs ${needs}, which ${role} (${r.model}) does not do`, 4);
+  check(roleClasses(s, role, true).includes(needs), `${asked.task} now needs ${needs}, which ${role} (${r.model}) does not do`, 4);
   if (isModelTier(needs)) {
-    const refusal = placementCheck(s, { act: 'take', role, task: s.task(asked.task) }).find(f => f.level === 'refuse');
+    const refusal = placementCheck(s, { act: 'take', role, task: s.task(asked.task), starting: true }).find(f => f.level === 'refuse');
     check(!refusal, `Placement refuses ${role} for ${asked.task}: ${refusal?.text}`, 4);
   }
 }

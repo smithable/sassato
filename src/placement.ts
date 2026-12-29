@@ -5,12 +5,18 @@
 // what a check reads of history is recorded (snapshots in events) or rebuilt from events, never
 // taken from a role's row as it is today.
 import { currentPrincipal } from './principal-history.js';
+import { processIdentity } from './coordination.js';
 import { AppError, check } from './errors.js';
 import { modelKey } from './merges.js';
-import { geminiModelRefusal, isGeminiModel, isModelTier, modelTier, TASK_SCOPES } from './model-needs.js';
+import { geminiModelRefusal, isFableScope, isGeminiModel, isModelTier, isOpus56, isTopReader, modelTier, TASK_SCOPES } from './model-needs.js';
 import { type Row, type Store } from './storage.js';
 import { workspaceSettings } from './workspace-settings.js';
 import { assertTakes, CATEGORIES, NEEDS, TYPES } from './tasks.js';
+import { effortForTask, isCritical, recordedEffort } from './task-effort.js';
+import { readyRows } from './pick.js';
+import { slotOf } from './kinds.js';
+
+export { isCritical };
 
 export const ACTS = ['route', 'take', 'read'] as const;
 export type Act = typeof ACTS[number];
@@ -22,9 +28,9 @@ const STALE_MINUTES = 30;
 export const RULE_PREFIX = 'placement.';
 
 export interface Finding { level: 'warn' | 'refuse'; rule: string; text: string; report?: boolean }
-export interface Snapshot { principal_id?: string; incarnation?: number; generation?: number; alias?: string; model: string | null; advisor: string | null; family: string | null; advisor_family: string | null; session: string | null }
+export interface Snapshot { principal_id?: string; incarnation?: number; generation?: number; alias?: string; model: string | null; advisor: string | null; family: string | null; advisor_family: string | null; session: string | null; effort?: string | null }
 /** advisor_unknown: no record says whether there was an advisor (advisor_family is then null, and not "none"). */
-interface Who { family: string | null; advisor_family: string | null; advisor_unknown?: boolean; provider?: string | null; model?: string | null }
+export interface Who { family: string | null; advisor_family: string | null; advisor_unknown?: boolean; provider?: string | null; model?: string | null; effort?: string | null }
 interface Author extends Who { role: string | null; session: string | null; at: string; source: string }
 
 /** A model's family: claude-opus-5-5 is opus, gpt-6.3-astra is astra, a bare family word is itself; anything else is unknown (null). */
@@ -42,16 +48,26 @@ export function familyOf(value: unknown): string | null {
 const settingsAdvisor = (settings: Row | undefined, role: string): string | null =>
   settings?.advisor && Object.hasOwn(settings.advisor, role) ? String(settings.advisor[role]) : null;
 
+function runningConfiguration(s: Store, role: string): { model?: string; effort: string | null } | undefined {
+  const w = s.get("SELECT id,generation,pid,process_start,context FROM managed_workers WHERE workspace_id=? AND role=? AND state IN ('running','draining')", s.ws, role);
+  if (!w?.pid || !w.process_start || processIdentity(w.pid) !== w.process_start) return undefined;
+  const config = JSON.parse(String(w.context)).configuration;
+  return { model: config?.model,
+    effort: config?.model ? recordedEffort(s, role, { worker_id: w.id, generation: w.generation })?.effort ?? null : null };
+}
+
 /** The actor's model and advisor now, as a write records it in its event. */
 export function snapshotOf(s: Store, role: string): Snapshot {
   const r = s.role(role);
   const p = role.startsWith('@') ? currentPrincipal(s,role) : undefined;
   const advisor = p ? p.advisor : settingsAdvisor(workspaceSettings(s) as unknown as Row, role);
-  const model = p ? p.model : r.model ?? null;
+  const running = r.provider === 'claude' ? runningConfiguration(s, role) : undefined;
+  const model = p ? p.model : running?.model ?? r.model ?? null;
   if (p) check(familyOf(model) && (!advisor || familyOf(advisor)), 'Unknown worker or advisor family', 4);
   const session = s.get('SELECT id FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL', s.ws, role);
   return { ...(p ? { principal_id:p.principal_id, incarnation:p.incarnation, generation:p.generation, alias:p.alias } : {}),
-    model, advisor, family: familyOf(model), advisor_family: familyOf(advisor), session: session ? `S${session.id}` : null };
+    model, advisor, family: familyOf(model), advisor_family: familyOf(advisor), session: session ? `S${session.id}` : null,
+    ...(running ? { effort: running.effort } : {}) };
 }
 
 const parse = (detail: string): Row => { try { return JSON.parse(detail); } catch { return {}; } };
@@ -77,23 +93,23 @@ export function modelAt(s: Store, role: string, at: string): Who & { model: stri
 
 const recorded = (detail: Row, role: string | null, at: string, s: Store): Who & { session: string | null } => {
   const snap = detail.actor_model as Snapshot | undefined;
-  if (snap && typeof snap === 'object') return { family: snap.family ?? familyOf(snap.model), advisor_family: snap.advisor_family ?? familyOf(snap.advisor), session: snap.session ?? null };
+  if (snap && typeof snap === 'object') return { model: snap.model, effort: snap.effort, family: snap.family ?? familyOf(snap.model), advisor_family: snap.advisor_family ?? familyOf(snap.advisor), session: snap.session ?? null };
   return role ? { ...modelAt(s, role, at), session: null } : { family: null, advisor_family: null, advisor_unknown: true, session: null };
 };
 
 /** Who wrote the task's work: the models in its merges' trailers (with the merging role's advisor then), then the roles that submitted it, then the pending submitter. */
 export function authorsOf(s: Store, task: Row, pending?: string): Author[] {
   const out: Author[] = [];
-  for (const m of s.all(`SELECT a.model,a.role,g.merged_at,g.repository,g.number FROM merge_tasks t JOIN merges g ON g.id=t.merge_id JOIN merge_authors a ON a.merge_id=g.id
+  for (const m of s.all(`SELECT a.model,a.effort,a.role,g.merged_at,g.repository,g.number FROM merge_tasks t JOIN merges g ON g.id=t.merge_id JOIN merge_authors a ON a.merge_id=g.id
     WHERE t.workspace_id=? AND t.task_id=? ORDER BY g.merged_at`, s.ws, task.id)) {
     const role = m.role ? String(m.role) : null, then = role ? recordedAt(s, `${m.repository}#${m.number}`, role, m.merged_at) : undefined;
-    out.push({ role, family: familyOf(m.model), advisor_family: then?.advisor_family ?? null, advisor_unknown: role ? then?.advisor_unknown : true, session: then?.session ?? null, at: m.merged_at, source: `merge ${m.repository}#${m.number}` });
+    out.push({ role, model: m.model, effort: m.effort, family: familyOf(m.model), advisor_family: then?.advisor_family ?? null, advisor_unknown: role ? then?.advisor_unknown : true, session: then?.session ?? null, at: m.merged_at, source: `merge ${m.repository}#${m.number}` });
   }
   for (const e of s.all("SELECT actor,created_at,detail FROM events_all WHERE workspace_id=? AND entity='task' AND entity_id=? AND action='submitted' ORDER BY id", s.ws, `T${task.id}`)) {
     const who = recorded(parse(e.detail), e.actor, e.created_at, s);
     out.push({ role: e.actor, ...who, at: e.created_at, source: 'submitted' });
   }
-  if (pending) { const snap = snapshotOf(s, pending); out.push({ role: pending, family: snap.family, advisor_family: snap.advisor_family, session: snap.session, at: new Date().toISOString(), source: 'submitting' }); }
+  if (pending) { const snap = snapshotOf(s, pending); out.push({ role: pending, ...snap, at: new Date().toISOString(), source: 'submitting' }); }
   return out;
 }
 // The snapshot the merge's record kept for an author role, else the history rebuilt at the merge.
@@ -226,7 +242,6 @@ export function isBuild(row: Row): boolean | null {
   if (!BUILD_CATEGORIES.includes(row.category)) return false;
   return row.work_type ? !NOT_BUILD_TYPES.includes(row.work_type) : null;
 }
-export const isCritical = (row: Row): boolean => Number(row.critical) === 1 || row.category === 'sassato' || row.needs === 'core';
 function holds(m: Record<string, unknown>, f: Facts, role: string | null): boolean {
   for (const [k, want] of Object.entries(m)) {
     const negate = k.startsWith('not_'), key = k.replace(/^not_/, '');
@@ -245,8 +260,16 @@ function holds(m: Record<string, unknown>, f: Facts, role: string | null): boole
 const fits = (e: Entry, who: Who & { role: string }, f: Facts): boolean =>
   (!e.role || e.role === who.role) && (!e.family || e.family === who.family) && (!e.advisor || e.advisor === who.advisor_family) && (!e.when || holds(e.when, f, who.role));
 
-/** subject stands for a worker not started yet (pick's new worker): its family and advisor, named by role in the text only. */
-export interface CheckInput { act: Act; role: string; task: Row; pending?: string; subject?: Who }
+/** A new launch is checked with its planned effort. Live claims and verdicts use the generation's recorded effort. */
+export interface CheckInput { act: Act; role: string; task: Row; pending?: string; subject?: Who; starting?: boolean }
+
+export function startSubject(s: Store, role: string, task: Row, read = false): Who {
+  const r = s.role(role);
+  const advisor = settingsAdvisor(workspaceSettings(s) as unknown as Row, role);
+  let effort: string | null = null;
+  try { effort = effortForTask(task, r, read).effort; } catch { /* Start admission reports provider effort errors. */ }
+  return { provider: r.provider, family: familyOf(r.model), model: r.model, advisor_family: familyOf(advisor), effort };
+}
 /** The findings for a role and a task as the write would leave it. Reads only. */
 export function placementCheck(s: Store, input: CheckInput): Finding[] {
   const { act, role, task } = input, r = input.subject ? { kind: 'agent', provider: null, model: null } as Row : s.role(role), out: Finding[] = [];
@@ -256,8 +279,11 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   const primary = new Set(authors.map(a => a.family).filter((x): x is string => !!x));
   const families = [...new Set(authors.flatMap(a => [a.family, a.advisor_family]).filter((x): x is string => !!x))];
   const f: Facts = { task, build: isBuild(task), critical: isCritical(task), authors, families, mixed: primary.size > 1, unknown: act === 'read' && (!authors.length || authors.some(a => !a.family || a.advisor_unknown)) };
-  const me = input.subject ? { ...input.subject, session: null, advisor: null } : snapshotOf(s, role), who = { role, family: me.family, advisor_family: me.advisor_family };
-  const provider = input.subject ? input.subject.provider : r.provider;
+  const plan = input.starting || ((act === 'route' || input.pending) && !input.subject &&
+    !s.get("SELECT 1 FROM managed_workers WHERE workspace_id=? AND role=? AND state='running' UNION ALL SELECT 1 FROM sessions WHERE workspace_id=? AND role=? AND ended_at IS NULL", s.ws, role, s.ws, role));
+  const subject = input.subject ?? (plan ? startSubject(s, role, task, act === 'read') : undefined);
+  const me = subject ? { ...subject, session: null, advisor: null } : snapshotOf(s, role), who = { role, family: me.family, advisor_family: me.advisor_family };
+  const provider = subject ? subject.provider : r.provider;
   const geminiModel = provider === 'gemini' ? me.model ?? null : null;
   if (me.family === 'gemini' && provider && provider !== 'gemini')
     out.push({ level: 'refuse', rule: 'gemini-model', text: 'A Gemini model requires the Gemini provider' });
@@ -269,9 +295,27 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
     if (act === 'read' && f.critical)
       out.push({ level: 'refuse', rule: 'gemini-critical', text: 'Gemini cannot provide the required read for critical or core work' });
   }
+  const fable = me.family === 'fable';
+  if (fable) {
+    const named = !task.for_kind && (task.for_role === role || (task.owner === role &&
+      (act === 'route' || s.get('SELECT 1 FROM tasks WHERE workspace_id=? AND id=? AND owner=?', s.ws, task.id, role))));
+    const privileged = act !== 'route' || !!s.actor && (s.acts(s.actor) || workspaceSettings(s).orchestrator === s.actor);
+    if (act === 'read' || task.work_type === 'review' || task.category === 'review')
+      out.push({ level: 'refuse', rule: 'fable-review', text: 'Fable does not review work' });
+    else if (provider !== 'claude' || isModelTier(task.needs) || !isFableScope(task.scope) || !named || !privileged)
+      out.push({ level: 'refuse', rule: 'fable-scope', text: 'Fable requires a named assignment by a human or the orchestrator for business or whole-setup architecture work without a tier' });
+  }
   if (isModelTier(task.needs)) {
-    if (act !== 'read' && modelTier(provider ?? null, me.family, me.advisor_family, geminiModel) !== task.needs) {
+    const tier = modelTier(provider ?? null, me.family, me.advisor_family, me.model ?? null, me.effort ?? null);
+    if (act !== 'read' && tier !== task.needs && !(me.family === 'opus' && tier === 'tier-1' && task.needs === 'tier-2')) {
       out.push({ level: 'refuse', rule: 'model-tier', text: `${role} (${(provider === 'gemini' ? me.model : me.family) ?? 'unknown'}${me.advisor_family ? ` with ${me.advisor_family}` : ''}) does not fit ${task.needs}` });
+    }
+    if (act === 'take' && !subject && me.family === 'opus' && tier === 'tier-1' && task.needs === 'tier-2' &&
+      !s.get("SELECT 1 FROM tasks WHERE workspace_id=? AND id=? AND status='doing' AND owner=?", s.ws, task.id, role)) {
+      const higher = readyRows(s).rows.find(row => row.needs === 'tier-1' && (!row.owner || row.owner === role) &&
+        (!row.for_role || row.for_role === role) && (!row.for_kind || slotOf(s, role, row.for_kind)) &&
+        !placementCheck(s, { act: 'take', role, task: row }).some(finding => finding.level === 'refuse'));
+      if (higher) out.push({ level: 'refuse', rule: 'opus-priority', text: `Tier-1 task T${higher.id} is ready for ${role}` });
     }
     const astraUi = (task.ui === 'draft' && act !== 'read') ||
       (task.ui === 'final-look' && (task.work_type === 'review' ? act !== 'read' : act === 'read'));
@@ -279,17 +323,20 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
       out.push({ level: 'refuse', rule: 'tier-ui', text: 'UI drafts and final look are reserved for Astra' });
     }
   }
-  if (act !== 'read' && (task.scope === 'architecture' || task.scope === 'business') && (provider !== 'claude' || me.family !== 'fable')) {
+  if (act !== 'read' && isFableScope(task.scope) && !fable) {
     out.push({ level: 'refuse', rule: 'tier-decision', text: `${task.scope} decisions are reserved for Fable` });
   }
   // Built-in: own work. The same session that contributed, or a family (an advisor's too) it counts as its own.
   if (act === 'read' && authors.length) {
     const since = authors.map(a => a.at).sort()[0];
-    const mine = input.subject ? new Set([me.family, me.advisor_family].filter((x): x is string => !!x)) : readerFamilies(s, role, since), shared = families.filter(x => mine.has(x));
+    const mine = subject ? new Set([me.family, me.advisor_family].filter((x): x is string => !!x)) : readerFamilies(s, role, since), shared = families.filter(x => mine.has(x));
     const sameSession = me.session && authors.some(a => a.session === me.session);
     if (sameSession) out.push({ level: 'refuse', rule: 'own-work', text: `${role} in ${me.session} contributed to T${task.id} and cannot read it` });
     else if (shared.length) out.push({ level: 'refuse', rule: 'own-work', text: `${role} counts ${shared.join(', ')} as its own, and T${task.id}'s authors include it: a model does not read its own work` });
   }
+  if (act === 'read' && f.critical && !fable && provider !== 'gemini' &&
+      !isTopReader(provider ?? null, me.family, me.model ?? null, me.effort ?? null))
+    out.push({ level: 'refuse', rule: 'critical-reader', text: 'Critical reviews require Astra or Opus 5.6 at recorded high or xhigh effort' });
   if (act === 'read' && f.unknown) out.push({ level: 'warn', rule: 'authors-unknown', text: `who wrote T${task.id} is not fully known (no merge or submission with a known model and advisor); the read is checked against what is known` });
   if (act === 'read' && !me.family) out.push({ level: 'warn', rule: 'model-unknown', text: `${role}'s model ${r.model ?? '(unset)'} has no known family` });
   // Role state is about a role something is routed to: a taker is the one acting, so it is not asked about itself.
@@ -321,16 +368,18 @@ export function placementCheck(s: Store, input: CheckInput): Finding[] {
   return out;
 }
 /** Preserve every legacy class and add the explicitly requested tier where it fits. */
-export function classesFor(provider: string | null, model: string | null, advisor: string | null = null): string[] {
+export function classesFor(provider: string | null, model: string | null, advisor: string | null = null, effort: string | null = null): string[] {
   const legacy = provider === 'codex' ? ['review'] : provider === 'claude' && /sonnet/.test(model ?? '') ? ['sonnet'] :
     provider === 'claude' && /opus/.test(model ?? '') ? ['opus', 'core'] : [];
-  const tier = modelTier(provider, familyOf(model), familyOf(advisor), model);
+  const family = familyOf(model), tier = modelTier(provider, family, familyOf(advisor), model, effort);
+  if (tier === 'tier-1' && family === 'opus') return [...legacy, tier, 'tier-2'];
   return tier ? [...legacy, tier] : legacy;
 }
 
-export function roleClasses(s: Store, role: string): string[] {
-  const { model, advisor } = snapshotOf(s, role);
-  return classesFor(s.role(role).provider, model, advisor);
+export function roleClasses(s: Store, role: string, starting = false): string[] {
+  const r = s.role(role), { model, advisor, effort } = snapshotOf(s, role);
+  return starting ? classesFor(r.provider, r.model, advisor, isOpus56(r.model) ? 'high' : null)
+    : classesFor(r.provider, model, advisor, effort);
 }
 
 /** Inventory and proposals only. Legacy core/read obligations and named work stay visible for manual decisions. */
@@ -383,7 +432,8 @@ export function drainReported(): string[] { const out = reported; reported = [];
 export function reportLine(line: string): void { reported.push(line); }
 export function enforcePlacement(s: Store, input: CheckInput, reason?: string, allowHumanOverride = true): Row | undefined {
   const findings = placementCheck(s, input), refusals = findings.filter(x => x.level === 'refuse');
-  if (refusals.length && !(allowHumanOverride && s.acts(s.requireActor()))) {
+  if (refusals.length && (refusals.some(finding => finding.rule === 'fable-scope' || finding.rule === 'fable-review') ||
+      !(allowHumanOverride && s.acts(s.requireActor())))) {
     const why = refusals.map(x => x.text).join('; ');
     throw new AppError(`Placement refused (${input.act} T${input.task.id} for ${input.role}): ${why}. A refusal has no override; a human decides, or the task goes to a role that fits (sassato placement check T${input.task.id} ROLE).`, 3, `placement ${input.act} T${input.task.id} ${input.role}: ${refusals.map(x => x.rule).join(', ')}`);
   }
@@ -399,12 +449,14 @@ export function takeRefused(s: Store, task: Row, role: string): boolean {
 }
 
 /** The kinds of worker a new worker for a task could be: the family and advisor of each agent role of the task's class. */
-export function newWorkerKinds(s: Store, needs: string): Who[] {
+export function newWorkerKinds(s: Store, task: Row): Who[] {
   const settings = workspaceSettings(s) as unknown as Row, seen = new Map<string, Who>();
-  for (const r of s.all("SELECT name,provider,model FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0 AND name NOT GLOB '@*' ORDER BY name", s.ws)) {
+  for (const r of s.all("SELECT name,provider,model,reasoning_effort FROM roles WHERE workspace_id=? AND kind='agent' AND viewer=0 AND name NOT GLOB '@*' ORDER BY name", s.ws)) {
     const advisor = settingsAdvisor(settings, r.name);
-    if (!classesFor(r.provider, r.model, advisor).includes(needs)) continue;
-    const who = { provider: r.provider, family: familyOf(r.model), advisor_family: familyOf(advisor), model: r.model };
+    let effort: string | null;
+    try { effort = effortForTask(task, r).effort; } catch { continue; }
+    if (!classesFor(r.provider, r.model, advisor, effort).includes(task.needs ?? 'opus')) continue;
+    const who = { provider: r.provider, family: familyOf(r.model), advisor_family: familyOf(advisor), model: r.model, effort };
     seen.set(`${who.provider}/${who.family}/${who.advisor_family}`, who);
   }
   return [...seen.values()];

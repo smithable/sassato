@@ -19,7 +19,7 @@ import { decideRuleProposal, exportRules, requireRulesLoaded, withdrawnRulePropo
 import { recordClosing } from './stats.js';
 import { mergesOf, pullRef } from './merges.js';
 import { isModelTier, TASK_NEEDS, type ModelTier } from './model-needs.js';
-import { enforcePlacement, placementCheck, snapshotOf, SCOPES, UI_STAGES, type Act } from './placement.js';
+import { enforcePlacement, isCritical, placementCheck, snapshotOf, SCOPES, UI_STAGES, type Act } from './placement.js';
 import { currentReservation, holdOf, isKind, kindRefusal, kindSubject, kindValue, launchedBy, namedSlot, requireSlots, slotOf, tierKindSubject } from './kinds.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { verifyAnswerAssertion, type AnswerAssertion, type AnswerCredential } from './page-answer-proof.js';
@@ -194,13 +194,11 @@ function placedTargets(s: Store, task: Row, reason?: string): Row {
 function placedKind(s: Store, task: Row, kind: string, act: Act, reason?: string, extra: { pending?: string } = {}): Row {
   let tier: ModelTier | undefined;
   if (act === 'read') {
-    if (isModelTier(task.needs) && task.ui === 'final-look' && task.work_type !== 'review') tier = 'tier-1';
+    if (isCritical(task) || (isModelTier(task.needs) && task.ui === 'final-look' && task.work_type !== 'review')) tier = 'tier-1';
   } else if (isModelTier(task.needs)) {
     tier = task.needs;
-  } else if (task.scope === 'architecture' || task.scope === 'business') {
-    tier = 'tier-1';
   }
-  const subject = tier ? tierKindSubject(s, kind, tier) : kindSubject(kind);
+  const subject = tier ? tierKindSubject(s, kind, task, tier, act === 'read') : kindSubject(kind);
   const result = enforcePlacement(s, { act, role: kind, task, subject, ...extra }, reason);
   return result ? { placement: result } : {};
 }
