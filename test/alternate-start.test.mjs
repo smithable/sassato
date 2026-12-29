@@ -173,12 +173,13 @@ test('the current-session interface verifies the reconciled process, session and
 });
 
 /** Starts a check whose first Git call waits, lets `meanwhile` happen while it does, and gives the check's answer. */
-async function during(f, meanwhile) {
+async function during(f, meanwhile, digest) {
   const probing = join(f.dir, 'probing'), go = join(f.dir, 'go');
   for (const path of [probing, go]) if (existsSync(path)) unlinkSync(path);
   const git = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
   writeFileSync(join(f.dir, 'git'), `#!/bin/sh\nif [ ! -e '${go}' ]; then touch '${probing}'; while [ ! -e '${go}' ]; do sleep 0.02; done; fi\nexec '${git}' "$@"\n`, { mode: 0o700 });
-  const child = spawn(process.execPath, [cli, 'supervise', 'alternate-check', '--file', f.file, '--as', 'human', '--workspace', 'demo', '--db', f.db, '--json'],
+  const child = spawn(process.execPath, [cli, 'supervise', 'alternate-check', '--file', f.file, '--as', 'human', '--workspace', 'demo', '--db', f.db, '--json',
+    ...(digest ? ['--profile-digest', digest] : [])],
     { env: f.env, stdio: ['ignore', 'pipe', 'pipe'] });
   const out = { stdout: '', stderr: '' };
   for (const key of ['stdout', 'stderr']) child[key].on('data', part => { out[key] += part; });
@@ -201,6 +202,11 @@ test('a slow probe holds no writer lock, and the launch lock stays (T6683)', asy
   }));
   assert.deepEqual(answer, passed(f.preview(answer.configuration_digest)));
   assert.equal(existsSync(launchLockPath(f.s, f.role)), false);
+});
+
+test('another codex on PATH during the probe is the one the digest is made of (T6683)', async t => {
+  const f = setup(t), digest = passed(f.preview()).configuration_digest;
+  refused(await during(f, () => { unlinkSync(f.provider); writeFileSync(f.provider, '#!/bin/sh\nexit 98\n', { mode: 0o700 }); }, digest), /configuration changed after review/);
 });
 
 const changes = {

@@ -91,7 +91,7 @@ export function checkAlternateStart(s: Store, file: string, expected?: string) {
   const { role, workspace } = profile;
   check(s.workspace === workspace, 'The alternate profile belongs to another workspace', 4);
   if (expected !== undefined) check(/^[0-9a-f]{64}$/.test(expected), 'Invalid alternate configuration digest', 4);
-  // The slow probes (Git, every process, PATH) run between two short transactions, never under the writer lock (T6683).
+  // The slow probes (Git, every process) run between two short transactions, never under the writer lock (T6683).
   // The launch lock is held from the first to the last, and must still be this one then: no other launch comes in between.
   const { release, first, lock } = s.tx(() => {
     assertNoOrdinaryLauncher(s, role);
@@ -100,7 +100,6 @@ export function checkAlternateStart(s: Store, file: string, expected?: string) {
   });
   try {
     const checkout = inspectCheckout(s, profile.checkout, first.current.working_dir);
-    const executable = realpathSync(resolveExecutable('codex', true));
     assertRawSessionsGone(checkout.checkout_root);
     return s.tx(() => {
       check(lock && launchLock(s, role) === lock, 'The launch lock was removed or replaced during the check', 4);
@@ -108,11 +107,13 @@ export function checkAlternateStart(s: Store, file: string, expected?: string) {
       check(current.working_dir === first.current.working_dir && supervisorDigest(registered) === supervisorDigest(first.registered),
         'The role or checkout changed during the check', 4);
       assertPhysicalIdentity(checkout);
+      const executable = realpathSync(resolveExecutable('codex', true));
       const stat = statSync(executable, { bigint: true });
       const configuration = { profile, current, policy, settings, checkout,
         executable, device: String(stat.dev), inode: String(stat.ino), changed: String(stat.ctimeNs) };
       const digest = supervisorDigest(configuration);
       check(expected === undefined || digest === expected, 'Alternate configuration changed after review', 4);
+      check(!activeStop(s, [role, policy.controller_role]), 'STOP prevents alternate admission', 4);
       return { role, task: profile.task, provider: 'codex', checkout: profile.checkout,
         configuration_digest: digest, state: 'offline-only' as const };
     });
