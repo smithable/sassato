@@ -57,6 +57,7 @@ export class Store {
   /** Whether this connection has written in a transaction that is still open: what it reads now may yet be undone. */
   get uncommitted(): boolean { return this.depth > 0 && this.changes() !== this.changesAtBegin; }
   private statements = new Map<string, StatementSync>();
+  private deferred: (() => void)[] = [];
   private authorizedWriter:{workspace:number;actor:string|null}|null=null;
   private readonly credentials:ManagedCredentials;
   private busyExhausted = false;
@@ -94,10 +95,12 @@ export class Store {
   }
   close(): void { this.db.close(); }
   authenticateManaged():void { assertManagedIdentity(this,this.credentials); }
-  writableFork():Store {
+  /** A second connection as this one. With `busyTimeout` it waits that long for a writer and never retries. */
+  writableFork(busyTimeout?:number):Store {
     check(this.path!==':memory:','Runtime observation needs a file-backed coordination database',4);
-    const fork=new Store(this.path,this.actor??undefined,{managedCredentials:this.credentials,managedWriteMode:this.managedWriteMode,onBusy:this.onBusy});
-    fork.use(this.workspace);fork.relay=this.relay;return fork;
+    const fork=new Store(this.path,this.actor??undefined,{managedCredentials:this.credentials,managedWriteMode:this.managedWriteMode,busyTimeout,onBusy:busyTimeout===undefined?this.onBusy:undefined});
+    try {fork.use(this.workspace);} catch (error) {fork.close();throw error;}
+    fork.relay=this.relay;return fork;
   }
   private prepare(sql: string): StatementSync {
     let statement = this.statements.get(sql);
@@ -120,6 +123,13 @@ export class Store {
     if (table && Object.hasOwn(NUMBERED, table)) created.push(`${NUMBERED[table]}${r.lastInsertRowid}`);
     return { changes: Number(r.changes), lastInsertRowid: Number(r.lastInsertRowid) };
   }
+  /** Runs `fn` once this connection holds no transaction: now, or after the open one commits or rolls back (T2480). */
+  afterTx(fn: () => void): void { if (this.depth) this.deferred.push(fn); else fn(); }
+  /** Detached first, so nothing runs twice; a failure here must not replace the transaction's own result or error. */
+  private runDeferred(): void {
+    if (this.depth) return;
+    for (const fn of this.deferred.splice(0)) try { fn(); } catch (error) { console.error(error instanceof Error ? error.message : String(error)); }
+  }
   tx<T>(fn: () => T): T {
     if (this.depth) return fn();
     // A supervised watch can outlive a writer. Retry only lock acquisition, before any
@@ -137,14 +147,14 @@ export class Store {
     this.depth++; this.changesAtBegin = this.changes();
     try { assertManagedWrite(this,this.credentials,this.managedWriteMode);this.authorizedWriter={workspace:this.ws,actor:this.actor};const result = fn(); this.db.exec('COMMIT'); return result; }
     catch (error) { try { this.db.exec('ROLLBACK'); } catch { /* Preserve original error if SQLite already rolled back. */ } throw error; }
-    finally { this.depth--;this.authorizedWriter=null; }
+    finally { this.depth--;this.authorizedWriter=null;this.runDeferred(); }
   }
   snapshot<T>(fn: () => T): T {
     if (this.depth) return fn();
     this.db.exec('BEGIN'); this.depth++; this.changesAtBegin = this.changes();
     try { const result = fn(); this.db.exec('COMMIT'); return result; }
     catch (error) { try { this.db.exec('ROLLBACK'); } catch { /* Preserve original error if SQLite already rolled back. */ } throw error; }
-    finally { this.depth--;this.authorizedWriter=null; }
+    finally { this.depth--;this.authorizedWriter=null;this.runDeferred(); }
   }
   use(workspace?: string, cwd = process.cwd()): void {
     let row: Row | undefined;

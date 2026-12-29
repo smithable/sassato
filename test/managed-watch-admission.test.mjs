@@ -66,3 +66,45 @@ test('a grant is for one generation and one thread (T2425)', (t) => {
   f.operator.run('UPDATE managed_workers SET generation=2');
   assert.throws(() => assertOrdinaryLaunchAllowed(f.operator, 'b', grant), /another generation/, 'a replacement generation on the same thread');
 });
+
+/** What went to stderr while `fn` ran. */
+function printed(t, fn) {
+  const lines = [], mock = t.mock.method(console, 'error', (line) => lines.push(line));
+  try { fn(); } finally { mock.mock.restore(); }
+  return lines;
+}
+
+test('a refusal inside a transaction is recorded after the rollback, not printed (T2480)', (t) => {
+  const f = fixture(t);
+  assert.deepEqual(printed(t, () => assert.throws(() => f.operator.tx(() => {
+    f.operator.run('UPDATE managed_workers SET generation=7');
+    assertOrdinaryLaunchAllowed(f.operator, 'b');
+  }), /reserved by a managed generation/)), []);
+  assert.equal(f.operator.get('SELECT generation FROM managed_workers').generation, 1, 'the refused transaction is rolled back');
+  assert.deepEqual(f.log().map((e) => e[0]), ['refused']);
+});
+
+test('a refused enrollment of the managed worker itself is recorded with its own credentials (T2480)', (t) => {
+  const f = fixture(t);
+  assert.deepEqual(printed(t, () => assert.throws(() => enrollPendingWake(f.worker, { session: f.sessionId, thread }), /reserved by a managed generation/)), []);
+  assert.deepEqual(f.log().map((e) => e[0]), ['refused']);
+});
+
+test('a refusal caught inside a transaction that commits is recorded once, after the commit (T2480)', (t) => {
+  const f = fixture(t);
+  assert.deepEqual(printed(t, () => f.operator.tx(() => {
+    f.operator.tx(() => assert.throws(() => assertOrdinaryLaunchAllowed(f.operator, 'b'), /reserved/));
+    assert.deepEqual(f.log(), [], 'not yet written');
+  })), []);
+  assert.deepEqual(f.log().map((e) => e[0]), ['refused']);
+  f.operator.tx(() => {});
+  assert.equal(f.log().length, 1, 'nothing is written twice');
+});
+
+test('a frozen worker\'s refusal still goes to stderr and keeps its error (T2480)', (t) => {
+  const f = fixture(t, 'blocked');
+  const lines = printed(t, () => assert.throws(() => f.worker.snapshot(() => assertOrdinaryLaunchAllowed(f.worker, 'b')), /reserved by a managed generation/));
+  assert.equal(lines.length, 1);
+  assert.equal(JSON.parse(lines[0]).action, 'refused');
+  assert.deepEqual(f.log(), []);
+});

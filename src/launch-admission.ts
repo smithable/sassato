@@ -31,11 +31,15 @@ function managedWatchRefusal(s:Store,role:string,thread:string|undefined):string
   return null;
 }
 function logAdmission(s:Store,role:string,action:'allowed'|'refused',detail:Record<string,unknown>):void {
+  const at=new Date().toISOString();
   // Best effort and never waiting: a refusal must not stall behind a writer, and a frozen managed role cannot write, so its line goes to stderr.
-  let log:Store|undefined;
-  try {log=new Store(s.path,s.actor??undefined,{busyTimeout:250});log.use(s.workspace??undefined);log.event('watch-admission',role,action,detail);}
-  catch {console.error(JSON.stringify({event:'watch-admission',role,action,...detail}));}
-  finally {log?.close();}
+  // Written once the caller's transaction has ended: a refusal rolls it back, and it holds the writer lock (T2480).
+  s.afterTx(()=>{
+    let log:Store|undefined;
+    try {log=s.writableFork(250);log.event('watch-admission',role,action,detail,at);}
+    catch {console.error(JSON.stringify({event:'watch-admission',role,action,...detail}));}
+    finally {log?.close();}
+  });
 }
 
 /**
