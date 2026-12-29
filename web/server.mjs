@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { cached, readChanges, readQuestions, readSaid, readSassato, readSessions, readStats, readTasks, readWaits, refused } from "./read.mjs";
+import { cached, readChanges, readQuestions, readSaid, readSassato, readSessions, readStats, readTasks, readWaits, ReadTimeout, refused } from "./read.mjs";
 import { nowPage } from "./now.mjs";
 import { changesPage, errorPage, noHistoryPage, questionsPage, saidPage, sessionsPage, statsPage, tasksPage } from "./render.mjs";
 
@@ -25,24 +25,32 @@ const allowing = (path, human, workspace) => `sassato workspace set ${allows[pat
 
 /** The pages without a server around them: `render` gives a page's status and HTML or where it moved to, or null for an address there is no page at. `line` says how the human answers, in place of the workspace's own words. */
 export function pages(read, human, prices, workspace, line) {
-  const sessions = cached(() => readSessions(read));
-  const everySession = cached(() => readSessions(read, true));
+  const sessionCache = (all, wants) => cached(() => readSessions(read, all, wants), undefined,
+    ({ sessions }) => !sessions.some(({ checkpoint }) => checkpoint?.timeout));
+  const sessions = sessionCache(false);
+  const everySession = sessionCache(true);
   const tasks = cached(() => readTasks(read));
-  const workers = cached(() => readSessions(read, false, ({ stuck }) => stuck));
+  const workers = sessionCache(false, ({ stuck }) => stuck);
+  const shortRead = read.short ?? read;
   // Whether the changes are set up, which only decides if the menu names them: the page itself asks at every request.
-  const changesOn = cached(() => readChanges(read, 1).then(() => true, (error) => !refused(error)));
+  const changesOn = cached(() => readChanges(shortRead, 1).then(
+    () => ({ changes: true }),
+    (error) => error instanceof ReadTimeout ? { changes: true, timedOut: true } : { changes: !refused(error) },
+  ), undefined, ({ timedOut }) => !timedOut);
   async function nowView() {
     const off = {};
-    const part = (name, load) => load.catch((error) => { off[name] = refused(error) ? "refused" : "failed"; });
+    const part = (name, load) => load.catch((error) => {
+      off[name] = error instanceof ReadTimeout ? error : refused(error) ? "refused" : "failed";
+    });
     if (!human) off.questions = "nobody";
     // Without the waits, not allowed or not readable, the page says what it can say without them.
-    const [work, states, questions, waits] = await Promise.all([tasks(), part("sessions", workers()), human && part("questions", readQuestions(read, human)), readWaits(read).catch(() => undefined)]);
+    const [work, states, questions, waits] = await Promise.all([tasks(), part("sessions", workers()), human && part("questions", readQuestions(read, human)), part("waits", readWaits(read))]);
     return nowPage({ at: Math.min(...[work, states, questions].filter(Boolean).map(({ at }) => at)), tasks: work.value, sessions: states?.value.sessions, questions: questions?.value, line: line ?? questions?.line, waits, off },
       { human, workspace, allow: allowing("/questions", human, workspace) });
   }
   // The tasks, and which of them wait on the human for an answer; without those when the questions could not be read, and why.
   async function tasksView(query) {
-    const [snapshot, questions] = await Promise.all([tasks(), readQuestions(read, human).catch((error) => ({ off: !human || refused(error) }))]);
+    const [snapshot, questions] = await Promise.all([tasks(), readQuestions(read, human).catch((error) => ({ off: error instanceof ReadTimeout ? error : !human || refused(error) }))]);
     const asking = questions.value && new Set(questions.value.filter((item) => !item.asked_by_self).map((item) => item.task_id));
     return tasksPage(snapshot, query, { human, asking, off: questions.off });
   }
@@ -52,19 +60,27 @@ export function pages(read, human, prices, workspace, line) {
   }
   async function statsView(query, shown) {
     const days = daysOf(query, [1, 7, 30], 1), trend = daysOf(query, [14, 30, 90], 14, "trend");
-    return statsPage(await readStats(read, days, trend, prices), days, query.get("all") === "1", trend, shown);
+    return statsPage(await readStats(read, days, trend, prices), days, query.get("all") === "1", trend, await shown);
   }
-  const saidView = async (query, shown) => saidPage(await readSaid(read, query), query, shown);
+  const saidView = async (query, shown) => saidPage(await readSaid(read, query), query, await shown);
   // The first part of the history that may be read.
   async function historyView(query, shown) {
-    for (const view of [statsView, saidView, ...(shown.changes ? [changesView] : [])]) {
+    for (const view of [statsView, saidView]) {
       try {
         return await view(query, shown);
       } catch (error) {
         if (!refused(error)) throw error;
       }
     }
-    return noHistoryPage(["/stats", "/said"].map((path) => [path, allowing(path, human, workspace)]));
+    const menu = await shown;
+    if (menu?.changes && !menu.timedOut) {
+      try {
+        return await changesView(query);
+      } catch (error) {
+        if (!refused(error)) throw error;
+      }
+    }
+    return noHistoryPage(["/stats", "/said"].map((path) => [path, allowing(path, human, workspace)]), menu);
   }
   const views = {
     "/": nowView,
@@ -77,21 +93,25 @@ export function pages(read, human, prices, workspace, line) {
   // The open question that asks for a page's setting, when there is one and it may be read.
   async function asked(setting) {
     try {
-      return (await readQuestions(read, human)).value.find((item) => item.question?.includes(setting))?.id;
-    } catch {
-      return undefined;
+      const question = (await readQuestions(shortRead, human)).value.find((item) => item.question?.includes(setting))?.id;
+      return { question };
+    } catch (error) {
+      return error instanceof ReadTimeout ? { timeout: error } : {};
     }
   }
   async function render(url) {
     // Before Now came first, all sessions stood here.
     if (url.pathname === "/" && url.searchParams.has("all")) return { status: 302, body: "", location: `/sessions${url.search}` };
     if (!Object.hasOwn(views, url.pathname)) return null;
-    const menu = past.includes(url.pathname) ? changesOn() : undefined;
+    const menu = past.includes(url.pathname) ? changesOn().then(({ value }) => value) : undefined;
     try {
-      return { status: 200, body: await views[url.pathname](url.searchParams, { changes: (await menu)?.value }) };
+      return { status: 200, body: await views[url.pathname](url.searchParams, menu) };
     } catch (error) {
       const allow = refused(error) ? allows[url.pathname] : undefined;
-      return { status: 503, body: errorPage(url.pathname, allow && { question: await asked(allow), setting: allowing(url.pathname, human, workspace) }, { changes: url.pathname === "/changes" ? !allow : (await menu)?.value }) };
+      const off = error instanceof ReadTimeout ? error : allow && {
+        ...await asked(allow), setting: allowing(url.pathname, human, workspace),
+      };
+      return { status: 503, body: errorPage(url.pathname, off, url.pathname === "/changes" ? { changes: !allow } : await menu) };
     }
   }
   return { render };

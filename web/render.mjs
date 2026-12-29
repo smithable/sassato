@@ -1,3 +1,4 @@
+import { ReadTimeout } from "./read.mjs";
 import { escape, foldedMarkdown, linked, markdown } from "./markdown.mjs";
 
 const date = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" });
@@ -149,7 +150,8 @@ function sessionCard(session) {
 ${session.attention ? '<p class="notice">It should be working and is not.</p>' : ""}
 <dl><dt>Last sign</dt><dd>${time(session.seen)}</dd><dt>Work</dt><dd>${work}</dd>
 ${session.supervision ? `<dt>Supervisor</dt><dd>${escape(session.supervision)}</dd>` : ""}</dl>
-<div class="checkpoint"><p class="subtle">Checkpoint ${checkpoint ? `${escape(checkpoint.id)} · ${time(checkpoint.time)} · ${escape(checkpoint.state)}` : "—"}</p>
+<div class="checkpoint"><p class="subtle">Checkpoint ${checkpoint ? `${escape(checkpoint.id)}${checkpoint.timeout ? "" : ` · ${time(checkpoint.time)} · ${escape(checkpoint.state)}`}` : "—"}</p>
+${checkpoint?.timeout ? slowRead(checkpoint.timeout) : ""}
 ${checkpoint?.current ? `<p>${escape(checkpoint.current)}</p>` : ""}
 ${checkpoint?.next ? `<p><strong>Next</strong> ${escape(checkpoint.next)}</p>` : ""}</div></article>`;
 }
@@ -208,7 +210,8 @@ export function tasksPage({ at, value: tasks }, query, { human, asking, off } = 
   ).join("");
   const form = `<nav class="views" aria-label="Ready filters">${views.map(({ id, label, keep }) =>
     `<a href="/tasks?view=${id}"${view?.id === id ? ' aria-current="page"' : ""}>${escape(label)} <span class="badge">${tasks.filter(keep).length}</span></a>`).join("")}</nav>
-${view?.id === "waiting" && !asking ? `<p class="caption lead subtle">Tasks with an open question are not counted: ${off ? "reading the questions is not switched on yet" : "the questions could not be read just now"}.</p>` : ""}
+${view?.id === "waiting" && !asking ? `<p class="caption lead subtle">Tasks with an open question are not counted: ${off instanceof ReadTimeout ? "the read timed out" : off ? "reading the questions is not switched on yet" : "the questions could not be read just now"}.</p>` : ""}
+${off instanceof ReadTimeout ? slowRead(off) : ""}
 <form class="filter" action="/tasks" method="get">
 <label class="search">Search<input name="q" value="${escape(search)}" placeholder="Task title or ID" maxlength="200"></label>
 <label>Status<select name="status">${options([["", "All statuses"], ...statuses.map((x) => [x, x])], status)}</select></label>
@@ -514,16 +517,20 @@ ${coverage.merged.bugs_of_unrecorded ? `<li>${coverage.merged.bugs_of_unrecorded
     : hidden ? ` ${hidden} ${hidden === 1 ? "session" : "sessions"} without work in this time ${hidden === 1 ? "is" : "are"} hidden. <a href="${address(days, true)}">Show all</a>` : ""}</p>`, at, shown);
 }
 
-/** `off`: the page was refused its data, as a human never allowed it; a reload does not help that. */
+export const slowRead = ({ read }) =>
+  `<p class="notice">The computer is responding slowly. The <code>${escape(read)}</code> read timed out. Reload the page to try again.</p>`;
+
+/** `off` is a read timeout or the setting needed to allow a refused read. */
 export function errorPage(active, off, shown) {
+  if (off instanceof ReadTimeout) return layout(active, "Sassato is slow", slowRead(off), undefined, shown);
   return off
     ? layout(active, "Not switched on yet", `<p>This page may not read its data until a human allows it. ${off.question
-      ? `Question <a href="/questions#${escape(off.question)}">${escape(off.question)}</a> asks for that.` : "Reloading does not change that."}</p>${off.setting ? `<p class="caption">To allow it: <code>${escape(off.setting)}</code></p>` : ""}`, undefined, shown)
+      ? `Question <a href="/questions#${escape(off.question)}">${escape(off.question)}</a> asks for that.` : "Reloading does not change that."}</p>${off.setting ? `<p class="caption">To allow it: <code>${escape(off.setting)}</code></p>` : ""}${off.timeout ? slowRead(off.timeout) : ""}`, undefined, shown)
     : layout(active, "Sassato unavailable", '<p class="subtle">Could not read the latest data. Reload the page to try again.</p>', undefined, shown);
 }
 
 /** The history when none of its parts may be read. `settings`: the command that allows each. */
-export function noHistoryPage(settings) {
-  return layout("/history", "History", `<p class="lead">No part of the history is switched on yet. A human allows each:</p><ul class="rows">${settings.map(([path, command]) =>
-    `<li><span>${history[path]}</span><code>${escape(command)}</code></li>`).join("")}</ul>`);
+export function noHistoryPage(settings, shown) {
+  return layout("/history", "History", `<p class="lead">${shown?.timedOut ? "Statistics and what was said are not switched on yet." : "No part of the history is switched on yet."} A human allows each:</p><ul class="rows">${settings.map(([path, command]) =>
+    `<li><span>${history[path]}</span><code>${escape(command)}</code></li>`).join("")}</ul>`, undefined, shown);
 }
